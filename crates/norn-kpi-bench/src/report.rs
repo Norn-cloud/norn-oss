@@ -222,7 +222,8 @@ impl ScalingKpi {
         );
         let first = values.first().copied().unwrap_or_default();
         let last = values.last().copied().unwrap_or_default();
-        let ratio = finite(last / first.max(f64::MIN_POSITIVE));
+        let ratio =
+            finite(last.max(crate::stats::SCALING_FLOOR) / first.max(crate::stats::SCALING_FLOOR));
         Self {
             name: name.to_owned(),
             points,

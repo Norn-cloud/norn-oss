@@ -71,7 +71,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--wasm" => options.wasm = Some(PathBuf::from(value(&flag, args.next())?)),
             "--wasm-max-bytes" => options.wasm_cap = number(&flag, args.next())?,
             "--baseline" => options.baseline = Some(PathBuf::from(value(&flag, args.next())?)),
-            "--max-regression-pct" => options.max_regression_pct = number(&flag, args.next())?,
+            "--max-regression-pct" => {
+                let pct: f64 = number(&flag, args.next())?;
+                if !pct.is_finite() || pct < 0.0 {
+                    return Err(format!("{flag} must be finite and non-negative"));
+                }
+                options.max_regression_pct = pct;
+            }
             other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
         }
     }

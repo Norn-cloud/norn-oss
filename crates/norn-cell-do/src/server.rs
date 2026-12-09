@@ -194,6 +194,8 @@ routes! {
     QuestionsCompose => ("POST", "/v1/questions:compose"),
     Optimize => ("POST", "/v1/optimize"),
     Intelligence => ("POST", "/v1/intelligence/{compiler}"),
+    ProcessMiningDiscover => ("POST", "/v1/intelligence/ocel/discover"),
+    ProcessMiningReplayDiff => ("POST", "/v1/intelligence/replay/diff"),
     Science => ("POST", "/v1/science/{op}"),
     EntitiesResolve => ("POST", "/v1/entities:resolve"),
     MiningDiscover => ("POST", "/v1/mining:discover"),
@@ -390,9 +392,13 @@ impl Route {
         if lake_transparency::dataset_iceberg_type(path).is_some() {
             return Some(Self::DatasetIceberg);
         }
-        if intelligence::intelligence_compiler(path).is_some()
-            || ProcessMiningRoute::parse(path).is_some()
-        {
+        if let Some(route) = ProcessMiningRoute::parse(path) {
+            return Some(match route {
+                ProcessMiningRoute::OcelDiscover => Self::ProcessMiningDiscover,
+                ProcessMiningRoute::ReplayDiff => Self::ProcessMiningReplayDiff,
+            });
+        }
+        if intelligence::intelligence_compiler(path).is_some() {
             return Some(Self::Intelligence);
         }
         if intelligence::science_op(path).is_some() {

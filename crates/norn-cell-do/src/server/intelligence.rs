@@ -35,7 +35,9 @@ pub(super) enum ComputeTarget {
 
 pub(super) const fn target(route: Route) -> Option<ComputeTarget> {
     match route {
-        Route::Intelligence => Some(ComputeTarget::Intelligence),
+        Route::Intelligence | Route::ProcessMiningDiscover | Route::ProcessMiningReplayDiff => {
+            Some(ComputeTarget::Intelligence)
+        }
         Route::Science => Some(ComputeTarget::Science),
         Route::EntitiesResolve => Some(ComputeTarget::EntitiesResolve),
         Route::MiningDiscover => Some(ComputeTarget::MiningDiscover),

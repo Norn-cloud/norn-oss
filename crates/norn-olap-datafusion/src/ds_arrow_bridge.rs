@@ -350,6 +350,14 @@ pub fn plan_from_slice(
     clearance: &BTreeSet<String>,
     config: &SolverConfig,
 ) -> Result<CooperativePlanReceipt, DsBridgeError> {
+    let slice_markings = label_markings(&slice.label);
+    if let Some(marking) = forecast
+        .markings
+        .union(&slice_markings)
+        .find(|marking| !clearance.contains(*marking))
+    {
+        return Err(ColumnarError::MarkingNotCleared(marking.clone()).into());
+    }
     let needed = [
         Some(cols.resource),
         Some(cols.unit_cost),
@@ -359,12 +367,8 @@ pub fn plan_from_slice(
     let resources = texts(batch, cols.resource)?;
     let unit_costs = floats(batch, cols.unit_cost)?;
     let capacities = floats(batch, cols.capacity)?;
-    let input = ColumnarOptimizationInput::new(
-        &resources,
-        &unit_costs,
-        &capacities,
-        label_markings(&slice.label),
-    )?;
+    let input =
+        ColumnarOptimizationInput::new(&resources, &unit_costs, &capacities, slice_markings)?;
     Ok(plan_from_forecast_and_constraints(
         forecast, &input, clearance, config,
     )?)
@@ -383,6 +387,16 @@ pub fn discover_ocel_batch(
     let markings = label_markings(&label_join(&events_slice.label, &relations_slice.label));
     if let Some(marking) = markings.difference(clearance).next() {
         return Err(ColumnarError::MarkingNotCleared(marking.clone()).into());
+    }
+    if events_slice.version != relations_slice.version {
+        return Err(DsBridgeError::InvalidValue {
+            column: "version".to_owned(),
+            row: 0,
+            reason: format!(
+                "snapshot skew between events (v{}) and relations (v{})",
+                events_slice.version, relations_slice.version
+            ),
+        });
     }
     let event_needed = [
         Some(events.event_id),

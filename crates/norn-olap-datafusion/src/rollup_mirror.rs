@@ -329,15 +329,71 @@ impl OnlineForecastState {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 enum Visible<'a> {
-    Absent,
-    Withheld,
+    Unavailable,
     Shown {
         label: &'a LabelSet,
-        rows: Vec<&'a LabelSet>,
+        rows: Vec<LabelSet>,
         values: ColumnValues,
     },
+}
+
+fn float_bits_eq(left: Option<f64>, right: Option<f64>) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(a), Some(b)) => (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits(),
+        (None, Some(_)) | (Some(_), None) => false,
+    }
+}
+
+fn column_values_eq(left: &ColumnValues, right: &ColumnValues) -> bool {
+    match (left, right) {
+        (ColumnValues::Float(a), ColumnValues::Float(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(lhs, rhs)| float_bits_eq(*lhs, *rhs))
+        }
+        (
+            ColumnValues::Decimal { .. }
+            | ColumnValues::Text(_)
+            | ColumnValues::Int(_)
+            | ColumnValues::Float(_)
+            | ColumnValues::Bool(_)
+            | ColumnValues::TimestampMs(_),
+            ColumnValues::Decimal { .. }
+            | ColumnValues::Text(_)
+            | ColumnValues::Int(_)
+            | ColumnValues::Float(_)
+            | ColumnValues::Bool(_)
+            | ColumnValues::TimestampMs(_),
+        ) => left == right,
+    }
+}
+
+impl PartialEq for Visible<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Unavailable, Self::Unavailable) => true,
+            (
+                Self::Shown {
+                    label: left_label,
+                    rows: left_rows,
+                    values: left_values,
+                },
+                Self::Shown {
+                    label: right_label,
+                    rows: right_rows,
+                    values: right_values,
+                },
+            ) => {
+                left_label == right_label
+                    && left_rows == right_rows
+                    && column_values_eq(left_values, right_values)
+            }
+            (Self::Unavailable, Self::Shown { .. }) | (Self::Shown { .. }, Self::Unavailable) => {
+                false
+            }
+        }
+    }
 }
 
 fn kept<T: Clone>(values: &[T], keep: &[bool]) -> Vec<T> {
@@ -380,22 +436,26 @@ fn visible<'a>(
             .find(|c| c.property.as_str() == property)?;
         Some((table, column))
     }) else {
-        return Visible::Absent;
+        return Visible::Unavailable;
     };
     if !label_flows_to(&column.label, clearance) {
-        return Visible::Withheld;
+        return Visible::Unavailable;
     }
-    let keep: Vec<bool> = if table.row_labels.is_empty() {
-        vec![true; column.values.len()]
+    let (keep, rows) = if table.row_labels.is_empty() {
+        let len = column.values.len();
+        (vec![true; len], vec![LabelSet::default(); len])
     } else {
-        let labels = table.row_labels.iter();
-        labels
+        let keep: Vec<bool> = table
+            .row_labels
+            .iter()
             .map(|label| label_flows_to(label, clearance))
-            .collect()
+            .collect();
+        let rows = kept(&table.row_labels, &keep);
+        (keep, rows)
     };
     Visible::Shown {
         label: &column.label,
-        rows: kept(&table.row_labels.iter().collect::<Vec<_>>(), &keep),
+        rows,
         values: retain(&column.values, &keep),
     }
 }

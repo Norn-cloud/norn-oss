@@ -286,7 +286,9 @@ fn finding(comparison: &Comparison<'_>, max_regression_pct: f64) -> Option<Regre
         });
     };
     let pct = worse_pct(comparison.baseline, current, comparison.higher_is_worse)?;
-    (pct > max_regression_pct).then(|| RegressionFinding {
+    let exceeded =
+        !max_regression_pct.is_finite() || max_regression_pct < 0.0 || pct > max_regression_pct;
+    exceeded.then(|| RegressionFinding {
         target: comparison.target.to_owned(),
         metric: comparison.metric.to_owned(),
         baseline: comparison.baseline,

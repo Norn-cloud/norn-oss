@@ -74,14 +74,19 @@ pub fn median(samples: &mut [u64]) -> u64 {
     percentile(samples, 50)
 }
 
+/// Minimum floor (1 nanosecond in microseconds) for sub-resolution scaling
+/// measurements so ratio and growth-exponent math stay finite without masking
+/// blowups.
+pub const SCALING_FLOOR: f64 = 1e-3;
+
 /// The empirical growth exponent `log2(t(4N) / t(N)) / 2`: `1` for linear
-/// work, `2` for quadratic. Both measurements are floored at the smallest
-/// positive float so the result stays finite.
+/// work, `2` for quadratic. Uses log-difference after flooring at
+/// [`SCALING_FLOOR`] so large ratios never overflow to `+inf`.
 #[must_use]
 pub fn growth_exponent(small: f64, quad: f64) -> f64 {
-    let base = small.max(f64::MIN_POSITIVE);
-    let top = quad.max(f64::MIN_POSITIVE);
-    (top / base).log2() / 2.0
+    let base = small.max(SCALING_FLOOR);
+    let top = quad.max(SCALING_FLOOR);
+    (top.log2() - base.log2()) / 2.0
 }
 
 /// `value` when finite, else `0`, so every reported number survives JSON.
