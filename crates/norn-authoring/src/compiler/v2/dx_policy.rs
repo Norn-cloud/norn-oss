@@ -30,7 +30,7 @@ use crate::compiler::types::CompileError;
 
 const SETTING_MEMBERS: [&str; 5] = ["key", "type", "value", "effectiveFrom", "effectiveTo"];
 const LEDGER_MEMBERS: [&str; 5] = ["id", "on", "quantity", "unit", "negative"];
-const ACCESS_MEMBERS: [&str; 5] = ["id", "roles", "grants", "reveal", "abac"];
+const ACCESS_MEMBERS: [&str; 6] = ["id", "roles", "grants", "reveal", "declassify", "abac"];
 const ROW: &str = "row";
 
 /// Lowers one `Norn.setting(domain, spec)`.
@@ -399,27 +399,21 @@ fn access(
             grants.insert(role.to_owned(), actions);
         }
     }
-    let mut reveal = BTreeMap::new();
-    if let Some(node) = record.get("reveal") {
-        for (role, value, prop) in scope.entries(node)? {
-            if !is_member_id(role) {
-                return Err(name_error(prop, role));
-            }
-            let mut markings = Vec::new();
-            for item in scope.list(value)? {
-                markings.push(marking_id(scope, item)?);
-            }
-            reveal.insert(role.to_owned(), markings);
-        }
-    }
+    let reveal = role_markings(scope, record.get("reveal").copied())?;
+    let declassify = role_markings(scope, record.get("declassify").copied())?;
     let abac = match record.get("abac") {
         Some(node) => Some(super::dx_abac::abac(scope, registry, node)?),
         None => None,
     };
-    if roles.is_empty() && grants.is_empty() && reveal.is_empty() && abac.is_none() {
+    if roles.is_empty()
+        && grants.is_empty()
+        && reveal.is_empty()
+        && declassify.is_empty()
+        && abac.is_none()
+    {
         return Err(CompileError::new(
             "NORN-V2-ACCESS",
-            "an access policy grants roles, grants or reveal; an empty policy permits nothing",
+            "an access policy grants roles, grants, reveal or declassify; an empty policy permits nothing",
             spec,
         ));
     }
@@ -428,9 +422,31 @@ fn access(
         roles,
         grants,
         reveal,
+        declassify,
         abac,
         version: domain.version.clone(),
     })
+}
+
+fn role_markings(
+    scope: &Scope,
+    node: Option<P<Node>>,
+) -> Result<BTreeMap<String, Vec<MarkingId>>, CompileError> {
+    let mut out = BTreeMap::new();
+    let Some(node) = node else {
+        return Ok(out);
+    };
+    for (role, value, prop) in scope.entries(node)? {
+        if !is_member_id(role) {
+            return Err(name_error(prop, role));
+        }
+        let mut markings = Vec::new();
+        for item in scope.list(value)? {
+            markings.push(marking_id(scope, item)?);
+        }
+        out.insert(role.to_owned(), markings);
+    }
+    Ok(out)
 }
 
 /// A `Norn.action` binding declared above, or a qualified action id.

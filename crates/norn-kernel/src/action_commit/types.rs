@@ -241,6 +241,13 @@ pub trait ActionAuthorizer {
         false
     }
 
+    /// Whether the verified `actor` holds `norn.declassify` (or `norn.reveal`)
+    /// authority to trigger audited declassifications of `marking_id` without
+    /// read-reveal clearance. Defaults to [`Self::reveals_marking`].
+    fn declassifies_marking(&self, actor: &str, marking_id: &str) -> bool {
+        self.reveals_marking(actor, marking_id)
+    }
+
     /// Authorizes access to the collection before the kernel loads one of its
     /// objects. The default fails closed.
     ///

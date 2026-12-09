@@ -1,24 +1,11 @@
-//! Enforcement of the `norn.v2/1.0.0` extension `@norn/authoring/v2`
-//! envelopes carry.
+//! Enforcement of the `norn.v2/1.0.0` extension `@norn/authoring/v2` envelopes carry.
 //!
-//! Every write, refusal condition and refusal payload program of a v2
-//! action, and every v2 invariant, law and ledger law of an entity, is
-//! admitted once by `norn-core` ([`ProgramFacts`]); match coverage and
-//! `unique` disjointness come from the same admission (`norn-match`). Each
-//! action program is then summarized by the v2 information-flow analysis:
-//! a write flows into its property's declared markings, and a refusal's
-//! condition and payload flow to the caller, so both are public sinks, and so
-//! does whether the action commits: the join of every program's `commit_pc`
-//! must be public. Every law governing a type the action consumes, produces
-//! or writes decides whether it commits, so its reads join that `commit_pc`
-//! and every write, and a flow it taints names the law. A `Norn.declassify` is approved only for a marking the
-//! action's access policy lets some role reveal, and only on an audited
-//! action (ledgered, bound to that policy, tenant-scoped). Every `Norn.view`
-//! an entity carries is admitted and checked the same way (`view`). A law's
-//! read of a property the action itself writes carries that write's label; a
-//! law that is a linear identity over the action's writes, or that reads only
-//! properties of an existing row the action leaves unchanged, reads nothing
-//! (`law_flow`).
+//! Every action program and entity law is admitted by `norn-core` ([`ProgramFacts`])
+//! and summarized by v2 IFC: writes flow to property markings, refusals and commit
+//! decisions (`commit_pc`) are public sinks, and governing laws join `commit_pc`
+//! unless [`law_flow::framed`] or linear-identity [`law_flow::holds`].
+//! `Norn.declassify` requires a policy `reveal` or `declassify` grant on an audited
+//! action; `Norn.view` (`view`) requires `reveal` grants only.
 
 pub mod law_flow;
 mod view;
@@ -26,7 +13,9 @@ mod view;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{CoreEnv, ErrorCode};
-use norn_ir::access::{AccessCondition, AccessRule, decode_policy_reveal_rules};
+use norn_ir::access::{
+    AccessCondition, AccessRule, decode_policy_declassify_rules, decode_policy_reveal_rules,
+};
 use norn_ir::entity_v2::object::{ObjectTypeName, PropertyId};
 use norn_ir::v2::core::{Block, CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3};
 use norn_ir::v2::idx::{Idx, ValueId};
@@ -165,6 +154,8 @@ struct World {
     governed: BTreeMap<String, Vec<Value>>,
     /// The markings each access policy lets some role reveal, with those roles.
     policies: BTreeMap<String, Grants>,
+    /// The markings each access policy lets some role reveal or declassify.
+    declassifies: BTreeMap<String, Grants>,
 }
 
 /// Where findings of one envelope go.
@@ -218,6 +209,7 @@ impl World {
         let mut objects = BTreeMap::new();
         let mut governed = BTreeMap::new();
         let mut policies = BTreeMap::new();
+        let mut declassifies = BTreeMap::new();
         for artifact in pool {
             let payload = payload_json(artifact);
             if let Some(ext) = payload.pointer(EXT)
@@ -231,9 +223,13 @@ impl World {
                 );
             }
             if let Some(id) = at(&payload, "/policyId").as_str()
-                && let Ok(rules) = decode_policy_reveal_rules(artifact)
+                && let Ok(mut rules) = decode_policy_reveal_rules(artifact)
             {
                 policies.insert(id.to_owned(), grants(&rules));
+                if let Ok(extra) = decode_policy_declassify_rules(artifact) {
+                    rules.extend(extra);
+                }
+                declassifies.insert(id.to_owned(), grants(&rules));
             }
         }
         let catalog = LabelCatalog::new(markings.values());
@@ -244,6 +240,7 @@ impl World {
             objects,
             governed,
             policies,
+            declassifies,
         }
     }
 
@@ -414,7 +411,7 @@ impl World {
             ledger: ledgered.then_some(action_id),
             access,
             scope: &scope,
-            grants: access.and_then(|id| self.policies.get(id)).unwrap_or(&none),
+            grants: access.and_then(|id| self.declassifies.get(id)).unwrap_or(&none),
         };
         let aliases = aliases(action);
         let core_env = CoreEnv {
@@ -720,7 +717,7 @@ fn approved(core: &CoreProgram, grants: &Grants) -> BTreeMap<String, LabelSet> {
     declassifications(core)
         .into_iter()
         .filter(|rule| {
-            rule.split_once('/')
+            law_flow::canonical_declassify_rule(rule)
                 .is_some_and(|(marking, _)| granted(grants, marking))
         })
         .map(|rule| (rule, LabelSet::default()))

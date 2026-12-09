@@ -31,19 +31,14 @@ pub const DISCLOSE_REFUSAL_DETAIL_ACTION: &str = "norn.disclose_refusal_detail";
 pub const REFUSAL_DETAIL_RESOURCE: &str = "norn.RefusalDetail";
 /// The `AccessIR` action and capability of a marking reveal.
 pub const REVEAL_ACTION: &str = "norn.reveal";
-/// The synthetic resource type a reveal rule governs.
+/// The `AccessIR` action and capability of a marking declassification.
+pub const DECLASSIFY_ACTION: &str = "norn.declassify";
+/// The synthetic resource type a reveal or declassify rule governs.
 pub const MARKING_RESOURCE_TYPE: &str = "norn.Marking";
 
-/// Decode the `norn.reveal` rules on `norn.Marking` from a single `Policy`
-/// artifact, narrowing each rule's `actions` to `[REVEAL_ACTION]`.
-///
-/// Non-`Policy` artifacts and non-`AccessIR` policy forms yield an empty list.
-///
-/// # Errors
-/// Returns the decode error message when a `Policy` artifact payload fails to
-/// decode into [`PolicyRoot`].
-pub fn decode_policy_reveal_rules(
+fn decode_policy_marking_rules(
     artifact: &crate::ArtifactEnvelope,
+    action_id: &str,
 ) -> Result<Vec<AccessRule>, String> {
     let crate::ArtifactPayload::Policy(policy) = &artifact.payload else {
         return Ok(Vec::new());
@@ -57,13 +52,41 @@ pub fn decode_policy_reveal_rules(
         .into_iter()
         .filter(|rule| {
             rule.resource_type.as_str() == MARKING_RESOURCE_TYPE
-                && rule.actions.iter().any(|action| action == REVEAL_ACTION)
+                && rule.actions.iter().any(|action| action == action_id)
         })
         .map(|mut rule| {
-            rule.actions = vec![REVEAL_ACTION.to_owned()];
+            rule.actions = vec![action_id.to_owned()];
             rule
         })
         .collect())
+}
+
+/// Decode the `norn.reveal` rules on `norn.Marking` from a single `Policy`
+/// artifact, narrowing each rule's `actions` to `[REVEAL_ACTION]`.
+///
+/// Non-`Policy` artifacts and non-`AccessIR` policy forms yield an empty list.
+///
+/// # Errors
+/// Returns the decode error message when a `Policy` artifact payload fails to
+/// decode into [`PolicyRoot`].
+pub fn decode_policy_reveal_rules(
+    artifact: &crate::ArtifactEnvelope,
+) -> Result<Vec<AccessRule>, String> {
+    decode_policy_marking_rules(artifact, REVEAL_ACTION)
+}
+
+/// Decode the `norn.declassify` rules on `norn.Marking` from a single `Policy`
+/// artifact, narrowing each rule's `actions` to `[DECLASSIFY_ACTION]`.
+///
+/// Non-`Policy` artifacts and non-`AccessIR` policy forms yield an empty list.
+///
+/// # Errors
+/// Returns the decode error message when a `Policy` artifact payload fails to
+/// decode into [`PolicyRoot`].
+pub fn decode_policy_declassify_rules(
+    artifact: &crate::ArtifactEnvelope,
+) -> Result<Vec<AccessRule>, String> {
+    decode_policy_marking_rules(artifact, DECLASSIFY_ACTION)
 }
 
 /// Extract every `norn.reveal` rule on `norn.Marking` from all `AccessIR`
@@ -92,6 +115,41 @@ pub fn extract_reveal_rules(
             .map_err(|error| (artifact.artifact_id.as_str(), error))?;
         let policy_id = artifact.artifact_id.as_str();
         rules.extend(policy_rules.into_iter().map(|rule| (policy_id, rule)));
+    }
+    Ok(rules)
+}
+
+/// Extract every `norn.reveal` and `norn.declassify` rule on `norn.Marking`
+/// from all `AccessIR` policy artifacts in `artifacts`, paired with each
+/// owning policy's `artifact_id`.
+///
+/// # Errors
+/// Returns `(artifact_id, error)` for the first `AccessIR` `Policy` artifact
+/// whose payload fails to decode into [`AccessIr`].
+pub fn extract_marking_rules(
+    artifacts: &[crate::ArtifactEnvelope],
+) -> Result<Vec<(&str, AccessRule)>, (&str, String)> {
+    let mut rules = Vec::new();
+    for artifact in artifacts {
+        let crate::ArtifactPayload::Policy(policy) = &artifact.payload else {
+            continue;
+        };
+        if policy.access_version.is_absent() {
+            continue;
+        }
+        let policy_id = artifact.artifact_id.as_str();
+        let reveal_rules = decode_policy_reveal_rules(artifact)
+            .map_err(|error| (policy_id, error))?;
+        rules.extend(reveal_rules.into_iter().map(|mut rule| {
+            rule.rule_id = format!("reveal.{}", rule.rule_id);
+            (policy_id, rule)
+        }));
+        let declassify_rules = decode_policy_declassify_rules(artifact)
+            .map_err(|error| (policy_id, error))?;
+        rules.extend(declassify_rules.into_iter().map(|mut rule| {
+            rule.rule_id = format!("declassify.{}", rule.rule_id);
+            (policy_id, rule)
+        }));
     }
     Ok(rules)
 }

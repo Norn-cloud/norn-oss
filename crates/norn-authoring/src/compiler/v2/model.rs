@@ -385,6 +385,9 @@ pub struct AccessDecl {
     /// The markings each role may reveal.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reveal: BTreeMap<String, Vec<MarkingId>>,
+    /// The markings each role may declassify in audited action rules without reveal read clearance.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub declassify: BTreeMap<String, Vec<MarkingId>>,
     /// Resource-attribute rules and maker-checker separations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abac: Option<AbacDecl>,

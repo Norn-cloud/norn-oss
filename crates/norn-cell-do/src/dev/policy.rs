@@ -548,6 +548,12 @@ impl Authorizer for LocalDeveloper {
                 .reveal_policy()
                 .is_some_and(|policy| policy.reveals(&self.caller(actor), marking_id))
     }
+    fn declassify(&self, actor: &str, marking_id: &str) -> bool {
+        self.is(actor)
+            && self
+                .reveal_policy()
+                .is_some_and(|policy| policy.declassifies(&self.caller(actor), marking_id))
+    }
     fn disclose_refusal_detail(&self, request: &RefusalDetailRequest<'_>) -> bool {
         self.is(request.actor)
     }

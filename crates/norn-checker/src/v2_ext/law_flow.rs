@@ -32,11 +32,22 @@ pub struct Written {
 /// Every `(binding, property)` an action writes.
 pub type Writes = BTreeMap<(String, String), Written>;
 
-/// One binding of an action: its name, object type and whether it produces
-/// its row.
+/// Parse a canonical `"<marking>/<purpose>"` declassification rule id: both
+/// sides non-empty and `<purpose>` free of extra `'/'`.
+#[must_use]
+pub fn canonical_declassify_rule(rule: &str) -> Option<(&str, &str)> {
+    let (marking, purpose) = rule.split_once('/')?;
+    (!marking.is_empty() && !purpose.is_empty() && !purpose.contains('/'))
+        .then_some((marking, purpose))
+}
+
+/// One binding of an action: its name, object type, aliasing group (object
+/// type statically; concrete row key at runtime) and whether it produces its
+/// row.
 pub struct Binding<'a> {
     pub name: &'a str,
     pub object_type: &'a str,
+    pub group: &'a str,
     pub produced: bool,
 }
 
@@ -53,6 +64,7 @@ pub struct LinkWrite<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Bindings {
     produced: BTreeMap<String, bool>,
+    groups: BTreeMap<String, String>,
     targets: BTreeMap<(String, String), String>,
     /// Every link the action writes starts at a row it produces, so no stored
     /// row's links change.
@@ -81,9 +93,28 @@ impl Bindings {
             .iter()
             .map(|binding| (binding.name.to_owned(), binding.produced))
             .collect();
+        let groups: BTreeMap<String, String> = bindings
+            .iter()
+            .map(|binding| (binding.name.to_owned(), binding.group.to_owned()))
+            .collect();
+        let aliases = |a: &str, b: &str| {
+            a == b
+                || (produced.get(a) == Some(&false)
+                    && produced.get(b) == Some(&false)
+                    && groups.get(a).is_some()
+                    && groups.get(a) == groups.get(b))
+        };
         let mut explicit: BTreeMap<(String, String), Option<String>> = BTreeMap::new();
         for write in writes {
-            let named = write.target.filter(|name| produced.contains_key(*name));
+            let conflicting = writes
+                .iter()
+                .filter(|other| other.link == write.link && aliases(other.alias, write.alias))
+                .count()
+                > 1;
+            let named = (!conflicting)
+                .then_some(write.target)
+                .flatten()
+                .filter(|name| produced.contains_key(*name));
             explicit
                 .entry((write.alias.to_owned(), write.link.to_owned()))
                 .and_modify(|slot| *slot = None)
@@ -114,9 +145,18 @@ impl Bindings {
             .all(|write| produced.get(write.alias) == Some(&true));
         Self {
             produced,
+            groups,
             targets,
             stable,
         }
+    }
+
+    fn may_alias(&self, a: &str, b: &str) -> bool {
+        a == b
+            || (self.produced.get(a) == Some(&false)
+                && self.produced.get(b) == Some(&false)
+                && self.groups.get(a).is_some()
+                && self.groups.get(a) == self.groups.get(b))
     }
 
     /// The bindings and link writes of a v2 `action` declaration, each
@@ -128,10 +168,14 @@ impl Bindings {
         }
         let bindings: Vec<Binding<'_>> = array(at(action, "/contract/bindings"))
             .iter()
-            .map(|binding| Binding {
-                name: text(binding, "/name"),
-                object_type: text(binding, "/objectType"),
-                produced: text(binding, "/mode") == "produce",
+            .map(|binding| {
+                let object_type = text(binding, "/objectType");
+                Binding {
+                    name: text(binding, "/name"),
+                    object_type,
+                    group: object_type,
+                    produced: text(binding, "/mode") == "produce",
+                }
             })
             .collect();
         let writes: Vec<LinkWrite<'_>> = array(at(action, "/linkWrites"))
@@ -182,7 +226,12 @@ impl Bindings {
             }
         };
         let property = path.property.as_str();
+        let aliased_write = writes.keys().any(|(other, prop)| {
+            other != alias && prop == property && self.may_alias(alias, other)
+        });
         if hops.is_empty()
+            && !aliased_write
+            && (alias == binding || self.produced.get(alias) == Some(&true))
             && let Some(written) = writes.get(&(alias.to_owned(), property.to_owned()))
         {
             return Some(Source::Written(written));
@@ -346,11 +395,23 @@ pub fn holds(
     shape: &Bindings,
 ) -> bool {
     let mut accounted = law.params.is_empty();
+    let mut unchanged_reads = Vec::new();
+    let mut covered_reads = BTreeSet::new();
     super::each_op(law, &mut |op| match op {
         Op::Param { .. } | Op::Exists { .. } | Op::ReadSetting { .. } => accounted = false,
-        Op::Read { path } => {
-            accounted &= shape.source(path, (trigger, binding), writes).is_some();
-        }
+        Op::Read { path } => match shape.source(path, (trigger, binding), writes) {
+            Some(Source::Written(written)) => {
+                if let Some(program) = written.program.as_ref() {
+                    super::each_op(program, &mut |inner| {
+                        if let Op::Read { path } = inner {
+                            covered_reads.insert(path.clone());
+                        }
+                    });
+                }
+            }
+            Some(Source::Unchanged(canonical)) => unchanged_reads.push(canonical),
+            None => accounted = false,
+        },
         Op::Const { .. }
         | Op::Un { .. }
         | Op::Bin { .. }
@@ -363,6 +424,9 @@ pub fn holds(
         | Op::Field { .. }
         | Op::Declassify { .. } => {}
     });
+    accounted &= unchanged_reads
+        .iter()
+        .all(|path| covered_reads.contains(path));
     let read = |path: &ReadPath| match shape.source(path, (trigger, binding), writes)? {
         Source::Written(written) => {
             let program = written.program.as_ref()?;
@@ -376,9 +440,10 @@ pub fn holds(
 }
 
 /// Whether `law`, governing the existing row `binding` names, reads only
-/// direct properties of that row the action does not write, with no
-/// parameters, settings, existence probes or links: its post-state value is
-/// its pre-state value, so the action neither changes nor depends on it.
+/// direct properties of that row the action does not write (through `binding`
+/// or any binding that may alias it), with no parameters, settings, existence
+/// probes or links: its post-state value is its pre-state value, so the action
+/// neither changes nor depends on it.
 #[must_use]
 pub fn framed(
     law: &CoreProgram,
@@ -390,9 +455,12 @@ pub fn framed(
     super::each_op(law, &mut |op| match op {
         Op::Param { .. } | Op::Exists { .. } | Op::ReadSetting { .. } => unchanged = false,
         Op::Read { path } => {
-            let key = (binding.to_owned(), path.property.as_str().to_owned());
+            let prop = path.property.as_str();
             let direct = path.alias == trigger && path.hops.is_empty();
-            unchanged &= direct && !writes.contains_key(&key);
+            let written = writes
+                .keys()
+                .any(|(other, key)| key == prop && shape.may_alias(binding, other));
+            unchanged &= direct && !written;
         }
         Op::Const { .. }
         | Op::Un { .. }

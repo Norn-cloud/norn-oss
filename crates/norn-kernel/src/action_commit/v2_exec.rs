@@ -5,7 +5,7 @@
 //! link), authorizing each row for the caller as it is loaded, so neither
 //! existence, link targets nor claim state answer an unauthorized caller.
 //! It records the call bound to its claim-delta digest, replays an exact
-//! retry, and clears the caller's labels through [`check_v2_commit`] (with
+//! retry, and clears the caller's labels through `check_v2_commit_with_declassify` (with
 //! every governing law read and every claimed key's liveness in `commit_pc`)
 //! and every refusal guard and payload against a public sink before any
 //! guard, contradicted link id or claim conflict can answer. A guard that
@@ -46,8 +46,8 @@ use super::types::{
     ActionCallRecord, ActionDenial, ActionOutcome, ActionRefusal, ClaimBinding,
 };
 use super::v2_claims::claim_delta_digest;
-use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, WriteLaw, check_v2_commit};
-use super::v2_labels::{HostSnapshot, clear, release};
+use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, WriteLaw};
+use super::v2_labels::HostSnapshot;
 
 #[path = "v2_effects.rs"]
 pub(crate) mod effects;
@@ -139,6 +139,7 @@ where
     let gate = Gate::new(call, authorizer, decl);
     let labels = LabelCatalog::new(&policy.markings);
     let clearance = clearance(call, authorizer, &labels, policy)?;
+    let declassify_clearance = declassify_clearance(call, authorizer, &labels, policy)?;
     let (bound, contradicted) = bind(
         &*host,
         &gate,
@@ -290,19 +291,6 @@ where
         rows: &snapshot.0,
         links: &snapshot.1,
     };
-    let sites = summaries
-        .main
-        .declassify
-        .iter()
-        .chain(&summaries.refusals.declassify);
-    let granted: BTreeSet<String> = sites
-        .map(|site| site.rule.clone())
-        .filter(|rule| authorizer.reveals_marking(&call.actor, rule))
-        .collect();
-    for summary in [&mut summaries.main, &mut summaries.refusals] {
-        release(summary, &at, &labels, &granted)
-            .map_err(|refused| stopped(V2Stop::Labels(Box::new(refused))))?;
-    }
     let sinks = decl
         .writes
         .iter()
@@ -314,30 +302,34 @@ where
         .collect();
     let now_ms = call.turn.now.as_millis();
     let plan = |laws: &[WriteLaw]| -> Result<V2Admitted, Refused<H::Error>> {
-        check_v2_commit(&V2CommitPlan {
-            host: &*host,
-            recorded: None,
-            record: &record,
-            authorize: &authorize,
-            summary: &summaries.main,
-            catalog: &labels,
-            clearance: &clearance,
-            sinks: &sinks,
-            rows: &snapshot.0,
-            links: &snapshot.1,
-            delta: &delta,
-            claim_reads: &claim_reads,
-            laws,
-            now_ms,
-        })
+        super::v2_commit::check_v2_commit_with_declassify(
+            &V2CommitPlan {
+                host: &*host,
+                recorded: None,
+                record: &record,
+                authorize: &authorize,
+                summary: &summaries.main,
+                catalog: &labels,
+                clearance: &clearance,
+                sinks: &sinks,
+                rows: &snapshot.0,
+                links: &snapshot.1,
+                delta: &delta,
+                claim_reads: &claim_reads,
+                laws,
+                now_ms,
+            },
+            &declassify_clearance,
+        )
         .map_err(stopped)
     };
     plan(&[])?;
-    clear(
+    super::v2_labels::clear_with_declassify(
         &summaries.refusals,
         &at,
         &labels,
         &clearance,
+        &declassify_clearance,
         &summaries.refusal_sinks,
     )
     .map_err(|refused| stopped(V2Stop::Labels(Box::new(refused))))?;
@@ -368,21 +360,40 @@ where
             .or_default()
             .insert(write.property.as_str().to_owned(), value);
     }
-    let mut fact_writes = Vec::new();
+    let mut fact_writes: Vec<FactWrite> = Vec::new();
     let mut events = Vec::new();
-    let mut pending = BTreeMap::new();
+    let mut pending: BTreeMap<FactKey, JsonObject> = BTreeMap::new();
+    let mut written_props: BTreeMap<FactKey, BTreeSet<String>> = BTreeMap::new();
+    let mut write_index: BTreeMap<FactKey, usize> = BTreeMap::new();
     for row in written.iter().copied() {
-        let mut after = row.state.values.clone().unwrap_or_default();
-        after.extend(changed.remove(&row.name).unwrap_or_default());
+        let delta_props = changed.remove(&row.name).unwrap_or_default();
+        let props = written_props.entry(row.key.clone()).or_default();
+        if delta_props.keys().any(|key| !props.insert(key.clone())) {
+            return Err(invalid("$ids"));
+        }
+        let mut after = pending
+            .get(&row.key)
+            .cloned()
+            .unwrap_or_else(|| row.state.values.clone().unwrap_or_default());
+        after.extend(delta_props);
         let moved = transitions(policy, call, row, &mut after)?;
         gate.check(&row.name, &row.key, Some(&authorized(row, &after, &moved)))?;
         events.extend(moved);
         pending.insert(row.key.clone(), after.clone());
-        fact_writes.push(FactWrite {
-            key: row.key.clone(),
-            expected: row.state.version,
-            mutation: FactMutation::Put { values: after },
-        });
+        if let Some(existing) = write_index
+            .get(&row.key)
+            .copied()
+            .and_then(|idx| fact_writes.get_mut(idx))
+        {
+            existing.mutation = FactMutation::Put { values: after };
+        } else {
+            write_index.insert(row.key.clone(), fact_writes.len());
+            fact_writes.push(FactWrite {
+                key: row.key.clone(),
+                expected: row.state.version,
+                mutation: FactMutation::Put { values: after },
+            });
+        }
     }
     let access = effects::TargetGate {
         gate: &gate,
@@ -746,6 +757,27 @@ fn clearance<X>(
         .map_err(|unknown| unwired(&format!("undeclared marking {}", unknown.0.as_str())))
 }
 
+fn declassify_clearance<X>(
+    call: &ActionCall<'_>,
+    authorizer: &dyn ActionAuthorizer,
+    catalog: &LabelCatalog,
+    policy: &V2Policy,
+) -> Result<LabelSet, Refused<X>> {
+    let allowed: Vec<MarkingId> = policy
+        .markings
+        .iter()
+        .filter(|marking| {
+            let id = marking.id.as_str();
+            authorizer.declassifies_marking(&call.actor, id)
+                || authorizer.reveals_marking(&call.actor, id)
+        })
+        .map(|marking| marking.id.clone())
+        .collect();
+    catalog
+        .label(&allowed)
+        .map_err(|unknown| unwired(&format!("undeclared marking {}", unknown.0.as_str())))
+}
+
 fn domain<X>(
     declared: &[RefusalDecl],
     code: &str,
@@ -808,11 +840,17 @@ impl LinkDecl {
 /// with every object type's links from `policy`, as the law flow reads them.
 fn shape<X>(raw: &JsonValue, bound: &[Bound], policy: &V2Policy) -> Result<Bindings, Refused<X>> {
     let decls: LinkExt = decode(raw.clone()).map_err(|e| unwired(&e))?;
+    let groups: Vec<String> = bound
+        .iter()
+        .map(|row| format!("{}/{}", row.key.object_type.as_str(), row.key.key))
+        .collect();
     let bindings: Vec<Binding<'_>> = bound
         .iter()
-        .map(|row| Binding {
+        .zip(&groups)
+        .map(|(row, group)| Binding {
             name: &row.name,
             object_type: row.key.object_type.as_str(),
+            group: group.as_str(),
             produced: row.mode == BindingMode::Produce,
         })
         .collect();

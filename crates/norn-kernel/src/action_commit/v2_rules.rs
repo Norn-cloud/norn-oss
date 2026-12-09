@@ -1,6 +1,4 @@
-//! The definitions a v2 action is checked against: its declaration, the
-//! policy of its object types, its admitted rules and their evaluation over
-//! one snapshot or the commit's post-state.
+//! V2 action declarations, policy metadata, admitted rules, and evaluation.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,7 +10,9 @@ use norn_checker::ifc::v2::{
 };
 use norn_checker::v2_ext::law_flow::{self, Bindings, Writes};
 use norn_core::{Abs, CoreEnv, Date, EvalExit, ValidatedInputs, Value, eval};
-use norn_ir::access::{AccessCondition, decode_policy_reveal_rules};
+use norn_ir::access::{
+    AccessCondition, decode_policy_declassify_rules, decode_policy_reveal_rules,
+};
 use norn_ir::action::ActionLedgerEffect;
 use norn_ir::v2::claims::{ActionContractV2, ClaimDelta, ClaimRef};
 use norn_ir::v2::core::{Block, CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3};
@@ -278,7 +278,8 @@ impl V2Policy {
         let Some(id) = wire.policy_id else {
             return Ok(());
         };
-        let rules = decode_policy_reveal_rules(artifact)?;
+        let mut rules = decode_policy_reveal_rules(artifact)?;
+        rules.extend(decode_policy_declassify_rules(artifact)?);
         let granted = self.reveals.entry(id).or_default();
         for rule in &rules {
             let (mut named, mut marked) = (false, Vec::new());
@@ -770,8 +771,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         }
         let mut laws = Vec::new();
         let mut observed = self.written_laws(written)?;
-        observed
-            .retain(|(row, _, rule)| !framed.contains(&(row.key.clone(), rule.id.clone())));
+        observed.retain(|(row, _, rule)| !framed.contains(&(row.key.clone(), rule.id.clone())));
         for (row, alias, rule) in observed {
             let aliases = BTreeMap::from([(alias.as_str(), &row.key)]);
             let holds = matches!(
@@ -862,7 +862,7 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         }))
         .flat_map(|rule| rule.declassify.iter())
         .filter(|rule| {
-            rule.split_once('/').is_some_and(|(marking, _)| {
+            law_flow::canonical_declassify_rule(rule).is_some_and(|(marking, _)| {
                 declared.contains_key(marking)
                     && policy.reveal_granted(decl.access.as_deref(), marking)
             })
