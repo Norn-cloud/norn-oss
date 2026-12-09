@@ -2679,6 +2679,33 @@
             }
           },
           "subcommands": {}
+        },
+        "schema": {
+          "args": {
+            "manifest": {
+              "long": null,
+              "short": null,
+              "aliases": [],
+              "positional": true,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            },
+            "originals": {
+              "long": "originals",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            }
+          },
+          "subcommands": {}
         }
       }
     },

@@ -142,6 +142,9 @@ pub(crate) fn law_locs(law: &LawSpec) -> BTreeSet<Loc> {
     match law {
         LawSpec::Invariant {
             aliases, program, ..
+        }
+        | LawSpec::WhilePresent {
+            aliases, program, ..
         } => program
             .reads
             .iter()

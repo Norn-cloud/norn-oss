@@ -1,6 +1,7 @@
 //! HOST-READ-1: default denial, joint gates and physical-scope correspondence.
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(clippy::expect_used, reason = "read authority conformance fixtures")]
+use ReadCapability::{Population, Sources, Values};
 use norn_api::{
     authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest},
     host::DevHost,
@@ -16,11 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const CAPS: [ReadCapability; 3] = [
-    ReadCapability::Population,
-    ReadCapability::Values,
-    ReadCapability::Sources,
-];
+const CAPS: [ReadCapability; 3] = [Population, Values, Sources];
 
 fn host(scope: CellScope) -> DevHost<norn_cell::engine::NativeEngine> {
     let model = Model::from_definitions(&[], &[]).expect("empty model");
@@ -105,11 +102,8 @@ impl Authorizer for Policy {
             .into_iter()
             .zip(self.grants)
             .any(|(c, g)| c == r.capability && g);
-        if ok {
-            Ok(())
-        } else {
-            Err(Refusal::invalid("private policy detail"))
-        }
+        let deny = || Err(Refusal::invalid("private policy detail"));
+        if ok { Ok(()) } else { deny() }
     }
 }
 
@@ -133,13 +127,7 @@ fn read_scope_and_capability_grants_are_independent() {
     let physical = scope();
     let access = request(&physical);
     let base_h = host(physical.clone());
-    let base = read(
-        &base_h,
-        &explicit(&physical),
-        &access,
-        ReadCapability::Population,
-    )
-    .expect_err("baseline");
+    let base = read(&base_h, &explicit(&physical), &access, Population).expect_err("baseline");
     let bytes = serde_json::to_vec(&base).expect("wire");
     let queries = [
         explicit(&physical),
@@ -189,6 +177,7 @@ fn physical_scope_is_the_only_policy_scope() {
     foreign.org = "foreign".into();
     let mut unbound = matching.clone();
     unbound.tenant = Some("unbound".into());
+    let query = explicit(&physical);
     for (req_scope, res_scope, action) in [
         (None, matching.clone(), "norn.read"),
         (Some(matching.clone()), foreign, "norn.read"),
@@ -196,13 +185,7 @@ fn physical_scope_is_the_only_policy_scope() {
         (Some(matching.clone()), matching, "example.write"),
     ] {
         let access = request_with(req_scope, res_scope, action);
-        let denied = read(
-            &h,
-            &explicit(&physical),
-            &access,
-            ReadCapability::Population,
-        )
-        .expect_err("inconsistent");
+        let denied = read(&h, &query, &access, Population).expect_err("inconsistent");
         assert_eq!((denied.status, denied.code.as_str()), (403, "authz.denied"));
     }
     assert_eq!(calls.load(Ordering::SeqCst), 4);
@@ -218,15 +201,10 @@ proptest::proptest! {
         let physical = CellScope { org_id: org, environment_id: env };
         let access = request(&physical);
         let base_h = host(scope());
-        let base = read(&base_h, &ScopeQuery::default(), &access, ReadCapability::Population)
-            .expect_err("deny");
+        let base = read(&base_h, &ScopeQuery::default(), &access, Population).expect_err("deny");
         let h = host(physical.clone());
-        let denied = read(&h, &explicit(&physical), &access, ReadCapability::Population)
-            .expect_err("deny");
+        let denied = read(&h, &explicit(&physical), &access, Population).expect_err("deny");
         proptest::prop_assert_eq!(denied.status, base.status);
-        proptest::prop_assert_eq!(
-            serde_json::to_vec(&denied).expect("wire"),
-            serde_json::to_vec(&base).expect("wire")
-        );
+        proptest::prop_assert_eq!(serde_json::to_vec(&denied).expect("wire"), serde_json::to_vec(&base).expect("wire"));
     }
 }

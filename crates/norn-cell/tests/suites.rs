@@ -122,6 +122,9 @@ mod synchronous_action;
 #[allow(clippy::expect_used, reason = "integration test fixtures")]
 #[path = "v2_blind_cashier.rs"]
 mod v2_blind_cashier;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "v2_install_laws.rs"]
+mod v2_install_laws;
 #[cfg(feature = "native")]
 #[path = "vortex_iceberg.rs"]
 mod vortex_iceberg;

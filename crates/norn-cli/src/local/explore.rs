@@ -3,7 +3,6 @@ use std::path::Path;
 use norn_api::actions::{ActionAnswer, ActionQuery};
 use norn_api::explore::{ExploreRunner, ExploreSession, StepOutcome};
 use norn_api::local_cell::{DEFAULT_LOCAL_CLOCK_MS, LocalCellPacks, ScenarioCell};
-use norn_api::object_query::ObjectQueryParams;
 use norn_api::privacy::serialize_disclosed;
 use norn_api::refusal::Refusal;
 use norn_ir::RuntimeValue;
@@ -285,14 +284,8 @@ fn run_step(
         }
         ScenarioStep::ListObjects(list) => {
             let scope = step_scope_query(scenario, &list.scope);
-            let query = ObjectQueryParams {
-                limit: list.query.limit,
-                sort: list.query.sort,
-                filter: list.query.filter,
-                after: None,
-            };
             let page =
-                cell.query_objects(&scope, list.actor.as_ref(), &list.object_type, &query)?;
+                cell.query_objects(&scope, list.actor.as_ref(), &list.object_type, &list.query)?;
             RuntimeValue::from_json_text(&serialize_disclosed(&page)?).map_err(Refusal::host)
         }
         ScenarioStep::Plan(plan) => {

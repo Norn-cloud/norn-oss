@@ -10,11 +10,16 @@
 //! and every refusal guard and payload against a public sink before any
 //! guard, contradicted link id or claim conflict can answer. A guard that
 //! holds refuses under its own declared code and payload. Every written or
-//! produced row's post-state is authorized and checked against its
-//! lifecycle; the writes, produced links and consumed-claim markers are then
+//! produced row's post-state is checked against its lifecycle and
+//! authorized: a produced row as written, an existing row (authorized on its
+//! pre-state at bind) as written except that a lifecycle property a declared
+//! transition moved keeps its pre-state value, so a permit scoped to the
+//! state an action leaves never refuses the action's own transition. The
+//! writes, produced links and consumed-claim markers are then
 //! checked against every write law over the post-state and committed through
 //! [`CellHost::commit_v2`], fencing every read row and link set and holding
-//! the claim fences in the commit's own compare-and-swap.
+//! the claim fences in the commit's own compare-and-swap. An approved call's
+//! intent digest binds those claim fences with the reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,7 +32,8 @@ use norn_ir::v2::ty::CoreType;
 use norn_ir::{JsonValue, MarkingId, PropertyId, RefusalReason, RuntimeValue, TransitionId};
 
 use crate::cell_host::{
-    CellCommit, CellHost, CommitError, FactKey, FactMutation, FactState, FactWrite, JsonObject,
+    CellCommit, CellHost, CommitError, FactExpectation, FactKey, FactMutation, FactState,
+    FactWrite, JsonObject,
 };
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
 use crate::refusal::{Refusal, RefusalCategory};
@@ -41,6 +47,8 @@ use super::v2_claims::claim_delta_digest;
 use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, WriteLaw, check_v2_commit};
 use super::v2_labels::{HostSnapshot, clear};
 
+#[path = "v2_effects.rs"]
+pub(crate) mod effects;
 #[path = "v2_rules.rs"]
 mod rules;
 
@@ -51,7 +59,7 @@ mod bind;
 mod lineage;
 
 #[path = "v2_values.rs"]
-mod values;
+pub(crate) mod values;
 
 pub use bind::claim_key;
 use bind::{Gate, bind, claims, produced_links, state};
@@ -59,7 +67,7 @@ use rules::{
     ActionDecl, ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, evaluate_pure,
     liveness_path, summarize,
 };
-pub use rules::{V2Lifecycle, V2Policy, V2Transition};
+pub use rules::{V2Lifecycle, V2NoOverlap, V2Policy, V2Setting, V2Transition};
 use values::{core, decode, runtime};
 
 /// The extension slot a v2 declaration lives in.
@@ -106,20 +114,25 @@ pub(super) fn commit_v2_action<H>(
 where
     H: CellHost + ?Sized,
     H::Event: From<FactEvent>,
+    H::Command: From<JsonObject>,
+    H::Input: From<JsonObject>,
 {
-    let ext = call
+    let raw = call
         .action
         .extensions
         .as_ref()
         .and_then(|ext| ext.get(V2_EXTENSION))
         .ok_or_else(|| unwired("the action declares no v2 extension"))?;
-    let ext: ActionExt = decode(ext.clone()).map_err(|e| unwired(&e))?;
+    let ext: ActionExt = decode(raw.clone()).map_err(|e| unwired(&e))?;
+    let clauses: effects::Clauses = decode(raw.clone()).map_err(|e| unwired(&e))?;
     let policy = authorizer
         .v2_policy()
         .ok_or_else(|| unwired("the host supplies no v2 definitions"))?;
     let decl = &ext.action;
     let (ids, input) = split_input(call)?;
-    let inputs = inputs(decl, &input)?;
+    effects::Clauses::refuse_spoofed(&input)?;
+    let mut inputs = inputs(decl, &input)?;
+    clauses.bind_system(call, &decl.input_schema, &mut inputs)?;
     let log = LinkLog::default();
     let gate = Gate::new(call, authorizer, decl);
     let labels = LabelCatalog::new(&policy.markings);
@@ -156,6 +169,7 @@ where
             admit(&guard.rule, &env).map(|rule| (guard.refusal.as_str(), rule, payload))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let admitted_clauses = clauses.admit(&env)?;
     let trigger = [BindingMode::Consume, BindingMode::Pin, BindingMode::Produce]
         .into_iter()
         .find_map(|mode| bound.iter().position(|row| row.mode == mode))
@@ -198,7 +212,8 @@ where
         .iter()
         .filter(|row| row.mode != BindingMode::Pin || writers.contains_key(row.name.as_str()))
         .collect();
-    let link_writes = produced_links(&*host, policy, &bound)?;
+    let mut link_writes = produced_links(&*host, policy, &bound)?;
+    let today = effects::today(call.turn.now.as_millis())?;
     let view = View {
         host: &*host,
         policy,
@@ -214,6 +229,7 @@ where
         pending: BTreeMap::new(),
         links: &[],
         log: &log,
+        today,
     };
     let produced = View {
         host: &*host,
@@ -226,6 +242,7 @@ where
         pending: BTreeMap::new(),
         links: &link_writes,
         log: &log,
+        today,
     };
     let governing = produced.governing_paths(written.iter().copied())?;
     let mut snapshot = Snapshot::default();
@@ -233,7 +250,8 @@ where
         .iter()
         .chain(guards.iter().flat_map(|(_, rule, payload)| {
             std::iter::once(rule).chain(payload.iter().map(|(_, rule)| rule))
-        }));
+        }))
+        .chain(admitted_clauses.rules());
     view.snapshot(rules.flat_map(|rule| rule.reads.keys()), &mut snapshot)?;
     produced.snapshot(governing.iter(), &mut snapshot)?;
     for row in bound.iter().filter(|row| row.state.exists()) {
@@ -242,7 +260,7 @@ where
             (row.key.clone(), row.state.version),
         );
     }
-    let summaries = summarize(
+    let mut summaries = summarize(
         call,
         decl,
         &labels,
@@ -251,6 +269,7 @@ where
         &guards,
         (&governing, &snapshot, &delta, &bound),
     )?;
+    admitted_clauses.summarize_into(&mut summaries.main, &labels, &view, &written);
     let sinks = decl
         .writes
         .iter()
@@ -297,6 +316,7 @@ where
     if let Some(refusal) = contradicted {
         return Err(refusal);
     }
+    clauses.check_makers(&call.actor, &bound)?;
     let subject = format!(
         "{}/{}",
         trigger_row.key.object_type.as_str(),
@@ -326,8 +346,9 @@ where
     for row in written.iter().copied() {
         let mut after = row.state.values.clone().unwrap_or_default();
         after.extend(changed.remove(&row.name).unwrap_or_default());
-        events.extend(transitions(policy, call, row, &mut after)?);
-        gate.check(&row.name, &row.key, Some(&after))?;
+        let moved = transitions(policy, call, row, &mut after)?;
+        gate.check(&row.name, &row.key, Some(&authorized(row, &after, &moved)))?;
+        events.extend(moved);
         pending.insert(row.key.clone(), after.clone());
         fact_writes.push(FactWrite {
             key: row.key.clone(),
@@ -335,6 +356,22 @@ where
             mutation: FactMutation::Put { values: after },
         });
     }
+    let access = effects::TargetGate {
+        gate: &gate,
+        clearance: (policy, &labels, &clearance),
+    };
+    let staged = admitted_clauses.stage(call, (&view, &access), &bound, &inputs)?;
+    let replaced: BTreeSet<(&FactKey, &str)> = staged
+        .links
+        .iter()
+        .map(|explicit| (&explicit.key.source, explicit.key.link.as_str()))
+        .collect();
+    link_writes
+        .retain(|implicit| !replaced.contains(&(&implicit.key.source, implicit.key.link.as_str())));
+    link_writes.extend(staged.links);
+    let predicate_reads = clauses.check_constraints(&*host, policy, &bound, &pending)?;
+    let action_call = format!("{}/{}", call.action.action_id, call.idempotency_key);
+    super::append_command_events(&mut events, &staged.effects, &action_call);
     for claim in &delta.consume {
         let key = claim_key(claim);
         let expected = host.load(&key).map_err(super::host_failure)?.version;
@@ -373,6 +410,26 @@ where
     commit.writes = fact_writes;
     commit.links = link_writes;
     lineage::fence(&mut commit, &snapshot, &bound, &log);
+    let mut held: BTreeSet<FactKey> = commit
+        .writes
+        .iter()
+        .map(|write| write.key.clone())
+        .collect();
+    held.extend(commit.reads.iter().map(|read| read.key.clone()));
+    for read in staged.reads {
+        if held.insert(read.key.clone()) {
+            commit.reads.push(read);
+        }
+    }
+    commit.predicate_reads = predicate_reads;
+    let mut intent_reads = commit.reads.clone();
+    intent_reads.extend(admitted.fences.iter().map(|fence| FactExpectation {
+        key: FactKey::new(
+            fence.claim.object_type.as_str(),
+            fence.claim.object_id.clone(),
+        ),
+        expected: crate::FactVersion(fence.expected_version),
+    }));
     bind_approved_intent::<H::Error>(
         call,
         &PreparedCommit {
@@ -381,16 +438,25 @@ where
             record: &record_key,
             parameter_pins: &[],
             consumes: None,
-            reads: &commit.reads,
+            reads: &intent_reads,
             link_reads: &commit.link_reads,
             predicate_reads: &commit.predicate_reads,
             writes: &commit.writes,
             links: &commit.links,
-            effects: &[],
-            quantity: None,
+            effects: &staged.effects,
+            quantity: staged.quantity.as_ref().map(|(request, _)| request),
         },
         capture,
     )?;
+    commit.effects = staged
+        .effects
+        .into_iter()
+        .map(crate::decision_commit::widen_effect)
+        .collect();
+    let quantity = staged
+        .quantity
+        .as_ref()
+        .map(|(request, key)| (request, key.as_str(), crate::QuantityFenceMode::AutoResolve));
     let targets: Vec<FactKey> = decl
         .writes
         .iter()
@@ -399,7 +465,7 @@ where
         .collect();
     let proof = lineage::proof(catalog, &commit, &snapshot.0, &summaries.main, &targets);
     let target = trigger_row.key.clone();
-    match host.commit_v2(commit, &admitted, None, proof, None) {
+    match host.commit_v2(commit, &admitted, None, proof, quantity) {
         Ok(receipt) => {
             let target_version = receipt
                 .written
@@ -488,6 +554,30 @@ fn transitions<X>(
         });
     }
     Ok(events)
+}
+
+/// The values `row`'s post-state `after` is authorized on: as written for a
+/// produced row; for an existing row, which bind authorized on its
+/// pre-state, as written except each lifecycle property a declared
+/// transition in `moved` changed, which keeps its pre-state value.
+fn authorized(row: &Bound, after: &JsonObject, moved: &[FactEvent]) -> JsonObject {
+    let mut values = after.clone();
+    if !row.state.exists() {
+        return values;
+    }
+    for event in moved {
+        if let FactEvent::Transitioned {
+            key,
+            lifecycle,
+            from,
+            ..
+        } = event
+            && *key == row.key
+        {
+            values.insert(lifecycle.0.clone(), RuntimeValue::String(from.clone()));
+        }
+    }
+    values
 }
 
 fn declared_transition<'t>(

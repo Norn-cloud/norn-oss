@@ -39,29 +39,14 @@ fn host_refusal_preserves_status_category_and_conceals_opaque_detail()
         (429, C::Limit),
         (500, C::Internal),
     ] {
-        let r = Refusal::new(
-            StatusCode::from_u16(status)?,
-            "stable.code",
-            "summary",
-            "opaque",
-        )
-        .project_detail(false);
+        let code = StatusCode::from_u16(status)?;
+        let r = Refusal::new(code, "stable.code", "summary", "opaque").project_detail(false);
         assert_eq!((r.status, r.category), (status, category));
         let wire = serde_json::to_value(&r)?;
-        assert_eq!(
-            (
-                &wire["format"],
-                &wire["reason"],
-                &wire["retryable"],
-                &wire["explanation"]
-            ),
-            (
-                &serde_json::json!("norn/refusal@2"),
-                &serde_json::Value::Null,
-                &serde_json::json!(false),
-                &serde_json::json!(Refusal::UNPROVEN_DETAIL),
-            )
-        );
+        assert_eq!(wire["format"], "norn/refusal@2");
+        assert_eq!(wire["reason"], serde_json::Value::Null);
+        assert_eq!(wire["retryable"], serde_json::Value::Bool(false));
+        assert_eq!(wire["explanation"], Refusal::UNPROVEN_DETAIL);
     }
     let malformed = Refusal::invalid("syntax");
     assert_eq!(

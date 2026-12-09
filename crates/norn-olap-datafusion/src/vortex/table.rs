@@ -45,7 +45,7 @@ pub struct VortexWriteSummary {
 }
 
 impl VortexWriteSummary {
-    /// Build a [`ManifestFile`] pointing at `uri` with [`super::ColumnarFormat::Vortex`].
+    /// Build a [`ManifestFile`] pointing at `uri` with `ColumnarFormat::Vortex`.
     #[must_use]
     pub fn to_manifest_file(&self, uri: impl Into<String>) -> ManifestFile {
         ManifestFile::vortex(uri.into(), self.sha256.clone(), self.rows, self.bytes)

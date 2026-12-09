@@ -959,7 +959,6 @@
       "crates/norn-cell/tests/retained_definitions.rs": 1,
       "crates/norn-cell/tests/synchronous_action.rs": 2,
       "crates/norn-cell/tests/temporal_read_boundary.rs": 1,
-      "crates/norn-checker/build.rs": 1,
       "crates/norn-checker/src/action_set.rs": 4,
       "crates/norn-checker/src/definitions_diff.rs": 2,
       "crates/norn-checker/src/entity_model.rs": 2,

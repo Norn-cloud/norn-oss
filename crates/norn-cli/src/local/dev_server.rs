@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::io::{BufReader, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -92,6 +92,20 @@ pub(super) fn parse_loopback_bind(bind: &str) -> Result<SocketAddr, String> {
     Ok(addr)
 }
 
+/// The app pack `norn dev` installs: `--source` or `--artifacts`, else the app
+/// rooted at `dir` when it holds a `norn.json` manifest (bare `norn dev`).
+pub(super) fn dev_app_pack(pack: &DevPackArgs, dir: &Path) -> Option<PackInput> {
+    if let Some(source) = &pack.source {
+        return Some(PackInput::Source(source.clone()));
+    }
+    if let Some(artifacts) = &pack.artifacts {
+        return Some(PackInput::Artifacts(artifacts.clone()));
+    }
+    dir.join("norn.json")
+        .is_file()
+        .then(|| PackInput::Source(dir.to_path_buf()))
+}
+
 /// Execute `norn dev`: verify loopback bind, generate/load session token, boot
 /// the local cell, and serve HTTP/1.1.
 pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
@@ -103,14 +117,7 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
         Ok(auth) => auth,
         Err(err) => return CommandOutput::usage_or_io_error(&err),
     };
-    let app_pack = if let Some(source) = &args.pack.source {
-        Some(PackInput::Source(source.clone()))
-    } else {
-        args.pack
-            .artifacts
-            .as_ref()
-            .map(|artifacts| PackInput::Artifacts(artifacts.clone()))
-    };
+    let app_pack = dev_app_pack(&args.pack, Path::new("."));
     let effective_base = crate::authoring::base_packs::expand_foundation_base(
         args.foundation.foundation,
         &args.base,

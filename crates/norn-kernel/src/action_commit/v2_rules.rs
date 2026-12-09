@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_checker::ifc::v2::admission::{ActionFlows, ProgramFacts};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
-use norn_core::{Abs, CoreEnv, EvalExit, ValidatedInputs, Value, eval};
+use norn_core::{Abs, CoreEnv, Date, EvalExit, ValidatedInputs, Value, eval};
 use norn_ir::access::{AccessCondition, decode_policy_reveal_rules};
 use norn_ir::action::ActionLedgerEffect;
 use norn_ir::v2::claims::ActionContractV2;
@@ -19,7 +19,7 @@ use norn_ir::v2::label::{IfcSummary, ImplicitRead, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, JsonValue, MarkingId, MarkingIr, ObjectTypeName, PropertyId,
-    RuntimeValue, SliceDeclaration, SliceKey,
+    RuntimeValue, SettingValue, SliceDeclaration, SliceKey,
 };
 use serde::Deserialize;
 
@@ -42,8 +42,9 @@ pub(super) type LinkLog = RefCell<BTreeMap<(FactKey, String), Vec<LinkReadTarget
 
 /// What a v2 commit is checked against beyond its action root: the declared
 /// markings, every object's and property's markings, every link's target,
-/// every object type's write laws (laws, invariants and ledger laws) and the
-/// markings each access policy has a `norn.reveal` rule for.
+/// every object type's write laws (laws, invariants and ledger laws), its
+/// interval exclusions, and the markings each access policy has a
+/// `norn.reveal` rule for.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct V2Policy {
     pub markings: Vec<MarkingIr>,
@@ -53,6 +54,30 @@ pub struct V2Policy {
     pub links: BTreeMap<(ObjectTypeName, String), ObjectTypeName>,
     pub laws: BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>,
     pub lifecycles: BTreeMap<ObjectTypeName, Vec<V2Lifecycle>>,
+    /// Every admitted setting's effective-dated versions, by key.
+    pub settings: BTreeMap<String, Vec<V2Setting>>,
+    /// Every `noOverlap` law, by the object type it constrains.
+    pub no_overlap: BTreeMap<ObjectTypeName, Vec<V2NoOverlap>>,
+}
+
+/// `noOverlap`: no two rows of one partition hold overlapping half-open
+/// `[start, end)` intervals.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct V2NoOverlap {
+    pub id: String,
+    #[serde(default)]
+    pub partition_by: Vec<String>,
+    pub start: String,
+    pub end: String,
+}
+
+/// One admitted version of a setting, active on `[from, to)` UTC dates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct V2Setting {
+    pub from: Date,
+    pub to: Option<Date>,
+    pub value: SettingValue,
 }
 
 /// One lifecycle an object type declares over a property.
@@ -125,13 +150,16 @@ struct EntityExt {
     laws: Vec<RulePayloadV3>,
     #[serde(default)]
     ledgers: Vec<LedgerWire>,
+    #[serde(default, rename = "noOverlap")]
+    no_overlap: Vec<V2NoOverlap>,
     #[serde(default)]
     object: Option<ObjectExt>,
 }
 
 #[derive(Deserialize)]
 struct LedgerWire {
-    law: RulePayloadV3,
+    #[serde(default)]
+    law: Option<RulePayloadV3>,
 }
 
 #[derive(Deserialize)]
@@ -161,12 +189,21 @@ impl V2Policy {
     /// The policy of an admitted artifact set, from its entity artifacts.
     ///
     /// # Errors
-    /// An entity whose markings, object type or v2 extension does not decode.
+    /// An entity whose markings, object type or v2 extension does not decode,
+    /// or a norm the definitions do not ground.
     pub fn from_artifacts(artifacts: &[ArtifactEnvelope]) -> Result<Self, String> {
+        crate::normative::bind_norms(artifacts)?;
         let mut policy = Self::default();
         for artifact in artifacts {
             if artifact.kind() == ArtifactKind::Policy {
                 policy.reveal_rules(artifact)?;
+                continue;
+            }
+            if artifact.kind() == ArtifactKind::Setting {
+                let (key, version) = decode(artifact.payload.to_json_value())
+                    .and_then(super::effects::setting_version)
+                    .map_err(|e| format!("{}: {e}", artifact.artifact_id))?;
+                policy.settings.entry(key).or_default().push(version);
                 continue;
             }
             if artifact.kind() != ArtifactKind::Entity {
@@ -203,7 +240,14 @@ impl V2Policy {
                     decode(ext.clone()).map_err(|e| format!("{}: {e}", artifact.artifact_id))?;
                 let laws = policy.laws.entry(object.name.clone()).or_default();
                 laws.extend(ext.laws);
-                laws.extend(ext.ledgers.into_iter().map(|ledger| ledger.law));
+                laws.extend(ext.ledgers.into_iter().filter_map(|ledger| ledger.law));
+                if !ext.no_overlap.is_empty() {
+                    policy
+                        .no_overlap
+                        .entry(object.name.clone())
+                        .or_default()
+                        .extend(ext.no_overlap);
+                }
                 if let Some(declared) = ext.object {
                     laws.extend(declared.invariants);
                     policy
@@ -430,7 +474,8 @@ fn footprint(
             | Op::Div { .. }
             | Op::DateAddMonths { .. }
             | Op::Unwrap { .. }
-            | Op::Field { .. } => {}
+            | Op::Field { .. }
+            | Op::ReadSetting { .. } => {}
         }
     }
 }
@@ -443,6 +488,7 @@ pub(super) struct View<'a, H: ?Sized> {
     pub(super) pending: BTreeMap<FactKey, JsonObject>,
     pub(super) links: &'a [LinkWrite],
     pub(super) log: &'a LinkLog,
+    pub(super) today: Date,
 }
 
 pub(super) type Snapshot = (
@@ -635,7 +681,10 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             };
             reads.insert(path.clone(), value);
         }
+        let settings = super::effects::settings(self.policy, admitted, self.today)
+            .ok_or_else(|| rule_refusal(rule, "core.setting"))?;
         let validated = ValidatedInputs::new(admitted, params, reads)
+            .and_then(|validated| validated.with_settings(admitted, settings))
             .map_err(|_contract| rule_refusal(rule, "core.contract"))?;
         let report =
             eval(admitted, &validated).map_err(|_contract| rule_refusal(rule, "core.contract"))?;

@@ -264,6 +264,7 @@ fn runtime_step_schemas() -> Vec<Value> {
                 ("limit", json!({ "type": ["integer", "string"] })),
                 ("sort", json!({ "type": "string" })),
                 ("filter", json!({ "type": ["string", "object"] })),
+                ("after", json!({ "type": "string" })),
             ],
             &["op", "type"],
             &[

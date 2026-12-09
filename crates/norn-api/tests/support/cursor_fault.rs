@@ -81,37 +81,28 @@ impl SqlEngine for FaultEngine {
         }
         self.inner.execute(sql, params)
     }
-
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         self.inner.query(sql, params)
     }
-
     fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
         self.inner.execute_batch(sql)
     }
-
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         self.inner.transaction(f)
     }
-
     fn platform_table_globs(&self) -> &'static [&'static str] {
         self.inner.platform_table_globs()
     }
-
     norn_cell::forward_sql_read_isolation!(inner);
-
     fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
         self.inner.read_cache_revision()
     }
-
     fn external_data_version(&self) -> Result<Option<u64>, CellError> {
         self.inner.external_data_version()
     }
-
     fn admitted(&self) -> Result<(), CellError> {
         self.inner.admitted()
     }
-
     fn definition_writes<T>(
         &self,
         f: impl FnOnce() -> Result<T, CellError>,
@@ -140,8 +131,7 @@ pub(crate) fn faultable_host(
         fail_ledger_write: Arc::clone(&fail_ledger_write),
         one_shot_count: None,
     };
-    let mut store =
-        CellStore::from_engine(engine, model.clone()).map_err(|error| error.to_string())?;
+    let mut store = CellStore::from_engine(engine, model.clone()).map_err(|e| e.to_string())?;
     let scope = cell_scope();
     if let Some(input) = input {
         store

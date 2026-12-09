@@ -13,6 +13,9 @@
     reason = "each suite keeps the visibility it had as its own test binary"
 )]
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "support/action_cell.rs"]
+mod action_cell;
 #[path = "support/cell_fixture.rs"]
 mod cell_fixture;
 #[cfg(not(target_arch = "wasm32"))]
@@ -65,3 +68,6 @@ mod source_capture_atomicity;
 
 #[path = "transform_routes.rs"]
 mod transform_routes;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "v2_actions.rs"]
+mod v2_actions;

@@ -11,7 +11,7 @@
 //! does whether the action commits: the join of every program's `commit_pc`
 //! must be public. Every law governing a type the action consumes, produces
 //! or writes decides whether it commits, so its reads join that `commit_pc`
-//! and every write. A `Norn.declassify` is approved only for a marking the
+//! and every write, and a flow it taints names the law. A `Norn.declassify` is approved only for a marking the
 //! action's access policy lets some role reveal, and only on an audited
 //! action (ledgered, bound to that policy, tenant-scoped).
 
@@ -46,6 +46,17 @@ pub mod codes {
     pub const MATCH_OVERLAP: &str = "v2.match.overlap";
     /// A marked value flows to a sink its markings do not allow.
     pub const IFC_FLOW: &str = "v2.ifc.flow";
+    /// A modelled action admits a step the claim store would refuse on a
+    /// consumed object whose lifecycle still lets it act.
+    pub const MC_CLAIM_FAULT: &str = "v2.mc.claim_fault";
+    /// Modelled steps reach a state that violates a v2 invariant or law.
+    pub const MC_LAW_VIOLATION: &str = "v2.mc.law_violation";
+    /// Modelled steps leave a linear object live with no step that can ever
+    /// consume it.
+    pub const MC_STRANDED_LINEAR: &str = "v2.mc.stranded_linear";
+    /// Modelled steps leave an object in a non-terminal lifecycle state no
+    /// step can ever leave.
+    pub const MC_DEADLOCK: &str = "v2.mc.deadlock";
 }
 
 /// Markings a policy lets some role reveal, each with the roles that may.
@@ -54,9 +65,9 @@ type Grants = BTreeMap<String, BTreeSet<String>>;
 /// The fuel a v2 program may spend.
 const BUDGET: u64 = 1_000_000;
 /// The JSON pointer of the extension slot in a payload.
-const EXT: &str = "/extensions/norn.v2~11.0.0";
+pub(crate) const EXT: &str = "/extensions/norn.v2~11.0.0";
 /// The JSON pointer of the extension slot in an envelope.
-const SLOT: &str = "/payload/extensions/norn.v2~11.0.0";
+pub(crate) const SLOT: &str = "/payload/extensions/norn.v2~11.0.0";
 
 /// One v2 law and whether core admission admitted it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,8 +104,9 @@ pub fn v2_laws(artifacts: &[ArtifactEnvelope]) -> Vec<V2Law> {
     out
 }
 
-/// Admit every v2 program of `artifacts` and check each action program's
-/// information flow against the markings `base` and `artifacts` declare.
+/// Admit every v2 program of `artifacts`, check each action program's
+/// information flow against the markings `base` and `artifacts` declare, and
+/// model-check the v2 domain they declare together (`v2_mc`).
 #[must_use]
 pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
     let candidates = extensions(artifacts);
@@ -120,6 +132,15 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
             site.matches(&pointer, &payload.rule_id, &facts);
         }
     }
+    let declared: Vec<(&ArtifactEnvelope, Value)> = pool
+        .iter()
+        .map(|artifact| (*artifact, payload_json(artifact)))
+        .collect();
+    let named: BTreeSet<&str> = candidates
+        .iter()
+        .map(|(artifact, _)| artifact.artifact_id.as_str())
+        .collect();
+    out.extend(crate::v2_mc::check(&declared, &named));
     out
 }
 
@@ -196,8 +217,9 @@ impl World {
 
     /// The reads of every law governing a type `action` consumes, produces
     /// or writes: the commit refuses when one fails, so each bounds the
-    /// commit and every write.
-    fn governing(&self, action: &Value) -> Vec<ImplicitRead> {
+    /// commit and every write. Each law that reads a marked value is paired
+    /// with the label its reads carry, so a flow it taints can name it.
+    fn governing(&self, action: &Value) -> (Vec<ImplicitRead>, Vec<(String, LabelSet)>) {
         let bindings = array(at(action, "/contract/bindings"))
             .iter()
             .filter(|binding| at(binding, "/mode").as_str() != Some("pin"));
@@ -206,6 +228,7 @@ impl World {
             .filter_map(|entry| at(entry, "/objectType").as_str())
             .collect();
         let mut out = Vec::new();
+        let mut laws = Vec::new();
         for rule in written
             .into_iter()
             .filter_map(|object_type| self.governed.get(object_type))
@@ -215,19 +238,54 @@ impl World {
                 continue;
             };
             let slice = aliases(rule);
+            let mut read = LabelSet::default();
             each_op(&core, &mut |op| {
                 if let Op::Read { path } | Op::Exists { path } = op {
                     let label = self
                         .read(&slice, path)
                         .unwrap_or_else(|| self.every.clone());
+                    read = self.catalog.join(&read, &label);
                     out.push(ImplicitRead {
                         guard: ValueId::from_raw(0),
                         label: LabelExpr::Static { label },
                     });
                 }
             });
+            if !self.catalog.flows_to(&read, &LabelSet::default()) {
+                let id = at(rule, "/ruleId").as_str().unwrap_or_default();
+                laws.push((id.to_owned(), read));
+            }
         }
-        out
+        (out, laws)
+    }
+
+    /// [`describe`] of `expr`, naming each governing law whose marked reads
+    /// its static part carries.
+    fn blame(&self, expr: &LabelExpr, laws: &[(String, LabelSet)]) -> String {
+        fn statics(catalog: &LabelCatalog, expr: &LabelExpr, acc: LabelSet) -> LabelSet {
+            match expr {
+                LabelExpr::Static { label } => catalog.join(&acc, label),
+                LabelExpr::RowMarkings { .. } | LabelExpr::LinkMarkings { .. } => acc,
+                LabelExpr::Join { parts } => parts
+                    .iter()
+                    .fold(acc, |acc, part| statics(catalog, part, acc)),
+            }
+        }
+        let carried = statics(&self.catalog, expr, LabelSet::default());
+        let named: Vec<&str> = laws
+            .iter()
+            .filter(|(_, label)| self.catalog.flows_to(label, &carried))
+            .map(|(id, _)| id.as_str())
+            .collect();
+        if named.is_empty() {
+            describe(expr)
+        } else {
+            format!(
+                "{} read by governing Norn.law {}",
+                describe(expr),
+                named.join(", ")
+            )
+        }
     }
 
     fn action(&self, site: &mut Site<'_>, payload: &Value, action: &Value) {
@@ -247,7 +305,7 @@ impl World {
                 .collect(),
             budget: BUDGET,
         };
-        let governing = self.governing(action);
+        let (governing, laws) = self.governing(action);
         let mut deciders = Vec::new();
         for program in programs(action) {
             let Some((rule, facts)) = site.admit(&program.pointer, program.rule, &core_env) else {
@@ -317,12 +375,15 @@ impl World {
                     format!(
                         "{}: {} flows into {sink} without an approved, audited Norn.declassify",
                         rule.rule_id,
-                        describe(&source)
+                        self.blame(&source, &laws)
                     ),
                 );
             }
         }
-        site.commits(action_id, deciders);
+        if !deciders.is_empty() {
+            let decider = LabelExpr::Join { parts: deciders };
+            site.commits(action_id, &self.blame(&decider, &laws));
+        }
     }
 
     /// Whether the least label `expr` carries is public.
@@ -434,16 +495,12 @@ impl Site<'_> {
 
     /// Report an action whose commit or refusal depends on the marked values
     /// `deciders` name: the caller observes which way it went.
-    fn commits(&mut self, action_id: &str, deciders: Vec<LabelExpr>) {
-        if deciders.is_empty() {
-            return;
-        }
+    fn commits(&mut self, action_id: &str, decider: &str) {
         self.push(
             codes::IFC_FLOW,
             &format!("{SLOT}/action"),
             format!(
-                "{action_id}: whether it commits or refuses depends on {}, which the caller observes; make the operations on it total or Norn.declassify it first",
-                describe(&LabelExpr::Join { parts: deciders })
+                "{action_id}: whether it commits or refuses depends on {decider}, which the caller observes; make the operations on it total or Norn.declassify it first"
             ),
         );
     }
@@ -633,7 +690,7 @@ fn programs(action: &Value) -> Vec<Program<'_>> {
 }
 
 /// Every v2 invariant, law and ledger law of one extension, with its pointer.
-fn laws(ext: &Value) -> Vec<(String, Value)> {
+pub(crate) fn laws(ext: &Value) -> Vec<(String, Value)> {
     let mut out = Vec::new();
     for (index, rule) in array(at(ext, "/object/invariants")).iter().enumerate() {
         out.push((format!("{SLOT}/object/invariants/{index}"), rule.clone()));
@@ -652,7 +709,7 @@ fn laws(ext: &Value) -> Vec<(String, Value)> {
     out
 }
 
-fn decode(rule: &Value) -> Result<RulePayloadV3, String> {
+pub(crate) fn decode(rule: &Value) -> Result<RulePayloadV3, String> {
     serde_json::from_value(rule.clone())
         .map_err(|error| format!("v2 rule does not decode: {error}"))
 }
@@ -708,7 +765,7 @@ fn exact(value: Value) -> Value {
 static NULL: Value = Value::Null;
 
 /// `value` at JSON `pointer`, or `null`.
-fn at<'v>(value: &'v Value, pointer: &str) -> &'v Value {
+pub(crate) fn at<'v>(value: &'v Value, pointer: &str) -> &'v Value {
     value.pointer(pointer).unwrap_or(&NULL)
 }
 
@@ -717,7 +774,7 @@ fn member<'v>(value: &'v Value, name: &str) -> &'v Value {
     value.get(name).unwrap_or(&NULL)
 }
 
-fn array(value: &Value) -> &[Value] {
+pub(crate) fn array(value: &Value) -> &[Value] {
     value.as_array().map_or(&[][..], Vec::as_slice)
 }
 
@@ -729,7 +786,7 @@ fn strings(value: &Value) -> Vec<String> {
 }
 
 /// Visit every operation of `core`: its body, branches, fold steps and match arms.
-fn each_op<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Op)) {
+pub(crate) fn each_op<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Op)) {
     each_block_op(&core.body, visit);
     for table in core.tables.iter() {
         for arm in table.arms.iter() {
@@ -763,7 +820,8 @@ fn each_block_op<'a>(block: &'a Block, visit: &mut impl FnMut(&'a Op)) {
             | Op::Match { .. }
             | Op::Unwrap { .. }
             | Op::Field { .. }
-            | Op::Declassify { .. } => {}
+            | Op::Declassify { .. }
+            | Op::ReadSetting { .. } => {}
         }
     }
 }

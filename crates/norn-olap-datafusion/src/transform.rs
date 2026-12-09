@@ -3,13 +3,13 @@
 //! engine lowers it (`compute::olap_transform`), with the same subset and
 //! the same refusals.
 //!
-//! The plan is lowered first ([`lower`]): every node becomes a typed
+//! The plan is lowered first (`lower`): every node becomes a typed
 //! specification with its `DataFusion` expressions built from the admitted
 //! plan alone, so a plan outside the subset refuses
 //! `core.compute.unsupported_engine` before anything is read. Each input
 //! alias becomes one typed table of exactly the rows the reader may read,
 //! each link the plan joins along one edge table, and each node, in plan
-//! order, one bounded table materialized from its inputs ([`table`]): at
+//! order, one bounded table materialized from its inputs (`table`): at
 //! most one row past the bound is ever computed, and a node past it refuses
 //! the whole result as the exact engine does. Every row carries a pointer
 //! back to the rows it derives from, from which its lineage is resolved

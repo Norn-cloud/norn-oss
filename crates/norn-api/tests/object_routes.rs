@@ -16,24 +16,23 @@ use super::query_support::{TYPE, capture_quality, fixture, fixture_writes, put};
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
 use norn_api::host::DevHost;
 use norn_api::object_routes::{ObjectAccess, get_object, get_object_page};
+use norn_api::privacy::DisclosedObjectPage;
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
-use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, CommitBatch, MAIN_WORLD, Model, ObjectRecord, StoreOptions};
+use norn_cell::engine::{NativeEngine, SqlValue};
+use norn_cell::{CellError, CellStore, Model, ObjectRecord, StoreOptions};
 use norn_kernel::authz::AccessRequest as PdpRequest;
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering::SeqCst;
 
 const HIDDEN: &str = "SYN-MELT-15-0";
 const QUARANTINED: &str = "SYN-MELT-15-1";
-/// The only rows `few` may read.
-const FEW: [&str; 3] = ["SYN-MELT-00-0", "SYN-MELT-05-0", "SYN-MELT-10-0"];
 
 use crate::cell_fixture::demo_query as scope;
 use crate::cell_fixture::demo_scope as physical;
 
-/// `reader` reads every row; `partial` is denied Values on one row; `few`
-/// reads the collection and only the rows in [`FEW`].
+/// `reader` reads every row; `partial` is denied Values on one row.
 struct Policy;
 impl Authorizer for Policy {
     fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
@@ -44,21 +43,12 @@ impl Authorizer for Policy {
         let resource = request.access.resource().id.as_str();
         let deny = || Err(Refusal::invalid("private policy diagnostic"));
         let allowed = match actor {
-            "nopop" => !(request.capability == ReadCapability::Population && resource == HIDDEN),
-            "noq" => !(request.capability == ReadCapability::Values && resource == QUARANTINED),
-            "few" => resource == TYPE || FEW.contains(&resource),
             "reader" => true,
             "partial" => !(request.capability == ReadCapability::Values && resource == HIDDEN),
             _ => false,
         };
         if allowed { Ok(()) } else { deny() }
     }
-}
-
-/// The scrap-yield conversions with a recovery-bound law; one record arrives
-/// from a source that breaks it and is quarantined by a real finding.
-fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
-    host_with(0)
 }
 
 /// The conversions' model with the recovery-bound law, and its object type.
@@ -74,17 +64,16 @@ fn quality_model() -> (Model, norn_ir::ObjectTypeDef) {
     )
 }
 
-/// [`host`] with `hidden` extra conversions no fixture principal but `reader`
-/// and `partial` may read; their ids sort before every fixture row.
-fn host_with(hidden: usize) -> (DevHost<NativeEngine>, tempfile::TempDir) {
+/// The scrap-yield conversions with a recovery-bound law; one record arrives
+/// from a source that breaks it and is quarantined by a real finding.
+fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cell.sqlite");
     let (model, object) = quality_model();
     let artifact = crate::cell_fixture::conversion_entity(&object);
     let key = physical().key();
     {
-        let mut store =
-            CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).unwrap();
+        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
         crate::cell_fixture::install_fixture(
             &mut store,
             &model,
@@ -94,41 +83,20 @@ fn host_with(hidden: usize) -> (DevHost<NativeEngine>, tempfile::TempDir) {
             query_support::CLOCK,
         )
         .unwrap();
-        store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: key.clone(),
-                logical_time: query_support::CLOCK,
-                writes: fixture_writes()
-                    .into_iter()
-                    .chain((0..hidden).map(|index| {
-                        put(
-                            &format!("SYN-HIDDEN-{index:05}"),
-                            1_000,
-                            900,
-                            "2026-07-10T12:00:00Z",
-                            "gold",
-                        )
-                    }))
-                    .collect(),
-                ..CommitBatch::default()
-            })
-            .unwrap();
+        let rows = fixture_writes();
+        let batch = crate::cell_fixture::writes(key.clone(), query_support::CLOCK, rows);
+        store.commit(&batch).unwrap();
         let mut cell = norn_cell::SqliteCell::new(store, &key, |_| BTreeMap::new()).unwrap();
         capture_quality(&mut cell, 80_000, "bad-source");
     }
-    let store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).unwrap();
+    let store = CellStore::open(&path, model, StoreOptions::default()).unwrap();
     let host = DevHost::from_store(store, physical(), |command| command.payload.clone())
         .unwrap()
         .with_authorizer(Policy);
     (host, directory)
 }
 
-fn all_pages(
-    host: &DevHost<NativeEngine>,
-    actor: &str,
-    limit: usize,
-) -> Vec<norn_api::privacy::DisclosedObjectPage> {
+fn all_pages(host: &DevHost<NativeEngine>, actor: &str, limit: usize) -> Vec<DisclosedObjectPage> {
     let (mut pages, mut after) = (Vec::new(), None::<String>);
     loop {
         let page = get_object_page(
@@ -156,11 +124,7 @@ fn an_unreadable_row_is_absent_from_records_counts_and_cursors() {
         let pages = all_pages(&host, "partial", limit);
         for page in &pages {
             assert!(page.records.iter().all(|r| r.id != HIDDEN), "limit {limit}");
-            assert_ne!(
-                page.scanned_through.as_deref(),
-                Some(HIDDEN),
-                "limit {limit}"
-            );
+            assert_ne!(page.scanned_through.as_deref(), Some(HIDDEN), "{limit}");
             let wire = serde_json::to_string(page).unwrap();
             assert!(!wire.contains(HIDDEN), "limit {limit}: {wire}");
         }
@@ -230,13 +194,7 @@ impl ObjectAccess for SnapshotWrite {
         object_type: &str,
         row: Option<&ObjectRecord>,
     ) -> Result<PdpRequest, Refusal> {
-        if self.inside.is_none()
-            && row.is_some()
-            && self
-                .sections
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-                == 0
-        {
+        if self.inside.is_none() && row.is_some() && self.sections.fetch_add(1, SeqCst) == 0 {
             self.inject();
         }
         Mapping.access(scope, actor, capability, object_type, row)
@@ -306,13 +264,8 @@ fn writes_between_or_inside_snapshot_reads_refuse_the_page() {
         let (before, after) = writes.heads.lock().expect("heads").expect("write happened");
         assert_eq!(before == after, effect == WriteEffect::Intake);
         if effect == WriteEffect::Commit {
-            assert!(
-                page(&Mapping)
-                    .unwrap()
-                    .records
-                    .iter()
-                    .any(|r| r.id == "SYN-INSIDE")
-            );
+            let read = page(&Mapping).unwrap();
+            assert!(read.records.iter().any(|r| r.id == "SYN-INSIDE"));
         }
     }
 }
@@ -322,31 +275,20 @@ struct NoRevision(NativeEngine);
 impl norn_cell::engine::SqlEngine for NoRevision {
     fn definition_writes<T>(
         &self,
-        f: impl FnOnce() -> Result<T, norn_cell::CellError>,
-    ) -> Result<T, norn_cell::CellError> {
+        f: impl FnOnce() -> Result<T, CellError>,
+    ) -> Result<T, CellError> {
         self.0.definition_writes(f)
     }
-    fn execute(
-        &self,
-        sql: &str,
-        params: &[norn_cell::engine::SqlValue],
-    ) -> Result<(), norn_cell::CellError> {
+    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         self.0.execute(sql, params)
     }
-    fn query(
-        &self,
-        sql: &str,
-        params: &[norn_cell::engine::SqlValue],
-    ) -> Result<Vec<Vec<norn_cell::engine::SqlValue>>, norn_cell::CellError> {
+    fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         self.0.query(sql, params)
     }
-    fn execute_batch(&self, sql: &str) -> Result<(), norn_cell::CellError> {
+    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
         self.0.execute_batch(sql)
     }
-    fn transaction<T, X: From<norn_cell::CellError>>(
-        &self,
-        f: impl FnOnce() -> Result<T, X>,
-    ) -> Result<T, X> {
+    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         self.0.transaction(f)
     }
     norn_cell::forward_sql_read_isolation!(0);

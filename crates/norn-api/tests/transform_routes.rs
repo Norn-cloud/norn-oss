@@ -13,6 +13,8 @@
 use super::hosted_read::Mapping;
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
 use norn_api::host::DevHost;
+use norn_api::object_review::get_object_lineage_at;
+use norn_api::privacy::{DisclosedTransformLineage, REDACTED_TEXT};
 use norn_api::refusal::Refusal;
 use norn_api::transform_routes::{
     NornRefresh, TransformRowsParams, get_transform_plan, get_transform_row_lineage,
@@ -21,7 +23,7 @@ use norn_api::transform_routes::{
 use norn_cell::engine::NativeEngine;
 
 use super::governed::GovernedCommit as _;
-use norn_cell::{CellStore, CommitBatch, FactWriteRow, LinkChange};
+use norn_cell::{CellStore, CommitBatch, FactWriteRow, LinkChange, StoreOptions};
 use norn_ir::{Decimal, ObjectTypeDef, RuntimeValue as V};
 use norn_kernel::LogicalTime;
 use serde_json::{Value, json};
@@ -33,7 +35,7 @@ const STORED: &str = "shop.revenue_stored";
 const CLOCK: u64 = 1_792_972_800_000;
 const NOW: LogicalTime = LogicalTime::from_millis(CLOCK);
 
-use crate::cell_fixture::{demo_query as scope, demo_scope as physical};
+use crate::cell_fixture::{demo_query as scope, demo_scope as physical, writes};
 
 struct Policy;
 impl Authorizer for Policy {
@@ -49,11 +51,8 @@ impl Authorizer for Policy {
             "nocust" => resource != "shop.Customer",
             _ => false,
         };
-        if allowed {
-            Ok(())
-        } else {
-            Err(Refusal::invalid("private policy diagnostic"))
-        }
+        let deny = || Err(Refusal::invalid("private policy diagnostic"));
+        if allowed { Ok(()) } else { deny() }
     }
     /// `full` reads every row whatever its values; `rowwise` reads every
     /// row there is today, but under a rule decided row by row; `nosub` is
@@ -84,21 +83,13 @@ fn definitions() -> Vec<Value> {
     let pin = |id: &str| json!({"artifactId": id, "kind": "entity", "version": "0.1.0", "required": true});
     let view: Value = serde_json::from_str(r#"{"viewVersion":"0.1","viewId":"shop.revenue_by_region","extensions":{"norn.drill/1":"customer"},"inputs":[{"artifactId":"shop.Order","kind":"entity","version":"0.1.0","alias":"order"},{"artifactId":"shop.Customer","kind":"entity","version":"0.1.0","alias":"customer"}],"calc":{"kind":"relational","output":"by_region","nodes":{"order":{"op":"scan","input":"order"},"customer":{"op":"scan","input":"customer"},"joined":{"op":"join","left":"order","right":"customer","on":{"link":{"column":"id","link":"customer"}},"kind":"left","prefix":"c_"},"regional":{"op":"project","input":"joined","columns":[{"name":"id","expression":"input.id"},{"name":"region","expression":"input.c_region ?? \"unknown\""},{"name":"amount","expression":"input.amount"}]},"by_region":{"op":"aggregate","input":"regional","groupBy":[{"column":"region"}],"measures":[{"name":"revenue","fn":"sum","column":"amount"}]}}},"outputSchema":{},"maintenance":"recompute_on_read"}"#).expect("view");
     let ent = |ty| json!({"entityVersion": "2.0", "objectType": ty});
+    let rush_deps = json!([pin("shop.Order")]);
+    let view_deps = json!([pin("shop.Order"), pin("shop.Customer")]);
     let mut docs = vec![
         artifact("shop.Order", "entity", json!([]), ent(order)),
         artifact("shop.Customer", "entity", json!([]), ent(customer)),
-        artifact(
-            "shop.RushOrder",
-            "entity",
-            json!([pin("shop.Order")]),
-            ent(rush),
-        ),
-        artifact(
-            TRANSFORM,
-            "derived",
-            json!([pin("shop.Order"), pin("shop.Customer")]),
-            view,
-        ),
+        artifact("shop.RushOrder", "entity", rush_deps, ent(rush)),
+        artifact(TRANSFORM, "derived", view_deps, view),
     ];
     let mut stored = docs.last().expect("transform").clone();
     stored["artifactId"] = json!(STORED);
@@ -108,6 +99,19 @@ fn definitions() -> Vec<Value> {
     stored["payload"]["refresh"] = json!({"policy": "manual"});
     docs.push(stored);
     docs
+}
+
+fn amount(text: &str) -> V {
+    V::from(Decimal::parse(text).unwrap())
+}
+
+fn model() -> norn_cell::Model {
+    let objects = types().map(|v| serde_json::from_value::<ObjectTypeDef>(v).unwrap());
+    norn_cell::Model::from_definitions(&objects, &[]).unwrap()
+}
+
+fn assert_refused(refused: &Refusal, status: u16, code: &str) {
+    assert_eq!((refused.status, refused.code.as_str()), (status, code));
 }
 
 fn put(object_type: &str, key: &str, values: &[(&str, V)]) -> FactWriteRow {
@@ -139,14 +143,9 @@ fn transform_host(
 ) -> (DevHost<NativeEngine>, tempfile::TempDir) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cell.sqlite");
-    let objects: Vec<ObjectTypeDef> = types()
-        .into_iter()
-        .map(|value| serde_json::from_value(value).unwrap())
-        .collect();
-    let model = norn_cell::Model::from_definitions(&objects, &[]).unwrap();
+    let model = model();
     {
-        let mut store =
-            CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).unwrap();
+        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
         crate::cell_fixture::install_fixture(
             &mut store,
             &model,
@@ -158,7 +157,7 @@ fn transform_host(
         .unwrap();
         store.commit(batch).unwrap();
     }
-    let store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).unwrap();
+    let store = CellStore::open(&path, model, StoreOptions::default()).unwrap();
     let host = DevHost::from_store(store, physical(), |command| command.payload.clone())
         .unwrap()
         .with_authorizer(Policy);
@@ -166,7 +165,6 @@ fn transform_host(
 }
 
 fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
-    let amount = |text: &str| V::from(Decimal::parse(text).unwrap());
     transform_host(
         &definitions(),
         "synthetic-transform-v1",
@@ -199,32 +197,24 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
 fn lineage_at_a_recreated_sibling_is_the_uniform_404() {
     let (host, directory) = host();
     drop(host);
-    let objects: Vec<ObjectTypeDef> = types()
-        .into_iter()
-        .map(|value| serde_json::from_value(value).unwrap())
-        .collect();
-    let model = norn_cell::Model::from_definitions(&objects, &[]).unwrap();
     let path = directory.path().join("cell.sqlite");
-    let mut store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).unwrap();
-    let amount = V::from(Decimal::parse("5.00").unwrap());
+    let mut store = CellStore::open(&path, model(), StoreOptions::default()).unwrap();
+    let five = amount("5.00");
     let rows = [
-        put("shop.RushOrder", "o9", &[("amount", amount.clone())]),
+        put("shop.RushOrder", "o9", &[("amount", five.clone())]),
         FactWriteRow::Delete {
             object_type: "shop.RushOrder".into(),
             key: "o9".into(),
         },
     ];
     let mut commit = |tick: u64, row: FactWriteRow| {
-        store.commit(&crate::cell_fixture::writes(
-            physical().key(),
-            CLOCK.saturating_add(tick),
-            vec![row],
-        ))
+        let at = CLOCK.saturating_add(tick);
+        store.commit(&writes(physical().key(), at, vec![row]))
     };
     for (tick, row) in (1_u64..).zip(rows) {
         commit(tick, row).unwrap();
     }
-    let reused = commit(3, put("shop.Order", "o9", &[("amount", amount)]))
+    let reused = commit(3, put("shop.Order", "o9", &[("amount", five)]))
         .expect_err("an identity is never reused as another type");
     assert!(
         format!("{reused:?}").contains("IdentityReuse"),
@@ -233,25 +223,12 @@ fn lineage_at_a_recreated_sibling_is_the_uniform_404() {
     let host = DevHost::from_store(store, physical(), |command| command.payload.clone())
         .unwrap()
         .with_authorizer(Policy);
-    let absent = norn_api::object_review::get_object_lineage_at(
-        &host,
-        &scope(),
-        Some("full"),
-        ("shop.Order", "o404", 1),
-        &Mapping,
-    )
-    .expect_err("absent");
+    let lineage = |key| get_object_lineage_at(&host, &scope(), Some("full"), key, &Mapping);
+    let absent = lineage(("shop.Order", "o404", 1)).expect_err("absent");
     assert_eq!(absent.status, 404, "{absent:?}");
     for object_type in ["shop.RushOrder", "shop.Order"] {
         for version in [1, 2, 3] {
-            let refusal = norn_api::object_review::get_object_lineage_at(
-                &host,
-                &scope(),
-                Some("full"),
-                (object_type, "o9", version),
-                &Mapping,
-            )
-            .expect_err("no mapping lineage");
+            let refusal = lineage((object_type, "o9", version)).expect_err("no mapping lineage");
             assert_eq!(
                 serde_json::to_string(&refusal).unwrap(),
                 serde_json::to_string(&absent).unwrap(),
@@ -268,10 +245,7 @@ fn params(limit: Option<&str>, after: Option<&str>) -> TransformRowsParams {
     }
 }
 
-fn full_lineage(
-    host: &DevHost<NativeEngine>,
-    row: &str,
-) -> norn_api::privacy::DisclosedTransformLineage {
+fn full_lineage(host: &DevHost<NativeEngine>, row: &str) -> DisclosedTransformLineage {
     get_transform_row_lineage(host, &scope(), Some("full"), TRANSFORM, row, &Mapping, NOW)
         .expect("lineage")
 }
@@ -299,10 +273,7 @@ fn rows_page_with_lineage_under_the_installed_plan() {
         regions,
         [&V::from("north"), &V::from("south"), &V::from("unknown")]
     );
-    assert_eq!(
-        page.rows[0].values["revenue"],
-        V::from(Decimal::parse("12.5").unwrap())
-    );
+    assert_eq!(page.rows[0].values["revenue"], amount("12.5"));
     assert_eq!(page.rows[0].member_count, 3);
     let revenue = page
         .columns
@@ -372,10 +343,7 @@ fn sql_compiles_against_the_installed_definitions_and_never_runs() {
     assert!(admitted.admitted, "{:?}", admitted.diagnostics);
     let plan = admitted.plan.expect("plan");
     assert!(plan.nodes.iter().any(|node| node.op == "join"));
-    assert_eq!(
-        plan.nodes.last().map(|node| node.op.as_str()),
-        Some("aggregate")
-    );
+    assert_eq!(plan.nodes.last().map(|n| n.op.as_str()), Some("aggregate"));
     let refused = compile("SELECT o.amount AS amount FROM \"shop.Order\" o ORDER BY o.amount");
     assert!(!refused.admitted);
     assert_eq!(
@@ -388,19 +356,9 @@ fn sql_compiles_against_the_installed_definitions_and_never_runs() {
 #[test]
 fn transform_capability_matrix_covers_read_and_refresh() {
     let (host, _directory) = host();
-    let rows = |actor, transform| {
-        get_transform_rows(
-            &host,
-            &scope(),
-            actor,
-            transform,
-            &params(None, None),
-            &Mapping,
-            NOW,
-        )
-    };
-    let refresh =
-        |actor, transform| refresh_transform(&host, &scope(), actor, transform, &Mapping, NOW);
+    let p = params(None, None);
+    let rows = |actor, id| get_transform_rows(&host, &scope(), actor, id, &p, &Mapping, NOW);
+    let refresh = |actor, id| refresh_transform(&host, &scope(), actor, id, &Mapping, NOW);
     let denied = rows(None, TRANSFORM).expect_err("anonymous");
     assert_eq!(denied.status, 403);
     let denial = serde_json::to_vec(&denied).unwrap();
@@ -419,17 +377,10 @@ fn transform_capability_matrix_covers_read_and_refresh() {
         "a grant on a sibling view still serves"
     );
     let missing = rows(Some("full"), "shop.absent").expect_err("undeclared");
-    assert_eq!(
-        (missing.status, missing.code.as_str()),
-        (404, "transform.not_found")
-    );
+    assert_refused(&missing, 404, "transform.not_found");
 
-    assert_eq!(
-        rows(Some("full"), STORED)
-            .expect("live before refresh")
-            .materialization,
-        None
-    );
+    let before = rows(Some("full"), STORED).expect("live before refresh");
+    assert_eq!(before.materialization, None);
     let refused = refresh(Some("pop"), STORED).expect_err("population only");
     assert_eq!(serde_json::to_vec(&refused).unwrap(), denial);
     let state = refresh(Some("full"), STORED).expect("refreshed");
@@ -438,10 +389,8 @@ fn transform_capability_matrix_covers_read_and_refresh() {
     let page = rows(Some("full"), STORED).expect("stored rows");
     assert_eq!(page.materialization.as_ref(), Some(&state));
     assert_eq!(page.commits, state.frontier);
-    assert_eq!(
-        page.rows,
-        rows(Some("full"), TRANSFORM).expect("live rows").rows
-    );
+    let live = rows(Some("full"), TRANSFORM).expect("live rows");
+    assert_eq!(page.rows, live.rows);
 
     for actor in ["pop", "rowwise", "nosub"] {
         let refused = refresh(Some(actor), STORED).expect_err("lacks whole input authority");
@@ -458,32 +407,21 @@ fn transform_capability_matrix_covers_read_and_refresh() {
             assert_eq!(live.withheld, BTreeMap::from([("customer".to_owned(), 1)]));
             let regions: Vec<&V> = live.rows.iter().map(|row| &row.values["region"]).collect();
             assert_eq!(regions, [&V::from("south"), &V::from("unknown")]);
-            assert_eq!(
-                live.rows[1].values["revenue"],
-                V::from(Decimal::parse("13.5").unwrap())
-            );
+            assert_eq!(live.rows[1].values["revenue"], amount("13.5"));
         }
     }
 
-    for (transform, expected) in [
-        (
-            STORED,
-            Some(NornRefresh {
-                policy: "manual".into(),
-                max_age_ms: None,
-            }),
-        ),
-        (TRANSFORM, None),
-    ] {
+    let manual = NornRefresh {
+        policy: "manual".into(),
+        max_age_ms: None,
+    };
+    for (transform, expected) in [(STORED, Some(manual)), (TRANSFORM, None)] {
         let plan =
             get_transform_plan(&host, &scope(), Some("full"), transform, &Mapping).expect("plan");
         assert_eq!(plan.refresh, expected);
     }
     let refused = refresh(Some("full"), TRANSFORM).expect_err("live-only transform");
-    assert_eq!(
-        (refused.status, refused.code.as_str()),
-        (400, "request.invalid")
-    );
+    assert_refused(&refused, 400, "request.invalid");
 }
 
 fn dynamic_marking_definitions(filtered_id: &str) -> Vec<Value> {
@@ -529,11 +467,7 @@ fn host_with_dynamic_region_marking(
     let batch = CommitBatch {
         writes: vec![
             put("shop.Customer", "c-north", &[("region", V::from("north"))]),
-            put(
-                "shop.Order",
-                "o1",
-                &[("amount", V::from(Decimal::parse("10.00").unwrap()))],
-            ),
+            put("shop.Order", "o1", &[("amount", amount("10.00"))]),
         ],
         links: vec![link("o1", "c-north")],
         events: vec![
@@ -559,45 +493,21 @@ fn dynamic_row_markings_are_projected_in_transform_rows_and_refuse_filters() {
     let secret = [9_u8; 32];
     let (host, _directory) = host_with_dynamic_region_marking(FILTERED, &secret);
 
-    let page = get_transform_rows(
-        &host,
-        &scope(),
-        Some("full"),
-        TRANSFORM,
-        &params(None, None),
-        &Mapping,
-        NOW,
-    )
-    .expect("projected rows");
-    assert_eq!(
-        page.rows[0].values["region"],
-        V::from(norn_api::privacy::REDACTED_TEXT)
-    );
+    let p = params(None, None);
+    let page = get_transform_rows(&host, &scope(), Some("full"), TRANSFORM, &p, &Mapping, NOW)
+        .expect("projected rows");
+    assert_eq!(page.rows[0].values["region"], V::from(REDACTED_TEXT));
     assert!(
         page.columns
             .iter()
             .any(|c| c.name == "region" && c.markings.contains(&"pii.region".to_owned()))
     );
     let lineage = full_lineage(&host, &page.rows[0].row_id);
-    assert_eq!(
-        lineage.values["region"],
-        V::from(norn_api::privacy::REDACTED_TEXT)
-    );
+    assert_eq!(lineage.values["region"], V::from(REDACTED_TEXT));
 
-    let refused = get_transform_rows(
-        &host,
-        &scope(),
-        Some("full"),
-        FILTERED,
-        &params(None, None),
-        &Mapping,
-        NOW,
-    )
-    .expect_err("dynamic filter on marked column must refuse");
-    assert_eq!(
-        (refused.status, refused.code.as_str()),
-        (422, "privacy.marked_column")
-    );
+    let refused = get_transform_rows(&host, &scope(), Some("full"), FILTERED, &p, &Mapping, NOW)
+        .expect_err("dynamic filter on marked column must refuse");
+    assert_refused(&refused, 422, "privacy.marked_column");
     assert!(
         refused
             .diagnostics
@@ -620,15 +530,12 @@ fn remove_north_customer(writer: &mut CellStore<NativeEngine>) {
             ..crate::cell_fixture::main_batch(physical().key(), CLOCK + 900)
         })
         .unwrap();
+    let gone = FactWriteRow::Delete {
+        object_type: "shop.Customer".into(),
+        key: "c-north".into(),
+    };
     writer
-        .commit(&crate::cell_fixture::writes(
-            physical().key(),
-            CLOCK + 1_000,
-            vec![FactWriteRow::Delete {
-                object_type: "shop.Customer".into(),
-                key: "c-north".into(),
-            }],
-        ))
+        .commit(&writes(physical().key(), CLOCK + 1_000, vec![gone]))
         .unwrap();
 }
 
@@ -642,26 +549,13 @@ fn stale_materialization_fixture(
     const FILTERED: &str = "shop.filtered_by_region";
     let secret = [9_u8; 32];
     let (host, directory) = host_with_dynamic_region_marking(FILTERED, &secret);
-    let objects: Vec<ObjectTypeDef> = types()
-        .into_iter()
-        .map(|value| serde_json::from_value(value).unwrap())
-        .collect();
-    let model = norn_cell::Model::from_definitions(&objects, &[]).unwrap();
-    let mut writer = CellStore::open(
-        &directory.path().join("cell.sqlite"),
-        model,
-        norn_cell::StoreOptions::default(),
-    )
-    .unwrap();
+    let path = directory.path().join("cell.sqlite");
+    let mut writer = CellStore::open(&path, model(), StoreOptions::default()).unwrap();
     writer
         .commit(&CommitBatch {
             writes: vec![
                 put("shop.Customer", "c-south", &[("region", V::from("south"))]),
-                put(
-                    "shop.Order",
-                    "o2",
-                    &[("amount", V::from(Decimal::parse("20.00").unwrap()))],
-                ),
+                put("shop.Order", "o2", &[("amount", amount("20.00"))]),
             ],
             links: vec![link("o2", "c-south")],
             events: events
@@ -720,10 +614,7 @@ fn materialization_lifecycle_reauthorizes_history_and_fences_old_cursors() {
             .expect("refresh after delete");
         let denied = read("full", Some("1"), Some(cursor))
             .expect_err("stale cursor must move after refresh");
-        assert_eq!(
-            (denied.status, denied.code.as_str()),
-            (409, "transform.snapshot_moved")
-        );
+        assert_refused(&denied, 409, "transform.snapshot_moved");
         writer
             .commit(&CommitBatch {
                 events: vec![V::from_json(json!({"type": "note.recorded"})).unwrap()],
@@ -732,13 +623,7 @@ fn materialization_lifecycle_reauthorizes_history_and_fences_old_cursors() {
             .unwrap();
         let exact = read("full", None, None).expect("exact materialization after unrelated commit");
         assert!(exact.materialization.as_ref().is_some_and(|m| !m.stale));
-        assert!(
-            exact
-                .rows
-                .iter()
-                .all(|row| row.values.contains_key("region")),
-            "{:?}",
-            exact.rows
-        );
+        let all = exact.rows.iter().all(|r| r.values.contains_key("region"));
+        assert!(all, "{:?}", exact.rows);
     }
 }

@@ -23,6 +23,10 @@
 //! values that fix target identity, existence and created cardinality. Each
 //! write joins its value's label with `write_set_pc`, so a secret that only
 //! feeds a total derive taints that field and nothing else.
+//!
+//! A setting read is public, reviewed configuration: its value carries only
+//! the label of the date it is read at, and a non-optional read that may find
+//! no active version is a trap site, so that date's label joins `commit_pc`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -339,7 +343,12 @@ impl Walk<'_> {
 
     fn bind(&mut self, id: ValueId, op: &Op, pc: &Sym) {
         let (mut labels, deps) = match op {
-            Op::Const { .. } | Op::Param { .. } => (Labels::default(), Vec::new()),
+            Op::Const { .. } | Op::Param { .. } | Op::ReadSetting { as_of: None, .. } => {
+                (Labels::default(), Vec::new())
+            }
+            Op::ReadSetting {
+                as_of: Some(value), ..
+            } => (self.labels(*value), vec![*value]),
             Op::Read { path } | Op::Exists { path } => {
                 let read = Sym::read(path);
                 let labels = Labels {

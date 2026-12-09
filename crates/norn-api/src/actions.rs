@@ -721,7 +721,7 @@ fn through_gate<E: SqlEngine>(
         &*cell,
         catalog,
         kernel_call,
-        &KernelAuthorizer(host.authorizer.as_ref(), v2),
+        &KernelAuthorizer(host.authorizer.as_ref(), host.scope(), v2),
     );
     match prepared {
         Ok(Prepared::Replayed(replayed)) => Ok(Gated::Replayed(replayed)),

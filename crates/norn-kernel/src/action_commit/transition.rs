@@ -93,17 +93,12 @@ where
         format!("{}/{}", action.action_id, call.idempotency_key),
     );
     let rule = crate::synchronous_rule::resolve::<H::Error>(catalog, call)?;
-    let contract = authorizer.v2_contract(call);
-    let mut record = super::v2_live::bind_record(
-        ActionCallRecord::for_transition(call, &preparation, &target, transition),
-        contract.as_ref(),
-    )?;
+    let mut record = ActionCallRecord::for_transition(call, &preparation, &target, transition);
     record.attribution.rule_binding = rule.map(|rule| rule.binding(call)).transpose()?;
     let recorded = host.load(&record_key).map_err(host_failure)?;
     if let Some(outcome) = replay(&recorded, &record, &call.idempotency_key)? {
         return Ok(outcome);
     }
-    super::v2_live::clear_before_evaluation(&*host, contract.as_ref())?;
     let mut slice = load_action_slice(
         &ActionSliceContext {
             host,

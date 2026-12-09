@@ -451,7 +451,7 @@ mod tests {
                 Err(ActionDenial::Invisible)
             }
         }
-        fn supports_reference_lineage(&self) -> bool {
+        fn supports_action_reference_lineage(&self, _: &norn_ir::ActionRoot) -> bool {
             true
         }
         fn reveals_marking(&self, actor: &str, marking_id: &str) -> bool {

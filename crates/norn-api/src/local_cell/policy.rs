@@ -884,11 +884,13 @@ pub(super) fn eval_resource_principal_attr(
     let value = if attr == "id" {
         id_val = AttrValue::String(actor.user_id.clone());
         &id_val
+    } else if let Some(explicit) = actor.attributes.get(attr) {
+        explicit
+    } else if attr == "subject_id" {
+        id_val = AttrValue::String(actor.user_id.clone());
+        &id_val
     } else {
-        actor
-            .attributes
-            .get(attr)
-            .ok_or("principalAttribute is missing on actor")?
+        return Err("principalAttribute is missing on actor");
     };
     let target_values = match stage {
         EvalStage::PreStorage { .. } | EvalStage::ReadCollection { .. } => {

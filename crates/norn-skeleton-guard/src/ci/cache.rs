@@ -31,7 +31,7 @@ use crate::test_loc::count_rust_test_loc;
 use crate::{RAW_JSON_BYTES_OWNER, ScanError, Violation};
 
 /// Current on-disk schema version for [`FileScanSummary`].
-pub const CACHE_SCHEMA_VERSION: u32 = 6;
+pub const CACHE_SCHEMA_VERSION: u32 = 7;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 

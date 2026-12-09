@@ -205,7 +205,8 @@ pub struct Write {
     pub update: Update,
 }
 
-/// The binding slots an action consumes, produces, pins and releases.
+/// The binding slots an action consumes, produces, pins and releases; only
+/// a produced slot may name an object of an unrestricted type.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClaimFrame {
     pub consume: BTreeSet<String>,
@@ -225,15 +226,26 @@ impl ClaimFrame {
 }
 
 /// A ground action: slots bound to concrete objects, an optional lifecycle
-/// transition, an optional guard, simultaneous writes and a claim frame.
+/// transition, an optional guard, refusal conditions, simultaneous writes
+/// and a claim frame.
+///
+/// A `store_gated` action is answered by the claim store the way a v2
+/// commit is: it is disabled while an object it produces exists, an object
+/// it binds otherwise is missing, or such an object is consumed and its type
+/// has no lifecycle. A consumed object whose type has a lifecycle keeps its
+/// discipline in that lifecycle, so a step the lifecycle, guard and refusals
+/// still admit on it is a claim fault.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActionModel {
     pub name: String,
     pub bindings: BTreeMap<String, ClaimRef>,
     pub transition: Option<(String, TransitionId)>,
     pub guard: Option<McProgram>,
+    /// Boolean programs that each disable the step while they hold.
+    pub refusals: Vec<McProgram>,
     pub writes: Vec<Write>,
     pub claims: ClaimFrame,
+    pub store_gated: bool,
 }
 
 /// The frame an action is derived to touch, over its binding slots.
@@ -253,6 +265,13 @@ pub enum LawSpec {
         aliases: BTreeMap<String, ClaimRef>,
         program: Box<McProgram>,
     },
+    /// A boolean program over `aliases`, which must hold while every
+    /// aliased object exists.
+    WhilePresent {
+        name: String,
+        aliases: BTreeMap<String, ClaimRef>,
+        program: Box<McProgram>,
+    },
     /// The integer fields named sum to `total`; an absent object adds zero.
     Conservation {
         name: String,
@@ -266,7 +285,9 @@ impl LawSpec {
     #[must_use]
     pub fn name(&self) -> &str {
         match self {
-            Self::Invariant { name, .. } | Self::Conservation { name, .. } => name,
+            Self::Invariant { name, .. }
+            | Self::WhilePresent { name, .. }
+            | Self::Conservation { name, .. } => name,
         }
     }
 }
@@ -362,8 +383,8 @@ impl McModel {
             frame.read_frame.insert(path.clone());
             frame.write_frame.insert(path);
         }
-        if let Some(guard) = &action.guard {
-            frame.read_frame.extend(guard.reads.iter().cloned());
+        for program in action.guard.iter().chain(&action.refusals) {
+            frame.read_frame.extend(program.reads.iter().cloned());
         }
         for write in &action.writes {
             frame.write_frame.insert(write.target.clone());
@@ -426,7 +447,9 @@ impl McModel {
         let mut roles = BTreeSet::new();
         for slot in action.claims.slots() {
             let object = binding(action, slot)?;
-            if self.type_of(object)?.consumption.is_unrestricted() || !roles.insert(object) {
+            let unclaimed = self.type_of(object)?.consumption.is_unrestricted()
+                && !holds(&action.claims.produce, slot);
+            if unclaimed || !roles.insert(object) {
                 return Err(McError::Invalid(format!(
                     "claim slot {slot} of {}",
                     action.name

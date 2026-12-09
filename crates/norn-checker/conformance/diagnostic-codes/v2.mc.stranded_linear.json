@@ -1,0 +1,7 @@
+{
+  "code": "v2.mc.stranded_linear",
+  "message": "{type}: linear {object} can be left live with no step that can ever consume it: {trace}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

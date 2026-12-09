@@ -27,10 +27,16 @@ mod core_ty;
 mod core_zen;
 mod defs;
 mod dx;
+mod dx_abac;
 mod dx_action;
+mod dx_effects;
+mod dx_object;
 mod dx_policy;
+mod dx_rows;
 mod envelope;
+mod envelope_ext;
 mod expr;
+mod graph;
 mod guard;
 mod lambda;
 mod model;
@@ -53,10 +59,12 @@ use crate::{AuthoringError, AuthoringProgram, BoundedVfs, Profile, ProfileDiagno
 pub use self::client::render_client;
 pub use self::envelope::{EXTENSION_KEY, envelopes};
 pub use self::model::{
-    AccessDecl, ActionDecl, CompiledV2Rule, DomainDecl, GuardDecl, LedgerDecl, LifecycleDecl,
-    LinkDecl, ObjectDecl, PropertyDecl, RefusalDecl, SettingDecl, WriteDecl,
+    AbacDecl, AbacRuleDecl, AccessDecl, ActionDecl, CommandDecl, CompiledV2Rule, DomainDecl,
+    GuardDecl, LedgerDecl, LifecycleDecl, LinkDecl, LinkWriteDecl, MakerCheckerDecl,
+    NamingSeriesDecl, NoOverlapDecl, ObjectDecl, OwnedRowsDecl, OwnedRowsWriteDecl, PropertyDecl,
+    ReceiptDecl, RefusalDecl, SettingDecl, TimerDecl, TransferDecl, WriteDecl,
 };
-use self::syntax::{Builder, Scope};
+use self::syntax::{Builder, Exports, Scope};
 
 /// The module specifier every v2 authoring import names.
 pub const SDK_MODULE: &str = "@norn/authoring/v2";
@@ -103,6 +111,8 @@ pub enum DefinitionKind {
     Ledger,
     /// `Norn.access`: a role, marking and reveal access policy.
     Access,
+    /// `Norn.noOverlap`: an interval exclusion law.
+    NoOverlap,
 }
 
 /// The canonical payload one definition lowers to.
@@ -127,6 +137,8 @@ pub enum Payload {
     Ledger(Box<LedgerDecl>),
     /// An access policy (`Norn.access`).
     Access(AccessDecl),
+    /// An interval exclusion law (`Norn.noOverlap`).
+    NoOverlap(NoOverlapDecl),
 }
 
 /// One lowered top-level v2 definition.
@@ -152,6 +164,10 @@ pub struct Output {
     /// The structured core program of every lambda-derived rule, by rule id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub core_programs: BTreeMap<String, CoreProgram>,
+    /// The file of a module graph that declared each definition, by id;
+    /// empty for a single-file module.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub modules: BTreeMap<String, String>,
 }
 
 impl Output {
@@ -170,7 +186,8 @@ impl Output {
                 | Payload::Domain(_)
                 | Payload::Refusal(_)
                 | Payload::Setting(_)
-                | Payload::Access(_) => {}
+                | Payload::Access(_)
+                | Payload::NoOverlap(_) => {}
             }
         }
         rules
@@ -223,7 +240,7 @@ pub fn compile_program(
     options: &Options,
 ) -> Result<Outcome, AuthoringError> {
     let source = program.source_file(file)?;
-    Ok(compile_source_file(source, options))
+    Ok(compile_sources(&[source], None, options))
 }
 
 /// Builds a one-file program over `text` at virtual path `file` and compiles it.
@@ -243,79 +260,244 @@ pub fn compile_source(
     compile_program(&program, &path, options)
 }
 
-fn compile_source_file(source: P<SourceFile>, options: &Options) -> Outcome {
+/// Compiles the v2 files `files` (`(virtual path, text)`) as one module
+/// graph: each file imports the `const` bindings of others by relative
+/// specifier, files lower in dependency order against one shared registry,
+/// and [`Output::modules`] records the file that declared each definition.
+///
+/// # Errors
+///
+/// Returns [`AuthoringError`] if a path is invalid, the sources exceed the
+/// virtual filesystem quota, or the embedded profile fails to load.
+pub fn compile_module_graph(
+    files: &[(&str, &str)],
+    options: &Options,
+) -> Result<Outcome, AuthoringError> {
+    let mut vfs = BoundedVfs::default();
+    let mut paths = Vec::new();
+    for (file, text) in files {
+        paths.push(vfs.add_file(file, *text)?);
+    }
+    let roots: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let program = AuthoringProgram::new(vfs, &roots, Profile::load()?)?;
+    compile_program_graph(&program, &roots, options)
+}
+
+/// The files `files` of `program` grouped by their relative imports into
+/// module graphs: each group in `files` order, groups ordered by their first
+/// file, and a file no other file links to or from a group of its own.
+///
+/// # Errors
+///
+/// Returns [`AuthoringError`] if a file is missing or invalid in `program`.
+pub fn module_groups(
+    program: &AuthoringProgram,
+    files: &[&str],
+) -> Result<Vec<Vec<String>>, AuthoringError> {
+    let mut sources = Vec::new();
+    for file in files {
+        sources.push((
+            crate::vfs::normalize_virtual_path(file)?,
+            program.source_file(file)?,
+        ));
+    }
+    Ok(graph::groups(&sources))
+}
+
+/// Compiles the v2 files `files` of `program` as one module graph, as
+/// [`compile_module_graph`] does over its own program.
+///
+/// # Errors
+///
+/// Returns [`AuthoringError`] if a file is missing or invalid in `program`.
+pub fn compile_program_graph(
+    program: &AuthoringProgram,
+    files: &[&str],
+    options: &Options,
+) -> Result<Outcome, AuthoringError> {
+    let mut sources = BTreeMap::new();
+    for file in files {
+        sources.insert(
+            crate::vfs::normalize_virtual_path(file)?,
+            program.source_file(file)?,
+        );
+    }
+    let order = match graph::order(&sources) {
+        Ok(order) => order,
+        Err(diagnostics) => return Ok(Outcome::Err { diagnostics }),
+    };
+    let exports: Exports = sources
+        .iter()
+        .map(|(path, source)| (path.clone(), graph::top_consts(*source)))
+        .collect();
+    let diagnostics = graph::duplicates(&exports);
+    if !diagnostics.is_empty() {
+        return Ok(Outcome::Err { diagnostics });
+    }
+    let ordered: Vec<P<SourceFile>> = order
+        .iter()
+        .filter_map(|path| sources.get(path).copied())
+        .collect();
+    Ok(compile_sources(&ordered, Some(&exports), options))
+}
+
+fn compile_sources(
+    sources: &[P<SourceFile>],
+    exports: Option<&Exports>,
+    options: &Options,
+) -> Outcome {
     let limits = options.limits.clamped();
-    let mut diagnostics = guard::check(source, limits);
+    let mut diagnostics: Vec<ProfileDiagnostic> = sources
+        .iter()
+        .flat_map(|source| guard::check(*source, limits))
+        .collect();
     if !diagnostics.is_empty() {
         return Outcome::Err { diagnostics };
     }
-    let scope = match Scope::new(source, &options.tool_root) {
-        Ok(scope) => scope,
-        Err(err) => {
-            return Outcome::Err {
-                diagnostics: vec![err.into_diagnostic()],
-            };
+    let mut session = Session::default();
+    for &source in sources {
+        match Scope::new(source, &options.tool_root, exports) {
+            Ok(scope) => session.file(&scope, source, exports.is_some(), &mut diagnostics),
+            Err(err) => diagnostics.push(err.into_diagnostic()),
         }
-    };
-    let mut output = Output::default();
-    let mut ids = BTreeSet::new();
-    let mut registry = dx::Registry::default();
-    for (binding, call, builder) in definitions(&scope, source, &mut diagnostics) {
-        let lowered = if is_domain_form(builder, call) {
-            dx::lower(
-                &scope,
-                &mut registry,
-                builder,
-                &binding,
-                call,
-                &mut output.origins,
-            )
-        } else {
-            defs::lower(&scope, builder, &binding, call, &mut output.origins).map(
-                |(kind, id, payload)| dx::Declared {
-                    kind,
-                    id,
-                    payload,
-                    cores: Vec::new(),
-                },
-            )
-        };
-        let declared = match lowered {
-            Ok(declared) => declared,
-            Err(err) => {
-                diagnostics.push(err.into_diagnostic());
-                continue;
-            }
-        };
-        let clash = declared
-            .cores
-            .iter()
-            .map(|(rule_id, _)| rule_id)
-            .find(|rule_id| output.core_programs.contains_key(*rule_id));
-        if let Some(id) =
-            clash.or_else(|| (!ids.insert(declared.id.clone())).then_some(&declared.id))
-        {
-            diagnostics.push(
-                CompileError::new(
-                    "NORN-V2-NAME",
-                    format!("duplicate definition id {id:?}"),
-                    call,
-                )
-                .into_diagnostic(),
-            );
-            continue;
-        }
-        output.core_programs.extend(declared.cores);
-        output.definitions.push(Definition {
-            binding,
-            kind: declared.kind,
-            payload: declared.payload,
-        });
     }
     if diagnostics.is_empty() {
-        Outcome::Ok(Box::new(output))
+        session.close(&mut diagnostics);
+    }
+    if diagnostics.is_empty() {
+        Outcome::Ok(Box::new(session.output))
     } else {
         Outcome::Err { diagnostics }
+    }
+}
+
+#[derive(Default)]
+struct Session {
+    output: Output,
+    ids: BTreeSet<String>,
+    registry: dx::Registry,
+    access: Vec<(String, P<Node>)>,
+    laws: Vec<(String, String, P<Node>)>,
+}
+
+impl Session {
+    fn file(
+        &mut self,
+        scope: &Scope,
+        source: P<SourceFile>,
+        graph: bool,
+        diagnostics: &mut Vec<ProfileDiagnostic>,
+    ) {
+        for (binding, call, builder) in definitions(scope, source, diagnostics) {
+            let lowered = if is_domain_form(builder, call) {
+                dx::lower(
+                    scope,
+                    &mut self.registry,
+                    builder,
+                    &binding,
+                    call,
+                    &mut self.output.origins,
+                )
+            } else {
+                defs::lower(scope, builder, &binding, call, &mut self.output.origins).map(
+                    |(kind, id, payload)| dx::Declared {
+                        kind,
+                        id,
+                        payload,
+                        cores: Vec::new(),
+                    },
+                )
+            };
+            let declared = match lowered {
+                Ok(declared) => declared,
+                Err(err) => {
+                    diagnostics.push(err.into_diagnostic());
+                    continue;
+                }
+            };
+            let clash = declared
+                .cores
+                .iter()
+                .map(|(rule_id, _)| rule_id)
+                .find(|rule_id| self.output.core_programs.contains_key(*rule_id));
+            if let Some(id) =
+                clash.or_else(|| (!self.ids.insert(declared.id.clone())).then_some(&declared.id))
+            {
+                diagnostics.push(
+                    CompileError::new(
+                        "NORN-V2-NAME",
+                        format!("duplicate definition id {id:?}"),
+                        call,
+                    )
+                    .into_diagnostic(),
+                );
+                continue;
+            }
+            if let Payload::ActionDecl(action) = &declared.payload {
+                self.access.push((action.access.clone(), call));
+            } else if let Payload::Rule(rule) = &declared.payload
+                && declared.kind == DefinitionKind::Law
+                && let Some(row) = rule.slice.first()
+            {
+                self.laws
+                    .push((rule.rule_id.clone(), row.object_type.0.clone(), call));
+            }
+            if graph {
+                self.output
+                    .modules
+                    .insert(declared.id.clone(), scope.file().to_owned());
+            }
+            self.output.core_programs.extend(declared.cores);
+            self.output.definitions.push(Definition {
+                binding,
+                kind: declared.kind,
+                payload: declared.payload,
+            });
+        }
+    }
+
+    /// Cross-definition checks once every definition has lowered: an action's access
+    /// policy is declared, and a law on a namespace this module's domains own
+    /// constrains an object type the module declares.
+    fn close(&self, diagnostics: &mut Vec<ProfileDiagnostic>) {
+        let mut declared: BTreeMap<&str, DefinitionKind> = BTreeMap::new();
+        for definition in &self.output.definitions {
+            if let Payload::Access(access) = &definition.payload {
+                declared.insert(access.policy_id.as_str(), definition.kind);
+            } else if let Payload::Object(object) = &definition.payload {
+                declared.insert(object.name.0.as_str(), definition.kind);
+            } else if let Payload::Domain(domain) = &definition.payload {
+                declared.insert(domain.namespace.as_str(), definition.kind);
+            }
+        }
+        let is = |id: &str, kind: DefinitionKind| declared.get(id) == Some(&kind);
+        for (policy, call) in &self.access {
+            if !is(policy, DefinitionKind::Access) {
+                diagnostics.push(
+                    CompileError::new(
+                        "NORN-V2-ACCESS",
+                        format!("this action is governed by access policy {policy}, which no Norn.access of this module declares; an undeclared policy permits nothing"),
+                        *call,
+                    )
+                    .into_diagnostic(),
+                );
+            }
+        }
+        for (rule_id, object_type, call) in &self.laws {
+            let owned = object_type
+                .rsplit_once('.')
+                .is_some_and(|(namespace, _)| is(namespace, DefinitionKind::Domain));
+            if owned && !is(object_type, DefinitionKind::Object) {
+                diagnostics.push(
+                    CompileError::new(
+                        "NORN-V2-LAW",
+                        format!("law {rule_id} constrains {object_type}, which no Norn.object of this module declares; the law would bind no rows"),
+                        *call,
+                    )
+                    .into_diagnostic(),
+                );
+            }
+        }
     }
 }
 
@@ -328,7 +510,8 @@ fn is_domain_form(builder: Builder, call: P<Node>) -> bool {
         | Builder::Action
         | Builder::Setting
         | Builder::Ledger
-        | Builder::Access => true,
+        | Builder::Access
+        | Builder::NoOverlap => true,
         Builder::Law => call.as_call_expression().arguments().nodes().len() == 2,
         Builder::Rule | Builder::Affine => false,
     }
@@ -417,7 +600,7 @@ fn statement_error(node: P<Node>) -> ProfileDiagnostic {
 mod tests {
     use serde_json::Value;
 
-    /// Each `probes.json` case compiles one module and matches a golden file or JSON-pointer
+    /// Each `probes.json` case compiles one module (or a `files` module graph) and matches a golden file or JSON-pointer
     /// probes (`null` probes an absent value; `/envelopes/…` probes the lowered envelopes).
     #[test]
     #[rustfmt::skip]
@@ -425,10 +608,10 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2");
         for manifest_file in ["probes.json"] {
             for case in serde_json::from_str::<Vec<Value>>(&std::fs::read_to_string(dir.join(manifest_file)).unwrap()).unwrap() {
-                let file = case["file"].as_str().unwrap();
-                let name = file.rsplit('/').next().unwrap();
-                let text = std::fs::read_to_string(dir.join(file)).unwrap();
-                let out = super::compile_source(&format!("/{name}"), &text, &super::Options::default()).unwrap();
+                let files: Vec<&str> = case["files"].as_array().map_or_else(|| case["file"].as_str().into_iter().collect(), |files| files.iter().filter_map(Value::as_str).collect());
+                let name = files.first().unwrap().rsplit('/').next().unwrap();
+                let texts: Vec<(String, String)> = files.iter().map(|file| (if files.len() == 1 { format!("/{name}") } else { format!("/{}", file.rsplit("../").next().unwrap()) }, std::fs::read_to_string(dir.join(file)).unwrap())).collect();
+                let out = if let [(path, text)] = texts.as_slice() { super::compile_source(path, text, &super::Options::default()) } else { super::compile_module_graph(&texts.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect::<Vec<_>>(), &super::Options::default()) }.unwrap();
                 let envelopes = if let super::Outcome::Ok(output) = &out { assert_eq!(output.compiled_rules().len(), output.core_programs.len(), "{name}"); super::envelopes(output, &crate::compiler::types::EnvelopeOptions::default()).unwrap() } else { Vec::new() };
                 let mut actual = serde_json::to_value(out).unwrap();
                 if let Some(golden) = case["golden"].as_str() { assert_eq!(crate::canonical_json(&actual).unwrap(), std::fs::read_to_string(dir.join(golden)).unwrap(), "{name}"); }

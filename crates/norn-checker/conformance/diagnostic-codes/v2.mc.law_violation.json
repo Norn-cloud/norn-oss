@@ -1,0 +1,7 @@
+{
+  "code": "v2.mc.law_violation",
+  "message": "{law}: modelled steps reach a state of {object} that violates it: {trace}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

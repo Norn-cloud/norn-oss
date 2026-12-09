@@ -1,6 +1,6 @@
 import { Norn, T } from "@norn/authoring/v2"
 
-export const depot = Norn.domain({ namespace: "depot", version: "1.0.0", scope: ["site"], access: "depot.floor" })
+export const depot = Norn.domain({ namespace: "depot", version: "1.0.0", scope: ["org", "workspace"], access: "depot.floor" })
 
 export const Bay = Norn.object(depot, { name: "Bay", implements: ["inventory.Location"], properties: { held: T.int({ lo: 0, hi: 100 }) } })
 

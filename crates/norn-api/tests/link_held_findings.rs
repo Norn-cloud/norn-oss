@@ -17,16 +17,17 @@
 mod mapped_cell;
 
 use super::hosted_read::Mapping;
+use crate::cell_fixture::{demo_query as scope, demo_scope};
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
 use norn_api::host::DevHost;
 use norn_api::inbox::{InboxQuery, NornInboxItem, get_inbox};
 use norn_api::object_review::{get_object_findings, get_quarantined_objects};
 use norn_api::object_routes::ObjectAccess;
 use norn_api::refusal::Refusal;
-use norn_api::scope::{CellScope, ScopeQuery};
+use norn_api::scope::CellScope;
 use norn_cell::engine::NativeEngine;
 use norn_cell::mapping_bundle::MappingInput;
-use norn_cell::{LINK_HELD_RULE, ObjectRecord, SqliteCell};
+use norn_cell::{LINK_HELD_RULE, MappingOutcome, ObjectRecord, SqliteCell};
 use norn_ir::{DataQualityRuleRef, RuntimeObject, RuntimeValue};
 use norn_kernel::authz::AccessRequest as PdpRequest;
 use norn_kernel::{ObservationEvent, ObservationId, Observed};
@@ -51,18 +52,8 @@ impl Authorizer for Policy {
             "reviewer" => request.capability != ReadCapability::Sources,
             _ => false,
         };
-        if allowed {
-            Ok(())
-        } else {
-            Err(Refusal::invalid("private policy diagnostic"))
-        }
-    }
-}
-
-fn scope() -> ScopeQuery {
-    ScopeQuery {
-        org_id: Some("org_demo".into()),
-        environment_id: Some("dev".into()),
+        let deny = || Err(Refusal::invalid("private policy diagnostic"));
+        if allowed { Ok(()) } else { deny() }
     }
 }
 
@@ -111,22 +102,14 @@ fn deliver(
 
 /// The erpnext fixture's snapshot rows.
 fn rows() -> Vec<Value> {
-    serde_json::from_str::<Value>(
-        &std::fs::read_to_string(mapped_cell::root().join("registry/packs/erpnext/synthetic.json"))
-            .expect("fixture"),
-    )
-    .expect("json")["snapshot"]
-        .as_array()
-        .expect("rows")
-        .clone()
+    let path = mapped_cell::root().join("registry/packs/erpnext/synthetic.json");
+    let text = std::fs::read_to_string(path).expect("fixture");
+    let doc: Value = serde_json::from_str(&text).expect("json");
+    doc["snapshot"].as_array().expect("rows").clone()
 }
 
 fn wrap(store: norn_cell::CellStore<NativeEngine>) -> DevHost<NativeEngine> {
-    let scope = CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    };
-    DevHost::from_store(store, scope, |cmd| cmd.payload.clone())
+    DevHost::from_store(store, demo_scope(), |cmd| cmd.payload.clone())
         .expect("host")
         .with_authorizer(Policy)
 }
@@ -222,8 +205,7 @@ impl ObjectAccess for Racing<'_> {
             let change = self.change.lock().ok().and_then(|mut c| c.take());
             if let Some(change) = change {
                 let landed = self.host.ingest(&[change])?;
-                let ok =
-                    landed.first().map(|r| &r.outcome) == Some(&norn_cell::MappingOutcome::Landed);
+                let ok = landed.first().map(|r| &r.outcome) == Some(&MappingOutcome::Landed);
                 if !ok {
                     return Err(Refusal::invalid("the racing commit did not land"));
                 }
@@ -248,7 +230,7 @@ fn obs_link_dispute_held_link_disclosure_is_confirmed_at_its_snapshot() {
     let mut record = |read: &str, answer: Result<(), Refusal>, access: &Racing<'_>| {
         assert!(
             access.change.lock().expect("change").is_none(),
-            "{read}: race ran"
+            "{read} raced"
         );
         let label = answer.map_or_else(
             |r| format!("{} {} {}", r.status, r.code, r.retryable),
@@ -283,17 +265,10 @@ fn obs_link_dispute_a_host_delivers_a_page_spanning_a_dispute_record_by_record()
     let host = wrap(cell.into_store());
     let mut resent = south.clone();
     resent["record"]["quantity"] = json!(201);
-    let report = host
-        .ingest_within(&[raw(north, "1"), raw(&resent, "1")], None)
-        .expect("ingest");
+    let pages = [raw(north, "1"), raw(&resent, "1")];
+    let report = host.ingest_within(&pages, None).expect("ingest");
     assert_eq!((report.pages, report.outcomes.len()), (2, 2));
-    assert_eq!(
-        report.outcomes[0].outcome,
-        norn_cell::MappingOutcome::Landed
-    );
-    assert!(
-        report.outcomes[1]
-            .observation_id
-            .starts_with("mapping-conflict:")
-    );
+    assert_eq!(report.outcomes[0].outcome, MappingOutcome::Landed);
+    let conflict = &report.outcomes[1].observation_id;
+    assert!(conflict.starts_with("mapping-conflict:"));
 }

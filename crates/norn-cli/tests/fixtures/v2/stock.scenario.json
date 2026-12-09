@@ -3,7 +3,7 @@
   "org": "org_demo",
   "env": "dev",
   "pack": {
-    "source": "../../../../../fixtures/authoring_v2/stock/stock.ts"
+    "source": "../../../../../fixtures/authoring_v2/stock"
   },
   "steps": [
     {
@@ -13,6 +13,16 @@
       "values": {
         "on_hand": 10,
         "reserved": 2,
+        "blocked": false
+      }
+    },
+    {
+      "op": "seed",
+      "type": "stock.Bin",
+      "id": "b2",
+      "values": {
+        "on_hand": 1,
+        "reserved": 0,
         "blocked": false
       }
     },
@@ -65,7 +75,7 @@
       "type": "stock.Bin",
       "id": "b1",
       "actor": {
-        "userId": "o1",
+        "userId": "p1",
         "roles": [
           "picker"
         ]
@@ -103,7 +113,7 @@
       "type": "stock.Bin",
       "id": "b1",
       "actor": {
-        "userId": "o1",
+        "userId": "p1",
         "roles": [
           "picker"
         ]
@@ -113,6 +123,35 @@
           "on_hand": 7
         }
       }
+    },
+    {
+      "op": "list_objects",
+      "type": "stock.Bin",
+      "limit": 1,
+      "actor": {
+        "userId": "p1",
+        "roles": [
+          "picker"
+        ]
+      },
+      "expect": {
+        "count": 1
+      }
+    },
+    {
+      "op": "list_objects",
+      "type": "stock.Bin",
+      "limit": 1,
+      "actor": {
+        "userId": "p1",
+        "roles": [
+          "picker"
+        ]
+      },
+      "expect": {
+        "refusalCode": "query.invalid"
+      },
+      "after": "not-a-cursor"
     }
   ]
 }

@@ -192,24 +192,12 @@ pub enum ActionDenial {
 /// policy itself; the shell adapts its policy decision point (the
 /// `norn-authz` Cedar PDP) to this trait.
 pub trait ActionAuthorizer {
-    /// Proves that action and slice authorization inspect no stored values,
-    /// relationships, historical actors, or live entitlements. Unknown
-    /// authorizers retain whole-object information lineage.
-    fn supports_reference_lineage(&self) -> bool {
-        false
-    }
-
-    /// The same proof scoped to this action and its slice-read authorization.
+    /// Proves that authorizing `action` and its slice reads inspects no stored
+    /// values, relationships, historical actors, or live entitlements.
     /// Policies for other actions need not classify an independent reference.
-    /// Unknown authorizers retain the conservative global proof.
+    /// Unknown authorizers retain whole-object information lineage.
     fn supports_action_reference_lineage(&self, _action: &ActionRoot) -> bool {
-        self.supports_reference_lineage()
-    }
-
-    /// The v2 contract `call` commits under: its IFC summary, claim delta and
-    /// write laws. `None` commits it as a v1 action, the empty contract.
-    fn v2_contract(&self, _call: &ActionCall<'_>) -> Option<super::v2_live::V2Contract> {
-        None
+        false
     }
 
     /// The definitions a v2 action commits under beyond its own root: the

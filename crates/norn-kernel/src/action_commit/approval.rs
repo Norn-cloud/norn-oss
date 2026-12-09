@@ -223,8 +223,11 @@ pub(super) fn bind_approved_intent<X>(
     }
 }
 
-/// Read-only host adapter that guarantees [`prepare_action_intent`] never mutates storage.
-struct ReadOnlyIntentHost<'a, H: ?Sized>(&'a H);
+/// Read-only host adapter that guarantees [`prepare_action_intent`] never
+/// mutates storage.
+struct ReadOnlyIntentHost<'a, H: ?Sized> {
+    host: &'a H,
+}
 
 impl<H> CellHost for ReadOnlyIntentHost<'_, H>
 where
@@ -236,24 +239,24 @@ where
     type Error = H::Error;
 
     fn load(&self, key: &FactKey) -> Result<FactState, Self::Error> {
-        self.0.load(key)
+        self.host.load(key)
     }
     fn supports_reference_reads(&self) -> bool {
-        self.0.supports_reference_reads()
+        self.host.supports_reference_reads()
     }
     fn supports_projected_read(
         &self,
         object_type: &norn_ir::ObjectTypeName,
         properties: &[&str],
     ) -> bool {
-        self.0.supports_projected_read(object_type, properties)
+        self.host.supports_projected_read(object_type, properties)
     }
     fn load_reference(
         &self,
         key: &FactKey,
         max_bytes: u64,
     ) -> Result<Option<BoundedFact>, Self::Error> {
-        self.0.load_reference(key, max_bytes)
+        self.host.load_reference(key, max_bytes)
     }
     fn load_projected(
         &self,
@@ -261,14 +264,14 @@ where
         properties: &[&str],
         max_bytes: u64,
     ) -> Result<Option<BoundedFact>, Self::Error> {
-        self.0.load_projected(key, properties, max_bytes)
+        self.host.load_projected(key, properties, max_bytes)
     }
     fn load_bounded(
         &self,
         key: &FactKey,
         max_bytes: u64,
     ) -> Result<Option<BoundedFact>, Self::Error> {
-        self.0.load_bounded(key, max_bytes)
+        self.host.load_bounded(key, max_bytes)
     }
     fn resolve_accepted_receipt(
         &self,
@@ -278,10 +281,10 @@ where
         Option<crate::receipt_binding::ReceiptBinding<JsonObject>>,
         crate::receipt_binding::ReceiptBindingError<Self::Error>,
     > {
-        self.0.resolve_accepted_receipt(reference, manifest)
+        self.host.resolve_accepted_receipt(reference, manifest)
     }
     fn load_link(&self, key: &LinkKey) -> Result<LinkState, Self::Error> {
-        self.0.load_link(key)
+        self.host.load_link(key)
     }
     fn read_link_targets(
         &self,
@@ -290,7 +293,7 @@ where
         max_targets: usize,
         max_key_bytes: u64,
     ) -> Result<Option<Vec<LinkReadTarget>>, Self::Error> {
-        self.0
+        self.host
             .read_link_targets(source, link, max_targets, max_key_bytes)
     }
     fn read_predicate(
@@ -299,7 +302,7 @@ where
         max_members: usize,
         max_bytes: u64,
     ) -> Result<Option<Vec<PredicateObject>>, Self::Error> {
-        self.0.read_predicate(predicate, max_members, max_bytes)
+        self.host.read_predicate(predicate, max_members, max_bytes)
     }
     fn read_predicate_for_action(
         &self,
@@ -308,7 +311,7 @@ where
         max_bytes: u64,
         authorize: &mut dyn FnMut(&PredicateObject) -> bool,
     ) -> Result<PredicateActionRead, Self::Error> {
-        self.0
+        self.host
             .read_predicate_for_action(predicate, max_members, max_bytes, authorize)
     }
     fn fact_property_markings(
@@ -317,20 +320,30 @@ where
         version: crate::FactVersion,
         properties: Option<&[&str]>,
     ) -> Result<Option<std::collections::BTreeSet<String>>, Self::Error> {
-        self.0.fact_property_markings(key, version, properties)
+        self.host.fact_property_markings(key, version, properties)
     }
     fn link_markings(
         &self,
         key: &crate::LinkKey,
     ) -> Result<crate::cell_host::LinkMarkingsLookup, Self::Error> {
-        self.0.link_markings(key)
+        self.host.link_markings(key)
     }
     fn supports_v2_commit(&self) -> bool {
-        self.0.supports_v2_commit()
+        self.host.supports_v2_commit()
     }
     fn commit(
         &mut self,
         _commit: CellCommit<Self::Event, Self::Command, Self::Input>,
+    ) -> Result<CommitReceipt, CommitError<Self::Error>> {
+        Err(CommitError::ObservationAuthorization)
+    }
+    fn commit_v2(
+        &mut self,
+        _commit: CellCommit<Self::Event, Self::Command, Self::Input>,
+        _admitted: &super::v2_commit::V2Admitted,
+        _stamp: Option<crate::CreatorStampProof>,
+        _references: Option<ActionReferenceReads>,
+        _quantity: Option<(&QuantityRequest, &str, crate::cell_host::QuantityFenceMode)>,
     ) -> Result<CommitReceipt, CommitError<Self::Error>> {
         Err(CommitError::ObservationAuthorization)
     }
@@ -367,7 +380,7 @@ where
         Ok(None)
     }
     fn serialize_by(&self, key: &FactKey) -> SerializationLane {
-        self.0.serialize_by(key)
+        self.host.serialize_by(key)
     }
     fn publish(&mut self, _receipt: &CommitReceipt) -> Result<(), Self::Error> {
         Ok(())
@@ -394,7 +407,7 @@ where
     H::Command: From<JsonObject>,
     H::Input: From<JsonObject>,
 {
-    let mut readonly = ReadOnlyIntentHost(host);
+    let mut readonly = ReadOnlyIntentHost { host };
     let mut captured = None;
     let outcome = super::commit_action_inner(
         &mut readonly,

@@ -540,6 +540,15 @@ pub(crate) fn is_declaration_file(file_name: &str) -> bool {
     bytes.ends_with(b".d.ts") || bytes.ends_with(b".d.mts") || bytes.ends_with(b".d.cts")
 }
 
+/// Returns `true` for a tooling file a source directory holds beside its
+/// artifacts; directory compilation skips it rather than reading it as input.
+pub(crate) fn is_tooling_file(file_name: &str) -> bool {
+    matches!(
+        file_name,
+        "tsconfig.json" | "package.json" | "package-lock.json" | "moon.yml"
+    )
+}
+
 /// Classifies a source file path by case-insensitive extension.
 pub(crate) fn classify_source_file(path: &Path) -> Option<SourceLang> {
     let ext = path.extension()?;

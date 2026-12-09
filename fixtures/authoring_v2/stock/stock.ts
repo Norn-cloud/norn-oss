@@ -3,7 +3,7 @@ import { Norn, T } from "@norn/authoring/v2"
 export const stock = Norn.domain({
   namespace: "stock",
   version: "1.0.0",
-  scope: ["site"],
+  scope: ["org", "environment"],
   access: "stock.floor",
 })
 

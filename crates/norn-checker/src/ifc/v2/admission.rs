@@ -11,12 +11,16 @@
 //!
 //! A `RuleIR` v3 payload is admitted from its structured `program`; a payload
 //! carrying only a ZEN `body` is lowered from the row subset reading its
-//! parameters as `input.<name>`, and anything else fails closed.
+//! parameters as `input.<name>`, and anything else fails closed. When the
+//! inferred result range is not within the payload's declared `output`, the
+//! commit refuses `core.out_of_range` after clearance on some input, so the
+//! result's observed label joins `commit_pc` like a precondition: a marked
+//! value can never be binary-searched through that refusal.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
-use norn_core::{AdmittedCore, CheckError, CoreEnv, Totality, admit_core};
+use norn_core::{Abs, AdmittedCore, CheckError, CoreEnv, Totality, admit_core};
 use norn_expr::lower_core::{Unsupported, lower_core_source};
 use norn_ir::v2::core::{CoreProgram, ReadPath, RulePayloadV3, TotalityReport, TrapSite};
 use norn_ir::v2::idx::ValueId;
@@ -70,6 +74,7 @@ pub struct ActionFlows<'a> {
 pub struct ProgramFacts {
     admitted: AdmittedCore,
     totality: TotalityReport,
+    escapes_output: bool,
 }
 
 impl ProgramFacts {
@@ -83,6 +88,7 @@ impl ProgramFacts {
             .map(|admitted| Self {
                 totality: admitted.report().clone(),
                 admitted,
+                escapes_output: false,
             })
             .map_err(AdmissionRefusal::Core)
     }
@@ -119,6 +125,8 @@ impl ProgramFacts {
         env: &CoreEnv,
     ) -> Result<Self, AdmissionRefusal> {
         let mut facts = Self::admit(program, env)?;
+        facts.escapes_output =
+            !Abs::of(output).is_ok_and(|out| within(facts.admitted.range(), &out));
         let at = facts.admitted.program().body.result;
         let narrowed = facts.admitted.range().narrowing(output);
         facts
@@ -126,6 +134,13 @@ impl ProgramFacts {
             .traps
             .extend(narrowed.into_iter().map(|kind| TrapSite { at, kind }));
         Ok(facts)
+    }
+
+    /// Whether some value of the inferred result range is outside the
+    /// payload's declared `output`, so the commit may refuse `core.out_of_range`.
+    #[must_use]
+    pub const fn escapes_output(&self) -> bool {
+        self.escapes_output
     }
 
     /// The admitted program and its analysis.
@@ -147,11 +162,15 @@ impl ProgramFacts {
     /// from the shared admission facts.
     #[must_use]
     pub fn summarize(&self, catalog: &LabelCatalog, flows: &ActionFlows<'_>) -> SummaryReport {
+        let mut preconditions = flows.preconditions.to_vec();
+        if self.escapes_output {
+            preconditions.push(self.admitted.program().body.result);
+        }
         let input = SummaryInput {
             program: self.admitted.program(),
             totality: &self.totality,
             matches: self.admitted.match_reports(),
-            preconditions: flows.preconditions,
+            preconditions: &preconditions,
             identity: flows.identity,
             writes: flows.writes,
             governing: flows.governing,
@@ -163,28 +182,72 @@ impl ProgramFacts {
     }
 }
 
-#[cfg(test)]
-#[rustfmt::skip]
-mod tests {
-    use std::collections::BTreeMap;
-    use norn_core::CoreEnv;
-    use serde_json::{from_value, json};
-    use super::{ActionFlows, DeclassifyGuard, ProgramFacts};
-    use crate::ifc::v2::lattice::LabelCatalog;
+/// Whether every value `range` admits is one `target` admits, per [`Abs::contains`].
+fn within(range: &Abs, target: &Abs) -> bool {
+    match (range, target) {
+        (Abs::Bool, Abs::Bool)
+        | (Abs::Currency, Abs::Currency)
+        | (Abs::Instant, Abs::Instant)
+        | (Abs::Duration, Abs::Duration)
+        | (Abs::Json, Abs::Json) => true,
+        (Abs::Int { lo, hi }, Abs::Int { lo: tlo, hi: thi }) => tlo <= lo && hi <= thi,
+        (
+            Abs::Dec { scale, lo, hi, .. },
+            Abs::Dec {
+                scale: tscale,
+                lo: tlo,
+                hi: thi,
+                ..
+            },
+        ) => scale == tscale && tlo <= lo && hi <= thi,
+        (Abs::Text { max_bytes }, Abs::Text { max_bytes: tmax }) => max_bytes <= tmax,
+        (Abs::Enum(values), Abs::Enum(tvalues)) => values.is_subset(tvalues),
+        (Abs::Enum(values), Abs::Text { max_bytes }) => values
+            .iter()
+            .all(|value| u32::try_from(value.len()).is_ok_and(|len| len <= *max_bytes)),
+        (Abs::Date { lo, hi }, Abs::Date { lo: tlo, hi: thi }) => tlo <= lo && hi <= thi,
+        (
+            Abs::Opt { may_none, inner },
+            Abs::Opt {
+                may_none: tnone,
+                inner: tinner,
+            },
+        ) => (!may_none || *tnone) && within(inner, tinner),
+        (
+            Abs::List { max_len, elem },
+            Abs::List {
+                max_len: tlen,
+                elem: telem,
+            },
+        ) => max_len <= tlen && within(elem, telem),
+        (Abs::Record(members), Abs::Record(tmembers)) => {
+            members.keys().eq(tmembers.keys())
+                && members
+                    .values()
+                    .zip(tmembers.values())
+                    .all(|(member, tmember)| within(member, tmember))
+        }
+        _ => false,
+    }
+}
 
+#[cfg(test)] #[rustfmt::skip] mod tests {
+    use std::collections::BTreeMap; use norn_core::CoreEnv; use serde_json::{from_value, json};
+    use super::{ActionFlows, DeclassifyGuard, ProgramFacts}; use crate::ifc::v2::lattice::LabelCatalog;
     #[test]
-    fn blind_cashier_variance_spills_the_expected_count_only_when_it_can_trap() {
+    fn marked_sources_join_commit_pc_when_a_program_can_trap_or_leave_its_declared_output() {
         let int = |lo: i64, hi: i64| json!({ "kind": "int", "lo": lo, "hi": hi });
         let read = |p: &str| json!({ "kind": "read", "path": { "alias": "till", "property": p } });
-        for (variance, spills) in [(int(-1_000_000, 1_000_000), false), (int(-9, 9), true)] {
-            let lets = json!([{ "id": 0, "ty": int(0, 1_000_000), "op": read("counted") }, { "id": 1, "ty": int(0, 1_000_000), "op": read("expected") },
-                { "id": 2, "ty": variance, "op": { "kind": "bin", "fun": "sub", "lhs": 0, "rhs": 1 } }]);
-            let program = from_value(json!({ "params": [], "body": { "lets": lets, "result": 2 } })).expect("program");
-            let facts = ProgramFacts::admit(program, &CoreEnv { budget: 1_000, ..CoreEnv::default() }).expect("admits");
+        let (sub, seven, wide) = (json!({ "kind": "bin", "fun": "sub", "lhs": 0, "rhs": 1 }), json!({ "kind": "const", "value": { "kind": "int", "value": 7 } }), int(-1_000_000, 1_000_000));
+        for (op, ty, output, escapes, spills) in [(&sub, wide.clone(), wide.clone(), false, false), (&sub, int(-9, 9), int(-9, 9), false, true), (&sub, wide.clone(), int(-100, 100), true, true),
+            (&sub, wide, json!({ "kind": "bool" }), true, true), (&seven, int(7, 7), int(0, 5), true, false), (&seven, int(7, 7), int(0, 9), false, false)] {
+            let lets = json!([{ "id": 0, "ty": int(0, 1_000_000), "op": read("counted") }, { "id": 1, "ty": int(0, 1_000_000), "op": read("expected") }, { "id": 2, "ty": ty, "op": op }]);
+            let payload = from_value(json!({ "ruleId": "till.write.variance", "ruleVersion": "3", "params": {}, "output": output, "program": { "params": [], "body": { "lets": lets, "result": 2 } } })).expect("payload");
+            let facts = ProgramFacts::admit_rule(&payload, &CoreEnv { budget: 1_000, ..CoreEnv::default() }).expect("admits");
             let schema = BTreeMap::new();
             let flows = ActionFlows { preconditions: &[], identity: &[], writes: &[], governing: &[], declassify: DeclassifyGuard::default(), schema: &schema };
             let pc = serde_json::to_string(&facts.summarize(&LabelCatalog::new(&[]), &flows).summary.commit_pc).expect("json");
-            assert_eq!(pc.contains("expected"), spills, "{pc}");
+            assert_eq!((facts.escapes_output(), pc.contains("expected")), (escapes, spills), "{output} {pc}");
         }
     }
 }

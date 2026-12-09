@@ -55,7 +55,8 @@ pub mod v2_exec;
 pub mod v2_labels;
 pub mod v2_lcwa;
 mod v2_lcwa_core;
-pub mod v2_live;
+mod v2_live;
+pub mod v2_row_laws;
 pub mod v2_witness;
 mod write_lineage;
 
@@ -145,7 +146,7 @@ where
     H::Command: From<JsonObject>,
     H::Input: From<JsonObject>,
 {
-    if post_slice::action_reads_clock(call.action) {
+    if post_slice::derive_reads_clock(call.action) {
         return Err(ActionRefusal::InvalidInput {
             field: "clock".to_owned(),
         });
@@ -543,11 +544,7 @@ where
             limits,
         },
     )?;
-    let contract = authorizer.v2_contract(call);
-    let record = v2_live::bind_record(
-        action_record_with_transition(record, &prepared.events),
-        contract.as_ref(),
-    )?;
+    let record = action_record_with_transition(record, &prepared.events);
     check_action_record_size::<H::Error>(call.action, &record, limits)?;
     let mut events = prepared.events;
     if let Some(candidate) = &series_candidate {
@@ -637,7 +634,7 @@ where
     );
     let stamp =
         creator_stamp.map(|stamp| crate::CreatorStampProof::new(stamp, &commit, limits.max_events));
-    let admitted = v2_live::admit(host, call.turn.now.as_millis(), &record, contract.as_ref())?;
+    let admitted = v2_live::admit(host, call.turn.now.as_millis(), &record)?;
     let quantity_mode = quantity
         .as_ref()
         .map(|(request, key, mode)| (request, key.as_str(), *mode));

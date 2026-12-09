@@ -25,4 +25,4 @@ export const checkAction = <Id extends string, In, Out>(action: ActionCaller<Id,
   NornActions.use((client) => Effect.promise(() => client.check(action, call)))
 
 export const submitAction = <Id extends string, In, Out>(state: ActionHookState<In, Out, Id>, input: In): Effect.Effect<SubmitResult<Out>> =>
-  state.canRun ? Effect.promise(() => state.submit(input, state.proof)) : Effect.succeed({ ok: false, refusal: state.refusal })
+  state.canRun ? Effect.promise(() => state.submit(input, state.proof)) : Effect.succeed({ ok: false, status: "refused", refusal: state.refusal })

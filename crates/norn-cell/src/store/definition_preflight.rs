@@ -91,7 +91,7 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         (prev_set, candidate_set),
         retained,
         (&scope_ref, known.as_ref().map(|(catalog, _)| catalog)),
-        !install.deferred_law_check,
+        (!install.deferred_law_check).then_some(install.input.installed_at),
     )?;
     preflight_marking_definition_changes(engine, previous_model, install.candidate_model)?;
     if !known

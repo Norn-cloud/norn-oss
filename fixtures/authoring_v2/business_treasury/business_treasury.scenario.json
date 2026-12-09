@@ -1,0 +1,2755 @@
+{
+  "name": "business treasury v2 lifecycle",
+  "org": "org_demo",
+  "env": "dev",
+  "clockMs": 1796774400000,
+  "pack": {
+    "source": "business_treasury.ts"
+  },
+  "steps": [
+    {
+      "op": "seed",
+      "type": "treasury.FinancialAccount",
+      "id": "bank-main",
+      "values": {
+        "resource_code": "BANK-MAIN",
+        "account_kind": "bank",
+        "owner_id": "party-owner",
+        "custodian_id": "party-custodian",
+        "facility_id": "fac-cairo-1",
+        "currency": "EGP",
+        "book_balance": "50000.000000",
+        "assigned_cashier_id": "",
+        "shift_number": 0,
+        "status": "closed"
+      }
+    },
+    {
+      "op": "defs",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "expect": {
+        "minDefinitions": 1
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.register_account",
+      "idempotencyKey": "k1",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "till-1"
+        },
+        "input": {
+          "resource_code": "TILL-1",
+          "account_kind": "cash_till",
+          "owner_id": "party-owner",
+          "custodian_id": "party-custodian",
+          "facility_id": "fac-cairo-1",
+          "currency": "EGP"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.register_account",
+      "idempotencyKey": "k2",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "vault-1"
+        },
+        "input": {
+          "resource_code": "VAULT-1",
+          "account_kind": "vault",
+          "owner_id": "party-owner",
+          "custodian_id": "party-custodian",
+          "facility_id": "fac-cairo-1",
+          "currency": "EGP"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.register_account",
+      "idempotencyKey": "k3",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "bank-usd"
+        },
+        "input": {
+          "resource_code": "BANK-USD",
+          "account_kind": "bank",
+          "owner_id": "party-owner",
+          "custodian_id": "party-custodian",
+          "facility_id": "fac-cairo-1",
+          "currency": "USD"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.register_account",
+      "idempotencyKey": "k4",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "till-dup"
+        },
+        "input": {
+          "resource_code": "TILL-1",
+          "account_kind": "cash_till",
+          "owner_id": "party-owner",
+          "custodian_id": "party-custodian",
+          "facility_id": "fac-cairo-1",
+          "currency": "EGP"
+        }
+      },
+      "expect": {
+        "refusalCode": "decision.host"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.register_account",
+      "idempotencyKey": "k5",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "till-x"
+        },
+        "input": {
+          "resource_code": "",
+          "account_kind": "cash_till",
+          "owner_id": "party-owner",
+          "custodian_id": "party-custodian",
+          "facility_id": "fac-cairo-1",
+          "currency": "EGP"
+        }
+      },
+      "expect": {
+        "refusalCode": "treasury.missing_reference"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.register_account",
+      "idempotencyKey": "k6",
+      "actor": {
+        "userId": "mem-1",
+        "roles": [
+          "member"
+        ],
+        "attributes": {
+          "subject_id": "mem-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "till-m"
+        },
+        "input": {
+          "resource_code": "TILL-M",
+          "account_kind": "cash_till",
+          "owner_id": "party-owner",
+          "custodian_id": "party-custodian",
+          "facility_id": "fac-cairo-1",
+          "currency": "EGP"
+        }
+      },
+      "expect": {
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.FinancialAccount",
+      "id": "till-1",
+      "actor": {
+        "userId": "aud-0",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-0"
+        }
+      },
+      "expect": {
+        "fields": {
+          "status": "closed",
+          "book_balance": 0,
+          "shift_number": 0
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.open_shift",
+      "idempotencyKey": "k7",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "bank-main",
+          "expectation": "exp-x"
+        },
+        "input": {
+          "assigned_cashier_id": "cash-1",
+          "expected_balance": "1500.000000"
+        }
+      },
+      "expect": {
+        "refusalCode": "treasury.not_cash_account"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.open_shift",
+      "idempotencyKey": "k8",
+      "actor": {
+        "userId": "cash-1",
+        "roles": [
+          "cashier"
+        ],
+        "attributes": {
+          "subject_id": "cash-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "till-1",
+          "expectation": "exp-x"
+        },
+        "input": {
+          "assigned_cashier_id": "cash-1",
+          "expected_balance": "1500.000000"
+        }
+      },
+      "expect": {
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.open_shift",
+      "idempotencyKey": "k9",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "till-1",
+          "expectation": "exp-1"
+        },
+        "input": {
+          "assigned_cashier_id": "cash-1",
+          "expected_balance": "1500.000000"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.FinancialAccount",
+      "id": "till-1",
+      "actor": {
+        "userId": "aud-0",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-0"
+        }
+      },
+      "expect": {
+        "fields": {
+          "status": "open",
+          "shift_number": 1,
+          "assigned_cashier_id": "cash-1"
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.ShiftExpectation",
+      "id": "exp-1",
+      "actor": {
+        "userId": "aud-1",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-1"
+        }
+      },
+      "expect": {
+        "fields": {
+          "account_code": "TILL-1",
+          "shift_number": 1
+        }
+      }
+    },
+    {
+      "op": "reveal",
+      "type": "treasury.ShiftExpectation",
+      "id": "exp-1",
+      "property": "expected_balance",
+      "purpose": "count_variance_review",
+      "idempotencyKey": "rv10",
+      "actor": {
+        "userId": "cash-1",
+        "roles": [
+          "cashier"
+        ],
+        "attributes": {
+          "subject_id": "cash-1"
+        }
+      },
+      "expectStatus": 403
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.open_shift",
+      "idempotencyKey": "k11",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "till-1",
+          "expectation": "exp-y"
+        },
+        "input": {
+          "assigned_cashier_id": "cash-1",
+          "expected_balance": "1500.000000"
+        }
+      },
+      "expect": {
+        "refusalCode": "treasury.shift_not_closed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.submit_count",
+      "idempotencyKey": "k12",
+      "actor": {
+        "userId": "cash-2",
+        "roles": [
+          "cashier"
+        ],
+        "attributes": {
+          "subject_id": "cash-2"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "till-1",
+          "expectation": "exp-1",
+          "count": "cnt-x"
+        },
+        "input": {
+          "counted_amount": "1490.000000"
+        }
+      },
+      "expect": {
+        "refusalCode": "treasury.not_assigned_cashier"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.submit_count",
+      "idempotencyKey": "k13",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "till-1",
+          "expectation": "exp-1",
+          "count": "cnt-x"
+        },
+        "input": {
+          "counted_amount": "1490.000000"
+        }
+      },
+      "expect": {
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.submit_count",
+      "idempotencyKey": "k14",
+      "actor": {
+        "userId": "cash-1",
+        "roles": [
+          "cashier"
+        ],
+        "attributes": {
+          "subject_id": "cash-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "till-1",
+          "expectation": "exp-1",
+          "count": "cnt-1"
+        },
+        "input": {
+          "counted_amount": "1490.000000"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.FinancialAccount",
+      "id": "till-1",
+      "actor": {
+        "userId": "aud-0",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-0"
+        }
+      },
+      "expect": {
+        "fields": {
+          "status": "counted"
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.CashCount",
+      "id": "cnt-1",
+      "actor": {
+        "userId": "aud-1",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-1"
+        }
+      },
+      "expect": {
+        "fields": {
+          "inspector_principal": "cash-1",
+          "assigned_cashier_id": "cash-1",
+          "shift_number": 1,
+          "account_code": "TILL-1"
+        }
+      }
+    },
+    {
+      "op": "reveal",
+      "type": "treasury.CashCount",
+      "id": "cnt-1",
+      "property": "counted_amount",
+      "purpose": "count_variance_review",
+      "idempotencyKey": "rv15",
+      "actor": {
+        "userId": "aud-1",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-1"
+        }
+      },
+      "expectStatus": 403
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.submit_count",
+      "idempotencyKey": "k16",
+      "actor": {
+        "userId": "cash-1",
+        "roles": [
+          "cashier"
+        ],
+        "attributes": {
+          "subject_id": "cash-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "till-1",
+          "expectation": "exp-1",
+          "count": "cnt-again"
+        },
+        "input": {
+          "counted_amount": "1500.000000"
+        }
+      },
+      "expect": {
+        "refusalCode": "treasury.shift_not_open"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.reconcile_count",
+      "idempotencyKey": "k17",
+      "actor": {
+        "userId": "cash-1",
+        "roles": [
+          "cashier"
+        ],
+        "attributes": {
+          "subject_id": "cash-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "count": "cnt-1",
+          "expectation": "exp-1",
+          "account": "till-1",
+          "review": "rev-x",
+          "variance": "var-x"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.reconcile_count",
+      "idempotencyKey": "k18",
+      "actor": {
+        "userId": "cash-1",
+        "roles": [
+          "cashier",
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "cash-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "count": "cnt-1",
+          "expectation": "exp-1",
+          "account": "till-1",
+          "review": "rev-x",
+          "variance": "var-x"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.reconcile_count",
+      "idempotencyKey": "k19",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "count": "cnt-1",
+          "expectation": "exp-1",
+          "account": "till-1",
+          "review": "rev-1",
+          "variance": "var-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.FinancialAccount",
+      "id": "till-1",
+      "actor": {
+        "userId": "aud-0",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-0"
+        }
+      },
+      "expect": {
+        "fields": {
+          "status": "reconciled"
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.CountReview",
+      "id": "rev-1",
+      "actor": {
+        "userId": "aud-1",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-1"
+        }
+      },
+      "expect": {
+        "fields": {
+          "status": "reconciled",
+          "outcome": "failed",
+          "reconciler_principal": "rc-1",
+          "assigned_cashier_id": "cash-1"
+        }
+      }
+    },
+    {
+      "op": "reveal",
+      "type": "treasury.CountVariance",
+      "id": "var-1",
+      "property": "variance_amount",
+      "purpose": "count_variance_review",
+      "idempotencyKey": "rv20",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "expectStatus": 200,
+      "expectValue": -10,
+      "expectMarkings": [
+        "treasury.blind_count"
+      ]
+    },
+    {
+      "op": "reveal",
+      "type": "treasury.CountVariance",
+      "id": "var-1",
+      "property": "expected_amount_snapshot",
+      "purpose": "count_variance_review",
+      "idempotencyKey": "rv21",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "expectStatus": 200,
+      "expectValue": 1500,
+      "expectMarkings": [
+        "treasury.blind_count"
+      ]
+    },
+    {
+      "op": "reveal",
+      "type": "treasury.CountVariance",
+      "id": "var-1",
+      "property": "counted_amount",
+      "purpose": "count_variance_review",
+      "idempotencyKey": "rv22",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "expectStatus": 200,
+      "expectValue": 1490,
+      "expectMarkings": [
+        "treasury.blind_count"
+      ]
+    },
+    {
+      "op": "reveal",
+      "type": "treasury.CountVariance",
+      "id": "var-1",
+      "property": "variance_amount",
+      "purpose": "count_variance_review",
+      "idempotencyKey": "rv23",
+      "actor": {
+        "userId": "aud-1",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-1"
+        }
+      },
+      "expectStatus": 403
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.reconcile_count",
+      "idempotencyKey": "k24",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "count": "cnt-1",
+          "expectation": "exp-1",
+          "account": "till-1",
+          "review": "rev-2",
+          "variance": "var-2"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "treasury.shift_not_counted"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.close_shift",
+      "idempotencyKey": "k25",
+      "actor": {
+        "userId": "cash-1",
+        "roles": [
+          "cashier",
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "cash-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "review": "rev-1",
+          "account": "till-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.close_shift",
+      "idempotencyKey": "k26",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "review": "rev-1",
+          "account": "till-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.FinancialAccount",
+      "id": "till-1",
+      "actor": {
+        "userId": "aud-0",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-0"
+        }
+      },
+      "expect": {
+        "fields": {
+          "status": "closed",
+          "assigned_cashier_id": "cash-1"
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.CountReview",
+      "id": "rev-1",
+      "actor": {
+        "userId": "aud-1",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-1"
+        }
+      },
+      "expect": {
+        "fields": {
+          "status": "closed"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.close_shift",
+      "idempotencyKey": "k27",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "review": "rev-1",
+          "account": "till-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "claim.already_consumed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.open_shift",
+      "idempotencyKey": "k28",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "till-1",
+          "expectation": "exp-2"
+        },
+        "input": {
+          "assigned_cashier_id": "cash-2",
+          "expected_balance": "2000.000000"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.submit_count",
+      "idempotencyKey": "k29",
+      "actor": {
+        "userId": "cash-2",
+        "roles": [
+          "cashier"
+        ],
+        "attributes": {
+          "subject_id": "cash-2"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "till-1",
+          "expectation": "exp-1",
+          "count": "cnt-stale"
+        },
+        "input": {
+          "counted_amount": "2000.000000"
+        }
+      },
+      "expect": {
+        "refusalCode": "treasury.stale_count"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.submit_count",
+      "idempotencyKey": "k30",
+      "actor": {
+        "userId": "cash-2",
+        "roles": [
+          "cashier"
+        ],
+        "attributes": {
+          "subject_id": "cash-2"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "till-1",
+          "expectation": "exp-2",
+          "count": "cnt-2"
+        },
+        "input": {
+          "counted_amount": "2000.000000"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.reconcile_count",
+      "idempotencyKey": "k31",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "count": "cnt-2",
+          "expectation": "exp-2",
+          "account": "till-1",
+          "review": "rev-2",
+          "variance": "var-2"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.CountReview",
+      "id": "rev-2",
+      "actor": {
+        "userId": "aud-1",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-1"
+        }
+      },
+      "expect": {
+        "fields": {
+          "outcome": "passed",
+          "shift_number": 2
+        }
+      }
+    },
+    {
+      "op": "reveal",
+      "type": "treasury.CountVariance",
+      "id": "var-2",
+      "property": "variance_amount",
+      "purpose": "count_variance_review",
+      "idempotencyKey": "rv32",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "expectStatus": 200,
+      "expectValue": 0,
+      "expectMarkings": [
+        "treasury.blind_count"
+      ]
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.close_shift",
+      "idempotencyKey": "k33",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "review": "rev-2",
+          "account": "till-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.retire_account",
+      "idempotencyKey": "k34",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "bank-main"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "treasury.non_zero_balance",
+        "refusalPayload": {
+          "balance": "50000.000000"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.retire_account",
+      "idempotencyKey": "k35",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "vault-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.retire_account",
+      "idempotencyKey": "k36",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "vault-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.FinancialAccount",
+      "id": "vault-1",
+      "actor": {
+        "userId": "aud-0",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-0"
+        }
+      },
+      "expect": {
+        "fields": {
+          "status": "retired"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.open_shift",
+      "idempotencyKey": "k37",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "vault-1",
+          "expectation": "exp-v"
+        },
+        "input": {
+          "assigned_cashier_id": "cash-1",
+          "expected_balance": "0.000000"
+        }
+      },
+      "expect": {
+        "refusalCode": "treasury.shift_not_closed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.request_payout",
+      "idempotencyKey": "k38",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "bank-main",
+          "payout": "po-usd"
+        },
+        "input": {
+          "payout_ref": "PO-USD",
+          "provider_id": "party-owner",
+          "receiver_id": "party-supplier",
+          "due_at": "2026-12-20T10:00:00Z",
+          "quantity": "750.000000",
+          "currency": "USD",
+          "destination_hash": "sha256:dest-po-usd"
+        }
+      },
+      "expect": {
+        "refusalCode": "treasury.currency_mismatch"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.request_payout",
+      "idempotencyKey": "k39",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "bank-main",
+          "payout": "po-zero"
+        },
+        "input": {
+          "payout_ref": "PO-ZERO",
+          "provider_id": "party-owner",
+          "receiver_id": "party-supplier",
+          "due_at": "2026-12-20T10:00:00Z",
+          "quantity": "0.000000",
+          "currency": "EGP",
+          "destination_hash": "sha256:dest-po-zero"
+        }
+      },
+      "expect": {
+        "refusalCode": "treasury.non_positive_amount"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.request_payout",
+      "idempotencyKey": "k40",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "bank-main",
+          "payout": "po-1"
+        },
+        "input": {
+          "payout_ref": "PO-1",
+          "provider_id": "party-owner",
+          "receiver_id": "party-supplier",
+          "due_at": "2026-12-20T10:00:00Z",
+          "quantity": "750.000000",
+          "currency": "EGP",
+          "destination_hash": "sha256:dest-po-1"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.PayoutCommitment",
+      "id": "po-1",
+      "actor": {
+        "userId": "aud-1",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-1"
+        }
+      },
+      "expect": {
+        "fields": {
+          "status": "draft",
+          "commitment": "requested",
+          "requested_by": "op-1",
+          "approved_by": ""
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.request_payout",
+      "idempotencyKey": "k41",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "bank-main",
+          "payout": "po-1b"
+        },
+        "input": {
+          "payout_ref": "PO-1",
+          "provider_id": "party-owner",
+          "receiver_id": "party-supplier",
+          "due_at": "2026-12-20T10:00:00Z",
+          "quantity": "750.000000",
+          "currency": "EGP",
+          "destination_hash": "sha256:dest-po-1"
+        }
+      },
+      "expect": {
+        "refusalCode": "decision.host"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.approve_payout",
+      "idempotencyKey": "k42",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.dispatch_payout",
+      "idempotencyKey": "k43",
+      "actor": {
+        "userId": "op-2",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-2"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-1",
+          "account": "bank-main",
+          "line": "dl-x"
+        },
+        "input": {
+          "dispatch_ref": "DSP-X",
+          "digest": "sha256:x",
+          "booking_date": "2026-12-08",
+          "observed_at": "2026-12-08T09:00:00Z"
+        }
+      },
+      "expect": {
+        "refusalCode": "treasury.payout_not_approved"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.request_payout",
+      "idempotencyKey": "k44",
+      "actor": {
+        "userId": "dual-1",
+        "roles": [
+          "treasury_operator",
+          "treasury_approver"
+        ],
+        "attributes": {
+          "subject_id": "dual-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "bank-main",
+          "payout": "po-2"
+        },
+        "input": {
+          "payout_ref": "PO-2",
+          "provider_id": "party-owner",
+          "receiver_id": "party-supplier",
+          "due_at": "2026-12-20T10:00:00Z",
+          "quantity": "750.000000",
+          "currency": "EGP",
+          "destination_hash": "sha256:dest-po-2"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.approve_payout",
+      "idempotencyKey": "k45",
+      "actor": {
+        "userId": "dual-1",
+        "roles": [
+          "treasury_operator",
+          "treasury_approver"
+        ],
+        "attributes": {
+          "subject_id": "dual-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-2"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.approve_payout",
+      "idempotencyKey": "k46",
+      "actor": {
+        "userId": "ap-1",
+        "roles": [
+          "treasury_approver"
+        ],
+        "attributes": {
+          "subject_id": "ap-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.PayoutCommitment",
+      "id": "po-1",
+      "actor": {
+        "userId": "aud-1",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-1"
+        }
+      },
+      "expect": {
+        "fields": {
+          "status": "approved",
+          "commitment": "promised",
+          "approved_by": "ap-1"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.approve_payout",
+      "idempotencyKey": "k47",
+      "actor": {
+        "userId": "ap-2",
+        "roles": [
+          "treasury_approver"
+        ],
+        "attributes": {
+          "subject_id": "ap-2"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "treasury.payout_not_draft"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.dispatch_payout",
+      "idempotencyKey": "k48",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-1",
+          "account": "bank-main",
+          "line": "dl-1"
+        },
+        "input": {
+          "dispatch_ref": "DSP-1",
+          "digest": "sha256:dispatch-1",
+          "booking_date": "2026-12-08",
+          "observed_at": "2026-12-08T09:00:00Z"
+        }
+      },
+      "expect": {
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.dispatch_payout",
+      "idempotencyKey": "k49",
+      "actor": {
+        "userId": "op-2",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-2"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-1",
+          "account": "bank-main",
+          "line": "dl-1"
+        },
+        "input": {
+          "dispatch_ref": "DSP-1",
+          "digest": "sha256:dispatch-1",
+          "booking_date": "2026-12-08",
+          "observed_at": "2099-01-01T00:00:00Z"
+        }
+      },
+      "expect": {
+        "refusalCode": "treasury.future_observation"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.dispatch_payout",
+      "idempotencyKey": "k50",
+      "actor": {
+        "userId": "op-2",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-2"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-1",
+          "account": "bank-main",
+          "line": "dl-1"
+        },
+        "input": {
+          "dispatch_ref": "DSP-1",
+          "digest": "sha256:dispatch-1",
+          "booking_date": "2026-12-08",
+          "observed_at": "2026-12-08T09:00:00Z"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.PayoutCommitment",
+      "id": "po-1",
+      "actor": {
+        "userId": "aud-1",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-1"
+        }
+      },
+      "expect": {
+        "fields": {
+          "status": "dispatched",
+          "commitment": "promised",
+          "dispatched_by": "op-2",
+          "dispatch_ref": "DSP-1"
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.BankStatementLine",
+      "id": "dl-1",
+      "actor": {
+        "userId": "aud-1",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-1"
+        }
+      },
+      "expect": {
+        "fields": {
+          "source_system": "dispatch",
+          "source_ref": "DSP-1",
+          "direction": "debit",
+          "amount": 750,
+          "recorded_by": "op-2"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_statement_line",
+      "idempotencyKey": "k51",
+      "actor": {
+        "userId": "feed-1",
+        "roles": [
+          "bank_feed_ingester"
+        ],
+        "attributes": {
+          "subject_id": "feed-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "bank-main",
+          "line": "sl-d"
+        },
+        "input": {
+          "source_system": "dispatch",
+          "source_ref": "DSP-1",
+          "source_version": "v1",
+          "digest": "sha256:dsp-1",
+          "booking_date": "2026-12-08",
+          "observed_at": "2026-12-08T11:00:00Z",
+          "amount": "750.000000",
+          "currency": "EGP",
+          "direction": "debit"
+        }
+      },
+      "expect": {
+        "refusalCode": "treasury.dispatch_namespace_reserved"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_statement_line",
+      "idempotencyKey": "k52",
+      "actor": {
+        "userId": "feed-1",
+        "roles": [
+          "bank_feed_ingester"
+        ],
+        "attributes": {
+          "subject_id": "feed-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "bank-main",
+          "line": "sl-u"
+        },
+        "input": {
+          "source_system": "cib",
+          "source_ref": "CIB-0",
+          "source_version": "v1",
+          "digest": "sha256:cib-0",
+          "booking_date": "2026-12-08",
+          "observed_at": "2026-12-08T11:00:00Z",
+          "amount": "750.000000",
+          "currency": "USD",
+          "direction": "credit"
+        }
+      },
+      "expect": {
+        "refusalCode": "treasury.currency_mismatch"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_statement_line",
+      "idempotencyKey": "k53",
+      "actor": {
+        "userId": "feed-1",
+        "roles": [
+          "bank_feed_ingester"
+        ],
+        "attributes": {
+          "subject_id": "feed-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "bank-main",
+          "line": "sl-1"
+        },
+        "input": {
+          "source_system": "cib",
+          "source_ref": "CIB-1",
+          "source_version": "v1",
+          "digest": "sha256:cib-1",
+          "booking_date": "2026-12-08",
+          "observed_at": "2026-12-08T11:00:00Z",
+          "amount": "1200.000000",
+          "currency": "EGP",
+          "direction": "credit"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_statement_line",
+      "idempotencyKey": "k54",
+      "actor": {
+        "userId": "feed-1",
+        "roles": [
+          "bank_feed_ingester"
+        ],
+        "attributes": {
+          "subject_id": "feed-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "bank-main",
+          "line": "sl-1b"
+        },
+        "input": {
+          "source_system": "cib",
+          "source_ref": "CIB-1",
+          "source_version": "v1",
+          "digest": "sha256:cib-1",
+          "booking_date": "2026-12-08",
+          "observed_at": "2026-12-08T11:00:00Z",
+          "amount": "750.000000",
+          "currency": "EGP",
+          "direction": "credit"
+        }
+      },
+      "expect": {
+        "refusalCode": "decision.host"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_statement_line",
+      "idempotencyKey": "k55",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "bank-main",
+          "line": "sl-2"
+        },
+        "input": {
+          "source_system": "cib",
+          "source_ref": "CIB-2",
+          "source_version": "v1",
+          "digest": "sha256:cib-2",
+          "booking_date": "2026-12-08",
+          "observed_at": "2026-12-08T11:00:00Z",
+          "amount": "750.000000",
+          "currency": "EGP",
+          "direction": "credit"
+        }
+      },
+      "expect": {
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_payout_debit",
+      "idempotencyKey": "k56",
+      "actor": {
+        "userId": "feed-1",
+        "roles": [
+          "bank_feed_ingester"
+        ],
+        "attributes": {
+          "subject_id": "feed-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-1",
+          "account": "bank-main",
+          "evidence": "ev-short"
+        },
+        "input": {
+          "source_system": "cib",
+          "source_ref": "CIB-3",
+          "source_version": "v1",
+          "digest": "sha256:cib-3",
+          "booking_date": "2026-12-08",
+          "observed_at": "2026-12-08T11:00:00Z",
+          "amount": "700.000000",
+          "currency": "EGP",
+          "dispatch_ref": "DSP-1"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_payout_debit",
+      "idempotencyKey": "k57",
+      "actor": {
+        "userId": "feed-1",
+        "roles": [
+          "bank_feed_ingester"
+        ],
+        "attributes": {
+          "subject_id": "feed-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-1",
+          "account": "bank-main",
+          "evidence": "ev-early"
+        },
+        "input": {
+          "source_system": "cib",
+          "source_ref": "CIB-4",
+          "source_version": "v1",
+          "digest": "sha256:cib-4",
+          "booking_date": "2026-12-08",
+          "observed_at": "2026-12-08T08:00:00Z",
+          "amount": "750.000000",
+          "currency": "EGP",
+          "dispatch_ref": "DSP-1"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_payout_debit",
+      "idempotencyKey": "k58",
+      "actor": {
+        "userId": "feed-1",
+        "roles": [
+          "bank_feed_ingester"
+        ],
+        "attributes": {
+          "subject_id": "feed-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-1",
+          "account": "bank-main",
+          "evidence": "ev-1"
+        },
+        "input": {
+          "source_system": "cib",
+          "source_ref": "CIB-5",
+          "source_version": "v1",
+          "digest": "sha256:cib-5",
+          "booking_date": "2026-12-08",
+          "observed_at": "2026-12-08T11:00:00Z",
+          "amount": "750.000000",
+          "currency": "EGP",
+          "dispatch_ref": "DSP-1"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.settle_payout",
+      "idempotencyKey": "k59",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "evidence": "ev-short",
+          "payout": "po-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "treasury.evidence_mismatch"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.settle_payout",
+      "idempotencyKey": "k60",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "evidence": "ev-early",
+          "payout": "po-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "treasury.evidence_out_of_order"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.settle_payout",
+      "idempotencyKey": "k61",
+      "actor": {
+        "userId": "feed-1",
+        "roles": [
+          "bank_feed_ingester"
+        ],
+        "attributes": {
+          "subject_id": "feed-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "evidence": "ev-1",
+          "payout": "po-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_payout_debit",
+      "idempotencyKey": "k62",
+      "actor": {
+        "userId": "dual-3",
+        "roles": [
+          "treasury_reconciler",
+          "bank_feed_ingester"
+        ],
+        "attributes": {
+          "subject_id": "dual-3"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-1",
+          "account": "bank-main",
+          "evidence": "ev-self"
+        },
+        "input": {
+          "source_system": "cib",
+          "source_ref": "CIB-6",
+          "source_version": "v1",
+          "digest": "sha256:cib-6",
+          "booking_date": "2026-12-08",
+          "observed_at": "2026-12-08T11:00:00Z",
+          "amount": "750.000000",
+          "currency": "EGP",
+          "dispatch_ref": "DSP-1"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.settle_payout",
+      "idempotencyKey": "k63",
+      "actor": {
+        "userId": "dual-3",
+        "roles": [
+          "treasury_reconciler",
+          "bank_feed_ingester"
+        ],
+        "attributes": {
+          "subject_id": "dual-3"
+        }
+      },
+      "input": {
+        "ids": {
+          "evidence": "ev-self",
+          "payout": "po-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.settle_payout",
+      "idempotencyKey": "k64",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "evidence": "ev-1",
+          "payout": "po-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.PayoutCommitment",
+      "id": "po-1",
+      "actor": {
+        "userId": "aud-1",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-1"
+        }
+      },
+      "expect": {
+        "fields": {
+          "status": "settled",
+          "commitment": "fulfilled",
+          "settlement_ref": "CIB-5"
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.PayoutDebitEvidence",
+      "id": "ev-1",
+      "actor": {
+        "userId": "aud-1",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-1"
+        }
+      },
+      "expect": {
+        "fields": {
+          "status": "matched",
+          "recorded_by": "feed-1"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.settle_payout",
+      "idempotencyKey": "k65",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "evidence": "ev-self",
+          "payout": "po-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "claim.already_consumed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.fail_payout",
+      "idempotencyKey": "k66",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "claim.already_consumed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.request_payout",
+      "idempotencyKey": "k67",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "bank-main",
+          "payout": "po-3"
+        },
+        "input": {
+          "payout_ref": "PO-3",
+          "provider_id": "party-owner",
+          "receiver_id": "party-supplier",
+          "due_at": "2026-12-20T10:00:00Z",
+          "quantity": "300.000000",
+          "currency": "EGP",
+          "destination_hash": "sha256:dest-po-3"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.approve_payout",
+      "idempotencyKey": "k68",
+      "actor": {
+        "userId": "ap-2",
+        "roles": [
+          "treasury_approver"
+        ],
+        "attributes": {
+          "subject_id": "ap-2"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-3"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.fail_payout",
+      "idempotencyKey": "k69",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-3"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "treasury.payout_not_dispatched"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.dispatch_payout",
+      "idempotencyKey": "k70",
+      "actor": {
+        "userId": "op-2",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-2"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-3",
+          "account": "bank-main",
+          "line": "dl-3"
+        },
+        "input": {
+          "dispatch_ref": "DSP-3",
+          "digest": "sha256:dispatch-3",
+          "booking_date": "2026-12-08",
+          "observed_at": "2026-12-08T09:00:00Z"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.dispatch_payout",
+      "idempotencyKey": "k71",
+      "actor": {
+        "userId": "op-2",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-2"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-2",
+          "account": "bank-main",
+          "line": "dl-dup"
+        },
+        "input": {
+          "dispatch_ref": "DSP-3",
+          "digest": "sha256:dispatch-1",
+          "booking_date": "2026-12-08",
+          "observed_at": "2026-12-08T09:00:00Z"
+        }
+      },
+      "expect": {
+        "refusalCode": "treasury.payout_not_approved"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.fail_payout",
+      "idempotencyKey": "k72",
+      "actor": {
+        "userId": "rc-1",
+        "roles": [
+          "treasury_reconciler"
+        ],
+        "attributes": {
+          "subject_id": "rc-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-3"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.PayoutCommitment",
+      "id": "po-3",
+      "actor": {
+        "userId": "aud-1",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-1"
+        }
+      },
+      "expect": {
+        "fields": {
+          "status": "failed",
+          "commitment": "breached"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.request_payout",
+      "idempotencyKey": "k73",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "bank-main",
+          "payout": "po-4"
+        },
+        "input": {
+          "payout_ref": "PO-4",
+          "provider_id": "party-owner",
+          "receiver_id": "party-supplier",
+          "due_at": "2026-12-20T10:00:00Z",
+          "quantity": "750.000000",
+          "currency": "EGP",
+          "destination_hash": "sha256:dest-po-4"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.cancel_draft_payout",
+      "idempotencyKey": "k74",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-4"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.cancel_draft_payout",
+      "idempotencyKey": "k75",
+      "actor": {
+        "userId": "op-2",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-2"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-4"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.PayoutCommitment",
+      "id": "po-4",
+      "actor": {
+        "userId": "aud-1",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-1"
+        }
+      },
+      "expect": {
+        "fields": {
+          "status": "cancelled",
+          "commitment": "cancelled",
+          "approved_by": ""
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.request_payout",
+      "idempotencyKey": "k76",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "account": "bank-main",
+          "payout": "po-5"
+        },
+        "input": {
+          "payout_ref": "PO-5",
+          "provider_id": "party-owner",
+          "receiver_id": "party-supplier",
+          "due_at": "2026-12-20T10:00:00Z",
+          "quantity": "750.000000",
+          "currency": "EGP",
+          "destination_hash": "sha256:dest-po-5"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.approve_payout",
+      "idempotencyKey": "k77",
+      "actor": {
+        "userId": "ap-1",
+        "roles": [
+          "treasury_approver"
+        ],
+        "attributes": {
+          "subject_id": "ap-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-5"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.cancel_approved_payout",
+      "idempotencyKey": "k78",
+      "actor": {
+        "userId": "ap-2",
+        "roles": [
+          "treasury_approver"
+        ],
+        "attributes": {
+          "subject_id": "ap-2"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-5"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.PayoutCommitment",
+      "id": "po-5",
+      "actor": {
+        "userId": "aud-1",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-1"
+        }
+      },
+      "expect": {
+        "fields": {
+          "status": "cancelled",
+          "commitment": "cancelled",
+          "approved_by": "ap-1"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.approve_payout",
+      "idempotencyKey": "k79",
+      "actor": {
+        "userId": "ap-1",
+        "roles": [
+          "treasury_approver"
+        ],
+        "attributes": {
+          "subject_id": "ap-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "payout": "po-5"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "claim.already_consumed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_treasury_rule",
+      "idempotencyKey": "k80",
+      "actor": {
+        "userId": "ap-1",
+        "roles": [
+          "treasury_approver"
+        ],
+        "attributes": {
+          "subject_id": "ap-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "rule": "rule-1"
+        },
+        "input": {
+          "authority": "board-2026-11",
+          "modality": "obligation",
+          "summary": "Payouts above the single limit need two approvers.",
+          "entity_id": "entity-eg-1",
+          "role_scope": "treasury_approver",
+          "single_approval_limit": "10000.000000",
+          "dual_approval_limit": "50000.000000",
+          "currency": "EGP",
+          "active": true
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_treasury_rule",
+      "idempotencyKey": "k81",
+      "actor": {
+        "userId": "ap-1",
+        "roles": [
+          "treasury_approver"
+        ],
+        "attributes": {
+          "subject_id": "ap-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "rule": "rule-2"
+        },
+        "input": {
+          "authority": "board-2026-11",
+          "modality": "obligation",
+          "summary": "Payouts above the single limit need two approvers.",
+          "entity_id": "entity-eg-1",
+          "role_scope": "treasury_approver",
+          "single_approval_limit": "10000.000000",
+          "dual_approval_limit": "5000.000000",
+          "currency": "EGP",
+          "active": true
+        }
+      },
+      "expect": {
+        "refusalCode": "treasury.disordered_limits"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_treasury_rule",
+      "idempotencyKey": "k82",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "treasury_operator"
+        ],
+        "attributes": {
+          "subject_id": "op-1"
+        }
+      },
+      "input": {
+        "ids": {
+          "rule": "rule-3"
+        },
+        "input": {
+          "authority": "board-2026-11",
+          "modality": "obligation",
+          "summary": "Payouts above the single limit need two approvers.",
+          "entity_id": "entity-eg-1",
+          "role_scope": "treasury_approver",
+          "single_approval_limit": "10000.000000",
+          "dual_approval_limit": "50000.000000",
+          "currency": "EGP",
+          "active": true
+        }
+      },
+      "expect": {
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.TreasuryRule",
+      "id": "rule-1",
+      "actor": {
+        "userId": "aud-1",
+        "roles": [
+          "auditor"
+        ],
+        "attributes": {
+          "subject_id": "aud-1"
+        }
+      },
+      "expect": {
+        "fields": {
+          "modality": "obligation",
+          "active": true
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.PayoutCommitment",
+      "id": "po-1",
+      "actor": {
+        "userId": "mem-1",
+        "roles": [
+          "member"
+        ],
+        "attributes": {
+          "subject_id": "mem-1"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.CashCount",
+      "id": "cnt-1",
+      "actor": {
+        "userId": "mem-1",
+        "roles": [
+          "member"
+        ],
+        "attributes": {
+          "subject_id": "mem-1"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "authz.denied"
+      }
+    }
+  ]
+}

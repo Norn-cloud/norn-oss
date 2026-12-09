@@ -6,32 +6,18 @@ import { checkPack, compilePack } from "../src/pack.ts"
 import { canonicalJson } from "../src/canonical.ts"
 import { expect, test } from "bun:test"
 import { checker } from "./checker.ts"
-import {
-  APPLY_PATH,
-  PLAN_PATH,
-  change,
-  credentialsAllowed,
-  extractCookieHeader,
-  loadPack,
-  normalizeTargetUrl,
-  parseCookieDate,
-  post,
-  readBoundedText,
-} from "../src/apply.ts"
+import { APPLY_PATH, PLAN_PATH, change, credentialsAllowed, extractCookieHeader, loadPack, normalizeTargetUrl, parseCookieDate, post, readBoundedText } from "../src/apply.ts"
 
 test("apply plans first, applies against the planned revision, and stops at a refusal", async () => {
   const seen: { path: string; query: string; body: any; auth: string | null }[] = []
   let refuse = false
-  const server = Bun.serve({
-    port: 0,
-    async fetch(request) {
+  const server = Bun.serve({ port: 0, async fetch(request) {
       const url = new URL(request.url)
       seen.push({ path: url.pathname, query: url.search, body: await request.json(), auth: request.headers.get("authorization") })
       if (refuse) return Response.json({ code: "defs.refused", message: "not admissible", explanation: "nothing changed", diagnostics: [{ severity: "error", code: "law.x", message: "bad", span: { pointer: "/artifacts/1" } }] }, { status: 422 })
       if (url.pathname.endsWith(PLAN_PATH)) return Response.json({ baseVersion: 2, nextVersion: 3, unchanged: false, added: [{ artifactId: "lab.Batch.entity", kind: "entity", toVersion: "0.1.0" }], changed: [], same: [], newObjectTypes: ["lab.Batch"], checkedObjects: 0, diagnostics: [] })
       return Response.json({ outcome: "installed", definitionsVersion: 3, previousVersion: 2, receiptSha256: "ab", commitSeq: 9 })
-    },
-  })
+  } })
   try {
     const target = { url: `http://127.0.0.1:${server.port}/api/host`, org: "org a", env: "prod", headers: { authorization: "Bearer t" } }
     const applied = await change(target, "apply", [{ artifactId: "lab.Batch.entity" }], false)
@@ -89,17 +75,14 @@ test("apply sends the pack's approvals with the set, signing the plan's restatem
   const seen: { method: string; path: string; body: any }[] = []
   let admissible = true
   const words = "Every call of lab.batch.close waits for a person to approve it."
-  const server = Bun.serve({
-    port: 0,
-    async fetch(request) {
+  const server = Bun.serve({ port: 0, async fetch(request) {
       const url = new URL(request.url)
       seen.push({ method: request.method, path: url.pathname.replace("/api/host", ""), body: request.method === "POST" ? await request.json() : null })
       if (url.pathname.endsWith(PLAN_PATH)) return admissible
         ? Response.json({ baseVersion: 2, nextVersion: 3, unchanged: false, added: [], changed: [], same: [], newObjectTypes: [], checkedObjects: 0, diagnostics: [], approvals: [{ id: "lab.close_approval", unchanged: false, restatement: words, restatementSha256: "cd" }] })
         : Response.json({ code: "defs.refused", message: "not admissible", diagnostics: [{ severity: "error", code: "definition.approval_role_unknown", message: "no such role", span: { pointer: "/approvals/0/payload/decider/roles/0" } }] }, { status: 422 })
       return Response.json({ outcome: "installed", definitionsVersion: 3, previousVersion: 2, receiptSha256: "ab", commitSeq: 9, plan: { approvals: [{ id: "lab.close_approval", unchanged: false, restatement: words, restatementSha256: "cd" }] } })
-    },
-  })
+  } })
   try {
     const target = { url: `http://127.0.0.1:${server.port}/api/host`, org: "o", env: "e", headers: {} }
     const approval = { kind: "approval" as const, id: "lab.close_approval", payload: { action: "lab.batch.close", decider: { roles: ["admin"] }, question: "Close?", risk: "low" } }
@@ -111,7 +94,6 @@ test("apply sends the pack's approvals with the set, signing the plan's restatem
       approvals: [{ ...approval, expectedVersion: null, signoff: { restatementSha256: "cd" } }] })
     expect(applied.out.join("\n")).toContain(`+ approval lab.close_approval, signed:\n      ${words}`)
 
-    // A given --expected-version still plans, for the words to sign.
     seen.length = 0
     expect((await change(target, "apply", [], false, 2, [approval])).ok).toBe(true)
     expect(seen.map((s) => s.path)).toEqual([PLAN_PATH, APPLY_PATH])
@@ -132,16 +114,13 @@ test("apply sends the pack's approvals with the set, signing the plan's restatem
 
 test("an approval refused at apply fails the command and nothing else is sent", async () => {
   const seen: string[] = []
-  const server = Bun.serve({
-    port: 0,
-    async fetch(request) {
+  const server = Bun.serve({ port: 0, async fetch(request) {
       const url = new URL(request.url)
       seen.push(`${request.method} ${url.pathname.replace("/api/host", "")}`)
       await request.text()
       if (url.pathname.endsWith(PLAN_PATH)) return Response.json({ baseVersion: 2, nextVersion: 3, unchanged: false, added: [{ artifactId: "lab.batch.close", kind: "action", toVersion: "0.1.0" }], changed: [], same: [], newObjectTypes: [], checkedObjects: 0, diagnostics: [], approvals: [{ id: "lab.close_approval", unchanged: false, restatement: "words", restatementSha256: "cd" }] })
       return Response.json({ code: "definition.signoff_mismatch", message: "the approval's words changed", diagnostics: [{ severity: "error", code: "definition.signoff_mismatch", message: "signed other words", span: { pointer: "/approvals/0/signoff" } }] }, { status: 422 })
-    },
-  })
+  } })
   try {
     const target = { url: `http://127.0.0.1:${server.port}/api/host`, org: "o", env: "e", headers: {} }
     const approval = { kind: "approval" as const, id: "lab.close_approval", payload: { action: "lab.batch.close", decider: { roles: ["admin"] }, question: "Close?", risk: "low" } }
@@ -287,9 +266,7 @@ test("readBoundedText decodes split multi-byte UTF-8 chunks and does not hang on
 
 test("post enforces response byte bounds, HTTP timeouts, redirects, and target URL validation", async () => {
   let streamSlowChunkSent = false
-  const server = Bun.serve({
-    port: 0,
-    async fetch(request) {
+  const server = Bun.serve({ port: 0, async fetch(request) {
       const url = new URL(request.url)
       if (url.pathname === "/redirect/v1/cell/definitions:plan") {
         return new Response(null, { status: 302, headers: { location: "https://evil.example/" } })
@@ -336,8 +313,7 @@ test("post enforces response byte bounds, HTTP timeouts, redirects, and target U
         )
       }
       return Response.json({ ok: true })
-    },
-  })
+  } })
   try {
     await expect(
       post({ url: `http://127.0.0.1:${server.port}/api?inject=1`, org: "o", env: "e", headers: {} }, PLAN_PATH, {}),

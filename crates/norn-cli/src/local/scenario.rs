@@ -169,15 +169,8 @@ pub(super) struct ListObjectsStep {
     pub(super) object_type: String,
     pub(super) actor: Option<LocalActor>,
     pub(super) scope: StepScope,
-    pub(super) query: ListObjectsQuery,
+    pub(super) query: ObjectQueryParams,
     pub(super) expect: StepExpect,
-}
-
-#[derive(Debug)]
-pub(super) struct ListObjectsQuery {
-    pub(super) limit: Option<String>,
-    pub(super) sort: Option<String>,
-    pub(super) filter: Option<String>,
 }
 
 /// Payload for an `assert_quarantine` scenario step: a reviewed read as `actor`.
@@ -845,14 +838,8 @@ fn run_list_objects_step(
     step: &ListObjectsStep,
 ) -> Result<(), String> {
     let sq = step_scope_query(scenario, &step.scope);
-    let params = ObjectQueryParams {
-        limit: step.query.limit.clone(),
-        sort: step.query.sort.clone(),
-        filter: step.query.filter.clone(),
-        after: None,
-    };
     check_list_objects_result(
-        cell.query_objects(&sq, step.actor.as_ref(), &step.object_type, &params),
+        cell.query_objects(&sq, step.actor.as_ref(), &step.object_type, &step.query),
         &step.expect,
     )
 }

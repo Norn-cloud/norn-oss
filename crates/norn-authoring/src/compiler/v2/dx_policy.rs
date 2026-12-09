@@ -30,7 +30,7 @@ use crate::compiler::types::CompileError;
 
 const SETTING_MEMBERS: [&str; 5] = ["key", "type", "value", "effectiveFrom", "effectiveTo"];
 const LEDGER_MEMBERS: [&str; 5] = ["id", "on", "quantity", "unit", "negative"];
-const ACCESS_MEMBERS: [&str; 4] = ["id", "roles", "grants", "reveal"];
+const ACCESS_MEMBERS: [&str; 5] = ["id", "roles", "grants", "reveal", "abac"];
 const ROW: &str = "row";
 
 /// Lowers one `Norn.setting(domain, spec)`.
@@ -58,11 +58,13 @@ pub(super) fn setting_decl(
 /// Lowers one `Norn.ledger(domain, spec)` and its non-negativity law.
 pub(super) fn ledger_decl(
     scope: &Scope,
-    registry: &Registry,
+    registry: &mut Registry,
     domain: &DomainDecl,
+    binding: &str,
     spec: P<Node>,
 ) -> Result<Declared, CompileError> {
     let (decl, core) = ledger(scope, registry, domain, spec)?;
+    registry.ledgers.insert(binding.to_owned(), decl.clone());
     let mut out = declared(
         DefinitionKind::Ledger,
         decl.id.clone(),
@@ -189,7 +191,7 @@ fn setting_value(scope: &Scope, ty: &CoreType, node: P<Node>) -> Result<Value, C
             let fits = decimal_scale(literal.as_str()) <= usize::from(spec.scale)
                 && parse(spec.lo.as_str())? <= value
                 && value <= parse(spec.hi.as_str())?;
-            fits.then(|| Value::String(literal.0))
+            fits.then_some(Value::String(literal.0))
                 .ok_or_else(out_of_type)
         }
         CoreType::Enum { values } => {
@@ -260,7 +262,7 @@ fn ledger(
 ) -> Result<(LedgerDecl, Option<(String, CoreProgram)>), CompileError> {
     let record = scope.record(spec, &LEDGER_MEMBERS, &["id", "on", "quantity"])?;
     let id = local_id(scope, domain, record.require("id")?)?;
-    let object_type = object_ref(registry, record.require("on")?)?;
+    let object_type = object_ref(scope, registry, record.require("on")?)?;
     let quantity_node = record.require("quantity")?;
     let quantity = scope.string(quantity_node)?;
     let ty = registry
@@ -410,7 +412,11 @@ fn access(
             reveal.insert(role.to_owned(), markings);
         }
     }
-    if roles.is_empty() && grants.is_empty() && reveal.is_empty() {
+    let abac = match record.get("abac") {
+        Some(node) => Some(super::dx_abac::abac(scope, registry, node)?),
+        None => None,
+    };
+    if roles.is_empty() && grants.is_empty() && reveal.is_empty() && abac.is_none() {
         return Err(CompileError::new(
             "NORN-V2-ACCESS",
             "an access policy grants roles, grants or reveal; an empty policy permits nothing",
@@ -422,15 +428,22 @@ fn access(
         roles,
         grants,
         reveal,
+        abac,
         version: domain.version.clone(),
     })
 }
 
 /// A `Norn.action` binding declared above, or a qualified action id.
-fn action_ref(scope: &Scope, registry: &Registry, input: P<Node>) -> Result<String, CompileError> {
+pub(super) fn action_ref(
+    scope: &Scope,
+    registry: &Registry,
+    input: P<Node>,
+) -> Result<String, CompileError> {
     let node = Scope::unwrap(input);
     if node.kind() == Kind::Identifier
-        && let Some(id) = registry.actions.get(node.text())
+        && let Some(id) = scope
+            .symbol(node.text())
+            .and_then(|key| registry.actions.get(key))
     {
         return Ok(id.clone());
     }

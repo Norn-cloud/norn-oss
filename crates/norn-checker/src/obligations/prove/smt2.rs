@@ -245,7 +245,8 @@ fn collect_block_enums(block: &Block, out: &mut BTreeSet<String>) {
             | Op::Exists { .. }
             | Op::DateAddMonths { .. }
             | Op::Fold { .. }
-            | Op::Field { .. } => {}
+            | Op::Field { .. }
+            | Op::ReadSetting { .. } => {}
         }
     }
 }
@@ -420,6 +421,7 @@ impl Encoder<'_> {
             Op::DateAddMonths { .. } => Err(unsupported(at, "date arithmetic")),
             Op::Fold { .. } => Err(unsupported(at, "fold")),
             Op::Field { .. } => Err(unsupported(at, "record field")),
+            Op::ReadSetting { .. } => Err(unsupported(at, "setting read")),
         }
     }
 

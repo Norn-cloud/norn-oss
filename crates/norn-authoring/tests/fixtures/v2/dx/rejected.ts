@@ -1,6 +1,6 @@
 import { Norn, T } from "@norn/authoring/v2"
 
-export const shop = Norn.domain({ namespace: "shop", version: "1.0.0", scope: ["store"], access: "shop.clerk" })
+export const shop = Norn.domain({ namespace: "shop", version: "1.0.0", scope: ["org", "environment"], access: "shop.clerk" })
 
 export const Till = Norn.object(shop, {
   name: "Till",
@@ -60,3 +60,5 @@ export const lateRate = Norn.setting(shop, {
   value: "0.0100",
   effectiveFrom: "2026-12-01",
 })
+
+export const clerk = Norn.access(shop, { id: "clerk", roles: ["clerk"] })

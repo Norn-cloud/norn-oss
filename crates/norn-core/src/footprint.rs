@@ -123,7 +123,8 @@ pub(crate) fn infer(
                 | Op::Match { .. }
                 | Op::Unwrap { .. }
                 | Op::Field { .. }
-                | Op::Declassify { .. } => {}
+                | Op::Declassify { .. }
+                | Op::ReadSetting { .. } => {}
             }
         }
     }
@@ -178,7 +179,12 @@ impl Deps<'_> {
 
     fn op(&mut self, op: &Op) -> (Footprint, Option<Footprint>) {
         match op {
-            Op::Const { .. } | Op::Param { .. } => (Footprint::default(), None),
+            Op::Const { .. } | Op::Param { .. } | Op::ReadSetting { as_of: None, .. } => {
+                (Footprint::default(), None)
+            }
+            Op::ReadSetting {
+                as_of: Some(date), ..
+            } => (self.get(*date), None),
             Op::Read { path } => (
                 Footprint {
                     reads: BTreeSet::from([path.clone()]),
