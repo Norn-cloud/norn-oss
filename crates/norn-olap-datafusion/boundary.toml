@@ -3,6 +3,7 @@ ring = "One"
 allowed_norn = [
   "norn-cell",
   "norn-checker",
+  "norn-core",
   "norn-ir",
   "norn-kernel",
   "norn-projections",

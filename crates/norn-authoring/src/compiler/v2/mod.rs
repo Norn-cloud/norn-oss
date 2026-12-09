@@ -33,6 +33,7 @@ mod dx_effects;
 mod dx_object;
 mod dx_policy;
 mod dx_rows;
+mod dx_view;
 mod envelope;
 mod envelope_ext;
 mod expr;
@@ -113,6 +114,8 @@ pub enum DefinitionKind {
     Access,
     /// `Norn.noOverlap`: an interval exclusion law.
     NoOverlap,
+    /// `Norn.view`: a Tier-2 relational view over one object type.
+    View,
 }
 
 /// The canonical payload one definition lowers to.
@@ -139,6 +142,8 @@ pub enum Payload {
     Access(AccessDecl),
     /// An interval exclusion law (`Norn.noOverlap`).
     NoOverlap(NoOverlapDecl),
+    /// A Tier-2 relational view (`Norn.view`).
+    View(Box<norn_ir::v2::view::ViewIrV2>),
 }
 
 /// One lowered top-level v2 definition.
@@ -182,6 +187,7 @@ impl Output {
                 Payload::Object(object) => rules.extend(&object.invariants),
                 Payload::ActionDecl(action) => rules.extend(model::action_rules(action)),
                 Payload::Ledger(ledger) => rules.extend(&ledger.law),
+                Payload::View(view) => rules.extend(view.rules().into_iter().map(|(_, rule)| rule)),
                 Payload::Action(_)
                 | Payload::Domain(_)
                 | Payload::Refusal(_)
@@ -511,7 +517,8 @@ fn is_domain_form(builder: Builder, call: P<Node>) -> bool {
         | Builder::Setting
         | Builder::Ledger
         | Builder::Access
-        | Builder::NoOverlap => true,
+        | Builder::NoOverlap
+        | Builder::View => true,
         Builder::Law => call.as_call_expression().arguments().nodes().len() == 2,
         Builder::Rule | Builder::Affine => false,
     }

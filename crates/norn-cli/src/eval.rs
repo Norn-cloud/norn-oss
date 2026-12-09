@@ -4,8 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use norn_decisions::{AdmittedDecision, DecisionBinding, evaluate, value_from_runtime};
 use norn_expr::EvaluationBudget;
+use norn_expr::decision::{AdmittedDecision, DecisionBinding, evaluate, value_from_runtime};
 use norn_ir::{ArtifactPayload, RuleRoot, RuntimeValue};
 
 use norn_ir::ArtifactEnvelope;

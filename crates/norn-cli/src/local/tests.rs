@@ -307,46 +307,18 @@ fn scenario_assert_preserves_exact_decimals_and_distinguishes_numeric_strings() 
     Ok(())
 }
 
+#[rustfmt::skip]
 #[test]
 fn load_packs_preserves_layers_refuses_duplicate_base_and_shares_budget() -> TestResult {
     let scratch = TempWorkspace::new("pack-layers")?;
-    let base_a = scratch.write(
-        "base-a.json",
-        &json!([{ "artifactId": "core.a.entity" }]).to_string(),
-    )?;
-    let base_b = scratch.write(
-        "base-b.json",
-        &json!([{ "artifactId": "core.b.entity" }]).to_string(),
-    )?;
-    let app_spoof = scratch.write(
-        "app-spoof.json",
-        &json!([{ "artifactId": "core.a.entity" }]).to_string(),
-    )?;
-
-    let loaded = load_packs(
-        std::slice::from_ref(&base_a),
-        Some(&PackInput::Artifacts(app_spoof)),
-        "org_demo",
-        "dev",
-    )
-    .map_err(|err| match err {
-        super::pack::PackLoadError::Diagnostics(doc) => format!("load_packs diagnostics: {doc}"),
-        super::pack::PackLoadError::Io(msg) => format!("load_packs io error: {msg}"),
-    })?;
-    assert_eq!(loaded.base_artifacts.len(), 1);
-    assert_eq!(loaded.app_artifacts.len(), 1);
-
-    assert!(
-        load_packs(&[base_a.clone(), base_a.clone()], None, "org_demo", "dev").is_err(),
-        "duplicate base artifactId must fail closed"
-    );
-
-    let single_len = std::fs::metadata(&base_a)?.len();
-    let combined_cap = single_len.saturating_add(10);
-    assert!(
-        load_packs_with_budget(&[base_a, base_b], None, "org_demo", "dev", combined_cap).is_err(),
-        "combined packs exceeding aggregate budget must fail closed"
-    );
+    let base_a = scratch.write("base-a.json", &json!([{ "artifactId": "core.a.entity" }]).to_string())?;
+    let base_b = scratch.write("base-b.json", &json!([{ "artifactId": "core.b.entity" }]).to_string())?;
+    let app_spoof = scratch.write("app-spoof.json", &json!([{ "artifactId": "core.a.entity" }]).to_string())?;
+    let loaded = load_packs(std::slice::from_ref(&base_a), Some(&PackInput::Artifacts(app_spoof)), "org_demo", "dev").map_err(|err| match err { super::pack::PackLoadError::Diagnostics(doc) => format!("load_packs diagnostics: {doc}"), super::pack::PackLoadError::Io(msg) => format!("load_packs io error: {msg}") })?;
+    assert_eq!((loaded.base_artifacts.len(), loaded.app_artifacts.len()), (1, 1));
+    assert!(load_packs(&[base_a.clone(), base_a.clone()], None, "org_demo", "dev").is_err(), "duplicate base artifactId must fail closed");
+    let combined_cap = std::fs::metadata(&base_a)?.len().saturating_add(10);
+    assert!(load_packs_with_budget(&[base_a, base_b], None, "org_demo", "dev", combined_cap).is_err(), "combined packs exceeding aggregate budget must fail closed");
     Ok(())
 }
 
@@ -397,6 +369,33 @@ fn norn_dev_object_reveal_route_matrix() -> TestResult {
         let resp = call(m, "/v1/objects/rev.Item/i1/reveal", hdrs, body);
         assert_eq!(resp.status, status, "{label}: {}", resp.body);
         if let Some(val) = want { assert_eq!(serde_json::from_str::<Value>(&resp.body)?.get("value").and_then(Value::as_str), Some(val), "{label}"); }
+    }
+    Ok(())
+}
+
+#[test]
+#[rustfmt::skip]
+fn norn_dev_serves_v2_views_live_and_withholds_uncleared_columns() -> TestResult {
+    let pack = PackInput::Source(repo_root().join("fixtures/authoring_v2/sales/sales.ts"));
+    let cell = super::boot_local_cell_with_seeds(("org_demo", "dev"), None, &[], Some(&pack), None, &[], &std::collections::BTreeSet::new()).map_err(boot_err)?;
+    for (id, row) in [("o1", r#"{"region":"north","stage":"open","amount":120.50,"margin":30.25}"#), ("o2", r#"{"region":"north","stage":"open","amount":79.50,"margin":-5.00}"#), ("o3", r#"{"region":"south","stage":"open","amount":10.00,"margin":1.00}"#), ("o4", r#"{"region":"south","stage":"shipped","amount":500.00,"margin":90.00}"#)] {
+        let values = RuntimeValue::from_json_text(row)?.as_object().cloned().ok_or("seed row")?;
+        cell.seed_object(("sales.SalesOrder", id), values, Vec::new()).map_err(|refusal| format_refusal(&refusal))?;
+    }
+    let (auth, q) = (test_auth(), "orgId=org_demo&environmentId=dev");
+    let tok = auth.token();
+    let manager = [("x-norn-dev-token", tok), ("x-norn-actor", "m1"), ("x-norn-roles", "clerk,manager")];
+    let clerk = [("x-norn-dev-token", tok), ("x-norn-actor", "c1"), ("x-norn-roles", "clerk")];
+    let get = |view: &str, query: &str, h: &[(&str, &str)]| {
+        let resp = dispatch_http_request(&cell, &auth, &make_http_request("GET", &format!("/v1/views/{view}"), &format!("{q}{query}"), h, ""));
+        (resp.status, serde_json::from_str::<Value>(&resp.body).unwrap_or(Value::Null))
+    };
+    let summary = json!({"viewId": "sales.open_orders_summary", "limit": 20, "rows": [{"region": "north", "total": "200.00", "orders": 2, "largest": "120.50"}, {"region": "south", "total": "10.00", "orders": 1, "largest": "10.00"}]});
+    for (label, h) in [("cleared", &manager[..]), ("uncleared", &clerk[..])] { assert_eq!(get("sales.open_orders_summary", "", h), (200, summary.clone()), "{label}"); }
+    assert_eq!(get("sales.margin_by_region", "&limit=1", &manager), (200, json!({"viewId": "sales.margin_by_region", "limit": 1, "rows": [{"region": "north", "margin": "25.25"}]})));
+    for (label, view, query, h, status, code) in [("withheld", "sales.margin_by_region", "", &clerk[..], 403, "view.withheld"), ("unknown", "sales.nope", "", &manager[..], 404, "view.not_found"), ("limit", "sales.open_orders_summary", "&limit=0", &manager[..], 400, "view.limit"), ("anonymous", "sales.open_orders_summary", "", &[("x-norn-dev-token", tok)][..], 403, "")] {
+        let (got, body) = get(view, query, h);
+        assert!(got == status && (code.is_empty() || body["code"] == code), "{label}: {got} {body}");
     }
     Ok(())
 }

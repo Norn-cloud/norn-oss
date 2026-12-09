@@ -25,6 +25,7 @@ pub(super) enum Namespace {
     Type,
     Expr,
     Pat,
+    Agg,
 }
 
 /// What a local name imported from the SDK stands for.
@@ -48,6 +49,7 @@ pub(super) enum Builder {
     Ledger,
     Access,
     NoOverlap,
+    View,
 }
 
 /// The members of one closed object literal, in source order.
@@ -250,6 +252,7 @@ impl Scope {
                 "T" => Import::Namespace(Namespace::Type),
                 "E" => Import::Namespace(Namespace::Expr),
                 "P" => Import::Namespace(Namespace::Pat),
+                "Agg" => Import::Namespace(Namespace::Agg),
                 "marking" => Import::Marking,
                 _ => continue,
             };
@@ -318,6 +321,7 @@ impl Scope {
             "ledger" => Some(Builder::Ledger),
             "access" => Some(Builder::Access),
             "noOverlap" => Some(Builder::NoOverlap),
+            "view" => Some(Builder::View),
             _ => None,
         }
     }

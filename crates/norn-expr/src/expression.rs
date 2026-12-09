@@ -50,7 +50,7 @@ impl TzdbLookup for ZenTzdbAdapter {
     }
 }
 
-fn zen_tzdb(bundle: &TzdbBundle) -> Arc<dyn TzdbLookup> {
+pub(crate) fn zen_tzdb(bundle: &TzdbBundle) -> Arc<dyn TzdbLookup> {
     static V2025B: std::sync::OnceLock<Arc<dyn TzdbLookup>> = std::sync::OnceLock::new();
     static V2026C: std::sync::OnceLock<Arc<dyn TzdbLookup>> = std::sync::OnceLock::new();
     if bundle.ptr_eq(TzdbBundle::v2025b()) {

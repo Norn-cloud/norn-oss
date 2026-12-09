@@ -6,7 +6,6 @@ allowed_norn = [
   "norn-checker-wasm",
   "norn-ir",
   "norn-expr",
-  "norn-decisions",
   "norn-formats",
   "norn-intake-gateway",
   "norn-workers",

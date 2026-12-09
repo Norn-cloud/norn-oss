@@ -5,7 +5,7 @@ Portable admission, metered evaluation and diagnostics for the Norn ZEN expressi
 <!-- profile:start -->
 # Norn ZEN Expression / JDM profile `norn-zen/7`
 
-This is the versioned contract for every ZEN Expression and every JDM decision that Norn admits. It is the value of `norn_expr::check::CHECKER_PROFILE`, and `norn-checker` records it in every check receipt (`exprProfile`) beside the type-environment hash. `norn-decisions` records it in each decision's `DecisionBinding`.
+This is the versioned contract for every ZEN Expression and every JDM decision that Norn admits. It is the value of `norn_expr::check::CHECKER_PROFILE`, and `norn-checker` records it in every check receipt (`exprProfile`) beside the type-environment hash. `norn_expr::decision` records it in each decision's `DecisionBinding`.
 
 **Changing any rule below is a new profile id.** This includes the admitted grammar, a bound, the numeric or error semantics, and any semantic change from an engine update. Qualified compatibility-only source updates retain the profile id and re-pin this document’s hash. `tests/profile_conformance.rs` pins this file's hash together with the id, so a rule change that does not bump the id fails CI.
 
@@ -21,12 +21,12 @@ This is the versioned contract for every ZEN Expression and every JDM decision t
 
 `norn-zen/2` (2026-10-02) supersedes `norn-zen/1`: decision outputs are exact runtime values (an output decimal that `f64` cannot hold, which `/1` refused, is now carried exactly), and numeric output defaults are admitted from the artifact's exact source text. Grammar, bounds, arithmetic, and the engine pin are unchanged.
 
-Enforcement is Norn's: the `norn-expr` checker (T2 admission), the `norn-checker` JDM profile, and `norn-decisions` admission. The vendored ZEN carries only engine-internal patches.
+Enforcement is Norn's: the `norn-expr` checker (T2 admission), the `norn-checker` JDM profile, and decision admission. The vendored ZEN carries only expression-VM patches.
 
 ## Engine
 
 - **Upstream:** `gorules/zen` at `zen-engine-v2.0.1`, vendored in `vendor/zen`; `vendor/zen/provenance.json` records the upstream commit and every patched file.
-- **Engine profile:** default features off, plus `regex-lite`, `strict-errors`, `deterministic-maps`, `deterministic-temporal`, `metering`, and `bounded-strings` on `zen-engine`, `zen-expression`, and `zen-tmpl`. There is no JavaScript, HTTP, JSON Schema, swc, or OS randomness. An engine update that changes these semantics requires a new profile id; the qualified C12 compatibility update preserves `norn-zen/6`.
+- **Engine profile:** default features off, plus `regex-lite`, `strict-errors`, `deterministic-maps`, `deterministic-temporal`, `metering`, and `bounded-strings` on `zen-expression` and `zen-tmpl`. There is no JavaScript, HTTP, JSON Schema, swc, or OS randomness. An engine update that changes these semantics requires a new profile id; the qualified C12 compatibility update preserves `norn-zen/6`.
 
 ## Grammar and builtins
 
@@ -66,7 +66,7 @@ The admitted grammar is the checker's `norn-zen/7` allowlist (`src/check.rs`, mo
 
 Bounded string controls are source literals even at syntax-only JDM sites; dynamic modes, caps, or separators are rejected during admission. The fork's `tokens` mode is checked at runtime as well. `join` accepts only a statically proven list of ordinary strings in typed expression sites. The fork meters scan/copy work before execution; `norn-expr`'s cost model includes these precharges and the result traversal. Norn converts runtime `Value` strings and keys to NFC before evaluation, but this does not imply that source literals are normalized: their spelling depends on the authoring or artifact-canonicalization path.
 
-**JDM nodes** (enforced by the `norn-checker` JDM profile and re-checked by `norn-decisions`):
+**JDM nodes** (enforced by the `norn-checker` JDM profile and re-checked at decision admission):
 - Admitted: `inputNode`, `outputNode`, `expressionNode`, `decisionTableNode` (`first`/`collect`), `switchNode` (`first`/`collect`), and `decisionNode` (a bounded sub-decision closure).
 - Rejected: `functionNode` and `customNode`, including custom-node template fields, which are never decoded (`rule.validation.jdm_custom_node_rejected`, v1). Graph imports and node-level schemas are also rejected.
 
@@ -146,5 +146,5 @@ Structural bounds (`StructuralLimits::NORN_EXPR_4`) and the static cost bound ag
 Three other suites also cover the profile:
 - `tests/check.rs` (per-rule checker fixtures)
 - `tests/corpus.rs` (the fork's whole expression corpus, with verdicts)
-- `norn-decisions`' `zen_corpus` gate
+- the decision corpus gate (`norn-expr` `decision_corpus`)
 <!-- profile:end -->

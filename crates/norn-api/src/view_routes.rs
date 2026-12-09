@@ -1,0 +1,440 @@
+//! `GET /v1/views/{viewId}`: one `Norn.view` of the active definitions,
+//! executed live over the rows of its object type the caller may read.
+//!
+//! The caller needs Population on the view's object type; every row it may
+//! not read is dropped before the view sees it, and every column and row is
+//! labelled with both its declared static markings and its dynamic effective
+//! markings, so a view reading data the caller's reveal clearance does not
+//! cover is refused (`view.withheld`) instead of answering over masked or
+//! fewer columns. Execution is the governed Arrow snapshot bus
+//! ([`norn_olap_datafusion::v2_view`]); a host built without it refuses
+//! `view.unavailable`.
+
+use std::collections::BTreeMap;
+
+use http::StatusCode;
+use norn_cell::MAIN_WORLD;
+use norn_cell::engine::SqlEngine;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::host::DevHost;
+use crate::object_routes::{
+    MAX_QUERY_SCAN, ObjectAccess, SCAN_BATCH, grid_visibility, held_and_marked, locked,
+    not_found as object_not_found, rows_with_sources,
+};
+use crate::privacy::cell_disclosure::queried_row_disclosed;
+use crate::refusal::{Refusal, RefusalCategory};
+use crate::scope::ScopeQuery;
+
+/// The route prefix; the rest of the path is the percent-encoded view id.
+pub const VIEW_PREFIX: &str = "/v1/views/";
+
+/// The extension slot v2 envelopes carry their declarations in.
+const EXT: &str = "norn.v2/1.0.0";
+
+/// The rows one view answered.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NornViewRows {
+    pub view_id: String,
+    /// The limit applied: the caller's, or the view's default.
+    pub limit: u32,
+    pub rows: Vec<serde_json::Map<String, Value>>,
+}
+
+type DynamicMarkings = Option<BTreeMap<String, Vec<String>>>;
+
+struct ViewScan {
+    rows: Vec<(norn_ir::RuntimeObject, DynamicMarkings)>,
+    exhausted: bool,
+}
+
+/// Execute view `view_id` for `actor` with at most `limit` rows.
+///
+/// # Errors
+///
+/// `request.invalid` for a limit that is not a number, the opaque read
+/// denial without a verified caller or Population on the view's type,
+/// `view.not_found` for a view the active definitions do not declare,
+/// `view.limit` for a limit outside `1..=maxLimit`, `view.withheld` for a
+/// column the caller's clearance does not reveal, and `view.refused` for a
+/// program that traps or a value outside its column's type.
+pub fn query_view<E: SqlEngine>(
+    host: &DevHost<E>,
+    (scope, actor): (&ScopeQuery, Option<&str>),
+    view_id: &str,
+    limit: Option<&str>,
+    access: &dyn ObjectAccess,
+) -> Result<NornViewRows, Refusal> {
+    let limit = limit
+        .map(str::parse::<u32>)
+        .transpose()
+        .map_err(|_bad| Refusal::invalid("limit must be a positive integer"))?;
+    let actor_raw = actor.ok_or_else(crate::authz::read_denied)?;
+    host.scope()
+        .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
+        .map_err(|_denied| crate::authz::read_denied())?;
+    let initial = host
+        .active_definitions()?
+        .ok_or_else(crate::authz::read_denied)?;
+    let initial_envelopes: Vec<Value> =
+        serde_json::from_str(&initial.canonical_set).map_err(Refusal::host)?;
+    let Some((provisional_view, _)) = declared(&initial_envelopes, view_id) else {
+        let types = declared_object_types(&initial_envelopes);
+        let can_read_all = !types.is_empty()
+            && types.into_iter().all(|ty| {
+                crate::object_routes::collection(host, scope, Some(actor_raw), &ty, access).is_ok()
+            });
+        return Err(if can_read_all {
+            not_found(view_id)
+        } else {
+            crate::authz::read_denied()
+        });
+    };
+    let object_type = provisional_view.from.0;
+    let (_epoch, actor) =
+        crate::object_routes::collection(host, scope, Some(actor_raw), &object_type, access)?;
+    let set = host
+        .active_definitions()?
+        .ok_or_else(|| not_found(view_id))?;
+    let envelopes: Vec<Value> = serde_json::from_str(&set.canonical_set).map_err(Refusal::host)?;
+    let (view, object) = declared(&envelopes, view_id).ok_or_else(|| not_found(view_id))?;
+    if view.from.0 != object_type {
+        return Err(crate::object_routes::snapshot_moved());
+    }
+    let markings: Vec<norn_ir::MarkingIr> = envelopes
+        .iter()
+        .filter_map(|envelope| envelope.pointer("/payload/markings"))
+        .filter_map(|catalog| {
+            serde_json::from_value::<Vec<norn_ir::MarkingIr>>(catalog.clone()).ok()
+        })
+        .flatten()
+        .collect();
+    let clearance: Vec<&norn_ir::MarkingId> = markings
+        .iter()
+        .map(|marking| &marking.id)
+        .filter(|id| host.reveals(&actor, id.as_str()))
+        .collect();
+    let scan = scan_view_rows(host, access, &actor, &object_type, MAX_QUERY_SCAN)?;
+    if !scan.exhausted {
+        return Err(crate::object_routes::scan_bound_exceeded());
+    }
+    let effective = limit.unwrap_or(view.default_limit);
+    let rows = execute(&view, &object, (&markings, &clearance), &scan.rows, limit)?;
+    Ok(NornViewRows {
+        view_id: view.view_id,
+        limit: effective,
+        rows,
+    })
+}
+
+fn scan_view_rows<E: SqlEngine>(
+    host: &DevHost<E>,
+    access: &dyn ObjectAccess,
+    actor: &str,
+    object_type: &str,
+    max: usize,
+) -> Result<ViewScan, Refusal> {
+    let mut start = None;
+    let mut rows = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let batch = locked(host, access, &mut start, |reader| {
+            if !reader.model().has_type(object_type) {
+                return Err(object_not_found());
+            }
+            let page = reader.governed_objects_after(
+                MAIN_WORLD,
+                object_type,
+                cursor.as_deref(),
+                SCAN_BATCH,
+            );
+            rows_with_sources(reader, page)
+        })?;
+        let ended = batch.len() < SCAN_BATCH;
+        if let Some((last, _)) = batch.last() {
+            cursor = Some(last.id.clone());
+        }
+        let seen = grid_visibility(host, access, actor, batch);
+        let (held, catalog, marked) = locked(host, access, &mut start, |reader| {
+            held_and_marked(host, reader, &seen)
+        })?;
+        for (((readable, row), quarantined), markings) in seen.into_iter().zip(held).zip(marked) {
+            if quarantined || !readable || (!catalog.is_empty() && markings.is_none()) {
+                continue;
+            }
+            if !queried_row_disclosed(
+                host,
+                actor,
+                Some(&catalog),
+                markings.is_some(),
+                (&row.object_type, &row.id),
+            )? {
+                continue;
+            }
+            rows.push((row.values, markings));
+            if rows.len() > max {
+                return Ok(ViewScan {
+                    rows,
+                    exhausted: false,
+                });
+            }
+        }
+        if ended {
+            return Ok(ViewScan {
+                rows,
+                exhausted: true,
+            });
+        }
+    }
+}
+
+fn declared_object_types(envelopes: &[Value]) -> Vec<String> {
+    envelopes
+        .iter()
+        .filter_map(|envelope| {
+            envelope
+                .get("payload")?
+                .get("extensions")?
+                .get(EXT)?
+                .get("object")?
+                .get("name")?
+                .as_str()
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+/// The view `view_id` and the v2 object declaration of the type `view.from`
+/// names (resolved by matching `object.name == view.from`, never trusting a
+/// mismatched enclosing envelope).
+fn declared(envelopes: &[Value], view_id: &str) -> Option<(norn_ir::v2::view::ViewIrV2, Value)> {
+    let view: norn_ir::v2::view::ViewIrV2 = envelopes.iter().find_map(|envelope| {
+        let ext = envelope.get("payload")?.get("extensions")?.get(EXT)?;
+        let raw = ext
+            .get("views")?
+            .as_array()?
+            .iter()
+            .find(|view| view.get("viewId").and_then(Value::as_str) == Some(view_id))?;
+        let view: norn_ir::v2::view::ViewIrV2 = serde_json::from_value(raw.clone()).ok()?;
+        if let Some(owner) = ext
+            .get("object")
+            .and_then(|obj| obj.get("name"))
+            .and_then(Value::as_str)
+            && owner != view.from.0
+        {
+            return None;
+        }
+        Some(view)
+    })?;
+    let object = envelopes.iter().find_map(|envelope| {
+        let obj = envelope
+            .get("payload")?
+            .get("extensions")?
+            .get(EXT)?
+            .get("object")?;
+        (obj.get("name").and_then(Value::as_str) == Some(view.from.0.as_str())).then(|| obj.clone())
+    })?;
+    Some((view, object))
+}
+
+fn not_found(view_id: &str) -> Refusal {
+    Refusal::new(
+        StatusCode::NOT_FOUND,
+        "view.not_found",
+        "no such view",
+        format!("the active definitions declare no Norn.view {view_id:?}"),
+    )
+}
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+fn referenced_properties(view: &norn_ir::v2::view::ViewIrV2) -> std::collections::BTreeSet<String> {
+    use std::collections::BTreeSet;
+    fn collect_block(block: &norn_ir::v2::core::Block, out: &mut BTreeSet<String>) {
+        for binding in &block.lets {
+            match &binding.op {
+                norn_ir::v2::core::Op::Read { path } | norn_ir::v2::core::Op::Exists { path } => {
+                    out.insert(path.property.as_str().to_owned());
+                }
+                norn_ir::v2::core::Op::If {
+                    then, otherwise, ..
+                } => {
+                    collect_block(then, out);
+                    collect_block(otherwise, out);
+                }
+                norn_ir::v2::core::Op::Fold { step, .. } => collect_block(step, out),
+                norn_ir::v2::core::Op::Const { .. }
+                | norn_ir::v2::core::Op::Param { .. }
+                | norn_ir::v2::core::Op::Un { .. }
+                | norn_ir::v2::core::Op::Bin { .. }
+                | norn_ir::v2::core::Op::Div { .. }
+                | norn_ir::v2::core::Op::DateAddMonths { .. }
+                | norn_ir::v2::core::Op::Match { .. }
+                | norn_ir::v2::core::Op::Unwrap { .. }
+                | norn_ir::v2::core::Op::Field { .. }
+                | norn_ir::v2::core::Op::Declassify { .. }
+                | norn_ir::v2::core::Op::ReadSetting { .. } => {}
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    for (_, path) in view.paths() {
+        out.insert(path.property.as_str().to_owned());
+    }
+    for (_, rule) in view.rules() {
+        if let Some(program) = &rule.program {
+            collect_block(&program.body, &mut out);
+            for table in program.tables.iter() {
+                for arm in table.arms.iter() {
+                    collect_block(&arm.body, &mut out);
+                    if let Some(guard) = &arm.guard {
+                        collect_block(guard, &mut out);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+fn execute(
+    view: &norn_ir::v2::view::ViewIrV2,
+    object: &Value,
+    (markings, clearance): (&[norn_ir::MarkingIr], &[&norn_ir::MarkingId]),
+    scanned: &[(norn_ir::RuntimeObject, DynamicMarkings)],
+    limit: Option<u32>,
+) -> Result<Vec<serde_json::Map<String, Value>>, Refusal> {
+    use norn_checker::ifc::v2::lattice::LabelCatalog;
+    use norn_ir::v2::label::LabelSet;
+    use norn_olap_datafusion::snapshot_bus::{ArrowSnapshotBus, label_join};
+    use norn_olap_datafusion::v2_view::{ViewError, view_table_labelled};
+    use std::collections::BTreeSet;
+
+    let catalog = LabelCatalog::new(markings);
+    let unrevealable = LabelSet {
+        level: u8::MAX,
+        bits: 0,
+        overflow: BTreeSet::new(),
+        local_only: true,
+    };
+    let marked = |value: Option<&Value>| -> LabelSet {
+        value
+            .cloned()
+            .map(serde_json::from_value::<Vec<norn_ir::MarkingId>>)
+            .transpose()
+            .ok()
+            .and_then(|ids| catalog.label(ids.iter().flatten()).ok())
+            .unwrap_or_else(|| unrevealable.clone())
+    };
+    let ids_to_label = |ids: &[String]| -> LabelSet {
+        let parsed: Vec<norn_ir::MarkingId> = ids.iter().cloned().map(norn_ir::MarkingId).collect();
+        catalog
+            .label(&parsed)
+            .unwrap_or_else(|_unknown| unrevealable.clone())
+    };
+    let static_row = marked(object.get("markings"));
+    let mut row_labels = Vec::with_capacity(scanned.len());
+    let mut dynamic_cols: BTreeMap<String, LabelSet> = BTreeMap::new();
+    let mut raw_rows = Vec::with_capacity(scanned.len());
+    for (values, dyn_markings) in scanned {
+        let mut label = static_row.clone();
+        match dyn_markings {
+            None => label = catalog.join(&label, &unrevealable),
+            Some(map) => {
+                for (prop, ids) in map.iter().filter(|(_, ids)| !ids.is_empty()) {
+                    let prop_label = ids_to_label(ids);
+                    if prop.is_empty() || prop == "*" {
+                        label = catalog.join(&label, &prop_label);
+                    } else {
+                        let entry = dynamic_cols.entry(prop.clone()).or_default();
+                        *entry = catalog.join(entry, &prop_label);
+                    }
+                }
+            }
+        }
+        row_labels.push(label);
+        raw_rows.push(values.clone());
+    }
+    let needed = referenced_properties(view);
+    let columns: Vec<_> = object
+        .get("properties")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| BTreeSet::contains(&needed, name.as_str()))
+        .filter_map(|(name, property)| {
+            let ty = serde_json::from_value(property.get("type")?.clone()).ok()?;
+            let mut label = catalog.join(&static_row, &marked(property.get("markings")));
+            if let Some(dyn_label) = dynamic_cols.get(name) {
+                label = catalog.join(&label, dyn_label);
+            }
+            Some((name.clone(), ty, label))
+        })
+        .collect();
+    let base_clearance = catalog.label(clearance.iter().copied()).unwrap_or_default();
+    let clearance = markings
+        .iter()
+        .fold(base_clearance.clone(), |acc, marking| {
+            if let Ok(single) = catalog.label(std::iter::once(&marking.id))
+                && catalog.flows_to(&single, &base_clearance)
+            {
+                label_join(&acc, &single)
+            } else {
+                acc
+            }
+        });
+    let refused = |error: ViewError| view_refusal(&view.view_id, error);
+    let table =
+        view_table_labelled(&view.from.0, row_labels, &columns, &raw_rows).map_err(refused)?;
+    let bus = ArrowSnapshotBus::new(0);
+    bus.publish(1, &[table])
+        .map_err(|error| refused(error.into()))?;
+    bus.query_view(view, &clearance, limit)
+        .and_then(|answered| answered.json_rows())
+        .map_err(refused)
+}
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+fn view_refusal(view_id: &str, error: norn_olap_datafusion::v2_view::ViewError) -> Refusal {
+    use norn_olap_datafusion::v2_view::ViewError;
+    match error {
+        ViewError::Limit { asked, max } => Refusal::new(
+            StatusCode::BAD_REQUEST,
+            "view.limit",
+            "the limit is out of range",
+            format!("ask for between 1 and {max} rows, not {asked}"),
+        ),
+        ViewError::Withheld(_property) => Refusal::new(
+            StatusCode::FORBIDDEN,
+            "view.withheld",
+            "the view reads data the caller may not see",
+            format!("{view_id} reads data whose markings the caller's clearance does not reveal"),
+        ),
+        other => Refusal::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "view.refused",
+            "the view could not be evaluated",
+            other.to_string(),
+        )
+        .with_category(RefusalCategory::Precondition),
+    }
+}
+
+#[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
+fn execute(
+    _view: &norn_ir::v2::view::ViewIrV2,
+    _object: &Value,
+    _clearance: (&[norn_ir::MarkingIr], &[&norn_ir::MarkingId]),
+    _scanned: &[(norn_ir::RuntimeObject, DynamicMarkings)],
+    _limit: Option<u32>,
+) -> Result<Vec<serde_json::Map<String, Value>>, Refusal> {
+    Err(Refusal::new(
+        StatusCode::NOT_IMPLEMENTED,
+        "view.unavailable",
+        "this host build executes no views",
+        "enable the `datafusion` feature on a native host build to execute `/v1/views/{viewId}`",
+    )
+    .with_category(RefusalCategory::Precondition))
+}

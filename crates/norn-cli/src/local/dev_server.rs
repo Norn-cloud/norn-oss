@@ -307,6 +307,9 @@ pub(super) fn dispatch_http_request(
     if let Some(obj_rest) = req.path.strip_prefix("/v1/objects/") {
         return route_objects(cell, req, obj_rest);
     }
+    if let Some(raw_view) = req.path.strip_prefix(norn_api::view_routes::VIEW_PREFIX) {
+        return route_view(cell, req, raw_view);
+    }
     synthetic_refusal(
         404,
         "route.not_found",
@@ -326,6 +329,7 @@ fn dev_routes_catalog(org: &str, env: &str) -> Value {
         { "method": "GET", "path": format!("/v1/objects/{{type}}?orgId={org}&environmentId={env}"), "description": "Query objects of a type" },
         { "method": "GET", "path": format!("/v1/objects/{{type}}/{{id}}?orgId={org}&environmentId={env}"), "description": "Fetch one object by id" },
         { "method": "POST", "path": format!("/v1/objects/{{type}}/{{id}}/reveal?orgId={org}&environmentId={env}"), "description": "Reveal one marked property with an audited ledger receipt" },
+        { "method": "GET", "path": format!("/v1/views/{{viewId}}?orgId={org}&environmentId={env}&limit={{limit}}"), "description": "Execute a Norn.view under the caller's clearance" },
         { "method": "POST", "path": format!("/v1/actions/{{actionId}}:call?orgId={org}&environmentId={env}"), "description": "Invoke a governed action" },
         { "method": "POST", "path": format!("{PLAN_PATH}?orgId={org}&environmentId={env}"), "description": "Plan a definitions update" },
         { "method": "POST", "path": format!("{APPLY_PATH}?orgId={org}&environmentId={env}"), "description": "Apply a definitions update" },
@@ -624,6 +628,32 @@ fn route_objects(cell: &LocalCell, req: &HttpRequest, rest: &str) -> HttpRespons
             "unknown object route",
             "expected /v1/objects/{type}, /v1/objects/{type}/{id}, or /v1/objects/{type}/{id}/reveal",
         ),
+    }
+}
+
+fn route_view(cell: &LocalCell, req: &HttpRequest, raw_view: &str) -> HttpResponse {
+    if req.method != "GET" {
+        return method_not_allowed("GET");
+    }
+    let (scope, query_map) = match extract_scope_and_query(cell, req) {
+        Ok(pair) => pair,
+        Err(err_response) => return err_response,
+    };
+    let view_id = match percent_decode_path(raw_view) {
+        Ok(id) if !id.is_empty() && !raw_view.contains('/') => id,
+        Ok(_) | Err(_) => {
+            return bad_request_with_hint(
+                "request.invalid",
+                "the view id is not one percent-encoded path segment",
+                "Percent-encode the view id in /v1/views/{viewId}.",
+            );
+        }
+    };
+    let actor = extract_actor(&req.headers);
+    let limit = query_map.get("limit").map(String::as_str);
+    match cell.query_view(&scope, actor.as_ref(), &view_id, limit) {
+        Ok(rows) => encoded_json_response(200, serde_json::to_string(&rows)),
+        Err(refusal) => attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell)),
     }
 }
 

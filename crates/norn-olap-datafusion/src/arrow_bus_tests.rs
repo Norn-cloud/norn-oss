@@ -4,6 +4,7 @@ use datafusion::arrow::array::{ArrayRef, StringArray};
 use datafusion::arrow::compute::concat_batches;
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::prelude::SessionContext;
+use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::core::Footprint;
 use norn_ir::v2::label::LabelSet;
 use norn_projections::{SolverConfig, TournamentConfig};
@@ -22,6 +23,7 @@ use crate::snapshot_bus::{
     ArrowSnapshotBus, ColumnValues as V, SnapshotColumn as Col, SnapshotTable, as_decimal128_slice,
     as_f64_slice, as_i64_slice, as_str_iter, label_flows_to,
 };
+use crate::v2_view::ViewError;
 
 const COSTS: &str = "100,250,300,400,500,600,999";
 const REACH: &str = "reach(A, B) :- bom(A, B).\nreach(A, C) :- reach(A, B), bom(B, C).";
@@ -176,4 +178,28 @@ fn mirror_wakes_only_visible_footprints_and_refreshes_caches_per_commit() {
         assert_eq!(mirror.acknowledge(Sub(id), through).is_ok(), ok);
     }
     assert!(format!("{:?}", mirror.publish_commit(5, &[])).contains("StaleVersion") && mirror.pending().len() == 1);
+}
+
+#[test]
+#[rustfmt::skip]
+fn views_aggregate_only_the_rows_and_columns_the_caller_is_cleared_for() {
+    let mut orders = table("sales.SalesOrder region:0:t=north,south,north,north,south stage:0:t=open,open,shipped,open,open amount:0:d=10000,5000,7000,3000,2000 margin:2:d=1,1,1,1,1");
+    orders.row_labels = [0, 0, 0, 3, 0].map(level).to_vec();
+    let bus = ArrowSnapshotBus::new(8);
+    bus.publish(1, &[orders]).unwrap();
+    let (enumeration, wide) = (json!({ "kind": "enum", "values": ["north", "south"] }), json!({ "kind": "decimal", "scale": 2, "lo": "-99999999.99", "hi": "99999999.99" }));
+    let stage = json!({ "kind": "enum", "values": ["open", "shipped"] });
+    let filter = json!({ "ruleId": "sales.open.where", "ruleVersion": "3", "body": "(slice.order.stage == \"open\")", "params": {}, "output": { "kind": "bool" }, "slice": [{ "key": "triggerObject", "name": "order", "objectType": "sales.SalesOrder" }],
+        "program": { "params": [], "body": { "result": 2, "lets": [{ "id": 0, "op": { "kind": "read", "path": { "alias": "order", "property": "stage" } }, "ty": stage }, { "id": 1, "op": { "kind": "const", "value": { "kind": "enum", "value": "open" } }, "ty": { "kind": "enum", "values": ["open"] } }, { "id": 2, "op": { "kind": "bin", "fun": "eq", "lhs": 0, "rhs": 1 }, "ty": { "kind": "bool" } }] } } });
+    let view = |measure: &str| -> norn_ir::v2::view::ViewIrV2 { serde_json::from_value(json!({ "viewId": "sales.open", "from": "sales.SalesOrder", "filter": filter, "groupBy": ["region"], "defaultLimit": 20, "maxLimit": 200, "orderBy": [{ "column": "total", "direction": "desc" }],
+        "select": [{ "name": "region", "ty": enumeration, "value": { "kind": "field", "path": { "property": "region" } } }, { "name": "total", "ty": wide, "value": { "kind": "aggregate", "fun": "sum", "path": { "property": measure } } }, { "name": "orders", "ty": { "kind": "int", "lo": 0, "hi": 9_007_199_254_740_991_i64 }, "value": { "kind": "aggregate", "fun": "count" } }] })).unwrap() };
+    for (clearance, limit, regions, totals, counts) in [(0, None, "northsouth", &[10000, 7000][..], &[1, 2][..]), (3, None, "northsouth", &[13000, 7000], &[2, 2]), (3, Some(1), "north", &[13000], &[2])] {
+        let rows = bus.query_view(&view("amount"), &level(clearance), limit).unwrap();
+        assert_eq!(as_str_iter(&rows.batch, "region").unwrap().flatten().collect::<String>(), regions);
+        assert_eq!((as_decimal128_slice(&rows.batch, "total").unwrap().values, as_i64_slice(&rows.batch, "orders").unwrap()), (totals, counts));
+        assert_eq!((rows.version, rows.label), (1, level(clearance)));
+    }
+    for (measure, clearance, limit, refusal) in [("amount", 0, Some(0), ViewError::Limit { asked: 0, max: 200 }), ("amount", 0, Some(201), ViewError::Limit { asked: 201, max: 200 }), ("margin", 0, None, ViewError::Withheld(PropertyId("margin".to_owned())))] {
+        assert_eq!(bus.query_view(&view(measure), &level(clearance), limit).unwrap_err(), refusal);
+    }
 }

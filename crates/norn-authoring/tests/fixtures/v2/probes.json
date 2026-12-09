@@ -210,5 +210,30 @@
   } },
   { "files": ["graph/dup.ts", "graph/lost.ts"], "probes": {
     "/diagnostics/0/code": "NORN-V2-IMPORT"
+  } },
+  { "file": "../../../../../fixtures/authoring_v2/sales/sales.ts", "probes": {
+    "/diagnostics/0": null,
+    "/definitions/3/kind": "view",
+    "/definitions/3/payload/viewId": "sales.open_orders_summary",
+    "/definitions/3/payload/access": "sales.desk",
+    "/definitions/3/payload/filter/ruleId": "sales.open_orders_summary.where",
+    "/definitions/3/payload/groupBy/0": "region",
+    "/definitions/3/payload/select/0/value/kind": "field",
+    "/definitions/3/payload/select/1/ty/hi": "9999999999999999.99",
+    "/definitions/3/payload/select/2/ty/hi": 9007199254740991,
+    "/definitions/3/payload/select/3/ty/kind": "option",
+    "/definitions/3/payload/orderBy/0/direction": "desc",
+    "/definitions/3/payload/maxLimit": 200,
+    "/envelopes/1/payload/extensions/norn.v2~11.0.0/views/0/select/2/value/fun": "count"
+  } },
+  { "file": "dx/view_bad.ts", "probes": {
+    "/diagnostics/0/code": "NORN-V2-VIEW",
+    "/diagnostics/1/code": "NORN-V2-VIEW",
+    "/diagnostics/2/code": "NORN-V2-VIEW",
+    "/diagnostics/3/code": "NORN-V2-VIEW",
+    "/diagnostics/4/code": "NORN-V2-VIEW",
+    "/diagnostics/5/code": "NORN-V2-VIEW",
+    "/diagnostics/6/code": "NORN-V2-VIEW",
+    "/diagnostics/7": null
   } }
 ]

@@ -46,6 +46,7 @@ struct Module<'a> {
     access: BTreeMap<&'a str, &'a AccessDecl>,
     laws: Vec<&'a RulePayloadV3>,
     overlaps: Vec<&'a NoOverlapDecl>,
+    views: Vec<&'a norn_ir::v2::view::ViewIrV2>,
     carried: Vec<(&'a str, Value)>,
     modules: Option<&'a BTreeMap<String, String>>,
 }
@@ -136,6 +137,7 @@ impl<'a> Module<'a> {
                 }
                 (Payload::Rule(rule), DefinitionKind::Law) => module.laws.push(rule),
                 (Payload::NoOverlap(law), _) => module.overlaps.push(law),
+                (Payload::View(view), _) => module.views.push(view),
                 (Payload::Rule(rule), _) => module
                     .carried
                     .push((namespace_of(&rule.rule_id), json!({ "rule": rule }))),
@@ -285,6 +287,14 @@ impl<'a> Module<'a> {
         let overlaps = ext::overlaps(&self.overlaps, object);
         if !overlaps.is_empty() {
             set(&mut extension, "noOverlap", json!(overlaps));
+        }
+        let views: Vec<_> = self
+            .views
+            .iter()
+            .filter(|view| view.from == object.name)
+            .collect();
+        if !views.is_empty() {
+            set(&mut extension, "views", json!(views));
         }
         json!({
             "entityVersion": "2.0",

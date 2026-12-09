@@ -27,7 +27,7 @@ const HELP: &str = "norn-guard [COMMAND] [OPTIONS]
   moon-crates            Sync or check Moon crate graphs against Cargo manifests
   rivetkit-channel       Verify RivetKit lockfile and storage-version channel rules
   zen-dependency-tree    Verify vendored zen dependency tree and feature profile
-  public-api-boundary    Verify norn-expr and norn-decisions expose only Norn-owned APIs
+  public-api-boundary    Verify norn-expr exposes only Norn-owned APIs
 
   --root PATH            Use the specified workspace root
   --config PATH          Override the workspace configuration for check, lint, local and report

@@ -18,6 +18,7 @@ import {
 } from "./brand.ts"
 import { Define, link, marking } from "./define.ts"
 import type { DomainDef, DomainLaw, ObjectDef, ObjectView } from "./define.ts"
+import { view } from "./view.ts"
 
 declare const valueType: unique symbol
 
@@ -205,6 +206,7 @@ export const Norn = {
   ledger: Define.ledger,
   access: Define.access,
   noOverlap: Define.noOverlap,
+  view,
   refuseIf: Define.refuseIf,
   match: Define.match,
 } as const

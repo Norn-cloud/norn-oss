@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { type FetchLike, actionCaller, createHttpTransport, createNornClient, objectDecoder, objectIdOf, parseDecimal } from "../src/client/index.ts"
+import { type FetchLike, actionCaller, createHttpTransport, createNornClient, objectDecoder, objectIdOf, parseDecimal, viewQuery } from "../src/client/index.ts"
 import type { Decimal, ObjectId } from "../src/v2/brand.ts"
 
 interface CountRow {
@@ -14,9 +14,10 @@ const Count = objectDecoder<CountRow, "treasury.CashCount">("treasury.CashCount"
   band: { kind: "enum", values: ["exact", "major"] },
   variance: { kind: "decimal", scale: 2, lo: "-100.00", hi: "100.00" },
 })
-const reconcile = actionCaller<ReconcileCall, unknown, "treasury.reconcile_count">("treasury.reconcile_count", { count: "treasury.CashCount" }, {
+type Refused = { readonly code: "treasury.variance_out_of_band"; readonly payload: { readonly band: "exact" | "major" } }
+const reconcile = actionCaller<ReconcileCall, unknown, "treasury.reconcile_count", Refused>("treasury.reconcile_count", { count: "treasury.CashCount" }, {
   counted: { kind: "decimal", scale: 2, lo: "0", hi: "100.00" },
-})
+}, { "treasury.variance_out_of_band": { band: { kind: "enum", values: ["exact", "major"] } } })
 const receipt = { outcome: "committed", objectType: "treasury.CashCount", objectId: "c1", version: 2, receipt: { receiptHash: "h1", commitSeq: 9, recordedAtMs: 5 } }
 const row = (band: string) => ({ objectType: "treasury.CashCount", id: "c1", scope: "o/e", version: 1, values: { band, variance: "•••" }, withheld: false, withheldProperties: [], masked: { variance: { mode: "redacted", markings: ["treasury.blind_count"], revealable: false } } })
 
@@ -78,6 +79,7 @@ test("a 202 parks the call as pending and a refusal@2 keeps its reason.values op
   expect(refused.ok || [refused.refusal.code, refused.refusal.reason?.values]).toEqual(["treasury.variance_out_of_band", { band: "major" }])
   const mocked = await state.submit(call("1.00"), state.proof)
   expect(mocked.ok || mocked.refusal.reason?.values).toEqual({ band: "exact" })
+  expect([refused.ok || reconcile.refused(refused.refusal), mocked.ok || reconcile.refused(mocked.refusal)]).toEqual([{ code: "treasury.variance_out_of_band", payload: { band: "major" } }, null])
   const broken = await state.submit(call("1.00"), state.proof)
   expect(broken.ok || [broken.refusal.code, broken.refusal.category]).toEqual(["transport.malformed_refusal", "internal"])
 })
@@ -108,4 +110,20 @@ test("a masked row decodes with honest maskedFields; list pages by cursor and re
   await client.check(reconcile, call("1.00"))
   client.invalidate()
   expect(client.useNornAction(reconcile).canRun).toBe(false)
+})
+
+test("a view read sends its checked limit, decodes typed rows and keeps a withheld refusal", async () => {
+  const totals = viewQuery<{ readonly region: "north" | "south"; readonly total: Decimal }, "sales.totals">("sales.totals", { region: { kind: "enum", values: ["north", "south"] }, total: { kind: "decimal", scale: 2, lo: "0", hi: "9.00" } }, 20, 200)
+  const withheld = { format: "norn/refusal@2", retryable: false, code: "view.withheld", category: "permission", message: "withheld", explanation: "ask" }
+  const { sent, client } = host([[200, { viewId: "sales.totals", limit: 5, rows: [{ region: "north", total: "4.50" }] }], [403, withheld], [200, { viewId: "sales.totals", limit: 5, rows: [{ region: "west", total: "1.00" }] }]])
+  const read = await client.view(totals({ limit: 5 }))
+  const total = parseDecimal("4.50")
+  if (total === null) throw new Error("bad fixture")
+  expect(read.ok && read.rows).toEqual([{ region: "north", total }])
+  expect(`${sent[0]?.url.pathname}${sent[0]?.url.search}`).toBe("/v1/views/sales.totals?orgId=o&environmentId=e&limit=5")
+  const refused = await client.view(totals({ limit: 5 }))
+  expect(refused.ok || refused.refusal.code).toBe("view.withheld")
+  const malformed = await client.view(totals({ limit: 5 }))
+  expect(malformed.ok || malformed.refusal.code).toBe("transport.malformed_view")
+  expect(() => totals({ limit: 201 })).toThrow(RangeError)
 })

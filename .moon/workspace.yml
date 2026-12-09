@@ -24,7 +24,6 @@ projects:
   norn-cli: "crates/norn-cli"
   norn-core: "crates/norn-core"
   norn-datalog: "crates/norn-datalog"
-  norn-decisions: "crates/norn-decisions"
   norn-expr: "crates/norn-expr"
   norn-formats: "crates/norn-formats"
   norn-intake-gateway: "crates/norn-intake-gateway"

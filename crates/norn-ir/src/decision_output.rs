@@ -1,7 +1,7 @@
 //! The canonical result of one `decide` graph evaluation.
 //! §3: `decide(slice, event) -> { facts: [FactChange], links?: [LinkChange], commands, timers }`).
 //!
-//! [`DecisionOutput`] is the hand-off between `norn-decisions`, which produces
+//! [`DecisionOutput`] is the hand-off between `norn_expr::decision`, which produces
 //! it from an admitted graph, and `norn-kernel`, which applies it
 //! in one commit through the cell host. It lives here because both
 //! crates need it and neither may depend on the other's internals.

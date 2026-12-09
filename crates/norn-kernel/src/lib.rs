@@ -92,7 +92,7 @@ pub mod predicate_read;
 pub use partition_slice::{CellFrontier, PartitionSlice, load_partition_slice};
 mod principal_inputs;
 mod synchronous_rule;
-pub use norn_decisions::DecisionBinding;
+pub use norn_expr::decision::DecisionBinding;
 pub use principal_inputs::{
     ActionPrincipalInputs, PrincipalInputsRequest, UnresolvedPrincipalInput,
 };

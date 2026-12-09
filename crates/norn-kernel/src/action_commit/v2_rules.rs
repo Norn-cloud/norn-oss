@@ -5,14 +5,15 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_checker::ifc::v2::admission::{ActionFlows, ProgramFacts};
-use norn_checker::ifc::v2::lattice::LabelCatalog;
-use norn_checker::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
+use norn_checker::ifc::v2::{
+    admission::{ActionFlows, ProgramFacts},
+    lattice::LabelCatalog,
+    summary::{DeclassifyGuard, WriteTarget},
+};
 use norn_core::{Abs, CoreEnv, Date, EvalExit, ValidatedInputs, Value, eval};
 use norn_ir::access::{AccessCondition, decode_policy_reveal_rules};
 use norn_ir::action::ActionLedgerEffect;
-use norn_ir::v2::claims::ActionContractV2;
-use norn_ir::v2::claims::{ClaimDelta, ClaimRef};
+use norn_ir::v2::claims::{ActionContractV2, ClaimDelta, ClaimRef};
 use norn_ir::v2::core::{Block, CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3};
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{IfcSummary, ImplicitRead, LabelExpr, LabelSet};
@@ -28,11 +29,13 @@ use crate::cell_host::{
 };
 use crate::refusal::RefusalCategory;
 
-use super::super::types::ActionCall;
-use super::super::v2_claims::claim_commit_pc;
-use super::super::v2_commit::{LawObservation, WriteLaw};
-use super::super::v2_labels::visited;
-use super::super::v2_lcwa::{SliceCoverage, UnknownPolicy};
+use super::super::{
+    types::ActionCall,
+    v2_claims::claim_commit_pc,
+    v2_commit::{LawObservation, WriteLaw},
+    v2_labels::{joined, occurrences, visited},
+    v2_lcwa::{SliceCoverage, UnknownPolicy},
+};
 use super::bind::read_target;
 use super::values::{core, decode, present};
 use super::{Bound, FUEL_BUDGET, Refused, V2_EXTENSION, invalid, typed, unwired};
@@ -608,10 +611,19 @@ impl<H: CellHost + ?Sized> View<'_, H> {
     pub(super) fn governing_paths<'b>(
         &self,
         written: impl Iterator<Item = &'b Bound>,
+        action_writes: &norn_checker::v2_ext::law_flow::Writes,
     ) -> Result<Vec<ReadPath>, Refused<H::Error>> {
         Ok(self
             .written_laws(written)?
             .into_iter()
+            .filter(|(row, alias, rule)| {
+                !(norn_checker::v2_ext::law_flow::holds(
+                    rule.facts.admitted().program(),
+                    alias,
+                    &row.name,
+                    action_writes,
+                ) && rule.facts.total())
+            })
             .flat_map(|(row, _, rule)| {
                 rule.reads.into_keys().map(move |path| ReadPath {
                     alias: row.name.clone(),
@@ -869,6 +881,7 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         report.summary
     };
     let mut main = Vec::new();
+    let mut stored: BTreeMap<(&str, &PropertyId), Vec<LabelExpr>> = BTreeMap::new();
     for (write, rule) in decl.writes.iter().zip(writes) {
         let target = view
             .types
@@ -879,7 +892,11 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
                 value: rule.facts.admitted().program().body.result,
                 sink: policy.label(catalog, object_type, write.property.as_str()),
             });
-        main.push(part(rule, target.as_slice(), false));
+        let summary = part(rule, target.as_slice(), false);
+        let key = (write.binding.as_str(), &write.property);
+        let labels = summary.writes.iter().map(|site| site.label.clone());
+        stored.entry(key).or_default().extend(labels);
+        main.push(summary);
     }
     let (mut refusals, mut refusal_sinks) = (Vec::new(), BTreeMap::new());
     for (code, rule, payload) in guards {
@@ -908,26 +925,30 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
     let mut implicit: Vec<ImplicitRead> = governing
         .iter()
         .map(|path| {
-            let schema = view
-                .path_label(catalog, path)
-                .unwrap_or_else(|| every.clone());
-            let mut parts = vec![LabelExpr::Static { label: schema }];
-            parts.extend(
-                (0..path.hops.len())
-                    .map(|hop| visited(path, hop))
-                    .filter(|row| rows.contains_key(row))
-                    .map(|path| LabelExpr::RowMarkings { path }),
-            );
-            if rows.contains_key(path) {
-                parts.push(LabelExpr::RowMarkings { path: path.clone() });
-            }
-            if links.contains_key(path) {
-                parts.push(LabelExpr::LinkMarkings { path: path.clone() });
-            }
-            ImplicitRead {
-                guard,
-                label: LabelExpr::Join { parts },
-            }
+            let own = stored.get(&(path.alias.as_str(), &path.property));
+            let label = if let (Some(own), Some(object_type)) =
+                (own, view.types.get(path.alias.as_str()))
+                && path.hops.is_empty()
+            {
+                let mut parts: Vec<LabelExpr> = std::iter::once(LabelExpr::Static {
+                    label: policy.object_label(catalog, object_type),
+                })
+                .chain(own.iter().cloned())
+                .collect();
+                let row_only = liveness_path(&path.alias);
+                if rows.contains_key(&row_only) {
+                    parts.push(LabelExpr::RowMarkings { path: row_only });
+                }
+                LabelExpr::Join { parts }
+            } else {
+                let parts = vec![LabelExpr::Static {
+                    label: view
+                        .path_label(catalog, path)
+                        .unwrap_or_else(|| every.clone()),
+                }];
+                occurrences(path, parts, rows, links)
+            };
+            ImplicitRead { guard, label }
         })
         .collect();
     let public = || LabelExpr::Static {
@@ -957,31 +978,6 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         refusals: joined(refusals, Vec::new()),
         refusal_sinks,
     })
-}
-
-fn joined(parts: Vec<IfcSummary>, implicit_reads: Vec<ImplicitRead>) -> IfcSummary {
-    let (mut commit, mut write_set) = (Vec::new(), Vec::new());
-    let mut out = IfcSummary {
-        commit_pc: LabelExpr::Static {
-            label: LabelSet::default(),
-        },
-        write_set_pc: LabelExpr::Static {
-            label: LabelSet::default(),
-        },
-        writes: Vec::new(),
-        implicit_reads,
-        declassify: Vec::new(),
-    };
-    for part in parts {
-        commit.push(part.commit_pc);
-        write_set.push(part.write_set_pc);
-        out.writes.extend(part.writes);
-        out.implicit_reads.extend(part.implicit_reads);
-        out.declassify.extend(part.declassify);
-    }
-    out.commit_pc = LabelExpr::Join { parts: commit };
-    out.write_set_pc = LabelExpr::Join { parts: write_set };
-    out
 }
 
 pub(super) fn rule_refusal<X>(rule: &Rule, code: &str) -> Refused<X> {

@@ -289,7 +289,7 @@ fn compile_and_fmt_refuse_symlink_inputs() -> TestResult {
 fn v2_fixtures_compile_check_and_render_their_client() -> TestResult {
     let root = crate::test_support::repo_root().join("fixtures/authoring_v2");
     let scratch = TempWorkspace::new("v2-client")?;
-    for name in ["treasury", "stock"] {
+    for name in ["treasury", "stock", "sales"] {
         let source = root.join(format!("{name}/{name}.ts"));
         let mut args = compile_args(&source);
         args.client.client_out = Some(scratch.path().join(name));

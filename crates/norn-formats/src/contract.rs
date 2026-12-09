@@ -128,7 +128,7 @@ pub struct ImportProvenance {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComponentPin {
-    /// Component name (`apollo-parser`, `zen-engine`).
+    /// Component name (`apollo-parser`, `norn-expr decision engine`).
     pub name: String,
     /// Exact version or tag.
     pub version: String,

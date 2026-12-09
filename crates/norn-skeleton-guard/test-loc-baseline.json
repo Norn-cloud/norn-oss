@@ -16,7 +16,6 @@
     "norn-cli": 3944,
     "norn-core": 1665,
     "norn-datalog": 780,
-    "norn-decisions": 1347,
     "norn-expr": 4238,
     "norn-formats": 1145,
     "norn-intake-gateway": 668,

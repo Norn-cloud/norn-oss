@@ -22,7 +22,6 @@ oxttl = { version = "0.2.5", default-features = false }
 quick-xml = "=0.42.0"
 # Type tables are RuleIR v2 decision tables evaluated in the pinned Norn ZEN
 # profile; both ring 0, pure, wasm32-buildable.
-norn-decisions = { path = "../norn-decisions" }
 norn-expr = { path = "../norn-expr" }
 norn-ir = { path = "../norn-ir" }
 serde = { version = "1.0.228", features = ["derive"] }

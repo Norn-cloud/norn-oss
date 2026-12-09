@@ -393,7 +393,6 @@
   "crates/norn-datalog/src/exec.rs:loop-linear-scan": 5,
   "crates/norn-datalog/src/graph.rs:loop-linear-scan": 2,
   "crates/norn-datalog/src/validate.rs:loop-linear-scan": 4,
-  "crates/norn-decisions/src/step.rs:loop-linear-scan": 1,
   "crates/norn-expr/src/check/cost.rs:loop-linear-scan": 4,
   "crates/norn-expr/src/check/cost/val_join.rs:loop-linear-scan": 1,
   "crates/norn-expr/src/check/units.rs:loop-linear-scan": 3,

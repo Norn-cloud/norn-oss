@@ -49,6 +49,58 @@ pub fn visited(path: &ReadPath, hop: usize) -> ReadPath {
     }
 }
 
+/// `parts` joined with the occurrence markings of every row `path` visits
+/// and of the links it traverses, as `rows` and `links` record them.
+#[must_use]
+pub fn occurrences(
+    path: &ReadPath,
+    mut parts: Vec<LabelExpr>,
+    rows: &BTreeMap<ReadPath, (FactKey, FactVersion)>,
+    links: &BTreeMap<ReadPath, Vec<LinkKey>>,
+) -> LabelExpr {
+    parts.extend(
+        (0..path.hops.len())
+            .map(|hop| visited(path, hop))
+            .filter(|row| rows.contains_key(row))
+            .map(|path| LabelExpr::RowMarkings { path }),
+    );
+    if rows.contains_key(path) {
+        parts.push(LabelExpr::RowMarkings { path: path.clone() });
+    }
+    if links.contains_key(path) {
+        parts.push(LabelExpr::LinkMarkings { path: path.clone() });
+    }
+    LabelExpr::Join { parts }
+}
+
+/// Join several per-program IFC summaries and extra implicit reads into one.
+pub(crate) fn joined(
+    parts: Vec<IfcSummary>,
+    implicit_reads: Vec<norn_ir::v2::label::ImplicitRead>,
+) -> IfcSummary {
+    let (mut commit, mut write_set, mut writes, mut implicit, mut declassify) = (
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        implicit_reads,
+        Vec::new(),
+    );
+    for part in parts {
+        commit.push(part.commit_pc);
+        write_set.push(part.write_set_pc);
+        writes.extend(part.writes);
+        implicit.extend(part.implicit_reads);
+        declassify.extend(part.declassify);
+    }
+    IfcSummary {
+        commit_pc: LabelExpr::Join { parts: commit },
+        write_set_pc: LabelExpr::Join { parts: write_set },
+        writes,
+        implicit_reads: implicit,
+        declassify,
+    }
+}
+
 /// A [`CellHost`] read at the rows and links one commit's slice resolved.
 /// The row of a path that hops is labelled with the occurrence markings of
 /// every row it passes through, as `rows` records them under [`visited`].

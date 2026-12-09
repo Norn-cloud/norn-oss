@@ -221,13 +221,15 @@ impl<'a> Core<'a> {
                 "declare the Norn.setting above this lambda and name its binding",
                 call,
             )),
-            Some((Namespace::Norn | Namespace::Type | Namespace::Pat, name, call)) => {
-                Err(CompileError::new(
-                    "NORN-V2-LAMBDA",
-                    format!("{name} is not an expression a lambda can compute"),
-                    call,
-                ))
-            }
+            Some((
+                Namespace::Norn | Namespace::Type | Namespace::Pat | Namespace::Agg,
+                name,
+                call,
+            )) => Err(CompileError::new(
+                "NORN-V2-LAMBDA",
+                format!("{name} is not an expression a lambda can compute"),
+                call,
+            )),
             None => Err(CompileError::new(
                 "NORN-V2-LAMBDA",
                 "a pure lambda computes with native operators, E.*, Norn.match, Norn.declassify, exact literals, local consts and ctx paths; this construct does not lower",

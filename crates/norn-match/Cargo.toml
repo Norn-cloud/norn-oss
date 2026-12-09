@@ -22,7 +22,4 @@ norn-ir = { path = "../norn-ir" }
 workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-# The JDM bridge (`norn_decisions::lower_jdm`) is tested here, against the
-# analyses its tables feed.
-norn-decisions = { path = "../norn-decisions" }
 norn-testkit = { path = "../norn-testkit" }

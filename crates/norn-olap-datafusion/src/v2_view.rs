@@ -1,0 +1,800 @@
+//! Live execution of Tier-2 views ([`ViewIrV2`]) over the governed Arrow
+//! snapshot bus.
+//!
+//! [`ArrowSnapshotBus::query_view`] reads exactly the columns a view names
+//! through the bus, so every row and column the caller's clearance does not
+//! cover is withheld before the view sees it: a withheld row never reaches a
+//! filter, a group or an aggregate, and a view that needs a withheld column is
+//! refused instead of answering over fewer columns. The filter and computed
+//! columns run on the `norn-core` evaluator, exactly as admitted; sums are
+//! exact `i128` mantissa sums checked against the column's declared range,
+//! and every output cell is checked against its column type.
+
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::Arc;
+
+use datafusion::arrow::array::{
+    Array, ArrayRef, BooleanArray, Decimal128Array, Int64Array, StringArray, StringViewArray,
+};
+use datafusion::arrow::datatypes::{DataType, Field, Schema};
+use datafusion::arrow::record_batch::RecordBatch;
+use norn_core::{AdmittedCore, CoreEnv, Dec, EvalExit, ValidatedInputs, Value, admit_core, eval};
+use norn_ir::RuntimeObject;
+use norn_ir::RuntimeValue;
+use norn_ir::entity_v2::object::PropertyId;
+use norn_ir::v2::core::{Footprint, ReadPath, ReadSource, RulePayloadV3};
+use norn_ir::v2::label::LabelSet;
+use norn_ir::v2::ty::CoreType;
+use norn_ir::v2::view::{AggFn, SortDirection, ViewIrV2, ViewPath, ViewValue};
+
+use crate::snapshot_bus::{
+    ArrowSnapshotBus, BusError, ColumnValues, SnapshotColumn, SnapshotTable,
+};
+
+/// The fuel one row's program may spend.
+const BUDGET: u64 = 1_000_000;
+/// The precision of every decimal output column.
+const DECIMAL_PRECISION: u8 = 38;
+
+/// The rows a view returned, the version they were read at, and the join
+/// of the labels of every column and row they were computed from.
+#[derive(Debug, Clone)]
+pub struct ViewRows {
+    pub version: u64,
+    pub batch: RecordBatch,
+    pub label: LabelSet,
+}
+
+impl ViewRows {
+    /// Every output row as a JSON object keyed by column name: decimals as
+    /// exact strings, integers, booleans and text as themselves, an absent
+    /// value as `null`.
+    ///
+    /// # Errors
+    ///
+    /// [`ViewError::Column`] when a column has a type views do not return.
+    pub fn json_rows(&self) -> Result<Vec<serde_json::Map<String, serde_json::Value>>, ViewError> {
+        let schema = self.batch.schema();
+        (0..self.batch.num_rows())
+            .map(|index| {
+                schema
+                    .fields()
+                    .iter()
+                    .zip(self.batch.columns())
+                    .map(|(field, array)| {
+                        let json = match cell(field.name(), array, index)? {
+                            Cell::Null => serde_json::Value::Null,
+                            Cell::Bool(flag) => flag.into(),
+                            Cell::Int(number) => number.into(),
+                            Cell::Text(text) => text.into(),
+                            Cell::Dec(mantissa, scale) => Dec::new(mantissa, scale)
+                                .ok_or_else(|| mismatch(field.name(), "decimal"))?
+                                .to_string()
+                                .into(),
+                        };
+                        Ok((field.name().clone(), json))
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+/// The snapshot table of the object type `alias` over `rows`: one column per
+/// `(property, type, label)` of `columns` a view can read (booleans,
+/// integers, exact decimals, text-like values), an absent or `null` value
+/// as a null cell.
+///
+/// # Errors
+///
+/// [`ViewError::Column`] when a stored value does not hold its declared type
+/// exactly.
+pub fn view_table(
+    alias: &str,
+    columns: &[(String, CoreType, LabelSet)],
+    rows: &[RuntimeObject],
+) -> Result<SnapshotTable, ViewError> {
+    view_table_labelled(alias, Vec::new(), columns, rows)
+}
+
+/// Pack persisted [`RuntimeObject`] rows with per-row dynamic labels into a
+/// [`SnapshotTable`] for `alias`.
+///
+/// # Errors
+///
+/// [`ViewError::Column`] when a stored value does not fit its column's
+/// declared type or decimal scale.
+pub fn view_table_labelled(
+    alias: &str,
+    row_labels: Vec<LabelSet>,
+    columns: &[(String, CoreType, LabelSet)],
+    rows: &[RuntimeObject],
+) -> Result<SnapshotTable, ViewError> {
+    fn present<'v>(row: &'v RuntimeObject, property: &str) -> Option<&'v RuntimeValue> {
+        row.get(property)
+            .filter(|value| **value != RuntimeValue::Null)
+    }
+    let mut out = Vec::with_capacity(columns.len());
+    for (property, ty, label) in columns {
+        let ty = match ty {
+            CoreType::Option { inner } => inner.as_ref(),
+            other => other,
+        };
+        let wrong = || mismatch(property, "a stored value of another type");
+        let values = match ty {
+            CoreType::Bool => ColumnValues::Bool(
+                rows.iter()
+                    .map(|row| {
+                        present(row, property)
+                            .map(|value| value.as_bool().ok_or_else(wrong))
+                            .transpose()
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
+            CoreType::Int(_) => ColumnValues::Int(
+                rows.iter()
+                    .map(|row| {
+                        present(row, property)
+                            .map(|value| value.as_i64().ok_or_else(wrong))
+                            .transpose()
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
+            CoreType::Decimal(_) | CoreType::Quantity(_) => {
+                let scale = decimal_of(ty).map_or(0, |decimal| decimal.scale);
+                let exact = |value: &RuntimeValue| {
+                    let dec = Dec::parse(&value.as_decimal()?.to_string())?;
+                    rescale(dec.mantissa(), dec.scale(), scale)
+                };
+                ColumnValues::Decimal {
+                    precision: DECIMAL_PRECISION,
+                    scale: i8::try_from(scale).map_err(|_big| mismatch(property, "scale"))?,
+                    values: rows
+                        .iter()
+                        .map(|row| {
+                            present(row, property)
+                                .map(|value| exact(value).ok_or_else(wrong))
+                                .transpose()
+                        })
+                        .collect::<Result<_, _>>()?,
+                }
+            }
+            CoreType::Text { .. }
+            | CoreType::Enum { .. }
+            | CoreType::Currency
+            | CoreType::Date
+            | CoreType::Instant => ColumnValues::Text(
+                rows.iter()
+                    .map(|row| {
+                        present(row, property)
+                            .map(|value| value.as_str().map(str::to_owned).ok_or_else(wrong))
+                            .transpose()
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
+            CoreType::Duration
+            | CoreType::Option { .. }
+            | CoreType::List { .. }
+            | CoreType::Record { .. }
+            | CoreType::JsonExt => continue,
+        };
+        out.push(SnapshotColumn::new(property, label.clone(), values));
+    }
+    if out.is_empty() {
+        out.push(SnapshotColumn::new(
+            "__norn_row",
+            LabelSet::default(),
+            ColumnValues::Bool(vec![Some(true); rows.len()]),
+        ));
+    }
+    Ok(SnapshotTable::new(alias, row_labels, out))
+}
+
+/// Why a view was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewError {
+    /// The asked limit is zero or above the view's `max_limit`.
+    Limit {
+        asked: u32,
+        max: u32,
+    },
+    /// The view reads no stored column, so the bus has no rows to give it.
+    NoColumns,
+    /// A column the view reads is withheld from the caller.
+    Withheld(PropertyId),
+    /// A path through a link, which the bus does not join yet.
+    HopUnsupported(ViewPath),
+    /// A program does not admit or carries no structured program.
+    Admit(String),
+    /// A row does not satisfy a program's input contract.
+    Contract(String),
+    /// A program trapped or ran out of fuel on a row.
+    Trap(String),
+    /// A value does not fit its column's type or Arrow representation.
+    Column {
+        column: String,
+        detail: String,
+    },
+    Bus(BusError),
+}
+
+impl fmt::Display for ViewError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "view refused: {self:?}")
+    }
+}
+
+impl std::error::Error for ViewError {}
+
+impl From<BusError> for ViewError {
+    fn from(error: BusError) -> Self {
+        Self::Bus(error)
+    }
+}
+
+/// One cell: a decimal keeps its mantissa and scale.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Cell {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Dec(i128, u8),
+    Text(String),
+}
+
+type Row = BTreeMap<PropertyId, Cell>;
+
+/// An admitted program and the snapshot paths it reads.
+struct Program {
+    core: AdmittedCore,
+    paths: BTreeSet<ReadPath>,
+}
+
+impl ArrowSnapshotBus {
+    /// Execute `view` over the current snapshot for a caller holding
+    /// `clearance`, returning at most `limit` rows (`view.default_limit`
+    /// when `None`).
+    ///
+    /// # Errors
+    ///
+    /// [`ViewError`] when the limit is out of range, a program does not
+    /// admit or traps, a column it reads is withheld or crosses a link, or
+    /// a value does not fit its column.
+    pub fn query_view(
+        &self,
+        view: &ViewIrV2,
+        clearance: &LabelSet,
+        limit: Option<u32>,
+    ) -> Result<ViewRows, ViewError> {
+        let limit = limit.unwrap_or(view.default_limit);
+        if limit == 0 || limit > view.max_limit {
+            return Err(ViewError::Limit {
+                asked: limit,
+                max: view.max_limit,
+            });
+        }
+        let filter = view.filter.as_ref().map(program).transpose()?;
+        let mut computed = BTreeMap::new();
+        for (index, column) in view.select.iter().enumerate() {
+            if let ViewValue::Computed { rule } = &column.value {
+                computed.insert(index, program(rule)?);
+            }
+        }
+        let mut properties = BTreeSet::new();
+        for (_, path) in view.paths() {
+            if !path.hops.is_empty() {
+                return Err(ViewError::HopUnsupported(path));
+            }
+            properties.insert(path.property);
+        }
+        for program in filter.iter().chain(computed.values()) {
+            properties.extend(program.paths.iter().map(|path| path.property.clone()));
+        }
+        let table = view.from.0.as_str();
+        let (version, label, kept) = if properties.is_empty() {
+            let (version, row_count, label) = self.table_row_count(table, clearance)?;
+            let keep = match &filter {
+                Some(filter) => {
+                    if let Value::Bool(flag) = run(filter, &Row::new())? {
+                        flag
+                    } else {
+                        return Err(mismatch("filter", "a boolean"));
+                    }
+                }
+                None => true,
+            };
+            let kept = if keep {
+                vec![Row::new(); row_count]
+            } else {
+                Vec::new()
+            };
+            (version, label, kept)
+        } else {
+            let footprint = Footprint {
+                reads: properties
+                    .iter()
+                    .map(|property| ReadPath {
+                        alias: table.to_owned(),
+                        hops: Vec::new(),
+                        property: property.clone(),
+                    })
+                    .collect(),
+                exists: BTreeSet::new(),
+            };
+            let slice = self.read(clearance, &footprint)?;
+            if let Some(path) = slice.withheld_columns.first() {
+                return Err(ViewError::Withheld(path.property.clone()));
+            }
+            let batch = slice.table(table).ok_or(ViewError::NoColumns)?;
+            let mut kept = Vec::new();
+            for index in 0..batch.num_rows() {
+                let mut row = Row::new();
+                for property in &properties {
+                    let array = batch
+                        .column_by_name(property.as_str())
+                        .ok_or_else(|| ViewError::Withheld(property.clone()))?;
+                    row.insert(property.clone(), cell(property.as_str(), array, index)?);
+                }
+                let keep = match &filter {
+                    Some(filter) => {
+                        if let Value::Bool(flag) = run(filter, &row)? {
+                            flag
+                        } else {
+                            return Err(mismatch("filter", "a boolean"));
+                        }
+                    }
+                    None => true,
+                };
+                if keep {
+                    kept.push(row);
+                }
+            }
+            (slice.version, slice.label.clone(), kept)
+        };
+        let mut rows = grouped(view, &computed, &kept)?;
+        order(view, &mut rows);
+        rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        Ok(ViewRows {
+            version,
+            batch: arrow(view, &rows)?,
+            label,
+        })
+    }
+}
+
+/// One output row per kept row, or per group (one group without `groupBy`
+/// when every column aggregates, even over no rows).
+fn grouped(
+    view: &ViewIrV2,
+    computed: &BTreeMap<usize, Program>,
+    kept: &[Row],
+) -> Result<Vec<Vec<Cell>>, ViewError> {
+    let aggregates = view
+        .select
+        .iter()
+        .any(|column| matches!(column.value, ViewValue::Aggregate { .. }));
+    if view.group_by.is_empty() && !aggregates {
+        return kept
+            .iter()
+            .map(|row| output(view, computed, row, &[]))
+            .collect();
+    }
+    let mut groups: BTreeMap<Vec<Cell>, Vec<&Row>> = BTreeMap::new();
+    if view.group_by.is_empty() {
+        groups.insert(Vec::new(), Vec::new());
+    }
+    for row in kept {
+        let key = view
+            .group_by
+            .iter()
+            .map(|property| row.get(property).cloned().unwrap_or(Cell::Null))
+            .collect();
+        groups.entry(key).or_default().push(row);
+    }
+    let empty = Row::new();
+    groups
+        .values()
+        .map(|members| {
+            let first = members.first().copied().unwrap_or(&empty);
+            output(view, computed, first, members)
+        })
+        .collect()
+}
+
+/// Admit `rule`'s structured program over its one row alias.
+fn program(rule: &RulePayloadV3) -> Result<Program, ViewError> {
+    let refused = |detail: String| ViewError::Admit(format!("{}: {detail}", rule.rule_id));
+    let core = rule
+        .program
+        .clone()
+        .ok_or_else(|| refused("no structured program".to_owned()))?;
+    let env = CoreEnv {
+        aliases: rule
+            .slice
+            .iter()
+            .map(|entry| (entry.name.clone(), ReadSource::Snapshot))
+            .collect(),
+        budget: BUDGET,
+    };
+    let core = admit_core(core, &env).map_err(|error| refused(format!("{error:?}")))?;
+    let read = &core.footprints().prefetch;
+    if !read.whole_aliases.is_empty() || !read.link_hops.is_empty() {
+        return Err(refused("reads outside its row".to_owned()));
+    }
+    let mut paths = BTreeSet::new();
+    for footprint in read.by_source.values() {
+        for path in footprint.reads.iter().chain(&footprint.exists) {
+            if !path.hops.is_empty() {
+                return Err(ViewError::HopUnsupported(ViewPath {
+                    hops: path.hops.clone(),
+                    property: path.property.clone(),
+                }));
+            }
+            paths.insert(path.clone());
+        }
+    }
+    Ok(Program { core, paths })
+}
+
+/// Evaluate `program` on `row`.
+fn run(program: &Program, row: &Row) -> Result<Value, ViewError> {
+    let reads = program
+        .paths
+        .iter()
+        .filter_map(|path| {
+            let value = value(row.get(&path.property)?)?;
+            Some((path.clone(), value))
+        })
+        .collect();
+    let inputs = ValidatedInputs::new(&program.core, Vec::new(), reads)
+        .map_err(|error| ViewError::Contract(error.to_string()))?;
+    let report =
+        eval(&program.core, &inputs).map_err(|error| ViewError::Contract(error.to_string()))?;
+    match report.exit {
+        EvalExit::Value(value) => Ok(value),
+        EvalExit::Trap(site) => Err(ViewError::Trap(format!("{:?}", site.kind))),
+        EvalExit::OutOfFuel => Err(ViewError::Trap("out of fuel".to_owned())),
+    }
+}
+
+/// The evaluator value of a present cell.
+fn value(cell: &Cell) -> Option<Value> {
+    match cell {
+        Cell::Null => None,
+        Cell::Bool(flag) => Some(Value::Bool(*flag)),
+        Cell::Int(number) => Some(Value::Int(*number)),
+        Cell::Dec(mantissa, scale) => Dec::new(*mantissa, *scale).map(Value::Dec),
+        Cell::Text(text) => Some(Value::Text(text.clone())),
+    }
+}
+
+/// Cell `index` of `array`.
+fn cell(column: &str, array: &ArrayRef, index: usize) -> Result<Cell, ViewError> {
+    if array.is_null(index) {
+        return Ok(Cell::Null);
+    }
+    let any = array.as_any();
+    if let Some(values) = any.downcast_ref::<Int64Array>() {
+        return Ok(Cell::Int(values.value(index)));
+    }
+    if let Some(values) = any.downcast_ref::<Decimal128Array>() {
+        let scale = u8::try_from(values.scale()).map_err(|_negative| mismatch(column, "scale"))?;
+        return Ok(Cell::Dec(values.value(index), scale));
+    }
+    if let Some(values) = any.downcast_ref::<StringArray>() {
+        return Ok(Cell::Text(values.value(index).to_owned()));
+    }
+    if let Some(values) = any.downcast_ref::<StringViewArray>() {
+        return Ok(Cell::Text(values.value(index).to_owned()));
+    }
+    if let Some(values) = any.downcast_ref::<BooleanArray>() {
+        return Ok(Cell::Bool(values.value(index)));
+    }
+    Err(mismatch(column, "an unsupported Arrow type"))
+}
+
+fn mismatch(column: &str, detail: &str) -> ViewError {
+    ViewError::Column {
+        column: column.to_owned(),
+        detail: detail.to_owned(),
+    }
+}
+
+/// One output row: `row` supplies fields and computed columns (a group's
+/// first row, whose keys every member shares), `members` the aggregates.
+fn output(
+    view: &ViewIrV2,
+    computed: &BTreeMap<usize, Program>,
+    row: &Row,
+    members: &[&Row],
+) -> Result<Vec<Cell>, ViewError> {
+    let mut out = Vec::with_capacity(view.select.len());
+    for (index, column) in view.select.iter().enumerate() {
+        let raw = match &column.value {
+            ViewValue::Field { path } => row.get(&path.property).cloned().unwrap_or(Cell::Null),
+            ViewValue::Computed { .. } => {
+                let program = computed
+                    .get(&index)
+                    .ok_or_else(|| mismatch(&column.name, "an unadmitted program"))?;
+                from_value(run(program, row)?)
+            }
+            ViewValue::Aggregate { fun, path } => {
+                let cells = members.iter().filter_map(|member| {
+                    path.as_ref()
+                        .and_then(|path| member.get(&path.property))
+                        .filter(|cell| **cell != Cell::Null)
+                });
+                aggregate(*fun, members.len(), cells, &column.name)?
+            }
+        };
+        let allow_zero_int = matches!(
+            column.value,
+            ViewValue::Aggregate {
+                fun: AggFn::Sum,
+                ..
+            }
+        );
+        out.push(conform(&column.name, &column.ty, raw, allow_zero_int)?);
+    }
+    Ok(out)
+}
+
+fn from_value(value: Value) -> Cell {
+    match value {
+        Value::Bool(flag) => Cell::Bool(flag),
+        Value::Int(number) => Cell::Int(number),
+        Value::Dec(dec) => Cell::Dec(dec.mantissa(), dec.scale()),
+        Value::Text(text) => Cell::Text(text),
+        Value::Some(inner) => from_value(*inner),
+        Value::None
+        | Value::Date(_)
+        | Value::Instant(_)
+        | Value::Duration(_)
+        | Value::List(_)
+        | Value::Record(_)
+        | Value::Json(_) => Cell::Null,
+    }
+}
+
+fn aggregate<'a>(
+    fun: AggFn,
+    rows: usize,
+    cells: impl Iterator<Item = &'a Cell>,
+    column: &str,
+) -> Result<Cell, ViewError> {
+    let overflow = || mismatch(column, "an exact sum past the representable range");
+    match fun {
+        AggFn::Count => i64::try_from(rows)
+            .map(Cell::Int)
+            .map_err(|_big| overflow()),
+        AggFn::Min => Ok(cells.min().cloned().unwrap_or(Cell::Null)),
+        AggFn::Max => Ok(cells.max().cloned().unwrap_or(Cell::Null)),
+        AggFn::Sum => {
+            let mut total: i128 = 0;
+            let mut scale = None;
+            for cell in cells {
+                let (mantissa, cell_scale) = match cell {
+                    Cell::Int(number) => (i128::from(*number), None),
+                    Cell::Dec(mantissa, cell_scale) => (*mantissa, Some(*cell_scale)),
+                    Cell::Null | Cell::Bool(_) | Cell::Text(_) => {
+                        return Err(mismatch(column, "a sum over a non-numeric column"));
+                    }
+                };
+                if scale.is_some() && scale != cell_scale {
+                    return Err(mismatch(column, "a sum over mixed scales"));
+                }
+                scale = cell_scale;
+                total = total.checked_add(mantissa).ok_or_else(overflow)?;
+            }
+            Ok(match scale {
+                Some(scale) => Cell::Dec(total, scale),
+                None => Cell::Int(i64::try_from(total).map_err(|_big| overflow())?),
+            })
+        }
+    }
+}
+
+/// `cell` as a value of `ty`: a decimal rescaled exactly to the column's
+/// scale, and every number inside the declared range.
+fn conform(
+    column: &str,
+    ty: &CoreType,
+    cell: Cell,
+    allow_zero_int: bool,
+) -> Result<Cell, ViewError> {
+    let refuse =
+        |cell: &Cell| mismatch(column, &format!("{cell:?} does not fit its declared type"));
+    if let CoreType::Option { inner } = ty {
+        return if cell == Cell::Null {
+            Ok(cell)
+        } else {
+            conform(column, inner, cell, allow_zero_int)
+        };
+    }
+    if let Some(decimal) = decimal_of(ty) {
+        let (mantissa, scale) = match &cell {
+            Cell::Dec(mantissa, scale) => (*mantissa, *scale),
+            Cell::Int(0) if allow_zero_int => (0, 0),
+            Cell::Int(_) | Cell::Null | Cell::Bool(_) | Cell::Text(_) => {
+                return Err(refuse(&cell));
+            }
+        };
+        let bound = |literal: &norn_ir::DecimalLiteral| {
+            Dec::parse(literal.as_str())
+                .and_then(|dec| rescale(dec.mantissa(), dec.scale(), decimal.scale))
+        };
+        let value = rescale(mantissa, scale, decimal.scale);
+        return match (value, bound(&decimal.lo), bound(&decimal.hi)) {
+            (Some(value), Some(lo), Some(hi)) if (lo..=hi).contains(&value) => {
+                Ok(Cell::Dec(value, decimal.scale))
+            }
+            (_, _, _) => Err(refuse(&cell)),
+        };
+    }
+    let fits = match (&cell, ty) {
+        (Cell::Int(number), CoreType::Int(range)) => (range.lo..=range.hi).contains(number),
+        (Cell::Bool(_), CoreType::Bool)
+        | (Cell::Text(_), CoreType::Text { .. } | CoreType::Enum { .. } | CoreType::Currency) => {
+            true
+        }
+        (_, _) => false,
+    };
+    if fits { Ok(cell) } else { Err(refuse(&cell)) }
+}
+
+/// The decimal type of a decimal or quantity column.
+fn decimal_of(ty: &CoreType) -> Option<&norn_ir::v2::ty::DecimalTy> {
+    if let CoreType::Decimal(decimal) = ty {
+        return Some(decimal);
+    }
+    if let CoreType::Quantity(quantity) = ty {
+        return Some(&quantity.amount);
+    }
+    None
+}
+
+/// `mantissa` at `from` digits as an exact mantissa at `to` digits.
+fn rescale(mantissa: i128, from: u8, to: u8) -> Option<i128> {
+    match from.cmp(&to) {
+        Ordering::Equal => Some(mantissa),
+        Ordering::Less => 10_i128
+            .checked_pow(u32::from(to.saturating_sub(from)))
+            .and_then(|factor| mantissa.checked_mul(factor)),
+        Ordering::Greater => {
+            let factor = 10_i128.checked_pow(u32::from(from.saturating_sub(to)))?;
+            if mantissa.checked_rem(factor)? != 0 {
+                return None;
+            }
+            mantissa.checked_div(factor)
+        }
+    }
+}
+
+/// Sort `rows` by the view's ordering keys, stably.
+fn order(view: &ViewIrV2, rows: &mut [Vec<Cell>]) {
+    let columns: BTreeMap<&str, usize> = view
+        .select
+        .iter()
+        .enumerate()
+        .map(|(index, column)| (column.name.as_str(), index))
+        .collect();
+    let keys: Vec<(usize, SortDirection)> = view
+        .order_by
+        .iter()
+        .filter_map(|spec| Some((*columns.get(spec.column.as_str())?, spec.direction)))
+        .collect();
+    rows.sort_by(|left, right| {
+        keys.iter()
+            .map(|(index, direction)| {
+                let ordering = left.get(*index).cmp(&right.get(*index));
+                match direction {
+                    SortDirection::Asc => ordering,
+                    SortDirection::Desc => ordering.reverse(),
+                }
+            })
+            .find(|ordering| *ordering != Ordering::Equal)
+            .unwrap_or(Ordering::Equal)
+    });
+}
+
+/// The Arrow batch of `rows`, one typed column per selected column.
+fn arrow(view: &ViewIrV2, rows: &[Vec<Cell>]) -> Result<RecordBatch, ViewError> {
+    let mut fields = Vec::with_capacity(view.select.len());
+    let mut columns: Vec<ArrayRef> = Vec::with_capacity(view.select.len());
+    for (index, column) in view.select.iter().enumerate() {
+        let (ty, nullable) = match &column.ty {
+            CoreType::Option { inner } => (inner.as_ref(), true),
+            other @ (CoreType::Bool
+            | CoreType::Int(_)
+            | CoreType::Decimal(_)
+            | CoreType::Quantity(_)
+            | CoreType::Currency
+            | CoreType::Text { .. }
+            | CoreType::Enum { .. }
+            | CoreType::Instant
+            | CoreType::Date
+            | CoreType::Duration
+            | CoreType::List { .. }
+            | CoreType::Record { .. }
+            | CoreType::JsonExt) => (other, false),
+        };
+        let cells = rows.iter().map(|row| row.get(index).unwrap_or(&Cell::Null));
+        let (data_type, array): (DataType, ArrayRef) = match ty {
+            CoreType::Bool => (
+                DataType::Boolean,
+                Arc::new(cells.map(Cell::flag).collect::<BooleanArray>()),
+            ),
+            CoreType::Int(_) => (
+                DataType::Int64,
+                Arc::new(cells.map(Cell::int).collect::<Int64Array>()),
+            ),
+            CoreType::Decimal(_) | CoreType::Quantity(_) => {
+                let scale = decimal_of(ty).map_or(0, |decimal| decimal.scale);
+                let arrow_scale =
+                    i8::try_from(scale).map_err(|_big| mismatch(&column.name, "scale"))?;
+                let values = cells
+                    .map(Cell::mantissa)
+                    .collect::<Decimal128Array>()
+                    .with_precision_and_scale(DECIMAL_PRECISION, arrow_scale)
+                    .map_err(|error| mismatch(&column.name, &error.to_string()))?;
+                (
+                    DataType::Decimal128(DECIMAL_PRECISION, arrow_scale),
+                    Arc::new(values),
+                )
+            }
+            CoreType::Text { .. } | CoreType::Enum { .. } | CoreType::Currency => (
+                DataType::Utf8,
+                Arc::new(cells.map(Cell::text).collect::<StringArray>()),
+            ),
+            CoreType::Date
+            | CoreType::Instant
+            | CoreType::Duration
+            | CoreType::Option { .. }
+            | CoreType::List { .. }
+            | CoreType::Record { .. }
+            | CoreType::JsonExt => {
+                return Err(mismatch(&column.name, "a type views do not return yet"));
+            }
+        };
+        fields.push(Field::new(column.name.as_str(), data_type, nullable));
+        columns.push(array);
+    }
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)
+        .map_err(|error| mismatch(&view.view_id, &error.to_string()))
+}
+
+impl Cell {
+    fn flag(&self) -> Option<bool> {
+        if let Self::Bool(flag) = self {
+            Some(*flag)
+        } else {
+            None
+        }
+    }
+
+    fn int(&self) -> Option<i64> {
+        if let Self::Int(number) = self {
+            Some(*number)
+        } else {
+            None
+        }
+    }
+
+    fn mantissa(&self) -> Option<i128> {
+        if let Self::Dec(mantissa, _) = self {
+            Some(*mantissa)
+        } else {
+            None
+        }
+    }
+
+    fn text(&self) -> Option<&str> {
+        if let Self::Text(text) = self {
+            Some(text.as_str())
+        } else {
+            None
+        }
+    }
+}

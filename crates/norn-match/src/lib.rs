@@ -57,6 +57,7 @@ mod analyze;
 mod compile;
 pub mod decimal;
 mod domain;
+pub mod lower_jdm;
 
 use std::fmt;
 

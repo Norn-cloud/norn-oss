@@ -93,8 +93,7 @@ fn http_compose_route_enforces_authz_validation_and_semantics()
     assert_eq!(post(&h, &p, path, SCOPE, ADMIN, &upper_digest)?.0, 400);
 
     let (st, doc) = post(&h, &p, path, SCOPE, ADMIN, &payload)?;
-    #[cfg(feature = "datafusion")]
-    {
+    if norn_api::compose_routes::COMPOSE_ENGINE_AVAILABLE {
         assert_eq!(st, 200, "{doc}");
         assert_eq!(doc.get("derivedSql").and_then(Value::as_bool), Some(true));
         assert_eq!(doc.get("rowCount").and_then(Value::as_u64), Some(1));
@@ -104,9 +103,7 @@ fn http_compose_route_enforces_authz_validation_and_semantics()
         let (status, reply) = post(&h, &p, MCP_PATH, SCOPE, ADMIN, &mcp)?;
         assert_eq!(status, 200, "{reply}");
         assert_eq!(reply.pointer("/result/structuredContent"), Some(&doc));
-    }
-    #[cfg(not(feature = "datafusion"))]
-    {
+    } else {
         assert_eq!(st, 501, "{doc}");
         assert_eq!(
             doc.get("code").and_then(Value::as_str),

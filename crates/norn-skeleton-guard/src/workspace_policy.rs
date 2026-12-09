@@ -254,20 +254,26 @@ pub(crate) fn zen_provenance(
     let pin = ZenPin::checked_in().map_err(|err| err.to_string())?;
     let manifest = read(&root.join("Cargo.toml"))?;
     let mut out = Vec::new();
-    for name in ["zen-expression", "zen-engine"] {
-        let dir = pin
-            .crates
-            .get(name)
-            .ok_or_else(|| format!("zen pin is missing {name}"))?;
-        let entry = format!(
-            "{name} = {{ path = \"{}/{dir}\", default-features = false }}",
-            pin.vendor_path
-        );
+    let dir = pin
+        .crates
+        .get("zen-expression")
+        .ok_or("zen pin is missing zen-expression")?;
+    let entry = format!(
+        "zen-expression = {{ path = \"{}/{dir}\", default-features = false }}",
+        pin.vendor_path
+    );
+    finding(
+        &mut out,
+        manifest.contains(&entry),
+        "zen-provenance",
+        format!("Cargo.toml: declare `{entry}`"),
+    );
+    for name in crate::RETIRED_ZEN_CRATES {
         finding(
             &mut out,
-            manifest.contains(&entry),
-            "zen-provenance",
-            format!("Cargo.toml: declare `{entry}`"),
+            !manifest.contains(name),
+            "zen-retired",
+            format!("Cargo.toml: `{name}` is retired and may not be declared"),
         );
     }
     finding(

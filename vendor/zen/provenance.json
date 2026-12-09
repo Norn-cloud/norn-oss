@@ -9,7 +9,6 @@
       "copyright": "Copyright 2023 GoRules.io"
     },
     "crates": {
-      "zen-engine": "core/engine",
       "zen-expression": "core/expression",
       "zen-macros": "core/macros",
       "zen-tmpl": "core/template",
@@ -26,7 +25,6 @@
     "base_commit": "6c0fbabba1266afffc2ac3cb24f20f2be7790e38"
   },
   "profile": {
-    "zen-engine": [],
     "zen-expression": [],
     "zen-macros": [],
     "zen-tmpl": [],
@@ -35,7 +33,6 @@
   "tree_gate": {
     "consumers": [
       "norn-expr",
-      "norn-decisions",
       "norn-kernel"
     ],
     "forbidden": [
@@ -59,148 +56,8 @@
     "patched_files": [
       {
         "path": "vendor/zen/README.md",
-        "sha256": "601d97690d37ed16c420d2ca6b7c8dbf96f46e0136464a0590fcae2c5a544d25",
+        "sha256": "839e2814aab8df413d9f304bf4710e5dc1749dc44128159e09992ca9c0d7730e",
         "imported_sha256": "2f07dec718d78855a895bc5b41d2dc932c9af0f6415a50517e367c4d63b86d5c"
-      },
-      {
-        "path": "vendor/zen/core/engine/Cargo.toml",
-        "sha256": "0d55be9500d64b45f908e58b18afbeb3b7717034584bc8e7cb46e7c66110d4eb",
-        "imported_sha256": "6be0b20b65eb99686af0f349f644b6fa28071c7ce8f337f72e76a5ca557c21b0"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/config.rs",
-        "sha256": "7e97e4d658d4e80f64de1f473555546b54ada1ab1426a32828b2b1892d29986c",
-        "imported_sha256": "77d03d27ab107bcb1b776b9abaa83a206b1e01bcad0e29ec2c834b950325ca1a"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/decision.rs",
-        "sha256": "e4ac94868e556de630268f6d4602d5ad2249ff6638f4f5726e1b838c48f99b1b",
-        "imported_sha256": "d1cf60263f73850b9741c3b2a15ae51bbed422887bdef25b439b5bf5b750457e"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/decision_graph/graph.rs",
-        "sha256": "aa20e35d64897cbc5c00304ffcb0b10e95449989017715096180e54bc32b4ca8",
-        "imported_sha256": "910f7e1295a2016325980a7adeeb30e41cebbbe27836c2a76a1e83bb1c8b9dc8"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/decision_graph/mod.rs",
-        "sha256": "0259c9cfc3b8acba774ac410473f49409466987e2fe0bac88cabdc16a3bb4b3c",
-        "imported_sha256": "5ccc9ba78bee1d97764f25df47c95dead056983ce846cc99d141ef7fca39df0b"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/decision_graph/tracer.rs",
-        "sha256": "f40347bfc64b41c8b66b1893cb1fe13c467b616e0c949fd2221ef9287c88ef52",
-        "imported_sha256": "d6a90699c60de3cbef6994f614eab11433e64a0f19e270730f9646af45b6a1f1"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/decision_graph/walker.rs",
-        "sha256": "a851b431d47e98ca8f05d3067d62ca316806e58ecce2c5697388c9876e6b1c28",
-        "imported_sha256": "0abd265272d82a0b4b5ca681c23bd8ee1cd79360be8a138c4810afdd49a9f979"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/engine.rs",
-        "sha256": "1c2a7c2b39abe7faf6623a18fcc9c52748cb187922b73401e08050e594a1b0c2",
-        "imported_sha256": "5bcb9de62d26bf2418d6b5aa2160e1910c15756f7451ed2c98b43d0fb2f9f68f"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/error.rs",
-        "sha256": "d6476c493ea4cded8c550b06fc2772d5fd2b03610120d28ec6983c9db8005521",
-        "imported_sha256": "bb143d93ade6bd0b9397772abc50c0d6fa17027991715d41b4c56c285d120165"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/lib.rs",
-        "sha256": "3e178eb602b8c7b93248999470aeb1dbe1c98cd10fb239003b8c63ccddd340a0",
-        "imported_sha256": "ac8a446853df7eda10e154edfa0286aec8f36abf2c130978d524b147b28cf1b3"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/loader/memory.rs",
-        "sha256": "90fbe0c7e779fd63d797e8017f3c9aeb4b4854f22a2081c5881c71b2c4c9e6f0",
-        "imported_sha256": "b56688bba74842d208c19bf54eb62e0522edabe5e570a014288db53deb69c48e"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/loader/mod.rs",
-        "sha256": "69fc2755b6279677cd0632c9efca67fdf324839883105ade315fb3a64ab8dee6",
-        "imported_sha256": "c74020265efb6bc5792aa16c8b5a6746b5cc9efbcf91bd99e73273d5735e5ad6"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/loader/noop.rs",
-        "sha256": "55bc8fa935d65bf11a37bbb10f4933d175032dc5d21edd351757f7d13bc82168",
-        "imported_sha256": "c6c044d20fa3f5c3d0e6068c970944f52ef75e118bf0957d0c80330c3d676a60"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/model/decision_content.rs",
-        "sha256": "401e61cc2331764a9fac2315588d1e136be9dd0af6a348d008f6104f9730042e",
-        "imported_sha256": "14e1c3853aa5f64a9130e00ef70c8a38383bc7bed851346f8e423cc319332fbe"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/model/mod.rs",
-        "sha256": "879baaf2f2b08b112a6e902b47cb0c8251d272fe5419de2aeb3ac446f1a65fd1",
-        "imported_sha256": "2724c55a631833d4a96ff54942bb1596baa286fcac60001a4f523e5e4fc285d2"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/nodes/context.rs",
-        "sha256": "201d488e424a2ef554283cc94edd3e1955212f6d653b23da0d39ca63cceda3f6",
-        "imported_sha256": "43d4915766b3731e3ec835473bfd233190812392ae9b242a817a0d38dd4b0d3d"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/nodes/decision/mod.rs",
-        "sha256": "43a90175ffd105c46bfb5a227a978cd8d43d7105a1951963defd336f1a5d7128",
-        "imported_sha256": "fd8923400a0ebb34197c18548480f914becc4afdb5293adb7d4a9394134da34b"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/nodes/decision_table/mod.rs",
-        "sha256": "2bbec8adfb3330b125ed7e6df534502f6f965b72a3dbf34163a6e394ce3479e8",
-        "imported_sha256": "32761bfe9f7a256965972c56c05517db1884eeaf8f5f0395b568c4531fa067d8"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/nodes/expression/mod.rs",
-        "sha256": "65df612b6036cb7ccc88324a16242ad9ddfe96f626858e45804a25aa1a467d86",
-        "imported_sha256": "a201b2eb8ea161c8369a9b6a5c8a887db58be656777983b8ea4948d1f82735cb"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/nodes/extensions.rs",
-        "sha256": "69739686a31a12e58ca19bf652dc3765d1c08968b1493a49e0c6518e00df6f95",
-        "imported_sha256": "6b31bc65294d31e059a1e11ed83fe17125299ef2144086b08a6c6f561620e2a2"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/nodes/mod.rs",
-        "sha256": "b170bb36a82e2124f35b507a2c5ca5533eb20b0b8cf498830b12634865bed3bb",
-        "imported_sha256": "875f08ba602dac1e9fca9713d72b6a392d819752ac01f09f0b2f93a18e5b7d7b"
-      },
-      {
-        "path": "vendor/zen/core/engine/src/nodes/transform_attributes.rs",
-        "sha256": "24617d8e2301af5bcc56809b28d44211432c7a6373a220b5e463733235641028",
-        "imported_sha256": "158d12225277969e3c9f705cfdb6f98f7b07e29016af7634b61e6179bf3d1c4d"
-      },
-      {
-        "path": "vendor/zen/core/engine/tests/decision.rs",
-        "sha256": "5b97a4a1d31a8869f801ef17962259d04c2acf12397b80a72997b1666b275a71",
-        "imported_sha256": "a1a376a95554af62ac5eba25849cbfc7f93a99ca4122a61b7750484efe0f55c3"
-      },
-      {
-        "path": "vendor/zen/core/engine/tests/engine.rs",
-        "sha256": "0638a21f2997a9bcaeb50a9a253a756951b93a6d4a7c03c431c0547be49ab99a",
-        "imported_sha256": "e296b0f5d478cee7d41d974a53285a16e881b0bbbb03b4a71aecfe8bf10be3b7"
-      },
-      {
-        "path": "vendor/zen/core/engine/tests/metering.rs",
-        "sha256": "e3600cc2bb53b51eedeb31c412417a52d6f3fc4858574dc87bb9db2b3f88aac9",
-        "imported_sha256": "b1cf546ef54225db1799fb4f96541ff1a9b623253a44f0bfbdc6f6fb88c12b19"
-      },
-      {
-        "path": "vendor/zen/core/engine/tests/model.rs",
-        "sha256": "15403aeeb22f338dd5fb0d85a07e81acc1f78bee118547261b1066f51c1ea1e9",
-        "imported_sha256": "cb54173699cc79d9b68696c53ab868250d93322d33bf0590f6e66e109aea387f"
-      },
-      {
-        "path": "vendor/zen/core/engine/tests/strict_errors.rs",
-        "sha256": "8f91cbc7635f569bcc6a13a3b55a98766d9ec17b4c2710e9937a81b7da072bff",
-        "imported_sha256": "f6ebdc42a3e2f900fa920d211240215c5284caae204a3512cbda2bd53f08ce1e"
-      },
-      {
-        "path": "vendor/zen/core/engine/tests/support/mod.rs",
-        "sha256": "dccc1aad9bfaa39502bddda021f04e3b2df4e7297540bbf5d6486b217ece8dc3",
-        "imported_sha256": "4cabb731cf3b9153e94ef34d77fbccbe7a576862fc0ea549e7a8774e40811423"
       },
       {
         "path": "vendor/zen/core/expression/Cargo.toml",

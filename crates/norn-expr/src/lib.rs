@@ -2,8 +2,8 @@
 //!
 //! ZEN is Norn's general-purpose expression language. This crate checks
 //! expressions and runs compiled bytecode through `zen_expression::Isolate`.
-//! The decision and flow table orchestration in `zen-engine` uses that same
-//! isolate for standard expressions and unary tests.
+//! Decision graphs ([`decision`]) run their standard expressions and unary
+//! tests through that same isolate.
 //! The `Expr` type in `crates/norn-authoring/src/compiler/expr.rs` is only the
 //! authoring compiler's typed builder: it renders to ZEN strings for IR. The
 //! one deliberate exception is the closed, versioned ledger amount grammar
@@ -72,6 +72,7 @@ mod build_script;
 pub mod actor;
 pub mod check;
 mod convert;
+pub mod decision;
 pub mod env;
 mod env_index;
 mod error;

@@ -10,7 +10,7 @@
 //! which records the run in the same commit).
 //!
 //! Last hop of a `Norn.flow`. Each turn is one ordinary JDM evaluation of the
-//! flow's `decide` rule through `norn_decisions` (the `zen-engine` evaluator
+//! flow's `decide` rule through `norn_expr::decision` (the evaluator
 //! every decision uses); flows have no interpreter of their own. Previous
 //! hops: `crates/norn-authoring/src/compiler/flow_syntax.rs` (source →
 //! `FlowDef`), `compiler/lower_flow.rs` (`FlowDef` → Run entity + rule), and
@@ -19,8 +19,8 @@
 
 use std::collections::BTreeMap;
 
-use norn_decisions::{AdmittedDecision, DecisionBinding, evaluate, value_from_runtime};
 use norn_expr::EvaluationBudget;
+use norn_expr::decision::{AdmittedDecision, DecisionBinding, evaluate, value_from_runtime};
 use norn_ir::{DecisionOutput, RuleRoot, RuntimeObject, RuntimeValue};
 
 /// Why a flow turn produced no output.
@@ -185,7 +185,7 @@ fn turn(
     };
     let decision = AdmittedDecision::admit(rule, &BTreeMap::new(), binding)
         .map_err(|error| FlowTurnError::Inadmissible(error.to_string()))?;
-    let refused = |error: norn_decisions::DecisionError| refusal(error.to_string());
+    let refused = |error: norn_expr::decision::DecisionError| refusal(error.to_string());
     let slice = decision
         .validate_slice(value_from_runtime(&RuntimeValue::Object(slice)).map_err(refused)?)
         .map_err(refused)?;

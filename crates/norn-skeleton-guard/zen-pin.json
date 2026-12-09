@@ -11,7 +11,6 @@
       "copyright": "Copyright 2023 GoRules.io"
     },
     "crates": {
-      "zen-engine": "core/engine",
       "zen-expression": "core/expression",
       "zen-macros": "core/macros",
       "zen-tmpl": "core/template",
@@ -29,14 +28,13 @@
     "base_commit": "6c0fbabba1266afffc2ac3cb24f20f2be7790e38"
   },
   "profile": {
-    "zen-engine": [],
     "zen-expression": [],
     "zen-macros": [],
     "zen-tmpl": [],
     "zen-types": []
   },
   "tree_gate": {
-    "consumers": ["norn-expr", "norn-decisions", "norn-kernel"],
+    "consumers": ["norn-expr", "norn-kernel"],
     "forbidden": ["tokio", "rquickjs", "reqwest", "hyper", "ureq", "isahc", "surf"],
     "forbidden_wasm32": ["getrandom"]
   }

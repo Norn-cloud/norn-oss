@@ -1,7 +1,7 @@
 /**
  * Typed client codegen: renders a signed `generated/norn.ts` with one row type (marked properties say
- * so in their JSDoc), branded id codec and row decoder per object type, and one typed caller and
- * refusal union per action, from the compiled v2 module (or the
+ * so in their JSDoc), branded id codec and row decoder per object type, one typed caller and
+ * refusal union per action, and one row type and `view.<name>` query per view, from the compiled v2 module (or the
  * client schema derived from it). Regenerate instead of editing; the header carries the sha256 the
  * `no-generated-edits` lint rule checks.
  *
@@ -25,10 +25,18 @@ export interface ClientAction {
   readonly refusals: Readonly<Record<string, Readonly<Record<string, FieldSchema>>>>
 }
 
-/** Everything a typed client needs, keyed by qualified object type and action id. */
+/** One view: its typed output columns and its default and largest row limits. */
+export interface ClientView {
+  readonly fields: Readonly<Record<string, FieldSchema>>
+  readonly defaultLimit: number
+  readonly maxLimit: number
+}
+
+/** Everything a typed client needs, keyed by qualified object type, action id and view id. */
 export interface ClientSchema {
   readonly objects: Readonly<Record<string, ClientObject>>
   readonly actions: Readonly<Record<string, ClientAction>>
+  readonly views?: Readonly<Record<string, ClientView>>
 }
 
 type Json = Readonly<Record<string, unknown>>
@@ -102,6 +110,7 @@ const linkField = (link: unknown): FieldSchema => {
 export function clientSchemaFromOutput(output: unknown): ClientSchema {
   const objects: Record<string, ClientObject> = {}
   const actions: Record<string, ClientAction> = {}
+  const views: Record<string, ClientView> = {}
   const declared = new Map<string, Readonly<Record<string, FieldSchema>>>()
   const definitions = record(output)["definitions"]
   const all = Array.isArray(definitions) ? definitions.map(record) : []
@@ -123,9 +132,16 @@ export function clientSchemaFromOutput(output: unknown): ClientSchema {
       const input = fields(body["inputSchema"])
       const refusals = Object.fromEntries(strings(body["refusals"], "a refusal code").map((code) => [code, declared.get(code) ?? {}]))
       actions[text(contract["actionId"], "an action id")] = { ids, input, refusals }
+    } else if (kind === "view") {
+      const select = Array.isArray(body["select"]) ? body["select"].map(record) : []
+      views[text(body["viewId"], "a view id")] = {
+        fields: Object.fromEntries(select.map((column) => [text(column["name"], "a view column"), fieldOf(column["ty"])])),
+        defaultLimit: Number(body["defaultLimit"]),
+        maxLimit: Number(body["maxLimit"]),
+      }
     }
   }
-  return { objects, actions }
+  return { objects, actions, views }
 }
 
 const IDENT = /^[A-Za-z_$][\w$]*$/u
@@ -205,7 +221,7 @@ function renderObject(type: string, object: ClientObject, uses: Set<string>): st
     `/** \`${type}\`: its branded id codec and row decoder. */`,
     `export const ${name} = {`,
     `  id: objectIdOf(${literal(type)}),`,
-    `  decoder: objectDecoder<${name}Row, ${literal(type)}>(${literal(type)}, ${literal(object.fields)}),`,
+    `  decoder: objectDecoder<${name}Row, ${literal(type)}>(${literal(type)}, ${literal(Object.fromEntries(sorted(object.fields)))}),`,
     "} as const",
   ].join("\n")
 }
@@ -237,15 +253,26 @@ function renderAction(id: string, action: ClientAction, uses: Set<string>): stri
     "",
     renderRefusals(id, action, uses),
     "",
-    `/** The typed caller of \`${id}\`. */`,
-    `export const ${camel(localName(id))} = actionCaller<${name}Call, unknown, ${literal(id)}>(${literal(id)}, ${literal(action.ids)}, ${literal(action.input)})`,
+    `/** The typed caller of \`${id}\`; \`${camel(localName(id))}.refused(refusal)\` narrows a refusal to \`${name}Refusal\`. */`,
+    `export const ${camel(localName(id))} = actionCaller<${name}Call, unknown, ${literal(id)}, ${name}Refusal>(${literal(id)}, ${literal(action.ids)}, ${literal(action.input)}, ${literal(Object.fromEntries(sorted(action.refusals).map(([code, payload]) => [code, Object.fromEntries(sorted(payload))])))})`,
   ].join("\n")
+}
+
+/** One row type per view and the `view` object of every view's typed query. */
+function renderViews(views: ReadonlyArray<[string, ClientView]>, uses: Set<string>): ReadonlyArray<string> {
+  if (views.length === 0) return []
+  const rows = views.map(([id, view]) => [`/** A row of view \`${id}\`. */`, `export interface ${pascal(localName(id))}ViewRow {`, shape(view.fields, uses, "  "), "}"].join("\n"))
+  const queries = views.map(
+    ([id, view]) =>
+      `  ${camel(localName(id))}: viewQuery<${pascal(localName(id))}ViewRow, ${literal(id)}>(${literal(id)}, ${literal(Object.fromEntries(sorted(view.fields)))}, ${view.defaultLimit}, ${view.maxLimit}),`,
+  )
+  return [...rows, ["/** Every view's typed query: `view.<name>({ limit })`. */", "export const view = {", ...queries, "} as const"].join("\n")]
 }
 
 const reserved = new Set(
   `arguments await break case catch class const continue debugger default delete do else enum eval export extends false finally for function if
   implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var
-  void while with yield actionCaller objectDecoder objectIdOf CalendarDate Decimal ObjectId`.split(/\s+/),
+  void while with yield actionCaller objectDecoder objectIdOf viewQuery CalendarDate Decimal ObjectId`.split(/\s+/),
 )
 
 /** `name` when it is dot-separated ASCII identifiers, so it can neither close a JSDoc comment nor form a malformed export. */
@@ -260,6 +287,8 @@ function checkExports(schema: ClientSchema): void {
   const names = [
     ...sorted(schema.objects).flatMap(([type]) => [`${pascal(localName(checked(type)))}Row`, pascal(localName(type))]),
     ...sorted(schema.actions).flatMap(([id]) => [`${pascal(localName(checked(id)))}Call`, `${pascal(localName(id))}Refusal`, camel(localName(id))]),
+    ...sorted(schema.views ?? {}).flatMap(([id]) => [`${pascal(localName(checked(id)))}ViewRow`, `view.${camel(localName(id))}`]),
+    ...(Object.keys(schema.views ?? {}).length > 0 ? ["view"] : []),
   ]
   for (const object of Object.values(schema.objects)) for (const marks of Object.values(object.markings)) marks.forEach(checked)
   for (const action of Object.values(schema.actions)) Object.keys(action.refusals).forEach(checked)
@@ -278,11 +307,14 @@ export function renderClient(schema: ClientSchema, from: string): string {
   const sections = [
     ...sorted(schema.objects).map(([type, object]) => renderObject(type, object, uses)),
     ...sorted(schema.actions).map(([id, action]) => renderAction(id, action, uses)),
+    ...renderViews(sorted(schema.views ?? {}), uses),
   ]
   const brands = [...uses].sort().map((name) => `type ${name}`)
-  const values = [Object.keys(schema.actions).length > 0 ? "actionCaller" : "", ...(Object.keys(schema.objects).length > 0 ? ["objectDecoder", "objectIdOf"] : [])].filter(
-    (name) => name !== "",
-  )
+  const values = [
+    Object.keys(schema.actions).length > 0 ? "actionCaller" : "",
+    ...(Object.keys(schema.objects).length > 0 ? ["objectDecoder", "objectIdOf"] : []),
+    Object.keys(schema.views ?? {}).length > 0 ? "viewQuery" : "",
+  ].filter((name) => name !== "")
   const imports = [...values, ...brands]
   const body =
     imports.length === 0 ? "export {}\n" : [`import { ${imports.join(", ")} } from "@norn/authoring/client"`, "", sections.join("\n\n"), ""].join("\n")
@@ -312,6 +344,12 @@ export function readClientSchema(json: unknown): ClientSchema {
           input: fields(record(action)["input"]),
           refusals: Object.fromEntries(entries(record(action)["refusals"]).map(([code, payload]) => [code, fields(payload)])),
         },
+      ]),
+    ),
+    views: Object.fromEntries(
+      entries(value["views"]).map(([id, view]) => [
+        id,
+        { fields: fields(record(view)["fields"]), defaultLimit: Number(record(view)["defaultLimit"]), maxLimit: Number(record(view)["maxLimit"]) },
       ]),
     ),
   }

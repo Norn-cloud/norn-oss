@@ -15,7 +15,6 @@ name = "suites"
 path = "tests/suites.rs"
 
 [dependencies]
-norn-decisions = { path = "../norn-decisions" }
 norn-authz = { path = "../norn-authz", default-features = false }
 norn-checker = { path = "../norn-checker" }
 norn-core = { path = "../norn-core" }

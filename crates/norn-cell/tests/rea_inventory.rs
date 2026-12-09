@@ -70,7 +70,7 @@ impl Fixture {
         let mut documents: Vec<Value> =
             serde_json::from_str(include_str!("fixtures/rea-inventory.json")).unwrap();
         let helpers: Vec<Value> = serde_json::from_str(include_str!(
-            "../../norn-decisions/tests/fixtures/jewelry-folds.json"
+            "../../norn-expr/tests/fixtures/decision/jewelry-folds.json"
         ))
         .unwrap();
         let required_helpers = ["jewelry.fold.allocate_step.rule"];

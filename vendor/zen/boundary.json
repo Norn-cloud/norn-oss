@@ -1,13 +1,6 @@
 {
   "crates": [
     {
-      "name": "zen-engine",
-      "ring": "Vendored",
-      "allowed_norn": [],
-      "dev_only_norn": [],
-      "third_party": []
-    },
-    {
       "name": "zen-expression",
       "ring": "Vendored",
       "allowed_norn": [],

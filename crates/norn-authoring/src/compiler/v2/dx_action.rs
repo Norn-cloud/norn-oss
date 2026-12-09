@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::{ActionContractV2, ActionVersionV2, BindingMode, ResourceBinding};
-use norn_ir::v2::core::{BinOp, Block, CoreProgram, Op, RulePayloadV3};
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Op, ReadPath, RulePayloadV3};
 use norn_ir::v2::proof::OriginMap;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{ObjectTypeName, PropertyId, SliceDeclaration, SliceKey};
@@ -137,10 +137,13 @@ pub(super) fn action(
     let lowered = lower(scope, &env, &action_id, targets, refuses, moves)?;
     let mut read = BTreeSet::new();
     for pending in lowered.programs() {
-        reads(&pending.core.body, &mut read);
+        let mut alias = |path: &ReadPath| {
+            read.insert(path.alias.clone());
+        };
+        reads(&pending.core.body, &mut alias);
         for table in pending.core.tables.iter() {
             for arm in table.arms.iter() {
-                reads(&arm.body, &mut read);
+                reads(&arm.body, &mut alias);
             }
         }
     }
@@ -724,19 +727,18 @@ fn refusal_codes(
     Ok(declared)
 }
 
-fn reads(block: &Block, out: &mut BTreeSet<String>) {
+/// Visit every path `block` reads or tests, through branches and fold steps.
+pub(super) fn reads(block: &Block, visit: &mut impl FnMut(&ReadPath)) {
     for binding in &block.lets {
         match &binding.op {
-            Op::Read { path } | Op::Exists { path } => {
-                out.insert(path.alias.clone());
-            }
+            Op::Read { path } | Op::Exists { path } => visit(path),
             Op::If {
                 then, otherwise, ..
             } => {
-                reads(then, out);
-                reads(otherwise, out);
+                reads(then, visit);
+                reads(otherwise, visit);
             }
-            Op::Fold { step, .. } => reads(step, out),
+            Op::Fold { step, .. } => reads(step, visit),
             Op::Const { .. }
             | Op::Param { .. }
             | Op::Un { .. }
