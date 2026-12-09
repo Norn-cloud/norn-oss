@@ -487,16 +487,17 @@ fn project_table(
 }
 
 fn fits_decimal_precision(value: i128, precision: u8) -> bool {
-    const MAX_38: i128 = 99_999_999_999_999_999_999_999_999_999_999_999_999;
+    const MAX_38: u128 = 99_999_999_999_999_999_999_999_999_999_999_999_999;
     if precision == 0 || precision > 38 {
         return false;
     }
+    let abs = value.unsigned_abs();
     if precision == 38 {
-        return (-MAX_38..=MAX_38).contains(&value);
+        return abs <= MAX_38;
     }
-    10_i128
+    10_u128
         .checked_pow(u32::from(precision))
-        .is_some_and(|limit| value > -limit && value < limit)
+        .is_some_and(|limit| abs < limit)
 }
 
 fn typed<'a, T: Array + 'static>(
