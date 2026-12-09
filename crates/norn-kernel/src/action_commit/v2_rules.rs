@@ -172,8 +172,10 @@ impl V2Policy {
     /// The policy of an admitted artifact set, from its entity artifacts.
     ///
     /// # Errors
-    /// An entity whose markings, object type or v2 extension does not decode.
+    /// An entity whose markings, object type or v2 extension does not decode,
+    /// or a norm the definitions do not ground.
     pub fn from_artifacts(artifacts: &[ArtifactEnvelope]) -> Result<Self, String> {
+        crate::normative::bind_norms(artifacts)?;
         let mut policy = Self::default();
         for artifact in artifacts {
             if artifact.kind() == ArtifactKind::Policy {

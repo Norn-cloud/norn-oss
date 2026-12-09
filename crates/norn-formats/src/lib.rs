@@ -13,6 +13,8 @@
 //! - [`xsd`]: the XML Schema reader.
 //! - [`owl`]: the OWL 2 reader (an RDF graph as canonical N-Triples →
 //!   interfaces), over the bounded [`ntriples`] parser.
+//! - [`manifest`]: a pack's source-reading manifest over its pinned
+//!   originals.
 //! - [`pack`]: the format-independent projection a pack's generated
 //!   `Norn.sourceSchema` module carries.
 //! - [`type_tables`]: deterministic type tables as `RuleIR` v2 decision
@@ -21,6 +23,7 @@
 
 pub mod codes;
 pub mod contract;
+pub mod manifest;
 pub mod ntriples;
 /// OWL 2 reader.
 pub mod owl;

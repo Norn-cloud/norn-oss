@@ -160,40 +160,17 @@ fn norn_dev_auth_discovery_and_actionable_bad_request_hints() -> TestResult {
         assert_eq!(doc.pointer(ptr).and_then(Value::as_str), Some(expected));
     }
     let tok_hdr = [("x-norn-dev-token", tok)];
-    let bad_hdrs: &[&[(&str, &str)]] = &[
-        &[
-            ("authorization", bearer.as_str()),
-            ("x-norn-actor", "u1"),
-            ("x-norn-roles", "viewer"),
-        ],
-        &[
-            ("x-norn-dev-token", tok),
-            ("x-norn-org", "org_demo"),
-            ("x-norn-org-id", "other_org"),
-            ("x-norn-actor", "u1"),
-            ("x-norn-roles", "viewer"),
-        ],
-        &[
-            ("x-norn-dev-token", tok),
-            ("x-norn-actor", "u1"),
-            ("x-norn-actor", "u2"),
-            ("x-norn-roles", "viewer"),
-        ],
-        &[
-            ("x-norn-dev-token", tok),
-            ("x-norn-represents-type", "crm.Account"),
-            ("x-norn-represents-type", "crm.Account"),
-            ("x-norn-represents-key", "a"),
-        ],
-        &[
-            ("x-norn-dev-token", tok),
-            ("x-norn-represents-type", "crm.Account"),
-            ("x-norn-represents-key", "a"),
-            ("x-norn-represents-key", "b"),
-        ],
-    ];
-    for bad in bad_hdrs {
-        let resp = get("/v1/defs", q, bad);
+    let t = format!("x-norn-dev-token={tok}");
+    let (v, r) = ("x-norn-actor=u1;x-norn-roles=viewer", "x-norn-represents");
+    for bad in [
+        format!("authorization={bearer};{v}"),
+        format!("{t};x-norn-org=org_demo;x-norn-org-id=other_org;{v}"),
+        format!("{t};x-norn-actor=u1;x-norn-actor=u2;x-norn-roles=viewer"),
+        format!("{t};{r}-type=crm.Account;{r}-type=crm.Account;{r}-key=a"),
+        format!("{t};{r}-type=crm.Account;{r}-key=a;{r}-key=b"),
+    ] {
+        let bad: Vec<_> = bad.split(';').filter_map(|h| h.split_once('=')).collect();
+        let resp = get("/v1/defs", q, &bad);
         assert_eq!(resp.status, 400, "{bad:?}");
         let doc: Value = serde_json::from_str(&resp.body)?;
         assert!(doc.get("hint").and_then(Value::as_str).is_some(), "{doc}");

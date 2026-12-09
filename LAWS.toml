@@ -218,7 +218,6 @@ ext_slot_producer_crate("norn-ir").
 ext_slot_producer_crate("norn-cli").
 required_slot_consumer("norn-checker").
 required_slot_consumer("norn-kernel").
-ext_slot_consumer_waived("norn.normative/1.0.0", "norn-kernel").
 ext_slot_producer(C, S) :- ext_slot_literal(C, S), ext_slot_producer_crate(C).
 ext_slot_consumer(C, S) :- ext_slot_literal(C, S), required_slot_consumer(C).
 orphan_extension_slot(S, C) :- ext_slot_producer(_, S), required_slot_consumer(C), !ext_slot_consumer(C, S), !ext_slot_consumer_waived(S, C).
@@ -233,9 +232,6 @@ program = """
 non_runtime_support_crate(C) :- crate_ring(C, "Tooling").
 non_runtime_support_crate(C) :- crate_ring(C, "TestSupport").
 non_runtime_support_crate("norn-kpi-bench").
-trait_hook_waived("ActionAuthorizer", "can_inspect_naming_series").
-trait_hook_waived("ActionAuthorizer", "supports_reference_lineage").
-trait_hook_waived("ActionAuthorizer", "v2_contract").
 hook_called(M) :- trait_hook_called(C, M), !non_runtime_support_crate(C).
 hook_overridden(T, M) :- trait_prod_override(C, T, M), !non_runtime_support_crate(C).
 dead_trait_hook(T, M) :- trait_default_hook(C, T, M), crate_ring(C, "Zero"), hook_called(M), !hook_overridden(T, M), !trait_hook_waived(T, M).
@@ -250,7 +246,6 @@ program = """
 non_runtime_support_crate(C) :- crate_ring(C, "Tooling").
 non_runtime_support_crate(C) :- crate_ring(C, "TestSupport").
 non_runtime_support_crate("norn-kpi-bench").
-shelfware_crate_waived("norn-formats").
 prod_reachable(C) :- runtime_entry(C).
 prod_reachable(To) :- prod_reachable(From), prod_code_uses_crate(From, To).
 unreachable_engine_crate(C) :- norn_crate(C), !runtime_entry(C), !non_runtime_support_crate(C), !prod_reachable(C), !shelfware_crate_waived(C).

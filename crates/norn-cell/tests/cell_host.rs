@@ -234,7 +234,7 @@ mod harness {
     }
     pub struct ReadAll(pub bool);
     impl ActionAuthorizer for ReadAll {
-        fn supports_reference_lineage(&self) -> bool { self.0 }
+        fn supports_action_reference_lineage(&self, _: &norn_ir::ActionRoot) -> bool { self.0 }
         fn reveals_marking(&self, _: &str, _: &str) -> bool { true }
         fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> { Ok(()) }
         fn authorize_read(&self, _: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> { Ok(()) }

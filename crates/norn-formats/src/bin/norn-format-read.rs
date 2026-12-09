@@ -23,34 +23,16 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use norn_formats::manifest::Manifest;
 use norn_formats::owl::{
     OwlConfig, OwlGraph, OwlNamespace, OwlNormaliser, OwlReader, WitnessPolicy,
 };
 use norn_formats::owl_align::{OwlAlignment, align as align_vocabulary};
-use norn_formats::pack::{ProjectionSpec, check_contract, project, render_review_module};
-use norn_formats::xsd::{
-    MAX_BUNDLE_BYTES, MAX_FILE_BYTES, XsdConfig, XsdFile, XsdReader, repeating_fields,
-};
+use norn_formats::pack::{check_contract, project, render_review_module};
+use norn_formats::xsd::{MAX_FILE_BYTES, repeating_fields};
 use norn_formats::{Disposition, SchemaImporter};
 use norn_ir::source_schema::SourceSchemaIr;
 use norn_ir::{DiagnosticSeverity, OntologySource};
-
-/// A pack's source-reading manifest.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Manifest {
-    /// The format family; `xsd` today.
-    format: String,
-    /// The URL prefix every pinned file path starts with; the rest of the
-    /// path is the file's location under `--originals`.
-    originals_base: String,
-    /// The caller-supplied observation time (no clock is read).
-    observed_at: String,
-    /// Licence, release and per-file SHA-256 pins.
-    admission: OntologySource,
-    /// What the pack projects, and its committed contract.
-    projection: ProjectionSpec,
-}
 
 /// An OWL import manifest: pins of the originals and of their normalised graph.
 #[derive(serde::Deserialize)]
@@ -108,66 +90,17 @@ fn read_limited(path: &Path, max: usize) -> Result<Vec<u8>, String> {
 }
 
 fn read(manifest: &Manifest, originals: &Path) -> Result<SourceSchemaIr, String> {
-    let pins = manifest.admission.files.clone().unwrap_or_default();
-    if pins.is_empty() {
-        return Err("admission pins no file".into());
-    }
-    if !manifest.originals_base.ends_with('/') {
-        return Err("originalsBase must end with `/`".into());
-    }
-    let mut total = 0_usize;
-    let mut seen = std::collections::BTreeSet::new();
-    let bytes = pins
+    let import = manifest.read(|relative| read_bounded(&originals.join(relative)))?;
+    if let Some(error) = import
+        .diagnostics
         .iter()
-        .map(|pin| {
-            if !seen.insert(pin.path.as_str()) {
-                return Err(format!("duplicate pinned path {}", pin.path));
-            }
-            let relative = pin
-                .path
-                .strip_prefix(&manifest.originals_base)
-                .filter(|rest| {
-                    !rest.is_empty()
-                        && !rest.starts_with('/')
-                        && !rest.split('/').any(|step| step.is_empty() || step == "..")
-                })
-                .ok_or_else(|| format!("{} is not a file under originalsBase", pin.path))?;
-            let bytes = read_bounded(&originals.join(relative))?;
-            total = total.saturating_add(bytes.len());
-            if total > MAX_BUNDLE_BYTES {
-                return Err("schema bundle exceeds 64 MiB".to_owned());
-            }
-            Ok(bytes)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    match manifest.format.as_str() {
-        "xsd" => {
-            let files: Vec<XsdFile<'_>> = pins
-                .iter()
-                .zip(&bytes)
-                .map(|(pin, bytes)| XsdFile {
-                    path: &pin.path,
-                    bytes,
-                })
-                .collect();
-            let config = XsdConfig {
-                admission: manifest.admission.clone(),
-                observed_at: manifest.observed_at.clone(),
-            };
-            let import = XsdReader.import(&files, &config);
-            if let Some(error) = import
-                .diagnostics
-                .iter()
-                .find(|d| d.severity == DiagnosticSeverity::Error)
-            {
-                return Err(format!("{}: {}", error.code, error.message));
-            }
-            import
-                .source_schema
-                .ok_or_else(|| "the reader produced no source schema".to_owned())
-        }
-        other => Err(format!("no reader for format {other:?}")),
+        .find(|d| d.severity == DiagnosticSeverity::Error)
+    {
+        return Err(format!("{}: {}", error.code, error.message));
     }
+    import
+        .source_schema
+        .ok_or_else(|| "the reader produced no source schema".to_owned())
 }
 
 /// The repository containing `path`: the outermost ancestor holding `.git`

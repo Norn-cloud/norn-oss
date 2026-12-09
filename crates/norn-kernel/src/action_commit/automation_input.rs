@@ -438,75 +438,34 @@ mod tests {
     #[test]
     fn validates_required_nested_decimal_and_injected_fields() {
         let action = sample_action();
-
         let omitted = validate_automation_static_input(&action, None).unwrap_err();
         let pointers: BTreeSet<&str> = omitted.iter().map(|v| v.pointer.as_str()).collect();
         assert!(pointers.contains("/then/input/amount"), "{omitted:?}");
         assert!(pointers.contains("/then/input/meta"), "{omitted:?}");
         assert!(!pointers.contains("/then/input/orderId"), "{omitted:?}");
         assert!(!pointers.contains("/then/input/updatedBy"), "{omitted:?}");
-
-        let valid = JsonObject::from([
-            ("amount".to_owned(), RuntimeValue::String("12.50".into())),
-            (
-                "meta".to_owned(),
-                RuntimeValue::Object(JsonObject::from([(
-                    "reason".to_owned(),
-                    RuntimeValue::String("stale".into()),
-                )])),
-            ),
-            (
-                "tags".to_owned(),
-                RuntimeValue::Array(vec![RuntimeValue::String("auto".into())]),
-            ),
-        ]);
+        let valid = input_with_tag("auto".into());
         assert_eq!(
             validate_automation_static_input(&action, Some(&valid)),
             Ok(())
         );
-
-        let mut bad_scale = valid.clone();
-        bad_scale.insert("amount".to_owned(), RuntimeValue::String("12.505".into()));
-        assert!(validate_automation_static_input(&action, Some(&bad_scale)).is_err());
-
-        let mut bad_nested = valid.clone();
-        bad_nested.insert(
-            "meta".to_owned(),
-            RuntimeValue::Object(JsonObject::from([
-                ("reason".to_owned(), RuntimeValue::String("stale".into())),
-                ("extra".to_owned(), RuntimeValue::Bool(true)),
-            ])),
-        );
-        assert!(validate_automation_static_input(&action, Some(&bad_nested)).is_err());
-
-        let mut with_target_id = valid.clone();
-        with_target_id.insert("orderId".to_owned(), RuntimeValue::String("o-1".into()));
-        assert!(validate_automation_static_input(&action, Some(&with_target_id)).is_err());
-
-        let mut with_actor_field = valid.clone();
-        with_actor_field.insert(
-            "updatedBy".to_owned(),
-            RuntimeValue::String("spoofed".into()),
-        );
-        assert!(validate_automation_static_input(&action, Some(&with_actor_field)).is_err());
-
-        let mut with_reserved_actor = valid;
-        with_reserved_actor.insert("actor".to_owned(), RuntimeValue::String("spoofed".into()));
-        let root = validate_automation_static_input(&action, Some(&with_reserved_actor))
-            .expect_err("root actor is reserved");
-        assert_eq!(
-            root.first().map(|error| error.pointer.as_str()),
-            Some("/then/input/actor")
-        );
-
-        let nested = RuntimeValue::from_json_text(r#"{"meta":{"a/b~c":[{"actor":"spoofed"}]}}"#)
-            .expect("static input");
-        let errors = validate_automation_static_input(&action, nested.as_object())
-            .expect_err("nested actor is reserved");
-        assert_eq!(
-            errors.first().map(|error| error.pointer.as_str()),
-            Some("/then/input/meta/a~1b~0c/0/actor")
-        );
+        let nested = r#"{"a/b~c":[{"actor":"spoofed"}]}"#;
+        for (field, value, pointer) in [
+            ("amount", r#""12.505""#, None),
+            ("meta", r#"{"reason":"stale","extra":true}"#, None),
+            ("orderId", r#""o-1""#, None),
+            ("updatedBy", r#""spoofed""#, None),
+            ("actor", r#""spoofed""#, Some("/then/input/actor")),
+            ("meta", nested, Some("/then/input/meta/a~1b~0c/0/actor")),
+        ] {
+            let mut input = valid.clone();
+            let value = RuntimeValue::from_json_text(value).expect("static input");
+            input.insert(field.to_owned(), value);
+            let errors = validate_automation_static_input(&action, Some(&input)).expect_err(field);
+            if pointer.is_some() {
+                assert_eq!(errors.first().map(|error| error.pointer.as_str()), pointer);
+            }
+        }
     }
 
     fn input_with_tag(tag: String) -> JsonObject {

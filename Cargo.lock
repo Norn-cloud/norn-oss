@@ -4647,6 +4647,7 @@ dependencies = [
  "norn-checker-wasm",
  "norn-decisions",
  "norn-expr",
+ "norn-formats",
  "norn-intake-gateway",
  "norn-ir",
  "norn-workers",
