@@ -178,7 +178,7 @@ fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() -> Resul
     let admitted = check(&cell, &total, None, &first, &consume, &live, 1).map_err(|stop| format!("{stop:?}"))?;
     assert_eq!((&admitted.labels.commit_pc, &admitted.labels.writes), (&public, &sinks.to_vec()));
     assert_eq!(admitted.fences, [ClaimFence { claim: claim.clone(), mode: BindingMode::Consume, expected_version: 1 }]);
-    cell.commit_v2(commit(&first, Some(FactVersion(1))), &admitted)?;
+    cell.commit_v2(commit(&first, Some(FactVersion(1))), &admitted, None, None, None)?;
 
     let after = seen(&cell)?;
     assert_eq!(before, ["counted", "status"]);
@@ -202,9 +202,9 @@ fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() -> Resul
         };
         assert!(ok, "{tag}: {got:?}");
     }
-    assert!(conflicted(cell.commit_v2(commit(&second, Some(FactVersion(1))), &admitted), 1, 2));
+    assert!(conflicted(cell.commit_v2(commit(&second, Some(FactVersion(1))), &admitted, None, None, None), 1, 2));
     let stale_pin = V2Admitted { fences: vec![ClaimFence { claim: claim.clone(), mode: BindingMode::Pin, expected_version: 1 }], ..admitted.clone() };
-    assert!(conflicted(cell.commit_v2(commit(&record("turn-3", &pin), None), &stale_pin), 1, 2));
+    assert!(conflicted(cell.commit_v2(commit(&record("turn-3", &pin), None), &stale_pin, None, None, None), 1, 2));
 
     cell.commit(CellCommit { writes: vec![FactWrite { key: s1.clone(), expected: FactVersion(2), mutation: FactMutation::Delete }], ..CellCommit::empty() })?;
     let produce = ClaimDelta { produce: BTreeSet::from([claim.clone()]), ..ClaimDelta::default() };
@@ -212,6 +212,6 @@ fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() -> Resul
     let reborn = check(&cell, &total, None, &record("turn-4", &produce), &produce, &tombstone, 2);
     assert!(matches!(reborn, Err(V2Stop::Claims(_))), "{reborn:?}");
     let blind = V2Admitted { fences: vec![ClaimFence { claim, mode: BindingMode::Produce, expected_version: 0 }], ..admitted };
-    assert!(conflicted(cell.commit_v2(commit(&record("turn-5", &produce), Some(FactVersion(0))), &blind), 0, 3));
+    assert!(conflicted(cell.commit_v2(commit(&record("turn-5", &produce), Some(FactVersion(0))), &blind, None, None, None), 0, 3));
     Ok(())
 }

@@ -27,6 +27,7 @@ mod claim;
 mod commit_links;
 mod committed_reads;
 mod definitions_fence;
+mod dispatch_lineage;
 mod options;
 mod v2_commit;
 
@@ -1034,6 +1035,7 @@ where
             marking_reads,
             marking_reference_reads: Vec::new(),
             marking_property_reads: Vec::new(),
+            marking_write_reads: Vec::new(),
             marking_predicate_reads,
             marking_historical_reads,
             marking_value_reads,
@@ -1050,76 +1052,6 @@ where
             effects,
             ..CommitBatch::default()
         })
-    }
-
-    fn dispatch_lineage(
-        &self,
-        pending: &crate::read::PendingCommand,
-        reads: &mut Vec<norn_kernel::FactExpectation>,
-        events: &mut Vec<u64>,
-    ) -> Result<(), CellError> {
-        let Some(record) = self.store.local_export_record(pending.commit_seq)? else {
-            events.push(0);
-            return Ok(());
-        };
-        let batch = record.batch;
-        if batch.world != MAIN_WORLD || batch.scope != self.scope
-            || !batch.effects.iter().any(|effect| {
-                matches!(effect, EffectRow::Enqueue { command } if command == &pending.command)
-            })
-        {
-            return Err(CellError::HistoricalValueUnproven(
-                "Function dispatch does not match its trusted enqueue record".to_owned(),
-            ));
-        }
-        let state_key = FactKey::new(
-            crate::function_receipt::FUNCTION_COMMAND_TYPE,
-            pending.command.command_id.as_str(),
-        );
-        let state = batch.writes.iter().find_map(|write| match write {
-            FactWriteRow::Put {
-                object_type,
-                key,
-                values,
-            } if object_type == state_key.object_type.as_str() && key == &state_key.key => {
-                values.get("state").and_then(|value| {
-                    norn_ir::runtime::decode::<norn_kernel::result_reconciliation::CommandState>(
-                        value,
-                    )
-                    .ok()
-                })
-            }
-            FactWriteRow::Put { .. } | FactWriteRow::Delete { .. } => None,
-        });
-        if state.is_none_or(|state| {
-            state.generation.0 != pending.command.generation
-                || state.cancelled
-                || state.accepted.is_some()
-        }) {
-            return Err(CellError::HistoricalValueUnproven(
-                "Function enqueue lacks its exact dispatch-state snapshot".to_owned(),
-            ));
-        }
-        let version = record
-            .receipt
-            .body
-            .written
-            .iter()
-            .find(|row| {
-                row.object_type == state_key.object_type.as_str() && row.key == state_key.key
-            })
-            .map(|row| row.version)
-            .ok_or_else(|| {
-                CellError::HistoricalValueUnproven(
-                    "Function dispatch state lacks its committed version".to_owned(),
-                )
-            })?;
-        reads.push(norn_kernel::FactExpectation {
-            key: state_key,
-            expected: FactVersion(version),
-        });
-        events.extend(batch.marking_events);
-        Ok(())
     }
 
     fn function_lineage(
@@ -1541,6 +1473,7 @@ where
             derived,
             references,
             property_reads,
+            write_lineage,
             cleared_link_markings,
             mapped,
             mode,
@@ -1627,6 +1560,10 @@ where
             .retain(|read| !references.contains(read));
         batch.marking_reference_reads = references.to_vec();
         batch.marking_property_reads = property_reads.to_vec();
+        if let Some(lineage) = write_lineage {
+            batch.marking_property_reads = lineage.counter_reads().to_vec();
+            batch.marking_write_reads = lineage.value_reads().to_vec();
+        }
         batch
             .marking_value_reads
             .retain(|read| !property_reads.iter().any(|(source, _)| source == read));
@@ -2088,6 +2025,31 @@ where
         )>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
         self.commit_action_with_proofs(commit, stamp, references.as_ref(), quantity)
+    }
+
+    /// Holds every claim fence of `admitted` as a compare-and-swap in the same
+    /// transaction as the commit's writes. A refused fence writes nothing; the
+    /// caller re-runs the v2 checks, whose idempotent replay answers a retry
+    /// that lost the race to its own earlier commit.
+    fn commit_v2(
+        &mut self,
+        commit: CellCommit<E, C, I>,
+        admitted: &norn_kernel::action_commit::v2_commit::V2Admitted,
+        stamp: Option<norn_kernel::CreatorStampProof>,
+        references: Option<norn_kernel::action_commit::ActionReferenceReads>,
+        quantity: Option<(
+            &norn_ir::quantity_ledger::QuantityRequest,
+            &str,
+            norn_kernel::QuantityFenceMode,
+        )>,
+    ) -> Result<CommitReceipt, CommitError<CellError>> {
+        if references.as_ref().is_some_and(|p| !p.validates(&commit)) {
+            return Err(CommitError::ObservationAuthorization);
+        }
+        let mut opts = CommitOptions::for_action_proofs(stamp, quantity);
+        opts.apply_reference_proof(references.as_ref(), self.store.model());
+        opts.claim_fences = &admitted.fences;
+        self.commit_admitted(commit, opts)
     }
 
     fn commit_owned_rows(

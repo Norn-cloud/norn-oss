@@ -294,6 +294,7 @@ where
         ACTION_CALL_TYPE,
         format!("{}/{}", action.action_id, call.idempotency_key),
     );
+    let contract = authorizer.v2_contract(call);
     let record = ActionCallRecord {
         action_id: action.action_id.clone(),
         attribution: super::types::ActionCallAttribution::for_call(
@@ -315,7 +316,7 @@ where
         row_operations: Vec::new(),
         trace: call.trace.clone(),
         principal_inputs: None,
-        claim_binding: super::types::ClaimBinding::Unclaimed,
+        claim_binding: super::v2_live::claim_binding(contract.as_ref())?,
     };
     let recorded = host.load(&record_key).map_err(host_failure)?;
     if !state.exists() && replay_slot_occupied(&recorded) {
@@ -330,6 +331,7 @@ where
     if let Some(outcome) = replay(&recorded, &record, &call.idempotency_key)? {
         return Ok(outcome);
     }
+    super::v2_live::clear_before_evaluation(&*host, contract.as_ref())?;
 
     let mut slice = load_action_slice(
         &ActionSliceContext {

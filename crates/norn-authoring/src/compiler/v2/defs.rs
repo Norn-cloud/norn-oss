@@ -59,13 +59,17 @@ pub(super) fn lower(
             let (id, payload) = affine(scope, binding, *spec, origins)?;
             Ok((DefinitionKind::Affine, id, Payload::Action(payload)))
         }
-        Builder::Domain | Builder::Object | Builder::Refusal | Builder::Action => {
-            Err(CompileError::new(
-                "NORN-V2-DOMAIN",
-                "this builder takes its Norn.domain(...) binding first",
-                call,
-            ))
-        }
+        Builder::Domain
+        | Builder::Object
+        | Builder::Refusal
+        | Builder::Action
+        | Builder::Setting
+        | Builder::Ledger
+        | Builder::Access => Err(CompileError::new(
+            "NORN-V2-DOMAIN",
+            "this builder takes its Norn.domain(...) binding first",
+            call,
+        )),
     }
 }
 

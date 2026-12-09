@@ -19,6 +19,19 @@ use super::types::{
     ActionReadTypeAuthzRequest, ActionReferenceReads, ActionRefusal,
 };
 
+fn predicate_members_of<E, C, I>(
+    catalog: &TypeCatalog<'_>,
+    commit: &CellCommit<E, C, I>,
+) -> BTreeSet<FactKey> {
+    let model = crate::CommitModel::new(catalog);
+    commit
+        .predicate_reads
+        .iter()
+        .flat_map(|read| &read.members)
+        .map(|member| model.canonical(&member.key))
+        .collect()
+}
+
 pub(super) fn reference_read_proof<H: CellHost + ?Sized, E, C, I>(
     host: &H,
     catalog: &TypeCatalog<'_>,
@@ -48,13 +61,7 @@ pub(super) fn reference_read_proof<H: CellHost + ?Sized, E, C, I>(
         && reference_action(catalog, call.action, authorizer, target)
         && (!has_secondary_existing_write || call.action.synchronous_rule.is_some())
     {
-        let model = crate::CommitModel::new(catalog);
-        let predicate_members: BTreeSet<FactKey> = commit
-            .predicate_reads
-            .iter()
-            .flat_map(|read| &read.members)
-            .map(|member| model.canonical(&member.key))
-            .collect();
+        let predicate_members = predicate_members_of(catalog, commit);
         build_reference_property_reads(
             catalog,
             call.action,
@@ -66,6 +73,15 @@ pub(super) fn reference_read_proof<H: CellHost + ?Sized, E, C, I>(
     } else {
         None
     };
+    let lineage = splits.as_ref().and_then(|full| {
+        super::write_lineage::split(
+            catalog,
+            call.action,
+            (commit, target, effective_input),
+            &predicate_members_of(catalog, commit),
+            full,
+        )
+    });
     let (references, property_reads) = match splits {
         Some(splits) => splits,
         None if !cleared_link_markings.is_empty() => (Vec::new(), Vec::new()),
@@ -81,6 +97,7 @@ pub(super) fn reference_read_proof<H: CellHost + ?Sized, E, C, I>(
         reads: commit.reads.clone(),
         references,
         property_reads,
+        lineage,
         writes: commit.writes.clone(),
         links: commit.links.clone(),
         link_reads: commit.link_reads.clone(),

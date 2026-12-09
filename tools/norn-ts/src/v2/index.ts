@@ -19,6 +19,7 @@ export type {
 export { E, Norn, T } from "./builders.ts"
 export { P, marking } from "./define.ts"
 export type {
+  AccessDef,
   ActionCtx,
   ActionDef,
   Cardinality,
@@ -27,6 +28,7 @@ export type {
   DomainDef,
   DomainLaw,
   InterfaceName,
+  LedgerDef,
   LinkSpec,
   Marked,
   MatchArm,
@@ -36,9 +38,11 @@ export type {
   RefuseIf,
   RefusalDef,
   SemVer,
+  SettingDef,
+  SettingValue,
   WriteShape,
 } from "./define.ts"
-export type { AffineAction, Expr, LawDefinition, Operand, RuleDefinition, SliceEntry, TypeSpec } from "./builders.ts"
+export type { AffineAction, Expr, LawDefinition, Native, Operand, RuleDefinition, SliceEntry, TypeSpec } from "./builders.ts"
 export type {
   ActionHookState,
   ActionMsg,

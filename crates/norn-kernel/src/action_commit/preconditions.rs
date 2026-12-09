@@ -165,8 +165,9 @@ fn collect_aggregate_markings<H: CellHost + ?Sized>(
 
 /// Enforce that the verified caller holds `norn.reveal` authority for every
 /// schema or dynamic marking on slice and aggregate properties read by
-/// `action.preconditions` or by any `action.derive` step, referenced or not,
-/// since every derivation can refuse. Fails closed with opaque
+/// `action.preconditions` or by any `action.derive` step but a total one no
+/// precondition or fallible derive reads, transitively
+/// ([`norn_checker::ifc::totality::pc_free_derives`]). Fails closed with opaque
 /// `TargetNotFound` BEFORE evaluating any of them so uncleared callers gain
 /// no commit-or-refusal oracle.
 pub(super) fn enforce_action_reveal_clearance<H: CellHost + ?Sized>(
@@ -190,10 +191,14 @@ pub(super) fn enforce_action_reveal_clearance<H: CellHost + ?Sized>(
         .map(|aggregate| (aggregate.name.as_str(), aggregate))
         .collect();
     let mut markings = BTreeSet::new();
-    let derivations = ctx
-        .action
-        .derive
-        .iter()
+    let free = norn_checker::ifc::totality::pc_free_derives(
+        ctx.action,
+        &super::write_lineage::KernelTypes(ctx.catalog),
+    );
+    let all: BTreeSet<usize> = (0..ctx.action.derive.len()).collect();
+    let derivations = all
+        .difference(&free)
+        .filter_map(|index| ctx.action.derive.get(*index))
         .map(|step| step.expression.as_str());
     for expr in ctx
         .action

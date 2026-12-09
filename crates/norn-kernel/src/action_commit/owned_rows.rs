@@ -714,6 +714,7 @@ where
             action_id: call.action.action_id.clone(),
         });
     }
+    super::v2_live::refuse_unwired(authorizer.v2_contract(call).as_ref())?;
     let EnvelopePolicy {
         limits,
         meter,

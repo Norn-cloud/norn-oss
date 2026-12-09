@@ -24,6 +24,10 @@
     }
   },
   "actions": {
+    "treasury.begin_count": {
+      "ids": { "shift": "treasury.CashShift" },
+      "input": {}
+    },
     "treasury.reconcile_count": {
       "ids": { "shift": "treasury.CashShift", "drawer": "treasury.CashDrawer", "count": "treasury.CashCount" },
       "input": { "counted": { "kind": "decimal", "scale": 2, "lo": "0", "hi": "1000000.00" } }

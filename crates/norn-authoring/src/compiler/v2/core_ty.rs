@@ -1,19 +1,21 @@
 //! Result types of core operations. Arithmetic takes the widest refinement of
-//! its kind (`i64`, or a 96-bit decimal at the result scale), so range,
-//! overflow and totality are decided by the core checker, never assumed here.
+//! its kind (every integer canonical JSON carries, or a 96-bit decimal at the
+//! result scale), so range, overflow and totality are decided by the core
+//! checker, never assumed here.
 
 use norn_ir::v2::core::BinOp;
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
 use norn_ir::{DecimalLiteral, UnitRef};
 
 use super::types::MAX_DECIMAL_SCALE;
+use crate::compiler::canonical::{MAX_SAFE_INTEGER_I64, MIN_SAFE_INTEGER_I64};
 
 const MAX_MANTISSA_DIGITS: &str = "79228162514264337593543950335";
 
-/// Every `i64`.
+/// Every integer canonical JSON carries: `-(2^53 - 1)..=2^53 - 1`.
 pub(super) const WIDE_INT: CoreType = CoreType::Int(IntRange {
-    lo: i64::MIN,
-    hi: i64::MAX,
+    lo: MIN_SAFE_INTEGER_I64,
+    hi: MAX_SAFE_INTEGER_I64,
 });
 
 /// The widest decimal at `scale` fraction digits.

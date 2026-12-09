@@ -5,6 +5,7 @@ mod analysis;
 mod declassify;
 mod flow;
 mod label;
+pub mod totality;
 pub mod v2;
 
 pub use declassify::{DECLASSIFICATION_SLOT, DeclassificationContract, DeclassificationRule};
@@ -141,6 +142,12 @@ pub(crate) fn check(
         return Vec::new();
     }
     let clearance = ClearanceIndex::build(base, candidates);
+    let laws: Vec<String> = base
+        .iter()
+        .chain(candidates)
+        .filter(|artifact| artifact.kind() == ArtifactKind::Law)
+        .filter_map(|artifact| serde_json::to_string(&artifact.payload.to_json_value()).ok())
+        .collect();
     let mut findings = Vec::new();
     for artifact in candidates {
         let view = views.known(artifact);
@@ -148,7 +155,7 @@ pub(crate) fn check(
             findings.extend(check_action(
                 artifact,
                 payload,
-                view.catalog(),
+                (view.catalog(), &laws),
                 &markings,
                 &clearance,
             ));
@@ -173,7 +180,7 @@ pub(crate) fn check(
 fn check_action(
     artifact: &ArtifactEnvelope,
     payload: &norn_ir::ActionPayload,
-    catalog: &crate::entity_instance::EffectiveCatalog,
+    types: (&crate::entity_instance::EffectiveCatalog, &[String]),
     markings: &analysis::Markings,
     clearance: &ClearanceIndex,
 ) -> Vec<Diagnostic> {
@@ -181,7 +188,7 @@ fn check_action(
         .and_then(serde_json::from_value)
         .map_or_else(
             |_| Vec::new(),
-            |root| action::check(artifact, &root, catalog, markings, clearance),
+            |root| action::check(artifact, &root, types, markings, clearance),
         )
 }
 

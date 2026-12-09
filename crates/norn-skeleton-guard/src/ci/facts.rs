@@ -29,6 +29,8 @@ pub(crate) struct FileFacts {
     pub(crate) validators: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) route_dispatches: Vec<crate::route_authz::Dispatch>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) v2_calls: Vec<String>,
 }
 
 pub(crate) fn namespace(path: &Path) -> String {
@@ -69,6 +71,9 @@ impl FileFacts {
         if let Some(krate) = source_crate(path).filter(|_| facts.production) {
             if crate::route_authz::scans(krate) {
                 facts.route_dispatches = crate::route_authz::summarize(text, syntax)?;
+            }
+            if crate::v2_reachability::scans(krate) {
+                facts.v2_calls = crate::v2_reachability::summarize(syntax);
             }
             if krate != GUARD_CRATE {
                 facts.quality = quality::summarize(krate, syntax);

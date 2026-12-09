@@ -1206,6 +1206,30 @@ pub trait CellHost {
         }
     }
 
+    /// Commit an action turn [`crate::action_commit::v2_commit::check_v2_commit`]
+    /// admitted, holding every claim fence of `admitted` in the commit's own
+    /// transaction. The default holds no fence, so it refuses any.
+    ///
+    /// # Errors
+    /// A commit refusal; nothing was applied.
+    fn commit_v2(
+        &mut self,
+        commit: CellCommit<Self::Event, Self::Command, Self::Input>,
+        admitted: &crate::action_commit::v2_commit::V2Admitted,
+        stamp: Option<crate::CreatorStampProof>,
+        references: Option<crate::action_commit::ActionReferenceReads>,
+        quantity: Option<(
+            &norn_ir::quantity_ledger::QuantityRequest,
+            &str,
+            QuantityFenceMode,
+        )>,
+    ) -> Result<CommitReceipt, CommitError<Self::Error>> {
+        if !admitted.fences.is_empty() {
+            return Err(CommitError::ObservationAuthorization);
+        }
+        self.commit_action_with_quantity_mode(commit, stamp, references, quantity)
+    }
+
     /// Commit a snapshot prepared by the kernel's observation reconciler.
     /// The opaque authorization is scoped to the exact prepared writes; a
     /// generic host implementation only accepts it when no invariant

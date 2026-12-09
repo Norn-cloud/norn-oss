@@ -24,7 +24,8 @@ use norn_ir::{
     JsonValue, LawIR, LawModality, LawResponse, ObjectTypeName, RuntimeValue,
 };
 use norn_kernel::action_commit::ActionReferenceReads;
-use norn_kernel::cell_host::{FactKey, FactMutation, FactState};
+use norn_kernel::cell_host::{FactKey, FactMutation, FactState, JsonObject, LinkMarkingsLookup};
+use norn_kernel::receipt_binding::{ReceiptBinding, ReceiptBindingError, ReceiptReference};
 use norn_kernel::{
     BoundedFact, CellCommit, CellHost, CommitError, CommitReceipt, CreatorStampProof,
     DecisionRefusal, DueTimer, FactEvent, LinkKey, LinkReadTarget, LinkState,
@@ -712,7 +713,7 @@ fn eval_single_law<S: SqlEngine>(
     reader: &crate::read::StoreReader<'_, S>,
     artifact: &norn_ir::ArtifactEnvelope,
     key: &FactKey,
-    effective_values: &norn_kernel::cell_host::JsonObject,
+    effective_values: &JsonObject,
 ) -> Option<Vec<norn_kernel::governing_laws::LawFailure>> {
     let single = [artifact.clone()];
     let catalog = model
@@ -741,7 +742,7 @@ fn evaluate_single_law_hold<S: SqlEngine>(
     artifact: &norn_ir::ArtifactEnvelope,
     law: &LawIR,
     key: &FactKey,
-    effective_values: &norn_kernel::cell_host::JsonObject,
+    effective_values: &JsonObject,
 ) -> bool {
     match &law.response {
         LawResponse::Predicate { .. } => {
@@ -767,7 +768,7 @@ fn linked_law_condition_active<S: SqlEngine>(
     artifact: &norn_ir::ArtifactEnvelope,
     law: &LawIR,
     key: &FactKey,
-    effective_values: &norn_kernel::cell_host::JsonObject,
+    effective_values: &JsonObject,
 ) -> bool {
     if law.condition.is_none() && law.exceptions.is_empty() {
         return true;
@@ -876,12 +877,9 @@ where
     }
     fn resolve_accepted_receipt(
         &self,
-        reference: &norn_kernel::receipt_binding::ReceiptReference,
+        reference: &ReceiptReference,
         manifest: &norn_ir::function::Digest,
-    ) -> Result<
-        Option<norn_kernel::receipt_binding::ReceiptBinding<norn_kernel::cell_host::JsonObject>>,
-        norn_kernel::receipt_binding::ReceiptBindingError<CellError>,
-    > {
+    ) -> Result<Option<ReceiptBinding<JsonObject>>, ReceiptBindingError<CellError>> {
         self.inner.resolve_accepted_receipt(reference, manifest)
     }
     fn load_link(&self, key: &LinkKey) -> Result<LinkState, CellError> {
@@ -910,13 +908,10 @@ where
         key: &FactKey,
         version: norn_kernel::FactVersion,
         properties: Option<&[&str]>,
-    ) -> Result<Option<std::collections::BTreeSet<String>>, CellError> {
+    ) -> Result<Option<BTreeSet<String>>, CellError> {
         self.inner.fact_property_markings(key, version, properties)
     }
-    fn link_markings(
-        &self,
-        key: &LinkKey,
-    ) -> Result<norn_kernel::cell_host::LinkMarkingsLookup, CellError> {
+    fn link_markings(&self, key: &LinkKey) -> Result<LinkMarkingsLookup, CellError> {
         self.inner.link_markings(key)
     }
     fn commit(
