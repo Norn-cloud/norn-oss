@@ -45,7 +45,6 @@ impl KpiError {
 }
 
 /// A converter from any debuggable error into a [`KpiError`] of `suite`.
-#[must_use]
 pub fn fail<E: fmt::Debug>(suite: &'static str) -> impl Fn(E) -> KpiError {
     move |error| KpiError::new(suite, format!("{error:?}"))
 }

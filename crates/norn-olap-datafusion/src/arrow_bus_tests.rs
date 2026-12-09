@@ -6,7 +6,7 @@ use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::prelude::SessionContext;
 use norn_ir::v2::core::Footprint;
 use norn_ir::v2::label::LabelSet;
-use norn_projections::SolverConfig;
+use norn_projections::{SolverConfig, TournamentConfig};
 use serde_json::json;
 
 use crate::datalog_bridge::DatalogColumnType::Text;
@@ -112,7 +112,7 @@ async fn one_snapshot_feeds_closure_sql_forecast_plan_and_ocel_and_fails_closed(
     let batches = ctx.sql("SELECT ancestor, SUM(cost) AS rolled FROM reach JOIN ledger ON component = id GROUP BY ancestor ORDER BY ancestor").await.unwrap().collect().await.unwrap();
     assert_eq!(as_decimal128_slice(&concat_batches(&batches[0].schema(), &batches).unwrap(), "rolled").unwrap().values, &[2050, 1800, 1500, 1100, 600]);
     let plan = |reader: u8, target: u8| -> Result<_, DsBridgeError> {
-        let fc = forecast_batch(&bus.read(&level(reader), &fp("Demand", &["t", "qty"]))?, "Demand", SeriesColumnNames::new("t", "qty"), &Default::default(), 0.2)?;
+        let fc = forecast_batch(&bus.read(&level(reader), &fp("Demand", &["t", "qty"]))?, "Demand", SeriesColumnNames::new("t", "qty"), &TournamentConfig::default(), 0.2)?;
         let sup = bus.read(&level(reader), &fp("Supply", &["name", "cost", "cap"]))?;
         plan_from_slice(&fc, &sup, "Supply", SupplyColumnNames::new("name", "cost", "cap"), &label_markings(&level(target)), &SolverConfig::default())
     };
@@ -155,7 +155,7 @@ fn mirror_wakes_only_visible_footprints_and_refreshes_caches_per_commit() {
         mirror.subscribe(Sub(id), level(clearance), fp(alias, &[prop])).unwrap();
     }
     mirror.register_rollup("cost", RollupSpec::new("Part", "id", "cost", level(0))).unwrap();
-    mirror.register_forecast("demand", OnlineForecastSpec::new("Demand", ("t", "qty"), level(1), Default::default(), 0.2)).unwrap();
+    mirror.register_forecast("demand", OnlineForecastSpec::new("Demand", ("t", "qty"), level(1), TournamentConfig::default(), 0.2)).unwrap();
     let [part, _] = snapshot("x", "150,250,300,400,500,600,999", "0.5");
     let [secret, bom] = snapshot("p0", "150,250,300,400,500,600,1", "0.9");
     for (version, tbl, woken, rollups, forecasts) in [

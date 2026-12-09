@@ -78,9 +78,9 @@ pub fn median(samples: &mut [u64]) -> u64 {
 /// work, `2` for quadratic. Both measurements are floored at the smallest
 /// positive float so the result stays finite.
 #[must_use]
-pub fn growth_exponent(at_n: f64, at_4n: f64) -> f64 {
-    let base = at_n.max(f64::MIN_POSITIVE);
-    let top = at_4n.max(f64::MIN_POSITIVE);
+pub fn growth_exponent(small: f64, quad: f64) -> f64 {
+    let base = small.max(f64::MIN_POSITIVE);
+    let top = quad.max(f64::MIN_POSITIVE);
     (top / base).log2() / 2.0
 }
 
