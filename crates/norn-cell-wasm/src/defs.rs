@@ -260,8 +260,8 @@ impl Definitions {
                 .program
                 .clone()
                 .ok_or_else(|| error(&payload.rule_id, "the rule carries no compiled program"))?;
-            let facts =
-                ProgramFacts::admit(program, &env).map_err(|e| error(&payload.rule_id, e))?;
+            let facts = ProgramFacts::admit_output(program, &payload.output, &env)
+                .map_err(|e| error(&payload.rule_id, e))?;
             Ok(Rule {
                 id: payload.rule_id.clone(),
                 output: payload.output.clone(),

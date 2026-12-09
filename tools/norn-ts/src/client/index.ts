@@ -245,7 +245,10 @@ const blocked = <In, Out, Id extends string>(refusal: Refusal, local: LocalPrefl
 export interface ClientOptions {
   readonly local?: LocalCell
   readonly nextTurn?: () => string
+  readonly now?: () => number
 }
+
+const TOKEN_MARGIN_MS = 5_000
 
 const canonical = (value: unknown): string =>
   JSON.stringify(value, (_key, item: unknown) =>
@@ -255,6 +258,7 @@ const canonical = (value: unknown): string =>
 /** A headless client over `transport`. */
 export function createNornClient(transport: NornTransport, options: ClientOptions = {}): NornClient {
   const nextTurn = options.nextTurn ?? (() => crypto.randomUUID())
+  const now = options.now ?? Date.now
   const actions = new Map<string, unknown>()
   const tokens = new Map<string, CapabilityToken>()
   const fetchToken = (key: string, actionId: string, body: unknown): Promise<CapabilityToken | null> =>
@@ -271,10 +275,12 @@ export function createNornClient(transport: NornTransport, options: ClientOption
   const localPreflight = async (cell: LocalCell, actionId: string, body: unknown, idempotencyKey: string): Promise<LocalPreflight> => {
     const msg = { ...mint<Omit<LocalActionMsg, "idempotencyKey">>(body), idempotencyKey }
     const key = canonical({ actionId, ids: msg.ids })
-    const cached = tokens.get(key)
-    const first = cell.preflight(msg, cached ?? (await fetchToken(key, actionId, body)))
+    const held = tokens.get(key)
+    const cached = held !== undefined && held.claims.expiresMs - now() > TOKEN_MARGIN_MS ? held : undefined
+    if (cached === undefined) tokens.delete(key)
+    const first = cell.preflight(msg, cached ?? (await fetchToken(key, actionId, body)), now())
     const stale = cached !== undefined && first.refusal !== null && first.refusal.code.startsWith("authz.token_")
-    return stale ? cell.preflight(msg, await fetchToken(key, actionId, body)) : first
+    return stale ? cell.preflight(msg, await fetchToken(key, actionId, body), now()) : first
   }
   const objects = new Map<string, unknown>()
   const listeners = new Set<() => void>()

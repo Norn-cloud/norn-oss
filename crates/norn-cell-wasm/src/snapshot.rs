@@ -56,7 +56,13 @@ impl Snapshot {
         let clearance: BTreeSet<String> = principal.clearance.iter().map(|m| m.0.clone()).collect();
         for key in keys {
             let state = host.load(key)?;
-            let mut markings = BTreeMap::new();
+            let Some(occurrence) = host
+                .fact_property_markings(key, state.version, Some(&[]))?
+                .filter(|found| state.exists() && found.is_subset(&clearance))
+            else {
+                continue;
+            };
+            let mut markings = BTreeMap::from([(String::new(), occurrence)]);
             for property in state.values.iter().flat_map(BTreeMap::keys) {
                 let one = [property.as_str()];
                 if let Some(found) =
@@ -65,14 +71,9 @@ impl Snapshot {
                     markings.insert(property.clone(), found);
                 }
             }
-            let mut values = state.values;
-            for (property, marked) in &markings {
-                if !marked.is_subset(&clearance)
-                    && let Some(values) = values.as_mut()
-                {
-                    values.remove(property);
-                }
-            }
+            let values = state
+                .values
+                .map(|values| cleared(values, &markings, &clearance));
             rows.push(Row {
                 object_type: key.object_type.clone(),
                 key: key.key.clone(),
@@ -125,6 +126,21 @@ impl Snapshot {
     }
 }
 
+fn cleared(
+    values: RuntimeObject,
+    markings: &BTreeMap<String, BTreeSet<String>>,
+    clearance: &BTreeSet<String>,
+) -> RuntimeObject {
+    values
+        .into_iter()
+        .filter(|(property, _)| {
+            markings
+                .get(property)
+                .is_some_and(|marked| marked.is_subset(clearance))
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadOnly;
 
@@ -170,7 +186,9 @@ impl CellHost for SnapshotHost {
         else {
             return Ok(None);
         };
-        let mut found = BTreeSet::new();
+        let Some(mut found) = row.markings.get("").cloned() else {
+            return Ok(None);
+        };
         for property in properties.unwrap_or_default() {
             match row.markings.get(*property) {
                 Some(markings) => found.extend(markings.iter().cloned()),

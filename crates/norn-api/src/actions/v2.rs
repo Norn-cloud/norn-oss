@@ -4,22 +4,26 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ed25519_dalek::SigningKey;
 use http::StatusCode;
-use norn_cell::{InstalledDefinitionSet, SqliteCell, engine::SqlEngine};
+use norn_cell::compute::lineage::keyed_receipt_handle;
+use norn_cell::{InstalledDefinitionSet, MAIN_WORLD, SqliteCell, engine::SqlEngine};
 use norn_cell_wasm::{
     ActionMsg, CapabilityToken, Ctx, Decision, Definitions, Grant, Policies, Principal,
     REFUSAL_FORMAT, RefusalV2, Snapshot, decide,
 };
+use norn_ir::RuntimeObject;
 use norn_ir::access::AccessIr;
-use norn_ir::v2::claims::ClaimRef;
-use norn_ir::{RuntimeObject, RuntimeValue};
-use norn_kernel::{ACTION_CALL_TYPE, CellCommit, CellHost, CommitError, FactKey, RefusalCategory};
-use serde::de::DeserializeOwned;
+use norn_ir::v2::claims::BindingMode;
+use norn_kernel::{
+    ACTION_CALL_TYPE, ActionCallRecord, CellCommit, CellHost, CommitError, FactEvent, FactKey,
+    FactMutation, FactWrite, RefusalCategory,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::MAX_ACTION_BODY_BYTES;
 use crate::host::DevHost;
+use crate::object_routes::{ObjectAccess, row_readable};
 use crate::scope::CellScope;
 
 pub const ROUTE_PREFIX: &str = "/v2/actions/";
@@ -83,6 +87,7 @@ fn mounted<E: SqlEngine>(host: &DevHost<E>) -> Result<Arc<HostedCell>, String> {
 pub fn serve<E: SqlEngine>(
     host: &DevHost<E>,
     actor: Option<&str>,
+    access: &dyn ObjectAccess,
     (method, path, body): (&str, &str, &str),
     now_ms: u64,
 ) -> Option<(StatusCode, Value)> {
@@ -112,10 +117,12 @@ pub fn serve<E: SqlEngine>(
             "no verified principal",
         )));
     };
+    let subject = principal.subject.clone();
+    let readable = |cell: &Cell<E>, key: &FactKey| key_readable(host, access, &subject, cell, key);
     let caller = Caller {
         principal,
-        consumed: BTreeSet::new(),
         now_ms,
+        readable: &readable,
     };
     let Ok(mut cell) = host.cell() else {
         return Some(refused(&internal()));
@@ -123,11 +130,28 @@ pub fn serve<E: SqlEngine>(
     Some(hosted.dispatch(&mut *cell, &caller, path, body.as_bytes()))
 }
 
+fn key_readable<E: SqlEngine>(
+    host: &DevHost<E>,
+    access: &dyn ObjectAccess,
+    actor: &str,
+    cell: &Cell<E>,
+    key: &FactKey,
+) -> bool {
+    let row = cell
+        .store()
+        .read()
+        .object(MAIN_WORLD, key.object_type.as_str(), &key.key);
+    row.ok()
+        .flatten()
+        .is_some_and(|row| row_readable(host, access, actor, &row))
+}
+
 pub struct HostedCell {
     definitions: Value,
     defs: Definitions,
     policies: Policies,
     key: SigningKey,
+    handle: [u8; 32],
     ttl_ms: u64,
     issued: AtomicU64,
 }
@@ -139,10 +163,12 @@ pub struct Committed {
     pub receipt_hash: String,
 }
 
-pub struct Caller {
+pub type Cell<S> = SqliteCell<FactEvent, RuntimeObject, RuntimeObject, S>;
+
+pub struct Caller<'r, S: SqlEngine> {
     pub principal: Principal,
-    pub consumed: BTreeSet<ClaimRef>,
     pub now_ms: u64,
+    pub readable: &'r dyn Fn(&Cell<S>, &FactKey) -> bool,
 }
 
 #[derive(Deserialize)]
@@ -160,11 +186,17 @@ struct Body {
 impl HostedCell {
     #[must_use]
     pub fn new(defs: Definitions, policies: Policies, key: SigningKey, ttl_ms: u64) -> Self {
+        let handle = Sha256::new()
+            .chain_update(b"norn.v2.receipt-handle/1\0")
+            .chain_update(key.to_bytes())
+            .finalize()
+            .into();
         Self {
             definitions: Value::Null,
             defs,
             policies,
             key,
+            handle,
             ttl_ms,
             issued: AtomicU64::new(0),
         }
@@ -269,9 +301,9 @@ impl HostedCell {
         })
     }
 
-    pub fn capability(
+    pub fn capability<S: SqlEngine>(
         &self,
-        caller: &Caller,
+        caller: &Caller<'_, S>,
         msg: &ActionMsg,
     ) -> Result<CapabilityToken, Box<RefusalV2>> {
         let nonce = format!(
@@ -290,24 +322,31 @@ impl HostedCell {
             .map_err(|error| refusal("action.invalid", RefusalCategory::Invalid, &error.0))
     }
 
-    pub fn commit<E, C, I, S: SqlEngine>(
+    pub fn commit<S: SqlEngine>(
         &self,
-        cell: &mut SqliteCell<E, C, I, S>,
-        caller: &Caller,
+        cell: &mut Cell<S>,
+        caller: &Caller<'_, S>,
         msg: &ActionMsg,
-    ) -> Result<Committed, Box<RefusalV2>>
-    where
-        E: Serialize + 'static,
-        C: Serialize + DeserializeOwned,
-        I: Serialize + DeserializeOwned,
-    {
-        let decided = self.decide(cell, caller, msg);
+    ) -> Result<Committed, Box<RefusalV2>> {
+        let decided = self.decide(cell, caller, msg)?;
+        if let Some(recorded) = decided.replayed {
+            return self.replayed(cell, &recorded, msg);
+        }
         let (Some(commit), Some(preview)) = (decided.commit, decided.preflight.optimistic_preview)
         else {
             return Err(decided.preflight.refusal.map_or_else(internal, Box::new));
         };
+        self.consumes_end(cell, msg, &commit.writes)?;
+        let events = cell.lifecycle_events(&commit.writes).map_err(|error| {
+            refusal(
+                "lifecycle.undeclared_transition",
+                RefusalCategory::Precondition,
+                &error.to_string(),
+            )
+        })?;
         let writes = CellCommit {
             writes: commit.writes,
+            events,
             ..CellCommit::empty()
         };
         let receipt = cell
@@ -323,105 +362,170 @@ impl HostedCell {
                     internal()
                 }
             })?;
-        let canonical = serde_json::to_value(&receipt)
+        let stored = cell
+            .store()
+            .read()
+            .receipt_at(receipt.seq.0)
             .ok()
-            .and_then(|value| RuntimeValue::from_json(value).ok())
-            .and_then(|value| value.canonical_json().ok())
+            .flatten()
             .ok_or_else(internal)?;
         Ok(Committed {
             output: preview.output,
-            receipt_hash: format!("sha256:{:x}", Sha256::digest(canonical)),
+            receipt_hash: self.receipt_handle(&stored.hash),
         })
     }
 
-    pub fn preflight<E, C, I, S: SqlEngine>(
-        &self,
-        cell: &SqliteCell<E, C, I, S>,
-        caller: &Caller,
-        msg: &ActionMsg,
-    ) -> Option<RefusalV2>
-    where
-        E: Serialize + 'static,
-        C: Serialize + DeserializeOwned,
-        I: Serialize + DeserializeOwned,
-    {
-        self.decide(cell, caller, msg).preflight.refusal
+    fn receipt_handle(&self, hash: &str) -> String {
+        format!("sha256:{}", keyed_receipt_handle(&self.handle, hash))
     }
 
-    pub fn snapshot<E, C, I, S: SqlEngine>(
+    fn replayed<S: SqlEngine>(
         &self,
-        cell: &SqliteCell<E, C, I, S>,
-        caller: &Caller,
+        cell: &Cell<S>,
+        recorded: &ActionCallRecord,
         msg: &ActionMsg,
-    ) -> Option<Snapshot>
-    where
-        E: Serialize + 'static,
-        C: Serialize + DeserializeOwned,
-        I: Serialize + DeserializeOwned,
-    {
-        let bindings = self
-            .defs
+    ) -> Result<Committed, Box<RefusalV2>> {
+        let receipt =
+            crate::actions::original_receipt(cell.store(), &msg.action_id, &msg.idempotency_key)
+                .map_err(|_refusal| internal())?;
+        let mut output: BTreeMap<String, RuntimeObject> = BTreeMap::new();
+        for derived in &recorded.derived_values {
+            let field = derived.field.trim_start_matches('/');
+            if let Some((binding, property)) = field.split_once('/') {
+                output
+                    .entry(binding.to_owned())
+                    .or_default()
+                    .insert(property.to_owned(), derived.value.clone());
+            }
+        }
+        Ok(Committed {
+            output,
+            receipt_hash: self.receipt_handle(&receipt.hash),
+        })
+    }
+
+    fn consumes_end<S: SqlEngine>(
+        &self,
+        cell: &Cell<S>,
+        msg: &ActionMsg,
+        writes: &[FactWrite],
+    ) -> Result<(), Box<RefusalV2>> {
+        let ended = |key: &FactKey| {
+            writes.iter().any(|write| {
+                write.key == *key
+                    && matches!(&write.mutation, FactMutation::Put { values }
+                        if cell.ends_claim(key.object_type.as_str(), values).unwrap_or(false))
+            })
+        };
+        if self
+            .bound(msg)
+            .iter()
+            .all(|(mode, key)| *mode != BindingMode::Consume || ended(key))
+        {
+            Ok(())
+        } else {
+            Err(refusal(
+                "claims.non_terminal_consume",
+                RefusalCategory::Invalid,
+                "a consume must move its object to a terminal lifecycle state",
+            ))
+        }
+    }
+
+    fn bound(&self, msg: &ActionMsg) -> Vec<(BindingMode, FactKey)> {
+        self.defs
             .actions
             .get(&msg.action_id)
-            .map_or(&[][..], |action| action.def.contract.bindings.as_slice());
-        let record = (!msg.idempotency_key.is_empty()).then(|| {
-            FactKey::new(
-                ACTION_CALL_TYPE,
-                format!("{}/{}", msg.action_id, msg.idempotency_key),
-            )
-        });
-        let keys: Vec<FactKey> = bindings
+            .map_or(&[][..], |action| action.def.contract.bindings.as_slice())
             .iter()
             .filter_map(|binding| {
                 let id = msg.ids.get(&binding.name)?;
-                Some(FactKey::new(binding.object_type.0.clone(), id.clone()))
+                let key = FactKey::new(binding.object_type.0.clone(), id.clone());
+                Some((binding.mode, key))
             })
-            .chain(record)
+            .collect()
+    }
+
+    pub fn preflight<S: SqlEngine>(
+        &self,
+        cell: &Cell<S>,
+        caller: &Caller<'_, S>,
+        msg: &ActionMsg,
+    ) -> Option<RefusalV2> {
+        match self.decide(cell, caller, msg) {
+            Ok(decided) => decided.preflight.refusal,
+            Err(refusal) => Some(*refusal),
+        }
+    }
+
+    pub fn snapshot<S: SqlEngine>(
+        &self,
+        cell: &Cell<S>,
+        caller: &Caller<'_, S>,
+        msg: &ActionMsg,
+    ) -> Option<Snapshot> {
+        let action = self.defs.actions.get(&msg.action_id)?;
+        let trigger = action
+            .trigger()
+            .and_then(|name| msg.ids.get(name).map(|id| (action.binding_type(name), id)));
+        let readable = |key: &FactKey| (caller.readable)(cell, key);
+        let mut keys: Vec<FactKey> = self
+            .bound(msg)
+            .into_iter()
+            .map(|(_, key)| key)
+            .filter(|key| trigger == Some((Some(&key.object_type), &key.key)) || readable(key))
             .collect();
+        let consumed = cell.consumed_claims(&keys).ok()?;
+        let record = FactKey::new(
+            ACTION_CALL_TYPE,
+            format!("{}/{}", msg.action_id, msg.idempotency_key),
+        );
+        let recorded = cell.load(&record).ok()?.values;
+        let actor = recorded
+            .as_ref()
+            .and_then(ActionCallRecord::from_values)
+            .map(|call| call.actor);
+        if actor.as_ref() == Some(&caller.principal.subject)
+            || (recorded.is_some() && readable(&record))
+        {
+            keys.push(record);
+        }
         Snapshot::capture(
             cell,
             caller.principal.clone(),
             &keys,
-            caller.consumed.clone(),
+            consumed,
             caller.now_ms,
         )
         .ok()
     }
 
-    fn decide<E, C, I, S: SqlEngine>(
+    fn decide<S: SqlEngine>(
         &self,
-        cell: &SqliteCell<E, C, I, S>,
-        caller: &Caller,
+        cell: &Cell<S>,
+        caller: &Caller<'_, S>,
         msg: &ActionMsg,
-    ) -> norn_cell_wasm::Decided
-    where
-        E: Serialize + 'static,
-        C: Serialize + DeserializeOwned,
-        I: Serialize + DeserializeOwned,
-    {
+    ) -> Result<norn_cell_wasm::Decided, Box<RefusalV2>> {
+        let keys: Vec<FactKey> = self.bound(msg).into_iter().map(|(_, key)| key).collect();
+        let consumed = cell.consumed_claims(&keys).map_err(|_error| internal())?;
         let ctx = Ctx {
             defs: &self.defs,
             host: cell,
             principal: &caller.principal,
-            consumed: &caller.consumed,
+            consumed: &consumed,
             now_ms: caller.now_ms,
             authz: &self.policies,
         };
-        decide(&ctx, msg)
+        Ok(decide(&ctx, msg))
     }
 
-    pub fn dispatch<E, C, I, S: SqlEngine>(
+    pub fn dispatch<S: SqlEngine>(
         &self,
-        cell: &mut SqliteCell<E, C, I, S>,
-        caller: &Caller,
+        cell: &mut Cell<S>,
+        caller: &Caller<'_, S>,
         path: &str,
         body: &[u8],
-    ) -> (StatusCode, Value)
-    where
-        E: Serialize + 'static,
-        C: Serialize + DeserializeOwned,
-        I: Serialize + DeserializeOwned,
-    {
+    ) -> (StatusCode, Value) {
         let Some((action_id, verb)) = path
             .strip_prefix(ROUTE_PREFIX)
             .map(|rest| rest.split_once('/').unwrap_or((rest, "")))

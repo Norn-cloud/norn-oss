@@ -148,11 +148,13 @@ impl Policies {
         };
         let claims = Capability {
             actor: principal.subject.clone(),
+            kind: principal.kind.clone(),
             roles: authority(principal),
             action_id: msg.action_id.clone(),
             object: Some(object),
             scope: defs.scope.clone(),
             decision,
+            issued_ms: grant.now_ms,
             expires_ms: grant.now_ms.saturating_add(grant.ttl_ms),
             nonce: grant.nonce,
             policy_hash: policy_hash.clone(),

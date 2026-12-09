@@ -5,11 +5,13 @@ use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
 use norn_ir::v2::core::{BinOp, Literal, Op, ReadPath};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{MarkingId, ObjectTypeName, RefusalReason, RuntimeObject, RuntimeValue};
-use norn_kernel::action_commit::v2_claims::{ClaimRead, ClaimSnapshotState, claim_delta_digest};
+use norn_kernel::action_commit::v2_claims::{
+    ClaimRead, ClaimSnapshotState, bind_claims, claim_delta_digest,
+};
 use norn_kernel::action_commit::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, check_v2_commit};
 use norn_kernel::{
-    ACTION_CALL_TYPE, ActionCallRecord, CellHost, ClaimBinding, FactKey, FactMutation, FactState,
-    FactVersion, FactWrite, Refusable, Refusal, RefusalCategory,
+    ACTION_CALL_TYPE, ActionCallRecord, ActionDerivedValue, CellHost, ClaimBinding, FactKey,
+    FactMutation, FactState, FactVersion, FactWrite, Refusable, Refusal, RefusalCategory,
 };
 use serde::{Deserialize, Serialize};
 
@@ -107,6 +109,27 @@ pub struct Commit {
 pub struct Decided {
     pub preflight: Preflight,
     pub commit: Option<Commit>,
+    pub replayed: Option<Box<ActionCallRecord>>,
+}
+
+struct Stopped {
+    refusal: Box<RefusalV2>,
+    replayed: Option<Box<ActionCallRecord>>,
+}
+
+impl From<Box<RefusalV2>> for Stopped {
+    fn from(refusal: Box<RefusalV2>) -> Self {
+        Self {
+            refusal,
+            replayed: None,
+        }
+    }
+}
+
+impl From<RefusalV2> for Stopped {
+    fn from(refusal: RefusalV2) -> Self {
+        Box::new(refusal).into()
+    }
 }
 
 pub struct Ctx<'a, H: ?Sized> {
@@ -138,18 +161,22 @@ pub fn decide<H: CellHost + ?Sized>(ctx: &Ctx<'_, H>, msg: &ActionMsg) -> Decide
         return refused(refusal, Vec::new(), None);
     };
     let (masked, reveal) = masking(ctx.defs, action, ctx.principal);
-    match run(ctx, action, msg) {
+    match run(ctx, action, msg, &masked) {
         Ok((preview, commit)) => Decided {
             preflight: Preflight {
                 can_run: true,
                 refusal: None,
-                optimistic_preview: Some(mask_preview(action, preview, &masked)),
+                optimistic_preview: Some(preview),
                 masked_fields: masked,
                 reveal_prompt: reveal,
             },
             commit: Some(commit),
+            replayed: None,
         },
-        Err(refusal) => refused(*refusal, masked, reveal),
+        Err(stopped) => Decided {
+            replayed: stopped.replayed,
+            ..refused(*stopped.refusal, masked, reveal)
+        },
     }
 }
 
@@ -167,6 +194,7 @@ fn refused(
             optimistic_preview: None,
         },
         commit: None,
+        replayed: None,
     }
 }
 
@@ -174,7 +202,8 @@ fn run<H: CellHost + ?Sized>(
     ctx: &Ctx<'_, H>,
     action: &Action,
     msg: &ActionMsg,
-) -> Result<(Preview, Commit), Box<RefusalV2>> {
+    masked: &[MaskedField],
+) -> Result<(Preview, Commit), Stopped> {
     let inputs = inputs(action, msg)?;
     let bound = bind(ctx.host, action, msg)?;
     let rows: BTreeMap<&str, &Bound> = bound.iter().map(|b| (b.name.as_str(), b)).collect();
@@ -183,12 +212,17 @@ fn run<H: CellHost + ?Sized>(
         .iter()
         .map(|(_, rule)| evaluate(rule, &inputs, &rows))
         .collect();
-    let (delta, claim_reads) = claims(&bound, ctx.consumed);
+    let (delta, claim_reads) = claims(&bound, ctx.consumed)?;
     let trigger = action
         .trigger()
         .and_then(|name| rows.get(name))
         .ok_or_else(|| invalid("action.binding", "the action binds no object"))?;
     let record = record(ctx, action, msg, trigger, &delta, &write_values)?;
+    let authorize = |call: &ActionCallRecord| {
+        ctx.authz
+            .authorize(ctx.defs, &action.def.access, ctx.principal, call)
+    };
+    authorize(&record).map_err(unauthorized)?;
     let record_key = FactKey::new(
         ACTION_CALL_TYPE,
         format!("{}/{}", msg.action_id, msg.idempotency_key),
@@ -199,10 +233,6 @@ fn run<H: CellHost + ?Sized>(
         .as_ref()
         .and_then(ActionCallRecord::from_values);
     let read_rows = read_rows(action, &rows);
-    let authorize = |call: &ActionCallRecord| {
-        ctx.authz
-            .authorize(ctx.defs, &action.def.access, ctx.principal, call)
-    };
     let clearance = ctx
         .defs
         .catalog
@@ -226,20 +256,35 @@ fn run<H: CellHost + ?Sized>(
         now_ms: ctx.now_ms,
     };
     let admitted = check_v2_commit(&plan).map_err(|stop| {
-        let token = if let V2Stop::Unauthorized(code) = &stop {
-            token_refusal(code)
-        } else {
-            None
-        };
-        Box::new(token.unwrap_or_else(|| refuse(stop.refusal())))
+        let refusal = Box::new(refuse(stop.refusal()));
+        match stop {
+            V2Stop::Unauthorized(code) => unauthorized(code).into(),
+            V2Stop::Replayed(recorded) => Stopped {
+                refusal,
+                replayed: Some(recorded),
+            },
+            _ => Stopped::from(refusal),
+        }
     })?;
     guards(ctx.defs, action, &inputs, &rows, &trigger.key)?;
     let (preview, after) = project(ctx.defs, action, &rows, write_values)?;
+    let preview = mask_preview(action, preview, masked);
+    let mut stored = record;
+    stored.derived_values = preview
+        .output
+        .iter()
+        .flat_map(|(binding, row)| {
+            row.iter().map(move |(property, value)| ActionDerivedValue {
+                field: format!("/{binding}/{property}"),
+                value: value.clone(),
+            })
+        })
+        .collect();
     let record_write = FactWrite {
         key: record_key,
         expected: recorded_state.version,
         mutation: FactMutation::Put {
-            values: record.to_values(),
+            values: stored.to_values(),
         },
     };
     let writes = std::iter::once(Some(record_write))
@@ -381,32 +426,42 @@ fn bind<H: CellHost + ?Sized>(
     Ok(out)
 }
 
-fn claims(bound: &[Bound], consumed: &BTreeSet<ClaimRef>) -> (ClaimDelta, Vec<ClaimRead>) {
-    let mut delta = ClaimDelta::default();
-    let mut reads = Vec::new();
-    for row in bound {
-        let claim = ClaimRef {
-            object_type: row.key.object_type.clone(),
-            object_id: row.key.key.clone(),
-        };
-        let version = row.state.version.0;
-        let state = match (row.state.exists(), BTreeSet::contains(consumed, &claim)) {
-            (_, true) => ClaimSnapshotState::Consumed,
-            (true, false) => ClaimSnapshotState::Live,
-            (false, false) => ClaimSnapshotState::Absent,
-        };
-        reads.push(ClaimRead {
-            claim: claim.clone(),
-            state,
-            version,
-        });
-        match row.mode {
-            BindingMode::Consume => delta.consume.insert(claim),
-            BindingMode::Produce => delta.produce.insert(claim),
-            BindingMode::Pin => delta.pin.insert(claim),
-        };
-    }
-    (delta, reads)
+type Claims = (ClaimDelta, Vec<ClaimRead>);
+
+fn claims(bound: &[Bound], consumed: &BTreeSet<ClaimRef>) -> Result<Claims, Box<RefusalV2>> {
+    let refs: Vec<(BindingMode, ClaimRef)> = bound
+        .iter()
+        .map(|row| {
+            let claim = ClaimRef {
+                object_type: row.key.object_type.clone(),
+                object_id: row.key.key.clone(),
+            };
+            (row.mode, claim)
+        })
+        .collect();
+    let delta = bind_claims(refs.iter().map(|(mode, claim)| (*mode, claim)))
+        .map_err(|refused| Box::new(refuse(V2Stop::<()>::Claims(refused).refusal())))?;
+    let reads = bound
+        .iter()
+        .zip(refs)
+        .map(|(row, (_, claim))| {
+            let state = match (row.state.exists(), BTreeSet::contains(consumed, &claim)) {
+                (_, true) => ClaimSnapshotState::Consumed,
+                (true, false) => ClaimSnapshotState::Live,
+                (false, false) => ClaimSnapshotState::Absent,
+            };
+            ClaimRead {
+                claim,
+                state,
+                version: row.state.version.0,
+            }
+        })
+        .collect();
+    Ok((delta, reads))
+}
+
+fn unauthorized(code: String) -> RefusalV2 {
+    token_refusal(&code).unwrap_or_else(|| refuse(V2Stop::<()>::Unauthorized(code).refusal()))
 }
 
 fn record<H: CellHost + ?Sized>(

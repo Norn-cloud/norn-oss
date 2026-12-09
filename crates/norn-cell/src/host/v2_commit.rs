@@ -9,16 +9,108 @@
 //! fenced version, so the commit moves the version every later fence reads; a
 //! pin fence must leave its key unwritten.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::v2::claims::BindingMode;
+use norn_ir::RuntimeValue;
+use norn_ir::entity_v2::lifecycle::{Lifecycle, Transition};
+use norn_ir::v2::claims::{BindingMode, ClaimRef};
 use norn_kernel::action_commit::v2_claims::ClaimFence;
-use norn_kernel::{CellCommit, CommitError, FactKey, FactVersion};
+use norn_kernel::cell_host::JsonObject;
+use norn_kernel::{
+    CellCommit, CellHost, CommitError, FactEvent, FactKey, FactMutation, FactVersion, FactWrite,
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
-use super::version_of;
+use super::{SqliteCell, version_of};
 use crate::engine::SqlEngine;
 use crate::error::CellError;
 use crate::read::StoreReader;
+
+impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S>
+where
+    E: Serialize + 'static,
+    C: Serialize + DeserializeOwned,
+    I: Serialize + DeserializeOwned,
+{
+    pub fn ends_claim(&self, object_type: &str, values: &JsonObject) -> Result<bool, CellError> {
+        for (property, value) in values {
+            if let RuntimeValue::String(state) = value
+                && let Some(lifecycle) = self.store().model().lifecycle(object_type, property)?
+                && ends(lifecycle, state)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn lifecycle_events(&self, writes: &[FactWrite]) -> Result<Vec<FactEvent>, CellError> {
+        let model = self.store().model();
+        let mut events = Vec::new();
+        for write in writes {
+            let FactMutation::Put { values } = &write.mutation else {
+                continue;
+            };
+            let Some(stored) = self.load(&write.key)?.values else {
+                continue;
+            };
+            for (property, value) in values {
+                let (Some(RuntimeValue::String(from)), RuntimeValue::String(to)) =
+                    (stored.get(property), value)
+                else {
+                    continue;
+                };
+                let object_type = write.key.object_type.as_str();
+                let Some(lifecycle) = model
+                    .lifecycle(object_type, property)?
+                    .filter(|_| from != to)
+                else {
+                    continue;
+                };
+                let step =
+                    step(lifecycle, from, to).ok_or_else(|| CellError::TransitionNotAllowed {
+                        transition: format!("{from} -> {to}"),
+                        state: from.clone(),
+                    })?;
+                events.push(FactEvent::Transitioned {
+                    key: write.key.clone(),
+                    lifecycle: lifecycle.property.clone(),
+                    transition: step.id.clone(),
+                    from: from.clone(),
+                    to: to.clone(),
+                });
+            }
+        }
+        Ok(events)
+    }
+
+    pub fn consumed_claims(&self, keys: &[FactKey]) -> Result<BTreeSet<ClaimRef>, CellError> {
+        let mut consumed = BTreeSet::new();
+        for key in keys {
+            if let Some(values) = self.load(key)?.values
+                && self.ends_claim(key.object_type.as_str(), &values)?
+            {
+                consumed.insert(ClaimRef {
+                    object_type: key.object_type.clone(),
+                    object_id: key.key.clone(),
+                });
+            }
+        }
+        Ok(consumed)
+    }
+}
+
+fn ends(lifecycle: &Lifecycle, state: &str) -> bool {
+    lifecycle.terminal.iter().any(|terminal| terminal == state)
+}
+
+fn step<'a>(lifecycle: &'a Lifecycle, from: &str, to: &str) -> Option<&'a Transition> {
+    lifecycle
+        .transitions
+        .iter()
+        .find(|step| step.to == to && step.from.iter().any(|source| source == from))
+}
 
 /// Hold every fence against the committed high-water versions `reader` sees
 /// inside the commit transaction, and against the commit's own writes.

@@ -7,7 +7,7 @@ use norn_ir::{ObjectTypeDef, RuntimeValue};
 use norn_kernel::{CellCommit, CellHost, FactKey, FactMutation, FactWrite};
 use serde_json::{Value, from_value, json};
 
-pub(crate) type Cell = SqliteCell<(), (), ()>;
+pub(crate) type Cell = SqliteCell<norn_kernel::FactEvent, (), ()>;
 
 pub(crate) const SCOPE: &str = "example/dev";
 const COMPILED: &str = include_str!("../../../../fixtures/authoring_v2/treasury/compiled.json");
@@ -19,14 +19,24 @@ pub(crate) fn fixture(key: &SigningKey) -> (String, Policies) {
     let cedar = r#"namespace treasury { entity CashShift = { scope: Norn::Scope }; }
 namespace Norn {
   entity Actor in [Role] = { scope: Scope };
-  action "treasury.reconcile_count", "treasury.begin_count" appliesTo { principal: [Actor], resource: [treasury::CashShift], context: { scope: Scope } };
+  action "treasury.reconcile_count", "treasury.begin_count", "treasury.probe_count" appliesTo { principal: [Actor], resource: [treasury::CashShift], context: { scope: Scope } };
 }"#;
-    let access: Vec<_> = from_value(json!([{"accessVersion": "0.1", "policyId": "treasury.cash_office", "rules": [{"ruleId": "count", "actions": ["treasury.reconcile_count", "treasury.begin_count"],
+    let access: Vec<_> = from_value(json!([{"accessVersion": "0.1", "policyId": "treasury.cash_office", "rules": [{"ruleId": "count", "actions": ["treasury.reconcile_count", "treasury.begin_count", "treasury.probe_count"],
         "resourceType": "treasury.CashShift", "scope": {"dimensions": ["org"]}, "allOf": [{"role": {"anyOf": ["cashier", "supervisor"]}}]}]}])).expect("access");
     let scope = BTreeMap::from([("org".to_owned(), "branch-1".to_owned())]);
     let policies = Policies::compile(cedar, &access, &scope).expect("policies");
+    let mut authoring = serde_json::from_str::<Value>(COMPILED).expect("compiled treasury");
+    let defs = authoring.get_mut("definitions").and_then(Value::as_array_mut).expect("definitions");
+    let mut probe = defs.iter().find(|d| d.pointer("/payload/contract/actionId") == Some(&json!("treasury.reconcile_count"))).expect("reconcile").clone();
+    let variance = probe.pointer("/payload/writes").and_then(Value::as_array).and_then(|w| w.iter().find(|w| w.get("property") == Some(&json!("variance")))).cloned().expect("variance");
+    for (pointer, value) in [("/payload/contract/actionId", json!("treasury.probe_count")), ("/payload/contract/bindings/0/mode", json!("pin")), ("/payload/writes", json!([variance])),
+        ("/payload/writes/0/rule/output/lo", json!("0")), ("/payload/preconditions", json!([])), ("/payload/refusals", json!([]))] {
+        *probe.pointer_mut(pointer).expect("probe field") = value;
+    }
+    let shift = |name: &str| json!({"mode": "consume", "name": name, "objectType": "treasury.CashShift"});
+    defs.extend([probe, json!({"kind": "action", "payload": {"access": "treasury.cash_office", "scope": ["branch"], "contract": {"actionId": "treasury.merge_shifts", "actionVersion": "2", "bindings": [shift("a"), shift("b")]}}})]);
     (json!({
-        "authoring": serde_json::from_str::<Value>(COMPILED).expect("compiled treasury"),
+        "authoring": authoring,
         "markings": [{"id": BLIND, "label": "Blind count", "severity": "high", "category": "restricted", "mask": {"kind": "redacted"}}],
         "declassify": {"ledgerCategory": "treasury", "rules": {"treasury.blind_count/variance_review": []}},
         "authz": {"key": hex(key.verifying_key().as_bytes()), "policies": policies.hashes()},
@@ -39,8 +49,10 @@ namespace Norn {
 pub(crate) fn seeded() -> Result<Cell, Box<dyn std::error::Error>> {
     let (text, money) = (json!({"kind": "text"}), json!({"kind": "decimal", "scale": 2}));
     let prop = |id: &str, ty: &Value, marked: bool| json!({"id": id, "type": ty, "constraints": {"nullable": true}, "markings": if marked { vec![BLIND] } else { vec![] }});
+    let status = json!({"id": "status", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "counting"}, {"value": "closed"}]}, "constraints": {"nullable": false}});
+    let lifecycle = json!({"property": "status", "initial": ["open", "counting"], "terminal": ["closed"], "transitions": [{"id": "begin", "from": ["open"], "to": "counting"}, {"id": "close", "from": ["counting"], "to": "closed"}]});
     let types = [
-        json!({"name": "treasury.CashShift", "properties": [prop("status", &text, false), prop("opened_on", &text, false), prop("drawer", &text, false)]}),
+        json!({"name": "treasury.CashShift", "properties": [status, prop("opened_on", &text, false), prop("drawer", &text, false)], "lifecycles": [lifecycle], "consumption": "affine"}),
         json!({"name": "treasury.CashDrawer", "properties": [prop("expected_balance", &money, true), prop("currency", &text, false)]}),
         json!({"name": "treasury.CashCount", "properties": [prop("counted", &money, false), prop("variance", &money, true), prop("band", &text, false)]}),
     ];
@@ -76,7 +88,11 @@ pub(crate) fn principal(subject: &str, roles: &[&str], cleared: bool) -> Princip
 #[allow(clippy::expect_used, reason = "the fixture JSON is static")]
 #[rustfmt::skip]
 pub(crate) fn msg(action: &str, turn: &str) -> ActionMsg {
-    let (ids, input) = if action == "begin_count" { (json!({"shift": "s1"}), json!({})) } else { (json!({"shift": "s1", "drawer": "d1", "count": format!("c-{turn}")}), json!({"counted": "990.00"})) };
+    let (ids, input) = match action {
+        "begin_count" => (json!({"shift": "s1"}), json!({})),
+        "merge_shifts" => (json!({"a": "s1", "b": "s1"}), json!({})),
+        _ => (json!({"shift": "s1", "drawer": "d1", "count": format!("c-{turn}")}), json!({"counted": "990.00"})),
+    };
     from_value(json!({"actionId": format!("treasury.{action}"), "ids": ids, "input": input, "idempotencyKey": turn})).expect("action message")
 }
 

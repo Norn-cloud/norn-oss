@@ -34,11 +34,13 @@ pub struct ObjectRef {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Capability {
     pub actor: String,
+    pub kind: String,
     pub roles: BTreeSet<String>,
     pub action_id: String,
     pub object: Option<ObjectRef>,
     pub scope: BTreeMap<String, String>,
     pub decision: Decision,
+    pub issued_ms: u64,
     pub expires_ms: u64,
     pub nonce: String,
     pub policy_hash: String,
@@ -99,6 +101,7 @@ impl Authorize for TokenGate<'_> {
             key: call.object.key.clone(),
         };
         let matches = claims.actor == principal.subject
+            && claims.kind == principal.kind
             && claims.roles == authority(principal)
             && claims.action_id == call.action_id
             && claims.object.as_ref().is_none_or(|bound| *bound == object)
@@ -107,7 +110,7 @@ impl Authorize for TokenGate<'_> {
         if !matches {
             return Err(MISMATCH.to_owned());
         }
-        if self.now_ms >= claims.expires_ms {
+        if self.now_ms.max(claims.issued_ms) >= claims.expires_ms {
             return Err(EXPIRED.to_owned());
         }
         match claims.decision {

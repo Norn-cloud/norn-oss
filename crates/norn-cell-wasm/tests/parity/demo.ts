@@ -31,7 +31,8 @@ const reconcile = actionCaller<{ ids: Record<string, string>; input: { counted: 
 )
 const call = (turn: string) => ({ ids: { shift: "s1", drawer: "d1", count: `c-${turn}` }, input: { counted: "990.00" } })
 const open = snapshotOf("sam:reconcile_count:t1:ok")
-const client = (transport: NornTransport, snapshot: string, turn: string) => createNornClient(transport, { local: wasmLocalCell(wasm, definitions, snapshot), nextTurn: () => turn })
+const now = () => 1_000
+const client = (transport: NornTransport, snapshot: string, turn: string) => createNornClient(transport, { local: wasmLocalCell(wasm, definitions, snapshot), nextTurn: () => turn, now })
 
 const unsigned = await client(offline, open, "t1").check(reconcile, call("t1"))
 if (unsigned.canRun || unsigned.refusal.code !== "authz.token_missing" || unsigned.refusal.explanation !== "Refresh permissions.") fail(`expected a refresh refusal, got ${JSON.stringify(unsigned.refusal)}`)
@@ -46,9 +47,10 @@ const settled = live.useNornAction(reconcile).settlement
 if (!result.ok || settled?.status !== "committed" || !settled.receiptHash.startsWith("sha256:") || settled.previewMatched !== true) fail(`expected the hosted receipt to match the preview, got ${JSON.stringify(settled)}`)
 if (states.join(",") !== "pending,committed") fail(`settlement ${states.join(",")}`)
 
-const closedCell = wasmLocalCell(wasm, definitions, snapshotOf("sam:reconcile_count:t2:treasury.shift_not_counting"))
-const blocked = await createNornClient(hosted, { local: closedCell, nextTurn: () => "t2" }).check(reconcile, call("t2"))
-if (blocked.canRun || blocked.refusal.code !== "treasury.shift_not_counting" || blocked.refusal.reason === null) fail(`expected shift_not_counting with a reason, got ${JSON.stringify(blocked.refusal)}`)
+const begin = actionCaller<{ ids: Record<string, string>; input: Record<string, never> }, unknown>("treasury.begin_count", { shift: "treasury.CashShift" }, {})
+const closedCell = wasmLocalCell(wasm, definitions, snapshotOf("sam:begin_count:t1:treasury.shift_not_open"))
+const blocked = await createNornClient(hosted, { local: closedCell, nextTurn: () => "t1", now }).check(begin, { ids: { shift: "s1" }, input: {} })
+if (blocked.canRun || blocked.refusal.code !== "treasury.shift_not_open" || blocked.refusal.reason === null) fail(`expected shift_not_open with a reason, got ${JSON.stringify(blocked.refusal)}`)
 const fix = closedCell.explain(blocked.refusal).fix
 if (fix.length === 0) fail("refusal carries no fix")
 

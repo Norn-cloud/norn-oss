@@ -25,11 +25,12 @@ pub fn load_snapshot(definitions_json: &str, snapshot_json: &str) -> Result<Cell
 pub fn preflight(
     action_msg_json: &str,
     snapshot: &Cell,
+    now_ms: u64,
     token_json: Option<String>,
 ) -> Result<String, JsError> {
     snapshot
         .0
-        .preflight_json(action_msg_json, token_json.as_deref())
+        .preflight_json(action_msg_json, token_json.as_deref(), now_ms)
         .map_err(JsError::from)
 }
 

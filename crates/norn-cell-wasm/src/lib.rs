@@ -73,17 +73,20 @@ impl LocalCell {
     }
 
     #[must_use]
-    pub fn preflight(&self, msg: &ActionMsg, token: Option<&CapabilityToken>) -> Preflight {
-        let gate = TokenGate {
-            token,
-            now_ms: self.snapshot.now_ms,
-        };
+    pub fn preflight(
+        &self,
+        msg: &ActionMsg,
+        token: Option<&CapabilityToken>,
+        now_ms: u64,
+    ) -> Preflight {
+        let now_ms = now_ms.max(self.snapshot.now_ms);
+        let gate = TokenGate { token, now_ms };
         let ctx = Ctx {
             defs: &self.defs,
             host: &self.host,
             principal: &self.snapshot.principal,
             consumed: &self.snapshot.consumed,
-            now_ms: self.snapshot.now_ms,
+            now_ms,
             authz: &gate,
         };
         decide(&ctx, msg).preflight
@@ -93,6 +96,7 @@ impl LocalCell {
         &self,
         action_msg: &str,
         token: Option<&str>,
+        now_ms: u64,
     ) -> Result<String, CellError> {
         let msg: ActionMsg =
             serde_json::from_str(action_msg).map_err(|e| input_error("action message", e))?;
@@ -100,7 +104,7 @@ impl LocalCell {
             .map(serde_json::from_str)
             .transpose()
             .map_err(|e| input_error("capability token", e))?;
-        serde_json::to_string(&self.preflight(&msg, token.as_ref()))
+        serde_json::to_string(&self.preflight(&msg, token.as_ref(), now_ms))
             .map_err(|e| input_error("preflight", e))
     }
 }

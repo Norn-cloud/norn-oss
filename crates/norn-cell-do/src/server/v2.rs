@@ -26,7 +26,9 @@ pub(super) fn serve<E: SqlEngine>(
 ) -> Option<Response> {
     let (method, path, body) = (request.method, request.path, request.body);
     let now_ms = request.now.saturating_mul(1000);
-    let (status, body) = norn_api::actions::v2::serve(host, actor, (method, path, body), now_ms)?;
+    let access = &crate::policy::CellObjectAccess;
+    let (status, body) =
+        norn_api::actions::v2::serve(host, actor, access, (method, path, body), now_ms)?;
     Some(Response {
         status: status.as_u16(),
         body: body.to_string(),

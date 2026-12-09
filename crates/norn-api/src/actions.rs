@@ -970,7 +970,7 @@ pub(crate) fn recorded_target<E: SqlEngine>(
     ))
 }
 
-fn original_receipt<E: SqlEngine>(
+pub(crate) fn original_receipt<E: SqlEngine>(
     store: &norn_cell::CellStore<E>,
     action_id: &str,
     idempotency_key: &str,
