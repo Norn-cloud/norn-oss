@@ -53,6 +53,7 @@ impl Snapshot {
         now_ms: u64,
     ) -> Result<Self, H::Error> {
         let mut rows = Vec::with_capacity(keys.len());
+        let clearance: BTreeSet<&str> = principal.clearance.iter().map(|m| m.0.as_str()).collect();
         for key in keys {
             let state = host.load(key)?;
             let mut markings = BTreeMap::new();
@@ -68,7 +69,7 @@ impl Snapshot {
             for (property, marked) in &markings {
                 let cleared = marked
                     .iter()
-                    .all(|marking| principal.clearance.iter().any(|c| c.0 == *marking));
+                    .all(|marking| clearance.contains(marking.as_str()));
                 if !cleared && let Some(values) = values.as_mut() {
                     values.remove(property);
                 }
