@@ -8,18 +8,24 @@
 //! a comparison (`<`, `<=`, `>`, `>=`, `==` a number), an interval
 //! (`[a..b]`, `(a..b)`, `[a..b)`, `(a..b]`), or a comma-separated list of
 //! quoted strings (`enum` and `text` columns). Open numeric bounds become the
-//! nearest unit at the column scale. Anything else, a `collect` table, and
-//! an input without a field path are refused with a [`LowerError`]; output
-//! cells are not lowered: arm `i` yields `ValueId(i)`, the row's output slot.
+//! nearest unit at the column scale. Anything else and an input without a
+//! field path are refused with a [`LowerError`]. A `collect` table lowers to
+//! a `collect` match table.
+//!
+//! Arm `i`'s body binds `ValueId(i)` to the row's output: the literal of its
+//! one output cell (`true`/`false`, an integer, an exact decimal or one
+//! quoted string), or the row ordinal when the table declares no output. A
+//! table with several outputs has no single-value body and is refused; a
+//! caller embedding the table in a larger program renumbers the ids.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::ZenExpression;
-use norn_ir::jdm::{JdmDecisionTableContent, JdmGraph, JdmHitPolicy, JdmNode};
-use norn_ir::v2::core::Block;
+use norn_ir::jdm::{JdmDecisionTableContent, JdmGraph, JdmHitPolicy, JdmNode, JdmTableRow};
+use norn_ir::v2::core::{Block, Let, Literal, Op};
 use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::matching::{Arm, HitPolicyV3, MatchTable, Pat};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
+use norn_ir::{DecimalLiteral, ZenExpression};
 use norn_match::decimal::{Round, format_units, to_units, to_units_exact};
 use thiserror::Error;
 
@@ -50,9 +56,12 @@ pub enum CellReason {
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum LowerError {
-    /// `collect` selects every matching row.
-    #[error("a `collect` table selects many rows")]
-    CollectPolicy,
+    /// A row body yields one value; several outputs would need a record.
+    #[error("{outputs} outputs have no single-value row body")]
+    OutputCount {
+        /// Table outputs.
+        outputs: usize,
+    },
     /// One column type per input is required.
     #[error("{inputs} inputs but {columns} column types")]
     ColumnCount {
@@ -94,7 +103,7 @@ pub enum LowerError {
 ///
 /// # Errors
 ///
-/// [`LowerError`] for a `collect` table, a column count mismatch or a cell
+/// [`LowerError`] for a column count mismatch, several outputs, or a cell
 /// outside the literal grammar.
 pub fn lower_decision_table(
     content: &JdmDecisionTableContent,
@@ -103,7 +112,16 @@ pub fn lower_decision_table(
     let hit_policy = match content.hit_policy {
         JdmHitPolicy::First => HitPolicyV3::First,
         JdmHitPolicy::Unique => HitPolicyV3::Unique,
-        JdmHitPolicy::Collect => return Err(LowerError::CollectPolicy),
+        JdmHitPolicy::Collect => HitPolicyV3::Collect,
+    };
+    let output = match content.outputs.as_slice() {
+        [] => None,
+        [only] => Some(only.id.as_str()),
+        several => {
+            return Err(LowerError::OutputCount {
+                outputs: several.len(),
+            });
+        }
     };
     if content.inputs.len() != columns.len() {
         return Err(LowerError::ColumnCount {
@@ -130,10 +148,7 @@ pub fn lower_decision_table(
             pats.push(pat);
         }
         let slot = u32::try_from(at).map_err(|_overflow| LowerError::TooManyRows)?;
-        let body = Block {
-            lets: Vec::new(),
-            result: ValueId::from_raw(slot),
-        };
+        let body = row_body(row, output, slot)?;
         arms.push(Arm {
             pats,
             guard: None,
@@ -185,6 +200,67 @@ pub fn lower_graph(
             ))
         })
         .collect()
+}
+
+/// The body of the arm for `row`: `ValueId(slot)` bound to its output.
+fn row_body(row: &JdmTableRow, output: Option<&str>, slot: u32) -> Result<Block, LowerError> {
+    let (ty, value) = match output {
+        None => {
+            let ordinal = i64::from(slot);
+            let range = IntRange {
+                lo: ordinal,
+                hi: ordinal,
+            };
+            (CoreType::Int(range), Literal::Int(ordinal))
+        }
+        Some(output) => {
+            let cell = row.cells.get(output).map_or("", ZenExpression::as_str);
+            output_literal(cell.trim()).ok_or_else(|| LowerError::UnsupportedCell {
+                row: row.id.clone(),
+                input: output.to_owned(),
+                cell: cell.to_owned(),
+                reason: CellReason::NotLiteral,
+            })?
+        }
+    };
+    let id = ValueId::from_raw(slot);
+    Ok(Block {
+        lets: vec![Let {
+            id,
+            ty,
+            op: Op::Const { value },
+        }],
+        result: id,
+    })
+}
+
+/// The exact type and value of a literal output cell.
+fn output_literal(cell: &str) -> Option<(CoreType, Literal)> {
+    if cell == "true" || cell == "false" {
+        return Some((CoreType::Bool, Literal::Bool(cell == "true")));
+    }
+    if let Ok(int) = cell.parse::<i64>() {
+        let range = IntRange { lo: int, hi: int };
+        return Some((CoreType::Int(range), Literal::Int(int)));
+    }
+    if let Some((_, frac)) = cell.split_once('.') {
+        let scale = u8::try_from(frac.len()).ok()?;
+        to_units_exact(cell, scale)?;
+        let literal = DecimalLiteral(cell.to_owned());
+        let ty = DecimalTy {
+            scale,
+            lo: literal.clone(),
+            hi: literal.clone(),
+            rounding: None,
+        };
+        return Some((CoreType::Decimal(Box::new(ty)), Literal::Decimal(literal)));
+    }
+    let mut texts = strings(cell).ok()?.into_iter();
+    let (Some(text), None) = (texts.next(), texts.next()) else {
+        return None;
+    };
+    let max_bytes = u32::try_from(text.len()).ok()?;
+    Some((CoreType::Text { max_bytes }, Literal::Text(text)))
 }
 
 fn input_field<'a>(id: &str, field: Option<&'a str>) -> Result<&'a str, LowerError> {

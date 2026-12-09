@@ -1,0 +1,246 @@
+/**
+ * Typed client codegen: renders a signed `generated/norn.ts` with one row type, branded id codec and
+ * row decoder per object type, and one typed caller per action, from the compiled v2 module (or the
+ * client schema derived from it). Regenerate instead of editing; the header carries the sha256 the
+ * `no-generated-edits` lint rule checks.
+ *
+ *     bun src/codegen/v2.ts <compiled-output-or-client-schema.json> <generated/norn.ts>
+ */
+import { createHash } from "node:crypto"
+import { readFileSync, writeFileSync } from "node:fs"
+import { basename } from "node:path"
+import type { FieldSchema } from "../client/index.ts"
+
+/** The fields of one object type: properties, its lifecycle `status`, and links. */
+export interface ClientObject {
+  readonly fields: Readonly<Record<string, FieldSchema>>
+}
+
+/** One action: the object type of each consumed, pinned or produced binding, and its input schema. */
+export interface ClientAction {
+  readonly ids: Readonly<Record<string, string>>
+  readonly input: Readonly<Record<string, FieldSchema>>
+}
+
+/** Everything a typed client needs, keyed by qualified object type and action id. */
+export interface ClientSchema {
+  readonly objects: Readonly<Record<string, ClientObject>>
+  readonly actions: Readonly<Record<string, ClientAction>>
+}
+
+type Json = Readonly<Record<string, unknown>>
+
+const isRecord = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value)
+const record = (value: unknown): Json => (isRecord(value) ? value : {})
+const text = (value: unknown, what: string): string => {
+  if (typeof value !== "string") throw new Error(`client schema: ${what} must be a string`)
+  return value
+}
+const entries = (value: unknown): ReadonlyArray<[string, unknown]> => Object.entries(record(value))
+
+/** The client field of one serialized `CoreType` (or client field), without store-only details (rounding, units). */
+export function fieldOf(type: unknown): FieldSchema {
+  const ty = record(type)
+  const kind = text(ty["kind"], "a core type kind")
+  const bounds = (value: unknown): { readonly scale: number; readonly lo: string; readonly hi: string } => {
+    const spec = record(value)
+    return { scale: Number(spec["scale"]), lo: text(spec["lo"], "lo"), hi: text(spec["hi"], "hi") }
+  }
+  switch (kind) {
+    case "bool":
+    case "currency":
+    case "instant":
+    case "date":
+    case "duration":
+    case "json-ext":
+      return { kind }
+    case "int":
+      return { kind, lo: Number(ty["lo"]), hi: Number(ty["hi"]) }
+    case "decimal":
+      return { kind, ...bounds(ty) }
+    case "quantity":
+      return { kind, amount: bounds(ty["amount"]) }
+    case "text":
+      return { kind, maxBytes: Number(ty["maxBytes"]) }
+    case "enum":
+      return { kind, values: Array.isArray(ty["values"]) ? ty["values"].map((value) => text(value, "an enum value")) : [] }
+    case "option":
+      return { kind, inner: fieldOf(ty["inner"]) }
+    case "list":
+      return { kind, elem: fieldOf(ty["elem"]), maxLen: Number(ty["maxLen"]) }
+    case "record":
+      return { kind, members: Object.fromEntries(entries(ty["members"]).map(([name, member]) => [name, fieldOf(member)])) }
+    case "link":
+    case "links":
+      return { kind, target: text(ty["target"], "a link target") }
+    default:
+      throw new Error(`client schema: unknown core type kind ${JSON.stringify(kind)}`)
+  }
+}
+
+const linkField = (link: unknown): FieldSchema => {
+  const spec = record(link)
+  const target = text(spec["target"], "a link target")
+  const cardinality = record(spec["cardinality"])
+  if (cardinality["to"] === "many") return { kind: "links", target }
+  return cardinality["required"] === true ? { kind: "link", target } : { kind: "option", inner: { kind: "link", target } }
+}
+
+/** The client schema of a compiled v2 module (`norn_authoring::compiler::v2::Output` as JSON). */
+export function clientSchemaFromOutput(output: unknown): ClientSchema {
+  const objects: Record<string, ClientObject> = {}
+  const actions: Record<string, ClientAction> = {}
+  const definitions = record(output)["definitions"]
+  for (const definition of Array.isArray(definitions) ? definitions : []) {
+    const { kind, payload } = record(definition)
+    const body = record(payload)
+    if (kind === "object") {
+      const fields: Record<string, FieldSchema> = {}
+      for (const [name, property] of entries(body["properties"])) fields[name] = fieldOf(record(property)["type"])
+      for (const [name, link] of entries(body["links"])) fields[name] = linkField(link)
+      objects[text(body["name"], "an object name")] = { fields }
+    } else if (kind === "action") {
+      const contract = record(body["contract"])
+      const bindings = contract["bindings"]
+      const ids = Object.fromEntries((Array.isArray(bindings) ? bindings : []).map((binding) => [text(record(binding)["name"], "a binding"), text(record(binding)["objectType"], "a binding type")]))
+      const input = Object.fromEntries(entries(body["inputSchema"]).map(([name, type]) => [name, fieldOf(type)]))
+      actions[text(contract["actionId"], "an action id")] = { ids, input }
+    }
+  }
+  return { objects, actions }
+}
+
+const IDENT = /^[A-Za-z_$][\w$]*$/u
+const key = (name: string): string => (IDENT.test(name) ? name : JSON.stringify(name))
+const sorted = <V>(map: Readonly<Record<string, V>>): ReadonlyArray<[string, V]> =>
+  Object.entries(map).sort(([lhs], [rhs]) => (lhs < rhs ? -1 : lhs > rhs ? 1 : 0))
+const pascal = (name: string): string => name.replace(/(?:^|[_.])([a-z0-9])/gu, (_, ch: string) => ch.toUpperCase())
+const camel = (name: string): string => {
+  const out = pascal(name)
+  return out.charAt(0).toLowerCase() + out.slice(1)
+}
+const localName = (qualified: string): string => qualified.slice(qualified.indexOf(".") + 1)
+
+/** The TypeScript type a decoded field has; records the brand types it needs in `uses`. */
+function typeOf(field: FieldSchema, uses: Set<string>): string {
+  switch (field.kind) {
+    case "bool":
+      return "boolean"
+    case "int":
+      return "number"
+    case "decimal":
+    case "quantity":
+      uses.add("Decimal")
+      return "Decimal"
+    case "date":
+      uses.add("CalendarDate")
+      return "CalendarDate"
+    case "currency":
+    case "instant":
+    case "duration":
+    case "text":
+      return "string"
+    case "enum":
+      return field.values.length === 0 ? "never" : [...field.values].sort().map((value) => JSON.stringify(value)).join(" | ")
+    case "option":
+      return `${typeOf(field.inner, uses)} | null`
+    case "list":
+      return `ReadonlyArray<${typeOf(field.elem, uses)}>`
+    case "record":
+      return `{ ${sorted(field.members).map(([name, member]) => `readonly ${key(name)}: ${typeOf(member, uses)}`).join("; ")} }`
+    case "json-ext":
+      return "unknown"
+    case "link":
+      uses.add("ObjectId")
+      return `ObjectId<${JSON.stringify(field.target)}>`
+    case "links":
+      uses.add("ObjectId")
+      return `ReadonlyArray<ObjectId<${JSON.stringify(field.target)}>>`
+  }
+}
+
+const shape = (fields: Readonly<Record<string, FieldSchema>>, uses: Set<string>, indent: string): string =>
+  sorted(fields)
+    .map(([name, field]) => `${indent}readonly ${key(name)}: ${typeOf(field, uses)}`)
+    .join("\n")
+
+const literal = (value: unknown): string => JSON.stringify(value)
+
+function renderObject(type: string, object: ClientObject, uses: Set<string>): string {
+  const name = pascal(localName(type))
+  return [
+    `/** A decoded \`${type}\` row. */`,
+    `export interface ${name}Row {`,
+    shape(object.fields, uses, "  "),
+    "}",
+    "",
+    `/** \`${type}\`: its branded id codec and row decoder. */`,
+    `export const ${name} = {`,
+    `  id: objectIdOf(${literal(type)}),`,
+    `  decoder: objectDecoder<${name}Row, ${literal(type)}>(${literal(type)}, ${literal(object.fields)}),`,
+    "} as const",
+  ].join("\n")
+}
+
+function renderAction(id: string, action: ClientAction, uses: Set<string>): string {
+  const name = pascal(localName(id))
+  const ids = Object.fromEntries(Object.entries(action.ids).map(([binding, target]) => [binding, { kind: "link", target } as const]))
+  return [
+    `/** A \`${id}\` call: the id of every bound object and the checked input. */`,
+    `export interface ${name}Call {`,
+    "  readonly ids: {",
+    shape(ids, uses, "    "),
+    "  }",
+    "  readonly input: {",
+    shape(action.input, uses, "    "),
+    "  }",
+    "}",
+    "",
+    `/** The typed caller of \`${id}\`. */`,
+    `export const ${camel(localName(id))} = actionCaller<${name}Call, unknown, ${literal(id)}>(${literal(id)}, ${literal(action.ids)}, ${literal(action.input)})`,
+  ].join("\n")
+}
+
+/** The signed `generated/norn.ts` source of `schema`; `from` names the authoring module. */
+export function renderClient(schema: ClientSchema, from: string): string {
+  const uses = new Set<string>()
+  const sections = [
+    ...sorted(schema.objects).map(([type, object]) => renderObject(type, object, uses)),
+    ...sorted(schema.actions).map(([id, action]) => renderAction(id, action, uses)),
+  ]
+  const brands = [...uses].sort().map((name) => `type ${name}`)
+  const values = [Object.keys(schema.actions).length > 0 ? "actionCaller" : "", ...(Object.keys(schema.objects).length > 0 ? ["objectDecoder", "objectIdOf"] : [])].filter(
+    (name) => name !== "",
+  )
+  const body = [`import { ${[...values, ...brands].join(", ")} } from "@norn/authoring/client"`, "", sections.join("\n\n"), ""].join("\n")
+  const digest = createHash("sha256").update(body).digest("hex")
+  return `// @generated by norn-ts codegen v2 from ${from}; regenerate, do not edit. sha256:${digest}\n${body}`
+}
+
+const fields = (value: unknown): Readonly<Record<string, FieldSchema>> => Object.fromEntries(entries(value).map(([name, field]) => [name, fieldOf(field)]))
+
+/** Reads a compiled module, or a checked-in client schema, into a normalized client schema. */
+export function readClientSchema(json: unknown): ClientSchema {
+  const value = record(json)
+  if (Array.isArray(value["definitions"])) return clientSchemaFromOutput(value)
+  return {
+    objects: Object.fromEntries(entries(value["objects"]).map(([type, object]) => [type, { fields: fields(record(object)["fields"]) }])),
+    actions: Object.fromEntries(
+      entries(value["actions"]).map(([id, action]) => [
+        id,
+        { ids: Object.fromEntries(entries(record(action)["ids"]).map(([name, type]) => [name, text(type, "a binding type")])), input: fields(record(action)["input"]) },
+      ]),
+    ),
+  }
+}
+
+if (import.meta.main) {
+  const [input, output] = process.argv.slice(2)
+  if (input === undefined || output === undefined) {
+    process.stderr.write("usage: bun src/codegen/v2.ts <compiled-output-or-client-schema.json> <generated/norn.ts>\n")
+    process.exit(2)
+  }
+  const json: unknown = JSON.parse(readFileSync(input, "utf8"))
+  const module = record(json)["module"]
+  writeFileSync(output, renderClient(readClientSchema(json), typeof module === "string" ? module : basename(input)))
+}

@@ -28,6 +28,7 @@ mod commit_links;
 mod committed_reads;
 mod definitions_fence;
 mod options;
+mod v2_commit;
 
 pub(crate) use options::{CommitAttachments, CommitOptions, CommitProofs};
 
@@ -1485,23 +1486,6 @@ where
         )
     }
 
-    pub(crate) fn commit_observed_evidence(
-        &mut self,
-        commit: CellCommit<E, C, I>,
-        authorization: &ObservationAuthorization,
-        mapped: &[crate::mapping_bundle::MappingBundle],
-    ) -> Result<CommitReceipt, CommitError<CellError>>
-    where
-        E: From<ObservationEvent>,
-    {
-        self.commit_observed_evidence_with_fence(
-            commit,
-            authorization,
-            mapped,
-            crate::source_cursor::SourceReportFence::default(),
-        )
-    }
-
     pub(crate) fn commit_observed_evidence_with_fence(
         &mut self,
         mut commit: CellCommit<E, C, I>,
@@ -1562,6 +1546,7 @@ where
             mode,
             source_fence,
             dispute_resolve,
+            claim_fences,
         } = options;
         check_commit_identifiers(&commit)?;
         let submitted = quantity
@@ -1700,6 +1685,7 @@ where
                 }
             }
             crate::link_guard::check_commit_link_slots(reader, &commit)?;
+            v2_commit::hold_claim_fences(reader, &commit, claim_fences)?;
             let model = reader.model();
             let catalog = model
                 .type_catalog()
@@ -2036,6 +2022,10 @@ where
         crate::link_lineage::fact_property_markings(&self.store.read(), key, version, properties)
     }
 
+    fn supports_v2_commit(&self) -> bool {
+        true
+    }
+
     fn link_markings(&self, key: &LinkKey) -> Result<LinkMarkingsLookup, CellError> {
         crate::link_lineage::link_markings_for_key(&self.store.read(), key)
             .map(|m| m.map_or(LinkMarkingsLookup::Unavailable, LinkMarkingsLookup::Known))
@@ -2120,7 +2110,8 @@ where
     where
         E: From<ObservationEvent>,
     {
-        self.commit_observed_evidence(commit, &authorization, &[])
+        let fence = crate::source_cursor::SourceReportFence::default();
+        self.commit_observed_evidence_with_fence(commit, &authorization, &[], fence)
     }
 
     fn perform(&mut self) -> Result<Option<Performed<I>>, CellError> {

@@ -80,7 +80,6 @@ mod fuel;
 mod fuel_core;
 pub mod graph;
 mod literals;
-/// Lowering of the row-expression subset to v2 core programs.
 pub mod lower_core;
 mod prepared;
 mod reads;

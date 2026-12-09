@@ -1,0 +1,704 @@
+//! The functional "define it once" builders: `Norn.domain` declares a
+//! namespace's version, scope and access once; `Norn.object`, `Norn.refusal`,
+//! `Norn.action` and the domain form of `Norn.law` inherit them. Objects must
+//! name their L1/L2 interface anchors, invariants and laws are pure row
+//! lambdas, and every lambda lowers to a structured [`CoreProgram`].
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_ir::v2::core::{CoreProgram, RulePayloadV3, RuleVersionV3};
+use norn_ir::v2::proof::OriginMap;
+use norn_ir::v2::ty::CoreType;
+use norn_ir::{
+    ConsumptionMode, InterfaceName, MarkingId, ObjectTypeName, SliceDeclaration, SliceKey,
+    ZenExpression,
+};
+use tsrs_ast::{Kind, Node};
+use tsrs_core::P;
+
+use super::anf::{Core, Env, flatten};
+use super::core_zen;
+use super::lambda::lambda;
+use super::model::{
+    DomainDecl, LifecycleDecl, LinkDecl, ObjectDecl, PropertyDecl, RefusalDecl, cardinality,
+};
+use super::syntax::{
+    Builder, Namespace, Record, Scope, is_dotted_id, is_member_id, is_object_type_name,
+    is_zen_identifier,
+};
+use super::types::core_type;
+use super::{DefinitionKind, Payload};
+use crate::compiler::types::{CompileError, is_string_literal_like};
+
+const DOMAIN_MEMBERS: [&str; 4] = ["namespace", "version", "scope", "access"];
+const OBJECT_MEMBERS: [&str; 8] = [
+    "name",
+    "implements",
+    "consumption",
+    "properties",
+    "lifecycle",
+    "links",
+    "markings",
+    "invariants",
+];
+const CATEGORIES: [&str; 7] = [
+    "visibility",
+    "permission",
+    "precondition",
+    "conflict",
+    "invalid",
+    "limit",
+    "internal",
+];
+const STATUS: &str = "status";
+
+/// Declarations visible to later builders of the same module.
+#[derive(Default)]
+pub(super) struct Registry {
+    domains: BTreeMap<String, DomainDecl>,
+    /// Object declarations by qualified type name.
+    pub(super) objects: BTreeMap<String, ObjectDecl>,
+    object_bindings: BTreeMap<String, ObjectTypeName>,
+    /// Refusal declarations by binding.
+    pub(super) refusals: BTreeMap<String, RefusalDecl>,
+}
+
+/// One lowered declaration and the core programs it owns, by rule id.
+pub(super) struct Declared {
+    pub(super) kind: DefinitionKind,
+    pub(super) id: String,
+    pub(super) payload: Payload,
+    pub(super) cores: Vec<(String, CoreProgram)>,
+}
+
+/// Lowers one domain-form builder call bound to `binding`.
+pub(super) fn lower(
+    scope: &Scope,
+    registry: &mut Registry,
+    builder: Builder,
+    binding: &str,
+    call: P<Node>,
+    origins: &mut OriginMap,
+) -> Result<Declared, CompileError> {
+    origins
+        .spans
+        .insert(scope.origin_key(binding, ""), scope.span(call));
+    if builder == Builder::Domain {
+        let decl = domain(scope, call)?;
+        registry.domains.insert(binding.to_owned(), decl.clone());
+        return Ok(Declared {
+            kind: DefinitionKind::Domain,
+            id: decl.namespace.clone(),
+            payload: Payload::Domain(decl),
+            cores: Vec::new(),
+        });
+    }
+    let (domain, spec) = domain_args(registry, call)?;
+    match builder {
+        Builder::Object => object(scope, registry, &domain, binding, spec),
+        Builder::Refusal => {
+            let decl = refusal(scope, registry, &domain, spec)?;
+            registry.refusals.insert(binding.to_owned(), decl.clone());
+            Ok(Declared {
+                kind: DefinitionKind::Refusal,
+                id: decl.code.clone(),
+                payload: Payload::Refusal(decl),
+                cores: Vec::new(),
+            })
+        }
+        Builder::Action => {
+            let (id, decl, cores) =
+                super::dx_action::action(scope, registry, &domain, binding, spec, origins)?;
+            Ok(Declared {
+                kind: DefinitionKind::Action,
+                id,
+                payload: Payload::ActionDecl(Box::new(decl)),
+                cores,
+            })
+        }
+        Builder::Law => {
+            let record =
+                scope.record(spec, &["id", "on", "invariant"], &["id", "on", "invariant"])?;
+            let id = local_id(scope, &domain, record.require("id")?)?;
+            let on = object_ref(registry, record.require("on")?)?;
+            let invariant = record.require("invariant")?;
+            let (payload, core) = row_rule(scope, registry, &id, &on, invariant)?;
+            origins.spans.insert(
+                scope.origin_key(binding, "invariant"),
+                scope.span(invariant),
+            );
+            Ok(Declared {
+                kind: DefinitionKind::Law,
+                id: id.clone(),
+                payload: Payload::Rule(payload),
+                cores: vec![(id, core)],
+            })
+        }
+        Builder::Rule | Builder::Affine | Builder::Domain => Err(CompileError::new(
+            "NORN-V2-DOMAIN",
+            "this builder does not take a Norn.domain(...) binding",
+            call,
+        )),
+    }
+}
+
+fn domain_args(registry: &Registry, call: P<Node>) -> Result<(DomainDecl, P<Node>), CompileError> {
+    let [domain, spec] = call.as_call_expression().arguments().nodes() else {
+        return Err(CompileError::new(
+            "NORN-V2-DOMAIN",
+            "pass the Norn.domain(...) binding first, then one spec object",
+            call,
+        ));
+    };
+    let name = Scope::unwrap(*domain);
+    let decl = (name.kind() == Kind::Identifier)
+        .then(|| registry.domains.get(name.text()))
+        .flatten()
+        .ok_or_else(|| {
+            CompileError::new(
+                "NORN-V2-DOMAIN",
+                "the first argument names a Norn.domain(...) binding declared above",
+                *domain,
+            )
+        })?;
+    Ok((decl.clone(), *spec))
+}
+
+fn domain(scope: &Scope, call: P<Node>) -> Result<DomainDecl, CompileError> {
+    let [spec] = call.as_call_expression().arguments().nodes() else {
+        return Err(CompileError::new(
+            "NORN-V2-LITERAL",
+            "Norn.domain takes one spec object",
+            call,
+        ));
+    };
+    let record = scope.record(*spec, &DOMAIN_MEMBERS, &DOMAIN_MEMBERS)?;
+    let namespace_node = record.require("namespace")?;
+    let namespace = scope.string(namespace_node)?;
+    let version_node = record.require("version")?;
+    let version = scope.string(version_node)?;
+    let access_node = record.require("access")?;
+    let access = scope.string(access_node)?;
+    let checks = [
+        (
+            is_dotted_id(namespace, 1),
+            namespace_node,
+            "a snake_case namespace",
+        ),
+        (
+            is_version(version),
+            version_node,
+            "a MAJOR.MINOR.PATCH version",
+        ),
+        (
+            is_dotted_id(access, 2),
+            access_node,
+            "a dotted access policy id",
+        ),
+    ];
+    if let Some((_, node, what)) = checks.iter().find(|(ok, _, _)| !ok) {
+        return Err(CompileError::new(
+            "NORN-V2-NAME",
+            format!("expected {what}"),
+            *node,
+        ));
+    }
+    Ok(DomainDecl {
+        namespace: namespace.to_owned(),
+        version: version.to_owned(),
+        scope: names(scope, record.require("scope")?)?,
+        access: access.to_owned(),
+    })
+}
+
+fn object(
+    scope: &Scope,
+    registry: &mut Registry,
+    domain: &DomainDecl,
+    binding: &str,
+    spec: P<Node>,
+) -> Result<Declared, CompileError> {
+    let record = scope.record(spec, &OBJECT_MEMBERS, &["name", "properties"])?;
+    let name_node = record.require("name")?;
+    let name = scope.string(name_node)?;
+    let type_name = format!("{}.{name}", domain.namespace);
+    if !is_object_type_name(&type_name) || registry.objects.contains_key(&type_name) {
+        return Err(CompileError::new(
+            "NORN-V2-NAME",
+            format!("{name:?} must be a new PascalCase type name"),
+            name_node,
+        ));
+    }
+    let consumption = match record.get("consumption") {
+        None => ConsumptionMode::Unrestricted,
+        Some(node) => consumption(scope, node)?,
+    };
+    let markings = match record.get("markings") {
+        Some(node) => marking_ids(scope, node)?,
+        None => Vec::new(),
+    };
+    let mut decl = ObjectDecl {
+        name: ObjectTypeName(type_name.clone()),
+        implements: anchors(scope, record.get("implements"), spec)?,
+        consumption,
+        properties: BTreeMap::new(),
+        links: BTreeMap::new(),
+        lifecycle: None,
+        markings,
+        invariants: Vec::new(),
+        version: domain.version.clone(),
+        scope: domain.scope.clone(),
+    };
+    members(scope, registry, &mut decl, &record)?;
+    let object_type = decl.name.clone();
+    registry.objects.insert(type_name.clone(), decl);
+    registry
+        .object_bindings
+        .insert(binding.to_owned(), object_type.clone());
+    let (invariants, cores) = invariants(scope, registry, domain, name, &object_type, &record)?;
+    let decl = registry
+        .objects
+        .get_mut(&type_name)
+        .map(|decl| {
+            decl.invariants = invariants;
+            decl.clone()
+        })
+        .ok_or_else(|| CompileError::new("NORN-V2-NAME", "object vanished", spec))?;
+    Ok(Declared {
+        kind: DefinitionKind::Object,
+        id: type_name,
+        payload: Payload::Object(Box::new(decl)),
+        cores,
+    })
+}
+
+fn members(
+    scope: &Scope,
+    registry: &Registry,
+    decl: &mut ObjectDecl,
+    record: &Record,
+) -> Result<(), CompileError> {
+    for (member, value, prop) in scope.entries(record.require("properties")?)? {
+        property(scope, registry, decl, member, value, prop)?;
+    }
+    if let Some(links) = record.get("links") {
+        for (member, value, prop) in scope.entries(links)? {
+            if link_spec(scope, registry, value)?.is_none() {
+                return Err(CompileError::new(
+                    "NORN-V2-LITERAL",
+                    "links holds T.link(target, cardinality) entries",
+                    value,
+                ));
+            }
+            property(scope, registry, decl, member, value, prop)?;
+        }
+    }
+    if let Some(node) = record.get("lifecycle") {
+        let lifecycle = lifecycle(scope, node)?;
+        let ty = CoreType::Enum {
+            values: lifecycle.states.iter().cloned().collect(),
+        };
+        if decl.properties.contains_key(STATUS) || decl.links.contains_key(STATUS) {
+            return Err(CompileError::new(
+                "NORN-V2-NAME",
+                "a lifecycle owns the status property; rename the declared one",
+                node,
+            ));
+        }
+        let status = PropertyDecl {
+            ty,
+            markings: Vec::new(),
+        };
+        decl.properties.insert(STATUS.to_owned(), status);
+        decl.lifecycle = Some(lifecycle);
+    }
+    Ok(())
+}
+
+type Invariants = (Vec<RulePayloadV3>, Vec<(String, CoreProgram)>);
+
+fn invariants(
+    scope: &Scope,
+    registry: &Registry,
+    domain: &DomainDecl,
+    name: &str,
+    object_type: &ObjectTypeName,
+    record: &Record,
+) -> Result<Invariants, CompileError> {
+    let mut cores = Vec::new();
+    let mut invariants = Vec::new();
+    if let Some(node) = record.get("invariants") {
+        for (invariant, value, prop) in scope.entries(node)? {
+            if !is_member_id(invariant) {
+                return Err(name_error(prop, invariant));
+            }
+            let rule_id = format!("{}.{}.{invariant}", domain.namespace, snake(name));
+            let (payload, core) = row_rule(scope, registry, &rule_id, object_type, value)?;
+            invariants.push(payload);
+            cores.push((rule_id, core));
+        }
+    }
+    Ok((invariants, cores))
+}
+
+fn property(
+    scope: &Scope,
+    registry: &Registry,
+    decl: &mut ObjectDecl,
+    member: &str,
+    value: P<Node>,
+    prop: P<Node>,
+) -> Result<(), CompileError> {
+    if !is_member_id(member)
+        || decl.properties.contains_key(member)
+        || decl.links.contains_key(member)
+    {
+        return Err(name_error(prop, member));
+    }
+    if let Some(link) = link_spec(scope, registry, value)? {
+        decl.links.insert(member.to_owned(), link);
+        return Ok(());
+    }
+    let (ty_node, markings) = match scope.marking_call(value) {
+        Some(call) => {
+            let [id, inner] = call.as_call_expression().arguments().nodes() else {
+                return Err(CompileError::new(
+                    "NORN-V2-LITERAL",
+                    "marking(id, type) takes a marking id and a T.* type",
+                    call,
+                ));
+            };
+            (*inner, vec![marking_id(scope, *id)?])
+        }
+        None => (value, Vec::new()),
+    };
+    let ty = core_type(scope, ty_node)?;
+    decl.properties
+        .insert(member.to_owned(), PropertyDecl { ty, markings });
+    Ok(())
+}
+
+fn link_spec(
+    scope: &Scope,
+    registry: &Registry,
+    value: P<Node>,
+) -> Result<Option<LinkDecl>, CompileError> {
+    let Some((Namespace::Type, "link", call)) = scope.builder_call(value) else {
+        return Ok(None);
+    };
+    let [target, card] = call.as_call_expression().arguments().nodes() else {
+        return Err(CompileError::new(
+            "NORN-V2-LITERAL",
+            "T.link(target, cardinality) takes two arguments",
+            call,
+        ));
+    };
+    let target = object_ref(registry, *target)?;
+    let card_name = scope.string(*card)?;
+    let cardinality = cardinality(card_name).ok_or_else(|| {
+        CompileError::new(
+            "NORN-V2-LITERAL",
+            format!("cardinality {card_name:?} is not one, optional, many or oneOrMore"),
+            *card,
+        )
+    })?;
+    Ok(Some(LinkDecl {
+        target,
+        cardinality,
+    }))
+}
+
+/// The object type a binding identifier or a qualified type string names.
+pub(super) fn object_ref(
+    registry: &Registry,
+    input: P<Node>,
+) -> Result<ObjectTypeName, CompileError> {
+    let node = Scope::unwrap(input);
+    if node.kind() == Kind::Identifier
+        && let Some(name) = registry.object_bindings.get(node.text())
+    {
+        return Ok(name.clone());
+    }
+    if is_string_literal_like(node) && is_object_type_name(node.text()) {
+        return Ok(ObjectTypeName(node.text().to_owned()));
+    }
+    Err(CompileError::new(
+        "NORN-V2-NAME",
+        "name a Norn.object binding declared above or a qualified type such as \"inventory.Lot\"",
+        node,
+    ))
+}
+
+fn anchors(
+    scope: &Scope,
+    node: Option<P<Node>>,
+    at: P<Node>,
+) -> Result<Vec<InterfaceName>, CompileError> {
+    let anchor = |node: P<Node>| {
+        CompileError::new(
+            "NORN-V2-ANCHOR",
+            "Norn.object names its L1/L2 interface anchors: implements: [\"finance.CashContainer\"]",
+            node,
+        )
+    };
+    let Some(node) = node else {
+        return Err(anchor(at));
+    };
+    let mut out = Vec::new();
+    for item in scope.list(node)? {
+        let name = scope.string(item)?;
+        if !is_object_type_name(name) {
+            return Err(anchor(item));
+        }
+        out.push(InterfaceName(name.to_owned()));
+    }
+    if out.is_empty() {
+        return Err(anchor(node));
+    }
+    Ok(out)
+}
+
+fn consumption(scope: &Scope, node: P<Node>) -> Result<ConsumptionMode, CompileError> {
+    match scope.string(node)? {
+        "unrestricted" => Ok(ConsumptionMode::Unrestricted),
+        "affine" => Ok(ConsumptionMode::Affine),
+        "linear" => Ok(ConsumptionMode::Linear),
+        other => Err(CompileError::new(
+            "NORN-V2-LITERAL",
+            format!("consumption {other:?} is not unrestricted, affine or linear"),
+            node,
+        )),
+    }
+}
+
+fn lifecycle(scope: &Scope, node: P<Node>) -> Result<LifecycleDecl, CompileError> {
+    let record = scope.record(node, &["states", "initial"], &["states", "initial"])?;
+    let states = names(scope, record.require("states")?)?;
+    let initial_node = record.require("initial")?;
+    let initial = scope.string(initial_node)?;
+    if !states.iter().any(|state| state == initial) {
+        return Err(CompileError::new(
+            "NORN-V2-NAME",
+            format!("initial state {initial:?} is not one of the states"),
+            initial_node,
+        ));
+    }
+    Ok(LifecycleDecl {
+        states,
+        initial: initial.to_owned(),
+    })
+}
+
+fn marking_id(scope: &Scope, node: P<Node>) -> Result<MarkingId, CompileError> {
+    let id = scope.string(node)?;
+    if is_dotted_id(id, 1) {
+        Ok(MarkingId(id.to_owned()))
+    } else {
+        Err(name_error(node, id))
+    }
+}
+
+fn marking_ids(scope: &Scope, node: P<Node>) -> Result<Vec<MarkingId>, CompileError> {
+    scope
+        .list(node)?
+        .into_iter()
+        .map(|item| marking_id(scope, item))
+        .collect()
+}
+
+/// A non-empty list of distinct `snake_case` names.
+fn names(scope: &Scope, node: P<Node>) -> Result<Vec<String>, CompileError> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for item in scope.list(node)? {
+        let name = scope.string(item)?;
+        if !is_member_id(name) || !seen.insert(name) {
+            return Err(name_error(item, name));
+        }
+        out.push(name.to_owned());
+    }
+    if out.is_empty() {
+        return Err(CompileError::new(
+            "NORN-V2-LITERAL",
+            "expected at least one name",
+            node,
+        ));
+    }
+    Ok(out)
+}
+
+fn refusal(
+    scope: &Scope,
+    registry: &Registry,
+    domain: &DomainDecl,
+    spec: P<Node>,
+) -> Result<RefusalDecl, CompileError> {
+    let record = scope.record(spec, &["code", "status", "payload"], &["code"])?;
+    let code = local_id(scope, domain, record.require("code")?)?;
+    let category = match record.get("status") {
+        None => "precondition",
+        Some(node) => {
+            let status = scope.string(node)?;
+            if !CATEGORIES.contains(&status) {
+                return Err(CompileError::new(
+                    "NORN-V2-LITERAL",
+                    format!("status {status:?} is not a norn/refusal@2 category"),
+                    node,
+                ));
+            }
+            status
+        }
+    };
+    let mut payload = BTreeMap::new();
+    if let Some(node) = record.get("payload") {
+        for (field, value, prop) in scope.entries(node)? {
+            if !is_member_id(field) {
+                return Err(name_error(prop, field));
+            }
+            payload.insert(field.to_owned(), value_type(scope, registry, value)?);
+        }
+    }
+    Ok(RefusalDecl {
+        code,
+        category: category.to_owned(),
+        payload,
+    })
+}
+
+/// A `T.*` type, a `marking(...)`-wrapped one, or `Object.properties.<name>`.
+pub(super) fn value_type(
+    scope: &Scope,
+    registry: &Registry,
+    input: P<Node>,
+) -> Result<CoreType, CompileError> {
+    let node = Scope::unwrap(input);
+    if node.kind() == Kind::PropertyAccessExpression {
+        if let Some((root, segments)) = flatten(node)
+            && let ["properties", property] = segments.as_slice()
+            && let Some(type_name) = registry.object_bindings.get(root.text())
+            && let Some(prop) = registry
+                .objects
+                .get(&type_name.0)
+                .and_then(|decl| decl.properties.get(*property))
+        {
+            return Ok(prop.ty.clone());
+        }
+        return Err(CompileError::new(
+            "NORN-V2-NAME",
+            "reference a declared property as Object.properties.<name>",
+            node,
+        ));
+    }
+    if let Some(call) = scope.marking_call(node)
+        && let [_, inner] = call.as_call_expression().arguments().nodes()
+    {
+        return core_type(scope, *inner);
+    }
+    core_type(scope, node)
+}
+
+/// `namespace.<id>` for a `snake_case` id written against `domain`.
+pub(super) fn local_id(
+    scope: &Scope,
+    domain: &DomainDecl,
+    node: P<Node>,
+) -> Result<String, CompileError> {
+    let id = scope.string(node)?;
+    if is_member_id(id) {
+        Ok(format!("{}.{id}", domain.namespace))
+    } else {
+        Err(name_error(node, id))
+    }
+}
+
+/// A boolean rule over one row of `object`, read through the lambda parameter.
+fn row_rule(
+    scope: &Scope,
+    registry: &Registry,
+    rule_id: &str,
+    object: &ObjectTypeName,
+    node: P<Node>,
+) -> Result<(RulePayloadV3, CoreProgram), CompileError> {
+    let row = lambda(scope, node)?;
+    if !is_member_id(row.param) || !is_zen_identifier(row.param) {
+        return Err(name_error(row.node, row.param));
+    }
+    let aliases = BTreeMap::from([(row.param.to_owned(), object.clone())]);
+    let inputs = BTreeMap::new();
+    let env = Env {
+        ctx: None,
+        aliases: &aliases,
+        locals: &row.locals,
+        inputs: &inputs,
+        objects: &registry.objects,
+    };
+    let (core, ty) = Core::program(scope, &env, row.result)?;
+    if ty != CoreType::Bool {
+        return Err(CompileError::new(
+            "NORN-V2-TYPE",
+            "an invariant or law computes a boolean",
+            row.result,
+        ));
+    }
+    let slice = vec![SliceDeclaration {
+        name: row.param.to_owned(),
+        object_type: object.clone(),
+        key: SliceKey::TriggerObject,
+        optional: false,
+    }];
+    let payload = rule_payload(rule_id, inputs, CoreType::Bool, slice, &core, row.node)?;
+    Ok((payload, core))
+}
+
+/// The `RuleIR` v3 payload whose ZEN body prints `core`.
+pub(super) fn rule_payload(
+    rule_id: &str,
+    params: BTreeMap<String, CoreType>,
+    output: CoreType,
+    slice: Vec<SliceDeclaration>,
+    core: &CoreProgram,
+    at: P<Node>,
+) -> Result<RulePayloadV3, CompileError> {
+    let body = core_zen::render(core)
+        .map_err(|message| CompileError::new("NORN-V2-LAMBDA", message, at))?;
+    Ok(RulePayloadV3 {
+        rule_id: rule_id.to_owned(),
+        rule_version: RuleVersionV3::V3,
+        params,
+        output,
+        slice,
+        program: Some(core.clone()),
+        body: Some(ZenExpression(body)),
+    })
+}
+
+fn is_version(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn snake(name: &str) -> String {
+    let mut out = String::new();
+    for (index, ch) in name.chars().enumerate() {
+        if ch.is_ascii_uppercase() {
+            if index > 0 {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+pub(super) fn name_error(node: P<Node>, name: &str) -> CompileError {
+    CompileError::new(
+        "NORN-V2-NAME",
+        format!("{name:?} is not a valid name here"),
+        node,
+    )
+}

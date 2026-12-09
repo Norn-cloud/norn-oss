@@ -1056,6 +1056,7 @@ where
         )?,
         trace: call.trace.clone(),
         principal_inputs: None,
+        claim_binding: super::types::ClaimBinding::Unclaimed,
     };
     let recorded = host.load(&record_key).map_err(host_failure)?;
     if !parent_state.exists() && replay_slot_occupied(&recorded) {

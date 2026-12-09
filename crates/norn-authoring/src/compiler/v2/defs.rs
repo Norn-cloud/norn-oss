@@ -59,6 +59,13 @@ pub(super) fn lower(
             let (id, payload) = affine(scope, binding, *spec, origins)?;
             Ok((DefinitionKind::Affine, id, Payload::Action(payload)))
         }
+        Builder::Domain | Builder::Object | Builder::Refusal | Builder::Action => {
+            Err(CompileError::new(
+                "NORN-V2-DOMAIN",
+                "this builder takes its Norn.domain(...) binding first",
+                call,
+            ))
+        }
     }
 }
 
@@ -115,7 +122,8 @@ fn rule(
         params,
         output,
         slice,
-        body: ZenExpression(body),
+        program: None,
+        body: Some(ZenExpression(body)),
     };
     Ok((rule_id, payload))
 }
@@ -244,6 +252,7 @@ fn affine(
                 name: name.to_owned(),
                 object_type: object_type(scope, value)?,
                 mode,
+                object_id_field: None,
             });
             origins.spans.insert(
                 scope.origin_key(binding, &format!("bindings.{name}")),

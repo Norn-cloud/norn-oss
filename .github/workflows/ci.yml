@@ -268,6 +268,70 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  verus:
+    name: verus
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read # Check out this commit with its history to find the Verus modules it changes.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0-x86_64-unknown-linux-gnu
+      NORN_CI_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || format('{0}^', github.sha) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Select the Verus proof modules this change touches
+        id: select
+        run: |
+          set -euo pipefail
+          listed=$(python3 -I -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["modules"]))' crates/norn-skeleton-guard/verus-manifest.json)
+          changed=$(git diff --name-only --no-renames "$NORN_CI_BASE"...HEAD --)
+          if grep -qxF .github/workflows/ci.yml <<< "$changed"; then
+            modules=$listed
+          else
+            modules=$(comm -12 <(LC_ALL=C sort <<< "$listed") <(LC_ALL=C sort <<< "$changed") | grep -v '^$' || true)
+          fi
+          printf '%s\n' "$modules" > "$RUNNER_TEMP/verus-modules"
+          echo "count=$(grep -c . "$RUNNER_TEMP/verus-modules" || true)" >> "$GITHUB_OUTPUT"
+      - name: Install the pinned Rust toolchain for Verus
+        if: ${{ steps.select.outputs.count != '0' }}
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Install checksum-pinned Verus
+        if: ${{ steps.select.outputs.count != '0' }}
+        run: |
+          set -euo pipefail
+          version=0.2026.11.22.1ce6a59
+          digest=c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db
+          asset="verus-$version-x86-linux.zip"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/verus-lang/verus/releases/download/release/$version/$asset" \
+            -o "$RUNNER_TEMP/$asset"
+          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/$asset" | sha256sum --check --status
+          mkdir -p "$RUNNER_TEMP/verus"
+          unzip -q "$RUNNER_TEMP/$asset" -d "$RUNNER_TEMP/verus"
+          rm -f -- "$RUNNER_TEMP/$asset"
+      - name: Verify the selected Verus proof modules
+        if: ${{ steps.select.outputs.count != '0' }}
+        run: |
+          set -euo pipefail
+          export VERUS_ROOT="$RUNNER_TEMP/verus/verus-x86-linux"
+          export VERUS_Z3_PATH="$VERUS_ROOT/z3"
+          export VERUS_USE_RUSTUP=1
+          "$VERUS_ROOT/verus" --version
+          failed=0
+          while IFS= read -r module; do
+            [ -n "$module" ] || continue
+            echo "::group::Verus: $module"
+            if ! "$VERUS_ROOT/verus" --crate-type=lib --edition=2024 --no-cheating --num-threads 1 -Zcrate-attr=verus::untrusted "$module"; then
+              echo "::error file=$module::Verus verification failed for $module"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/verus-modules"
+          exit "$failed"
+
   cache:
     name: cache (${{ matrix.task }})
     needs: [core, test]
@@ -312,7 +376,7 @@ jobs:
 
   ci:
     name: ci
-    needs: [plan, core, test]
+    needs: [plan, core, test, verus]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -326,10 +390,12 @@ jobs:
           PLAN: ${{ needs.plan.result }}
           CORE: ${{ needs.core.result }}
           TEST: ${{ needs.test.result }}
+          VERUS: ${{ needs.verus.result }}
         run: |
           set -euo pipefail
           [ "$EVENT" != pull_request ] || [ "$DRAFT" = false ] || { echo "::error::mark this draft pull request ready for review to run the test matrix"; exit 1; }
           [ "$PLAN" = success ] || { echo "::error::plan ended $PLAN"; exit 1; }
           [ "$CORE" = success ] || { echo "::error::core ended $CORE"; exit 1; }
           [ "$TEST" = success ] || { [ "$EVENT" = pull_request ] && [ "$TEST_GROUPS" = '[]' ] && [ "$TEST" = skipped ]; } || { echo "::error::test ended $TEST"; exit 1; }
+          [ "$VERUS" = success ] || { echo "::error::verus ended $VERUS"; exit 1; }
           echo "Every task group passed"

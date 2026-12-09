@@ -561,30 +561,6 @@ mod tests {
             formatted,
             "{\n  \"a\": 0,\n  \"b\": 1,\n  \"c\": [\n    true,\n    null\n  ]\n}\n"
         );
-        Ok(())
-    }
-
-    #[test]
-    fn canonical_json_matches_js_number_formatting_and_own_key_order()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let input = json!({
-            "10": 1e-7,
-            "2": 1.5e-7,
-            "01": 1e-6,
-            "4294967295": 1e20,
-            "a": 1e21,
-            "0": -0.0
-        });
-        let compact = compact_canonical_json(&input)?;
-        assert_eq!(
-            compact,
-            r#"{"0":0,"2":1.5e-7,"10":1e-7,"01":0.000001,"4294967295":100000000000000000000,"a":1e+21}"#
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn escaped_json_string_len_matches_rendered_output() -> Result<(), Box<dyn std::error::Error>> {
         let text = "a\0\u{001f}\n\r\t\"\\é";
         let rendered = compact_canonical_json(&json!(text))?;
         assert_eq!(escaped_json_string_len(text), rendered.len());
@@ -592,9 +568,15 @@ mod tests {
     }
 
     #[test]
-    fn rejects_proto_key() {
-        let input = json!({ "__proto__": 1 });
-        assert!(to_canonical_json(&input).is_err());
+    fn canonical_json_matches_js_number_formatting_and_own_key_order()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let input = json!({ "10": 1e-7, "2": 1.5e-7, "01": 1e-6, "4294967295": 1e20, "a": 1e21, "0": -0.0 });
+        let compact = compact_canonical_json(&input)?;
+        assert_eq!(
+            compact,
+            r#"{"0":0,"2":1.5e-7,"10":1e-7,"01":0.000001,"4294967295":100000000000000000000,"a":1e+21}"#
+        );
+        Ok(())
     }
 
     #[test]
@@ -632,5 +614,6 @@ mod tests {
 
         assert!(norn1_sha256(&json!({ "frac": 1.5 })).is_none());
         assert!(norn1_sha256(&json!({ "__proto__": 1 })).is_none());
+        assert!(to_canonical_json(&json!({ "__proto__": 1 })).is_err());
     }
 }

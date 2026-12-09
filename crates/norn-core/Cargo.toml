@@ -15,7 +15,11 @@ name = "suites"
 path = "tests/suites.rs"
 
 [dependencies]
+# Program digests that bind validated inputs to their admitted program.
+norn-canonical = { path = "../norn-canonical" }
 norn-ir = { path = "../norn-ir" }
+# The single match authority: typing, coverage and `unique` disjointness.
+norn-match = { path = "../norn-match" }
 
 [lints]
 workspace = true

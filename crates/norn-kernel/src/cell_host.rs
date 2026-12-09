@@ -1068,6 +1068,12 @@ pub trait CellHost {
     ) -> Result<Option<std::collections::BTreeSet<String>>, Self::Error> {
         Ok(None)
     }
+    /// Whether this host enforces the v2 commit pipeline end to end: claim
+    /// fences on its CAS, snapshot markings, and the commit-recorded clock.
+    /// Hosts that do not refuse every v2 call.
+    fn supports_v2_commit(&self) -> bool {
+        false
+    }
     /// Classification markings persisted on the live link `key`. Returns
     /// `Ok(LinkMarkingsLookup::Unavailable)` when the host does not track
     /// per-link markings; governed callers fail closed when markings apply.

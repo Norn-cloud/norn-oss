@@ -4,7 +4,11 @@
 //! - [`lattice`]: the three-axis [`LabelSet`] lattice compiled from the
 //!   marking catalog.
 //! - [`summary`]: the per-expression [`IfcSummary`] of one core program.
+//! - [`admission`]: the cooperative admission context that admits each
+//!   program once and feeds its totality, match and fuel facts to the
+//!   summary.
 
+pub mod admission;
 pub mod lattice;
 pub mod summary;
 
