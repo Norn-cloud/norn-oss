@@ -1,4 +1,4 @@
-//! Bounded Ascent evaluation over one complete registered catalog snapshot.
+//! Bounded `norn-datalog` evaluation over one complete registered catalog snapshot.
 //!
 //! The caller supplies the chosen local/base registration map in name order.
 //! These inputs are complete for this query, unlike declared/incomplete IR
@@ -7,13 +7,26 @@
 
 use std::collections::BTreeSet;
 
-use norn_ir::ObjectTypeName;
+use norn_datalog::{ExecBudget, Facts, Program, Value, overlap};
+use norn_ir::{ObjectTypeName, ScopeRef};
 
-mod generated {
-    include!(concat!(env!("OUT_DIR"), "/inheritance_ascent.rs"));
+mod rule {
+    include!(concat!(env!("OUT_DIR"), "/inheritance_rule.rs"));
 }
 
-pub(crate) use generated::CYCLE_RULE_ID;
+pub(crate) use rule::CYCLE_RULE_ID;
+
+const ADMISSION: norn_datalog::Budget = norn_datalog::Budget {
+    max_predicates: 5,
+    max_rules: 2,
+    max_atoms: 6,
+    max_terms: 16,
+    max_arity: 3,
+    max_rule_variables: 3,
+    max_body_atoms: 2,
+    max_text_bytes: 1_024,
+    max_work: 20_000,
+};
 
 /// Registered refusal: no partial classification may reach ancestry walkers.
 pub(crate) const BUDGET_EXHAUSTED: &str = "object_type.validation.inheritance_budget_exhausted";
@@ -107,6 +120,57 @@ impl Meter {
     }
 }
 
+struct Step {
+    program: Program,
+    scope: Value,
+}
+
+impl Step {
+    fn new() -> Self {
+        Self {
+            program: overlap::registered_inheritance_step_v1(),
+            scope: Value::Scope(ScopeRef::default()),
+        }
+    }
+
+    fn run(
+        &self,
+        root: usize,
+        node: usize,
+        parent: usize,
+    ) -> Result<(bool, Option<usize>), Refusal> {
+        let text = |index: usize| Value::Text(index.to_string());
+        let facts = Facts::from([
+            (
+                "query_root".to_owned(),
+                vec![vec![self.scope.clone(), text(root)]],
+            ),
+            (
+                "frontier".to_owned(),
+                vec![vec![self.scope.clone(), text(node)]],
+            ),
+            (
+                "extends".to_owned(),
+                vec![vec![self.scope.clone(), text(node), text(parent)]],
+            ),
+        ]);
+        let result =
+            norn_datalog::evaluate(&self.program, &facts, ADMISSION, ExecBudget::default())
+                .map_err(|_refused| Refusal {
+                    dimension: "datalog evaluation",
+                    limit: 0,
+                })?;
+        let next = result
+            .tuples("next")
+            .first()
+            .and_then(|tuple| match tuple.as_slice() {
+                [_, Value::Text(index)] => index.parse().ok(),
+                _ => None,
+            });
+        Ok((!result.tuples("inheritance_cycle").is_empty(), next))
+    }
+}
+
 pub(crate) struct Classification<'a> {
     pub(crate) cyclic: BTreeSet<&'a ObjectTypeName>,
     #[cfg(test)]
@@ -169,6 +233,7 @@ pub(crate) fn classify<'a>(
                 .ok()
         }));
     }
+    let step = Step::new();
     let mut cyclic = BTreeSet::new();
     for (root, (name, _)) in catalog.iter().enumerate() {
         meter.work(height.saturating_mul(16))?;
@@ -176,23 +241,19 @@ pub(crate) fn classify<'a>(
         let mut current = root;
         while let Some(parent) = parents.get(current).copied().flatten() {
             meter.step(height)?;
-            let mut query = generated::RegisteredInheritanceStep::default();
-            query.query_root.push((0, root));
-            query.frontier.push((0, current));
-            query.extends.push((0, current, parent));
-            query.run();
-            if !query.inheritance_cycle.is_empty() {
+            let (cycle, next) = step.run(root, current, parent)?;
+            if cycle {
                 meter.work(lookup_work.saturating_mul(16))?;
                 cyclic.insert(*name);
                 break;
             }
-            let Some((_, next)) = query.next.first() else {
+            let Some(next) = next else {
                 break;
             };
-            if !seen.insert(*next) {
+            if !seen.insert(next) {
                 break;
             }
-            current = *next;
+            current = next;
         }
     }
     Ok(Classification {

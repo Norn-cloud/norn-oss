@@ -7,11 +7,6 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 
-# The root workspace's patches, so Norn crates build here exactly as there.
-[patch.crates-io]
-ascent = { path = "../../third_party/ascent/ascent" }
-ascent_macro = { path = "../../third_party/ascent/ascent_macro" }
-
 [package]
 name = "norn-cell-rivet"
 version = "0.1.0"

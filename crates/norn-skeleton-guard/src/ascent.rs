@@ -1,4 +1,7 @@
-//! Clock package exclusion for the checker and Datalog dependency trees.
+//! Ascent exclusion for the whole resolved workspace graph, plus clock package
+//! exclusion for the checker and Datalog dependency trees.
+
+use std::collections::BTreeSet;
 
 use cargo_metadata::Metadata;
 
@@ -16,15 +19,26 @@ pub(crate) fn check(metadata: &Metadata) -> Vec<Violation> {
         .filter(|root| !roots.iter().any(|package| package.name == *root))
         .map(|root| finding(&format!("missing {root} root")))
         .collect();
-    let mut pinned_ascent = false;
+    let resolved: BTreeSet<_> = resolve.nodes.iter().map(|node| &node.id).collect();
+    findings.extend(
+        metadata
+            .packages
+            .iter()
+            .filter(|package| resolved.contains(&package.id))
+            .filter(|package| package.name.as_str().starts_with("ascent"))
+            .map(|package| {
+                finding(&format!(
+                    "forbidden Ascent package {} v{} in the resolved dependency graph",
+                    package.name.as_str(),
+                    package.version
+                ))
+            }),
+    );
     walk_transitive_deps(
         metadata,
         resolve,
         |root| ROOTS.contains(&root),
-        |root, name, id, via| {
-            if name == "ascent" && metadata[id].version.to_string() == "0.8.1" {
-                pinned_ascent = true;
-            }
+        |root, name, _, via| {
             matches!(name, "web-time" | "web_time").then(|| {
                 finding(&format!(
                     "{root} reaches forbidden ambient clock package {name} via {}",
@@ -34,9 +48,6 @@ pub(crate) fn check(metadata: &Metadata) -> Vec<Violation> {
         },
         &mut findings,
     );
-    if !pinned_ascent {
-        findings.push(finding("missing ascent v0.8.1"));
-    }
     findings
 }
 
@@ -49,22 +60,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_clock_package_in_resolved_tree() -> Result<(), Box<dyn std::error::Error>> {
+    fn rejects_clock_and_any_ascent_package() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut metadata = crate::ci::cache::workspace_metadata(&root, None)?;
-        assert_eq!(check(&metadata), []);
-        for package in metadata
-            .packages
-            .iter_mut()
-            .filter(|pkg| pkg.name == "ascent")
-        {
-            package.name = serde_json::from_str("\"web_time\"")?;
+        let workspace = crate::ci::cache::workspace_metadata(&root, None)?;
+        assert_eq!(check(&workspace), []);
+        for (from, to) in [("regex-lite", "web_time"), ("sha2", "ascent_macro")] {
+            let mut metadata = workspace.clone();
+            for package in &mut metadata.packages {
+                if package.name.as_str() == from {
+                    package.name = serde_json::from_str(&format!("\"{to}\""))?;
+                }
+            }
+            let found = check(&metadata);
+            let want = format!("package {to} ");
+            assert!(found.iter().any(|v| v.message.contains(&want)), "{found:?}");
         }
-        assert!(
-            check(&metadata)
-                .iter()
-                .any(|v| v.message.contains("forbidden ambient clock"))
-        );
         Ok(())
     }
 }

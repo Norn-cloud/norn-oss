@@ -27,7 +27,6 @@ name = "jewelry_demo"
 test = true
 
 [dependencies]
-ascent = { workspace = true }
 norn-canonical = { path = "../norn-canonical" }
 # Ring-0 proof-certificate checker every solver certificate is admitted through.
 norn-cert = { path = "../norn-cert" }
@@ -46,8 +45,6 @@ sha2 = "0.10.9"
 
 [build-dependencies]
 norn-datalog = { path = "../norn-datalog" }
-# Maintained Rust token generation; already present transitively in the workspace.
-quote = "1.0"
 regex-lite = "0.1.9"
 serde_json = "1.0.150"
 
