@@ -606,7 +606,7 @@ fn dataset_point_reads_decide_the_fetched_row() {
     let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
     let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
     let reads = policy.reads_slot();
-    let host = DevHost::from_store(store, scope.clone(), |command| command.payload.clone())
+    let host = DevHost::from_store(store, scope, |command| command.payload.clone())
         .unwrap()
         .with_authorizer(policy);
     let (_dir, transport) = open_loading_transport();
