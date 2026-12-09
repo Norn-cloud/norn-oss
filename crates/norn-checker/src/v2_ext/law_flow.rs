@@ -17,13 +17,13 @@ use norn_ir::v2::label::LabelSet;
 
 /// One property an action writes on one binding: the label of the value it
 /// stores and, when a single program writes it, that program.
-pub(super) struct Written {
-    pub(super) label: LabelSet,
-    pub(super) program: Option<CoreProgram>,
+pub struct Written {
+    pub label: LabelSet,
+    pub program: Option<CoreProgram>,
 }
 
 /// Every `(binding, property)` an action writes.
-pub(super) type Writes = BTreeMap<(String, String), Written>;
+pub type Writes = BTreeMap<(String, String), Written>;
 
 /// A value of the action's pre-state or input.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -94,6 +94,7 @@ fn op_of(block: &Block, id: ValueId) -> Option<&Op> {
 fn linear(
     core: &CoreProgram,
     id: ValueId,
+    allow_params: bool,
     read: &dyn Fn(&ReadPath) -> Option<Linear>,
 ) -> Option<Linear> {
     match op_of(&core.body, id)? {
@@ -103,22 +104,24 @@ fn linear(
         Op::Const {
             value: Literal::Decimal(value),
         } => Dec::parse(value.as_str()).map(Linear::constant),
-        Op::Param { param } => Some(Linear::atom(Atom::Param(
+        Op::Param { param } if allow_params => Some(Linear::atom(Atom::Param(
             core.params.get(*param)?.name.clone(),
         ))),
+        Op::Param { .. } => None,
         Op::Read { path } => read(path),
-        Op::Declassify { value, .. } => linear(core, *value, read),
+        Op::Declassify { value, .. } => linear(core, *value, allow_params, read),
         Op::Un {
             fun: UnOp::Neg,
             arg,
-        } => Linear::default().plus(&linear(core, *arg, read)?, -1),
+        } => Linear::default().plus(&linear(core, *arg, allow_params, read)?, -1),
         Op::Bin {
             fun: fun @ (BinOp::Add | BinOp::Sub),
             lhs,
             rhs,
         } => {
             let sign = if *fun == BinOp::Add { 1 } else { -1 };
-            linear(core, *lhs, read)?.plus(&linear(core, *rhs, read)?, sign)
+            linear(core, *lhs, allow_params, read)?
+                .plus(&linear(core, *rhs, allow_params, read)?, sign)
         }
         Op::Const { .. }
         | Op::Exists { .. }
@@ -135,19 +138,72 @@ fn linear(
     }
 }
 
+/// Whether every `Op` anywhere in `block` (including unreferenced `lets` and
+/// nested blocks) reads only direct properties of `trigger` written in `writes`,
+/// with no parameters, settings, or existence probes.
+fn all_ops_written(block: &Block, trigger: &str, binding: &str, writes: &Writes) -> bool {
+    for let_binding in &block.lets {
+        match &let_binding.op {
+            Op::Param { .. } | Op::Exists { .. } | Op::ReadSetting { .. } => return false,
+            Op::Read { path } => {
+                let key = (binding.to_owned(), path.property.as_str().to_owned());
+                if path.alias != trigger || !path.hops.is_empty() || !writes.contains_key(&key) {
+                    return false;
+                }
+            }
+            Op::If { then_, else_, .. } => {
+                if !all_ops_written(then_, trigger, binding, writes)
+                    || !all_ops_written(else_, trigger, binding, writes)
+                {
+                    return false;
+                }
+            }
+            Op::Match { arms, default, .. } => {
+                if !arms
+                    .iter()
+                    .all(|arm| all_ops_written(&arm.body, trigger, binding, writes))
+                    || !default
+                        .as_ref()
+                        .is_none_or(|body| all_ops_written(body, trigger, binding, writes))
+                {
+                    return false;
+                }
+            }
+            Op::Fold { body, .. } => {
+                if !all_ops_written(body, trigger, binding, writes) {
+                    return false;
+                }
+            }
+            Op::Const { .. }
+            | Op::Un { .. }
+            | Op::Bin { .. }
+            | Op::Div { .. }
+            | Op::DateAddMonths { .. }
+            | Op::Unwrap { .. }
+            | Op::Field { .. }
+            | Op::Declassify { .. } => {}
+        }
+    }
+    true
+}
+
 /// Whether `law`, evaluated on the row `binding` names, holds on every
 /// post-state of an action writing `writes`: its result is a conjunction of
 /// `==`, `<=` or `>=` comparisons whose sides are equal linear forms once
 /// each read of the row is replaced by the program that writes it. A write
 /// that traps never commits, so only the law itself must be total.
-pub(super) fn holds(law: &CoreProgram, trigger: &str, binding: &str, writes: &Writes) -> bool {
+#[must_use]
+pub fn holds(law: &CoreProgram, trigger: &str, binding: &str, writes: &Writes) -> bool {
+    if !law.params.is_empty() || !all_ops_written(&law.body, trigger, binding, writes) {
+        return false;
+    }
     let read = |path: &ReadPath| {
         if path.alias != trigger || !path.hops.is_empty() {
             return None;
         }
         let key = (binding.to_owned(), path.property.as_str().to_owned());
         let program = writes.get(&key)?.program.as_ref()?;
-        linear(program, program.body.result, &|inner: &ReadPath| {
+        linear(program, program.body.result, true, &|inner: &ReadPath| {
             Some(Linear::atom(Atom::Read(inner.clone())))
         })
     };
@@ -168,8 +224,8 @@ fn always(core: &CoreProgram, id: ValueId, read: &dyn Fn(&ReadPath) -> Option<Li
             fun: BinOp::Eq | BinOp::Le | BinOp::Ge,
             lhs,
             rhs,
-        }) => linear(core, *lhs, read)
-            .zip(linear(core, *rhs, read))
+        }) => linear(core, *lhs, false, read)
+            .zip(linear(core, *rhs, false, read))
             .and_then(|(lhs, rhs)| lhs.plus(&rhs, -1))
             .is_some_and(|difference| difference.is_zero()),
         _ => false,

@@ -66,11 +66,16 @@ fn admission_requires_matching_declarations_and_schema() -> TestResult {
 #[test]
 fn bindings_are_scoped_to_the_decision_and_principal_schema() -> TestResult {
     let decision = admit(ID, REVIEWER, REVIEWER)?;
-    let (_, foreign_event) = typed(&admit("document.other.decide", REVIEWER, REVIEWER)?)?;
-    assert!(matches!(decision.bind_principal(foreign_event, Value::object([("isReviewer", Value::Bool(true))])), Err(DecisionError::InputBinding { .. })));
-    let updated = admit(ID, Some("isOwner"), Some("isOwner"))?;
-    let (slice, event) = typed(&decision)?;
-    let event = updated.bind_principal(event, Value::object([("isOwner", Value::Bool(true))]))?;
-    assert!(matches!(evaluate(&decision, &slice, &event, EvaluationBudget::default()), Err(DecisionError::InputBinding { .. })));
+    for (case, other_id, field) in [("foreign_rule", "document.other.decide", "isReviewer"), ("updated_schema", ID, "isOwner")] {
+        let other = admit(other_id, Some(field), Some(field))?;
+        if case == "foreign_rule" {
+            let (_, foreign_event) = typed(&other)?;
+            assert!(matches!(decision.bind_principal(foreign_event, Value::object([("isReviewer", Value::Bool(true))])), Err(DecisionError::InputBinding { .. })));
+        } else {
+            let (slice, event) = typed(&decision)?;
+            let event = other.bind_principal(event, Value::object([(field, Value::Bool(true))]))?;
+            assert!(matches!(evaluate(&decision, &slice, &event, EvaluationBudget::default()), Err(DecisionError::InputBinding { .. })));
+        }
+    }
     Ok(())
 }

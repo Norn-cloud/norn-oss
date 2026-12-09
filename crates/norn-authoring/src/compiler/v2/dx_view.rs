@@ -202,6 +202,15 @@ fn column(
     let rule_id = format!("{view_id}.select.{name}");
     let (payload, core, _) = row_program(scope, registry, &rule_id, from, value)?;
     let ty = payload.output.clone();
+    if !orderable(&ty) {
+        return Err(refused(
+            value,
+            format!(
+                "view column {name:?} must return a scalar view type \
+                 (bool, int, decimal, quantity, currency, text, enum)"
+            ),
+        ));
+    }
     let value = if let Some(path) = field(&core) {
         ViewValue::Field { path }
     } else {
@@ -356,7 +365,7 @@ fn widened(decimal: &DecimalTy) -> DecimalTy {
     }
 }
 
-/// Whether values of `ty` compare totally, so they group and sort.
+/// Whether values of `ty` compare totally and are supported by `Norn.view`.
 fn orderable(ty: &CoreType) -> bool {
     match ty {
         CoreType::Bool
@@ -365,12 +374,14 @@ fn orderable(ty: &CoreType) -> bool {
         | CoreType::Quantity(_)
         | CoreType::Currency
         | CoreType::Text { .. }
-        | CoreType::Enum { .. }
-        | CoreType::Date
-        | CoreType::Instant
-        | CoreType::Duration => true,
+        | CoreType::Enum { .. } => true,
         CoreType::Option { inner } => orderable(inner),
-        CoreType::List { .. } | CoreType::Record { .. } | CoreType::JsonExt => false,
+        CoreType::Date
+        | CoreType::Instant
+        | CoreType::Duration
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => false,
     }
 }
 

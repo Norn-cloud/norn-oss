@@ -318,6 +318,33 @@ impl ArrowSnapshotBus {
             .map_err(|_poisoned| BusError::Poisoned)?
             .stats)
     }
+
+    /// Count rows of `alias` whose row label flows to `clearance` (for views
+    /// that read no columns, such as `Agg.count()`-only views).
+    pub(crate) fn table_row_count(
+        &self,
+        alias: &str,
+        clearance: &LabelSet,
+    ) -> Result<(u64, usize, LabelSet), BusError> {
+        let state = self.state.lock().map_err(|_poisoned| BusError::Poisoned)?;
+        let version = state.stats.version.ok_or(BusError::NotPublished)?;
+        let table = state
+            .tables
+            .get(alias)
+            .ok_or_else(|| BusError::UnknownTable(alias.to_owned()))?;
+        if table.row_labels.is_empty() {
+            return Ok((version, table.batch.num_rows(), LabelSet::default()));
+        }
+        let mut count = 0_usize;
+        let mut label = LabelSet::default();
+        for row_label in &table.row_labels {
+            if label_flows_to(row_label, clearance) {
+                count = count.saturating_add(1);
+                label = label_join(&label, row_label);
+            }
+        }
+        Ok((version, count, label))
+    }
 }
 
 /// The least upper bound of two labels.

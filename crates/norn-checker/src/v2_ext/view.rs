@@ -16,7 +16,8 @@ use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::core::{ReadPath, ReadSource};
 use norn_ir::v2::label::LabelSet;
 use norn_ir::v2::proof::DiagnosticWitness as FlowWitness;
-use norn_ir::v2::view::ViewIrV2;
+use norn_ir::v2::ty::CoreType;
+use norn_ir::v2::view::{ViewIrV2, ViewValue};
 use serde_json::Value;
 
 use super::{BUDGET, Grants, SLOT, Site, World, approved, codes, describe, granted};
@@ -26,10 +27,35 @@ use crate::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
 /// The alias a static view path is resolved through.
 const ROW: &str = "row";
 
+fn supported_column_ty(ty: &CoreType) -> bool {
+    match ty {
+        CoreType::Bool
+        | CoreType::Int(_)
+        | CoreType::Decimal(_)
+        | CoreType::Quantity(_)
+        | CoreType::Currency
+        | CoreType::Text { .. }
+        | CoreType::Enum { .. } => true,
+        CoreType::Option { inner } => supported_column_ty(inner),
+        CoreType::Date
+        | CoreType::Instant
+        | CoreType::Duration
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => false,
+    }
+}
+
 impl World {
     /// Admit every program of the view at `views/<index>` and check that
     /// nothing it reads carries a marking its access policy does not reveal.
-    pub(super) fn view(&self, site: &mut Site<'_>, index: usize, raw: &Value) {
+    pub(super) fn view(
+        &self,
+        site: &mut Site<'_>,
+        index: usize,
+        raw: &Value,
+        owner: Option<&str>,
+    ) {
         let pointer = format!("{SLOT}/views/{index}");
         let view: ViewIrV2 = match serde_json::from_value(raw.clone()) {
             Ok(view) => view,
@@ -42,18 +68,104 @@ impl World {
                 return;
             }
         };
+        if let Some(owner) = owner
+            && owner != view.from.0
+        {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{pointer}/from"),
+                format!(
+                    "{}: view declared on {} cannot read {}",
+                    view.view_id, owner, view.from.0
+                ),
+            );
+            return;
+        }
+        if view.default_limit == 0 || view.default_limit > view.max_limit {
+            site.push(
+                codes::CORE_ADMIT,
+                &pointer,
+                format!(
+                    "{}: view limits must satisfy 1 <= defaultLimit ({}) <= maxLimit ({})",
+                    view.view_id, view.default_limit, view.max_limit
+                ),
+            );
+        }
+        for (col_index, column) in view.select.iter().enumerate() {
+            if !supported_column_ty(&column.ty) {
+                site.push(
+                    codes::CORE_ADMIT,
+                    &format!("{pointer}/select/{col_index}"),
+                    format!(
+                        "{}: column {} has unsupported view type",
+                        view.view_id, column.name
+                    ),
+                );
+            }
+            if let ViewValue::Computed { rule } = &column.value
+                && rule.output != column.ty
+            {
+                site.push(
+                    codes::CORE_ADMIT,
+                    &format!("{pointer}/select/{col_index}"),
+                    format!(
+                        "{}: computed column {} output type does not match column type",
+                        view.view_id, column.name
+                    ),
+                );
+            }
+        }
+        if let Some(filter) = &view.filter
+            && filter.output != CoreType::Bool
+        {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{pointer}/filter"),
+                format!("{}: view filter must return bool", view.view_id),
+            );
+        }
         let none = Grants::new();
         let access = view.access.as_deref();
         let grants = access.and_then(|id| self.policies.get(id)).unwrap_or(&none);
         let revealed = self.revealed(grants);
         let policy = access.unwrap_or("no access policy");
+        let row_label = self
+            .row(&view.from.0)
+            .unwrap_or_else(|_| self.every.clone());
+        if !self.catalog.flows_to(&row_label, &revealed) {
+            site.push(
+                codes::IFC_FLOW,
+                &pointer,
+                format!(
+                    "{}: rows of marked {} flow into the view, which {policy} reveals to no role",
+                    view.view_id, view.from.0
+                ),
+            );
+        }
         for (member, rule) in view.rules() {
             let at = format!("{pointer}{member}");
             let raw_rule = raw.pointer(&member).cloned().unwrap_or(Value::Null);
+            let mut foreign_slice = false;
+            for entry in &rule.slice {
+                if entry.object_type != view.from {
+                    foreign_slice = true;
+                    site.push(
+                        codes::CORE_ADMIT,
+                        &at,
+                        format!(
+                            "{}: rule slice alias {} targets {}, not {}",
+                            view.view_id, entry.name, entry.object_type.0, view.from.0
+                        ),
+                    );
+                }
+            }
+            if foreign_slice {
+                continue;
+            }
             let aliases: BTreeMap<String, String> = rule
                 .slice
                 .iter()
-                .map(|entry| (entry.name.clone(), entry.object_type.0.clone()))
+                .map(|entry| (entry.name.clone(), view.from.0.clone()))
                 .collect();
             let env = norn_core::CoreEnv {
                 aliases: aliases

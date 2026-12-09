@@ -244,7 +244,18 @@ where
         log: &log,
         today,
     };
-    let governing = produced.governing_paths(written.iter().copied())?;
+    let mut action_writes = norn_checker::v2_ext::law_flow::Writes::new();
+    for (write, rule) in decl.writes.iter().zip(&writes) {
+        let key = (write.binding.clone(), write.property.as_str().to_owned());
+        action_writes
+            .entry(key)
+            .and_modify(|slot| slot.program = None)
+            .or_insert_with(|| norn_checker::v2_ext::law_flow::Written {
+                label: norn_ir::v2::label::LabelSet::default(),
+                program: Some(rule.facts.admitted().program().clone()),
+            });
+    }
+    let governing = produced.governing_paths(written.iter().copied(), &action_writes)?;
     let mut snapshot = Snapshot::default();
     let rules = writes
         .iter()

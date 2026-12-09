@@ -584,7 +584,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
       return { ok: false, refusal: error instanceof NornRequestError ? error.refusal : clientRefusal("transport.unreachable", reason(error), "internal") }
     }
     const listed = isRecord(raw) && raw["viewId"] === read.viewId ? raw["rows"] : null
-    if (!Array.isArray(listed)) return { ok: false, refusal: clientRefusal("transport.malformed_view", `the rows of ${read.viewId} did not decode`, "internal", false) }
+    if (!Array.isArray(listed) || listed.length > read.limit) return { ok: false, refusal: clientRefusal("transport.malformed_view", `the rows of ${read.viewId} did not decode`, "internal", false) }
     const rows: Array<Row> = []
     for (const [index, item] of listed.entries()) {
       const decoded = read.decode(item)

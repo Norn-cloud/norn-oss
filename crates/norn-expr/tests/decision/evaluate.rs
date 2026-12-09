@@ -392,9 +392,14 @@ fn check_jewelry_and_temporal_tzdb() -> Built<()> {
 
 #[test]
 fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
-    check_core_and_sub_decisions()?;
-    check_sub_decision_contracts_and_defaults()?;
-    check_ordered_folds_and_fifo()?;
-    check_average_rounding_and_rates()?;
-    check_jewelry_and_temporal_tzdb()
+    for section in [
+        check_core_and_sub_decisions as fn() -> Built<()>,
+        check_sub_decision_contracts_and_defaults,
+        check_ordered_folds_and_fifo,
+        check_average_rounding_and_rates,
+        check_jewelry_and_temporal_tzdb,
+    ] {
+        section()?;
+    }
+    Ok(())
 }

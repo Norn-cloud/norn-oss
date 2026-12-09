@@ -335,13 +335,13 @@ pub(crate) fn uniform_sources_gate<E: SqlEngine>(
 
 /// For each listed row: whether it is held back, and (for a visible one)
 /// its effective markings; with the cell's marking catalog.
-type HeldAndMarked = (
+pub(crate) type HeldAndMarked = (
     Vec<bool>,
     privacy::MarkingCatalog,
     Vec<Option<std::collections::BTreeMap<String, Vec<String>>>>,
 );
 
-fn held_and_marked<E: SqlEngine>(
+pub(crate) fn held_and_marked<E: SqlEngine>(
     host: &DevHost<E>,
     reader: &StoreReader<'_, E>,
     rows: &[(bool, ObjectRecord)],
@@ -620,9 +620,9 @@ pub(crate) fn locked<E: SqlEngine, T>(
     Ok(value)
 }
 
-type RowWithSources = (ObjectRecord, Vec<norn_cell::flow_run::RunQuestionSource>);
+pub(crate) type RowWithSources = (ObjectRecord, Vec<norn_cell::flow_run::RunQuestionSource>);
 
-fn rows_with_sources<E: SqlEngine>(
+pub(crate) fn rows_with_sources<E: SqlEngine>(
     reader: &StoreReader<'_, E>,
     rows: Result<Vec<ObjectRecord>, norn_cell::CellError>,
 ) -> Result<Vec<RowWithSources>, Refusal> {
@@ -633,7 +633,7 @@ fn rows_with_sources<E: SqlEngine>(
     Ok(rows.into_iter().zip(sources).collect())
 }
 
-fn grid_visibility<E: SqlEngine>(
+pub(crate) fn grid_visibility<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
     actor: &str,

@@ -569,6 +569,17 @@ impl LintPinCheck {
     }
 }
 
+fn crate_deleted(root: &Path, path: &str) -> bool {
+    let mut parts = Path::new(path).components();
+    let Some(std::path::Component::Normal(first)) = parts.next() else {
+        return false;
+    };
+    let Some(std::path::Component::Normal(crate_dir)) = parts.next() else {
+        return false;
+    };
+    first == "crates" && !root.join("crates").join(crate_dir).join("Cargo.toml").exists()
+}
+
 fn check_inner_levels(
     root: Option<&Path>,
     pinned: &serde_json::Map<String, serde_json::Value>,
@@ -578,7 +589,7 @@ fn check_inner_levels(
     let empty = serde_json::Map::new();
     for (path, lints) in pinned {
         if let Some(root) = root
-            && !root.join(path).exists()
+            && crate_deleted(root, path)
         {
             continue;
         }

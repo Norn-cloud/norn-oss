@@ -96,6 +96,22 @@ pub fn view_table(
     columns: &[(String, CoreType, LabelSet)],
     rows: &[RuntimeObject],
 ) -> Result<SnapshotTable, ViewError> {
+    view_table_labelled(alias, Vec::new(), columns, rows)
+}
+
+/// Pack persisted [`RuntimeObject`] rows with per-row dynamic labels into a
+/// [`SnapshotTable`] for `alias`.
+///
+/// # Errors
+///
+/// [`ViewError::Column`] when a stored value does not fit its column's
+/// declared type or decimal scale.
+pub fn view_table_labelled(
+    alias: &str,
+    row_labels: Vec<LabelSet>,
+    columns: &[(String, CoreType, LabelSet)],
+    rows: &[RuntimeObject],
+) -> Result<SnapshotTable, ViewError> {
     fn present<'v>(row: &'v RuntimeObject, property: &str) -> Option<&'v RuntimeValue> {
         row.get(property)
             .filter(|value| **value != RuntimeValue::Null)
@@ -166,7 +182,14 @@ pub fn view_table(
         };
         out.push(SnapshotColumn::new(property, label.clone(), values));
     }
-    Ok(SnapshotTable::new(alias, Vec::new(), out))
+    if out.is_empty() {
+        out.push(SnapshotColumn::new(
+            "__norn_row",
+            LabelSet::default(),
+            ColumnValues::Bool(vec![Some(true); rows.len()]),
+        ));
+    }
+    Ok(SnapshotTable::new(alias, row_labels, out))
 }
 
 /// Why a view was refused.
@@ -270,46 +293,73 @@ impl ArrowSnapshotBus {
             properties.extend(program.paths.iter().map(|path| path.property.clone()));
         }
         let table = view.from.0.as_str();
-        let footprint = Footprint {
-            reads: properties
-                .iter()
-                .map(|property| ReadPath {
-                    alias: table.to_owned(),
-                    hops: Vec::new(),
-                    property: property.clone(),
-                })
-                .collect(),
-            exists: BTreeSet::new(),
-        };
-        let slice = self.read(clearance, &footprint)?;
-        if let Some(path) = slice.withheld_columns.first() {
-            return Err(ViewError::Withheld(path.property.clone()));
-        }
-        let batch = slice.table(table).ok_or(ViewError::NoColumns)?;
-        let mut kept = Vec::new();
-        for index in 0..batch.num_rows() {
-            let mut row = Row::new();
-            for property in &properties {
-                let array = batch
-                    .column_by_name(property.as_str())
-                    .ok_or_else(|| ViewError::Withheld(property.clone()))?;
-                row.insert(property.clone(), cell(property.as_str(), array, index)?);
-            }
+        let (version, label, kept) = if properties.is_empty() {
+            let (version, row_count, label) = self.table_row_count(table, clearance)?;
             let keep = match &filter {
-                Some(filter) => run(filter, &row)? == Value::Bool(true),
+                Some(filter) => {
+                    if let Value::Bool(flag) = run(filter, &Row::new())? {
+                        flag
+                    } else {
+                        return Err(mismatch("filter", "a boolean"));
+                    }
+                }
                 None => true,
             };
-            if keep {
-                kept.push(row);
+            let kept = if keep {
+                vec![Row::new(); row_count]
+            } else {
+                Vec::new()
+            };
+            (version, label, kept)
+        } else {
+            let footprint = Footprint {
+                reads: properties
+                    .iter()
+                    .map(|property| ReadPath {
+                        alias: table.to_owned(),
+                        hops: Vec::new(),
+                        property: property.clone(),
+                    })
+                    .collect(),
+                exists: BTreeSet::new(),
+            };
+            let slice = self.read(clearance, &footprint)?;
+            if let Some(path) = slice.withheld_columns.first() {
+                return Err(ViewError::Withheld(path.property.clone()));
             }
-        }
+            let batch = slice.table(table).ok_or(ViewError::NoColumns)?;
+            let mut kept = Vec::new();
+            for index in 0..batch.num_rows() {
+                let mut row = Row::new();
+                for property in &properties {
+                    let array = batch
+                        .column_by_name(property.as_str())
+                        .ok_or_else(|| ViewError::Withheld(property.clone()))?;
+                    row.insert(property.clone(), cell(property.as_str(), array, index)?);
+                }
+                let keep = match &filter {
+                    Some(filter) => {
+                        if let Value::Bool(flag) = run(filter, &row)? {
+                            flag
+                        } else {
+                            return Err(mismatch("filter", "a boolean"));
+                        }
+                    }
+                    None => true,
+                };
+                if keep {
+                    kept.push(row);
+                }
+            }
+            (slice.version, slice.label.clone(), kept)
+        };
         let mut rows = grouped(view, &computed, &kept)?;
         order(view, &mut rows);
         rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         Ok(ViewRows {
-            version: slice.version,
+            version,
             batch: arrow(view, &rows)?,
-            label: slice.label.clone(),
+            label,
         })
     }
 }
@@ -479,7 +529,14 @@ fn output(
                 aggregate(*fun, members.len(), cells, &column.name)?
             }
         };
-        out.push(conform(&column.name, &column.ty, raw)?);
+        let allow_zero_int = matches!(
+            column.value,
+            ViewValue::Aggregate {
+                fun: AggFn::Sum,
+                ..
+            }
+        );
+        out.push(conform(&column.name, &column.ty, raw, allow_zero_int)?);
     }
     Ok(out)
 }
@@ -541,21 +598,28 @@ fn aggregate<'a>(
 
 /// `cell` as a value of `ty`: a decimal rescaled exactly to the column's
 /// scale, and every number inside the declared range.
-fn conform(column: &str, ty: &CoreType, cell: Cell) -> Result<Cell, ViewError> {
+fn conform(
+    column: &str,
+    ty: &CoreType,
+    cell: Cell,
+    allow_zero_int: bool,
+) -> Result<Cell, ViewError> {
     let refuse =
         |cell: &Cell| mismatch(column, &format!("{cell:?} does not fit its declared type"));
     if let CoreType::Option { inner } = ty {
         return if cell == Cell::Null {
             Ok(cell)
         } else {
-            conform(column, inner, cell)
+            conform(column, inner, cell, allow_zero_int)
         };
     }
     if let Some(decimal) = decimal_of(ty) {
         let (mantissa, scale) = match &cell {
             Cell::Dec(mantissa, scale) => (*mantissa, *scale),
-            Cell::Int(number) => (i128::from(*number), 0),
-            Cell::Null | Cell::Bool(_) | Cell::Text(_) => return Err(refuse(&cell)),
+            Cell::Int(0) if allow_zero_int => (0, 0),
+            Cell::Int(_) | Cell::Null | Cell::Bool(_) | Cell::Text(_) => {
+                return Err(refuse(&cell));
+            }
         };
         let bound = |literal: &norn_ir::DecimalLiteral| {
             Dec::parse(literal.as_str())

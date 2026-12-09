@@ -19,7 +19,7 @@
 //! and a law that is a linear identity over the action's writes reads
 //! nothing (`law_flow`).
 
-mod law_flow;
+pub mod law_flow;
 mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -133,7 +133,7 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
             world.action(&mut site, payload, action);
         }
         for (index, view) in array(at(ext, "/views")).iter().enumerate() {
-            world.view(&mut site, index, view);
+            world.view(&mut site, index, view, at(ext, "/object/name").as_str());
         }
         for (pointer, rule) in laws(ext) {
             let Some((payload, facts)) = site.admit(&pointer, &rule, &env_of(&rule)) else {
