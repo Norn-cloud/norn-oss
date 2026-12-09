@@ -1,8 +1,7 @@
-//! The v2 commit pipeline stays on the live path: `check_v2_commit` and
-//! `commit_v2` each need a production caller outside `#[cfg(test)]` in a
-//! runtime commit crate, so neither can regress to test-only shelfware.
-//! The `compiler::v2` requirement on `norn-cli` is wired but off until the
-//! CLI compiles through it.
+//! The v2 commit and authoring pipelines stay on the live path:
+//! `check_v2_commit` and `commit_v2` each need a production caller outside
+//! `#[cfg(test)]` in a runtime commit crate, and `norn-cli` must reference
+//! the v2 authoring compiler, so none can regress to test-only shelfware.
 
 use std::collections::BTreeSet;
 
@@ -18,8 +17,17 @@ const CALLERS: [&str; 3] = ["norn-api", "norn-kernel", "norn-cell"];
 const ENTRY_POINTS: [&str; 2] = ["check_v2_commit", "commit_v2"];
 const CLI: &str = "norn-cli";
 const CLI_COMPILER: &str = "compiler::v2";
-/// Require a production `compiler::v2` reference in `norn-cli`.
-const CLI_COMPILER_V2: bool = false;
+/// Require a production v2 compiler reference in `norn-cli`.
+const CLI_COMPILER_V2: bool = true;
+
+fn is_v2_compiler_path(segments: &[String]) -> bool {
+    segments.windows(2).any(|pair| {
+        matches!(
+            pair,
+            [module, child] if (module == "compiler" || module == "norn_authoring") && child == "v2"
+        )
+    })
+}
 
 pub(crate) fn scans(krate: &str) -> bool {
     CALLERS.contains(&krate) || krate == CLI
@@ -37,10 +45,7 @@ impl Calls {
         {
             self.found.insert(last.clone());
         }
-        if segments
-            .windows(2)
-            .any(|pair| matches!(pair, [module, child] if module == "compiler" && child == "v2"))
-        {
+        if is_v2_compiler_path(segments) {
             self.found.insert(CLI_COMPILER.to_owned());
         }
     }
@@ -53,7 +58,7 @@ impl<'ast> Visit<'ast> for Calls {
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
         imports(&item.tree, &mut Vec::new(), &mut |path, _| {
-            if path.windows(2).any(|pair| pair == ["compiler", "v2"]) {
+            if is_v2_compiler_path(path) {
                 self.found.insert(CLI_COMPILER.to_owned());
             }
         });

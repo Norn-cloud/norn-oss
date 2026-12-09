@@ -71,7 +71,7 @@ export const reconcileCount = Norn.action(treasury, {
     return {
       refuse: [
         Norn.refuseIf(E.ne(ctx.shift.status, "counting"), ShiftNotCounting),
-        Norn.refuseIf(E.eq(band, "major"), VarianceOutOfBand, { band: released }),
+        Norn.refuseIf(E.eq(released, "major"), VarianceOutOfBand, { band: released }),
       ],
       write: {
         count: { counted: ctx.input.counted, variance, band: released },
