@@ -1,10 +1,4 @@
-use super::{
-    WIDGET_ID, action_artifact, approve_machine, customer_entity, findings_with_support,
-    machine_widget, order_entity, patches, ui_sdk_laws::handled,
-};
-use crate::{JsonAt, TestMust};
-use norn_checker::Diagnostic;
-use serde_json::{Value, json};
+use super::*;
 
 const SECTION: &str = r#"{"kind":"section","section":{"sectionId":"well","kind":"section","label":{"en":"Well"},"fields":[],"order":2}}"#;
 const REFUSED: &str = r#"/payload/ux/pages/0/machine/transitions/3/target = "browsing""#;
@@ -13,24 +7,18 @@ const REFUSED: &str = r#"/payload/ux/pages/0/machine/transitions/3/target = "bro
 fn page(edits: &str) -> Vec<Diagnostic> { coded(edits, &[]) }
 #[rustfmt::skip]
 fn coded(edits: &str, codes: &[&str]) -> Vec<Diagnostic> { let mut doc = machine_widget(approve_machine()); patches(&mut doc, edits); supported(doc, order_entity(), codes) }
-
 #[rustfmt::skip]
 fn supported(widget: Value, order: Value, codes: &[&str]) -> Vec<Diagnostic> {
-    let mut action = action_artifact();
-    if !codes.is_empty() { action.at_mut("payload").set("uiEffects", json!({"effectsVersion": "0.1", "errorCodes": codes})); }
+    let mut action = action_artifact(); if !codes.is_empty() { action.at_mut("payload").set("uiEffects", json!({"effectsVersion": "0.1", "errorCodes": codes})); }
     findings_with_support(widget, vec![order, customer_entity(), action], &[]).into_iter().filter(|f| f.artifact_id.as_deref() == Some(WIDGET_ID)).collect()
 }
-
 #[rustfmt::skip]
 fn wide(count: usize) -> Vec<Diagnostic> {
-    let (mut order, mut doc) = (order_entity(), machine_widget(approve_machine()));
-    let ids: Vec<String> = (0..count).map(|i| format!("wide_{i:04}")).collect();
+    let (mut order, mut doc) = (order_entity(), machine_widget(approve_machine())); let ids: Vec<String> = (0..count).map(|i| format!("wide_{i:04}")).collect();
     order.at_mut("payload").at_mut("objectType").at_mut("properties").as_array_mut().req("properties").extend(ids.iter().map(|id| json!({"id": id, "type": {"kind": "text"}})));
     doc.pointer_mut("/payload/ux/pages/0/root/children/0/component/fields").and_then(Value::as_array_mut).req("fields").extend(ids.iter().map(|id| json!({"bindingId": "orders", "propertyId": id})));
     doc.pointer_mut("/payload/ux/fields").and_then(Value::as_array_mut).req("fields").extend(ids.iter().enumerate().map(|(i, id)| json!({"control": "text", "fieldId": format!("wide-{i:04}"), "label": {"en": format!("Wide {i}")}, "target": {"kind": "property", "property": {"bindingId": "orders", "propertyId": id}}})));
-    let found = supported(doc, order, &[]);
-    assert!(found.is_empty(), "{found:#?}");
-    found
+    let found = supported(doc, order, &[]); assert!(found.is_empty(), "{found:#?}"); found
 }
 
 #[test]
@@ -44,8 +32,8 @@ fn each_ui_law_refuses_its_witness_and_admits_the_clean_page() {
     let elsewhere = |page_index: usize| format!(r#"{REFUSED} ; /payload/ux/actionPlacements/- = {{"placementId":"approve-banner","bindingId":"approve","label":{{"en":"Approve"}},"location":"toolbar","order":2,"selectionInputMapping":{{}},"confirmation":{{"severity":"safe","strength":"none"}},"handlers":[{{"kind":"error_banner","codes":["denied"]}}]}} ; /payload/ux/pages/{page_index}/root/children/- = {{"nodeId":"approve-banner-node","component":{{"kind":"action","placementId":"approve-banner"}},"children":[]}}"#);
     let banner = |codes: &str| format!(r#"{REFUSED} ; /payload/ux/forms/0/submit/handlers = [{{"kind":"error_banner","codes":{codes}}}]"#);
     for (code, found, refused) in [
-        ("ui.ifc.unmasked_secret", handled(json!(["exact"]), json!([])), true),
-        ("ui.ifc.unmasked_secret", handled(json!(["exact"]), json!(["masked"])), false),
+        ("ui.ifc.unmasked_secret", ui_sdk_laws::handled(json!(["exact"]), json!([])), true),
+        ("ui.ifc.unmasked_secret", ui_sdk_laws::handled(json!(["exact"]), json!(["masked"])), false),
         ("ui.authz.raw_cell_fetch", awaits("callAction"), true),
         ("ui.authz.raw_cell_fetch", awaits("scenarioAction"), true),
         ("ui.authz.raw_cell_fetch", awaits("scenarioObjects"), true),
