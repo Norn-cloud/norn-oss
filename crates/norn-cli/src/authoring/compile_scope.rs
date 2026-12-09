@@ -176,14 +176,9 @@ mod tests {
             scope: crate::authoring::CompileScope {
                 org: scope.map(|(org, _)| org.to_owned()),
                 env: scope.map(|(_, env)| env.to_owned()),
-                forbid_unsafe_zen: false,
-                tool_root: None,
+                ..crate::authoring::CompileScope::default()
             },
-            out: None,
-            metadata: crate::authoring::PackMetadataArgs::default(),
-            modules: None,
-            allow_empty: false,
-            max_expansion_work: None,
+            ..CompileArgs::default()
         }
     }
 

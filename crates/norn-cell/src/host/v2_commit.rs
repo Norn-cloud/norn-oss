@@ -13,12 +13,9 @@ use std::collections::BTreeMap;
 
 use norn_ir::v2::claims::BindingMode;
 use norn_kernel::action_commit::v2_claims::ClaimFence;
-use norn_kernel::action_commit::v2_commit::V2Admitted;
-use norn_kernel::{CellCommit, CommitError, CommitReceipt, FactKey, FactVersion};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use norn_kernel::{CellCommit, CommitError, FactKey, FactVersion};
 
-use super::{CommitOptions, SqliteCell, version_of};
+use super::version_of;
 use crate::engine::SqlEngine;
 use crate::error::CellError;
 use crate::read::StoreReader;
@@ -60,34 +57,4 @@ pub(crate) fn hold_claim_fences<S: SqlEngine, E, C, I>(
         }
     }
     Ok(())
-}
-
-impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S>
-where
-    E: Serialize + 'static,
-    C: Serialize + DeserializeOwned,
-    I: Serialize + DeserializeOwned,
-{
-    /// Commit a turn [`norn_kernel::action_commit::v2_commit::check_v2_commit`]
-    /// admitted, holding every claim fence of `admitted` in the same
-    /// transaction as the commit's writes. A refused fence writes nothing; the
-    /// caller re-runs the v2 checks, whose idempotent replay answers a retry
-    /// that lost the race to its own earlier commit.
-    ///
-    /// # Errors
-    /// [`CommitError::Conflict`] for a fence the committed state no longer
-    /// holds, otherwise the ordinary commit refusals.
-    pub fn commit_v2(
-        &mut self,
-        commit: CellCommit<E, C, I>,
-        admitted: &V2Admitted,
-    ) -> Result<CommitReceipt, CommitError<CellError>> {
-        self.commit_admitted(
-            commit,
-            CommitOptions {
-                claim_fences: &admitted.fences,
-                ..Default::default()
-            },
-        )
-    }
 }

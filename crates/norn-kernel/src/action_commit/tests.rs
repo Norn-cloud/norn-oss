@@ -55,6 +55,7 @@ fn reference_proof_rejects_changed_outputs_and_keeps_added_guards_full() {
         reads: commit.reads.clone(),
         references: commit.reads.clone(),
         property_reads: vec![(reference.clone(), vec!["contact".to_owned()])],
+        lineage: None,
         writes: commit.writes.clone(),
         links: Vec::new(),
         link_reads: Vec::new(),
@@ -86,11 +87,8 @@ fn reference_proof_rejects_changed_outputs_and_keeps_added_guards_full() {
         key: commit.reads[0].key.clone(),
         expected: FactVersion(3),
     };
-    assert!(
-        proof()
-            .with_read_guards(&mut commit.clone(), &[mismatch])
-            .is_none()
-    );
+    let refused = proof().with_read_guards(&mut commit.clone(), &[mismatch]);
+    assert!(refused.is_none());
 }
 
 #[test]

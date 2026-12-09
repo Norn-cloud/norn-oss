@@ -25,11 +25,17 @@ declare const valueType: unique symbol
 export type TypeSpec<V> = { readonly kind: string; readonly spec?: unknown; readonly [valueType]?: V }
 /** An `E.*` expression whose value has TypeScript type `V`. */
 export type Expr<V> = { readonly op: string; readonly args: ReadonlyArray<unknown>; readonly [valueType]?: V }
-/** An expression or a literal of the same type. */
+/**
+ * An expression usable with native operators inside `decide`, invariant and law lambdas: numeric values
+ * act as `number`, booleans as `boolean`, enums and text as their string type. The native compiler lowers
+ * `+ - * === !== < <= > >= && || ! -` and `cond ? a : b` to the same core operations as `E.*`.
+ */
+export type Native<V> = Expr<V> & (V extends boolean ? boolean : V extends number | Decimal ? number : V extends string ? V : unknown)
+/** An expression or a literal of the same type; a native arithmetic result is a numeric operand. */
 export type Operand<V> =
   | Expr<V>
   | (V extends boolean ? boolean : never)
-  | (V extends number ? number : never)
+  | (V extends number | Decimal ? number : never)
   | (V extends string ? string : never)
 
 type ValueOf<S> = S extends TypeSpec<infer V> ? V : never
@@ -175,6 +181,9 @@ export const Norn = {
   object: Define.object,
   refusal: Define.refusal,
   action: Define.action,
+  setting: Define.setting,
+  ledger: Define.ledger,
+  access: Define.access,
   refuseIf: Define.refuseIf,
   match: Define.match,
 } as const

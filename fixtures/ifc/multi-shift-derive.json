@@ -619,11 +619,8 @@
         "scope": {},
         "version": "0.1.0"
       },
-      "note": "Shift N+1: the blind operator opens the next shift. carried_float is an independent copy of a count.secret field into a count.secret field; v1 counts it as able to refuse, so it taints the unmarked lifecycle transition (over-taint). v2 symbolic IFC (#331) proves the copy cannot refuse and admits the action.",
-      "v1Findings": [
-        "/payload/effectProgram/setFields/shift_number",
-        "/payload/effectProgram/transition"
-      ],
+      "note": "Shift N+1: the blind operator opens the next shift. carried_float is an independent copy of a count.secret field into a count.secret field; the checker proves the copy cannot refuse, so it no longer taints the unmarked lifecycle transition, and admits the action.",
+      "v1Findings": [],
       "v2Target": []
     },
     {
@@ -756,5 +753,5 @@
       ]
     }
   ],
-  "description": "Multi-shift derive-to-lifecycle IFC precision fixture. Every action derive can refuse at runtime, so v1 joins its slice reads into action.pc. v1Findings is what the checker reports today; v2Target is the acceptance target for per-expression symbolic IFC."
+  "description": "Multi-shift derive-to-lifecycle IFC precision fixture. A derive joins its slice reads into action.pc unless core admission proves it total over its declared types and its value fits every schema and property it is written to. v1Findings is what the checker reports today; v2Target is the acceptance target for per-expression symbolic IFC."
 }

@@ -96,6 +96,7 @@ guards! {
     SpecLinks, "spec-links";
     TomlFirst, "toml-first", WorkspaceFiles;
     RouteAuthz, "route-authz-coverage", FullScan;
+    V2RuntimeReachability, crate::v2_reachability::GUARD, FullScan;
     DatalogLaws, "datalog-laws";
     ActorLinkReadBoundary, crate::soundness_guards::ACTOR_LINK_READ_GUARD, WorkspaceFiles;
     NoPreconditionErrorCoercion, crate::soundness_guards::NO_PRECONDITION_COERCION_GUARD;
@@ -483,6 +484,7 @@ impl Workspace<'_> {
             Guard::AlchemyOnlyIac => workspace_files::alchemy(self.root, inputs.files),
             Guard::SpecLinks => workspace_files::spec_links(self.root),
             Guard::RouteAuthz => Ok(crate::route_authz::check(self.root, inputs.graph())),
+            Guard::V2RuntimeReachability => Ok(crate::v2_reachability::check(inputs.graph())),
             Guard::TomlFirst => workspace_files::toml_first(self.root, inputs.files),
             Guard::ProductionConstructedVariants => {
                 Ok(crate::constructed_variants::check(inputs.graph()))
@@ -601,6 +603,7 @@ impl Workspace<'_> {
                 | Guard::DisclosureBoundary
                 | Guard::SpecLinks
                 | Guard::RouteAuthz
+                | Guard::V2RuntimeReachability
                 | Guard::TomlFirst => self.check_cached(spec, inputs)?,
                 Guard::Ring0Boundary => {
                     let (out, skip) = self.check_ring0_boundary(inputs, &baseline()?)?;

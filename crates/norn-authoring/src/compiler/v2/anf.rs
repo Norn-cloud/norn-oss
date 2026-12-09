@@ -3,6 +3,8 @@
 //! `ctx.<binding>.<link>*.<property>` path becomes [`Op::Read`] with its
 //! [`ReadPath`], `Norn.match` becomes [`Op::Match`] over a [`MatchTable`], and
 //! division, month shifts and declassification keep their stated modes.
+//! Native operators (`+ - * === !== < <= > >= && || ! -` and `c ? a : b`)
+//! lower to the same operations as their `E.*` spellings.
 //!
 //! Bare string literals are enum constants (`E.text` spells text), so a
 //! lifecycle state or a band label compares and stores as its enum.
@@ -133,6 +135,18 @@ impl<'a> Core<'a> {
             let value = self.scope.boolean(node)?;
             return self.bind(CoreType::Bool, constant(Literal::Bool(value)), node);
         }
+        if node.kind() == Kind::BinaryExpression {
+            return self.native_binary(node, next);
+        }
+        if node.kind() == Kind::PrefixUnaryExpression {
+            return self.native_unary(node, next);
+        }
+        if node.kind() == Kind::ConditionalExpression {
+            let ternary = node.as_conditional_expression();
+            let (cond, then, otherwise) =
+                (ternary.condition, ternary.when_true, ternary.when_false);
+            return self.conditional(cond, then, otherwise, node, next);
+        }
         match self.scope.builder_call(node) {
             Some((Namespace::Expr, name, call)) => self.expr(name, call, next),
             Some((Namespace::Norn, "declassify", call)) => self.declassify(call, next),
@@ -146,7 +160,7 @@ impl<'a> Core<'a> {
             }
             None => Err(CompileError::new(
                 "NORN-V2-LAMBDA",
-                "a pure lambda computes with E.*, Norn.match, Norn.declassify, exact literals, local consts and ctx paths; this construct does not lower",
+                "a pure lambda computes with native operators, E.*, Norn.match, Norn.declassify, exact literals, local consts and ctx paths; this construct does not lower",
                 node,
             )),
         }
@@ -337,20 +351,7 @@ impl<'a> Core<'a> {
             ("isSome", [value]) => self.unary(UnOp::IsSome, *value, call, depth),
             ("len", [value]) => self.unary(UnOp::Len, *value, call, depth),
             ("if", [cond, then, otherwise]) => {
-                let (cond, _) = self.lower(*cond, depth)?;
-                let (then, then_ty) = self.block(*then, depth)?;
-                let (otherwise, else_ty) = self.block(*otherwise, depth)?;
-                let ty =
-                    core_ty::join(&then_ty, &else_ty).ok_or_else(|| ill_typed(call, "E.if"))?;
-                self.bind(
-                    ty,
-                    Op::If {
-                        cond,
-                        then,
-                        otherwise,
-                    },
-                    call,
-                )
+                self.conditional(*cond, *then, *otherwise, call, depth)
             }
             ("div", [num, den, spec]) => self.divide(*num, *den, *spec, call, depth),
             ("dateAddMonths", [date, months, mode]) => {
@@ -370,6 +371,61 @@ impl<'a> Core<'a> {
                 call,
             )),
         }
+    }
+
+    /// `lhs <op> rhs` written with a native JavaScript operator.
+    fn native_binary(&mut self, node: P<Node>, depth: usize) -> Result<Lowered, CompileError> {
+        let binary = node.as_binary_expression();
+        let operator = binary.operator_token().kind();
+        let Some(&(_, fun)) = NATIVE_BINARY.iter().find(|(kind, _)| *kind == operator) else {
+            return Err(CompileError::new(
+                "NORN-V2-LAMBDA",
+                "native operators are + - * === !== < <= > >= && ||; divide with E.div and compare with === or !==",
+                node,
+            ));
+        };
+        self.binary(fun, binary.left(), binary.right(), node, depth)
+    }
+
+    /// `!value` or `-value` written with a native JavaScript operator.
+    fn native_unary(&mut self, node: P<Node>, depth: usize) -> Result<Lowered, CompileError> {
+        let prefix = node.as_prefix_unary_expression();
+        let fun = if prefix.operator == Kind::ExclamationToken {
+            UnOp::Not
+        } else if prefix.operator == Kind::MinusToken {
+            UnOp::Neg
+        } else {
+            return Err(CompileError::new(
+                "NORN-V2-LAMBDA",
+                "the native prefix operators are ! and -",
+                node,
+            ));
+        };
+        self.unary(fun, prefix.operand, node, depth)
+    }
+
+    /// `cond ? then : otherwise`, or `E.if(cond, then, otherwise)`.
+    fn conditional(
+        &mut self,
+        cond: P<Node>,
+        then: P<Node>,
+        otherwise: P<Node>,
+        at: P<Node>,
+        depth: usize,
+    ) -> Result<Lowered, CompileError> {
+        let (cond, _) = self.lower(cond, depth)?;
+        let (then, then_ty) = self.block(then, depth)?;
+        let (otherwise, else_ty) = self.block(otherwise, depth)?;
+        let ty = core_ty::join(&then_ty, &else_ty).ok_or_else(|| ill_typed(at, "a conditional"))?;
+        self.bind(
+            ty,
+            Op::If {
+                cond,
+                then,
+                otherwise,
+            },
+            at,
+        )
     }
 
     fn text_or_date(&mut self, name: &str, value: P<Node>) -> Result<Lowered, CompileError> {
@@ -669,6 +725,21 @@ pub(super) fn flatten(node: P<Node>) -> Option<(P<Node>, Vec<&'static str>)> {
     segments.reverse();
     Some((current, segments))
 }
+
+/// The native JavaScript binary operators a lambda may use, and their core operation.
+const NATIVE_BINARY: [(Kind, BinOp); 11] = [
+    (Kind::PlusToken, BinOp::Add),
+    (Kind::MinusToken, BinOp::Sub),
+    (Kind::AsteriskToken, BinOp::Mul),
+    (Kind::EqualsEqualsEqualsToken, BinOp::Eq),
+    (Kind::ExclamationEqualsEqualsToken, BinOp::Ne),
+    (Kind::LessThanToken, BinOp::Lt),
+    (Kind::LessThanEqualsToken, BinOp::Le),
+    (Kind::GreaterThanToken, BinOp::Gt),
+    (Kind::GreaterThanEqualsToken, BinOp::Ge),
+    (Kind::AmpersandAmpersandToken, BinOp::And),
+    (Kind::BarBarToken, BinOp::Or),
+];
 
 fn bin_op(name: &str) -> Option<BinOp> {
     Some(match name {

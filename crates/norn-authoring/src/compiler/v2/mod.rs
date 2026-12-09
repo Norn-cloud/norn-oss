@@ -22,11 +22,14 @@
 //! v1 modules never reach this pass, so every v1 artifact keeps its bytes.
 
 mod anf;
+mod client;
 mod core_ty;
 mod core_zen;
 mod defs;
 mod dx;
 mod dx_action;
+mod dx_policy;
+mod envelope;
 mod expr;
 mod guard;
 mod lambda;
@@ -47,9 +50,11 @@ use tsrs_core::P;
 use crate::compiler::types::{CompileError, CompilerLimits};
 use crate::{AuthoringError, AuthoringProgram, BoundedVfs, Profile, ProfileDiagnostic};
 
+pub use self::client::render_client;
+pub use self::envelope::{EXTENSION_KEY, envelopes};
 pub use self::model::{
-    ActionDecl, CompiledV2Rule, DomainDecl, GuardDecl, LifecycleDecl, LinkDecl, ObjectDecl,
-    PropertyDecl, RefusalDecl, WriteDecl,
+    AccessDecl, ActionDecl, CompiledV2Rule, DomainDecl, GuardDecl, LedgerDecl, LifecycleDecl,
+    LinkDecl, ObjectDecl, PropertyDecl, RefusalDecl, SettingDecl, WriteDecl,
 };
 use self::syntax::{Builder, Scope};
 
@@ -92,6 +97,12 @@ pub enum DefinitionKind {
     Refusal,
     /// `Norn.action`: a claim contract with a pure `decide` lambda.
     Action,
+    /// `Norn.setting`: an effective-dated parameter.
+    Setting,
+    /// `Norn.ledger`: a conserved Ring-0 quantity.
+    Ledger,
+    /// `Norn.access`: a role, marking and reveal access policy.
+    Access,
 }
 
 /// The canonical payload one definition lowers to.
@@ -110,6 +121,12 @@ pub enum Payload {
     Refusal(RefusalDecl),
     /// An action and everything derived from its `decide` lambda (`Norn.action`).
     ActionDecl(Box<ActionDecl>),
+    /// An effective-dated parameter (`Norn.setting`).
+    Setting(SettingDecl),
+    /// A conserved quantity and its derived law (`Norn.ledger`).
+    Ledger(Box<LedgerDecl>),
+    /// An access policy (`Norn.access`).
+    Access(AccessDecl),
 }
 
 /// One lowered top-level v2 definition.
@@ -148,7 +165,12 @@ impl Output {
                 Payload::Rule(rule) => rules.push(rule),
                 Payload::Object(object) => rules.extend(&object.invariants),
                 Payload::ActionDecl(action) => rules.extend(model::action_rules(action)),
-                Payload::Action(_) | Payload::Domain(_) | Payload::Refusal(_) => {}
+                Payload::Ledger(ledger) => rules.extend(&ledger.law),
+                Payload::Action(_)
+                | Payload::Domain(_)
+                | Payload::Refusal(_)
+                | Payload::Setting(_)
+                | Payload::Access(_) => {}
             }
         }
         rules
@@ -176,6 +198,18 @@ pub enum Outcome {
         /// Diagnostics in source order.
         diagnostics: Vec<ProfileDiagnostic>,
     },
+}
+
+/// Whether `file` of `program` imports from [`SDK_MODULE`], so it is a v2
+/// module and never reaches the v1 definition and flow compilers.
+#[must_use]
+pub fn is_v2_module(program: &AuthoringProgram, file: &str) -> bool {
+    program.source_file(file).is_ok_and(|source| {
+        source.as_node().statements().iter().any(|stmt| {
+            stmt.kind() == Kind::ImportDeclaration
+                && stmt.as_import_declaration().module_specifier.text() == SDK_MODULE
+        })
+    })
 }
 
 /// Compiles `file` of `program` as a v2 authoring module.
@@ -288,7 +322,13 @@ fn compile_source_file(source: P<SourceFile>, options: &Options) -> Outcome {
 /// Whether `call` is a domain-form builder: every new builder, and `Norn.law(domain, spec)`.
 fn is_domain_form(builder: Builder, call: P<Node>) -> bool {
     match builder {
-        Builder::Domain | Builder::Object | Builder::Refusal | Builder::Action => true,
+        Builder::Domain
+        | Builder::Object
+        | Builder::Refusal
+        | Builder::Action
+        | Builder::Setting
+        | Builder::Ledger
+        | Builder::Access => true,
         Builder::Law => call.as_call_expression().arguments().nodes().len() == 2,
         Builder::Rule | Builder::Affine => false,
     }
