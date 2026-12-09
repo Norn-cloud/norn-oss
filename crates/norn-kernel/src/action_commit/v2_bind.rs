@@ -162,7 +162,7 @@ pub(super) fn bind<H: CellHost + ?Sized>(
                 id.clone()
             }
             (None, Some(id)) => id,
-            (None, None) if linked.is_some() => return Err(ActionRefusal::TargetNotFound.into()),
+            (None, None) if linked.is_some() => return Err(ActionRefusal::TargetNotFound),
             (None, None) => return Err(invalid(&format!("ids.{}", binding.name))),
         };
         let key = FactKey::new(binding.object_type.as_str(), id);
