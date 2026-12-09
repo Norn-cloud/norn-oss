@@ -1,6 +1,6 @@
 //! Deterministic type tables as data: `RuleIR` v2 (JDM) decision-table
 //! artifacts under `crates/norn-formats/tables/`, evaluated through
-//! `norn-decisions` (the pinned Norn ZEN profile).
+//! `norn_expr::decision` (the pinned Norn ZEN profile).
 //!
 //! Each table is a `decide` rule whose graph is one first-hit
 //! `decisionTableNode` followed by an expression node that emits the matched
@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use norn_decisions::{AdmittedDecision, DecisionBinding, ENGINE_TAG, evaluate_explained};
+use norn_expr::decision::{AdmittedDecision, DecisionBinding, ENGINE_TAG, evaluate_explained};
 use norn_expr::{EvaluationBudget, Value};
 use norn_ir::{RuleRoot, RuntimeValue};
 
@@ -25,7 +25,7 @@ const ROW_ACTION: &str = "norn.formats.type_table.row";
 #[must_use]
 pub fn evaluator_pin() -> ComponentPin {
     ComponentPin {
-        name: "zen-engine (vendored)".to_owned(),
+        name: "norn-expr decision engine".to_owned(),
         version: ENGINE_TAG.to_owned(),
     }
 }

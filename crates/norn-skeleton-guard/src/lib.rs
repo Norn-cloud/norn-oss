@@ -340,9 +340,9 @@ pub fn check_ring0_io_free(metadata: &Metadata) -> Vec<Violation> {
 }
 
 /// Alternative evaluation engines that are never admitted in ring 0. Only
-/// `norn-core`, the single-owner native expression evaluator, and the legacy
-/// `zen-engine`/`zen-expression` pins kept during the v1→v2 migration are.
+/// `norn-core` and the vendored `zen-expression` VM owned by `norn-expr` are.
 pub const RING0_FORBIDDEN_EVALUATORS: &[&str] = &[
+    "zen-engine",
     "rhai",
     "cel-interpreter",
     "cel-parser",
@@ -362,7 +362,6 @@ pub const SINGLE_OWNER: &[(&str, &str)] = &[
     ("rusqlite", "norn-cell"),
     ("cedar-policy", "norn-authz"),
     ("zen-expression", "norn-expr"),
-    ("zen-engine", "norn-decisions"),
     ("helix-db", "norn-retrieval"),
 ];
 
@@ -516,6 +515,11 @@ impl ZenPin {
                     .map(|list| (krate.clone(), list.into_iter().collect::<BTreeSet<_>>()))
             })
             .collect::<Result<BTreeMap<_, _>, _>>()?;
+        if let Some(name) = crates.keys().find(|name| is_retired_zen_crate(name)) {
+            return Err(PinError(format!(
+                "zen-pin.json: `{name}` is a retired zen crate and may not be pinned"
+            )));
+        }
         if crates.is_empty() || !crates.keys().eq(profile.keys()) {
             return Err(PinError(format!(
                 "zen-pin.json: vendored crates {:?} must be exactly the profiled crates {:?}",
@@ -594,6 +598,22 @@ fn is_zen_crate(name: &str) -> bool {
     name.starts_with("zen-") || name.starts_with("zen_")
 }
 
+/// Zen crates retired from the workspace for good: decision graphs run on the
+/// Norn-owned engine in `norn-expr`, so these may never be vendored, pinned,
+/// locked, or resolved again.
+pub const RETIRED_ZEN_CRATES: &[&str] = &["zen-engine"];
+
+fn is_retired_zen_crate(name: &str) -> bool {
+    RETIRED_ZEN_CRATES.contains(&name.replace('_', "-").as_str())
+}
+
+fn retired(origin: &str, name: &str) -> Violation {
+    violation(
+        "zen-retired",
+        format!("{origin} contains `{name}`, a retired zen crate that is permanently forbidden"),
+    )
+}
+
 /// Checks every `zen-*` package in `Cargo.lock`: each must be a
 /// path package (no `source` line, so the fork, upstream, or crates.io cannot
 /// come back through the lockfile) and must be a vendored crate of the Norn
@@ -618,6 +638,9 @@ pub fn check_zen_lock(lock: &str, pin: &ZenPin) -> Result<Vec<Violation>, PinErr
         };
         if !is_zen_crate(name) {
             continue;
+        }
+        if is_retired_zen_crate(name) {
+            out.push(retired("Cargo.lock", name));
         }
         if let Some(source) = package.get("source").and_then(toml::Value::as_str) {
             out.push(violation(
@@ -662,6 +685,9 @@ pub fn check_zen_packages(metadata: &Metadata, pin: &ZenPin) -> Vec<Violation> {
         let name = package.name.as_str();
         if !is_zen_crate(name) {
             continue;
+        }
+        if is_retired_zen_crate(name) {
+            out.push(retired("cargo metadata", name));
         }
         let expected = pin.crate_dir(root, name).map(|dir| dir.join("Cargo.toml"));
         let vendored = package.source.is_none()
@@ -1144,7 +1170,7 @@ fn check_third_party(
         out.push(violation(
             "ring0-evaluator",
             format!(
-                "ring-0 crate `{name}` depends on evaluator `{dep_name}` ({kind}); only norn-core and zen-engine/zen-expression are admitted"
+                "ring-0 crate `{name}` depends on evaluator `{dep_name}` ({kind}); only norn-core and zen-expression (through norn-expr) are admitted"
             ),
         ));
     }

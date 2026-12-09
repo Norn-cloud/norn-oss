@@ -62,8 +62,8 @@ deny = [
   { crate = "worker", wrappers = ["norn-cell-do"], reason = "SKELETON.md: workers-rs is confined to the Cloudflare host adapter" },
   { crate = "rusqlite", wrappers = ["norn-cell"], reason = "SKELETON.md: only norn-cell (native test driver) may use rusqlite" },
   { crate = "cedar-policy", wrappers = ["norn-authz"], reason = "SKELETON.md: cedar-policy is confined to norn-authz and is never an expression evaluator" },
-  { crate = "zen-engine", wrappers = ["norn-decisions"], reason = "the kernel consumes only Norn-owned decision types via norn-decisions" },
-  { crate = "zen-expression", wrappers = ["norn-expr", "zen-engine", "zen-tmpl"], reason = "SKELETON.md: norn-expr owns ZEN Expression; zen-engine and its zen-tmpl use it internally" },
+  { crate = "zen-engine", reason = "retired: decision graphs run on the Norn-owned engine in norn-expr; zen-engine may never return" },
+  { crate = "zen-expression", wrappers = ["norn-expr", "zen-tmpl"], reason = "SKELETON.md: norn-expr owns ZEN Expression; zen-tmpl uses it internally" },
 ]
 features = [
   { crate = "h3o", deny = ["std"], reason = "GEO-1: h3o must do its trigonometry in libm, never the host C library" },

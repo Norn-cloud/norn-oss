@@ -14,7 +14,7 @@
 //! permit nullable primitive leaves and one exact six-type JSON leaf for
 //! `MappingIR`'s bounded `Type::Json` inputs.
 //! Hand-written rather than a JSON Schema crate on purpose: the dialect is
-//! closed and tiny, SKELETON.md admits no schema crate in `norn-decisions`,
+//! closed and tiny, SKELETON.md admits no schema crate in `norn-expr`,
 //! and at the current fork pin zen's own (jsonschema) validation sees numbers
 //! through a lossy conversion, so `integer` would accept `1.5` (upstream ).
 

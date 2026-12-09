@@ -1,7 +1,7 @@
 //! Pure, pinned synchronous writers for the governed action transaction.
 
 use crate::{ActionCall, ActionRefusal, FactKey, TypeCatalog, cell_host::JsonObject};
-use norn_decisions::{AdmittedDecision, DecisionBinding};
+use norn_expr::decision::{AdmittedDecision, DecisionBinding};
 use norn_ir::{
     ActionRuleRef, ArtifactEnvelope, ArtifactPayload, DecisionOutput, ObjectTypeExtension,
     ObjectTypeName, RuleRoot, RuntimeValue,
@@ -64,7 +64,7 @@ pub enum SynchronousRuleError {
     InvalidReference,
     /// The pure graph/profile refused admission.
     #[error(transparent)]
-    Admission(#[from] norn_decisions::AdmissionError),
+    Admission(#[from] norn_expr::decision::AdmissionError),
     /// The exact closure could not be canonically identified.
     #[error(transparent)]
     Canonical(#[from] norn_ir::canonical::CanonicalJsonError),
@@ -224,7 +224,7 @@ impl SynchronousRule {
                 .bind_principal(event, values)
                 .map_err(ActionRefusal::from)?;
         }
-        let evaluated = norn_decisions::evaluate(&self.decision, &slice, &event, fuel.lend())
+        let evaluated = norn_expr::decision::evaluate(&self.decision, &slice, &event, fuel.lend())
             .map_err(ActionRefusal::from)?;
         fuel.charge(evaluated.units_used)
             .map_err(|_exhausted| refused("the rule exceeded the action fuel"))?;
@@ -237,9 +237,9 @@ impl SynchronousRule {
     }
 }
 
-impl<X> From<norn_decisions::DecisionError> for ActionRefusal<X> {
-    fn from(error: norn_decisions::DecisionError) -> Self {
-        use norn_decisions::DecisionError;
+impl<X> From<norn_expr::decision::DecisionError> for ActionRefusal<X> {
+    fn from(error: norn_expr::decision::DecisionError) -> Self {
+        use norn_expr::decision::DecisionError;
         if let DecisionError::BudgetExhausted { .. } = error {
             return Self::ExpressionBudgetExceeded {
                 limit: crate::limits::ResourceLimitProfile::norn_limits_v1()

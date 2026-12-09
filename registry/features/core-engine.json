@@ -451,8 +451,8 @@
       "sourcePaths": [
         "crates/norn-ir/src/rule.rs",
         "crates/norn-ir/src/jdm.rs",
-        "crates/norn-decisions/src/evaluate.rs",
-        "crates/norn-decisions/src/admit.rs",
+        "crates/norn-expr/src/decision/evaluate.rs",
+        "crates/norn-expr/src/decision/admit.rs",
         "crates/norn-kernel/src/decider.rs",
         "crates/norn-checker/src/jdm_profile.rs",
         "crates/norn-checker/src/table_analysis.rs"

@@ -33,7 +33,7 @@ scope=${NORN_CI_SCOPE:-full}
 public_api_changes=
 if [[ $scope == affected ]]; then
   public_api_changes=$(git diff --name-only --no-renames "$base_sha...HEAD" -- \
-    crates/norn-expr/ crates/norn-decisions/ vendor/zen/ Cargo.lock Cargo.toml \
+    crates/norn-expr/ vendor/zen/ Cargo.lock Cargo.toml \
     crates/norn-skeleton-guard/src/ci/public_api_boundary.rs)
 fi
 if [[ $scope != affected || -n $public_api_changes ]]; then

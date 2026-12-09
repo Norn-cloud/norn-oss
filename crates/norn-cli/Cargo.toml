@@ -13,7 +13,6 @@ path = "src/main.rs"
 [dependencies]
 norn-ir = { path = "../norn-ir" }
 norn-expr = { path = "../norn-expr" }
-norn-decisions = { path = "../norn-decisions" }
 norn-formats = { path = "../norn-formats" }
 norn-api = { path = "../norn-api", features = ["scenario-harness"] }
 norn-authoring = { path = "../norn-authoring" }

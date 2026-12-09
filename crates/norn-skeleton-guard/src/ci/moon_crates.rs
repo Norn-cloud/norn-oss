@@ -61,7 +61,6 @@ const CRATE_FILE_GROUPS: &[FileGroupSpec] = &[
             "norn-kernel",
             "norn-builtins",
             "norn-projections",
-            "norn-decisions",
             "norn-api",
             "norn-cell",
             "norn-checker-wasm",

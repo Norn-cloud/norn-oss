@@ -23,6 +23,8 @@ jiff = { version = "=0.2.37", default-features = false, features = ["std"] }
 # canonical form (re-exported) it is content-addressed with.
 norn-ir = { path = "../norn-ir" }
 zen-expression = { workspace = true }
+# Typed admission and evaluation errors of the decision graph API.
+thiserror = "2.0.20"
 
 [lints]
 workspace = true

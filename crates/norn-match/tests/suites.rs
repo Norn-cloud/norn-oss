@@ -13,7 +13,6 @@
 mod cases {
     use std::collections::BTreeMap;
 
-    use norn_decisions::lower_jdm::{CellReason, LowerError, lower_decision_table, lower_graph};
     use norn_ir::ZenExpression;
     use norn_ir::entity_v2::property::DecimalLiteral;
     use norn_ir::jdm::{
@@ -24,6 +23,7 @@ mod cases {
     use norn_ir::v2::matching::{Arm, Exhaustiveness, HitPolicyV3, MatchTable, Pat};
     use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
     use norn_match::decimal::{format_units, to_units_exact};
+    use norn_match::lower_jdm::{CellReason, LowerError, lower_decision_table, lower_graph};
     use norn_match::{
         DEFAULT_BUDGET, DEFAULT_MAX_NODES, EvalStep, MatchCursor, MatchError, Value, analyze_match,
         compile_match, eval_match, eval_match_all, step_match,

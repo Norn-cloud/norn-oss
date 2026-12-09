@@ -3,7 +3,7 @@
 //! Action preparation resolves each declared aggregate to a predicate read
 //! over its type: the filter's input fields become literals and the window's
 //! kind comes from the windowed property's declared type. The fold itself is
-//! pure (`norn_decisions::fold_aggregate`); the commit only carries the
+//! pure (`norn_expr::decision::fold_aggregate`); the commit only carries the
 //! resulting [`crate::PredicateReadExpectation`], whose recheck keeps the
 //! folded value valid at commit.
 

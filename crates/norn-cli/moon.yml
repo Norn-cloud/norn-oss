@@ -4,7 +4,6 @@ dependsOn:
   - norn-api
   - norn-authoring
   - wasm
-  - norn-decisions
   - norn-expr
   - norn-formats
   - norn-intake-gateway

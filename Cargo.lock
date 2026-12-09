@@ -2390,12 +2390,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "downcast-rs"
-version = "2.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
-
-[[package]]
 name = "dragonbox_ecma"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4601,7 +4595,6 @@ dependencies = [
  "norn-api",
  "norn-authoring",
  "norn-checker-wasm",
- "norn-decisions",
  "norn-expr",
  "norn-formats",
  "norn-intake-gateway",
@@ -4640,19 +4633,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "norn-decisions"
-version = "0.1.0"
-dependencies = [
- "norn-expr",
- "norn-ir",
- "norn-match",
- "norn-testkit",
- "serde_json",
- "thiserror 2.0.20",
- "zen-engine",
-]
-
-[[package]]
 name = "norn-expr"
 version = "0.1.0"
 dependencies = [
@@ -4662,6 +4642,7 @@ dependencies = [
  "serde",
  "serde_json",
  "strum 0.27.2",
+ "thiserror 2.0.20",
  "zen-expression",
 ]
 
@@ -4670,7 +4651,6 @@ name = "norn-formats"
 version = "0.1.0"
 dependencies = [
  "norn-checker",
- "norn-decisions",
  "norn-expr",
  "norn-ir",
  "oxrdf",
@@ -4720,7 +4700,6 @@ dependencies = [
  "norn-authz",
  "norn-checker",
  "norn-core",
- "norn-decisions",
  "norn-expr",
  "norn-ir",
  "norn-testkit",
@@ -4749,7 +4728,6 @@ dependencies = [
 name = "norn-match"
 version = "0.1.0"
 dependencies = [
- "norn-decisions",
  "norn-ir",
  "norn-testkit",
 ]
@@ -4821,7 +4799,6 @@ dependencies = [
  "hegeltest",
  "insta",
  "norn-cell",
- "norn-decisions",
  "norn-expr",
  "norn-ir",
  "norn-kernel",
@@ -6694,7 +6671,7 @@ version = "0.27.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af23d6f6c1a224baef9d3f61e287d2761385a5b88fdab4eb4c6f11aeb54c4bcf"
 dependencies = [
- "strum_macros 0.27.2",
+ "strum_macros",
 ]
 
 [[package]]
@@ -6702,27 +6679,12 @@ name = "strum"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9628de9b8791db39ceda2b119bbe13134770b56c138ec1d3af810d045c04f9bd"
-dependencies = [
- "strum_macros 0.28.0",
-]
 
 [[package]]
 name = "strum_macros"
 version = "0.27.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7695ce3845ea4b33927c055a39dc438a45b059f7c1b3d91d38d10355fb8cbca7"
-dependencies = [
- "heck",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "strum_macros"
-version = "0.28.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab85eea0270ee17587ed4156089e10b9e6880ee688791d45a905f5b1ca36f664"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -8468,27 +8430,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zen-engine"
-version = "2.0.1"
-dependencies = [
- "ahash",
- "anyhow",
- "downcast-rs",
- "fixedbitset",
- "once_cell",
- "petgraph 0.8.3",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "strum 0.28.0",
- "thiserror 1.0.69",
- "tokio",
- "web-time",
- "zen-expression",
- "zen-types",
-]
-
-[[package]]
 name = "zen-expression"
 version = "2.0.1"
 dependencies = [
@@ -8508,7 +8449,7 @@ dependencies = [
  "smallvec",
  "strsim",
  "strum 0.28.0",
- "strum_macros 0.27.2",
+ "strum_macros",
  "thiserror 1.0.69",
  "toml 0.9.12+spec-1.1.0",
  "wasm-bindgen-test",

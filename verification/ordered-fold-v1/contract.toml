@@ -12,7 +12,7 @@ Ordinary JDM loop mode is not an implementation. This extends an existing RuleIR
 retains the existing required dependency and sub-decision closure rules.
 '''
 evidence = [
-  "crates/norn-decisions/src/fold.rs",
+  "crates/norn-expr/src/decision/fold.rs",
   "crates/norn-checker/src/jdm_profile.rs",
 ]
 
@@ -35,9 +35,9 @@ identity, a stable unique string. Duplicate canonical identities, missing keys,
 nulls and wrong types refuse. Enumeration order cannot break ties.
 '''
 evidence = [
-  "crates/norn-decisions/src/fold.rs",
-  "crates/norn-decisions/src/step.rs",
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-expr/src/decision/fold.rs",
+  "crates/norn-expr/src/decision/step.rs",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
 
 [[rule]]
@@ -57,10 +57,10 @@ An empty collection returns the initial state. The last state is the node result
 using existing outputPath/passThrough composition, never a new effect engine.
 '''
 evidence = [
-  "crates/norn-decisions/src/fold.rs",
-  "crates/norn-decisions/src/step.rs",
+  "crates/norn-expr/src/decision/fold.rs",
+  "crates/norn-expr/src/decision/step.rs",
   "crates/norn-expr/src/schema.rs",
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
 
 [[rule]]
@@ -80,8 +80,8 @@ or accept an incomplete collection. Recursion and nested folds are unsupported.
 '''
 evidence = [
   "crates/norn-checker/src/jdm_profile.rs",
-  "crates/norn-decisions/src/step.rs",
-  "crates/norn-decisions/src/fold.rs",
+  "crates/norn-expr/src/decision/step.rs",
+  "crates/norn-expr/src/decision/fold.rs",
 ]
 
 [[rule]]
@@ -107,7 +107,7 @@ ordinary ZEN division or nullable arithmetic fallback satisfies this policy.
 evidence = [
   "vendor/zen/core/expression/src/scaled.rs",
   "vendor/zen/core/expression/src/vm/vm.rs",
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
 
 [[invariant]]
@@ -123,9 +123,9 @@ generation must use this same transition relation and include every refusal
 branch, bounds, rounding mode, declaration digest and semantics version.
 '''
 evidence = [
-  "crates/norn-decisions/src/fold.rs",
-  "crates/norn-decisions/src/step.rs",
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-expr/src/decision/fold.rs",
+  "crates/norn-expr/src/decision/step.rs",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
 
 [[section]]
@@ -146,7 +146,7 @@ The capacity declaration refuses zero or negative grants, including a bad grant
 after a successful step; later positive grants cannot conceal a negative allocation.
 '''
 evidence = [
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
 
 [[rule]]
@@ -170,7 +170,7 @@ input, duplicate identity, equal primary keys, oversized state, exhausted fuel
 and a step failing after earlier success are mandatory refusal witnesses.
 '''
 evidence = [
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
   "tools/norn-ts/fixtures/jewelry/cp1-inventory.source.ts",
 ]
 
@@ -186,9 +186,9 @@ The supported fragment is executable; no generated solver proof is claimed.
 '''
 evidence = [
   "crates/norn-checker/src/jdm_profile.rs",
-  "crates/norn-decisions/src/admit.rs",
-  "crates/norn-decisions/src/step.rs",
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-expr/src/decision/admit.rs",
+  "crates/norn-expr/src/decision/step.rs",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
 
 [[section]]
@@ -212,7 +212,7 @@ half_even tests coefficient parity, including negative values. Scale is 0..18.
 '''
 evidence = [
   "vendor/zen/core/expression/src/scaled.rs",
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
 
 [[invariant]]
@@ -235,7 +235,7 @@ and VM dispatch with shared fuel. The scaled policy is scoped to this fold and i
 evidence = [
   "vendor/zen/core/expression/src/scaled.rs",
   "vendor/zen/core/expression/src/vm/vm.rs",
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
 
 [[rule]]
@@ -254,8 +254,8 @@ an accumulator or effects.
 evidence = [
   "crates/norn-checker/src/jdm_profile.rs",
   "crates/norn-expr/src/schema.rs",
-  "crates/norn-decisions/src/step.rs",
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-expr/src/decision/step.rs",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
 
 [[section]]
@@ -280,10 +280,10 @@ and returns the initial state. Output composition uses the existing transform.
 Fuel is shared by selection, initial, sorting, helper graphs and value copies.
 '''
 evidence = [
-  "crates/norn-decisions/src/fold.rs",
-  "crates/norn-decisions/src/step.rs",
+  "crates/norn-expr/src/decision/fold.rs",
+  "crates/norn-expr/src/decision/step.rs",
   "vendor/zen/core/expression/src/meter.rs",
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
 
 [[rule]]
@@ -312,10 +312,10 @@ Values outside the core exact decimal range are refusal vectors, including the
 retired u128-maximum examples; no wider numeric parity is claimed.
 '''
 evidence = [
-  "crates/norn-decisions/tests/fixtures/fold-fifo-oracle.json",
-  "crates/norn-decisions/tests/fixtures/fold-average-oracle.json",
+  "crates/norn-testkit/tests/fixtures/decision/fold-fifo-oracle.json",
+  "crates/norn-testkit/tests/fixtures/decision/fold-average-oracle.json",
   "tools/norn-ts/fixtures/jewelry/cp1-inventory.source.ts",
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
 
 [[invariant]]
@@ -329,10 +329,10 @@ decision. Later success cannot refund or conceal an exhausted meter. Named
 correspondence tests exercise these boundaries after earlier successful steps.
 '''
 evidence = [
-  "crates/norn-decisions/src/fold.rs",
-  "crates/norn-decisions/src/step.rs",
+  "crates/norn-expr/src/decision/fold.rs",
+  "crates/norn-expr/src/decision/step.rs",
   "vendor/zen/core/expression/src/scaled.rs",
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
 
 [[rule]]
@@ -344,9 +344,9 @@ Evaluation checks values against those exact retained contracts; it does not
 reparse declaration schemas outside the caller's meter on every invocation.
 '''
 evidence = [
-  "crates/norn-decisions/src/admit.rs",
-  "crates/norn-decisions/src/step.rs",
-  "crates/norn-decisions/src/fold.rs",
+  "crates/norn-expr/src/decision/admit.rs",
+  "crates/norn-expr/src/decision/step.rs",
+  "crates/norn-expr/src/decision/fold.rs",
 ]
 
 [[invariant]]
@@ -357,9 +357,9 @@ Effective fold owner/node identities must be unambiguous across
 the reachable closure; an internal-plan collision refuses before evaluation.
 '''
 evidence = [
-  "crates/norn-decisions/src/admit.rs",
-  "crates/norn-decisions/src/step.rs",
-  "crates/norn-decisions/src/fold.rs",
+  "crates/norn-expr/src/decision/admit.rs",
+  "crates/norn-expr/src/decision/step.rs",
+  "crates/norn-expr/src/decision/fold.rs",
 ]
 
 [[rule]]
@@ -373,7 +373,7 @@ per integer, one plus UTF-8 bytes per string). Inserting canonical identity n
 charges n times one plus its bytes, conservatively bounding identity searches.
 '''
 evidence = [
-  "crates/norn-decisions/src/fold.rs",
+  "crates/norn-expr/src/decision/fold.rs",
   "vendor/zen/core/expression/src/meter.rs",
 ]
 
@@ -389,7 +389,7 @@ work. No caller can attach a profile and pass excess-precision values through.
 evidence = [
   "vendor/zen/core/expression/src/vm/vm.rs",
   "vendor/zen/core/expression/src/scaled.rs",
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
 
 [[rule]]
@@ -402,7 +402,7 @@ Oversell, zero/negative requests and malformed source amounts refuse through the
 declared schema/output guards; none is a privileged evaluator condition.
 '''
 evidence = [
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
   "tools/norn-ts/fixtures/jewelry/cp1-inventory.source.ts",
 ]
 
@@ -415,8 +415,8 @@ by artifact key and deepest checked depth. Check depth before the memo and bound
 its size by the existing closure limit. Equal payload rule IDs never alias.
 '''
 evidence = [
-  "crates/norn-decisions/src/admit.rs",
-  "crates/norn-decisions/src/step.rs",
+  "crates/norn-expr/src/decision/admit.rs",
+  "crates/norn-expr/src/decision/step.rs",
 ]
 
 [[section]]
@@ -442,8 +442,8 @@ existing typed admission/evaluation errors and rule.validation.ordered_fold_inva
 Three-engine queries, freshness envelopes and commit effects remain outside A2.
 '''
 evidence = [
-  "crates/norn-decisions/src/fold.rs",
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-expr/src/decision/fold.rs",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
   "tools/norn-ts/fixtures/jewelry/cp1-inventory.source.ts",
 ]
 
@@ -462,7 +462,7 @@ loading, so a standalone proof of that path is not supplied here. The arithmetic
 and meter proofs cover only the engine methods and scopes listed below.
 '''
 evidence = [
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
   "vendor/zen/core/expression/src/scaled.rs",
   "vendor/zen/core/expression/src/meter.rs",
 ]
@@ -503,7 +503,7 @@ evidence = [
   "vendor/zen/core/expression/src/meter_core.rs",
   "vendor/zen/core/expression/src/meter.rs",
   "vendor/zen/core/expression/src/scaled.rs",
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
   "verification/exact-arith-v1/QuotientProof.lean",
   "verification/exact-arith-v1/ScaledProof.lean",
 ]
@@ -541,7 +541,7 @@ covers the extracted rescale core over all inputs.
 '''
 evidence = [
   "vendor/zen/core/expression/src/scaled.rs",
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
   "verification/exact-arith-v1/ScaledProof.lean",
 ]
 
@@ -562,7 +562,7 @@ adds no independent execution semantics or per-application solver statements.
 evidence = [
   "crates/norn-authoring/src/compiler/def_decision_cb.rs",
   "tools/norn-ts/test/authoring-sdk.test.ts",
-  "crates/norn-decisions/src/admit.rs",
+  "crates/norn-expr/src/decision/admit.rs",
 ]
 
 [[rule]]
@@ -580,8 +580,8 @@ evidence = [
   "crates/norn-authoring/src/compiler/expr_type.rs",
   "tools/norn-ts/test/authoring-sdk.test.ts",
   "tools/norn-ts/fixtures/decisions/ordered-fold.source.ts",
-  "crates/norn-decisions/tests/fixtures/typed-ordered-fold.json",
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-testkit/tests/fixtures/decision/typed-ordered-fold.json",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
 
 [[rule]]
@@ -594,8 +594,8 @@ The evaluator tests never spawn a compiler or acquire a process capability.
 '''
 evidence = [
   "tools/norn-ts/test/authoring-sdk.test.ts",
-  "crates/norn-decisions/tests/fixtures/typed-ordered-fold.json",
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-testkit/tests/fixtures/decision/typed-ordered-fold.json",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
 
 [[rule]]
@@ -664,6 +664,6 @@ proof claim follows from allocation conformance alone.
 evidence = [
   "tools/norn-ts/fixtures/jewelry/cp3-folds.source.ts",
   "tools/norn-ts/test/authoring-sdk.test.ts",
-  "crates/norn-decisions/tests/fixtures/jewelry-folds.json",
-  "crates/norn-decisions/tests/evaluate.rs",
+  "crates/norn-testkit/tests/fixtures/decision/jewelry-folds.json",
+  "crates/norn-testkit/tests/decision/evaluate.rs",
 ]

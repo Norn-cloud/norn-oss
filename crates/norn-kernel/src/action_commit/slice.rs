@@ -738,7 +738,7 @@ fn load_action_aggregates<H: CellHost + ?Sized>(
         let objects = super::predicate::load_aggregate_predicate_objects(
             context, aggregate, &predicate, max_items, meter, limits, snapshots,
         )?;
-        let value = norn_decisions::fold_aggregate(
+        let value = norn_expr::decision::fold_aggregate(
             &aggregate.aggregate,
             objects.iter().map(|object| &object.values),
         )

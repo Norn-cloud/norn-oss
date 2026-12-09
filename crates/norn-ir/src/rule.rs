@@ -9,7 +9,7 @@
 //! - **RuleIR v2** (`ruleVersion` [`RULE_IR_V2_VERSION`]): a GoRules JDM graph
 //!   ([`JdmGraph`]) under the Norn profile, with ZEN Expression cells
 //!   and the [`RuleContractV2`] it implements. Evaluation
-//!   lands with `norn-decisions`.
+//!   lands with `norn_expr::decision`.
 //!
 //! # The decision contract
 //!

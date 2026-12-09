@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use norn_cell::{Model, SqliteCell, StoreOptions};
-use norn_decisions::{AdmittedDecision, DecisionBinding, evaluate};
+use norn_expr::decision::{AdmittedDecision, DecisionBinding, evaluate};
 use norn_expr::{EvaluationBudget, Expression, Number, Value};
 use norn_ir::{ObjectTypeDef, RuleRoot, RuntimeValue};
 use norn_kernel::cell_host::JsonObject;

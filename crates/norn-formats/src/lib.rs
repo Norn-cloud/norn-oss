@@ -18,7 +18,7 @@
 //! - [`pack`]: the format-independent projection a pack's generated
 //!   `Norn.sourceSchema` module carries.
 //! - [`type_tables`]: deterministic type tables as `RuleIR` v2 decision
-//!   tables evaluated through `norn-decisions`.
+//!   tables evaluated through `norn_expr::decision`.
 //! - [`codes`]: the reader diagnostic code registry.
 
 pub mod codes;

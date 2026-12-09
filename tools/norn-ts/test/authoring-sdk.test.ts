@@ -228,7 +228,7 @@ test("FOLD-AUTHORING compiles closed step schemas and pins the helper", () => {
   expect(result.warnings).toEqual([])
   const pack = compilePack(fixture, { scope, root, modules: [fixture] })
   if (!pack.ok) throw new Error(JSON.stringify(pack.failures))
-  const golden = JSON.parse(readFileSync(join(root, "crates/norn-decisions/tests/fixtures/typed-ordered-fold.json"), "utf8"))
+  const golden = JSON.parse(readFileSync(join(root, "crates/norn-testkit/tests/fixtures/decision/typed-ordered-fold.json"), "utf8"))
   expect(pack.artifacts).toEqual(golden)
   if (checker) expect(checker.checkArtifactSet(result.artifacts).admitted).toBe(true)
   for (const invalid of [
@@ -260,7 +260,7 @@ test("CP3 allocation goldens come from core-aligned typed declarations", () => {
   const pack = compilePack(fixture, { scope, root, modules: [join(TOOL_ROOT, "fixtures/stock/stock.source.ts"), fixture] })
   if (!pack.ok) throw new Error(JSON.stringify(pack.failures))
   const authored = pack.artifacts.filter(a => a !== null && typeof a === "object" && "namespace" in a && a.namespace === "jewelry")
-  expect(authored).toEqual(JSON.parse(readFileSync(join(root, "crates/norn-decisions/tests/fixtures/jewelry-folds.json"), "utf8")))
+  expect(authored).toEqual(JSON.parse(readFileSync(join(root, "crates/norn-testkit/tests/fixtures/decision/jewelry-folds.json"), "utf8")))
   if (checker) {
     const coreAndRea = [
       ...readArtifacts(join(root, "registry/core/artifacts")),

@@ -65,7 +65,7 @@ CRATE_FILE_GROUPS: dict[str, tuple[tuple[str, ...], bool, tuple[str, ...]]] = {
         (
             "norn-canonical", "norn-ir", "norn-cert", "norn-core", "norn-expr", "norn-checker", "norn-ui-checker",
             "norn-datalog", "norn-authz", "norn-kernel", "norn-builtins", "norn-projections",
-            "norn-decisions", "norn-api", "norn-cell", "norn-checker-wasm", "norn-cell-wasm",
+            "norn-api", "norn-cell", "norn-checker-wasm", "norn-cell-wasm",
         ),
         False,
         (),

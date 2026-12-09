@@ -13,7 +13,7 @@
 //!
 //! A decide graph may also emit **`patch`** records: `objectType`,
 //! `key`, and `patch`, a closed record of stored property values. A patch is
-//! not a canonical [`FactChange`]: the evaluator (`norn-decisions`) lowers
+//! not a canonical [`FactChange`]: the evaluator (`norn_expr::decision`) lowers
 //! it to one `set` per property, in property-id order, so the kernel, the
 //! hosts, and the ledger keep the four canonical ops. Unlike `set`, whose one `value`
 //! member has one schema type for every property a decision sets, a patch
@@ -107,7 +107,7 @@ pub enum FactChangeOp {
     /// [`FactChange::Transition`].
     Transition,
     /// A multi-property `set`, lowered to [`FactChange::Set`]s by the
-    /// evaluator (`norn-decisions`); never a [`FactChange`] itself.
+    /// evaluator (`norn_expr::decision`); never a [`FactChange`] itself.
     Patch,
 }
 

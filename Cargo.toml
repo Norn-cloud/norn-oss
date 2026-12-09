@@ -14,7 +14,6 @@ members = [
   "crates/norn-cli",
   "crates/norn-core",
   "crates/norn-datalog",
-  "crates/norn-decisions",
   "crates/norn-expr",
   "crates/norn-formats",
   "crates/norn-intake-gateway",
@@ -30,7 +29,6 @@ members = [
   "crates/norn-workers",
   "vendor/zen/core/types",
   "vendor/zen/core/macros",
-  "vendor/zen/core/engine",
   "vendor/zen/core/template",
   "vendor/zen/core/expression"
 ]
@@ -49,7 +47,6 @@ default-members = [
   "crates/norn-cli",
   "crates/norn-core",
   "crates/norn-datalog",
-  "crates/norn-decisions",
   "crates/norn-expr",
   "crates/norn-formats",
   "crates/norn-intake-gateway",
@@ -65,7 +62,6 @@ default-members = [
   "crates/norn-workers",
   "vendor/zen/core/types",
   "vendor/zen/core/macros",
-  "vendor/zen/core/engine",
   "vendor/zen/core/template",
   "vendor/zen/core/expression"
 ]
@@ -82,7 +78,6 @@ publish = false
 
 [workspace.dependencies]
 zen-expression = { path = "vendor/zen/core/expression", default-features = false }
-zen-engine = { path = "vendor/zen/core/engine", default-features = false }
 
 # Workspace lint law — see docs/platform/rust-safety-baseline.md.
 # Deny tier is the target for kernel crates (norn-ir first). Crates that
@@ -224,9 +219,6 @@ opt-level = 1
 opt-level = 1
 
 [profile.test.package.norn-projections]
-opt-level = 1
-
-[profile.test.package.norn-decisions]
 opt-level = 1
 
 [profile.test.package.norn-api]

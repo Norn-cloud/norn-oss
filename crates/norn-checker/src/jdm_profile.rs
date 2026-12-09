@@ -4,7 +4,7 @@
 //! literally by `zen-engine` under the Norn profile (as
 //! narrowed by the 2026-09-27 compute-boundary ruling and ). This module is
 //! the profile validator: everything a graph must satisfy before
-//! `norn-decisions` may load it. Each finding has its own stable
+//! `norn_expr::decision` may load it. Each finding has its own stable
 //! code ([`codes`]); `fixtures/rule-ir-v2/invalid/` holds one canonical
 //! rejection fixture per T2 code, and `fixtures/ir/artifact-set/` the T3
 //! cases.

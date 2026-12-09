@@ -2,4 +2,4 @@ name = "norn-expr"
 ring = "Zero"
 allowed_norn = ["norn-ir"]
 dev_only_norn = []
-third_party = ["zen-expression", "jiff"]
+third_party = ["zen-expression", "jiff", "thiserror"]

@@ -1,6 +1,6 @@
 //! SKELETON.md public API boundary gate (replaces `scripts/public-api-boundary.sh`).
 //!
-//! No `zen-*` type may appear in the public API of `norn-expr` or `norn-decisions`;
+//! No `zen-*` type may appear in the public API of `norn-expr`;
 //! any external `pub use` in these crates also fails.
 
 use std::io::{self, Write};
@@ -10,7 +10,7 @@ use std::process::Command;
 use regex::Regex;
 
 const DEFAULT_TOOLCHAIN: &str = "nightly-2026-08-18";
-const CRATES: [&str; 2] = ["norn-expr", "norn-decisions"];
+const CRATES: [&str; 1] = ["norn-expr"];
 
 /// Returns the offending lines in `cargo public-api --simplified` output.
 pub fn find_violations(api: &str) -> Result<Vec<&str>, String> {

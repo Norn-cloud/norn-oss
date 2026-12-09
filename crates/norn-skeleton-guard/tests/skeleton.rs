@@ -186,11 +186,8 @@ fn assert_dep_ok(from: &str, to: &str) {
 fn guard_enforces_dependency_graph_edges() {
     for (from, to) in [
         ("norn-expr", "zen-expression"),
-        ("norn-decisions", "zen-engine"),
-        ("norn-decisions", "serde"),
-        ("norn-decisions", "thiserror"),
-        ("norn-decisions", "norn-expr"),
-        ("norn-kernel", "norn-decisions"),
+        ("norn-expr", "thiserror"),
+        ("norn-kernel", "norn-expr"),
         ("norn-authz", "cedar-policy"),
         ("norn-checker", "norn-datalog"),
         ("norn-ir", "schemars"),
@@ -201,7 +198,7 @@ fn guard_enforces_dependency_graph_edges() {
         ("norn-kernel", "serde"),
         ("norn-kernel", "thiserror"),
         ("norn-cli", "itertools"),
-        ("zen-engine", "zen-expression"),
+        ("zen-tmpl", "zen-expression"),
     ] {
         assert_dep_ok(from, to);
     }
@@ -216,8 +213,8 @@ fn guard_enforces_dependency_graph_edges() {
         ("norn-kernel", "worker", "single-owner"),
         ("norn-kernel", "worker", "ring0-unlisted"),
         ("norn-expr", "serde", "ring0-unlisted"),
-        ("norn-decisions", "serde_json", "ring0-unlisted"),
-        ("norn-kernel", "zen-engine", "single-owner"),
+        ("norn-kernel", "zen-engine", "ring0-evaluator"),
+        ("norn-expr", "zen-engine", "ring0-evaluator"),
         ("norn-checker", "rhai", "ring0-evaluator"),
         ("norn-kernel", "cedar-policy", "single-owner"),
         ("norn-api", "norn-datalog", "norn-edge"),
@@ -226,8 +223,8 @@ fn guard_enforces_dependency_graph_edges() {
         ("norn-datalog", "norn-cell", "norn-edge"),
         ("norn-datalog", "norn-api", "norn-edge"),
         ("norn-datalog", "tokio", "ring0-host"),
-        ("zen-engine", "norn-ir", "norn-edge"),
-        ("zen-engine", "zen-schema-resolvers", "zen-profile"),
+        ("zen-expression", "norn-ir", "norn-edge"),
+        ("zen-expression", "zen-schema-resolvers", "zen-profile"),
         ("norn-kernel", "zen-expression", "single-owner"),
     ] {
         assert_dep_rule(from, to, rule);
@@ -571,7 +568,11 @@ fn zen_pin_manifest_source_and_profile_are_enforced() {
     assert_eq!(check_dependencies(&good), []);
     let pin = zen_pin();
     let root = metadata().workspace_root.into_std_path_buf();
-    let engine_dir = vendored_dir("zen-engine").expect("zen-engine");
+    let engine_dir = root
+        .join(&pin.vendor_path)
+        .join("core/engine")
+        .display()
+        .to_string();
     let elsewhere = root
         .join(format!("{}-copy", pin.vendor_path))
         .join(&pin.crates["zen-expression"])
@@ -636,7 +637,7 @@ fn zen_pin_manifest_source_and_profile_are_enforced() {
         let m = edit_injected(&good, "norn-expr", |d| d["features"] = json!([folded]));
         assert_eq!(rules_of(&check_dependencies(&m)), ["zen-profile"]);
     }
-    assert_dep_rule("norn-decisions", "zen-schema-resolvers", "zen-profile");
+    assert_dep_rule("norn-kernel", "zen-schema-resolvers", "zen-profile");
 }
 
 const LOCK_HEAD: &str = "version = 4\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
@@ -678,6 +679,12 @@ fn zen_pin_lock_requires_vendored_path_packages() {
         rules_of(&check_zen_lock(&lock_with("zen-schema-resolvers", None), &pin).expect("parse")),
         ["zen-profile"]
     );
+    for retired in ["zen-engine", "zen_engine"] {
+        assert_eq!(
+            rules_of(&check_zen_lock(&lock_with(retired, None), &pin).expect("parse")),
+            ["zen-profile", "zen-retired"]
+        );
+    }
     let twice = format!(
         "{}\n[[package]]\nname = \"zen-types\"\nversion = \"2.0.2\"\n",
         lock_with("zen-types", None)
@@ -699,7 +706,7 @@ fn vendored_zen_crates_are_classified_and_bounded() {
         );
     }
     let v = check_dependencies(&with_dep_as(
-        "zen-engine",
+        "zen-tmpl",
         "zen-expression",
         None,
         Some(FORK_TAG_SOURCE),
@@ -847,6 +854,11 @@ fn zen_pin_requires_tree_gate_and_provenance_fields() {
         ("/upstream/base_commit", Some(json!("6c0fbab"))),
         ("/profile/zen-schema-resolvers", Some(json!([]))),
     ];
+    let mut retired = base.clone();
+    retired["vendor"]["crates"]["zen-engine"] = json!("core/engine");
+    retired["profile"]["zen-engine"] = json!([]);
+    let err = ZenPin::parse(&retired.to_string()).expect_err("retired crate pinned");
+    assert!(err.0.contains("retired"), "{err:?}");
     for (pointer, replacement) in edits {
         let mut doc = base.clone();
         let (parent, key) = pointer.rsplit_once('/').expect("pointer");
@@ -892,19 +904,18 @@ fn run_tree_gate(fixture: &str, pin_json: Option<&str>, name: &str) -> (bool, St
     norn_skeleton_guard::ci::zen_tree::check_fixture(&workspace_root(), &pin_path, fixture)
 }
 
-/// A `cargo tree --prefix none -f '{p}|{f}'` fixture with zen-engine and
-/// zen-expression both selected: zen-expression and zen-types appear more
-/// than once (shared by norn-expr and zen-engine), once with cargo's `(*)`
+/// A `cargo tree --prefix none -f '{p}|{f}'` fixture with zen-expression
+/// selected by two consumers: zen-expression and zen-types appear more
+/// than once (shared by norn-expr and norn-kernel), once with cargo's `(*)`
 /// dedupe marker. `overrides` replaces a zen package's feature list.
 fn both_zen_fixture(overrides: &[(&str, &str)], extra: &[&str]) -> String {
     let pin = zen_pin();
     let root = workspace_root();
     let mut lines = vec![
         "norn-expr v0.1.0 (/w/crates/norn-expr)|".to_owned(),
-        "norn-decisions v0.1.0 (/w/crates/norn-decisions)|".to_owned(),
+        "norn-kernel v0.1.0 (/w/crates/norn-kernel)|".to_owned(),
     ];
     for (krate, suffix) in [
-        ("zen-engine", ""),
         ("zen-expression", ""),
         ("zen-expression", " (*)"),
         ("zen-types", ""),
@@ -946,7 +957,7 @@ fn zen_pin_tree_gate_handles_shared_zen_packages() {
     assert!(
         ok && out.contains("checking 7 banned crates")
             && out.contains("checking 8 banned crates")
-            && out.contains("ok zen-engine ["),
+            && out.contains("ok zen-expression ["),
         "{out}"
     );
     let overrides = [(
@@ -983,6 +994,7 @@ fn zen_pin_tree_gate_handles_shared_zen_packages() {
             "zen-schema-resolvers v2.0.1|",
             "zen-schema-resolvers",
         ),
+        ("retired", "zen-engine v2.0.1|", "zen-engine"),
         ("fork", fork_row.as_str(), "is not the vendored crate"),
         (
             "elsewhere",
@@ -1073,7 +1085,7 @@ fn guard_detects_dependency_on_unscoped_or_tooling_crates() {
         }
     }
     for (from, to) in [
-        ("norn-decisions", "norn-testkit"),
+        ("norn-expr", "norn-testkit"),
         ("norn-testkit", "serde_json"),
         ("norn-testkit", "norn-cell"),
     ] {

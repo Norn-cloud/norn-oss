@@ -31,9 +31,6 @@ workspace = true
 [dev-dependencies]
 norn-cell = { path = "../norn-cell" }
 tempfile = "3.27.0"
-# The decide -> commit seam test (tests/decide_commit.rs): a norn-decisions
-# evaluation committed through norn-kernel against MemoryCell. Dev-only.
-norn-decisions = { path = "../norn-decisions" }
 norn-expr = { path = "../norn-expr" }
 norn-ir = { path = "../norn-ir" }
 serde_json = "1.0.150"
