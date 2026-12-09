@@ -15,7 +15,7 @@ use norn_ir::RuntimeValue;
 use norn_ir::entity_v2::lifecycle::{Lifecycle, Transition};
 use norn_ir::v2::claims::{BindingMode, ClaimRef};
 use norn_kernel::action_commit::v2_claims::ClaimFence;
-use norn_kernel::cell_host::JsonObject;
+use norn_kernel::action_commit::v2_exec::claim_key;
 use norn_kernel::{
     CellCommit, CellHost, CommitError, FactEvent, FactKey, FactMutation, FactVersion, FactWrite,
 };
@@ -33,18 +33,6 @@ where
     C: Serialize + DeserializeOwned,
     I: Serialize + DeserializeOwned,
 {
-    pub fn ends_claim(&self, object_type: &str, values: &JsonObject) -> Result<bool, CellError> {
-        for (property, value) in values {
-            if let RuntimeValue::String(state) = value
-                && let Some(lifecycle) = self.store().model().lifecycle(object_type, property)?
-                && ends(lifecycle, state)
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     pub fn lifecycle_events(&self, writes: &[FactWrite]) -> Result<Vec<FactEvent>, CellError> {
         let model = self.store().model();
         let mut events = Vec::new();
@@ -88,21 +76,16 @@ where
     pub fn consumed_claims(&self, keys: &[FactKey]) -> Result<BTreeSet<ClaimRef>, CellError> {
         let mut consumed = BTreeSet::new();
         for key in keys {
-            if let Some(values) = self.load(key)?.values
-                && self.ends_claim(key.object_type.as_str(), &values)?
-            {
-                consumed.insert(ClaimRef {
-                    object_type: key.object_type.clone(),
-                    object_id: key.key.clone(),
-                });
+            let claim = ClaimRef {
+                object_type: key.object_type.clone(),
+                object_id: key.key.clone(),
+            };
+            if self.load(&claim_key(&claim))?.exists() {
+                consumed.insert(claim);
             }
         }
         Ok(consumed)
     }
-}
-
-fn ends(lifecycle: &Lifecycle, state: &str) -> bool {
-    lifecycle.terminal.iter().any(|terminal| terminal == state)
 }
 
 fn step<'a>(lifecycle: &'a Lifecycle, from: &str, to: &str) -> Option<&'a Transition> {

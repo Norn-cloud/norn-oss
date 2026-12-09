@@ -9,6 +9,7 @@ use norn_kernel::action_commit::v2_claims::{
     ClaimRead, ClaimSnapshotState, bind_claims, claim_delta_digest,
 };
 use norn_kernel::action_commit::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, check_v2_commit};
+use norn_kernel::action_commit::v2_exec::claim_key;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallRecord, ActionDerivedValue, CellHost, ClaimBinding, FactKey,
     FactMutation, FactState, FactVersion, FactWrite, Refusable, Refusal, RefusalCategory,
@@ -280,14 +281,26 @@ fn run<H: CellHost + ?Sized>(
             })
         })
         .collect();
+    let values = stored.to_values();
+    let mut markers = Vec::with_capacity(delta.consume.len());
+    for claim in &delta.consume {
+        let key = claim_key(claim);
+        let expected = ctx.host.load(&key).map_err(|_error| internal())?.version;
+        markers.push(Some(FactWrite {
+            key,
+            expected,
+            mutation: FactMutation::Put {
+                values: values.clone(),
+            },
+        }));
+    }
     let record_write = FactWrite {
         key: record_key,
         expected: recorded_state.version,
-        mutation: FactMutation::Put {
-            values: stored.to_values(),
-        },
+        mutation: FactMutation::Put { values },
     };
     let writes = std::iter::once(Some(record_write))
+        .chain(markers)
         .chain(after.into_iter().map(|(name, values)| {
             rows.get(name).map(|row| FactWrite {
                 key: row.key.clone(),

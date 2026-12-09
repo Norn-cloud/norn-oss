@@ -261,7 +261,10 @@ pub(super) fn read_target<H: CellHost + ?Sized>(
     }
 }
 
-pub(super) fn claim_key(claim: &ClaimRef) -> FactKey {
+/// The call-record key that marks `claim` consumed: it exists once a commit
+/// consumes the claim, and a later consume of it refuses.
+#[must_use]
+pub fn claim_key(claim: &ClaimRef) -> FactKey {
     let object_type = claim.object_type.as_str();
     FactKey::new(
         ACTION_CALL_TYPE,

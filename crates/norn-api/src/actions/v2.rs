@@ -12,10 +12,9 @@ use norn_cell_wasm::{
 };
 use norn_ir::RuntimeObject;
 use norn_ir::access::AccessIr;
-use norn_ir::v2::claims::BindingMode;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallRecord, CellCommit, CellHost, CommitError, FactEvent, FactKey,
-    FactMutation, FactWrite, RefusalCategory,
+    RefusalCategory,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -219,10 +218,9 @@ impl HostedCell {
             if let Some(catalog) = payload.get("markings").and_then(Value::as_array) {
                 markings.extend(catalog.iter().cloned());
             }
-            let Some(extension) = payload
-                .get("extensions")
-                .and_then(|extensions| extensions.get(crate::action_admission::V2_EXTENSION))
-            else {
+            let Some(extension) = payload.get("extensions").and_then(|extensions| {
+                extensions.get(norn_kernel::action_commit::v2_exec::V2_EXTENSION)
+            }) else {
                 continue;
             };
             if envelope.get("kind").and_then(Value::as_str) == Some("policy") {
@@ -336,7 +334,6 @@ impl HostedCell {
         else {
             return Err(decided.preflight.refusal.map_or_else(internal, Box::new));
         };
-        self.consumes_end(cell, msg, &commit.writes)?;
         let events = cell.lifecycle_events(&commit.writes).map_err(|error| {
             refusal(
                 "lifecycle.undeclared_transition",
@@ -404,35 +401,7 @@ impl HostedCell {
         })
     }
 
-    fn consumes_end<S: SqlEngine>(
-        &self,
-        cell: &Cell<S>,
-        msg: &ActionMsg,
-        writes: &[FactWrite],
-    ) -> Result<(), Box<RefusalV2>> {
-        let ended = |key: &FactKey| {
-            writes.iter().any(|write| {
-                write.key == *key
-                    && matches!(&write.mutation, FactMutation::Put { values }
-                        if cell.ends_claim(key.object_type.as_str(), values).unwrap_or(false))
-            })
-        };
-        if self
-            .bound(msg)
-            .iter()
-            .all(|(mode, key)| *mode != BindingMode::Consume || ended(key))
-        {
-            Ok(())
-        } else {
-            Err(refusal(
-                "claims.non_terminal_consume",
-                RefusalCategory::Invalid,
-                "a consume must move its object to a terminal lifecycle state",
-            ))
-        }
-    }
-
-    fn bound(&self, msg: &ActionMsg) -> Vec<(BindingMode, FactKey)> {
+    fn bound(&self, msg: &ActionMsg) -> Vec<FactKey> {
         self.defs
             .actions
             .get(&msg.action_id)
@@ -440,8 +409,7 @@ impl HostedCell {
             .iter()
             .filter_map(|binding| {
                 let id = msg.ids.get(&binding.name)?;
-                let key = FactKey::new(binding.object_type.0.clone(), id.clone());
-                Some((binding.mode, key))
+                Some(FactKey::new(binding.object_type.0.clone(), id.clone()))
             })
             .collect()
     }
@@ -472,7 +440,6 @@ impl HostedCell {
         let mut keys: Vec<FactKey> = self
             .bound(msg)
             .into_iter()
-            .map(|(_, key)| key)
             .filter(|key| trigger == Some((Some(&key.object_type), &key.key)) || readable(key))
             .collect();
         let consumed = cell.consumed_claims(&keys).ok()?;
@@ -506,7 +473,7 @@ impl HostedCell {
         caller: &Caller<'_, S>,
         msg: &ActionMsg,
     ) -> Result<norn_cell_wasm::Decided, Box<RefusalV2>> {
-        let keys: Vec<FactKey> = self.bound(msg).into_iter().map(|(_, key)| key).collect();
+        let keys = self.bound(msg);
         let consumed = cell.consumed_claims(&keys).map_err(|_error| internal())?;
         let ctx = Ctx {
             defs: &self.defs,

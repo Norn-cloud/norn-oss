@@ -287,7 +287,9 @@ fn label_refusal<E>(refusal: &LabelRefusal<E>) -> Refusal {
             RefusalCategory::Permission,
             "the result depends on data above your clearance",
         ),
-        LabelRefusal::MissingSink { .. } | LabelRefusal::LocalOnlyStripped { .. } => (
+        LabelRefusal::MissingSink { .. }
+        | LabelRefusal::LocalOnlyStripped { .. }
+        | LabelRefusal::DeclassifyUncovered { .. } => (
             "ifc.invalid",
             RefusalCategory::Invalid,
             "the action's labels are not declared",
@@ -307,7 +309,8 @@ fn label_refusal<E>(refusal: &LabelRefusal<E>) -> Refusal {
         | LabelRefusal::LineageUnavailable { .. }
         | LabelRefusal::UnknownMarking { .. }
         | LabelRefusal::MissingSink { .. }
-        | LabelRefusal::LocalOnlyStripped { .. } => None,
+        | LabelRefusal::LocalOnlyStripped { .. }
+        | LabelRefusal::DeclassifyUncovered { .. } => None,
     };
     Refusal {
         reason: stage.map(|stage| {
