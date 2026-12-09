@@ -17,8 +17,49 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::MAX_ACTION_BODY_BYTES;
+use crate::host::DevHost;
 
 pub const ROUTE_PREFIX: &str = "/v2/actions/";
+
+pub fn serve<E: SqlEngine>(
+    host: &DevHost<E>,
+    actor: Option<&str>,
+    (method, path, body): (&str, &str, &str),
+    now_ms: u64,
+) -> Option<(StatusCode, Value)> {
+    path.strip_prefix(ROUTE_PREFIX)?;
+    if method != "POST" {
+        let refused = refusal(
+            "route.method_not_allowed",
+            RefusalCategory::Invalid,
+            "use POST",
+        );
+        return Some((StatusCode::METHOD_NOT_ALLOWED, json!(refused)));
+    }
+    let Some(hosted) = host.hosted_v2() else {
+        return Some(refused(&refusal(
+            "route.v2_not_mounted",
+            RefusalCategory::Visibility,
+            "this host serves no browser local cell",
+        )));
+    };
+    let Some(principal) = actor.and_then(|actor| hosted.principal(host, actor)) else {
+        return Some(refused(&refusal(
+            "authz.unverified",
+            RefusalCategory::Permission,
+            "no verified principal",
+        )));
+    };
+    let caller = Caller {
+        principal,
+        consumed: BTreeSet::new(),
+        now_ms,
+    };
+    let Ok(mut cell) = host.cell() else {
+        return Some(refused(&internal()));
+    };
+    Some(hosted.dispatch(&mut *cell, &caller, path, body.as_bytes()))
+}
 
 pub struct HostedCell {
     defs: Definitions,
@@ -63,6 +104,24 @@ impl HostedCell {
             ttl_ms,
             issued: AtomicU64::new(0),
         }
+    }
+
+    fn principal<E: SqlEngine>(&self, host: &DevHost<E>, actor: &str) -> Option<Principal> {
+        let verified = host.authorizer.verified_principal(actor)?;
+        let clearance: BTreeSet<_> = self
+            .defs
+            .properties
+            .values()
+            .flatten()
+            .filter(|marking| host.reveals(actor, &marking.0))
+            .cloned()
+            .collect();
+        Some(Principal {
+            subject: verified.subject,
+            kind: verified.actor_kind,
+            roles: verified.roles,
+            clearance: clearance.into_iter().collect(),
+        })
     }
 
     pub fn capability(
@@ -180,7 +239,7 @@ impl HostedCell {
     {
         let Some(rest) = path.strip_prefix(ROUTE_PREFIX) else {
             return refused(&refusal(
-                "route.unknown",
+                "route.not_found",
                 RefusalCategory::Visibility,
                 "no such route",
             ));
@@ -207,7 +266,7 @@ impl HostedCell {
                 Err(error) => (status(&error), json!({"ok": false, "refusal": error})),
             },
             _ => refused(&refusal(
-                "route.unknown",
+                "route.not_found",
                 RefusalCategory::Visibility,
                 "no such route",
             )),

@@ -138,3 +138,5 @@ mod timers;
 mod tokens;
 #[path = "views.rs"]
 mod views;
+#[path = "v2_routes.rs"]
+mod v2_routes;

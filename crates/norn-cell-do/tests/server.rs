@@ -157,6 +157,9 @@ const UNDOCUMENTED: &[server::Route] = &[
     server::Route::ObservationsLoad,
     server::Route::ProcessMiningDiscover,
     server::Route::ProcessMiningReplayDiff,
+    server::Route::V2Capability,
+    server::Route::V2Preflight,
+    server::Route::V2Commit,
 ];
 
 /// The route's path template with every `{parameter}` filled by `x`.
