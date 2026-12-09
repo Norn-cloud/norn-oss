@@ -16,7 +16,7 @@ use std::fmt;
 
 pub use authz::{
     Authorize, AuthzKeys, CAPABILITY_FORMAT, Capability, CapabilityToken, Decision, ObjectRef,
-    REFRESH, TokenGate, hex,
+    REFRESH, TokenGate, authority, hex,
 };
 #[cfg(any(feature = "conformance", not(target_arch = "wasm32")))]
 pub use conformance::conformance_json;

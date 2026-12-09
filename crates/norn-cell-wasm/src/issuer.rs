@@ -10,7 +10,9 @@ use norn_ir::access::AccessIr;
 use norn_ir::canonical::{HashProfile, canonical_json_of};
 use norn_kernel::ActionCallRecord;
 
-use crate::authz::{Authorize, Capability, CapabilityToken, DENIED, Decision, ObjectRef, hex};
+use crate::authz::{
+    Authorize, Capability, CapabilityToken, DENIED, Decision, ObjectRef, authority, hex,
+};
 use crate::decide::{ActionMsg, Principal};
 use crate::defs::{Definitions, DefsError};
 
@@ -102,6 +104,7 @@ impl Policies {
         };
         let claims = Capability {
             actor: principal.subject.clone(),
+            roles: authority(principal),
             action_id: msg.action_id.clone(),
             object: Some(object),
             scope: defs.scope.clone(),

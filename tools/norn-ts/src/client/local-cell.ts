@@ -10,6 +10,7 @@ export interface LocalActionMsg {
 export interface CapabilityToken {
   readonly claims: {
     readonly actor: string
+    readonly roles: ReadonlyArray<string>
     readonly actionId: string
     readonly object: { readonly objectType: string; readonly key: string } | null
     readonly scope: Readonly<Record<string, string>>

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use norn_ir::canonical::canonical_json_of;
@@ -34,6 +34,7 @@ pub struct ObjectRef {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Capability {
     pub actor: String,
+    pub roles: BTreeSet<String>,
     pub action_id: String,
     pub object: Option<ObjectRef>,
     pub scope: BTreeMap<String, String>,
@@ -98,6 +99,7 @@ impl Authorize for TokenGate<'_> {
             key: call.object.key.clone(),
         };
         let matches = claims.actor == principal.subject
+            && claims.roles == authority(principal)
             && claims.action_id == call.action_id
             && claims.object.as_ref().is_none_or(|bound| *bound == object)
             && claims.scope == defs.scope
@@ -120,6 +122,11 @@ fn verify(key: &str, token: &CapabilityToken) -> Option<()> {
     let signature = Signature::from_slice(&unhex(&token.signature)?).ok()?;
     key.verify_strict(&token.claims.signing_bytes()?, &signature)
         .ok()
+}
+
+#[must_use]
+pub fn authority(principal: &Principal) -> BTreeSet<String> {
+    principal.roles.iter().cloned().collect()
 }
 
 #[must_use]
@@ -147,7 +154,9 @@ pub(crate) fn token_refusal(code: &str) -> Option<RefusalV2> {
     let message = match code {
         MISSING => "no permission token was presented for this action",
         INVALID => "the permission token's signature does not verify",
-        MISMATCH => "the permission token is for another actor, action, object, scope or policy",
+        MISMATCH => {
+            "the permission token is no longer matches the actor, roles, action, object, scope or policy"
+        }
         EXPIRED => "the permission token has expired",
         _ => return None,
     };
