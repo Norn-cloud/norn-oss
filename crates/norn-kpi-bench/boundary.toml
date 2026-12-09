@@ -1,0 +1,12 @@
+name = "norn-kpi-bench"
+ring = "One"
+allowed_norn = [
+  "norn-ir",
+  "norn-core",
+  "norn-match",
+  "norn-cell",
+  "norn-olap-datafusion",
+  "norn-projections",
+]
+dev_only_norn = []
+third_party = ["serde", "serde_json"]

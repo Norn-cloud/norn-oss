@@ -41,7 +41,7 @@ pub enum ColumnValues {
 }
 
 impl ColumnValues {
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         match self {
             Self::Decimal { values, .. } => values.len(),
             Self::Text(values) => values.len(),
@@ -520,7 +520,7 @@ fn typed<'a, T: Array + 'static>(
         })
 }
 
-fn dense<'a, T: Array + 'static>(
+pub(crate) fn dense<'a, T: Array + 'static>(
     batch: &'a RecordBatch,
     column: &str,
     expected: &'static str,

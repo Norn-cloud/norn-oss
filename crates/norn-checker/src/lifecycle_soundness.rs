@@ -817,12 +817,9 @@ fn fewest_guards(net: &Net, from: usize) -> Option<Vec<usize>> {
     None
 }
 
+#[rustfmt::skip]
 #[cfg(test)]
-#[allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "planted dead-end fixtures"
-)]
+#[allow(clippy::expect_used, clippy::indexing_slicing, reason = "planted dead-end fixtures")]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -834,19 +831,11 @@ mod tests {
     fn codes_of(lifecycle: &Lifecycle, states: &[&str]) -> Vec<&'static str> {
         let declared = check_declaration(lifecycle, states);
         let machine = Machine::declared(lifecycle, states.to_vec());
-        declared
-            .into_iter()
-            .chain(check_effective_transitions(lifecycle, &machine))
-            .chain(check_machine(&machine))
-            .map(|finding| finding.code)
-            .collect()
+        declared.into_iter().chain(check_effective_transitions(lifecycle, &machine)).chain(check_machine(&machine)).map(|finding| finding.code).collect()
     }
 
     fn machine_codes(lifecycle: &Lifecycle, states: &[&str]) -> Vec<&'static str> {
-        check_machine(&Machine::declared(lifecycle, states.to_vec()))
-            .into_iter()
-            .map(|finding| finding.code)
-            .collect()
+        check_machine(&Machine::declared(lifecycle, states.to_vec())).into_iter().map(|finding| finding.code).collect()
     }
 
     const ORDER: [&str; 5] = ["draft", "confirmed", "shipped", "cancelled", "review"];
@@ -856,18 +845,14 @@ mod tests {
             "property": "status",
             "initial": ["draft"],
             "terminal": ["shipped", "cancelled"],
-            "endings": [
-                {"state": "shipped", "outcome": "completed"},
-                {"state": "cancelled", "outcome": "cancelled"}
-            ],
-            "transitions": [
-                {"id": "confirm", "from": ["draft"], "to": "confirmed"},
+            "endings": [{"state": "shipped", "outcome": "completed"},
+                {"state": "cancelled", "outcome": "cancelled"}],
+            "transitions": [{"id": "confirm", "from": ["draft"], "to": "confirmed"},
                 {"id": "discard", "from": ["draft"], "to": "cancelled"},
                 {"id": "ship", "from": ["confirmed"], "to": "shipped", "mode": "fact"},
                 {"id": "cancel", "from": ["confirmed"], "to": "cancelled"},
                 {"id": "escalate", "from": ["confirmed"], "to": "review"},
-                {"id": "resolve", "from": ["review"], "to": "confirmed"}
-            ]
+                {"id": "resolve", "from": ["review"], "to": "confirmed"}]
         });
         for (key, value) in extra.as_object().expect("object") {
             base[key] = value.clone();
@@ -878,14 +863,12 @@ mod tests {
     #[test]
     fn a_planted_trap_is_found_though_every_state_has_an_exit() {
         let mut chart = order(&json!({}));
-        chart["transitions"] = json!([
-            {"id": "confirm", "from": ["draft"], "to": "confirmed"},
+        chart["transitions"] = json!([{"id": "confirm", "from": ["draft"], "to": "confirmed"},
             {"id": "discard", "from": ["draft"], "to": "cancelled"},
             {"id": "ship", "from": ["confirmed"], "to": "shipped"},
             {"id": "escalate", "from": ["confirmed"], "to": "review"},
             {"id": "appeal", "from": ["review"], "to": "draft_review"},
-            {"id": "reopen", "from": ["draft_review"], "to": "review"}
-        ]);
+            {"id": "reopen", "from": ["draft_review"], "to": "review"}]);
         let states = [ORDER.as_slice(), ["draft_review"].as_slice()].concat();
         let chart = lifecycle(chart);
         let machine = Machine::declared(&chart, states);
@@ -893,13 +876,8 @@ mod tests {
         let findings = check_machine(&machine);
         let traps: Vec<_> = findings.iter().filter(|f| f.code == codes::TRAP).collect();
         assert_eq!(traps.len(), 2, "{findings:?}");
-        assert!(
-            traps[0]
-                .message
-                .contains("shortest run: draft, confirm -> confirmed, escalate -> review"),
-            "{}",
-            traps[0].message
-        );
+        assert!(traps[0].message.contains("shortest run: draft, confirm -> confirmed, escalate -> review"),
+            "{}", traps[0].message);
     }
 
     #[test]
@@ -907,114 +885,72 @@ mod tests {
         let mut chart = order(&json!({}));
         chart["transitions"][1]["guards"] = json!(["self.total == 0"]);
         chart["transitions"][0]["guards"] = json!(["self.total > 0"]);
-        let findings = check_machine(&Machine::declared(
-            &lifecycle(chart.clone()),
-            ORDER.to_vec(),
-        ));
-        assert_eq!(
-            findings
-                .iter()
-                .map(|f| (f.code, f.info))
-                .collect::<Vec<_>>(),
-            vec![(codes::COMPLETION_UNKNOWN, true)]
-        );
+        let findings = check_machine(&Machine::declared(&lifecycle(chart.clone()), ORDER.to_vec()));
+        assert_eq!(findings.iter().map(|f| (f.code, f.info)).collect::<Vec<_>>(), vec![(codes::COMPLETION_UNKNOWN, true)]);
         let mut legacy = chart;
         legacy["endings"] = json!([]);
         if let Some(ship) = legacy["transitions"][2].as_object_mut() {
             ship.remove("mode");
         }
-        assert_eq!(
-            check_machine(&Machine::declared(&lifecycle(legacy), ORDER.to_vec())),
-            []
-        );
+        assert_eq!(check_machine(&Machine::declared(&lifecycle(legacy), ORDER.to_vec())),
+            []);
     }
 
     #[test]
     fn a_sound_chart_passes_and_a_guarded_fact_could_be_refused() {
         let mut chart = order(&json!({}));
-        assert_eq!(
-            codes_of(&lifecycle(chart.clone()), &ORDER),
-            Vec::<&str>::new()
-        );
+        assert_eq!(codes_of(&lifecycle(chart.clone()), &ORDER), Vec::<&str>::new());
         chart["transitions"][2]["guards"] = json!(["self.paid"]);
-        assert_eq!(
-            codes_of(&lifecycle(chart), &ORDER),
-            vec![codes::FACT_GUARDED]
-        );
+        assert_eq!(codes_of(&lifecycle(chart), &ORDER), vec![codes::FACT_GUARDED]);
     }
 
     #[test]
     fn events_are_handled_or_ignored_in_every_reachable_live_state() {
         let chart = order(&json!({
-            "events": [
-                {"id": "carrier_lost"},
-                {"id": "carrier_ping", "ignoredIn": [{"states": ["draft", "confirmed", "review"], "reason": "telemetry only"}]}
-            ]
+            "events": [{"id": "carrier_lost"},
+                {"id": "carrier_ping", "ignoredIn": [{"states": ["draft", "confirmed", "review"], "reason": "telemetry only"}]}]
         }));
         let mut handled = chart.clone();
-        handled["transitions"]
-            .as_array_mut()
-            .expect("transitions")
-            .push(json!({"id": "lost", "from": ["confirmed", "review"], "to": "cancelled", "trigger": {"kind": "event", "event": "carrier_lost"}}));
-        assert_eq!(
-            codes_of(&lifecycle(chart), &ORDER),
-            vec![codes::UNHANDLED_EVENT; 3],
-            "draft, confirmed and review miss carrier_lost"
-        );
+        handled["transitions"].as_array_mut().expect("transitions").push(json!({"id": "lost", "from": ["confirmed", "review"], "to": "cancelled", "trigger": {"kind": "event", "event": "carrier_lost"}}));
+        assert_eq!(codes_of(&lifecycle(chart), &ORDER), vec![codes::UNHANDLED_EVENT; 3],
+            "draft, confirmed and review miss carrier_lost");
         let mut both = handled.clone();
-        both["events"][0]["ignoredIn"] =
-            json!([{"states": ["draft"], "reason": "not yet shipped"}]);
+        both["events"][0]["ignoredIn"] = json!([{"states": ["draft"], "reason": "not yet shipped"}]);
         assert_eq!(codes_of(&lifecycle(both), &ORDER), Vec::<&str>::new());
-        assert_eq!(
-            codes_of(&lifecycle(handled), &ORDER),
-            vec![codes::UNHANDLED_EVENT]
-        );
+        assert_eq!(codes_of(&lifecycle(handled), &ORDER), vec![codes::UNHANDLED_EVENT]);
     }
 
     #[test]
     fn a_wait_needs_a_deadline_and_the_deadline_a_remedy() {
         let mut chart = order(&json!({"events": [{"id": "approved"}]}));
         chart["terminal"] = json!(["shipped", "cancelled"]);
-        chart["transitions"] = json!([
-            {"id": "confirm", "from": ["draft"], "to": "confirmed"},
+        chart["transitions"] = json!([{"id": "confirm", "from": ["draft"], "to": "confirmed"},
             {"id": "discard", "from": ["draft"], "to": "cancelled"},
             {"id": "ship", "from": ["confirmed"], "to": "shipped", "trigger": {"kind": "event", "event": "approved"}},
-            {"id": "escalate", "from": ["review"], "to": "confirmed", "trigger": {"kind": "event", "event": "approved"}}
-        ]);
-        let waits = codes_of(
-            &lifecycle(chart.clone()),
-            &["draft", "confirmed", "shipped", "cancelled"],
-        );
-        assert_eq!(
-            waits,
-            vec![codes::UNHANDLED_EVENT, codes::WAIT_WITHOUT_DEADLINE]
-        );
+            {"id": "escalate", "from": ["review"], "to": "confirmed", "trigger": {"kind": "event", "event": "approved"}}]);
+        let waits = codes_of(&lifecycle(chart.clone()), &["draft", "confirmed", "shipped", "cancelled"]);
+        assert_eq!(waits, vec![codes::UNHANDLED_EVENT, codes::WAIT_WITHOUT_DEADLINE]);
         let transitions = chart["transitions"].as_array_mut().expect("transitions");
         transitions.push(json!({"id": "expire", "from": ["confirmed"], "to": "review", "trigger": {"kind": "timer", "millis": "86400000"}}));
         transitions.push(json!({"id": "retry", "from": ["review"], "to": "review_again", "trigger": {"kind": "timer", "millis": "60000"}}));
         transitions.push(json!({"id": "again", "from": ["review_again"], "to": "review", "trigger": {"kind": "timer", "millis": "60000"}}));
-        chart["events"][0]["ignoredIn"] =
-            json!([{"states": ["draft", "review_again"], "reason": "nothing to approve"}]);
+        chart["events"][0]["ignoredIn"] = json!([{"states": ["draft", "review_again"], "reason": "nothing to approve"}]);
         let states = [ORDER.as_slice(), ["review_again"].as_slice()].concat();
         let found = codes_of(&lifecycle(chart), &states);
         assert!(!found.contains(&codes::WAIT_WITHOUT_DEADLINE), "{found:?}");
         assert!(found.contains(&codes::TIMER_CYCLE), "{found:?}");
-        assert!(
-            !found.contains(&codes::DEADLINE_WITHOUT_REMEDY),
-            "{found:?}"
-        );
+        assert!(!found.contains(&codes::DEADLINE_WITHOUT_REMEDY),
+            "{found:?}");
     }
 
     #[test]
     fn a_deadline_into_a_trap_has_no_remedy() {
         let mut chart = order(&json!({}));
-        chart["transitions"] = json!([
-            {"id": "confirm", "from": ["draft"], "to": "confirmed"},
+        chart["transitions"] = json!([{"id": "confirm", "from": ["draft"], "to": "confirmed"},
             {"id": "ship", "from": ["confirmed"], "to": "shipped"},
             {"id": "expire", "from": ["confirmed"], "to": "review", "trigger": {"kind": "timer", "millis": "1000"}},
             {"id": "poke", "from": ["review"], "to": "cancelled_review"},
-            {"id": "unpoke", "from": ["cancelled_review"], "to": "review"}
-        ]);
+            {"id": "unpoke", "from": ["cancelled_review"], "to": "review"}]);
         let states = [ORDER.as_slice(), ["cancelled_review"].as_slice()].concat();
         let found = codes_of(&lifecycle(chart), &states);
         assert!(found.contains(&codes::DEADLINE_WITHOUT_REMEDY), "{found:?}");
@@ -1026,25 +962,17 @@ mod tests {
         let mut chart = order(&json!({}));
         chart["transitions"][0]["compensatedBy"] = json!("refund");
         let found = codes_of(&lifecycle(chart.clone()), &ORDER);
-        assert_eq!(
-            found,
-            vec![codes::INVALID_TRIGGER],
-            "refund is not declared"
-        );
-        chart["transitions"] = json!([
-            {"id": "confirm", "from": ["draft"], "to": "confirmed", "compensatedBy": "refund"},
+        assert_eq!(found, vec![codes::INVALID_TRIGGER],
+            "refund is not declared");
+        chart["transitions"] = json!([{"id": "confirm", "from": ["draft"], "to": "confirmed", "compensatedBy": "refund"},
             {"id": "discard", "from": ["draft"], "to": "cancelled"},
             {"id": "ship", "from": ["confirmed"], "to": "shipped"},
             {"id": "cancel", "from": ["confirmed"], "to": "cancelled"},
             {"id": "escalate", "from": ["confirmed"], "to": "review"},
-            {"id": "refund", "from": ["review"], "to": "cancelled"}
-        ]);
+            {"id": "refund", "from": ["review"], "to": "cancelled"}]);
         let found = codes_of(&lifecycle(chart.clone()), &ORDER);
-        assert_eq!(
-            found,
-            vec![codes::COMPENSATION_NOT_CLOSED],
-            "cancel skips the refund"
-        );
+        assert_eq!(found, vec![codes::COMPENSATION_NOT_CLOSED],
+            "cancel skips the refund");
         chart["transitions"][3]["to"] = json!("review");
         chart["transitions"][3]["from"] = json!(["confirmed"]);
         chart["transitions"].as_array_mut().expect("t").remove(4);
@@ -1057,41 +985,26 @@ mod tests {
             json!({
                 "property": "status", "initial": ["draft"],
                 "terminal": ["shipped", "cancelled", "refunded"],
-                "endings": [
-                    {"state": "shipped", "outcome": "completed"},
+                "endings": [{"state": "shipped", "outcome": "completed"},
                     {"state": "cancelled", "outcome": "cancelled"},
-                    {"state": "refunded", "outcome": "compensated"}
-                ],
-                "transitions": [
-                    {"id": "confirm", "from": ["draft"], "to": "confirmed"},
+                    {"state": "refunded", "outcome": "compensated"}],
+                "transitions": [{"id": "confirm", "from": ["draft"], "to": "confirmed"},
                     {"id": "ship", "from": ["confirmed"], "to": "shipped"},
                     {"id": "escalate", "from": ["confirmed"], "to": "review"},
-                    {"id": "refund", "from": ["review"], "to": "refunded"}
-                ]
+                    {"id": "refund", "from": ["review"], "to": "refunded"}]
             })
         };
-        let states: Vec<String> = [
-            "draft",
+        let states: Vec<String> = ["draft",
             "confirmed",
             "review",
             "shipped",
             "cancelled",
-            "refunded",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        assert_eq!(
-            cancellation_gate(&lifecycle(chart()), &states, "confirm"),
-            Ok(())
-        );
-        assert_eq!(
-            cancellation_gate(&lifecycle(chart()), &states, "post"),
-            Err(CancellationRefusal::UnknownTrigger)
-        );
+            "refunded"].map(str::to_owned).to_vec();
+        assert_eq!(cancellation_gate(&lifecycle(chart()), &states, "confirm"), Ok(()));
+        assert_eq!(cancellation_gate(&lifecycle(chart()), &states, "post"), Err(CancellationRefusal::UnknownTrigger));
         let mut dead = chart();
         dead["transitions"][3] = json!({"id": "drop", "from": ["review"], "to": "cancelled"});
-        let Err(CancellationRefusal::DeadEnd(failure)) =
-            cancellation_gate(&lifecycle(dead), &states, "confirm")
+        let Err(CancellationRefusal::DeadEnd(failure)) = cancellation_gate(&lifecycle(dead), &states, "confirm")
         else {
             panic!("review reaches only a cancelled ending");
         };
@@ -1100,8 +1013,7 @@ mod tests {
         assert_eq!(failure.blocking.len(), 0);
         let mut guarded = chart();
         guarded["transitions"][3]["guards"] = json!(["self.paid"]);
-        let Err(CancellationRefusal::DeadEnd(failure)) =
-            cancellation_gate(&lifecycle(guarded), &states, "confirm")
+        let Err(CancellationRefusal::DeadEnd(failure)) = cancellation_gate(&lifecycle(guarded), &states, "confirm")
         else {
             panic!("review ends well only through a guard");
         };
@@ -1111,51 +1023,26 @@ mod tests {
         assert!(failure.message().contains("smallest blocking set"));
         let mut undeclared = chart();
         undeclared["endings"] = json!([]);
-        assert!(matches!(
-            cancellation_gate(&lifecycle(undeclared), &states, "confirm"),
-            Err(CancellationRefusal::DeadEnd(_))
-        ));
+        assert!(matches!(cancellation_gate(&lifecycle(undeclared), &states, "confirm"), Err(CancellationRefusal::DeadEnd(_))));
     }
 
     #[test]
     fn declaration_shape_is_checked() {
         let chart = order(&json!({
-            "endings": [
-                {"state": "shipped", "outcome": "completed"},
+            "endings": [{"state": "shipped", "outcome": "completed"},
                 {"state": "shipped", "outcome": "completed"},
                 {"state": "review", "outcome": "cancelled"},
                 {"state": "cancelled", "outcome": "resting"},
-                {"state": "nowhere", "outcome": "completed"}
-            ],
+                {"state": "nowhere", "outcome": "completed"}],
             "events": [{"id": "Bad"}, {"id": "ok", "ignoredIn": [{"states": [], "reason": " "}]}]
         }));
-        let found: Vec<_> = check_declaration(&lifecycle(chart), &ORDER)
-            .into_iter()
-            .map(|finding| finding.code)
-            .collect();
-        assert_eq!(
-            found,
-            vec![
-                codes::INVALID_ENDING,
-                codes::INVALID_ENDING,
-                codes::INVALID_ENDING,
-                codes::INVALID_ENDING,
-                codes::INVALID_EVENT,
-                codes::INVALID_EVENT
-            ]
-        );
+        let found: Vec<_> = check_declaration(&lifecycle(chart), &ORDER).into_iter().map(|finding| finding.code).collect();
+        assert_eq!(found, vec![codes::INVALID_ENDING, codes::INVALID_ENDING, codes::INVALID_ENDING, codes::INVALID_ENDING, codes::INVALID_EVENT, codes::INVALID_EVENT]);
         let mut timer = order(&json!({}));
         timer["transitions"][2]["trigger"] = json!({"kind": "timer", "millis": "0"});
         timer["transitions"][2]["mode"] = json!("request");
         let timer = lifecycle(timer);
-        let found: Vec<_> = check_declaration(&timer, &ORDER)
-            .into_iter()
-            .chain(check_effective_transitions(
-                &timer,
-                &Machine::declared(&timer, ORDER.to_vec()),
-            ))
-            .map(|finding| finding.code)
-            .collect();
+        let found: Vec<_> = check_declaration(&timer, &ORDER).into_iter().chain(check_effective_transitions(&timer, &Machine::declared(&timer, ORDER.to_vec()))).map(|finding| finding.code).collect();
         assert_eq!(found, vec![codes::INVALID_TRIGGER, codes::INVALID_TRIGGER]);
     }
 
@@ -1168,69 +1055,45 @@ mod tests {
             "property": "status",
             "initial": ["a"],
             "terminal": [],
-            "transitions": [
-                {"id": "tick", "from": ["a"], "to": "b", "trigger": {"kind": "timer", "millis": "1000"}},
-                {"id": "tock", "from": ["b"], "to": "a", "trigger": {"kind": "timer", "millis": "1000"}}
-            ]
+            "transitions": [{"id": "tick", "from": ["a"], "to": "b", "trigger": {"kind": "timer", "millis": "1000"}},
+                {"id": "tock", "from": ["b"], "to": "a", "trigger": {"kind": "timer", "millis": "1000"}}]
         }));
-        assert_eq!(
-            machine_codes(&cycle, &states),
-            vec![codes::NO_ENDING, codes::TIMER_CYCLE, codes::TIMER_CYCLE]
-        );
+        assert_eq!(machine_codes(&cycle, &states), vec![codes::NO_ENDING, codes::TIMER_CYCLE, codes::TIMER_CYCLE]);
 
         let unhandled = lifecycle(json!({
             "property": "status",
             "initial": ["a"],
             "terminal": [],
             "events": [{"id": "ping"}],
-            "transitions": [
-                {"id": "go", "from": ["a"], "to": "b", "trigger": {"kind": "event", "event": "ping"}},
-                {"id": "back", "from": ["b"], "to": "a"}
-            ]
+            "transitions": [{"id": "go", "from": ["a"], "to": "b", "trigger": {"kind": "event", "event": "ping"}},
+                {"id": "back", "from": ["b"], "to": "a"}]
         }));
-        assert_eq!(
-            machine_codes(&unhandled, &states),
-            vec![
-                codes::NO_ENDING,
-                codes::UNHANDLED_EVENT,
-                codes::WAIT_WITHOUT_DEADLINE
-            ]
-        );
+        assert_eq!(machine_codes(&unhandled, &states), vec![codes::NO_ENDING, codes::UNHANDLED_EVENT, codes::WAIT_WITHOUT_DEADLINE]);
     }
 
     #[test]
     fn a_chart_without_endings_is_reported_not_passed() {
         let chart = lifecycle(json!({
             "property": "status", "initial": ["active"],
-            "transitions": [
-                {"id": "rebuild", "from": ["active"], "to": "building"},
-                {"id": "finish", "from": ["building"], "to": "active"}
-            ]
+            "transitions": [{"id": "rebuild", "from": ["active"], "to": "building"},
+                {"id": "finish", "from": ["building"], "to": "active"}]
         }));
         let states = ["active", "building"];
-        assert_eq!(
-            check_machine(&Machine::declared(&chart, states.to_vec())),
-            []
-        );
+        assert_eq!(check_machine(&Machine::declared(&chart, states.to_vec())),
+            []);
         let mut opted = chart;
         opted.events = vec![norn_ir::LifecycleEvent {
-            id: "audit".into(),
-            ignored_in: vec![norn_ir::LifecycleIgnore {
+            id: "audit".into(), ignored_in: vec![norn_ir::LifecycleIgnore {
                 states: vec!["active".into(), "building".into()],
-                reason: "read only".into(),
-            }],
+                reason: "read only".into(), }],
         }];
         let found = check_machine(&Machine::declared(&opted, states.to_vec()));
         assert_eq!(found.len(), 1);
         assert!(found[0].info && found[0].code == codes::NO_ENDING);
         let mut resting = opted;
         resting.endings = vec![norn_ir::LifecycleEnding {
-            state: "active".into(),
-            outcome: LifecycleOutcome::Resting,
-        }];
-        assert_eq!(
-            check_machine(&Machine::declared(&resting, states.to_vec())),
-            []
-        );
+            state: "active".into(), outcome: LifecycleOutcome::Resting, }];
+        assert_eq!(check_machine(&Machine::declared(&resting, states.to_vec())),
+            []);
     }
 }

@@ -1,0 +1,32 @@
+[package]
+name = "norn-kpi-bench"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Continuous performance KPI telemetry harness with declared budgets and regression checks (ring 1)"
+autotests = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "norn-kpi-bench"
+path = "src/main.rs"
+
+[[test]]
+name = "suites"
+path = "tests/suites.rs"
+
+[dependencies]
+norn-cell = { path = "../norn-cell" }
+norn-core = { path = "../norn-core" }
+norn-ir = { path = "../norn-ir" }
+norn-match = { path = "../norn-match" }
+norn-olap-datafusion = { path = "../norn-olap-datafusion" }
+norn-projections = { path = "../norn-projections" }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+
+[lints]
+workspace = true

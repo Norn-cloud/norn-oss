@@ -24,6 +24,7 @@ fault-injection = []
 norn-cell = { path = "../norn-cell", default-features = false }
 norn-checker = { path = "../norn-checker" }
 norn-ir = { path = "../norn-ir" }
+norn-projections = { path = "../norn-projections" }
 transparency-sha2 = { package = "sha2", version = "0.11" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150", features = ["raw_value"] }

@@ -72,6 +72,8 @@ pub(super) const fn target(route: Route) -> Option<Target> {
         | Route::QuestionsCompose
         | Route::Optimize
         | Route::Intelligence
+        | Route::ProcessMiningDiscover
+        | Route::ProcessMiningReplayDiff
         | Route::Science
         | Route::EntitiesResolve
         | Route::MiningDiscover
