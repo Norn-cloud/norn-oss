@@ -14,9 +14,10 @@ cargo test --locked --manifest-path tools/norn-ref/Cargo.toml --test independenc
 cargo run --locked --manifest-path tools/norn-ref/Cargo.toml -- diff-fixtures
 ```
 
-The Python check examines direct, renamed, build, development and
-target-specific dependencies and scans every locked package and dependency
-edge. The root package is the sole permitted package with the `norn-` prefix.
+The `independence` test (`tests/independence.rs`) examines direct, renamed,
+build, development and target-specific dependencies and scans every locked
+package and dependency edge. The root package is the sole permitted package
+with the `norn-` prefix.
 
 ## CLI
 

@@ -9,21 +9,43 @@ pub use crate::rational::Rat;
 use crate::{Fault, Result, string};
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
 pub(crate) enum Ty {
     Bool,
-    Int { lo: i64, hi: i64 },
+    Int {
+        lo: i64,
+        hi: i64,
+    },
     Decimal(DecimalType),
-    Quantity { amount: DecimalType, #[serde(rename = "unit")] _unit: Json },
+    Quantity {
+        amount: DecimalType,
+        #[serde(rename = "unit")]
+        _unit: Json,
+    },
     Currency,
-    Text { max_bytes: usize },
-    Enum { values: Vec<String> },
+    Text {
+        max_bytes: usize,
+    },
+    Enum {
+        values: Vec<String>,
+    },
     Instant,
     Duration,
     Date,
-    Option { inner: Box<Self> },
-    List { elem: Box<Self>, max_len: usize },
-    Record { members: BTreeMap<String, Self> },
+    Option {
+        inner: Box<Self>,
+    },
+    List {
+        elem: Box<Self>,
+        max_len: usize,
+    },
+    Record {
+        members: BTreeMap<String, Self>,
+    },
     JsonExt,
 }
 
@@ -69,7 +91,11 @@ pub(crate) enum Value {
 
 impl Value {
     pub fn boolean(&self) -> Result<bool> {
-        if let Self::Bool(b) = self { Ok(*b) } else { Err(Fault::Code("type")) }
+        if let Self::Bool(b) = self {
+            Ok(*b)
+        } else {
+            Err(Fault::Code("type"))
+        }
     }
 
     pub fn number(&self) -> Result<Dec> {
@@ -98,16 +124,22 @@ impl Value {
 }
 
 fn numeric_text(raw: &Json) -> Result<String> {
-    if raw.is_number() { Ok(raw.to_string()) } else { Ok(string(raw)?.to_owned()) }
+    if raw.is_number() {
+        Ok(raw.to_string())
+    } else {
+        Ok(string(raw)?.to_owned())
+    }
 }
 
 impl Ty {
     pub fn read(&self, raw: &Json) -> Result<Value> {
         let v = match self {
             Self::Bool => Value::Bool(raw.as_bool().ok_or(Fault::Code("type"))?),
-            Self::Int { .. } => {
-                Value::Int(numeric_text(raw)?.parse().map_err(|_| Fault::Code("out-of-range"))?)
-            }
+            Self::Int { .. } => Value::Int(
+                numeric_text(raw)?
+                    .parse()
+                    .map_err(|_| Fault::Code("out-of-range"))?,
+            ),
             Self::Decimal(_) | Self::Quantity { .. } => Value::Dec(numeric_text(raw)?.parse()?),
             Self::Enum { .. } => Value::Enum(string(raw)?.to_owned()),
             Self::Text { .. } | Self::Currency => Value::Text(string(raw)?.to_owned()),
@@ -117,14 +149,18 @@ impl Ty {
                 if matches!(self, Self::Instant) {
                     Value::Instant(if text.contains('T') {
                         calendar::instant(&text)?
-                    } else { text.parse().map_err(|_| Fault::Code("instant"))? })
+                    } else {
+                        text.parse().map_err(|_| Fault::Code("instant"))?
+                    })
                 } else {
                     Value::Duration(calendar::duration(&text)?)
                 }
             }
             Self::Option { inner } => Value::Option(if raw.is_null() {
                 None
-            } else { Some(Box::new(inner.read(raw)?)) }),
+            } else {
+                Some(Box::new(inner.read(raw)?))
+            }),
             Self::List { elem, .. } => {
                 let items = raw.as_array().ok_or(Fault::Code("type"))?;
                 Value::List(items.iter().map(|v| elem.read(v)).collect::<Result<_>>()?)
@@ -134,9 +170,17 @@ impl Ty {
                 if members.len() != fields.len() {
                     return Err(Fault::Code("type"));
                 }
-                Value::Record(members.iter().map(|(k, t)| {
-                    Ok((k.clone(), t.read(fields.get(k).ok_or(Fault::Code("type"))?)?))
-                }).collect::<Result<_>>()?)
+                Value::Record(
+                    members
+                        .iter()
+                        .map(|(k, t)| {
+                            Ok((
+                                k.clone(),
+                                t.read(fields.get(k).ok_or(Fault::Code("type"))?)?,
+                            ))
+                        })
+                        .collect::<Result<_>>()?,
+                )
             }
             Self::JsonExt => Value::Json(Opaque(raw.clone())),
         };
@@ -164,27 +208,49 @@ impl Ty {
                     Ok(Value::Text(s))
                 }
             }
-            (Self::Currency, Value::Text(s)) if s.len() == 3
-                && s.bytes().all(|c| c.is_ascii_uppercase()) => Ok(Value::Text(s)),
+            (Self::Currency, Value::Text(s))
+                if s.len() == 3 && s.bytes().all(|c| c.is_ascii_uppercase()) =>
+            {
+                Ok(Value::Text(s))
+            }
             (Self::Option { .. }, v @ Value::Option(None))
-            | (Self::Date, v @ Value::Date(_)) | (Self::Instant, v @ Value::Instant(_))
-            | (Self::Duration, v @ Value::Duration(_)) | (Self::Bool, v @ Value::Bool(_))
+            | (Self::Date, v @ Value::Date(_))
+            | (Self::Instant, v @ Value::Instant(_))
+            | (Self::Duration, v @ Value::Duration(_))
+            | (Self::Bool, v @ Value::Bool(_))
             | (Self::JsonExt, v @ Value::Json(_)) => Ok(v),
             (Self::Option { inner }, v) => {
-                let v = if let Value::Option(Some(v)) = v { *v } else { v };
+                let v = if let Value::Option(Some(v)) = v {
+                    *v
+                } else {
+                    v
+                };
                 Ok(Value::Option(Some(Box::new(inner.conform(v)?))))
             }
             (Self::List { max_len, elem }, Value::List(items)) => {
                 if items.len() > *max_len {
                     return Err(Fault::Code("list-too-long"));
                 }
-                Ok(Value::List(items.into_iter().map(|v| elem.conform(v)).collect::<Result<_>>()?))
+                Ok(Value::List(
+                    items
+                        .into_iter()
+                        .map(|v| elem.conform(v))
+                        .collect::<Result<_>>()?,
+                ))
             }
-            (Self::Record { members }, Value::Record(fields)) if members.keys().eq(fields.keys()) =>
-                Ok(Value::Record(fields.into_iter().map(|(k, v)| {
-                    let v = members[&k].conform(v)?;
-                    Ok((k, v))
-                }).collect::<Result<_>>()?)),
+            (Self::Record { members }, Value::Record(fields))
+                if members.keys().eq(fields.keys()) =>
+            {
+                Ok(Value::Record(
+                    fields
+                        .into_iter()
+                        .map(|(k, v)| {
+                            let v = members[&k].conform(v)?;
+                            Ok((k, v))
+                        })
+                        .collect::<Result<_>>()?,
+                ))
+            }
             _ => Err(Fault::Code("type")),
         }
     }

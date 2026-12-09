@@ -29,12 +29,17 @@ impl FromStr for Dec {
     fn from_str(text: &str) -> Result<Self> {
         let digits = text.strip_prefix('-').unwrap_or(text);
         let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
-        if whole.is_empty() || text.ends_with('.') || !whole.bytes().all(|c| c.is_ascii_digit())
+        if whole.is_empty()
+            || text.ends_with('.')
+            || !whole.bytes().all(|c| c.is_ascii_digit())
             || !fraction.bytes().all(|c| c.is_ascii_digit())
         {
             return Err(Fault::Code("decimal"));
         }
-        let mantissa = text.replace('.', "").parse().map_err(|_| Fault::Code("overflow"))?;
+        let mantissa = text
+            .replace('.', "")
+            .parse()
+            .map_err(|_| Fault::Code("overflow"))?;
         let scale = u8::try_from(fraction.len()).map_err(|_| Fault::Code("overflow"))?;
         Ok(Self { mantissa, scale })
     }
@@ -43,7 +48,11 @@ impl FromStr for Dec {
 impl fmt::Display for Dec {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let scale = usize::from(self.scale);
-        let digits = format!("{:0width$}", self.mantissa.unsigned_abs(), width = scale + 1);
+        let digits = format!(
+            "{:0width$}",
+            self.mantissa.unsigned_abs(),
+            width = scale + 1
+        );
         let (whole, frac) = digits.split_at(digits.len() - scale);
         if self.mantissa < 0 {
             f.write_str("-")?;
@@ -70,7 +79,11 @@ impl Ord for Dec {
                 let width = a.len().max(b.len());
                 format!("{a:0<width$}").cmp(&format!("{b:0<width$}"))
             });
-        if self.mantissa < 0 { order.reverse() } else { order }
+        if self.mantissa < 0 {
+            order.reverse()
+        } else {
+            order
+        }
     }
 }
 
@@ -90,7 +103,10 @@ impl Eq for Dec {}
 
 impl From<i64> for Dec {
     fn from(n: i64) -> Self {
-        Self { mantissa: i128::from(n), scale: 0 }
+        Self {
+            mantissa: i128::from(n),
+            scale: 0,
+        }
     }
 }
 
@@ -132,7 +148,10 @@ impl Dec {
         let (mut q, mut rem) = (num / den, num % den);
         for _ in 0..shift {
             let (d, next) = digit(rem, den);
-            q = q.checked_mul(10).and_then(|v| v.checked_add(d)).ok_or(Fault::Code("overflow"))?;
+            q = q
+                .checked_mul(10)
+                .and_then(|v| v.checked_add(d))
+                .ok_or(Fault::Code("overflow"))?;
             rem = next;
         }
         let mut tail = rem != 0;
@@ -150,7 +169,9 @@ impl Dec {
             Rounding::HalfEven => half.is_gt() || (half.is_eq() && q % 2 == 1),
             Rounding::HalfAwayFromZero => !half.is_lt(),
         };
-        let magnitude = q.checked_add(u128::from(up)).ok_or(Fault::Code("overflow"))?;
+        let magnitude = q
+            .checked_add(u128::from(up))
+            .ok_or(Fault::Code("overflow"))?;
         let mantissa = signed(magnitude, negative)?;
         Ok(Self { mantissa, scale })
     }
@@ -158,7 +179,11 @@ impl Dec {
     /// # Errors
     /// Returns overflow or required rounding when changing the fixed scale.
     pub fn rescale(self, scale: u8, mode: Rounding) -> Result<Self> {
-        if self.scale == scale { Ok(self) } else { self.div(Self::from(1), scale, mode) }
+        if self.scale == scale {
+            Ok(self)
+        } else {
+            self.div(Self::from(1), scale, mode)
+        }
     }
 
     /// # Errors
@@ -198,8 +223,14 @@ impl Dec {
     /// Reports an unrepresentable scale or product mantissa.
     pub fn checked_mul(self, rhs: Self) -> Result<Self> {
         Ok(Self {
-            mantissa: self.mantissa.checked_mul(rhs.mantissa).ok_or(Fault::Code("overflow"))?,
-            scale: self.scale.checked_add(rhs.scale).ok_or(Fault::Code("overflow"))?,
+            mantissa: self
+                .mantissa
+                .checked_mul(rhs.mantissa)
+                .ok_or(Fault::Code("overflow"))?,
+            scale: self
+                .scale
+                .checked_add(rhs.scale)
+                .ok_or(Fault::Code("overflow"))?,
         })
     }
 
@@ -219,19 +250,43 @@ mod tests {
 
     #[test]
     fn scaling_handles_full_width_and_deep_fractional_places() -> crate::Result<()> {
-        let smallest = Dec { mantissa: 1, scale: u8::MAX };
+        let smallest = Dec {
+            mantissa: 1,
+            scale: u8::MAX,
+        };
         assert_eq!(smallest.to_string().parse::<Dec>()?, smallest);
-        let extreme = Dec { mantissa: i128::MIN, scale: 0 };
-        assert_eq!(extreme.div(extreme, 2, Rounding::Refuse)?.to_string(), "1.00");
+        let extreme = Dec {
+            mantissa: i128::MIN,
+            scale: 0,
+        };
+        assert_eq!(
+            extreme.div(extreme, 2, Rounding::Refuse)?.to_string(),
+            "1.00"
+        );
         assert_eq!(extreme.div(Dec::from(1), 0, Rounding::Refuse)?, extreme);
         assert!(smallest < Dec::from(1));
         assert_eq!(smallest.rescale(0, Rounding::HalfEven)?, Dec::from(0));
-        assert_eq!(smallest.rescale(0, Rounding::Refuse).unwrap_err().code(), "rounding-required");
-        assert_eq!(extreme.div(Dec::from(-1), 0, Rounding::Refuse).unwrap_err().code(), "overflow");
+        assert_eq!(
+            smallest.rescale(0, Rounding::Refuse).unwrap_err().code(),
+            "rounding-required"
+        );
+        assert_eq!(
+            extreme
+                .div(Dec::from(-1), 0, Rounding::Refuse)
+                .unwrap_err()
+                .code(),
+            "overflow"
+        );
         let zero = smallest.div(Dec::from(0), 0, Rounding::Floor);
         assert_eq!(zero.unwrap_err().code(), "div-by-zero");
-        let coarse = Dec { mantissa: i128::MAX / 10 + 1, scale: 0 };
-        let correction = Dec { mantissa: 3, scale: 1 };
+        let coarse = Dec {
+            mantissa: i128::MAX / 10 + 1,
+            scale: 0,
+        };
+        let correction = Dec {
+            mantissa: 3,
+            scale: 1,
+        };
         assert_eq!(coarse.checked_sub(correction)?.mantissa, i128::MAX);
         Ok(())
     }

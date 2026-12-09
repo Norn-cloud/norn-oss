@@ -22,7 +22,10 @@ pub(crate) struct Clearance<'a> {
 }
 
 fn covers(parent: &str, child: &str) -> bool {
-    parent == child || child.strip_prefix(parent).is_some_and(|s| s.starts_with('.'))
+    parent == child
+        || child
+            .strip_prefix(parent)
+            .is_some_and(|s| s.starts_with('.'))
 }
 
 impl Clearance<'_> {
@@ -55,7 +58,11 @@ impl Clearance<'_> {
     }
 
     fn marked(&self, name: &str, grants: &BTreeSet<&str>) -> Result<bool> {
-        let marking = self.catalog.markings.get(name).ok_or(Fault::Code("unknown-marking"))?;
+        let marking = self
+            .catalog
+            .markings
+            .get(name)
+            .ok_or(Fault::Code("unknown-marking"))?;
         let level = match string(&marking["severity"])? {
             "low" => 1,
             "moderate" => 2,
@@ -65,15 +72,20 @@ impl Clearance<'_> {
         };
         let category = string(&marking["category"])?;
         let local = covers("local_only", name) || covers("local_only", category);
-        Ok(self.label.level >= level && (self.label.local_only || !local)
+        Ok(self.label.level >= level
+            && (self.label.local_only || !local)
             && grants.iter().any(|g| covers(g, name)))
     }
 
     pub fn visible(&self, label: &Label, markings: &[String]) -> Result<bool> {
-        let mut visible = self.label.level >= label.level
-            && (!label.local_only || self.label.local_only);
+        let mut visible =
+            self.label.level >= label.level && (!label.local_only || self.label.local_only);
         let grants = self.names(self.label)?;
-        for name in self.names(label)?.into_iter().chain(markings.iter().map(String::as_str)) {
+        for name in self
+            .names(label)?
+            .into_iter()
+            .chain(markings.iter().map(String::as_str))
+        {
             visible &= self.marked(name, &grants)?;
         }
         Ok(visible)

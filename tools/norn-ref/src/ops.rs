@@ -19,15 +19,23 @@ pub(crate) fn unary(fun: &str, a: &Value) -> Result<Value> {
     Ok(match (fun, a) {
         ("not", Value::Bool(b)) => Value::Bool(!b),
         ("is-some", Value::Option(v)) => Value::Bool(v.is_some()),
-        ("neg" | "abs", Value::Int(i)) => {
-            Value::Int(if fun == "neg" { i.checked_neg() } else { i.checked_abs() }
-                .ok_or(Fault::Code("overflow"))?)
-        }
+        ("neg" | "abs", Value::Int(i)) => Value::Int(
+            if fun == "neg" {
+                i.checked_neg()
+            } else {
+                i.checked_abs()
+            }
+            .ok_or(Fault::Code("overflow"))?,
+        ),
         ("neg" | "abs", Value::Dec(d)) => {
             let mut d = *d;
             let n = d.mantissa;
-            d.mantissa = if fun == "neg" { n.checked_neg() } else { n.checked_abs() }
-                .ok_or(Fault::Code("overflow"))?;
+            d.mantissa = if fun == "neg" {
+                n.checked_neg()
+            } else {
+                n.checked_abs()
+            }
+            .ok_or(Fault::Code("overflow"))?;
             Value::Dec(d)
         }
         ("len", Value::List(items)) => {
@@ -44,8 +52,12 @@ pub(crate) fn binary(fun: &str, a: &Value, b: &Value) -> Result<Value> {
     if matches!(fun, "add" | "sub" | "mul") {
         let d = a.number()?.arithmetic(b.number()?, fun)?;
         return if matches!((a, b), (Value::Int(_), Value::Int(_))) {
-            Ok(Value::Int(i64::try_from(d.mantissa).map_err(|_| Fault::Code("overflow"))?))
-        } else { Ok(Value::Dec(d)) };
+            Ok(Value::Int(
+                i64::try_from(d.mantissa).map_err(|_| Fault::Code("overflow"))?,
+            ))
+        } else {
+            Ok(Value::Dec(d))
+        };
     }
     if matches!(fun, "and" | "or") {
         let (a, b) = (a.boolean()?, b.boolean()?);
@@ -55,7 +67,9 @@ pub(crate) fn binary(fun: &str, a: &Value, b: &Value) -> Result<Value> {
         x.cmp(&y)
     } else if std::mem::discriminant(a) == std::mem::discriminant(b) {
         a.cmp(b)
-    } else { return Err(Fault::Code("type")); };
+    } else {
+        return Err(Fault::Code("type"));
+    };
     Ok(match fun {
         "min" => if order.is_gt() { b } else { a }.clone(),
         "max" => if order.is_lt() { b } else { a }.clone(),
@@ -75,8 +89,12 @@ pub(crate) fn matches(pat: &Pattern, v: &Value) -> Result<bool> {
         (Pattern::Bool { value }, Value::Bool(x)) => x == value,
         (Pattern::IntRange { lo, hi }, Value::Int(x)) => lo <= x && x <= hi,
         (Pattern::DecInterval { scale, lo, hi }, Value::Dec(d)) => {
-            let lo = lo.parse::<crate::decimal::Dec>()?.rescale(*scale, Rounding::Refuse)?;
-            let hi = hi.parse::<crate::decimal::Dec>()?.rescale(*scale, Rounding::Refuse)?;
+            let lo = lo
+                .parse::<crate::decimal::Dec>()?
+                .rescale(*scale, Rounding::Refuse)?;
+            let hi = hi
+                .parse::<crate::decimal::Dec>()?
+                .rescale(*scale, Rounding::Refuse)?;
             (lo..=hi).contains(d)
         }
         (Pattern::EnumIn { values }, Value::Enum(s))

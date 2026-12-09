@@ -14,8 +14,13 @@ fn bound<'a>(bindings: &'a Bindings, alias: &Json) -> Result<&'a Key> {
     bindings.get(string(alias)?).ok_or(Fault::Code("binding"))
 }
 
-fn bind(action: &Json, call: &Json, c: &Catalog, snapshot: &Rows, staged: &mut Rows)
-    -> Result<Bindings> {
+fn bind(
+    action: &Json,
+    call: &Json,
+    c: &Catalog,
+    snapshot: &Rows,
+    staged: &mut Rows,
+) -> Result<Bindings> {
     let ids = &call["input"]["ids"];
     let mut bindings = Bindings::new();
     let mut claimed = BTreeMap::new();
@@ -24,26 +29,38 @@ fn bind(action: &Json, call: &Json, c: &Catalog, snapshot: &Rows, staged: &mut R
         let ty = string(&b["objectType"])?;
         c.object(ty)?;
         let provided = ids.get(name).map(string).transpose()?;
-        let via = items(action, "slice")?.iter().find(|s| s["name"] == name)
+        let via = items(action, "slice")?
+            .iter()
+            .find(|s| s["name"] == name)
             .and_then(|s| s.pointer("/key/link"));
         let id = if let Some(link) = via {
             let from = bound(&bindings, &link["from"])?;
             let prop = string(&link["link"])?;
-            if c.object(&from.ty)?.links.get(prop).is_none_or(|l| l.target != ty) {
+            if c.object(&from.ty)?
+                .links
+                .get(prop)
+                .is_none_or(|l| l.target != ty)
+            {
                 return Err(Fault::Code("link"));
             }
-            let target = from.get(snapshot)?.links.get(prop).ok_or(Fault::Code("missing-link"))?;
+            let target = from
+                .get(snapshot)?
+                .links
+                .get(prop)
+                .ok_or(Fault::Code("missing-link"))?;
             if provided.is_some_and(|id| id != target) {
                 return Err(Fault::Code("binding"));
             }
             target
-        } else if let Some(field) = b.get("objectIdField") {
+        } else if let Some(field) = b.get("objectIdField").filter(|v| !v.is_null()) {
             let id = string(&call["input"]["input"][string(field)?])?;
             if provided.is_some_and(|given| given != id) {
                 return Err(Fault::Code("binding"));
             }
             id
-        } else { provided.ok_or(Fault::Code("binding"))? };
+        } else {
+            provided.ok_or(Fault::Code("binding"))?
+        };
         let key = Key::from(ty, id)?;
         let mode = string(&b["mode"])?;
         if let Some(prior) = claimed.insert(key.clone(), mode)
@@ -63,7 +80,9 @@ fn bind(action: &Json, call: &Json, c: &Catalog, snapshot: &Rows, staged: &mut R
                 if key.get(snapshot)?.consumed {
                     return Err(Fault::Code("already-consumed"));
                 }
-                if mode == "consume" { key.get_mut(staged)?.consumed = true; }
+                if mode == "consume" {
+                    key.get_mut(staged)?.consumed = true;
+                }
             }
             _ => return Err(Fault::Code("binding-mode")),
         }
@@ -71,7 +90,10 @@ fn bind(action: &Json, call: &Json, c: &Catalog, snapshot: &Rows, staged: &mut R
             return Err(Fault::Code("binding"));
         }
     }
-    if ids.as_object().is_some_and(|ids| ids.keys().any(|k| !bindings.contains_key(k))) {
+    if ids
+        .as_object()
+        .is_some_and(|ids| ids.keys().any(|k| !bindings.contains_key(k)))
+    {
         return Err(Fault::Code("binding"));
     }
     Ok(bindings)
@@ -84,7 +106,11 @@ fn inputs(call: &Json, action: &Json, today: Option<i32>) -> Result<Json> {
             if k.starts_with("__norn_") {
                 return Err(Fault::Code("reserved-input"));
             }
-            let ty: Ty = decode(action["inputSchema"].get(k).ok_or(Fault::Code("unknown-input"))?)?;
+            let ty: Ty = decode(
+                action["inputSchema"]
+                    .get(k)
+                    .ok_or(Fault::Code("unknown-input"))?,
+            )?;
             out[k] = ty.read(v)?.wire();
         }
     }
@@ -99,7 +125,11 @@ fn inputs(call: &Json, action: &Json, today: Option<i32>) -> Result<Json> {
         }
     }
     if let Some(system) = action.get("systemParams") {
-        for k in system.as_object().ok_or(Fault::Code("system-param"))?.keys() {
+        for k in system
+            .as_object()
+            .ok_or(Fault::Code("system-param"))?
+            .keys()
+        {
             out[k] = match k.as_str() {
                 "__norn_today" => json!(calendar::format_date(today.ok_or(Fault::Code("date"))?)),
                 "__norn_now" => call.get("now").ok_or(Fault::Code("instant"))?.clone(),
@@ -117,7 +147,10 @@ fn actor(call: &Json) -> Result<&str> {
 }
 
 fn maker(c: &Catalog, action: &Json, call: &Json, bindings: &Bindings, rows: &Rows) -> Result<()> {
-    let policy = c.access.get(string(&action["access"])?).ok_or(Fault::Code("policy"))?;
+    let policy = c
+        .access
+        .get(string(&action["access"])?)
+        .ok_or(Fault::Code("policy"))?;
     for sep in items(&policy["abac"], "makerChecker")? {
         if sep["action"] != call["actionId"] {
             continue;
@@ -126,8 +159,12 @@ fn maker(c: &Catalog, action: &Json, call: &Json, bindings: &Bindings, rows: &Ro
         if key.ty != string(&sep["objectType"])? {
             return Err(Fault::Code("maker-checker"));
         }
-        let requester = key.get(rows)?.values.get(string(&sep["requesterField"])?)
-            .and_then(Json::as_str).ok_or(Fault::Code("maker-checker"))?;
+        let requester = key
+            .get(rows)?
+            .values
+            .get(string(&sep["requesterField"])?)
+            .and_then(Json::as_str)
+            .ok_or(Fault::Code("maker-checker"))?;
         if requester == actor(call)? {
             return Err(Fault::Code("maker-checker"));
         }
@@ -135,12 +172,25 @@ fn maker(c: &Catalog, action: &Json, call: &Json, bindings: &Bindings, rows: &Ro
     Ok(())
 }
 
-pub(crate) fn apply(c: &Catalog, snapshot: &Rows, call: &Json, today: Option<i32>, fuel: &mut u64)
-    -> Result<Rows> {
+pub(crate) fn apply(
+    c: &Catalog,
+    snapshot: &Rows,
+    call: &Json,
+    today: Option<i32>,
+    fuel: &mut u64,
+) -> Result<Rows> {
     actor(call)?;
-    let action = c.actions.get(string(&call["actionId"])?).ok_or(Fault::Code("action"))?;
+    let action = c
+        .actions
+        .get(string(&call["actionId"])?)
+        .ok_or(Fault::Code("action"))?;
     for clause in ["commands", "timers", "ownedRows", "acceptReceipt"] {
-        if action.get(clause).is_some() {
+        let present = action.get(clause).is_some_and(|v| match v {
+            Json::Null => false,
+            Json::Array(items) => !items.is_empty(),
+            _ => true,
+        });
+        if present {
             return Err(Fault::Code("unsupported-effect"));
         }
     }
@@ -155,7 +205,12 @@ pub(crate) fn apply(c: &Catalog, snapshot: &Rows, call: &Json, today: Option<i32
         }
         path(c, snapshot, key, p, |_, _| Ok(()))
     };
-    let ctx = Context { input: &input, read: &read, settings: &c.settings, today };
+    let ctx = Context {
+        input: &input,
+        read: &read,
+        settings: &c.settings,
+        today,
+    };
     for guard in items(action, "preconditions")? {
         if rule(&guard["rule"], &ctx, fuel)?.boolean()? {
             return Err(Fault::Refused(string(&guard["refusal"])?.into()));
@@ -164,7 +219,10 @@ pub(crate) fn apply(c: &Catalog, snapshot: &Rows, call: &Json, today: Option<i32
     let mut moved = BTreeSet::new();
     for t in items(action, "transfers")? {
         let property = string(&t["property"])?;
-        let ledger = c.ledgers.get(string(&t["ledger"])?).ok_or(Fault::Code("ledger"))?;
+        let ledger = c
+            .ledgers
+            .get(string(&t["ledger"])?)
+            .ok_or(Fault::Code("ledger"))?;
         let amount = rule(&t["amount"], &ctx, fuel)?;
         if amount.number()? < crate::decimal::Dec::from(0) {
             return Err(Fault::Code("negative-amount"));
@@ -192,12 +250,16 @@ pub(crate) fn apply(c: &Catalog, snapshot: &Rows, call: &Json, today: Option<i32
             return Err(Fault::Code("binding"));
         }
         let v = rule(&w["rule"], &ctx, fuel)?;
-        let ty = &c.object(&key.ty)?.properties.get(property).ok_or(Fault::Code("property"))?.ty;
+        let ty = &c
+            .object(&key.ty)?
+            .properties
+            .get(property)
+            .ok_or(Fault::Code("property"))?
+            .ty;
         let predicted = ty.conform(v)?.wire();
         let row = key.get_mut(&mut staged)?;
         // The compiler also emits a write program for each transfer leg.
-        if moved.contains(&(key.clone(), property))
-            && row.values.get(property) != Some(&predicted)
+        if moved.contains(&(key.clone(), property)) && row.values.get(property) != Some(&predicted)
         {
             return Err(Fault::Code("transfer-mismatch"));
         }
@@ -214,11 +276,17 @@ pub(crate) fn apply(c: &Catalog, snapshot: &Rows, call: &Json, today: Option<i32
             };
             Key::from(string(&w["targetType"])?, &id)?
         };
-        if c.object(&key.ty)?.links.get(prop).is_none_or(|l| l.target != target.ty) {
+        if c.object(&key.ty)?
+            .links
+            .get(prop)
+            .is_none_or(|l| l.target != target.ty)
+        {
             return Err(Fault::Code("link"));
         }
         target.get(&staged)?;
-        key.get_mut(&mut staged)?.links.insert(prop.into(), target.id);
+        key.get_mut(&mut staged)?
+            .links
+            .insert(prop.into(), target.id);
     }
     Ok(staged)
 }

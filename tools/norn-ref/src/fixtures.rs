@@ -9,7 +9,9 @@ use crate::{Fault, Result, execute, string};
 fn compiled(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     for entry in fs::read_dir(dir).map_err(|_| Fault::Code("fixture-directory"))? {
         let entry = entry.map_err(|_| Fault::Code("fixture-entry"))?;
-        let kind = entry.file_type().map_err(|_| Fault::Code("fixture-entry"))?;
+        let kind = entry
+            .file_type()
+            .map_err(|_| Fault::Code("fixture-entry"))?;
         if kind.is_dir() {
             compiled(&entry.path(), out)?;
         } else if kind.is_file() && entry.file_name() == "compiled.json" {
@@ -51,7 +53,8 @@ fn observations(id: &str, delta: i64, status: &str) -> Result<(Json, Json)> {
     let expected = match id {
         "treasury.begin_count.refuse.shift_not_open" => json!(status != "open"),
         "treasury.begin_count.write.shift.status" => json!("counting"),
-        "treasury.cash_count.counted_non_negative" | "treasury.cash_drawer.balance_non_negative"
+        "treasury.cash_count.counted_non_negative"
+        | "treasury.cash_drawer.balance_non_negative"
         | "treasury.drawer_cash.non_negative" => json!(true),
         "treasury.no_major_variance" => json!(band != "major"),
         "treasury.reconcile_count.refuse.shift_not_counting" => json!(status != "counting"),
@@ -72,10 +75,12 @@ fn observations(id: &str, delta: i64, status: &str) -> Result<(Json, Json)> {
 fn compare(pack: &Json) -> Result<(usize, usize)> {
     let mut rules = BTreeMap::new();
     named(&pack["definitions"], &mut rules)?;
-    let cores = pack["corePrograms"].as_object().ok_or(Fault::Code("core-programs"))?;
+    let cores = pack["corePrograms"]
+        .as_object()
+        .ok_or(Fault::Code("core-programs"))?;
     let expected_ids: BTreeSet<_> = rules.keys().copied().collect();
-    if expected_ids.is_empty() || cores.keys().map(String::as_str).collect::<BTreeSet<_>>()
-        != expected_ids
+    if expected_ids.is_empty()
+        || cores.keys().map(String::as_str).collect::<BTreeSet<_>>() != expected_ids
     {
         return Err(Fault::Code("fixture-rule-set"));
     }

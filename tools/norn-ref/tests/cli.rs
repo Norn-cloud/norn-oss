@@ -9,20 +9,36 @@ use serde_json::{Value, json};
 fn fixture_oracle_exercises_every_committed_treasury_program() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/authoring_v2");
     let report = diff_fixtures(&root).unwrap();
-    assert_eq!(report,json!({"files":1,"programs":13,"cases":273,"evaluations":546}));
-    let out = Command::new(env!("CARGO_BIN_EXE_norn-ref")).arg("diff-fixtures")
-        .arg(root).output().unwrap();
+    assert_eq!(
+        report,
+        json!({"files":1,"programs":13,"cases":273,"evaluations":546})
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_norn-ref"))
+        .arg("diff-fixtures")
+        .arg(root)
+        .output()
+        .unwrap();
     assert!(out.status.success());
-    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap(),report);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        report
+    );
 }
 
 #[test]
 fn stdin_traps_have_nonzero_exit_status() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_norn-ref")).arg("eval-program")
-        .stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_norn-ref"))
+        .arg("eval-program")
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     let request = br#"{"program":{"params":[],"body":{"lets":[],"result":3}}}"#;
     child.stdin.take().unwrap().write_all(request).unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(!out.status.success());
-    assert_eq!(serde_json::from_slice::<Value>(&out.stderr).unwrap(),json!({"trap":"unbound"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stderr).unwrap(),
+        json!({"trap":"unbound"})
+    );
 }

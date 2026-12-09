@@ -31,20 +31,32 @@ impl Key {
         if id.is_empty() || ty.is_empty() {
             return Err(Fault::Code("binding"));
         }
-        Ok(Self { ty: ty.into(), id: id.into() })
+        Ok(Self {
+            ty: ty.into(),
+            id: id.into(),
+        })
     }
 
     pub fn get<'a>(&self, rows: &'a Rows) -> Result<&'a Row> {
-        rows.get(&self.ty).and_then(|r| r.get(&self.id)).ok_or(Fault::Code("missing-claim"))
+        rows.get(&self.ty)
+            .and_then(|r| r.get(&self.id))
+            .ok_or(Fault::Code("missing-claim"))
     }
 
     pub fn get_mut<'a>(&self, rows: &'a mut Rows) -> Result<&'a mut Row> {
-        rows.get_mut(&self.ty).and_then(|r| r.get_mut(&self.id)).ok_or(Fault::Code("missing-claim"))
+        rows.get_mut(&self.ty)
+            .and_then(|r| r.get_mut(&self.id))
+            .ok_or(Fault::Code("missing-claim"))
     }
 }
 
-pub(crate) fn path(catalog: &Catalog, rows: &Rows, root: &Key, p: &Path,
-                   check: impl Fn(&Object, &Row) -> Result<()>) -> Result<Option<Json>> {
+pub(crate) fn path(
+    catalog: &Catalog,
+    rows: &Rows,
+    root: &Key,
+    p: &Path,
+    check: impl Fn(&Object, &Row) -> Result<()>,
+) -> Result<Option<Json>> {
     let mut key = root.clone();
     for hop in &p.hops {
         let obj = catalog.object(&key.ty)?;
@@ -67,11 +79,20 @@ pub(crate) fn path(catalog: &Catalog, rows: &Rows, root: &Key, p: &Path,
 
 pub(crate) fn field(obj: &Object, row: &Row, prop: &str) -> Result<Value> {
     let property = obj.properties.get(prop).ok_or(Fault::Code("property"))?;
-    property.ty.read(row.values.get(prop).ok_or(Fault::Code("missing-read"))?)
+    property
+        .ty
+        .read(row.values.get(prop).ok_or(Fault::Code("missing-read"))?)
 }
 
 pub(crate) fn dimension(obj: &Object, row: &Row, prop: &str) -> Result<Value> {
     if obj.links.contains_key(prop) {
-        Ok(Value::Text(row.links.get(prop).ok_or(Fault::Code("missing-link"))?.clone()))
-    } else { field(obj, row, prop) }
+        Ok(Value::Text(
+            row.links
+                .get(prop)
+                .ok_or(Fault::Code("missing-link"))?
+                .clone(),
+        ))
+    } else {
+        field(obj, row, prop)
+    }
 }

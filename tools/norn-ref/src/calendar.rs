@@ -17,7 +17,8 @@ fn month_len(year: i32, month: i32) -> i32 {
 }
 
 fn days(year: i32, month: i32, day: i32) -> Result<i32> {
-    if !(1..=9999).contains(&year) || !(1..=12).contains(&month)
+    if !(1..=9999).contains(&year)
+        || !(1..=12).contains(&month)
         || !(1..=month_len(year, month)).contains(&day)
     {
         return Err(Fault::Code("date-overflow"));
@@ -44,7 +45,11 @@ fn civil(date: i32) -> (i32, i32, i32) {
     let (mut lo, mut hi) = (1, 10000);
     while hi - lo > 1 {
         let mid = (lo + hi) / 2;
-        if before_year(mid) <= ordinal { lo = mid; } else { hi = mid; }
+        if before_year(mid) <= ordinal {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
     }
     let mut day = ordinal - before_year(lo) + 1;
     let mut month = 1;
@@ -62,13 +67,23 @@ pub(crate) fn format_date(date: i32) -> String {
 
 pub(crate) fn add_months(date: i32, months: i64, clamp: bool) -> Result<i32> {
     let (y, m, d) = civil(date);
-    let offset = i64::from(y * 12 + m - 1).checked_add(months).ok_or(Fault::Code("date-overflow"))?;
+    let offset = i64::from(y * 12 + m - 1)
+        .checked_add(months)
+        .ok_or(Fault::Code("date-overflow"))?;
     if !(12..120_000).contains(&offset) {
         return Err(Fault::Code("date-overflow"));
     }
     let offset = i32::try_from(offset).map_err(|_| Fault::Code("date-overflow"))?;
     let (year, month) = (offset / 12, 1 + offset % 12);
-    days(year, month, if clamp { d.min(month_len(year, month)) } else { d })
+    days(
+        year,
+        month,
+        if clamp {
+            d.min(month_len(year, month))
+        } else {
+            d
+        },
+    )
 }
 
 fn hours_minutes(text: &str) -> Result<i32> {
@@ -93,14 +108,19 @@ pub(crate) fn instant(text: &str) -> Result<i128> {
     let (hm, seconds) = time.rsplit_once(':').ok_or(Fault::Code("instant"))?;
     let (seconds, fraction) = seconds.split_once('.').unwrap_or((seconds, ""));
     let secs = field(seconds, 2)?;
-    if secs > 59 || fraction.len() > 9 || time.ends_with('.')
+    if secs > 59
+        || fraction.len() > 9
+        || time.ends_with('.')
         || !fraction.bytes().all(|c| c.is_ascii_digit())
     {
         return Err(Fault::Code("instant"));
     }
-    let ns: i128 = format!("{fraction:0<9}").parse().map_err(|_| Fault::Code("instant"))?;
-    Ok(i128::from(date(day)?) * DAY_NS + i128::from(hours_minutes(hm)? + secs - offset)
-        * 1_000_000_000 + ns)
+    let ns: i128 = format!("{fraction:0<9}")
+        .parse()
+        .map_err(|_| Fault::Code("instant"))?;
+    Ok(i128::from(date(day)?) * DAY_NS
+        + i128::from(hours_minutes(hm)? + secs - offset) * 1_000_000_000
+        + ns)
 }
 
 pub(crate) fn duration(text: &str) -> Result<i128> {
@@ -113,22 +133,33 @@ pub(crate) fn duration(text: &str) -> Result<i128> {
         return Err(Fault::Code("duration"));
     }
     let mut total = 0_u128;
-    for (suffix, factor) in [('H', 3_600_000_000_000_u128), ('M', 60_000_000_000),
-                             ('S', 1_000_000_000)] {
+    for (suffix, factor) in [
+        ('H', 3_600_000_000_000_u128),
+        ('M', 60_000_000_000),
+        ('S', 1_000_000_000),
+    ] {
         let Some((part, rest)) = time.split_once(suffix) else {
             continue;
         };
         let (whole, frac) = part.split_once('.').unwrap_or((part, ""));
-        if whole.is_empty() || !whole.bytes().all(|c| c.is_ascii_digit())
-            || part.ends_with('.') || (!frac.is_empty() && suffix != 'S')
-            || frac.len() > 9 || !frac.bytes().all(|c| c.is_ascii_digit())
+        if whole.is_empty()
+            || !whole.bytes().all(|c| c.is_ascii_digit())
+            || part.ends_with('.')
+            || (!frac.is_empty() && suffix != 'S')
+            || frac.len() > 9
+            || !frac.bytes().all(|c| c.is_ascii_digit())
         {
             return Err(Fault::Code("duration"));
         }
         let n: u128 = whole.parse().map_err(|_| Fault::Code("overflow"))?;
-        let ns: u128 = format!("{frac:0<9}").parse().map_err(|_| Fault::Code("duration"))?;
-        total = n.checked_mul(factor).and_then(|v| total.checked_add(v))
-            .and_then(|v| v.checked_add(ns)).ok_or(Fault::Code("overflow"))?;
+        let ns: u128 = format!("{frac:0<9}")
+            .parse()
+            .map_err(|_| Fault::Code("duration"))?;
+        total = n
+            .checked_mul(factor)
+            .and_then(|v| total.checked_add(v))
+            .and_then(|v| v.checked_add(ns))
+            .ok_or(Fault::Code("overflow"))?;
         time = rest;
     }
     if !time.is_empty() {

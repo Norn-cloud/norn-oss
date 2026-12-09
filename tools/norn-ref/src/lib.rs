@@ -72,12 +72,22 @@ fn string(v: &Json) -> Result<&str> {
 fn program(request: &Json, fuel: &mut u64) -> Result<Json> {
     let read = |p: &ir::Path| {
         let mut current = request["reads"].get(&p.alias);
-        for hop in &p.hops { current = current.and_then(|v| v.get(hop)); }
+        for hop in &p.hops {
+            current = current.and_then(|v| v.get(hop));
+        }
         Ok(current.and_then(|v| v.get(&p.property)).cloned())
     };
     let settings = optional::<Vec<ir::Setting>>(request, "settings")?;
-    let today = request.get("today").map(|v| calendar::date(string(v)?)).transpose()?;
-    let ctx = eval::Context { input: &request["input"], read: &read, settings: &settings, today };
+    let today = request
+        .get("today")
+        .map(|v| calendar::date(string(v)?))
+        .transpose()?;
+    let ctx = eval::Context {
+        input: &request["input"],
+        read: &read,
+        settings: &settings,
+        today,
+    };
     Ok(eval::rule(request.get("program").unwrap_or(request), &ctx, fuel)?.wire())
 }
 
@@ -86,7 +96,11 @@ fn program(request: &Json, fuel: &mut u64) -> Result<Json> {
 /// # Errors
 /// Returns the trap code or application refusal when evaluation fails.
 pub fn execute(command: &str, request: &Json) -> Result<Json> {
-    let initial = request.get("fuel").map(decode).transpose()?.unwrap_or(1_000_000);
+    let initial = request
+        .get("fuel")
+        .map(decode)
+        .transpose()?
+        .unwrap_or(1_000_000);
     let mut fuel = initial;
     match command {
         "eval-program" => {

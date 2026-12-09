@@ -20,7 +20,9 @@ fn effective_date(s: &str) -> Result<i32> {
     if s.contains('T') {
         i32::try_from(calendar::instant(s)?.div_euclid(calendar::DAY_NS))
             .map_err(|_| Fault::Code("date-overflow"))
-    } else { calendar::date(s) }
+    } else {
+        calendar::date(s)
+    }
 }
 
 impl Context<'_> {
@@ -28,7 +30,11 @@ impl Context<'_> {
         let mut intervals = Vec::new();
         for entry in self.settings.iter().filter(|s| s.key == key) {
             let start = effective_date(&entry.effective_from)?;
-            let end = entry.effective_to.as_deref().map(effective_date).transpose()?;
+            let end = entry
+                .effective_to
+                .as_deref()
+                .map(effective_date)
+                .transpose()?;
             if end.is_some_and(|e| e <= start) {
                 return Err(Fault::Code("setting-overlap"));
             }
@@ -38,13 +44,16 @@ impl Context<'_> {
         if intervals.windows(2).any(|w| w[0].1 > w[1].0) {
             return Err(Fault::Code("setting-overlap"));
         }
-        if let Some((_, _, entry)) = intervals.iter().find(|(from, to, _)| {
-            date.or(self.today).is_some_and(|d| (*from..*to).contains(&d))
-        }) {
+        let target = date.or(self.today).ok_or(Fault::Code("date"))?;
+        let found = intervals.iter().find(|(from, to, _)| (*from..*to).contains(&target));
+        if let Some((_, _, entry)) = found {
             return entry.ty.read(&entry.value);
         }
-        if matches!(ty, Ty::Option { .. }) { Ok(Value::Option(None)) }
-        else { Err(Fault::Code("setting-missing")) }
+        if matches!(ty, Ty::Option { .. }) {
+            Ok(Value::Option(None))
+        } else {
+            Err(Fault::Code("setting-missing"))
+        }
     }
 }
 
@@ -54,14 +63,28 @@ pub(crate) fn rule(raw: &Json, ctx: &Context<'_>, fuel: &mut u64) -> Result<Valu
             return Err(Fault::Code("rule-version"));
         }
         (&raw["program"], Some(decode::<Ty>(&raw["output"])?))
-    } else { (raw, None) };
+    } else {
+        (raw, None)
+    };
     let program: Program = decode(core)?;
-    let params = program.params.iter().map(|p| {
-        p.ty.read(ctx.input.get(&p.name).ok_or(Fault::Code("missing-param"))?)
-    }).collect::<Result<_>>()?;
-    let machine = Machine { params, tables: &program.tables, ctx };
+    let params = program
+        .params
+        .iter()
+        .map(|p| {
+            p.ty.read(ctx.input.get(&p.name).ok_or(Fault::Code("missing-param"))?)
+        })
+        .collect::<Result<_>>()?;
+    let machine = Machine {
+        params,
+        tables: &program.tables,
+        ctx,
+    };
     let v = machine.block(&program.body, Registers::new(), fuel, 0)?;
-    if let Some(ty) = output { ty.conform(v) } else { Ok(v) }
+    if let Some(ty) = output {
+        ty.conform(v)
+    } else {
+        Ok(v)
+    }
 }
 
 fn charge(fuel: &mut u64) -> Result<()> {
@@ -77,7 +100,11 @@ struct Machine<'a> {
 
 impl Machine<'_> {
     fn block(
-        &self, block: &Block, mut regs: Registers, fuel: &mut u64, depth: u8,
+        &self,
+        block: &Block,
+        mut regs: Registers,
+        fuel: &mut u64,
+        depth: u8,
     ) -> Result<Value> {
         if depth >= 64 {
             return Err(Fault::Code("nesting"));
@@ -105,20 +132,43 @@ impl Machine<'_> {
             Op::Exists { path } => Ok(Value::Bool((self.ctx.read)(path)?.is_some())),
             Op::Un { fun, arg } => ops::unary(fun, get(arg)?),
             Op::Bin { fun, lhs, rhs } => ops::binary(fun, get(lhs)?, get(rhs)?),
-            Op::Div { num, den, rounding, scale } => {
-                let d = get(num)?.number()?.div(get(den)?.number()?, *scale, *rounding)?;
+            Op::Div {
+                num,
+                den,
+                rounding,
+                scale,
+            } => {
+                let d = get(num)?
+                    .number()?
+                    .div(get(den)?.number()?, *scale, *rounding)?;
                 if matches!(ty, Ty::Int { .. }) && *scale == 0 {
-                    Ok(Value::Int(i64::try_from(d.mantissa).map_err(|_| Fault::Code("overflow"))?))
-                } else { Ok(Value::Dec(d)) }
+                    Ok(Value::Int(
+                        i64::try_from(d.mantissa).map_err(|_| Fault::Code("overflow"))?,
+                    ))
+                } else {
+                    Ok(Value::Dec(d))
+                }
             }
             Op::DateAddMonths { date, months, mode } => {
                 let (Value::Date(d), Value::Int(n)) = (get(date)?, get(months)?) else {
                     return Err(Fault::Code("type"));
                 };
-                Ok(Value::Date(calendar::add_months(*d, *n, matches!(mode, DateMode::Clamp))?))
+                Ok(Value::Date(calendar::add_months(
+                    *d,
+                    *n,
+                    matches!(mode, DateMode::Clamp),
+                )?))
             }
-            Op::If { cond, then, otherwise } => {
-                let body = if get(cond)?.boolean()? { then } else { otherwise };
+            Op::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                let body = if get(cond)?.boolean()? {
+                    then
+                } else {
+                    otherwise
+                };
                 self.block(body, regs.clone(), fuel, depth)
             }
             Op::Unwrap { value } => match get(value)? {
@@ -139,13 +189,22 @@ impl Machine<'_> {
                 Ok(get(value)?.clone())
             }
             Op::ReadSetting { key, as_of } => {
-                let date = as_of.as_ref().map(|id| match get(id)? {
-                    Value::Date(d) => Ok(*d),
-                    _ => Err(Fault::Code("type")),
-                }).transpose()?;
+                let date = as_of
+                    .as_ref()
+                    .map(|id| match get(id)? {
+                        Value::Date(d) => Ok(*d),
+                        _ => Err(Fault::Code("type")),
+                    })
+                    .transpose()?;
                 self.ctx.setting(key, date, ty)
             }
-            Op::Fold { list, init, acc, elem, step } => {
+            Op::Fold {
+                list,
+                init,
+                acc,
+                elem,
+                step,
+            } => {
                 let Value::List(items) = get(list)? else {
                     return Err(Fault::Code("type"));
                 };
@@ -164,15 +223,24 @@ impl Machine<'_> {
                 if table.columns.len() != scrutinees.len() {
                     return Err(Fault::Code("table-width"));
                 }
-                let values = scrutinees.iter().zip(&table.columns)
-                    .map(|(id, t)| t.conform(get(id)?.clone())).collect::<Result<Vec<_>>>()?;
+                let values = scrutinees
+                    .iter()
+                    .zip(&table.columns)
+                    .map(|(id, t)| t.conform(get(id)?.clone()))
+                    .collect::<Result<Vec<_>>>()?;
                 self.select(table, &values, regs, fuel, depth)
             }
         }
     }
 
-    fn select(&self, table: &Table, values: &[Value], regs: &Registers, fuel: &mut u64,
-              depth: u8) -> Result<Value> {
+    fn select(
+        &self,
+        table: &Table,
+        values: &[Value],
+        regs: &Registers,
+        fuel: &mut u64,
+        depth: u8,
+    ) -> Result<Value> {
         let mut hits = Vec::new();
         for arm in &table.arms {
             charge(fuel)?;
@@ -186,13 +254,17 @@ impl Machine<'_> {
             if !hit {
                 continue;
             }
-            if let Some(g) = &arm.guard && !self.block(g, regs.clone(), fuel, depth)?.boolean()? {
+            if let Some(g) = &arm.guard
+                && !self.block(g, regs.clone(), fuel, depth)?.boolean()?
+            {
                 continue;
+            }
+            if matches!(table.policy, Policy::Unique) && !hits.is_empty() {
+                return Err(Fault::Code("match-overlap"));
             }
             let v = self.block(&arm.body, regs.clone(), fuel, depth)?;
             match table.policy {
                 Policy::First => return Ok(v),
-                Policy::Unique if !hits.is_empty() => return Err(Fault::Code("match-overlap")),
                 Policy::Unique | Policy::Collect => hits.push(v),
             }
         }

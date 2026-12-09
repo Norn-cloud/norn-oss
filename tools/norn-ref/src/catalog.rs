@@ -92,7 +92,11 @@ impl Catalog {
 
     fn envelope(&mut self, payload: &Json) -> Result<()> {
         for marking in crate::items(payload, "markings")? {
-            insert(&mut self.markings, string(&marking["id"])?.into(), marking.clone())?;
+            insert(
+                &mut self.markings,
+                string(&marking["id"])?.into(),
+                marking.clone(),
+            )?;
         }
         let Some(ext) = payload.pointer("/extensions/norn.v2~11.0.0") else {
             return Ok(());
@@ -108,8 +112,12 @@ impl Catalog {
                 self.add(kind, v)?;
             }
         }
-        for (field, kind) in [("ledgers", "ledger"), ("noOverlap", "no-overlap"), ("views", "view"),
-                              ("laws", "law")] {
+        for (field, kind) in [
+            ("ledgers", "ledger"),
+            ("noOverlap", "no-overlap"),
+            ("views", "view"),
+            ("laws", "law"),
+        ] {
             for v in crate::items(ext, field)? {
                 self.add(kind, v)?;
             }
@@ -128,7 +136,11 @@ impl Catalog {
                 if contract["actionVersion"] != "2" {
                     return Err(Fault::Code("action-version"));
                 }
-                insert(&mut self.actions, string(&contract["actionId"])?.into(), data.clone())
+                insert(
+                    &mut self.actions,
+                    string(&contract["actionId"])?.into(),
+                    data.clone(),
+                )
             }
             "ledger" => {
                 let v: Ledger = decode(data)?;
@@ -139,10 +151,24 @@ impl Catalog {
                 self.laws.entry(kind.into()).or_default().push(data.clone());
                 Ok(())
             }
-            "access" => insert(&mut self.access, string(&data["policyId"])?.into(), data.clone()),
-            "view" => insert(&mut self.views, string(&data["viewId"])?.into(), data.clone()),
-            "no-overlap" => { self.intervals.push(decode(data)?); Ok(()) }
-            "setting" => { self.settings.push(decode(data)?); Ok(()) }
+            "access" => insert(
+                &mut self.access,
+                string(&data["policyId"])?.into(),
+                data.clone(),
+            ),
+            "view" => insert(
+                &mut self.views,
+                string(&data["viewId"])?.into(),
+                data.clone(),
+            ),
+            "no-overlap" => {
+                self.intervals.push(decode(data)?);
+                Ok(())
+            }
+            "setting" => {
+                self.settings.push(decode(data)?);
+                Ok(())
+            }
             "domain" | "refusal" | "rule" => Ok(()),
             _ => Err(Fault::Code("definition-kind")),
         }

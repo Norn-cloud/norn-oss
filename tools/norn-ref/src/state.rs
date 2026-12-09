@@ -22,7 +22,10 @@ pub(crate) fn replay(request: &Json, fuel: &mut u64) -> Result<Json> {
     let catalog = Catalog::load(&request["pack"])?;
     let mut rows: Rows = optional(request, "rows")?;
     let offsets: Offsets = optional(request, "offsets")?;
-    let today = request.get("today").map(|s| calendar::date(string(s)?)).transpose()?;
+    let today = request
+        .get("today")
+        .map(|s| calendar::date(string(s)?))
+        .transpose()?;
     for (name, instances) in &mut rows {
         let obj = catalog.object(name)?;
         for row in instances.values_mut() {
@@ -38,7 +41,11 @@ pub(crate) fn replay(request: &Json, fuel: &mut u64) -> Result<Json> {
     let mut refusals = Vec::new();
     for (index, step) in array(&request["steps"])?.iter().enumerate() {
         let call = &step["call"];
-        let on = call.get("today").map(|s| calendar::date(string(s)?)).transpose()?.or(today);
+        let on = call
+            .get("today")
+            .map(|s| calendar::date(string(s)?))
+            .transpose()?
+            .or(today);
         let result = action::apply(&catalog, &rows, call, on, fuel).and_then(|next| {
             laws::check(&catalog, &next, &offsets, on, fuel)?;
             Ok(next)
@@ -61,12 +68,18 @@ pub(crate) fn replay(request: &Json, fuel: &mut u64) -> Result<Json> {
             }
         }
     }
-    if let Some(expected) = request.get("receipts") && decode::<Vec<Json>>(expected)? != receipts {
+    if let Some(expected) = request.get("receipts")
+        && decode::<Vec<Json>>(expected)? != receipts
+    {
         return Err(Fault::Code("receipt-mismatch"));
     }
-    if let Some(expected) = request.get("head") && string(expected)? != head {
+    if let Some(expected) = request.get("head")
+        && string(expected)? != head
+    {
         return Err(Fault::Code("receipt-mismatch"));
     }
-    Ok(json!({"postState":state_hash(&rows,&offsets),"rows":rows,"head":head,
-              "receipts":receipts,"refusals":refusals}))
+    Ok(
+        json!({"postState":state_hash(&rows,&offsets),"rows":rows,"head":head,
+              "receipts":receipts,"refusals":refusals}),
+    )
 }

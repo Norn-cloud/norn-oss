@@ -14,7 +14,9 @@ fn run() -> Result<Json> {
         return Err(Fault::Code("too-many-arguments"));
     }
     if command == "diff-fixtures" {
-        return diff_fixtures(Path::new(file.as_deref().unwrap_or("fixtures/authoring_v2")));
+        return diff_fixtures(Path::new(
+            file.as_deref().unwrap_or("fixtures/authoring_v2"),
+        ));
     }
     let input: Box<dyn Read> = match file.as_deref() {
         Some("-") | None => Box::new(io::stdin().lock()),
@@ -26,7 +28,10 @@ fn run() -> Result<Json> {
 
 fn main() -> ExitCode {
     match run() {
-        Ok(value) => { println!("{value}"); ExitCode::SUCCESS }
+        Ok(value) => {
+            println!("{value}");
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("{}", json!({"trap":error.code()}));
             ExitCode::FAILURE

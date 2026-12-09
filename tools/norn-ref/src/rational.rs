@@ -49,12 +49,24 @@ impl Rat {
         let g = common(self.denominator, rhs.denominator)?;
         let a = self.denominator / g;
         let b = rhs.denominator / g;
-        let left = self.numerator.checked_mul(b).ok_or(Fault::Code("overflow"))?;
-        let right = rhs.numerator.checked_mul(a).ok_or(Fault::Code("overflow"))?;
-        let sum = if subtract { left.checked_sub(right) } else { left.checked_add(right) }
+        let left = self
+            .numerator
+            .checked_mul(b)
             .ok_or(Fault::Code("overflow"))?;
+        let right = rhs
+            .numerator
+            .checked_mul(a)
+            .ok_or(Fault::Code("overflow"))?;
+        let sum = if subtract {
+            left.checked_sub(right)
+        } else {
+            left.checked_add(right)
+        }
+        .ok_or(Fault::Code("overflow"))?;
         let reduce = common(sum, g)?;
-        let den = a.checked_mul(rhs.denominator / reduce).ok_or(Fault::Code("overflow"))?;
+        let den = a
+            .checked_mul(rhs.denominator / reduce)
+            .ok_or(Fault::Code("overflow"))?;
         Self::new(sum / reduce, den)
     }
 
@@ -63,7 +75,9 @@ impl Rat {
     pub fn checked_mul(self, rhs: Self) -> Result<Self> {
         let g = common(self.numerator, rhs.denominator)?;
         let h = common(rhs.numerator, self.denominator)?;
-        let n = (self.numerator / g).checked_mul(rhs.numerator / h).ok_or(Fault::Code("overflow"))?;
+        let n = (self.numerator / g)
+            .checked_mul(rhs.numerator / h)
+            .ok_or(Fault::Code("overflow"))?;
         let d = (self.denominator / h)
             .checked_mul(rhs.denominator / g)
             .ok_or(Fault::Code("overflow"))?;
@@ -83,11 +97,16 @@ impl Rat {
         let h = common(self.denominator, rhs.denominator)?;
         let left = self.numerator.unsigned_abs() / g;
         let right = rhs.numerator.unsigned_abs() / g;
-        let n = left.checked_mul((rhs.denominator / h).unsigned_abs())
+        let n = left
+            .checked_mul((rhs.denominator / h).unsigned_abs())
             .ok_or(Fault::Code("overflow"))?;
-        let d = right.checked_mul((self.denominator / h).unsigned_abs())
+        let d = right
+            .checked_mul((self.denominator / h).unsigned_abs())
             .ok_or(Fault::Code("overflow"))?;
-        Self::new(signed(n, (self.numerator < 0) != (rhs.numerator < 0))?, signed(d, false)?)
+        Self::new(
+            signed(n, (self.numerator < 0) != (rhs.numerator < 0))?,
+            signed(d, false)?,
+        )
     }
 }
 
