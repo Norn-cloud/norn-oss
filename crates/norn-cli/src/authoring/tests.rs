@@ -300,5 +300,9 @@ fn v2_fixtures_compile_check_and_render_their_client() -> TestResult {
         let rendered = std::fs::read_to_string(scratch.path().join(name))?;
         assert_eq!(rendered, expected);
     }
-    Ok(())
+    let billing = root.join("billing");
+    let out = successful_json(&execute_compile(&compile_args(&billing)), "billing")?;
+    assert!(out.to_string().contains("invoicing.ts"));
+    let report = check_source(&billing, Some("org_demo"), Some("dev"), false, None);
+    assert_admitted(&report, "billing")
 }

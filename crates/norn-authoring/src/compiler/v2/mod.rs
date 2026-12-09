@@ -280,9 +280,47 @@ pub fn compile_module_graph(
     }
     let roots: Vec<&str> = paths.iter().map(String::as_str).collect();
     let program = AuthoringProgram::new(vfs, &roots, Profile::load()?)?;
+    compile_program_graph(&program, &roots, options)
+}
+
+/// The files `files` of `program` grouped by their relative imports into
+/// module graphs: each group in `files` order, groups ordered by their first
+/// file, and a file no other file links to or from a group of its own.
+///
+/// # Errors
+///
+/// Returns [`AuthoringError`] if a file is missing or invalid in `program`.
+pub fn module_groups(
+    program: &AuthoringProgram,
+    files: &[&str],
+) -> Result<Vec<Vec<String>>, AuthoringError> {
+    let mut sources = Vec::new();
+    for file in files {
+        sources.push((
+            crate::vfs::normalize_virtual_path(file)?,
+            program.source_file(file)?,
+        ));
+    }
+    Ok(graph::groups(&sources))
+}
+
+/// Compiles the v2 files `files` of `program` as one module graph, as
+/// [`compile_module_graph`] does over its own program.
+///
+/// # Errors
+///
+/// Returns [`AuthoringError`] if a file is missing or invalid in `program`.
+pub fn compile_program_graph(
+    program: &AuthoringProgram,
+    files: &[&str],
+    options: &Options,
+) -> Result<Outcome, AuthoringError> {
     let mut sources = BTreeMap::new();
-    for path in &paths {
-        sources.insert(path.clone(), program.source_file(path)?);
+    for file in files {
+        sources.insert(
+            crate::vfs::normalize_virtual_path(file)?,
+            program.source_file(file)?,
+        );
     }
     let order = match graph::order(&sources) {
         Ok(order) => order,

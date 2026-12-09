@@ -30,6 +30,8 @@ pub(super) fn partition<'a>(
 }
 
 /// Compiles every v2 root and emits its envelopes; returns per-module failures.
+/// Roots that import one another by relative specifier compile together as
+/// one module graph; every other root compiles on its own.
 pub(super) fn compile(
     program: &AuthoringProgram,
     roots: &[&str],
@@ -37,38 +39,75 @@ pub(super) fn compile(
     scope: &BTreeMap<String, String>,
     sink: &mut ArtifactSink<'_>,
 ) -> Result<Vec<Value>, AuthoringFailure> {
-    let mut failures = Vec::new();
-    for &vpath in roots {
-        let source_path = source_paths
+    let io = |err: norn_authoring::AuthoringError| AuthoringFailure::Io(err.to_string());
+    let display = |vpath: &str| {
+        source_paths
             .get(vpath)
-            .map_or_else(|| vpath.trim_start_matches('/'), String::as_str);
-        let outcome = v2::compile_program(program, vpath, &v2::Options::default())
-            .map_err(|err| AuthoringFailure::Io(err.to_string()))?;
+            .map_or_else(|| vpath.trim_start_matches('/'), String::as_str)
+            .to_owned()
+    };
+    let mut failures = Vec::new();
+    for group in v2::module_groups(program, roots).map_err(io)? {
+        let files: Vec<&str> = group.iter().map(String::as_str).collect();
+        let source_path = display(files.first().copied().unwrap_or_default());
+        let outcome = match files.as_slice() {
+            [only] => v2::compile_program(program, only, &v2::Options::default()),
+            _ => v2::compile_program_graph(program, &files, &v2::Options::default()),
+        }
+        .map_err(io)?;
         let output = match outcome {
             v2::Outcome::Ok(output) => output,
             v2::Outcome::Err { diagnostics } => {
-                failures.push(json!({ "file": source_path, "diagnostics": diagnostics }));
+                failures.push(failure(&files, &display, &json!(diagnostics)));
                 continue;
             }
         };
         let options = EnvelopeOptions {
             scope: scope.clone(),
-            source_path: source_path.to_owned(),
+            source_path: source_path.clone(),
             registry_package_path: None,
         };
         match v2::envelopes(&output, &options) {
             Ok(artifacts) => {
-                for artifact in &artifacts {
-                    emit_artifact(artifact, source_path, sink)?;
+                for mut artifact in artifacts {
+                    let declared = declaring_file(&artifact, &output.modules).map(display);
+                    let path = declared.as_deref().unwrap_or(&source_path);
+                    if let Some(slot) = artifact.pointer_mut("/provenance/sourcePath") {
+                        *slot = Value::String(path.to_owned());
+                    }
+                    emit_artifact(&artifact, path, sink)?;
                 }
             }
-            Err(message) => failures.push(json!({
-                "file": source_path,
-                "diagnostics": [{ "code": "NORN-V2-ENVELOPE", "message": message }],
-            })),
+            Err(message) => failures.push(failure(
+                &files,
+                &display,
+                &json!([{ "code": "NORN-V2-ENVELOPE", "message": message }]),
+            )),
         }
     }
     Ok(failures)
+}
+
+/// One failure of a module (or module graph) of `files`.
+fn failure(files: &[&str], display: &dyn Fn(&str) -> String, diagnostics: &Value) -> Value {
+    let paths: Vec<String> = files.iter().map(|file| display(file)).collect();
+    match paths.as_slice() {
+        [only] => json!({ "file": only, "diagnostics": diagnostics }),
+        _ => json!({ "file": paths.first(), "files": paths, "diagnostics": diagnostics }),
+    }
+}
+
+/// The file of a module graph that declared `artifact`, or the one declaring
+/// its namespace's domain; `None` for a single-file module.
+fn declaring_file<'a>(artifact: &Value, modules: &'a BTreeMap<String, String>) -> Option<&'a str> {
+    let kind = artifact.get("kind").and_then(Value::as_str)?;
+    let id = artifact.get("artifactId").and_then(Value::as_str)?;
+    let id = id.strip_suffix(&format!(".{kind}")).unwrap_or(id);
+    let namespace = artifact.get("namespace").and_then(Value::as_str);
+    modules
+        .get(id)
+        .or_else(|| namespace.and_then(|namespace| modules.get(namespace)))
+        .map(String::as_str)
 }
 
 /// `norn compile --client-out`.

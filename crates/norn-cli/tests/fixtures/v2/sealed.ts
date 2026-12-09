@@ -3,7 +3,7 @@ import { Norn, T, marking } from "@norn/authoring/v2"
 export const sealed = Norn.domain({
   namespace: "sealed",
   version: "1.0.0",
-  scope: ["site"],
+  scope: ["org", "environment"],
   access: "sealed.desk",
 })
 

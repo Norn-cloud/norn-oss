@@ -294,15 +294,26 @@ impl<'a> Module<'a> {
     }
 
     /// The lifecycle of `object`'s `status`: one transition per action that
-    /// writes a constant state, from the state its refusal guard requires (or
-    /// every other state); states nothing leaves are terminal.
+    /// writes a constant state to an existing row, from the state its refusal
+    /// guard requires (or every other state). A produced row is born, never
+    /// moved, so its write adds no transition. States nothing leaves are
+    /// terminal.
     fn lifecycle(&self, object: &ObjectDecl, lifecycle: &LifecycleDecl) -> Value {
         let mut transitions: BTreeMap<String, (Vec<String>, String)> = BTreeMap::new();
         for action in &self.actions {
+            let produced: BTreeSet<&str> = action
+                .contract
+                .bindings
+                .iter()
+                .filter(|binding| binding.mode == BindingMode::Produce)
+                .map(|binding| binding.name.as_str())
+                .collect();
             for write in &action.writes {
-                let Some(to) = (write.object_type == object.name && write.property.0 == STATUS)
-                    .then(|| write.rule.program.as_ref().and_then(constant_enum))
-                    .flatten()
+                let born = BTreeSet::contains(&produced, write.binding.as_str());
+                let Some(to) =
+                    (!born && write.object_type == object.name && write.property.0 == STATUS)
+                        .then(|| write.rule.program.as_ref().and_then(constant_enum))
+                        .flatten()
                 else {
                     continue;
                 };

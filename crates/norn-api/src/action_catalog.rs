@@ -308,7 +308,8 @@ struct V2Declaration {
     slice: Vec<norn_ir::SliceDeclaration>,
 }
 
-/// A v2 action's target: its trigger binding, and every other binding the
+/// A v2 action's target: its trigger binding (the first consumed, then
+/// pinned, then produced binding), and every other binding the
 /// caller names as an existing record. `None` for an action without a v2
 /// declaration or one that binds nothing.
 fn v2_target(action: &ActionRoot) -> Option<(ResourceBinding, Vec<NornActionInputLink>)> {
@@ -320,10 +321,9 @@ fn v2_target(action: &ActionRoot) -> Option<(ResourceBinding, Vec<NornActionInpu
         .ok()
         .and_then(|value| serde_json::from_value(value).ok())?;
     let bindings = decl.action.contract.bindings;
-    let trigger = bindings
-        .iter()
-        .find(|binding| binding.mode != BindingMode::Produce)
-        .or_else(|| bindings.first())?
+    let trigger = [BindingMode::Consume, BindingMode::Pin, BindingMode::Produce]
+        .into_iter()
+        .find_map(|mode| bindings.iter().find(|binding| binding.mode == mode))?
         .clone();
     let derived = |name: &str| {
         decl.action

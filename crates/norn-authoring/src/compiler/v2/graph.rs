@@ -140,6 +140,55 @@ impl Walk<'_> {
     }
 }
 
+/// `sources` partitioned into the connected components of their relative
+/// imports: each in `sources` order, components ordered by their first file.
+pub(super) fn groups(sources: &[(String, P<SourceFile>)]) -> Vec<Vec<String>> {
+    let order: BTreeMap<&str, usize> = sources
+        .iter()
+        .enumerate()
+        .map(|(at, (file, _))| (file.as_str(), at))
+        .collect();
+    let mut links: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (file, source) in sources {
+        links.entry(file.as_str()).or_default();
+        for &stmt in source.as_node().statements() {
+            if stmt.kind() != Kind::ImportDeclaration {
+                continue;
+            }
+            let specifier = stmt.as_import_declaration().module_specifier.text();
+            let target = Some(specifier)
+                .filter(|specifier| is_relative(specifier))
+                .and_then(|specifier| resolve(file, specifier))
+                .and_then(|path| order.get_key_value(path.as_str()).map(|(key, _)| *key));
+            if let Some(target) = target {
+                links.entry(file.as_str()).or_default().insert(target);
+                links.entry(target).or_default().insert(file.as_str());
+            }
+        }
+    }
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut out = Vec::new();
+    for (file, _) in sources {
+        if !seen.insert(file.as_str()) {
+            continue;
+        }
+        let mut members: BTreeMap<usize, &str> = BTreeMap::new();
+        let mut stack = vec![file.as_str()];
+        while let Some(at) = stack.pop() {
+            if let Some(&index) = order.get(at) {
+                members.insert(index, at);
+            }
+            for &linked in links.get(at).into_iter().flatten() {
+                if seen.insert(linked) {
+                    stack.push(linked);
+                }
+            }
+        }
+        out.push(members.into_values().map(str::to_owned).collect());
+    }
+    out
+}
+
 fn error(code: &str, message: String, node: P<Node>) -> ProfileDiagnostic {
     CompileError::new(code, message, node).into_diagnostic()
 }

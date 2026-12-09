@@ -228,7 +228,7 @@ export interface ObjectPage<T extends string, Row> {
   readonly quarantineCount: number
 }
 
-/** Narrows `invalidate` to one action's calls or one object type (and id). */
+/** Narrows `invalidate` to one action's calls, one object type (and id), or both. */
 export interface InvalidateScope {
   readonly actionId?: string
   readonly objectType?: string
@@ -321,10 +321,12 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
     for (const listener of listeners) listener()
   }
   const invalidate = (scope: InvalidateScope = {}): void => {
-    for (const [key, entry] of calls) if (scope.objectType === undefined && (scope.actionId === undefined || scope.actionId === entry.actionId)) calls.delete(key)
+    const callScoped = scope.actionId !== undefined || scope.objectType === undefined
+    for (const [key, entry] of calls) if (callScoped && (scope.actionId === undefined || scope.actionId === entry.actionId)) calls.delete(key)
+    const objectScoped = scope.actionId === undefined || scope.objectType !== undefined
     for (const [key, entry] of objects) {
       const typed = scope.objectType === undefined || scope.objectType === entry.objectType
-      if (scope.actionId === undefined && typed && (scope.id === undefined || key === `${entry.objectType}/${scope.id}`)) objects.delete(key)
+      if (objectScoped && typed && (scope.id === undefined || key === `${entry.objectType}/${scope.id}`)) objects.delete(key)
     }
     notify()
   }

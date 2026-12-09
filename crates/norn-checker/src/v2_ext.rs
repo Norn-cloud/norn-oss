@@ -11,7 +11,7 @@
 //! does whether the action commits: the join of every program's `commit_pc`
 //! must be public. Every law governing a type the action consumes, produces
 //! or writes decides whether it commits, so its reads join that `commit_pc`
-//! and every write. A `Norn.declassify` is approved only for a marking the
+//! and every write, and a flow it taints names the law. A `Norn.declassify` is approved only for a marking the
 //! action's access policy lets some role reveal, and only on an audited
 //! action (ledgered, bound to that policy, tenant-scoped).
 
@@ -217,8 +217,9 @@ impl World {
 
     /// The reads of every law governing a type `action` consumes, produces
     /// or writes: the commit refuses when one fails, so each bounds the
-    /// commit and every write.
-    fn governing(&self, action: &Value) -> Vec<ImplicitRead> {
+    /// commit and every write. Each law that reads a marked value is paired
+    /// with the label its reads carry, so a flow it taints can name it.
+    fn governing(&self, action: &Value) -> (Vec<ImplicitRead>, Vec<(String, LabelSet)>) {
         let bindings = array(at(action, "/contract/bindings"))
             .iter()
             .filter(|binding| at(binding, "/mode").as_str() != Some("pin"));
@@ -227,6 +228,7 @@ impl World {
             .filter_map(|entry| at(entry, "/objectType").as_str())
             .collect();
         let mut out = Vec::new();
+        let mut laws = Vec::new();
         for rule in written
             .into_iter()
             .filter_map(|object_type| self.governed.get(object_type))
@@ -236,19 +238,54 @@ impl World {
                 continue;
             };
             let slice = aliases(rule);
+            let mut read = LabelSet::default();
             each_op(&core, &mut |op| {
                 if let Op::Read { path } | Op::Exists { path } = op {
                     let label = self
                         .read(&slice, path)
                         .unwrap_or_else(|| self.every.clone());
+                    read = self.catalog.join(&read, &label);
                     out.push(ImplicitRead {
                         guard: ValueId::from_raw(0),
                         label: LabelExpr::Static { label },
                     });
                 }
             });
+            if !self.catalog.flows_to(&read, &LabelSet::default()) {
+                let id = at(rule, "/ruleId").as_str().unwrap_or_default();
+                laws.push((id.to_owned(), read));
+            }
         }
-        out
+        (out, laws)
+    }
+
+    /// [`describe`] of `expr`, naming each governing law whose marked reads
+    /// its static part carries.
+    fn blame(&self, expr: &LabelExpr, laws: &[(String, LabelSet)]) -> String {
+        fn statics(catalog: &LabelCatalog, expr: &LabelExpr, acc: LabelSet) -> LabelSet {
+            match expr {
+                LabelExpr::Static { label } => catalog.join(&acc, label),
+                LabelExpr::RowMarkings { .. } | LabelExpr::LinkMarkings { .. } => acc,
+                LabelExpr::Join { parts } => parts
+                    .iter()
+                    .fold(acc, |acc, part| statics(catalog, part, acc)),
+            }
+        }
+        let carried = statics(&self.catalog, expr, LabelSet::default());
+        let named: Vec<&str> = laws
+            .iter()
+            .filter(|(_, label)| self.catalog.flows_to(label, &carried))
+            .map(|(id, _)| id.as_str())
+            .collect();
+        if named.is_empty() {
+            describe(expr)
+        } else {
+            format!(
+                "{} read by governing Norn.law {}",
+                describe(expr),
+                named.join(", ")
+            )
+        }
     }
 
     fn action(&self, site: &mut Site<'_>, payload: &Value, action: &Value) {
@@ -268,7 +305,7 @@ impl World {
                 .collect(),
             budget: BUDGET,
         };
-        let governing = self.governing(action);
+        let (governing, laws) = self.governing(action);
         let mut deciders = Vec::new();
         for program in programs(action) {
             let Some((rule, facts)) = site.admit(&program.pointer, program.rule, &core_env) else {
@@ -338,12 +375,15 @@ impl World {
                     format!(
                         "{}: {} flows into {sink} without an approved, audited Norn.declassify",
                         rule.rule_id,
-                        describe(&source)
+                        self.blame(&source, &laws)
                     ),
                 );
             }
         }
-        site.commits(action_id, deciders);
+        if !deciders.is_empty() {
+            let decider = LabelExpr::Join { parts: deciders };
+            site.commits(action_id, &self.blame(&decider, &laws));
+        }
     }
 
     /// Whether the least label `expr` carries is public.
@@ -455,16 +495,12 @@ impl Site<'_> {
 
     /// Report an action whose commit or refusal depends on the marked values
     /// `deciders` name: the caller observes which way it went.
-    fn commits(&mut self, action_id: &str, deciders: Vec<LabelExpr>) {
-        if deciders.is_empty() {
-            return;
-        }
+    fn commits(&mut self, action_id: &str, decider: &str) {
         self.push(
             codes::IFC_FLOW,
             &format!("{SLOT}/action"),
             format!(
-                "{action_id}: whether it commits or refuses depends on {}, which the caller observes; make the operations on it total or Norn.declassify it first",
-                describe(&LabelExpr::Join { parts: deciders })
+                "{action_id}: whether it commits or refuses depends on {decider}, which the caller observes; make the operations on it total or Norn.declassify it first"
             ),
         );
     }

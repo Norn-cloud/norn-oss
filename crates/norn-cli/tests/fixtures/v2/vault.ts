@@ -36,7 +36,7 @@ export const spend = Norn.action(vault, {
   refusal: [NoNote],
   decide: (_ctx) => ({
     refuse: [Norn.refuseIf(E.not(E.exists("seal", "note")), NoNote)],
-    write: {},
+    write: { seal: { status: "spent" } },
   }),
 })
 
