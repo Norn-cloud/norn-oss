@@ -738,7 +738,8 @@ fn reads(block: &Block, out: &mut BTreeSet<String>) {
             | Op::Match { .. }
             | Op::Unwrap { .. }
             | Op::Field { .. }
-            | Op::Declassify { .. } => {}
+            | Op::Declassify { .. }
+            | Op::ReadSetting { .. } => {}
         }
     }
 }

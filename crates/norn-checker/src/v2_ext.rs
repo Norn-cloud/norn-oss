@@ -784,7 +784,8 @@ fn each_block_op<'a>(block: &'a Block, visit: &mut impl FnMut(&'a Op)) {
             | Op::Match { .. }
             | Op::Unwrap { .. }
             | Op::Field { .. }
-            | Op::Declassify { .. } => {}
+            | Op::Declassify { .. }
+            | Op::ReadSetting { .. } => {}
         }
     }
 }

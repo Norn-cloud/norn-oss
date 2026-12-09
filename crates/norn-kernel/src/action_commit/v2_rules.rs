@@ -19,7 +19,7 @@ use norn_ir::v2::label::{IfcSummary, ImplicitRead, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, JsonValue, MarkingId, MarkingIr, ObjectTypeName, PropertyId,
-    RuntimeValue, SliceDeclaration, SliceKey,
+    RuntimeValue, SettingValue, SliceDeclaration, SliceKey,
 };
 use serde::Deserialize;
 
@@ -53,6 +53,16 @@ pub struct V2Policy {
     pub links: BTreeMap<(ObjectTypeName, String), ObjectTypeName>,
     pub laws: BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>,
     pub lifecycles: BTreeMap<ObjectTypeName, Vec<V2Lifecycle>>,
+    /// Every admitted setting's effective-dated versions, by key.
+    pub settings: BTreeMap<String, Vec<V2Setting>>,
+}
+
+/// One admitted version of a setting, active on `[from, to)` UTC dates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct V2Setting {
+    pub from: Date,
+    pub to: Option<Date>,
+    pub value: SettingValue,
 }
 
 /// One lifecycle an object type declares over a property.
@@ -167,6 +177,13 @@ impl V2Policy {
         for artifact in artifacts {
             if artifact.kind() == ArtifactKind::Policy {
                 policy.reveal_rules(artifact)?;
+                continue;
+            }
+            if artifact.kind() == ArtifactKind::Setting {
+                let (key, version) = decode(artifact.payload.to_json_value())
+                    .and_then(super::effects::setting_version)
+                    .map_err(|e| format!("{}: {e}", artifact.artifact_id))?;
+                policy.settings.entry(key).or_default().push(version);
                 continue;
             }
             if artifact.kind() != ArtifactKind::Entity {
@@ -430,7 +447,8 @@ fn footprint(
             | Op::Div { .. }
             | Op::DateAddMonths { .. }
             | Op::Unwrap { .. }
-            | Op::Field { .. } => {}
+            | Op::Field { .. }
+            | Op::ReadSetting { .. } => {}
         }
     }
 }
@@ -443,6 +461,7 @@ pub(super) struct View<'a, H: ?Sized> {
     pub(super) pending: BTreeMap<FactKey, JsonObject>,
     pub(super) links: &'a [LinkWrite],
     pub(super) log: &'a LinkLog,
+    pub(super) today: Date,
 }
 
 pub(super) type Snapshot = (
@@ -635,7 +654,10 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             };
             reads.insert(path.clone(), value);
         }
+        let settings = super::effects::settings(self.policy, admitted, self.today)
+            .ok_or_else(|| rule_refusal(rule, "core.setting"))?;
         let validated = ValidatedInputs::new(admitted, params, reads)
+            .and_then(|validated| validated.with_settings(admitted, settings))
             .map_err(|_contract| rule_refusal(rule, "core.contract"))?;
         let report =
             eval(admitted, &validated).map_err(|_contract| rule_refusal(rule, "core.contract"))?;

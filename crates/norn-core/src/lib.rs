@@ -19,7 +19,11 @@
 //! - [`eval`] runs an admitted program on [`ValidatedInputs`] under the fuel
 //!   budget and reports its exit, the paths it read, and the fuel it spent.
 //!   Validated inputs carry the [`AdmittedCore::digest`] they were checked
-//!   against, and `eval` refuses them for any other program.
+//!   against, and `eval` refuses them for any other program. Reviewed,
+//!   effective-dated [`Settings`] bound through
+//!   [`ValidatedInputs::with_settings`] answer `ReadSetting`: the one version
+//!   active on the read date, else `None` for an optional binding and a
+//!   `SettingMissing` trap otherwise.
 //!
 //! Match tables are typed, covered and proven `unique` by `norn-match`, the
 //! single match authority, over the scrutinee ranges admission infers.
@@ -48,6 +52,7 @@ mod footprint;
 mod num;
 mod ops;
 mod pat;
+mod settings;
 mod value;
 
 pub use abs::Abs;
@@ -55,4 +60,5 @@ pub use check::{AdmittedCore, CheckError, CoreEnv, ErrorCode, Totality, admit_co
 pub use eval::{ContractError, EvalExit, EvalReport, ValidatedInputs, eval};
 pub use footprint::{Footprints, ReadSet};
 pub use num::{MAX_MANTISSA, MAX_SCALE};
+pub use settings::{SettingVersion, Settings};
 pub use value::{Date, Dec, Value, add_months};

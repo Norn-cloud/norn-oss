@@ -263,6 +263,15 @@ pub enum Op {
         value: ValueId,
         rule: String,
     },
+    /// The reviewed, effective-dated version of setting `key` active on the
+    /// date `as_of`, or on the evaluation's own date when `as_of` is absent.
+    /// A non-optional binding traps with [`TrapKind::SettingMissing`] when no
+    /// version is active.
+    ReadSetting {
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        as_of: Option<ValueId>,
+    },
 }
 
 /// A stored property reached from a slice alias through zero or more link hops.
@@ -291,6 +300,8 @@ pub enum TrapKind {
     DateOverflow,
     ListTooLong,
     TextTooLong,
+    /// No version of a read setting is active on the date it is read at.
+    SettingMissing,
 }
 
 /// One operation that can trap, and how.

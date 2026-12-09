@@ -41,6 +41,8 @@ use super::v2_claims::claim_delta_digest;
 use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, WriteLaw, check_v2_commit};
 use super::v2_labels::{HostSnapshot, clear};
 
+#[path = "v2_effects.rs"]
+mod effects;
 #[path = "v2_rules.rs"]
 mod rules;
 
@@ -58,7 +60,7 @@ use rules::{
     ActionDecl, ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, evaluate_pure,
     liveness_path, summarize,
 };
-pub use rules::{V2Lifecycle, V2Policy, V2Transition};
+pub use rules::{V2Lifecycle, V2Policy, V2Setting, V2Transition};
 use values::{core, decode, runtime};
 
 /// The extension slot a v2 declaration lives in.
@@ -105,20 +107,25 @@ pub(super) fn commit_v2_action<H>(
 where
     H: CellHost + ?Sized,
     H::Event: From<FactEvent>,
+    H::Command: From<JsonObject>,
+    H::Input: From<JsonObject>,
 {
-    let ext = call
+    let raw = call
         .action
         .extensions
         .as_ref()
         .and_then(|ext| ext.get(V2_EXTENSION))
         .ok_or_else(|| unwired("the action declares no v2 extension"))?;
-    let ext: ActionExt = decode(ext.clone()).map_err(|e| unwired(&e))?;
+    let ext: ActionExt = decode(raw.clone()).map_err(|e| unwired(&e))?;
+    let clauses: effects::Clauses = decode(raw.clone()).map_err(|e| unwired(&e))?;
     let policy = authorizer
         .v2_policy()
         .ok_or_else(|| unwired("the host supplies no v2 definitions"))?;
     let decl = &ext.action;
     let (ids, input) = split_input(call)?;
-    let inputs = inputs(decl, &input)?;
+    effects::Clauses::refuse_spoofed(&input)?;
+    let mut inputs = inputs(decl, &input)?;
+    clauses.bind_system(call, &decl.input_schema, &mut inputs)?;
     let log = LinkLog::default();
     let gate = Gate::new(call, authorizer, decl);
     let labels = LabelCatalog::new(&policy.markings);
@@ -155,6 +162,7 @@ where
             admit(&guard.rule, &env).map(|rule| (guard.refusal.as_str(), rule, payload))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let admitted_clauses = clauses.admit(&env)?;
     let trigger = [BindingMode::Consume, BindingMode::Pin, BindingMode::Produce]
         .into_iter()
         .find_map(|mode| bound.iter().position(|row| row.mode == mode))
@@ -197,7 +205,8 @@ where
         .iter()
         .filter(|row| row.mode != BindingMode::Pin || writers.contains_key(row.name.as_str()))
         .collect();
-    let link_writes = produced_links(&*host, policy, &bound)?;
+    let mut link_writes = produced_links(&*host, policy, &bound)?;
+    let today = effects::today(call.turn.now.as_millis())?;
     let view = View {
         host: &*host,
         policy,
@@ -213,6 +222,7 @@ where
         pending: BTreeMap::new(),
         links: &[],
         log: &log,
+        today,
     };
     let produced = View {
         host: &*host,
@@ -225,6 +235,7 @@ where
         pending: BTreeMap::new(),
         links: &link_writes,
         log: &log,
+        today,
     };
     let governing = produced.governing_paths(written.iter().copied())?;
     let mut snapshot = Snapshot::default();
@@ -232,7 +243,8 @@ where
         .iter()
         .chain(guards.iter().flat_map(|(_, rule, payload)| {
             std::iter::once(rule).chain(payload.iter().map(|(_, rule)| rule))
-        }));
+        }))
+        .chain(admitted_clauses.rules());
     view.snapshot(rules.flat_map(|rule| rule.reads.keys()), &mut snapshot)?;
     produced.snapshot(governing.iter(), &mut snapshot)?;
     for row in bound.iter().filter(|row| row.state.exists()) {
@@ -241,7 +253,7 @@ where
             (row.key.clone(), row.state.version),
         );
     }
-    let summaries = summarize(
+    let mut summaries = summarize(
         call,
         decl,
         &labels,
@@ -250,6 +262,7 @@ where
         &guards,
         (&governing, &snapshot, &delta, &bound),
     )?;
+    admitted_clauses.summarize_into(&mut summaries.main, &labels, &view);
     let sinks = decl
         .writes
         .iter()
@@ -296,6 +309,7 @@ where
     if let Some(refusal) = contradicted {
         return Err(refusal);
     }
+    clauses.check_makers(&call.actor, &bound)?;
     let subject = format!(
         "{}/{}",
         trigger_row.key.object_type.as_str(),
@@ -334,6 +348,11 @@ where
             mutation: FactMutation::Put { values: after },
         });
     }
+    let staged = admitted_clauses.stage(call, &view, &bound, &inputs)?;
+    link_writes.extend(staged.links);
+    let predicate_reads = clauses.check_constraints(&*host, &bound, &pending)?;
+    let action_call = format!("{}/{}", call.action.action_id, call.idempotency_key);
+    super::append_command_events(&mut events, &staged.effects, &action_call);
     for claim in &delta.consume {
         let key = claim_key(claim);
         let expected = host.load(&key).map_err(super::host_failure)?.version;
@@ -372,6 +391,7 @@ where
     commit.writes = fact_writes;
     commit.links = link_writes;
     lineage::fence(&mut commit, &snapshot, &bound, &log);
+    commit.predicate_reads = predicate_reads;
     bind_approved_intent::<H::Error>(
         call,
         &PreparedCommit {
@@ -385,11 +405,20 @@ where
             predicate_reads: &commit.predicate_reads,
             writes: &commit.writes,
             links: &commit.links,
-            effects: &[],
-            quantity: None,
+            effects: &staged.effects,
+            quantity: staged.quantity.as_ref().map(|(request, _)| request),
         },
         capture,
     )?;
+    commit.effects = staged
+        .effects
+        .into_iter()
+        .map(crate::decision_commit::widen_effect)
+        .collect();
+    let quantity = staged
+        .quantity
+        .as_ref()
+        .map(|(request, key)| (request, key.as_str(), crate::QuantityFenceMode::AutoResolve));
     let targets: Vec<FactKey> = decl
         .writes
         .iter()
@@ -398,7 +427,7 @@ where
         .collect();
     let proof = lineage::proof(catalog, &commit, &snapshot.0, &summaries.main, &targets);
     let target = trigger_row.key.clone();
-    match host.commit_v2(commit, &admitted, None, proof, None) {
+    match host.commit_v2(commit, &admitted, None, proof, quantity) {
         Ok(receipt) => {
             let target_version = receipt
                 .written

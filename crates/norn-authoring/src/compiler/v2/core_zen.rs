@@ -122,6 +122,7 @@ fn op(program: &CoreProgram, op: &Op, texts: &mut Texts) -> Result<String, Strin
             matching(program, program.tables.get(*table), &subjects, texts)?
         }
         Op::Fold { .. } => return Err("folds have no ZEN form".to_owned()),
+        Op::ReadSetting { .. } => return Err("setting reads have no ZEN form".to_owned()),
         Op::Unwrap { value: inner } => value(texts, *inner)?,
         Op::Field { record, field } => format!("{}.{field}", value(texts, *record)?),
         Op::Declassify { value: inner, rule } => {
