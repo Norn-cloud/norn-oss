@@ -102,7 +102,7 @@ export function machine<const State extends string, const Event extends string>(
 
 export type Component<State extends string = string> =
   | { readonly kind: "section"; readonly section: { readonly sectionId: string; readonly kind: "section" | "tab"; readonly label: Text; readonly fields: ReadonlyArray<PropertyRef>; readonly order: number } }
-  | { readonly kind: "list"; readonly dataBindingId: string; readonly fields: ReadonlyArray<PropertyRef>; readonly selection: "none" | "single" | "multiple" }
+  | { readonly kind: "list"; readonly dataBindingId: string; readonly fields: ReadonlyArray<PropertyRef>; readonly selection: "none" | "single" | "multiple"; readonly states?: ReadonlyArray<ListState> }
   | { readonly kind: "detail"; readonly dataBindingId: string }
   | { readonly kind: "form"; readonly formId: string }
   | { readonly kind: "field"; readonly fieldId: string }
@@ -110,6 +110,9 @@ export type Component<State extends string = string> =
   | { readonly kind: "navigation"; readonly itemId: string }
   | { readonly kind: "control"; readonly label: Text; readonly input: "trigger" | "choice" | "text" }
   | { readonly kind: "catalog"; readonly entry: { readonly entryId: string; readonly widget?: ArtifactRef }; readonly props?: Readonly<Record<string, Zen>>; readonly heldIn?: ReadonlyArray<State> }
+
+export type ListState = "loading" | "empty" | "unavailable"
+export const LIST_STATES: ReadonlyArray<ListState> = ["loading", "empty", "unavailable"]
 
 export interface WidgetNode<State extends string = string> {
   readonly nodeId: string
@@ -223,11 +226,46 @@ export function widget(def: Omit<WidgetDef, "_tag">): WidgetDef {
   return { _tag: "Widget", ...def }
 }
 
+export class MissingListStates extends Error {
+  readonly _tag = "MissingListStates"
+}
+
+const readsOf = (machine: Machine): ReadonlySet<string> => {
+  const calls = [
+    ...machine.states.flatMap((state) => (state.awaits === undefined ? [] : [state.awaits])),
+    ...machine.transitions.flatMap((transition) => (transition.effects ?? []).flatMap((effect) => (effect.kind === "start" ? [effect.call] : []))),
+  ]
+  return new Set([
+    ...calls.flatMap((call) => (call.kind === "read" ? [call.bindingId] : [])),
+    ...machine.events.flatMap((event) => (event.source.kind === "subscription" ? [event.source.bindingId] : [])),
+  ])
+}
+
+const requireListStates = (page: Page): void => {
+  if (page.machine === undefined) return
+  const reads = readsOf(page.machine)
+  const visit = (value: WidgetNode): void => {
+    const component = value.component
+    if (component.kind === "list" && reads.has(component.dataBindingId)) {
+      const declared = new Set(component.states ?? [])
+      const missing = LIST_STATES.filter((state) => !declared.has(state))
+      if (missing.length > 0) {
+        throw new MissingListStates(
+          `page "${page.pageId}" list "${value.nodeId}": the page machine reads binding "${component.dataBindingId}", so the list must declare states ${LIST_STATES.join(", ")} (missing: ${missing.join(", ")})`,
+        )
+      }
+    }
+    for (const child of value.children ?? []) visit(child)
+  }
+  visit(page.root)
+}
+
 const node = (value: WidgetNode): Json => ({ ...value, children: (value.children ?? []).map(node) }) as unknown as Json
 
 /** Lower a widget definition to its `widget` artifact envelope. */
 export function lowerWidget(def: WidgetDef, options: EnvelopeOptions): Json {
   const contract = def.contract ?? {}
+  def.pages.forEach(requireListStates)
   const ux = {
     uxVersion: "0.1",
     pages: def.pages.map((page) => ({
