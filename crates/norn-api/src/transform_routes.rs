@@ -38,7 +38,7 @@ use crate::refusal::Refusal;
 use crate::scope::ScopeQuery;
 
 mod clearance;
-use clearance::inputs_cleared;
+use clearance::{input_gates, inputs_cleared, transform_gate};
 
 /// Rows on one page when `limit` is absent.
 const DEFAULT_LIMIT: usize = 100;
@@ -346,45 +346,6 @@ fn installed_plan<E: SqlEngine>(
             "core.compute.stale_input",
         ))
     })
-}
-
-fn transform_gate<'h, E: SqlEngine>(
-    host: &'h DevHost<E>,
-    scope: &ScopeQuery,
-    actor: Option<&str>,
-) -> Result<(std::sync::RwLockReadGuard<'h, ()>, String), Refusal> {
-    let actor = actor.ok_or_else(read_denied)?;
-    let epoch = host.definition_read()?;
-    host.scope()
-        .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
-        .map_err(|_refused| read_denied())?;
-    Ok((epoch, actor.to_owned()))
-}
-
-/// VIEW-READ-1: Population on every object type the plan reads.
-fn input_gates<E: SqlEngine>(
-    host: &DevHost<E>,
-    access: &dyn ObjectAccess,
-    actor: &str,
-    plan: &TransformPlan,
-) -> Result<(), Refusal> {
-    for input in plan.inputs.values() {
-        let request = mapped(
-            host.scope(),
-            access,
-            actor,
-            Population,
-            &input.object_type,
-            None,
-        )?;
-        if !host.read_permitted(&ReadRequest {
-            capability: Population,
-            access: &request,
-        }) {
-            return Err(read_denied());
-        }
-    }
-    Ok(())
 }
 
 /// HOST-READ-2 for one input row.

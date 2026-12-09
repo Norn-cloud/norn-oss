@@ -159,100 +159,47 @@ fn an_unlabeled_type_profiles_on_the_engine_and_a_marked_one_natively() {
     }
 }
 
-/// A failed reveal-policy compile discards the previous revision's grants.
+/// A failed reveal-policy compile discards the previous revision's grants; a
+/// transform read in the same revision needs read on every input type and
+/// keeps its marked input column masked, even for its owner.
 #[test]
+#[rustfmt::skip]
 fn a_reveal_policy_that_does_not_compile_revokes_the_previous_grants() {
     use norn_api::cell_definitions::APPLY_PATH;
     let directory = tempfile::tempdir().unwrap();
     let mut cell = loaded(&directory.path().join("a.sqlite"));
-    let admin = user("admin");
+    let (admin, owner, member) = (user("admin"), user("owner"), user("member"));
     let reveal = |cell: &mut Cell, actor: &str, key: &str| {
-        cell.call(
-            "POST",
-            "/v1/objects/canon.Party/demo%2Fparty%2Fcustomer/reveal",
-            actor,
-            &json!({ "property": "display_name", "purpose": "support case",
-                     "idempotencyKey": key })
-            .to_string(),
-        )
+        let body = json!({"property": "display_name", "purpose": "support case", "idempotencyKey": key});
+        cell.call("POST", "/v1/objects/canon.Party/demo%2Fparty%2Fcustomer/reveal", actor, &body.to_string())
     };
-
     let revealed = reveal(&mut cell, &admin, "v1");
     assert_eq!(revealed.status, 200, "{}", revealed.body);
-    let denied = reveal(&mut cell, &user("member"), "member");
+    let denied = reveal(&mut cell, &member, "member");
     assert_eq!(denied.status, 403, "{}", denied.body);
-
-    let read = cell.call("GET", "/v1/definitions", &admin, "");
-    assert_eq!(read.status, 200, "{}", read.body);
-    let version = json_of(&read)["version"].as_u64().unwrap();
+    let sql = r#"SELECT r.id AS id, r.role AS role, p.display_name AS name FROM "canon.PartyRole" r LEFT JOIN "canon.Party" p ON r.agent = p.id"#;
+    let compiled = json_of(&cell.call("POST", "/v1/transforms:compile", &owner, &json!({"id": "ops.party_roles", "title": "Roles", "version": "0.1.0", "sql": sql}).to_string()));
+    assert_eq!(compiled["admitted"], true, "{compiled}");
+    let rule = json!({"ruleId": "owners", "actions": ["norn.read"], "resourceType": "canon.PartyRole", "allOf": [{"role": {"anyOf": ["owner"]}}], "scope": {"dimensions": ["org", "environment"]}});
+    let reads = json!({"artifactId": "ops.roles.policy", "dependencies": [], "irVersion": "0.1", "kind": "policy", "lifecycle": "active", "name": "roles", "namespace": "ops",
+        "payload": {"accessVersion": "0.1", "policyId": "ops.roles", "rules": [rule]}, "provenance": {"source": "authoring_sdk"}, "scope": {}, "version": "0.1.0"});
+    let version = json_of(&cell.call("GET", "/v1/definitions", &admin, ""))["version"].as_u64().unwrap();
     let mut artifacts = privacy_set();
-    let policy = artifacts
-        .iter_mut()
-        .find(|artifact| artifact["artifactId"] == "privacy.reveal.policy")
-        .unwrap();
+    let policy = artifacts.iter_mut().find(|artifact| artifact["artifactId"] == "privacy.reveal.policy").unwrap();
     policy["payload"]["rules"][0]["allOf"][1] = json!({ "marking": { "anyOf": [] } });
     policy["version"] = json!("0.2.0");
-    let body = json!({ "artifacts": artifacts, "expectedVersion": version }).to_string();
-    let applied = cell.call("POST", APPLY_PATH, &user("owner"), &body);
+    artifacts.extend([compiled["artifact"].clone(), reads]);
+    let applied = cell.call("POST", APPLY_PATH, &owner, &json!({ "artifacts": artifacts, "expectedVersion": version }).to_string());
     assert_eq!(applied.status, 200, "{}", applied.body);
-
     for key in ["v2", "v2-retry"] {
         let refused = reveal(&mut cell, &admin, key);
         assert_eq!(refused.status, 403, "{key}: {}", refused.body);
         assert_eq!(json_of(&refused)["code"], json_of(&denied)["code"], "{key}");
     }
-}
-
-#[test]
-fn a_transform_read_follows_its_inputs_and_keeps_markings() {
-    use norn_api::cell_definitions::APPLY_PATH;
-    let directory = tempfile::tempdir().unwrap();
-    let mut cell = loaded(&directory.path().join("t.sqlite"));
-    let owner = user("owner");
-    let sql = r#"SELECT r.id AS id, r.role AS role, p.display_name AS name FROM "canon.PartyRole" r LEFT JOIN "canon.Party" p ON r.agent = p.id"#;
-    let body = json!({"id": "ops.party_roles", "title": "Roles", "version": "0.1.0", "sql": sql});
-    let compiled = json_of(&cell.call("POST", "/v1/transforms:compile", &owner, &body.to_string()));
-    assert_eq!(compiled["admitted"], true, "{compiled}");
-    let policy = json!({"artifactId": "ops.roles.access.policy", "dependencies": [], "irVersion": "0.1",
-        "kind": "policy", "lifecycle": "active", "name": "role access", "namespace": "ops",
-        "payload": {"accessVersion": "0.1", "policyId": "ops.roles.access", "rules": [{"ruleId": "owners",
-            "actions": ["norn.read"], "resourceType": "canon.PartyRole", "allOf": [{"role": {"anyOf": ["owner"]}}],
-            "scope": {"dimensions": ["org", "environment"]}}]},
-        "provenance": {"source": "authoring_sdk"}, "scope": {}, "version": "0.1.0"});
-    let version = json_of(&cell.call("GET", "/v1/definitions", &owner, ""))["version"].clone();
-    let mut artifacts = privacy_set();
-    artifacts.extend([compiled["artifact"].clone(), policy]);
-    let applied = json!({"artifacts": artifacts, "expectedVersion": version}).to_string();
-    let applied = cell.call("POST", APPLY_PATH, &owner, &applied);
-    assert_eq!(applied.status, 200, "{}", applied.body);
-    let outsider = bearer("user", "other_org", "owner", "outsider", false);
-    for (who, auth, leaf, status) in [
-        ("owner", &owner, "rows", 200),
-        ("owner", &owner, "plan", 200),
-        ("member", &user("member"), "rows", 403),
-        ("member", &user("member"), "plan", 403),
-        ("outsider", &outsider, "rows", 403),
-    ] {
-        let read = cell.call(
-            "GET",
-            &format!("/v1/transforms/ops.party_roles/{leaf}"),
-            auth,
-            "",
-        );
-        assert_eq!(read.status, status, "{who} {leaf}: {}", read.body);
-        if status == 200 && leaf == "rows" {
-            assert!(
-                !json_of(&read)["rows"].as_array().unwrap().is_empty(),
-                "{}",
-                read.body
-            );
-            assert!(
-                !["Owner", "Custodian", "Customer"]
-                    .iter()
-                    .any(|n| read.body.contains(&format!("\"{n}\""))),
-                "{}",
-                read.body
-            );
-        }
+    for (auth, leaf, status) in [(&owner, "rows", 200), (&owner, "plan", 200), (&member, "rows", 403), (&member, "plan", 403), (&bearer("user", "other_org", "owner", "outsider", false), "rows", 403)] {
+        let read = cell.call("GET", &format!("/v1/transforms/ops.party_roles/{leaf}"), auth, "");
+        assert_eq!(read.status, status, "{leaf}: {}", read.body);
+        let rows = if leaf == "rows" && status == 200 { json_of(&read)["rows"].as_array().map_or(0, Vec::len) } else { 1 };
+        assert!(rows > 0 && !["Owner", "Custodian", "Customer"].iter().any(|n| read.body.contains(&format!("\"{n}\""))), "{}", read.body);
     }
 }
