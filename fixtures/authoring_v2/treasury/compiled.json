@@ -1,5 +1,83 @@
 {
   "corePrograms": {
+    "treasury.begin_count.refuse.shift_not_open": {
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "shift",
+                "property": "status"
+              }
+            },
+            "ty": {
+              "kind": "enum",
+              "values": [
+                "closed",
+                "counting",
+                "open"
+              ]
+            }
+          },
+          {
+            "id": 1,
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "enum",
+                "value": "open"
+              }
+            },
+            "ty": {
+              "kind": "enum",
+              "values": [
+                "open"
+              ]
+            }
+          },
+          {
+            "id": 2,
+            "op": {
+              "fun": "ne",
+              "kind": "bin",
+              "lhs": 0,
+              "rhs": 1
+            },
+            "ty": {
+              "kind": "bool"
+            }
+          }
+        ],
+        "result": 2
+      },
+      "params": []
+    },
+    "treasury.begin_count.write.shift.status": {
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "enum",
+                "value": "counting"
+              }
+            },
+            "ty": {
+              "kind": "enum",
+              "values": [
+                "counting"
+              ]
+            }
+          }
+        ],
+        "result": 0
+      },
+      "params": []
+    },
     "treasury.cash_conservation": {
       "body": {
         "lets": [
@@ -191,6 +269,58 @@
       },
       "params": []
     },
+    "treasury.drawer_cash.non_negative": {
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "row",
+                "property": "expected_balance"
+              }
+            },
+            "ty": {
+              "hi": "1000000.00",
+              "kind": "decimal",
+              "lo": "0",
+              "scale": 2
+            }
+          },
+          {
+            "id": 1,
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "decimal",
+                "value": "0"
+              }
+            },
+            "ty": {
+              "hi": "0",
+              "kind": "decimal",
+              "lo": "0",
+              "scale": 0
+            }
+          },
+          {
+            "id": 2,
+            "op": {
+              "fun": "ge",
+              "kind": "bin",
+              "lhs": 0,
+              "rhs": 1
+            },
+            "ty": {
+              "kind": "bool"
+            }
+          }
+        ],
+        "result": 2
+      },
+      "params": []
+    },
     "treasury.reconcile_count.refuse.shift_not_counting": {
       "body": {
         "lets": [
@@ -337,6 +467,22 @@
           {
             "id": 8,
             "op": {
+              "kind": "declassify",
+              "rule": "treasury.blind_count/variance_review",
+              "value": 7
+            },
+            "ty": {
+              "kind": "enum",
+              "values": [
+                "exact",
+                "major",
+                "minor"
+              ]
+            }
+          },
+          {
+            "id": 9,
+            "op": {
               "kind": "const",
               "value": {
                 "kind": "enum",
@@ -351,19 +497,19 @@
             }
           },
           {
-            "id": 9,
+            "id": 10,
             "op": {
               "fun": "eq",
               "kind": "bin",
-              "lhs": 7,
-              "rhs": 8
+              "lhs": 8,
+              "rhs": 9
             },
             "ty": {
               "kind": "bool"
             }
           }
         ],
-        "result": 9
+        "result": 10
       },
       "params": [
         {
@@ -1038,84 +1184,6 @@
           }
         }
       ]
-    },
-    "treasury.start_count.refuse.shift_not_open": {
-      "body": {
-        "lets": [
-          {
-            "id": 0,
-            "op": {
-              "kind": "read",
-              "path": {
-                "alias": "shift",
-                "property": "status"
-              }
-            },
-            "ty": {
-              "kind": "enum",
-              "values": [
-                "closed",
-                "counting",
-                "open"
-              ]
-            }
-          },
-          {
-            "id": 1,
-            "op": {
-              "kind": "const",
-              "value": {
-                "kind": "enum",
-                "value": "open"
-              }
-            },
-            "ty": {
-              "kind": "enum",
-              "values": [
-                "open"
-              ]
-            }
-          },
-          {
-            "id": 2,
-            "op": {
-              "fun": "ne",
-              "kind": "bin",
-              "lhs": 0,
-              "rhs": 1
-            },
-            "ty": {
-              "kind": "bool"
-            }
-          }
-        ],
-        "result": 2
-      },
-      "params": []
-    },
-    "treasury.start_count.write.shift.status": {
-      "body": {
-        "lets": [
-          {
-            "id": 0,
-            "op": {
-              "kind": "const",
-              "value": {
-                "kind": "enum",
-                "value": "counting"
-              }
-            },
-            "ty": {
-              "kind": "enum",
-              "values": [
-                "counting"
-              ]
-            }
-          }
-        ],
-        "result": 0
-      },
-      "params": []
     }
   },
   "definitions": [
@@ -1831,7 +1899,7 @@
             },
             "refusal": "treasury.variance_out_of_band",
             "rule": {
-              "body": "(((abs((counted - slice.drawer.expected_balance)) >= 0.00 and abs((counted - slice.drawer.expected_balance)) <= 0.00) ? \"exact\" : ((abs((counted - slice.drawer.expected_balance)) >= 0.01 and abs((counted - slice.drawer.expected_balance)) <= 50.00) ? \"minor\" : (true ? \"major\" : null))) == \"major\")",
+              "body": "(declassify(((abs((counted - slice.drawer.expected_balance)) >= 0.00 and abs((counted - slice.drawer.expected_balance)) <= 0.00) ? \"exact\" : ((abs((counted - slice.drawer.expected_balance)) >= 0.01 and abs((counted - slice.drawer.expected_balance)) <= 50.00) ? \"minor\" : (true ? \"major\" : null))), \"treasury.blind_count\", \"variance_review\") == \"major\")",
               "output": {
                 "kind": "bool"
               },
@@ -1925,6 +1993,22 @@
                     {
                       "id": 8,
                       "op": {
+                        "kind": "declassify",
+                        "rule": "treasury.blind_count/variance_review",
+                        "value": 7
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "exact",
+                          "major",
+                          "minor"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 9,
+                      "op": {
                         "kind": "const",
                         "value": {
                           "kind": "enum",
@@ -1939,19 +2023,19 @@
                       }
                     },
                     {
-                      "id": 9,
+                      "id": 10,
                       "op": {
                         "fun": "eq",
                         "kind": "bin",
-                        "lhs": 7,
-                        "rhs": 8
+                        "lhs": 8,
+                        "rhs": 9
                       },
                       "ty": {
                         "kind": "bool"
                       }
                     }
                   ],
-                  "result": 9
+                  "result": 10
                 },
                 "params": [
                   {
@@ -2746,16 +2830,16 @@
       }
     },
     {
-      "binding": "startCount",
+      "binding": "beginCount",
       "kind": "action",
       "payload": {
         "access": "treasury.cash_office",
         "contract": {
-          "actionId": "treasury.start_count",
+          "actionId": "treasury.begin_count",
           "actionVersion": "2",
           "bindings": [
             {
-              "mode": "consume",
+              "mode": "pin",
               "name": "shift",
               "objectType": "treasury.CashShift"
             }
@@ -2824,7 +2908,7 @@
                 },
                 "params": []
               },
-              "ruleId": "treasury.start_count.refuse.shift_not_open",
+              "ruleId": "treasury.begin_count.refuse.shift_not_open",
               "ruleVersion": "3",
               "slice": [
                 {
@@ -2889,7 +2973,7 @@
                 },
                 "params": []
               },
-              "ruleId": "treasury.start_count.write.shift.status",
+              "ruleId": "treasury.begin_count.write.shift.status",
               "ruleVersion": "3",
               "slice": [
                 {
@@ -2901,6 +2985,117 @@
             }
           }
         ]
+      }
+    },
+    {
+      "binding": "cashOffice",
+      "kind": "access",
+      "payload": {
+        "policyId": "treasury.cash_office",
+        "reveal": {
+          "supervisor": [
+            "treasury.blind_count"
+          ]
+        },
+        "roles": [
+          "cashier"
+        ],
+        "version": "2.0.0"
+      }
+    },
+    {
+      "binding": "minorVarianceLimit",
+      "kind": "setting",
+      "payload": {
+        "effectiveFrom": "2026-12-01T00:00:00Z",
+        "key": "treasury.minor_variance_limit",
+        "type": {
+          "hi": "1000.00",
+          "kind": "decimal",
+          "lo": "0",
+          "scale": 2
+        },
+        "value": "50.00",
+        "version": "2.0.0"
+      }
+    },
+    {
+      "binding": "drawerCash",
+      "kind": "ledger",
+      "payload": {
+        "id": "treasury.drawer_cash",
+        "law": {
+          "body": "(slice.row.expected_balance >= 0)",
+          "output": {
+            "kind": "bool"
+          },
+          "params": {},
+          "program": {
+            "body": {
+              "lets": [
+                {
+                  "id": 0,
+                  "op": {
+                    "kind": "read",
+                    "path": {
+                      "alias": "row",
+                      "property": "expected_balance"
+                    }
+                  },
+                  "ty": {
+                    "hi": "1000000.00",
+                    "kind": "decimal",
+                    "lo": "0",
+                    "scale": 2
+                  }
+                },
+                {
+                  "id": 1,
+                  "op": {
+                    "kind": "const",
+                    "value": {
+                      "kind": "decimal",
+                      "value": "0"
+                    }
+                  },
+                  "ty": {
+                    "hi": "0",
+                    "kind": "decimal",
+                    "lo": "0",
+                    "scale": 0
+                  }
+                },
+                {
+                  "id": 2,
+                  "op": {
+                    "fun": "ge",
+                    "kind": "bin",
+                    "lhs": 0,
+                    "rhs": 1
+                  },
+                  "ty": {
+                    "kind": "bool"
+                  }
+                }
+              ],
+              "result": 2
+            },
+            "params": []
+          },
+          "ruleId": "treasury.drawer_cash.non_negative",
+          "ruleVersion": "3",
+          "slice": [
+            {
+              "key": "triggerObject",
+              "name": "row",
+              "objectType": "treasury.CashDrawer"
+            }
+          ]
+        },
+        "negative": false,
+        "objectType": "treasury.CashDrawer",
+        "property": "expected_balance",
+        "unit": "minor_unit"
       }
     }
   ],
@@ -2935,6 +3130,21 @@
       "file": "treasury.ts",
       "line": 47
     },
+    "treasury.ts#beginCount": {
+      "column": 27,
+      "file": "treasury.ts",
+      "line": 92
+    },
+    "treasury.ts#beginCount.bindings.shift": {
+      "column": 11,
+      "file": "treasury.ts",
+      "line": 94
+    },
+    "treasury.ts#beginCount.decide": {
+      "column": 11,
+      "file": "treasury.ts",
+      "line": 96
+    },
     "treasury.ts#cashConservation": {
       "column": 33,
       "file": "treasury.ts",
@@ -2944,6 +3154,21 @@
       "column": 14,
       "file": "treasury.ts",
       "line": 87
+    },
+    "treasury.ts#cashOffice": {
+      "column": 27,
+      "file": "treasury.ts",
+      "line": 102
+    },
+    "treasury.ts#drawerCash": {
+      "column": 27,
+      "file": "treasury.ts",
+      "line": 115
+    },
+    "treasury.ts#minorVarianceLimit": {
+      "column": 35,
+      "file": "treasury.ts",
+      "line": 108
     },
     "treasury.ts#reconcileCount": {
       "column": 31,
@@ -2969,21 +3194,6 @@
       "column": 11,
       "file": "treasury.ts",
       "line": 59
-    },
-    "treasury.ts#startCount": {
-      "column": 27,
-      "file": "treasury.ts",
-      "line": 92
-    },
-    "treasury.ts#startCount.bindings.shift": {
-      "column": 15,
-      "file": "treasury.ts",
-      "line": 94
-    },
-    "treasury.ts#startCount.decide": {
-      "column": 11,
-      "file": "treasury.ts",
-      "line": 96
     },
     "treasury.ts#treasury": {
       "column": 25,

@@ -10,7 +10,7 @@ use norn_cell_wasm::{
 };
 use norn_ir::v2::claims::ClaimRef;
 use norn_ir::{RuntimeObject, RuntimeValue};
-use norn_kernel::{CellCommit, CommitError, RefusalCategory};
+use norn_kernel::{CellCommit, CellHost, CommitError, RefusalCategory};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -110,17 +110,19 @@ impl HostedCell {
             writes: commit.writes,
             ..CellCommit::empty()
         };
-        let receipt = cell.commit_v2(writes, &commit.admitted).map_err(|error| {
-            if let CommitError::Conflict { .. } = error {
-                refusal(
-                    "commit.v2.conflict",
-                    RefusalCategory::Conflict,
-                    &error.to_string(),
-                )
-            } else {
-                internal()
-            }
-        })?;
+        let receipt = cell
+            .commit_v2(writes, &commit.admitted, None, None, None)
+            .map_err(|error| {
+                if let CommitError::Conflict { .. } = error {
+                    refusal(
+                        "commit.v2.conflict",
+                        RefusalCategory::Conflict,
+                        &error.to_string(),
+                    )
+                } else {
+                    internal()
+                }
+            })?;
         let canonical = serde_json::to_value(&receipt)
             .ok()
             .and_then(|value| RuntimeValue::from_json(value).ok())
