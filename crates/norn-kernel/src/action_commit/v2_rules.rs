@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_checker::ifc::v2::admission::{ActionFlows, ProgramFacts};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
-use norn_core::{Abs, CoreEnv, EvalExit, ValidatedInputs, Value, eval};
+use norn_core::{Abs, CoreEnv, Date, EvalExit, ValidatedInputs, Value, eval};
 use norn_ir::access::{AccessCondition, decode_policy_reveal_rules};
 use norn_ir::action::ActionLedgerEffect;
 use norn_ir::v2::claims::ActionContractV2;
@@ -141,7 +141,8 @@ struct EntityExt {
 
 #[derive(Deserialize)]
 struct LedgerWire {
-    law: RulePayloadV3,
+    #[serde(default)]
+    law: Option<RulePayloadV3>,
 }
 
 #[derive(Deserialize)]
@@ -220,7 +221,7 @@ impl V2Policy {
                     decode(ext.clone()).map_err(|e| format!("{}: {e}", artifact.artifact_id))?;
                 let laws = policy.laws.entry(object.name.clone()).or_default();
                 laws.extend(ext.laws);
-                laws.extend(ext.ledgers.into_iter().map(|ledger| ledger.law));
+                laws.extend(ext.ledgers.into_iter().filter_map(|ledger| ledger.law));
                 if let Some(declared) = ext.object {
                     laws.extend(declared.invariants);
                     policy
@@ -957,6 +958,7 @@ fn joined(parts: Vec<IfcSummary>, implicit_reads: Vec<ImplicitRead>) -> IfcSumma
     out
 }
 
+
 pub(super) fn rule_refusal<X>(rule: &Rule, code: &str) -> Refused<X> {
     typed(
         code,
@@ -964,3 +966,4 @@ pub(super) fn rule_refusal<X>(rule: &Rule, code: &str) -> Refused<X> {
         &format!("{} cannot be evaluated", rule.id),
     )
 }
+
