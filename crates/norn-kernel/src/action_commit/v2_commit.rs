@@ -246,11 +246,10 @@ mod tests {
         let pc = LabelExpr::Static { label: LabelSet::default() };
         let summary = IfcSummary { commit_pc: pc.clone(), write_set_pc: pc, writes: vec![], implicit_reads: vec![], declassify: vec![] };
         let (catalog, clearance, sinks, rows, links) = (LabelCatalog::new([]), LabelSet::default(), BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
-        let stale = WriteLaw { id: "fresh".into(), observation: O::Exists { witness: false }, coverage: SliceCoverage::Declared { watermark_ms: 0, max_lag_ms: 5, filter_matches: true }, policy: UnknownPolicy::Refuse };
+        let (empty, stale): (&[WriteLaw], _) = (&[], WriteLaw { id: "fresh".into(), observation: O::Exists { witness: false }, coverage: SliceCoverage::Declared { watermark_ms: 0, max_lag_ms: 5, filter_matches: true }, policy: UnknownPolicy::Refuse });
         let (bound, other, unbound) = (record(1, Some(&delta)), record(2, Some(&delta)), record(1, None));
         let (deny, allow) = (|_: &ActionCallRecord| -> Result<(), String> { Err("denied".to_owned()) }, |_: &ActionCallRecord| -> Result<(), String> { Ok(()) });
         let run = |wired, recorded, record, laws: &[WriteLaw], authorize: &dyn Fn(&ActionCallRecord) -> Result<(), String>| check_v2_commit(&V2CommitPlan { host: &Host(wired), recorded, record, authorize, summary: &summary, catalog: &catalog, clearance: &clearance, sinks: &sinks, rows: &rows, links: &links, delta: &delta, claim_reads: &[], laws, now_ms: 100 });
-        let empty: &[WriteLaw] = &[];
         let cases = [
             (false, None, &bound, empty, true, V2Stop::Unwired),
             (true, None, &unbound, empty, true, V2Stop::DeltaDigestUnbound),

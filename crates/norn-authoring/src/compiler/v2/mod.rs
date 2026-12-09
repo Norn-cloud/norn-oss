@@ -380,6 +380,7 @@ mod tests {
     /// Each `probes.json` case compiles one module and matches a golden file
     /// or JSON-pointer probes (`null` probes an absent value).
     #[test]
+    #[rustfmt::skip]
     fn fixtures_lower_to_golden_payloads_probes_or_source_mapped_refusals() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2");
         for manifest_file in ["probes.json"] {
@@ -388,25 +389,11 @@ mod tests {
                 let file = case["file"].as_str().unwrap();
                 let name = file.rsplit('/').next().unwrap();
                 let text = std::fs::read_to_string(dir.join(file)).unwrap();
-                let out =
-                    super::compile_source(&format!("/{name}"), &text, &super::Options::default())
-                        .unwrap();
-                if let super::Outcome::Ok(output) = &out {
-                    assert_eq!(
-                        output.compiled_rules().len(),
-                        output.core_programs.len(),
-                        "{name}"
-                    );
-                }
+                let out = super::compile_source(&format!("/{name}"), &text, &super::Options::default()).unwrap();
+                if let super::Outcome::Ok(output) = &out { assert_eq!(output.compiled_rules().len(), output.core_programs.len(), "{name}"); }
                 let actual = serde_json::to_value(out).unwrap();
-                if let Some(golden) = case["golden"].as_str() {
-                    let golden = std::fs::read_to_string(dir.join(golden)).unwrap();
-                    assert_eq!(crate::canonical_json(&actual).unwrap(), golden, "{name}");
-                }
-                for (pointer, expected) in case["probes"].as_object().into_iter().flatten() {
-                    let found = actual.pointer(pointer).unwrap_or(&Value::Null);
-                    assert_eq!(found, expected, "{name} {pointer}");
-                }
+                if let Some(golden) = case["golden"].as_str() { assert_eq!(crate::canonical_json(&actual).unwrap(), std::fs::read_to_string(dir.join(golden)).unwrap(), "{name}"); }
+                for (pointer, expected) in case["probes"].as_object().into_iter().flatten() { assert_eq!(actual.pointer(pointer).unwrap_or(&Value::Null), expected, "{name} {pointer}"); }
             }
         }
     }
