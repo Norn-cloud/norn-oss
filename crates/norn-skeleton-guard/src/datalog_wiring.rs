@@ -190,7 +190,8 @@ fn is_slot(text: &str) -> Option<Slot> {
 }
 
 /// Whether `expr` is a value fixed at compile time: a literal, a constant or
-/// variant path, or a call, method call or macro over such values only.
+/// variant path, or a call, method call, struct literal or macro over such
+/// values only.
 #[expect(
     clippy::match_same_arms,
     reason = "every known `syn::Expr` variant is named so a new one is reviewed; the foreign non-exhaustive enum still needs a catch-all"
@@ -211,6 +212,11 @@ fn constant(expr: &Expr) -> bool {
         Expr::Reference(inner) => constant(&inner.expr),
         Expr::Call(call) => constant(&call.func) && call.args.iter().all(constant),
         Expr::MethodCall(call) => constant(&call.receiver) && call.args.iter().all(constant),
+        Expr::Struct(lit) => {
+            lit.qself.is_none()
+                && lit.rest.is_none()
+                && lit.fields.iter().all(|field| constant(&field.expr))
+        }
         Expr::Macro(mac) => mac
             .mac
             .tokens
@@ -241,7 +247,6 @@ fn constant(expr: &Expr) -> bool {
         | Expr::RawAddr(_)
         | Expr::Repeat(_)
         | Expr::Return(_)
-        | Expr::Struct(_)
         | Expr::Try(_)
         | Expr::TryBlock(_)
         | Expr::Tuple(_)
@@ -263,7 +268,9 @@ fn trivial(expr: &Expr) -> Option<Fallback> {
         Expr::Lit(lit) => {
             matches!(&lit.lit, syn::Lit::Bool(value) if !value.value).then_some(Fallback::Deny)
         }
-        Expr::Path(path) => path.path.is_ident("None").then_some(Fallback::Deny),
+        Expr::Path(path) => (path.qself.is_none()
+            && variant(&path.path, "Option").as_deref() == Some("None"))
+        .then_some(Fallback::Deny),
         Expr::Paren(inner) => trivial(&inner.expr),
         Expr::Macro(mac) => {
             (mac.mac.path.is_ident("vec") && mac.mac.tokens.is_empty()).then_some(Fallback::Empty)
@@ -273,10 +280,13 @@ fn trivial(expr: &Expr) -> Option<Fallback> {
             let Expr::Path(func) = call.func.as_ref() else {
                 return None;
             };
+            match (variant(&func.path, "Result").as_deref(), call.args.first(), call.args.len()) {
+                (Some("Ok"), Some(arg), 1) => return trivial(arg).map(|_| Fallback::Empty),
+                (Some("Err"), Some(arg), 1) => return constant(arg).then_some(Fallback::Deny),
+                _ => {}
+            }
             let segments: Vec<String> = func.path.segments.iter().map(|s| name(&s.ident)).collect();
             match (segments.as_slice(), call.args.first(), call.args.len()) {
-                ([ok], Some(arg), 1) if ok == "Ok" => trivial(arg).map(|_| Fallback::Empty),
-                ([err], Some(arg), 1) if err == "Err" => constant(arg).then_some(Fallback::Deny),
                 ([owner, method], None, 0) => ((owner == "Default" && method == "default")
                     || (method == "new" && EMPTY_COLLECTIONS.contains(&owner.as_str())))
                 .then_some(Fallback::Empty),
@@ -317,6 +327,17 @@ fn trivial(expr: &Expr) -> Option<Fallback> {
         | Expr::Verbatim(_)
         | Expr::While(_)
         | Expr::Yield(_) => None,
+        _ => None,
+    }
+}
+
+/// The variant `path` names when it is bare or qualified by its `owner` type:
+/// `Err`, `Result::Err` and `std::result::Result::Err` all name `Err`.
+fn variant(path: &syn::Path, owner: &str) -> Option<String> {
+    let segments: Vec<String> = path.segments.iter().map(|s| name(&s.ident)).collect();
+    match segments.as_slice() {
+        [last] => Some(last.clone()),
+        [.., ty, last] if ty == owner => Some(last.clone()),
         _ => None,
     }
 }
@@ -626,11 +647,11 @@ program = '''overridden(T, M) :- trait_prod_override(_, T, M). dead_security_hoo
         r#"norn-checker|const F: &str = "norn.feed/1"; fn r(v: &Value) { at(v, "/laws"); v.get("ghost"); }"#,
         "norn-kernel|#[derive(Deserialize)] #[serde(rename_all = \"camelCase\")] struct E { laws: u8, ghost_key: u8 }",
         r#"norn-ir|const F: &str = "norn.feed/1";"#,
-        "norn-api|pub trait Authorizer { fn reveal(&self) -> bool { false } fn read(&self) -> Result<(), E> { Err(E::Denied) } fn list(&self) -> Vec<u8> { Vec::new() } fn own(&self, x: u8) -> Result<(), u8> { Err(x) } }",
-        "norn-api|fn g(a: &dyn Authorizer) { a.reveal(); a.read(); a.list(); a.own(1); }",
+        "norn-api|pub trait Authorizer { fn reveal(&self) -> bool { false } fn read(&self) -> Result<(), E> { Err(E::Denied) } fn list(&self) -> Vec<u8> { Vec::new() } fn own(&self, x: u8) -> Result<(), u8> { Err(x) } fn deny(&self) -> Result<(), E> { Result::Err(E::Forbidden { reason: \"no\" }) } fn none(&self) -> Option<u8> { std::option::Option::None } }",
+        "norn-api|fn g(a: &dyn Authorizer) { a.reveal(); a.read(); a.list(); a.own(1); a.deny(); a.none(); }",
         "norn-api|impl Authorizer for P { fn reveal(&self) -> bool { true } }",
     ];
-    const BASE: [&str; 5] = ["Auth -> hook", "norn-foo", "Authorizer -> read", "norn.feed/1 -> * -> norn-kernel", "norn.v2/1.0.0 -> ghost -> norn-kernel"];
+    const BASE: [&str; 7] = ["Auth -> hook", "norn-foo", "Authorizer -> read", "Authorizer -> deny", "Authorizer -> none", "norn.feed/1 -> * -> norn-kernel", "norn.v2/1.0.0 -> ghost -> norn-kernel"];
     type Case<'a> = (&'a [usize], &'a str, &'a [&'a str], &'a [&'a str]);
     #[test]
     #[rustfmt::skip]
@@ -640,7 +661,7 @@ program = '''overridden(T, M) :- trait_prod_override(_, T, M). dead_security_hoo
         let cases: [Case<'_>; 7] = [(&[], "", &[], &[]), (&[3], "", &["norn.v2/1.0.0 -> norn-checker"], &[]), (&[4], "", &["norn.v2/1.0.0 -> norn-kernel"], &[]),
             (&[], "impl Auth for X { fn hook() {} }", &[], &["Auth -> hook"]), (&[], "fn g() { norn_foo::f(); }", &[], &["norn-foo"]),
             (&[10, 14], "", &["Authorizer -> reveal", "norn.v2/1.0.0 -> laws -> norn-kernel"], &[]),
-            (&[9, 11, 13], "", &["norn.v2/1.0.0 -> ghost -> norn-checker", "norn.v2/1.0.0 -> laws -> norn-checker"], &["Authorizer -> read", "norn.feed/1 -> * -> norn-kernel"])];
+            (&[9, 11, 13], "", &["norn.v2/1.0.0 -> ghost -> norn-checker", "norn.v2/1.0.0 -> laws -> norn-checker"], &["Authorizer -> read", "Authorizer -> deny", "Authorizer -> none", "norn.feed/1 -> * -> norn-kernel"])];
         for (drop, extra, add, remove) in cases {
             let files = std::iter::once(("norn-cli", extra)).chain(WORLD.iter().enumerate().filter(|(i, _)| !drop.contains(i)).filter_map(|(_, file)| file.split_once('|'))).map(|(krate, src)| Ok((krate, super::summarize(&syn::parse_file(src)?)))).collect::<Result<Vec<_>, syn::Error>>()?;
             let mut storage = InMemoryStorage::new();

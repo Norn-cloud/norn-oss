@@ -564,11 +564,17 @@ fn render_action(id: &str, action: &Action, uses: &mut BTreeSet<&'static str>) -
         shape(&action.input, uses, "    "),
     );
     let refusals = render_refusals(id, action, uses);
+    let payloads: Vec<String> = action
+        .refusals
+        .iter()
+        .map(|(code, payload)| format!("{}:{}", quote(code), fields_literal(payload)))
+        .collect();
+    let name = camel(local_name(id));
     let caller = format!(
-        "/** The typed caller of `{id}`. */\nexport const {} = actionCaller<{local}Call, unknown, {action_quoted}>({action_quoted}, {{{}}}, {})",
-        camel(local_name(id)),
+        "/** The typed caller of `{id}`; `{name}.refused(refusal)` narrows a refusal to `{local}Refusal`. */\nexport const {name} = actionCaller<{local}Call, unknown, {action_quoted}, {local}Refusal>({action_quoted}, {{{}}}, {}, {{{}}})",
         ids_literal.join(","),
         fields_literal(&action.input),
+        payloads.join(","),
     );
     format!("{call}{refusals}\n\n{caller}")
 }

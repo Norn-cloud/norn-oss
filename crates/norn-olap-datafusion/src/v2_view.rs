@@ -21,13 +21,17 @@ use datafusion::arrow::array::{
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
 use norn_core::{AdmittedCore, CoreEnv, Dec, EvalExit, ValidatedInputs, Value, admit_core, eval};
+use norn_ir::RuntimeObject;
+use norn_ir::RuntimeValue;
 use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::core::{Footprint, ReadPath, ReadSource, RulePayloadV3};
 use norn_ir::v2::label::LabelSet;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::v2::view::{AggFn, SortDirection, ViewIrV2, ViewPath, ViewValue};
 
-use crate::snapshot_bus::{ArrowSnapshotBus, BusError};
+use crate::snapshot_bus::{
+    ArrowSnapshotBus, BusError, ColumnValues, SnapshotColumn, SnapshotTable,
+};
 
 /// The fuel one row's program may spend.
 const BUDGET: u64 = 1_000_000;
@@ -41,6 +45,128 @@ pub struct ViewRows {
     pub version: u64,
     pub batch: RecordBatch,
     pub label: LabelSet,
+}
+
+impl ViewRows {
+    /// Every output row as a JSON object keyed by column name: decimals as
+    /// exact strings, integers, booleans and text as themselves, an absent
+    /// value as `null`.
+    ///
+    /// # Errors
+    ///
+    /// [`ViewError::Column`] when a column has a type views do not return.
+    pub fn json_rows(&self) -> Result<Vec<serde_json::Map<String, serde_json::Value>>, ViewError> {
+        let schema = self.batch.schema();
+        (0..self.batch.num_rows())
+            .map(|index| {
+                schema
+                    .fields()
+                    .iter()
+                    .zip(self.batch.columns())
+                    .map(|(field, array)| {
+                        let json = match cell(field.name(), array, index)? {
+                            Cell::Null => serde_json::Value::Null,
+                            Cell::Bool(flag) => flag.into(),
+                            Cell::Int(number) => number.into(),
+                            Cell::Text(text) => text.into(),
+                            Cell::Dec(mantissa, scale) => Dec::new(mantissa, scale)
+                                .ok_or_else(|| mismatch(field.name(), "decimal"))?
+                                .to_string()
+                                .into(),
+                        };
+                        Ok((field.name().clone(), json))
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+/// The snapshot table of the object type `alias` over `rows`: one column per
+/// `(property, type, label)` of `columns` a view can read (booleans,
+/// integers, exact decimals, text-like values), an absent or `null` value
+/// as a null cell.
+///
+/// # Errors
+///
+/// [`ViewError::Column`] when a stored value does not hold its declared type
+/// exactly.
+pub fn view_table(
+    alias: &str,
+    columns: &[(String, CoreType, LabelSet)],
+    rows: &[RuntimeObject],
+) -> Result<SnapshotTable, ViewError> {
+    fn present<'v>(row: &'v RuntimeObject, property: &str) -> Option<&'v RuntimeValue> {
+        row.get(property)
+            .filter(|value| **value != RuntimeValue::Null)
+    }
+    let mut out = Vec::with_capacity(columns.len());
+    for (property, ty, label) in columns {
+        let ty = match ty {
+            CoreType::Option { inner } => inner.as_ref(),
+            other => other,
+        };
+        let wrong = || mismatch(property, "a stored value of another type");
+        let values = match ty {
+            CoreType::Bool => ColumnValues::Bool(
+                rows.iter()
+                    .map(|row| {
+                        present(row, property)
+                            .map(|value| value.as_bool().ok_or_else(wrong))
+                            .transpose()
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
+            CoreType::Int(_) => ColumnValues::Int(
+                rows.iter()
+                    .map(|row| {
+                        present(row, property)
+                            .map(|value| value.as_i64().ok_or_else(wrong))
+                            .transpose()
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
+            CoreType::Decimal(_) | CoreType::Quantity(_) => {
+                let scale = decimal_of(ty).map_or(0, |decimal| decimal.scale);
+                let exact = |value: &RuntimeValue| {
+                    let dec = Dec::parse(&value.as_decimal()?.to_string())?;
+                    rescale(dec.mantissa(), dec.scale(), scale)
+                };
+                ColumnValues::Decimal {
+                    precision: DECIMAL_PRECISION,
+                    scale: i8::try_from(scale).map_err(|_big| mismatch(property, "scale"))?,
+                    values: rows
+                        .iter()
+                        .map(|row| {
+                            present(row, property)
+                                .map(|value| exact(value).ok_or_else(wrong))
+                                .transpose()
+                        })
+                        .collect::<Result<_, _>>()?,
+                }
+            }
+            CoreType::Text { .. }
+            | CoreType::Enum { .. }
+            | CoreType::Currency
+            | CoreType::Date
+            | CoreType::Instant => ColumnValues::Text(
+                rows.iter()
+                    .map(|row| {
+                        present(row, property)
+                            .map(|value| value.as_str().map(str::to_owned).ok_or_else(wrong))
+                            .transpose()
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
+            CoreType::Duration
+            | CoreType::Option { .. }
+            | CoreType::List { .. }
+            | CoreType::Record { .. }
+            | CoreType::JsonExt => continue,
+        };
+        out.push(SnapshotColumn::new(property, label.clone(), values));
+    }
+    Ok(SnapshotTable::new(alias, Vec::new(), out))
 }
 
 /// Why a view was refused.

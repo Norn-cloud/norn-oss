@@ -138,6 +138,8 @@ pub mod transparency_routes;
 pub mod uploads;
 /// The `view` retained-definition kind (VIEW-DEF-1).
 pub mod view_definitions;
+/// `GET /v1/views/{viewId}`: a `Norn.view` executed live under the caller's clearance.
+pub mod view_routes;
 
 /// The trusted transport's identity seam: verified host tokens to Norn principals.
 pub mod principal;

@@ -149,6 +149,13 @@ impl ProgramFacts {
         &self.admitted
     }
 
+    /// Whether the program can neither trap, leave its declared output nor
+    /// run out of fuel, so it yields a value on every admitted input.
+    #[must_use]
+    pub fn total(&self) -> bool {
+        self.totality.traps.is_empty() && !self.escapes_output && !self.over_budget()
+    }
+
     /// Whether the static fuel bound exceeds the budget.
     #[must_use]
     pub fn over_budget(&self) -> bool {

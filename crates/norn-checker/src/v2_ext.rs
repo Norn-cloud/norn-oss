@@ -14,8 +14,12 @@
 //! and every write, and a flow it taints names the law. A `Norn.declassify` is approved only for a marking the
 //! action's access policy lets some role reveal, and only on an audited
 //! action (ledgered, bound to that policy, tenant-scoped). Every `Norn.view`
-//! an entity carries is admitted and checked the same way (`view`).
+//! an entity carries is admitted and checked the same way (`view`). A law's
+//! read of a property the action itself writes carries that write's label,
+//! and a law that is a linear identity over the action's writes reads
+//! nothing (`law_flow`).
 
+mod law_flow;
 mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -177,6 +181,7 @@ struct Program<'a> {
 
 enum Sink {
     Write {
+        binding: String,
         object_type: String,
         property: String,
     },
@@ -184,6 +189,26 @@ enum Sink {
         code: String,
         member: String,
     },
+}
+
+/// Who may declassify in one action: its ledger, policy, scope and the
+/// markings that policy lets some role reveal.
+struct Audit<'a> {
+    ledger: Option<&'a str>,
+    access: Option<&'a str>,
+    scope: &'a [String],
+    grants: &'a Grants,
+}
+
+impl Audit<'_> {
+    fn guard<'r>(&'r self, rules: &'r BTreeMap<String, LabelSet>) -> DeclassifyGuard<'r> {
+        DeclassifyGuard {
+            ledger_category: self.ledger,
+            access_policy: self.access,
+            scope_required: self.scope,
+            rules,
+        }
+    }
 }
 
 impl World {
@@ -221,48 +246,139 @@ impl World {
         }
     }
 
-    /// The reads of every law governing a type `action` consumes, produces
+    /// The reads of every law governing a row `action` consumes, produces
     /// or writes: the commit refuses when one fails, so each bounds the
-    /// commit and every write. Each law that reads a marked value is paired
-    /// with the label its reads carry, so a flow it taints can name it.
-    fn governing(&self, action: &Value) -> (Vec<ImplicitRead>, Vec<(String, LabelSet)>) {
+    /// commit and every write. A read of a property the action writes on
+    /// that row carries the write's label; a total law that is a linear
+    /// identity over the action's writes reads nothing. Each law that reads a
+    /// marked value is paired with the label its reads carry, so a flow it
+    /// taints can name it.
+    fn governing(
+        &self,
+        action: &Value,
+        writes: &law_flow::Writes,
+    ) -> (Vec<ImplicitRead>, Vec<(String, LabelSet)>) {
         let bindings = array(at(action, "/contract/bindings"))
             .iter()
             .filter(|binding| at(binding, "/mode").as_str() != Some("pin"));
-        let written: BTreeSet<&str> = bindings
+        let written: BTreeSet<(&str, &str)> = bindings
             .chain(array(at(action, "/writes")))
-            .filter_map(|entry| at(entry, "/objectType").as_str())
+            .filter_map(|entry| {
+                let binding = at(entry, "/name")
+                    .as_str()
+                    .or_else(|| at(entry, "/binding").as_str())?;
+                Some((binding, at(entry, "/objectType").as_str()?))
+            })
             .collect();
         let mut out = Vec::new();
-        let mut laws = Vec::new();
-        for rule in written
-            .into_iter()
-            .filter_map(|object_type| self.governed.get(object_type))
-            .flatten()
-        {
-            let Some(core) = decode(rule).ok().and_then(|payload| payload.program) else {
-                continue;
-            };
-            let slice = aliases(rule);
-            let mut read = LabelSet::default();
-            each_op(&core, &mut |op| {
-                if let Op::Read { path } | Op::Exists { path } = op {
-                    let label = self
-                        .read(&slice, path)
-                        .unwrap_or_else(|| self.every.clone());
-                    read = self.catalog.join(&read, &label);
-                    out.push(ImplicitRead {
-                        guard: ValueId::from_raw(0),
-                        label: LabelExpr::Static { label },
-                    });
+        let mut laws: BTreeMap<String, LabelSet> = BTreeMap::new();
+        for (binding, object_type) in written {
+            for rule in self.governed.get(object_type).into_iter().flatten() {
+                let Some(core) = decode(rule).ok().and_then(|payload| payload.program) else {
+                    continue;
+                };
+                let trigger = trigger(rule);
+                let total = || {
+                    decode(rule)
+                        .ok()
+                        .and_then(|payload| ProgramFacts::admit_rule(&payload, &env_of(rule)).ok())
+                        .is_some_and(|facts| facts.total())
+                };
+                if law_flow::holds(&core, &trigger, binding, writes) && total() {
+                    continue;
                 }
-            });
-            if !self.catalog.flows_to(&read, &LabelSet::default()) {
-                let id = at(rule, "/ruleId").as_str().unwrap_or_default();
-                laws.push((id.to_owned(), read));
+                let slice = aliases(rule);
+                let mut read = LabelSet::default();
+                each_op(&core, &mut |op| {
+                    if let Op::Read { path } | Op::Exists { path } = op {
+                        let key = (binding.to_owned(), path.property.as_str().to_owned());
+                        let label = match writes.get(&key) {
+                            Some(write) if path.alias == trigger && path.hops.is_empty() => {
+                                self.row(object_type).map_or_else(
+                                    |_| self.every.clone(),
+                                    |row| self.catalog.join(&row, &write.label),
+                                )
+                            }
+                            _ => self
+                                .read(&slice, path)
+                                .unwrap_or_else(|| self.every.clone()),
+                        };
+                        read = self.catalog.join(&read, &label);
+                        out.push(ImplicitRead {
+                            guard: ValueId::from_raw(0),
+                            label: LabelExpr::Static { label },
+                        });
+                    }
+                });
+                if !self.catalog.flows_to(&read, &LabelSet::default()) {
+                    let id = at(rule, "/ruleId").as_str().unwrap_or_default().to_owned();
+                    let entry = laws.entry(id).or_default();
+                    *entry = self.catalog.join(entry, &read);
+                }
             }
         }
-        (out, laws)
+        (out, laws.into_iter().collect())
+    }
+
+    /// The label and program of every property `action` writes, per
+    /// binding: each write program summarized alone, as the value a law
+    /// governing that row reads in the post-state.
+    fn writes(&self, action: &Value, env: &CoreEnv, audit: &Audit<'_>) -> law_flow::Writes {
+        let aliases = aliases(action);
+        let mut out = law_flow::Writes::new();
+        for program in programs(action) {
+            let Sink::Write {
+                binding,
+                object_type,
+                property,
+            } = program.sink
+            else {
+                continue;
+            };
+            let Some(facts) = decode(program.rule)
+                .ok()
+                .and_then(|payload| ProgramFacts::admit_rule(&payload, env).ok())
+            else {
+                out.insert(
+                    (binding, property),
+                    law_flow::Written {
+                        label: self.every.clone(),
+                        program: None,
+                    },
+                );
+                continue;
+            };
+            let core = facts.admitted().program();
+            let schema = self.schema(core, &aliases);
+            let approved = approved(core, audit.grants);
+            let target = WriteTarget {
+                object_type: ObjectTypeName(object_type.clone()),
+                property: PropertyId(property.clone()),
+                value: core.body.result,
+                sink: self.sink(&object_type, &property).unwrap_or_default(),
+            };
+            let flows = ActionFlows {
+                preconditions: &[],
+                identity: &[],
+                writes: std::slice::from_ref(&target),
+                governing: &[],
+                declassify: audit.guard(&approved),
+                schema: &schema,
+            };
+            let report = facts.summarize(&self.catalog, &flows);
+            let label = report.summary.writes.first().map_or_else(
+                || self.every.clone(),
+                |site| self.floor(&site.label, &schema),
+            );
+            let program = Some(core.clone());
+            out.entry((binding, property))
+                .and_modify(|written| {
+                    written.label = self.catalog.join(&written.label, &label);
+                    written.program = None;
+                })
+                .or_insert(law_flow::Written { label, program });
+        }
+        out
     }
 
     /// [`describe`] of `expr`, naming each governing law whose marked reads
@@ -302,7 +418,12 @@ impl World {
         let scope: Vec<String> = strings(at(payload, "/scopeRequired"));
         let ledgered = at(payload, "/ledgered").as_bool() == Some(true);
         let none = Grants::new();
-        let grants = access.and_then(|id| self.policies.get(id)).unwrap_or(&none);
+        let audit = Audit {
+            ledger: ledgered.then_some(action_id),
+            access,
+            scope: &scope,
+            grants: access.and_then(|id| self.policies.get(id)).unwrap_or(&none),
+        };
         let aliases = aliases(action);
         let core_env = CoreEnv {
             aliases: aliases
@@ -311,7 +432,8 @@ impl World {
                 .collect(),
             budget: BUDGET,
         };
-        let (governing, laws) = self.governing(action);
+        let writes = self.writes(action, &core_env, &audit);
+        let (governing, laws) = self.governing(action, &writes);
         let mut deciders = Vec::new();
         for program in programs(action) {
             let Some((rule, facts)) = site.admit(&program.pointer, program.rule, &core_env) else {
@@ -320,18 +442,14 @@ impl World {
             site.matches(&program.pointer, &rule.rule_id, &facts);
             let core = facts.admitted().program();
             let schema = self.schema(core, &aliases);
-            let approved = approved(core, grants);
-            let guard = DeclassifyGuard {
-                ledger_category: ledgered.then_some(action_id),
-                access_policy: access,
-                scope_required: &scope,
-                rules: &approved,
-            };
+            let approved = approved(core, audit.grants);
+            let guard = audit.guard(&approved);
             let result = core.body.result;
             let (object_type, property, sink) = match &program.sink {
                 Sink::Write {
                     object_type,
                     property,
+                    ..
                 } => match self.sink(object_type, property) {
                     Ok(label) => (object_type.clone(), property.clone(), label),
                     Err(reason) => {
@@ -576,6 +694,16 @@ impl Site<'_> {
     }
 }
 
+/// The slice alias a law names its governed row by.
+fn trigger(rule: &Value) -> String {
+    array(at(rule, "/slice"))
+        .iter()
+        .find(|entry| at(entry, "/key").as_str() == Some("triggerObject"))
+        .and_then(|entry| at(entry, "/name").as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
 /// The object type of every binding and slice alias of `action`.
 fn aliases(action: &Value) -> BTreeMap<String, String> {
     let entries = array(at(action, "/contract/bindings"))
@@ -657,6 +785,10 @@ fn programs(action: &Value) -> Vec<Program<'_>> {
             pointer: format!("{base}/writes/{index}/rule"),
             rule: at(write, "/rule"),
             sink: Sink::Write {
+                binding: at(write, "/binding")
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
                 object_type: at(write, "/objectType")
                     .as_str()
                     .unwrap_or_default()

@@ -1,7 +1,7 @@
 /**
  * The built-in HTTP transport over a Norn host's REST API: `POST /v1/actions/{actionId}` for
- * submits, `GET /v1/objects/{type}/{id}` for loads and `GET /v1/objects/{type}` for cursor
- * pages, each scoped by `orgId` and `environmentId`. The host has no dry-run route, so the
+ * submits, `GET /v1/objects/{type}/{id}` for loads, `GET /v1/objects/{type}` for cursor
+ * pages and `GET /v1/views/{viewId}` for bounded view reads, each scoped by `orgId` and `environmentId`. The host has no dry-run route, so the
  * preflight only admits a call whose input already encoded; the cell decides on submit.
  */
 import type { Refusal, SubmitOptions, SubmitResult } from "../v2/hooks.ts"
@@ -31,6 +31,8 @@ export interface NornTransport {
   readonly load: (objectType: string, id: string) => Promise<unknown>
   /** One query page; rejects with a {@link NornRequestError} on a refusal. */
   readonly query?: (objectType: string, query: ObjectQueryWire) => Promise<unknown>
+  /** The `{ viewId, limit, rows }` of one bounded view read; rejects with a {@link NornRequestError} on a refusal. */
+  readonly queryView?: (viewId: string, limit: number) => Promise<unknown>
 }
 
 /** A read the host refused, carrying its decoded `norn/refusal@2`. */
@@ -119,5 +121,6 @@ export function createHttpTransport(options: HttpTransportOptions): NornTranspor
       if (query.after !== undefined) params.push(["after", query.after])
       return read(url(`/v1/objects/${segment(objectType)}`, params))
     },
+    queryView: async (viewId, limit) => read(url(`/v1/views/${segment(viewId)}`, [["limit", String(limit)]])),
   }
 }

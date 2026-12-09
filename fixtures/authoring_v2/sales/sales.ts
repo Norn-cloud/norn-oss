@@ -38,3 +38,15 @@ export const openOrdersSummary = Norn.view(sales, {
   orderBy: [{ column: "total", direction: "desc" }],
   limit: { default: 20, max: 200 },
 })
+
+export const marginByRegion = Norn.view(sales, {
+  id: "margin_by_region",
+  from: SalesOrder,
+  groupBy: ["region"],
+  select: {
+    region: (order) => order.region,
+    margin: Agg.sum("margin"),
+  },
+  orderBy: [{ column: "region" }],
+  limit: { default: 20, max: 200 },
+})

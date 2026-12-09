@@ -31,7 +31,7 @@ use crate::refusal::RefusalCategory;
 use super::super::types::ActionCall;
 use super::super::v2_claims::claim_commit_pc;
 use super::super::v2_commit::{LawObservation, WriteLaw};
-use super::super::v2_labels::visited;
+use super::super::v2_labels::{occurrences, visited};
 use super::super::v2_lcwa::{SliceCoverage, UnknownPolicy};
 use super::bind::read_target;
 use super::values::{core, decode, present};
@@ -869,6 +869,7 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         report.summary
     };
     let mut main = Vec::new();
+    let mut stored: BTreeMap<(&str, &PropertyId), Vec<LabelExpr>> = BTreeMap::new();
     for (write, rule) in decl.writes.iter().zip(writes) {
         let target = view
             .types
@@ -879,7 +880,11 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
                 value: rule.facts.admitted().program().body.result,
                 sink: policy.label(catalog, object_type, write.property.as_str()),
             });
-        main.push(part(rule, target.as_slice(), false));
+        let summary = part(rule, target.as_slice(), false);
+        let key = (write.binding.as_str(), &write.property);
+        let labels = summary.writes.iter().map(|site| site.label.clone());
+        stored.entry(key).or_default().extend(labels);
+        main.push(summary);
     }
     let (mut refusals, mut refusal_sinks) = (Vec::new(), BTreeMap::new());
     for (code, rule, payload) in guards {
@@ -908,25 +913,23 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
     let mut implicit: Vec<ImplicitRead> = governing
         .iter()
         .map(|path| {
-            let schema = view
-                .path_label(catalog, path)
-                .unwrap_or_else(|| every.clone());
-            let mut parts = vec![LabelExpr::Static { label: schema }];
-            parts.extend(
-                (0..path.hops.len())
-                    .map(|hop| visited(path, hop))
-                    .filter(|row| rows.contains_key(row))
-                    .map(|path| LabelExpr::RowMarkings { path }),
-            );
-            if rows.contains_key(path) {
-                parts.push(LabelExpr::RowMarkings { path: path.clone() });
-            }
-            if links.contains_key(path) {
-                parts.push(LabelExpr::LinkMarkings { path: path.clone() });
-            }
+            let own = stored.get(&(path.alias.as_str(), &path.property));
+            let parts = match (own, view.types.get(path.alias.as_str())) {
+                (Some(own), Some(object_type)) if path.hops.is_empty() => {
+                    let label = policy.object_label(catalog, object_type);
+                    std::iter::once(LabelExpr::Static { label })
+                        .chain(own.iter().cloned())
+                        .collect()
+                }
+                _ => vec![LabelExpr::Static {
+                    label: view
+                        .path_label(catalog, path)
+                        .unwrap_or_else(|| every.clone()),
+                }],
+            };
             ImplicitRead {
                 guard,
-                label: LabelExpr::Join { parts },
+                label: occurrences(path, parts, rows, links),
             }
         })
         .collect();

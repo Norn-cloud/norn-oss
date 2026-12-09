@@ -603,6 +603,38 @@ impl LocalCell {
         })
     }
 
+    /// Execute one `Norn.view` over the caller's readable rows and clearance
+    /// (`GET /v1/views/{viewId}`).
+    ///
+    /// # Errors
+    /// Scope, authorization, invalid-limit, unknown-view, withheld-column or
+    /// evaluation refusal.
+    pub fn query_view(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        view_id: &str,
+        limit: Option<&str>,
+    ) -> Result<crate::view_routes::NornViewRows, Refusal> {
+        self.admit_read(scope, actor)?;
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let (version, snapshot) = self.prepare_read()?;
+        let actor_id = actor.map(|caller| caller.user_id.as_str());
+        with_authority(actor, &self.policies, &snapshot, || {
+            crate::view_routes::query_view(
+                &self.host,
+                (scope, actor_id),
+                view_id,
+                limit,
+                &LocalObjectAccess {
+                    snapshot: Arc::clone(&snapshot),
+                    host: &self.host,
+                    version,
+                },
+            )
+        })
+    }
+
     /// Read one visible object (`GET /v1/objects/{type}/{id}`).
     ///
     /// # Errors

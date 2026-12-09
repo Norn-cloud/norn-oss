@@ -253,8 +253,8 @@ function renderAction(id: string, action: ClientAction, uses: Set<string>): stri
     "",
     renderRefusals(id, action, uses),
     "",
-    `/** The typed caller of \`${id}\`. */`,
-    `export const ${camel(localName(id))} = actionCaller<${name}Call, unknown, ${literal(id)}>(${literal(id)}, ${literal(action.ids)}, ${literal(action.input)})`,
+    `/** The typed caller of \`${id}\`; \`${camel(localName(id))}.refused(refusal)\` narrows a refusal to \`${name}Refusal\`. */`,
+    `export const ${camel(localName(id))} = actionCaller<${name}Call, unknown, ${literal(id)}, ${name}Refusal>(${literal(id)}, ${literal(action.ids)}, ${literal(action.input)}, ${literal(Object.fromEntries(sorted(action.refusals).map(([code, payload]) => [code, Object.fromEntries(sorted(payload))])))})`,
   ].join("\n")
 }
 

@@ -49,6 +49,30 @@ pub fn visited(path: &ReadPath, hop: usize) -> ReadPath {
     }
 }
 
+/// `parts` joined with the occurrence markings of every row `path` visits
+/// and of the links it traverses, as `rows` and `links` record them.
+#[must_use]
+pub fn occurrences(
+    path: &ReadPath,
+    mut parts: Vec<LabelExpr>,
+    rows: &BTreeMap<ReadPath, (FactKey, FactVersion)>,
+    links: &BTreeMap<ReadPath, Vec<LinkKey>>,
+) -> LabelExpr {
+    parts.extend(
+        (0..path.hops.len())
+            .map(|hop| visited(path, hop))
+            .filter(|row| rows.contains_key(row))
+            .map(|path| LabelExpr::RowMarkings { path }),
+    );
+    if rows.contains_key(path) {
+        parts.push(LabelExpr::RowMarkings { path: path.clone() });
+    }
+    if links.contains_key(path) {
+        parts.push(LabelExpr::LinkMarkings { path: path.clone() });
+    }
+    LabelExpr::Join { parts }
+}
+
 /// A [`CellHost`] read at the rows and links one commit's slice resolved.
 /// The row of a path that hops is labelled with the occurrence markings of
 /// every row it passes through, as `rows` records them under [`visited`].

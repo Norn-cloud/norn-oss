@@ -157,25 +157,31 @@ export const viewQuery =
     return { viewId, limit, decode: (raw) => mint<Decoded<Row>>(decodeRecord(fields, raw)) }
   }
 
-/** A typed action caller: the action reference plus its checked input encoder. */
-export interface ActionCaller<Id extends string, In, Out> extends ActionRef<Id, In, Out> {
+/** A typed action caller: the action reference, its checked input encoder and its declared refusals. */
+export interface ActionCaller<Id extends string, In, Out, Refused extends { readonly code: string } = { readonly code: string }> extends ActionRef<Id, In, Out> {
   readonly ids: Readonly<Record<string, string>>
   readonly input: Readonly<Record<string, FieldSchema>>
+  /** The payload schema of every refusal the action declares, keyed by refusal code. */
+  readonly refusals: Readonly<Record<string, Readonly<Record<string, FieldSchema>>>>
   /** The wire body of a call, or the first field that does not match the input schema. */
   readonly encode: (call: In) => Decoded<unknown>
+  /** `refusal` as one of the declared refusals, its payload decoded from `reason.values`; `null` for any other refusal. */
+  readonly refused: (refusal: Refusal) => Refused | null
 }
 
-/** The caller of `actionId`; `ids` maps each consumed or pinned binding to its object type. */
-export const actionCaller = <In, Out, const Id extends string = string>(
+/** The caller of `actionId`; `ids` maps each consumed or pinned binding to its object type, `refusals` each declared refusal to its payload. */
+export const actionCaller = <In, Out, const Id extends string = string, Refused extends { readonly code: string } = never>(
   actionId: Id,
   ids: Readonly<Record<string, string>>,
   input: Readonly<Record<string, FieldSchema>>,
-): ActionCaller<Id, In, Out> => {
+  refusals: Readonly<Record<string, Readonly<Record<string, FieldSchema>>>> = {},
+): ActionCaller<Id, In, Out, Refused> => {
   const idFields: Readonly<Record<string, FieldSchema>> = Object.fromEntries(Object.entries(ids).map(([name, target]) => [name, { kind: "link", target }]))
   return {
     actionId,
     ids,
     input,
+    refusals,
     encode: (call) => {
       const body = new Map(Object.entries(mint<Readonly<Record<string, unknown>>>(call)))
       const decodedIds = decodeRecord(idFields, body.get("ids"), "/ids")
@@ -183,6 +189,13 @@ export const actionCaller = <In, Out, const Id extends string = string>(
       const decodedInput = decodeRecord(input, body.get("input") ?? {}, "/input")
       if (!decodedInput.ok) return decodedInput
       return pass({ actionId, ids: decodedIds.value, input: decodedInput.value })
+    },
+    refused: (refusal) => {
+      const payload = new Map(Object.entries(refusals)).get(refusal.code)
+      if (payload === undefined) return null
+      if (Object.keys(payload).length === 0) return mint<Refused>({ code: refusal.code })
+      const decoded = decodeRecord(payload, refusal.reason?.values ?? {}, "/reason/values")
+      return decoded.ok ? mint<Refused>({ code: refusal.code, payload: decoded.value }) : null
     },
   }
 }
@@ -302,6 +315,10 @@ export interface NornClient {
     decoder: ObjectDecoder<T, Row>,
     query?: ListQuery<Row>,
   ) => Promise<{ readonly ok: true; readonly page: ObjectPage<T, Row> } | { readonly ok: false; readonly refusal: Refusal }>
+  /** The decoded rows of one bounded view read, or the host's refusal (a withheld column refuses the whole read). */
+  readonly view: <Id extends string, Row>(
+    read: ViewRead<Id, Row>,
+  ) => Promise<{ readonly ok: true; readonly rows: ReadonlyArray<Row> } | { readonly ok: false; readonly refusal: Refusal }>
   /** Drops cached checks and objects (all of them, or those in `scope`) so the next use reloads. */
   readonly invalidate: (scope?: InvalidateScope) => void
   /** Called after any action or object state changes; returns the unsubscribe function. */
@@ -558,6 +575,24 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
     notify()
     return { ok: true, page: { items, next: page.next, total: page.total, quarantineCount: page.quarantineCount } }
   }
+  const view: NornClient["view"] = async <Id extends string, Row>(read: ViewRead<Id, Row>) => {
+    if (transport.queryView === undefined) return { ok: false, refusal: clientRefusal("transport.view_unsupported", "this transport cannot read views", "internal", false) }
+    let raw: unknown
+    try {
+      raw = await transport.queryView(read.viewId, read.limit)
+    } catch (error) {
+      return { ok: false, refusal: error instanceof NornRequestError ? error.refusal : clientRefusal("transport.unreachable", reason(error), "internal") }
+    }
+    const listed = isRecord(raw) && raw["viewId"] === read.viewId ? raw["rows"] : null
+    if (!Array.isArray(listed)) return { ok: false, refusal: clientRefusal("transport.malformed_view", `the rows of ${read.viewId} did not decode`, "internal", false) }
+    const rows: Array<Row> = []
+    for (const [index, item] of listed.entries()) {
+      const decoded = read.decode(item)
+      if (!decoded.ok) return { ok: false, refusal: clientRefusal("transport.malformed_view", `/rows/${index}${decoded.pointer} must be ${decoded.expected}`, "internal", false) }
+      rows.push(decoded.value)
+    }
+    return { ok: true, rows }
+  }
   return {
     useNornAction,
     check,
@@ -567,6 +602,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
     },
     useNornObject,
     list,
+    view,
     invalidate,
     subscribe: (listener) => {
       listeners.add(listener)
