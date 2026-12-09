@@ -42,3 +42,4 @@ if idle:
 PYTHON
 )
 run_authoring_tests
+bun crates/norn-cell-do/tests/v2_dev_host.ts "$PWD/target/moon/wasm/cell"

@@ -4372,12 +4372,14 @@ dependencies = [
  "calamine",
  "csv",
  "ed25519-dalek",
+ "getrandom 0.3.4",
  "http",
  "ipnet",
  "jiff",
  "jsonschema",
  "jwt-compact",
  "norn-cell",
+ "norn-cell-wasm",
  "norn-checker",
  "norn-ir",
  "norn-kernel",
@@ -4396,6 +4398,7 @@ dependencies = [
  "ureq",
  "url",
  "utoipa",
+ "zeroize",
 ]
 
 [[package]]
@@ -4506,6 +4509,7 @@ dependencies = [
  "log",
  "norn-api",
  "norn-cell",
+ "norn-cell-wasm",
  "norn-checker",
  "norn-ir",
  "norn-kernel",
@@ -4523,6 +4527,23 @@ dependencies = [
  "ureq",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "norn-cell-wasm"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "norn-authz",
+ "norn-cell",
+ "norn-checker",
+ "norn-core",
+ "norn-expr",
+ "norn-ir",
+ "norn-kernel",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]

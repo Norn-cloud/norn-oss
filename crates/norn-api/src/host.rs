@@ -40,6 +40,8 @@ pub struct DevHost<E: SqlEngine> {
     retained: Mutex<Option<CachedRetained>>,
     pub(crate) scenarios: crate::scenarios::Registry<E>,
     scenario: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) hosted_v2: std::sync::Mutex<crate::actions::v2::Mount>,
 }
 
 /// A read in progress ([`DevHost::reading`]): no load commits until it ends.
@@ -201,7 +203,17 @@ impl<E: SqlEngine> DevHost<E> {
             retained: Mutex::new(None),
             scenarios: crate::scenarios::Registry::new(),
             scenario,
+            #[cfg(not(target_arch = "wasm32"))]
+            hosted_v2: std::sync::Mutex::default(),
         })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn mount_v2(&self, hosted: crate::actions::v2::HostedCell) -> bool {
+        self.hosted_v2
+            .lock()
+            .map(|mut mount| mount.pin(hosted))
+            .is_ok()
     }
 
     #[must_use]

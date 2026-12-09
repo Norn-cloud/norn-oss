@@ -41,7 +41,7 @@ pub(super) fn settle_rows(
         for finding in &request.findings {
             let Some(check) = checks
                 .get(finding.rule.as_str())
-                .filter(|check| check.label == finding.label && check.holds == finding.holds)
+                .filter(|check| check.label == finding.label && check.holds() == finding.holds)
             else {
                 return Err(refusal(
                     "bulk.invalid_finding",
@@ -78,7 +78,7 @@ pub(super) fn settle_rows(
                         Sql::UBigInt(*finding_row),
                         Sql::Text(check.label.clone()),
                         Sql::Text(check.rule.clone()),
-                        Sql::Boolean(check.holds),
+                        Sql::Boolean(check.holds()),
                     ])))?;
                 }
                 db(appender.flush())?;

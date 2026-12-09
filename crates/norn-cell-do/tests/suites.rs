@@ -136,5 +136,7 @@ mod tenant_isolation;
 mod timers;
 #[path = "tokens.rs"]
 mod tokens;
+#[path = "v2_routes.rs"]
+mod v2_routes;
 #[path = "views.rs"]
 mod views;

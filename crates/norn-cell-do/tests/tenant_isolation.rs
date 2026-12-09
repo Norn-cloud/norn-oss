@@ -696,6 +696,7 @@ fn a_member_naming_another_tenant_in_its_own_cell_learns_nothing() {
     let scope_a = scope(A, "prod");
     let mut a = seeded(&scope_a, None);
     a.get("owner", "/v1/definitions", 200);
+    a.at("owner", "POST", "/v2/actions/a", &Value::Null, 404);
     let absent = ids.nowhere();
     let named_rows = rows(&ids);
     let absent_rows = rows(&absent);

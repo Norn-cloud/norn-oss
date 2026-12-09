@@ -5,6 +5,7 @@
  * preflight only admits a call whose input already encoded; the cell decides on submit.
  */
 import type { Refusal, SubmitOptions, SubmitResult } from "../v2/hooks.ts"
+import type { CapabilityToken } from "./local-cell.ts"
 import { clientRefusal, decodePending, decodeReceipt, decodeRefusal, field } from "./wire.ts"
 
 /** The `fetch` subset the transport needs; `globalThis.fetch` satisfies it. */
@@ -21,8 +22,9 @@ export interface ObjectQueryWire {
   readonly after?: string
 }
 
-/** The transport a client calls: preflight, submit, row loads and optional cursor queries. */
+/** The transport a client calls: preflight, submit, row loads, optional cursor queries and capability tokens. */
 export interface NornTransport {
+  readonly authorize?: (actionId: string, body: unknown) => Promise<CapabilityToken>
   readonly preflight: (actionId: string, body: unknown) => Promise<{ readonly ok: true } | { readonly ok: false; readonly refusal: Refusal }>
   readonly submit: (actionId: string, body: unknown, options?: SubmitOptions) => Promise<SubmitResult<unknown>>
   /** The object envelope (or a bare row); rejects with a {@link NornRequestError} on a refusal. */

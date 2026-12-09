@@ -4,6 +4,7 @@
   { "file": "refused.ts", "golden": "refused.json" },
   {
     "file": "../../../../../fixtures/authoring_v2/treasury/treasury.ts",
+    "golden": "../../../../../fixtures/authoring_v2/treasury/compiled.json",
     "probes": {
       "/definitions/0/kind": "domain",
       "/definitions/0/payload/access": "treasury.cash_office",

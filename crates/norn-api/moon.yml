@@ -2,6 +2,7 @@
 tags: [rust-crate]
 dependsOn:
   - norn-cell
+  - norn-cell-wasm
   - norn-checker
   - norn-ir
   - norn-kernel

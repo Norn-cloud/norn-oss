@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use norn_ir::ObjectTypeName;
 use norn_ir::entitlement::Entitlement;
 
+#[cfg(feature = "cedar")]
 use crate::scope_core::{ScopeDimension, ScopeDimensions, ScopeNamespace, collect_dimensions};
 
 /// The closed set of actor kinds ().
@@ -87,6 +88,7 @@ impl EntitlementCatalog {
     /// in the reserved `norn.*` namespace (admin, observation,
     /// definition, delegation, and membership operations) are excluded;
     /// `norn.read` is included explicitly for every business type.
+    #[cfg(feature = "cedar")]
     #[must_use]
     pub fn from_projection(projection: &norn_projections::CedarSchemaProjection) -> Self {
         let resource_actions = projection
@@ -110,6 +112,7 @@ impl EntitlementCatalog {
     }
 }
 
+#[cfg(feature = "cedar")]
 impl ScopeKey {
     /// `(attribute, value)` for every present dimension, `org` first.
     pub(crate) fn dimensions(&self) -> Vec<(&'static str, &str)> {
@@ -178,6 +181,7 @@ pub struct CommitBinding {
     pub evaluated_at_logical_time: String,
 }
 
+#[cfg(feature = "cedar")]
 impl CommitBinding {
     /// `(attribute, value)` for every required member.
     pub(crate) fn required(&self) -> [(&'static str, &str); 8] {
@@ -548,6 +552,7 @@ impl AccessRequest {
 
 /// One exact value: not empty after trimming and not the `*` wildcard (the
 /// rule `norn-engine`'s validators apply).
+#[cfg(feature = "cedar")]
 pub(crate) fn is_exact_value(value: &str) -> bool {
     let trimmed = value.trim();
     !trimmed.is_empty() && trimmed != "*"

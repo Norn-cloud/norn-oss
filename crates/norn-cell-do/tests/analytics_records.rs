@@ -114,18 +114,14 @@ impl Uploads for Files<'_> {
     }
 }
 
-fn open_loading_transport(dir: &std::path::Path) -> Loading {
-    Loading(
-        InProcess(
-            Engine::new(Settings {
-                root: dir.to_path_buf(),
-                memory_limit: "256MB".into(),
-                threads: 1,
-            })
-            .unwrap(),
-        ),
-        Mutex::default(),
-    )
+fn open_loading_transport() -> (tempfile::TempDir, Loading) {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new(Settings {
+        root: dir.path().to_path_buf(),
+        memory_limit: "256MB".into(),
+        threads: 1,
+    });
+    (dir, Loading(InProcess(engine.unwrap()), Mutex::default()))
 }
 
 fn load_dataset(
@@ -314,9 +310,7 @@ fn clauses(column: &Column, value: &Value) -> Vec<Value> {
 
 #[test]
 fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
-    let scope = seed::demo_scope();
-    let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).expect("demo");
-    let (host, principals) = crate::hosted::fixture_host(store, scope, DEMO_FIXTURES).unwrap();
+    let (host, principals) = crate::hosted::demo_host(DEMO_FIXTURES).unwrap();
     let uploads = [
         (
             "Orders",
@@ -343,8 +337,7 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
         .into_iter()
         .map(|table| (table.name.clone(), table))
         .collect();
-    let dir = tempfile::tempdir().unwrap();
-    let transport = open_loading_transport(dir.path());
+    let (_dir, transport) = open_loading_transport();
     let read = |who, path: &str, query: &str| get(&host, &principals, &transport, who, path, query);
     let mut compared = 0;
     for (name, table) in &tables {
@@ -471,9 +464,7 @@ fn dataset_lineage_requires_values_and_sources_capabilities() {
     ];
     const MEMBER: Option<&str> = Some("Bearer fixture:member@demo");
 
-    let scope = seed::demo_scope();
-    let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).expect("demo");
-    let (host, principals) = crate::hosted::fixture_host(store, scope, LINEAGE_FIXTURES).unwrap();
+    let (host, principals) = crate::hosted::demo_host(LINEAGE_FIXTURES).unwrap();
 
     let schema_csv = "code,units\nA1,10\nA2,20\n";
     let table = norn_api::uploads::parse_csv(schema_csv).unwrap();
@@ -487,8 +478,7 @@ fn dataset_lineage_requires_values_and_sources_capabilities() {
     norn_api::uploads::install(&host, &generated, norn_cell::provision::DEMO_ROWS_AT + 1).unwrap();
 
     let data_csv = "row_id,code,units\nr1,A1,10\nr2,A2,not-an-int\n";
-    let dir = tempfile::tempdir().unwrap();
-    let transport = open_loading_transport(dir.path());
+    let (_dir, transport) = open_loading_transport();
     let read = |who, path: &str, query: &str| get(&host, &principals, &transport, who, path, query);
     transport
         .1
@@ -616,11 +606,10 @@ fn dataset_point_reads_decide_the_fetched_row() {
     let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
     let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
     let reads = policy.reads_slot();
-    let host = DevHost::from_store(store, scope.clone(), |command| command.payload.clone())
+    let host = DevHost::from_store(store, scope, |command| command.payload.clone())
         .unwrap()
         .with_authorizer(policy);
-    let dir = tempfile::tempdir().unwrap();
-    let transport = open_loading_transport(dir.path());
+    let (_dir, transport) = open_loading_transport();
     let read = |who, path: &str, query: &str| get(&host, &principals, &transport, who, path, query);
     let schema_csv = "contact_id,email,score\nC1,alice@example.com,10\nC2,bob@example.com,90\n";
     let rows_csv =
@@ -727,14 +716,10 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
     use norn_cell_do::questions::DerivedQuestions;
     use norn_ir::ArtifactEnvelope;
 
-    let scope = seed::demo_scope();
-    let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).expect("demo");
-    let (host, principals) =
-        crate::hosted::fixture_host(store, scope.clone(), DEMO_FIXTURES).unwrap();
+    let (host, principals) = crate::hosted::demo_host(DEMO_FIXTURES).unwrap();
     let host = host.with_pseudonym_secret(Some(&[7_u8; 32]));
 
-    let dir = tempfile::tempdir().unwrap();
-    let transport = open_loading_transport(dir.path());
+    let (_dir, transport) = open_loading_transport();
     let read = |who, path: &str, query: &str| get(&host, &principals, &transport, who, path, query);
     let schema_csv = "contact_id,email,score,recorded_at\nC1,alice@example.com,10,2026-10-21T08:00:00Z\nC2,bob@example.com,90,2026-10-22T09:00:00Z\n";
     let rows_csv = "row_id,contact_id,email,score,recorded_at\nr1,C1,alice@example.com,10,2026-10-21T08:00:00Z\nr2,C2,bob@example.com,90,2026-10-22T09:00:00Z\n";
@@ -758,7 +743,7 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
     );
     assert_eq!(profile_v1_doc["rows"], 2);
 
-    let dq_v1 = DerivedQuestions::new([7; 32], scope.clone());
+    let dq_v1 = DerivedQuestions::new([7; 32], host.scope().clone());
     let derived_v1 = dq_v1.questions(&host).expect("derived metrics at v1");
     let engine_q_v1 = EngineQuestions::new(&derived_v1, &transport, host.scope());
     let q_v1: &dyn AdHocQuestions<NativeEngine> = &engine_q_v1;
@@ -917,7 +902,7 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
         "privacy.marked_column"
     );
 
-    let dq_v2 = DerivedQuestions::new([7; 32], scope);
+    let dq_v2 = DerivedQuestions::new([7; 32], host.scope().clone());
     let derived_v2 = dq_v2.questions(&host).expect("derived metrics at v2");
     let engine_q_v2 = EngineQuestions::new(&derived_v2, &PanicTransport, host.scope());
     let q_v2: &dyn AdHocQuestions<NativeEngine> = &engine_q_v2;

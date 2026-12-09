@@ -194,6 +194,15 @@ impl Abs {
         }
     }
 
+    #[must_use]
+    pub fn narrowing(&self, ty: &CoreType) -> BTreeSet<TrapKind> {
+        let mut traps = BTreeSet::new();
+        if fit(self, ty, &mut traps).is_err() {
+            traps.insert(TrapKind::OutOfRange);
+        }
+        traps
+    }
+
     /// The fuel one structural walk of a value of this shape costs.
     #[must_use]
     pub fn weight(&self) -> u64 {

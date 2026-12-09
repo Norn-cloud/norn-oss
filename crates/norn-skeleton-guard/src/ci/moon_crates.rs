@@ -65,15 +65,19 @@ const CRATE_FILE_GROUPS: &[FileGroupSpec] = &[
             "norn-api",
             "norn-cell",
             "norn-checker-wasm",
+            "norn-cell-wasm",
         ],
         include_root_dev: false,
         extra: &[],
     },
     FileGroupSpec {
         name: "crates-wasm-pkg",
-        roots: &["norn-checker-wasm"],
+        roots: &["norn-checker-wasm", "norn-cell-wasm"],
         include_root_dev: false,
-        extra: &["/crates/norn-checker-wasm/tests/**/*"],
+        extra: &[
+            "/crates/norn-checker-wasm/tests/**/*",
+            "/crates/norn-cell-wasm/tests/**/*",
+        ],
     },
     FileGroupSpec {
         name: "crates-cli",

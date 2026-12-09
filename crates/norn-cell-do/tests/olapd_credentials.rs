@@ -37,7 +37,6 @@ use std::time::{Duration, Instant};
 use super::analytics_backend::ENGINE_ID as ENGINE;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use norn_api::analytics_routes::Transport as _;
 use norn_api::clock::ManualClock;
 use norn_api::olap_credential::{
     CREDENTIAL_LIFETIME_MS, Issuer, MAX_CREDENTIAL_LIFETIME_MS, body_digest,
