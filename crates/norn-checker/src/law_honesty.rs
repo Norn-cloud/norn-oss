@@ -140,7 +140,7 @@ pub fn classify_law_honesty(artifacts: &[ArtifactEnvelope]) -> Vec<LawReceiptEnt
 /// invariant and ledger law in `artifacts` in deterministic order by
 /// `(artifact_id, law_id)`, attaching verified proof statuses and evidence
 /// digests from `proofs`. A v2 law is structural once `norn-core` admits it,
-/// and enforced when the v2 commit path evaluates it (see [`v2_commit_checked`]).
+/// and enforced when the v2 commit path evaluates it (see `v2_commit_checked`).
 #[must_use]
 pub fn classify_law_honesty_with_evidence(
     artifacts: &[ArtifactEnvelope],

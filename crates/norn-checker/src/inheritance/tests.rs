@@ -10,27 +10,14 @@
 use super::*;
 
 fn oracle(parents: &[Option<usize>]) -> BTreeSet<usize> {
-    let mut cyclic = BTreeSet::new();
-    for start in 0..parents.len() {
-        let mut seen = BTreeSet::new();
-        let mut current = start;
-        while let Some(parent) = parents
-            .get(current)
-            .copied()
-            .flatten()
-            .filter(|parent| *parent < parents.len())
-        {
-            if parent == start {
-                cyclic.insert(start);
-                break;
-            }
-            if !seen.insert(parent) {
-                break;
-            }
-            current = parent;
-        }
-    }
-    cyclic
+    let parent = |node: usize| parents.get(node).copied().flatten();
+    (0..parents.len())
+        .filter(|&start| {
+            std::iter::successors(parent(start), |&node| parent(node))
+                .take(parents.len())
+                .any(|node| node == start)
+        })
+        .collect()
 }
 
 fn evaluate(
