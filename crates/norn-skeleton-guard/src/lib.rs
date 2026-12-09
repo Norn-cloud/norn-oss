@@ -59,6 +59,7 @@ mod source_guards;
 mod stub_boundary_args;
 pub mod test_loc;
 pub mod tzdb_pin;
+mod v2_reachability;
 pub mod workspace;
 mod workspace_files;
 mod workspace_policy;

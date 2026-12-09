@@ -1,5 +1,6 @@
 //! The writes of one commit, inside its transaction.
 
+mod lineage;
 mod replay_compat;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -293,6 +294,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             &self.batch.marking_predicate_reads,
         )?);
         inherited.extend(self.link_context.extra_read_markings.iter().cloned());
+        let split = self.split_lineage(&mut inherited)?;
         let occurrence_inherited = self.occurrence_lineage_markings(&inherited)?;
         let destination_markings = self.value_lineage_markings()?;
         self.link_read_markings.clone_from(&occurrence_inherited);
@@ -338,7 +340,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 write.target().1,
                 &changed,
             );
-            if changed.is_empty() && matches!(write, FactWriteRow::Put { .. }) {
+            let has_split = self.has_split_targets(&split, &row.object_type, &row.key)?;
+            if changed.is_empty() && matches!(write, FactWriteRow::Put { .. }) && !has_split {
                 self.apply_occurrence_lineage_to_version(
                     &row.object_type,
                     &row.key,
@@ -354,7 +357,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                         &write_inherited,
                     )?;
                 }
-            } else if lineage_properties.is_empty() && !from_source.is_empty() {
+            } else if lineage_properties.is_empty() && !from_source.is_empty() && !has_split {
                 self.apply_occurrence_lineage_to_version(
                     &row.object_type,
                     &row.key,
@@ -362,12 +365,11 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     &write_inherited,
                 )?;
             } else {
-                self.apply_read_lineage_to_version(
-                    &row.object_type,
-                    &row.key,
-                    row.version,
-                    &lineage_properties,
+                self.apply_split_lineage(
+                    (&row.object_type, &row.key, row.version),
+                    (&lineage_properties, &derived),
                     &write_inherited,
+                    (&split, &destination_markings),
                 )?;
             }
             crate::link_lineage::apply_created_occurrence_lineage(
@@ -432,7 +434,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             self.apply_fact(fact)?;
             Self::record_changed_properties(&mut changed_properties, object_type, key, &changed);
             let mut row = self.canonical_written_row(object_type, key, concrete_before)?;
-            if changed.is_empty() && matches!(fact, FactChange::Set { .. }) {
+            let has_split = self.has_split_targets(&split, &row.object_type, &row.key)?;
+            if changed.is_empty() && matches!(fact, FactChange::Set { .. }) && !has_split {
                 self.apply_occurrence_lineage_to_version(
                     &row.object_type,
                     &row.key,
@@ -440,12 +443,11 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     &occurrence_inherited,
                 )?;
             } else {
-                self.apply_read_lineage_to_version(
-                    &row.object_type,
-                    &row.key,
-                    row.version,
-                    &changed,
+                self.apply_split_lineage(
+                    (&row.object_type, &row.key, row.version),
+                    (&changed, &BTreeSet::new()),
                     &write_inherited,
+                    (&split, &destination_markings),
                 )?;
             }
             crate::link_lineage::apply_created_occurrence_lineage(

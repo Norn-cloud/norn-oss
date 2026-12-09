@@ -167,6 +167,65 @@ pub struct ActionDecl {
     pub scope: Vec<String>,
 }
 
+/// `Norn.setting`: one reviewed, effective-dated parameter of a domain.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingDecl {
+    /// `namespace.key`.
+    pub key: String,
+    /// The refined core type of the value.
+    #[serde(rename = "type")]
+    pub ty: CoreType,
+    /// The value: an exact decimal or integer string, a boolean, or a string.
+    pub value: serde_json::Value,
+    /// The RFC 3339 instant the value takes effect.
+    pub effective_from: String,
+    /// The RFC 3339 instant the value stops applying, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_to: Option<String>,
+    /// The domain version the setting was declared at.
+    pub version: String,
+}
+
+/// `Norn.ledger`: a conserved Ring-0 quantity held in one numeric property.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LedgerDecl {
+    /// `namespace.id`.
+    pub id: String,
+    /// The object type holding the balance.
+    pub object_type: ObjectTypeName,
+    /// The balance property.
+    pub property: PropertyId,
+    /// The unit the quantity is counted in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// Whether the balance may go below zero.
+    pub negative: bool,
+    /// The derived non-negativity law, unless `negative`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub law: Option<RulePayloadV3>,
+}
+
+/// `Norn.access`: who may run a domain's actions and reveal its markings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessDecl {
+    /// `namespace.id`; actions bind to it through `access`.
+    pub policy_id: String,
+    /// Roles allowed to run every action bound to this policy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
+    /// Additional action ids each role may run.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub grants: BTreeMap<String, Vec<String>>,
+    /// The markings each role may reveal.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reveal: BTreeMap<String, Vec<MarkingId>>,
+    /// The domain version the policy was declared at.
+    pub version: String,
+}
+
 impl ObjectDecl {
     /// The link or link-typed property `member`, if any.
     pub(super) fn link(&self, member: &str) -> Option<&LinkDecl> {

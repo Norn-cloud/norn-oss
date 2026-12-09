@@ -2,13 +2,17 @@
 //!
 //! Every value carries three labels:
 //!
-//! - `explicit`: the data it was computed from; the only part an approved
-//!   [`Op::Declassify`] lowers.
+//! - `explicit`: the data it was computed from; lowered to the rule target by
+//!   an approved [`Op::Declassify`].
 //! - `implicit`: the branch conditions, match scrutinees, guards and fold
-//!   lengths that selected it. Never declassified.
-//! - `raw`: both, ignoring every declassification. Traps, preconditions and
-//!   write-set identity read this one, so a declassification never strips
-//!   `commit_pc`.
+//!   lengths that selected it. An approved [`Op::Declassify`] lowers the
+//!   expression's internal selection flow (recording the full observed source
+//!   on [`DeclassifySite`]), while `bind` still joins any enclosing branch
+//!   `pc` back in so a secret enclosing branch is never stripped.
+//! - `raw`: both, ignoring every declassification. Traps and write-set
+//!   identity read this one; preconditions read the observed label so an
+//!   audited, approved declassification can drive a refusal while runtime
+//!   clearance still checks every [`DeclassifySite`].
 //!
 //! The summary has three levels. `commit_pc` joins what decides commit or
 //! refusal: every trap the [`TotalityReport`] keeps (its operands and the
@@ -267,7 +271,7 @@ pub fn summarize(catalog: &LabelCatalog, input: &SummaryInput<'_>) -> SummaryRep
         walk.commit.join_in(&label, catalog);
     }
     for value in input.preconditions {
-        let label = walk.raw(*value);
+        let label = walk.labels(*value).observed(catalog);
         walk.commit.join_in(&label, catalog);
     }
     for read in input.governing {
@@ -468,18 +472,21 @@ impl Walk<'_> {
         )
     }
 
-    /// An approved declassification is a leaf of the flow graph: its
-    /// explicit label is the rule's target.
+    /// An approved declassification is a leaf of the flow graph: it lowers the
+    /// value's observed label (explicit data and internal selection flow) to
+    /// the rule's target. `bind` still joins the enclosing branch `pc` after
+    /// this returns, so declassification never strips an enclosing secret `pc`.
     fn declassify(&mut self, at: ValueId, value: ValueId, rule: &str) -> (Labels, Vec<ValueId>) {
         let input = self.input;
         let source = self.labels(value);
+        let observed = source.observed(self.catalog);
         let target = input.declassify.rules.get(rule);
-        let from_lower = self.lower_bound(&source.explicit);
+        let from_lower = self.lower_bound(&observed);
         let approved = target
             .filter(|to| input.declassify.audited() && (!from_lower.local_only || to.local_only));
         let Some(to) = approved else {
             self.findings.push(DiagnosticWitness::IfcFlowPath {
-                source: source.explicit.expr(),
+                source: observed.expr(),
                 path: vec![value, at],
                 sink: target.cloned().unwrap_or_default(),
             });
@@ -488,12 +495,12 @@ impl Walk<'_> {
         self.sites.push(DeclassifySite {
             at,
             rule: rule.to_owned(),
-            from: source.explicit.expr(),
+            from: observed.expr(),
             to: to.clone(),
         });
         let labels = Labels {
             explicit: Sym::fixed(to.clone()),
-            implicit: source.implicit,
+            implicit: Sym::default(),
             raw: source.raw,
         };
         (labels, Vec::new())
@@ -583,16 +590,15 @@ mod tests {
     }
 
     #[test]
+    #[rustfmt::skip]
     fn declassification_lowers_data_never_commit_pc_or_residency_and_flows_carry_paths() {
         let marking = |id: &str| json!({ "id": id, "label": id, "severity": "high", "category": id, "mask": { "kind": "null" } });
         let catalog = LabelCatalog::new(&[de(marking("pii")), de(marking("local_only"))]);
-        let label = |id: &str| {
-            catalog
-                .label([&norn_ir::MarkingId(id.into())])
-                .expect("declared")
-        };
+        let label = |id: &str| catalog.label([&norn_ir::MarkingId(id.into())]).expect("declared");
         let path = |property: &str| json!({ "alias": "emp", "property": property });
         let (pii, ssn): (ReadPath, ReadPath) = (de(path("salary")), de(path("ssn")));
+        let bind = |id: u32, op: Value| json!({ "id": id, "ty": { "kind": "bool" }, "op": op });
+        let blk = |id: u32, op: Value| json!({ "lets": [bind(id, op)], "result": id });
         let ops = [
             json!({ "kind": "read", "path": path("salary") }),
             json!({ "kind": "declassify", "value": 0, "rule": "band" }),
@@ -601,70 +607,43 @@ mod tests {
             json!({ "kind": "declassify", "value": 3, "rule": "band" }),
             json!({ "kind": "bin", "fun": "add", "lhs": 1, "rhs": 1 }),
         ];
-        let lets: Vec<_> = (0..)
-            .zip(ops)
-            .map(|(id, op)| json!({ "id": id, "ty": { "kind": "bool" }, "op": op }))
-            .collect();
-        let program: CoreProgram =
-            de(json!({ "params": [], "body": { "lets": lets, "result": 5 } }));
-        let totality: TotalityReport =
-            de(json!({ "traps": [{ "at": 5, "kind": "overflow" }], "costBound": 6 }));
+        let lets: Vec<_> = (0..).zip(ops).map(|(id, op)| bind(id, op)).collect();
+        let program: CoreProgram = de(json!({ "params": [], "body": { "lets": lets, "result": 5 } }));
+        let totality: TotalityReport = de(json!({ "traps": [{ "at": 5, "kind": "overflow" }], "costBound": 6 }));
         let target = |value: u32| WriteTarget {
-            object_type: de(json!("hr.E")),
-            property: de(json!(format!("p{value}"))),
-            value: de(json!(value)),
-            sink: LabelSet::default(),
+            object_type: de(json!("hr.E")), property: de(json!(format!("p{value}"))),
+            value: de(json!(value)), sink: LabelSet::default(),
         };
-        let (writes, rules) = (
-            [target(1), target(0)],
-            BTreeMap::from([("band".to_owned(), LabelSet::default())]),
-        );
-        let schema = BTreeMap::from([
-            (pii.clone(), label("pii")),
-            (ssn.clone(), label("local_only")),
-        ]);
+        let (writes, rules) = ([target(1), target(0)], BTreeMap::from([("band".to_owned(), LabelSet::default())]));
+        let schema = BTreeMap::from([(pii.clone(), label("pii")), (ssn.clone(), label("local_only"))]);
         let scope = ["tenant".to_owned()];
-        let audited = DeclassifyGuard {
-            ledger_category: Some("payroll"),
-            access_policy: Some("payroll.access"),
-            scope_required: &scope,
-            rules: &rules,
-        };
+        let audited = DeclassifyGuard { ledger_category: Some("payroll"), access_policy: Some("payroll.access"), scope_required: &scope, rules: &rules };
         let row = |path: &ReadPath| LabelExpr::RowMarkings { path: path.clone() };
-        let flow = |source, path: &[u32]| IfcFlowPath {
-            source,
-            path: path.iter().map(|id| de(json!(id))).collect(),
-            sink: LabelSet::default(),
-        };
-        for guard in [
-            audited,
-            DeclassifyGuard {
-                ledger_category: None,
-                ..audited
-            },
-        ] {
-            let input = SummaryInput {
-                declassify: guard,
-                schema: &schema,
-                ..SummaryInput::new(&program, &totality, &writes)
-            };
+        let flow = |source, path: &[u32]| IfcFlowPath { source, path: path.iter().map(|id| de(json!(id))).collect(), sink: LabelSet::default() };
+        for guard in [audited, DeclassifyGuard { ledger_category: None, ..audited }] {
+            let input = SummaryInput { declassify: guard, schema: &schema, ..SummaryInput::new(&program, &totality, &writes) };
             let report = summarize(&catalog, &input);
             assert_eq!(report.summary.commit_pc, row(&pii));
-            let mut expected = vec![
-                flow(row(&pii), &[0, 2]),
-                flow(row(&ssn), &[3, 4]),
-                flow(row(&pii), &[1]),
-                flow(row(&pii), &[0]),
-            ];
+            let mut expected = vec![flow(row(&pii), &[0, 2]), flow(row(&ssn), &[3, 4]), flow(row(&pii), &[1]), flow(row(&pii), &[0])];
             if guard.ledger_category.is_none() {
                 expected[2] = flow(row(&pii), &[0, 1]);
                 expected.insert(0, flow(row(&pii), &[0, 1]));
             }
             assert_eq!(report.findings, expected);
-            assert_eq!(
-                report.summary.declassify.len(),
-                usize::from(guard.audited())
-            );
+            assert_eq!(report.summary.declassify.len(), usize::from(guard.audited()));
+        }
+        let c_bool = |v: bool| json!({ "kind": "const", "value": { "kind": "bool", "value": v } });
+        let branch_prog: CoreProgram = de(json!({ "params": [], "body": { "lets": [
+            bind(0, json!({ "kind": "read", "path": path("salary") })),
+            bind(3, json!({ "kind": "if", "cond": 0, "then": blk(1, c_bool(true)), "otherwise": blk(2, c_bool(false)) })),
+            bind(6, json!({ "kind": "declassify", "value": 3, "rule": "band" })),
+            bind(7, json!({ "kind": "if", "cond": 0, "then": blk(4, json!({ "kind": "declassify", "value": 0, "rule": "band" })), "otherwise": blk(5, c_bool(false)) })),
+        ], "result": 6 } }));
+        let (empty, public) = (TotalityReport { traps: Vec::new(), cost_bound: 4 }, LabelExpr::Static { label: LabelSet::default() });
+        for (id, pc, findings) in [(6_u32, public, 0_usize), (7_u32, row(&pii), 1_usize)] {
+            let (pre, write) = ([de(json!(id))], [target(id)]);
+            let rep = summarize(&catalog, &SummaryInput { preconditions: &pre, declassify: audited, schema: &schema, ..SummaryInput::new(&branch_prog, &empty, &write) });
+            assert_eq!((rep.summary.commit_pc, rep.findings.len(), &rep.summary.declassify[0].from), (pc, findings, &row(&pii)));
         }
     }
 }

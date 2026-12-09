@@ -266,9 +266,8 @@ fn synthetic_workspace_metadata(base: &Metadata, root: &Path, packages: Vec<Valu
 fn synthetic_package(
     base: &Metadata,
     root: &Path,
-    name: &str,
-    rel_dir: &str,
-    targets: Vec<Value>,
+    (name, rel_dir): (&str, &str),
+    (target_name, kind, rel_src): (&str, &str, &str),
 ) -> Value {
     let base_val = serde_json::to_value(base).expect("serialize base");
     let mut pkg = base_val["packages"]
@@ -278,6 +277,10 @@ fn synthetic_package(
         .find(|p| p["name"] == "norn-checker")
         .expect("template package")
         .clone();
+    let mut target = pkg["targets"][0].clone();
+    target["kind"] = json!([kind]);
+    target["name"] = json!(target_name);
+    target["src_path"] = json!(root.join(rel_src).display().to_string());
     pkg["name"] = json!(name);
     pkg["id"] = json!(format!(
         "path+file://{}/{rel_dir}#{name}@0.1.0",
@@ -286,23 +289,8 @@ fn synthetic_package(
     pkg["dependencies"] = json!([]);
     pkg["features"] = json!({});
     pkg["manifest_path"] = json!(root.join(rel_dir).join("Cargo.toml").display().to_string());
-    pkg["targets"] = Value::Array(targets);
+    pkg["targets"] = json!([target]);
     pkg
-}
-
-fn synthetic_target(base: &Metadata, root: &Path, name: &str, kind: &str, rel_src: &str) -> Value {
-    let base_val = serde_json::to_value(base).expect("serialize base");
-    let mut target = base_val["packages"]
-        .as_array()
-        .expect("packages")
-        .iter()
-        .find(|p| p["name"] == "norn-checker")
-        .expect("template package")["targets"][0]
-        .clone();
-    target["kind"] = json!([kind]);
-    target["name"] = json!(name);
-    target["src_path"] = json!(root.join(rel_src).display().to_string());
-    target
 }
 
 #[test]
@@ -452,28 +440,14 @@ fn ring1_ui_source_seam_accepts_clean_workspace_and_comments() {
             synthetic_package(
                 &base,
                 dir.path(),
-                "norn-checker",
-                "crates/norn-checker",
-                vec![synthetic_target(
-                    &base,
-                    dir.path(),
-                    "norn_checker",
-                    "lib",
-                    "crates/norn-checker/src/lib.rs",
-                )],
+                ("norn-checker", "crates/norn-checker"),
+                ("norn_checker", "lib", "crates/norn-checker/src/lib.rs"),
             ),
             synthetic_package(
                 &base,
                 dir.path(),
-                "sneaky-tool",
-                "tools/sneaky",
-                vec![synthetic_target(
-                    &base,
-                    dir.path(),
-                    "sneaky_tool",
-                    "lib",
-                    "tools/sneaky/src/lib.rs",
-                )],
+                ("sneaky-tool", "tools/sneaky"),
+                ("sneaky_tool", "lib", "tools/sneaky/src/lib.rs"),
             ),
         ],
     );
@@ -545,15 +519,8 @@ fn ring1_ui_source_seam_rejects_leaks_across_all_members_and_targets() {
             vec![synthetic_package(
                 &base,
                 case_dir.path(),
-                pkg_name,
-                pkg_dir,
-                vec![synthetic_target(
-                    &base,
-                    case_dir.path(),
-                    pkg_name,
-                    kind,
-                    rel_path,
-                )],
+                (pkg_name, pkg_dir),
+                (pkg_name, kind, rel_path),
             )],
         );
         let v = check_ring1_ui_source_seam(&meta).expect("scan leak");

@@ -24,11 +24,7 @@ fn compile_args(path: &Path) -> CompileArgs {
             forbid_unsafe_zen: false,
             tool_root: Some(tools_norn_ts_root()),
         },
-        out: None,
-        metadata: crate::authoring::PackMetadataArgs::default(),
-        modules: None,
-        allow_empty: false,
-        max_expansion_work: None,
+        ..CompileArgs::default()
     }
 }
 
@@ -285,6 +281,24 @@ fn compile_and_fmt_refuse_symlink_inputs() -> TestResult {
     ] {
         assert_eq!(out.exit_code, 2);
         assert!(out.stderr.contains("symlink"));
+    }
+    Ok(())
+}
+
+#[test]
+fn v2_fixtures_compile_check_and_render_their_client() -> TestResult {
+    let root = crate::test_support::repo_root().join("fixtures/authoring_v2");
+    let scratch = TempWorkspace::new("v2-client")?;
+    for name in ["treasury", "stock"] {
+        let source = root.join(format!("{name}/{name}.ts"));
+        let mut args = compile_args(&source);
+        args.client.client_out = Some(scratch.path().join(name));
+        successful_json(&execute_compile(&args), name)?;
+        let report = check_source(&source, Some("org_demo"), Some("dev"), false, None);
+        assert_admitted(&report, name)?;
+        let expected = std::fs::read_to_string(root.join(format!("{name}/generated/norn.ts")))?;
+        let rendered = std::fs::read_to_string(scratch.path().join(name))?;
+        assert_eq!(rendered, expected);
     }
     Ok(())
 }

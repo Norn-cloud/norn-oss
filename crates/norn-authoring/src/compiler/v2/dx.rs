@@ -61,6 +61,8 @@ pub(super) struct Registry {
     object_bindings: BTreeMap<String, ObjectTypeName>,
     /// Refusal declarations by binding.
     pub(super) refusals: BTreeMap<String, RefusalDecl>,
+    /// Action ids by binding.
+    pub(super) actions: BTreeMap<String, String>,
 }
 
 /// One lowered declaration and the core programs it owns, by rule id.
@@ -109,6 +111,7 @@ pub(super) fn lower(
         Builder::Action => {
             let (id, decl, cores) =
                 super::dx_action::action(scope, registry, &domain, binding, spec, origins)?;
+            registry.actions.insert(binding.to_owned(), id.clone());
             Ok(Declared {
                 kind: DefinitionKind::Action,
                 id,
@@ -134,6 +137,9 @@ pub(super) fn lower(
                 cores: vec![(id, core)],
             })
         }
+        Builder::Setting => super::dx_policy::setting_decl(scope, registry, &domain, spec),
+        Builder::Ledger => super::dx_policy::ledger_decl(scope, registry, &domain, spec),
+        Builder::Access => super::dx_policy::access_decl(scope, registry, &domain, spec),
         Builder::Rule | Builder::Affine | Builder::Domain => Err(CompileError::new(
             "NORN-V2-DOMAIN",
             "this builder does not take a Norn.domain(...) binding",
@@ -489,7 +495,7 @@ fn lifecycle(scope: &Scope, node: P<Node>) -> Result<LifecycleDecl, CompileError
     })
 }
 
-fn marking_id(scope: &Scope, node: P<Node>) -> Result<MarkingId, CompileError> {
+pub(super) fn marking_id(scope: &Scope, node: P<Node>) -> Result<MarkingId, CompileError> {
     let id = scope.string(node)?;
     if is_dotted_id(id, 1) {
         Ok(MarkingId(id.to_owned()))
@@ -507,7 +513,7 @@ fn marking_ids(scope: &Scope, node: P<Node>) -> Result<Vec<MarkingId>, CompileEr
 }
 
 /// A non-empty list of distinct `snake_case` names.
-fn names(scope: &Scope, node: P<Node>) -> Result<Vec<String>, CompileError> {
+pub(super) fn names(scope: &Scope, node: P<Node>) -> Result<Vec<String>, CompileError> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for item in scope.list(node)? {
@@ -612,7 +618,7 @@ pub(super) fn local_id(
 }
 
 /// A boolean rule over one row of `object`, read through the lambda parameter.
-fn row_rule(
+pub(super) fn row_rule(
     scope: &Scope,
     registry: &Registry,
     rule_id: &str,

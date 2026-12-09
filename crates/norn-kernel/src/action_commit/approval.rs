@@ -325,6 +325,9 @@ where
     ) -> Result<crate::cell_host::LinkMarkingsLookup, Self::Error> {
         self.0.link_markings(key)
     }
+    fn supports_v2_commit(&self) -> bool {
+        self.0.supports_v2_commit()
+    }
     fn commit(
         &mut self,
         _commit: CellCommit<Self::Event, Self::Command, Self::Input>,

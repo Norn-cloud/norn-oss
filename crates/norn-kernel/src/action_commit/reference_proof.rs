@@ -809,6 +809,24 @@ fn canonical_slice_properties<'a>(
     Some(CanonicalSliceProperties { by_key, entries })
 }
 
+/// The canonical fact key of every input-keyed slice entry, by alias.
+pub(super) fn canonical_slice_keys(
+    catalog: &TypeCatalog<'_>,
+    action: &ActionRoot,
+    effective_input: &JsonObject,
+) -> Option<BTreeMap<String, FactKey>> {
+    let by_alias = action_alias_reads(catalog, action)?;
+    let CanonicalSliceProperties { entries, .. } =
+        canonical_slice_properties(catalog, action, effective_input, &by_alias)?;
+    Some(
+        entries
+            .into_iter()
+            .flatten()
+            .map(|(entry, key)| (entry.name.clone(), key))
+            .collect(),
+    )
+}
+
 struct CanonicalSliceProperties<'a> {
     by_key: BTreeMap<FactKey, Option<BTreeSet<String>>>,
     entries: Vec<Option<(&'a SliceDeclaration, FactKey)>>,

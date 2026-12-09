@@ -15,7 +15,7 @@ use crate::limits::EnvelopeLimits;
 use crate::naming_series::SeriesCandidate;
 use crate::principal_inputs::UnresolvedPrincipalInput;
 
-pub use super::receipt::ActionReferenceReads;
+pub use super::receipt::{ActionReferenceReads, ActionWriteLineage, WriteValueReads};
 
 /// Object type of the kernel's idempotency records of action calls (registered by host).
 pub const ACTION_CALL_TYPE: &str = "norn.ActionCall";
@@ -204,6 +204,12 @@ pub trait ActionAuthorizer {
     /// Unknown authorizers retain the conservative global proof.
     fn supports_action_reference_lineage(&self, _action: &ActionRoot) -> bool {
         self.supports_reference_lineage()
+    }
+
+    /// The v2 contract `call` commits under: its IFC summary, claim delta and
+    /// write laws. `None` commits it as a v1 action, the empty contract.
+    fn v2_contract(&self, _call: &ActionCall<'_>) -> Option<super::v2_live::V2Contract> {
+        None
     }
 
     /// Decides one call against the trusted current or proposed target values
@@ -792,6 +798,13 @@ pub enum ActionRefusal<X> {
         /// Why.
         reason: crate::receipt_binding::ReceiptRefusal,
     },
+    /// The v2 commit pipeline refused the turn: its claim delta, a write
+    /// law, or a host that does not enforce a v2 contract.
+    #[error("the v2 commit pipeline refused the call: {reason}")]
+    V2Refused {
+        /// Why.
+        reason: String,
+    },
     /// The transition was refused by the decision-commit path.
     #[error(transparent)]
     Decision(DecisionRefusal<X>),
@@ -828,6 +841,7 @@ impl<X> ActionRefusal<X> {
             Self::IdempotencyConflict { .. } => "action.idempotency_conflict",
             Self::WriteModeFailed { .. } => "action.write_mode_failed",
             Self::ReceiptRefused { reason } => reason.code(),
+            Self::V2Refused { .. } => "action.v2_refused",
             Self::Decision(refusal) => refusal.code(),
         }
     }

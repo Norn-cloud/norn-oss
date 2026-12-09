@@ -44,6 +44,9 @@ pub(super) enum Builder {
     Object,
     Refusal,
     Action,
+    Setting,
+    Ledger,
+    Access,
 }
 
 /// The members of one closed object literal, in source order.
@@ -217,6 +220,9 @@ impl Scope {
             "object" => Some(Builder::Object),
             "refusal" => Some(Builder::Refusal),
             "action" => Some(Builder::Action),
+            "setting" => Some(Builder::Setting),
+            "ledger" => Some(Builder::Ledger),
+            "access" => Some(Builder::Access),
             _ => None,
         }
     }

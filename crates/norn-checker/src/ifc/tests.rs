@@ -51,7 +51,7 @@ fn object<'a>(value: &'a mut Value, pointer: &str) -> &'a mut serde_json::Map<St
 }
 
 #[test]
-fn multi_shift_fixture_joins_every_fallible_derive_read_into_the_action_pc() {
+fn multi_shift_fixture_joins_only_fallible_derive_reads_into_the_action_pc() {
     let fixture: Value = serde_json::from_str(MULTI_SHIFT).expect("fixture");
     let rows = |key: &str| fixture.get(key).and_then(Value::as_array).expect("rows");
     for action_id in ["close_shift", "open_shift", "open_shift_with_ratio"] {
@@ -65,6 +65,7 @@ fn multi_shift_fixture_joins_every_fallible_derive_read_into_the_action_pc() {
             rows("base").clone(),
         );
         assert_eq!(Some(&json!(found)), case.get("v1Findings"), "{action_id}");
+        assert_eq!(Some(&json!(found)), case.get("v2Target"), "{action_id}");
     }
 }
 
