@@ -21,8 +21,8 @@ const seeds = `
 export const openDrawer = Norn.action(treasury, {
   id: "open_drawer",
   produces: { drawer: CashDrawer },
-  input: { expected_balance: CashDrawer.properties.expected_balance, currency: CashDrawer.properties.currency },
-  decide: (ctx) => ({ write: { drawer: { expected_balance: ctx.input.expected_balance, currency: ctx.input.currency } } }),
+  input: { currency: CashDrawer.properties.currency },
+  decide: (ctx) => ({ write: { drawer: { expected_balance: E.dec("1000.00"), currency: ctx.input.currency } } }),
 })
 `
 function fail(message: string): never {
@@ -63,7 +63,7 @@ try {
   const route = (action: string, verb = "") => `/v2/actions/treasury.${action}${verb ? `/${verb}` : ""}`
 
   const drawer = (input: Record<string, string>, key: string) => ({ ids: { drawer: key }, input, idempotencyKey: `open-${key}` })
-  const seeded = await post("sam", route("open_drawer"), drawer({ expected_balance: "1000.00", currency: "EGP" }, "d1"))
+  const seeded = await post("sam", route("open_drawer"), drawer({ currency: "EGP" }, "d1"))
   expect("seed d1", seeded.status === 200 && String(seeded.body.receiptHash).startsWith("sha256:"), seeded)
 
   const read = { ids: { drawer: "d1" } }
@@ -77,11 +77,10 @@ try {
 
   const definitions = await post("sam", route("open_drawer", "definitions"), {})
   expect("definitions", definitions.status === 200 && definitions.body.authoring !== undefined, definitions)
-  const call = { ids: { drawer: "d2" }, input: { expected_balance: "500.00", currency: "USD" } }
+  const call = { ids: { drawer: "d2" }, input: { currency: "USD" } }
   const snapshot = await post("sam", route("open_drawer", "snapshot"), { ids: call.ids, idempotencyKey: "o2" })
   expect("d2 snapshot", snapshot.status === 200, snapshot)
   const openDrawer = actionCaller<typeof call, unknown>("treasury.open_drawer", { drawer: "treasury.CashDrawer" }, {
-    expected_balance: { kind: "decimal", scale: 2, lo: "0", hi: "1000000.00" },
     currency: { kind: "enum", values: ["EGP", "USD"] },
   })
   const client = createNornClient(hostedTransport(ready.url, as("sam")), { local: wasmLocalCell(wasm, definitions.body, snapshot.body), nextTurn: () => "o2" })
@@ -91,7 +90,7 @@ try {
   const settled = client.useNornAction(openDrawer).settlement
   expect("open_drawer commit", result.ok && settled?.status === "committed" && settled.receiptHash.startsWith("sha256:") && settled.previewMatched === true, settled)
 
-  const later = drawer({ expected_balance: "1.00", currency: "EGP" }, "d3")
+  const later = drawer({ currency: "EGP" }, "d3")
   const denied = await post("vic", route("open_drawer", "capability"), later)
   expect("outsider capability", denied.status === 200 && denied.body.claims?.decision === "deny", denied)
   const refused = await post("vic", route("open_drawer"), later)
