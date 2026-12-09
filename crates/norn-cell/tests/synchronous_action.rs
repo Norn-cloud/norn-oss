@@ -330,14 +330,7 @@ impl<F: FnOnce(&mut Cell)> CellHost for DeliveryRace<'_, F> {
     }
 }
 
-fn writer_fixture(
-    source: &str,
-) -> (
-    Vec<ObjectTypeDef>,
-    ActionRoot,
-    RuleRoot,
-    norn_kernel::DecisionBinding,
-) {
+fn writer_fixture(source: &str) -> (Vec<ObjectTypeDef>, ActionRoot, [SynchronousRule; 1]) {
     let documents: Vec<Value> = serde_json::from_str(source).unwrap();
     let sources: Vec<_> = documents
         .iter()
@@ -372,26 +365,24 @@ fn writer_fixture(
             .clone()
     };
     let action: ActionRoot = serde_json::from_value(payload("action")).unwrap();
-    let root = serde_json::from_value(payload("rule")).unwrap();
-    let binding = norn_kernel::DecisionBinding {
-        profile_id: checked.receipt.expr_profile,
-        environment_hash: checked.receipt.type_env.unwrap().sha256,
-    };
-    (definitions, action, root, binding)
+    let root: RuleRoot = serde_json::from_value(payload("rule")).unwrap();
+    let rule = SynchronousRule::admit(
+        action.synchronous_rule.clone().unwrap(),
+        &root,
+        &BTreeMap::new(),
+        norn_kernel::DecisionBinding {
+            profile_id: checked.receipt.expr_profile,
+            environment_hash: checked.receipt.type_env.unwrap().sha256,
+        },
+    )
+    .unwrap();
+    (definitions, action, [rule])
 }
 
 /// INV-OVERDRAW, TXN-TWO, TXN-READSET-1, TXN-ATOMIC-1, TXN-IDEMPOTENT-1.
 #[test]
 fn two_deliveries_of_four_against_five_commit_exactly_one_stock_and_books() {
-    let (definitions, action, root, binding) =
-        writer_fixture(include_str!("fixtures/delivery-race.json"));
-    let rules = [SynchronousRule::admit(
-        action.synchronous_rule.clone().unwrap(),
-        &root,
-        &BTreeMap::new(),
-        binding,
-    )
-    .unwrap()];
+    let (definitions, action, rules) = writer_fixture(include_str!("fixtures/delivery-race.json"));
     let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
     let directory = tempfile::tempdir().unwrap();
     for (winning, losing) in [("ONE", "TWO"), ("TWO", "ONE")] {
@@ -501,15 +492,8 @@ fn two_deliveries_of_four_against_five_commit_exactly_one_stock_and_books() {
 
 #[test]
 fn same_company_custody_transfer_preserves_quantity_value_and_books() {
-    let (definitions, action, root, binding) =
+    let (definitions, action, rules) =
         writer_fixture(include_str!("fixtures/custody-transfer.json"));
-    let rules = [SynchronousRule::admit(
-        action.synchronous_rule.clone().unwrap(),
-        &root,
-        &BTreeMap::new(),
-        binding,
-    )
-    .unwrap()];
     let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("custody.sqlite");

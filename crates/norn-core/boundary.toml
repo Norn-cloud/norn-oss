@@ -1,5 +1,5 @@
 name = "norn-core"
 ring = "Zero"
-allowed_norn = ["norn-ir"]
+allowed_norn = ["norn-ir", "norn-canonical", "norn-match"]
 dev_only_norn = ["norn-expr"]
 third_party = []

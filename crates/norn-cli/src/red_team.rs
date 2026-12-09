@@ -195,6 +195,12 @@ fn attach_scope_checks(
     artifacts_json: &str,
     context_json: &str,
 ) -> Result<(), String> {
+    let cardinality = norn_checker_wasm::analyze_cardinality_json(artifacts_json, context_json)
+        .map_err(|e| e.to_string())?;
+    let cardinality: Value = serde_json::from_str(&cardinality).map_err(|e| e.to_string())?;
+    if let Some(report) = cardinality.get("cardinality") {
+        object.insert("cardinality".into(), report.clone());
+    }
     let single_scope_checks = match verification {
         [only] => only.get("checks").and_then(Value::as_object),
         _ => None,

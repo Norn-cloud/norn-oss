@@ -13,8 +13,9 @@
 //! The summary has three levels. `commit_pc` joins what decides commit or
 //! refusal: every trap the [`TotalityReport`] keeps (its operands and the
 //! branch pc it sits under), every match that may find no arm, every
-//! precondition and every governing kernel [`ImplicitRead`]. A total
-//! expression adds nothing to it. `write_set_pc` joins `commit_pc` with the
+//! precondition, every governing kernel [`ImplicitRead`], and every value
+//! of a program whose fuel bound exceeds its budget. A total expression adds
+//! nothing to it. `write_set_pc` joins `commit_pc` with the
 //! values that fix target identity, existence and created cardinality. Each
 //! write joins its value's label with `write_set_pc`, so a secret that only
 //! feeds a total derive taints that field and nothing else.
@@ -84,6 +85,10 @@ pub struct SummaryInput<'a> {
     /// Schema-declared label of each read path: a lower bound of the row's
     /// dynamic markings. A path without one is bounded below by public.
     pub schema: &'a BTreeMap<ReadPath, LabelSet>,
+    /// The program's static fuel bound exceeds its budget: whether it runs
+    /// out of fuel depends on every value it reaches, so all of them join
+    /// `commit_pc`.
+    pub fuel_over_budget: bool,
 }
 
 static NO_RULES: BTreeMap<String, LabelSet> = BTreeMap::new();
@@ -122,6 +127,7 @@ impl<'a> SummaryInput<'a> {
             governing: &[],
             declassify: DeclassifyGuard::default(),
             schema: &NO_SCHEMA,
+            fuel_over_budget: false,
         }
     }
 }
@@ -266,6 +272,10 @@ pub fn summarize(catalog: &LabelCatalog, input: &SummaryInput<'_>) -> SummaryRep
     }
     for read in input.governing {
         walk.commit.join_expr(&read.label, catalog);
+    }
+    if input.fuel_over_budget {
+        let everything = walk.everything();
+        walk.commit.join_in(&everything, catalog);
     }
     let mut write_set = walk.commit.clone();
     for value in input.identity {

@@ -4534,6 +4534,7 @@ dependencies = [
  "norn-builtins",
  "norn-cell",
  "norn-checker",
+ "norn-core",
  "norn-ir",
  "norn-kernel",
  "norn-projections",
@@ -4605,6 +4606,7 @@ dependencies = [
  "ascent",
  "jsonschema",
  "norn-canonical",
+ "norn-core",
  "norn-datalog",
  "norn-expr",
  "norn-ir",
@@ -4659,8 +4661,10 @@ dependencies = [
 name = "norn-core"
 version = "0.1.0"
 dependencies = [
+ "norn-canonical",
  "norn-expr",
  "norn-ir",
+ "norn-match",
  "norn-testkit",
  "serde_json",
 ]

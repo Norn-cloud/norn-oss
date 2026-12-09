@@ -15,10 +15,13 @@
 //! - [`analyze_match`]: all three under one step budget, as a
 //!   [`norn_ir::v2::matching::MatchReport`].
 //!
-//! [`compile_match`] builds a hash-consed decision DAG under a node budget;
-//! [`MatchCursor`] and [`step_match`] walk it, returning
-//! [`EvalStep::Guard`] so the caller evaluates guards without this crate
-//! depending on an evaluator. [`CompiledMatch::inspected_columns`] gives the
+//! [`compile_match`] builds a hash-consed decision DAG under a node budget for
+//! every hit policy; [`MatchCursor`] and [`step_match`] walk a `first` or
+//! `unique` DAG, returning [`EvalStep::Guard`] so the caller evaluates guards
+//! without this crate depending on an evaluator, and [`eval_match_all`]
+//! returns every arm a `collect` DAG selects. This crate is the single match
+//! authority: `norn-core` admission delegates typing, exhaustiveness and
+//! `unique` disjointness here. [`CompiledMatch::inspected_columns`] gives the
 //! columns a source-order evaluation depends on, for information-flow checks.
 //!
 //! ```
@@ -63,7 +66,9 @@ use norn_ir::v2::idx::ArmId;
 pub use analyze::{
     MAX_MISSING_ROWS, analyze_match, check_exhaustiveness, find_overlaps, find_unreachable,
 };
-pub use compile::{CompiledMatch, EvalStep, MatchCursor, compile_match, eval_match, step_match};
+pub use compile::{
+    CompiledMatch, EvalStep, MatchCursor, compile_match, eval_match, eval_match_all, step_match,
+};
 
 /// The default analysis step budget; one step is one row visit or one atom
 /// membership test.
@@ -108,7 +113,8 @@ pub enum MatchError {
     BadDecimal { column: usize },
     /// The text literals leave no other string to stand for the rest.
     TextDomain { column: usize },
-    /// A `collect` table selects many arms; it has no decision DAG.
+    /// A `collect` table selects many arms; it has no single-arm cursor
+    /// (evaluate it with [`eval_match_all`]).
     CollectPolicy,
     /// The work or node budget ran out.
     TooLarge { bound: u64 },
@@ -150,7 +156,7 @@ impl fmt::Display for MatchError {
                     "column {column} text literals exhaust the search"
                 )
             }
-            Self::CollectPolicy => formatter.write_str("a collect table has no decision DAG"),
+            Self::CollectPolicy => formatter.write_str("a collect table has no single-arm cursor"),
             Self::TooLarge { bound } => write!(formatter, "exceeds the budget of {bound}"),
             Self::ValueCount { expected, found } => {
                 write!(formatter, "expected {expected} scrutinees, found {found}")

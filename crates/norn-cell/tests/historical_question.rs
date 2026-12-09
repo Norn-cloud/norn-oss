@@ -132,16 +132,12 @@ fn a_retained_save_keeps_earlier_cutoffs_evaluable() {
         .expect("conversion")
         .clone();
     let artifact = serde_json::json!({"irVersion":"0.1","artifactId":"demo.Conversion.entity","kind":"entity","namespace":"demo","name":"Conversion","version":"0.1.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":object}});
-    let kernel = norn_cell::InstalledDefinitionInput {
-        canonical_set: serde_json::to_string(&vec![artifact]).expect("set"),
-        registry: vec![],
-        receipt_sha256: "synthetic-asof-v1".into(),
-        admission_receipt: None,
-        readmission: None,
-        diff: serde_json::json!({"added":{"count":1,"ids":["demo.Conversion.entity"]}}),
-        installed_at: CLOCK,
-        layout: None,
-    };
+    let kernel = super::builders::install_input(
+        serde_json::to_string(&vec![artifact]).expect("set"),
+        "synthetic-asof-v1".into(),
+        serde_json::json!({"added":{"count":1,"ids":["demo.Conversion.entity"]}}),
+        CLOCK,
+    );
     let model = store.model().clone();
     store
         .install_definitions(model, kernel.clone(), Some(0), "synthetic")

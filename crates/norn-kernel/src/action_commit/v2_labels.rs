@@ -121,7 +121,7 @@ impl<E> LabelRefusal<E> {
 }
 
 /// The concrete labels of one cleared summary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClearedLabels {
     pub commit_pc: LabelSet,
     pub write_set_pc: LabelSet,

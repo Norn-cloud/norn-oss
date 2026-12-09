@@ -276,16 +276,12 @@ impl norn_cell::engine::SqlEngine for NoIdentityFunctions {
 const SCOPE: &str = "org_demo/dev";
 
 fn provision_input() -> norn_cell::InstalledDefinitionInput {
-    norn_cell::InstalledDefinitionInput {
-        canonical_set: "[]".to_owned(),
-        registry: Vec::new(),
-        receipt_sha256: "synthetic".to_owned(),
-        admission_receipt: None,
-        readmission: None,
-        diff: serde_json::json!({}),
-        installed_at: 1,
-        layout: None,
-    }
+    super::builders::install_input(
+        "[]".to_owned(),
+        "synthetic".to_owned(),
+        serde_json::json!({}),
+        1,
+    )
 }
 
 fn provision(

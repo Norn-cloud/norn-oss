@@ -3593,6 +3593,7 @@ version = "0.2.0"
 dependencies = [
  "ascent",
  "norn-canonical",
+ "norn-core",
  "norn-datalog",
  "norn-expr",
  "norn-ir",
@@ -3601,6 +3602,15 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "norn-core"
+version = "0.1.0"
+dependencies = [
+ "norn-canonical",
+ "norn-ir",
+ "norn-match",
 ]
 
 [[package]]

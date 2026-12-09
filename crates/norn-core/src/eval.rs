@@ -30,6 +30,8 @@ pub enum ContractError {
     ReadValue(ReadPath),
     /// A snapshot path the program never reads.
     UnexpectedRead(ReadPath),
+    /// The inputs were validated for another admitted program.
+    ProgramMismatch,
     /// An invariant admission established did not hold.
     Internal(&'static str),
 }
@@ -42,9 +44,11 @@ impl fmt::Display for ContractError {
 
 impl std::error::Error for ContractError {}
 
-/// Parameters and a read snapshot checked against one admitted program.
+/// Parameters and a read snapshot checked against one admitted program, and
+/// bound to that program's digest: [`eval`] refuses them for any other.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedInputs {
+    core_digest: [u8; 32],
     params: Vec<Value>,
     reads: BTreeMap<ReadPath, Value>,
 }
@@ -83,7 +87,11 @@ impl ValidatedInputs {
                 return Err(ContractError::MissingRead(path.clone()));
             }
         }
-        Ok(Self { params, reads })
+        Ok(Self {
+            core_digest: *core.digest(),
+            params,
+            reads,
+        })
     }
 }
 
@@ -149,8 +157,13 @@ pub struct EvalReport {
 ///
 /// # Errors
 ///
-/// [`ContractError::Internal`] when an admission invariant fails.
+/// [`ContractError::ProgramMismatch`] when `inputs` were validated for
+/// another program, or [`ContractError::Internal`] when an admission
+/// invariant fails.
 pub fn eval(core: &AdmittedCore, inputs: &ValidatedInputs) -> Result<EvalReport, ContractError> {
+    if inputs.core_digest != *core.digest() {
+        return Err(ContractError::ProgramMismatch);
+    }
     let mut machine = Machine {
         core,
         inputs,

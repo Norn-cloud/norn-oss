@@ -9,13 +9,16 @@ use norn_ir::v2::core::{
     UnOp,
 };
 use norn_ir::v2::idx::{TableId, ValueId};
-use norn_ir::v2::matching::HitPolicyV3;
+use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3, MatchReport};
 use norn_ir::v2::ty::CoreType;
 
 use crate::abs::{Abs, fit};
 use crate::footprint::{self, Footprints};
 use crate::ops::{self, Narrow, Traps};
 use crate::pat;
+
+/// The step budget of one match table's coverage and disjointness analysis.
+const MATCH_BUDGET: u64 = norn_match::DEFAULT_BUDGET;
 
 /// What admission checks a program against.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -42,7 +45,8 @@ pub enum ErrorCode {
     Type,
     /// An ill-formed declared type.
     Schema,
-    /// Two arms of a `unique` table that one value matches.
+    /// Two arms of a `unique` table that one value matches, or a `unique`
+    /// table whose disjointness the match budget cannot prove.
     Overlap,
     /// One read path bound at two types.
     ReadConflict,
@@ -91,6 +95,7 @@ pub enum Totality {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedCore {
     program: CoreProgram,
+    digest: [u8; 32],
     budget: u64,
     report: TotalityReport,
     range: Abs,
@@ -98,12 +103,20 @@ pub struct AdmittedCore {
     params: Vec<Abs>,
     reads: BTreeMap<ReadPath, CoreType>,
     costs: BTreeMap<ValueId, u64>,
+    matches: BTreeMap<TableId, MatchReport>,
 }
 
 impl AdmittedCore {
     #[must_use]
     pub const fn program(&self) -> &CoreProgram {
         &self.program
+    }
+
+    /// The Norn1 canonical-JSON digest of the admitted program; inputs
+    /// validated for it bind to it.
+    #[must_use]
+    pub const fn digest(&self) -> &[u8; 32] {
+        &self.digest
     }
 
     #[must_use]
@@ -136,6 +149,13 @@ impl AdmittedCore {
         &self.range
     }
 
+    /// The match authority's report of each table, over the scrutinee
+    /// ranges admission inferred.
+    #[must_use]
+    pub const fn match_reports(&self) -> &BTreeMap<TableId, MatchReport> {
+        &self.matches
+    }
+
     #[must_use]
     pub const fn footprints(&self) -> &Footprints {
         &self.footprints
@@ -161,6 +181,9 @@ impl AdmittedCore {
 /// The first scoping, typing or schema violation.
 pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, CheckError> {
     let schema = |detail: String| err(None, ErrorCode::Schema, detail);
+    let digest = norn_canonical::canonical_json_of(&program)
+        .map(|bytes| norn_canonical::HashProfile::Norn1.digest_canonical_bytes(&bytes))
+        .map_err(|error| schema(error.to_string()))?;
     let params = program
         .params
         .iter()
@@ -181,12 +204,14 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
         dead: 0,
         costs: BTreeMap::new(),
         reads: BTreeMap::new(),
+        matches: BTreeMap::new(),
     };
     let (range, cost_bound) = analyzer.block(&program.body, &Env::new())?;
     let Analyzer {
         traps,
         costs,
         reads,
+        matches,
         ..
     } = analyzer;
     let report = TotalityReport {
@@ -200,6 +225,7 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
     let footprints = footprint::infer(&program, &env.aliases, &trapping);
     Ok(AdmittedCore {
         program,
+        digest,
         budget: env.budget,
         report,
         range,
@@ -207,6 +233,7 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
         params,
         reads,
         costs,
+        matches,
     })
 }
 
@@ -221,6 +248,7 @@ struct Analyzer<'p> {
     dead: u32,
     costs: BTreeMap<ValueId, u64>,
     reads: BTreeMap<ReadPath, CoreType>,
+    matches: BTreeMap<TableId, MatchReport>,
 }
 
 /// An operation's inferred abstraction, its fuel beyond the binding's own,
@@ -509,20 +537,10 @@ impl<'p> Analyzer<'p> {
             .unwrap_or(u64::MAX)
             .max(1);
         let (mut tests, mut most, mut all) = (0_u64, 0_u64, 0_u64);
+        let report = norn_match::analyze_match(&pat::narrowed(table, &columns), MATCH_BUDGET)
+            .map_err(|error| typed(format!("{table_id:?}: {error}")))?;
         let mut joined: Option<Abs> = None;
         for arm in table.arms.iter() {
-            let pats_typed = arm.pats.len() == table.columns.len()
-                && arm
-                    .pats
-                    .iter()
-                    .zip(&table.columns)
-                    .all(|(p, col)| pat::typed(p, col));
-            if !pats_typed {
-                return Err(typed(format!(
-                    "arm patterns {:?} do not fit the columns",
-                    arm.pats
-                )));
-            }
             tests = tests.saturating_add(width);
             if let Some(guard) = &arm.guard {
                 let (abs, cost) = self.block(guard, env)?;
@@ -538,11 +556,12 @@ impl<'p> Analyzer<'p> {
             joined = Some(join(joined, &fitted, at)?);
         }
         if table.hit_policy == HitPolicyV3::Unique {
-            unique(table_id, table, at)?;
+            unique(table_id, &report, at)?;
         }
-        if !collect && !pat::exhaustive(table, &columns) {
+        if !collect && report.exhaustiveness != Exhaustiveness::Exhaustive {
             kinds.insert(TrapKind::OutOfRange);
         }
+        self.matches.insert(table_id, report);
         let body = match joined {
             Some(abs) => abs,
             None => Abs::of(target).map_err(typed)?,
@@ -614,27 +633,22 @@ fn join(acc: Option<Abs>, next: &Abs, at: Option<ValueId>) -> Result<Abs, CheckE
     }
 }
 
-fn unique(
-    table_id: TableId,
-    table: &norn_ir::v2::matching::MatchTable,
-    at: Option<ValueId>,
-) -> Result<(), CheckError> {
-    let arms: Vec<_> = table.arms.iter().collect();
-    for (index, first) in arms.iter().enumerate() {
-        for (offset, second) in arms.iter().enumerate().skip(index.saturating_add(1)) {
-            if first
-                .pats
-                .iter()
-                .zip(&second.pats)
-                .all(|(a, b)| pat::overlap(a, b))
-            {
-                return Err(err(
-                    at,
-                    ErrorCode::Overlap,
-                    format!("{table_id:?}: arms {index} and {offset} overlap"),
-                ));
-            }
-        }
+/// A `unique` table must be proven disjoint over its reachable scrutinees;
+/// a report the match budget cut short proves nothing and refuses.
+fn unique(table_id: TableId, report: &MatchReport, at: Option<ValueId>) -> Result<(), CheckError> {
+    if let Exhaustiveness::TooLarge { bound } = report.exhaustiveness {
+        return Err(err(
+            at,
+            ErrorCode::Overlap,
+            format!("{table_id:?}: disjointness exceeds the match budget of {bound}"),
+        ));
     }
-    Ok(())
+    match report.overlaps.first() {
+        Some([first, second]) => Err(err(
+            at,
+            ErrorCode::Overlap,
+            format!("{table_id:?}: arms {first:?} and {second:?} overlap"),
+        )),
+        None => Ok(()),
+    }
 }

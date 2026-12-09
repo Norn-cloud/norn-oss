@@ -18,6 +18,11 @@
 //!     failing closed to whole-alias reads for undeclared aliases.
 //! - [`eval`] runs an admitted program on [`ValidatedInputs`] under the fuel
 //!   budget and reports its exit, the paths it read, and the fuel it spent.
+//!   Validated inputs carry the [`AdmittedCore::digest`] they were checked
+//!   against, and `eval` refuses them for any other program.
+//!
+//! Match tables are typed, covered and proven `unique` by `norn-match`, the
+//! single match authority, over the scrutinee ranges admission infers.
 //!
 //! Decimals are exact: a mantissa of at most 96 bits at a scale of at most 28.
 //! Each binding's declared type is a checked refinement: a value outside it

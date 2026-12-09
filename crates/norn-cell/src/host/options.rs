@@ -34,6 +34,7 @@ pub(crate) struct CommitOptions<'a> {
     pub(crate) mode: crate::function_receipt::ReceiptCommitMode,
     pub(crate) source_fence: crate::source_cursor::SourceReportFence<'a>,
     pub(crate) dispute_resolve: Option<crate::mapping_dispute_resolve::DisputeResolveProof<'a>>,
+    pub(crate) claim_fences: &'a [norn_kernel::action_commit::v2_claims::ClaimFence],
 }
 
 impl<'a> CommitOptions<'a> {

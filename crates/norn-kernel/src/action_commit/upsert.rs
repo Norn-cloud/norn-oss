@@ -315,6 +315,7 @@ where
         row_operations: Vec::new(),
         trace: call.trace.clone(),
         principal_inputs: None,
+        claim_binding: super::types::ClaimBinding::Unclaimed,
     };
     let recorded = host.load(&record_key).map_err(host_failure)?;
     if !state.exists() && replay_slot_occupied(&recorded) {

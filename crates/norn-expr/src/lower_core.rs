@@ -1,21 +1,28 @@
-//! Lower the checked row-expression subset ([`RowExpr`]) to a v2 typed
-//! A-normal-form [`CoreProgram`](norn_ir::v2::core::CoreProgram).
+//! Lower the checked row-expression subset ([`RowExpr`]), and the explicit
+//! core builtins over it ([`CoreExpr`]), to a v2 typed A-normal-form
+//! [`CoreProgram`].
 //!
-//! Columns become parameters (in column-name order) typed by the caller's
-//! column map. Arithmetic results take the widest refinement of their kind
+//! A `root.<column>` read becomes an [`Op::Read`] of the [`ReadPath`]
+//! `<alias>.<column>`, typed by the caller's column map, never a public
+//! parameter: the read keeps its provenance, so information-flow and
+//! footprint analyses see the object property it came from. Arithmetic
+//! results take the widest refinement of their kind
 //! (`i64`, or a 96-bit decimal at the result scale), so range, overflow and
 //! totality are decided by the core checker, never assumed here. `??`
 //! lowers to `IsSome`/`Unwrap` under an `If`, and `x == null` to `IsSome`.
-//! Every other construct returns an explicit
-//! [`Unsupported`](crate::lower_core::Unsupported).
+//! `divRound` carries its result scale and [`Rounding`], `dateAddMonths` its
+//! [`DateOverflowMode`], and `declassify` its rule name; none has a default.
+//! Every other construct returns an explicit [`Unsupported`].
 
 use std::collections::BTreeMap;
 use std::fmt;
 
-use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, UnOp};
-use norn_ir::v2::idx::{Idx, IdxVec, ParamId, ValueId};
+use norn_ir::v2::core::{
+    BinOp, Block, CoreProgram, DateOverflowMode, Let, Literal, Op, ReadPath, UnOp,
+};
+use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
-use norn_ir::{DecimalLiteral, UnitRef};
+use norn_ir::{DecimalLiteral, PropertyId, Rounding, UnitRef};
 
 use crate::row_tree::{RowArithmetic, RowComparison, RowExpr};
 
@@ -49,36 +56,66 @@ pub struct LoweredCore {
     pub output: CoreType,
 }
 
-/// Lower `expr` with `root.<column>` reads typed by `columns`.
+/// A core builtin with its explicit mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoreCall {
+    /// `divRound(num, den)`: exact division quantized to `scale` digits.
+    DivRound { scale: u8, rounding: Rounding },
+    /// `dateAddMonths(date, months)`.
+    DateAddMonths { mode: DateOverflowMode },
+    /// `declassify(value)` under the named approved rule.
+    Declassify { rule: String },
+}
+
+/// A row expression, or a builtin call over lowered arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoreExpr {
+    Row(RowExpr),
+    Call(CoreCall, Vec<CoreExpr>),
+}
+
+/// Lower `expr` with `root.<column>` reads of `alias`, typed by `columns`.
 ///
 /// # Errors
 ///
 /// [`Unsupported`] for a construct or type combination outside the fragment.
 pub fn lower_core(
     expr: &RowExpr,
+    alias: &str,
     columns: &BTreeMap<String, CoreType>,
+) -> Result<LoweredCore, Unsupported> {
+    lower_with(alias, columns, |lower| lower.lower(expr))
+}
+
+/// Lower a [`CoreExpr`]: [`lower_core`] plus the explicit builtins.
+///
+/// # Errors
+///
+/// [`Unsupported`] for a construct, arity or type combination outside the
+/// fragment.
+pub fn lower_core_expr(
+    expr: &CoreExpr,
+    alias: &str,
+    columns: &BTreeMap<String, CoreType>,
+) -> Result<LoweredCore, Unsupported> {
+    lower_with(alias, columns, |lower| lower.core(expr))
+}
+
+fn lower_with(
+    alias: &str,
+    columns: &BTreeMap<String, CoreType>,
+    root: impl FnOnce(&mut Lower<'_>) -> Result<Lowered, Unsupported>,
 ) -> Result<LoweredCore, Unsupported> {
     let mut lower = Lower {
         columns,
-        params: IdxVec::new(),
-        param_of: BTreeMap::new(),
+        alias,
         next: 0,
         lets: Vec::new(),
     };
-    for (name, ty) in columns {
-        let id = lower
-            .params
-            .push(norn_ir::v2::core::Param {
-                name: name.clone(),
-                ty: ty.clone(),
-            })
-            .map_err(|error| unsupported("size", error.to_string()))?;
-        lower.param_of.insert(name.clone(), id);
-    }
-    let (result, output) = lower.lower(expr)?;
+    let (result, output) = root(&mut lower)?;
     Ok(LoweredCore {
         program: CoreProgram {
-            params: lower.params,
+            params: IdxVec::new(),
             tables: IdxVec::new(),
             body: Block {
                 lets: lower.lets,
@@ -101,7 +138,7 @@ pub fn lower_core_source(
     columns: &BTreeMap<String, CoreType>,
 ) -> Result<LoweredCore, Unsupported> {
     match crate::row_expression(source, root) {
-        Ok(Some(expr)) => lower_core(&expr, columns),
+        Ok(Some(expr)) => lower_core(&expr, root, columns),
         Ok(None) => Err(unsupported(
             "construct",
             "outside the row-expression subset",
@@ -218,8 +255,7 @@ fn join_ty(a: &CoreType, b: &CoreType) -> Result<CoreType, Unsupported> {
 
 struct Lower<'c> {
     columns: &'c BTreeMap<String, CoreType>,
-    params: IdxVec<ParamId, norn_ir::v2::core::Param>,
-    param_of: BTreeMap<String, ParamId>,
+    alias: &'c str,
     next: u32,
     lets: Vec<Let>,
 }
@@ -316,12 +352,15 @@ impl Lower<'_> {
                 )
             }
             RowExpr::Column(name) => {
-                let (Some(param), Some(ty)) = (self.param_of.get(name), self.columns.get(name))
-                else {
+                let Some(ty) = self.columns.get(name) else {
                     return Err(unsupported("column", format!("unknown column `{name}`")));
                 };
-                let param = *param;
-                self.bind(ty.clone(), Op::Param { param })
+                let path = ReadPath {
+                    alias: self.alias.to_owned(),
+                    hops: Vec::new(),
+                    property: PropertyId(name.clone()),
+                };
+                self.bind(ty.clone(), Op::Read { path })
             }
             RowExpr::Not(inner) => {
                 let (arg, ty) = self.lower(inner)?;
@@ -371,6 +410,54 @@ impl Lower<'_> {
             }
             RowExpr::Coalesce(lhs, rhs) => self.coalesce(lhs, rhs),
             RowExpr::Conditional(cond, then, otherwise) => self.conditional(cond, then, otherwise),
+        }
+    }
+
+    fn core(&mut self, expr: &CoreExpr) -> Result<Lowered, Unsupported> {
+        let (call, args) = match expr {
+            CoreExpr::Row(row) => return self.lower(row),
+            CoreExpr::Call(call, args) => (call, args),
+        };
+        let mut lowered = Vec::with_capacity(args.len());
+        for arg in args {
+            lowered.push(self.core(arg)?);
+        }
+        match (call, lowered.as_slice()) {
+            (CoreCall::DivRound { scale, rounding }, [(num, a), (den, b)]) => {
+                let bad = || unsupported("operand-types", format!("divRound of {a:?} and {b:?}"));
+                let ((_, ua), (_, ub)) = (numeric(a).ok_or_else(bad)?, numeric(b).ok_or_else(bad)?);
+                let (unit, None) = (ua, ub) else {
+                    return Err(bad());
+                };
+                let (num, den, rounding, scale) = (*num, *den, *rounding, *scale);
+                let op = Op::Div {
+                    num,
+                    den,
+                    rounding,
+                    scale,
+                };
+                self.bind(wide(scale, unit)?, op)
+            }
+            (
+                CoreCall::DateAddMonths { mode },
+                [(date, CoreType::Date), (months, CoreType::Int(_))],
+            ) => {
+                let (date, months, mode) = (*date, *months, *mode);
+                self.bind(CoreType::Date, Op::DateAddMonths { date, months, mode })
+            }
+            (CoreCall::Declassify { rule }, [(value, ty)]) => {
+                let (value, rule) = (*value, rule.clone());
+                self.bind(ty.clone(), Op::Declassify { value, rule })
+            }
+            (
+                CoreCall::DivRound { .. }
+                | CoreCall::DateAddMonths { .. }
+                | CoreCall::Declassify { .. },
+                _,
+            ) => Err(unsupported(
+                "call-arity",
+                format!("{call:?} of {} arguments", lowered.len()),
+            )),
         }
     }
 
