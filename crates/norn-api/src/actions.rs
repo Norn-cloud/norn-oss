@@ -713,11 +713,13 @@ fn through_gate<E: SqlEngine>(
         .as_ref()
         .map(|observer| catalog.clone().with_decision_observer(observer.as_ref()));
     let catalog = observed_catalog.as_ref().unwrap_or(catalog);
+    let retained = host.retained(&cell.store().read())?;
+    let v2 = retained.as_ref().map(|(_, actions)| &actions.v2);
     let prepared = norn_kernel::prepare_action_intent(
         &*cell,
         catalog,
         kernel_call,
-        &KernelAuthorizer(host.authorizer.as_ref(), None),
+        &KernelAuthorizer(host.authorizer.as_ref(), v2),
     );
     match prepared {
         Ok(Prepared::Replayed(replayed)) => Ok(Gated::Replayed(replayed)),
