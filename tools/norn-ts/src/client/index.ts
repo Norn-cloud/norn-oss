@@ -205,6 +205,8 @@ const unchecked = (code: string, message: string): Refusal => ({
   explanation: message,
 })
 
+const UNKNOWN = "Couldn't confirm the outcome. Retry with the same request or check the record."
+
 const blocked = <In, Out, Id extends string>(refusal: Refusal, local: LocalPreflight | null = null): ActionHookState<In, Out, Id> => ({
   canRun: false,
   refusal,
@@ -284,7 +286,14 @@ export function createNornClient(transport: NornTransport, options: ClientOption
             if (!encoded.ok) return { ok: false, refusal: unchecked("norn.input.invalid", `${encoded.pointer} must be ${encoded.expected}`) }
             const sent = JSON.stringify(encoded.value) === checked ? idempotencyKey : nextTurn()
             settle(action.actionId, state, { status: "pending", idempotencyKey: sent })
-            const result = mint<SubmitResult<Out>>(await transport.submit(action.actionId, { ...mint<object>(encoded.value), idempotencyKey: sent }))
+            const result = await transport.submit(action.actionId, { ...mint<object>(encoded.value), idempotencyKey: sent }).then(
+              (answer) => mint<SubmitResult<Out>>(answer),
+              () => null,
+            )
+            if (result === null) {
+              settle(action.actionId, state, { status: "unknown", idempotencyKey: sent, message: UNKNOWN })
+              return { ok: false, refusal: { ...unchecked("norn.submit.unknown", UNKNOWN), category: "internal" } }
+            }
             if (!result.ok && result.refusal.category === "permission") tokens.clear()
             settle(
               action.actionId,
