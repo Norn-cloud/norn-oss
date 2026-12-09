@@ -130,7 +130,7 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Resu
     let commit = hosted.commit(&mut cell, &at(&revoked, 19), &msg("reconcile_count", "t1")).map(|_| ()).map_err(|r| r.code);
     assert_eq!((stale.can_run, fresh.can_run, server.can_run, commit), (true, false, false, Err("authz.denied".to_owned())));
     let admitted = both(&mut cases, &cell, &supervisor, "reconcile_count", "t1")?;
-    let preview = admitted.preflight.optimistic_preview.clone().ok_or("preview")?;
+    let preview = admitted.preflight.optimistic_preview.ok_or("preview")?;
     let done = hosted.commit(&mut cell, &at(&supervisor, 10), &msg("reconcile_count", "t1")).map_err(|r| r.code)?;
     let stored = cell.load(&FactKey::new("treasury.CashCount", "c-t1"))?.values.ok_or("row")?;
     assert_eq!((stored.get("band"), &done.output), (preview.output.get("count").and_then(|count| count.get("band")), &preview.output));
@@ -147,7 +147,7 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Resu
     let (Some(dir), Some(pkg)) = (std::env::var_os("NORN_CELL_WASM_PARITY_OUT"), std::env::var_os("NORN_CELL_WASM_DEMO")) else { return Ok(()) };
     std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(std::path::Path::new(&dir).join("cases.json"), json!({"definitions": definitions, "cases": cases}).to_string()))?;
     let (mut served, demo) = (seeded()?, "../../crates/norn-cell-wasm/tests/parity/demo.ts");
-    let mut child = Command::new("bun").current_dir("../../tools/norn-ts").arg(demo).arg(pkg).arg(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    #[allow(clippy::disallowed_methods, reason = "test-only: the demo reaches the hosted routes through bun")] let mut child = Command::new("bun").current_dir("../../tools/norn-ts").arg(demo).arg(pkg).arg(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     let (mut to_demo, from_demo) = (child.stdin.take().ok_or("stdin")?, BufReader::new(child.stdout.take().ok_or("stdout")?));
     for line in from_demo.lines().map_while(Result::ok) {
         let Some((path, body)) = line.strip_prefix("POST ").and_then(|request| request.split_once(' ')) else { println!("{line}"); continue };
