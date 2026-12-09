@@ -635,9 +635,7 @@ program = '''overridden(T, M) :- trait_prod_override(_, T, M). dead_security_hoo
     #[test]
     #[rustfmt::skip]
     fn laws_catch_orphan_slots_and_keys_dead_hooks_and_test_only_crates() -> Result<(), Box<dyn std::error::Error>> {
-        for (from, to) in [("prod_reachable(C) :-", "shelfware_crate_waived(\"norn-x\").\nprod_reachable(C) :-"), ("prod_reachable(C) :-", "shelfware_crate_waived(C) :- c(C).\nprod_reachable(C) :-"), ("crate(\"norn-kpi-bench\").", "crate(C) :- c(C).")] {
-            assert_eq!(crate::laws::monotonic(LAWS, &LAWS.replacen(from, to, 1))?.len(), 1);
-        }
+        for (from, to) in [("prod_reachable(C) :-", "shelfware_crate_waived(\"norn-x\").\nprod_reachable(C) :-"), ("prod_reachable(C) :-", "shelfware_crate_waived(C) :- c(C).\nprod_reachable(C) :-"), ("crate(\"norn-kpi-bench\").", "crate(C) :- c(C).")] { assert_eq!(crate::laws::monotonic(LAWS, &LAWS.replacen(from, to, 1))?.len(), 1); }
         let (laws, s) = (toml::from_str(&format!("{LAWS}{PROPOSED}"))?, |text: &str| Value::string(text));
         let cases: [Case<'_>; 7] = [(&[], "", &[], &[]), (&[3], "", &["norn.v2/1.0.0 -> norn-checker"], &[]), (&[4], "", &["norn.v2/1.0.0 -> norn-kernel"], &[]),
             (&[], "impl Auth for X { fn hook() {} }", &[], &["Auth -> hook"]), (&[], "fn g() { norn_foo::f(); }", &[], &["norn-foo"]),
