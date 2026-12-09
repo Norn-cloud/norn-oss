@@ -48,12 +48,12 @@ fn the_dev_host_serves_issue_preflight_and_commit_and_rechecks_at_commit() {
     };
     let (host, live, revoked) = (mounted(), FixturePrincipals::new(NAMES, Arc::clone(&caller)), FixturePrincipals::new(REVOKED, Arc::clone(&caller)));
     let body = |turn: &str| serde_json::to_string(&treasury::msg("reconcile_count", turn)).unwrap();
-    let (status, token) = post(&host, &live, "sam", &format!("{ROUTE}/capability"), &body("t1"));
-    assert_eq!((status, token["claims"]["decision"].as_str(), token["claims"]["roles"][0].as_str()), (200, Some("allow"), Some("supervisor")), "{token}");
+    for (principals, verb, status, pointer, want) in [(&live, "/capability", 200, "/claims/decision", "allow"), (&live, "/capability", 200, "/claims/roles/0", "supervisor"),
+        (&live, "/cancel", 404, "/code", "route.not_found"), (&revoked, "", 403, "/refusal/code", "authz.denied")] {
+        let (got, answer) = post(&host, principals, "sam", &format!("{ROUTE}{verb}"), &body("t1"));
+        assert_eq!((got, answer.pointer(pointer).and_then(Value::as_str)), (status, Some(want)), "{answer}");
+    }
     assert_eq!(post(&host, &live, "sam", &format!("{ROUTE}/preflight"), &body("t1")), (200, serde_json::json!({"ok": true})));
-    assert_eq!(post(&host, &live, "sam", &format!("{ROUTE}/cancel"), &body("t1")).1["code"], "route.not_found");
-    let (status, refused) = post(&host, &revoked, "sam", ROUTE, &body("t1"));
-    assert_eq!((status, refused["refusal"]["code"].as_str()), (403, Some("authz.denied")), "{refused}");
     let (status, done) = post(&host, &live, "sam", ROUTE, &body("t1"));
     assert!(status == 200 && done["receiptHash"].as_str().is_some_and(|hash| hash.starts_with("sha256:")), "{done}");
     let (Some(dir), Some(pkg)) = (std::env::var_os("NORN_CELL_WASM_PARITY_OUT"), std::env::var_os("NORN_CELL_WASM_DEMO")) else { return };
