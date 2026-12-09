@@ -38,7 +38,7 @@ fn program(params: &[CoreType], lets: Vec<Let>, result: u32) -> CoreProgram {
     }
 }
 
-pub fn env(budget: u64) -> CoreEnv {
+pub(crate) fn env(budget: u64) -> CoreEnv {
     CoreEnv {
         aliases: BTreeMap::from([("row".to_owned(), ReadSource::Snapshot)]),
         budget,

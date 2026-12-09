@@ -73,6 +73,17 @@ fn edge(source: (&str, &str), role: &str, target: (&str, &str), remove: bool) ->
         },
     }
 }
+const INVOICE: (&str, &str) = ("test.Invoice", "i");
+const SETTLEMENT: (&str, &str) = ("test.Settlement", "s");
+fn settled() -> LinkWrite {
+    edge(INVOICE, "settlement", SETTLEMENT, false)
+}
+fn pays(party: &str, remove: bool) -> LinkWrite {
+    edge(SETTLEMENT, "payer", ("test.Party", party), remove)
+}
+fn buys(party: &str, remove: bool) -> LinkWrite {
+    edge(INVOICE, "buyer", ("test.Party", party), remove)
+}
 #[allow(
     clippy::expect_used,
     reason = "a failed test step reports its fixture or commit context"
@@ -125,35 +136,13 @@ fn same_display_name_different_identity_refuses_without_partial_commit() {
         put("test.Settlement", "s"),
         put("test.SpecialInvoice", "i"),
     ];
-    seed.links = vec![
-        edge(("test.Invoice", "i"), "buyer", ("test.Party", "a"), false),
-        edge(
-            ("test.Invoice", "i"),
-            "settlement",
-            ("test.Settlement", "s"),
-            false,
-        ),
-        edge(
-            ("test.Settlement", "s"),
-            "payer",
-            ("test.Party", "a"),
-            false,
-        ),
-    ];
+    seed.links = vec![buys("a", false), settled(), pays("a", false)];
     cell.commit(seed)
         .expect("valid same-transaction graph and inherited equation");
     let before = cell.store().read().receipts().expect("receipts").len();
     let mut bad = CellCommit::empty();
     bad.writes = vec![put("test.Party", "partial")];
-    bad.links = vec![
-        edge(("test.Settlement", "s"), "payer", ("test.Party", "a"), true),
-        edge(
-            ("test.Settlement", "s"),
-            "payer",
-            ("test.Party", "b"),
-            false,
-        ),
-    ];
+    bad.links = vec![pays("a", true), pays("b", false)];
     let error = cell
         .commit(bad)
         .expect_err("indirect target mutation must refuse");
@@ -171,15 +160,10 @@ fn same_display_name_different_identity_refuses_without_partial_commit() {
     );
     let mut valid = CellCommit::empty();
     valid.links = vec![
-        edge(("test.Settlement", "s"), "payer", ("test.Party", "a"), true),
-        edge(
-            ("test.Settlement", "s"),
-            "payer",
-            ("test.Party", "b"),
-            false,
-        ),
-        edge(("test.Invoice", "i"), "buyer", ("test.Party", "a"), true),
-        edge(("test.Invoice", "i"), "buyer", ("test.Party", "b"), false),
+        pays("a", true),
+        pays("b", false),
+        buys("a", true),
+        buys("b", false),
     ];
     cell.commit(valid)
         .expect("atomic replacement satisfies the post-state equation");
@@ -204,45 +188,22 @@ fn new_mismatched_graph_refuses_and_optional_missing_path_is_valid() {
         put("test.Party", "b"),
         put("test.Settlement", "s"),
     ];
-    seed.links = vec![edge(
-        ("test.Settlement", "s"),
-        "payer",
-        ("test.Party", "b"),
-        false,
-    )];
+    seed.links = vec![pays("b", false)];
     cell.commit(seed).expect("settlement");
     let mut bad = CellCommit::empty();
     bad.writes = vec![put("test.Invoice", "i")];
-    bad.links = vec![
-        edge(("test.Invoice", "i"), "buyer", ("test.Party", "a"), false),
-        edge(
-            ("test.Invoice", "i"),
-            "settlement",
-            ("test.Settlement", "s"),
-            false,
-        ),
-    ];
+    bad.links = vec![buys("a", false), settled()];
     assert_eq!(
         cell.commit(bad).expect_err("new mismatched paths").code(),
         "core.graph.invalid_link"
     );
     let mut optional = CellCommit::empty();
     optional.writes = vec![put("test.Invoice", "i")];
-    optional.links = vec![edge(
-        ("test.Invoice", "i"),
-        "buyer",
-        ("test.Party", "a"),
-        false,
-    )];
+    optional.links = vec![buys("a", false)];
     cell.commit(optional)
         .expect("optional path does not assert existence");
     let mut attach = CellCommit::empty();
-    attach.links = vec![edge(
-        ("test.Invoice", "i"),
-        "settlement",
-        ("test.Settlement", "s"),
-        false,
-    )];
+    attach.links = vec![settled()];
     assert_eq!(
         cell.commit(attach)
             .expect_err("existing subject with link-only write")
@@ -319,36 +280,14 @@ fn invoice_graph(buyer: &str, payer: &str) -> CellCommit<FactEvent, JsonObject, 
         put("test.Settlement", "s"),
         put("test.SpecialInvoice", "i"),
     ];
-    seed.links = vec![
-        edge(("test.Invoice", "i"), "buyer", ("test.Party", buyer), false),
-        edge(
-            ("test.Invoice", "i"),
-            "settlement",
-            ("test.Settlement", "s"),
-            false,
-        ),
-        edge(
-            ("test.Settlement", "s"),
-            "payer",
-            ("test.Party", payer),
-            false,
-        ),
-    ];
+    seed.links = vec![buys(buyer, false), settled(), pays(payer, false)];
     seed
 }
 
 /// Moves the settlement's payer from `from` to `to`.
 fn repay(from: &str, to: &str) -> CellCommit<FactEvent, JsonObject, JsonObject> {
     let mut commit = CellCommit::empty();
-    commit.links = vec![
-        edge(
-            ("test.Settlement", "s"),
-            "payer",
-            ("test.Party", from),
-            true,
-        ),
-        edge(("test.Settlement", "s"), "payer", ("test.Party", to), false),
-    ];
+    commit.links = vec![pays(from, true), pays(to, false)];
     commit
 }
 

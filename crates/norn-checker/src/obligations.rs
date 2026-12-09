@@ -34,7 +34,6 @@ pub mod lifecycle;
 mod lifecycle_finite_tests;
 #[cfg(test)]
 mod lifecycle_tests;
-/// Ring-0 pure-Rust proof discharge orchestrator and in-process LIA solver.
 pub mod prove;
 pub mod quint;
 #[cfg(test)]

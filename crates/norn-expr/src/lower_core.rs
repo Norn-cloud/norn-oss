@@ -1,6 +1,6 @@
 //! Lower the checked row-expression subset ([`RowExpr`]), and the explicit
 //! core builtins over it ([`CoreExpr`]), to a v2 typed A-normal-form
-//! [`CoreProgram`](norn_ir::v2::core::CoreProgram).
+//! [`CoreProgram`].
 //!
 //! A `root.<column>` read becomes an [`Op::Read`] of the [`ReadPath`]
 //! `<alias>.<column>`, typed by the caller's column map, never a public
@@ -12,8 +12,7 @@
 //! lowers to `IsSome`/`Unwrap` under an `If`, and `x == null` to `IsSome`.
 //! `divRound` carries its result scale and [`Rounding`], `dateAddMonths` its
 //! [`DateOverflowMode`], and `declassify` its rule name; none has a default.
-//! Every other construct returns an explicit
-//! [`Unsupported`](crate::lower_core::Unsupported).
+//! Every other construct returns an explicit [`Unsupported`].
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -427,9 +426,8 @@ impl Lower<'_> {
             (CoreCall::DivRound { scale, rounding }, [(num, a), (den, b)]) => {
                 let bad = || unsupported("operand-types", format!("divRound of {a:?} and {b:?}"));
                 let ((_, ua), (_, ub)) = (numeric(a).ok_or_else(bad)?, numeric(b).ok_or_else(bad)?);
-                let unit = match (ua, ub) {
-                    (unit, None) => unit,
-                    (Some(_) | None, Some(_)) => return Err(bad()),
+                let (unit, None) = (ua, ub) else {
+                    return Err(bad());
                 };
                 let (num, den, rounding, scale) = (*num, *den, *rounding, *scale);
                 let op = Op::Div {

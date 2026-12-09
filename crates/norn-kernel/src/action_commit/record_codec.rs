@@ -32,7 +32,10 @@ fn required_string(values: &JsonObject, name: &str) -> Option<String> {
 }
 
 impl ActionCallRecord {
-    pub(super) fn to_values(&self) -> JsonObject {
+    /// The record's stored property values, exactly as [`Self::from_values`]
+    /// decodes them for replay.
+    #[must_use]
+    pub fn to_values(&self) -> JsonObject {
         let string = |value: &str| JsonValue::String(value.to_owned());
         let mut values = JsonObject::from([
             ("actionId".to_owned(), string(&self.action_id)),

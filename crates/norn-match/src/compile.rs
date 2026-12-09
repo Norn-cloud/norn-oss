@@ -179,15 +179,14 @@ impl Builder<'_> {
                 open = open.or(partial);
             }
         }
-        match open {
-            Some(column) => self.split(&live, context, column),
-            None => {
-                let arms = live.into_iter().map(|at| {
-                    let guarded = matrix.guarded.get(at).copied().unwrap_or(false);
-                    (arm_id(at), guarded)
-                });
-                self.intern(Node::Collect(arms.collect()))
-            }
+        if let Some(column) = open {
+            self.split(&live, context, column)
+        } else {
+            let arms = live.into_iter().map(|at| {
+                let guarded = matrix.guarded.get(at).copied().unwrap_or(false);
+                (arm_id(at), guarded)
+            });
+            self.intern(Node::Collect(arms.collect()))
         }
     }
 

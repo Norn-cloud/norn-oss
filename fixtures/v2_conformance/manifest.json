@@ -1,0 +1,55 @@
+{
+ "oracle": "norn.v2-conformance/1",
+ "targets": [
+  {"id": "native", "runner": "cargo nextest", "file": "crates/norn-core/tests/lowering.rs", "test": "v1_and_v2_agree_on_every_parity_row"},
+  {"id": "wasm32", "runner": "scripts/ci/wasm-parity.sh", "file": "crates/norn-checker-wasm/tests/parity.rs", "test": "writes_native_outputs_for_the_wasm_parity_run"}
+ ],
+ "suites": [
+  {"id": "core.lowering.parity", "file": "crates/norn-core/tests/lowering.rs", "test": "v1_and_v2_agree_on_every_parity_row"},
+  {"id": "core.lowering.fragment", "file": "crates/norn-core/tests/lowering.rs", "test": "constructs_outside_the_fragment_are_unsupported"},
+  {"id": "core.calendar", "file": "crates/norn-core/tests/cases.rs", "test": "month_arithmetic_clamps_or_rejects_month_ends"},
+  {"id": "core.checked-arithmetic", "file": "crates/norn-core/tests/cases.rs", "test": "checked_arithmetic_traps_where_the_analysis_says"},
+  {"id": "core.division", "file": "crates/norn-core/tests/cases.rs", "test": "division_rounds_explicitly_and_traps_on_min_over_minus_one_and_zero"},
+  {"id": "core.branch-narrowing", "file": "crates/norn-core/tests/cases.rs", "test": "branch_conditions_narrow_divisors"},
+  {"id": "core.option-narrowing", "file": "crates/norn-core/tests/cases.rs", "test": "is_some_guards_narrow_options"},
+  {"id": "core.fold-fuel", "file": "crates/norn-core/tests/cases.rs", "test": "fold_fuel_is_bounded_by_list_length_and_budget"},
+  {"id": "core.admission", "file": "crates/norn-core/tests/cases.rs", "test": "admission_refuses_ill_formed_programs"},
+  {"id": "core.footprints", "file": "crates/norn-core/tests/cases.rs", "test": "footprints_fail_closed_on_undeclared_aliases_and_track_hops"},
+  {"id": "core.soundness", "file": "crates/norn-core/tests/soundness.rs", "test": "admitted_programs_are_sound"},
+  {"id": "match.first-match", "file": "crates/norn-match/tests/suites.rs", "test": "dag_and_report_agree_with_first_match"},
+  {"id": "match.decimal-gaps", "file": "crates/norn-match/tests/suites.rs", "test": "decimal_gaps_follow_the_column_scale"},
+  {"id": "match.budgets", "file": "crates/norn-match/tests/suites.rs", "test": "budgets_stop_adversarial_tables"},
+  {"id": "match.jdm-tables", "file": "crates/norn-match/tests/suites.rs", "test": "jdm_literal_tables_lower_to_checked_match_tables"},
+  {"id": "match.jdm-refusals", "file": "crates/norn-match/tests/suites.rs", "test": "jdm_options_lower_and_non_literal_cells_are_refused"},
+  {"id": "ifc.lattice", "file": "crates/norn-checker/src/ifc/v2/lattice.rs", "test": "lattice_agrees_with_the_v1_label_order_and_joins_least_upper_bounds"},
+  {"id": "ifc.declassify", "file": "crates/norn-checker/src/ifc/v2/summary.rs", "test": "declassification_lowers_data_never_commit_pc_or_residency_and_flows_carry_paths"},
+  {"id": "ifc.multi-shift", "file": "crates/norn-checker/src/ifc/tests.rs", "test": "multi_shift_fixture_joins_every_fallible_derive_read_into_the_action_pc"},
+  {"id": "ifc.totality-pc", "file": "crates/norn-checker/src/ifc/v2/admission.rs", "test": "blind_cashier_variance_spills_the_expected_count_only_when_it_can_trap"},
+  {"id": "ifc.ring0-clearance", "file": "crates/norn-kernel/src/action_commit/v2_labels.rs", "test": "noninterference_and_multi_shift_precision_over_secret_derives"},
+  {"id": "claims.contracts", "file": "crates/norn-checker/src/consumption_v2.rs", "test": "claim_contract_obligations_table"},
+  {"id": "claims.delta", "file": "crates/norn-kernel/src/action_commit/v2_claims.rs", "test": "claim_delta_table"},
+  {"id": "commit.replay", "file": "crates/norn-kernel/src/action_commit/v2_commit.rs", "test": "exact_retries_replay_before_authorization_and_stale_coverage_refuses"},
+  {"id": "lcwa.write-laws", "file": "crates/norn-kernel/src/action_commit/v2_lcwa.rs", "test": "write_laws_admit_only_known_true"}
+ ],
+ "acceptance": [
+  {"id": "shift2.blind-cashier", "file": "crates/norn-cell/tests/v2_blind_cashier.rs", "test": "blind_cashier_reconciles_without_spill_and_consumes_the_shift_once", "suites": ["ifc.totality-pc", "ifc.ring0-clearance", "claims.delta", "commit.replay"]}
+ ],
+ "parity": [
+  {"source": "root.a + root.b * 2", "c": null, "want": "5.5"},
+  {"source": "root.c ?? 7", "c": null, "want": "7"},
+  {"source": "root.c ?? 7", "c": 4, "want": "4"},
+  {"source": "root.c == null", "c": null, "want": true},
+  {"source": "root.c != null and root.a > 2", "c": 1, "want": true},
+  {"source": "root.a > 5 ? root.a : null", "c": null, "want": null},
+  {"source": "not (root.b < 1.5) or false", "c": null, "want": false},
+  {"source": "-root.a * root.a", "c": null, "want": "-9"}
+ ],
+ "unsupported": [
+  {"source": "root.a / 2", "construct": "construct"},
+  {"source": "root.z + 1", "construct": "column"},
+  {"source": "null", "construct": "null"},
+  {"source": "root.a + 'x'", "construct": "operand-types"},
+  {"source": "root.a < null", "construct": "null-compare"},
+  {"source": "root.a +", "construct": "syntax"}
+ ]
+}

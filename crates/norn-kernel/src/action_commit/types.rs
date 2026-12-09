@@ -473,6 +473,17 @@ impl ClaimBinding {
     }
 }
 
+type RecordIdentity<'a> = crate::replay_decision::CallIdentity<
+    &'a String,
+    &'a FactKey,
+    &'a JsonObject,
+    (
+        &'a Option<String>,
+        &'a Option<TraceContext>,
+        &'a ClaimBinding,
+    ),
+>;
+
 impl ActionCallRecord {
     /// Generated JSON Schema of this record's wire contract.
     /// The kernel's schema correspondence test regenerates and checks it.
@@ -543,14 +554,7 @@ impl ActionCallRecord {
         crate::replay_decision::same_call(&self.call_identity(), &other.call_identity())
     }
 
-    const fn call_identity(
-        &self,
-    ) -> crate::replay_decision::CallIdentity<
-        &String,
-        &FactKey,
-        &JsonObject,
-        (&Option<String>, &Option<TraceContext>, &ClaimBinding),
-    > {
+    const fn call_identity(&self) -> RecordIdentity<'_> {
         crate::replay_decision::CallIdentity {
             action: &self.action_id,
             object: &self.object,

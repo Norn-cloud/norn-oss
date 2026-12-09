@@ -9,7 +9,7 @@
 //! find no arm does, and a program whose static fuel bound exceeds its
 //! budget joins every value it reaches.
 //!
-//! A RuleIR v3 payload is admitted from its structured `program`; a payload
+//! A `RuleIR` v3 payload is admitted from its structured `program`; a payload
 //! carrying only a ZEN `body` is lowered from the row subset reading its
 //! parameters as `input.<name>`, and anything else fails closed.
 
@@ -31,7 +31,7 @@ pub const RULE_INPUT_ALIAS: &str = "input";
 /// Why a v2 program has no admitted facts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdmissionRefusal {
-    /// A RuleIR v3 payload with neither a structured program nor a body.
+    /// A `RuleIR` v3 payload with neither a structured program nor a body.
     NoProgram,
     /// The ZEN body is outside the lowerable fragment.
     Lowering(Unsupported),
@@ -82,7 +82,7 @@ impl ProgramFacts {
             .map_err(AdmissionRefusal::Core)
     }
 
-    /// Admit a RuleIR v3 payload: its structured program, else its lowered
+    /// Admit a `RuleIR` v3 payload: its structured program, else its lowered
     /// ZEN body.
     ///
     /// # Errors
