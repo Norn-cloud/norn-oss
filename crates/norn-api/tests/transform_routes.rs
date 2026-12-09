@@ -365,16 +365,22 @@ fn transform_capability_matrix_covers_read_and_refresh() {
     for (actor, transform) in [
         (None, TRANSFORM),
         (None, STORED),
-        (Some("noview"), TRANSFORM),
         (Some("nocust"), TRANSFORM),
         (Some("nocust"), STORED),
     ] {
         let refused = rows(actor, transform).expect_err("denied");
         assert_eq!(serde_json::to_vec(&refused).unwrap(), denial);
+        let plan = get_transform_plan(&host, &scope(), actor, transform, &Mapping);
+        assert_eq!(
+            serde_json::to_vec(&plan.expect_err("plan")).unwrap(),
+            denial
+        );
     }
     assert!(
-        rows(Some("noview"), STORED).is_ok(),
-        "a grant on a sibling view still serves"
+        [TRANSFORM, STORED]
+            .iter()
+            .all(|transform| rows(Some("noview"), transform).is_ok()),
+        "a transform id is not an authority resource"
     );
     let missing = rows(Some("full"), "shop.absent").expect_err("undeclared");
     assert_refused(&missing, 404, "transform.not_found");

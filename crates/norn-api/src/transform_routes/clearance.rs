@@ -1,6 +1,7 @@
-//! whether a reader is cleared for every row a transform's scans can
-//! read, whatever the rows' values; only such a reader is served, or
-//! refreshes, a stored (materialized) result.
+//! The gates of a transform read: the caller and the cell's scope, then
+//! Population on every input type; and whether a reader is cleared for every
+//! row a transform's scans can read, whatever the rows' values; only such a
+//! reader is served, or refreshes, a stored (materialized) result.
 
 use norn_cell::ObjectRecord;
 use norn_cell::engine::SqlEngine;
@@ -8,10 +9,51 @@ use norn_checker::transform::TransformPlan;
 
 use crate::authz::{
     ReadCapability::{Population, Values},
-    ReadRequest,
+    ReadRequest, read_denied,
 };
 use crate::host::DevHost;
 use crate::object_routes::{ObjectAccess, mapped};
+use crate::refusal::Refusal;
+use crate::scope::ScopeQuery;
+
+pub(super) fn transform_gate<'h, E: SqlEngine>(
+    host: &'h DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+) -> Result<(std::sync::RwLockReadGuard<'h, ()>, String), Refusal> {
+    let actor = actor.ok_or_else(read_denied)?;
+    let epoch = host.definition_read()?;
+    host.scope()
+        .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
+        .map_err(|_refused| read_denied())?;
+    Ok((epoch, actor.to_owned()))
+}
+
+/// VIEW-READ-1: Population on every object type the plan reads.
+pub(super) fn input_gates<E: SqlEngine>(
+    host: &DevHost<E>,
+    access: &dyn ObjectAccess,
+    actor: &str,
+    plan: &TransformPlan,
+) -> Result<(), Refusal> {
+    for input in plan.inputs.values() {
+        let request = mapped(
+            host.scope(),
+            access,
+            actor,
+            Population,
+            &input.object_type,
+            None,
+        )?;
+        if !host.read_permitted(&ReadRequest {
+            capability: Population,
+            access: &request,
+        }) {
+            return Err(read_denied());
+        }
+    }
+    Ok(())
+}
 
 /// Whether `actor` holds Population and Values on every row of every
 /// concrete type `plan`'s scans can read (each input type and every type

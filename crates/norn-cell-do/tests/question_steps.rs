@@ -121,7 +121,6 @@ impl Authorizer for Policy {
     fn read(&self, r: &ReadRequest<'_>) -> Result<(), Refusal> {
         if let Some(c) = self.caller.current() {
             let (ty, id, sub) = (r.access.resource().object_type.as_str(), r.access.resource().id.as_str(), c.subject_id.as_str());
-            if matches!(ty, "ops.run_summary" | "ops.base_run_summary") { return Ok(()); }
             let pv = sub == "partial@demo" && r.capability == ReadCapability::Values;
             let rb = sub == "row_blind@demo" && id != ty;
             let den = match ty {
