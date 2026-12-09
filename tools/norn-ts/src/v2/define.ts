@@ -149,8 +149,11 @@ export interface DomainLaw<Id extends string = string, D = unknown> {
   readonly invariant: (row: ObjectView<D>) => Operand<boolean>
 }
 
-/** `Norn.setting`: one reviewed, effective-dated parameter (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ` bounds). */
-export interface SettingDef<Key extends string = string, V = unknown> {
+/**
+ * `Norn.setting`: one reviewed, effective-dated parameter (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ` bounds).
+ * Inside `decide`, invariant and law lambdas it is the exact constant of its declared type.
+ */
+export interface SettingDef<Key extends string = string, V = unknown> extends Expr<V> {
   readonly kind: "setting"
   readonly key: Key
   readonly type: TypeSpec<V>
@@ -300,14 +303,17 @@ export const Define = {
       readonly effectiveFrom: string
       readonly effectiveTo?: string
     },
-  ): SettingDef<`${NS}.${Key}`, V> => ({
-    kind: "setting",
-    key: `${domain.namespace}.${spec.key}`,
-    type: spec.type,
-    value: spec.value,
-    effectiveFrom: spec.effectiveFrom,
-    effectiveTo: spec.effectiveTo ?? null,
-  }),
+  ): SettingDef<`${NS}.${Key}`, V> & Native<V> =>
+    mint<SettingDef<`${NS}.${Key}`, V> & Native<V>>({
+      kind: "setting",
+      op: "setting",
+      args: [`${domain.namespace}.${spec.key}`],
+      key: `${domain.namespace}.${spec.key}`,
+      type: spec.type,
+      value: spec.value,
+      effectiveFrom: spec.effectiveFrom,
+      effectiveTo: spec.effectiveTo ?? null,
+    }),
   ledger: <const NS extends string, const Id extends string, const D extends ObjectDef>(
     domain: DomainDef<NS>,
     spec: { readonly id: Id; readonly on: D; readonly quantity: NumericKeys<D>; readonly unit?: string; readonly negative?: boolean },

@@ -2825,6 +2825,22 @@
       "message": "مجموعة البيانات {$dataset} ليس فيها الحقل {$field}",
       "review": "needs_review"
     },
+    "v2.core.admit": {
+      "message": "{$rule}: رفض قبول النواة برنامج v2: {$reason}",
+      "review": "needs_review"
+    },
+    "v2.ifc.flow": {
+      "message": "{$rule}: تتدفق {$source} إلى {$sink} دون Norn.declassify معتمد ومدقق",
+      "review": "needs_review"
+    },
+    "v2.match.non_exhaustive": {
+      "message": "{$rule}: قد لا يجد Norn.match أي فرع ({$uncovered})؛ أضف فرع P.any() أخيراً أو غطِّ كل قيمة",
+      "review": "needs_review"
+    },
+    "v2.match.overlap": {
+      "message": "{$rule}: الفرعان {$arms} في Norn.match فريد يطابقان قيمة واحدة",
+      "review": "needs_review"
+    },
     "widget.authority.action_outside_binding": {
       "message": "صفحة تصل إلى إجراء Norn خارج ربط الإجراء الخاص به: {$detail}",
       "review": "needs_review"

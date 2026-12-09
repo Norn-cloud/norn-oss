@@ -7,7 +7,8 @@
 //! declaration: object properties become `EntityIR` v2 property types, the
 //! lifecycle of a `status` property gets its transitions from the actions that
 //! write it, actions declare their write sets and access policy, and policies
-//! hold one permit rule per action and one reveal rule per role. The full v2
+//! hold one permit rule per action, one `norn.read` rule per object type of
+//! their namespace and one reveal rule per role. The full v2
 //! declaration, every `RuleIR` v3 payload with its structured core program
 //! (`program`), refusals, ledgers and quantity effects ride in the payload's
 //! [`EXTENSION_KEY`] extension slot, so nothing the v2 compiler derived is lost.
@@ -308,14 +309,6 @@ impl<'a> Module<'a> {
     }
 
     fn action(&self, action: &ActionDecl) -> Value {
-        let mut properties = Map::new();
-        let mut required = Vec::new();
-        for (name, ty) in &action.input_schema {
-            properties.insert(name.clone(), input_schema(ty));
-            if !matches!(ty, CoreType::Option { .. }) {
-                required.push(name.clone());
-            }
-        }
         let mut writes = BTreeSet::new();
         for binding in &action.contract.bindings {
             if binding.mode == BindingMode::Produce {
@@ -360,12 +353,7 @@ impl<'a> Module<'a> {
             "scopeRequired": SCOPE_REQUIRED,
             "idempotent": false,
             "ledgered": true,
-            "inputSchema": {
-                "type": "object",
-                "properties": properties,
-                "required": required,
-                "additionalProperties": false,
-            },
+            "inputSchema": call_schema(action),
             "outputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "access": {
                 "artifactId": format!("{}.policy", action.access),
@@ -515,6 +503,26 @@ impl<'a> Module<'a> {
                 "allOf": [{ "role": { "anyOf": roles } }],
             }));
         }
+        let readers: BTreeSet<&str> = access
+            .roles
+            .iter()
+            .chain(access.grants.keys())
+            .map(String::as_str)
+            .collect();
+        let namespace = namespace_of(policy_id);
+        for object in &self.objects {
+            let name = object.name.0.as_str();
+            if readers.is_empty() || namespace_of(name) != namespace {
+                continue;
+            }
+            rules.push(json!({
+                "ruleId": format!("read_{}", local_name(name)),
+                "actions": [norn_ir::access::READ_ACTION],
+                "resourceType": name,
+                "scope": { "dimensions": POLICY_DIMENSIONS },
+                "allOf": [{ "role": { "anyOf": readers } }],
+            }));
+        }
         for (role, markings) in &access.reveal {
             rules.push(json!({
                 "ruleId": format!("reveal_{role}"),
@@ -643,6 +651,40 @@ fn property_value(id: &str, ty: &CoreType, ledgered: bool) -> Value {
         set(&mut out, "constraints", Value::Object(constraints));
     }
     out
+}
+
+/// The closed JSON Schema of one action call, `{ ids, input }`: the id of
+/// every bound object and the checked input, as the typed client sends it.
+fn call_schema(action: &ActionDecl) -> Value {
+    let ids: Map<String, Value> = action
+        .contract
+        .bindings
+        .iter()
+        .map(|binding| (binding.name.clone(), json!({ "type": "string" })))
+        .collect();
+    let id_names: Vec<&String> = ids.keys().collect();
+    let mut fields = Map::new();
+    let mut required = Vec::new();
+    for (name, ty) in &action.input_schema {
+        fields.insert(name.clone(), input_schema(ty));
+        if !matches!(ty, CoreType::Option { .. }) {
+            required.push(name.clone());
+        }
+    }
+    let call = if required.is_empty() {
+        vec!["ids"]
+    } else {
+        vec!["ids", "input"]
+    };
+    json!({
+        "type": "object",
+        "properties": {
+            "ids": { "type": "object", "properties": ids, "required": id_names, "additionalProperties": false },
+            "input": { "type": "object", "properties": fields, "required": required, "additionalProperties": false },
+        },
+        "required": call,
+        "additionalProperties": false,
+    })
 }
 
 /// The closed JSON Schema of one action input.

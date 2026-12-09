@@ -53,7 +53,21 @@
       "/diagnostics/2/code": "NORN-V2-CLAIM",
       "/diagnostics/3/code": "NORN-V2-LAMBDA",
       "/diagnostics/4/code": "NORN-V2-TYPE",
-      "/diagnostics/5": null
+      "/diagnostics/5/code": "NORN-V2-SCALE",
+      "/diagnostics/6/code": "NORN-V2-SETTING",
+      "/diagnostics/7": null
+    }
+  },
+  {
+    "file": "dx/numeric.ts",
+    "probes": {
+      "/definitions/4/payload/writes/0/rule/program/body/lets/2/op/value/value": "0.0150",
+      "/definitions/4/payload/writes/0/rule/program/body/lets/2/ty/scale": 4,
+      "/definitions/4/payload/writes/0/rule/program/body/lets/5/op/value/value": 1,
+      "/definitions/4/payload/writes/0/rule/program/body/lets/6/op/kind": "div",
+      "/definitions/4/payload/writes/0/rule/program/body/lets/6/op/scale": 2,
+      "/definitions/5/payload/program/body/lets/1/op/value/value": 10,
+      "/definitions/5/payload/program/body/lets/1/ty/hi": 100
     }
   }
 ]

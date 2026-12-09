@@ -1,0 +1,685 @@
+//! Enforcement of the `norn.v2/1.0.0` extension `@norn/authoring/v2`
+//! envelopes carry.
+//!
+//! Every write, refusal condition and refusal payload program of a v2
+//! action, and every v2 invariant, law and ledger law of an entity, is
+//! admitted once by `norn-core` ([`ProgramFacts`]); match coverage and
+//! `unique` disjointness come from the same admission (`norn-match`). Each
+//! action program is then summarized by the v2 information-flow analysis:
+//! a write flows into its property's declared markings, and a refusal's
+//! condition and payload flow to the caller, so both are public sinks. A
+//! `Norn.declassify` is approved only for a marking the action's access
+//! policy lets some role reveal, and only on an audited action (ledgered,
+//! bound to that policy, tenant-scoped).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_core::{CoreEnv, ErrorCode};
+use norn_ir::access::{AccessCondition, AccessRule, decode_policy_reveal_rules};
+use norn_ir::entity_v2::object::{ObjectTypeName, PropertyId};
+use norn_ir::v2::core::{Block, CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3};
+use norn_ir::v2::label::{LabelExpr, LabelSet};
+use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3};
+use norn_ir::v2::proof::DiagnosticWitness as FlowWitness;
+use norn_ir::{ArtifactEnvelope, DiagnosticSeverity, MarkingId};
+use serde_json::Value;
+
+use crate::ifc::v2::admission::{ActionFlows, AdmissionRefusal, ProgramFacts};
+use crate::ifc::v2::lattice::LabelCatalog;
+use crate::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
+use crate::{Diagnostic, DiagnosticCode, DiagnosticRemediation, RemediationHint, Span};
+
+/// The extension slot every v2 envelope carries its declaration in.
+pub const EXTENSION_KEY: &str = "norn.v2/1.0.0";
+
+/// Diagnostic codes of the v2 extension checks.
+pub mod codes {
+    /// A v2 program fails core admission.
+    pub const CORE_ADMIT: &str = "v2.core.admit";
+    /// A `Norn.match` may find no arm.
+    pub const MATCH_NON_EXHAUSTIVE: &str = "v2.match.non_exhaustive";
+    /// Two arms of a `unique` `Norn.match` both match some value.
+    pub const MATCH_OVERLAP: &str = "v2.match.overlap";
+    /// A marked value flows to a sink its markings do not allow.
+    pub const IFC_FLOW: &str = "v2.ifc.flow";
+}
+
+/// Markings a policy lets some role reveal, each with the roles that may.
+type Grants = BTreeMap<String, BTreeSet<String>>;
+
+/// The fuel a v2 program may spend.
+const BUDGET: u64 = 1_000_000;
+/// The JSON pointer of the extension slot in a payload.
+const EXT: &str = "/extensions/norn.v2~11.0.0";
+/// The JSON pointer of the extension slot in an envelope.
+const SLOT: &str = "/payload/extensions/norn.v2~11.0.0";
+
+/// One v2 law and whether core admission admitted it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V2Law {
+    /// The envelope declaring the law.
+    pub artifact_id: String,
+    /// The law's rule id.
+    pub law_id: String,
+    /// Why core admission refused the law, or `None` when it was admitted.
+    pub refusal: Option<String>,
+}
+
+/// Every v2 invariant, law and ledger law of `artifacts`, in order, with its
+/// core admission outcome.
+#[must_use]
+pub fn v2_laws(artifacts: &[ArtifactEnvelope]) -> Vec<V2Law> {
+    let mut out = Vec::new();
+    for (artifact, payload) in extensions(artifacts) {
+        for (_, rule) in laws(at(&payload, EXT)) {
+            let law_id = at(&rule, "/ruleId").as_str().unwrap_or_default().to_owned();
+            let refusal = match decode(&rule) {
+                Ok(payload) => ProgramFacts::admit_rule(&payload, &env(&payload.slice))
+                    .err()
+                    .map(|refusal| refusal.to_string()),
+                Err(error) => Some(error),
+            };
+            out.push(V2Law {
+                artifact_id: artifact.artifact_id.clone(),
+                law_id,
+                refusal,
+            });
+        }
+    }
+    out
+}
+
+/// Admit every v2 program of `artifacts` and check each action program's
+/// information flow against the markings `base` and `artifacts` declare.
+#[must_use]
+pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
+    let candidates = extensions(artifacts);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let pool: Vec<&ArtifactEnvelope> = base.iter().chain(artifacts).collect();
+    let world = World::new(&pool);
+    let mut out = Vec::new();
+    for (artifact, payload) in &candidates {
+        let ext = at(payload, EXT);
+        let mut site = Site {
+            artifact: &artifact.artifact_id,
+            out: &mut out,
+        };
+        if let Some(action) = ext.get("action") {
+            world.action(&mut site, payload, action);
+        }
+        for (pointer, rule) in laws(ext) {
+            let Some((payload, facts)) = site.admit(&pointer, &rule, &env_of(&rule)) else {
+                continue;
+            };
+            site.matches(&pointer, &payload.rule_id, &facts);
+        }
+    }
+    out
+}
+
+/// The marking catalog, v2 object declarations and policies of a pool.
+struct World {
+    catalog: LabelCatalog,
+    /// Every declared marking: the fail-closed label of a path no schema resolves.
+    every: LabelSet,
+    objects: BTreeMap<String, Value>,
+    /// The markings each access policy lets some role reveal, with those roles.
+    policies: BTreeMap<String, Grants>,
+}
+
+/// Where findings of one envelope go.
+struct Site<'a> {
+    artifact: &'a str,
+    out: &'a mut Vec<Diagnostic>,
+}
+
+/// One action program and where its value flows.
+struct Program<'a> {
+    pointer: String,
+    rule: &'a Value,
+    sink: Sink,
+}
+
+enum Sink {
+    Write {
+        object_type: String,
+        property: String,
+    },
+    Refusal {
+        code: String,
+        member: String,
+    },
+}
+
+impl World {
+    fn new(pool: &[&ArtifactEnvelope]) -> Self {
+        let markings = crate::markings::marking_catalog(pool.iter().copied());
+        let mut objects = BTreeMap::new();
+        let mut policies = BTreeMap::new();
+        for artifact in pool {
+            let payload = payload_json(artifact);
+            if let Some(object) = payload.pointer(EXT).and_then(|ext| ext.get("object"))
+                && let Some(name) = at(object, "/name").as_str()
+            {
+                objects.insert(name.to_owned(), object.clone());
+            }
+            if let Some(id) = at(&payload, "/policyId").as_str()
+                && let Ok(rules) = decode_policy_reveal_rules(artifact)
+            {
+                policies.insert(id.to_owned(), grants(&rules));
+            }
+        }
+        let catalog = LabelCatalog::new(markings.values());
+        let every = catalog.label(markings.keys()).unwrap_or_default();
+        Self {
+            catalog,
+            every,
+            objects,
+            policies,
+        }
+    }
+
+    fn action(&self, site: &mut Site<'_>, payload: &Value, action: &Value) {
+        let action_id = at(action, "/contract/actionId")
+            .as_str()
+            .unwrap_or_default();
+        let access = at(action, "/access").as_str();
+        let scope: Vec<String> = strings(at(payload, "/scopeRequired"));
+        let ledgered = at(payload, "/ledgered").as_bool() == Some(true);
+        let none = Grants::new();
+        let grants = access.and_then(|id| self.policies.get(id)).unwrap_or(&none);
+        let aliases = aliases(action);
+        let core_env = CoreEnv {
+            aliases: aliases
+                .keys()
+                .map(|alias| (alias.clone(), ReadSource::Snapshot))
+                .collect(),
+            budget: BUDGET,
+        };
+        for program in programs(action) {
+            let Some((rule, facts)) = site.admit(&program.pointer, program.rule, &core_env) else {
+                continue;
+            };
+            site.matches(&program.pointer, &rule.rule_id, &facts);
+            let core = facts.admitted().program();
+            let schema = self.schema(core, &aliases);
+            let approved = approved(core, grants);
+            let guard = DeclassifyGuard {
+                ledger_category: ledgered.then_some(action_id),
+                access_policy: access,
+                scope_required: &scope,
+                rules: &approved,
+            };
+            let result = core.body.result;
+            let (object_type, property, sink) = match &program.sink {
+                Sink::Write {
+                    object_type,
+                    property,
+                } => match self.sink(object_type, property) {
+                    Ok(label) => (object_type.clone(), property.clone(), label),
+                    Err(marking) => {
+                        site.push(
+                            codes::IFC_FLOW,
+                            &program.pointer,
+                            format!(
+                                "{} writes {object_type}.{property}, whose marking {marking:?} the catalog does not declare",
+                                rule.rule_id
+                            ),
+                        );
+                        continue;
+                    }
+                },
+                Sink::Refusal { code, member } => {
+                    (code.clone(), member.clone(), LabelSet::default())
+                }
+            };
+            let target = WriteTarget {
+                object_type: ObjectTypeName(object_type.clone()),
+                property: PropertyId(property.clone()),
+                value: result,
+                sink,
+            };
+            let refusal = matches!(&program.sink, Sink::Refusal { member, .. } if member == "when");
+            let preconditions = if refusal { vec![result] } else { Vec::new() };
+            let flows = ActionFlows {
+                preconditions: &preconditions,
+                identity: &[],
+                writes: std::slice::from_ref(&target),
+                governing: &[],
+                declassify: guard,
+                schema: &schema,
+            };
+            for finding in facts.summarize(&self.catalog, &flows).findings {
+                let FlowWitness::IfcFlowPath { source, .. } = finding else {
+                    continue;
+                };
+                let sink = match &program.sink {
+                    Sink::Write { .. } => format!("property {object_type}.{property}"),
+                    Sink::Refusal { .. } => format!("refusal {object_type} ({property})"),
+                };
+                site.push(
+                    codes::IFC_FLOW,
+                    &program.pointer,
+                    format!(
+                        "{}: {} flows into {sink} without an approved, audited Norn.declassify",
+                        rule.rule_id,
+                        describe(&source)
+                    ),
+                );
+            }
+        }
+    }
+
+    /// The declared label of `object_type.property`: its own and its row's markings.
+    fn sink(&self, object_type: &str, property: &str) -> Result<LabelSet, MarkingId> {
+        let object = self.objects.get(object_type).unwrap_or(&Value::Null);
+        let mut ids: Vec<MarkingId> = strings(at(object, "/markings"))
+            .into_iter()
+            .map(MarkingId)
+            .collect();
+        ids.extend(
+            strings(at(member(at(object, "/properties"), property), "/markings"))
+                .into_iter()
+                .map(MarkingId),
+        );
+        self.catalog.label(&ids).map_err(|unknown| unknown.0)
+    }
+
+    /// The declared label of every path `core` reads, through its links.
+    fn schema(
+        &self,
+        core: &CoreProgram,
+        aliases: &BTreeMap<String, String>,
+    ) -> BTreeMap<ReadPath, LabelSet> {
+        let mut paths = BTreeSet::new();
+        each_op(core, &mut |op| {
+            if let Op::Read { path } | Op::Exists { path } = op {
+                paths.insert(path.clone());
+            }
+        });
+        let mut out = BTreeMap::new();
+        for path in paths {
+            let mut object_type = aliases.get(&path.alias).cloned();
+            for hop in &path.hops {
+                object_type = object_type.and_then(|name| {
+                    at(
+                        member(at(self.objects.get(&name)?, "/links"), hop.as_str()),
+                        "/target",
+                    )
+                    .as_str()
+                    .map(str::to_owned)
+                });
+            }
+            let label = object_type
+                .and_then(|name| self.sink(&name, path.property.as_str()).ok())
+                .unwrap_or_else(|| self.every.clone());
+            out.insert(path, label);
+        }
+        out
+    }
+}
+
+impl Site<'_> {
+    fn push(&mut self, code: &'static str, pointer: &str, message: String) {
+        let severity = crate::codes::lookup(code)
+            .map_or(DiagnosticSeverity::Error, |entry| entry.severity.clone());
+        self.out.push(Diagnostic {
+            code: DiagnosticCode::new(code),
+            severity,
+            message,
+            span: Some(Span::pointer(pointer.to_owned())),
+            artifact_id: Some(self.artifact.to_owned()),
+            remediation: RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
+            witness: None,
+        });
+    }
+
+    /// Decode and admit one rule, reporting why it fails.
+    fn admit(
+        &mut self,
+        pointer: &str,
+        rule: &Value,
+        env: &CoreEnv,
+    ) -> Option<(RulePayloadV3, ProgramFacts)> {
+        let payload = match decode(rule) {
+            Ok(payload) => payload,
+            Err(error) => {
+                self.push(codes::CORE_ADMIT, pointer, error);
+                return None;
+            }
+        };
+        match ProgramFacts::admit_rule(&payload, env) {
+            Ok(facts) => Some((payload, facts)),
+            Err(refusal) => {
+                let code = match &refusal {
+                    AdmissionRefusal::Core(error) if error.code == ErrorCode::Overlap => {
+                        codes::MATCH_OVERLAP
+                    }
+                    AdmissionRefusal::Core(_)
+                    | AdmissionRefusal::Lowering(_)
+                    | AdmissionRefusal::NoProgram => codes::CORE_ADMIT,
+                };
+                self.push(code, pointer, format!("{}: {refusal}", payload.rule_id));
+                None
+            }
+        }
+    }
+
+    /// Report every match of `facts` that may find no arm or, under `unique`, two.
+    fn matches(&mut self, pointer: &str, rule_id: &str, facts: &ProgramFacts) {
+        let core = facts.admitted().program();
+        for (table, report) in facts.admitted().match_reports() {
+            let policy = core.tables.get(*table).map(|spec| spec.hit_policy);
+            if policy == Some(HitPolicyV3::Unique) && !report.overlaps.is_empty() {
+                self.push(
+                    codes::MATCH_OVERLAP,
+                    pointer,
+                    format!(
+                        "{rule_id}: arms {:?} of a unique Norn.match both match some value",
+                        report.overlaps
+                    ),
+                );
+            }
+            if policy == Some(HitPolicyV3::Collect) {
+                continue;
+            }
+            let uncovered = match &report.exhaustiveness {
+                Exhaustiveness::Exhaustive => continue,
+                Exhaustiveness::Missing { rows } => format!("{} uncovered row(s)", rows.len()),
+                Exhaustiveness::TooLarge { bound } => {
+                    format!("a scrutinee space over {bound} values")
+                }
+            };
+            self.push(
+                codes::MATCH_NON_EXHAUSTIVE,
+                pointer,
+                format!("{rule_id}: a Norn.match may find no arm ({uncovered}); add a final P.any() arm or cover every value"),
+            );
+        }
+    }
+}
+
+/// The object type of every binding and slice alias of `action`.
+fn aliases(action: &Value) -> BTreeMap<String, String> {
+    let entries = array(at(action, "/contract/bindings"))
+        .iter()
+        .chain(array(at(action, "/slice")));
+    entries
+        .filter_map(|entry| {
+            let name = at(entry, "/name").as_str()?;
+            Some((
+                name.to_owned(),
+                at(entry, "/objectType").as_str()?.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// The `"<marking>/<purpose>"` declassifications of `core` whose marking a
+/// role may reveal, each approved to release into the empty label.
+fn approved(core: &CoreProgram, grants: &Grants) -> BTreeMap<String, LabelSet> {
+    declassifications(core)
+        .into_iter()
+        .filter(|rule| {
+            rule.split_once('/')
+                .is_some_and(|(marking, _)| granted(grants, marking))
+        })
+        .map(|rule| (rule, LabelSet::default()))
+        .collect()
+}
+
+/// The markings `rules` let some role reveal, each with the roles that may.
+fn grants(rules: &[AccessRule]) -> Grants {
+    let mut out = Grants::new();
+    for rule in rules {
+        let mut revealers = BTreeSet::new();
+        let mut markings = Vec::new();
+        for condition in &rule.all_of {
+            match condition {
+                AccessCondition::Role(role) => revealers.extend(role.any_of.iter().cloned()),
+                AccessCondition::Marking(marking) => {
+                    markings.extend(marking.any_of.iter().map(|id| id.as_str().to_owned()));
+                }
+                AccessCondition::Rel(_)
+                | AccessCondition::Context(_)
+                | AccessCondition::Resource(_)
+                | AccessCondition::Entitlement(_) => {}
+            }
+        }
+        for marking in markings {
+            out.entry(marking)
+                .or_default()
+                .extend(revealers.iter().cloned());
+        }
+    }
+    out
+}
+
+/// Whether `grants` reveal `marking`: a grant of a marking covers itself and
+/// its dotted descendants.
+fn granted(grants: &Grants, marking: &str) -> bool {
+    marking
+        .match_indices('.')
+        .filter_map(|(dot, _)| marking.get(..dot))
+        .chain([marking])
+        .any(|prefix| grants.contains_key(prefix))
+}
+
+/// Every write, refusal condition and refusal payload program of `action`.
+fn programs(action: &Value) -> Vec<Program<'_>> {
+    let base = format!("{SLOT}/action");
+    let mut out = Vec::new();
+    for (index, write) in array(at(action, "/writes")).iter().enumerate() {
+        out.push(Program {
+            pointer: format!("{base}/writes/{index}/rule"),
+            rule: at(write, "/rule"),
+            sink: Sink::Write {
+                object_type: at(write, "/objectType")
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                property: at(write, "/property")
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
+        });
+    }
+    for (index, guard) in array(at(action, "/preconditions")).iter().enumerate() {
+        let code = at(guard, "/refusal")
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        out.push(Program {
+            pointer: format!("{base}/preconditions/{index}/rule"),
+            rule: at(guard, "/rule"),
+            sink: Sink::Refusal {
+                code: code.clone(),
+                member: "when".to_owned(),
+            },
+        });
+        for (field, rule) in at(guard, "/payload").as_object().into_iter().flatten() {
+            out.push(Program {
+                pointer: format!("{base}/preconditions/{index}/payload/{field}"),
+                rule,
+                sink: Sink::Refusal {
+                    code: code.clone(),
+                    member: field.clone(),
+                },
+            });
+        }
+    }
+    out
+}
+
+/// Every v2 invariant, law and ledger law of one extension, with its pointer.
+fn laws(ext: &Value) -> Vec<(String, Value)> {
+    let mut out = Vec::new();
+    for (index, rule) in array(at(ext, "/object/invariants")).iter().enumerate() {
+        out.push((format!("{SLOT}/object/invariants/{index}"), rule.clone()));
+    }
+    for (index, rule) in array(at(ext, "/laws")).iter().enumerate() {
+        out.push((format!("{SLOT}/laws/{index}"), rule.clone()));
+    }
+    for (index, ledger) in array(at(ext, "/ledgers")).iter().enumerate() {
+        if at(ledger, "/law").is_object() {
+            out.push((
+                format!("{SLOT}/ledgers/{index}/law"),
+                at(ledger, "/law").clone(),
+            ));
+        }
+    }
+    out
+}
+
+fn decode(rule: &Value) -> Result<RulePayloadV3, String> {
+    serde_json::from_value(rule.clone())
+        .map_err(|error| format!("v2 rule does not decode: {error}"))
+}
+
+fn env_of(rule: &Value) -> CoreEnv {
+    decode(rule).map_or_else(|_| env(&[]), |payload| env(&payload.slice))
+}
+
+fn env(slice: &[norn_ir::SliceDeclaration]) -> CoreEnv {
+    CoreEnv {
+        aliases: slice
+            .iter()
+            .map(|entry| (entry.name.clone(), ReadSource::Snapshot))
+            .collect(),
+        budget: BUDGET,
+    }
+}
+
+/// Every envelope of `artifacts` carrying the extension, with its payload JSON.
+fn extensions(artifacts: &[ArtifactEnvelope]) -> Vec<(&ArtifactEnvelope, Value)> {
+    artifacts
+        .iter()
+        .map(|artifact| (artifact, payload_json(artifact)))
+        .filter(|(_, payload)| payload.pointer(EXT).is_some())
+        .collect()
+}
+
+fn payload_json(artifact: &ArtifactEnvelope) -> Value {
+    serde_json::to_value(artifact.payload.to_json_value()).map_or(Value::Null, exact)
+}
+
+/// `value` with every integral number an integer again: envelope payloads
+/// hold binary64 numbers, and v2 types and ids decode only from integers.
+fn exact(value: Value) -> Value {
+    match value {
+        Value::Number(number) => number
+            .to_string()
+            .strip_suffix(".0")
+            .and_then(|text| text.parse::<i64>().ok())
+            .map_or(Value::Number(number), Value::from),
+        Value::Array(items) => Value::Array(items.into_iter().map(exact).collect()),
+        Value::Object(members) => Value::Object(
+            members
+                .into_iter()
+                .map(|(name, member)| (name, exact(member)))
+                .collect(),
+        ),
+        other @ (Value::Null | Value::Bool(_) | Value::String(_)) => other,
+    }
+}
+
+/// The JSON `null` a missing member reads as.
+static NULL: Value = Value::Null;
+
+/// `value` at JSON `pointer`, or `null`.
+fn at<'v>(value: &'v Value, pointer: &str) -> &'v Value {
+    value.pointer(pointer).unwrap_or(&NULL)
+}
+
+/// The member `name` of `value`, or `null`.
+fn member<'v>(value: &'v Value, name: &str) -> &'v Value {
+    value.get(name).unwrap_or(&NULL)
+}
+
+fn array(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[][..], Vec::as_slice)
+}
+
+fn strings(value: &Value) -> Vec<String> {
+    array(value)
+        .iter()
+        .filter_map(|item| item.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Visit every operation of `core`: its body, branches, fold steps and match arms.
+fn each_op<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Op)) {
+    each_block_op(&core.body, visit);
+    for table in core.tables.iter() {
+        for arm in table.arms.iter() {
+            each_block_op(&arm.body, visit);
+            if let Some(guard) = &arm.guard {
+                each_block_op(guard, visit);
+            }
+        }
+    }
+}
+
+fn each_block_op<'a>(block: &'a Block, visit: &mut impl FnMut(&'a Op)) {
+    for binding in &block.lets {
+        visit(&binding.op);
+        match &binding.op {
+            Op::If {
+                then, otherwise, ..
+            } => {
+                each_block_op(then, visit);
+                each_block_op(otherwise, visit);
+            }
+            Op::Fold { step, .. } => each_block_op(step, visit),
+            Op::Const { .. }
+            | Op::Param { .. }
+            | Op::Read { .. }
+            | Op::Exists { .. }
+            | Op::Un { .. }
+            | Op::Bin { .. }
+            | Op::Div { .. }
+            | Op::DateAddMonths { .. }
+            | Op::Match { .. }
+            | Op::Unwrap { .. }
+            | Op::Field { .. }
+            | Op::Declassify { .. } => {}
+        }
+    }
+}
+
+fn declassifications(core: &CoreProgram) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    each_op(core, &mut |op| {
+        if let Op::Declassify { rule, .. } = op {
+            out.insert(rule.clone());
+        }
+    });
+    out
+}
+
+/// The read paths a label names, as `alias.link.property`.
+fn describe(expr: &LabelExpr) -> String {
+    fn paths(expr: &LabelExpr, out: &mut BTreeSet<String>) {
+        match expr {
+            LabelExpr::Static { .. } => {}
+            LabelExpr::RowMarkings { path } | LabelExpr::LinkMarkings { path } => {
+                let mut segments = vec![path.alias.clone()];
+                segments.extend(path.hops.iter().map(|hop| hop.as_str().to_owned()));
+                segments.push(path.property.as_str().to_owned());
+                out.insert(segments.join("."));
+            }
+            LabelExpr::Join { parts } => parts.iter().for_each(|part| paths(part, out)),
+        }
+    }
+    let mut out = BTreeSet::new();
+    paths(expr, &mut out);
+    if out.is_empty() {
+        "a marked value".to_owned()
+    } else {
+        let names: Vec<String> = out.into_iter().collect();
+        format!("marked {}", names.join(", "))
+    }
+}

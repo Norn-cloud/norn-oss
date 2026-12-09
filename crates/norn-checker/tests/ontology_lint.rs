@@ -339,27 +339,17 @@ fn deep_hierarchy_resolves_base_ancestors_and_reports_only_candidates() {
     let branch = fixture.artifacts.pop().expect("leaf");
     fixture.base = std::mem::take(&mut fixture.artifacts);
     fixture.artifacts.push(branch);
-    let findings: Vec<_> = lint_loaded_fixture(fixture, &LintThresholds::default())
+    let leaves: Vec<_> = lint_loaded_fixture(fixture, &LintThresholds::default())
         .into_iter()
         .filter(|finding| finding.code == "ontology.lint.deep_hierarchy")
+        .map(|finding| finding.artifact_id)
         .collect();
-    assert_eq!(findings.len(), 1);
-    assert_eq!(
-        findings
-            .first()
-            .expect("leaf finding")
-            .artifact_id
-            .as_deref(),
-        Some("core.Branch.entity")
-    );
+    assert_eq!(leaves, [Some("core.Branch.entity".to_owned())]);
 }
 
 fn assert_no_finding(fixture: Fixture, code: &str) {
-    assert!(
-        lint_loaded_fixture(fixture, &LintThresholds::default())
-            .iter()
-            .all(|d| d.code != code)
-    );
+    let findings = lint_loaded_fixture(fixture, &LintThresholds::default());
+    assert!(findings.iter().all(|d| d.code != code));
 }
 
 #[test]
@@ -392,9 +382,8 @@ fn weak_relationship_accepts_extension_links() {
         "payload".into(),
         serde_json::from_str(r#"{"entityVersion":"2.0","objectTypeExtension":{"namespace":"acme","target":"sales.Order","links":[{"id":"acme__customer","target":"crm.Customer","cardinality":{"to":"one","from":"many"}}]}}"#).expect("payload"),
     );
-    fixture
-        .artifacts
-        .push(serde_json::from_value(ext).expect("extension"));
+    let extension = serde_json::from_value(ext).expect("extension");
+    fixture.artifacts.push(extension);
     assert_no_finding(fixture, "ontology.lint.weak_relationship");
 }
 

@@ -5665,6 +5665,38 @@
       "no_fix": null
     },
     {
+      "code": "v2.core.admit",
+      "tier": "T3",
+      "severity": "error",
+      "message": "{rule}: core admission refused the v2 program: {reason}",
+      "fix": "Fix the v2 lambda so it type-checks within its declared ranges, or recompile the module with the current @norn/authoring/v2 compiler.",
+      "no_fix": null
+    },
+    {
+      "code": "v2.ifc.flow",
+      "tier": "T3",
+      "severity": "error",
+      "message": "{rule}: {source} flows into {sink} without an approved, audited Norn.declassify",
+      "fix": "Wrap the released value in Norn.declassify(value, marking, purpose) and let a role reveal that marking in the action's Norn.access policy, or mark the receiving property with the same marking.",
+      "no_fix": null
+    },
+    {
+      "code": "v2.match.non_exhaustive",
+      "tier": "T3",
+      "severity": "error",
+      "message": "{rule}: a Norn.match may find no arm ({uncovered}); add a final P.any() arm or cover every value",
+      "fix": "Add a final { when: [P.any()], value } arm, or patterns that cover every value of each scrutinee.",
+      "no_fix": null
+    },
+    {
+      "code": "v2.match.overlap",
+      "tier": "T3",
+      "severity": "error",
+      "message": "{rule}: arms {arms} of a unique Norn.match both match some value",
+      "fix": "Make the arms of a unique Norn.match disjoint, or declare { hitPolicy: \"first\" } when the first matching arm should win.",
+      "no_fix": null
+    },
+    {
       "code": "verification.analysis.advisory",
       "tier": "T3",
       "severity": "warning",

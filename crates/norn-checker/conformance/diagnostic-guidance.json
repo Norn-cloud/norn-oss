@@ -2832,6 +2832,22 @@
     "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
   },
   {
+    "code": "v2.core.admit",
+    "fix": "Fix the v2 lambda so it type-checks within its declared ranges, or recompile the module with the current @norn/authoring/v2 compiler."
+  },
+  {
+    "code": "v2.ifc.flow",
+    "fix": "Wrap the released value in Norn.declassify(value, marking, purpose) and let a role reveal that marking in the action's Norn.access policy, or mark the receiving property with the same marking."
+  },
+  {
+    "code": "v2.match.non_exhaustive",
+    "fix": "Add a final { when: [P.any()], value } arm, or patterns that cover every value of each scrutinee."
+  },
+  {
+    "code": "v2.match.overlap",
+    "fix": "Make the arms of a unique Norn.match disjoint, or declare { hitPolicy: \"first\" } when the first matching arm should win."
+  },
+  {
     "code": "verification.analysis.advisory",
     "fix": "Inspect the named artifact and the evidence for the finding."
   },

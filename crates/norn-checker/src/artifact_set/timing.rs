@@ -58,6 +58,8 @@ pub enum CheckPhase {
     ConceptCycles,
     /// Check classification declarations.
     Concepts,
+    /// Admit `norn.v2/1.0.0` programs and check their information flow.
+    V2Programs,
     /// Merge findings in admission order and deduplicate them.
     Deduplicate,
 }

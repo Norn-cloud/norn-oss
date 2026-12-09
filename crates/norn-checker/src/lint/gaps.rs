@@ -11,7 +11,9 @@
 //! - [`codes::UNWIRED_LIFECYCLE_TRANSITION`] (`NORN-GAP-003`): when a
 //!   candidate artifact set includes behavioral artifacts (`action` or `rule`),
 //!   a declared manual lifecycle transition is not fired by any candidate
-//!   action or rule.
+//!   action or rule. A `norn.v2/1.0.0` action fires every transition into the
+//!   state it writes to the lifecycle property (any transition of it when the
+//!   written value is not a constant state).
 
 use std::collections::BTreeSet;
 
@@ -228,6 +230,7 @@ fn collect_wired_transitions(set: &LintSet<'_>) -> WiredTransitions {
                 if let Some(root) = decode_action(artifact) {
                     record_action_transitions(set, &root, &mut wired);
                 }
+                record_v2_transitions(set, artifact, &mut wired);
             }
             ArtifactPayload::Rule(_) => {
                 wired.has_behavior = true;
@@ -295,6 +298,66 @@ fn record_action_transitions(set: &LintSet<'_>, root: &ActionRoot, wired: &mut W
         transition.as_str(),
         wired,
     );
+}
+
+/// Record the transitions a `norn.v2/1.0.0` action fires by writing a lifecycle property.
+fn record_v2_transitions(
+    set: &LintSet<'_>,
+    artifact: &ArtifactEnvelope,
+    wired: &mut WiredTransitions,
+) {
+    let Ok(payload) = serde_json::to_value(artifact.payload.to_json_value()) else {
+        return;
+    };
+    let writes = payload
+        .pointer("/extensions/norn.v2~11.0.0/action/writes")
+        .and_then(serde_json::Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    for write in writes {
+        let field = |name: &str| write.get(name).and_then(serde_json::Value::as_str);
+        let (Some(object_type), Some(property)) = (field("objectType"), field("property")) else {
+            continue;
+        };
+        let state = write.pointer("/rule/program").and_then(written_state);
+        let Some(owned) = set.object_type(&ObjectTypeName(object_type.to_owned())) else {
+            continue;
+        };
+        for lifecycle in owned
+            .def
+            .lifecycles
+            .iter()
+            .filter(|lc| lc.property.as_str() == property)
+        {
+            for transition in &lifecycle.transitions {
+                if state.is_none_or(|state| transition.to == state) {
+                    record_fired_transition(
+                        set,
+                        object_type,
+                        property,
+                        transition.id.as_str(),
+                        wired,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The enum state a core program returns as a constant, if it does.
+fn written_state(program: &serde_json::Value) -> Option<&str> {
+    fn text<'v>(value: &'v serde_json::Value, pointer: &str) -> Option<&'v str> {
+        value.pointer(pointer)?.as_str()
+    }
+    let result = program.pointer("/body/result")?.as_u64()?;
+    let bound = program
+        .pointer("/body/lets")?
+        .as_array()?
+        .iter()
+        .find(|binding| binding.get("id").and_then(serde_json::Value::as_u64) == Some(result))?;
+    if text(bound, "/op/kind")? != "const" || text(bound, "/op/value/kind")? != "enum" {
+        return None;
+    }
+    text(bound, "/op/value/value")
 }
 
 fn record_fired_transition(

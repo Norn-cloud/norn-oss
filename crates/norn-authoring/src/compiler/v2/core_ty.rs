@@ -127,6 +127,21 @@ pub(super) fn join(lhs: &CoreType, rhs: &CoreType) -> Option<CoreType> {
     }
 }
 
+/// The `(value, declared)` scales when a decimal or quantity would be stored at
+/// another scale than it was computed at; integers rescale exactly.
+pub(super) fn rescaled(value: &CoreType, declared: &CoreType) -> Option<(u8, u8)> {
+    let unwrap = |ty: &CoreType| match ty {
+        CoreType::Option { inner } => inner.as_ref().clone(),
+        other => other.clone(),
+    };
+    let (value, declared) = (unwrap(value), unwrap(declared));
+    if matches!(value, CoreType::Int(_)) || matches!(declared, CoreType::Int(_)) {
+        return None;
+    }
+    let ((from, _), (to, _)) = (numeric(&value)?, numeric(&declared)?);
+    (from != to).then_some((from, to))
+}
+
 /// Whether a value of type `value` may be stored as `declared`: enum values
 /// must be declared ones and kinds must agree. Numeric ranges, rescaling and
 /// reads of types declared outside the module are the core checker's to decide.

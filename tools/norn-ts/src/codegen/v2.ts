@@ -1,6 +1,7 @@
 /**
- * Typed client codegen: renders a signed `generated/norn.ts` with one row type, branded id codec and
- * row decoder per object type, and one typed caller per action, from the compiled v2 module (or the
+ * Typed client codegen: renders a signed `generated/norn.ts` with one row type (marked properties say
+ * so in their JSDoc), branded id codec and row decoder per object type, and one typed caller and
+ * refusal union per action, from the compiled v2 module (or the
  * client schema derived from it). Regenerate instead of editing; the header carries the sha256 the
  * `no-generated-edits` lint rule checks.
  *
@@ -11,15 +12,17 @@ import { readFileSync, writeFileSync } from "node:fs"
 import { basename } from "node:path"
 import type { FieldSchema } from "../client/index.ts"
 
-/** The fields of one object type: properties, its lifecycle `status`, and links. */
+/** The fields of one object type (properties, its lifecycle `status`, links) and each marked property's markings. */
 export interface ClientObject {
   readonly fields: Readonly<Record<string, FieldSchema>>
+  readonly markings: Readonly<Record<string, ReadonlyArray<string>>>
 }
 
-/** One action: the object type of each consumed, pinned or produced binding, and its input schema. */
+/** One action: the object type of each bound object, its input schema, and the payload of every refusal it may raise. */
 export interface ClientAction {
   readonly ids: Readonly<Record<string, string>>
   readonly input: Readonly<Record<string, FieldSchema>>
+  readonly refusals: Readonly<Record<string, Readonly<Record<string, FieldSchema>>>>
 }
 
 /** Everything a typed client needs, keyed by qualified object type and action id. */
@@ -37,6 +40,13 @@ const text = (value: unknown, what: string): string => {
   return value
 }
 const entries = (value: unknown): ReadonlyArray<[string, unknown]> => Object.entries(record(value))
+const strings = (value: unknown, what: string): ReadonlyArray<string> => (Array.isArray(value) ? value.map((item) => text(item, what)) : [])
+const markingsOf = (properties: unknown): Record<string, ReadonlyArray<string>> =>
+  Object.fromEntries(
+    entries(properties)
+      .map(([name, property]): [string, ReadonlyArray<string>] => [name, strings(record(property)["markings"], "a marking")])
+      .filter(([, marks]) => marks.length > 0),
+  )
 
 /** The client field of one serialized `CoreType` (or client field), without store-only details (rounding, units). */
 export function fieldOf(type: unknown): FieldSchema {
@@ -78,6 +88,8 @@ export function fieldOf(type: unknown): FieldSchema {
   }
 }
 
+const fields = (value: unknown): Readonly<Record<string, FieldSchema>> => Object.fromEntries(entries(value).map(([name, field]) => [name, fieldOf(field)]))
+
 const linkField = (link: unknown): FieldSchema => {
   const spec = record(link)
   const target = text(spec["target"], "a link target")
@@ -90,21 +102,27 @@ const linkField = (link: unknown): FieldSchema => {
 export function clientSchemaFromOutput(output: unknown): ClientSchema {
   const objects: Record<string, ClientObject> = {}
   const actions: Record<string, ClientAction> = {}
+  const declared = new Map<string, Readonly<Record<string, FieldSchema>>>()
   const definitions = record(output)["definitions"]
-  for (const definition of Array.isArray(definitions) ? definitions : []) {
-    const { kind, payload } = record(definition)
+  const all = Array.isArray(definitions) ? definitions.map(record) : []
+  for (const { kind, payload } of all) {
+    const body = record(payload)
+    if (kind === "refusal") declared.set(text(body["code"], "a refusal code"), fields(body["payload"]))
+  }
+  for (const { kind, payload } of all) {
     const body = record(payload)
     if (kind === "object") {
-      const fields: Record<string, FieldSchema> = {}
-      for (const [name, property] of entries(body["properties"])) fields[name] = fieldOf(record(property)["type"])
-      for (const [name, link] of entries(body["links"])) fields[name] = linkField(link)
-      objects[text(body["name"], "an object name")] = { fields }
+      const fieldMap: Record<string, FieldSchema> = {}
+      for (const [name, property] of entries(body["properties"])) fieldMap[name] = fieldOf(record(property)["type"])
+      for (const [name, link] of entries(body["links"])) fieldMap[name] = linkField(link)
+      objects[text(body["name"], "an object name")] = { fields: fieldMap, markings: markingsOf(body["properties"]) }
     } else if (kind === "action") {
       const contract = record(body["contract"])
       const bindings = contract["bindings"]
       const ids = Object.fromEntries((Array.isArray(bindings) ? bindings : []).map((binding) => [text(record(binding)["name"], "a binding"), text(record(binding)["objectType"], "a binding type")]))
-      const input = Object.fromEntries(entries(body["inputSchema"]).map(([name, type]) => [name, fieldOf(type)]))
-      actions[text(contract["actionId"], "an action id")] = { ids, input }
+      const input = fields(body["inputSchema"])
+      const refusals = Object.fromEntries(strings(body["refusals"], "a refusal code").map((code) => [code, declared.get(code) ?? {}]))
+      actions[text(contract["actionId"], "an action id")] = { ids, input, refusals }
     }
   }
   return { objects, actions }
@@ -159,9 +177,19 @@ function typeOf(field: FieldSchema, uses: Set<string>): string {
   }
 }
 
-const shape = (fields: Readonly<Record<string, FieldSchema>>, uses: Set<string>, indent: string): string =>
+const shape = (
+  fields: Readonly<Record<string, FieldSchema>>,
+  uses: Set<string>,
+  indent: string,
+  markings: Readonly<Record<string, ReadonlyArray<string>>> = {},
+): string =>
   sorted(fields)
-    .map(([name, field]) => `${indent}readonly ${key(name)}: ${typeOf(field, uses)}`)
+    .map(([name, field]) => {
+      const member = `${indent}readonly ${key(name)}: ${typeOf(field, uses)}`
+      const marks = markings[name] ?? []
+      if (marks.length === 0) return member
+      return `${indent}/** Marked ${marks.map((mark) => `\`${mark}\``).join(", ")}: masked unless the caller may reveal it. */\n${member}`
+    })
     .join("\n")
 
 const literal = (value: unknown): string => JSON.stringify(value)
@@ -171,7 +199,7 @@ function renderObject(type: string, object: ClientObject, uses: Set<string>): st
   return [
     `/** A decoded \`${type}\` row. */`,
     `export interface ${name}Row {`,
-    shape(object.fields, uses, "  "),
+    shape(object.fields, uses, "  ", object.markings),
     "}",
     "",
     `/** \`${type}\`: its branded id codec and row decoder. */`,
@@ -180,6 +208,17 @@ function renderObject(type: string, object: ClientObject, uses: Set<string>): st
     `  decoder: objectDecoder<${name}Row, ${literal(type)}>(${literal(type)}, ${literal(object.fields)}),`,
     "} as const",
   ].join("\n")
+}
+
+/** The union of every refusal `id` may raise, each with its typed payload. */
+function renderRefusals(id: string, action: ClientAction, uses: Set<string>): string {
+  const doc = `/** Every refusal \`${id}\` may raise, with its typed payload. */\nexport type ${pascal(localName(id))}Refusal =`
+  const arms = sorted(action.refusals).map(([code, payload]) =>
+    Object.keys(payload).length === 0
+      ? `  | { readonly code: ${literal(code)} }`
+      : `  | { readonly code: ${literal(code)}; readonly payload: ${typeOf({ kind: "record", members: payload }, uses)} }`,
+  )
+  return arms.length === 0 ? `${doc} never` : [doc, ...arms].join("\n")
 }
 
 function renderAction(id: string, action: ClientAction, uses: Set<string>): string {
@@ -195,6 +234,8 @@ function renderAction(id: string, action: ClientAction, uses: Set<string>): stri
     shape(action.input, uses, "    "),
     "  }",
     "}",
+    "",
+    renderRefusals(id, action, uses),
     "",
     `/** The typed caller of \`${id}\`. */`,
     `export const ${camel(localName(id))} = actionCaller<${name}Call, unknown, ${literal(id)}>(${literal(id)}, ${literal(action.ids)}, ${literal(action.input)})`,
@@ -218,8 +259,10 @@ function checkExports(schema: ClientSchema): void {
   const exports = new Set<string>()
   const names = [
     ...sorted(schema.objects).flatMap(([type]) => [`${pascal(localName(checked(type)))}Row`, pascal(localName(type))]),
-    ...sorted(schema.actions).flatMap(([id]) => [`${pascal(localName(checked(id)))}Call`, camel(localName(id))]),
+    ...sorted(schema.actions).flatMap(([id]) => [`${pascal(localName(checked(id)))}Call`, `${pascal(localName(id))}Refusal`, camel(localName(id))]),
   ]
+  for (const object of Object.values(schema.objects)) for (const marks of Object.values(object.markings)) marks.forEach(checked)
+  for (const action of Object.values(schema.actions)) Object.keys(action.refusals).forEach(checked)
   for (const name of names) {
     if (reserved.has(name)) throw new Error(`client schema: export ${JSON.stringify(name)} is a reserved name`)
     if (exports.has(name)) throw new Error(`client schema: export ${JSON.stringify(name)} is declared twice`)
@@ -247,18 +290,28 @@ export function renderClient(schema: ClientSchema, from: string): string {
   return `// @generated by norn-ts codegen v2 from ${from}; regenerate, do not edit. sha256:${digest}\n${body}`
 }
 
-const fields = (value: unknown): Readonly<Record<string, FieldSchema>> => Object.fromEntries(entries(value).map(([name, field]) => [name, fieldOf(field)]))
-
 /** Reads a compiled module, or a checked-in client schema, into a normalized client schema. */
 export function readClientSchema(json: unknown): ClientSchema {
   const value = record(json)
   if (Array.isArray(value["definitions"])) return clientSchemaFromOutput(value)
   return {
-    objects: Object.fromEntries(entries(value["objects"]).map(([type, object]) => [type, { fields: fields(record(object)["fields"]) }])),
+    objects: Object.fromEntries(
+      entries(value["objects"]).map(([type, object]) => [
+        type,
+        {
+          fields: fields(record(object)["fields"]),
+          markings: Object.fromEntries(entries(record(object)["markings"]).map(([name, marks]) => [name, strings(marks, "a marking")])),
+        },
+      ]),
+    ),
     actions: Object.fromEntries(
       entries(value["actions"]).map(([id, action]) => [
         id,
-        { ids: Object.fromEntries(entries(record(action)["ids"]).map(([name, type]) => [name, text(type, "a binding type")])), input: fields(record(action)["input"]) },
+        {
+          ids: Object.fromEntries(entries(record(action)["ids"]).map(([name, type]) => [name, text(type, "a binding type")])),
+          input: fields(record(action)["input"]),
+          refusals: Object.fromEntries(entries(record(action)["refusals"]).map(([code, payload]) => [code, fields(payload)])),
+        },
       ]),
     ),
   }

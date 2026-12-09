@@ -2120,6 +2120,18 @@
     "source_schema.validation.unknown_field": {
       "message": "dataset {$dataset} has no field {$field}"
     },
+    "v2.core.admit": {
+      "message": "{$rule}: core admission refused the v2 program: {$reason}"
+    },
+    "v2.ifc.flow": {
+      "message": "{$rule}: {$source} flows into {$sink} without an approved, audited Norn.declassify"
+    },
+    "v2.match.non_exhaustive": {
+      "message": "{$rule}: a Norn.match may find no arm ({$uncovered}); add a final P.any() arm or cover every value"
+    },
+    "v2.match.overlap": {
+      "message": "{$rule}: arms {$arms} of a unique Norn.match both match some value"
+    },
     "widget.authority.action_outside_binding": {
       "message": "a page reaches a Norn action outside its action binding: {$detail}"
     },

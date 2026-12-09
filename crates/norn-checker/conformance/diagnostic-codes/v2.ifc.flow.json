@@ -1,0 +1,7 @@
+{
+  "code": "v2.ifc.flow",
+  "message": "{rule}: {source} flows into {sink} without an approved, audited Norn.declassify",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}
