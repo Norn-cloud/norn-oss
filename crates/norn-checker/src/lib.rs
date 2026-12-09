@@ -112,6 +112,7 @@ pub mod property_types;
 pub mod quantity_ledger;
 pub mod receipt;
 pub mod red_team;
+mod residual_slicer;
 pub mod ripple;
 pub mod rule_bindings;
 pub(crate) mod sealing;
@@ -211,6 +212,10 @@ pub use receipt::{
     check_artifact_set_with_receipt, check_artifact_set_with_verified_receipt,
     check_artifact_set_with_verified_receipt_by, recover_legacy_admission_receipt,
     verify_admission_receipt,
+};
+pub use residual_slicer::{
+    LawCertificate, LawSite, ResidualCheck, ResidualPlan, ResidualReason, SliceRefusal,
+    residual_runtime_checks, slice_residual_plan,
 };
 
 pub use ripple::{

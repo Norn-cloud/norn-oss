@@ -1,0 +1,26 @@
+[package]
+name = "norn-mc"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bounded explicit-state temporal and workflow model checker with partial-order reduction over Norn action contracts (ring 1)"
+autotests = false
+
+[lib]
+path = "src/lib.rs"
+
+[[test]]
+name = "suites"
+path = "tests/suites.rs"
+
+[dependencies]
+norn-core = { path = "../norn-core" }
+norn-ir = { path = "../norn-ir" }
+serde = { version = "1.0.228", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1.0.150"
+
+[lints]
+workspace = true

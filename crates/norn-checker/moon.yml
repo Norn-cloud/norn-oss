@@ -2,6 +2,7 @@
 tags: [rust-crate]
 dependsOn:
   - norn-canonical
+  - norn-cert
   - norn-core
   - norn-datalog
   - norn-expr

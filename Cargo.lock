@@ -4606,6 +4606,7 @@ dependencies = [
  "ascent",
  "jsonschema",
  "norn-canonical",
+ "norn-cert",
  "norn-core",
  "norn-datalog",
  "norn-expr",
@@ -4778,6 +4779,16 @@ dependencies = [
  "norn-decisions",
  "norn-ir",
  "norn-testkit",
+]
+
+[[package]]
+name = "norn-mc"
+version = "0.1.0"
+dependencies = [
+ "norn-core",
+ "norn-ir",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

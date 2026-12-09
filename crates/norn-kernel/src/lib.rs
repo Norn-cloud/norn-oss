@@ -63,6 +63,7 @@ pub mod cell_commitment;
 pub mod cell_host;
 mod cell_host_proofs;
 mod cell_host_stage;
+mod cert_admission;
 mod commit;
 mod commit_check;
 mod commit_order;
@@ -198,6 +199,7 @@ pub use cell_host::{
     PredicateObject, PredicateQuery, PredicateReadExpectation, PredicateReadMember, Provenance,
     QuantityFenceMode, SerializationLane, WrittenLinkVersion, WrittenVersion, check_commit,
 };
+pub use cert_admission::{CertAdmission, admit_certified_laws};
 pub use creator_stamp::{CreatorStampProof, check_commit_stamped};
 pub use decider::{
     Decider, Decision, DecisionOf, EnvelopeKind, Step, StepError, StepOf, StepResult, fold, replay,
