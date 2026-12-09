@@ -295,9 +295,9 @@ fn blind_write_escaping_declared_output_refuses_ifc_before_out_of_range_oracle()
     esc_payload["extensions"][ext]["action"]["preconditions"] = json!([]);
     esc_payload["extensions"][ext]["action"]["refusals"] = json!([]);
     let esc_write = esc_payload["extensions"][ext]["action"]["writes"][0].clone();
-    esc_payload["extensions"][ext]["action"]["writes"] = json!([esc_write.clone()]);
+    esc_payload["extensions"][ext]["action"]["writes"] = json!([esc_write]);
     let mut safe_payload = esc_payload.clone();
-    let read0 = esc_write["rule"]["program"]["body"]["lets"][0].clone();
+    let read0 = &esc_write["rule"]["program"]["body"]["lets"][0];
     safe_payload["extensions"][ext]["action"]["writes"][0]["rule"]["program"]["body"] = json!({"lets": [read0], "result": 0});
     documents[1]["payload"] = safe_payload.clone();
     documents.insert(0, markings);
