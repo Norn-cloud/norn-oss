@@ -1,0 +1,156 @@
+{
+  "name": "v2 sealed links and link-derived bindings",
+  "org": "org_demo",
+  "env": "dev",
+  "pack": {
+    "source": "sealed.ts"
+  },
+  "steps": [
+    {
+      "op": "seed",
+      "type": "sealed.Crate",
+      "id": "k1",
+      "values": {
+        "weight": 700
+      }
+    },
+    {
+      "op": "seed",
+      "type": "sealed.Crate",
+      "id": "k2",
+      "values": {
+        "weight": 300
+      }
+    },
+    {
+      "op": "seed",
+      "type": "sealed.Tag",
+      "id": "t0",
+      "values": {
+        "weight": 1
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "sealed.tag",
+      "idempotencyKey": "l1",
+      "actor": {
+        "userId": "a1",
+        "roles": [
+          "clerk",
+          "auditor"
+        ]
+      },
+      "input": {
+        "ids": {
+          "crate": "k1",
+          "tag": "n1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "commit.classified_link_mutation"
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "sealed.Tag",
+      "id": "n1",
+      "actor": {
+        "userId": "a1",
+        "roles": [
+          "clerk",
+          "auditor"
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "object.not_found"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "sealed.weigh",
+      "idempotencyKey": "w0",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "tag": "t0"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "ifc.v2.uncleared"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "sealed.weigh",
+      "idempotencyKey": "g0",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "tag": "t0",
+          "crate": "k2"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "ifc.v2.uncleared"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "sealed.weigh",
+      "idempotencyKey": "a0",
+      "actor": {
+        "userId": "a1",
+        "roles": [
+          "clerk",
+          "auditor"
+        ]
+      },
+      "input": {
+        "ids": {
+          "tag": "t0"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "sealed.weigh",
+      "idempotencyKey": "b0",
+      "actor": {
+        "userId": "a1",
+        "roles": [
+          "clerk",
+          "auditor"
+        ]
+      },
+      "input": {
+        "ids": {
+          "tag": "t0",
+          "crate": "k2"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "authz.denied"
+      }
+    }
+  ]
+}

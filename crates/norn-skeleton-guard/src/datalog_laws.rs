@@ -6,6 +6,9 @@
 //! 2. Auto-extracted Rust state-machine enums (`sm_state`, `sm_initial`,
 //!    `sm_terminal`, `sm_edge`) from production `crates/*/src/**/*.rs` files
 //!
+//! 3. Production wiring facts from `datalog_wiring` (extension slots,
+//!    trait hooks and overrides, cross-crate references)
+//!
 //! into `datafox::InMemoryStorage`, then compiles and evaluates every
 //! `[[datalog_law]]` declared in `LAWS.toml`.
 
@@ -14,14 +17,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use datafox::{InMemoryStorage, Value, evaluate, parse_program};
+use datafox::{InMemoryStorage, Value, parse_program};
 use serde::Deserialize;
 use syn::visit::{self, Visit};
 use syn::{Expr, Item, Pat, Type};
 use walkdir::WalkDir;
 
 use crate::laws::{MANIFEST, Manifest};
-use crate::production_ast::{node_is_production, production};
+use crate::production_ast::{ModuleGraph, node_is_production, production};
 use crate::workspace_policy::read;
 use crate::{Violation, violation};
 
@@ -681,6 +684,9 @@ fn leak_rule_name(rule: &str) -> &'static str {
         "datalog-outbox-write-boundary" => "datalog-outbox-write-boundary",
         "datalog-ambient-env" => "datalog-ambient-env",
         "datalog-unused-dep" => "datalog-unused-dep",
+        "datalog-orphan-extension-slot" => "datalog-orphan-extension-slot",
+        "datalog-dead-trait-hook" => "datalog-dead-trait-hook",
+        "datalog-unreachable-engine-crate" => "datalog-unreachable-engine-crate",
         _ => "datalog-law-violation",
     }
 }
@@ -690,20 +696,28 @@ fn leak_rule_name(rule: &str) -> &'static str {
 /// # Errors
 ///
 /// Returns an error if `LAWS.toml`, a manifest, or a Datalog program fails to parse/evaluate.
-pub(crate) fn check(root: &Path) -> Result<Vec<Violation>, String> {
+pub(crate) fn check(root: &Path, graph: &ModuleGraph<'_>) -> Result<Vec<Violation>, String> {
     let manifest: Manifest =
         toml::from_str(&read(&root.join(MANIFEST))?).map_err(|err| format!("{MANIFEST}: {err}"))?;
 
     let mut storage = InMemoryStorage::new();
     let normal_deps = load_crate_facts(root, &mut storage)?;
     load_source_facts(root, &normal_deps, &mut storage)?;
+    crate::datalog_wiring::load(graph, &mut storage);
+    evaluate(&manifest, &storage)
+}
 
+/// Evaluate every `[[datalog_law]]` of `manifest` over `storage`.
+pub(crate) fn evaluate(
+    manifest: &Manifest,
+    storage: &InMemoryStorage,
+) -> Result<Vec<Violation>, String> {
     let mut violations = Vec::new();
     for law in &manifest.datalog_law {
         let program = parse_program(&law.program)
             .map_err(|err| format!("{MANIFEST}: datalog_law `{}` parse error: {err}", law.id))?;
         let wanted = [law.predicate.as_str()];
-        let derived = evaluate(&program, &storage, Some(&wanted))
+        let derived = datafox::evaluate(&program, storage, Some(&wanted))
             .map_err(|err| format!("{MANIFEST}: datalog_law `{}` eval error: {err}", law.id))?;
         let rule = leak_rule_name(&law.rule);
         for tuple in derived.tuples(&law.predicate) {

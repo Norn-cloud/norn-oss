@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::render;
+use common::{render, rules_of};
 
 use std::path::Path;
 
@@ -16,10 +16,6 @@ use norn_skeleton_guard::lint_pin::{check_lint_pin, current_pin};
 use norn_skeleton_guard::ratchet::{
     INNER_ALLOW, check_ratchets, count_source, ratchet_counts, ratchets_json,
 };
-
-fn rules_of(violations: &[Violation]) -> Vec<&'static str> {
-    violations.iter().map(|v| v.rule).collect()
-}
 
 const WORKSPACE: &str = "[workspace]\nmembers = []\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\nunreachable_pub = \"warn\"\n[workspace.lints.clippy]\npedantic = { level = \"warn\", priority = -1 }\nunwrap_used = \"deny\"\n";
 const GUARD: &str = "[package]\nname = \"guard\"\n[lints.rust]\nunsafe_code = \"forbid\"\nunreachable_pub = \"warn\"\n[lints.clippy]\npedantic = { level = \"warn\", priority = -1 }\nunwrap_used = \"deny\"\n";

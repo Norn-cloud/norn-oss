@@ -51,7 +51,7 @@ impl ActionRecords {
         }
     }
 
-    const fn recording_claim_deltas(self, claim_deltas: bool) -> Self {
+    const fn claiming(self, claim_deltas: bool) -> Self {
         if claim_deltas {
             Self::ClaimDeltas
         } else {
@@ -59,9 +59,6 @@ impl ActionRecords {
         }
     }
 }
-
-/// The payload extension a v2 action envelope carries its declaration in.
-pub const V2_EXTENSION: &str = "norn.v2/1.0.0";
 
 impl Serving {
     /// A cell that serves actions and has recorded no principal inputs.
@@ -87,8 +84,7 @@ impl Serving {
         )
     }
 
-    /// Whether receipt rows record the v2 claim delta digest, which a cell
-    /// that commits v2 actions needs.
+    /// Whether receipt rows already record a v2 call's `claimDeltaDigest`.
     #[must_use]
     pub const fn records_claim_deltas(self) -> bool {
         matches!(self.action_records, ActionRecords::ClaimDeltas)
@@ -113,7 +109,7 @@ impl Serving {
             action_records: call_record.map_or(ActionRecords::Absent, |record| {
                 let has = |id: &str| record.properties.iter().any(|p| p.id.as_str() == id);
                 ActionRecords::served(has(norn_cell::PRINCIPAL_INPUTS_PROPERTY))
-                    .recording_claim_deltas(has(norn_cell::CLAIM_DELTA_DIGEST_PROPERTY))
+                    .claiming(has(norn_cell::CLAIM_DELTA_DIGEST_PROPERTY))
             }),
             function_commands: model.object_types().any(|declared| {
                 declared.name.as_str() == norn_cell::function_receipt::FUNCTION_COMMAND_TYPE
@@ -164,7 +160,7 @@ pub fn prepare_action_model_keeping(
     let action_records = ActionRecords::served(
         declares_principal_inputs(artifacts) || kept.records_principal_inputs(),
     )
-    .recording_claim_deltas(declares_v2_actions(artifacts) || kept.records_claim_deltas());
+    .claiming(declares_v2_actions(artifacts) || kept.records_claim_deltas());
     let observed_tombstone = if declares_mappings(artifacts) {
         ObservedTombstone::Served
     } else {
@@ -189,7 +185,7 @@ pub fn prepare_action_model_installed(
     let function = accepts_function_receipts(artifacts);
     let tombstone = declares_mappings(artifacts);
     let v2 = declares_v2_actions(artifacts);
-    for (observed_tombstone, claim_deltas) in [
+    for (observed_tombstone, claims) in [
         (tombstone, v2),
         (!tombstone, v2),
         (tombstone, !v2),
@@ -206,8 +202,7 @@ pub fn prepare_action_model_installed(
             let candidate = prepare(
                 model,
                 Serving {
-                    action_records: ActionRecords::served(principal)
-                        .recording_claim_deltas(claim_deltas),
+                    action_records: ActionRecords::served(principal).claiming(claims),
                     function_commands: function,
                     observed_tombstone: if observed_tombstone {
                         ObservedTombstone::Served
@@ -251,6 +246,12 @@ pub fn accepts_function_receipts(artifacts: &[ArtifactEnvelope]) -> bool {
     })
 }
 
+fn declares_mappings(artifacts: &[ArtifactEnvelope]) -> bool {
+    artifacts
+        .iter()
+        .any(|artifact| artifact.kind() == ArtifactKind::Mapping)
+}
+
 fn declares_v2_actions(artifacts: &[ArtifactEnvelope]) -> bool {
     artifacts.iter().any(|artifact| {
         artifact.kind() == ArtifactKind::Action
@@ -258,18 +259,11 @@ fn declares_v2_actions(artifacts: &[ArtifactEnvelope]) -> bool {
                 .payload
                 .to_json_value()
                 .as_object()
-                .and_then(|payload| payload.get("extensions"))
+                .and_then(|payload| payload.get("extensions")?.as_object())
+                .and_then(|ext| ext.get(norn_kernel::action_commit::v2_exec::V2_EXTENSION))
                 .and_then(norn_ir::JsonValue::as_object)
-                .and_then(|extensions| extensions.get(V2_EXTENSION))
-                .and_then(norn_ir::JsonValue::as_object)
-                .is_some_and(|extension| extension.contains_key("action"))
+                .is_some_and(|ext| ext.contains_key("action"))
     })
-}
-
-fn declares_mappings(artifacts: &[ArtifactEnvelope]) -> bool {
-    artifacts
-        .iter()
-        .any(|artifact| artifact.kind() == ArtifactKind::Mapping)
 }
 
 fn declares_principal_inputs(artifacts: &[ArtifactEnvelope]) -> bool {
@@ -321,6 +315,8 @@ pub(crate) struct RetainedActions {
     pub(crate) guards: Vec<norn_kernel::TransitionGuard>,
     /// APPROVAL-REVISION-1: each action's definition digest, by action id.
     digests: BTreeMap<String, String>,
+    /// The definitions v2 actions commit under.
+    pub(crate) v2: norn_kernel::action_commit::v2_exec::V2Policy,
     /// Effective contracts also bind the serving model, including its laws.
     effective_digests: std::sync::Mutex<BTreeMap<String, BTreeMap<String, String>>>,
 }
@@ -435,6 +431,8 @@ impl RetainedActions {
             actions,
             rules,
             digests,
+            v2: norn_kernel::action_commit::v2_exec::V2Policy::from_artifacts(&artifacts)
+                .map_err(Refusal::host)?,
             effective_digests: std::sync::Mutex::default(),
         })
     }

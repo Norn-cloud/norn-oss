@@ -3689,6 +3689,7 @@ version = "0.1.0"
 dependencies = [
  "norn-authz",
  "norn-checker",
+ "norn-core",
  "norn-decisions",
  "norn-expr",
  "norn-ir",

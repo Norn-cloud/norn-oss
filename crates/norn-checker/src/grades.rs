@@ -316,6 +316,24 @@ pub fn grade_rules_with_solver(
         grading.grades.push(entry);
         grading.findings.extend(finding);
     }
+    grading
+        .grades
+        .extend(crate::v2_ext::v2_laws(artifacts).into_iter().map(|law| {
+            let reason = law.refusal.map_or_else(
+                || "v2 core law admitted by norn-core; not enforced at commit".to_owned(),
+                |refusal| format!("v2 core admission refused it: {refusal}"),
+            );
+            Graded {
+                kind: RuleKind::Law,
+                artifact_id: law.artifact_id,
+                member: law.law_id,
+                protected: false,
+                grade: Grade::Unknown,
+                agreement: "not-modelled",
+                reason,
+                evidence_digest: None,
+            }
+        }));
     if derive {
         if base.is_empty() {
             grading.checks = derived_checks(artifacts, registry);

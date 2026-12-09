@@ -1,0 +1,118 @@
+{
+  "name": "v2 stock pick",
+  "org": "org_demo",
+  "env": "dev",
+  "pack": {
+    "source": "../../../../../fixtures/authoring_v2/stock/stock.ts"
+  },
+  "steps": [
+    {
+      "op": "seed",
+      "type": "stock.Bin",
+      "id": "b1",
+      "values": {
+        "on_hand": 10,
+        "reserved": 2,
+        "blocked": false
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "stock.pick",
+      "idempotencyKey": "k1",
+      "actor": {
+        "userId": "p1",
+        "roles": [
+          "picker"
+        ]
+      },
+      "input": {
+        "ids": {
+          "bin": "b1"
+        },
+        "input": {
+          "qty": 3
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "stock.pick",
+      "idempotencyKey": "k1",
+      "actor": {
+        "userId": "p1",
+        "roles": [
+          "picker"
+        ]
+      },
+      "input": {
+        "ids": {
+          "bin": "b1"
+        },
+        "input": {
+          "qty": 3
+        }
+      },
+      "expect": {
+        "replayed": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "stock.Bin",
+      "id": "b1",
+      "actor": {
+        "userId": "o1",
+        "roles": [
+          "picker"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "on_hand": 7
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "stock.pick",
+      "idempotencyKey": "k2",
+      "actor": {
+        "userId": "p1",
+        "roles": [
+          "picker"
+        ]
+      },
+      "input": {
+        "ids": {
+          "bin": "b1"
+        },
+        "input": {
+          "qty": 9
+        }
+      },
+      "expect": {
+        "refusalCode": "stock.short_pick"
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "stock.Bin",
+      "id": "b1",
+      "actor": {
+        "userId": "o1",
+        "roles": [
+          "picker"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "on_hand": 7
+        }
+      }
+    }
+  ]
+}

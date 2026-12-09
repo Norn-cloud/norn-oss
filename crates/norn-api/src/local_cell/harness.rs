@@ -696,3 +696,46 @@ impl ScenarioCell {
         super::explore_trace::capture(|| run(self))
     }
 }
+
+impl ScenarioCell {
+    /// Commit one fixture object and its links straight to the cell: a v2
+    /// object type has no generic upsert action to seed it through.
+    ///
+    /// # Errors
+    /// The cell refuses the commit.
+    pub fn seed_object(
+        &self,
+        (object_type, id): (&str, &str),
+        values: norn_ir::RuntimeObject,
+        links: Vec<(String, String, String)>,
+    ) -> Result<(), Refusal> {
+        use norn_kernel::CellHost as _;
+        let key = norn_kernel::FactKey::new(object_type, id);
+        let _epoch = self.cell.definitions_epoch.read().map_err(Refusal::host)?;
+        let mut cell = self.cell.host.cell()?;
+        let expected = cell.load(&key).map_err(Refusal::host)?.version;
+        let mut commit = norn_kernel::CellCommit::empty();
+        commit.links = links
+            .into_iter()
+            .map(|(link, target_type, target)| norn_kernel::LinkWrite {
+                key: norn_kernel::LinkKey::new(
+                    key.clone(),
+                    link,
+                    norn_kernel::FactKey::new(target_type, target),
+                ),
+                expected: norn_kernel::FactVersion(0),
+                mutation: norn_kernel::LinkMutation::Add {
+                    values: norn_ir::RuntimeObject::new(),
+                },
+            })
+            .collect();
+        commit.writes.push(norn_kernel::FactWrite {
+            key,
+            expected,
+            mutation: norn_kernel::FactMutation::Put { values },
+        });
+        cell.commit(commit)
+            .map(drop)
+            .map_err(|error| Refusal::host(format!("{error:?}")))
+    }
+}

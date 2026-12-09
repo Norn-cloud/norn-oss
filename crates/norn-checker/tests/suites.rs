@@ -136,6 +136,8 @@ mod tool_effect;
 mod transform;
 #[path = "transform_sql.rs"]
 mod transform_sql;
+#[path = "v2_extension.rs"]
+mod v2_extension;
 #[path = "vendor_mapping_install.rs"]
 mod vendor_mapping_install;
 

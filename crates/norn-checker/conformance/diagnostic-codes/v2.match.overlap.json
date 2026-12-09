@@ -1,0 +1,7 @@
+{
+  "code": "v2.match.overlap",
+  "message": "{rule}: arms {arms} of a unique Norn.match both match some value",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

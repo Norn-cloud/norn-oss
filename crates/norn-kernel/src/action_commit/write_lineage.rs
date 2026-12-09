@@ -108,7 +108,8 @@ fn without_derives(action: &ActionRoot, keep: &BTreeSet<usize>) -> ActionRoot {
 
 /// Split `full` for a transition whose derives the checker proves total and
 /// free of the program counter. `None` keeps the ordinary whole-target
-/// lineage.
+/// lineage, as for a commit that mutates links: the host labels links from
+/// the program counter alone, and a link may name a derived field.
 pub(super) fn split<E, C, I>(
     catalog: &TypeCatalog<'_>,
     action: &ActionRoot,
@@ -120,6 +121,9 @@ pub(super) fn split<E, C, I>(
     else {
         return None;
     };
+    if !commit.links.is_empty() {
+        return None;
+    }
     let free = pc_free_derives(action, &KernelTypes(catalog));
     if free.is_empty() {
         return None;

@@ -43,6 +43,18 @@ pub(super) struct Env<'a> {
     pub(super) inputs: &'a BTreeMap<String, CoreType>,
     /// Object declarations by qualified type name.
     pub(super) objects: &'a BTreeMap<String, ObjectDecl>,
+    /// `Norn.setting` bindings declared above the lambda.
+    pub(super) settings: &'a BTreeMap<String, SettingConst>,
+}
+
+/// A `Norn.setting` a lambda reads as one exact constant.
+pub(super) struct SettingConst {
+    /// `namespace.key`.
+    pub(super) key: String,
+    /// The declared type of the setting.
+    pub(super) ty: CoreType,
+    /// The value as a core literal, or `None` for kinds no lambda computes with.
+    pub(super) value: Option<Literal>,
 }
 
 type Lowered = (ValueId, CoreType);
@@ -112,6 +124,22 @@ impl<'a> Core<'a> {
         {
             return self.local(unwrapped, init, next);
         }
+        let env = self.env;
+        if unwrapped.kind() == Kind::Identifier
+            && let Some(setting) = env.settings.get(unwrapped.text())
+        {
+            let value = setting.value.clone().ok_or_else(|| {
+                CompileError::new(
+                    "NORN-V2-SETTING",
+                    format!(
+                        "setting {} is not a value a lambda computes with",
+                        setting.key
+                    ),
+                    unwrapped,
+                )
+            })?;
+            return self.bind(setting.ty.clone(), constant(value), unwrapped);
+        }
         if unwrapped.kind() == Kind::PropertyAccessExpression {
             return self.path(unwrapped);
         }
@@ -151,6 +179,11 @@ impl<'a> Core<'a> {
             Some((Namespace::Expr, name, call)) => self.expr(name, call, next),
             Some((Namespace::Norn, "declassify", call)) => self.declassify(call, next),
             Some((Namespace::Norn, "match", call)) => self.matching(call, next),
+            Some((Namespace::Norn, "setting", call)) => Err(CompileError::new(
+                "NORN-V2-SETTING",
+                "declare the Norn.setting above this lambda and name its binding",
+                call,
+            )),
             Some((Namespace::Norn | Namespace::Type | Namespace::Pat, name, call)) => {
                 Err(CompileError::new(
                     "NORN-V2-LAMBDA",
@@ -354,6 +387,7 @@ impl<'a> Core<'a> {
                 self.conditional(*cond, *then, *otherwise, call, depth)
             }
             ("div", [num, den, spec]) => self.divide(*num, *den, *spec, call, depth),
+            ("round", [value, scale, mode]) => self.round(*value, *scale, *mode, call, depth),
             ("dateAddMonths", [date, months, mode]) => {
                 self.date_add_months(*date, *months, *mode, call, depth)
             }
@@ -571,6 +605,31 @@ impl<'a> Core<'a> {
             (None, _) | (_, None) => None,
         };
         let ty = ty.ok_or_else(|| ill_typed(at, "E.div"))?;
+        let op = Op::Div {
+            num,
+            den,
+            rounding,
+            scale,
+        };
+        self.bind(ty, op, at)
+    }
+
+    /// `E.round(value, scale, mode)`: `value / 1` at `scale`, rounded by `mode`.
+    fn round(
+        &mut self,
+        value: P<Node>,
+        scale: P<Node>,
+        mode: P<Node>,
+        at: P<Node>,
+        depth: usize,
+    ) -> Result<Lowered, CompileError> {
+        let rounding = rounding(self.scope, mode)?;
+        let scale: u8 = self.scope.unsigned(scale)?;
+        let (num, num_ty) = self.lower(value, depth)?;
+        let one = CoreType::Int(IntRange { lo: 1, hi: 1 });
+        let (den, _) = self.bind(one, constant(Literal::Int(1)), at)?;
+        let (_, unit) = core_ty::numeric(&num_ty).ok_or_else(|| ill_typed(at, "E.round"))?;
+        let ty = core_ty::wide(scale, unit).ok_or_else(|| ill_typed(at, "E.round"))?;
         let op = Op::Div {
             num,
             den,

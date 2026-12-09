@@ -369,18 +369,8 @@ mod tests {
     use std::{collections::BTreeMap, fmt::Error as E};
     use norn_checker::ifc::v2::lattice::LabelCatalog;
     use norn_ir::v2::{claims::{ClaimDelta, ClaimRef}, label::{IfcSummary, LabelExpr, LabelSet}};
-    use crate::cell_host::{CellCommit, CellHost, CommitError, CommitReceipt, DueTimer, FactKey, FactState, LinkKey, LinkState, Observed, Performed};
-    use super::super::{types::{ActionCallRecord, ClaimBinding}, v2_claims::claim_delta_digest, v2_lcwa::{LawAdmission, SliceCoverage, UnknownPolicy, UnknownReason}};
+    use super::super::{stub::Stub, types::{ActionCallRecord, ClaimBinding}, v2_claims::claim_delta_digest, v2_lcwa::{LawAdmission, SliceCoverage, UnknownPolicy, UnknownReason}};
     use super::{LawObservation as O, V2CommitPlan, V2Stop, WriteLaw, check_v2_commit};
-    struct Host(bool);
-    impl CellHost for Host {
-        type Event = (); type Command = (); type Input = (); type Error = E;
-        fn load(&self, _: &FactKey) -> Result<FactState, E> { Ok(FactState::default()) } fn supports_v2_commit(&self) -> bool { self.0 }
-        fn load_link(&self, _: &LinkKey) -> Result<LinkState, E> { Ok(LinkState::default()) } fn publish(&mut self, _: &CommitReceipt) -> Result<(), E> { Ok(()) }
-        fn commit(&mut self, _: CellCommit<(), (), ()>) -> Result<CommitReceipt, CommitError<E>> { Err(CommitError::ObservationAuthorization) }
-        fn perform(&mut self) -> Result<Option<Performed<()>>, E> { Ok(None) } fn observe(&mut self) -> Result<Option<Observed<()>>, E> { Ok(None) }
-        fn clock(&mut self) -> Result<Option<DueTimer<()>>, E> { Ok(None) }
-    }
     fn record(input: i64, delta: Option<&ClaimDelta>) -> ActionCallRecord {
         let mut r: ActionCallRecord = serde_json::from_value(serde_json::json!({"actionId": "t.pay", "object": {"objectType": "t.P", "key": "p1"}, "input": {"n": format!("v{input}")}, "actor": "a", "turn": "t1", "transition": "pay", "from": "", "to": ""})).expect("record");
         r.claim_binding = delta.map_or(ClaimBinding::Unclaimed, |d| ClaimBinding::Delta(claim_delta_digest(d).expect("digest"))); r
@@ -394,7 +384,7 @@ mod tests {
         let (empty, stale): (&[WriteLaw], _) = (&[], WriteLaw { id: "fresh".into(), observation: O::Exists { witness: false }, coverage: SliceCoverage::Declared { watermark_ms: 0, max_lag_ms: 5, filter_matches: true }, policy: UnknownPolicy::Refuse });
         let (bound, other, unbound) = (record(1, Some(&delta)), record(2, Some(&delta)), record(1, None));
         let (deny, allow) = (|_: &ActionCallRecord| -> Result<(), String> { Err("denied".to_owned()) }, |_: &ActionCallRecord| -> Result<(), String> { Ok(()) });
-        let run = |wired, recorded, record, laws: &[WriteLaw], authorize: &dyn Fn(&ActionCallRecord) -> Result<(), String>| check_v2_commit(&V2CommitPlan { host: &Host(wired), recorded, record, authorize, summary: &summary, catalog: &catalog, clearance: &clearance, sinks: &sinks, rows: &rows, links: &links, delta: &delta, claim_reads: &[], laws, now_ms: 100 });
+        let run = |wired, recorded, record, laws: &[WriteLaw], authorize: &dyn Fn(&ActionCallRecord) -> Result<(), String>| check_v2_commit(&V2CommitPlan { host: &Stub { v2: wired, marked: "" }, recorded, record, authorize, summary: &summary, catalog: &catalog, clearance: &clearance, sinks: &sinks, rows: &rows, links: &links, delta: &delta, claim_reads: &[], laws, now_ms: 100 });
         let cases = [
             (false, None, &bound, empty, true, V2Stop::Unwired), (true, None, &unbound, empty, true, V2Stop::DeltaDigestUnbound),
             (true, Some(&bound), &bound, empty, false, V2Stop::Replayed(Box::new(bound.clone()))), (true, Some(&other), &bound, empty, true, V2Stop::ReplayMismatch),
@@ -405,6 +395,6 @@ mod tests {
         let (live, uncleared) = (super::super::v2_live::V2Contract { delta: delta.clone(), ..super::super::v2_live::V2Contract::v1() }, IfcSummary { commit_pc: LabelExpr::Static { label: LabelSet { level: 1, ..LabelSet::default() } }, ..summary.clone() });
         let slot = crate::cell_host::FactState { version: crate::cell_host::FactVersion(1), values: Some(bound.to_values()) };
         assert!(matches!(super::super::replay::<E>(&slot, &super::super::v2_live::bind_record::<E>(unbound.clone(), Some(&live)).expect("bind"), "k"), Ok(Some(super::super::ActionOutcome::Replayed { .. }))));
-        for (wired, contract, ok) in [(true, None, true), (true, Some(live.clone()), true), (false, Some(live.clone()), false), (true, Some(super::super::v2_live::V2Contract { summary: uncleared, ..live }), false)] { assert_eq!((super::super::v2_live::clear_before_evaluation(&Host(wired), contract.as_ref()).is_ok(), super::super::v2_live::refuse_unwired::<E>(contract.as_ref()).is_ok()), (ok, contract.is_none())); }
+        for (wired, contract, ok) in [(true, None, true), (true, Some(live.clone()), true), (false, Some(live.clone()), false), (true, Some(super::super::v2_live::V2Contract { summary: uncleared, ..live }), false)] { assert_eq!((super::super::v2_live::clear_before_evaluation(&Stub { v2: wired, marked: "" }, contract.as_ref()).is_ok(), super::super::v2_live::refuse_unwired::<E>(contract.as_ref()).is_ok()), (ok, contract.is_none())); }
     }
 }

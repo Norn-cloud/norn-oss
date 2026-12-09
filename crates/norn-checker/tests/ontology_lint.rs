@@ -138,11 +138,8 @@ fn lint_loaded_fixture(fixture: Fixture, thresholds: &LintThresholds) -> Vec<Dia
         coverage: &coverage,
     };
     let first = lint_artifact_set_with(&input, thresholds);
-    assert_eq!(
-        first,
-        lint_artifact_set_with(&input, thresholds),
-        "lint output is not deterministic"
-    );
+    let again = lint_artifact_set_with(&input, thresholds);
+    assert_eq!(first, again, "lint output is not deterministic");
     first
 }
 
@@ -173,13 +170,9 @@ fn gap_001_requires_explicit_immutability_even_with_only_create_actions() {
         });
         fixture.artifacts.push(create.clone());
         let findings = lint_loaded_fixture(fixture, &LintThresholds::default());
-        assert_eq!(
-            findings
-                .iter()
-                .any(|f| f.code == "ontology.lint.unattached_state_enum"),
-            !immutable,
-            "{findings:?}"
-        );
+        let unattached = "ontology.lint.unattached_state_enum";
+        let attached = findings.iter().any(|f| f.code == unattached);
+        assert_eq!(attached, !immutable, "{findings:?}");
     }
 }
 
@@ -189,23 +182,15 @@ fn every_rule_has_a_positive_and_a_negative_fixture() {
     for rule in RULES {
         let registered = codes::lookup(rule.code)
             .unwrap_or_else(|| panic!("{} code {} is unregistered", rule.id, rule.code));
-
         for (polarity, expected) in [("positive", true), ("negative", false)] {
             let findings = lint_fixture(rule.id, polarity);
             let mut matching = findings.iter().filter(|d| d.code == rule.code).peekable();
-            assert_eq!(
-                matching.peek().is_some(),
-                expected,
-                "{} {polarity}: {findings:#?}",
-                rule.id
-            );
+            let found = matching.peek().is_some();
+            assert_eq!(found, expected, "{} {polarity}: {findings:#?}", rule.id);
             for finding in matching {
                 assert_eq!(finding.severity, registered.severity, "{}", rule.id);
-                assert!(
-                    finding.artifact_id.is_some(),
-                    "{} finding has no artifact",
-                    rule.id
-                );
+                let has = finding.artifact_id.is_some();
+                assert!(has, "{} finding has no artifact", rule.id);
             }
         }
     }
@@ -219,21 +204,15 @@ fn mapping_requiredness_uses_the_effective_model() {
         .map(|finding| finding.message)
         .collect();
     assert_eq!(required.len(), 1, "{required:#?}");
-    assert!(
-        required
-            .iter()
-            .all(|message| message.contains("acme__shelf_label")),
-        "{required:#?}"
-    );
-
+    let shelf = required.iter().all(|m| m.contains("acme__shelf_label"));
+    assert!(shelf, "{required:#?}");
     let negative = lint_fixture("NORN-MAP-002", "effective.negative");
-    assert!(
-        negative.iter().all(
-            |finding| finding.code != "ontology.lint.unmapped_required_member"
-                && finding.code != "ontology.lint.unknown_mapping_target"
-        ),
-        "{negative:#?}"
-    );
+    let codes = [
+        "ontology.lint.unmapped_required_member",
+        "ontology.lint.unknown_mapping_target",
+    ];
+    let clean = negative.iter().all(|f| !codes.contains(&f.code.as_str()));
+    assert!(clean, "{negative:#?}");
 }
 
 #[test]
@@ -339,27 +318,17 @@ fn deep_hierarchy_resolves_base_ancestors_and_reports_only_candidates() {
     let branch = fixture.artifacts.pop().expect("leaf");
     fixture.base = std::mem::take(&mut fixture.artifacts);
     fixture.artifacts.push(branch);
-    let findings: Vec<_> = lint_loaded_fixture(fixture, &LintThresholds::default())
+    let leaves: Vec<_> = lint_loaded_fixture(fixture, &LintThresholds::default())
         .into_iter()
         .filter(|finding| finding.code == "ontology.lint.deep_hierarchy")
+        .map(|finding| finding.artifact_id)
         .collect();
-    assert_eq!(findings.len(), 1);
-    assert_eq!(
-        findings
-            .first()
-            .expect("leaf finding")
-            .artifact_id
-            .as_deref(),
-        Some("core.Branch.entity")
-    );
+    assert_eq!(leaves, [Some("core.Branch.entity".to_owned())]);
 }
 
 fn assert_no_finding(fixture: Fixture, code: &str) {
-    assert!(
-        lint_loaded_fixture(fixture, &LintThresholds::default())
-            .iter()
-            .all(|d| d.code != code)
-    );
+    let findings = lint_loaded_fixture(fixture, &LintThresholds::default());
+    assert!(findings.iter().all(|d| d.code != code));
 }
 
 #[test]
@@ -392,9 +361,8 @@ fn weak_relationship_accepts_extension_links() {
         "payload".into(),
         serde_json::from_str(r#"{"entityVersion":"2.0","objectTypeExtension":{"namespace":"acme","target":"sales.Order","links":[{"id":"acme__customer","target":"crm.Customer","cardinality":{"to":"one","from":"many"}}]}}"#).expect("payload"),
     );
-    fixture
-        .artifacts
-        .push(serde_json::from_value(ext).expect("extension"));
+    let extension = serde_json::from_value(ext).expect("extension");
+    fixture.artifacts.push(extension);
     assert_no_finding(fixture, "ontology.lint.weak_relationship");
 }
 

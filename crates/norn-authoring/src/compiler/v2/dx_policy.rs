@@ -17,6 +17,7 @@ use serde_json::Value;
 use tsrs_ast::{Kind, Node};
 use tsrs_core::P;
 
+use super::anf::SettingConst;
 use super::dx::{
     Declared, Registry, local_id, marking_id, name_error, names, object_ref, rule_payload,
     value_type,
@@ -35,11 +36,18 @@ const ROW: &str = "row";
 /// Lowers one `Norn.setting(domain, spec)`.
 pub(super) fn setting_decl(
     scope: &Scope,
-    registry: &Registry,
+    registry: &mut Registry,
     domain: &DomainDecl,
+    binding: &str,
     spec: P<Node>,
 ) -> Result<Declared, CompileError> {
     let decl = setting(scope, registry, domain, spec)?;
+    let constant = SettingConst {
+        key: decl.key.clone(),
+        ty: decl.ty.clone(),
+        value: literal(&decl.ty, &decl.value),
+    };
+    registry.settings.insert(binding.to_owned(), constant);
     Ok(declared(
         DefinitionKind::Setting,
         decl.key.clone(),
@@ -125,6 +133,35 @@ fn setting(
         effective_to,
         version: domain.version.clone(),
     })
+}
+
+/// The core literal of a setting's wire value, padded to a decimal's scale.
+fn literal(ty: &CoreType, value: &Value) -> Option<Literal> {
+    let text = value.as_str().map(str::to_owned);
+    match ty {
+        CoreType::Bool => value.as_bool().map(Literal::Bool),
+        CoreType::Int(_) => text?.parse().ok().map(Literal::Int),
+        CoreType::Decimal(spec) => {
+            let mut text = text?;
+            let missing = usize::from(spec.scale).checked_sub(decimal_scale(&text))?;
+            if missing > 0 && decimal_scale(&text) == 0 {
+                text.push('.');
+            }
+            text.extend(std::iter::repeat_n('0', missing));
+            Some(Literal::Decimal(DecimalLiteral(text)))
+        }
+        CoreType::Enum { .. } => text.map(Literal::Enum),
+        CoreType::Text { .. } => text.map(Literal::Text),
+        CoreType::Date => text.map(Literal::Date),
+        CoreType::Currency
+        | CoreType::Instant
+        | CoreType::Duration
+        | CoreType::Quantity(_)
+        | CoreType::Option { .. }
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => None,
+    }
 }
 
 /// The wire value of a setting literal, checked against its declared type.

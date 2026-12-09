@@ -135,9 +135,11 @@ pub fn classify_law_honesty(artifacts: &[ArtifactEnvelope]) -> Vec<LawReceiptEnt
     classify_law_honesty_with_evidence(artifacts, &BTreeMap::new())
 }
 
-/// Classifies every `Law` artifact envelope in `artifacts` in deterministic
-/// order by `(artifact_id, law_id)`, attaching verified proof statuses and
-/// evidence digests from `proofs`.
+/// Classifies every `Law` artifact envelope and every `norn.v2/1.0.0` law,
+/// invariant and ledger law in `artifacts` in deterministic order by
+/// `(artifact_id, law_id)`, attaching verified proof statuses and evidence
+/// digests from `proofs`. A v2 law is structural once `norn-core` admits it
+/// and declared-only until a commit path enforces it.
 #[must_use]
 pub fn classify_law_honesty_with_evidence(
     artifacts: &[ArtifactEnvelope],
@@ -171,6 +173,27 @@ pub fn classify_law_honesty_with_evidence(
             }),
         }
     }
+    for law in crate::v2_ext::v2_laws(artifacts) {
+        entries.push(LawReceiptEntry {
+            artifact_id: law.artifact_id,
+            law_id: law.law_id,
+            enforcement: LawEnforcementStatus::DeclaredOnly,
+            proof: if law.refusal.is_some() {
+                LawProofStatus::Unknown
+            } else {
+                LawProofStatus::Structural
+            },
+            evidence_digest: None,
+            reason: Some(law.refusal.map_or_else(
+                || V2_DECLARED_ONLY.to_owned(),
+                |refusal| format!("v2 core admission refused it: {refusal}"),
+            )),
+        });
+    }
     entries.sort();
     entries
 }
+
+/// Why an admitted v2 law is declared-only.
+const V2_DECLARED_ONLY: &str =
+    "v2 core program admitted by norn-core; no commit path enforces v2 laws yet";

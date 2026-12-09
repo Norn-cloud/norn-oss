@@ -16,7 +16,7 @@ use norn_ir::{
 use tsrs_ast::{Kind, Node};
 use tsrs_core::P;
 
-use super::anf::{Core, Env, flatten};
+use super::anf::{Core, Env, SettingConst, flatten};
 use super::core_zen;
 use super::lambda::lambda;
 use super::model::{
@@ -63,6 +63,8 @@ pub(super) struct Registry {
     pub(super) refusals: BTreeMap<String, RefusalDecl>,
     /// Action ids by binding.
     pub(super) actions: BTreeMap<String, String>,
+    /// Setting constants by binding.
+    pub(super) settings: BTreeMap<String, SettingConst>,
 }
 
 /// One lowered declaration and the core programs it owns, by rule id.
@@ -137,7 +139,7 @@ pub(super) fn lower(
                 cores: vec![(id, core)],
             })
         }
-        Builder::Setting => super::dx_policy::setting_decl(scope, registry, &domain, spec),
+        Builder::Setting => super::dx_policy::setting_decl(scope, registry, &domain, binding, spec),
         Builder::Ledger => super::dx_policy::ledger_decl(scope, registry, &domain, spec),
         Builder::Access => super::dx_policy::access_decl(scope, registry, &domain, spec),
         Builder::Rule | Builder::Affine | Builder::Domain => Err(CompileError::new(
@@ -637,6 +639,7 @@ pub(super) fn row_rule(
         locals: &row.locals,
         inputs: &inputs,
         objects: &registry.objects,
+        settings: &registry.settings,
     };
     let (core, ty) = Core::program(scope, &env, row.result)?;
     if ty != CoreType::Bool {

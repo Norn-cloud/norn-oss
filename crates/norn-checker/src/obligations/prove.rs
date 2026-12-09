@@ -5,13 +5,13 @@
 //! - Induction frame decision (`induction::build` + `induction::frame::discharges` -> `FrameProved`)
 //! - Exhaustive finite-state lifecycle verification (`lifecycle::derived::check_lifecycles` -> `ExhaustiveFinite`)
 //! - Exact-rational ledger conservation (`conservation::ledger` -> `CheckedProof`)
-//! - Pure-Rust linear-integer agreement & value checks (`values::check_values` + [`LinearSolver`](crate::obligations::prove::LinearSolver))
+//! - Pure-Rust linear-integer agreement & value checks (`values::check_values` + [`LinearSolver`])
 //!
 //! Certificate-producing provers, every result admitted through `norn-cert`:
-//! [`smt2`](crate::obligations::prove::smt2) encodes law queries, [`congruence`](crate::obligations::prove::congruence)
-//! closes values under checked congruence, [`farkas`](crate::obligations::prove::farkas) produces
-//! linear refutations, [`inductive`](crate::obligations::prove::inductive) splits a law into
-//! `init`/`preserved`/`implies` obligations and [`oracle`](crate::obligations::prove::oracle)
+//! [`smt2`] encodes law queries, [`congruence`]
+//! closes values under checked congruence, [`farkas`] produces
+//! linear refutations, [`inductive`] splits a law into
+//! `init`/`preserved`/`implies` obligations and [`oracle`]
 //! admits external solver answers fail-closed.
 
 pub mod congruence;

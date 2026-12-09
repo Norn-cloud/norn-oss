@@ -1,8 +1,9 @@
 //! Typed client codegen: renders the signed `generated/norn.ts` module behind
 //! `@norn/authoring/client` (`createNornClient`) from compiled v2 envelopes.
 //! It is byte-for-byte the output of `tools/norn-ts/src/codegen/v2.ts`: one
-//! row type, branded id codec and row decoder per object type, and one typed
-//! caller per action, all read from each envelope's v2 extension slot.
+//! row type (marked properties say so in their `JSDoc`), branded id codec and
+//! row decoder per object type, and one typed caller and refusal union per
+//! action, all read from each envelope's v2 extension slot.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,6 +13,7 @@ use sha2::{Digest as _, Sha256};
 use super::envelope::EXTENSION_KEY;
 
 /// One decoded client field (`FieldSchema` in `@norn/authoring/client`).
+#[derive(Clone)]
 enum Field {
     Plain(String),
     Int(i64, i64),
@@ -25,6 +27,7 @@ enum Field {
     Link(String, String),
 }
 
+#[derive(Clone)]
 struct Bounds {
     scale: u64,
     lo: String,
@@ -33,9 +36,15 @@ struct Bounds {
 
 type Fields = BTreeMap<String, Field>;
 
+struct Object {
+    fields: Fields,
+    markings: BTreeMap<String, Vec<String>>,
+}
+
 struct Action {
     ids: Vec<(String, String)>,
     input: Fields,
+    refusals: BTreeMap<String, Fields>,
 }
 
 /// JavaScript reserved words and strict-mode restricted names, which no
@@ -61,7 +70,7 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
     if from.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
         return Err("client schema: the module name holds a line terminator".to_owned());
     }
-    let mut objects: BTreeMap<String, Fields> = BTreeMap::new();
+    let mut objects: BTreeMap<String, Object> = BTreeMap::new();
     let mut actions: BTreeMap<String, Action> = BTreeMap::new();
     for artifact in artifacts {
         let Some(extension) = artifact
@@ -74,13 +83,18 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
         if let Some(object) = extension.get("object") {
             let name = text(&object["name"], "an object name")?;
             let mut fields = Fields::new();
+            let mut markings = BTreeMap::new();
             for (id, property) in entries(&object["properties"]) {
                 fields.insert(id.clone(), field(&property["type"])?);
+                let marks = strings(&property["markings"], "a marking")?;
+                if !marks.is_empty() {
+                    markings.insert(id.clone(), marks);
+                }
             }
             for (id, link) in entries(&object["links"]) {
                 fields.insert(id.clone(), link_field(link)?);
             }
-            objects.insert(name, fields);
+            objects.insert(name, Object { fields, markings });
         } else if let Some(action) = extension.get("action") {
             let contract = &action["contract"];
             let bindings = contract["bindings"]
@@ -99,9 +113,27 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
             for (name, ty) in entries(&action["inputSchema"]) {
                 input.insert(name.clone(), field(ty)?);
             }
+            let mut refusals = BTreeMap::new();
+            for code in strings(&action["refusals"], "a refusal code")? {
+                refusals.insert(code, Fields::new());
+            }
+            let declared = extension["refusals"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice);
+            for refusal in declared {
+                let mut payload = Fields::new();
+                for (name, ty) in entries(&refusal["payload"]) {
+                    payload.insert(name.clone(), field(ty)?);
+                }
+                refusals.insert(text(&refusal["code"], "a refusal code")?, payload);
+            }
             actions.insert(
                 text(&contract["actionId"], "an action id")?,
-                Action { ids, input },
+                Action {
+                    ids,
+                    input,
+                    refusals,
+                },
             );
         }
     }
@@ -114,13 +146,27 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
         let local = local_name(checked(id)?);
         exports_once(
             &mut exports,
-            [format!("{}Call", pascal(local)), camel(local)],
+            [
+                format!("{}Call", pascal(local)),
+                format!("{}Refusal", pascal(local)),
+                camel(local),
+            ],
         )?;
+    }
+    for object in objects.values() {
+        for marking in object.markings.values().flatten() {
+            checked(marking)?;
+        }
+    }
+    for action in actions.values() {
+        for code in action.refusals.keys() {
+            checked(code)?;
+        }
     }
     let mut uses = BTreeSet::new();
     let mut sections = Vec::new();
-    for (name, fields) in &objects {
-        sections.push(render_object(name, fields, &mut uses));
+    for (name, object) in &objects {
+        sections.push(render_object(name, object, &mut uses));
     }
     for (id, action) in &actions {
         sections.push(render_action(id, action, &mut uses));
@@ -188,6 +234,15 @@ fn exports_once(
 
 fn entries(value: &Value) -> impl Iterator<Item = (&String, &Value)> {
     value.as_object().into_iter().flatten()
+}
+
+fn strings(value: &Value, what: &str) -> Result<Vec<String>, String> {
+    value
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|item| text(item, what))
+        .collect()
 }
 
 fn text(value: &Value, what: &str) -> Result<String, String> {
@@ -350,25 +405,74 @@ fn type_of(field: &Field, uses: &mut BTreeSet<&'static str>) -> String {
 }
 
 fn shape(fields: &Fields, uses: &mut BTreeSet<&'static str>, indent: &str) -> String {
+    marked_shape(fields, &BTreeMap::new(), uses, indent)
+}
+
+/// The members of `fields`, each marked one preceded by a `JSDoc` line naming its markings.
+fn marked_shape(
+    fields: &Fields,
+    markings: &BTreeMap<String, Vec<String>>,
+    uses: &mut BTreeSet<&'static str>,
+    indent: &str,
+) -> String {
     let lines: Vec<String> = fields
         .iter()
-        .map(|(name, field)| format!("{indent}readonly {}: {}", key(name), type_of(field, uses)))
+        .map(|(name, field)| {
+            let member = format!("{indent}readonly {}: {}", key(name), type_of(field, uses));
+            match markings.get(name) {
+                Some(marks) => {
+                    let marks: Vec<String> = marks.iter().map(|mark| format!("`{mark}`")).collect();
+                    format!(
+                        "{indent}/** Marked {}: masked unless the caller may reveal it. */\n{member}",
+                        marks.join(", ")
+                    )
+                }
+                None => member,
+            }
+        })
         .collect();
     lines.join("\n")
 }
 
-fn render_object(name: &str, fields: &Fields, uses: &mut BTreeSet<&'static str>) -> String {
+fn render_object(name: &str, object: &Object, uses: &mut BTreeSet<&'static str>) -> String {
     let local = pascal(local_name(name));
     let type_name = quote(name);
     let row = format!(
         "/** A decoded `{name}` row. */\nexport interface {local}Row {{\n{}\n}}\n\n",
-        shape(fields, uses, "  ")
+        marked_shape(&object.fields, &object.markings, uses, "  ")
     );
     let codec = format!(
         "/** `{name}`: its branded id codec and row decoder. */\nexport const {local} = {{\n  id: objectIdOf({type_name}),\n  decoder: objectDecoder<{local}Row, {type_name}>({type_name}, {}),\n}} as const",
-        fields_literal(fields)
+        fields_literal(&object.fields)
     );
     row + &codec
+}
+
+/// The union of every refusal `id` may raise, each with its typed payload.
+fn render_refusals(id: &str, action: &Action, uses: &mut BTreeSet<&'static str>) -> String {
+    let local = pascal(local_name(id));
+    let doc = format!(
+        "/** Every refusal `{id}` may raise, with its typed payload. */\nexport type {local}Refusal ="
+    );
+    if action.refusals.is_empty() {
+        return format!("{doc} never");
+    }
+    let arms: Vec<String> = action
+        .refusals
+        .iter()
+        .map(|(code, payload)| {
+            if payload.is_empty() {
+                format!("  | {{ readonly code: {} }}", quote(code))
+            } else {
+                let members = type_of(&Field::Record(payload.clone()), uses);
+                format!(
+                    "  | {{ readonly code: {}; readonly payload: {members} }}",
+                    quote(code)
+                )
+            }
+        })
+        .collect();
+    format!("{doc}\n{}", arms.join("\n"))
 }
 
 fn render_action(id: &str, action: &Action, uses: &mut BTreeSet<&'static str>) -> String {
@@ -389,13 +493,14 @@ fn render_action(id: &str, action: &Action, uses: &mut BTreeSet<&'static str>) -
         shape(&ids, uses, "    "),
         shape(&action.input, uses, "    "),
     );
+    let refusals = render_refusals(id, action, uses);
     let caller = format!(
         "/** The typed caller of `{id}`. */\nexport const {} = actionCaller<{local}Call, unknown, {action_quoted}>({action_quoted}, {{{}}}, {})",
         camel(local_name(id)),
         ids_literal.join(","),
         fields_literal(&action.input),
     );
-    call + &caller
+    format!("{call}{refusals}\n\n{caller}")
 }
 
 fn local_name(qualified: &str) -> &str {
@@ -450,10 +555,10 @@ fn key(name: &str) -> String {
 #[cfg(test)]
 #[rustfmt::skip]
 #[test]
-fn render_client_refuses_unsafe_names_and_renders_an_empty_module() {
+fn render_client_refuses_unsafe_names_renders_an_empty_module_and_types_refusals() {
     let slot = |body: Value| serde_json::json!({"payload": {"extensions": {"norn.v2/1.0.0": body}}});
-    for (object, action, from, refused) in [("a.Item", "a.item.close", "m.ts", false), ("a.b.Item", "a.b.close_item", "m.ts", false), ("a.Item", "b.item", "m.ts", false), ("a.It*/em", "a.close", "m.ts", true), ("a.Item", "a.delete", "m.ts", true), ("a.ItemCall", "b.item", "m.ts", true), ("a.Decimal", "a.close", "m.ts", true), ("a.Item", "a.close", "m\u{2028}.ts", true)] {
+    for (object, action, from, refused) in [("a.Item", "a.item.close", "m.ts", false), ("a.b.Item", "a.b.close_item", "m.ts", false), ("a.Item", "b.item", "m.ts", false), ("a.It*/em", "a.close", "m.ts", true), ("a.Item", "a.delete", "m.ts", true), ("a.ItemCall", "b.item", "m.ts", true), ("a.Decimal", "a.close", "m.ts", true), ("a.Item", "a.close", "m\u{2028}.ts", true), ("a.ItemRefusal", "b.item", "m.ts", true)] {
         assert!(render_client(&[slot(serde_json::json!({"object": {"name": object}})), slot(serde_json::json!({"action": {"contract": {"actionId": action}}}))], from).map_or(refused, |m| !refused && !m.contains("export interface B.") && m.contains("export interface ItemRow")), "{object} {action}");
     }
-    assert!(render_client(&[], "m.ts").is_ok_and(|module| module.ends_with("\nexport {}\n")));
+    assert!(render_client(&[], "m.ts").is_ok_and(|module| module.ends_with("\nexport {}\n")) && render_client(&[slot(serde_json::json!({"action": {"contract": {"actionId": "a.close"}, "refusals": ["a.busy", "a.short"]}, "refusals": [{"code": "a.short", "payload": {"qty": {"kind": "int", "lo": 0, "hi": 9}}}]}))], "m.ts").is_ok_and(|m| m.contains("export type CloseRefusal =\n  | { readonly code: \"a.busy\" }\n  | { readonly code: \"a.short\"; readonly payload: { readonly qty: number } }\n")));
 }
