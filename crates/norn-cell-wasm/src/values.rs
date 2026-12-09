@@ -62,25 +62,56 @@ fn at_scale(text: &str, scale: u8) -> Option<Value> {
 }
 
 pub(crate) fn to_runtime(value: &Value) -> Option<RuntimeValue> {
+    lower(value, Decimals::Exact)
+}
+
+pub(crate) fn to_wire(value: &Value) -> Option<RuntimeValue> {
+    lower(value, Decimals::Text)
+}
+
+#[derive(Clone, Copy)]
+enum Decimals {
+    Exact,
+    Text,
+}
+
+fn lower(value: &Value, decimals: Decimals) -> Option<RuntimeValue> {
     match value {
         Value::Bool(flag) => Some(RuntimeValue::Bool(*flag)),
         Value::Int(number) => RuntimeValue::from_json_text(number.to_string()).ok(),
-        Value::Dec(number) => RuntimeValue::from_json_text(number.to_string()).ok(),
+        Value::Dec(number) => match decimals {
+            Decimals::Exact => RuntimeValue::from_json_text(number.to_string()).ok(),
+            Decimals::Text => Some(RuntimeValue::String(number.to_string())),
+        },
         Value::Text(text) => Some(RuntimeValue::String(text.clone())),
         Value::Date(date) => Some(RuntimeValue::String(date.to_string())),
         Value::None => Some(RuntimeValue::Null),
-        Value::Some(inner) => to_runtime(inner),
+        Value::Some(inner) => lower(inner, decimals),
         Value::List(items) => items
             .iter()
-            .map(to_runtime)
+            .map(|item| lower(item, decimals))
             .collect::<Option<_>>()
             .map(RuntimeValue::Array),
         Value::Record(members) => members
             .iter()
-            .map(|(name, member)| to_runtime(member).map(|v| (name.clone(), v)))
+            .map(|(name, member)| lower(member, decimals).map(|v| (name.clone(), v)))
             .collect::<Option<_>>()
             .map(RuntimeValue::Object),
         Value::Json(text) => RuntimeValue::from_json_text(text).ok(),
         Value::Instant(_) | Value::Duration(_) => None,
     }
+}
+
+pub(crate) fn wire_like(shape: &Value, stored: RuntimeValue) -> RuntimeValue {
+    if let Value::Some(inner) = shape {
+        return wire_like(inner, stored);
+    }
+    if let (Value::Dec(dec), RuntimeValue::Number(number)) = (shape, &stored) {
+        let text = number.to_string();
+        if let Some(Value::Dec(scaled)) = at_scale(&text, dec.scale()) {
+            return RuntimeValue::String(scaled.to_string());
+        }
+        return RuntimeValue::String(text);
+    }
+    stored
 }

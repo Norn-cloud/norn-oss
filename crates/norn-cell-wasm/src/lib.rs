@@ -7,12 +7,14 @@ mod decide;
 mod defs;
 #[cfg(not(target_arch = "wasm32"))]
 mod issuer;
+mod query;
 mod snapshot;
 mod values;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 
 use std::fmt;
+use std::rc::Rc;
 
 pub use authz::{
     Authorize, AuthzKeys, CAPABILITY_FORMAT, Capability, CapabilityToken, Decision, ObjectRef,
@@ -27,8 +29,9 @@ pub use decide::{
 pub use defs::{Definitions, DefsError, FUEL_BUDGET};
 #[cfg(not(target_arch = "wasm32"))]
 pub use issuer::{Grant, IssueError, Policies};
+pub use query::{Answer, Overlay, Patch, Query, QueryRow};
 use serde::{Deserialize, Serialize};
-pub use snapshot::{Delta, ReadOnly, Row, Snapshot, SnapshotHost};
+pub use snapshot::{Delta, DeltaRefused, ReadOnly, Row, Snapshot, SnapshotHost};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CellError(pub String);
@@ -46,7 +49,7 @@ fn input_error(what: &str, error: impl fmt::Display) -> CellError {
 }
 
 pub struct LocalCell {
-    defs: Definitions,
+    defs: Rc<Definitions>,
     snapshot: Snapshot,
     host: SnapshotHost,
 }
@@ -59,17 +62,51 @@ impl LocalCell {
             serde_json::from_str(snapshot).map_err(|e| input_error("snapshot", e))?;
         let host = snapshot.host();
         Ok(Self {
-            defs,
+            defs: Rc::new(defs),
             snapshot,
             host,
         })
     }
 
-    pub fn apply(&mut self, delta: &str) -> Result<(), CellError> {
-        let delta: Delta = serde_json::from_str(delta).map_err(|e| input_error("delta", e))?;
-        self.snapshot.apply(delta);
+    pub fn apply_delta(&mut self, delta: Delta) -> Result<(), DeltaRefused> {
+        self.snapshot.apply(delta)?;
         self.host = self.snapshot.host();
         Ok(())
+    }
+
+    pub fn apply(&mut self, delta: &str) -> Result<(), CellError> {
+        let delta: Delta = serde_json::from_str(delta).map_err(|e| input_error("delta", e))?;
+        self.apply_delta(delta).map_err(|refused| CellError(refused.to_string()))
+    }
+
+    #[must_use]
+    pub fn query(&self, query: &Query) -> Answer {
+        query::answer(&self.defs, &self.snapshot, query)
+    }
+
+    pub fn query_json(&self, query: &str) -> Result<String, CellError> {
+        let query: Query = serde_json::from_str(query).map_err(|e| input_error("query", e))?;
+        serde_json::to_string(&self.query(&query)).map_err(|e| input_error("answer", e))
+    }
+
+    #[must_use]
+    pub fn fork(&self, overlay: Overlay) -> Self {
+        let snapshot = query::overlaid(&self.defs, &self.snapshot, overlay);
+        let host = snapshot.host();
+        Self {
+            defs: Rc::clone(&self.defs),
+            snapshot,
+            host,
+        }
+    }
+
+    pub fn fork_json(&self, overlay: Option<&str>) -> Result<Self, CellError> {
+        let overlay: Overlay = overlay
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|e| input_error("overlay", e))?
+            .unwrap_or_default();
+        Ok(self.fork(overlay))
     }
 
     #[must_use]

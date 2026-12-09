@@ -31,11 +31,18 @@ pub struct Snapshot {
     #[serde(default)]
     pub consumed: BTreeSet<ClaimRef>,
     pub now_ms: u64,
+    #[serde(default)]
+    pub scope_key: String,
+    #[serde(default)]
+    pub version: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Delta {
+    pub scope_key: String,
+    pub base_version: u64,
+    pub version: u64,
     #[serde(default)]
     pub rows: Vec<Row>,
     #[serde(default)]
@@ -87,11 +94,46 @@ impl Snapshot {
             rows,
             consumed,
             now_ms,
+            scope_key: String::new(),
+            version: 0,
         })
     }
 
-    pub fn apply(&mut self, delta: Delta) {
-        for row in delta.rows {
+    #[must_use]
+    pub fn pinned(self, scope_key: impl Into<String>, version: u64) -> Self {
+        Self {
+            scope_key: scope_key.into(),
+            version,
+            ..self
+        }
+    }
+
+    pub fn apply(&mut self, delta: Delta) -> Result<(), DeltaRefused> {
+        if delta.scope_key != self.scope_key {
+            return Err(DeltaRefused::Scope {
+                expected: self.scope_key.clone(),
+                got: delta.scope_key,
+            });
+        }
+        if delta.base_version != self.version {
+            return Err(DeltaRefused::OutOfOrder {
+                expected: self.version,
+                got: delta.base_version,
+            });
+        }
+        if delta.version <= delta.base_version {
+            return Err(DeltaRefused::NotAdvancing {
+                base: delta.base_version,
+                version: delta.version,
+            });
+        }
+        self.version = delta.version;
+        self.merge(delta.rows, delta.consumed, delta.now_ms);
+        Ok(())
+    }
+
+    pub(crate) fn merge(&mut self, rows: Vec<Row>, consumed: Vec<ClaimRef>, now_ms: Option<u64>) {
+        for row in rows {
             match self
                 .rows
                 .iter_mut()
@@ -101,8 +143,8 @@ impl Snapshot {
                 None => self.rows.push(row),
             }
         }
-        self.consumed.extend(delta.consumed);
-        if let Some(now_ms) = delta.now_ms {
+        self.consumed.extend(consumed);
+        if let Some(now_ms) = now_ms {
             self.now_ms = now_ms;
         }
     }
@@ -140,6 +182,52 @@ fn cleared(
         })
         .collect()
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeltaRefused {
+    Scope {
+        expected: String,
+        got: String,
+    },
+    OutOfOrder {
+        expected: u64,
+        got: u64,
+    },
+    NotAdvancing {
+        base: u64,
+        version: u64,
+    },
+}
+
+impl DeltaRefused {
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Scope { .. } => "delta.scope_mismatch",
+            Self::OutOfOrder { .. } => "delta.out_of_order",
+            Self::NotAdvancing { .. } => "delta.not_advancing",
+        }
+    }
+}
+
+impl fmt::Display for DeltaRefused {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let code = self.code();
+        match self {
+            Self::Scope { expected, got } => {
+                write!(formatter, "{code}: the cell pins scope {expected:?}, got {got:?}")
+            }
+            Self::OutOfOrder { expected, got } => {
+                write!(formatter, "{code}: the cell is at version {expected}, got base {got}")
+            }
+            Self::NotAdvancing { base, version } => {
+                write!(formatter, "{code}: version {version} does not follow base {base}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for DeltaRefused {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadOnly;

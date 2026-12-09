@@ -1,6 +1,8 @@
 //! Governed Arrow snapshot bus: each Cell snapshot table is converted to Arrow
 //! once per published version, filtered by caller clearance before any batch
-//! leaves the bus, and cached by `(version, clearance digest, read footprint)`.
+//! leaves the bus, and cached by `(scope, version, clearance digest, read
+//! footprint)`. A bus is bound to one scope and refuses a read on behalf of
+//! another, so no cached slice crosses a scope or a clearance.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -155,6 +157,10 @@ pub enum BusError {
         column: String,
     },
     HopUnsupported(ReadPath),
+    ScopeMismatch {
+        bound: String,
+        requested: String,
+    },
     ColumnType {
         column: String,
         expected: &'static str,
@@ -188,6 +194,7 @@ pub struct BusStats {
 /// and row label.
 #[derive(Debug, Clone)]
 pub struct GovernedSlice {
+    pub scope_key: Arc<str>,
     pub version: u64,
     pub clearance_digest: [u8; 32],
     pub batches: Arc<[RecordBatch]>,
@@ -210,7 +217,7 @@ impl GovernedSlice {
     }
 }
 
-type CacheKey = (u64, [u8; 32], BTreeSet<ReadPath>);
+type CacheKey = (Arc<str>, u64, [u8; 32], BTreeSet<ReadPath>);
 
 #[derive(Debug)]
 struct ExtractedTable {
@@ -231,16 +238,32 @@ struct BusState {
 pub struct ArrowSnapshotBus {
     state: Mutex<BusState>,
     max_cache_entries: usize,
+    scope_key: Arc<str>,
 }
 
 impl ArrowSnapshotBus {
-    /// A bus whose slice cache holds at most `max_cache_entries` entries.
+    /// A bus of the unnamed scope whose slice cache holds at most
+    /// `max_cache_entries` entries.
     #[must_use]
     pub fn new(max_cache_entries: usize) -> Self {
+        Self::scoped("", max_cache_entries)
+    }
+
+    /// A bus bound to `scope_key`: every cached slice is keyed by it, and a
+    /// read on behalf of another scope is refused before the cache is touched.
+    #[must_use]
+    pub fn scoped(scope_key: &str, max_cache_entries: usize) -> Self {
         Self {
             state: Mutex::new(BusState::default()),
             max_cache_entries,
+            scope_key: Arc::from(scope_key),
         }
+    }
+
+    /// The scope this bus serves.
+    #[must_use]
+    pub fn scope_key(&self) -> &str {
+        &self.scope_key
     }
 
     /// Publish snapshot `version`, extracting only the `changed` tables.
@@ -265,11 +288,11 @@ impl ArrowSnapshotBus {
         }
         let touched: BTreeSet<String> = extracted.keys().cloned().collect();
         let old = std::mem::take(&mut state.cache);
-        for ((_, digest, paths), mut slice) in old {
+        for ((scope, _, digest, paths), mut slice) in old {
             let read: BTreeSet<String> = paths.iter().map(|path| path.alias.clone()).collect();
             if read.is_disjoint(&touched) {
                 slice.version = version;
-                state.cache.insert((version, digest, paths), slice);
+                state.cache.insert((scope, version, digest, paths), slice);
                 state.stats.carried_forward = state.stats.carried_forward.saturating_add(1);
             }
         }
@@ -287,6 +310,23 @@ impl ArrowSnapshotBus {
         clearance: &LabelSet,
         footprint: &Footprint,
     ) -> Result<GovernedSlice, BusError> {
+        self.read_scoped(&self.scope_key, clearance, footprint)
+    }
+
+    /// [`Self::read`] on behalf of `scope_key`, refused unless the bus serves
+    /// that scope.
+    pub fn read_scoped(
+        &self,
+        scope_key: &str,
+        clearance: &LabelSet,
+        footprint: &Footprint,
+    ) -> Result<GovernedSlice, BusError> {
+        if scope_key != self.scope_key.as_ref() {
+            return Err(BusError::ScopeMismatch {
+                bound: String::from(self.scope_key.as_ref()),
+                requested: scope_key.to_owned(),
+            });
+        }
         let paths: BTreeSet<ReadPath> = footprint.reads.union(&footprint.exists).cloned().collect();
         if let Some(path) = paths.iter().find(|path| !path.hops.is_empty()) {
             return Err(BusError::HopUnsupported(path.clone()));
@@ -294,12 +334,12 @@ impl ArrowSnapshotBus {
         let digest = clearance_digest(clearance);
         let mut state = self.state.lock().map_err(|_poisoned| BusError::Poisoned)?;
         let version = state.stats.version.ok_or(BusError::NotPublished)?;
-        let key = (version, digest, paths);
+        let key = (Arc::clone(&self.scope_key), version, digest, paths);
         if let Some(hit) = state.cache.get(&key).cloned() {
             state.stats.cache_hits = state.stats.cache_hits.saturating_add(1);
             return Ok(hit);
         }
-        let slice = project(&state.tables, version, digest, clearance, &key.2)?;
+        let slice = project(&state.tables, &key, clearance)?;
         state.stats.cache_misses = state.stats.cache_misses.saturating_add(1);
         if state.cache.len() >= self.max_cache_entries {
             state.cache.clear();
@@ -426,18 +466,17 @@ fn extract(table: &SnapshotTable) -> Result<ExtractedTable, BusError> {
 
 fn project(
     tables: &BTreeMap<String, Arc<ExtractedTable>>,
-    version: u64,
-    clearance_digest: [u8; 32],
+    (scope_key, version, clearance_digest, paths): &CacheKey,
     clearance: &LabelSet,
-    paths: &BTreeSet<ReadPath>,
 ) -> Result<GovernedSlice, BusError> {
     let mut by_alias: BTreeMap<&str, Vec<&ReadPath>> = BTreeMap::new();
     for path in paths {
         by_alias.entry(path.alias.as_str()).or_default().push(path);
     }
     let mut slice = GovernedSlice {
-        version,
-        clearance_digest,
+        scope_key: Arc::clone(scope_key),
+        version: *version,
+        clearance_digest: *clearance_digest,
         batches: Arc::default(),
         label: LabelSet::default(),
         withheld_columns: BTreeSet::new(),

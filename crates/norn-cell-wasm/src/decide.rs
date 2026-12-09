@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::authz::{Authorize, token_refusal};
 use crate::defs::{Action, Definitions, Rule};
-use crate::values::{to_core, to_runtime};
+use crate::values::{to_core, to_runtime, to_wire, wire_like};
 
 pub const REFUSAL_FORMAT: &str = "norn/refusal@2";
 
@@ -328,7 +328,9 @@ fn project<'r>(
     let mut after: BTreeMap<&'r str, RuntimeObject> = BTreeMap::new();
     for ((index, _), value) in action.writes.iter().zip(write_values) {
         let write = action.def.writes.get(*index).ok_or_else(internal)?;
-        let value = to_runtime(&value?).ok_or_else(internal)?;
+        let evaluated = value?;
+        let value = to_runtime(&evaluated).ok_or_else(internal)?;
+        let shown = to_wire(&evaluated).ok_or_else(internal)?;
         let row = rows.get(write.binding.as_str()).ok_or_else(internal)?;
         let property = write.property.as_str().to_owned();
         let before = row
@@ -337,18 +339,18 @@ fn project<'r>(
             .as_ref()
             .and_then(|values| values.get(&property))
             .cloned()
-            .unwrap_or(RuntimeValue::Null);
+            .map_or(RuntimeValue::Null, |stored| wire_like(&evaluated, stored));
         preview
             .output
             .entry(write.binding.clone())
             .or_default()
-            .insert(property.clone(), value.clone());
+            .insert(property.clone(), shown.clone());
         preview.changes.push(Change {
             object_type: row.key.object_type.clone(),
             object_id: row.key.key.clone(),
             property: property.clone(),
             before,
-            after: value.clone(),
+            after: shown,
         });
         after
             .entry(row.name.as_str())
@@ -370,7 +372,7 @@ fn guards(
             let mut values = BTreeMap::new();
             for (name, rule) in &guard.payload {
                 let value = evaluate(rule, inputs, rows)?;
-                values.insert(name.clone(), to_runtime(&value).ok_or_else(internal)?);
+                values.insert(name.clone(), to_wire(&value).ok_or_else(internal)?);
             }
             return Err(Box::new(domain_refusal(
                 defs,
