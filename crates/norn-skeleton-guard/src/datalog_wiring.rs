@@ -137,7 +137,10 @@ impl Wiring {
                         .is_none_or(
                             |prev| matches!(prev, TokenTree::Punct(p) if p.as_char() == ','),
                         );
-                    let keyed = matches!(members.get(index.saturating_add(1)), Some(TokenTree::Punct(p)) if p.as_char() == ':');
+                    let keyed = matches!(
+                        members.get(index.saturating_add(1)),
+                        Some(TokenTree::Punct(p)) if p.as_char() == ':'
+                    );
                     if let TokenTree::Literal(key) = member
                         && opens
                         && keyed
@@ -280,7 +283,11 @@ fn trivial(expr: &Expr) -> Option<Fallback> {
             let Expr::Path(func) = call.func.as_ref() else {
                 return None;
             };
-            match (variant(&func.path, "Result").as_deref(), call.args.first(), call.args.len()) {
+            match (
+                variant(&func.path, "Result").as_deref(),
+                call.args.first(),
+                call.args.len(),
+            ) {
                 (Some("Ok"), Some(arg), 1) => return trivial(arg).map(|_| Fallback::Empty),
                 (Some("Err"), Some(arg), 1) => return constant(arg).then_some(Fallback::Deny),
                 _ => {}
