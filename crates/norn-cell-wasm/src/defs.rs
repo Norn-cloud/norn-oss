@@ -1,12 +1,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use norn_authz::{AuthzSchema, ScopeKey, ValidatedPolicySet};
 use norn_checker::ifc::v2::admission::{ActionFlows, ProgramFacts};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
 use norn_core::CoreEnv;
-use norn_ir::access::AccessIr;
 use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::claims::{ActionContractV2, BindingMode};
 use norn_ir::v2::core::{ReadPath, ReadSource, RulePayloadV3};
@@ -16,6 +14,8 @@ use norn_ir::v2::ty::CoreType;
 use norn_ir::{MarkingId, MarkingIr, ObjectTypeName, SliceDeclaration};
 use norn_kernel::RefusalCategory;
 use serde::Deserialize;
+
+use crate::authz::AuthzKeys;
 
 pub const FUEL_BUDGET: u64 = 10_000;
 
@@ -41,8 +41,7 @@ struct Wire {
     markings: Vec<MarkingIr>,
     #[serde(default)]
     declassify: DeclassifyWire,
-    cedar_schema: String,
-    access: Vec<AccessIr>,
+    authz: AuthzKeys,
     scope: BTreeMap<String, String>,
     checker_receipt: String,
 }
@@ -178,8 +177,8 @@ pub struct Definitions {
     pub properties: BTreeMap<(ObjectTypeName, String), Vec<MarkingId>>,
     pub catalog: LabelCatalog,
     pub declassify: BTreeMap<String, LabelSet>,
-    pub policies: BTreeMap<String, ValidatedPolicySet>,
-    pub scope: ScopeKey,
+    pub authz: AuthzKeys,
+    pub scope: BTreeMap<String, String>,
     pub checker_receipt: String,
 }
 
@@ -215,13 +214,8 @@ impl Definitions {
         for (rule, ids) in &wire.declassify.rules {
             declassify.insert(rule.clone(), label(ids)?);
         }
-        let schema = AuthzSchema::from_projected_cedarschema(&wire.cedar_schema)
-            .map_err(|e| error("cedar schema", e))?;
-        let mut policies = BTreeMap::new();
-        for access in &wire.access {
-            let compiled =
-                norn_authz::compile(&schema, access).map_err(|e| error("access policy", e))?;
-            policies.insert(access.policy_id.clone(), compiled);
+        if !wire.scope.contains_key("org") {
+            return Err(error("scope", "org is required"));
         }
         let mut defs = Self {
             actions: BTreeMap::new(),
@@ -229,8 +223,8 @@ impl Definitions {
             properties,
             catalog,
             declassify,
-            policies,
-            scope: scope_key(wire.scope)?,
+            authz: wire.authz,
+            scope: wire.scope,
             checker_receipt: wire.checker_receipt,
         };
         for def in decls {
@@ -367,22 +361,6 @@ impl Definitions {
             schema: &schema,
         };
         rule.facts.summarize(&self.catalog, &flows).summary
-    }
-}
-
-fn scope_key(mut wire: BTreeMap<String, String>) -> Result<ScopeKey, DefsError> {
-    let scope = ScopeKey {
-        org: wire
-            .remove("org")
-            .ok_or_else(|| error("scope", "org is required"))?,
-        tenant: wire.remove("tenant"),
-        workspace: wire.remove("workspace"),
-        environment: wire.remove("environment"),
-        business_unit: wire.remove("businessUnit"),
-    };
-    match wire.keys().next() {
-        Some(unknown) => Err(error("scope", format!("unknown dimension {unknown}"))),
-        None => Ok(scope),
     }
 }
 

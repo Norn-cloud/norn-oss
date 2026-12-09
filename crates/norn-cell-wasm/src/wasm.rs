@@ -18,10 +18,18 @@ pub fn load_snapshot(definitions_json: &str, snapshot_json: &str) -> Result<Cell
 }
 
 #[wasm_bindgen]
-pub fn preflight(action_msg_json: &str, snapshot: &Cell) -> Result<String, JsError> {
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen passes an optional string by value"
+)]
+pub fn preflight(
+    action_msg_json: &str,
+    snapshot: &Cell,
+    token_json: Option<String>,
+) -> Result<String, JsError> {
     snapshot
         .0
-        .preflight_json(action_msg_json)
+        .preflight_json(action_msg_json, token_json.as_deref())
         .map_err(JsError::from)
 }
 

@@ -7,6 +7,20 @@ export interface LocalActionMsg {
   readonly idempotencyKey: string
 }
 
+export interface CapabilityToken {
+  readonly claims: {
+    readonly actor: string
+    readonly actionId: string
+    readonly object: { readonly objectType: string; readonly key: string } | null
+    readonly scope: Readonly<Record<string, string>>
+    readonly decision: "allow" | "deny"
+    readonly expiresMs: number
+    readonly nonce: string
+    readonly policyHash: string
+  }
+  readonly signature: string
+}
+
 export interface LocalPreflight {
   readonly canRun: boolean
   readonly refusal: Refusal | null
@@ -26,14 +40,14 @@ export interface Explanation {
 }
 
 export interface LocalCell {
-  readonly preflight: (msg: LocalActionMsg) => LocalPreflight
+  readonly preflight: (msg: LocalActionMsg, token: CapabilityToken | null) => LocalPreflight
   readonly explain: (refusal: Refusal) => Explanation
   readonly apply: (delta: unknown) => void
 }
 
 export interface CellWasm<Cell extends { apply: (delta: string) => void }> {
   readonly loadSnapshot: (definitions: string, snapshot: string) => Cell
-  readonly preflight: (msg: string, cell: Cell) => string
+  readonly preflight: (msg: string, cell: Cell, token?: string) => string
   readonly explain: (refusal: string) => string
 }
 
@@ -42,7 +56,7 @@ const text = (value: unknown): string => (typeof value === "string" ? value : JS
 export function wasmLocalCell<Cell extends { apply: (delta: string) => void }>(wasm: CellWasm<Cell>, definitions: unknown, snapshot: unknown): LocalCell {
   const cell = wasm.loadSnapshot(text(definitions), text(snapshot))
   return {
-    preflight: (msg) => JSON.parse(wasm.preflight(JSON.stringify(msg), cell)) as LocalPreflight,
+    preflight: (msg, token) => JSON.parse(wasm.preflight(JSON.stringify(msg), cell, token === null ? undefined : JSON.stringify(token))) as LocalPreflight,
     explain: (refusal) => JSON.parse(wasm.explain(JSON.stringify(refusal))) as Explanation,
     apply: (delta) => cell.apply(text(delta)),
   }

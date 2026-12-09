@@ -130,6 +130,7 @@ pub struct AuthzDiagnostic {
     pub policy_id: Option<String>,
 }
 
+#[cfg(feature = "cedar")]
 impl AuthzDiagnostic {
     pub(crate) fn new(code: AuthzCode, message: impl Into<String>) -> Self {
         Self {
@@ -162,10 +163,12 @@ pub struct AuthzError {
 }
 
 impl AuthzError {
+    #[cfg(feature = "cedar")]
     pub(crate) fn new(diagnostics: Vec<AuthzDiagnostic>) -> Self {
         Self { diagnostics }
     }
 
+    #[cfg(feature = "cedar")]
     pub(crate) fn one(code: AuthzCode, message: impl Into<String>) -> Self {
         Self::new(vec![AuthzDiagnostic::new(code, message)])
     }

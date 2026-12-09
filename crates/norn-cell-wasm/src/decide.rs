@@ -1,22 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_authz::{
-    AccessRequest, ActorKind, Binding, CapabilityGrant, Pdp, ResourceInput, UnboundProfile,
-    VerifiedPrincipal,
-};
 use norn_core::{Abs, EvalExit, ValidatedInputs, Value, eval};
 use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
 use norn_ir::v2::core::{BinOp, Literal, Op, ReadPath};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{MarkingId, ObjectTypeName, RefusalReason, RuntimeObject, RuntimeValue};
 use norn_kernel::action_commit::v2_claims::{ClaimRead, ClaimSnapshotState, claim_delta_digest};
-use norn_kernel::action_commit::v2_commit::{V2Admitted, V2CommitPlan, check_v2_commit};
+use norn_kernel::action_commit::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, check_v2_commit};
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallRecord, CellHost, ClaimBinding, FactKey, FactMutation, FactState,
     FactVersion, FactWrite, Refusable, Refusal, RefusalCategory,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::authz::{Authorize, token_refusal};
 use crate::defs::{Action, Definitions, Rule};
 use crate::values::{to_core, to_runtime};
 
@@ -118,6 +115,7 @@ pub struct Ctx<'a, H: ?Sized> {
     pub principal: &'a Principal,
     pub consumed: &'a BTreeSet<ClaimRef>,
     pub now_ms: u64,
+    pub authz: &'a dyn Authorize,
 }
 
 struct Bound {
@@ -201,7 +199,10 @@ fn run<H: CellHost + ?Sized>(
         .as_ref()
         .and_then(ActionCallRecord::from_values);
     let read_rows = read_rows(action, &rows);
-    let authorize = |call: &ActionCallRecord| authorize(ctx.defs, action, ctx.principal, call);
+    let authorize = |call: &ActionCallRecord| {
+        ctx.authz
+            .authorize(ctx.defs, &action.def.access, ctx.principal, call)
+    };
     let clearance = ctx
         .defs
         .catalog
@@ -224,7 +225,14 @@ fn run<H: CellHost + ?Sized>(
         laws: &[],
         now_ms: ctx.now_ms,
     };
-    let admitted = check_v2_commit(&plan).map_err(|stop| Box::new(refuse(stop.refusal())))?;
+    let admitted = check_v2_commit(&plan).map_err(|stop| {
+        let token = if let V2Stop::Unauthorized(code) = &stop {
+            token_refusal(code)
+        } else {
+            None
+        };
+        Box::new(token.unwrap_or_else(|| refuse(stop.refusal())))
+    })?;
     guards(ctx.defs, action, &inputs, &rows, &trigger.key)?;
     let (preview, after) = project(ctx.defs, action, &rows, write_values)?;
     let record_write = FactWrite {
@@ -460,53 +468,6 @@ fn read_rows(
                 .map(|row| (path.clone(), (row.key.clone(), row.state.version)))
         })
         .collect()
-}
-
-fn authorize(
-    defs: &Definitions,
-    action: &Action,
-    principal: &Principal,
-    call: &ActionCallRecord,
-) -> Result<(), String> {
-    let denied = || "authz.denied".to_owned();
-    let kind = ActorKind::parse(&principal.kind).ok_or_else(denied)?;
-    let policies = defs.policies.get(&action.def.access).ok_or_else(denied)?;
-    let grant = CapabilityGrant {
-        subject_id: principal.subject.clone(),
-        actor_kind: kind,
-        agent_session_id: None,
-        scope: Some(defs.scope.clone()),
-        capabilities: defs.actions.keys().cloned().collect(),
-        binding: None,
-    };
-    let pdp = Pdp::new(policies.clone(), &[grant]).map_err(|_error| denied())?;
-    let who = VerifiedPrincipal::new(
-        principal.subject.clone(),
-        kind,
-        None,
-        principal.roles.clone(),
-        BTreeMap::new(),
-    );
-    let resource = ResourceInput {
-        object_type: call.object.object_type.as_str().to_owned(),
-        id: call.object.key.clone(),
-        scope: defs.scope.clone(),
-        attributes: BTreeMap::new(),
-    };
-    let request = AccessRequest::new(
-        &who,
-        Some(defs.scope.clone()),
-        call.action_id.clone(),
-        call.action_id.clone(),
-        resource,
-        BTreeMap::new(),
-        Binding::Unbound(UnboundProfile::HostedAction),
-    );
-    if pdp.decide(&request).is_allow() {
-        Ok(())
-    } else {
-        Err(denied())
-    }
 }
 
 fn evaluate(

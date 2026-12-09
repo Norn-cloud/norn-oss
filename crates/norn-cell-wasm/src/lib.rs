@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 
+mod authz;
 mod decide;
 mod defs;
+#[cfg(not(target_arch = "wasm32"))]
+mod issuer;
 mod snapshot;
 mod values;
 #[cfg(target_arch = "wasm32")]
@@ -10,11 +13,17 @@ pub mod wasm;
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub use authz::{
+    Authorize, AuthzKeys, CAPABILITY_FORMAT, Capability, CapabilityToken, Decision, ObjectRef,
+    REFRESH, TokenGate, hex,
+};
 pub use decide::{
     ActionMsg, Change, Commit, Ctx, Decided, MaskedField, Preflight, Preview, Principal,
     REFUSAL_FORMAT, RefusalV2, RevealPrompt, decide,
 };
 pub use defs::{Definitions, DefsError, FUEL_BUDGET};
+#[cfg(not(target_arch = "wasm32"))]
+pub use issuer::{Grant, IssueError, Policies};
 use norn_core::{CoreEnv, Dec, EvalExit, ValidatedInputs, Value, admit_core, eval};
 use norn_expr::Number;
 use norn_expr::lower_core::lower_core_source;
@@ -67,21 +76,35 @@ impl LocalCell {
     }
 
     #[must_use]
-    pub fn preflight(&self, msg: &ActionMsg) -> Preflight {
+    pub fn preflight(&self, msg: &ActionMsg, token: Option<&CapabilityToken>) -> Preflight {
+        let gate = TokenGate {
+            token,
+            now_ms: self.snapshot.now_ms,
+        };
         let ctx = Ctx {
             defs: &self.defs,
             host: &self.host,
             principal: &self.snapshot.principal,
             consumed: &self.snapshot.consumed,
             now_ms: self.snapshot.now_ms,
+            authz: &gate,
         };
         decide(&ctx, msg).preflight
     }
 
-    pub fn preflight_json(&self, action_msg: &str) -> Result<String, CellError> {
+    pub fn preflight_json(
+        &self,
+        action_msg: &str,
+        token: Option<&str>,
+    ) -> Result<String, CellError> {
         let msg: ActionMsg =
             serde_json::from_str(action_msg).map_err(|e| input_error("action message", e))?;
-        serde_json::to_string(&self.preflight(&msg)).map_err(|e| input_error("preflight", e))
+        let token: Option<CapabilityToken> = token
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|e| input_error("capability token", e))?;
+        serde_json::to_string(&self.preflight(&msg, token.as_ref()))
+            .map_err(|e| input_error("preflight", e))
     }
 }
 

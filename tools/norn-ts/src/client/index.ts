@@ -7,7 +7,7 @@
  */
 import { type CalendarDate, type Decimal, type ObjectId, mint } from "../v2/brand.ts"
 import type { ActionHookState, ActionRef, Refusal, RunProof, Settlement, SubmitResult } from "../v2/hooks.ts"
-import type { LocalActionMsg, LocalCell, LocalPreflight } from "./local-cell.ts"
+import type { CapabilityToken, LocalActionMsg, LocalCell, LocalPreflight } from "./local-cell.ts"
 
 /** A refined core type as the compiler serializes it (`norn_ir::v2::ty::CoreType`). */
 export type CoreTypeJson =
@@ -169,8 +169,9 @@ export const actionCaller = <In, Out, const Id extends string = string>(
   }
 }
 
-/** The transport a client calls: preflight, submit and row loads. */
+/** The transport a client calls: preflight, submit, row loads and the server-signed permission tokens the local cell checks. */
 export interface NornTransport {
+  readonly authorize: (actionId: string, body: unknown) => Promise<CapabilityToken>
   readonly preflight: (actionId: string, body: unknown) => Promise<{ readonly ok: true } | { readonly ok: false; readonly refusal: Refusal }>
   readonly submit: (actionId: string, body: unknown) => Promise<SubmitResult<unknown>>
   readonly load: (objectType: string, id: string) => Promise<unknown>
@@ -229,6 +230,26 @@ const canonical = (value: unknown): string =>
 export function createNornClient(transport: NornTransport, options: ClientOptions = {}): NornClient {
   const nextTurn = options.nextTurn ?? (() => crypto.randomUUID())
   const actions = new Map<string, unknown>()
+  const tokens = new Map<string, CapabilityToken>()
+  const fetchToken = (key: string, actionId: string, body: unknown): Promise<CapabilityToken | null> =>
+    transport.authorize(actionId, body).then(
+      (token) => {
+        tokens.set(key, token)
+        return token
+      },
+      () => {
+        tokens.delete(key)
+        return null
+      },
+    )
+  const localPreflight = async (cell: LocalCell, actionId: string, body: unknown, idempotencyKey: string): Promise<LocalPreflight> => {
+    const msg = { ...mint<Omit<LocalActionMsg, "idempotencyKey">>(body), idempotencyKey }
+    const key = canonical({ actionId, ids: msg.ids })
+    const cached = tokens.get(key)
+    const first = cell.preflight(msg, cached ?? (await fetchToken(key, actionId, body)))
+    const stale = cached !== undefined && first.refusal !== null && first.refusal.code.startsWith("authz.token_")
+    return stale ? cell.preflight(msg, await fetchToken(key, actionId, body)) : first
+  }
   const objects = new Map<string, unknown>()
   const listeners = new Set<() => void>()
   const notify = (): void => {
@@ -246,7 +267,7 @@ export function createNornClient(transport: NornTransport, options: ClientOption
     const body = action.encode(call)
     const idempotencyKey = nextTurn()
     const checked = body.ok ? JSON.stringify(body.value) : null
-    const local = body.ok && options.local ? options.local.preflight({ ...mint<Omit<LocalActionMsg, "idempotencyKey">>(body.ok ? body.value : null), idempotencyKey }) : null
+    const local = body.ok && options.local ? await localPreflight(options.local, action.actionId, body.value, idempotencyKey) : null
     const verdict = !body.ok
       ? { ok: false as const, refusal: unchecked("norn.input.invalid", `${body.pointer} must be ${body.expected}`) }
       : local
@@ -264,6 +285,7 @@ export function createNornClient(transport: NornTransport, options: ClientOption
             const sent = JSON.stringify(encoded.value) === checked ? idempotencyKey : nextTurn()
             settle(action.actionId, state, { status: "pending", idempotencyKey: sent })
             const result = mint<SubmitResult<Out>>(await transport.submit(action.actionId, { ...mint<object>(encoded.value), idempotencyKey: sent }))
+            if (!result.ok && result.refusal.category === "permission") tokens.clear()
             settle(
               action.actionId,
               state,
@@ -318,5 +340,5 @@ export function createNornClient(transport: NornTransport, options: ClientOption
 
 export type { CalendarDate, Decimal, ObjectId }
 export { wasmLocalCell } from "./local-cell.ts"
-export type { CellWasm, Explanation, LocalActionMsg, LocalCell, LocalPreflight } from "./local-cell.ts"
+export type { CapabilityToken, CellWasm, Explanation, LocalActionMsg, LocalCell, LocalPreflight } from "./local-cell.ts"
 export type { Settlement } from "../v2/hooks.ts"

@@ -26,8 +26,8 @@ for (const section of ["parity", "unsupported"]) {
   });
 }
 const { definitions, cases } = read(resolve(nativeDir, "cases.json"));
-for (const { name, snapshot, msg, preflight } of cases) {
-  const got = JSON.parse(cell.preflight(JSON.stringify(msg), cell.loadSnapshot(definitions, snapshot)));
+for (const { name, snapshot, msg, token, preflight } of cases) {
+  const got = JSON.parse(cell.preflight(JSON.stringify(msg), cell.loadSnapshot(definitions, snapshot), token === null ? undefined : JSON.stringify(token)));
   if (!isDeepStrictEqual(got, preflight)) differ.push({ name, native: preflight, wasm: got });
 }
 if (differ.length > 0 || rows === 0 || cases.length === 0) {

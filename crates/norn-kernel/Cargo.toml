@@ -16,12 +16,16 @@ path = "tests/suites.rs"
 
 [dependencies]
 norn-decisions = { path = "../norn-decisions" }
-norn-authz = { path = "../norn-authz" }
+norn-authz = { path = "../norn-authz", default-features = false }
 norn-checker = { path = "../norn-checker" }
 norn-expr = { path = "../norn-expr" }
 norn-ir = { path = "../norn-ir" }
 serde = { version = "1.0.228", features = ["derive"] }
 thiserror = "2.0.20"
+
+[features]
+default = ["pdp"]
+pdp = ["norn-authz/cedar"]
 
 [dev-dependencies]
 schemars = { version = "1.2.1", features = ["derive"] }

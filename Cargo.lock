@@ -4592,6 +4592,7 @@ dependencies = [
 name = "norn-cell-wasm"
 version = "0.1.0"
 dependencies = [
+ "ed25519-dalek",
  "norn-authz",
  "norn-cell",
  "norn-checker",
