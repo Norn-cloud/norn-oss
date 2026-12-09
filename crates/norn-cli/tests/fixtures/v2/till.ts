@@ -22,22 +22,22 @@ export const Order = Norn.object(till, {
     confirmed: T.bool(),
     receipt_digest: T.text({ maxBytes: 128 }),
   },
-  lifecycle: { states: ["open", "settled", "closed"], initial: "open" },
+  lifecycle: { states: ["open", "settled"], initial: "open" },
 })
 
 export const cash = Norn.ledger(till, { id: "cash", on: Wallet, quantity: "balance", unit: "minor_unit" })
 
-export const close = Norn.action(till, {
-  id: "close",
+export const expire = Norn.action(till, {
+  id: "expire",
   pins: { order: Order },
-  decide: (_ctx) => ({ refuse: [], write: { order: { status: "closed" } } }),
+  decide: (_ctx) => ({ refuse: [], write: { order: { confirmed: false } } }),
 })
 
 export const settle = Norn.action(till, {
   id: "settle",
   consumes: { order: Order },
   pins: { buyer: Wallet, seller: Wallet },
-  timers: [{ id: "auto_close", after: "PT1H", action: close }],
+  timers: [{ id: "auto_expire", after: "PT1H", action: expire }],
   decide: (ctx) => ({
     refuse: [],
     write: { order: { status: "settled" } },

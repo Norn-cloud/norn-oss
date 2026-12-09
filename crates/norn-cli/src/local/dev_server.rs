@@ -670,8 +670,8 @@ fn route_action_catalog(cell: &LocalCell, req: &HttpRequest) -> HttpResponse {
         Err(err_response) => return err_response,
     };
     let query = norn_api::action_catalog::ActionCatalogQuery {
-        org_id: scope.org_id.clone(),
-        environment_id: scope.environment_id.clone(),
+        org_id: scope.org_id,
+        environment_id: scope.environment_id,
         object_kind: query_map.get("objectKind").cloned(),
         object_id: query_map.get("objectId").cloned(),
     };

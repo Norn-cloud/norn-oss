@@ -466,8 +466,7 @@ fn summary(action: &ActionRoot) -> Result<Option<NornActionSummary>, Refusal> {
         to_state: None,
         consumption: NornActionConsumption::Unrestricted,
         required_confirmation: NornActionConfirmation::None,
-        refusal_codes: v2_declaration(action)
-            .map_or_else(Vec::new, |decl| decl.refusals),
+        refusal_codes: v2_declaration(action).map_or_else(Vec::new, |decl| decl.refusals),
         interval: action.interval.as_ref().map(|interval| NornActionInterval {
             start: NornActionIntervalBound {
                 input: interval.start.input.clone(),
