@@ -92,7 +92,7 @@ pub fn query_view<E: SqlEngine>(
             crate::authz::read_denied()
         });
     };
-    let object_type = provisional_view.from.0.clone();
+    let object_type = provisional_view.from.0;
     let (_epoch, actor) =
         crate::object_routes::collection(host, scope, Some(actor_raw), &object_type, access)?;
     let set = host
