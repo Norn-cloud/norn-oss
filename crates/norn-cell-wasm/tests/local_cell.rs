@@ -18,6 +18,7 @@ type Cell = SqliteCell<(), (), ()>;
 const SCOPE: &str = "example/dev";
 const COMPILED: &str = include_str!("../../../fixtures/authoring_v2/treasury/compiled.json");
 const BLIND: &str = "treasury.blind_count";
+const DECLASSIFY: &str = "ifc.declassify";
 
 #[allow(clippy::expect_used, reason = "the fixture JSON is static")]
 #[rustfmt::skip]
@@ -25,9 +26,9 @@ fn definitions(key: &SigningKey) -> (String, Policies) {
     let cedar = r#"namespace treasury { entity CashShift = { scope: Norn::Scope }; }
 namespace Norn {
   entity Actor in [Role] = { scope: Scope };
-  action "treasury.reconcile_count", "treasury.start_count" appliesTo { principal: [Actor], resource: [treasury::CashShift], context: { scope: Scope } };
+  action "treasury.reconcile_count", "treasury.begin_count" appliesTo { principal: [Actor], resource: [treasury::CashShift], context: { scope: Scope } };
 }"#;
-    let access: Vec<_> = from_value(json!([{"accessVersion": "0.1", "policyId": "treasury.cash_office", "rules": [{"ruleId": "count", "actions": ["treasury.reconcile_count", "treasury.start_count"],
+    let access: Vec<_> = from_value(json!([{"accessVersion": "0.1", "policyId": "treasury.cash_office", "rules": [{"ruleId": "count", "actions": ["treasury.reconcile_count", "treasury.begin_count"],
         "resourceType": "treasury.CashShift", "scope": {"dimensions": ["org"]}, "allOf": [{"role": {"anyOf": ["cashier", "supervisor"]}}]}]}])).expect("access");
     let scope = BTreeMap::from([("org".to_owned(), "branch-1".to_owned())]);
     let policies = Policies::compile(cedar, &access, &scope).expect("policies");
@@ -64,7 +65,7 @@ fn cell() -> Result<Cell, Box<dyn std::error::Error>> {
     store.install_definitions(model, input, Some(0), SCOPE)?;
     let mut cell = SqliteCell::new(store, SCOPE, |_| ())?;
     let mut writes = Vec::new();
-    for (ty, id, text) in [("treasury.CashDrawer", "d1", r#"{"expected_balance": 1000.00, "currency": "EGP"}"#), ("treasury.CashShift", "s1", r#"{"status": "open", "opened_on": "2026-12-09", "drawer": "d1"}"#)] {
+    for (ty, id, text) in [("treasury.CashDrawer", "d1", r#"{"expected_balance": 1000.00, "currency": "EGP"}"#), ("treasury.CashShift", "s1", r#"{"status": "counting", "opened_on": "2026-12-09", "drawer": "d1"}"#)] {
         let RuntimeValue::Object(values) = RuntimeValue::from_json_text(text)? else { return Err("row".into()) };
         let key = FactKey::new(ty, id);
         writes.push(FactWrite { expected: cell.load(&key)?.version, key, mutation: FactMutation::Put { values } });
@@ -82,14 +83,14 @@ fn principal(subject: &str, roles: &[&str], cleared: bool) -> Principal {
 #[allow(clippy::expect_used, reason = "the fixture JSON is static")]
 #[rustfmt::skip]
 fn msg(action: &str, turn: &str) -> ActionMsg {
-    let (ids, input) = if action == "start_count" { (json!({"shift": "s1"}), json!({})) } else { (json!({"shift": "s1", "drawer": "d1", "count": "c1"}), json!({"counted": "990.00"})) };
+    let (ids, input) = if action == "begin_count" { (json!({"shift": "s1"}), json!({})) } else { (json!({"shift": "s1", "drawer": "d1", "count": format!("c-{turn}")}), json!({"counted": "990.00"})) };
     from_value(json!({"actionId": format!("treasury.{action}"), "ids": ids, "input": input, "idempotencyKey": turn})).expect("action message")
 }
 
 #[rustfmt::skip]
 fn keys() -> Vec<FactKey> {
-    let calls = ["reconcile_count/t1", "start_count/t1", "start_count/t2"].map(|call| ("norn.ActionCall", format!("treasury.{call}")));
-    [("treasury.CashShift", "s1"), ("treasury.CashDrawer", "d1"), ("treasury.CashCount", "c1")].map(|(ty, key)| (ty, key.to_owned())).into_iter().chain(calls).map(|(ty, key)| FactKey::new(ty, key)).collect()
+    let turns = ["t1", "t2", "t3"].into_iter().flat_map(|turn| [("treasury.CashCount", format!("c-{turn}")), ("norn.ActionCall", format!("treasury.reconcile_count/{turn}"))]);
+    [("treasury.CashShift", "s1"), ("treasury.CashDrawer", "d1")].map(|(ty, key)| (ty, key.to_owned())).into_iter().chain(turns).map(|(ty, key)| FactKey::new(ty, key)).collect()
 }
 
 #[test]
@@ -115,7 +116,7 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Resu
         Ok(server)
     };
     let (ivy, cal) = (principal("ivy", &[], true), principal("cal", &["cashier"], false));
-    for (who, action, code, masked) in [(&ivy, "reconcile_count", "authz.denied", None), (&cal, "reconcile_count", "ifc.uncleared", Some("/count/variance")), (&supervisor, "reconcile_count", "ifc.uncleared", None), (&ivy, "start_count", "authz.denied", None)] {
+    for (who, action, code, masked) in [(&ivy, "reconcile_count", "authz.denied", None), (&cal, "reconcile_count", DECLASSIFY, Some("/count/variance")), (&ivy, "begin_count", "authz.denied", None)] {
         let refused = both(&mut cases, &cell, who, action, "t1")?.preflight;
         let refusal = refused.refusal.ok_or("refused")?;
         assert_eq!((refused.can_run, refusal.format.as_str(), refusal.code.as_str(), refusal.explanation.is_empty()), (false, "norn/refusal@2", code, false), "{refusal:?}");
@@ -123,24 +124,24 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Resu
     }
     let seen = |who: Principal| Snapshot::capture(&cell, who, &keys(), BTreeSet::new(), 10).map(|s| s.rows.iter().any(|row| row.values.as_ref().is_some_and(|v| v.contains_key("expected_balance"))));
     assert_eq!((seen(cal)?, seen(supervisor.clone())?), (false, true));
-    let stale = local(&mut cases, &cell, &supervisor, "start_count", "t1", Some(issue(&supervisor, "start_count", 10)?))?;
-    let fresh = local(&mut cases, &cell, &revoked, "start_count", "t1", Some(issue(&supervisor, "start_count", 10)?))?;
-    let server = decide(&Ctx { defs: &defs, host: &cell, principal: &revoked, consumed: &consumed, now_ms: 10, authz: &policies }, &msg("start_count", "t1")).preflight;
-    let commit = hosted.commit(&mut cell, &at(&revoked, 19), &msg("start_count", "t1")).map(|_| ()).map_err(|r| r.code);
+    let stale = local(&mut cases, &cell, &supervisor, "reconcile_count", "t1", Some(issue(&supervisor, "reconcile_count", 10)?))?;
+    let fresh = local(&mut cases, &cell, &revoked, "reconcile_count", "t1", Some(issue(&supervisor, "reconcile_count", 10)?))?;
+    let server = decide(&Ctx { defs: &defs, host: &cell, principal: &revoked, consumed: &consumed, now_ms: 10, authz: &policies }, &msg("reconcile_count", "t1")).preflight;
+    let commit = hosted.commit(&mut cell, &at(&revoked, 19), &msg("reconcile_count", "t1")).map(|_| ()).map_err(|r| r.code);
     assert_eq!((stale.can_run, fresh.can_run, server.can_run, commit), (true, false, false, Err("authz.denied".to_owned())));
-    let admitted = both(&mut cases, &cell, &supervisor, "start_count", "t1")?;
+    let admitted = both(&mut cases, &cell, &supervisor, "reconcile_count", "t1")?;
     let preview = admitted.preflight.optimistic_preview.clone().ok_or("preview")?;
-    let done = hosted.commit(&mut cell, &at(&supervisor, 10), &msg("start_count", "t1")).map_err(|r| r.code)?;
-    let stored = cell.load(&FactKey::new("treasury.CashShift", "s1"))?.values.ok_or("row")?;
-    assert_eq!((json!({"shift": {"status": stored.get("status")}}), &done.output), (serde_json::to_value(&preview.output)?, &preview.output));
-    assert_eq!(preview.changes.iter().map(|c| (c.property.as_str(), &c.after)).collect::<Vec<_>>(), [("status", &RuntimeValue::String("counting".into()))]);
-    assert_eq!(both(&mut cases, &cell, &supervisor, "start_count", "t1")?.preflight.refusal.ok_or("replayed")?.code, "commit.v2.replayed");
-    let refused = both(&mut cases, &cell, &supervisor, "start_count", "t2")?.preflight.refusal.ok_or("not open")?;
-    assert_eq!((refused.code.as_str(), refused.reason.as_ref().map(|r| r.law.as_str()), refused.explanation.as_str()), ("treasury.shift_not_open", Some("treasury.start_count.refuse.shift_not_open"), "shift.status must be open."));
-    let mut bad = issue(&supervisor, "start_count", 10)?;
+    let done = hosted.commit(&mut cell, &at(&supervisor, 10), &msg("reconcile_count", "t1")).map_err(|r| r.code)?;
+    let stored = cell.load(&FactKey::new("treasury.CashCount", "c-t1"))?.values.ok_or("row")?;
+    assert_eq!((stored.get("band"), &done.output), (preview.output.get("count").and_then(|count| count.get("band")), &preview.output));
+    assert_eq!(preview.changes.iter().map(|c| (c.property.as_str(), &c.after)).collect::<Vec<_>>().last(), Some(&("status", &RuntimeValue::String("closed".into()))));
+    assert_eq!(both(&mut cases, &cell, &supervisor, "reconcile_count", "t1")?.preflight.refusal.ok_or("replayed")?.code, "commit.v2.replayed");
+    let refused = both(&mut cases, &cell, &supervisor, "reconcile_count", "t2")?.preflight.refusal.ok_or("not open")?;
+    assert_eq!((refused.code.as_str(), refused.reason.as_ref().map(|r| r.law.as_str()), refused.explanation.as_str()), ("treasury.shift_not_counting", Some("treasury.reconcile_count.refuse.shift_not_counting"), "shift.status must be counting."));
+    let mut bad = issue(&supervisor, "reconcile_count", 10)?;
     bad.signature = bad.signature.chars().rev().collect();
-    for (token, code) in [(Some(issue(&supervisor, "start_count", 0)?), "authz.token_expired"), (Some(issue(&supervisor, "reconcile_count", 10)?), "authz.token_mismatch"), (Some(bad), "authz.token_invalid"), (None, "authz.token_missing")] {
-        let refused = local(&mut cases, &cell, &supervisor, "start_count", "t3", token)?;
+    for (token, code) in [(Some(issue(&supervisor, "reconcile_count", 0)?), "authz.token_expired"), (Some(issue(&supervisor, "begin_count", 10)?), "authz.token_mismatch"), (Some(bad), "authz.token_invalid"), (None, "authz.token_missing")] {
+        let refused = local(&mut cases, &cell, &supervisor, "reconcile_count", "t3", token)?;
         assert_eq!((refused.can_run, refused.refusal.map(|r| (r.code, r.explanation, r.retryable))), (false, Some((code.to_owned(), REFRESH.to_owned(), true))));
     }
     let (Some(dir), Some(pkg)) = (std::env::var_os("NORN_CELL_WASM_PARITY_OUT"), std::env::var_os("NORN_CELL_WASM_DEMO")) else { return Ok(()) };

@@ -24,36 +24,40 @@ const viaHost: Send = async (url, init) => {
 const hosted = hostedTransport("http://cell.local", viaHost)
 const offline: NornTransport = hostedTransport("http://cell.local", () => Promise.reject(new Error("offline")))
 const dropped: NornTransport = { ...hosted, submit: () => Promise.reject(new Error("connection reset")) }
-const startCount = actionCaller<{ ids: Record<string, string>; input: Record<string, never> }, unknown>("treasury.start_count", { shift: "treasury.CashShift" }, {})
-const call = { ids: { shift: "s1" }, input: {} }
-const open = snapshotOf("sam:start_count:t1:ok")
+const reconcile = actionCaller<{ ids: Record<string, string>; input: { counted: string } }, unknown>(
+  "treasury.reconcile_count",
+  { shift: "treasury.CashShift", drawer: "treasury.CashDrawer", count: "treasury.CashCount" },
+  { counted: { kind: "decimal", scale: 2, lo: "0", hi: "1000000.00" } },
+)
+const call = (turn: string) => ({ ids: { shift: "s1", drawer: "d1", count: `c-${turn}` }, input: { counted: "990.00" } })
+const open = snapshotOf("sam:reconcile_count:t1:ok")
 const client = (transport: NornTransport, snapshot: string, turn: string) => createNornClient(transport, { local: wasmLocalCell(wasm, definitions, snapshot), nextTurn: () => turn })
 
-const unsigned = await client(offline, open, "t1").check(startCount, call)
+const unsigned = await client(offline, open, "t1").check(reconcile, call("t1"))
 if (unsigned.canRun || unsigned.refusal.code !== "authz.token_missing" || unsigned.refusal.explanation !== "Refresh permissions.") fail(`expected a refresh refusal, got ${JSON.stringify(unsigned.refusal)}`)
 
 const live = client(hosted, open, "t1")
-const allowed = await live.check(startCount, call)
+const allowed = await live.check(reconcile, call("t1"))
 if (!allowed.canRun || allowed.optimisticPreview === null) fail(`expected an admitted preview, got ${JSON.stringify(allowed.refusal)}`)
 const states: Array<string> = []
-live.subscribe(() => states.push(live.useNornAction(startCount).settlement?.status ?? "none"))
-const result = await allowed.submit(call, allowed.proof)
-const settled = live.useNornAction(startCount).settlement
+live.subscribe(() => states.push(live.useNornAction(reconcile).settlement?.status ?? "none"))
+const result = await allowed.submit(call("t1"), allowed.proof)
+const settled = live.useNornAction(reconcile).settlement
 if (!result.ok || settled?.status !== "committed" || !settled.receiptHash.startsWith("sha256:") || settled.previewMatched !== true) fail(`expected the hosted receipt to match the preview, got ${JSON.stringify(settled)}`)
 if (states.join(",") !== "pending,committed") fail(`settlement ${states.join(",")}`)
 
-const closedCell = wasmLocalCell(wasm, definitions, snapshotOf("sam:start_count:t2:treasury.shift_not_open"))
-const blocked = await createNornClient(hosted, { local: closedCell, nextTurn: () => "t2" }).check(startCount, call)
-if (blocked.canRun || blocked.refusal.code !== "treasury.shift_not_open" || blocked.refusal.reason === null) fail(`expected shift_not_open with a reason, got ${JSON.stringify(blocked.refusal)}`)
+const closedCell = wasmLocalCell(wasm, definitions, snapshotOf("sam:reconcile_count:t2:treasury.shift_not_counting"))
+const blocked = await createNornClient(hosted, { local: closedCell, nextTurn: () => "t2" }).check(reconcile, call("t2"))
+if (blocked.canRun || blocked.refusal.code !== "treasury.shift_not_counting" || blocked.refusal.reason === null) fail(`expected shift_not_counting with a reason, got ${JSON.stringify(blocked.refusal)}`)
 const fix = closedCell.explain(blocked.refusal).fix
 if (fix.length === 0) fail("refusal carries no fix")
 
 const lost = client(dropped, open, "t9")
-const retry = await lost.check(startCount, call)
+const retry = await lost.check(reconcile, call("t9"))
 const lostStates: Array<string> = []
-lost.subscribe(() => lostStates.push(lost.useNornAction(startCount).settlement?.status ?? "none"))
-const unknown = retry.canRun ? await retry.submit(call, retry.proof) : fail(`expected t9 to run, got ${JSON.stringify(retry.refusal)}`)
-const outcome = lost.useNornAction(startCount).settlement
+lost.subscribe(() => lostStates.push(lost.useNornAction(reconcile).settlement?.status ?? "none"))
+const unknown = retry.canRun ? await retry.submit(call("t9"), retry.proof) : fail(`expected t9 to run, got ${JSON.stringify(retry.refusal)}`)
+const outcome = lost.useNornAction(reconcile).settlement
 if (unknown.ok || unknown.refusal.code !== "norn.submit.unknown" || outcome?.status !== "unknown" || outcome.idempotencyKey !== "t9" || lostStates.join(",") !== "pending,unknown") {
   fail(`expected an unknown outcome, got ${JSON.stringify(outcome)}`)
 }
