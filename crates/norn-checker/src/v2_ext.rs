@@ -324,15 +324,16 @@ impl World {
             else {
                 continue;
             };
-            let Some(facts) = decode(program.rule)
-                .ok()
-                .and_then(|payload| ProgramFacts::admit_rule(&payload, env).ok())
-            else {
+            let Some((output, facts)) = decode(program.rule).ok().and_then(|payload| {
+                let facts = ProgramFacts::admit_rule(&payload, env).ok()?;
+                Some((payload.output, facts))
+            }) else {
                 out.insert(
                     (binding, property),
                     law_flow::Written {
                         label: self.every.clone(),
                         program: None,
+                        output: None,
                     },
                 );
                 continue;
@@ -360,12 +361,18 @@ impl World {
                 |site| self.floor(&site.label, &schema),
             );
             let program = Some(core.clone());
+            let output = Some(output);
             out.entry((binding, property))
                 .and_modify(|written| {
                     written.label = self.catalog.join(&written.label, &label);
                     written.program = None;
+                    written.output = None;
                 })
-                .or_insert(law_flow::Written { label, program });
+                .or_insert(law_flow::Written {
+                    label,
+                    program,
+                    output,
+                });
         }
         out
     }

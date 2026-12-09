@@ -252,10 +252,14 @@ where
         let key = (write.binding.clone(), write.property.as_str().to_owned());
         action_writes
             .entry(key)
-            .and_modify(|slot| slot.program = None)
+            .and_modify(|slot| {
+                slot.program = None;
+                slot.output = None;
+            })
             .or_insert_with(|| norn_checker::v2_ext::law_flow::Written {
                 label: norn_ir::v2::label::LabelSet::default(),
                 program: Some(rule.facts.admitted().program().clone()),
+                output: Some(rule.output.clone()),
             });
     }
     let links = shape(raw, &bound, policy)?;

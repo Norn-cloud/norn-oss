@@ -24,10 +24,12 @@ use serde_json::Value;
 use super::{array, at};
 
 /// One property an action writes on one binding: the label of the value it
-/// stores and, when a single program writes it, that program.
+/// stores and, when a single program writes it, that program and its declared
+/// output type (enforced before the write commits).
 pub struct Written {
     pub label: LabelSet,
     pub program: Option<CoreProgram>,
+    pub output: Option<CoreType>,
 }
 
 /// Every `(binding, property)` an action writes.
@@ -411,13 +413,8 @@ fn ty_covers(outer: &CoreType, inner: &CoreType) -> bool {
         return true;
     }
     match (outer, inner) {
-        (CoreType::Option { inner: o }, i) => {
-            let target = match i {
-                CoreType::Option { inner } => inner,
-                other => other,
-            };
-            ty_covers(o, target)
-        }
+        (CoreType::Option { inner: o }, CoreType::Option { inner: i }) => ty_covers(o, i),
+        (CoreType::Option { inner: o }, i) => ty_covers(o, i),
         (CoreType::Int(o), CoreType::Int(i)) => o.lo <= i.lo && o.hi >= i.hi,
         (CoreType::Decimal(o), CoreType::Decimal(i)) => dec_covers(o, i),
         (CoreType::Quantity(o), CoreType::Quantity(i)) => {
@@ -499,7 +496,9 @@ pub fn holds(
                     accounted = false;
                     return;
                 };
-                if !ty_covers(&let_binding.ty, result_ty) {
+                let covered = ty_covers(&let_binding.ty, result_ty)
+                    || matches!(&written.output, Some(out) if ty_covers(&let_binding.ty, out));
+                if !covered {
                     accounted = false;
                     return;
                 }
