@@ -151,7 +151,9 @@ pub(crate) fn wire_typed(ty: &CoreType, stored: &RuntimeValue) -> RuntimeValue {
             RuntimeValue::Object(map) => RuntimeValue::Object(
                 map.iter()
                     .map(|(k, v)| {
-                        let shown = members.get(k).map_or_else(|| v.clone(), |t| wire_typed(t, v));
+                        let shown = members
+                            .get(k)
+                            .map_or_else(|| v.clone(), |t| wire_typed(t, v));
                         (k.clone(), shown)
                     })
                     .collect(),
@@ -179,11 +181,9 @@ pub(crate) fn wire_like(shape: &Value, stored: RuntimeValue) -> RuntimeValue {
         Value::Some(inner) => wire_like(inner, stored),
         Value::Dec(dec) => wire_decimal(dec.scale(), &stored),
         Value::List(items) => match (items.first(), stored) {
-            (Some(first), RuntimeValue::Array(arr)) => RuntimeValue::Array(
-                arr.into_iter()
-                    .map(|item| wire_like(first, item))
-                    .collect(),
-            ),
+            (Some(first), RuntimeValue::Array(arr)) => {
+                RuntimeValue::Array(arr.into_iter().map(|item| wire_like(first, item)).collect())
+            }
             (_, other) => other,
         },
         Value::Record(fields) => match stored {

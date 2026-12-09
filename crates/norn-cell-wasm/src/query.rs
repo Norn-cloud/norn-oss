@@ -147,30 +147,27 @@ pub(crate) fn overlaid(defs: &Definitions, snapshot: &Snapshot, overlay: Overlay
     for patch in overlay.rows {
         let id = (patch.object_type.clone(), patch.key.clone());
         let existing = at.get(&id).copied();
-        let index = match existing {
-            Some(index) => {
-                let row_visible = fork
-                    .rows
-                    .get(index)
-                    .and_then(|row| row.markings.get(""))
-                    .is_some_and(|marked| marked.is_subset(&clearance));
-                if !row_visible {
-                    continue;
-                }
-                index
+        let index = if let Some(index) = existing {
+            let row_visible = fork
+                .rows
+                .get(index)
+                .and_then(|row| row.markings.get(""))
+                .is_some_and(|marked| marked.is_subset(&clearance));
+            if !row_visible {
+                continue;
             }
-            None => {
-                fork.rows.push(Row {
-                    object_type: patch.object_type.clone(),
-                    key: patch.key.clone(),
-                    version: 1,
-                    values: None,
-                    markings: BTreeMap::from([(String::new(), BTreeSet::new())]),
-                });
-                let idx = fork.rows.len().saturating_sub(1);
-                at.insert(id, idx);
-                idx
-            }
+            index
+        } else {
+            fork.rows.push(Row {
+                object_type: patch.object_type.clone(),
+                key: patch.key.clone(),
+                version: 1,
+                values: None,
+                markings: BTreeMap::from([(String::new(), BTreeSet::new())]),
+            });
+            let idx = fork.rows.len().saturating_sub(1);
+            at.insert(id, idx);
+            idx
         };
         let Some(row) = fork.rows.get_mut(index) else {
             continue;
