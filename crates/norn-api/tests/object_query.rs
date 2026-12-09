@@ -17,7 +17,7 @@ use super::query_support::governed::GovernedCommit as _;
 use super::query_support::{CLOCK, TYPE, object_type};
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
 use norn_api::host::DevHost;
-use norn_api::object_query::ObjectQueryParams;
+use norn_api::object_query::{MAX_CURSOR_BYTES, ObjectQueryParams};
 use norn_api::object_routes::{
     ObjectAccess, get_object_query, get_object_query_within, get_queried_object,
 };
@@ -59,11 +59,8 @@ impl Authorizer for Policy {
             }
             _ => false,
         };
-        if allowed {
-            Ok(())
-        } else {
-            Err(Refusal::invalid("private policy diagnostic"))
-        }
+        let deny = || Err(Refusal::invalid("private policy diagnostic"));
+        if allowed { Ok(()) } else { deny() }
     }
 }
 
@@ -124,29 +121,20 @@ impl SqlEngine for CountedEngine {
     fn execute(&self, sql: &str, values: &[SqlValue]) -> Result<(), CellError> {
         self.0.execute(sql, values)
     }
-
     fn query(&self, sql: &str, values: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         self.1.fetch_add(1, Ordering::Relaxed);
         self.0.query(sql, values)
     }
-
     fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
         self.0.execute_batch(sql)
     }
-
-    fn transaction<T, X: From<CellError>>(
-        &self,
-        read: impl FnOnce() -> Result<T, X>,
-    ) -> Result<T, X> {
-        self.0.transaction(read)
+    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
+        self.0.transaction(f)
     }
-
     norn_cell::forward_sql_read_isolation!(0);
-
     fn external_data_version(&self) -> Result<Option<u64>, CellError> {
         self.0.external_data_version()
     }
-
     fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
         self.0.read_cache_revision()
     }
@@ -230,6 +218,7 @@ fn filter(clauses: &serde_json::Value) -> String {
 
 /// The queries a grid issues, sorted, filtered and paged.
 fn grid_queries() -> Vec<ObjectQueryParams> {
+    let gold = filter(&json!([{"property":"metal","op":"eq","value":"gold"}]));
     let mut queries = vec![
         params(None, None, None),
         params(Some("2"), None, None),
@@ -237,13 +226,7 @@ fn grid_queries() -> Vec<ObjectQueryParams> {
         params(Some("3"), Some("input:asc"), None),
         params(None, Some("metal:asc,input:desc"), None),
         params(Some("1"), Some("metal:desc"), None),
-        params(
-            Some("1"),
-            Some("metal:asc"),
-            Some(&filter(&json!([
-                {"property":"metal","op":"eq","value":"gold"}
-            ]))),
-        ),
+        params(Some("1"), Some("metal:asc"), Some(&gold)),
     ];
     for clause in [
         json!({"property":"input","op":"gt","value":"50"}),
@@ -294,11 +277,8 @@ fn a_filter_never_matches_a_withheld_row() {
         });
     let missing = ["empty", "present"].map(|op| json!({"property":"metal","op":op}));
     for clause in numeric.chain(missing) {
-        let all = pages(
-            &host,
-            "pop",
-            &params(None, None, Some(&filter(&json!([clause])))),
-        );
+        let p = params(None, None, Some(&filter(&json!([clause]))));
+        let all = pages(&host, "pop", &p);
         let seen = ids(&all);
         assert!(seen.iter().all(|id| !WITHHELD.contains(&id.as_str())));
         assert_eq!(
@@ -434,10 +414,8 @@ fn a_cursor_binds_its_query_caller_and_snapshot() {
     assert!(query(&host, "full", &with(&resized, &next)).is_ok());
     let plain = params(Some("2"), None, None);
     let plain_next = query(&host, "full", &plain).unwrap().next.clone().unwrap();
-    write_elsewhere(
-        &dir.path().join("cell.sqlite"),
-        row("R-09", Some("1"), Some("gold")),
-    );
+    let cell = dir.path().join("cell.sqlite");
+    write_elsewhere(&cell, row("R-09", Some("1"), Some("gold")));
     for (base, after) in [(&sorted, &next), (&plain, &plain_next)] {
         let moved = query(&host, "full", &with(base, after)).unwrap_err();
         assert_eq!(
@@ -457,10 +435,7 @@ fn plain_pages_stream_every_row_once() {
         assert_eq!(ids(&all), expected, "{limit}");
         let total = all[0].total.as_ref().unwrap();
         assert_eq!((total.count, total.approximate), (8, false), "{limit}");
-        assert!(
-            all.iter().skip(1).all(|page| page.total.is_none()),
-            "{limit}"
-        );
+        assert!(all.iter().skip(1).all(|p| p.total.is_none()), "{limit}");
     }
 }
 
@@ -470,12 +445,8 @@ fn the_collection_gate_comes_first() {
     let at = scope();
     let query = ObjectQueryParams::default();
     for (actor, ty, status) in [(None, TYPE, 403), (Some("full"), "demo.Ghost", 404)] {
-        assert_eq!(
-            get_object_query(&host, &at, actor, ty, &query, &Mapping)
-                .unwrap_err()
-                .status,
-            status
-        );
+        let refused = get_object_query(&host, &at, actor, ty, &query, &Mapping).unwrap_err();
+        assert_eq!(refused.status, status);
     }
 }
 
@@ -522,11 +493,7 @@ fn a_4000_byte_id_pages_through_plain_and_sorted() {
         assert_eq!(seen.len(), 9, "{base:?}");
         assert_eq!(seen.iter().filter(|id| **id == long).count(), 1, "{base:?}");
         let cursors = all.iter().filter_map(|page| page.next.as_ref());
-        assert!(
-            cursors
-                .map(String::len)
-                .all(|len| len <= norn_api::object_query::MAX_CURSOR_BYTES)
-        );
+        assert!(cursors.map(String::len).all(|len| len <= MAX_CURSOR_BYTES));
     }
 }
 
@@ -545,11 +512,7 @@ impl ObjectAccess for CommitsOnRowAccess {
         object_type: &str,
         candidate: Option<&ObjectRecord>,
     ) -> Result<PdpRequest, Refusal> {
-        if candidate.is_some()
-            && !self
-                .committed
-                .swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
+        if candidate.is_some() && !self.committed.swap(true, Ordering::SeqCst) {
             write_elsewhere(&self.path, row("R-99", Some("1"), Some("gold")));
         }
         Mapping.access(scope, actor, capability, object_type, candidate)
@@ -608,10 +571,8 @@ fn one_denied_row_before_the_batch_cutoff_does_not_change_visible_summaries() {
         before[0]["total"],
         json!({"count": 256, "approximate": true})
     );
-    write_elsewhere(
-        &dir.path().join("cell.sqlite"),
-        row("H-before-cutoff", Some("999"), Some("silver")),
-    );
+    let cell = dir.path().join("cell.sqlite");
+    write_elsewhere(&cell, row("H-before-cutoff", Some("999"), Some("silver")));
     assert_eq!(before, response());
 }
 

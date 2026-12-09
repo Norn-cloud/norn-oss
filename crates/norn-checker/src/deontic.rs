@@ -716,6 +716,15 @@ pub(crate) fn decode_slot(slot: &serde_json::Value) -> Result<Vec<DeonticRule>, 
         .map_err(|e| e.to_string())
 }
 
+/// Decode one admitted normative slot as the checker admits it, upgrading
+/// flat legacy exceptions first.
+///
+/// # Errors
+/// The slot does not decode as normative rules.
+pub fn decode_normative_slot(slot: &norn_ir::JsonValue) -> Result<Vec<DeonticRule>, String> {
+    decode_slot(&serde_json::to_value(slot).map_err(|error| error.to_string())?)
+}
+
 /// Customer-authored declarations in the existing `EntityIR` extension map.
 pub const NORMATIVE_SLOT: &str = "norn.normative/1.0.0";
 /// One whole-admission query ceiling; unknown always refuses admission.

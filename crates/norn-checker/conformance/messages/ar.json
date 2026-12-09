@@ -2881,6 +2881,22 @@
       "message": "{$rule}: الفرعان {$arms} في Norn.match فريد يطابقان قيمة واحدة",
       "review": "needs_review"
     },
+    "v2.mc.claim_fault": {
+      "message": "{$action}: ما زالت شروطه المسبقة ودورة الحياة تسمح به على {$object} بعد استهلاكه ({$fault}): {$trace}",
+      "review": "needs_review"
+    },
+    "v2.mc.deadlock": {
+      "message": "{$type}: قد يعلق {$object} في الحالة غير النهائية {$state} دون خطوة تستطيع نقله أبداً: {$trace}",
+      "review": "needs_review"
+    },
+    "v2.mc.law_violation": {
+      "message": "{$law}: تصل خطوات النموذج إلى حالة لـ {$object} تخالفه: {$trace}",
+      "review": "needs_review"
+    },
+    "v2.mc.stranded_linear": {
+      "message": "{$type}: قد يبقى {$object} الخطي حياً دون خطوة تستطيع استهلاكه أبداً: {$trace}",
+      "review": "needs_review"
+    },
     "widget.binding.exact_value_unhandled": {
       "message": "خاصية عشرية دقيقة يعرضها مكوّن فهرس لا يصرّح بأنه يعالج القيم الدقيقة: {$detail}",
       "review": "needs_review"

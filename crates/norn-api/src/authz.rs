@@ -300,13 +300,25 @@ pub fn read_denied() -> Refusal {
 pub struct KernelAuthorizer<'a>(
     /// The same trusted policy used for host operations.
     pub &'a dyn Authorizer,
+    /// The physical cell scope the call runs in.
+    pub &'a CellScope,
     /// The retained definitions v2 actions commit under.
     pub Option<&'a norn_kernel::action_commit::v2_exec::V2Policy>,
 );
 
 impl norn_kernel::ActionAuthorizer for KernelAuthorizer<'_> {
     fn v2_policy(&self) -> Option<&norn_kernel::action_commit::v2_exec::V2Policy> {
-        self.1
+        self.2
+    }
+    fn can_inspect_naming_series(
+        &self,
+        request: &norn_kernel::NamingSeriesInspectionRequest<'_>,
+    ) -> bool {
+        self.0.disclose_refusal_detail(&RefusalDetailRequest {
+            scope: self.1,
+            actor: request.actor,
+            action_id: &request.action.action_id,
+        })
     }
     fn supports_action_reference_lineage(&self, action: &norn_ir::ActionRoot) -> bool {
         self.0.supports_action_reference_lineage(action)
@@ -551,7 +563,7 @@ mod tests {
                 })
                 .is_ok()
         );
-        let kernel = KernelAuthorizer(&ReadMetadata, None);
+        let kernel = KernelAuthorizer(&ReadMetadata, &cell_scope, None);
         let envelope: serde_json::Value = serde_json::from_str(include_str!(
             "../../../fixtures/ir/commerce-sales-order-submit-invoice.action.json"
         ))
@@ -621,6 +633,33 @@ mod tests {
             })
             .expect_err("automation author grant must deny by default");
         assert_eq!(grant_refusal.code, codes::AUTHZ_DENIED);
+        use norn_kernel::ActionAuthorizer as _;
+        struct Disclose;
+        impl Authorizer for Disclose {
+            fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
+                Ok(())
+            }
+            fn disclose_refusal_detail(&self, request: &RefusalDetailRequest<'_>) -> bool {
+                request.actor == "hr" && request.action_id == "commerce.sales_order.submit_invoice"
+            }
+        }
+        let cases: [(&dyn Authorizer, &str, bool); 3] = [
+            (&Disclose, "hr", true),
+            (&Disclose, "viewer", false),
+            (&ReadMetadata, "hr", false),
+        ];
+        for (policy, actor, granted) in cases {
+            let inspect = norn_kernel::NamingSeriesInspectionRequest {
+                action: &action,
+                scope: &scope,
+                actor,
+                object_type: &target.object_type,
+                series_owner: &target.object_type,
+                key_name: &norn_ir::KeyName("id".into()),
+            };
+            let kernel = KernelAuthorizer(policy, &cell_scope, None);
+            assert_eq!(kernel.can_inspect_naming_series(&inspect), granted);
+        }
     }
     #[test]
     fn result_authority_matrix_requires_policy_scope_and_identity() {

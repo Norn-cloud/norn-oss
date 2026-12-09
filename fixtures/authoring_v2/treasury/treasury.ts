@@ -3,7 +3,7 @@ import { E, Norn, P, T, marking } from "@norn/authoring/v2"
 export const treasury = Norn.domain({
   namespace: "treasury",
   version: "2.0.0",
-  scope: ["branch"],
+  scope: ["org", "environment"],
   access: "treasury.cash_office",
 })
 

@@ -86,6 +86,7 @@ mod lifecycle_init;
 pub mod limits;
 mod limits_core;
 pub mod naming_series;
+pub mod normative;
 mod partition_slice;
 pub mod predicate_read;
 pub use partition_slice::{CellFrontier, PartitionSlice, load_partition_slice};

@@ -2162,6 +2162,18 @@
     "v2.match.overlap": {
       "message": "{$rule}: arms {$arms} of a unique Norn.match both match some value"
     },
+    "v2.mc.claim_fault": {
+      "message": "{$action}: its preconditions and lifecycle still admit it on {$object} after it is consumed ({$fault}): {$trace}"
+    },
+    "v2.mc.deadlock": {
+      "message": "{$type}: {$object} can be stuck in non-terminal state {$state} with no step that can ever move it: {$trace}"
+    },
+    "v2.mc.law_violation": {
+      "message": "{$law}: modelled steps reach a state of {$object} that violates it: {$trace}"
+    },
+    "v2.mc.stranded_linear": {
+      "message": "{$type}: linear {$object} can be left live with no step that can ever consume it: {$trace}"
+    },
     "widget.binding.exact_value_unhandled": {
       "message": "an exact decimal property is rendered by a catalog component that does not declare it handles exact values: {$detail}"
     },

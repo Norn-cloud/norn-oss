@@ -10,27 +10,14 @@
 use super::*;
 
 fn oracle(parents: &[Option<usize>]) -> BTreeSet<usize> {
-    let mut cyclic = BTreeSet::new();
-    for start in 0..parents.len() {
-        let mut seen = BTreeSet::new();
-        let mut current = start;
-        while let Some(parent) = parents
-            .get(current)
-            .copied()
-            .flatten()
-            .filter(|parent| *parent < parents.len())
-        {
-            if parent == start {
-                cyclic.insert(start);
-                break;
-            }
-            if !seen.insert(parent) {
-                break;
-            }
-            current = parent;
-        }
-    }
-    cyclic
+    let parent = |node: usize| parents.get(node).copied().flatten();
+    (0..parents.len())
+        .filter(|&start| {
+            std::iter::successors(parent(start), |&node| parent(node))
+                .take(parents.len())
+                .any(|node| node == start)
+        })
+        .collect()
 }
 
 fn evaluate(
@@ -70,18 +57,18 @@ fn every_small_single_parent_graph_matches_the_old_oracle() {
                     digit.checked_sub(1)
                 })
                 .collect();
-            let ascent = evaluate(&parents, Budget::default())
+            let stepped = evaluate(&parents, Budget::default())
                 .expect("bounded graph")
                 .0;
-            assert_eq!(ascent, oracle(&parents), "{parents:?}");
-            assert_eq!(ascent, executor_cycles(&parents), "{parents:?}");
+            assert_eq!(stepped, oracle(&parents), "{parents:?}");
+            assert_eq!(stepped, executor_cycles(&parents), "{parents:?}");
         }
     }
 }
 
-/// The recursive `ancestor` pack, run as data by the reference executor. It
-/// shares no rule and no engine with the generated one-step Ascent program,
-/// so agreement here checks two rule packs on two engines against each other.
+/// The recursive `ancestor` pack, run whole by the same executor. It shares no
+/// rule with the one-step program the checker iterates, so agreement here
+/// checks two independent rule packs against each other and the Rust oracle.
 fn executor_cycles(parents: &[Option<usize>]) -> BTreeSet<usize> {
     use norn_datalog::{ExecBudget, Facts, Value, overlap};
 
@@ -197,17 +184,15 @@ fn exact_resource_boundaries_are_admitted_and_each_exhaustion_refuses() {
 }
 
 #[test]
-fn generated_program_is_fixed_and_contains_no_clock_or_timeout_tokens() {
-    let source = include_str!(concat!(env!("OUT_DIR"), "/inheritance_ascent.rs"));
-    for forbidden in ["Instant", "web_time", "run_timeout"] {
-        assert!(!source.contains(forbidden));
+fn step_program_is_pure_norn_datalog_and_fixed() {
+    let source = include_str!("../inheritance.rs").to_ascii_lowercase();
+    for forbidden in ["ascent", "instant", "web_time", "run_timeout"] {
+        assert!(!source.contains(forbidden), "{forbidden}");
     }
-    let mut program = generated::RegisteredInheritanceStep::default();
-    program.query_root.push((7, 3));
-    program.frontier.push((7, 2));
-    program.extends.push((7, 2, 3));
-    program.extends.push((8, 2, 2));
-    program.run();
-    assert_eq!(program.next, [(7, 3)]);
-    assert_eq!(program.inheritance_cycle, [(7, 3)]);
+    let step = Step::new();
+    let plan = norn_datalog::validate(&step.program, ADMISSION).expect("admitted step program");
+    assert!(plan.groups.iter().all(|group| !group.recursive));
+    assert!(step.program.rules.iter().any(|r| r.id == CYCLE_RULE_ID));
+    assert_eq!(step.run(3, 2, 3), Ok((true, Some(3))));
+    assert_eq!(step.run(1, 2, 3), Ok((false, Some(3))));
 }

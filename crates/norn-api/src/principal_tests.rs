@@ -269,18 +269,14 @@ fn verified_principal_attributes_are_bounded_and_non_escalating() {
         body["norn"]["attributes"] = attrs;
         resolve(&token(&body))
     };
-    let ok = with_attrs(
-        "user",
-        "member",
-        "password",
-        json!({
-            "branch_code": "north",
-            "party_id": "emp-42",
-            "branch_codes": ["north", "east"],
-            "level": 3,
-            "is_manager": true
-        }),
-    )
+    let member = |attrs| with_attrs("user", "member", "password", attrs);
+    let ok = member(json!({
+        "branch_code": "north",
+        "party_id": "emp-42",
+        "branch_codes": ["north", "east"],
+        "level": 3,
+        "is_manager": true
+    }))
     .unwrap();
     assert_eq!(
         ok.attributes,
@@ -302,27 +298,17 @@ fn verified_principal_attributes_are_bounded_and_non_escalating() {
         .map(|i| (format!("a_{i}"), json!("v")))
         .collect();
     for bad in [
-        with_attrs("user", "member", "password", json!({"id": "forged"})),
-        with_attrs(
-            "user",
-            "member",
-            "password",
-            json!({"entitlement_roles": ["admin"]}),
-        ),
-        with_attrs("user", "member", "password", json!({"bad-key": "x"})),
-        with_attrs("user", "member", "password", json!({"branch_code": "a\nb"})),
+        member(json!({"id": "forged"})),
+        member(json!({"entitlement_roles": ["admin"]})),
+        member(json!({"bad-key": "x"})),
+        member(json!({"branch_code": "a\nb"})),
         with_attrs(
             "service",
             "viewer",
             "api_key",
             json!({"branch_code": "north"}),
         ),
-        with_attrs(
-            "user",
-            "member",
-            "password",
-            serde_json::Value::Object(too_many),
-        ),
+        member(serde_json::Value::Object(too_many)),
     ] {
         assert_eq!(bad.unwrap_err().code, codes::AUTHZ_DENIED);
     }

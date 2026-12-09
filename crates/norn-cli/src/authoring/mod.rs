@@ -411,7 +411,7 @@ fn compile_source_dir_entries(
             .file_name()
             .and_then(std::ffi::OsStr::to_str)
             .unwrap_or("");
-        if is_declaration_file(name) {
+        if is_declaration_file(name) || fs_io::is_tooling_file(name) {
             continue;
         }
         if is_json_file(&file.display_path) {

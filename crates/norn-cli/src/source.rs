@@ -1,4 +1,5 @@
 //! `norn source pull`: read one source and print sealed raw observations.
+//! `norn source schema`: read a pack's pinned schema originals.
 //!
 //! `SRC-READ-1`: a pull only sends GET requests to its declared `ERPNext` connector.
 //! `SRC-IDENT-1`: canonical references come only from the reviewed crosswalk.
@@ -7,6 +8,7 @@
 //! `SRC-LIVE-1`: a refused read fails the pull. There is no recorded fallback.
 mod introspect;
 mod introspect_command;
+mod schema_command;
 
 use super::cell::{Endpoint, encode, read_bounded_response, read_regular_file_bounded};
 use clap::{Args, Subcommand};
@@ -31,6 +33,8 @@ pub(super) struct SourceArgs {
 enum SourceCommand {
     /// Draft an authoring pack from an existing file or delimited-file directory.
     Introspect(introspect_command::IntrospectArgs),
+    /// Read a pack's pinned schema originals and print the source schema with its loss report.
+    Schema(schema_command::SchemaArgs),
     /// Read a source and print one sealed raw observation per line.
     Pull {
         /// Environment variable holding the reviewed identity crosswalk JSON.
@@ -323,6 +327,7 @@ fn read_connector(path: &Path) -> Result<ConnectorRoot, String> {
 pub(super) fn execute(args: &SourceArgs) -> Result<(String, bool), String> {
     match &args.command {
         SourceCommand::Introspect(args) => introspect_command::execute(args),
+        SourceCommand::Schema(args) => schema_command::execute(args),
         SourceCommand::Pull {
             crosswalk_env,
             connector,

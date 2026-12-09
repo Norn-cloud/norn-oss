@@ -216,6 +216,11 @@ fn run_install_and_backfill_tx<S: SqlEngine>(
         crate::definition_scope::effective_cell_scope(&cell.store.conn, Some(cell.scope.as_str()))?;
     validate_backfill_scopes(&cell_scope, backfill)?;
 
+    let previous_canonical_set = cell
+        .store
+        .read()
+        .installed_definitions(None)?
+        .map(|existing| existing.canonical_set);
     let install_ctx = DefinitionInstallContext {
         candidate_model,
         input,
@@ -281,6 +286,17 @@ fn run_install_and_backfill_tx<S: SqlEngine>(
         candidate_model,
         true,
     )?;
+    let v2_checked = crate::migration::v2_laws::validate_candidate_v2_laws(
+        &cell.store.conn,
+        &cell.store.model,
+        candidate_model,
+        (
+            previous_canonical_set.as_deref(),
+            input.canonical_set.as_str(),
+        ),
+        &preflight.migration.candidate_catalog,
+        (installed.installed_at, true),
+    )?;
     let checked = crate::migration::validate_candidate_laws(
         &cell.store.conn,
         &cell.store.model,
@@ -289,7 +305,9 @@ fn run_install_and_backfill_tx<S: SqlEngine>(
         &preflight.migration.candidate_catalog,
         true,
     )?;
-    cell.store.law_checked.set(checked);
+    cell.store
+        .law_checked
+        .set(checked.saturating_add(v2_checked));
     Ok((installed, tx_host.committed_receipts))
 }
 
@@ -826,6 +844,7 @@ fn rule_helper_closure(
 /// native `restore_from` and direct `rebuild_export_history` (`HOST-INSTALL-LIVE-1`).
 pub(crate) struct AtomicRestoreSpan {
     end_commit_seq: u64,
+    installed_at: u64,
     previous_model: Model,
     previous_canonical_set: Option<String>,
     candidate_canonical_set: String,
@@ -859,6 +878,7 @@ impl AtomicRestoreSpan {
             .map(|existing| existing.canonical_set);
         Ok(Some(Self {
             end_commit_seq,
+            installed_at: record.receipt.body.logical_time,
             previous_model: store.model().clone(),
             previous_canonical_set,
             candidate_canonical_set: candidate_canonical_set.to_owned(),
@@ -936,6 +956,17 @@ impl AtomicRestoreSpan {
                 )
             })
             .transpose()?;
+        crate::migration::v2_laws::validate_candidate_v2_laws(
+            &store.conn,
+            &self.previous_model,
+            store.model(),
+            (
+                self.previous_canonical_set.as_deref(),
+                self.candidate_canonical_set.as_str(),
+            ),
+            &candidate_catalog,
+            (self.installed_at, true),
+        )?;
         crate::migration::validate_candidate_laws(
             &store.conn,
             &self.previous_model,

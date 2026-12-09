@@ -102,6 +102,7 @@ pub struct AdmittedCore {
     footprints: Footprints,
     params: Vec<Abs>,
     reads: BTreeMap<ReadPath, CoreType>,
+    settings: BTreeMap<String, CoreType>,
     costs: BTreeMap<ValueId, u64>,
     matches: BTreeMap<TableId, MatchReport>,
 }
@@ -170,6 +171,12 @@ impl AdmittedCore {
         &self.reads
     }
 
+    /// Every setting key the program reads, at the type its binding declares.
+    #[must_use]
+    pub const fn settings(&self) -> &BTreeMap<String, CoreType> {
+        &self.settings
+    }
+
     pub(crate) fn cost_of(&self, id: ValueId) -> u64 {
         self.costs.get(&id).copied().unwrap_or(u64::MAX)
     }
@@ -205,6 +212,7 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
         dead: 0,
         costs: BTreeMap::new(),
         reads: BTreeMap::new(),
+        settings: BTreeMap::new(),
         matches: BTreeMap::new(),
     };
     let (range, cost_bound) = analyzer.block(&program.body, &Env::new())?;
@@ -212,6 +220,7 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
         traps,
         costs,
         reads,
+        settings,
         matches,
         ..
     } = analyzer;
@@ -233,6 +242,7 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
         footprints,
         params,
         reads,
+        settings,
         costs,
         matches,
     })
@@ -249,6 +259,7 @@ struct Analyzer<'p> {
     dead: u32,
     costs: BTreeMap<ValueId, u64>,
     reads: BTreeMap<ReadPath, CoreType>,
+    settings: BTreeMap<String, CoreType>,
     matches: BTreeMap<TableId, MatchReport>,
 }
 
@@ -397,7 +408,40 @@ impl<'p> Analyzer<'p> {
                 plain(member.clone())
             }
             Op::Declassify { value, .. } => plain(get(*value)?.clone()),
+            Op::ReadSetting { key, as_of } => {
+                let date = (*as_of).map(get).transpose()?;
+                plain(self.setting(binding, key, date, kinds)?)
+            }
         }
+    }
+
+    /// A setting read at a date (or the evaluation's own), typed once per
+    /// key; a non-optional read may find no active version and trap.
+    fn setting(
+        &mut self,
+        binding: &Let,
+        key: &str,
+        date: Option<&Abs>,
+        kinds: &mut Traps,
+    ) -> Result<Abs, CheckError> {
+        let at = Some(binding.id);
+        if date.is_some_and(|abs| !matches!(abs, Abs::Date { .. })) {
+            return Err(err(
+                at,
+                ErrorCode::Type,
+                format!("setting {key} is read at a non-date"),
+            ));
+        }
+        if let Some(ty) = self.settings.get(key)
+            && *ty != binding.ty
+        {
+            return Err(err(at, ErrorCode::ReadConflict, format!("setting {key}")));
+        }
+        self.settings.insert(key.to_owned(), binding.ty.clone());
+        if !matches!(binding.ty, CoreType::Option { .. }) {
+            kinds.insert(TrapKind::SettingMissing);
+        }
+        Abs::of(&binding.ty).map_err(|detail| err(at, ErrorCode::Type, detail))
     }
 
     fn narrow(&self, cond: ValueId, truth: bool, env: &mut Env, depth: u8) -> bool {
@@ -454,7 +498,8 @@ impl<'p> Analyzer<'p> {
             | Op::Fold { .. }
             | Op::Unwrap { .. }
             | Op::Field { .. }
-            | Op::Declassify { .. } => true,
+            | Op::Declassify { .. }
+            | Op::ReadSetting { .. } => true,
         }
     }
 

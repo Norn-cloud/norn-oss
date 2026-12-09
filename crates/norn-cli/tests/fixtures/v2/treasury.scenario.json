@@ -64,7 +64,7 @@
       "type": "treasury.CashShift",
       "id": "s1",
       "actor": {
-        "userId": "o1",
+        "userId": "c1",
         "roles": [
           "cashier"
         ]
@@ -154,7 +154,7 @@
       "type": "treasury.CashCount",
       "id": "c2",
       "actor": {
-        "userId": "o1",
+        "userId": "c1",
         "roles": [
           "cashier"
         ]
@@ -187,7 +187,7 @@
       "type": "treasury.CashShift",
       "id": "s1",
       "actor": {
-        "userId": "o1",
+        "userId": "c1",
         "roles": [
           "cashier"
         ]

@@ -72,7 +72,7 @@ default-members = [
 # `crates/norn-cell-rivet` is the canonical hosted actor runtime; it lives in
 # its own Cargo workspace solely for SQLite VFS (`libsqlite3-sys`) dependency
 # isolation from `norn-cell`'s native SQLite build.
-exclude = ["crates/norn-cell-rivet", "crates/norn-skeleton-guard", "third_party/ascent/ascent", "third_party/ascent/ascent_macro"]
+exclude = ["crates/norn-cell-rivet", "crates/norn-skeleton-guard"]
 resolver = "2"
 
 [workspace.package]
@@ -80,14 +80,7 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 
-[patch.crates-io]
-ascent = { path = "third_party/ascent/ascent" }
-ascent_macro = { path = "third_party/ascent/ascent_macro" }
-
 [workspace.dependencies]
-# Clock-free Ascent profile; provenance and the exact patch are in third_party/ascent/PATCHES.md.
-ascent = { version = "=0.8.1", default-features = false, features = ["no-clock"] }
-
 zen-expression = { path = "vendor/zen/core/expression", default-features = false }
 zen-engine = { path = "vendor/zen/core/engine", default-features = false }
 

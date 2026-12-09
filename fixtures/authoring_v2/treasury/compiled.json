@@ -1161,7 +1161,8 @@
         "access": "treasury.cash_office",
         "namespace": "treasury",
         "scope": [
-          "branch"
+          "org",
+          "environment"
         ],
         "version": "2.0.0"
       }
@@ -1267,7 +1268,8 @@
           }
         },
         "scope": [
-          "branch"
+          "org",
+          "environment"
         ],
         "version": "2.0.0"
       }
@@ -1317,7 +1319,8 @@
           }
         },
         "scope": [
-          "branch"
+          "org",
+          "environment"
         ],
         "version": "2.0.0"
       }
@@ -1442,7 +1445,8 @@
           }
         },
         "scope": [
-          "branch"
+          "org",
+          "environment"
         ],
         "version": "2.0.0"
       }
@@ -2148,7 +2152,8 @@
           "treasury.variance_out_of_band"
         ],
         "scope": [
-          "branch"
+          "org",
+          "environment"
         ],
         "slice": [
           {
@@ -2858,7 +2863,8 @@
           "treasury.shift_not_open"
         ],
         "scope": [
-          "branch"
+          "org",
+          "environment"
         ],
         "slice": [
           {

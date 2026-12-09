@@ -1,12 +1,7 @@
 //! Compile code records and mandatory guidance into one diagnostic registry,
-//! and project the fixed, admitted inheritance-step AST into Ascent syntax.
+//! and take the inheritance cycle rule ID from the fixed `norn-datalog` program.
 
 use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path};
-
-#[cfg(not(test))]
-use norn_datalog::{Budget, Literal, Mode, RelationKind, Term, overlap, validate};
-#[cfg(not(test))]
-use quote::{format_ident, quote};
 
 /// Validate every entry and render the sorted static registry.
 ///
@@ -136,134 +131,32 @@ fn read_guidance(path: &Path) -> Result<BTreeMap<String, (String, String)>, Stri
 }
 
 #[cfg(not(test))]
-#[allow(
-    clippy::too_many_lines,
-    reason = "one bounded fixed-AST admission/projection boundary"
-)]
-fn emit_inheritance_ascent() -> Result<(), Box<dyn std::error::Error>> {
-    let program = overlap::registered_inheritance_step_v1();
-    let plan = validate(
-        &program,
-        Budget {
-            max_predicates: 5,
-            max_rules: 2,
-            max_atoms: 6,
-            max_terms: 16,
-            max_arity: 3,
-            max_rule_variables: 3,
-            max_body_atoms: 2,
-            max_text_bytes: 1_024,
-            max_work: 20_000,
-        },
-    )?;
-    let refused = || std::io::Error::other("unsupported fixed inheritance AST schema");
-    let schema = [
-        ("query_root", 2, RelationKind::Input),
-        ("frontier", 2, RelationKind::Input),
-        ("extends", 3, RelationKind::Input),
-        ("next", 2, RelationKind::Derived),
-        ("inheritance_cycle", 2, RelationKind::Derived),
-    ];
-    if program.predicates.len() != schema.len()
-        || program.rules.len() != 2
-        || plan.groups.iter().any(|group| group.recursive)
-        || !program
-            .predicates
-            .iter()
-            .zip(schema)
-            .all(|(predicate, (name, arity, kind))| {
-                predicate.name == name && predicate.arity == arity && predicate.kind == kind
-            })
-    {
-        return Err(refused().into());
-    }
-    let identifier = |name: &str| {
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-            || name.as_bytes().first().is_none_or(u8::is_ascii_digit)
-        {
-            Err(refused())
-        } else {
-            Ok(format_ident!("{}", name))
-        }
+fn emit_cycle_rule_id(output: &Path) -> Result<(), String> {
+    let program = norn_datalog::overlap::registered_inheritance_step_v1();
+    let mut rules = program.rules.iter().filter(|rule| {
+        rule.head.predicate == "inheritance_cycle" && rule.mode == norn_datalog::Mode::Validation
+    });
+    let (Some(rule), None) = (rules.next(), rules.next()) else {
+        return Err("fixed inheritance program needs exactly one cycle validation rule".to_owned());
     };
-    let atom_tokens = |atom: &norn_datalog::Atom| {
-        let name = identifier(&atom.predicate)?;
-        let arguments = atom
-            .terms
-            .iter()
-            .map(|term| match term {
-                Term::Variable(variable) => identifier(variable),
-                Term::Constant(_) | Term::Aggregate(_) => Err(refused()),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok::<_, std::io::Error>(quote! { #name(#(#arguments),*) })
-    };
-    let relations = program
-        .predicates
-        .iter()
-        .map(|predicate| {
-            let name = identifier(&predicate.name)?;
-            let columns: Vec<_> = (0..predicate.arity).map(|_| quote! { usize }).collect();
-            Ok::<_, std::io::Error>(quote! { relation #name(#(#columns),*); })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let rules = program
-        .rules
-        .iter()
-        .map(|rule| {
-            let head = atom_tokens(&rule.head)?;
-            let body = rule
-                .body
-                .iter()
-                .map(|literal| match literal {
-                    Literal::Positive(atom) => atom_tokens(atom),
-                    Literal::Negative(_) => Err(refused()),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok::<_, std::io::Error>(quote! { #head <-- #(#body),*; })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let cycle_rule_id = &program
-        .rules
-        .iter()
-        .find(|rule| rule.head.predicate == "inheritance_cycle" && rule.mode == Mode::Validation)
-        .ok_or_else(refused)?
-        .id;
-    let output = quote! {
-        pub(crate) const CYCLE_RULE_ID: &str = #cycle_rule_id;
-        ascent::ascent! {
-            pub(super) struct RegisteredInheritanceStep;
-            #(#relations)*
-            #(#rules)*
-        }
-    }
-    .to_string();
-    for forbidden in ["Instant", "web_time", "run_timeout"] {
-        if output.contains(forbidden) {
-            return Err(
-                std::io::Error::other("clock token in generated inheritance source").into(),
-            );
-        }
-    }
-    let directory = std::path::PathBuf::from(std::env::var_os("OUT_DIR").ok_or_else(refused)?);
-    std::fs::write(directory.join("inheritance_ascent.rs"), output)?;
-    Ok(())
+    fs::write(
+        output.join("inheritance_rule.rs"),
+        format!("pub(crate) const CYCLE_RULE_ID: &str = {:?};\n", rule.id),
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(not(test))]
 fn main() -> Result<(), String> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=conformance/diagnostic-codes");
-    emit_inheritance_ascent().map_err(|e| e.to_string())?;
     println!("cargo:rerun-if-changed=conformance/diagnostic-guidance.json");
     let generated = generate(
         Path::new("conformance/diagnostic-codes"),
         Path::new("conformance/diagnostic-guidance.json"),
     )?;
     let output = std::env::var("OUT_DIR").map_err(|e| e.to_string())?;
+    emit_cycle_rule_id(Path::new(&output))?;
     fs::write(Path::new(&output).join("diagnostic_registry.rs"), generated)
         .map_err(|e| e.to_string())
 }

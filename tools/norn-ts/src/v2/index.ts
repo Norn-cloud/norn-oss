@@ -19,10 +19,13 @@ export type {
 export { E, Norn, T } from "./builders.ts"
 export { P, marking } from "./define.ts"
 export type {
+  Abac,
   AccessDef,
   ActionCtx,
+  Actor,
   ActionDef,
   Cardinality,
+  Command,
   Consumption,
   Decision,
   DomainDef,
@@ -32,14 +35,22 @@ export type {
   LinkSpec,
   Marked,
   MatchArm,
+  NamingSeries,
+  NoOverlapDef,
   ObjectDef,
   ObjectView,
+  OwnedRows,
   Pattern,
+  ReceiptSpec,
   RefuseIf,
   RefusalDef,
+  RowWrites,
+  ScopeDimension,
   SemVer,
   SettingDef,
   SettingValue,
+  Timer,
+  Transfer,
   WriteShape,
 } from "./define.ts"
 export type { AffineAction, Expr, LawDefinition, Native, Operand, RuleDefinition, SliceEntry, TypeSpec } from "./builders.ts"

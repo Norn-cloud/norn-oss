@@ -1,6 +1,6 @@
 import { E, Norn, T } from "@norn/authoring/v2"
 
-export const bank = Norn.domain({ namespace: "bank", version: "1.0.0", scope: ["branch"], access: "bank.teller" })
+export const bank = Norn.domain({ namespace: "bank", version: "1.0.0", scope: ["org", "environment"], access: "bank.teller" })
 
 export const feeRate = Norn.setting(bank, {
   key: "fee_rate",

@@ -298,21 +298,19 @@ mod tests {
             defs_p.to_str().unwrap(),
             ctx_p.to_str().unwrap(),
         );
-        let parse = |argv: &[&str]| match crate::Cli::try_parse_from(argv).unwrap().command {
-            crate::Command::Explain(args) => args,
-            _ => panic!("wrong command"),
+        let parse = |extra: &[&str]| {
+            let argv = [
+                &["norn", "explain", "law", "erpnext.no_unpaid_ship"][..],
+                extra,
+            ]
+            .concat();
+            match crate::Cli::try_parse_from(argv).unwrap().command {
+                crate::Command::Explain(args) => args,
+                _ => panic!("wrong command"),
+            }
         };
         for fmt in ["json", "text"] {
-            let args = parse(&[
-                "norn",
-                "explain",
-                "law",
-                "erpnext.no_unpaid_ship",
-                "--defs",
-                all,
-                "--format",
-                fmt,
-            ]);
+            let args = parse(&["--defs", all, "--format", fmt]);
             let (text, admitted) = execute(&args).unwrap();
             assert!(admitted);
             if fmt == "json" {
@@ -334,18 +332,7 @@ mod tests {
             (Some(""), Some("JSON object")),
             (Some(r#"{"base": null}"#), Some("JSON array")),
         ] {
-            let mut argv = vec![
-                "norn",
-                "explain",
-                "law",
-                "erpnext.no_unpaid_ship",
-                "--defs",
-                d,
-                "--base",
-                b,
-                "--format",
-                "json",
-            ];
+            let mut argv = vec!["--defs", d, "--base", b, "--format", "json"];
             if let Some(raw) = raw_ctx {
                 std::fs::write(&ctx_p, raw).unwrap();
                 argv.extend(["--context", c]);

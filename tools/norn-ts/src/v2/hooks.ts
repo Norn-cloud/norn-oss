@@ -42,11 +42,16 @@ export interface Refusal {
   readonly restatementSha256?: string
 }
 
+/** How the server projected a marked value for this viewer (`NornMaskMode`). */
+export type MaskMode = "pseudonym" | "redacted" | "null" | "last-n" | "refuse"
+
 /** An input or output field the viewer sees masked under `marking`. */
 export interface MaskedField {
   readonly pointer: string
   readonly marking: string
   readonly revealable: boolean
+  /** The projection applied; `refuse` means the value was left out. */
+  readonly mode?: MaskMode
 }
 
 /** A pending request to reveal a masked field for a declared purpose. */
@@ -74,10 +79,26 @@ export interface OptimisticPreview<Out> {
   readonly checkerReceipt: string
 }
 
-/** The server cell's final answer. */
+/** The approval decision a parked call waits on (`POST /v1/decisions/{id}:decide`). */
+export interface PendingDecision {
+  readonly id: string
+  readonly expiresAtMs: number
+}
+
+/**
+ * The server cell's answer. `committed` and `replayed` are final; `pending` means an approval
+ * gate parked the call with nothing committed, and its `refusal` (`approval.pending`) says so
+ * for views that only read `ok`.
+ */
 export type SubmitResult<Out> =
-  | { readonly ok: true; readonly output: Out; readonly receiptHash: string }
-  | { readonly ok: false; readonly refusal: Refusal }
+  | { readonly ok: true; readonly status: "committed" | "replayed"; readonly output: Out; readonly receiptHash: string }
+  | { readonly ok: false; readonly status: "pending"; readonly decision: PendingDecision; readonly refusal: Refusal }
+  | { readonly ok: false; readonly status: "refused"; readonly refusal: Refusal }
+
+/** Per-submit options; a caller-supplied key makes a resubmit replay instead of commit twice. */
+export interface SubmitOptions {
+  readonly idempotencyKey?: string
+}
 
 export type Settlement<Out> =
   | { readonly status: "pending"; readonly idempotencyKey: string }
@@ -110,7 +131,7 @@ export type ActionHookState<In, Out, Id extends string = string> =
       readonly canRun: true
       readonly refusal: null
       readonly proof: RunProof<Id>
-      readonly submit: (input: In, proof: RunProof<Id>) => Promise<SubmitResult<Out>>
+      readonly submit: (input: In, proof: RunProof<Id>, options?: SubmitOptions) => Promise<SubmitResult<Out>>
     })
   | (HookFields<Out> & {
       readonly canRun: false

@@ -5,13 +5,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{
-    AdmittedCore, CoreEnv, Date, Dec, ErrorCode, EvalExit, MAX_MANTISSA, Totality, ValidatedInputs,
-    Value, add_months, admit_core, eval,
+    AdmittedCore, ContractError, CoreEnv, Date, Dec, ErrorCode, EvalExit, MAX_MANTISSA,
+    SettingVersion, Settings, Totality, ValidatedInputs, Value, add_months, admit_core, eval,
 };
 use norn_ir::LinkId;
 use norn_ir::Rounding;
 use norn_ir::v2::core::{
-    BinOp, Block, CoreProgram, DateOverflowMode, Let, Literal, Op, ReadSource, TrapKind, UnOp,
+    BinOp, Block, CoreProgram, DateOverflowMode, Let, Literal, Op, ReadSource, TrapKind, TrapSite,
+    UnOp,
 };
 use norn_ir::v2::idx::{Idx, IdxVec, ParamId, TableId};
 use norn_ir::v2::matching::{Arm, HitPolicyV3, MatchTable, Pat};
@@ -73,19 +74,15 @@ fn date(text: &str) -> Date {
 }
 
 #[test]
+#[rustfmt::skip]
 fn month_arithmetic_clamps_or_rejects_month_ends() {
     use DateOverflowMode::{Clamp, Reject};
     let table = [
-        ("2024-01-31", 1, Clamp, Some("2024-02-29")),
-        ("2023-01-31", 1, Clamp, Some("2023-02-28")),
-        ("2024-01-31", 1, Reject, None),
-        ("2024-01-29", 1, Reject, Some("2024-02-29")),
-        ("2024-03-31", -1, Clamp, Some("2024-02-29")),
-        ("2024-01-31", 13, Clamp, Some("2025-02-28")),
-        ("2024-05-31", 1, Reject, None),
-        ("2024-01-15", -13, Reject, Some("2022-12-15")),
-        ("9999-12-01", 1, Clamp, None),
-        ("0001-01-31", -1, Clamp, None),
+        ("2024-01-31", 1, Clamp, Some("2024-02-29")), ("2023-01-31", 1, Clamp, Some("2023-02-28")),
+        ("2024-01-31", 1, Reject, None), ("2024-01-29", 1, Reject, Some("2024-02-29")),
+        ("2024-03-31", -1, Clamp, Some("2024-02-29")), ("2024-01-31", 13, Clamp, Some("2025-02-28")),
+        ("2024-05-31", 1, Reject, None), ("2024-01-15", -13, Reject, Some("2022-12-15")),
+        ("9999-12-01", 1, Clamp, None), ("0001-01-31", -1, Clamp, None),
         ("2024-01-31", i64::MAX, Clamp, None),
     ];
     for (start, months, mode, want) in table {
@@ -93,35 +90,39 @@ fn month_arithmetic_clamps_or_rejects_month_ends() {
         assert_eq!(got, want.map(date), "{start} + {months} ({mode:?})");
     }
     for (mode, trap) in [(Clamp, false), (Reject, true)] {
-        let core = admit_core(
-            program(
-                &[],
-                vec![
-                    konst(0, CoreType::Date, Literal::Date("2024-01-31".into())),
-                    konst(1, int(1, 1), Literal::Int(1)),
-                    bind(
-                        2,
-                        CoreType::Date,
-                        Op::DateAddMonths {
-                            date: v(0),
-                            months: v(1),
-                            mode,
-                        },
-                    ),
-                ],
-                2,
-            ),
-            &env(100),
-        )
-        .unwrap();
+        let lets = vec![konst(0, CoreType::Date, Literal::Date("2024-01-31".into())), konst(1, int(1, 1), Literal::Int(1)),
+            bind(2, CoreType::Date, Op::DateAddMonths { date: v(0), months: v(1), mode })];
+        let core = admit_core(program(&[], lets, 2), &env(100)).unwrap();
         assert_eq!(kinds(&core).contains(&TrapKind::DateOverflow), trap);
-        let exit = run(&core, vec![]);
-        if trap {
-            assert!(matches!(exit, EvalExit::Trap(site) if site.kind == TrapKind::DateOverflow));
-        } else {
-            assert_eq!(exit, EvalExit::Value(Value::Date(date("2024-02-29"))));
-        }
+        let want = if trap { EvalExit::Trap(TrapSite { at: v(2), kind: TrapKind::DateOverflow }) } else { EvalExit::Value(Value::Date(date("2024-02-29"))) };
+        assert_eq!(run(&core, vec![]), want);
     }
+}
+
+#[test]
+#[rustfmt::skip]
+fn settings_read_the_one_version_active_on_their_date() {
+    let read = |ty, as_of| bind(1, ty, Op::ReadSetting { key: "limit".into(), as_of });
+    let at = konst(0, CoreType::Date, Literal::Date("2026-06-01".into()));
+    let strict = admit_core(program(&[], vec![at.clone(), read(int(0, 99), Some(v(0)))], 1), &env(100)).unwrap();
+    let loose = admit_core(program(&[], vec![at, read(opt(int(0, 99)), None)], 1), &env(100)).unwrap();
+    assert_eq!((kinds(&strict), kinds(&loose)), (BTreeSet::from([TrapKind::SettingMissing]), BTreeSet::new()));
+    let ver = |from: &str, to: Option<&str>, n| SettingVersion { from: date(from), to: to.map(date), value: Value::Int(n) };
+    let exit = |core: &AdmittedCore, versions| {
+        let settings = Settings { today: date("2027-02-01"), versions: BTreeMap::from([("limit".to_owned(), versions)]) };
+        let inputs = ValidatedInputs::new(core, vec![], BTreeMap::new()).unwrap().with_settings(core, settings)?;
+        Ok::<_, ContractError>(eval(core, &inputs).unwrap().exit)
+    };
+    let (missing, dated) = (TrapSite { at: v(1), kind: TrapKind::SettingMissing }, vec![ver("2026-01-01", Some("2027-01-01"), 7), ver("2027-01-01", None, 9)]);
+    let cases = [
+        (&strict, dated.clone(), Ok(EvalExit::Value(Value::Int(7)))),
+        (&loose, dated, Ok(EvalExit::Value(Value::Some(Box::new(Value::Int(9)))))),
+        (&strict, vec![ver("2027-01-01", None, 9)], Ok(EvalExit::Trap(missing))),
+        (&loose, vec![], Ok(EvalExit::Value(Value::None))),
+        (&strict, vec![ver("2026-01-01", None, 1), ver("2026-05-01", Some("2026-07-01"), 2)], Err(ContractError::SettingOverlap("limit".into()))),
+        (&strict, vec![ver("2026-01-01", None, 100)], Err(ContractError::SettingValue("limit".into()))),
+    ];
+    for (core, versions, want) in cases { assert_eq!(exit(core, versions), want); }
 }
 
 fn binary(lhs: CoreType, rhs: CoreType, out: CoreType, fun: BinOp) -> AdmittedCore {

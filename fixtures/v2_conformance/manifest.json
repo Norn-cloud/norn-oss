@@ -24,7 +24,7 @@
   {"id": "ifc.lattice", "file": "crates/norn-checker/src/ifc/v2/lattice.rs", "test": "lattice_agrees_with_the_v1_label_order_and_joins_least_upper_bounds"},
   {"id": "ifc.declassify", "file": "crates/norn-checker/src/ifc/v2/summary.rs", "test": "declassification_lowers_data_never_commit_pc_or_residency_and_flows_carry_paths"},
   {"id": "ifc.multi-shift", "file": "crates/norn-checker/src/ifc/tests.rs", "test": "multi_shift_fixture_joins_only_fallible_derive_reads_into_the_action_pc"},
-  {"id": "ifc.totality-pc", "file": "crates/norn-checker/src/ifc/v2/admission.rs", "test": "blind_cashier_variance_spills_the_expected_count_only_when_it_can_trap"},
+  {"id": "ifc.totality-pc", "file": "crates/norn-checker/src/ifc/v2/admission.rs", "test": "marked_sources_join_commit_pc_when_a_program_can_trap_or_leave_its_declared_output"},
   {"id": "ifc.ring0-clearance", "file": "crates/norn-kernel/src/action_commit/v2_labels.rs", "test": "noninterference_and_multi_shift_precision_over_secret_derives"},
   {"id": "claims.contracts", "file": "crates/norn-checker/src/consumption_v2.rs", "test": "claim_contract_obligations_table"},
   {"id": "claims.delta", "file": "crates/norn-kernel/src/action_commit/v2_claims.rs", "test": "claim_delta_table"},

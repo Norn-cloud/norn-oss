@@ -172,12 +172,50 @@ fn current<'s>(instance: &'s Instance, lifecycle: &LifecycleModel) -> Option<&'s
     }
 }
 
-/// Whether `action`'s transition source state and guard hold in `state`.
+/// Whether the claim store lets a `store_gated` `action` reach its guard in
+/// `state`, with the bound consumed object of a lifecycle type it would fault on.
+fn store_open<'a>(
+    model: &McModel,
+    action: &'a ActionModel,
+    state: &McState,
+) -> (bool, Option<(&'a String, &'a ClaimRef)>) {
+    let mut spent = None;
+    for (slot, object) in &action.bindings {
+        match (holds(&action.claims.produce, slot), status(state, object)) {
+            (true, None) | (false, Some(ClaimStatus::Live | ClaimStatus::Pinned)) => {}
+            (false, Some(ClaimStatus::Consumed)) if model.lifecycle_of(object).is_some() => {
+                spent.get_or_insert((slot, object));
+            }
+            (true, Some(_)) | (false, None | Some(ClaimStatus::Consumed)) => return (false, None),
+        }
+    }
+    (true, spent)
+}
+
+fn boolean(action: &ActionModel, value: &FieldValue) -> Result<bool, Property> {
+    match value {
+        FieldValue::Bool(holds) => Ok(*holds),
+        FieldValue::Int(_) | FieldValue::Enum(_) => Err(Property::Eval {
+            detail: format!("guard of {} is not boolean", action.name),
+        }),
+    }
+}
+
+/// Whether `action`'s claim gate, transition source state, guard and
+/// refusals let it fire in `state`.
 pub(crate) fn action_enabled(
     model: &McModel,
     action: &ActionModel,
     state: &McState,
 ) -> Result<bool, Property> {
+    let mut spent = None;
+    if action.store_gated {
+        let (open, consumed) = store_open(model, action, state);
+        if !open {
+            return Ok(false);
+        }
+        spent = consumed;
+    }
     if let Some((slot, id)) = &action.transition {
         let object = binding(action, slot).map_err(|error| internal(&error))?;
         let Some(instance) = state.instance(object) else {
@@ -191,14 +229,22 @@ pub(crate) fn action_enabled(
             return Ok(false);
         }
     }
-    match &action.guard {
+    if let Some(guard) = &action.guard
+        && !boolean(action, &run(guard, &action.bindings, state)?)?
+    {
+        return Ok(false);
+    }
+    for refusal in &action.refusals {
+        if boolean(action, &run(refusal, &action.bindings, state)?)? {
+            return Ok(false);
+        }
+    }
+    match spent {
+        Some((slot, claim)) if holds(&action.claims.consume, slot) => {
+            Err(claim_fault(ClaimFault::DoubleConsume, claim))
+        }
+        Some((_, claim)) => Err(claim_fault(ClaimFault::UseAfterConsume, claim)),
         None => Ok(true),
-        Some(guard) => match run(guard, &action.bindings, state)? {
-            FieldValue::Bool(holds) => Ok(holds),
-            FieldValue::Int(_) | FieldValue::Enum(_) => Err(Property::Eval {
-                detail: format!("guard of {} is not boolean", action.name),
-            }),
-        },
     }
 }
 
@@ -441,7 +487,16 @@ pub(crate) fn fire_timer(
 pub(crate) fn law_violation(model: &McModel, state: &McState) -> Option<Property> {
     for law in &model.laws {
         match law {
+            LawSpec::WhilePresent { aliases, .. }
+                if aliases
+                    .values()
+                    .any(|object| state.instance(object).is_none()) => {}
             LawSpec::Invariant {
+                name,
+                aliases,
+                program,
+            }
+            | LawSpec::WhilePresent {
                 name,
                 aliases,
                 program,

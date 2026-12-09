@@ -46,19 +46,11 @@ function finalizeTarChecksum(header: Uint8Array): void {
   header.set(enc.encode(`${sum.toString(8).padStart(6, "0")}\0 `), 148)
 }
 
-function makeRawTarGz(
-  entries: ReadonlyArray<{
-    readonly name: string
-    readonly typeflag: string
-    readonly content?: Uint8Array
-    readonly declaredSize?: number
-    readonly linkname?: string
-  }>,
-): Uint8Array {
+type RawEntry = { readonly name: string; readonly typeflag: string; readonly content?: Uint8Array; readonly declaredSize?: number; readonly linkname?: string }
+
+function makeRawTarGz(entries: ReadonlyArray<RawEntry>): Uint8Array {
   const blocks: Uint8Array[] = []
-  const writeAscii = (target: Uint8Array, offset: number, text: string, maxLen: number) => {
-    target.set(enc.encode(text).subarray(0, maxLen), offset)
-  }
+  const writeAscii = (target: Uint8Array, offset: number, text: string, maxLen: number) => target.set(enc.encode(text).subarray(0, maxLen), offset)
   for (const entry of entries) {
     const header = new Uint8Array(512)
     const content = entry.content ?? new Uint8Array(0)
@@ -82,13 +74,7 @@ function makeRawTarGz(
     }
   }
   blocks.push(new Uint8Array(1024))
-  const tar = new Uint8Array(blocks.reduce((acc, b) => acc + b.length, 0))
-  let offset = 0
-  for (const block of blocks) {
-    tar.set(block, offset)
-    offset += block.length
-  }
-  return gzipSync(tar)
+  return gzipSync(Buffer.concat(blocks))
 }
 
 function encodePax(records: ReadonlyArray<readonly [string, string]>): Uint8Array {
@@ -99,31 +85,15 @@ function encodePax(records: ReadonlyArray<readonly [string, string]>): Uint8Arra
     while (String(len).length + bodyLen !== len) len = String(len).length + bodyLen
     return enc.encode(`${len}${body}`)
   })
-  const out = new Uint8Array(parts.reduce((acc, p) => acc + p.length, 0))
-  let off = 0
-  for (const p of parts) {
-    out.set(p, off)
-    off += p.length
-  }
-  return out
+  return Buffer.concat(parts)
 }
 
-interface FixtureRelease {
-  readonly baseUrl: string
-  readonly close: () => void
-  readonly digests: Record<string, string>
-}
+interface FixtureRelease { readonly baseUrl: string; readonly close: () => void; readonly digests: Record<string, string> }
 
-function startReleaseServer(
-  platform: string,
-  overrides: {
-    readonly fixtureTag?: string
-    readonly corruptAsset?: string
-    readonly omitSumFor?: string
-    readonly extraFiles?: Record<string, Uint8Array>
-    readonly replaceAsset?: Record<string, Uint8Array>
-  } = {},
-): FixtureRelease {
+function startReleaseServer(platform: string, overrides: {
+  readonly fixtureTag?: string; readonly corruptAsset?: string; readonly omitSumFor?: string
+  readonly extraFiles?: Record<string, Uint8Array>; readonly replaceAsset?: Record<string, Uint8Array>
+} = {}): FixtureRelease {
   const fixtureTag = overrides.fixtureTag ?? "cached-runtime"
   const files: Record<string, Uint8Array> = {
     "norn-checker-wasm.tar.gz": makeTarGz({
@@ -162,33 +132,23 @@ function startReleaseServer(
     files[overrides.corruptAsset] = tampered
   }
   const sumsBytes = enc.encode(`${sumLines.join("\n")}\n`)
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    fetch(request) {
-      const name = new URL(request.url).pathname.replace(/^\/+/, "")
-      if (name === "SHA256SUMS") return new Response(sumsBytes)
-      return files[name] ? new Response(files[name]) : new Response("not found", { status: 404 })
-    },
-  })
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch(request) {
+    const name = new URL(request.url).pathname.replace(/^\/+/, "")
+    if (name === "SHA256SUMS") return new Response(sumsBytes)
+    return files[name] ? new Response(files[name]) : new Response("not found", { status: 404 })
+  } })
   return { baseUrl: `http://127.0.0.1:${server.port}`, close: () => server.stop(true), digests }
 }
 
 async function expectRedactedError(run: () => Promise<unknown> | unknown, match: RegExp, secrets = ["alice", "supersecret", "pa ss", "word"]): Promise<void> {
   let msg = ""
-  try {
-    await run()
-  } catch (error) {
-    msg = error instanceof Error ? error.message : String(error)
-  }
+  try { await run() } catch (error) { msg = error instanceof Error ? error.message : String(error) }
   expect(msg).toMatch(match)
   for (const secret of secrets) expect(msg).not.toContain(secret)
 }
 
 async function expectHostRefusal(run: Promise<unknown>, messagePart: string): Promise<void> {
-  try {
-    await run
-  } catch (error) {
+  try { await run } catch (error) {
     if (error instanceof ProjectError) {
       expect(error).toMatchObject({ code: "cli.setup.host_unavailable", exitCode: 3 })
       expect(error.message).toContain(messagePart)
@@ -209,10 +169,7 @@ test("norn setup downloads, verifies SHA-256, publishes atomic generation, and c
       delete env.NORN_CACHE_DIR
       delete env.NORN_CHECKER_WASM_PKG
       delete env.NORN_DEV_HOST_BIN
-      const run = await runAsync(
-        [process.execPath, join(TOOL_ROOT, "src/cli.ts"), "setup", "--version", "drop-test", "--base-url", release.baseUrl],
-        env,
-      )
+      const run = await runAsync([process.execPath, join(TOOL_ROOT, "src/cli.ts"), "setup", "--version", "drop-test", "--base-url", release.baseUrl], env)
       expect({ status: run.status, stderr: run.stderr }).toEqual({ status: 0, stderr: "" })
       expect(run.stdout).toContain(`installed ${platform} runtime (drop-test)`)
       const cacheRoot = join(xdgCache, "norn")
@@ -221,14 +178,9 @@ test("norn setup downloads, verifies SHA-256, publishes atomic generation, and c
       const expectedWasmDir = cachedCheckerWasmDir({ XDG_CACHE_HOME: xdgCache })!
       const expectedDevHost = join(activeRuntimeDir(cacheRoot).dir, "bin", "norn-dev-host")
       expect(expectedWasmDir).toBe(join(cacheRoot, "runtime", "generations", genId!, "checker-wasm"))
-      for (const path of [
-        join(expectedWasmDir, "norn_checker_wasm.js"),
-        join(expectedWasmDir, "norn_checker_wasm_bg.wasm"),
-        expectedDevHost,
-        join(activeRuntimeDir(cacheRoot).dir, "bin", "norn"),
-      ]) {
-        expect(existsSync(path)).toBe(true)
-      }
+      const paths = [join(expectedWasmDir, "norn_checker_wasm.js"), join(expectedWasmDir, "norn_checker_wasm_bg.wasm"), expectedDevHost]
+      paths.push(join(activeRuntimeDir(cacheRoot).dir, "bin", "norn"))
+      for (const path of paths) expect(existsSync(path)).toBe(true)
       expect(statSync(expectedDevHost).mode & 0o111).toBeGreaterThan(0)
       expect(checkerPackageDir({ XDG_CACHE_HOME: xdgCache }, join(root, "no-bundled"))).toBe(expectedWasmDir)
       expect(checkerPackageDir({ XDG_CACHE_HOME: xdgCache, [CHECKER_PKG_ENV]: "/custom/override" }, join(root, "no-bundled"))).toBe("/custom/override")
@@ -241,28 +193,19 @@ test("norn setup downloads, verifies SHA-256, publishes atomic generation, and c
   }))
 
 test("redirects reject userinfo, reject HTTPS->HTTP downgrades (even loopback), and re-validate every hop", async () => {
-  for (const url of [
-    "https://github.com/Norn-cloud/norn-oss/releases/latest/download/SHA256SUMS",
-    "http://127.0.0.1:8080/SHA256SUMS",
-    "http://localhost:8080/SHA256SUMS",
-    "http://[::1]:8080/SHA256SUMS",
-  ]) {
+  const ghSums = "github.com/Norn-cloud/norn-oss/releases/latest/download/SHA256SUMS"
+  const ghAsset = "https://github.com/Norn-cloud/norn-oss/releases/download/drop-1/a.tar.gz"
+  const malformed = ["https://alice:pa ss@word@example.com/path", "https://alice:pa ss@word@example.com:notaport/path"]
+  for (const url of [`https://${ghSums}`, "http://127.0.0.1:8080/SHA256SUMS", "http://localhost:8080/SHA256SUMS", "http://[::1]:8080/SHA256SUMS"]) {
     expect(isFetchableUrl(url), url).toBe(true)
   }
   for (const url of [
-    "http://example.invalid/SHA256SUMS",
-    "http://127.0.0.1@example.invalid/SHA256SUMS",
-    "https://user:pass@github.com/Norn-cloud/norn-oss/releases/latest/download/SHA256SUMS",
-    "https://token@github.com/Norn-cloud/norn-oss/releases/latest/download/SHA256SUMS",
-    "http://user:pass@127.0.0.1:8080/SHA256SUMS",
-    "file:///etc/passwd",
+    "http://example.invalid/SHA256SUMS", "http://127.0.0.1@example.invalid/SHA256SUMS", `https://user:pass@${ghSums}`, `https://token@${ghSums}`,
+    "http://user:pass@127.0.0.1:8080/SHA256SUMS", "file:///etc/passwd",
   ]) {
     expect(isFetchableUrl(url), url).toBe(false)
   }
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    fetch(request) {
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch(request) {
       const url = new URL(request.url)
       const path = url.pathname
       if (path === "/downgrade") return new Response(null, { status: 302, headers: { location: "http://example.invalid/plaintext.tar.gz" } })
@@ -272,25 +215,15 @@ test("redirects reject userinfo, reject HTTPS->HTTP downgrades (even loopback), 
       if (path === "/payload") return new Response("verified-payload")
       if (path.startsWith("/loop/")) return new Response(null, { status: 302, headers: { location: `/loop/${Number(path.slice("/loop/".length)) + 1}` } })
       return new Response("not found", { status: 404 })
-    },
-  })
+  } })
   try {
     const base = `http://127.0.0.1:${server.port}`
     expect(sanitizeUrlForDiagnostic("https://alice:supersecret@example.com/releases/SHA256SUMS")).toBe("https://***@example.com/releases/SHA256SUMS")
     expect(sanitizeUrlForDiagnostic("https://alice:pa ss@word@example.com:notaport/path")).toBe("[malformed URL redacted]")
-    for (const badInitial of [
-      `http://alice:supersecret@127.0.0.1:${server.port}/payload`,
-      "https://alice:supersecret@example.com/releases/a.tar.gz",
-      "https://alice:pa ss@word@example.com/path",
-      "https://alice:pa ss@word@example.com:notaport/path",
-    ]) {
+    for (const badInitial of [`http://alice:supersecret@127.0.0.1:${server.port}/payload`, "https://alice:supersecret@example.com/releases/a.tar.gz", ...malformed]) {
       await expectRedactedError(() => fetchBounded(badInitial, 1024, 5_000), /refusing/)
     }
-    for (const badBase of [
-      "https://alice:supersecret@example.com/releases",
-      "https://alice:pa ss@word@example.com/path",
-      "https://alice:pa ss@word@example.com:notaport/path",
-    ]) {
+    for (const badBase of ["https://alice:supersecret@example.com/releases", ...malformed]) {
       await expectRedactedError(() => resolveReleaseBaseUrl({ baseUrl: badBase }), /refusing/)
     }
     await expect(fetchBounded(`${base}/downgrade`, 1024, 5_000)).rejects.toThrow("refusing redirect")
@@ -298,46 +231,25 @@ test("redirects reject userinfo, reject HTTPS->HTTP downgrades (even loopback), 
     expect(new TextDecoder().decode(await fetchBounded(`${base}/relative-hop`, 1024, 5_000))).toBe("verified-payload")
     await expect(fetchBounded(`${base}/loop/0`, 1024, 5_000)).rejects.toThrow("too many redirects")
     const seenAllowed: string[] = []
-    const okBytes = await fetchBounded(
-      "https://github.com/Norn-cloud/norn-oss/releases/download/drop-1/a.tar.gz",
-      1024,
-      5_000,
-      async (url, init) => {
-        expect(init?.redirect).toBe("manual")
-        seenAllowed.push(url)
-        return url.startsWith("https://github.com/")
-          ? new Response(null, { status: 302, headers: { location: "https://objects.githubusercontent.com/release/a.tar.gz" } })
-          : new Response("cdn-bytes")
-      },
-    )
+    const okBytes = await fetchBounded(ghAsset, 1024, 5_000, async (url, init) => {
+      expect(init?.redirect).toBe("manual")
+      seenAllowed.push(url)
+      return url.startsWith("https://github.com/")
+        ? new Response(null, { status: 302, headers: { location: "https://objects.githubusercontent.com/release/a.tar.gz" } })
+        : new Response("cdn-bytes")
+    })
     expect(new TextDecoder().decode(okBytes)).toBe("cdn-bytes")
-    expect(seenAllowed).toEqual([
-      "https://github.com/Norn-cloud/norn-oss/releases/download/drop-1/a.tar.gz",
-      "https://objects.githubusercontent.com/release/a.tar.gz",
-    ])
+    expect(seenAllowed).toEqual([ghAsset, "https://objects.githubusercontent.com/release/a.tar.gz"])
     for (const badLocation of [
-      "http://objects.githubusercontent.com/insecure/a.tar.gz",
-      "http://127.0.0.1:8080/ssrf-downgrade.tar.gz",
-      "http://localhost:8080/ssrf-downgrade.tar.gz",
-      "http://[::1]:8080/ssrf-downgrade.tar.gz",
-      "https://alice:supersecret@example.com/release/a.tar.gz",
-      "https://alice:pa ss@word@example.com/path",
-      "https://alice:pa ss@word@example.com:notaport/path",
+      "http://objects.githubusercontent.com/insecure/a.tar.gz", "http://127.0.0.1:8080/ssrf-downgrade.tar.gz", "http://localhost:8080/ssrf-downgrade.tar.gz",
+      "http://[::1]:8080/ssrf-downgrade.tar.gz", "https://alice:supersecret@example.com/release/a.tar.gz", ...malformed,
     ]) {
       const seen: string[] = []
-      await expectRedactedError(
-        () => fetchBounded(
-          "https://github.com/Norn-cloud/norn-oss/releases/download/drop-1/a.tar.gz",
-          1024,
-          5_000,
-          async (url) => {
-            seen.push(url)
-            return new Response(null, { status: 302, headers: { location: badLocation } })
-          },
-        ),
-        /refusing redirect|invalid redirect Location/,
-      )
-      expect(seen).toEqual(["https://github.com/Norn-cloud/norn-oss/releases/download/drop-1/a.tar.gz"])
+      await expectRedactedError(() => fetchBounded(ghAsset, 1024, 5_000, async (url) => {
+        seen.push(url)
+        return new Response(null, { status: 302, headers: { location: badLocation } })
+      }), /refusing redirect|invalid redirect Location/)
+      expect(seen).toEqual([ghAsset])
     }
   } finally {
     server.stop(true)
@@ -495,9 +407,7 @@ test("kernel flock publish lock serializes across real OS processes, releases on
         "  appendFileSync(trace, `exit:${id}\\n`);",
         "});",
       ].join("\n")
-      const results = await Promise.all(["p1", "p2", "p3"].map((id) =>
-        runAsync([process.execPath, "-e", workerScript, setupModuleUrl, runtimeDir, tracePath, id]),
-      ))
+      const results = await Promise.all(["p1", "p2", "p3"].map((id) => runAsync([process.execPath, "-e", workerScript, setupModuleUrl, runtimeDir, tracePath, id])))
       for (const r of results) expect({ status: r.status, stderr: r.stderr }).toEqual({ status: 0, stderr: "" })
       const lines = readFileSync(tracePath, "utf8").trim().split("\n")
       expect(lines).toHaveLength(6)
@@ -509,11 +419,8 @@ test("kernel flock publish lock serializes across real OS processes, releases on
         seenIds.push(id)
       }
       expect(seenIds.sort()).toEqual(["p1", "p2", "p3"])
-      const holderScript = [
-        "const [modUrl, dir] = process.argv.slice(1);",
-        "const { withPublishLock } = await import(modUrl);",
-        'await withPublishLock(dir, async () => { process.stdout.write("LOCKED\\n"); await new Promise(() => {}); });',
-      ].join("\n")
+      const holderScript = 'const [modUrl, dir] = process.argv.slice(1);\nconst { withPublishLock } = await import(modUrl);\n'
+        + 'await withPublishLock(dir, async () => { process.stdout.write("LOCKED\\n"); await new Promise(() => {}); });'
       const holder = Bun.spawn([process.execPath, "-e", holderScript, setupModuleUrl, runtimeDir], { stdout: "pipe", stderr: "pipe" })
       try {
         const reader = holder.stdout.getReader()
@@ -583,11 +490,7 @@ test("dev.ts validates cached norn-dev-host file type, executable mode, generati
     const nodePlatform = `${process.platform}-${process.arch}`
     const wrongPlatform = releasePlatform === "linux-x64" ? "macos-arm64" : "linux-x64"
     const releaseBuild = (version: string): BuildInfo => ({
-      version,
-      commit: "0123456789abcdef0123456789abcdef01234567",
-      toolchain: "1.100.0",
-      packages: { "@norn/cli": version, "@norn/authoring": version },
-      hosts: {},
+      version, commit: "0123456789abcdef0123456789abcdef01234567", toolchain: "1.100.0", packages: { "@norn/cli": version, "@norn/authoring": version }, hosts: {},
     })
     const resolveHost = (env: Record<string, string>, opts: { platform?: string; build?: BuildInfo } = {}) =>
       hostBinary({ ...hostLookup(env), ...opts, build: opts.build, packageDir: () => undefined })
@@ -701,22 +604,15 @@ test("inspectTarGzArchive refuses tar header precedence differentials and ambigu
       expect(() => inspectTarGzArchive(archivePath, c.label)).toThrow(c.pattern)
     }
     const validPax = join(root, "valid-pax.tar.gz")
-    writeFileSync(validPax, makeRawTarGz([
-      { name: "PaxHeaders/1", typeflag: "x", content: encodePax([["path", "dir/valid.txt"], ["size", "2"]]) },
-      { name: "dir/valid.txt", typeflag: "0", content: enc.encode("ok") },
-    ]))
+    const paxHeader = { name: "PaxHeaders/1", typeflag: "x", content: encodePax([["path", "dir/valid.txt"], ["size", "2"]]) }
+    writeFileSync(validPax, makeRawTarGz([paxHeader, { name: "dir/valid.txt", typeflag: "0", content: enc.encode("ok") }]))
     expect(inspectTarGzArchive(validPax, "valid-pax.tar.gz")).toEqual({ entries: 1, totalBytes: 2 })
-    const firstBlock = (entry: Parameters<typeof makeRawTarGz>[0][number]) =>
-      Bun.gunzipSync(new Uint8Array(makeRawTarGz([entry]))).subarray(0, 512)
+    const firstBlock = (entry: RawEntry) => Bun.gunzipSync(new Uint8Array(makeRawTarGz([entry]))).subarray(0, 512)
     const singleZeroThenEntry = new Uint8Array(512 * 4)
     singleZeroThenEntry.set(firstBlock({ name: "after-zero.txt", typeflag: "0", content: new Uint8Array(0) }), 512)
     const zeroGapArchive = join(root, "zero-gap.tar.gz")
     writeFileSync(zeroGapArchive, Bun.gzipSync(singleZeroThenEntry))
     expect(() => inspectTarGzArchive(zeroGapArchive, "zero-gap.tar.gz")).toThrow("unexpected archive header after zero block")
-
-    // Leading-NUL octal size ("\00000001000\0"): GNU tar skips one leading NUL and reads 512,
-    // which would hide a trailing symlink header if the inspector stopped at byte 0.
-    // UTF-8 BOM, Unicode NBSP, newline, and all-space size fields: GNU tar rejects them while TextDecoder/.trim() would accept.
     const smuggledBase = new Uint8Array(512 * 5)
     smuggledBase.set(firstBlock({ name: "decoy.txt", typeflag: "0", content: new Uint8Array(0) }), 0)
     smuggledBase.set(firstBlock({ name: "evil", typeflag: "2", linkname: "/etc" }), 1024)
@@ -736,8 +632,6 @@ test("inspectTarGzArchive refuses tar header precedence differentials and ambigu
       writeFileSync(p, Bun.gzipSync(buf))
       expect(() => inspectTarGzArchive(p, bad.label)).toThrow("invalid tar entry size")
     }
-
-    // All-space checksum field with signed byte sum == 0 ("Blanks in header" in GNU tar).
     const blankChecksumTar = new Uint8Array(512 * 3)
     blankChecksumTar.fill(0x20, 148, 156)
     blankChecksumTar[0] = 0x80

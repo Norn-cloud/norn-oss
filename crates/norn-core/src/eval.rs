@@ -12,6 +12,7 @@ use norn_ir::v2::ty::CoreType;
 
 use crate::abs::{Abs, Fault, conform};
 use crate::check::AdmittedCore;
+use crate::settings::Settings;
 use crate::value::Value;
 use crate::{ops, pat, value};
 
@@ -32,6 +33,11 @@ pub enum ContractError {
     UnexpectedRead(ReadPath),
     /// The inputs were validated for another admitted program.
     ProgramMismatch,
+    /// A version of this setting holds a value outside its read's type.
+    SettingValue(String),
+    /// Two versions of this setting are active on one date, or one is
+    /// active on none.
+    SettingOverlap(String),
     /// An invariant admission established did not hold.
     Internal(&'static str),
 }
@@ -51,6 +57,7 @@ pub struct ValidatedInputs {
     core_digest: [u8; 32],
     params: Vec<Value>,
     reads: BTreeMap<ReadPath, Value>,
+    settings: Option<Settings>,
 }
 
 impl ValidatedInputs {
@@ -91,7 +98,45 @@ impl ValidatedInputs {
             core_digest: *core.digest(),
             params,
             reads,
+            settings: None,
         })
+    }
+
+    /// Bind the reviewed settings `core` reads, keeping only its keys. Every
+    /// version must hold a value of its read's type, and no two versions of
+    /// one key may be active on the same date.
+    ///
+    /// # Errors
+    ///
+    /// [`ContractError::ProgramMismatch`] for inputs of another program, or
+    /// the first [`ContractError::SettingValue`] or
+    /// [`ContractError::SettingOverlap`].
+    pub fn with_settings(
+        mut self,
+        core: &AdmittedCore,
+        mut settings: Settings,
+    ) -> Result<Self, ContractError> {
+        if self.core_digest != *core.digest() {
+            return Err(ContractError::ProgramMismatch);
+        }
+        settings
+            .versions
+            .retain(|key, _| core.settings().contains_key(key));
+        if let Some(key) = settings.ambiguous() {
+            return Err(ContractError::SettingOverlap(key.to_owned()));
+        }
+        let outside = settings.versions.iter().find(|(key, versions)| {
+            let abs = core
+                .settings()
+                .get(*key)
+                .and_then(|ty| Abs::of(present_type(ty)).ok());
+            abs.is_none_or(|abs| versions.iter().any(|version| !abs.contains(&version.value)))
+        });
+        if let Some((key, _)) = outside {
+            return Err(ContractError::SettingValue(key.clone()));
+        }
+        self.settings = Some(settings);
+        Ok(self)
     }
 }
 
@@ -315,6 +360,31 @@ impl<'a> Machine<'a> {
                 fields.get(field).cloned().ok_or(Stop::Internal("field"))
             }
             Op::Declassify { value, .. } => self.get(*value).cloned(),
+            Op::ReadSetting { key, as_of } => self.setting(binding, key, *as_of),
+        }
+    }
+
+    fn setting(&self, binding: &Let, key: &str, as_of: Option<ValueId>) -> Result<Value, Stop> {
+        let on = match as_of {
+            Some(id) => {
+                let Value::Date(date) = self.get(id)? else {
+                    return Err(Stop::Internal("setting date"));
+                };
+                Some(*date)
+            }
+            None => None,
+        };
+        let found = self
+            .inputs
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.active(key, on))
+            .cloned();
+        match (found, matches!(binding.ty, CoreType::Option { .. })) {
+            (Some(value), true) => Ok(Value::Some(Box::new(value))),
+            (Some(value), false) => Ok(value),
+            (None, true) => Ok(Value::None),
+            (None, false) => Err(fault(binding.id, Fault::Trap(TrapKind::SettingMissing))),
         }
     }
 
