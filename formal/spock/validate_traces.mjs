@@ -32,7 +32,9 @@ const startsWith = (s, p) => p.length <= s.length && p.every((x, i) => eq(s[i], 
 const closed = (phase) => ["Discarded", "Expired", "Tombstone"].includes(phase);
 const orphanAge = (lease) => (lease !== null && typeof lease === "object" && "Orphaned" in lease ? lease.Orphaned : null);
 const lastTouch = (journal, footprint, from, n) => {
-  for (let k = n; k > from; k -= 1) if (footprint.includes(journal[k - 1])) return k;
+  const lo = Math.max(0, from);
+  const hi = Math.min(journal.length, n);
+  for (let k = hi; k > lo; k -= 1) if (footprint.includes(journal[k - 1])) return k;
   return from;
 };
 
@@ -54,7 +56,7 @@ const ORACLES = {
         startsWith(n.live, s.live) && (eq(n.fork_writes, s.fork_writes) || eq(n.live, s.live)),
       pinned_prefix: (s, n) => s.phase === "Absent" || eq(n.prefix, s.prefix),
       tombstone_rejects_writes: (s, n) =>
-        !closed(s.phase) || (closed(n.phase) && n.fork_writes.length <= s.fork_writes.length),
+        !closed(s.phase) || (closed(n.phase) && (eq(n.fork_writes, s.fork_writes) || n.fork_writes.length === 0)),
     },
   },
   upload_worker: {

@@ -82,14 +82,14 @@ fn traces(slice: &str) -> Result<Vec<ot::CellActionTrace>, Box<dyn std::error::E
 #[test]
 #[rustfmt::skip]
 fn columnar_plan_ocel_conformance_and_replay() -> Result<(), Box<dyn std::error::Error>> {
-    let (t, n, ops) = ([0, 1, 2, 3, 4, 5, 6, 7], [false; 8], BTreeSet::from(["ops".to_owned()]));
+    let (ts, no, ops) = ([0, 1, 2, 3, 4, 5, 6, 7], [false; 8], BTreeSet::from(["ops".to_owned()]));
     let values: &[i128] = &[1000, 1200, 1100, 1300, 1200, 1400, 1300, 1500];
-    let series = Series::new(&t, &t, Col::Decimal { values, scale: 2 }, &n, ops.clone())?;
+    let series = Series::new(&ts, &ts, Col::Decimal { values, scale: 2 }, &no, ops.clone())?;
     let fc = np::forecast_from_columnar(&series, &TournamentConfig::default(), 0.2)?;
     let sup = Supply::new(&["a", "b"], &[1.0, 5.0], &[10.0, 90.0], BTreeSet::new())?;
     let receipt = plan(&fc, &sup, &ops, &SolverConfig::default())?;
-    let p = &receipt.plan;
-    assert!(matches!((p.status, p.forecast_bounds.as_slice(), p.decisions.as_slice(), p.markings == ops), ("optimal", [bound], [a, b], true) if bound.p50 > 10.0 && bound.upper < 25.0 && (a.quantity - 10.0).abs() < 1e-6 && (a.quantity + b.quantity - bound.upper).abs() < 1e-6));
+    let pl = &receipt.plan;
+    assert!(matches!((pl.status, pl.forecast_bounds.as_slice(), pl.decisions.as_slice(), pl.markings == ops), ("optimal", [bound], [da, db], true) if bound.p50 > 10.0 && bound.upper < 25.0 && (da.quantity - 10.0).abs() < 1e-6 && (da.quantity + db.quantity - bound.upper).abs() < 1e-6));
     for (clr, want) in [(ops.clone(), Ok(receipt)), (BTreeSet::new(), Err(MarkingNotCleared("ops".to_owned())))] {
         assert_eq!(plan(&fc, &sup, &clr, &SolverConfig::default()), want);
     }
@@ -101,10 +101,10 @@ fn columnar_plan_ocel_conformance_and_replay() -> Result<(), Box<dyn std::error:
          {"deviation": {"kind": "stranded_linear", "state": "open"}, "object": {"object_type": "order", "object_id": "o3"}, "witness_call_ids": ["c7"]}]]);
     assert_eq!(actual, expected);
     assert!(ot::discover(&snapshot, &base, &model, &BTreeSet::new()).is_err());
-    let d = ot::replay_diff(&snapshot, &base, &fork, &model, &ops)?.evidence;
-    let actual = serde_json::to_value((&d.edges, &d.refusals, d.baseline_violations))?;
+    let diff = ot::replay_diff(&snapshot, &base, &fork, &model, &ops)?.evidence;
+    let actual = serde_json::to_value((&diff.edges, &diff.refusals, diff.baseline_violations))?;
     let expected = json!([[{"object_type": "order", "from_activity": "approve", "to_activity": "ship", "baseline_count": 2, "counterfactual_count": 2, "baseline_p95_ms": 3000, "counterfactual_p95_ms": 7000}],
         [{"action_id": "approve", "refusal_code": "guard.denied", "baseline": 1, "counterfactual": 0}], 2]);
-    assert_eq!((actual, d.counterfactual_violations), (expected, 0));
+    assert_eq!((actual, diff.counterfactual_violations), (expected, 0));
     Ok(())
 }

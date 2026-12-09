@@ -303,6 +303,15 @@ fn materialize(
     label: &LabelSet,
 ) -> Result<RecordBatch, BridgeError> {
     let label = label_json(label).map_err(BridgeError::Arrow)?;
+    if tuples
+        .iter()
+        .any(|tuple| tuple.len() != output.columns.len())
+    {
+        return Err(BridgeError::OutputShape {
+            predicate: output.predicate.to_owned(),
+            column: String::new(),
+        });
+    }
     let mut fields = Vec::with_capacity(output.columns.len());
     let mut arrays: Vec<ArrayRef> = Vec::with_capacity(output.columns.len());
     for (index, (name, kind)) in output.columns.iter().enumerate() {

@@ -687,7 +687,7 @@ fn admit<'t>(
         }
     }
     let mut ordered: Vec<&CellActionTrace> = traces.iter().collect();
-    ordered.sort_by_key(|&trace| (trace.committed_at_ms, trace.call_id.as_str()));
+    ordered.sort_by_key(|&trace| trace.committed_at_ms);
     Ok((ordered, markings))
 }
 
