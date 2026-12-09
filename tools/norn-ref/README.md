@@ -10,7 +10,7 @@ From the repository root, run
 
 ```sh
 cargo test --locked --manifest-path tools/norn-ref/Cargo.toml
-python3 tools/norn-ref/check_independence.py
+cargo test --locked --manifest-path tools/norn-ref/Cargo.toml --test independence
 cargo run --locked --manifest-path tools/norn-ref/Cargo.toml -- diff-fixtures
 ```
 

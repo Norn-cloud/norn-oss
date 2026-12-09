@@ -1,0 +1,17 @@
+tasks:
+  check:
+    script: |
+      set -euo pipefail
+      cargo fmt --manifest-path tools/norn-ref/Cargo.toml -- --check
+      cargo clippy --locked --manifest-path tools/norn-ref/Cargo.toml --all-targets -- -D warnings
+      cargo test --locked --manifest-path tools/norn-ref/Cargo.toml
+    env:
+      CARGO_TARGET_DIR: "target/ci-norn-ref"
+      CARGO_BUILD_JOBS: "8"
+    inputs:
+      - "/tools/norn-ref/**/*"
+      - "/fixtures/authoring_v2/treasury/**/*"
+      - "/rust-toolchain.toml"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
