@@ -588,6 +588,9 @@ fn kernel_refusal<E: SqlEngine>(
         return host_refusal;
     }
     let refusal = error.refusal();
+    if matches!(error, norn_kernel::ActionRefusal::V2Domain { .. }) {
+        return Refusal::from_kernel(refusal, true);
+    }
     if matches!(
         refusal.category,
         norn_kernel::RefusalCategory::Visibility | norn_kernel::RefusalCategory::Permission
@@ -714,7 +717,7 @@ fn through_gate<E: SqlEngine>(
         &*cell,
         catalog,
         kernel_call,
-        &KernelAuthorizer(host.authorizer.as_ref()),
+        &KernelAuthorizer(host.authorizer.as_ref(), None),
     );
     match prepared {
         Ok(Prepared::Replayed(replayed)) => Ok(Gated::Replayed(replayed)),

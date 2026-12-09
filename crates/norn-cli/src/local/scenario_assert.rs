@@ -71,6 +71,7 @@ pub(super) struct ExpectedStatus {
     pub(super) ok: Option<bool>,
     pub(super) refusal_code: Option<String>,
     pub(super) diagnostic_code: Option<String>,
+    pub(super) refusal_payload: RuntimeObject,
 }
 
 /// Return true if `actual` matches `expected` using exact `RuntimeValue`
@@ -158,6 +159,14 @@ fn check_refusal(refusal: &Refusal, expect: &StepExpect) -> Result<(), String> {
         return Err(format!(
             "expected refusalCode `{expected_code}`, got `{}` ({})",
             refusal.code, refusal.message
+        ));
+    }
+    let expected = &expect.status.refusal_payload;
+    let actual = refusal.reason.as_ref().map(|reason| reason.values.clone());
+    let actual = RuntimeValue::Object(actual.unwrap_or_default().into_iter().collect());
+    if !values_match(&actual, &RuntimeValue::Object(expected.clone())) {
+        return Err(format!(
+            "expected refusalPayload {expected:?}, got {actual:?}"
         ));
     }
     if let Some(expected_diag) = &expect.status.diagnostic_code

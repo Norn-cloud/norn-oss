@@ -212,6 +212,13 @@ pub trait ActionAuthorizer {
         None
     }
 
+    /// The definitions a v2 action commits under beyond its own root: the
+    /// declared markings, property markings, links and write laws. `None`
+    /// refuses every v2 action.
+    fn v2_policy(&self) -> Option<&super::v2_exec::V2Policy> {
+        None
+    }
+
     /// Decides one call against the trusted current or proposed target values
     /// in `request`. Existing targets are checked in both states before
     /// commit; replay checks use current state only.
@@ -805,6 +812,15 @@ pub enum ActionRefusal<X> {
         /// Why.
         reason: String,
     },
+    /// A v2 action refused under its own declared code and payload: a
+    /// guard, a write law, a claim, or the caller's label clearance.
+    #[error("{}", refusal.message)]
+    V2Domain {
+        /// The declared category.
+        category: crate::refusal::RefusalCategory,
+        /// The typed refusal.
+        refusal: Box<crate::refusal::Refusal>,
+    },
     /// The transition was refused by the decision-commit path.
     #[error(transparent)]
     Decision(DecisionRefusal<X>),
@@ -842,6 +858,7 @@ impl<X> ActionRefusal<X> {
             Self::WriteModeFailed { .. } => "action.write_mode_failed",
             Self::ReceiptRefused { reason } => reason.code(),
             Self::V2Refused { .. } => "action.v2_refused",
+            Self::V2Domain { .. } => "action.v2_domain",
             Self::Decision(refusal) => refusal.code(),
         }
     }

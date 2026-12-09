@@ -300,9 +300,14 @@ pub fn read_denied() -> Refusal {
 pub struct KernelAuthorizer<'a>(
     /// The same trusted policy used for host operations.
     pub &'a dyn Authorizer,
+    /// The retained definitions v2 actions commit under.
+    pub Option<&'a norn_kernel::action_commit::v2_exec::V2Policy>,
 );
 
 impl norn_kernel::ActionAuthorizer for KernelAuthorizer<'_> {
+    fn v2_policy(&self) -> Option<&norn_kernel::action_commit::v2_exec::V2Policy> {
+        self.1
+    }
     fn supports_action_reference_lineage(&self, action: &norn_ir::ActionRoot) -> bool {
         self.0.supports_action_reference_lineage(action)
     }
@@ -546,7 +551,7 @@ mod tests {
                 })
                 .is_ok()
         );
-        let kernel = KernelAuthorizer(&ReadMetadata);
+        let kernel = KernelAuthorizer(&ReadMetadata, None);
         let envelope: serde_json::Value = serde_json::from_str(include_str!(
             "../../../fixtures/ir/commerce-sales-order-submit-invoice.action.json"
         ))

@@ -167,6 +167,18 @@ impl PolicySnapshot {
                 .is_some_and(|(_, receipt)| receipt == digest)
     }
 
+    /// Whether `actor` holds a role a governed action's permit rule names:
+    /// a domain role an installed access policy grants also reads the
+    /// definitions its actions run under.
+    pub(super) fn grants_domain_role(&self, actor: &LocalActor) -> bool {
+        !self.fail_closed
+            && self.rules.governed.values().flatten().any(|rule| {
+                rule.all_of.iter().any(|condition| {
+                    matches!(condition, AccessCondition::Role(role) if actor.has_any_owned(&role.any_of))
+                })
+            })
+    }
+
     /// The committed definitions identity whose rules this snapshot holds.
     pub(super) fn identity(&self) -> Option<&(u64, String)> {
         if self.fail_closed {

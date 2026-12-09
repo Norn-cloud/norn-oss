@@ -623,6 +623,9 @@ pub(super) fn run_seed_step(
     step_idx: usize,
 ) -> Result<Result<(), String>, String> {
     let sq = step_scope_query(scenario, &step.scope);
+    if let Some(seeded) = seed_v2_object(cell, &sq, step)? {
+        return Ok(check_seeded(seeded, &step.expect));
+    }
     let key = step.target_key();
     let action_id = seed_action_id(&key);
     let prepared = match prepare_seed_call(cell, scenario, &sq, step, &action_id)? {
@@ -661,6 +664,74 @@ pub(super) fn run_seed_step(
         }
     }
     Ok(check_action_result(outcome, &step.expect))
+}
+
+/// Seed an object of a v2 type straight into the cell, or `None` for a type
+/// without a v2 declaration.
+fn seed_v2_object(
+    cell: &ScenarioCell,
+    sq: &norn_api::scope::ScopeQuery,
+    step: &SeedStep,
+) -> Result<Option<Result<(), norn_api::refusal::Refusal>>, String> {
+    let defs_query = DefinitionsQuery {
+        org_id: sq.org_id.clone(),
+        environment_id: sq.environment_id.clone(),
+        version: None,
+    };
+    let owner = LocalActor::owner(SEED_OWNER_ACTOR);
+    let Ok(defs) = cell.get_defs(&defs_query, Some(&owner)) else {
+        return Ok(None);
+    };
+    let entity = defs.artifacts.iter().find_map(|raw| {
+        let artifact: Value = serde_json::from_str(raw.get()).ok()?;
+        let object = artifact.pointer("/payload/objectType")?;
+        (artifact.get("kind")? == "entity"
+            && object.get("name")? == step.object_type.as_str()
+            && artifact
+                .pointer("/payload/extensions/norn.v2~11.0.0")
+                .is_some())
+        .then(|| object.clone())
+    });
+    let Some(object) = entity else {
+        return Ok(None);
+    };
+    let id = step
+        .id
+        .clone()
+        .ok_or_else(|| format!("seed of v2 type {} needs an id", step.object_type))?;
+    let declared: BTreeMap<&str, &str> = object
+        .get("links")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|link| Some((link.get("id")?.as_str()?, link.get("target")?.as_str()?)))
+        .collect();
+    let links = step
+        .links
+        .iter()
+        .map(|link| {
+            let target = link
+                .target_type
+                .clone()
+                .or_else(|| declared.get(link.link.as_str()).map(|&t| t.to_owned()));
+            target
+                .map(|target| (link.link.clone(), target, link.target_id.clone()))
+                .ok_or_else(|| format!("seed link {} has no target type", link.link))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let key = (step.object_type.as_str(), id.as_str());
+    Ok(Some(cell.seed_object(key, step.values.clone(), links)))
+}
+
+fn check_seeded(
+    seeded: Result<(), norn_api::refusal::Refusal>,
+    expect: &StepExpect,
+) -> Result<(), String> {
+    match (seeded, expect.status.ok) {
+        (Ok(()), Some(false)) => Err("expected the seed to be refused".to_owned()),
+        (Err(refusal), None | Some(true)) => Err(crate::local::format_refusal(&refusal)),
+        (Ok(()), None | Some(true)) | (Err(_), Some(false)) => Ok(()),
+    }
 }
 
 fn prepare_seed_call(

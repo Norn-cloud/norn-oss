@@ -51,6 +51,7 @@ mod types;
 mod upsert;
 pub mod v2_claims;
 pub mod v2_commit;
+pub mod v2_exec;
 pub mod v2_labels;
 pub mod v2_lcwa;
 mod v2_lcwa_core;
@@ -273,6 +274,9 @@ where
         });
     }
     check_scope(call)?;
+    if v2_exec::declares_v2(call) {
+        return v2_exec::commit_v2_action(host, call, authorizer);
+    }
     let prepared_input = match preparation {
         Some(preparation) if preparation.matches_call(call) => preparation,
         Some(_) => {
