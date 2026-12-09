@@ -374,15 +374,17 @@ fn execute(
         })
         .collect();
     let base_clearance = catalog.label(clearance.iter().copied()).unwrap_or_default();
-    let clearance = markings.iter().fold(base_clearance.clone(), |acc, marking| {
-        if let Ok(single) = catalog.label(std::iter::once(&marking.id))
-            && catalog.flows_to(&single, &base_clearance)
-        {
-            label_join(&acc, &single)
-        } else {
-            acc
-        }
-    });
+    let clearance = markings
+        .iter()
+        .fold(base_clearance.clone(), |acc, marking| {
+            if let Ok(single) = catalog.label(std::iter::once(&marking.id))
+                && catalog.flows_to(&single, &base_clearance)
+            {
+                label_join(&acc, &single)
+            } else {
+                acc
+            }
+        });
     let refused = |error: ViewError| view_refusal(&view.view_id, error);
     let table =
         view_table_labelled(&view.from.0, row_labels, &columns, &raw_rows).map_err(refused)?;
