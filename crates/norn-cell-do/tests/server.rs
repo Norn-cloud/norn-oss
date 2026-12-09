@@ -158,6 +158,8 @@ const UNDOCUMENTED: &[server::Route] = &[
     server::Route::V2Capability,
     server::Route::V2Preflight,
     server::Route::V2Commit,
+    server::Route::V2Definitions,
+    server::Route::V2Snapshot,
 ];
 
 /// The route's path template with every `{parameter}` filled by `x`.

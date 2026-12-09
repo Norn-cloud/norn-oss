@@ -43,13 +43,19 @@ enum ActionRecords {
 }
 
 impl ActionRecords {
-    const fn served(principal_inputs: bool, claim_deltas: bool) -> Self {
-        if claim_deltas {
-            Self::ClaimDeltas
-        } else if principal_inputs {
+    const fn served(principal_inputs: bool) -> Self {
+        if principal_inputs {
             Self::PrincipalInputs
         } else {
             Self::Standard
+        }
+    }
+
+    const fn recording_claim_deltas(self, claim_deltas: bool) -> Self {
+        if claim_deltas {
+            Self::ClaimDeltas
+        } else {
+            self
         }
     }
 }
@@ -106,10 +112,8 @@ impl Serving {
         Self {
             action_records: call_record.map_or(ActionRecords::Absent, |record| {
                 let has = |id: &str| record.properties.iter().any(|p| p.id.as_str() == id);
-                ActionRecords::served(
-                    has(norn_cell::PRINCIPAL_INPUTS_PROPERTY),
-                    has(norn_cell::CLAIM_DELTA_DIGEST_PROPERTY),
-                )
+                ActionRecords::served(has(norn_cell::PRINCIPAL_INPUTS_PROPERTY))
+                    .recording_claim_deltas(has(norn_cell::CLAIM_DELTA_DIGEST_PROPERTY))
             }),
             function_commands: model.object_types().any(|declared| {
                 declared.name.as_str() == norn_cell::function_receipt::FUNCTION_COMMAND_TYPE
@@ -159,8 +163,8 @@ pub fn prepare_action_model_keeping(
 ) -> Result<norn_cell::Model, Refusal> {
     let action_records = ActionRecords::served(
         declares_principal_inputs(artifacts) || kept.records_principal_inputs(),
-        declares_v2_actions(artifacts) || kept.records_claim_deltas(),
-    );
+    )
+    .recording_claim_deltas(declares_v2_actions(artifacts) || kept.records_claim_deltas());
     let observed_tombstone = if declares_mappings(artifacts) {
         ObservedTombstone::Served
     } else {
@@ -202,7 +206,8 @@ pub fn prepare_action_model_installed(
             let candidate = prepare(
                 model,
                 Serving {
-                    action_records: ActionRecords::served(principal, claim_deltas),
+                    action_records: ActionRecords::served(principal)
+                        .recording_claim_deltas(claim_deltas),
                     function_commands: function,
                     observed_tombstone: if observed_tombstone {
                         ObservedTombstone::Served

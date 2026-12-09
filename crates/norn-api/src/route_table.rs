@@ -545,6 +545,18 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     },
     RouteMeta {
         method: "POST",
+        template: "/v2/actions/{actionId}/definitions",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v2/actions/{actionId}/snapshot",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
         template: "/v1/batches",
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
