@@ -4773,6 +4773,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "norn-kpi-bench"
+version = "0.1.0"
+dependencies = [
+ "norn-cell",
+ "norn-core",
+ "norn-ir",
+ "norn-match",
+ "norn-olap-datafusion",
+ "norn-projections",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "norn-match"
 version = "0.1.0"
 dependencies = [
