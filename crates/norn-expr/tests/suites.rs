@@ -31,6 +31,22 @@ mod corpus;
 mod cost;
 #[path = "decimal_binding_zero.rs"]
 mod decimal_binding_zero;
+#[allow(clippy::expect_used, reason = "fold assertions")]
+#[path = "decision/aggregate.rs"]
+mod decision_aggregate;
+#[allow(clippy::arithmetic_side_effects, clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used, reason = "corpus fixture assertions")]
+#[path = "decision/corpus.rs"]
+mod decision_corpus;
+#[allow(clippy::arithmetic_side_effects, clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_in_result, clippy::unwrap_used, reason = "decision fixture assertions")]
+#[path = "decision/evaluate.rs"]
+mod decision_evaluate;
+#[path = "decision/principal_inputs.rs"]
+mod decision_principal_inputs;
+#[allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used, reason = "shared decision fixture helpers")]
+#[path = "decision/support.rs"]
+mod decision_support;
+#[path = "decision/table_decimals.rs"]
+mod decision_table_decimals;
 #[path = "profile_conformance.rs"]
 mod profile_conformance;
 #[path = "temporal_intervals.rs"]

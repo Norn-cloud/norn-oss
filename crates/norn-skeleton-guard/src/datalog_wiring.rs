@@ -621,47 +621,15 @@ mod tests {
     use datafox::{InMemoryStorage, Value};
     use std::collections::BTreeSet;
     const LAWS: &str = include_str!("../../../LAWS.toml");
-    const PROPOSED: &str = r#"
-[[datalog_law]]
-id = "extension-key-consumed"
-rule = "datalog-orphan-extension-slot"
-predicate = "orphan_extension_key"
-statement = "Every key written under an extension slot, and every major-only slot norn-ir writes, must be read by norn-checker and norn-kernel."
-program = '''required_slot_consumer("norn-checker"). required_slot_consumer("norn-kernel"). orphan_extension_key(S, K, C) :- ext_key_written(_, S, K), required_slot_consumer(C), !ext_key_read(C, K). orphan_extension_key(S, "*", C) :- ext_slot_major_literal("norn-ir", S), required_slot_consumer(C), !ext_slot_major_literal(C, S).'''
-[[datalog_law]]
-id = "security-hook-live-override"
-rule = "datalog-dead-trait-hook"
-predicate = "dead_security_hook"
-statement = "A called Ring-1 trait method whose default denies must have a production override."
-program = '''overridden(T, M) :- trait_prod_override(_, T, M). dead_security_hook(T, M) :- trait_default_deny(C, T, M), crate_ring(C, "One"), trait_hook_called(_, M), !overridden(T, M).'''"#;
-    const WORLD: [&str; 15] = [
-        "norn-cli|use norn_kernel::r; fn f() { norn_checker::c(); norn_authoring::a(); norn_ir::i(); }",
-        "norn-cli|#[cfg(test)] mod t { use norn_foo::f; impl Auth for X { fn hook() {} } }",
-        r#"norn-authoring|const S: &str = "norn.v2/1.0.0";"#,
-        r#"norn-checker|fn c() { json!({ "norn.v2/1.0.0": 1 }); }"#,
-        r#"norn-kernel|const S: &str = "norn.v2/1.0.0";"#,
-        "norn-kernel|pub trait Auth { fn hook(&self) -> Result<(), u8> { Ok(()) } }",
-        "norn-kernel|fn r(a: &dyn Auth, norn_foo: u8) { let _ = (a.hook(), norn_foo); }",
-        "norn-foo|pub fn f() {}",
-        r#"norn-authoring|fn w() { json!({ "norn.v2/1.0.0": { "laws": [], "ghost": { "laws": 1 } } }); }"#,
-        r#"norn-checker|const F: &str = "norn.feed/1"; fn r(v: &Value) { at(v, "/laws"); v.get("ghost"); }"#,
-        "norn-kernel|#[derive(Deserialize)] #[serde(rename_all = \"camelCase\")] struct E { laws: u8, ghost_key: u8 }",
-        r#"norn-ir|const F: &str = "norn.feed/1";"#,
-        "norn-api|pub trait Authorizer { fn reveal(&self) -> bool { false } fn read(&self) -> Result<(), E> { Err(E::Denied) } fn list(&self) -> Vec<u8> { Vec::new() } fn own(&self, x: u8) -> Result<(), u8> { Err(x) } fn deny(&self) -> Result<(), E> { Result::Err(E::Forbidden { reason: \"no\" }) } fn none(&self) -> Option<u8> { std::option::Option::None } }",
-        "norn-api|fn g(a: &dyn Authorizer) { a.reveal(); a.read(); a.list(); a.own(1); a.deny(); a.none(); }",
-        "norn-api|impl Authorizer for P { fn reveal(&self) -> bool { true } }",
-    ];
+    const PROPOSED: &str = "\n[[datalog_law]]\nid = \"extension-key-consumed\"\nrule = \"datalog-orphan-extension-slot\"\npredicate = \"orphan_extension_key\"\nstatement = \"Every key written under an extension slot, and every major-only slot norn-ir writes, must be read by norn-checker and norn-kernel.\"\nprogram = '''required_slot_consumer(\"norn-checker\"). required_slot_consumer(\"norn-kernel\"). orphan_extension_key(S, K, C) :- ext_key_written(_, S, K), required_slot_consumer(C), !ext_key_read(C, K). orphan_extension_key(S, \"*\", C) :- ext_slot_major_literal(\"norn-ir\", S), required_slot_consumer(C), !ext_slot_major_literal(C, S).'''\n[[datalog_law]]\nid = \"security-hook-live-override\"\nrule = \"datalog-dead-trait-hook\"\npredicate = \"dead_security_hook\"\nstatement = \"A called Ring-1 trait method whose default denies must have a production override.\"\nprogram = '''overridden(T, M) :- trait_prod_override(_, T, M). dead_security_hook(T, M) :- trait_default_deny(C, T, M), crate_ring(C, \"One\"), trait_hook_called(_, M), !overridden(T, M).'''";
+    const WORLD: [&str; 15] = ["norn-cli|use norn_kernel::r; fn f() { norn_checker::c(); norn_authoring::a(); norn_ir::i(); }", "norn-cli|#[cfg(test)] mod t { use norn_foo::f; impl Auth for X { fn hook() {} } }", r#"norn-authoring|const S: &str = "norn.v2/1.0.0";"#, r#"norn-checker|fn c() { json!({ "norn.v2/1.0.0": 1 }); }"#, r#"norn-kernel|const S: &str = "norn.v2/1.0.0";"#, "norn-kernel|pub trait Auth { fn hook(&self) -> Result<(), u8> { Ok(()) } }", "norn-kernel|fn r(a: &dyn Auth, norn_foo: u8) { let _ = (a.hook(), norn_foo); }", "norn-foo|pub fn f() {}", r#"norn-authoring|fn w() { json!({ "norn.v2/1.0.0": { "laws": [], "ghost": { "laws": 1 } } }); }"#, r#"norn-checker|const F: &str = "norn.feed/1"; fn r(v: &Value) { at(v, "/laws"); v.get("ghost"); }"#, "norn-kernel|#[derive(Deserialize)] #[serde(rename_all = \"camelCase\")] struct E { laws: u8, ghost_key: u8 }", r#"norn-ir|const F: &str = "norn.feed/1";"#, "norn-api|pub trait Authorizer { fn reveal(&self) -> bool { false } fn read(&self) -> Result<(), E> { Err(E::Denied) } fn list(&self) -> Vec<u8> { Vec::new() } fn own(&self, x: u8) -> Result<(), u8> { Err(x) } fn deny(&self) -> Result<(), E> { Result::Err(E::Forbidden { reason: \"no\" }) } fn none(&self) -> Option<u8> { std::option::Option::None } }", "norn-api|fn g(a: &dyn Authorizer) { a.reveal(); a.read(); a.list(); a.own(1); a.deny(); a.none(); }", "norn-api|impl Authorizer for P { fn reveal(&self) -> bool { true } }"];
     const BASE: [&str; 7] = ["Auth -> hook", "norn-foo", "Authorizer -> read", "Authorizer -> deny", "Authorizer -> none", "norn.feed/1 -> * -> norn-kernel", "norn.v2/1.0.0 -> ghost -> norn-kernel"];
     type Case<'a> = (&'a [usize], &'a str, &'a [&'a str], &'a [&'a str]);
     #[test]
-    #[rustfmt::skip]
     fn laws_catch_orphan_slots_and_keys_dead_hooks_and_test_only_crates() -> Result<(), Box<dyn std::error::Error>> {
         for (from, to) in [("prod_reachable(C) :-", "shelfware_crate_waived(\"norn-x\").\nprod_reachable(C) :-"), ("prod_reachable(C) :-", "shelfware_crate_waived(C) :- c(C).\nprod_reachable(C) :-"), ("crate(\"norn-kpi-bench\").", "crate(C) :- c(C).")] { assert_eq!(crate::laws::monotonic(LAWS, &LAWS.replacen(from, to, 1))?.len(), 1); }
         let (laws, s) = (toml::from_str(&format!("{LAWS}{PROPOSED}"))?, |text: &str| Value::string(text));
-        let cases: [Case<'_>; 7] = [(&[], "", &[], &[]), (&[3], "", &["norn.v2/1.0.0 -> norn-checker"], &[]), (&[4], "", &["norn.v2/1.0.0 -> norn-kernel"], &[]),
-            (&[], "impl Auth for X { fn hook() {} }", &[], &["Auth -> hook"]), (&[], "fn g() { norn_foo::f(); }", &[], &["norn-foo"]),
-            (&[10, 14], "", &["Authorizer -> reveal", "norn.v2/1.0.0 -> laws -> norn-kernel"], &[]),
-            (&[9, 11, 13], "", &["norn.v2/1.0.0 -> ghost -> norn-checker", "norn.v2/1.0.0 -> laws -> norn-checker"], &["Authorizer -> read", "Authorizer -> deny", "Authorizer -> none", "norn.feed/1 -> * -> norn-kernel"])];
+        let cases: [Case<'_>; 7] = [(&[], "", &[], &[]), (&[3], "", &["norn.v2/1.0.0 -> norn-checker"], &[]), (&[4], "", &["norn.v2/1.0.0 -> norn-kernel"], &[]), (&[], "impl Auth for X { fn hook() {} }", &[], &["Auth -> hook"]), (&[], "fn g() { norn_foo::f(); }", &[], &["norn-foo"]), (&[10, 14], "", &["Authorizer -> reveal", "norn.v2/1.0.0 -> laws -> norn-kernel"], &[]), (&[9, 11, 13], "", &["norn.v2/1.0.0 -> ghost -> norn-checker", "norn.v2/1.0.0 -> laws -> norn-checker"], &["Authorizer -> read", "Authorizer -> deny", "Authorizer -> none", "norn.feed/1 -> * -> norn-kernel"])];
         for (drop, extra, add, remove) in cases {
             let files = std::iter::once(("norn-cli", extra)).chain(WORLD.iter().enumerate().filter(|(i, _)| !drop.contains(i)).filter_map(|(_, file)| file.split_once('|'))).map(|(krate, src)| Ok((krate, super::summarize(&syn::parse_file(src)?)))).collect::<Result<Vec<_>, syn::Error>>()?;
             let mut storage = InMemoryStorage::new();

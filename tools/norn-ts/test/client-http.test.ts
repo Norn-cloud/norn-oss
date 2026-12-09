@@ -117,7 +117,9 @@ test("a view read sends its checked limit, decodes typed rows and keeps a withhe
   const withheld = { format: "norn/refusal@2", retryable: false, code: "view.withheld", category: "permission", message: "withheld", explanation: "ask" }
   const { sent, client } = host([[200, { viewId: "sales.totals", limit: 5, rows: [{ region: "north", total: "4.50" }] }], [403, withheld], [200, { viewId: "sales.totals", limit: 5, rows: [{ region: "west", total: "1.00" }] }]])
   const read = await client.view(totals({ limit: 5 }))
-  expect(read.ok && read.rows).toEqual([{ region: "north", total: parseDecimal("4.50") }])
+  const total = parseDecimal("4.50")
+  if (total === null) throw new Error("bad fixture")
+  expect(read.ok && read.rows).toEqual([{ region: "north", total }])
   expect(`${sent[0]?.url.pathname}${sent[0]?.url.search}`).toBe("/v1/views/sales.totals?orgId=o&environmentId=e&limit=5")
   const refused = await client.view(totals({ limit: 5 }))
   expect(refused.ok || refused.refusal.code).toBe("view.withheld")

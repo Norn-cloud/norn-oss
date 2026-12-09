@@ -914,18 +914,20 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         .iter()
         .map(|path| {
             let own = stored.get(&(path.alias.as_str(), &path.property));
-            let parts = match (own, view.types.get(path.alias.as_str())) {
-                (Some(own), Some(object_type)) if path.hops.is_empty() => {
-                    let label = policy.object_label(catalog, object_type);
-                    std::iter::once(LabelExpr::Static { label })
-                        .chain(own.iter().cloned())
-                        .collect()
-                }
-                _ => vec![LabelExpr::Static {
+            let parts = if let (Some(own), Some(object_type)) =
+                (own, view.types.get(path.alias.as_str()))
+                && path.hops.is_empty()
+            {
+                let label = policy.object_label(catalog, object_type);
+                std::iter::once(LabelExpr::Static { label })
+                    .chain(own.iter().cloned())
+                    .collect()
+            } else {
+                vec![LabelExpr::Static {
                     label: view
                         .path_label(catalog, path)
                         .unwrap_or_else(|| every.clone()),
-                }],
+                }]
             };
             ImplicitRead {
                 guard,

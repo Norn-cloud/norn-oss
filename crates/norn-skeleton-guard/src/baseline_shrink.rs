@@ -147,8 +147,9 @@ pub(crate) fn check(
     comparison.markdown(&mut findings)?;
     comparison.test_loc(&mut findings)?;
     if let Some((current, Some(old))) = documents::<Value>(root, &blobs, crate::lint_pin::PIN)? {
-        findings
-            .extend(crate::lint_pin::compare_pins(&old, &current).map_err(|err| err.to_string())?);
+        findings.extend(
+            crate::lint_pin::compare_pins(root, &old, &current).map_err(|err| err.to_string())?,
+        );
     }
     if let Some(old) = blobs.get(crate::laws::MANIFEST) {
         findings.extend(crate::laws::monotonic(

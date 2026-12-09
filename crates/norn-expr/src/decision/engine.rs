@@ -68,12 +68,20 @@ pub(crate) struct Statement {
     pub(crate) condition: Arc<str>,
 }
 
+/// Whether a node evaluates its selected input once or iterates over array items.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ExecutionMode {
+    #[default]
+    Single,
+    Looped,
+}
+
 /// Where a node reads its input from and writes its output to.
 #[derive(Debug, Default)]
 pub(crate) struct Transform {
     pub(crate) input_field: Option<Arc<str>>,
     pub(crate) output_path: Option<Arc<str>>,
-    pub(crate) looped: bool,
+    pub(crate) execution: ExecutionMode,
     pub(crate) pass_through: bool,
 }
 

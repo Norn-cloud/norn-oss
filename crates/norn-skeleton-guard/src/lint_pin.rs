@@ -563,19 +563,25 @@ impl LintPinCheck {
             violations: mut out,
             member_violations,
         } = self;
-        check_inner_levels(object(&pin, "inner_levels")?, now, &mut out);
+        check_inner_levels(None, object(&pin, "inner_levels")?, now, &mut out);
         out.extend(member_violations);
         Ok(out)
     }
 }
 
 fn check_inner_levels(
+    root: Option<&Path>,
     pinned: &serde_json::Map<String, serde_json::Value>,
     now: &serde_json::Map<String, serde_json::Value>,
     out: &mut Vec<Violation>,
 ) {
     let empty = serde_json::Map::new();
     for (path, lints) in pinned {
+        if let Some(root) = root
+            && !root.join(path).exists()
+        {
+            continue;
+        }
         let found = now
             .get(path)
             .and_then(serde_json::Value::as_object)
@@ -601,6 +607,7 @@ fn check_inner_levels(
 }
 
 pub(crate) fn compare_pins(
+    root: &Path,
     old: &serde_json::Value,
     current: &serde_json::Value,
 ) -> Result<Vec<Violation>, BaselineError> {
@@ -617,6 +624,7 @@ pub(crate) fn compare_pins(
         &mut out,
     );
     check_inner_levels(
+        Some(root),
         object(old, "inner_levels")?,
         object(current, "inner_levels")?,
         &mut out,

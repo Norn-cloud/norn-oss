@@ -10,8 +10,8 @@ use zen_expression::{Isolate, Variable};
 
 use super::super::evaluate::MatchedRow;
 use super::{
-    Assignment, DecisionGraph, ExpressionContract, Extensions, Node, StrictErrorSite,
-    StrictEvaluationError, Table, TableInput, TableOutput, Transform,
+    Assignment, DecisionGraph, ExecutionMode, ExpressionContract, Extensions, Node,
+    StrictErrorSite, StrictEvaluationError, Table, TableInput, TableOutput, Transform,
 };
 
 /// What a node handler runs with.
@@ -91,7 +91,7 @@ pub(super) fn run_transform(
             .run_standard(field)
             .map_err(|error| ctx.error(format!("Failed to evaluate expression: {error}")))?,
     };
-    let mut output = if transform.looped {
+    let mut output = if transform.execution == ExecutionMode::Looped {
         let items = selected
             .as_array()
             .ok_or_else(|| ctx.error("Expected an array"))?;

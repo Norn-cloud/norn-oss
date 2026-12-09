@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::engine::{
-    Assignment, Decision, Edge, Graph, Loader, Node, NodeKind, Statement, Table, TableInput,
-    TableOutput, Transform,
+    Assignment, Decision, Edge, ExecutionMode, Graph, Loader, Node, NodeKind, Statement, Table,
+    TableInput, TableOutput, Transform,
 };
 use crate::Value;
 use norn_ir::jdm::{
@@ -19,7 +19,7 @@ use norn_ir::{RULE_IR_V2_VERSION, ResourceLimitProfile, RuleContractV2, RuleRoot
 use super::schema::Schema;
 use super::{AdmissionError, DecisionError, TypedEvent, ValidatedSlice};
 
-/// The `the ZEN fork` tag the vendored expression VM (`vendor/zen`) was
+/// The ZEN fork tag the vendored expression VM (`vendor/zen`) was
 /// imported from: part of every decision's engine identity. Equal to `fork.tag` in
 /// `crates/norn-skeleton-guard/zen-pin.json`.
 pub const ENGINE_TAG: &str = "norn-v2.0.1-12";
@@ -700,7 +700,11 @@ fn transform_attributes(
     Transform {
         input_field: non_blank(input_field),
         output_path: non_blank(output_path),
-        looped: execution_mode == Some(JdmExecutionMode::Loop),
+        execution: if execution_mode == Some(JdmExecutionMode::Loop) {
+            ExecutionMode::Looped
+        } else {
+            ExecutionMode::Single
+        },
         pass_through: pass_through.unwrap_or(false),
     }
 }

@@ -273,7 +273,7 @@ impl GraphWalker {
     pub(super) fn ending_variables(&self, graph: &Topology) -> Variable {
         graph
             .node_indices()
-            .filter(|index| self.ordered.contains(index) && !graph.has_successors(*index))
+            .filter(|index| self.ordered.get(index).is_some() && !graph.has_successors(*index))
             .fold(Variable::empty_object(), |mut merged, index| {
                 match self.node_data.get(&index) {
                     None => merged,
@@ -322,13 +322,13 @@ impl GraphWalker {
             return None;
         }
         while let Some(index) = self.to_visit.pop() {
-            if self.ordered.contains(&index) {
+            if self.ordered.get(&index).is_some() {
                 continue;
             }
             let unresolved: Vec<usize> = graph
                 .neighbors(index, Direction::Incoming)
                 .into_iter()
-                .filter(|dependency| !self.ordered.contains(dependency))
+                .filter(|dependency| self.ordered.get(dependency).is_none())
                 .collect();
             if !unresolved.is_empty() {
                 self.to_visit.push(index);
@@ -341,7 +341,7 @@ impl GraphWalker {
                 collect,
                 statements,
             } = &node.kind
-                && !self.visited_switches.contains(&index)
+                && self.visited_switches.get(&index).is_none()
             {
                 let selected = match self.select(graph, index, *collect, statements) {
                     Ok(selected) => selected,
@@ -357,7 +357,7 @@ impl GraphWalker {
                         graph
                             .link(edge)
                             .and_then(|link| link.handle.as_ref())
-                            .is_none_or(|handle| !selected.contains(handle))
+                            .is_none_or(|handle| selected.get(handle).is_none())
                     })
                     .collect();
                 for &edge in &pruned {
@@ -384,15 +384,15 @@ impl GraphWalker {
         index: usize,
         collect: bool,
         statements: &[Statement],
-    ) -> Result<Vec<Arc<str>>, StrictEvaluationError> {
+    ) -> Result<BTreeSet<Arc<str>>, StrictEvaluationError> {
         let mut isolate = Isolate::with_environment(self.incoming_node_data(graph, index));
         isolate.set_meter(Some(self.meter.clone()));
         isolate.set_tzdb(self.tzdb.clone());
         isolate.set_local(Variable::nodes_key(), self.nodes_context());
-        let mut selected = Vec::new();
+        let mut selected = BTreeSet::new();
         for statement in statements {
             if holds(&mut isolate, statement)? {
-                selected.push(Arc::clone(&statement.id));
+                selected.insert(Arc::clone(&statement.id));
                 if !collect {
                     break;
                 }
