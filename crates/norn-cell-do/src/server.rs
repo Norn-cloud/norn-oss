@@ -253,6 +253,8 @@ routes! {
     V2Capability => ("POST", "/v2/actions/{actionId}/capability"),
     V2Preflight => ("POST", "/v2/actions/{actionId}/preflight"),
     V2Commit => ("POST", "/v2/actions/{actionId}"),
+    V2Definitions => ("POST", "/v2/actions/{actionId}/definitions"),
+    V2Snapshot => ("POST", "/v2/actions/{actionId}/snapshot"),
 }
 
 impl Route {
@@ -274,6 +276,8 @@ impl Route {
                 | Self::V2Capability
                 | Self::V2Preflight
                 | Self::V2Commit
+                | Self::V2Definitions
+                | Self::V2Snapshot
         )
     }
 

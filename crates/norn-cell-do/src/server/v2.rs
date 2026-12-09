@@ -12,6 +12,8 @@ pub(super) fn route_of(path: &str) -> Option<Route> {
         None if !rest.is_empty() => Some(Route::V2Commit),
         Some((id, "capability")) if !id.is_empty() => Some(Route::V2Capability),
         Some((id, "preflight")) if !id.is_empty() => Some(Route::V2Preflight),
+        Some((id, "definitions")) if !id.is_empty() => Some(Route::V2Definitions),
+        Some((id, "snapshot")) if !id.is_empty() => Some(Route::V2Snapshot),
         None | Some(_) => None,
     }
 }

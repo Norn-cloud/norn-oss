@@ -6,13 +6,13 @@ use ed25519_dalek::SigningKey;
 use http::StatusCode;
 use norn_cell::{InstalledDefinitionSet, SqliteCell, engine::SqlEngine};
 use norn_cell_wasm::{
-    ActionMsg, CapabilityToken, Ctx, Definitions, Grant, Policies, Principal, REFUSAL_FORMAT,
-    RefusalV2, decide,
+    ActionMsg, CapabilityToken, Ctx, Decision, Definitions, Grant, Policies, Principal,
+    REFUSAL_FORMAT, RefusalV2, Snapshot, decide,
 };
 use norn_ir::access::AccessIr;
 use norn_ir::v2::claims::ClaimRef;
 use norn_ir::{RuntimeObject, RuntimeValue};
-use norn_kernel::{CellCommit, CellHost, CommitError, RefusalCategory};
+use norn_kernel::{ACTION_CALL_TYPE, CellCommit, CellHost, CommitError, FactKey, RefusalCategory};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -125,6 +125,7 @@ pub fn serve<E: SqlEngine>(
 }
 
 pub struct HostedCell {
+    definitions: Value,
     defs: Definitions,
     policies: Policies,
     key: SigningKey,
@@ -161,6 +162,7 @@ impl HostedCell {
     #[must_use]
     pub fn new(defs: Definitions, policies: Policies, key: SigningKey, ttl_ms: u64) -> Self {
         Self {
+            definitions: Value::Null,
             defs,
             policies,
             key,
@@ -178,8 +180,7 @@ impl HostedCell {
         let envelopes: Vec<Value> =
             serde_json::from_str(&set.canonical_set).map_err(|error| error.to_string())?;
         let (mut definitions, mut markings, mut access) = (Vec::new(), Vec::new(), Vec::new());
-        let (mut refusals, mut rules, mut namespaces) =
-            (BTreeMap::new(), BTreeMap::new(), BTreeSet::new());
+        let (mut refusals, mut namespaces) = (BTreeMap::new(), BTreeSet::new());
         for envelope in &envelopes {
             let Some(payload) = envelope.get("payload") else {
                 continue;
@@ -209,7 +210,6 @@ impl HostedCell {
             if let Some(action) = extension.get("action") {
                 let id = action.pointer("/contract/actionId").and_then(Value::as_str);
                 namespaces.extend(id.and_then(|id| id.rsplit_once('.')).map(|(ns, _)| ns));
-                declassified(action, &mut rules);
                 definitions.push(json!({ "kind": "action", "payload": action }));
             }
             for refusal in extension
@@ -232,10 +232,10 @@ impl HostedCell {
                 .map(|refusal| json!({ "kind": "refusal", "payload": refusal })),
         );
         let ledger = namespaces.first().filter(|_| namespaces.len() == 1);
-        let wire = json!({
+        let mut wire = json!({
             "authoring": { "definitions": definitions },
             "markings": markings,
-            "declassify": { "ledgerCategory": ledger, "rules": rules },
+            "declassify": { "ledgerCategory": ledger },
             "authz": { "key": norn_cell_wasm::hex(key.verifying_key().as_bytes()), "policies": {} },
             "scope": { "org": scope.org_id, "environment": scope.environment_id },
             "checkerReceipt": set.receipt_sha256,
@@ -243,7 +243,11 @@ impl HostedCell {
         let mut defs = Definitions::from_json(&wire.to_string()).map_err(|error| error.0)?;
         let policies = Policies::for_definitions(&defs, &access).map_err(|error| error.0)?;
         defs.authz.policies = policies.hashes();
-        Ok(Some(Self::new(defs, policies, key, ttl_ms)))
+        wire["authz"]["policies"] = json!(defs.authz.policies);
+        Ok(Some(Self {
+            definitions: wire,
+            ..Self::new(defs, policies, key, ttl_ms)
+        }))
     }
 
     fn principal<E: SqlEngine>(&self, host: &DevHost<E>, actor: &str) -> Option<Principal> {
@@ -343,6 +347,47 @@ impl HostedCell {
         self.decide(cell, caller, msg).preflight.refusal
     }
 
+    pub fn snapshot<E, C, I, S: SqlEngine>(
+        &self,
+        cell: &SqliteCell<E, C, I, S>,
+        caller: &Caller,
+        msg: &ActionMsg,
+    ) -> Option<Snapshot>
+    where
+        E: Serialize + 'static,
+        C: Serialize + DeserializeOwned,
+        I: Serialize + DeserializeOwned,
+    {
+        let bindings = self
+            .defs
+            .actions
+            .get(&msg.action_id)
+            .map(|action| action.def.contract.bindings.as_slice())
+            .unwrap_or_default();
+        let record = (!msg.idempotency_key.is_empty()).then(|| {
+            FactKey::new(
+                ACTION_CALL_TYPE,
+                format!("{}/{}", msg.action_id, msg.idempotency_key),
+            )
+        });
+        let keys: Vec<FactKey> = bindings
+            .iter()
+            .filter_map(|binding| {
+                let id = msg.ids.get(&binding.name)?;
+                Some(FactKey::new(binding.object_type.0.clone(), id.clone()))
+            })
+            .chain(record)
+            .collect();
+        Snapshot::capture(
+            cell,
+            caller.principal.clone(),
+            &keys,
+            caller.consumed.clone(),
+            caller.now_ms,
+        )
+        .ok()
+    }
+
     fn decide<E, C, I, S: SqlEngine>(
         &self,
         cell: &SqliteCell<E, C, I, S>,
@@ -380,7 +425,12 @@ impl HostedCell {
         let Some((action_id, verb)) = path
             .strip_prefix(ROUTE_PREFIX)
             .map(|rest| rest.split_once('/').unwrap_or((rest, "")))
-            .filter(|(_, verb)| matches!(*verb, "capability" | "preflight" | ""))
+            .filter(|(_, verb)| {
+                matches!(
+                    *verb,
+                    "capability" | "preflight" | "definitions" | "snapshot" | ""
+                )
+            })
         else {
             return refused(&refusal(
                 "route.not_found",
@@ -388,6 +438,9 @@ impl HostedCell {
                 "no such route",
             ));
         };
+        if verb == "definitions" && !self.definitions.is_null() {
+            return (StatusCode::OK, self.definitions.clone());
+        }
         let msg = match message(action_id, verb, body) {
             Ok(msg) => msg,
             Err(error) => return refused(&error),
@@ -395,6 +448,20 @@ impl HostedCell {
         match verb {
             "capability" => match self.capability(caller, &msg) {
                 Ok(token) => (StatusCode::OK, json!(token)),
+                Err(error) => refused(&error),
+            },
+            "snapshot" => match self.capability(caller, &msg) {
+                Ok(token) if token.claims.decision == Decision::Allow => {
+                    self.snapshot(cell, caller, &msg).map_or_else(
+                        || refused(&internal()),
+                        |snapshot| (StatusCode::OK, json!(snapshot)),
+                    )
+                }
+                Ok(_) => refused(&refusal(
+                    "authz.denied",
+                    RefusalCategory::Permission,
+                    "the caller may not run this action",
+                )),
                 Err(error) => refused(&error),
             },
             "preflight" => match self.preflight(cell, caller, &msg) {
@@ -495,19 +562,4 @@ fn internal() -> Box<RefusalV2> {
         RefusalCategory::Internal,
         "the cell could not decide this request",
     )
-}
-
-fn declassified(value: &Value, rules: &mut BTreeMap<String, Vec<String>>) {
-    match value {
-        Value::Object(fields) => {
-            if fields.get("kind").and_then(Value::as_str) == Some("declassify")
-                && let Some(rule) = fields.get("rule").and_then(Value::as_str)
-            {
-                rules.insert(rule.to_owned(), Vec::new());
-            }
-            fields.values().for_each(|field| declassified(field, rules));
-        }
-        Value::Array(items) => items.iter().for_each(|item| declassified(item, rules)),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
-    }
 }
