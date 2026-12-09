@@ -205,6 +205,17 @@
     },
     "apply": {
       "args": {
+        "artifacts": {
+          "long": "artifacts",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
         "classes": {
           "long": "classes",
           "short": null,
