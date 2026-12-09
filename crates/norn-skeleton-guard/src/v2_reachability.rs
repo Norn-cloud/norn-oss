@@ -39,12 +39,13 @@ struct Calls {
 }
 
 impl Calls {
-    fn path(&mut self, segments: &[String]) {
-        if let Some(last) = segments.last()
-            && ENTRY_POINTS.contains(&last.as_str())
-        {
-            self.found.insert(last.clone());
+    fn entry_point(&mut self, name: &str) {
+        if ENTRY_POINTS.contains(&name) {
+            self.found.insert(name.to_owned());
         }
+    }
+
+    fn compiler_path(&mut self, segments: &[String]) {
         if is_v2_compiler_path(segments) {
             self.found.insert(CLI_COMPILER.to_owned());
         }
@@ -58,14 +59,21 @@ impl<'ast> Visit<'ast> for Calls {
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
         imports(&item.tree, &mut Vec::new(), &mut |path, _| {
-            if is_v2_compiler_path(path) {
-                self.found.insert(CLI_COMPILER.to_owned());
-            }
+            self.compiler_path(path);
         });
     }
 
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(path) = call.func.as_ref()
+            && let Some(last) = path.path.segments.last()
+        {
+            self.entry_point(&last.ident.to_string());
+        }
+        visit::visit_expr_call(self, call);
+    }
+
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        self.path(&[call.method.to_string()]);
+        self.entry_point(&call.method.to_string());
         visit::visit_expr_method_call(self, call);
     }
 
@@ -76,7 +84,7 @@ impl<'ast> Visit<'ast> for Calls {
             .iter()
             .map(|segment| segment.ident.to_string())
             .collect();
-        self.path(&segments);
+        self.compiler_path(&segments);
         visit::visit_expr_path(self, path);
     }
 }

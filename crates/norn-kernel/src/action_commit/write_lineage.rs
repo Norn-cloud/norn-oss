@@ -120,8 +120,22 @@ pub(super) fn split<E, C, I>(
     if free.is_empty() {
         return None;
     }
+    let mut used_fields: BTreeSet<String> = set_fields.values().cloned().collect();
+    let mut split_derives = BTreeSet::new();
+    for &index in free.iter().rev() {
+        let Some(step) = action.derive.get(index) else {
+            continue;
+        };
+        if used_fields.get(&step.field).is_some() {
+            split_derives.insert(index);
+            used_fields.extend(input_fields(step.expression.as_str())?);
+        }
+    }
+    if split_derives.is_empty() {
+        return None;
+    }
     let all: BTreeSet<usize> = (0..action.derive.len()).collect();
-    let counter_derives: BTreeSet<usize> = all.difference(&free).copied().collect();
+    let counter_derives: BTreeSet<usize> = all.difference(&split_derives).copied().collect();
     let (references, counter) = build_reference_property_reads(
         catalog,
         &without_derives(action, &counter_derives),
@@ -135,7 +149,7 @@ pub(super) fn split<E, C, I>(
     }
     let model = crate::CommitModel::new(catalog);
     let keys = canonical_slice_keys(catalog, action, effective_input)?;
-    let sources = total_sources(action, &free)?;
+    let sources = total_sources(action, &split_derives)?;
     let mut write_reads = Vec::new();
     for (property, field) in set_fields {
         let Some(pairs) = sources.get(field) else {

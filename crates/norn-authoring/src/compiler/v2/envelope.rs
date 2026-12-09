@@ -657,9 +657,40 @@ fn input_schema(ty: &CoreType) -> Value {
             json!({ "type": "number", "nornType": { "kind": "decimal", "scale": spec.amount.scale } })
         }
         CoreType::Enum { values } => json!({ "type": "string", "enum": values }),
-        CoreType::Option { inner } => input_schema(inner),
-        CoreType::List { .. } => json!({ "type": "array" }),
-        CoreType::Record { .. } | CoreType::JsonExt => json!({ "type": "object" }),
+        CoreType::Option { inner } => {
+            let mut schema = input_schema(inner);
+            if let Some(object) = schema.as_object_mut()
+                && let Some(kind) = object
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            {
+                object.insert("type".to_owned(), json!([kind, "null"]));
+            }
+            schema
+        }
+        CoreType::List { elem, max_len } => json!({
+            "type": "array",
+            "items": input_schema(elem),
+            "maxItems": max_len,
+        }),
+        CoreType::Record { fields } => {
+            let mut properties = serde_json::Map::new();
+            let mut required = Vec::new();
+            for (name, field_ty) in fields {
+                if !matches!(field_ty, CoreType::Option { .. }) {
+                    required.push(name.clone());
+                }
+                properties.insert(name.clone(), input_schema(field_ty));
+            }
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": properties,
+                "required": required,
+            })
+        }
+        CoreType::JsonExt => json!({ "type": "object" }),
         CoreType::Currency
         | CoreType::Text { .. }
         | CoreType::Instant
@@ -703,11 +734,11 @@ fn marking(id: &str) -> Value {
 }
 
 fn namespace_of(id: &str) -> &str {
-    id.split_once('.').map_or(id, |(namespace, _)| namespace)
+    id.rsplit_once('.').map_or(id, |(namespace, _)| namespace)
 }
 
 fn local_name(id: &str) -> &str {
-    id.split_once('.').map_or(id, |(_, local)| local)
+    id.rsplit_once('.').map_or(id, |(_, local)| local)
 }
 
 /// Sets `key` on the JSON object `value`.

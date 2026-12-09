@@ -177,7 +177,7 @@ export interface AccessDef<Id extends string = string> {
   readonly kind: "access"
   readonly policyId: Id
   readonly roles: ReadonlyArray<string>
-  readonly grants: Readonly<Record<string, ReadonlyArray<ActionDef | QualifiedId>>>
+  readonly grants: Readonly<Record<string, ReadonlyArray<Pick<ActionDef, "kind" | "actionId"> | QualifiedId>>>
   readonly reveal: Readonly<Record<string, ReadonlyArray<string>>>
 }
 
@@ -324,7 +324,7 @@ export const Define = {
     spec: {
       readonly id: Id
       readonly roles?: readonly [string, ...string[]]
-      readonly grants?: Readonly<Record<string, ReadonlyArray<ActionDef | QualifiedId>>>
+      readonly grants?: Readonly<Record<string, ReadonlyArray<Pick<ActionDef, "kind" | "actionId"> | QualifiedId>>>
       readonly reveal?: Readonly<Record<string, ReadonlyArray<string>>>
     },
   ): AccessDef<`${NS}.${Id}`> => ({
