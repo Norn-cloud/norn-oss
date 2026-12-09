@@ -470,6 +470,7 @@ mod tests {
                 data_binding_id: String::new(),
                 fields: Vec::new(),
                 selection: norn_ir::WidgetSelectionMode::None,
+                states: Vec::new(),
             },
             WidgetComponent::Detail {
                 data_binding_id: String::new(),

@@ -89,3 +89,13 @@ test.skipIf(!checker)("the checker admits the held confirmation and refuses it w
   expect(codes(confirmPage(["confirming", "sending"], true))).toEqual([])
   expect(codes(confirmPage(["confirming", "sending"], false)).some((found) => found.startsWith("widget.layer.dismissal_refused_without_cause:"))).toBe(true)
 })
+
+const listed = (states?: ReadonlyArray<W.ListState>): W.WidgetDef => W.widget({ id: "demo.orders.widget", title: "Orders", version: "0.1.0", contract: { dataBindings: [{ bindingId: "orders", object: { id: "demo.Order.entity", version: "0.1.0" }, query: { kind: "object_list", filters: [], sort: [], page: { size: 10, maxSize: 10 } } }] }, pages: [{ pageId: "orders", name: "Orders", root: { nodeId: "orders-list", component: { kind: "list", dataBindingId: "orders", fields: [], selection: "none", ...(states === undefined ? {} : { states }) } }, machine: { initialStateId: "browsing", events: [{ eventId: "live", source: { kind: "subscription", bindingId: "orders" } }], states: [{ stateId: "browsing", role: "idle" }], transitions: [{ transitionId: "live", from: "browsing", on: "live", target: "browsing" }] } }] })
+test.skipIf(!checker)("a machine-read list must declare its states, and the checker then admits it (ui.empty.missing_state)", () => {
+  expect(() => W.lowerWidget(listed(), options)).toThrow(W.MissingListStates)
+  const lowered = W.lowerWidget(listed(W.LIST_STATES), options) as { payload: { ux: { pages: { root: { component: { states?: unknown } } }[] } } }
+  const missing = () => checker!.checkArtifactSet([lowered]).diagnostics.diagnostics.some((d) => d.code === "ui.empty.missing_state")
+  expect(missing()).toBe(false)
+  delete lowered.payload.ux.pages[0]!.root.component.states
+  expect(missing()).toBe(true)
+})

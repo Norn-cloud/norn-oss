@@ -68,6 +68,19 @@ fn table_entries(file: &syn::File) -> Option<&syn::ExprArray> {
     clippy::wildcard_enum_match_arm,
     reason = "recognizes a limited Rust syntax form"
 )]
+fn variant<'a>(expr: &'a Expr, kind: &str) -> Option<&'a syn::Ident> {
+    match expr {
+        Expr::Path(expr) if expr.qself.is_none() && expr.path.segments.len() == 2 => {
+            let mut segments = expr.path.segments.iter();
+            let owner = segments.next()?;
+            let variant = segments.next()?;
+            (owner.ident == kind && owner.arguments.is_empty() && variant.arguments.is_empty())
+                .then_some(&variant.ident)
+        }
+        _ => None,
+    }
+}
+
 fn validate_table(file: &syn::File, findings: &mut Vec<Violation>) -> Routes {
     let mut routes = Routes::new();
     let Some(entries) = table_entries(file).filter(|array| !array.elems.is_empty()) else {
@@ -113,18 +126,16 @@ fn validate_table(file: &syn::File, findings: &mut Vec<Violation>) -> Routes {
         };
         let method = field("method").and_then(string).map(LitStr::value);
         let template = field("template").and_then(string).map(LitStr::value);
-        let policy = field("authz").and_then(|expr| match expr {
-            Expr::Path(expr) if expr.qself.is_none() && expr.path.segments.len() == 2 => {
-                let mut segments = expr.path.segments.iter();
-                let policy = segments.next()?;
-                let variant = segments.next()?;
-                (policy.ident == "AuthzPolicy"
-                    && policy.arguments.is_empty()
-                    && variant.arguments.is_empty())
-                .then_some(&variant.ident)
-            }
-            _ => None,
-        });
+        let policy = field("authz").and_then(|expr| variant(expr, "AuthzPolicy"));
+        if !field("effect")
+            .and_then(|expr| variant(expr, "RouteEffect"))
+            .is_some_and(|effect| effect == "Reads" || effect == "Commits")
+        {
+            findings.push(diagnostic(
+                "route-effect-invalid",
+                "RouteMeta requires explicit RouteEffect::Reads or RouteEffect::Commits",
+            ));
+        }
         match policy {
             Some(policy) if policy == "CellAuthz" => {}
             Some(policy) if policy == "PublicHealth" => {
@@ -539,7 +550,7 @@ mod tests {
     #[test]
     fn rejects_invalid_metadata_and_collects_method_alternatives() -> syn::Result<()> {
         let file = syn::parse_file(
-            r#"const ROUTE_TABLE: &[RouteMeta] = &[RouteMeta { method: "POST", template: "/healthz", authz: AuthzPolicy::PublicHealth }, RouteMeta { method: "POST", template: "/healthz", ..DEFAULT }];"#,
+            r#"const ROUTE_TABLE: &[RouteMeta] = &[RouteMeta { method: "POST", template: "/healthz", authz: AuthzPolicy::PublicHealth, effect: RouteEffect::Reads }, RouteMeta { method: "POST", template: "/healthz", ..DEFAULT }];"#,
         )?;
         let mut f = Vec::new();
         assert_eq!(validate_table(&file, &mut f).len(), 1);
@@ -547,6 +558,7 @@ mod tests {
             f.iter().map(|v| v.rule).collect::<Vec<_>>(),
             [
                 "route-public-unapproved",
+                "route-effect-invalid",
                 "route-authz-invalid",
                 "route-table-invalid"
             ]

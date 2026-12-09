@@ -2120,14 +2120,38 @@
     "source_schema.validation.unknown_field": {
       "message": "dataset {$dataset} has no field {$field}"
     },
-    "widget.authority.action_outside_binding": {
-      "message": "a page reaches a Norn action outside its action binding: {$detail}"
+    "ui.action.missing_refusal_surface": {
+      "message": "an action's refusal returns the page to rest with nothing that shows it: {$detail}"
+    },
+    "ui.action.unwired": {
+      "message": "an action node or placement is not wired to a declared action binding: {$detail}"
+    },
+    "ui.authz.raw_cell_fetch": {
+      "message": "a page commits to the cell or reads cell data outside a declared binding: {$detail}"
+    },
+    "ui.chrome.nested_cards": {
+      "message": "a container nests inside a container of its kind beyond the one allowed well: {$detail}"
+    },
+    "ui.claim.unconfirmed_consume": {
+      "message": "an action that consumes or cannot be undone lacks the confirmation its severity requires: {$detail}"
+    },
+    "ui.copy.no_raw_ids": {
+      "message": "user-facing text is a raw identifier instead of localized text: {$detail}"
+    },
+    "ui.dup.fact": {
+      "message": "one page presents the same fact more than once: {$detail}"
+    },
+    "ui.empty.missing_state": {
+      "message": "a list its page machine reads declares no loading, empty or unavailable state: {$detail}"
+    },
+    "ui.ifc.unmasked_secret": {
+      "message": "a marked property is rendered by a catalog component that does not declare it handles masked values: {$detail}"
+    },
+    "ui.tier.custom_contract": {
+      "message": "a custom catalog entry renders data without a declared contract: {$detail}"
     },
     "widget.binding.exact_value_unhandled": {
       "message": "an exact decimal property is rendered by a catalog component that does not declare it handles exact values: {$detail}"
-    },
-    "widget.binding.marked_value_unhandled": {
-      "message": "a marked property is rendered by a catalog component that does not declare it handles masked values: {$detail}"
     },
     "widget.catalog.duplicate_entry": {
       "message": "a widget's catalog declares one entry id twice: {$detail}"

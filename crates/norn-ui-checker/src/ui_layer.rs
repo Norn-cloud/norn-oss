@@ -31,11 +31,6 @@
 //!   it is never held open or modal, never traps focus, and is dismissible or expires. How it is
 //!   announced is UI SDK's call (assertive is its default for an error). A native node that
 //!   announces changes never also traps focus.
-//! - **L5, authority** (`widget.authority.action_outside_binding`). A Norn action is reached only
-//!   through its action binding: no machine calls the host's action-call or MCP operation directly.
-//!   UI SDK's page agent fills and presses the page; pressing a bound control raises the same
-//!   machine event, so an agent's press goes through the same server call. Authority stays the
-//!   server's.
 //!
 //! What a prop is set to when it is not a literal is unknown here and read as its least
 //! permissive value. A computed `dismissible` may be `false`, so the layer locks, and may be
@@ -45,7 +40,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
-    ArtifactEnvelope, WidgetComponent, WidgetMachine, WidgetMachineCall, WidgetMachineEffect,
+    ArtifactEnvelope, WidgetComponent, WidgetMachine, WidgetMachineEffect,
     WidgetMachineEventSource, WidgetNode, WidgetStateRole, WidgetUx, ZenExpression,
 };
 use serde_json::Value;
@@ -55,20 +50,53 @@ use norn_checker::{Diagnostic, DiagnosticCode, DiagnosticRemediation, Diagnostic
 
 const DISMISSAL_REFUSED: &str = "widget.layer.dismissal_refused_without_cause";
 const NOTIFICATION_INTRUSIVE: &str = "widget.layer.notification_intrusive";
-const ACTION_OUTSIDE_BINDING: &str = "widget.authority.action_outside_binding";
 const INVALID_PROP: &str = "widget.catalog.invalid_prop";
 
 /// Every code these laws can emit.
-pub const CODES: [&str; 3] = [
-    DISMISSAL_REFUSED,
-    NOTIFICATION_INTRUSIVE,
-    ACTION_OUTSIDE_BINDING,
+pub const CODES: [&str; 2] = [DISMISSAL_REFUSED, NOTIFICATION_INTRUSIVE];
+
+/// Host operations the `OpenAPI` document marks `x-norn-commits`. A page changes cell state
+/// only through an action binding. This crate's tests tie the list to that annotation.
+pub const COMMIT_OPERATIONS: [&str; 23] = [
+    "abort_definition_stage",
+    "admit_definition_stage",
+    "apply_cell_definitions",
+    "begin_definition_stage",
+    "call_action",
+    "decide",
+    "discard_scenario",
+    "fork_scenario",
+    "guard_prompt",
+    "guard_restore",
+    "import_iceberg",
+    "install_definition",
+    "install_definition_stage",
+    "load_dataset",
+    "post_message",
+    "propose_scenario",
+    "provision_cell",
+    "put_definition_stage_part",
+    "refresh_transform",
+    "retire_definition",
+    "reveal_object_property",
+    "scenario_action",
+    "start_run",
 ];
 
-/// Host operations that invoke a Norn action (`POST /v1/actions/{actionId}`, and `tools/call`
-/// over `POST /v1/mcp`). A page reaches an action only through its binding. This crate's tests
-/// tie the list to the checked-in `OpenAPI` document.
-pub const ACTION_OPERATIONS: [&str; 2] = ["call_action", "post_message"];
+pub const CELL_READ_OPERATIONS: [&str; 12] = [
+    "export_objects",
+    "get_object",
+    "get_object_facets",
+    "get_object_findings",
+    "get_object_history",
+    "get_object_lineage",
+    "get_object_links",
+    "get_object_profile",
+    "get_quarantined_objects",
+    "query_objects",
+    "scenario_object",
+    "scenario_objects",
+];
 
 /// The `onDismissAttempt` callback: a refused dismissal raised as a machine event.
 const DISMISS_ATTEMPT: &str = "onDismissAttempt";
@@ -110,18 +138,6 @@ pub(crate) fn check(owner: &ArtifactEnvelope, ux: &WidgetUx) -> Vec<Diagnostic> 
                 pointer,
             };
             layer.check(page.machine.as_ref(), &mut findings);
-        }
-        if let Some(machine) = &page.machine {
-            authority(machine, &format!("{base}/machine"), &mut findings);
-        }
-    }
-    for (index, entry) in ux.catalog.iter().enumerate() {
-        if let Some(machine) = &entry.machine {
-            authority(
-                machine,
-                &format!("/payload/ux/catalog/{index}/machine"),
-                &mut findings,
-            );
         }
     }
     findings
@@ -513,45 +529,21 @@ fn operation_key(operation_id: &str) -> String {
     out
 }
 
-fn is_action_operation(operation_id: &str) -> bool {
+fn names(operations: &[&str], operation_id: &str) -> bool {
     let key = operation_key(operation_id);
-    if ACTION_OPERATIONS.contains(&key.as_str()) {
-        return true;
-    }
     let compact: String = key.chars().filter(|c| *c != '_').collect();
-    ACTION_OPERATIONS
-        .iter()
-        .any(|operation| operation.chars().filter(|c| *c != '_').eq(compact.chars()))
+    operations.iter().any(|operation| {
+        *operation == key || operation.chars().filter(|c| *c != '_').eq(compact.chars())
+    })
 }
 
-fn authority(machine: &WidgetMachine, base: &str, findings: &mut Vec<Finding>) {
-    let mut refuse = |call: &WidgetMachineCall, pointer: String| {
-        if let WidgetMachineCall::Operation { operation_id } = call
-            && is_action_operation(operation_id)
-        {
-            findings.push(Finding {
-                code: ACTION_OUTSIDE_BINDING,
-                pointer,
-                message: format!(
-                    "operation `{operation_id}` calls a Norn action outside its action binding: declare an action binding and start `{{\"kind\": \"action\"}}`"
-                ),
-            });
-        }
-    };
-    for (index, state) in machine.states.iter().enumerate() {
-        if let Some(call) = &state.awaits {
-            refuse(call, format!("{base}/states/{index}/awaits"));
-        }
-    }
-    for (index, transition) in machine.transitions.iter().enumerate() {
-        for (effect_index, effect) in transition.effects.iter().enumerate() {
-            if let WidgetMachineEffect::Start { call, .. } = effect {
-                refuse(
-                    call,
-                    format!("{base}/transitions/{index}/effects/{effect_index}/call"),
-                );
-            }
-        }
+pub(crate) fn host_route(operation_id: &str) -> Option<&'static str> {
+    if names(&COMMIT_OPERATIONS, operation_id) {
+        Some("commit-operation")
+    } else if names(&CELL_READ_OPERATIONS, operation_id) {
+        Some("read-operation")
+    } else {
+        None
     }
 }
 
@@ -560,25 +552,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn action_operations_are_the_openapi_action_routes() {
-        let document: Value =
-            serde_json::from_str(include_str!("../../../sdks/openapi/norn-api.openapi.json"))
-                .expect("openapi");
-        let mut found = BTreeSet::new();
+    #[rustfmt::skip]
+    fn host_routes_are_every_openapi_commit_and_cell_read_route() {
+        let document: Value = serde_json::from_str(include_str!("../../../sdks/openapi/norn-api.openapi.json")).expect("openapi");
+        let (mut commits, mut reads) = (BTreeSet::new(), BTreeSet::new());
         for (path, operations) in document["paths"].as_object().expect("paths") {
-            if !(path.starts_with("/v1/actions/") || path == "/v1/mcp") {
-                continue;
-            }
-            if let Some(post) = operations.get("post") {
-                found.insert(post["operationId"].as_str().expect("id").to_owned());
+            let committing = operations["x-norn-commits"].as_array().expect("x-norn-commits");
+            for (method, operation) in operations.as_object().expect("operations").iter().filter(|(key, _)| !key.starts_with("x-")) {
+                let id = operation["operationId"].as_str().expect("id").to_owned();
+                if committing.iter().any(|m| m == method.as_str()) { assert!(commits.insert(id)); }
+                else if path.split('/').any(|segment| segment == "objects") { assert!(reads.insert(id)); }
             }
         }
-        assert_eq!(
-            found,
-            ACTION_OPERATIONS
-                .iter()
-                .map(|id| (*id).to_owned())
-                .collect()
-        );
+        assert_eq!(commits, COMMIT_OPERATIONS.iter().map(|id| (*id).to_owned()).collect());
+        assert_eq!(reads, CELL_READ_OPERATIONS.iter().map(|id| (*id).to_owned()).collect());
     }
 }

@@ -1,0 +1,7 @@
+{
+  "code": "ui.tier.custom_contract",
+  "message": "a custom catalog entry renders data without a declared contract: {detail}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T2"
+}

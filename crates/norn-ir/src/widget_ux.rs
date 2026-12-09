@@ -861,6 +861,8 @@ pub enum WidgetComponent {
         fields: Vec<PropertyRef>,
         /// Selection cardinality exposed to actions and record-value bindings.
         selection: WidgetSelectionMode,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        states: Vec<WidgetListState>,
     },
     /// One object detail view.
     Detail { data_binding_id: String },
@@ -1033,6 +1035,16 @@ pub enum WidgetSectionKind {
     Section,
     /// A tab.
     Tab,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum WidgetListState {
+    Loading,
+    Empty,
+    Unavailable,
 }
 
 /// Selection cardinality exposed by a list component.

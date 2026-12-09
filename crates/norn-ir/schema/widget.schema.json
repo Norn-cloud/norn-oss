@@ -851,6 +851,12 @@
             "selection": {
               "description": "Selection cardinality exposed to actions and record-value bindings.",
               "$ref": "#/$defs/WidgetSelectionMode"
+            },
+            "states": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/WidgetListState"
+              }
             }
           },
           "additionalProperties": false,
@@ -2107,6 +2113,14 @@
       "required": [
         "transitionId",
         "lifecycleTransition"
+      ]
+    },
+    "WidgetListState": {
+      "type": "string",
+      "enum": [
+        "loading",
+        "empty",
+        "unavailable"
       ]
     },
     "WidgetMachine": {

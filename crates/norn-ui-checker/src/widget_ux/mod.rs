@@ -40,6 +40,7 @@ use norn_checker::{
     EntityArtifactSetContext, Span,
 };
 
+pub(crate) use context::texts;
 pub use effects::{GeneratedTransitionEnabledWhenError, generated_transition_enabled_when};
 pub(crate) use types::value_type;
 
@@ -168,8 +169,10 @@ pub(crate) fn check_widget_ux_set_in<'a>(
             &mut diagnostics,
         );
         checker.check();
+        let laws = checker.law_findings();
         let nullable_inputs = checker.nullable_form_inputs();
         let codes = checker.declared_error_codes();
+        diagnostics.extend(laws);
         let composed =
             |widget: &norn_ir::WidgetArtifactRef| composed_ux(artifact, &combined, widget);
         diagnostics.extend(crate::ui_interaction::check(
@@ -251,6 +254,7 @@ struct UxChecker<'a, 's, 'u, 'd> {
     validated_actions: RefCell<BTreeMap<ActionCacheKey<'a>, Option<ActionRoot>>>,
     next_record: Cell<usize>,
     enforce_effect_root: bool,
+    law_facts: RefCell<crate::ui_laws::LawFacts>,
 }
 
 #[derive(Clone)]
@@ -403,6 +407,7 @@ impl<'a, 's, 'u, 'd> UxChecker<'a, 's, 'u, 'd> {
             validated_actions: RefCell::new(BTreeMap::new()),
             next_record: Cell::new(0),
             enforce_effect_root: true,
+            law_facts: RefCell::new(crate::ui_laws::LawFacts::default()),
         }
     }
 
@@ -599,6 +604,19 @@ impl<'a, 's, 'u, 'd> UxChecker<'a, 's, 'u, 'd> {
         self.diagnostics
             .borrow_mut()
             .push(finding(self.owner, path, message));
+    }
+
+    fn law<const N: usize>(&self, predicate: &'static str, row: [&str; N]) {
+        self.law_facts.borrow_mut().add(predicate, row);
+    }
+
+    fn law_findings(&self) -> Vec<Diagnostic> {
+        for (binding, codes) in self.declared_error_codes() {
+            for code in codes {
+                self.law("refusal_code", [binding.as_str(), code.as_str()]);
+            }
+        }
+        crate::ui_laws::check(self.owner, self.ux, self.law_facts.take())
     }
 
     fn coded(&self, code: &'static str, path: &str, message: impl Into<String>) {

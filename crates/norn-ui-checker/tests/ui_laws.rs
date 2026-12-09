@@ -114,6 +114,12 @@ fn assert_exact(found: &[Diagnostic], ptr: &str, msg: &str) {
 }
 
 fn assert_residual(found: &[Diagnostic], ptr: &str, effect: &str) {
+    if matches!(effect, "irreversible" | "destructive") {
+        let consume = |f: &Diagnostic| f.code.as_str() == "ui.claim.unconfirmed_consume";
+        let at = |f: &Diagnostic| f.span.as_ref().is_some_and(|s| s.pointer == ptr);
+        assert!(found.iter().any(|f| consume(f) && at(f)), "{found:#?}");
+        return;
+    }
     assert_exact(
         found,
         ptr,

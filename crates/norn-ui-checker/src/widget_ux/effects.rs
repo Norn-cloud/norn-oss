@@ -186,6 +186,20 @@ impl UxChecker<'_, '_, '_, '_> {
             }
             for invocation in invocations {
                 for effect in &invocation.effects {
+                    if matches!(
+                        effect,
+                        ActionUiEffect::Irreversible | ActionUiEffect::Destructive
+                    ) {
+                        self.law(
+                            "unconfirmed_effect",
+                            [
+                                invocation.pointer.as_str(),
+                                invocation.action_id.as_str(),
+                                effect_label(effect).as_str(),
+                            ],
+                        );
+                        continue;
+                    }
                     self.error(
                         &invocation.pointer,
                         format!(
