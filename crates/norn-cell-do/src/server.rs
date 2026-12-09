@@ -16,6 +16,7 @@
 mod entities;
 mod intelligence;
 mod lake_transparency;
+mod process_mining;
 mod science;
 mod trace_query;
 use trace_query::{TransformLeaf, trace_query, transform_path, transform_refresh_path};
@@ -42,6 +43,7 @@ use norn_api::object_review::{
 };
 use norn_api::object_routes::{get_object_query, get_queried_object};
 use norn_api::privacy::serialize_disclosed;
+use norn_api::process_mining_routes::ProcessMiningRoute;
 use norn_api::question_routes::{
     AdHocQuestions, AdHocTraceRequest, EvaluateRequest, QuestionRuntime, evaluate_question,
     get_numeric_trace, get_world_answer, get_world_fork_answer, list_metrics, question_catalog,
@@ -192,6 +194,8 @@ routes! {
     QuestionsCompose => ("POST", "/v1/questions:compose"),
     Optimize => ("POST", "/v1/optimize"),
     Intelligence => ("POST", "/v1/intelligence/{compiler}"),
+    ProcessMiningDiscover => ("POST", "/v1/intelligence/ocel/discover"),
+    ProcessMiningReplayDiff => ("POST", "/v1/intelligence/replay/diff"),
     Science => ("POST", "/v1/science/{op}"),
     EntitiesResolve => ("POST", "/v1/entities:resolve"),
     MiningDiscover => ("POST", "/v1/mining:discover"),
@@ -387,6 +391,12 @@ impl Route {
         }
         if lake_transparency::dataset_iceberg_type(path).is_some() {
             return Some(Self::DatasetIceberg);
+        }
+        if let Some(route) = ProcessMiningRoute::parse(path) {
+            return Some(match route {
+                ProcessMiningRoute::OcelDiscover => Self::ProcessMiningDiscover,
+                ProcessMiningRoute::ReplayDiff => Self::ProcessMiningReplayDiff,
+            });
         }
         if intelligence::intelligence_compiler(path).is_some() {
             return Some(Self::Intelligence);

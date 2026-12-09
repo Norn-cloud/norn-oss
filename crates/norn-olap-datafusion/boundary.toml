@@ -5,6 +5,7 @@ allowed_norn = [
   "norn-checker",
   "norn-ir",
   "norn-kernel",
+  "norn-projections",
 ]
 dev_only_norn = []
 third_party = []

@@ -110,15 +110,6 @@ pub struct NornProcessMiningResponse {
     pub evidence: serde_json::Value,
 }
 
-/// Admitted read authority and the clearance it grants the compiler.
-#[derive(Debug)]
-pub struct ProcessMiningAdmission<'h> {
-    /// Definition read guard held for the compiler run.
-    pub guard: std::sync::RwLockReadGuard<'h, ()>,
-    /// Markings the caller may reveal: exactly the request's markings.
-    pub clearance: BTreeSet<String>,
-}
-
 fn trace_marks(trace: &serde_json::Value, markings: &mut BTreeSet<String>) -> Result<(), Refusal> {
     let fields = trace
         .as_object()
@@ -177,19 +168,34 @@ pub fn trace_markings(slices: &[&[serde_json::Value]]) -> Result<BTreeSet<String
     Ok(markings)
 }
 
-/// Admit a scoped read caller and require its reveal grant for every marking
-/// the traces carry before any trace is inspected further.
+/// A caller admitted to read definitions in scope, before any trace is inspected.
+#[derive(Debug)]
+pub struct ProcessMiningReader<'h> {
+    guard: std::sync::RwLockReadGuard<'h, ()>,
+    actor: String,
+}
+
+/// Admitted read authority and the clearance it grants the compiler.
+#[derive(Debug)]
+pub struct ProcessMiningAdmission<'h> {
+    /// Definition read guard held for the compiler run.
+    pub guard: std::sync::RwLockReadGuard<'h, ()>,
+    /// Markings the caller may reveal: exactly the request's markings.
+    pub clearance: BTreeSet<String>,
+}
+
+/// Admit a scoped read caller before the body is parsed or any trace is
+/// inspected, so an unauthenticated or unscoped caller is always refused 403.
 ///
 /// # Errors
 ///
-/// The opaque read denial (403) when the actor is absent, lacks definition
-/// read authority in scope, or cannot reveal any one of `markings`.
+/// The opaque read denial (403) when the actor is absent or lacks definition
+/// read authority in scope.
 pub fn authorize_process_mining<'h, E: SqlEngine>(
     host: &'h DevHost<E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
-    markings: &BTreeSet<String>,
-) -> Result<ProcessMiningAdmission<'h>, Refusal> {
+) -> Result<ProcessMiningReader<'h>, Refusal> {
     let actor = actor.ok_or_else(read_denied)?;
     let guard = crate::routes::admit_definition_read(
         host,
@@ -197,12 +203,35 @@ pub fn authorize_process_mining<'h, E: SqlEngine>(
         scope.environment_id.as_deref(),
         Some(actor),
     )?;
-    if markings.iter().all(|marking| host.reveals(actor, marking)) {
-        Ok(ProcessMiningAdmission {
-            guard,
-            clearance: markings.clone(),
-        })
-    } else {
-        Err(read_denied())
+    Ok(ProcessMiningReader {
+        guard,
+        actor: actor.to_owned(),
+    })
+}
+
+impl<'h> ProcessMiningReader<'h> {
+    /// Require the reveal grant of every marking the trace `slices` carry.
+    ///
+    /// # Errors
+    ///
+    /// A 400 refusal from [`trace_markings`], or the opaque read denial (403)
+    /// when the caller cannot reveal any one marking.
+    pub fn clear<E: SqlEngine>(
+        self,
+        host: &DevHost<E>,
+        slices: &[&[serde_json::Value]],
+    ) -> Result<ProcessMiningAdmission<'h>, Refusal> {
+        let markings = trace_markings(slices)?;
+        if markings
+            .iter()
+            .all(|marking| host.reveals(&self.actor, marking))
+        {
+            Ok(ProcessMiningAdmission {
+                guard: self.guard,
+                clearance: markings,
+            })
+        } else {
+            Err(read_denied())
+        }
     }
 }
