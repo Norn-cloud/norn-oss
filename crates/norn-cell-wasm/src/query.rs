@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::defs::Definitions;
 use crate::snapshot::{Row, Snapshot};
-use crate::values::{to_core, to_wire};
+use crate::values::wire_typed;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -99,22 +99,25 @@ fn matches(row: &QueryRow, filter: &RuntimeObject) -> bool {
 }
 
 fn visible(defs: &Definitions, row: &Row, clearance: &BTreeSet<String>) -> Option<QueryRow> {
-    let cleared = |property: &str| {
+    let runtime_cleared = |property: &str| {
         row.markings
             .get(property)
             .is_some_and(|marked| marked.is_subset(clearance))
     };
-    let values = row.values.as_ref().filter(|_| cleared(""))?;
+    let static_cleared = |property: &str| {
+        defs.properties
+            .get(&(row.object_type.clone(), property.to_owned()))
+            .is_none_or(|ids| ids.iter().all(|id| clearance.contains(id.0.as_str())))
+    };
+    let values = row.values.as_ref().filter(|_| runtime_cleared(""))?;
     let values = values
         .iter()
-        .filter(|(name, _)| cleared(name.as_str()))
+        .filter(|(name, _)| runtime_cleared(name.as_str()) && static_cleared(name.as_str()))
         .map(|(name, value)| {
             let shown = defs
                 .types
                 .get(&(row.object_type.clone(), name.clone()))
-                .and_then(|ty| to_core(ty, value))
-                .and_then(|core| to_wire(&core))
-                .unwrap_or_else(|| value.clone());
+                .map_or_else(|| value.clone(), |ty| wire_typed(ty, value));
             (name.clone(), shown)
         })
         .collect();
@@ -129,6 +132,12 @@ fn visible(defs: &Definitions, row: &Row, clearance: &BTreeSet<String>) -> Optio
 #[must_use]
 pub(crate) fn overlaid(defs: &Definitions, snapshot: &Snapshot, overlay: Overlay) -> Snapshot {
     let mut fork = snapshot.clone();
+    let clearance: BTreeSet<String> = snapshot
+        .principal
+        .clearance
+        .iter()
+        .map(|marking| marking.0.clone())
+        .collect();
     let mut at: BTreeMap<(ObjectTypeName, String), usize> = fork
         .rows
         .iter()
@@ -136,30 +145,51 @@ pub(crate) fn overlaid(defs: &Definitions, snapshot: &Snapshot, overlay: Overlay
         .map(|(index, row)| ((row.object_type.clone(), row.key.clone()), index))
         .collect();
     for patch in overlay.rows {
-        let declared = |property: &str| -> BTreeSet<String> {
-            defs.properties
-                .get(&(patch.object_type.clone(), property.to_owned()))
-                .map(|ids| ids.iter().map(|marking| marking.0.clone()).collect())
-                .unwrap_or_default()
-        };
         let id = (patch.object_type.clone(), patch.key.clone());
-        let index = *at.entry(id).or_insert_with(|| {
-            fork.rows.push(Row {
-                object_type: patch.object_type.clone(),
-                key: patch.key.clone(),
-                version: 1,
-                values: None,
-                markings: BTreeMap::from([(String::new(), BTreeSet::new())]),
-            });
-            fork.rows.len().saturating_sub(1)
-        });
+        let existing = at.get(&id).copied();
+        let index = match existing {
+            Some(index) => {
+                let row_visible = fork
+                    .rows
+                    .get(index)
+                    .and_then(|row| row.markings.get(""))
+                    .is_some_and(|marked| marked.is_subset(&clearance));
+                if !row_visible {
+                    continue;
+                }
+                index
+            }
+            None => {
+                fork.rows.push(Row {
+                    object_type: patch.object_type.clone(),
+                    key: patch.key.clone(),
+                    version: 1,
+                    values: None,
+                    markings: BTreeMap::from([(String::new(), BTreeSet::new())]),
+                });
+                let idx = fork.rows.len().saturating_sub(1);
+                at.insert(id, idx);
+                idx
+            }
+        };
         let Some(row) = fork.rows.get_mut(index) else {
             continue;
         };
         for (name, value) in patch.values {
-            row.markings
-                .entry(name.clone())
-                .or_insert_with(|| declared(&name));
+            if name.is_empty() {
+                continue;
+            }
+            let had_value = row.values.as_ref().is_some_and(|v| v.contains_key(&name));
+            if !row.markings.contains_key(&name) {
+                let key = (patch.object_type.clone(), name.clone());
+                if had_value || !defs.types.contains_key(&key) {
+                    continue;
+                }
+                let declared = defs.properties.get(&key).map_or_else(BTreeSet::new, |ids| {
+                    ids.iter().map(|marking| marking.0.clone()).collect()
+                });
+                row.markings.insert(name.clone(), declared);
+            }
             row.values
                 .get_or_insert_with(BTreeMap::new)
                 .insert(name, value);

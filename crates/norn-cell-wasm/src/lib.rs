@@ -76,7 +76,8 @@ impl LocalCell {
 
     pub fn apply(&mut self, delta: &str) -> Result<(), CellError> {
         let delta: Delta = serde_json::from_str(delta).map_err(|e| input_error("delta", e))?;
-        self.apply_delta(delta).map_err(|refused| CellError(refused.to_string()))
+        self.apply_delta(delta)
+            .map_err(|refused| CellError(refused.to_string()))
     }
 
     #[must_use]

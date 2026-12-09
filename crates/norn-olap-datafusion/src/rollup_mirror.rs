@@ -504,11 +504,19 @@ pub struct ReactiveRollupMirror {
 }
 
 impl ReactiveRollupMirror {
-    /// A mirror whose bus caches at most `max_cache_entries` slices.
+    /// A mirror of the unnamed scope whose bus caches at most
+    /// `max_cache_entries` slices.
     #[must_use]
     pub fn new(max_cache_entries: usize) -> Self {
+        Self::scoped("", max_cache_entries)
+    }
+
+    /// A mirror bound to `scope_key` whose bus caches at most
+    /// `max_cache_entries` slices.
+    #[must_use]
+    pub fn scoped(scope_key: &str, max_cache_entries: usize) -> Self {
         Self {
-            bus: ArrowSnapshotBus::new(max_cache_entries),
+            bus: ArrowSnapshotBus::scoped(scope_key, max_cache_entries),
             tables: BTreeMap::new(),
             version: None,
             subscribers: BTreeMap::new(),

@@ -65,9 +65,13 @@ fn event(key: usize, row: usize) -> Value {
 }
 
 fn durable(durability: &Durability, wal: bool) -> Result<[(&'static str, f64); 3], KpiError> {
+    let expected_mode = if wal { "wal" } else { "delete" };
     let journal_wal = durability.journal_mode.eq_ignore_ascii_case("wal");
     let full = durability.synchronous == SYNCHRONOUS_FULL;
-    if !full || durability.file.is_none() || journal_wal != wal {
+    if !full
+        || durability.file.is_none()
+        || !durability.journal_mode.eq_ignore_ascii_case(expected_mode)
+    {
         let detail = format!("the measured store is not durable as reported: {durability:?}");
         return Err(KpiError::new(SUITE, detail));
     }
@@ -144,7 +148,11 @@ pub fn run(config: &SuiteConfig, scratch: &Path) -> Result<Vec<BenchmarkKpi>, Kp
         Ok(benchmarks)
     });
     let cleanup = [&path, &wal_path].into_iter().try_for_each(|store| {
-        let files = [store.clone(), sibling(store, "-wal"), sibling(store, "-shm")];
+        let files = [
+            store.clone(),
+            sibling(store, "-wal"),
+            sibling(store, "-shm"),
+        ];
         files.iter().map(PathBuf::as_path).try_for_each(remove)
     });
     let benchmarks = outcome?;

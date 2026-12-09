@@ -360,12 +360,20 @@ impl ArrowSnapshotBus {
     }
 
     /// Count rows of `alias` whose row label flows to `clearance` (for views
-    /// that read no columns, such as `Agg.count()`-only views).
+    /// that read no columns, such as `Agg.count()`-only views), refusing
+    /// requests for another scope.
     pub(crate) fn table_row_count(
         &self,
+        scope_key: &str,
         alias: &str,
         clearance: &LabelSet,
     ) -> Result<(u64, usize, LabelSet), BusError> {
+        if scope_key != self.scope_key.as_ref() {
+            return Err(BusError::ScopeMismatch {
+                bound: self.scope_key.as_ref().to_owned(),
+                requested: scope_key.to_owned(),
+            });
+        }
         let state = self.state.lock().map_err(|_poisoned| BusError::Poisoned)?;
         let version = state.stats.version.ok_or(BusError::NotPublished)?;
         let table = state

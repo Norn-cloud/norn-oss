@@ -324,7 +324,9 @@ pub struct Durability {
 pub fn durability<E: SqlEngine>(engine: &E) -> Result<Durability, CellError> {
     let pragma = |name: &str| format!("PRAGMA {name}");
     let journal_mode = engine
-        .query_optional(&pragma("journal_mode"), params![], |row| row.get::<String>(0))?
+        .query_optional(&pragma("journal_mode"), params![], |row| {
+            row.get::<String>(0)
+        })?
         .unwrap_or_default();
     let synchronous = engine
         .query_optional(&pragma("synchronous"), params![], |row| row.get::<i64>(0))?

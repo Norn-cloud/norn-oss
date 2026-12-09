@@ -102,16 +102,111 @@ fn lower(value: &Value, decimals: Decimals) -> Option<RuntimeValue> {
     }
 }
 
-pub(crate) fn wire_like(shape: &Value, stored: RuntimeValue) -> RuntimeValue {
-    if let Value::Some(inner) = shape {
-        return wire_like(inner, stored);
-    }
-    if let (Value::Dec(dec), RuntimeValue::Number(number)) = (shape, &stored) {
-        let text = number.to_string();
-        if let Some(Value::Dec(scaled)) = at_scale(&text, dec.scale()) {
-            return RuntimeValue::String(scaled.to_string());
+fn wire_decimal(scale: u8, stored: &RuntimeValue) -> RuntimeValue {
+    match stored {
+        RuntimeValue::Number(number) => {
+            let text = number.to_string();
+            if let Some(Value::Dec(scaled)) = at_scale(&text, scale) {
+                RuntimeValue::String(scaled.to_string())
+            } else {
+                RuntimeValue::String(text)
+            }
         }
-        return RuntimeValue::String(text);
+        RuntimeValue::String(text) => {
+            if let Some(Value::Dec(scaled)) = at_scale(text, scale) {
+                RuntimeValue::String(scaled.to_string())
+            } else {
+                stored.clone()
+            }
+        }
+        RuntimeValue::Null
+        | RuntimeValue::Bool(_)
+        | RuntimeValue::Array(_)
+        | RuntimeValue::Object(_) => stored.clone(),
     }
-    stored
+}
+
+pub(crate) fn wire_typed(ty: &CoreType, stored: &RuntimeValue) -> RuntimeValue {
+    match ty {
+        CoreType::Option { inner } => {
+            if matches!(stored, RuntimeValue::Null) {
+                RuntimeValue::Null
+            } else {
+                wire_typed(inner, stored)
+            }
+        }
+        CoreType::Decimal(decimal) => wire_decimal(decimal.scale, stored),
+        CoreType::Quantity(quantity) => wire_decimal(quantity.amount.scale, stored),
+        CoreType::List { elem, .. } => match stored {
+            RuntimeValue::Array(items) => {
+                RuntimeValue::Array(items.iter().map(|item| wire_typed(elem, item)).collect())
+            }
+            RuntimeValue::Null
+            | RuntimeValue::Bool(_)
+            | RuntimeValue::Number(_)
+            | RuntimeValue::String(_)
+            | RuntimeValue::Object(_) => stored.clone(),
+        },
+        CoreType::Record { members } => match stored {
+            RuntimeValue::Object(map) => RuntimeValue::Object(
+                map.iter()
+                    .map(|(k, v)| {
+                        let shown = members.get(k).map_or_else(|| v.clone(), |t| wire_typed(t, v));
+                        (k.clone(), shown)
+                    })
+                    .collect(),
+            ),
+            RuntimeValue::Null
+            | RuntimeValue::Bool(_)
+            | RuntimeValue::Number(_)
+            | RuntimeValue::String(_)
+            | RuntimeValue::Array(_) => stored.clone(),
+        },
+        CoreType::Bool
+        | CoreType::Int(_)
+        | CoreType::Currency
+        | CoreType::Text { .. }
+        | CoreType::Enum { .. }
+        | CoreType::Instant
+        | CoreType::Date
+        | CoreType::Duration
+        | CoreType::JsonExt => stored.clone(),
+    }
+}
+
+pub(crate) fn wire_like(shape: &Value, stored: RuntimeValue) -> RuntimeValue {
+    match shape {
+        Value::Some(inner) => wire_like(inner, stored),
+        Value::Dec(dec) => wire_decimal(dec.scale(), &stored),
+        Value::List(items) => match (items.first(), stored) {
+            (Some(first), RuntimeValue::Array(arr)) => RuntimeValue::Array(
+                arr.into_iter()
+                    .map(|item| wire_like(first, item))
+                    .collect(),
+            ),
+            (_, other) => other,
+        },
+        Value::Record(fields) => match stored {
+            RuntimeValue::Object(map) => RuntimeValue::Object(
+                map.into_iter()
+                    .map(|(k, v)| {
+                        let shown = match fields.get(&k) {
+                            Some(s) => wire_like(s, v),
+                            None => v,
+                        };
+                        (k, shown)
+                    })
+                    .collect(),
+            ),
+            other => other,
+        },
+        Value::Bool(_)
+        | Value::Int(_)
+        | Value::Text(_)
+        | Value::Date(_)
+        | Value::Instant(_)
+        | Value::Duration(_)
+        | Value::None
+        | Value::Json(_) => stored,
+    }
 }

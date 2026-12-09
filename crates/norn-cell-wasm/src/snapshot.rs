@@ -109,7 +109,7 @@ impl Snapshot {
     }
 
     pub fn apply(&mut self, delta: Delta) -> Result<(), DeltaRefused> {
-        if delta.scope_key != self.scope_key {
+        if self.scope_key.is_empty() || delta.scope_key != self.scope_key {
             return Err(DeltaRefused::Scope {
                 expected: self.scope_key.clone(),
                 got: delta.scope_key,
@@ -128,7 +128,8 @@ impl Snapshot {
             });
         }
         self.version = delta.version;
-        self.merge(delta.rows, delta.consumed, delta.now_ms);
+        let monotonic_now = delta.now_ms.map(|ts| self.now_ms.max(ts));
+        self.merge(delta.rows, delta.consumed, monotonic_now);
         Ok(())
     }
 
@@ -185,18 +186,9 @@ fn cleared(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeltaRefused {
-    Scope {
-        expected: String,
-        got: String,
-    },
-    OutOfOrder {
-        expected: u64,
-        got: u64,
-    },
-    NotAdvancing {
-        base: u64,
-        version: u64,
-    },
+    Scope { expected: String, got: String },
+    OutOfOrder { expected: u64, got: u64 },
+    NotAdvancing { base: u64, version: u64 },
 }
 
 impl DeltaRefused {
@@ -215,13 +207,22 @@ impl fmt::Display for DeltaRefused {
         let code = self.code();
         match self {
             Self::Scope { expected, got } => {
-                write!(formatter, "{code}: the cell pins scope {expected:?}, got {got:?}")
+                write!(
+                    formatter,
+                    "{code}: the cell pins scope {expected:?}, got {got:?}"
+                )
             }
             Self::OutOfOrder { expected, got } => {
-                write!(formatter, "{code}: the cell is at version {expected}, got base {got}")
+                write!(
+                    formatter,
+                    "{code}: the cell is at version {expected}, got base {got}"
+                )
             }
             Self::NotAdvancing { base, version } => {
-                write!(formatter, "{code}: version {version} does not follow base {base}")
+                write!(
+                    formatter,
+                    "{code}: version {version} does not follow base {base}"
+                )
             }
         }
     }

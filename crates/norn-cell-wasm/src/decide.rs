@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::authz::{Authorize, token_refusal};
 use crate::defs::{Action, Definitions, Rule};
-use crate::values::{to_core, to_runtime, to_wire, wire_like};
+use crate::values::{to_core, to_runtime, to_wire, wire_like, wire_typed};
 
 pub const REFUSAL_FORMAT: &str = "norn/refusal@2";
 
@@ -338,8 +338,14 @@ fn project<'r>(
             .values
             .as_ref()
             .and_then(|values| values.get(&property))
-            .cloned()
-            .map_or(RuntimeValue::Null, |stored| wire_like(&evaluated, stored));
+            .map_or(RuntimeValue::Null, |stored| {
+                defs.types
+                    .get(&(row.key.object_type.clone(), property.clone()))
+                    .map_or_else(
+                        || wire_like(&evaluated, stored.clone()),
+                        |ty| wire_typed(ty, stored),
+                    )
+            });
         preview
             .output
             .entry(write.binding.clone())
