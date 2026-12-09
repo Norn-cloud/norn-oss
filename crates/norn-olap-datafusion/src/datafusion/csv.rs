@@ -200,23 +200,24 @@ fn next_bounded(
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufReader, Read};
+    use std::io::{BufRead, BufReader, Read};
     use std::rc::Rc;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
 
-    use super::next_record;
+    use super::{EXHAUSTED, next_record};
     use crate::datafusion::files::{Caps, Meter};
 
-    fn caps(bytes: usize) -> Caps {
-        Caps {
-            cell: bytes,
-            chunk: bytes,
-            flush: bytes,
-            total: u64::MAX,
-            footer: 1 << 20,
-            deadline: Duration::from_secs(60),
-        }
+    fn meter(bytes: usize, deadline: Duration) -> Meter {
+        let (cell, chunk, flush, total, footer) = (bytes, bytes, bytes, u64::MAX, 1 << 20);
+        Meter::new(Caps {
+            cell,
+            chunk,
+            flush,
+            total,
+            footer,
+            deadline,
+        })
     }
 
     /// A reader that counts the bytes it hands out.
@@ -228,114 +229,65 @@ mod tests {
     impl<R: Read> Read for Counting<R> {
         fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
             let read = self.inner.read(buffer)?;
-            self.read
-                .fetch_add(u64::try_from(read).unwrap_or(0), Ordering::SeqCst);
+            let read_u64 = u64::try_from(read).unwrap_or(0);
+            self.read.fetch_add(read_u64, Ordering::SeqCst);
             Ok(read)
         }
     }
 
-    fn records(text: &[u8]) -> Vec<Vec<Vec<u8>>> {
-        let meter = Meter::new(caps(1 << 20));
-        let mut reader = BufReader::new(text);
-        let mut out = Vec::new();
-        while let Some(record) = next_record(&mut reader, &meter, 4096).expect("a record") {
-            out.push(record.fields);
-        }
-        out
-    }
-
-    fn records_split_as_duckdb_splits_them() {
-        let got = records(b"\xEF\xBB\xBFa,b\r\n\r\ngo\"ld,\"x,\"\"y\"\"\nz\"\n\n\"\",\n");
-        let text = |row: &[Vec<u8>]| -> Vec<String> {
-            row.iter()
-                .map(|f| String::from_utf8_lossy(f).into_owned())
-                .collect()
-        };
-        let rows: Vec<Vec<String>> = got.iter().map(|row| text(row)).collect();
-        assert_eq!(rows.len(), 3);
-        assert_eq!(
-            rows.get(1),
-            Some(&vec!["go\"ld".to_owned(), "x,\"y\"\nz".to_owned()])
-        );
-        assert_eq!(rows.get(2), Some(&vec![String::new(), String::new()]));
-        let meter = Meter::new(caps(1 << 20));
-        let mut after = BufReader::new(&b"\"a\"b\n"[..]);
-        assert!(
-            next_record(&mut after, &meter, 4096).is_err(),
-            "text after a closing quote"
-        );
-    }
-
-    fn a_line_without_an_end_refuses_at_its_bound_without_reading_past_it() {
-        let read = Rc::new(AtomicU64::new(0));
-        let endless = Counting {
-            inner: std::io::repeat(b'w'),
-            read: Rc::clone(&read),
-        };
-        let mut reader = BufReader::with_capacity(8192, endless);
-        let meter = Meter::new(caps(1 << 20));
-        let refused = next_record(&mut reader, &meter, 4096)
+    fn refusal(reader: &mut impl BufRead, meter: &Meter) -> String {
+        next_record(reader, meter, 4096)
             .map(|_| ())
-            .expect_err("an endless line");
-        assert_eq!(refused.code, super::EXHAUSTED);
-        assert!(read.load(Ordering::SeqCst) <= (1 << 20) + 8192);
-    }
-
-    fn a_line_of_commas_refuses_at_its_field_bound() {
-        let read = Rc::new(AtomicU64::new(0));
-        let commas = Counting {
-            inner: std::io::repeat(b','),
-            read: Rc::clone(&read),
-        };
-        let mut reader = BufReader::with_capacity(8192, commas);
-        let meter = Meter::new(caps(1 << 30));
-        let refused = next_record(&mut reader, &meter, 4096)
-            .map(|_| ())
-            .expect_err("an endless line of commas");
-        assert_eq!(refused.code, "analytics.engine");
-        assert!(read.load(Ordering::SeqCst) <= 4096 + 8192);
-    }
-
-    fn an_open_quote_over_many_lines_is_linear_and_bounded() {
-        let mut text = vec![b'"'];
-        text.extend(std::iter::repeat_n(b'\n', 200_000));
-        let meter = Meter::new(caps(1 << 20));
-        let started = std::time::Instant::now();
-        let mut reader = BufReader::new(text.as_slice());
-        assert!(
-            next_record(&mut reader, &meter, 4096).is_err(),
-            "ends inside a quote"
-        );
-        assert!(started.elapsed() < Duration::from_secs(5));
-        let endless = std::io::repeat(b'\n');
-        let mut reader = BufReader::new(Read::chain(&b"\""[..], endless));
-        let refused = next_record(&mut reader, &meter, 4096)
-            .map(|_| ())
-            .expect_err("an endless quoted field");
-        assert_eq!(refused.code, super::EXHAUSTED);
-        let mut late = caps(1 << 20);
-        late.deadline = Duration::ZERO;
-        let meter = Meter::new(late);
-        let mut reader = BufReader::new(&b"a\n"[..]);
-        let refused = next_record(&mut reader, &meter, 4096)
-            .map(|_| ())
-            .expect_err("past the deadline");
-        assert_eq!(refused.code, super::EXHAUSTED);
+            .expect_err("a refusal")
+            .code
     }
 
     #[test]
     fn csv_splitting_and_bounds_cases() {
-        let cases: [fn(); 4] = [
-            records_split_as_duckdb_splits_them,
-            a_line_without_an_end_refuses_at_its_bound_without_reading_past_it,
-            a_line_of_commas_refuses_at_its_field_bound,
-            an_open_quote_over_many_lines_is_linear_and_bounded,
-        ];
-        let mut ran = 0_usize;
-        for case in cases {
-            case();
-            ran += 1;
+        let open = meter(1 << 20, Duration::from_secs(60));
+        let text = b"\xEF\xBB\xBFa,b\r\n\r\ngo\"ld,\"x,\"\"y\"\"\nz\"\n\n\"\",\n";
+        let (mut reader, mut rows) = (BufReader::new(&text[..]), Vec::new());
+        while let Some(record) = next_record(&mut reader, &open, 4096).expect("a record") {
+            let fields = record
+                .fields
+                .iter()
+                .map(|f| String::from_utf8_lossy(f).into_owned());
+            rows.push(fields.collect::<Vec<_>>());
         }
-        assert_eq!(ran, cases.len());
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1], ["go\"ld", "x,\"y\"\nz"]);
+        assert_eq!(rows[2], ["", ""]);
+        let after = next_record(&mut BufReader::new(&b"\"a\"b\n"[..]), &open, 4096);
+        assert!(after.is_err(), "text after a closing quote");
+        let bounds = [
+            (b'w', 1 << 20, EXHAUSTED, 1 << 20),
+            (b',', 1 << 30, "analytics.engine", 4096),
+        ];
+        for (byte, bytes, code, bound) in bounds {
+            let read = Rc::new(AtomicU64::new(0));
+            let inner = std::io::repeat(byte);
+            let mut reader = BufReader::with_capacity(
+                8192,
+                Counting {
+                    inner,
+                    read: Rc::clone(&read),
+                },
+            );
+            assert_eq!(
+                refusal(&mut reader, &meter(bytes, Duration::from_secs(60))),
+                code
+            );
+            assert!(read.load(Ordering::SeqCst) <= u64::saturating_add(bound, 8192));
+        }
+        let mut quoted = vec![b'"'];
+        quoted.extend(std::iter::repeat_n(b'\n', 200_000));
+        let started = std::time::Instant::now();
+        let open_quote = next_record(&mut BufReader::new(quoted.as_slice()), &open, 4096);
+        assert!(open_quote.is_err(), "ends inside a quote");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let mut endless = BufReader::new(Read::chain(&b"\""[..], std::io::repeat(b'\n')));
+        assert_eq!(refusal(&mut endless, &open), EXHAUSTED);
+        let late = meter(1 << 20, Duration::ZERO);
+        assert_eq!(refusal(&mut BufReader::new(&b"a\n"[..]), &late), EXHAUSTED);
     }
 }

@@ -1,0 +1,195 @@
+const MAX_LIVE: Int;
+const MAX_FORK: Int;
+const LEAK_FORK_WRITE: Bool;
+
+type Row = 1..=2;
+type Phase = | Absent | Open | Discarded | Expired | Tombstone
+type Ticket = | NoTicket | ReplayFrom(Int) | DiffFrom(Int)
+type Served = | Nothing | ReadRows | ReplayRows | DiffRows
+type Outcome = | Ready | Applied | ForkClosed | Returned
+
+struct State {
+    live: Seq<Row>,
+    compacted: Int,
+    phase: Phase,
+    prefix: Seq<Row>,
+    fork_writes: Seq<Row>,
+    ticket: Ticket,
+    served: Served,
+    rows: Seq<Row>,
+    outcome: Outcome,
+}
+
+fn take(s: Seq<Row>, n: Int) -> Seq<Row> {
+    if n <= 0 || s.len() == 0 { [] } else { [s.head()] ++ take(s.tail(), n - 1) }
+}
+
+fn starts_with(s: Seq<Row>, p: Seq<Row>) -> Bool {
+    p.len() <= s.len() && take(s, p.len()) == p
+}
+
+fn is_closed(p: Phase) -> Bool {
+    p == Discarded || p == Expired || p == Tombstone
+}
+
+impl State {
+    action init() -> State {
+        State {
+            live: [], compacted: 0, phase: Absent, prefix: [], fork_writes: [],
+            ticket: NoTicket, served: Nothing, rows: [], outcome: Ready,
+        }
+    }
+
+    fn quiet(self) -> State { Self { ..self, served: Nothing, rows: [] } }
+
+    action commit(self, v: Row) -> State {
+        require self.live.len() < MAX_LIVE;
+        Self { ..self.quiet(), live: self.live.push(v), outcome: Applied }
+    }
+
+    action compact(self) -> State {
+        require self.compacted < self.live.len();
+        Self { ..self.quiet(), compacted: self.live.len(), outcome: Applied }
+    }
+
+    action create(self) -> State {
+        require self.phase == Absent;
+        Self { ..self.quiet(), phase: Open, prefix: self.live, outcome: Applied }
+    }
+
+    action fork_write(self, v: Row) -> State {
+        require self.phase != Absent;
+        if self.phase == Open {
+            require self.fork_writes.len() < MAX_FORK;
+            let live = if LEAK_FORK_WRITE { self.live.push(v) } else { self.live };
+            Self { ..self.quiet(), live, fork_writes: self.fork_writes.push(v), outcome: Applied }
+        } else {
+            Self { ..self.quiet(), outcome: ForkClosed }
+        }
+    }
+
+    action discard(self) -> State {
+        require self.phase != Absent;
+        if self.phase == Open {
+            Self { ..self.quiet(), phase: Discarded, outcome: Applied }
+        } else {
+            Self { ..self.quiet(), outcome: ForkClosed }
+        }
+    }
+
+    action expire(self) -> State {
+        require self.phase == Open;
+        Self { ..self.quiet(), phase: Expired, outcome: Applied }
+    }
+
+    action cleanup(self) -> State {
+        require self.phase == Discarded || self.phase == Expired;
+        Self { ..self.quiet(), phase: Tombstone, fork_writes: [], outcome: Applied }
+    }
+
+    action read(self) -> State {
+        require self.phase != Absent;
+        if self.phase == Open {
+            Self { ..self, served: ReadRows, rows: self.prefix ++ self.fork_writes, outcome: Returned }
+        } else {
+            Self { ..self.quiet(), outcome: ForkClosed }
+        }
+    }
+
+    action begin_replay(self) -> State {
+        require self.phase == Open && self.ticket == NoTicket;
+        Self { ..self.quiet(), ticket: ReplayFrom(self.fork_writes.len()), outcome: Applied }
+    }
+
+    action begin_diff(self) -> State {
+        require self.phase == Open && self.ticket == NoTicket;
+        Self { ..self.quiet(), ticket: DiffFrom(self.fork_writes.len()), outcome: Applied }
+    }
+
+    action finish(self) -> State {
+        require self.ticket != NoTicket;
+        if self.phase != Open {
+            Self { ..self.quiet(), ticket: NoTicket, outcome: ForkClosed }
+        } else {
+            match self.ticket {
+                ReplayFrom(n) => Self {
+                    ..self, ticket: NoTicket, served: ReplayRows,
+                    rows: self.prefix ++ take(self.fork_writes, n), outcome: Returned,
+                },
+                DiffFrom(n) => Self {
+                    ..self, ticket: NoTicket, served: DiffRows,
+                    rows: take(self.fork_writes, n), outcome: Returned,
+                },
+                NoTicket => self,
+            }
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            any v: Row { self.commit(v) },
+            self.compact(),
+            self.create(),
+            any v: Row { self.fork_write(v) },
+            self.discard(),
+            self.expire(),
+            self.cleanup(),
+            self.read(),
+            self.begin_replay(),
+            self.begin_diff(),
+            self.finish(),
+        }
+    }
+
+    fn small(self) -> Bool { self.live.len() <= 3 && self.fork_writes.len() <= 2 }
+
+    fn snapshot_isolation(self) -> Bool {
+        starts_with(self.live, self.prefix) && self.compacted <= self.live.len()
+    }
+
+    fn isolated_reads(self) -> Bool {
+        match self.served {
+            Nothing => self.rows.len() == 0,
+            ReadRows => self.rows == self.prefix ++ self.fork_writes,
+            ReplayRows => starts_with(self.prefix ++ self.fork_writes, self.rows)
+                && self.prefix.len() <= self.rows.len(),
+            DiffRows => starts_with(self.fork_writes, self.rows),
+        }
+    }
+
+    fn closed_serves_nothing(self) -> Bool {
+        is_closed(self.phase) ==> (self.served == Nothing && self.outcome != Returned)
+    }
+
+    fn monotonic_head(self, next: State) -> Bool {
+        starts_with(next.live, self.live)
+            && (next.fork_writes != self.fork_writes ==> next.live == self.live)
+    }
+
+    fn pinned_prefix(self, next: State) -> Bool {
+        self.phase != Absent ==> next.prefix == self.prefix
+    }
+
+    fn tombstone_rejects_writes(self, next: State) -> Bool {
+        is_closed(self.phase) ==> (is_closed(next.phase)
+            && (next.fork_writes == self.fork_writes || next.fork_writes == []))
+    }
+}
+
+model fork {
+    const LEAK_FORK_WRITE = false;
+    const MAX_LIVE = 64;
+    const MAX_FORK = 64;
+    constraints = [State::small];
+    init = State::init;
+    next = State::next;
+    invariants = [State::snapshot_isolation, State::isolated_reads, State::closed_serves_nothing];
+    step_properties = [State::monotonic_head, State::pinned_prefix, State::tombstone_rejects_writes];
+    deadlock = false;
+}
+
+model fork_write_leak {
+    ..fork;
+    const LEAK_FORK_WRITE = true;
+    expect = step_property(State::monotonic_head);
+}

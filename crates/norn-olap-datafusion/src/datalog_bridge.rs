@@ -1,0 +1,363 @@
+//! Two-stage recursive Datalog over governed Arrow batches. Stage one loads
+//! thin edge columns into `datafox`; stage two evaluates the recursive program
+//! to its fixpoint and hands the derived tuples back to `DataFusion` as a typed,
+//! labelled `MemTable`. `DataFusion` never runs inside the fixpoint.
+//!
+//! Work is bounded before evaluation by the input fact budget and, for
+//! relations declared acyclic, by a cycle check on their first two columns;
+//! the derived row budget is checked once the fixpoint is reached.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
+use std::sync::Arc;
+
+use datafox::{InMemoryStorage, Value, evaluate, parse_program};
+use datafusion::arrow::array::{Array, ArrayRef, Int64Array, StringArray, StringViewArray};
+use datafusion::arrow::datatypes::{DataType, Field, Schema};
+use datafusion::arrow::record_batch::{RecordBatch, RecordBatchOptions};
+use datafusion::datasource::MemTable;
+use datafusion::prelude::SessionContext;
+use norn_ir::v2::label::LabelSet;
+
+use crate::snapshot_bus::{LABEL_METADATA_KEY, ROWS_LABEL_METADATA_KEY, label_join, label_json};
+
+/// One governed input relation: `columns` of `batch`, in order, become the
+/// tuples of `predicate`.
+#[derive(Debug, Clone, Copy)]
+pub struct DatalogRelation<'a> {
+    pub predicate: &'a str,
+    pub batch: &'a RecordBatch,
+    pub columns: &'a [&'a str],
+    pub acyclic: bool,
+}
+
+/// The Arrow type of one derived column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatalogColumnType {
+    Int64,
+    Text,
+}
+
+/// The derived relation to materialize and its typed column names.
+#[derive(Debug, Clone, Copy)]
+pub struct DatalogOutput<'a> {
+    pub predicate: &'a str,
+    pub columns: &'a [(&'a str, DatalogColumnType)],
+}
+
+/// Fail-closed work bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DatalogBudget {
+    pub max_input_facts: usize,
+    pub max_output_rows: usize,
+}
+
+impl DatalogBudget {
+    /// A budget of `max_input_facts` loaded facts and `max_output_rows` derived rows.
+    #[must_use]
+    pub const fn new(max_input_facts: usize, max_output_rows: usize) -> Self {
+        Self {
+            max_input_facts,
+            max_output_rows,
+        }
+    }
+}
+
+/// Why the bridge refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BridgeError {
+    Ungoverned { predicate: String, column: String },
+    UnknownColumn { predicate: String, column: String },
+    UnsupportedColumn { predicate: String, column: String },
+    NullValue { predicate: String, column: String },
+    InputBudget { limit: usize },
+    OutputBudget { limit: usize, derived: usize },
+    Cycle { predicate: String, node: String },
+    Program(String),
+    OutputShape { predicate: String, column: String },
+    Arrow(String),
+}
+
+impl fmt::Display for BridgeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "datalog bridge refused: {self:?}")
+    }
+}
+
+impl std::error::Error for BridgeError {}
+
+/// Derived tuples in sorted order, labelled with the join of every input
+/// relation the output predicate depends on.
+#[derive(Debug, Clone)]
+pub struct RecursiveBatch {
+    pub batch: RecordBatch,
+    pub label: LabelSet,
+    pub input_facts: usize,
+}
+
+impl RecursiveBatch {
+    /// Register the derived batch as `DataFusion` table `name`.
+    pub fn register(&self, ctx: &SessionContext, name: &str) -> Result<(), BridgeError> {
+        let table = MemTable::try_new(self.batch.schema(), vec![vec![self.batch.clone()]])
+            .map_err(|err| BridgeError::Arrow(err.to_string()))?;
+        ctx.register_table(name, Arc::new(table))
+            .map_err(|err| BridgeError::Arrow(err.to_string()))?;
+        Ok(())
+    }
+}
+
+/// Load `inputs` into `datafox`, evaluate `program` to its fixpoint, and
+/// materialize `output` as a labelled Arrow batch.
+pub fn evaluate_recursive(
+    program: &str,
+    inputs: &[DatalogRelation<'_>],
+    output: &DatalogOutput<'_>,
+    budget: DatalogBudget,
+) -> Result<RecursiveBatch, BridgeError> {
+    let parsed = parse_program(program).map_err(|err| BridgeError::Program(err.to_string()))?;
+    let needed = parsed.needed([output.predicate]);
+    let mut storage = InMemoryStorage::new();
+    let mut label = LabelSet::default();
+    let mut input_facts = 0_usize;
+    let mut by_predicate: BTreeMap<&str, Vec<&DatalogRelation<'_>>> = BTreeMap::new();
+    for relation in inputs {
+        by_predicate
+            .entry(relation.predicate)
+            .or_default()
+            .push(relation);
+    }
+    for predicate in &needed {
+        let Some(predicate_relations) = by_predicate.get(predicate.as_str()) else {
+            continue;
+        };
+        let mut combined_tuples = Vec::new();
+        let mut require_acyclic = false;
+        for relation in predicate_relations {
+            input_facts = input_facts.saturating_add(relation.batch.num_rows());
+            if input_facts > budget.max_input_facts {
+                return Err(BridgeError::InputBudget {
+                    limit: budget.max_input_facts,
+                });
+            }
+            if relation.acyclic {
+                if relation.columns.len() < 2 {
+                    return Err(BridgeError::Program(format!(
+                        "acyclic relation {:?} requires at least 2 columns",
+                        relation.predicate
+                    )));
+                }
+                require_acyclic = true;
+            }
+            label = label_join(&label, &relation_label(relation)?);
+            combined_tuples.extend(relation_tuples(relation)?);
+        }
+        if require_acyclic {
+            check_acyclic(predicate.as_str(), &combined_tuples)?;
+        }
+        for tuple in combined_tuples {
+            storage.insert(predicate.as_str(), tuple);
+        }
+    }
+    let wanted = [output.predicate];
+    let derived = evaluate(&parsed, &storage, Some(&wanted))
+        .map_err(|err| BridgeError::Program(err.to_string()))?;
+    let tuples: BTreeSet<&Vec<Value>> = derived.tuples(output.predicate).iter().collect();
+    if tuples.len() > budget.max_output_rows {
+        return Err(BridgeError::OutputBudget {
+            limit: budget.max_output_rows,
+            derived: tuples.len(),
+        });
+    }
+    let batch = materialize(output, &tuples, &label)?;
+    Ok(RecursiveBatch {
+        batch,
+        label,
+        input_facts,
+    })
+}
+
+fn relation_error(relation: &DatalogRelation<'_>, column: &str) -> (String, String) {
+    (relation.predicate.to_owned(), column.to_owned())
+}
+
+fn parse_label(raw: Option<&String>) -> Option<LabelSet> {
+    serde_json::from_str(raw?).ok()
+}
+
+fn relation_label(relation: &DatalogRelation<'_>) -> Result<LabelSet, BridgeError> {
+    let schema = relation.batch.schema_ref();
+    let ungoverned = |column: &str| {
+        let (predicate, column) = relation_error(relation, column);
+        BridgeError::Ungoverned { predicate, column }
+    };
+    let mut label = parse_label(schema.metadata().get(ROWS_LABEL_METADATA_KEY))
+        .ok_or_else(|| ungoverned(ROWS_LABEL_METADATA_KEY))?;
+    for column in relation.columns {
+        let field = schema.field_with_name(column).map_err(|_missing| {
+            let (predicate, column) = relation_error(relation, column);
+            BridgeError::UnknownColumn { predicate, column }
+        })?;
+        let column_label = parse_label(field.metadata().get(LABEL_METADATA_KEY))
+            .ok_or_else(|| ungoverned(column))?;
+        label = label_join(&label, &column_label);
+    }
+    Ok(label)
+}
+
+fn column_values(relation: &DatalogRelation<'_>, column: &str) -> Result<Vec<Value>, BridgeError> {
+    let (predicate, name) = relation_error(relation, column);
+    let array =
+        relation
+            .batch
+            .column_by_name(column)
+            .ok_or_else(|| BridgeError::UnknownColumn {
+                predicate: predicate.clone(),
+                column: name.clone(),
+            })?;
+    if array.null_count() > 0 {
+        return Err(BridgeError::NullValue {
+            predicate,
+            column: name,
+        });
+    }
+    let any = array.as_any();
+    if let Some(ints) = any.downcast_ref::<Int64Array>() {
+        return Ok(ints.values().iter().copied().map(Value::Integer).collect());
+    }
+    if let Some(text) = any.downcast_ref::<StringViewArray>() {
+        return Ok(text.iter().flatten().map(Value::string).collect());
+    }
+    if let Some(text) = any.downcast_ref::<StringArray>() {
+        return Ok(text.iter().flatten().map(Value::string).collect());
+    }
+    Err(BridgeError::UnsupportedColumn {
+        predicate,
+        column: name,
+    })
+}
+
+fn relation_tuples(relation: &DatalogRelation<'_>) -> Result<Vec<Vec<Value>>, BridgeError> {
+    let mut columns = Vec::with_capacity(relation.columns.len());
+    for column in relation.columns {
+        columns.push(column_values(relation, column)?.into_iter());
+    }
+    let rows = relation.batch.num_rows();
+    let mut tuples = Vec::with_capacity(rows);
+    for _ in 0..rows {
+        let tuple: Option<Vec<Value>> = columns.iter_mut().map(Iterator::next).collect();
+        tuples.push(tuple.ok_or_else(|| BridgeError::Arrow("ragged edge columns".to_owned()))?);
+    }
+    Ok(tuples)
+}
+
+fn check_acyclic(predicate: &str, tuples: &[Vec<Value>]) -> Result<(), BridgeError> {
+    let mut successors: BTreeMap<&Value, BTreeSet<&Value>> = BTreeMap::new();
+    let mut indegree: BTreeMap<&Value, usize> = BTreeMap::new();
+    for tuple in tuples {
+        let (Some(from), Some(to)) = (tuple.first(), tuple.get(1)) else {
+            return Err(BridgeError::Program(format!(
+                "acyclic relation {predicate:?} requires at least 2 columns"
+            )));
+        };
+        indegree.entry(from).or_insert(0);
+        if successors.entry(from).or_default().insert(to) {
+            let entry = indegree.entry(to).or_insert(0);
+            *entry = entry.saturating_add(1);
+        }
+    }
+    let mut ready: Vec<&Value> = indegree
+        .iter()
+        .filter(|(_, degree)| **degree == 0)
+        .map(|(node, _)| *node)
+        .collect();
+    while let Some(node) = ready.pop() {
+        indegree.remove(node);
+        for &next in successors.get(node).into_iter().flatten() {
+            if let Some(degree) = indegree.get_mut(next) {
+                *degree = degree.saturating_sub(1);
+                if *degree == 0 {
+                    ready.push(next);
+                }
+            }
+        }
+    }
+    match indegree.keys().next() {
+        Some(node) => Err(BridgeError::Cycle {
+            predicate: predicate.to_owned(),
+            node: value_text(node),
+        }),
+        None => Ok(()),
+    }
+}
+
+fn value_text(value: &Value) -> String {
+    match value {
+        Value::Integer(int) => int.to_string(),
+        Value::String(text) => text.as_ref().to_owned(),
+    }
+}
+
+fn materialize(
+    output: &DatalogOutput<'_>,
+    tuples: &BTreeSet<&Vec<Value>>,
+    label: &LabelSet,
+) -> Result<RecordBatch, BridgeError> {
+    let label = label_json(label).map_err(BridgeError::Arrow)?;
+    if tuples
+        .iter()
+        .any(|tuple| tuple.len() != output.columns.len())
+    {
+        return Err(BridgeError::OutputShape {
+            predicate: output.predicate.to_owned(),
+            column: String::new(),
+        });
+    }
+    let mut fields = Vec::with_capacity(output.columns.len());
+    let mut arrays: Vec<ArrayRef> = Vec::with_capacity(output.columns.len());
+    for (index, (name, kind)) in output.columns.iter().enumerate() {
+        let shape = || BridgeError::OutputShape {
+            predicate: output.predicate.to_owned(),
+            column: (*name).to_owned(),
+        };
+        let cells = tuples.iter().map(|tuple| {
+            if tuple.len() == output.columns.len() {
+                tuple.get(index)
+            } else {
+                None
+            }
+        });
+        let (array, data_type): (ArrayRef, DataType) = match kind {
+            DatalogColumnType::Int64 => {
+                let values: Option<Vec<i64>> = cells
+                    .map(|cell| match cell? {
+                        Value::Integer(int) => Some(*int),
+                        Value::String(_) => None,
+                    })
+                    .collect();
+                let values = values.ok_or_else(shape)?;
+                (Arc::new(Int64Array::from(values)), DataType::Int64)
+            }
+            DatalogColumnType::Text => {
+                let values: Option<Vec<&str>> = cells
+                    .map(|cell| match cell? {
+                        Value::String(text) => Some(text.as_ref()),
+                        Value::Integer(_) => None,
+                    })
+                    .collect();
+                let values = values.ok_or_else(shape)?;
+                (
+                    Arc::new(values.into_iter().map(Some).collect::<StringViewArray>()),
+                    DataType::Utf8View,
+                )
+            }
+        };
+        let meta = HashMap::from([(LABEL_METADATA_KEY.to_owned(), label.clone())]);
+        fields.push(Field::new(*name, data_type, false).with_metadata(meta));
+        arrays.push(array);
+    }
+    let metadata = HashMap::from([(ROWS_LABEL_METADATA_KEY.to_owned(), label)]);
+    let schema = Arc::new(Schema::new_with_metadata(fields, metadata));
+    let options = RecordBatchOptions::new().with_row_count(Some(tuples.len()));
+    RecordBatch::try_new_with_options(schema, arrays, &options)
+        .map_err(|err| BridgeError::Arrow(err.to_string()))
+}

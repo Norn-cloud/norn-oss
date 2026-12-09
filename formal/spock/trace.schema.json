@@ -1,0 +1,246 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://norn.dev/formal/spock/trace.schema.json",
+  "title": "Norn protocol trace line",
+  "description": "One NDJSON line per protocol step, emitted by norn-cell deterministic simulation and integration runs. Line 0 is action init with before null. Every later line's before equals the previous line's after, and seq counts from 0. after is the full spec state without outcome; spock trace receives {state: after + outcome} for line 0 and {action, args, state: after + outcome} for later lines (validate_traces.mjs --spock-jsonl).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "seq",
+    "protocol",
+    "action",
+    "actor",
+    "args",
+    "before",
+    "after",
+    "outcome"
+  ],
+  "properties": {
+    "seq": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "protocol": {
+      "enum": [
+        "cell_fork",
+        "upload_worker",
+        "definitions_apply",
+        "commit_reactivity"
+      ]
+    },
+    "action": {
+      "type": "string"
+    },
+    "actor": {
+      "type": "string"
+    },
+    "args": {
+      "type": "array"
+    },
+    "before": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "after": {
+      "type": "object"
+    },
+    "outcome": {
+      "type": "string"
+    }
+  },
+  "oneOf": [
+    {
+      "description": "Cell x Fork: live commits and compaction beside a fork that pins a committed prefix and serves read, replay and diff until it is discarded, expires and is tombstoned. Source: verification/protocols-v1/models/cell-fork.qnt and crates/norn-cell/src/fork.rs (ForkState, refuse_closed_fork, discard_fork, expire_fork).",
+      "x-spock": {
+        "spec": "cell_fork.spock",
+        "model": "fork",
+        "invariants": [
+          "snapshot_isolation",
+          "isolated_reads",
+          "closed_serves_nothing",
+          "monotonic_head",
+          "pinned_prefix",
+          "tombstone_rejects_writes"
+        ]
+      },
+      "properties": {
+        "protocol": {
+          "const": "cell_fork"
+        },
+        "action": {
+          "enum": [
+            "init",
+            "commit",
+            "compact",
+            "create",
+            "fork_write",
+            "discard",
+            "expire",
+            "cleanup",
+            "read",
+            "begin_replay",
+            "begin_diff",
+            "finish"
+          ]
+        },
+        "actor": {
+          "enum": [
+            "cell",
+            "live",
+            "fork"
+          ]
+        },
+        "outcome": {
+          "enum": [
+            "Ready",
+            "Applied",
+            "ForkClosed",
+            "Returned"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Cell x UploadWorker: a launch claims the next generation under a lease; worker receipts outlive retries and Cell restarts; only the current generation's first receipt applies; an orphaned claim expires within LEASE_TTL ticks. Source: verification/protocols-v1/models/cell-upload-worker.qnt and Cell::claim_perform / complete_perform.",
+      "x-spock": {
+        "spec": "upload_worker.spock",
+        "model": "worker",
+        "invariants": [
+          "single_effect",
+          "no_orphaned_lock",
+          "stale_receipt_rejected",
+          "generation_monotonic"
+        ]
+      },
+      "properties": {
+        "protocol": {
+          "const": "upload_worker"
+        },
+        "action": {
+          "enum": [
+            "init",
+            "launch",
+            "deliver",
+            "restart",
+            "tick",
+            "expire"
+          ]
+        },
+        "actor": {
+          "enum": [
+            "cell",
+            "worker",
+            "clock"
+          ]
+        },
+        "outcome": {
+          "enum": [
+            "Ready",
+            "Launched",
+            "Accepted",
+            "StaleRejected",
+            "Duplicate",
+            "Restarted",
+            "Ticked",
+            "Expired"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Action x definitions:apply: catalog and schema cut over as one bundle behind an expected-version CAS; an action commits only under the version it began with; a scoped idempotency key keeps its first receipt and replays it under that receipt's version. Source: verification/protocols-v1/models/action-definitions-apply.qnt and the install and receipt_by_key replay path in crates/norn-cell/src/store.rs.",
+      "x-spock": {
+        "spec": "definitions_apply.spock",
+        "model": "apply",
+        "invariants": [
+          "no_torn_reads",
+          "one_effect_per_key",
+          "cas_monotonic",
+          "commit_under_begun_version",
+          "no_cross_version_replay"
+        ]
+      },
+      "properties": {
+        "protocol": {
+          "const": "definitions_apply"
+        },
+        "action": {
+          "enum": [
+            "init",
+            "begin",
+            "apply",
+            "finish"
+          ]
+        },
+        "actor": {
+          "enum": [
+            "cell",
+            "principal",
+            "admin"
+          ]
+        },
+        "outcome": {
+          "enum": [
+            "Ready",
+            "Began",
+            "Installed",
+            "StaleApply",
+            "Committed",
+            "Replayed",
+            "KeyConflict",
+            "StaleAction"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Commit x Live Reactivity: a commit raises the dirty watermark of every active subscriber whose read footprint it touches; a push captures epoch and watermark; a reconnect is a new epoch that catches up from its subscribe point. Source: verification/protocols-v1/models/commit-live-invalidation.qnt and SliceRegistry in crates/norn-cell/src/reactive.rs.",
+      "x-spock": {
+        "spec": "commit_reactivity.spock",
+        "model": "live",
+        "invariants": [
+          "no_lost_invalidations",
+          "monotonic_commit_seq"
+        ]
+      },
+      "properties": {
+        "protocol": {
+          "const": "commit_reactivity"
+        },
+        "action": {
+          "enum": [
+            "init",
+            "commit",
+            "subscribe",
+            "unsubscribe",
+            "begin",
+            "send",
+            "disconnect"
+          ]
+        },
+        "actor": {
+          "enum": [
+            "cell",
+            "writer",
+            "subscriber",
+            "pusher"
+          ]
+        },
+        "outcome": {
+          "enum": [
+            "Ready",
+            "Committed",
+            "Subscribed",
+            "Unsubscribed",
+            "Began",
+            "Sent",
+            "Dropped",
+            "Disconnected"
+          ]
+        }
+      }
+    }
+  ]
+}
