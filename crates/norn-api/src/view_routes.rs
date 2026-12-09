@@ -258,25 +258,20 @@ fn referenced_properties(
                 norn_ir::v2::core::Op::Read { path } | norn_ir::v2::core::Op::Exists { path } => {
                     out.insert(path.property.as_str().to_owned());
                 }
-                norn_ir::v2::core::Op::If { then_, else_, .. } => {
-                    collect_block(then_, out);
-                    collect_block(else_, out);
+                norn_ir::v2::core::Op::If {
+                    then, otherwise, ..
+                } => {
+                    collect_block(then, out);
+                    collect_block(otherwise, out);
                 }
-                norn_ir::v2::core::Op::Match { arms, default, .. } => {
-                    for arm in arms {
-                        collect_block(&arm.body, out);
-                    }
-                    if let Some(body) = default {
-                        collect_block(body, out);
-                    }
-                }
-                norn_ir::v2::core::Op::Fold { body, .. } => collect_block(body, out),
+                norn_ir::v2::core::Op::Fold { step, .. } => collect_block(step, out),
                 norn_ir::v2::core::Op::Const { .. }
                 | norn_ir::v2::core::Op::Param { .. }
                 | norn_ir::v2::core::Op::Un { .. }
                 | norn_ir::v2::core::Op::Bin { .. }
                 | norn_ir::v2::core::Op::Div { .. }
                 | norn_ir::v2::core::Op::DateAddMonths { .. }
+                | norn_ir::v2::core::Op::Match { .. }
                 | norn_ir::v2::core::Op::Unwrap { .. }
                 | norn_ir::v2::core::Op::Field { .. }
                 | norn_ir::v2::core::Op::Declassify { .. }
@@ -291,6 +286,14 @@ fn referenced_properties(
     for (_, rule) in view.rules() {
         if let Some(program) = &rule.program {
             collect_block(&program.body, &mut out);
+            for table in program.tables.iter() {
+                for arm in table.arms.iter() {
+                    collect_block(&arm.body, &mut out);
+                    if let Some(guard) = &arm.guard {
+                        collect_block(guard, &mut out);
+                    }
+                }
+            }
         }
     }
     out

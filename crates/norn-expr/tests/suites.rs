@@ -52,6 +52,7 @@ mod decision_corpus;
     clippy::arithmetic_side_effects,
     clippy::expect_used,
     clippy::indexing_slicing,
+    clippy::manual_assert_eq,
     clippy::many_single_char_names,
     clippy::panic,
     clippy::unwrap_in_result,

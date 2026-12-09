@@ -138,53 +138,32 @@ fn linear(
     }
 }
 
-/// Whether every `Op` anywhere in `block` (including unreferenced `lets` and
-/// nested blocks) reads only direct properties of `trigger` written in `writes`,
-/// with no parameters, settings, or existence probes.
-fn all_ops_written(block: &Block, trigger: &str, binding: &str, writes: &Writes) -> bool {
-    for let_binding in &block.lets {
-        match &let_binding.op {
-            Op::Param { .. } | Op::Exists { .. } | Op::ReadSetting { .. } => return false,
-            Op::Read { path } => {
-                let key = (binding.to_owned(), path.property.as_str().to_owned());
-                if path.alias != trigger || !path.hops.is_empty() || !writes.contains_key(&key) {
-                    return false;
-                }
+/// Whether every `Op` anywhere in `law` (including unreferenced `lets`, nested
+/// blocks, and match tables) reads only direct properties of `trigger` written
+/// in `writes`, with no parameters, settings, or existence probes.
+fn all_ops_written(law: &CoreProgram, trigger: &str, binding: &str, writes: &Writes) -> bool {
+    let mut ok = true;
+    super::each_op(law, &mut |op| match op {
+        Op::Param { .. } | Op::Exists { .. } | Op::ReadSetting { .. } => ok = false,
+        Op::Read { path } => {
+            let key = (binding.to_owned(), path.property.as_str().to_owned());
+            if path.alias != trigger || !path.hops.is_empty() || !writes.contains_key(&key) {
+                ok = false;
             }
-            Op::If { then_, else_, .. } => {
-                if !all_ops_written(then_, trigger, binding, writes)
-                    || !all_ops_written(else_, trigger, binding, writes)
-                {
-                    return false;
-                }
-            }
-            Op::Match { arms, default, .. } => {
-                if !arms
-                    .iter()
-                    .all(|arm| all_ops_written(&arm.body, trigger, binding, writes))
-                    || !default
-                        .as_ref()
-                        .is_none_or(|body| all_ops_written(body, trigger, binding, writes))
-                {
-                    return false;
-                }
-            }
-            Op::Fold { body, .. } => {
-                if !all_ops_written(body, trigger, binding, writes) {
-                    return false;
-                }
-            }
-            Op::Const { .. }
-            | Op::Un { .. }
-            | Op::Bin { .. }
-            | Op::Div { .. }
-            | Op::DateAddMonths { .. }
-            | Op::Unwrap { .. }
-            | Op::Field { .. }
-            | Op::Declassify { .. } => {}
         }
-    }
-    true
+        Op::Const { .. }
+        | Op::Un { .. }
+        | Op::Bin { .. }
+        | Op::Div { .. }
+        | Op::DateAddMonths { .. }
+        | Op::If { .. }
+        | Op::Match { .. }
+        | Op::Fold { .. }
+        | Op::Unwrap { .. }
+        | Op::Field { .. }
+        | Op::Declassify { .. } => {}
+    });
+    ok
 }
 
 /// Whether `law`, evaluated on the row `binding` names, holds on every
@@ -194,7 +173,7 @@ fn all_ops_written(block: &Block, trigger: &str, binding: &str, writes: &Writes)
 /// that traps never commits, so only the law itself must be total.
 #[must_use]
 pub fn holds(law: &CoreProgram, trigger: &str, binding: &str, writes: &Writes) -> bool {
-    if !law.params.is_empty() || !all_ops_written(&law.body, trigger, binding, writes) {
+    if !law.params.is_empty() || !all_ops_written(law, trigger, binding, writes) {
         return false;
     }
     let read = |path: &ReadPath| {

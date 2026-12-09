@@ -577,7 +577,12 @@ fn crate_deleted(root: &Path, path: &str) -> bool {
     let Some(std::path::Component::Normal(crate_dir)) = parts.next() else {
         return false;
     };
-    first == "crates" && !root.join("crates").join(crate_dir).join("Cargo.toml").exists()
+    first == "crates"
+        && !root
+            .join("crates")
+            .join(crate_dir)
+            .join("Cargo.toml")
+            .exists()
 }
 
 fn check_inner_levels(
