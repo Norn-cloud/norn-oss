@@ -2142,7 +2142,7 @@
       "message": "one page presents the same fact more than once: {$detail}"
     },
     "ui.empty.missing_state": {
-      "message": "a data-bound list or detail has no loading, empty or unavailable state in its page machine: {$detail}"
+      "message": "a list its page machine reads declares no loading, empty or unavailable state: {$detail}"
     },
     "ui.ifc.unmasked_secret": {
       "message": "a marked property is rendered by a catalog component that does not declare it handles masked values: {$detail}"

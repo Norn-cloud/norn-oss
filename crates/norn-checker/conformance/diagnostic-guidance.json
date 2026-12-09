@@ -2833,7 +2833,7 @@
   },
   {
     "code": "ui.action.missing_refusal_surface",
-    "fix": "Route the refused outcome to an error state, to a state a component is held in, or add an error banner or an outcome surface with failure to the action's placement or form."
+    "fix": "Route the refused outcome to an error state, to a state a component is held in, or, on the same page, give the action's placement or form an error banner that lists every refusal code the action declares, or an outcome surface with failure."
   },
   {
     "code": "ui.action.unwired",
@@ -2861,7 +2861,7 @@
   },
   {
     "code": "ui.empty.missing_state",
-    "fix": "Give the page machine a pending state that reads the binding, or a subscription to it, and handle its outcomes."
+    "fix": "Declare the list's loading, empty and unavailable states."
   },
   {
     "code": "ui.ifc.unmasked_secret",

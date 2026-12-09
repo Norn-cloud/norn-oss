@@ -45,21 +45,24 @@ ui.authz.raw_cell_fetch(S, B, 'read') :- call(S, 'read', B), !data_binding(B).
 ui.action.unwired(S, P, 'placement') :- action_node(S, P), !placement(P).
 ui.action.unwired(S, B, 'binding') :- placement_binding(S, P, B), !action_binding(B).
 quiet(G, T) :- state_role(G, T, 'idle'), !held(G, T).
-covered(B) :- refusal_surface(B).
-covered(B) :- awaits_command(G, F, B), shell_surface('shell').
+surfaced(G, B) :- surface_any(G, B).
+surfaced(G, B) :- awaits_command(G, F, B), shell_surface('shell').
+surfaced(H, B) :- hosts(H, G), surface_any(G, B).
+shown(G, B, C) :- surface(G, B, C).
+shown(G, B, C) :- surface_all(G, B), refusal_code(B, C).
+shown(G, B, C) :- awaits_command(G, F, B), shell_code(C).
+shown(H, B, C) :- hosts(H, G), shown(G, B, C).
+unshown(G, B) :- awaits_command(G, F, B), refusal_code(B, C), !shown(G, B, C).
+covered(G, B) :- surfaced(G, B), !unshown(G, B).
 refused_edge(G, F, T, S) :- edge(G, E, F, T, S), refusal_event(G, E).
-ui.action.missing_refusal_surface(S, T, B) :- refused_edge(G, F, T, S), awaits_command(G, F, B), quiet(G, T), !covered(B).
+ui.action.missing_refusal_surface(S, T, B) :- refused_edge(G, F, T, S), awaits_command(G, F, B), quiet(G, T), !covered(G, B).
 ui.claim.unconfirmed_consume(S, V, R) :- confirmation(S, V, R), too_weak(R, V).
 ui.claim.unconfirmed_consume(S, A, E) :- unconfirmed_effect(S, A, E).
 ui.copy.no_raw_ids(S, T, 'identifier') :- identifier_text(S, T).
 ui.copy.no_raw_ids(S, T, 'key') :- kebab_text(S, T), ir_key(T).
-before(G, A, B) :- next(G, A, B).
-before(G, A, C) :- before(G, A, B), next(G, B, C).
-same_record(B, C) :- record_key(B, E, K), record_key(C, E, K).
-ui.dup.fact(T, P, S) :- presents(G, B, P, S), presents(G, B, P, T), before(G, S, T).
-ui.dup.fact(T, P, S) :- presents(G, B, P, S), presents(G, C, P, T), same_record(B, C), before(G, S, T).
+ui.dup.fact(T, P, S) :- presents(G, K, P, T), opens(G, K, S), !opens(G, K, T).
 ui.chrome.nested_cards(S, K, P) :- child(Q, P), child(P, S), container(Q, K), container(P, K), container(S, K).
-ui.empty.missing_state(S, B, G) :- bound_view(G, B, S), reads(G, C), !reads(G, B).
+ui.empty.missing_state(S, B, X) :- list_view(G, B, S), reads(G, B), list_state_kind(X), !list_state(S, X).
 ui.tier.custom_contract(S, E, 'density') :- custom_entry(S, E), renders_data(E), !has_density(E).
 ui.tier.custom_contract(S, E, 'island') :- island_entry(S, E), renders_data(E).
 ";
@@ -213,7 +216,7 @@ fn message(code: &str, subject: &str, detail: &str) -> String {
         }
         (UNWIRED, _) => format!("action placement names unknown action binding `{subject}`"),
         (MISSING_REFUSAL_SURFACE, _) => format!(
-            "a refusal of `{detail}` returns to idle state `{subject}`, where nothing shows it"
+            "a refusal of `{detail}` returns to idle state `{subject}`, where no surface on this page shows every refusal code it declares"
         ),
         (UNCONFIRMED_CONSUME, "none" | "click") => format!(
             "a `{subject}` action with `{detail}` confirmation: confirm and destructive actions need click confirmation; irreversible actions need typed confirmation"
@@ -232,7 +235,7 @@ fn message(code: &str, subject: &str, detail: &str) -> String {
             "a {subject} inside a {subject} inside a {subject} (at {detail}): at most one well level"
         ),
         (MISSING_STATE, _) => format!(
-            "binding `{subject}` is shown on a page whose machine reads its data but never this binding, so it has no loading, empty or unavailable state"
+            "the list of binding `{subject}` is read by its page machine but declares no `{detail}` state"
         ),
         (CUSTOM_CONTRACT, "island") => {
             format!("opaque island `{subject}` renders or handles field values")

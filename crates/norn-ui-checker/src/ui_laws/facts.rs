@@ -1,12 +1,21 @@
+use std::collections::BTreeMap;
+
 use norn_ir::widget_ux::{
     WidgetActionConfirmation, WidgetCallOutcome, WidgetCatalogEntry, WidgetComponent,
-    WidgetDataQuery, WidgetEffectHandler, WidgetFieldTarget, WidgetMachine, WidgetMachineCall,
-    WidgetMachineEffect, WidgetMachineEventSource, WidgetNode, WidgetOutcomeState,
-    WidgetSectionKind, WidgetStateRole, WidgetTrust, WidgetUx, WidgetValueHandling,
+    WidgetDataQuery, WidgetEffectHandler, WidgetFieldTarget, WidgetListState, WidgetMachine,
+    WidgetMachineCall, WidgetMachineEffect, WidgetMachineEventSource, WidgetNode,
+    WidgetOutcomeState, WidgetSectionKind, WidgetStateRole, WidgetTrust, WidgetUx,
+    WidgetValueHandling,
 };
 
 use super::LawFacts;
 use crate::ui_layer::host_route;
+
+const LIST_STATES: [(WidgetListState, &str); 3] = [
+    (WidgetListState::Loading, "loading"),
+    (WidgetListState::Empty, "empty"),
+    (WidgetListState::Unavailable, "unavailable"),
+];
 
 const TOO_WEAK: [(&str, &str); 4] = [
     ("none", "confirm"),
@@ -19,25 +28,22 @@ pub(super) fn collect(ux: &WidgetUx, facts: &mut LawFacts) {
     for (weak, severity) in TOO_WEAK {
         facts.add("too_weak", [weak, severity]);
     }
-    bindings(ux, facts);
+    for (_, state) in LIST_STATES {
+        facts.add("list_state_kind", [state]);
+    }
+    let records = bindings(ux, facts);
     for (index, page) in ux.pages.iter().enumerate() {
         let base = format!("/payload/ux/pages/{index}");
         facts.add("ir_key", [page.page_id.as_str()]);
-        let mut order = Vec::new();
-        node(
-            &base,
-            &page.root,
-            &format!("{base}/root"),
-            None,
+        let mut walk = Walk {
+            page: &base,
             ux,
-            facts,
-            &mut order,
-        );
-        for pair in order.windows(2) {
-            if let [first, second] = pair {
-                facts.add("next", [base.as_str(), first.as_str(), second.as_str()]);
-            }
-        }
+            records: &records,
+            facts: &mut *facts,
+            opened: BTreeMap::new(),
+            shown: Vec::new(),
+        };
+        walk.node(&page.root, &format!("{base}/root"), None);
         if let Some(machine) = &page.machine {
             self::machine(&base, machine, facts);
         }
@@ -65,7 +71,8 @@ pub(super) fn collect(ux: &WidgetUx, facts: &mut LawFacts) {
     }
 }
 
-fn bindings(ux: &WidgetUx, facts: &mut LawFacts) {
+fn bindings(ux: &WidgetUx, facts: &mut LawFacts) -> BTreeMap<String, String> {
+    let mut records = BTreeMap::new();
     for binding in &ux.action_bindings {
         facts.add("action_binding", [binding.binding_id.as_str()]);
         facts.add("ir_key", [binding.binding_id.as_str()]);
@@ -84,13 +91,9 @@ fn bindings(ux: &WidgetUx, facts: &mut LawFacts) {
             WidgetDataQuery::ObjectList { .. } | WidgetDataQuery::LinkTraversal { .. } => None,
         };
         if let Some(key) = key {
-            facts.add(
-                "record_key",
-                [
-                    binding.binding_id.as_str(),
-                    binding.object.id.as_str(),
-                    key.as_str(),
-                ],
+            records.insert(
+                binding.binding_id.clone(),
+                format!("record\u{1f}{}\u{1f}{key}", binding.object.id),
             );
         }
     }
@@ -102,9 +105,6 @@ fn bindings(ux: &WidgetUx, facts: &mut LawFacts) {
     }
     for form in &ux.forms {
         facts.add("ir_key", [form.form_id.as_str()]);
-        if surfaces_refusal(&form.submit.handlers) {
-            facts.add("refusal_surface", [form.submit_binding_id.as_str()]);
-        }
     }
     for item in &ux.navigation_items {
         facts.add("ir_key", [item.item_id.as_str()]);
@@ -121,30 +121,16 @@ fn bindings(ux: &WidgetUx, facts: &mut LawFacts) {
                 placement.binding_id.as_str(),
             ],
         );
-        if surfaces_refusal(&placement.handlers) {
-            facts.add("refusal_surface", [placement.binding_id.as_str()]);
+    }
+    for handler in ux.shell_handlers.iter().flat_map(|shell| &shell.handlers) {
+        if let WidgetEffectHandler::ErrorBanner { codes } = handler {
+            facts.add("shell_surface", ["shell"]);
+            for code in codes {
+                facts.add("shell_code", [code.as_str()]);
+            }
         }
     }
-    if ux.shell_handlers.as_ref().is_some_and(|shell| {
-        shell
-            .handlers
-            .iter()
-            .any(|handler| matches!(handler, WidgetEffectHandler::ErrorBanner { .. }))
-    }) {
-        facts.add("shell_surface", ["shell"]);
-    }
-}
-
-fn surfaces_refusal(handlers: &[WidgetEffectHandler]) -> bool {
-    handlers.iter().any(|handler| match handler {
-        WidgetEffectHandler::ErrorBanner { .. } => true,
-        WidgetEffectHandler::OutcomeSurface { states, .. } => {
-            states.contains(&WidgetOutcomeState::Failure)
-        }
-        WidgetEffectHandler::ConfirmGuard { .. } | WidgetEffectHandler::ResultSurface { .. } => {
-            false
-        }
-    })
+    records
 }
 
 fn container(node: &WidgetNode) -> Option<&'static str> {
@@ -167,126 +153,176 @@ fn container(node: &WidgetNode) -> Option<&'static str> {
     }
 }
 
-fn node(
-    page: &str,
-    node: &WidgetNode,
-    pointer: &str,
-    parent: Option<&str>,
-    ux: &WidgetUx,
-    facts: &mut LawFacts,
-    order: &mut Vec<String>,
-) {
-    facts.add("ir_key", [node.node_id.as_str()]);
-    if let Some(semantic) = &node.semantic_id {
-        facts.add("ir_key", [semantic.as_str()]);
-    }
-    if let Some(parent) = parent {
-        facts.add("child", [parent, pointer]);
-    }
-    if let Some(kind) = container(node) {
-        facts.add("container", [pointer, kind]);
-    }
-    match &node.component {
-        WidgetComponent::List {
-            data_binding_id,
-            fields,
-            ..
-        } => {
-            for (index, field) in fields.iter().enumerate() {
-                present(
-                    facts,
-                    order,
-                    [page, &field.binding_id],
-                    &field.property_id,
-                    format!("{pointer}/component/fields/{index}"),
-                );
-            }
-            facts.add(
-                "bound_view",
-                [
-                    page,
-                    data_binding_id.as_str(),
-                    format!("{pointer}/component/dataBindingId").as_str(),
-                ],
-            );
-        }
-        WidgetComponent::Section { section } => {
-            for (index, field) in section.fields.iter().enumerate() {
-                present(
-                    facts,
-                    order,
-                    [page, &field.binding_id],
-                    &field.property_id,
-                    format!("{pointer}/component/section/fields/{index}"),
-                );
-            }
-            facts.add("ir_key", [section.section_id.as_str()]);
-        }
-        WidgetComponent::Field { field_id } => {
-            if let Some(WidgetFieldTarget::Property { property }) = ux
-                .fields
-                .iter()
-                .find(|field| &field.field_id == field_id)
-                .map(|field| &field.target)
-            {
-                present(
-                    facts,
-                    order,
-                    [page, &property.binding_id],
-                    &property.property_id,
-                    format!("{pointer}/component/fieldId"),
-                );
-            }
-        }
-        WidgetComponent::Detail { data_binding_id } => facts.add(
-            "bound_view",
-            [
-                page,
-                data_binding_id.as_str(),
-                format!("{pointer}/component/dataBindingId").as_str(),
-            ],
-        ),
-        WidgetComponent::Action { placement_id } => facts.add(
-            "action_node",
-            [
-                format!("{pointer}/component/placementId").as_str(),
-                placement_id.as_str(),
-            ],
-        ),
-        WidgetComponent::Catalog { held_in, .. } => {
-            for state in held_in {
-                facts.add("held", [page, state.as_str()]);
-            }
-        }
-        WidgetComponent::Dialog { .. }
-        | WidgetComponent::Form { .. }
-        | WidgetComponent::ChildGrid { .. }
-        | WidgetComponent::Navigation { .. }
-        | WidgetComponent::Control { .. }
-        | WidgetComponent::Composition { .. } => {}
-    }
-    for (index, child) in node.children.iter().enumerate() {
-        self::node(
-            page,
-            child,
-            &format!("{pointer}/children/{index}"),
-            Some(pointer),
-            ux,
-            facts,
-            order,
-        );
-    }
+struct Walk<'a> {
+    page: &'a str,
+    ux: &'a WidgetUx,
+    records: &'a BTreeMap<String, String>,
+    facts: &'a mut LawFacts,
+    opened: BTreeMap<String, String>,
+    shown: Vec<&'a WidgetEffectHandler>,
 }
 
-fn present(
-    facts: &mut LawFacts,
-    order: &mut Vec<String>,
-    [page, binding]: [&str; 2],
-    property: &str,
-    site: String,
-) {
-    facts.add("presents", [page, binding, property, site.as_str()]);
-    order.push(site);
+impl<'a> Walk<'a> {
+    fn node(&mut self, node: &'a WidgetNode, pointer: &str, parent: Option<&str>) {
+        let page = self.page;
+        let ux = self.ux;
+        self.facts.add("ir_key", [node.node_id.as_str()]);
+        if let Some(semantic) = &node.semantic_id {
+            self.facts.add("ir_key", [semantic.as_str()]);
+        }
+        if let Some(parent) = parent {
+            self.facts.add("child", [parent, pointer]);
+        }
+        if let Some(kind) = container(node) {
+            self.facts.add("container", [pointer, kind]);
+        }
+        let depth = self.shown.len();
+        self.shown.extend(&node.handlers);
+        match &node.component {
+            WidgetComponent::List {
+                data_binding_id,
+                fields,
+                states,
+                ..
+            } => {
+                for (index, field) in fields.iter().enumerate() {
+                    self.present(
+                        &field.binding_id,
+                        &field.property_id,
+                        &format!("{pointer}/component/fields/{index}"),
+                    );
+                }
+                let site = format!("{pointer}/component/dataBindingId");
+                self.facts
+                    .add("list_view", [page, data_binding_id.as_str(), site.as_str()]);
+                for (state, name) in LIST_STATES {
+                    if states.contains(&state) {
+                        self.facts.add("list_state", [site.as_str(), name]);
+                    }
+                }
+            }
+            WidgetComponent::Section { section } => {
+                for (index, field) in section.fields.iter().enumerate() {
+                    self.present(
+                        &field.binding_id,
+                        &field.property_id,
+                        &format!("{pointer}/component/section/fields/{index}"),
+                    );
+                }
+                self.facts.add("ir_key", [section.section_id.as_str()]);
+            }
+            WidgetComponent::Field { field_id } => {
+                if let Some(WidgetFieldTarget::Property { property }) = ux
+                    .fields
+                    .iter()
+                    .find(|field| &field.field_id == field_id)
+                    .map(|field| &field.target)
+                {
+                    self.present(
+                        &property.binding_id,
+                        &property.property_id,
+                        &format!("{pointer}/component/fieldId"),
+                    );
+                }
+            }
+            WidgetComponent::Action { placement_id } => {
+                self.facts.add(
+                    "action_node",
+                    [
+                        format!("{pointer}/component/placementId").as_str(),
+                        placement_id.as_str(),
+                    ],
+                );
+                if let Some(placement) = ux
+                    .action_placements
+                    .iter()
+                    .find(|placement| &placement.placement_id == placement_id)
+                {
+                    self.surfaces(&placement.binding_id, &placement.handlers);
+                    if let Some(form_id) = &placement.form_id {
+                        self.form_surfaces(form_id);
+                    }
+                }
+            }
+            WidgetComponent::Form { form_id } => self.form_surfaces(form_id),
+            WidgetComponent::Catalog { entry, held_in, .. } => {
+                for state in held_in {
+                    self.facts.add("held", [page, state.as_str()]);
+                }
+                if entry.widget.is_none()
+                    && let Some(index) = ux
+                        .catalog
+                        .iter()
+                        .position(|candidate| candidate.entry_id == entry.entry_id)
+                {
+                    self.facts.add(
+                        "hosts",
+                        [format!("/payload/ux/catalog/{index}").as_str(), page],
+                    );
+                }
+            }
+            WidgetComponent::Detail { .. }
+            | WidgetComponent::Dialog { .. }
+            | WidgetComponent::ChildGrid { .. }
+            | WidgetComponent::Navigation { .. }
+            | WidgetComponent::Control { .. }
+            | WidgetComponent::Composition { .. } => {}
+        }
+        for (index, child) in node.children.iter().enumerate() {
+            self.node(child, &format!("{pointer}/children/{index}"), Some(pointer));
+        }
+        self.shown.truncate(depth);
+    }
+
+    fn form_surfaces(&mut self, form_id: &str) {
+        if let Some(form) = self.ux.forms.iter().find(|form| form.form_id == form_id) {
+            self.surfaces(&form.submit_binding_id, &form.submit.handlers);
+        }
+    }
+
+    fn surfaces(&mut self, binding: &str, own: &[WidgetEffectHandler]) {
+        let page = self.page;
+        for handler in own.iter().chain(self.shown.iter().copied()) {
+            match handler {
+                WidgetEffectHandler::ErrorBanner { codes } => {
+                    self.facts.add("surface_any", [page, binding]);
+                    for code in codes {
+                        self.facts.add("surface", [page, binding, code.as_str()]);
+                    }
+                }
+                WidgetEffectHandler::OutcomeSurface { states, .. }
+                    if states.contains(&WidgetOutcomeState::Failure) =>
+                {
+                    self.facts.add("surface_any", [page, binding]);
+                    self.facts.add("surface_all", [page, binding]);
+                }
+                WidgetEffectHandler::OutcomeSurface { .. }
+                | WidgetEffectHandler::ConfirmGuard { .. }
+                | WidgetEffectHandler::ResultSurface { .. } => {}
+            }
+        }
+    }
+
+    fn present(&mut self, binding: &str, property: &str, site: &str) {
+        let key = match self.records.get(binding) {
+            Some(record) => format!("{record}\u{1f}{property}"),
+            None => format!("binding\u{1f}{binding}\u{1f}{property}"),
+        };
+        let next = self.opened.len();
+        let (id, first) = match self.opened.get(&key) {
+            Some(id) => (id.clone(), false),
+            None => {
+                let id = format!("fact{next}");
+                self.opened.insert(key, id.clone());
+                (id, true)
+            }
+        };
+        self.facts
+            .add("presents", [self.page, id.as_str(), property, site]);
+        if first {
+            self.facts.add("opens", [self.page, id.as_str(), site]);
+        }
+    }
 }
 
 fn is_identifier(text: &str) -> bool {

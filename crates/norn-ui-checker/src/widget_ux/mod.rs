@@ -611,6 +611,11 @@ impl<'a, 's, 'u, 'd> UxChecker<'a, 's, 'u, 'd> {
     }
 
     fn law_findings(&self) -> Vec<Diagnostic> {
+        for (binding, codes) in self.declared_error_codes() {
+            for code in codes {
+                self.law("refusal_code", [binding.as_str(), code.as_str()]);
+            }
+        }
         crate::ui_laws::check(self.owner, self.ux, self.law_facts.take())
     }
 

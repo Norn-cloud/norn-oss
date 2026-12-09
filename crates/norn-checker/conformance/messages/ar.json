@@ -2854,7 +2854,7 @@
       "review": "needs_review"
     },
     "ui.empty.missing_state": {
-      "message": "قائمة أو تفاصيل مرتبطة بالبيانات بلا حالة تحميل أو فراغ أو عدم توفر في آلة الصفحة: {$detail}",
+      "message": "قائمة تقرؤها آلة الصفحة لا تعلن حالة تحميل أو فراغ أو عدم توفر: {$detail}",
       "review": "needs_review"
     },
     "ui.ifc.unmasked_secret": {
