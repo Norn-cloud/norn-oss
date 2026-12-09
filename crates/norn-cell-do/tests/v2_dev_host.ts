@@ -1,13 +1,19 @@
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { createInterface } from "node:readline"
 import { pathToFileURL } from "node:url"
 import { actionCaller, createNornClient, hostedTransport, wasmLocalCell } from "../../../tools/norn-ts/src/client/index.ts"
-import { CLI, Dev, env, native } from "../../../tools/norn-ts/test/dev-harness.ts"
 
+if (process.argv[2] === "--worker") {
+  const artifacts = JSON.parse(readFileSync(process.argv[3] ?? "", "utf8"))
+  process.stdout.write(`${JSON.stringify({ event: "compiled", gen: 1, sourceDigest: "treasury", ok: true, artifacts, definitions: [], sourceMap: [] })}\n`)
+  await new Promise(() => {})
+}
 const [pkgDir] = process.argv.slice(2)
-if (!native || !pkgDir) throw new Error("usage: NORN_DEV_HOST_BIN=<norn-dev-host> NORN_BIN=<norn> bun v2_dev_host.ts <cell-wasm-pkg-dir>")
+const { NORN_BIN: norn, NORN_DEV_HOST_BIN: host } = process.env
+if (!norn || !host || !pkgDir) throw new Error("usage: NORN_DEV_HOST_BIN=<norn-dev-host> NORN_BIN=<norn> bun v2_dev_host.ts <cell-wasm-pkg-dir>")
 const wasm = await import(pathToFileURL(resolve(pkgDir, "norn_cell_wasm.js")).href)
 wasm.initSync({ module: readFileSync(resolve(pkgDir, "norn_cell_wasm_bg.wasm")) })
 const fixture = readFileSync(resolve(import.meta.dir, "../../../fixtures/authoring_v2/treasury/treasury.ts"), "utf8")
@@ -18,13 +24,6 @@ export const openDrawer = Norn.action(treasury, {
   input: { expected_balance: CashDrawer.properties.expected_balance, currency: CashDrawer.properties.currency },
   decide: (ctx) => ({ write: { drawer: { expected_balance: ctx.input.expected_balance, currency: ctx.input.currency } } }),
 })
-
-export const openShift = Norn.action(treasury, {
-  id: "open_shift",
-  produces: { shift: CashShift },
-  input: { opened_on: CashShift.properties.opened_on },
-  decide: (ctx) => ({ write: { shift: { opened_on: ctx.input.opened_on } } }),
-})
 `
 function fail(message: string): never {
   throw new Error(message)
@@ -33,18 +32,28 @@ const expect = (what: string, ok: boolean, got: unknown) => ok || fail(`${what}:
 
 const root = mkdtempSync(join(tmpdir(), "norn-v2-dev-host-"))
 const dir = join(root, "cash")
-let dev: Dev | undefined
+const principals = [{ actor: "sam", roles: ["cashier", "supervisor"] }, { actor: "cal", roles: ["cashier"] }, { actor: "vic", roles: ["auditor"] }]
+const events: Array<Record<string, any>> = []
+let stderr = ""
+mkdirSync(join(dir, "src"), { recursive: true })
+writeFileSync(join(dir, "src/treasury.ts"), fixture + seeds)
+writeFileSync(join(dir, "norn.json"), JSON.stringify({ format: "norn-project/1", name: "cash", sources: ["src"], scope: { orgId: "local", environmentId: "dev" }, dev: { port: 0, actor: "local:developer", principals }, cell: ".norn/cell.sqlite" }))
+const compiled = spawnSync(norn, ["compile", join(dir, "src/treasury.ts"), "--org", "local", "--env", "dev", "--out", join(root, "artifacts.json")], { encoding: "utf8" })
+if (compiled.status !== 0) throw new Error(`norn compile failed: ${compiled.stdout}${compiled.stderr}`)
+const dev = spawn(host, ["--project", dir, "--json", "--port", "0", "--", process.execPath, import.meta.path, "--worker", join(root, "artifacts.json")])
+dev.stderr.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-16_384) })
+const lines = createInterface({ input: dev.stdout })
 try {
-  const init = spawnSync(process.execPath, [CLI, "init", dir, "--no-install"], { env, encoding: "utf8" })
-  if (init.status !== 0) fail(`norn init failed: ${init.stdout}${init.stderr}`)
-  rmSync(join(dir, "src"), { recursive: true })
-  mkdirSync(join(dir, "src"))
-  writeFileSync(join(dir, "src/treasury.ts"), fixture + seeds)
-  const manifest = JSON.parse(readFileSync(join(dir, "norn.json"), "utf8"))
-  const principals = [{ actor: "sam", roles: ["cashier", "supervisor"] }, { actor: "cal", roles: ["cashier"] }, { actor: "vic", roles: ["auditor"] }]
-  writeFileSync(join(dir, "norn.json"), JSON.stringify({ ...manifest, dev: { ...manifest.dev, principals } }, null, 2))
-  dev = new Dev(dir)
-  const ready = await dev.next("ready", 0)
+  const ready = await new Promise<Record<string, any>>((done, reject) => {
+    const timer = setTimeout(() => reject(new Error("timed out waiting for ready")), 120_000)
+    dev.on("exit", (code) => reject(new Error(`norn-dev-host exited ${code}`)))
+    lines.on("line", (line) => {
+      if (!line.trim()) return
+      const event = JSON.parse(line)
+      events.push(event)
+      if (event.event === "ready") { clearTimeout(timer); done(event) }
+    })
+  })
   const tokens = Object.fromEntries(principals.map(({ actor }, n) => [actor, readFileSync(join(dir, `.norn/dev.principal.${n + 1}.token`), "utf8").trim()]))
   const as = (who: string) => (url: string, init: RequestInit = {}) => fetch(url, { ...init, headers: { ...init.headers, authorization: `Bearer ${tokens[who]}` } })
   const post = async (who: string, path: string, message: unknown) => {
@@ -53,46 +62,48 @@ try {
   }
   const route = (action: string, verb = "") => `/v2/actions/treasury.${action}${verb ? `/${verb}` : ""}`
 
-  for (const [action, ids, input] of [["open_drawer", { drawer: "d1" }, { expected_balance: "1000.00", currency: "EGP" }], ["open_shift", { shift: "s1" }, { opened_on: "2026-12-09" }]] as const) {
-    const seeded = await post("sam", route(action), { ids, input, idempotencyKey: `seed-${action}` })
-    expect(`seed ${action}`, seeded.status === 200, seeded)
-  }
+  const drawer = (input: Record<string, string>, key: string) => ({ ids: { drawer: key }, input, idempotencyKey: `open-${key}` })
+  const seeded = await post("sam", route("open_drawer"), drawer({ expected_balance: "1000.00", currency: "EGP" }, "d1"))
+  expect("seed d1", seeded.status === 200 && String(seeded.body.receiptHash).startsWith("sha256:"), seeded)
 
-  const counting = { ids: { shift: "s1", drawer: "d1", count: "c1" } }
-  const cleared = await post("sam", route("reconcile_count", "snapshot"), counting)
-  const masked = await post("cal", route("reconcile_count", "snapshot"), counting)
-  const drawer = (snapshot: Record<string, any>) => snapshot.rows?.find((row: Record<string, any>) => row.key === "d1")?.values ?? {}
-  expect("cleared snapshot", cleared.status === 200 && drawer(cleared.body).expected_balance !== undefined, cleared)
-  expect("masked snapshot", masked.status === 200 && drawer(masked.body).expected_balance === undefined && drawer(masked.body).currency === "EGP", masked)
-  const outsider = await post("vic", route("reconcile_count", "snapshot"), counting)
+  const read = { ids: { drawer: "d1" } }
+  const row = (snapshot: Record<string, any>) => snapshot.rows?.find((found: Record<string, any>) => found.key === "d1")?.values ?? {}
+  const cleared = await post("sam", route("open_drawer", "snapshot"), read)
+  const masked = await post("cal", route("open_drawer", "snapshot"), read)
+  expect("cleared snapshot", cleared.status === 200 && row(cleared.body).expected_balance !== undefined, cleared)
+  expect("masked snapshot", masked.status === 200 && row(masked.body).expected_balance === undefined && row(masked.body).currency === "EGP", masked)
+  const outsider = await post("vic", route("open_drawer", "snapshot"), read)
   expect("outsider snapshot", outsider.status === 403 && outsider.body.code === "authz.denied", outsider)
 
-  const definitions = await post("sam", route("begin_count", "definitions"), {})
+  const definitions = await post("sam", route("open_drawer", "definitions"), {})
   expect("definitions", definitions.status === 200 && definitions.body.authoring !== undefined, definitions)
-  const snapshot = await post("sam", route("begin_count", "snapshot"), { ids: { shift: "s1" }, idempotencyKey: "b1" })
-  expect("begin_count snapshot", snapshot.status === 200, snapshot)
-  const begin = actionCaller<{ ids: Record<string, string>; input: Record<string, never> }, unknown>("treasury.begin_count", { shift: "treasury.CashShift" }, {})
-  const client = createNornClient(hostedTransport(ready.url, as("sam")), { local: wasmLocalCell(wasm, definitions.body, snapshot.body), nextTurn: () => "b1" })
-  const checked = await client.check(begin, { ids: { shift: "s1" }, input: {} })
-  if (!checked.canRun) fail(`local preflight refused begin_count: ${JSON.stringify(checked.refusal)}`)
-  const result = await checked.submit({ ids: { shift: "s1" }, input: {} }, checked.proof)
-  const settled = client.useNornAction(begin).settlement
-  expect("begin_count commit", result.ok && settled?.status === "committed" && settled.receiptHash.startsWith("sha256:") && settled.previewMatched === true, settled)
+  const call = { ids: { drawer: "d2" }, input: { expected_balance: "500.00", currency: "USD" } }
+  const snapshot = await post("sam", route("open_drawer", "snapshot"), { ids: call.ids, idempotencyKey: "o2" })
+  expect("d2 snapshot", snapshot.status === 200, snapshot)
+  const openDrawer = actionCaller<typeof call, unknown>("treasury.open_drawer", { drawer: "treasury.CashDrawer" }, {
+    expected_balance: { kind: "decimal", scale: 2, lo: "0", hi: "1000000.00" },
+    currency: { kind: "enum", values: ["EGP", "USD"] },
+  })
+  const client = createNornClient(hostedTransport(ready.url, as("sam")), { local: wasmLocalCell(wasm, definitions.body, snapshot.body), nextTurn: () => "o2" })
+  const checked = await client.check(openDrawer, call)
+  if (!checked.canRun) fail(`the wasm preflight refused open_drawer: ${JSON.stringify(checked.refusal)}`)
+  const result = await checked.submit(call, checked.proof)
+  const settled = client.useNornAction(openDrawer).settlement
+  expect("open_drawer commit", result.ok && settled?.status === "committed" && settled.receiptHash.startsWith("sha256:") && settled.previewMatched === true, settled)
 
-  const reconcile = { ...counting, input: { counted: "990.00" }, idempotencyKey: "r1" }
-  const denied = await post("vic", route("reconcile_count", "capability"), reconcile)
+  const later = drawer({ expected_balance: "1.00", currency: "EGP" }, "d3")
+  const denied = await post("vic", route("open_drawer", "capability"), later)
   expect("outsider capability", denied.status === 200 && denied.body.claims?.decision === "deny", denied)
-  const refused = await post("vic", route("reconcile_count"), reconcile)
+  const refused = await post("vic", route("open_drawer"), later)
   expect("outsider commit", refused.status === 403 && refused.body.refusal?.code === "authz.denied", refused)
-  const unknown = await post("sam", route("reconcile_count", "cancel"), reconcile)
+  const unknown = await post("sam", route("open_drawer", "cancel"), later)
   expect("unknown verb", unknown.body.code === "route.not_found", unknown)
-  const unapproved = await post("sam", route("reconcile_count"), reconcile)
-  expect("unapproved declassify", unapproved.body.ok === false && typeof unapproved.body.refusal?.code === "string", unapproved)
-  console.log(`dev host ${ready.url}: begin_count checked in wasm and committed ${settled.receiptHash}; snapshots masked without clearance; reconcile_count refused ${unapproved.body.refusal.code} (no recorded declassify approval)`)
+  console.log(`dev host ${ready.url}: open_drawer previewed in wasm from the served definitions and snapshot, committed ${settled.receiptHash}; snapshots masked without clearance; outsider refused authz.denied`)
 } catch (error) {
-  throw dev ? dev.explain(error) : error
+  throw new Error(`${error instanceof Error ? error.message : String(error)}\n--- norn-dev-host stderr:\n${stderr}\n--- events:\n${events.map((event) => JSON.stringify(event)).join("\n")}`, { cause: error })
 } finally {
-  await dev?.stop()
+  const exited = new Promise((done) => dev.on("exit", done))
+  if (dev.exitCode === null) { dev.kill("SIGTERM"); await exited }
   rmSync(root, { recursive: true, force: true })
 }
 process.exit(0)

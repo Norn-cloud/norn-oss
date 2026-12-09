@@ -367,7 +367,7 @@ fn mirror_refusals_preserve_the_last_visible_generation() {
     let mut update = delta.expect("delta").request;
     let mut report = String::new();
     #[rustfmt::skip]
-    let cases: [(&str, fn(&mut analytics::SyncRequest)); 4] = [
+    let cases: [(_, fn(&mut analytics::SyncRequest)); 4] = [
         ("skipped", |r| r.after = r.after.saturating_add(5)),
         ("missing schemas", |r| r.schema_pins.clear()),
         ("changed schema", |r| r.schema_pins.values_mut().for_each(|pin| pin.push('x'))),
@@ -881,7 +881,7 @@ fn landing_cache_and_replay_bind_the_original_attempt() {
     assert_eq!(committed.stored.as_deref(), Some(cache.as_str()));
     assert!(!tenant_dir.join("scratch").join(&landed.attempt).exists());
     #[rustfmt::skip]
-    let edits: [(&str, fn(&mut StoreRequest)); 5] = [
+    let edits: [(_, fn(&mut StoreRequest)); 5] = [
         (STALE, |r| r.landed.load.rows = 1000),
         (STALE, |r| { r.land.landing = "other".into(); r.landed.landing = "other".into(); }),
         (STALE, |r| { r.land.load.load = "other".into(); r.landed.load.load = "other".into(); }),
@@ -893,7 +893,7 @@ fn landing_cache_and_replay_bind_the_original_attempt() {
         edit(&mut body);
         assert_eq!(replay(&body).expect_err("edited store").code, refusal);
     }
-    let mut refreshed = honest.clone();
+    let mut refreshed = honest;
     refreshed.land.load.file.url = "https://synthetic/get?sig=2".into();
     refreshed.data.url = "https://synthetic/put?sig=2".into();
     assert_eq!(replay(&refreshed).expect("refreshed replay"), committed);

@@ -23,7 +23,6 @@ use crate::host::DevHost;
 use crate::scope::CellScope;
 
 pub const ROUTE_PREFIX: &str = "/v2/actions/";
-const EXTENSION_KEY: &str = "norn.v2/1.0.0";
 const TOKEN_TTL_MS: u64 = 60_000;
 
 #[derive(Default)]
@@ -190,7 +189,7 @@ impl HostedCell {
             }
             let Some(extension) = payload
                 .get("extensions")
-                .and_then(|extensions| extensions.get(EXTENSION_KEY))
+                .and_then(|extensions| extensions.get(crate::action_admission::V2_EXTENSION))
             else {
                 continue;
             };
@@ -243,7 +242,9 @@ impl HostedCell {
         let mut defs = Definitions::from_json(&wire.to_string()).map_err(|error| error.0)?;
         let policies = Policies::for_definitions(&defs, &access).map_err(|error| error.0)?;
         defs.authz.policies = policies.hashes();
-        wire["authz"]["policies"] = json!(defs.authz.policies);
+        if let Some(slot) = wire.pointer_mut("/authz/policies") {
+            *slot = json!(defs.authz.policies);
+        }
         Ok(Some(Self {
             definitions: wire,
             ..Self::new(defs, policies, key, ttl_ms)
@@ -362,8 +363,7 @@ impl HostedCell {
             .defs
             .actions
             .get(&msg.action_id)
-            .map(|action| action.def.contract.bindings.as_slice())
-            .unwrap_or_default();
+            .map_or(&[][..], |action| action.def.contract.bindings.as_slice());
         let record = (!msg.idempotency_key.is_empty()).then(|| {
             FactKey::new(
                 ACTION_CALL_TYPE,
