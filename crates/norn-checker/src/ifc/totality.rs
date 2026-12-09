@@ -390,11 +390,12 @@ fn column_type(action: &ActionRoot, origin: &Origin, types: &dyn DeriveTypes) ->
 }
 
 fn optional(ty: CoreType) -> CoreType {
-    match ty {
-        CoreType::Option { .. } => ty,
-        inner => CoreType::Option {
-            inner: Box::new(inner),
-        },
+    if matches!(ty, CoreType::Option { .. }) {
+        ty
+    } else {
+        CoreType::Option {
+            inner: Box::new(ty),
+        }
     }
 }
 
@@ -451,7 +452,14 @@ fn property_type(property: &EffectiveProperty, write: bool) -> Option<CoreType> 
                 });
             CoreType::Text { max_bytes }
         }
-        _ => return None,
+        PropertyType::Decimal { .. }
+        | PropertyType::DecimalBinding { .. }
+        | PropertyType::Timestamp { .. }
+        | PropertyType::Date { .. }
+        | PropertyType::Duration { .. }
+        | PropertyType::Record { .. }
+        | PropertyType::JsonExt { .. }
+        | PropertyType::Ref { .. } => return None,
     };
     Some(if property.nullable { optional(ty) } else { ty })
 }
@@ -554,19 +562,15 @@ fn input_type(action: &ActionRoot, field: &str, validated: bool) -> Option<CoreT
     let (kind, nullable) = match schema.get("type")? {
         JsonValue::String(kind) => (kind.as_str(), false),
         JsonValue::Array(kinds) => {
-            let names: Vec<&str> = kinds
-                .iter()
-                .filter_map(|kind| match kind {
-                    JsonValue::String(text) => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect();
+            let names: Vec<&str> = kinds.iter().filter_map(JsonValue::as_str).collect();
             match names.as_slice() {
                 [kind, "null"] | ["null", kind] => (*kind, true),
                 _ => return None,
             }
         }
-        _ => return None,
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Object(_) => {
+            return None;
+        }
     };
     let ty = match (kind, schema.get("nornType"), schema.get("enum")) {
         ("number", Some(JsonValue::Object(norn)), None) => {
@@ -591,10 +595,7 @@ fn input_type(action: &ActionRoot, field: &str, validated: bool) -> Option<CoreT
         ("string", None, Some(JsonValue::Array(values))) => CoreType::Enum {
             values: values
                 .iter()
-                .map(|value| match value {
-                    JsonValue::String(text) => Some(text.clone()),
-                    _ => None,
-                })
+                .map(|value| value.as_str().map(str::to_owned))
                 .collect::<Option<BTreeSet<_>>>()?,
         },
         ("string", None, None) => CoreType::Text {
@@ -681,7 +682,17 @@ fn literal_leaves(expr: &RowExpr, leaves: &mut BTreeSet<String>) -> bool {
         RowExpr::Conditional(_, then, otherwise) => {
             literal_leaves(then, leaves) && literal_leaves(otherwise, leaves)
         }
-        _ => false,
+        RowExpr::Null
+        | RowExpr::Bool(_)
+        | RowExpr::Number(_)
+        | RowExpr::Column(_)
+        | RowExpr::Not(_)
+        | RowExpr::Negate(_)
+        | RowExpr::Arithmetic(..)
+        | RowExpr::Compare(..)
+        | RowExpr::And(..)
+        | RowExpr::Or(..)
+        | RowExpr::Coalesce(..) => false,
     }
 }
 
