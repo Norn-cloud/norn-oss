@@ -819,7 +819,7 @@ mod tests {
             (args(false, false, false, true), 0, vec![r#""format":"norn.apply.plan/1""#, r#""op":"create""#, r#""idempotencyKey":""#]),
             (args(true, true, false, true), 1, vec![r#""code":"apply.transactional_forbidden""#, r#""format":"norn.apply.refusal/1""#]),
             (args(true, true, false, false), 1, vec!["norn apply: refused: ops.Store/a: ops.Store is transactional"]),
-            (ApplyArgs { artifacts: Some(artifacts_path.clone()), ..args(true, false, false, true) }, 1, vec![r#""code":"apply.transactional_forbidden""#]),
+            (ApplyArgs { artifacts: Some(artifacts_path), ..args(true, false, false, true) }, 1, vec![r#""code":"apply.transactional_forbidden""#]),
             (ApplyArgs { manifest: dir.path().join("absent.json"), ..args(false, false, false, false) }, 2, vec![]),
         ];
         for (args, exit_code, needles) in cases {
