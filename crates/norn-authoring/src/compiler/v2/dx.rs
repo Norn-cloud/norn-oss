@@ -167,6 +167,7 @@ pub(super) fn lower(
         Builder::Ledger => super::dx_policy::ledger_decl(scope, registry, &domain, binding, spec),
         Builder::NoOverlap => super::dx_object::no_overlap(scope, registry, &domain, spec),
         Builder::Access => super::dx_policy::access_decl(scope, registry, &domain, spec),
+        Builder::View => super::dx_view::view(scope, registry, &domain, binding, spec, origins),
         Builder::Rule | Builder::Affine | Builder::Domain => Err(CompileError::new(
             "NORN-V2-DOMAIN",
             "this builder does not take a Norn.domain(...) binding",
@@ -706,6 +707,26 @@ pub(super) fn row_rule(
     object: &ObjectTypeName,
     node: P<Node>,
 ) -> Result<(RulePayloadV3, CoreProgram), CompileError> {
+    let (payload, core, result) = row_program(scope, registry, rule_id, object, node)?;
+    if payload.output != CoreType::Bool {
+        return Err(CompileError::new(
+            "NORN-V2-TYPE",
+            "an invariant or law computes a boolean",
+            result,
+        ));
+    }
+    Ok((payload, core))
+}
+
+/// A rule of any type over one row of `object`, read through the lambda
+/// parameter, with the returned expression's node.
+pub(super) fn row_program(
+    scope: &Scope,
+    registry: &Registry,
+    rule_id: &str,
+    object: &ObjectTypeName,
+    node: P<Node>,
+) -> Result<(RulePayloadV3, CoreProgram, P<Node>), CompileError> {
     let row = lambda(scope, node)?;
     if !row.members.is_empty() || !is_member_id(row.param) || !is_zen_identifier(row.param) {
         return Err(name_error(row.node, row.param));
@@ -722,21 +743,14 @@ pub(super) fn row_rule(
         settings: &registry.settings,
     };
     let (core, ty) = Core::program(scope, &env, row.result)?;
-    if ty != CoreType::Bool {
-        return Err(CompileError::new(
-            "NORN-V2-TYPE",
-            "an invariant or law computes a boolean",
-            row.result,
-        ));
-    }
     let slice = vec![SliceDeclaration {
         name: row.param.to_owned(),
         object_type: object.clone(),
         key: SliceKey::TriggerObject,
         optional: false,
     }];
-    let payload = rule_payload(rule_id, inputs, CoreType::Bool, slice, &core, row.node)?;
-    Ok((payload, core))
+    let payload = rule_payload(rule_id, inputs, ty, slice, &core, row.node)?;
+    Ok((payload, core, row.result))
 }
 
 /// The `RuleIR` v3 payload whose ZEN body prints `core`.

@@ -66,7 +66,8 @@ pub(super) fn lower(
         | Builder::Setting
         | Builder::Ledger
         | Builder::Access
-        | Builder::NoOverlap => Err(CompileError::new(
+        | Builder::NoOverlap
+        | Builder::View => Err(CompileError::new(
             "NORN-V2-DOMAIN",
             "this builder takes its Norn.domain(...) binding first",
             call,

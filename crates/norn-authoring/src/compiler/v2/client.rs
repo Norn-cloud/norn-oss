@@ -2,8 +2,9 @@
 //! `@norn/authoring/client` (`createNornClient`) from compiled v2 envelopes.
 //! It is byte-for-byte the output of `tools/norn-ts/src/codegen/v2.ts`: one
 //! row type (marked properties say so in their `JSDoc`), branded id codec and
-//! row decoder per object type, and one typed caller and refusal union per
-//! action, all read from each envelope's v2 extension slot.
+//! row decoder per object type, one typed caller and refusal union per
+//! action, and one row type and `view.<name>` query per view, all read from
+//! each envelope's v2 extension slot.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,6 +48,12 @@ struct Action {
     refusals: BTreeMap<String, Fields>,
 }
 
+struct View {
+    fields: Fields,
+    default_limit: u64,
+    max_limit: u64,
+}
+
 /// JavaScript reserved words and strict-mode restricted names, which no
 /// generated export may take.
 const RESERVED: &str = "arguments await break case catch class const continue debugger default \
@@ -55,7 +62,8 @@ const RESERVED: &str = "arguments await break case catch class const continue de
     this throw true try typeof var void while with yield";
 
 /// The names the module imports, which no generated export may shadow.
-const IMPORTED: &str = "actionCaller objectDecoder objectIdOf CalendarDate Decimal ObjectId";
+const IMPORTED: &str =
+    "actionCaller objectDecoder objectIdOf viewQuery CalendarDate Decimal ObjectId";
 
 /// The signed `generated/norn.ts` of the v2 envelopes in `artifacts`; `from`
 /// names the authoring module in the header.
@@ -72,6 +80,7 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
     }
     let mut objects: BTreeMap<String, Object> = BTreeMap::new();
     let mut actions: BTreeMap<String, Action> = BTreeMap::new();
+    let mut views: BTreeMap<String, View> = BTreeMap::new();
     for artifact in artifacts {
         let Some(extension) = artifact
             .get("payload")
@@ -80,6 +89,23 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
         else {
             continue;
         };
+        for view in extension["views"].as_array().map_or(&[][..], Vec::as_slice) {
+            let mut fields = Fields::new();
+            for column in view["select"].as_array().map_or(&[][..], Vec::as_slice) {
+                fields.insert(
+                    text(&column["name"], "a view column")?,
+                    field(&column["ty"])?,
+                );
+            }
+            views.insert(
+                text(&view["viewId"], "a view id")?,
+                View {
+                    fields,
+                    default_limit: number(&view["defaultLimit"]),
+                    max_limit: number(&view["maxLimit"]),
+                },
+            );
+        }
         if let Some(object) = extension.get("object") {
             let name = text(&object["name"], "an object name")?;
             let mut fields = Fields::new();
@@ -153,6 +179,19 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
             ],
         )?;
     }
+    for id in views.keys() {
+        let local = local_name(checked(id)?);
+        exports_once(
+            &mut exports,
+            [
+                format!("{}ViewRow", pascal(local)),
+                format!("view.{}", camel(local)),
+            ],
+        )?;
+    }
+    if !views.is_empty() {
+        exports_once(&mut exports, ["view".to_owned()])?;
+    }
     for object in objects.values() {
         for marking in object.markings.values().flatten() {
             checked(marking)?;
@@ -171,12 +210,43 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
     for (id, action) in &actions {
         sections.push(render_action(id, action, &mut uses));
     }
+    for (id, view) in &views {
+        sections.push(format!(
+            "/** A row of view `{id}`. */\nexport interface {}ViewRow {{\n{}\n}}",
+            pascal(local_name(id)),
+            shape(&view.fields, &mut uses, "  ")
+        ));
+    }
+    if !views.is_empty() {
+        let queries: Vec<String> = views
+            .iter()
+            .map(|(id, view)| {
+                format!(
+                    "  {}: viewQuery<{}ViewRow, {}>({}, {}, {}, {}),",
+                    camel(local_name(id)),
+                    pascal(local_name(id)),
+                    quote(id),
+                    quote(id),
+                    fields_literal(&view.fields),
+                    view.default_limit,
+                    view.max_limit
+                )
+            })
+            .collect();
+        sections.push(format!(
+            "/** Every view's typed query: `view.<name>({{ limit }})`. */\nexport const view = {{\n{}\n}} as const",
+            queries.join("\n")
+        ));
+    }
     let mut values = Vec::new();
     if !actions.is_empty() {
         values.push("actionCaller".to_owned());
     }
     if !objects.is_empty() {
         values.extend(["objectDecoder".to_owned(), "objectIdOf".to_owned()]);
+    }
+    if !views.is_empty() {
+        values.push("viewQuery".to_owned());
     }
     values.extend(uses.iter().map(|name| format!("type {name}")));
     let body = if values.is_empty() {

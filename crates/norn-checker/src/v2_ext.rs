@@ -13,7 +13,10 @@
 //! or writes decides whether it commits, so its reads join that `commit_pc`
 //! and every write, and a flow it taints names the law. A `Norn.declassify` is approved only for a marking the
 //! action's access policy lets some role reveal, and only on an audited
-//! action (ledgered, bound to that policy, tenant-scoped).
+//! action (ledgered, bound to that policy, tenant-scoped). Every `Norn.view`
+//! an entity carries is admitted and checked the same way (`view`).
+
+mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -124,6 +127,9 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
         };
         if let Some(action) = ext.get("action") {
             world.action(&mut site, payload, action);
+        }
+        for (index, view) in array(at(ext, "/views")).iter().enumerate() {
+            world.view(&mut site, index, view);
         }
         for (pointer, rule) in laws(ext) {
             let Some((payload, facts)) = site.admit(&pointer, &rule, &env_of(&rule)) else {

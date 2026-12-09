@@ -23,6 +23,7 @@ fault-injection = []
 [dependencies]
 norn-cell = { path = "../norn-cell", default-features = false }
 norn-checker = { path = "../norn-checker" }
+norn-core = { path = "../norn-core" }
 norn-ir = { path = "../norn-ir" }
 norn-projections = { path = "../norn-projections" }
 transparency-sha2 = { package = "sha2", version = "0.11" }

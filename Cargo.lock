@@ -4774,6 +4774,7 @@ dependencies = [
  "jiff",
  "norn-cell",
  "norn-checker",
+ "norn-core",
  "norn-ir",
  "norn-kernel",
  "norn-olap-datafusion",

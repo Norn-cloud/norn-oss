@@ -141,6 +141,22 @@ export const objectDecoder = <Row, const T extends string = string>(objectType: 
   decode: (raw) => mint<Decoded<Row>>(decodeRecord(fields, raw)),
 })
 
+/** One bounded read of a view: its id, the checked row limit and the decoder of each result row. */
+export interface ViewRead<Id extends string, Row> {
+  readonly viewId: Id
+  readonly limit: number
+  readonly decode: (raw: unknown) => Decoded<Row>
+}
+
+/** The typed query of view `viewId`: `query({ limit })` checks `1 <= limit <= maxLimit`, defaulting to `defaultLimit`. */
+export const viewQuery =
+  <Row, const Id extends string = string>(viewId: Id, fields: Readonly<Record<string, FieldSchema>>, defaultLimit: number, maxLimit: number) =>
+  (params: { readonly limit?: number } = {}): ViewRead<Id, Row> => {
+    const limit = params.limit ?? defaultLimit
+    if (!Number.isInteger(limit) || limit < 1 || limit > maxLimit) throw new RangeError(`view ${viewId}: limit must be an integer in 1..${maxLimit}`)
+    return { viewId, limit, decode: (raw) => mint<Decoded<Row>>(decodeRecord(fields, raw)) }
+  }
+
 /** A typed action caller: the action reference plus its checked input encoder. */
 export interface ActionCaller<Id extends string, In, Out> extends ActionRef<Id, In, Out> {
   readonly ids: Readonly<Record<string, string>>

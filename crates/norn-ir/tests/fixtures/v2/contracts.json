@@ -699,5 +699,119 @@
         "kind": "date-overflow"
       }
     ]
+  },
+  "viewIrV2": {
+    "access": "sales.desk",
+    "defaultLimit": 20,
+    "filter": {
+      "body": "amount > 0",
+      "output": {
+        "kind": "bool"
+      },
+      "params": {
+        "amount": {
+          "hi": 9223372036854775807,
+          "kind": "int",
+          "lo": -9223372036854775808
+        }
+      },
+      "ruleId": "sales.open_orders.where",
+      "ruleVersion": "3"
+    },
+    "from": "sales.SalesOrder",
+    "groupBy": [
+      "region"
+    ],
+    "joins": [
+      {
+        "hops": [
+          "customer"
+        ],
+        "target": "sales.Customer"
+      }
+    ],
+    "maxLimit": 200,
+    "orderBy": [
+      {
+        "column": "total",
+        "direction": "desc"
+      }
+    ],
+    "select": [
+      {
+        "name": "region",
+        "ty": {
+          "kind": "enum",
+          "values": [
+            "north",
+            "south"
+          ]
+        },
+        "value": {
+          "kind": "field",
+          "path": {
+            "property": "region"
+          }
+        }
+      },
+      {
+        "name": "orders",
+        "ty": {
+          "hi": 9007199254740991,
+          "kind": "int",
+          "lo": 0
+        },
+        "value": {
+          "fun": "count",
+          "kind": "aggregate"
+        }
+      },
+      {
+        "name": "largest",
+        "ty": {
+          "inner": {
+            "hi": 9223372036854775807,
+            "kind": "int",
+            "lo": -9223372036854775808
+          },
+          "kind": "option"
+        },
+        "value": {
+          "fun": "max",
+          "kind": "aggregate",
+          "path": {
+            "hops": [
+              "customer"
+            ],
+            "property": "credit"
+          }
+        }
+      },
+      {
+        "name": "doubled",
+        "ty": {
+          "kind": "bool"
+        },
+        "value": {
+          "kind": "computed",
+          "rule": {
+            "body": "amount > 0",
+            "output": {
+              "kind": "bool"
+            },
+            "params": {
+              "amount": {
+                "hi": 9223372036854775807,
+                "kind": "int",
+                "lo": -9223372036854775808
+              }
+            },
+            "ruleId": "sales.open_orders.select.doubled",
+            "ruleVersion": "3"
+          }
+        }
+      }
+    ],
+    "viewId": "sales.open_orders"
   }
 }

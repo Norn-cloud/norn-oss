@@ -19,6 +19,7 @@
 //! - [`claims`]: durable resource claims and the v2 action contract.
 //! - [`closure`]: local closed-world policies and three-valued truth.
 //! - [`proof`]: certificates, outcomes, origins and diagnostic witnesses.
+//! - [`view`]: Tier-2 relational views whose predicates are core programs.
 
 pub mod claims;
 pub mod closure;
@@ -28,3 +29,4 @@ pub mod label;
 pub mod matching;
 pub mod proof;
 pub mod ty;
+pub mod view;

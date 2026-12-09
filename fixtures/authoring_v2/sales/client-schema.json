@@ -1,0 +1,27 @@
+{
+  "module": "sales.ts",
+  "objects": {
+    "sales.SalesOrder": {
+      "fields": {
+        "amount": { "kind": "decimal", "scale": 2, "lo": "0", "hi": "1000000.00" },
+        "margin": { "kind": "decimal", "scale": 2, "lo": "-1000000.00", "hi": "1000000.00" },
+        "region": { "kind": "enum", "values": ["north", "south"] },
+        "stage": { "kind": "enum", "values": ["open", "shipped"] }
+      },
+      "markings": { "margin": ["sales.margin"] }
+    }
+  },
+  "actions": {},
+  "views": {
+    "sales.open_orders_summary": {
+      "fields": {
+        "largest": { "kind": "option", "inner": { "kind": "decimal", "scale": 2, "lo": "0", "hi": "1000000.00" } },
+        "orders": { "kind": "int", "lo": 0, "hi": 9007199254740991 },
+        "region": { "kind": "enum", "values": ["north", "south"] },
+        "total": { "kind": "decimal", "scale": 2, "lo": "-9999999999999999.99", "hi": "9999999999999999.99" }
+      },
+      "defaultLimit": 20,
+      "maxLimit": 200
+    }
+  }
+}

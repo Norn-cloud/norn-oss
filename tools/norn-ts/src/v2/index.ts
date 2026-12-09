@@ -54,6 +54,8 @@ export type {
   WriteShape,
 } from "./define.ts"
 export type { AffineAction, Expr, LawDefinition, Native, Operand, RuleDefinition, SliceEntry, TypeSpec } from "./builders.ts"
+export { Agg } from "./view.ts"
+export type { AggFn, Aggregate, OrderKey, ViewColumn, ViewDef, ViewLimit } from "./view.ts"
 export type {
   ActionHookState,
   ActionMsg,

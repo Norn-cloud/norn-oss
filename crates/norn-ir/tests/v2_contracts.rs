@@ -2,7 +2,7 @@
 
 use norn_canonical::canonical_json_of;
 use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
-use norn_ir::v2::{claims, core as program, label, matching, proof};
+use norn_ir::v2::{claims, core as program, label, matching, proof, view};
 use serde_json::Value;
 
 type Roundtrip = fn(&Value) -> Result<bool, Box<dyn std::error::Error>>;
@@ -18,7 +18,7 @@ fn roundtrips<T: serde::Serialize + serde::de::DeserializeOwned + schemars::Json
 #[test]
 fn every_v2_contract_roundtrips_canonically_and_has_a_schema() {
     let corpus: Value = serde_json::from_str(include_str!("fixtures/v2/contracts.json")).unwrap();
-    let contracts: [(&str, Roundtrip); 12] = [
+    let contracts: [(&str, Roundtrip); 13] = [
         ("coreProgram", roundtrips::<program::CoreProgram>),
         ("rulePayloadV3", roundtrips::<program::RulePayloadV3>),
         ("totalityReport", roundtrips::<program::TotalityReport>),
@@ -31,6 +31,7 @@ fn every_v2_contract_roundtrips_canonically_and_has_a_schema() {
         ("matchSteps", roundtrips::<Vec<matching::MatchStep>>),
         ("proofOutcomes", roundtrips::<Vec<proof::ProofOutcome>>),
         ("originMap", roundtrips::<proof::OriginMap>),
+        ("viewIrV2", roundtrips::<view::ViewIrV2>),
     ];
     for (key, roundtrip) in contracts {
         let outcome = roundtrip(&corpus[key]).map_err(|error| error.to_string());
