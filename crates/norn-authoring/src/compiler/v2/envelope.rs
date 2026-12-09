@@ -659,7 +659,10 @@ fn input_schema(ty: &CoreType) -> Value {
         CoreType::Enum { values } => json!({ "type": "string", "enum": values }),
         CoreType::Option { inner } => {
             let mut schema = input_schema(inner);
-            if let Some(object) = schema.as_object_mut()
+            if !matches!(
+                inner.as_ref(),
+                CoreType::List { .. } | CoreType::Record { .. } | CoreType::JsonExt
+            ) && let Some(object) = schema.as_object_mut()
                 && let Some(kind) = object
                     .get("type")
                     .and_then(Value::as_str)
@@ -669,10 +672,9 @@ fn input_schema(ty: &CoreType) -> Value {
             }
             schema
         }
-        CoreType::List { elem, max_len } => json!({
+        CoreType::List { elem, .. } => json!({
             "type": "array",
             "items": input_schema(elem),
-            "maxItems": max_len,
         }),
         CoreType::Record { members } => {
             let mut properties = serde_json::Map::new();
