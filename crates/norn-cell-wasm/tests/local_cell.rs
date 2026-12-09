@@ -1,14 +1,11 @@
 use std::collections::BTreeSet;
 
-use norn_cell::{CellStore, Model, SqliteCell};
+use norn_cell::{CellStore, InstalledDefinitionInput, Model, SqliteCell};
 use norn_cell_wasm::{ActionMsg, Ctx, Definitions, LocalCell, Principal, Snapshot, decide};
 use norn_ir::{ObjectTypeDef, RuntimeValue};
-use norn_kernel::{CellCommit, CellHost, FactKey};
+use norn_kernel::{CellCommit, CellHost, FactKey, FactMutation, FactWrite};
 use serde_json::{Value, from_value, json};
 use sha2::{Digest, Sha256};
-
-use crate::builders::{install_input, put_row, writes_batch};
-use crate::query_support::governed::GovernedCommit as _;
 
 type Cell = SqliteCell<(), (), ()>;
 
@@ -16,6 +13,7 @@ const SCOPE: &str = "example/dev";
 const COMPILED: &str = include_str!("../../../fixtures/authoring_v2/treasury/compiled.json");
 const BLIND: &str = "treasury.blind_count";
 
+#[allow(clippy::expect_used, reason = "the fixture JSON is static")]
 #[rustfmt::skip]
 fn definitions() -> String {
     let cedar = r#"namespace treasury { entity CashShift = { scope: Norn::Scope }; }
@@ -55,14 +53,17 @@ fn cell() -> Result<Cell, Box<dyn std::error::Error>> {
     let canonical = String::from_utf8(RuntimeValue::from_json(Value::Array(set))?.canonical_json()?)?;
     let model = Model::from_definitions(&defs, &[])?;
     let mut store = CellStore::open_in_memory(model.clone())?;
-    store.install_definitions(model, install_input(canonical, "treasury".into(), json!({}), 1), Some(0), SCOPE)?;
-    let row = |text: &str| -> Result<_, Box<dyn std::error::Error>> { if let RuntimeValue::Object(values) = RuntimeValue::from_json_text(text)? { Ok(values) } else { Err("row".into()) } };
-    let rows = [
-        put_row("treasury.CashDrawer", "d1", row(r#"{"expected_balance": 1000.00, "currency": "EGP"}"#)?),
-        put_row("treasury.CashShift", "s1", row(r#"{"status": "open", "opened_on": "2026-12-09", "drawer": "d1"}"#)?),
-    ];
-    store.commit(&writes_batch(SCOPE, 2, rows.into()))?;
-    Ok(SqliteCell::new(store, SCOPE, |_| ())?)
+    let input: InstalledDefinitionInput = from_value(json!({"canonicalSet": canonical, "receiptSha256": "treasury", "diff": {}, "installedAt": 1}))?;
+    store.install_definitions(model, input, Some(0), SCOPE)?;
+    let mut cell = SqliteCell::new(store, SCOPE, |_| ())?;
+    let mut writes = Vec::new();
+    for (ty, id, text) in [("treasury.CashDrawer", "d1", r#"{"expected_balance": 1000.00, "currency": "EGP"}"#), ("treasury.CashShift", "s1", r#"{"status": "open", "opened_on": "2026-12-09", "drawer": "d1"}"#)] {
+        let RuntimeValue::Object(values) = RuntimeValue::from_json_text(text)? else { return Err("row".into()) };
+        let key = FactKey::new(ty, id);
+        writes.push(FactWrite { expected: cell.load(&key)?.version, key, mutation: FactMutation::Put { values } });
+    }
+    cell.commit(CellCommit { writes, ..CellCommit::empty() })?;
+    Ok(cell)
 }
 
 fn principal(subject: &str, roles: &[&str], cleared: bool) -> Principal {
@@ -80,23 +81,32 @@ fn principal(subject: &str, roles: &[&str], cleared: bool) -> Principal {
     }
 }
 
+#[allow(clippy::expect_used, reason = "the fixture JSON is static")]
 fn msg(action: &str, turn: &str) -> ActionMsg {
     let (ids, input) = if action == "start_count" {
         (json!({"shift": "s1"}), json!({}))
     } else {
-        (json!({"shift": "s1", "drawer": "d1", "count": "c1"}), json!({"counted": "990.00"}))
+        (
+            json!({"shift": "s1", "drawer": "d1", "count": "c1"}),
+            json!({"counted": "990.00"}),
+        )
     };
     from_value(json!({"actionId": format!("treasury.{action}"), "ids": ids, "input": input, "idempotencyKey": turn}))
         .expect("action message")
 }
 
 fn keys() -> Vec<FactKey> {
-    let calls = ["reconcile_count/t1", "start_count/t1", "start_count/t2"].map(|call| ("norn.ActionCall", format!("treasury.{call}")));
-    [("treasury.CashShift", "s1".to_owned()), ("treasury.CashDrawer", "d1".to_owned()), ("treasury.CashCount", "c1".to_owned())]
-        .into_iter()
-        .chain(calls)
-        .map(|(ty, key)| FactKey::new(ty, key))
-        .collect()
+    let calls = ["reconcile_count/t1", "start_count/t1", "start_count/t2"]
+        .map(|call| ("norn.ActionCall", format!("treasury.{call}")));
+    [
+        ("treasury.CashShift", "s1".to_owned()),
+        ("treasury.CashDrawer", "d1".to_owned()),
+        ("treasury.CashCount", "c1".to_owned()),
+    ]
+    .into_iter()
+    .chain(calls)
+    .map(|(ty, key)| FactKey::new(ty, key))
+    .collect()
 }
 
 #[test]

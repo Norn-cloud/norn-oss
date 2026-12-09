@@ -43,7 +43,7 @@ struct Wire {
     declassify: DeclassifyWire,
     cedar_schema: String,
     access: Vec<AccessIr>,
-    scope: ScopeWire,
+    scope: BTreeMap<String, String>,
     checker_receipt: String,
 }
 
@@ -64,16 +64,6 @@ struct DeclassifyWire {
     ledger_category: Option<String>,
     #[serde(default)]
     rules: BTreeMap<String, Vec<MarkingId>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ScopeWire {
-    org: String,
-    tenant: Option<String>,
-    workspace: Option<String>,
-    environment: Option<String>,
-    business_unit: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -240,13 +230,7 @@ impl Definitions {
             catalog,
             declassify,
             policies,
-            scope: ScopeKey {
-                org: wire.scope.org,
-                tenant: wire.scope.tenant,
-                workspace: wire.scope.workspace,
-                environment: wire.scope.environment,
-                business_unit: wire.scope.business_unit,
-            },
+            scope: scope_key(wire.scope)?,
             checker_receipt: wire.checker_receipt,
         };
         for def in decls {
@@ -383,6 +367,22 @@ impl Definitions {
             schema: &schema,
         };
         rule.facts.summarize(&self.catalog, &flows).summary
+    }
+}
+
+fn scope_key(mut wire: BTreeMap<String, String>) -> Result<ScopeKey, DefsError> {
+    let scope = ScopeKey {
+        org: wire
+            .remove("org")
+            .ok_or_else(|| error("scope", "org is required"))?,
+        tenant: wire.remove("tenant"),
+        workspace: wire.remove("workspace"),
+        environment: wire.remove("environment"),
+        business_unit: wire.remove("businessUnit"),
+    };
+    match wire.keys().next() {
+        Some(unknown) => Err(error("scope", format!("unknown dimension {unknown}"))),
+        None => Ok(scope),
     }
 }
 

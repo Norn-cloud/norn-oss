@@ -322,8 +322,8 @@ fn inputs(action: &Action, msg: &ActionMsg) -> Result<BTreeMap<String, Value>, B
     let mut out = BTreeMap::new();
     for (name, ty) in &action.def.input_schema {
         let raw = msg.input.get(name).unwrap_or(&RuntimeValue::Null);
-        let value =
-            to_core(ty, raw).filter(|value| Abs::of(ty).is_ok_and(|abs| abs.contains(value)));
+        let value = to_core(ty, raw)
+            .filter(|value| Abs::of(ty).is_ok_and(|abs| Abs::contains(&abs, value)));
         let value = value.ok_or_else(|| {
             Box::new(invalid(
                 "input.invalid",
@@ -382,7 +382,7 @@ fn claims(bound: &[Bound], consumed: &BTreeSet<ClaimRef>) -> (ClaimDelta, Vec<Cl
             object_id: row.key.key.clone(),
         };
         let version = row.state.version.0;
-        let state = match (row.state.exists(), consumed.contains(&claim)) {
+        let state = match (row.state.exists(), BTreeSet::contains(consumed, &claim)) {
             (_, true) => ClaimSnapshotState::Consumed,
             (true, false) => ClaimSnapshotState::Live,
             (false, false) => ClaimSnapshotState::Absent,
@@ -589,7 +589,7 @@ fn masking(
         )) else {
             continue;
         };
-        for marking in ids.iter().filter(|id| !cleared.contains(id)) {
+        for marking in ids.iter().filter(|id| !BTreeSet::contains(&cleared, id)) {
             let prefix = format!("{}/", marking.as_str());
             let purposes: Vec<String> = defs
                 .declassify

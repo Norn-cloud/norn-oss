@@ -78,7 +78,6 @@ tasks:
       - "/packages/norn-demo-ui/test/**/*"
       - "/packages/norn-demo-ui/package.json"
       - "/packages/norn-demo-ui/bun.lock"
-      - "/crates/norn-cell/tests/v2_local_cell.rs"
       - "/tools/norn-ts/src/client/**/*"
       - "/tools/norn-ts/src/v2/hooks.ts"
       - "/fixtures/authoring_v2/treasury/compiled.json"

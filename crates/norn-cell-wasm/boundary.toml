@@ -8,5 +8,5 @@ allowed_norn = [
   "norn-ir",
   "norn-kernel",
 ]
-dev_only_norn = []
+dev_only_norn = ["norn-cell"]
 third_party = []
