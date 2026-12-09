@@ -27,7 +27,9 @@ fn strip_comment(line: &str) -> &str {
 }
 
 fn is_bare_key(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 fn parse_string(value: &str) -> Option<&str> {
@@ -115,12 +117,16 @@ fn check_dependency_rhs(key: &str, rhs: &str) -> Result<(), String> {
                 }
             }
             other => {
-                return Err(format!("forbidden dependency attribute `{other}` on `{key}`"));
+                return Err(format!(
+                    "forbidden dependency attribute `{other}` on `{key}`"
+                ));
             }
         }
     }
     if !has_version {
-        return Err(format!("dependency `{key}` must specify a registry version"));
+        return Err(format!(
+            "dependency `{key}` must specify a registry version"
+        ));
     }
     Ok(())
 }
@@ -211,7 +217,9 @@ fn flush_package(
         return Err(format!("locked crate {name}"));
     }
     if source != Some(CRATES_IO) {
-        return Err(format!("locked crate `{name}` missing crates.io source: {source:?}"));
+        return Err(format!(
+            "locked crate `{name}` missing crates.io source: {source:?}"
+        ));
     }
     for dep in deps {
         let dep_name = dep.split_whitespace().next().unwrap_or("");
@@ -232,7 +240,12 @@ fn verify_lockfile(text: &str) -> Result<(), String> {
         let line = raw.trim();
         if line == "[[package]]" {
             if let Some(name) = current_name.take() {
-                flush_package(&name, current_source.as_deref(), &current_deps, &mut saw_root)?;
+                flush_package(
+                    &name,
+                    current_source.as_deref(),
+                    &current_deps,
+                    &mut saw_root,
+                )?;
             }
             current_source = None;
             current_deps.clear();
@@ -267,7 +280,12 @@ fn verify_lockfile(text: &str) -> Result<(), String> {
         }
     }
     if let Some(name) = current_name {
-        flush_package(&name, current_source.as_deref(), &current_deps, &mut saw_root)?;
+        flush_package(
+            &name,
+            current_source.as_deref(),
+            &current_deps,
+            &mut saw_root,
+        )?;
     }
     if !saw_root {
         return Err("Cargo.lock missing root norn-ref package".into());

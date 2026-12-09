@@ -289,7 +289,10 @@ impl Query<'_> {
     fn run(&self, limit: usize, fuel: &mut u64) -> Result<Json> {
         self.clearance.validate()?;
         let from_obj = self.clearance.catalog.object(&self.view.from)?;
-        if !self.clearance.visible(&Label::default(), &from_obj.markings)? {
+        if !self
+            .clearance
+            .visible(&Label::default(), &from_obj.markings)?
+        {
             return Err(Fault::Code("unrevealable"));
         }
         let mut names = BTreeSet::new();

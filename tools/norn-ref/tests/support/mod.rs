@@ -18,10 +18,6 @@ pub fn constant(id: u32, ty: &Value, kind: &str, value: Value) -> Value {
         ty,
         json!({"kind":"const","value":{"kind":kind,"value":value}}),
     )
-        id,
-        ty,
-        json!({"kind":"const","value":{"kind":kind,"value":value}}),
-    )
 }
 
 pub fn program(lets: &[Value], result: u32) -> Value {

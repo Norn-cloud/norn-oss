@@ -45,7 +45,9 @@ impl Context<'_> {
             return Err(Fault::Code("setting-overlap"));
         }
         let target = date.or(self.today).ok_or(Fault::Code("date"))?;
-        let found = intervals.iter().find(|(from, to, _)| (*from..*to).contains(&target));
+        let found = intervals
+            .iter()
+            .find(|(from, to, _)| (*from..*to).contains(&target));
         if let Some((_, _, entry)) = found {
             return entry.ty.read(&entry.value);
         }
