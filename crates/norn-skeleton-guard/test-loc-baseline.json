@@ -22,6 +22,7 @@
     "norn-ir": 3857,
     "norn-kernel": 12539,
     "norn-match": 734,
+    "norn-mc": 990,
     "norn-olap-datafusion": 1647,
     "norn-projections": 2232,
     "norn-skeleton-guard": 3903,

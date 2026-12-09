@@ -4782,6 +4782,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "norn-mc"
+version = "0.1.0"
+dependencies = [
+ "norn-core",
+ "norn-ir",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "norn-olap-datafusion"
 version = "0.1.0"
 dependencies = [

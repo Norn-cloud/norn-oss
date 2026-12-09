@@ -3588,11 +3588,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "norn-cert"
+version = "0.1.0"
+dependencies = [
+ "norn-canonical",
+ "norn-ir",
+ "serde",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "norn-checker"
 version = "0.2.0"
 dependencies = [
  "ascent",
  "norn-canonical",
+ "norn-cert",
  "norn-core",
  "norn-datalog",
  "norn-expr",
