@@ -37,18 +37,7 @@ fn cell() -> Cell {
 }
 
 fn cell_with(lowered: &str) -> Cell {
-    let kinds = DefinitionKinds::default()
-        .with_roles(ROLES)
-        .with_restater(norn_api::definition_routes::checker_restatement)
-        .with_builtins(norn_cell::builtin_registered);
-    let cell = Cell::open(
-        NativeEngine::open_in_memory().unwrap(),
-        FIXTURES,
-        kinds,
-        &[5; 32],
-        |_, _| {},
-    )
-    .unwrap();
+    let cell = crate::hosted::flow_cell(FIXTURES, norn_cell::builtin_registered).unwrap();
     install(&cell, lowered);
     cell
 }

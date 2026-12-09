@@ -16,6 +16,7 @@ tasks:
       cargo check --locked --target wasm32-unknown-unknown -p norn-canonical -p norn-ir -p norn-cert -p norn-core -p norn-expr -p norn-checker -p norn-ui-checker -p norn-datalog -p norn-authz -p norn-kernel -p norn-builtins -p norn-projections -p norn-decisions -p norn-match -p norn-api
       cargo check --locked -p norn-cell --no-default-features --target wasm32-unknown-unknown
       cargo clippy --locked -p norn-checker-wasm --target wasm32-unknown-unknown -- -D warnings
+      cargo clippy --locked -p norn-cell-wasm --target wasm32-unknown-unknown -- -D warnings --force-warn clippy::too_many_lines --force-warn clippy::similar_names --force-warn clippy::items_after_statements --force-warn clippy::match_wildcard_for_single_variants --force-warn clippy::wildcard_enum_match_arm
     inputs:
       - "group://wasm-shared"
       - "group://crates-wasm-target"
@@ -53,6 +54,35 @@ tasks:
       mutex: wasm-cargo
       priority: high
       runFromWorkspaceRoot: true
+  cell:
+    command: "bash scripts/ci/wasm-build.sh cell"
+    inputs:
+      - "group://wasm-shared"
+      - "group://crates-wasm-pkg"
+      - "/scripts/ci/wasm-build.sh"
+    deps:
+      - "rust:refresh"
+      - "~:engine"
+    outputs:
+      - "/target/moon/wasm/cell/**/*"
+    options:
+      mutex: wasm-cargo
+      priority: high
+      runFromWorkspaceRoot: true
+  cell-conformance:
+    command: "bash scripts/ci/wasm-build.sh cell-conformance"
+    inputs:
+      - "group://wasm-shared"
+      - "group://crates-wasm-pkg"
+      - "/scripts/ci/wasm-build.sh"
+    deps:
+      - "rust:refresh"
+      - "~:cell"
+    outputs:
+      - "/target/moon/wasm/cell-conformance/**/*"
+    options:
+      mutex: wasm-cargo
+      runFromWorkspaceRoot: true
   parity:
     command: "bash scripts/ci/wasm-parity.sh"
     inputs:
@@ -63,8 +93,13 @@ tasks:
       - "/packages/norn-demo-ui/test/**/*"
       - "/packages/norn-demo-ui/package.json"
       - "/packages/norn-demo-ui/bun.lock"
+      - "/tools/norn-ts/src/client/**/*"
+      - "/tools/norn-ts/src/v2/hooks.ts"
+      - "/fixtures/authoring_v2/treasury/compiled.json"
     deps:
       - "~:checker"
       - "~:engine"
+      - "~:cell"
+      - "~:cell-conformance"
     options:
       runFromWorkspaceRoot: true

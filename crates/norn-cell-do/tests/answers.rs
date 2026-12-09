@@ -25,14 +25,7 @@ const SECRET: [u8; 32] = [5; 32];
 type Cell = (DevHost<NativeEngine>, DemoQuestions, FixturePrincipals);
 
 fn cell(engine: NativeEngine) -> Cell {
-    let scope = analytics::analytics_scope();
-    let opened = analytics::provision(engine, &scope).unwrap();
-    let (host, principals) =
-        crate::hosted::fixture_host(opened.store, scope.clone(), DEMO_FIXTURES).unwrap();
-    let runtime = DemoQuestions::new(opened.plan, scope)
-        .with_handle_key(&SECRET)
-        .with_metrics(opened.definitions, opened.catalog);
-    (host, runtime, principals)
+    crate::hosted::analytics_host(engine).unwrap()
 }
 
 fn call(

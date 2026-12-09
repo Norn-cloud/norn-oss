@@ -46,5 +46,6 @@ tasks:
       - "~:fixtures"
       - "rust:native"
       - "wasm:checker"
+      - "wasm:cell"
     options:
       runFromWorkspaceRoot: true

@@ -4,7 +4,20 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 target_dir="${CARGO_TARGET_DIR:-${root}/target}"
 engine="${NORN_WASM_ENGINE:-0}"
-if [[ "${engine}" == "1" ]]; then
+crate=norn-checker-wasm lib=norn_checker_wasm profile=wasm-release opt=s
+if [[ "${NORN_WASM_TARGET:-checker}" == "cell" ]]; then
+  crate=norn-cell-wasm lib=norn_cell_wasm profile=wasm-cell opt=z
+  name="norn_cell_wasm" package="@norn/cell-wasm" features=()
+  description="Norn browser local cell: the v2 preflight over a pinned snapshot; it never issues a receipt"
+  stamp_name=cell-clean
+  out="${1:-${target_dir}/norn-cell-wasm/pkg}"
+elif [[ "${NORN_WASM_TARGET:-checker}" == "cell-conformance" ]]; then
+  crate=norn-cell-wasm lib=norn_cell_wasm profile=wasm-cell opt=z
+  name="norn_cell_wasm" package="@norn/cell-wasm-conformance" features=(--features conformance)
+  description="Test-only build of the Norn browser local cell with the conformance export for the native/WASM parity run"
+  stamp_name=cell-conformance-clean
+  out="${1:-${target_dir}/norn-cell-wasm/conformance}"
+elif [[ "${engine}" == "1" ]]; then
   name="norn_engine_wasm" package="@norn/checker-engine" features=(--no-default-features)
   description="The ZEN engine alone: the checker ABI evaluateExpression, the same function as @norn/checker-wasm"
   stamp_name=engine-clean
@@ -15,7 +28,7 @@ else
   stamp_name=pkg-clean
   out="${1:-${target_dir}/norn-checker-wasm/pkg}"
 fi
-wasm_manifest="${root}/crates/norn-checker-wasm/Cargo.toml"
+wasm_manifest="${root}/crates/${crate}/Cargo.toml"
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "${wasm_manifest}" | head -n1)"
 wasm_bindgen_pin="$(sed -n 's/^wasm-bindgen = "=\([^"]*\)"$/\1/p' "${wasm_manifest}")"
 
@@ -34,11 +47,11 @@ if [[ "${cli_version}" != "${expected_cli_version}" ]]; then
   exit 1
 fi
 
-cargo rustc --locked -p norn-checker-wasm --lib "${features[@]}" \
-  --target wasm32-unknown-unknown --profile wasm-release --crate-type cdylib \
+cargo rustc --locked -p "${crate}" --lib "${features[@]}" \
+  --target wasm32-unknown-unknown --profile "${profile}" --crate-type cdylib \
   --manifest-path "${root}/Cargo.toml"
 
-wasm="${target_dir}/wasm32-unknown-unknown/wasm-release/norn_checker_wasm.wasm"
+wasm="${target_dir}/wasm32-unknown-unknown/${profile}/${lib}.wasm"
 rm -f "${target_dir}/norn-checker-wasm/.${stamp_name}"
 mkdir -p "${out}"
 wasm-bindgen "${wasm}" --target web --out-dir "${out}" --out-name "${name}" \
@@ -109,7 +122,7 @@ raw_sha256="$(sha256sum < "${wasm}" | cut -d' ' -f1)"
 bg_sha256="$(sha256sum < "${bg}" | cut -d' ' -f1)"
 js_sha256="$(sha256sum < "${out}/${name}.js" | cut -d' ' -f1)"
 {
-  echo "${package} ${version} size report (profile wasm-release: opt-level=s, lto, codegen-units=1; wasm-opt: ${wasm_opt})"
+  echo "${package} ${version} size report (profile ${profile}: opt-level=${opt}, lto, codegen-units=1; wasm-opt: ${wasm_opt})"
   echo "${name}_bg.wasm: ${raw_bytes} bytes (gzip -9: ${gzip_bytes} bytes)"
   echo "before wasm-opt:           ${bindgen_bytes} bytes (gzip -9: ${bindgen_gzip_bytes} bytes)"
   echo "${name}.js:      ${js_bytes} bytes"

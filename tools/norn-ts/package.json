@@ -15,6 +15,10 @@
       "types": "./src/client/index.ts",
       "default": "./src/client/index.ts"
     },
+    "./client/effect": {
+      "types": "./src/client/effect.ts",
+      "default": "./src/client/effect.ts"
+    },
     "./tsconfig.authoring.json": "./tsconfig.authoring.json",
     "./schema/norn-project.schema.json": "./schema/norn-project.schema.json"
   },

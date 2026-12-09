@@ -19,6 +19,7 @@ mod lake_transparency;
 mod process_mining;
 mod science;
 mod trace_query;
+mod v2;
 use trace_query::{TransformLeaf, trace_query, transform_path, transform_refresh_path};
 
 use std::collections::BTreeMap;
@@ -249,6 +250,11 @@ routes! {
     ScenarioObjects => ("GET", "/v1/scenarios/{scenarioId}/objects/{type}"),
     ScenarioObject => ("GET", "/v1/scenarios/{scenarioId}/objects/{type}/{id}"),
     ScenarioAnswer => ("GET", "/v1/scenarios/{scenarioId}/questions/{question}/answer"),
+    V2Capability => ("POST", "/v2/actions/{actionId}/capability"),
+    V2Preflight => ("POST", "/v2/actions/{actionId}/preflight"),
+    V2Commit => ("POST", "/v2/actions/{actionId}"),
+    V2Definitions => ("POST", "/v2/actions/{actionId}/definitions"),
+    V2Snapshot => ("POST", "/v2/actions/{actionId}/snapshot"),
 }
 
 impl Route {
@@ -267,6 +273,11 @@ impl Route {
                 | Self::UploadLoad
                 | Self::UploadDefine
                 | Self::ObservationsLoad
+                | Self::V2Capability
+                | Self::V2Preflight
+                | Self::V2Commit
+                | Self::V2Definitions
+                | Self::V2Snapshot
         )
     }
 
@@ -310,6 +321,9 @@ impl Route {
             _ => {}
         }
         if let Some(route) = crate::scenarios::route_of(path) {
+            return Some(route);
+        }
+        if let Some(route) = v2::route_of(path) {
             return Some(route);
         }
         if path
@@ -612,6 +626,10 @@ pub fn handle_all<E: SqlEngine>(
         actor.as_deref(),
         request,
     ) {
+        return response;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(response) = v2::serve(host, actor.as_deref(), request) {
         return response;
     }
     if let Some(action) = action_path(request.path) {

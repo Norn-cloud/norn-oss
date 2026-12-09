@@ -608,6 +608,41 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     },
     RouteMeta {
         method: "POST",
+        template: "/v2/actions/{actionId}/capability",
+        effect: RouteEffect::Reads,
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v2/actions/{actionId}/preflight",
+        effect: RouteEffect::Reads,
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v2/actions/{actionId}",
+        effect: RouteEffect::Commits,
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v2/actions/{actionId}/definitions",
+        effect: RouteEffect::Reads,
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v2/actions/{actionId}/snapshot",
+        effect: RouteEffect::Reads,
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
         template: "/v1/batches",
         effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,

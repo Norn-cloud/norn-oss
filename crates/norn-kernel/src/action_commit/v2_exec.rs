@@ -53,7 +53,8 @@ mod lineage;
 #[path = "v2_values.rs"]
 mod values;
 
-use bind::{Gate, bind, claim_key, claims, produced_links, state};
+pub use bind::claim_key;
+use bind::{Gate, bind, claims, produced_links, state};
 use rules::{
     ActionDecl, ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, evaluate_pure,
     liveness_path, summarize,

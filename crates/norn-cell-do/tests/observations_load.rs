@@ -10,7 +10,6 @@ use crate::hosted::request as http_request;
 use norn_api::host::DevHost;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::connect::Connect;
-use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
 use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals};
 use norn_cell_do::{seed, server};
 use serde_json::{Value, json};
@@ -90,14 +89,7 @@ fn find<'v>(value: &'v Value, key: &str) -> Option<&'v Value> {
 }
 
 fn host() -> (DevHost<NativeEngine>, FixturePrincipals) {
-    let scope = seed::demo_scope();
-    let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
-    let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let host = DevHost::from_store(store, scope, |c| c.payload.clone())
-        .unwrap()
-        .with_authorizer(policy);
-    (host, principals)
+    crate::hosted::demo_host(DEMO_FIXTURES).unwrap()
 }
 
 fn export() -> Value {
@@ -243,11 +235,7 @@ fn load_past_disputes(disputed: &[usize], valid: usize) -> (u64, u64, u64, u32) 
         store.inject_mapping_bundle(raw, inp).unwrap();
         store.inject_mapping_bundle(&other, inp).unwrap();
     }
-    let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let host = DevHost::from_store(store, scope, |c| c.payload.clone())
-        .unwrap()
-        .with_authorizer(policy);
+    let (host, principals) = crate::hosted::fixture_host(store, scope, DEMO_FIXTURES).unwrap();
     let (mut connect, mut from) = (connect(), 0_usize);
     let (mut rep, mut land, mut quar, mut calls) = (0_u64, 0_u64, 0_u64, 0_u32);
     while from < snapshot.len() {

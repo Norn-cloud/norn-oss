@@ -6,7 +6,8 @@
  * browser preflight is optimistic; the server cell decides and its receipt is final.
  */
 import { type CalendarDate, type Decimal, type ObjectId, mint } from "../v2/brand.ts"
-import type { ActionHookState, ActionRef, Refusal, RunProof, SubmitResult } from "../v2/hooks.ts"
+import type { ActionHookState, ActionRef, Refusal, RunProof, Settlement, SubmitResult } from "../v2/hooks.ts"
+import type { CapabilityToken, LocalActionMsg, LocalCell, LocalPreflight } from "./local-cell.ts"
 
 /** A refined core type as the compiler serializes it (`norn_ir::v2::ty::CoreType`). */
 export type CoreTypeJson =
@@ -168,11 +169,36 @@ export const actionCaller = <In, Out, const Id extends string = string>(
   }
 }
 
-/** The transport a client calls: preflight, submit and row loads. */
+/** The transport a client calls: preflight, submit, row loads and the server-signed permission tokens the local cell checks. */
 export interface NornTransport {
+  readonly authorize: (actionId: string, body: unknown) => Promise<CapabilityToken>
   readonly preflight: (actionId: string, body: unknown) => Promise<{ readonly ok: true } | { readonly ok: false; readonly refusal: Refusal }>
   readonly submit: (actionId: string, body: unknown) => Promise<SubmitResult<unknown>>
   readonly load: (objectType: string, id: string) => Promise<unknown>
+}
+
+/** A fetch the hosted transport posts through. */
+export type Send = (url: string, init?: RequestInit) => Promise<Response>
+
+/** The hosted v2 routes: the server issues permission tokens, re-authorizes at commit and returns the final receipt. */
+export function hostedTransport(base: string, send: Send = (url, init) => fetch(url, init)): NornTransport {
+  const route = (actionId: string, verb = ""): string => `${base}/v2/actions/${encodeURIComponent(actionId)}${verb}`
+  const post = async (url: string, body: unknown): Promise<unknown> => {
+    const response = await send(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+    const answer: unknown = await response.json()
+    if (!response.ok && !(typeof answer === "object" && answer !== null && "ok" in answer)) throw new Error(`${url}: ${response.status}`)
+    return answer
+  }
+  return {
+    authorize: async (actionId, body) => mint<CapabilityToken>(await post(route(actionId, "/capability"), body)),
+    preflight: async (actionId, body) => mint<{ readonly ok: true } | { readonly ok: false; readonly refusal: Refusal }>(await post(route(actionId, "/preflight"), body)),
+    submit: async (actionId, body) => mint<SubmitResult<unknown>>(await post(route(actionId), body)),
+    load: async (objectType, id) => {
+      const response = await send(`${base}/v1/objects/${encodeURIComponent(objectType)}/${encodeURIComponent(id)}`)
+      if (!response.ok) throw new Error(`${objectType}/${id}: ${response.status}`)
+      return response.json()
+    },
+  }
 }
 
 /** One object's load state. */
@@ -203,19 +229,59 @@ const unchecked = (code: string, message: string): Refusal => ({
   explanation: message,
 })
 
-const blocked = <In, Out, Id extends string>(refusal: Refusal): ActionHookState<In, Out, Id> => ({
+const UNKNOWN = "Couldn't confirm the outcome. Retry with the same request or check the record."
+
+const blocked = <In, Out, Id extends string>(refusal: Refusal, local: LocalPreflight | null = null): ActionHookState<In, Out, Id> => ({
   canRun: false,
   refusal,
   proof: null,
   submit: null,
-  maskedFields: [],
-  revealPrompt: null,
+  maskedFields: local?.maskedFields ?? [],
+  revealPrompt: local?.revealPrompt ?? null,
   optimisticPreview: null,
+  settlement: null,
 })
 
+export interface ClientOptions {
+  readonly local?: LocalCell
+  readonly nextTurn?: () => string
+  readonly now?: () => number
+}
+
+const TOKEN_MARGIN_MS = 5_000
+
+const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_key, item: unknown) =>
+    typeof item === "object" && item !== null && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item,
+  )
+
 /** A headless client over `transport`. */
-export function createNornClient(transport: NornTransport): NornClient {
+export function createNornClient(transport: NornTransport, options: ClientOptions = {}): NornClient {
+  const nextTurn = options.nextTurn ?? (() => crypto.randomUUID())
+  const now = options.now ?? Date.now
   const actions = new Map<string, unknown>()
+  const tokens = new Map<string, CapabilityToken>()
+  const fetchToken = (key: string, actionId: string, body: unknown): Promise<CapabilityToken | null> =>
+    transport.authorize(actionId, body).then(
+      (token) => {
+        tokens.set(key, token)
+        return token
+      },
+      () => {
+        tokens.delete(key)
+        return null
+      },
+    )
+  const localPreflight = async (cell: LocalCell, actionId: string, body: unknown, idempotencyKey: string): Promise<LocalPreflight> => {
+    const msg = { ...mint<Omit<LocalActionMsg, "idempotencyKey">>(body), idempotencyKey }
+    const key = canonical({ actionId, ids: msg.ids })
+    const held = tokens.get(key)
+    const cached = held !== undefined && held.claims.expiresMs - now() > TOKEN_MARGIN_MS ? held : undefined
+    if (cached === undefined) tokens.delete(key)
+    const first = cell.preflight(msg, cached ?? (await fetchToken(key, actionId, body)), now())
+    const stale = cached !== undefined && first.refusal !== null && first.refusal.code.startsWith("authz.token_")
+    return stale ? cell.preflight(msg, await fetchToken(key, actionId, body), now()) : first
+  }
   const objects = new Map<string, unknown>()
   const listeners = new Set<() => void>()
   const notify = (): void => {
@@ -225,11 +291,21 @@ export function createNornClient(transport: NornTransport): NornClient {
     actions.has(action.actionId)
       ? mint<ActionHookState<In, Out, Id>>(actions.get(action.actionId))
       : blocked(unchecked("norn.preflight.pending", `${action.actionId} has not been checked yet`))
+  const settle = <Id extends string, In, Out>(actionId: Id, state: ActionHookState<In, Out, Id>, settlement: Settlement<Out>): void => {
+    actions.set(actionId, { ...state, settlement })
+    notify()
+  }
   const check = async <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, call: In): Promise<ActionHookState<In, Out, Id>> => {
     const body = action.encode(call)
-    const verdict = body.ok
-      ? await transport.preflight(action.actionId, body.value)
-      : { ok: false as const, refusal: unchecked("norn.input.invalid", `${body.pointer} must be ${body.expected}`) }
+    const idempotencyKey = nextTurn()
+    const checked = body.ok ? JSON.stringify(body.value) : null
+    const local = body.ok && options.local ? await localPreflight(options.local, action.actionId, body.value, idempotencyKey) : null
+    const verdict = !body.ok
+      ? { ok: false as const, refusal: unchecked("norn.input.invalid", `${body.pointer} must be ${body.expected}`) }
+      : local
+        ? local.canRun ? { ok: true as const } : { ok: false as const, refusal: local.refusal ?? unchecked("norn.preflight.refused", `${action.actionId} was refused`) }
+        : await transport.preflight(action.actionId, body.value)
+    const preview = mint<ActionHookState<In, Out, Id>["optimisticPreview"]>(local?.optimisticPreview ?? null)
     const state: ActionHookState<In, Out, Id> = verdict.ok
       ? {
           canRun: true,
@@ -238,13 +314,32 @@ export function createNornClient(transport: NornTransport): NornClient {
           submit: async (input) => {
             const encoded = action.encode(input)
             if (!encoded.ok) return { ok: false, refusal: unchecked("norn.input.invalid", `${encoded.pointer} must be ${encoded.expected}`) }
-            return mint<SubmitResult<Out>>(await transport.submit(action.actionId, encoded.value))
+            const sent = JSON.stringify(encoded.value) === checked ? idempotencyKey : nextTurn()
+            settle(action.actionId, state, { status: "pending", idempotencyKey: sent })
+            const result = await transport.submit(action.actionId, { ...mint<object>(encoded.value), idempotencyKey: sent }).then(
+              (answer) => mint<SubmitResult<Out>>(answer),
+              () => null,
+            )
+            if (result === null) {
+              settle(action.actionId, state, { status: "unknown", idempotencyKey: sent, message: UNKNOWN })
+              return { ok: false, refusal: { ...unchecked("norn.submit.unknown", UNKNOWN), category: "internal" } }
+            }
+            if (!result.ok && result.refusal.category === "permission") tokens.clear()
+            settle(
+              action.actionId,
+              state,
+              result.ok
+                ? { status: "committed", receiptHash: result.receiptHash, output: result.output, previewMatched: preview && sent === idempotencyKey ? canonical(preview.output) === canonical(result.output) : null }
+                : { status: "refused", refusal: result.refusal },
+            )
+            return result
           },
-          maskedFields: [],
-          revealPrompt: null,
-          optimisticPreview: null,
+          maskedFields: local?.maskedFields ?? [],
+          revealPrompt: local?.revealPrompt ?? null,
+          optimisticPreview: preview,
+          settlement: null,
         }
-      : blocked(verdict.refusal)
+      : blocked(verdict.refusal, local)
     actions.set(action.actionId, state)
     notify()
     return state
@@ -283,3 +378,6 @@ export function createNornClient(transport: NornTransport): NornClient {
 }
 
 export type { CalendarDate, Decimal, ObjectId }
+export { wasmLocalCell } from "./local-cell.ts"
+export type { CapabilityToken, CellWasm, Explanation, LocalActionMsg, LocalCell, LocalPreflight } from "./local-cell.ts"
+export type { Settlement } from "../v2/hooks.ts"

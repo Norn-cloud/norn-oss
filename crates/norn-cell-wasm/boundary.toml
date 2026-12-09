@@ -1,0 +1,12 @@
+name = "norn-cell-wasm"
+ring = "One"
+allowed_norn = [
+  "norn-authz",
+  "norn-checker",
+  "norn-core",
+  "norn-expr",
+  "norn-ir",
+  "norn-kernel",
+]
+dev_only_norn = ["norn-cell"]
+third_party = []

@@ -12,27 +12,18 @@ use norn_api::host::DevHost;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::analytics::{self, DemoQuestions, QUESTION};
 use norn_cell_do::mcp::MCP_PATH;
-use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals};
+use norn_cell_do::principal::FixturePrincipals;
 use norn_cell_do::server::{self, Response};
 use serde_json::{Value, json};
 
 const SCOPE: &str = "orgId=org_demo&environmentId=analytics";
 const VIEWER: Option<&str> = Some("Bearer fixture:admin@demo");
 const GUEST: Option<&str> = Some("Bearer fixture:guest@demo");
-const SECRET: [u8; 32] = [5; 32];
 
 type Cell = (DevHost<NativeEngine>, DemoQuestions, FixturePrincipals);
 
 fn cell() -> Cell {
-    let engine = NativeEngine::open_in_memory().unwrap();
-    let scope = analytics::analytics_scope();
-    let opened = analytics::provision(engine, &scope).unwrap();
-    let (host, principals) =
-        crate::hosted::fixture_host(opened.store, scope.clone(), DEMO_FIXTURES).unwrap();
-    let runtime = DemoQuestions::new(opened.plan, scope)
-        .with_handle_key(&SECRET)
-        .with_metrics(opened.definitions, opened.catalog);
-    (host, runtime, principals)
+    crate::hosted::analytics_host(NativeEngine::open_in_memory().unwrap()).unwrap()
 }
 
 fn send(

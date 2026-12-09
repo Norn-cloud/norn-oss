@@ -1,0 +1,792 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_core::{Abs, EvalExit, ValidatedInputs, Value, eval};
+use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
+use norn_ir::v2::core::{BinOp, Literal, Op, ReadPath};
+use norn_ir::v2::ty::CoreType;
+use norn_ir::{MarkingId, ObjectTypeName, RefusalReason, RuntimeObject, RuntimeValue};
+use norn_kernel::action_commit::v2_claims::{
+    ClaimRead, ClaimSnapshotState, bind_claims, claim_delta_digest,
+};
+use norn_kernel::action_commit::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, check_v2_commit};
+use norn_kernel::action_commit::v2_exec::claim_key;
+use norn_kernel::{
+    ACTION_CALL_TYPE, ActionCallRecord, ActionDerivedValue, CellHost, ClaimBinding, FactKey,
+    FactMutation, FactState, FactVersion, FactWrite, Refusable, Refusal, RefusalCategory,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::authz::{Authorize, token_refusal};
+use crate::defs::{Action, Definitions, Rule};
+use crate::values::{to_core, to_runtime};
+
+pub const REFUSAL_FORMAT: &str = "norn/refusal@2";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Principal {
+    pub subject: String,
+    pub kind: String,
+    #[serde(default)]
+    pub roles: Vec<String>,
+    #[serde(default)]
+    pub clearance: Vec<MarkingId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActionMsg {
+    pub action_id: String,
+    pub ids: BTreeMap<String, String>,
+    #[serde(default)]
+    pub input: RuntimeObject,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RefusalV2 {
+    pub format: String,
+    pub retryable: bool,
+    pub reason: Option<RefusalReason>,
+    pub code: String,
+    pub category: RefusalCategory,
+    pub message: String,
+    pub explanation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MaskedField {
+    pub pointer: String,
+    pub marking: MarkingId,
+    pub revealable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RevealPrompt {
+    pub pointer: String,
+    pub marking: MarkingId,
+    pub purposes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Change {
+    pub object_type: ObjectTypeName,
+    pub object_id: String,
+    pub property: String,
+    pub before: RuntimeValue,
+    pub after: RuntimeValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Preview {
+    pub status: String,
+    pub output: BTreeMap<String, RuntimeObject>,
+    pub changes: Vec<Change>,
+    pub checker_receipt: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Preflight {
+    pub can_run: bool,
+    pub refusal: Option<RefusalV2>,
+    pub masked_fields: Vec<MaskedField>,
+    pub reveal_prompt: Option<RevealPrompt>,
+    pub optimistic_preview: Option<Preview>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Commit {
+    pub admitted: V2Admitted,
+    pub writes: Vec<FactWrite>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decided {
+    pub preflight: Preflight,
+    pub commit: Option<Commit>,
+    pub replayed: Option<Box<ActionCallRecord>>,
+}
+
+struct Stopped {
+    refusal: Box<RefusalV2>,
+    replayed: Option<Box<ActionCallRecord>>,
+}
+
+impl From<Box<RefusalV2>> for Stopped {
+    fn from(refusal: Box<RefusalV2>) -> Self {
+        Self {
+            refusal,
+            replayed: None,
+        }
+    }
+}
+
+impl From<RefusalV2> for Stopped {
+    fn from(refusal: RefusalV2) -> Self {
+        Box::new(refusal).into()
+    }
+}
+
+pub struct Ctx<'a, H: ?Sized> {
+    pub defs: &'a Definitions,
+    pub host: &'a H,
+    pub principal: &'a Principal,
+    pub consumed: &'a BTreeSet<ClaimRef>,
+    pub now_ms: u64,
+    pub authz: &'a dyn Authorize,
+}
+
+struct Bound {
+    name: String,
+    mode: BindingMode,
+    key: FactKey,
+    state: FactState,
+}
+
+type Evaluated = Result<Value, Box<RefusalV2>>;
+
+#[must_use]
+pub fn decide<H: CellHost + ?Sized>(ctx: &Ctx<'_, H>, msg: &ActionMsg) -> Decided {
+    let Some(action) = ctx.defs.actions.get(&msg.action_id) else {
+        let refusal = refuse(Refusal::new(
+            "action.unknown",
+            RefusalCategory::Invalid,
+            format!("{} is not a declared action", msg.action_id),
+        ));
+        return refused(refusal, Vec::new(), None);
+    };
+    let (masked, reveal) = masking(ctx.defs, action, ctx.principal);
+    match run(ctx, action, msg, &masked) {
+        Ok((preview, commit)) => Decided {
+            preflight: Preflight {
+                can_run: true,
+                refusal: None,
+                optimistic_preview: Some(preview),
+                masked_fields: masked,
+                reveal_prompt: reveal,
+            },
+            commit: Some(commit),
+            replayed: None,
+        },
+        Err(stopped) => Decided {
+            replayed: stopped.replayed,
+            ..refused(*stopped.refusal, masked, reveal)
+        },
+    }
+}
+
+fn refused(
+    refusal: RefusalV2,
+    masked_fields: Vec<MaskedField>,
+    reveal_prompt: Option<RevealPrompt>,
+) -> Decided {
+    Decided {
+        preflight: Preflight {
+            can_run: false,
+            refusal: Some(refusal),
+            masked_fields,
+            reveal_prompt,
+            optimistic_preview: None,
+        },
+        commit: None,
+        replayed: None,
+    }
+}
+
+fn run<H: CellHost + ?Sized>(
+    ctx: &Ctx<'_, H>,
+    action: &Action,
+    msg: &ActionMsg,
+    masked: &[MaskedField],
+) -> Result<(Preview, Commit), Stopped> {
+    let inputs = inputs(action, msg)?;
+    let bound = bind(ctx.host, action, msg)?;
+    let rows: BTreeMap<&str, &Bound> = bound.iter().map(|b| (b.name.as_str(), b)).collect();
+    let write_values: Vec<Evaluated> = action
+        .writes
+        .iter()
+        .map(|(_, rule)| evaluate(rule, &inputs, &rows))
+        .collect();
+    let (delta, claim_reads) = claims(&bound, ctx.consumed)?;
+    let trigger = action
+        .trigger()
+        .and_then(|name| rows.get(name))
+        .ok_or_else(|| invalid("action.binding", "the action binds no object"))?;
+    let record = record(ctx, action, msg, trigger, &delta, &write_values)?;
+    let authorize = |call: &ActionCallRecord| {
+        ctx.authz
+            .authorize(ctx.defs, &action.def.access, ctx.principal, call)
+    };
+    authorize(&record).map_err(unauthorized)?;
+    let record_key = FactKey::new(
+        ACTION_CALL_TYPE,
+        format!("{}/{}", msg.action_id, msg.idempotency_key),
+    );
+    let recorded_state = ctx.host.load(&record_key).map_err(|_error| internal())?;
+    let recorded = recorded_state
+        .values
+        .as_ref()
+        .and_then(ActionCallRecord::from_values);
+    let read_rows = read_rows(action, &rows);
+    let clearance = ctx
+        .defs
+        .catalog
+        .label(&ctx.principal.clearance)
+        .map_err(|_error| internal())?;
+    let links = BTreeMap::new();
+    let plan = V2CommitPlan {
+        host: ctx.host,
+        recorded: recorded.as_ref(),
+        record: &record,
+        authorize: &authorize,
+        summary: &action.summary,
+        catalog: &ctx.defs.catalog,
+        clearance: &clearance,
+        sinks: &action.sinks,
+        rows: &read_rows,
+        links: &links,
+        delta: &delta,
+        claim_reads: &claim_reads,
+        laws: &[],
+        now_ms: ctx.now_ms,
+    };
+    let admitted = check_v2_commit(&plan).map_err(|stop| {
+        let refusal = Box::new(refuse(stop.refusal()));
+        match stop {
+            V2Stop::Unauthorized(code) => unauthorized(code).into(),
+            V2Stop::Replayed(recorded) => Stopped {
+                refusal,
+                replayed: Some(recorded),
+            },
+            _ => Stopped::from(refusal),
+        }
+    })?;
+    guards(ctx.defs, action, &inputs, &rows, &trigger.key)?;
+    let (preview, after) = project(ctx.defs, action, &rows, write_values)?;
+    let preview = mask_preview(action, preview, masked);
+    let mut stored = record;
+    stored.derived_values = preview
+        .output
+        .iter()
+        .flat_map(|(binding, row)| {
+            row.iter().map(move |(property, value)| ActionDerivedValue {
+                field: format!("/{binding}/{property}"),
+                value: value.clone(),
+            })
+        })
+        .collect();
+    let values = stored.to_values();
+    let mut markers = Vec::with_capacity(delta.consume.len());
+    for claim in &delta.consume {
+        let key = claim_key(claim);
+        let expected = ctx.host.load(&key).map_err(|_error| internal())?.version;
+        markers.push(Some(FactWrite {
+            key,
+            expected,
+            mutation: FactMutation::Put {
+                values: values.clone(),
+            },
+        }));
+    }
+    let record_write = FactWrite {
+        key: record_key,
+        expected: recorded_state.version,
+        mutation: FactMutation::Put { values },
+    };
+    let writes = std::iter::once(Some(record_write))
+        .chain(markers)
+        .chain(after.into_iter().map(|(name, values)| {
+            rows.get(name).map(|row| FactWrite {
+                key: row.key.clone(),
+                expected: row.state.version,
+                mutation: FactMutation::Put { values },
+            })
+        }))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(internal)?;
+    Ok((preview, Commit { admitted, writes }))
+}
+
+fn project<'r>(
+    defs: &Definitions,
+    action: &Action,
+    rows: &BTreeMap<&str, &'r Bound>,
+    write_values: Vec<Evaluated>,
+) -> Result<(Preview, BTreeMap<&'r str, RuntimeObject>), Box<RefusalV2>> {
+    let mut preview = Preview {
+        status: "pending".to_owned(),
+        output: BTreeMap::new(),
+        changes: Vec::new(),
+        checker_receipt: defs.checker_receipt.clone(),
+    };
+    let mut after: BTreeMap<&'r str, RuntimeObject> = BTreeMap::new();
+    for ((index, _), value) in action.writes.iter().zip(write_values) {
+        let write = action.def.writes.get(*index).ok_or_else(internal)?;
+        let value = to_runtime(&value?).ok_or_else(internal)?;
+        let row = rows.get(write.binding.as_str()).ok_or_else(internal)?;
+        let property = write.property.as_str().to_owned();
+        let before = row
+            .state
+            .values
+            .as_ref()
+            .and_then(|values| values.get(&property))
+            .cloned()
+            .unwrap_or(RuntimeValue::Null);
+        preview
+            .output
+            .entry(write.binding.clone())
+            .or_default()
+            .insert(property.clone(), value.clone());
+        preview.changes.push(Change {
+            object_type: row.key.object_type.clone(),
+            object_id: row.key.key.clone(),
+            property: property.clone(),
+            before,
+            after: value.clone(),
+        });
+        after
+            .entry(row.name.as_str())
+            .or_insert_with(|| row.state.values.clone().unwrap_or_default())
+            .insert(property, value);
+    }
+    Ok((preview, after))
+}
+
+fn guards(
+    defs: &Definitions,
+    action: &Action,
+    inputs: &BTreeMap<String, Value>,
+    rows: &BTreeMap<&str, &Bound>,
+    subject: &FactKey,
+) -> Result<(), Box<RefusalV2>> {
+    for guard in &action.guards {
+        if evaluate(&guard.rule, inputs, rows)? == Value::Bool(true) {
+            let mut values = BTreeMap::new();
+            for (name, rule) in &guard.payload {
+                let value = evaluate(rule, inputs, rows)?;
+                values.insert(name.clone(), to_runtime(&value).ok_or_else(internal)?);
+            }
+            return Err(Box::new(domain_refusal(
+                defs,
+                guard.refusal.as_str(),
+                &guard.rule,
+                subject,
+                values,
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn inputs(action: &Action, msg: &ActionMsg) -> Result<BTreeMap<String, Value>, Box<RefusalV2>> {
+    let mut out = BTreeMap::new();
+    for (name, ty) in &action.def.input_schema {
+        let raw = msg.input.get(name).unwrap_or(&RuntimeValue::Null);
+        let value = to_core(ty, raw)
+            .filter(|value| Abs::of(ty).is_ok_and(|abs| Abs::contains(&abs, value)));
+        let value = value.ok_or_else(|| {
+            Box::new(invalid(
+                "input.invalid",
+                &format!("/input/{name} does not fit its declared type"),
+            ))
+        })?;
+        out.insert(name.clone(), value);
+    }
+    if let Some(extra) = msg
+        .input
+        .keys()
+        .find(|name| !action.def.input_schema.contains_key(*name))
+    {
+        return Err(Box::new(invalid(
+            "input.invalid",
+            &format!("/input/{extra} is not an input of {}", msg.action_id),
+        )));
+    }
+    Ok(out)
+}
+
+fn bind<H: CellHost + ?Sized>(
+    host: &H,
+    action: &Action,
+    msg: &ActionMsg,
+) -> Result<Vec<Bound>, Box<RefusalV2>> {
+    let mut out = Vec::new();
+    for binding in &action.def.contract.bindings {
+        let id = msg.ids.get(&binding.name).ok_or_else(|| {
+            Box::new(invalid(
+                "input.invalid",
+                &format!("/ids/{} is missing", binding.name),
+            ))
+        })?;
+        let key = FactKey {
+            object_type: binding.object_type.clone(),
+            key: id.clone(),
+        };
+        let state = host.load(&key).map_err(|_error| Box::new(internal()))?;
+        out.push(Bound {
+            name: binding.name.clone(),
+            mode: binding.mode,
+            key,
+            state,
+        });
+    }
+    Ok(out)
+}
+
+type Claims = (ClaimDelta, Vec<ClaimRead>);
+
+fn claims(bound: &[Bound], consumed: &BTreeSet<ClaimRef>) -> Result<Claims, Box<RefusalV2>> {
+    let refs: Vec<(BindingMode, ClaimRef)> = bound
+        .iter()
+        .map(|row| {
+            let claim = ClaimRef {
+                object_type: row.key.object_type.clone(),
+                object_id: row.key.key.clone(),
+            };
+            (row.mode, claim)
+        })
+        .collect();
+    let delta = bind_claims(refs.iter().map(|(mode, claim)| (*mode, claim)))
+        .map_err(|refused| Box::new(refuse(V2Stop::<()>::Claims(refused).refusal())))?;
+    let reads = bound
+        .iter()
+        .zip(refs)
+        .map(|(row, (_, claim))| {
+            let state = match (row.state.exists(), BTreeSet::contains(consumed, &claim)) {
+                (_, true) => ClaimSnapshotState::Consumed,
+                (true, false) => ClaimSnapshotState::Live,
+                (false, false) => ClaimSnapshotState::Absent,
+            };
+            ClaimRead {
+                claim,
+                state,
+                version: row.state.version.0,
+            }
+        })
+        .collect();
+    Ok((delta, reads))
+}
+
+fn unauthorized(code: String) -> RefusalV2 {
+    token_refusal(&code).unwrap_or_else(|| refuse(V2Stop::<()>::Unauthorized(code).refusal()))
+}
+
+fn record<H: CellHost + ?Sized>(
+    ctx: &Ctx<'_, H>,
+    action: &Action,
+    msg: &ActionMsg,
+    trigger: &Bound,
+    delta: &ClaimDelta,
+    writes: &[Evaluated],
+) -> Result<ActionCallRecord, Box<RefusalV2>> {
+    let status = |values: Option<&RuntimeObject>| {
+        if let Some(RuntimeValue::String(text)) = values.and_then(|values| values.get("status")) {
+            text.clone()
+        } else {
+            String::new()
+        }
+    };
+    let from = status(trigger.state.values.as_ref());
+    let to = action
+        .def
+        .writes
+        .iter()
+        .zip(writes)
+        .find(|(write, _)| write.binding == trigger.name && write.property.as_str() == "status")
+        .and_then(|(_, value)| {
+            if let Ok(Value::Text(text)) = value {
+                Some(text.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| from.clone());
+    let call = serde_json::json!({
+        "actionId": msg.action_id,
+        "object": {"objectType": trigger.key.object_type.as_str(), "key": trigger.key.key},
+        "input": msg.input,
+        "actor": ctx.principal.subject,
+        "turn": msg.idempotency_key,
+        "transition": msg.action_id,
+        "from": from,
+        "to": to,
+    });
+    let mut record: ActionCallRecord =
+        serde_json::from_value(call).map_err(|_error| Box::new(internal()))?;
+    record.claim_binding =
+        ClaimBinding::Delta(claim_delta_digest(delta).map_err(|_error| Box::new(internal()))?);
+    Ok(record)
+}
+
+fn read_rows(
+    action: &Action,
+    rows: &BTreeMap<&str, &Bound>,
+) -> BTreeMap<ReadPath, (FactKey, FactVersion)> {
+    action
+        .rules()
+        .flat_map(|rule| rule.facts.admitted().read_types().keys())
+        .filter_map(|path| {
+            rows.get(path.alias.as_str())
+                .map(|row| (path.clone(), (row.key.clone(), row.state.version)))
+        })
+        .collect()
+}
+
+fn evaluate(
+    rule: &Rule,
+    inputs: &BTreeMap<String, Value>,
+    rows: &BTreeMap<&str, &Bound>,
+) -> Evaluated {
+    let admitted = rule.facts.admitted();
+    let params = admitted
+        .program()
+        .params
+        .iter()
+        .map(|param| inputs.get(&param.name).cloned())
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| invalid("input.invalid", "an input the rule reads is missing"))?;
+    let mut reads = BTreeMap::new();
+    for (path, ty) in admitted.read_types() {
+        if !path.hops.is_empty() {
+            return Err(Box::new(invalid(
+                "core.read",
+                "link hops are not read by the local cell",
+            )));
+        }
+        let present = if let CoreType::Option { inner } = ty {
+            inner
+        } else {
+            ty
+        };
+        let raw = rows
+            .get(path.alias.as_str())
+            .and_then(|row| row.state.values.as_ref())
+            .and_then(|values| values.get(path.property.as_str()));
+        if let Some(raw) = raw.filter(|raw| **raw != RuntimeValue::Null) {
+            reads.insert(
+                path.clone(),
+                to_core(present, raw).ok_or_else(|| {
+                    invalid("core.read", "a stored value does not fit its declared type")
+                })?,
+            );
+        }
+    }
+    let validated = ValidatedInputs::new(admitted, params, reads)
+        .map_err(|e| invalid("core.contract", &format!("{e:?}")))?;
+    let report =
+        eval(admitted, &validated).map_err(|e| invalid("core.contract", &format!("{e:?}")))?;
+    match report.exit {
+        EvalExit::Value(value) if Abs::of(&rule.output).is_ok_and(|abs| abs.contains(&value)) => {
+            Ok(value)
+        }
+        EvalExit::Value(_) => Err(Box::new(refuse(Refusal::new(
+            "core.out_of_range",
+            RefusalCategory::Precondition,
+            format!("{} leaves its declared range", rule.id),
+        )))),
+        EvalExit::Trap(site) => Err(Box::new(refuse(Refusal::new(
+            "core.trap",
+            RefusalCategory::Precondition,
+            format!("{} traps: {site:?}", rule.id),
+        )))),
+        EvalExit::OutOfFuel => Err(Box::new(refuse(Refusal::new(
+            "core.fuel",
+            RefusalCategory::Limit,
+            format!("{} ran out of fuel", rule.id),
+        )))),
+    }
+}
+
+fn masking(
+    defs: &Definitions,
+    action: &Action,
+    principal: &Principal,
+) -> (Vec<MaskedField>, Option<RevealPrompt>) {
+    let cleared: BTreeSet<&MarkingId> = principal.clearance.iter().collect();
+    let mut masked = Vec::new();
+    let mut reveal = None;
+    for write in &action.def.writes {
+        let Some(ids) = defs.properties.get(&(
+            write.object_type.clone(),
+            write.property.as_str().to_owned(),
+        )) else {
+            continue;
+        };
+        for marking in ids.iter().filter(|id| !BTreeSet::contains(&cleared, id)) {
+            let prefix = format!("{}/", marking.as_str());
+            let purposes: Vec<String> = defs
+                .declassify
+                .keys()
+                .filter_map(|rule| rule.strip_prefix(prefix.as_str()).map(str::to_owned))
+                .collect();
+            let pointer = format!("/{}/{}", write.binding, write.property.as_str());
+            if reveal.is_none() && !purposes.is_empty() {
+                reveal = Some(RevealPrompt {
+                    pointer: pointer.clone(),
+                    marking: marking.clone(),
+                    purposes: purposes.clone(),
+                });
+            }
+            masked.push(MaskedField {
+                pointer,
+                marking: marking.clone(),
+                revealable: !purposes.is_empty(),
+            });
+        }
+    }
+    (masked, reveal)
+}
+
+fn mask_preview(action: &Action, mut preview: Preview, masked: &[MaskedField]) -> Preview {
+    for field in masked {
+        let mut parts = field.pointer.trim_start_matches('/').splitn(2, '/');
+        let (Some(binding), Some(property)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if let Some(value) = preview
+            .output
+            .get_mut(binding)
+            .and_then(|row| row.get_mut(property))
+        {
+            *value = RuntimeValue::Null;
+        }
+        let object_type = action.binding_type(binding);
+        for change in preview.changes.iter_mut().filter(|change| {
+            change.property == property && Some(&change.object_type) == object_type
+        }) {
+            change.before = RuntimeValue::Null;
+            change.after = RuntimeValue::Null;
+        }
+    }
+    preview
+}
+
+fn domain_refusal(
+    defs: &Definitions,
+    code: &str,
+    rule: &Rule,
+    subject: &FactKey,
+    values: BTreeMap<String, RuntimeValue>,
+) -> RefusalV2 {
+    let category = defs
+        .refusals
+        .get(code)
+        .map_or(RefusalCategory::Precondition, |def| def.category);
+    let reason = RefusalReason {
+        law: rule.id.clone(),
+        subject: format!("{}/{}", subject.object_type.as_str(), subject.key),
+        values,
+        pin: None,
+    };
+    RefusalV2 {
+        format: REFUSAL_FORMAT.to_owned(),
+        retryable: false,
+        explanation: guard_fix(rule),
+        reason: Some(reason),
+        code: code.to_owned(),
+        category,
+        message: format!("{code} refused the action"),
+    }
+}
+
+fn guard_fix(rule: &Rule) -> String {
+    let program = rule.facts.admitted().program();
+    let lets: BTreeMap<_, _> = program
+        .body
+        .lets
+        .iter()
+        .map(|binding| (binding.id, &binding.op))
+        .collect();
+    let fallback = || {
+        format!(
+            "Change the inputs or state so that {} no longer holds.",
+            rule.id
+        )
+    };
+    let Some(Op::Bin { fun, lhs, rhs }) = lets.get(&program.body.result) else {
+        return fallback();
+    };
+    let (Some(lhs), Some(rhs)) = (lets.get(lhs), lets.get(rhs)) else {
+        return fallback();
+    };
+    let (path, literal, flipped) = match (lhs, rhs) {
+        (Op::Read { path }, Op::Const { value }) => (path, value, false),
+        (Op::Const { value }, Op::Read { path }) => (path, value, true),
+        _ => return fallback(),
+    };
+    let needed = match (fun, flipped) {
+        (BinOp::Ne, _) => "be",
+        (BinOp::Eq, _) => "not be",
+        (BinOp::Lt, false) | (BinOp::Gt, true) => "be at least",
+        (BinOp::Le, false) | (BinOp::Ge, true) => "be above",
+        (BinOp::Gt, false) | (BinOp::Lt, true) => "be at most",
+        (BinOp::Ge, false) | (BinOp::Le, true) => "be below",
+        _ => return fallback(),
+    };
+    format!(
+        "{}.{} must {needed} {}.",
+        path.alias,
+        path.property.as_str(),
+        literal_text(literal)
+    )
+}
+
+fn literal_text(literal: &Literal) -> String {
+    match literal {
+        Literal::Bool(flag) => flag.to_string(),
+        Literal::Int(number) => number.to_string(),
+        Literal::Text(text) | Literal::Enum(text) | Literal::Date(text) => text.clone(),
+        Literal::Decimal(number) => serde_json::to_string(number).unwrap_or_default(),
+        Literal::None => "absent".to_owned(),
+    }
+}
+
+pub(crate) fn refuse(refusal: Refusal) -> RefusalV2 {
+    let explanation = fix_for(&refusal);
+    RefusalV2 {
+        format: REFUSAL_FORMAT.to_owned(),
+        retryable: refusal.retryable,
+        reason: refusal.reason,
+        code: refusal.code,
+        category: refusal.category,
+        message: refusal.message,
+        explanation,
+    }
+}
+
+fn fix_for(refusal: &Refusal) -> String {
+    let text = match refusal.category {
+        RefusalCategory::Permission if refusal.code.starts_with("ifc.") => {
+            "The result depends on data above your clearance: ask someone cleared for it, or reveal it for a declared purpose."
+        }
+        RefusalCategory::Permission => "Ask an administrator for a role that may run this action.",
+        RefusalCategory::Conflict => {
+            "The objects changed since this view was loaded: reload and decide again."
+        }
+        RefusalCategory::Precondition => {
+            "The current state does not allow this action: change the state or the inputs."
+        }
+        RefusalCategory::Invalid => {
+            "Correct the request so it matches the action's declared inputs."
+        }
+        RefusalCategory::Limit => "Reduce the request so it stays within the declared limits.",
+        RefusalCategory::Visibility | RefusalCategory::Internal => {
+            "Nothing was committed; try again later."
+        }
+    };
+    text.to_owned()
+}
+
+fn invalid(code: &str, message: &str) -> RefusalV2 {
+    refuse(Refusal::new(code, RefusalCategory::Invalid, message))
+}
+
+fn internal() -> RefusalV2 {
+    refuse(Refusal::new("host.error", RefusalCategory::Internal, ""))
+}

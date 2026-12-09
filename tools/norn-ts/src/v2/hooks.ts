@@ -79,6 +79,12 @@ export type SubmitResult<Out> =
   | { readonly ok: true; readonly output: Out; readonly receiptHash: string }
   | { readonly ok: false; readonly refusal: Refusal }
 
+export type Settlement<Out> =
+  | { readonly status: "pending"; readonly idempotencyKey: string }
+  | { readonly status: "committed"; readonly receiptHash: string; readonly output: Out; readonly previewMatched: boolean | null }
+  | { readonly status: "refused"; readonly refusal: Refusal }
+  | { readonly status: "unknown"; readonly idempotencyKey: string; readonly message: string }
+
 /** Witness that the preflight admitted action `Id`; only a runnable hook state carries one. */
 export type RunProof<Id extends string> = Proof<`run:${Id}`>
 
@@ -92,6 +98,7 @@ interface HookFields<Out> {
   readonly maskedFields: ReadonlyArray<MaskedField>
   readonly revealPrompt: RevealPrompt | null
   readonly optimisticPreview: OptimisticPreview<Out> | null
+  readonly settlement: Settlement<Out> | null
 }
 
 /**

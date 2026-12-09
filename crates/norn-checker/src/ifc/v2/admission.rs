@@ -18,9 +18,10 @@ use std::fmt;
 
 use norn_core::{AdmittedCore, CheckError, CoreEnv, Totality, admit_core};
 use norn_expr::lower_core::{Unsupported, lower_core_source};
-use norn_ir::v2::core::{CoreProgram, ReadPath, RulePayloadV3};
+use norn_ir::v2::core::{CoreProgram, ReadPath, RulePayloadV3, TotalityReport, TrapSite};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::label::{ImplicitRead, LabelSet};
+use norn_ir::v2::ty::CoreType;
 
 use super::lattice::LabelCatalog;
 use super::summary::{DeclassifyGuard, SummaryInput, SummaryReport, WriteTarget, summarize};
@@ -68,6 +69,7 @@ pub struct ActionFlows<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramFacts {
     admitted: AdmittedCore,
+    totality: TotalityReport,
 }
 
 impl ProgramFacts {
@@ -78,7 +80,10 @@ impl ProgramFacts {
     /// [`AdmissionRefusal::Core`] when admission refuses it.
     pub fn admit(program: CoreProgram, env: &CoreEnv) -> Result<Self, AdmissionRefusal> {
         admit_core(program, env)
-            .map(|admitted| Self { admitted })
+            .map(|admitted| Self {
+                totality: admitted.report().clone(),
+                admitted,
+            })
             .map_err(AdmissionRefusal::Core)
     }
 
@@ -99,7 +104,28 @@ impl ProgramFacts {
             }
             (None, None) => return Err(AdmissionRefusal::NoProgram),
         };
-        Self::admit(program, env)
+        Self::admit_output(program, &payload.output, env)
+    }
+
+    /// Admit `program` as a rule whose result narrows to `output`: a result
+    /// range that does not fit `output` is an out-of-range trap at the result.
+    ///
+    /// # Errors
+    ///
+    /// [`AdmissionRefusal::Core`] when admission refuses it.
+    pub fn admit_output(
+        program: CoreProgram,
+        output: &CoreType,
+        env: &CoreEnv,
+    ) -> Result<Self, AdmissionRefusal> {
+        let mut facts = Self::admit(program, env)?;
+        let at = facts.admitted.program().body.result;
+        let narrowed = facts.admitted.range().narrowing(output);
+        facts
+            .totality
+            .traps
+            .extend(narrowed.into_iter().map(|kind| TrapSite { at, kind }));
+        Ok(facts)
     }
 
     /// The admitted program and its analysis.
@@ -123,7 +149,7 @@ impl ProgramFacts {
     pub fn summarize(&self, catalog: &LabelCatalog, flows: &ActionFlows<'_>) -> SummaryReport {
         let input = SummaryInput {
             program: self.admitted.program(),
-            totality: self.admitted.report(),
+            totality: &self.totality,
             matches: self.admitted.match_reports(),
             preconditions: flows.preconditions,
             identity: flows.identity,

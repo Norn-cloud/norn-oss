@@ -7,6 +7,7 @@ members = [
   "crates/norn-canonical",
   "crates/norn-cell",
   "crates/norn-cell-do",
+  "crates/norn-cell-wasm",
   "crates/norn-cert",
   "crates/norn-checker",
   "crates/norn-checker-wasm",
@@ -41,6 +42,7 @@ default-members = [
   "crates/norn-canonical",
   "crates/norn-cell",
   "crates/norn-cell-do",
+  "crates/norn-cell-wasm",
   "crates/norn-cert",
   "crates/norn-checker",
   "crates/norn-checker-wasm",
@@ -264,3 +266,7 @@ inherits = "release"
 opt-level = "s"
 lto = true
 codegen-units = 1
+
+[profile.wasm-cell]
+inherits = "wasm-release"
+opt-level = "z"

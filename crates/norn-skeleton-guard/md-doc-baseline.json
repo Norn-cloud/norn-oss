@@ -9,6 +9,7 @@
     "crates/norn-canonical/README.md": 4096,
     "crates/norn-cell-do/README.md": 4096,
     "crates/norn-cell-rivet/README.md": 4096,
+    "crates/norn-cell-wasm/README.md": 2048,
     "crates/norn-cell/README.md": 4096,
     "crates/norn-cert/README.md": 2048,
     "crates/norn-checker-wasm/README.md": 4096,
