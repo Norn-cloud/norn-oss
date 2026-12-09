@@ -78,8 +78,13 @@ pub(crate) fn joined(
     parts: Vec<IfcSummary>,
     implicit_reads: Vec<norn_ir::v2::label::ImplicitRead>,
 ) -> IfcSummary {
-    let (mut commit, mut write_set, mut writes, mut implicit, mut declassify) =
-        (Vec::new(), Vec::new(), Vec::new(), implicit_reads, Vec::new());
+    let (mut commit, mut write_set, mut writes, mut implicit, mut declassify) = (
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        implicit_reads,
+        Vec::new(),
+    );
     for part in parts {
         commit.push(part.commit_pc);
         write_set.push(part.write_set_pc);

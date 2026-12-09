@@ -49,13 +49,7 @@ fn supported_column_ty(ty: &CoreType) -> bool {
 impl World {
     /// Admit every program of the view at `views/<index>` and check that
     /// nothing it reads carries a marking its access policy does not reveal.
-    pub(super) fn view(
-        &self,
-        site: &mut Site<'_>,
-        index: usize,
-        raw: &Value,
-        owner: Option<&str>,
-    ) {
+    pub(super) fn view(&self, site: &mut Site<'_>, index: usize, raw: &Value, owner: Option<&str>) {
         let pointer = format!("{SLOT}/views/{index}");
         let view: ViewIrV2 = match serde_json::from_value(raw.clone()) {
             Ok(view) => view,
@@ -274,7 +268,7 @@ impl World {
     fn revealed(&self, grants: &Grants) -> LabelSet {
         let ids: Vec<MarkingId> = self
             .catalog
-            .ids(&self.every)
+            .declared_ids()
             .filter(|id| granted(grants, id.as_str()))
             .cloned()
             .collect();

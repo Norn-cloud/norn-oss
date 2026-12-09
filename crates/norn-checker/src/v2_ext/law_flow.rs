@@ -107,7 +107,6 @@ fn linear(
         Op::Param { param } if allow_params => Some(Linear::atom(Atom::Param(
             core.params.get(*param)?.name.clone(),
         ))),
-        Op::Param { .. } => None,
         Op::Read { path } => read(path),
         Op::Declassify { value, .. } => linear(core, *value, allow_params, read),
         Op::Un {
@@ -124,6 +123,7 @@ fn linear(
                 .plus(&linear(core, *rhs, allow_params, read)?, sign)
         }
         Op::Const { .. }
+        | Op::Param { .. }
         | Op::Exists { .. }
         | Op::Un { .. }
         | Op::Bin { .. }

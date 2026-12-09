@@ -165,6 +165,11 @@ impl LabelCatalog {
             .chain(&label.overflow)
     }
 
+    /// Every declared marking id in the catalog, before hierarchical normalization.
+    pub(crate) fn declared_ids(&self) -> impl Iterator<Item = &MarkingId> {
+        self.entries.keys()
+    }
+
     fn cover_mask(&self, bits: u64) -> u64 {
         set_bits(bits).fold(0, |mask, bit| {
             let closure = usize::try_from(bit)

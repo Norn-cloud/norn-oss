@@ -81,10 +81,12 @@ pub fn query_view<E: SqlEngine>(
     let initial_envelopes: Vec<Value> =
         serde_json::from_str(&initial.canonical_set).map_err(Refusal::host)?;
     let Some((provisional_view, _)) = declared(&initial_envelopes, view_id) else {
-        let can_read_any = declared_object_types(&initial_envelopes).into_iter().any(|ty| {
-            crate::object_routes::collection(host, scope, Some(actor_raw), &ty, access).is_ok()
-        });
-        return Err(if can_read_any {
+        let types = declared_object_types(&initial_envelopes);
+        let can_read_all = !types.is_empty()
+            && types.into_iter().all(|ty| {
+                crate::object_routes::collection(host, scope, Some(actor_raw), &ty, access).is_ok()
+            });
+        return Err(if can_read_all {
             not_found(view_id)
         } else {
             crate::authz::read_denied()
@@ -159,7 +161,7 @@ fn scan_view_rows<E: SqlEngine>(
             held_and_marked(host, reader, &seen)
         })?;
         for (((readable, row), quarantined), markings) in seen.into_iter().zip(held).zip(marked) {
-            if quarantined || !readable {
+            if quarantined || !readable || (!catalog.is_empty() && markings.is_none()) {
                 continue;
             }
             if !queried_row_disclosed(
@@ -232,8 +234,7 @@ fn declared(envelopes: &[Value], view_id: &str) -> Option<(norn_ir::v2::view::Vi
             .get("extensions")?
             .get(EXT)?
             .get("object")?;
-        (obj.get("name").and_then(Value::as_str) == Some(view.from.0.as_str()))
-            .then(|| obj.clone())
+        (obj.get("name").and_then(Value::as_str) == Some(view.from.0.as_str())).then(|| obj.clone())
     })?;
     Some((view, object))
 }
@@ -248,9 +249,7 @@ fn not_found(view_id: &str) -> Refusal {
 }
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-fn referenced_properties(
-    view: &norn_ir::v2::view::ViewIrV2,
-) -> std::collections::BTreeSet<String> {
+fn referenced_properties(view: &norn_ir::v2::view::ViewIrV2) -> std::collections::BTreeSet<String> {
     use std::collections::BTreeSet;
     fn collect_block(block: &norn_ir::v2::core::Block, out: &mut BTreeSet<String>) {
         for binding in &block.lets {
@@ -309,14 +308,17 @@ fn execute(
 ) -> Result<Vec<serde_json::Map<String, Value>>, Refusal> {
     use norn_checker::ifc::v2::lattice::LabelCatalog;
     use norn_ir::v2::label::LabelSet;
-    use norn_olap_datafusion::snapshot_bus::ArrowSnapshotBus;
+    use norn_olap_datafusion::snapshot_bus::{ArrowSnapshotBus, label_join};
     use norn_olap_datafusion::v2_view::{ViewError, view_table_labelled};
     use std::collections::BTreeSet;
 
     let catalog = LabelCatalog::new(markings);
-    let every = catalog
-        .label(markings.iter().map(|marking| &marking.id))
-        .unwrap_or_default();
+    let unrevealable = LabelSet {
+        level: u8::MAX,
+        bits: 0,
+        overflow: BTreeSet::new(),
+        local_only: true,
+    };
     let marked = |value: Option<&Value>| -> LabelSet {
         value
             .cloned()
@@ -324,13 +326,13 @@ fn execute(
             .transpose()
             .ok()
             .and_then(|ids| catalog.label(ids.iter().flatten()).ok())
-            .unwrap_or_else(|| every.clone())
+            .unwrap_or_else(|| unrevealable.clone())
     };
     let ids_to_label = |ids: &[String]| -> LabelSet {
         let parsed: Vec<norn_ir::MarkingId> = ids.iter().cloned().map(norn_ir::MarkingId).collect();
         catalog
             .label(&parsed)
-            .unwrap_or_else(|_unknown| every.clone())
+            .unwrap_or_else(|_unknown| unrevealable.clone())
     };
     let static_row = marked(object.get("markings"));
     let mut row_labels = Vec::with_capacity(scanned.len());
@@ -339,7 +341,7 @@ fn execute(
     for (values, dyn_markings) in scanned {
         let mut label = static_row.clone();
         match dyn_markings {
-            None => label = catalog.join(&label, &every),
+            None => label = catalog.join(&label, &unrevealable),
             Some(map) => {
                 for (prop, ids) in map.iter().filter(|(_, ids)| !ids.is_empty()) {
                     let prop_label = ids_to_label(ids);
@@ -371,7 +373,16 @@ fn execute(
             Some((name.clone(), ty, label))
         })
         .collect();
-    let clearance = catalog.label(clearance.iter().copied()).unwrap_or_default();
+    let base_clearance = catalog.label(clearance.iter().copied()).unwrap_or_default();
+    let clearance = markings.iter().fold(base_clearance.clone(), |acc, marking| {
+        if let Ok(single) = catalog.label(std::iter::once(&marking.id))
+            && catalog.flows_to(&single, &base_clearance)
+        {
+            label_join(&acc, &single)
+        } else {
+            acc
+        }
+    });
     let refused = |error: ViewError| view_refusal(&view.view_id, error);
     let table =
         view_table_labelled(&view.from.0, row_labels, &columns, &raw_rows).map_err(refused)?;
