@@ -157,4 +157,6 @@ mod action_cell;
 mod test_disclosure;
 
 #[cfg(feature = "native")]
-pub use norn_cell::{SqliteColumn, SqliteForeignKey, SqliteTable, inspect_sqlite};
+pub use norn_cell::{
+    SqliteColumn, SqliteForeignKey, SqliteSample, SqliteTable, inspect_sqlite, sample_sqlite,
+};

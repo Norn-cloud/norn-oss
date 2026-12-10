@@ -22,7 +22,7 @@ norn-workers = { path = "../norn-workers" }
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 clap = { version = "4.6.7", features = ["derive"] }
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.150"
+serde_json = { version = "1.0.150", features = ["raw_value"] }
 similar = "3.2.1"
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 subtle = "2.6.1"

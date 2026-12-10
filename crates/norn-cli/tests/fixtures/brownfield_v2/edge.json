@@ -1,0 +1,286 @@
+{
+  "typescript": null,
+  "datasets": [
+    {
+      "dataset": "classes",
+      "entity": "Class",
+      "sampledRows": 2,
+      "truncated": false,
+      "rowKey": "id",
+      "candidateKeys": [
+        "id",
+        "name"
+      ],
+      "currencyPairs": [],
+      "columns": [
+        {
+          "name": "id",
+          "property": "id",
+          "kind": "text",
+          "presentRows": 2,
+          "nullRows": 0,
+          "distinctValues": 2,
+          "unique": true
+        },
+        {
+          "name": "name",
+          "property": "name",
+          "kind": "text",
+          "presentRows": 2,
+          "nullRows": 0,
+          "distinctValues": 2,
+          "unique": true
+        }
+      ]
+    },
+    {
+      "dataset": "t",
+      "entity": "T2",
+      "sampledRows": 20,
+      "truncated": false,
+      "rowKey": "id",
+      "candidateKeys": [
+        "id",
+        "return",
+        "nid",
+        "host",
+        "seen",
+        "at"
+      ],
+      "currencyPairs": [],
+      "columns": [
+        {
+          "name": "id",
+          "property": "id",
+          "kind": "text",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 20,
+          "unique": true
+        },
+        {
+          "name": "class_id",
+          "property": "class_id",
+          "kind": "text",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 2,
+          "unique": false
+        },
+        {
+          "name": "default",
+          "property": "default_col",
+          "kind": "text",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 2,
+          "unique": false,
+          "literals": [
+            "x",
+            "y"
+          ]
+        },
+        {
+          "name": "return",
+          "property": "return_col",
+          "kind": "int",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 20,
+          "unique": true
+        },
+        {
+          "name": "gross",
+          "property": "gross",
+          "kind": "decimal",
+          "scale": 2,
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 20,
+          "unique": true
+        },
+        {
+          "name": "discount",
+          "property": "discount",
+          "kind": "decimal",
+          "scale": 2,
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 2,
+          "unique": false
+        },
+        {
+          "name": "net",
+          "property": "net",
+          "kind": "decimal",
+          "scale": 2,
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 19,
+          "unique": false
+        },
+        {
+          "name": "nid",
+          "property": "nid",
+          "kind": "text",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 20,
+          "unique": true
+        },
+        {
+          "name": "card",
+          "property": "card",
+          "kind": "text",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 1,
+          "unique": false
+        },
+        {
+          "name": "acct",
+          "property": "acct",
+          "kind": "text",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 1,
+          "unique": false
+        },
+        {
+          "name": "host",
+          "property": "host",
+          "kind": "text",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 20,
+          "unique": true
+        },
+        {
+          "name": "seen",
+          "property": "seen",
+          "kind": "text",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 20,
+          "unique": true
+        },
+        {
+          "name": "at",
+          "property": "at",
+          "kind": "text",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 20,
+          "unique": true
+        }
+      ]
+    }
+  ],
+  "links": [
+    {
+      "dataset": "t",
+      "column": "class_id",
+      "target": "classes",
+      "targetColumn": "id",
+      "member": "class_ref",
+      "confidence": "high",
+      "cardinality": "many_to_one",
+      "declared": false,
+      "linkCardinality": "one",
+      "matchedRows": 20,
+      "orphanRows": 0,
+      "sampleOrphanValues": []
+    }
+  ],
+  "laws": [
+    {
+      "dataset": "t",
+      "id": "t2_return_col_non_negative",
+      "kind": "non_negative",
+      "expression": "return_col >= 0",
+      "satisfiedRows": 20,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    },
+    {
+      "dataset": "t",
+      "id": "t2_gross_non_negative",
+      "kind": "non_negative",
+      "expression": "gross >= 0",
+      "satisfiedRows": 20,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    },
+    {
+      "dataset": "t",
+      "id": "t2_discount_non_negative",
+      "kind": "non_negative",
+      "expression": "discount >= 0",
+      "satisfiedRows": 20,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    },
+    {
+      "dataset": "t",
+      "id": "t2_net_non_negative",
+      "kind": "non_negative",
+      "expression": "net >= 0",
+      "satisfiedRows": 20,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    },
+    {
+      "dataset": "t",
+      "id": "t2_net_balances",
+      "kind": "additive",
+      "expression": "net == gross - discount",
+      "satisfiedRows": 20,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    }
+  ],
+  "markings": [
+    {
+      "dataset": "t",
+      "column": "nid",
+      "marking": "shop.pii",
+      "category": "pii",
+      "detector": "national_id",
+      "matchedRows": 20,
+      "reason": "20 of 20 sampled values match the national_id pattern"
+    },
+    {
+      "dataset": "t",
+      "column": "card",
+      "marking": "shop.pii",
+      "category": "pii",
+      "detector": "payment_card",
+      "matchedRows": 20,
+      "reason": "20 of 20 sampled values match the payment_card pattern"
+    },
+    {
+      "dataset": "t",
+      "column": "acct",
+      "marking": "shop.pii",
+      "category": "pii",
+      "detector": "iban",
+      "matchedRows": 20,
+      "reason": "20 of 20 sampled values match the iban pattern"
+    }
+  ],
+  "quarantine": [],
+  "warnings": [
+    "Types, keys, links, laws and markings are inferred from at most 4096 sampled rows per dataset. Review every proposal.",
+    "Sensitivity markings come from column names and value patterns. Confirm them with a privacy reviewer."
+  ]
+}

@@ -1,4 +1,4 @@
-use super::introspect::{self, Column, Reference, Table};
+use super::introspect::{self, Column, Reference, SampleTable, Table};
 use crate::authoring::{InvocationBudget, TrustedDir, write_file_atomic};
 use clap::{Args, ValueEnum};
 use std::fs::{self, Metadata};
@@ -7,13 +7,23 @@ use std::path::{Component, Path, PathBuf};
 const MAX_DATABASE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_FILES: usize = 128;
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum Format {
     Auto,
     Csv,
+    Json,
     Sql,
     Sqlite,
     Ossie,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct IntrospectCli {
+    #[command(flatten)]
+    args: IntrospectArgs,
+    /// Draft an evidence-backed `@norn/authoring/v2` module from sampled rows.
+    #[arg(long)]
+    v2: bool,
 }
 
 #[derive(Debug, Args)]
@@ -46,12 +56,13 @@ impl Format {
         match self {
             Self::Auto => match extension(path).as_str() {
                 "csv" | "tsv" => Ok(Self::Csv),
+                "json" | "jsonl" | "ndjson" => Ok(Self::Json),
                 "sql" => Ok(Self::Sql),
                 "sqlite" | "sqlite3" | "db" => Ok(Self::Sqlite),
                 "yaml" | "yml" => Ok(Self::Ossie),
                 _ => Err("cannot infer source format from the extension; use --format".into()),
             },
-            Self::Csv | Self::Sql | Self::Sqlite | Self::Ossie => Ok(self),
+            Self::Csv | Self::Json | Self::Sql | Self::Sqlite | Self::Ossie => Ok(self),
         }
     }
 }
@@ -126,8 +137,23 @@ fn delimited(path: &Path, text: &str) -> Result<Table, String> {
     introspect::read_delimited(stem, text, delimiter)
 }
 
-fn directory(path: &Path, budget: &mut InvocationBudget) -> Result<Vec<Table>, String> {
-    let dir = TrustedDir::open(path)?;
+fn json_table(path: &Path, text: &str) -> Result<Table, String> {
+    let sample = introspect::from_json(stem(path)?, text)?;
+    let rows: Vec<Vec<String>> = sample
+        .rows
+        .into_iter()
+        .map(|row| row.into_iter().map(Option::unwrap_or_default).collect())
+        .collect();
+    introspect::table_from_rows(&sample.name, sample.columns, &rows)
+}
+
+fn stem(path: &Path) -> Result<&str, String> {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or_else(|| "invalid source filename".to_owned())
+}
+
+fn listing(path: &Path, keep: impl Fn(&Path) -> bool) -> Result<Vec<PathBuf>, String> {
     let mut files = Vec::new();
     for (index, entry) in fs::read_dir(path)
         .map_err(|error| error.to_string())?
@@ -137,7 +163,7 @@ fn directory(path: &Path, budget: &mut InvocationBudget) -> Result<Vec<Table>, S
             return Err("source directory exceeds the 4096-entry scan bound".into());
         }
         let name = PathBuf::from(entry.map_err(|error| error.to_string())?.file_name());
-        if matches!(extension(&name).as_str(), "csv" | "tsv") {
+        if keep(&name) {
             if files.len() == MAX_FILES {
                 return Err("source directory exceeds 128 delimited files".into());
             }
@@ -145,10 +171,17 @@ fn directory(path: &Path, budget: &mut InvocationBudget) -> Result<Vec<Table>, S
         }
     }
     files.sort();
-    files
-        .into_iter()
-        .map(|name| delimited(&name, &read_text(&dir, &name, budget)?))
-        .collect()
+    Ok(files)
+}
+
+fn directory(path: &Path, budget: &mut InvocationBudget) -> Result<Vec<Table>, String> {
+    let dir = TrustedDir::open(path)?;
+    listing(path, |name| {
+        matches!(extension(name).as_str(), "csv" | "tsv")
+    })?
+    .into_iter()
+    .map(|name| delimited(&name, &read_text(&dir, &name, budget)?))
+    .collect()
 }
 
 fn sqlite(path: &Path) -> Result<Vec<Table>, String> {
@@ -234,10 +267,59 @@ fn discover(path: &Path, format: Format) -> Result<Vec<Table>, String> {
     let text = read_text(&parent, name, &mut budget)?;
     match format {
         Format::Csv => delimited(path, &text).map(|table| vec![table]),
+        Format::Json => json_table(path, &text).map(|table| vec![table]),
         Format::Sql => introspect::read_sql(&text),
         Format::Ossie => introspect::read_ossie(&text),
         Format::Auto | Format::Sqlite => Err("expected a text source format".into()),
     }
+}
+
+const V2_FORMATS: &str = "--v2 samples rows from CSV, TSV, JSON, JSONL or SQLite sources";
+
+fn sample_file(path: &Path, format: Format, text: &str) -> Result<SampleTable, String> {
+    match format {
+        Format::Csv => {
+            let delimiter = if extension(path) == "tsv" { '\t' } else { ',' };
+            introspect::from_delimited(stem(path)?, text, delimiter)
+        }
+        Format::Json => introspect::from_json(stem(path)?, text),
+        Format::Auto | Format::Sql | Format::Sqlite | Format::Ossie => Err(V2_FORMATS.into()),
+    }
+}
+
+fn samples(path: &Path, format: Format) -> Result<Vec<SampleTable>, String> {
+    let mut budget = InvocationBudget::new();
+    if metadata(path)?.is_dir() {
+        if !matches!(format, Format::Auto | Format::Csv | Format::Json) {
+            return Err(V2_FORMATS.into());
+        }
+        let kind = |name: &Path| {
+            Format::Auto.resolve(name).ok().filter(|found| {
+                matches!(found, Format::Csv | Format::Json)
+                    && (format == Format::Auto || *found == format)
+            })
+        };
+        let dir = TrustedDir::open(path)?;
+        return listing(path, |name| kind(name).is_some())?
+            .into_iter()
+            .map(|name| {
+                let found = kind(&name).ok_or(V2_FORMATS)?;
+                sample_file(&name, found, &read_text(&dir, &name, &mut budget)?)
+            })
+            .collect();
+    }
+    let format = format.resolve(path)?;
+    if format == Format::Sqlite {
+        check_file(path, MAX_DATABASE_BYTES)?;
+        let limit = u32::try_from(introspect::SAMPLE_LIMIT).unwrap_or(u32::MAX);
+        return Ok(norn_api::sample_sqlite(path, limit)?
+            .into_iter()
+            .map(introspect::from_sqlite)
+            .collect());
+    }
+    let parent = TrustedDir::open(path.parent().ok_or("source file has no parent")?)?;
+    let name = Path::new(path.file_name().ok_or("source file has no name")?);
+    sample_file(path, format, &read_text(&parent, name, &mut budget)?).map(|table| vec![table])
 }
 
 fn resolve_cli_output(root: &Path, path: &Path) -> PathBuf {
@@ -260,6 +342,24 @@ fn same_path_as_input(output: &Path, input: &Path) -> bool {
     false
 }
 
+pub(super) fn execute_cli(cli: &IntrospectCli) -> Result<(String, bool), String> {
+    if !cli.v2 {
+        return execute(&cli.args);
+    }
+    let cwd = std::env::current_dir()
+        .and_then(|path| path.canonicalize())
+        .map_err(|error| error.to_string())?;
+    let args = &cli.args;
+    let input = confined(&cwd, &args.path, false)?;
+    let report = introspect::analyze(&args.namespace, samples(&input, args.format)?)?;
+    let json = if args.json {
+        Some(serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    deliver(&cwd, args, None, &input, report.typescript, json)
+}
+
 pub(super) fn execute(args: &IntrospectArgs) -> Result<(String, bool), String> {
     let root = std::env::current_dir()
         .and_then(|path| path.canonicalize())
@@ -275,20 +375,36 @@ fn execute_in(
     let input_root = boundary_root.unwrap_or(cwd);
     let input = confined(input_root, &args.path, false)?;
     let report = introspect::draft(&args.namespace, discover(&input, args.format)?)?;
+    let json = if args.json {
+        Some(serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    deliver(cwd, args, boundary_root, &input, report.typescript, json)
+}
+
+fn deliver(
+    cwd: &Path,
+    args: &IntrospectArgs,
+    boundary_root: Option<&Path>,
+    input: &Path,
+    typescript: String,
+    json: Option<String>,
+) -> Result<(String, bool), String> {
     if let Some(path) = &args.out {
         let output = match boundary_root {
             Some(bound) => confined(bound, path, true)?,
             None => resolve_cli_output(cwd, path),
         };
-        if extension(&output) != "ts" || same_path_as_input(&output, &input) {
+        if extension(&output) != "ts" || same_path_as_input(&output, input) {
             return Err("--out must be a .ts file distinct from the source".into());
         }
-        write_file_atomic(&output, &report.typescript)?;
+        write_file_atomic(&output, &typescript)?;
     }
-    let stdout = if args.json {
-        serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?
+    let stdout = if let Some(json) = json {
+        json
     } else if args.out.is_none() {
-        report.typescript
+        typescript
     } else {
         String::new()
     };

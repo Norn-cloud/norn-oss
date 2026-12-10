@@ -2,13 +2,25 @@
 
 mod csv;
 mod draft;
+mod emit_v2;
+mod exact;
+mod laws;
+mod markings;
 mod ossie;
+mod profiler;
+mod relations;
+mod sample;
 mod sql;
+mod v2;
 
-pub(in crate::source) use csv::read_delimited;
+pub(in crate::source) use csv::{read_delimited, table_from_rows};
 pub(in crate::source) use draft::draft;
 pub(in crate::source) use ossie::read_ossie;
+pub(in crate::source) use sample::{
+    SAMPLE_LIMIT, SampleTable, from_delimited, from_json, from_sqlite,
+};
 pub(in crate::source) use sql::read_sql;
+pub(in crate::source) use v2::analyze;
 
 use serde::Serialize;
 

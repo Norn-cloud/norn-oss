@@ -54,7 +54,7 @@ fn entity_name(native: &str) -> String {
     name
 }
 
-fn unique(base: &str, separator: &str, used: &mut BTreeSet<String>) -> String {
+pub(super) fn unique(base: &str, separator: &str, used: &mut BTreeSet<String>) -> String {
     let mut value = base.to_owned();
     for index in 2.. {
         if used.insert(value.clone()) {

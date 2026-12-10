@@ -67,6 +67,7 @@ import sqlite3
 db = sqlite3.connect('source.sqlite')
 db.execute('PRAGMA journal_mode = WAL')
 db.executescript(open('schema.sql').read())
+db.executescript("CREATE TABLE shipments (id INTEGER PRIMARY KEY, order_id INTEGER REFERENCES orders(id)); CREATE TABLE wares (code TEXT PRIMARY KEY, label TEXT); INSERT INTO wares VALUES (NULL, 'a'), ('B', 'b')")
 db.executescript("INSERT INTO customers VALUES (1); INSERT INTO orders VALUES (1, 1, 'complete', 12.34, 1.25, '2026-01-01', '2026-01-01T00:00:00Z', '2026-01-01T01:00:00Z')")
 db.close()
 "#]).output()?;
@@ -161,20 +162,57 @@ fn drafts_compile_check_and_report_deterministically() -> Result<()> {
         );
     }
     let ext = tempfile::tempdir()?;
-    let ext_out = ext.path().join("external_draft.ts");
-    cli(
-        path,
-        &[
-            "source",
-            "introspect",
-            "schema.sql",
-            "--namespace",
-            "brownfield",
-            "--out",
-            ext_out.to_str().ok_or("utf8")?,
-        ],
-    )?;
+    let ext_out = ext.path().join("draft.ts").to_string_lossy().into_owned();
+    let args = [
+        "source",
+        "introspect",
+        "schema.sql",
+        "--namespace",
+        "brownfield",
+        "--out",
+        &ext_out,
+    ];
+    cli(path, &args)?;
     assert!(fs::read_to_string(&ext_out)?.contains("implements: [\"core.Observation\"]"));
     assert_eq!(fs::read(path.join("source.sqlite"))?, sqlite_before);
+    Ok(())
+}
+
+#[test]
+fn v2_drafts_match_goldens_and_are_admitted() -> Result<()> {
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/brownfield_v2");
+    let workspace = tempfile::tempdir()?;
+    let path = workspace.path();
+    fixtures(path)?;
+    for (cwd, input, name) in [
+        (golden.as_path(), "source", "dir"),
+        (golden.as_path(), "source/orders.jsonl", "jsonl"),
+        (path, "source.sqlite", "sqlite"),
+        (golden.as_path(), "edge", "edge"),
+    ] {
+        let args = format!("source introspect {input} --v2 --namespace shop --json");
+        let args: Vec<&str> = args.split(' ').collect();
+        let mut report: Value = serde_json::from_str(&cli(cwd, &args)?)?;
+        let ts = report["typescript"].take();
+        if name == "edge" {
+            let marks = report["markings"].as_array().cloned().unwrap_or_default();
+            let found: Vec<&Value> = marks.iter().map(|m| &m["detector"]).collect();
+            let want = (json!(["national_id", "payment_card", "iban"]), json!([]));
+            assert_eq!((json!(found), report["quarantine"].clone()), want);
+        }
+        let read = |ext: &str| fs::read_to_string(golden.join(format!("{name}.{ext}")));
+        let want: Value = serde_json::from_str(&read("json")?)?;
+        assert_eq!(
+            (ts.as_str(), &report),
+            (Some(read("ts")?.as_str()), &want),
+            "{input}"
+        );
+        fs::write(path.join("draft.ts"), ts.as_str().unwrap_or_default())?;
+        let check = [
+            "check", "--source", "draft.ts", "--org", "o", "--env", "e", "--json",
+        ];
+        let checked: Value = serde_json::from_str(&cli(path, &check)?)?;
+        assert_eq!(checked["admitted"], true, "{input}: {checked}");
+    }
     Ok(())
 }
