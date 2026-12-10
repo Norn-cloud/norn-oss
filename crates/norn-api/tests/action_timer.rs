@@ -57,8 +57,8 @@ fn assert_timer_disposition(confirm: bool) -> Checked {
     let failures = Arc::new(AtomicUsize::new(0));
     let engine = FaultEngine::one_shot(
         NativeEngine::open(db.path(), StoreOptions::default())?,
-        inject.clone(),
-        failures.clone(),
+        Arc::clone(&inject),
+        Arc::clone(&failures),
     );
     let store = admitted_store_on(engine, &documents, |model| {
         norn_api::action_admission::prepare_action_model_for(model, &artifacts)
@@ -110,7 +110,7 @@ fn assert_timer_disposition(confirm: bool) -> Checked {
     assert_eq!((work.timers, work.next), (1, None));
     assert_eq!(wake(at)?.timers, 0);
     let after = host.verified_head().map_err(refused)?;
-    assert_eq!(after.commits, before.commits + 1);
+    assert_eq!(Some(after.commits), before.commits.checked_add(1));
     let order = host
         .host_object("till.Order", "o1")
         .map_err(refused)?
@@ -134,7 +134,7 @@ fn assert_timer_disposition(confirm: bool) -> Checked {
     };
     assert_eq!(timer_id, "till.settle/k/timer/auto_expire");
     if confirm {
-        assert!(receipt.body.written.is_empty());
+        assert_eq!(receipt.body.written, []);
         let events = store.read().ledger_page(before.seq, 2)?;
         let [entry] = events.as_slice() else {
             return Err("expected one refusal".into());

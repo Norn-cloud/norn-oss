@@ -11,7 +11,7 @@
 use std::collections::BTreeSet;
 
 use norn_cell::{CellStore, InstalledDefinitionInput, Model, engine::NativeEngine};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// The admitted action identity.
 pub(crate) const MELT_ACTION: &str = "constitution.melt.convert";
