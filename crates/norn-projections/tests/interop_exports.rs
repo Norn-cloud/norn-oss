@@ -1,7 +1,9 @@
-#![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing, reason = "tests")]
-#![allow(clippy::pedantic, missing_docs, reason = "tests")]
+#![allow(clippy::expect_used, clippy::panic, reason = "tests")]
+#![allow(clippy::indexing_slicing, missing_docs, reason = "tests")]
+#![allow(clippy::pedantic, reason = "tests")]
 #![deny(clippy::match_wildcard_for_single_variants, clippy::format_collect)]
-#![deny(clippy::format_push_string, clippy::inefficient_to_string, clippy::large_futures)]
+#![deny(clippy::format_push_string, clippy::inefficient_to_string)]
+#![deny(clippy::large_futures)]
 #![deny(clippy::large_types_passed_by_value, clippy::needless_pass_by_value)]
 
 use super::lineage::input;
@@ -65,10 +67,8 @@ fn interop_exports_openlineage_run_events_validate() {
     let facet_schema = json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/NornCommitRunFacet", "$defs": facets["$defs"].clone()});
     for event in &events {
         assert_eq!(errors(&schema, event), Vec::<String>::new(), "{event:#}");
-        assert_eq!(
-            errors(&facet_schema, &event["run"]["facets"]["nornCommit"]),
-            Vec::<String>::new()
-        );
+        let facet = &event["run"]["facets"]["nornCommit"];
+        assert_eq!(errors(&facet_schema, facet), Vec::<String>::new());
     }
 }
 #[test]
@@ -160,8 +160,8 @@ fn interop_exports_all_four_formats_are_unique_per_cell() {
     assert_eq!(e1, ol(&a));
     assert_ne!(e1[0], e2[0]);
     assert_ne!(e1[0]["run"]["runId"], e2[0]["run"]["runId"]);
-    let commit = |e: &Value| &e["run"]["facets"]["nornCommit"]["commit"];
-    assert_ne!(commit(&e1[0]), commit(&e2[0]));
+    let p = "/run/facets/nornCommit/commit";
+    assert_ne!(e1[0].pointer(p), e2[0].pointer(p));
     assert_ne!(e1[0]["job"]["namespace"], e2[0]["job"]["namespace"]);
     assert_ne!(datasets(&e1[1], "inputs"), datasets(&e2[1], "inputs"));
     let export = |scope: &ExportScope| {

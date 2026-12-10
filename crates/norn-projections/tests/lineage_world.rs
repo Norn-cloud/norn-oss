@@ -1,7 +1,8 @@
 #![allow(clippy::expect_used, clippy::indexing_slicing, reason = "tests")]
 #![allow(clippy::pedantic, missing_docs, reason = "tests")]
 #![deny(clippy::match_wildcard_for_single_variants, clippy::format_collect)]
-#![deny(clippy::format_push_string, clippy::inefficient_to_string, clippy::large_futures)]
+#![deny(clippy::format_push_string, clippy::inefficient_to_string)]
+#![deny(clippy::large_futures)]
 #![deny(clippy::large_types_passed_by_value, clippy::needless_pass_by_value)]
 
 //! Lineage queries cannot mix main and fork fact-version namespaces.

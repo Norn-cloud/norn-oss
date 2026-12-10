@@ -1,7 +1,9 @@
-#![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing, reason = "tests")]
-#![allow(clippy::pedantic, missing_docs, reason = "tests")]
+#![allow(clippy::expect_used, clippy::panic, reason = "tests")]
+#![allow(clippy::indexing_slicing, missing_docs, reason = "tests")]
+#![allow(clippy::pedantic, reason = "tests")]
 #![deny(clippy::match_wildcard_for_single_variants, clippy::format_collect)]
-#![deny(clippy::format_push_string, clippy::inefficient_to_string, clippy::large_futures)]
+#![deny(clippy::format_push_string, clippy::inefficient_to_string)]
+#![deny(clippy::large_futures)]
 #![deny(clippy::large_types_passed_by_value, clippy::needless_pass_by_value)]
 //! Technical lineage traversal over ledger commits, observation provenance, and links.
 

@@ -53,9 +53,11 @@ fn non_object_input_schema_does_not_project() {
 fn destructive_hint_covers_deleted_writes_and_writes_alongside_create_only_effect() {
     let mut parent_delete = fixture_action();
     parent_delete.writes.clear();
-    parent_delete.effect_program = Some(effect(json!({"kind": "mutate_parent_with_rows", "objectIdField": "orderId", "objectKind": "commerce.SalesOrder", "entityArtifactId": "commerce.SalesOrder.entity", "entityArtifactVersion": "0.1.0", "parentValuesField": "parent", "rowOpsField": "rows", "parentVersionField": "version", "parentDeleteField": "deleteParent", "collections": []})));
+    let raw = json!({"kind": "mutate_parent_with_rows", "objectIdField": "orderId", "objectKind": "commerce.SalesOrder", "entityArtifactId": "commerce.SalesOrder.entity", "entityArtifactVersion": "0.1.0", "parentValuesField": "parent", "rowOpsField": "rows", "parentVersionField": "version", "parentDeleteField": "deleteParent", "collections": []});
+    parent_delete.effect_program = Some(effect(raw));
     assert_eq!(ann(&parent_delete).effects.destructive_hint, Some(true));
-    let create = effect(json!({"kind": "upsert_input_object", "objectIdField": "requestId", "objectKind": "retail.PurchaseRequest", "entityArtifactId": "retail.PurchaseRequest.entity", "entityArtifactVersion": "0.1.0", "writeMode": {"kind": "create_only"}}));
+    let raw = json!({"kind": "upsert_input_object", "objectIdField": "requestId", "objectKind": "retail.PurchaseRequest", "entityArtifactId": "retail.PurchaseRequest.entity", "entityArtifactVersion": "0.1.0", "writeMode": {"kind": "create_only"}});
+    let create = effect(raw);
     for change in [WriteChange::Modified, WriteChange::Deleted] {
         let mut act = fixture_action();
         act.writes[0].change = change;

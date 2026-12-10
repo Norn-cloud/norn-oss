@@ -173,14 +173,10 @@ fn auto_resolve_clusters_cross_source_duplicates_order_independently() {
     }
     let acme = |i| Rec::new(format!("r{i}"), [("name", "Acme")]);
     let big: Vec<Rec> = (0..513).map(acme).collect();
-    let skipped = resolve(&big, None, 0.5).unwrap();
-    assert!(
-        skipped.oversized_blocks_skipped >= 1
-            && skipped.blocks_evaluated == 0
-            && skipped.proposals.is_empty()
-            && !skipped.em_fitted
-            && skipped.clusters.len() == 513
-    );
+    let s = resolve(&big, None, 0.5).unwrap();
+    assert!(s.oversized_blocks_skipped >= 1 && !s.em_fitted);
+    let stats = (s.blocks_evaluated, s.proposals.len(), s.clusters.len());
+    assert_eq!(stats, (0, 0, 513));
     let em_recs: Vec<Rec> = em_fixture.split('/').map(rec).collect();
     let small = vec![rec("a|name=Alpha"), rec("b|name=Beta")];
     let edits: [fn(&mut FsCfg); 8] = [
