@@ -1229,13 +1229,15 @@ mod mitosis_split {
         let edge = |p: &CellStore, l: &CellStore| for s in [p, l] { s.conn.execute_batch("INSERT INTO _norn_link_version SELECT world, link_table, source, 'b-2', link, source_type, target_type, 1 FROM _norn_link_version WHERE source = 'a-1'").expect("edge"); };
         let dangling = |p: &CellStore, l: &CellStore| for s in [p, l] { s.conn.execute_batch("INSERT INTO _norn_link_version SELECT world, link_table, source, 'ghost', link, source_type, target_type, 1 FROM _norn_link_version WHERE source = 'a-1'").expect("dangling"); };
         let retimed = |_: &CellStore, l: &CellStore| {
+            let rec = serde_json::to_string(&l.export_record(2).expect("read").expect("record")).expect("text");
+            l.conn.execute("UPDATE _norn_export_journal SET record = ?1 WHERE commit_seq = 2", &[SqlValue::Text(rec)]).expect("inline");
             let mut body = j(&l.conn.query_row("SELECT receipt FROM _norn_receipt WHERE commit_seq = 2", &[], |r| r.get::<String>(0)).expect("receipt")); body["logicalTime"] = json!(3);
             let bytes = norn_ir::canonical::canonical_json_of(&body).expect("canon"); let h = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes);
             l.conn.execute("UPDATE _norn_receipt SET receipt = ?1, receipt_hash = ?2 WHERE commit_seq = 2", &[SqlValue::Text(String::from_utf8(bytes).expect("utf8")), SqlValue::Text(h)]).expect("retime"); };
         let asof_child = |_: &CellStore, l: &CellStore| { l.conn.execute_batch("UPDATE _norn_fact_time_state SET commit_seq = commit_seq + 1 WHERE id = 1").expect("asof"); };
         let asof_parent = |p: &CellStore, _: &CellStore| { p.conn.execute_batch("UPDATE _norn_fact_time_state SET commit_seq = commit_seq + 1 WHERE id = 1").expect("asof"); };
-        for (forge, code) in [(edge as fn(&CellStore, &CellStore), "mitosis.cross_boundary_link"), (dangling, "mitosis.fact_owner_missing"), (retimed, "mitosis.journal_mismatch"), (asof_child, "mitosis.receipt_mismatch"), (asof_parent, "mitosis.receipt_mismatch")] {
-            assert!(matches!(forged(forge), Err(CellError::ComputeRefused(got)) if got == code), "{code}: {:?}", forged(forge)); }
+        let forges: [(fn(&CellStore, &CellStore), &str); 5] = [(edge, "mitosis.cross_boundary_link"), (dangling, "mitosis.fact_owner_missing"), (retimed, "mitosis.journal_mismatch"), (asof_child, "mitosis.receipt_mismatch"), (asof_parent, "mitosis.receipt_mismatch")];
+        for (forge, code) in forges { assert!(matches!(forged(forge), Err(CellError::ComputeRefused(got)) if got == code), "{code}: {:?}", forged(forge)); }
         for (mut child, id) in [(left, "a-1"), (right, "b-1")] {
             assert_eq!((child.read().pending_commands().expect("outbox").len(), child.read().pending_timers().expect("timers").len()), (1, 1));
             let positioned = vec![EffectRow::Enqueue { command: command("late", Some(u64::MAX >> 11)) }];

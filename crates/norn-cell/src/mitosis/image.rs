@@ -94,12 +94,12 @@ impl Image {
         }
         let reader = store.read();
         let head = reader.verify_ledger()?;
-        let commits = commit_history(store, &head)?;
         let cell_id = store
             .cell_id()?
             .ok_or_else(|| refuse("mitosis.unbound_cell"))?;
         let scope = crate::definition_scope::bound_scope(&store.conn)?
             .ok_or_else(|| refuse("mitosis.unbound_scope"))?;
+        let commits = commit_history(store, &head)?;
         let schema = store.model().schema();
         reject_kernel_records(store)?;
         let mut tables = BTreeSet::from([
@@ -358,7 +358,13 @@ fn commit_history(store: &CellStore<NativeEngine>, head: &LedgerHead) -> Result<
             RECEIPT | "_norn_fact_time_index" | "_norn_fact_time_state"
         )
     })?;
-    hash_json(&("norn.mitosis.commits/1", &manifest.head_hash, indexed))
+    let provision = store.conn.query_optional(
+        &format!("SELECT value FROM \"{META}\" WHERE key = '{PROVISION}'"),
+        &[],
+        |row| row.get::<String>(0),
+    )?;
+    let summary = ("norn.mitosis.commits/1", &manifest.head_hash, indexed, provision);
+    hash_json(&summary)
 }
 
 /// Versioned facts by root, and the root-resolved endpoints of every
