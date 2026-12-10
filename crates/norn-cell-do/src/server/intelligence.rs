@@ -121,7 +121,8 @@ pub(super) const fn target(route: Route) -> Option<ComputeTarget> {
         | Route::ScenarioAction
         | Route::ScenarioObjects
         | Route::ScenarioObject
-        | Route::ScenarioAnswer => None,
+        | Route::ScenarioAnswer
+        | Route::View => None,
     }
 }
 

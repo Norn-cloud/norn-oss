@@ -430,8 +430,9 @@ fn latency_at_250_artifacts() {
     assert_eq!(report.health.artifact_count, 250);
     assert_eq!(by_code(&report, "DEAD-OBJECT").len(), 250);
     eprintln!("250-artifact ontology hygiene scan: {elapsed:?}");
+    let ceiling_ms = if cfg!(debug_assertions) { 250 } else { 10 };
     assert!(
-        elapsed < std::time::Duration::from_millis(10),
+        elapsed < std::time::Duration::from_millis(ceiling_ms),
         "{elapsed:?}"
     );
 }

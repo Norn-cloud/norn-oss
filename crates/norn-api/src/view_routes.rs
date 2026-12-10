@@ -23,6 +23,7 @@ use norn_cell::MAIN_WORLD;
 use norn_cell::engine::SqlEngine;
 use serde::Serialize;
 use serde_json::Value;
+use utoipa::ToSchema;
 
 use norn_ir::v2::core::{Block, CoreProgram, Op};
 use norn_ir::v2::view::{ViewIrV2, ViewValue};
@@ -43,12 +44,15 @@ pub const VIEW_PREFIX: &str = "/v1/views/";
 const EXT: &str = "norn.v2/1.0.0";
 
 /// The rows one view answered.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornViewRows {
+    /// The view that answered.
     pub view_id: String,
     /// The limit applied: the caller's, or the view's default.
     pub limit: u32,
+    /// The answered rows, each mapping a selected column to its value.
+    #[schema(schema_with = view_rows_schema)]
     pub rows: Vec<serde_json::Map<String, Value>>,
     /// The store version every row was read at.
     pub snapshot_version: u64,
@@ -58,6 +62,16 @@ pub struct NornViewRows {
     /// The purposes each selected column's program declassifies under.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub reveal_purposes: BTreeMap<String, Vec<String>>,
+}
+
+fn view_rows_schema() -> utoipa::openapi::schema::Array {
+    utoipa::openapi::schema::ArrayBuilder::new()
+        .items(crate::objects::free_form(
+            "One view row mapping each selected column to its JSON value.",
+            false,
+        ))
+        .description(Some("The view's rows, in its declared order."))
+        .build()
 }
 
 type DynamicMarkings = Option<BTreeMap<String, Vec<String>>>;
@@ -78,6 +92,7 @@ struct ViewScan {
 /// `view.limit` for a limit outside `1..=maxLimit`, `view.withheld` for a
 /// column the caller's clearance does not reveal, and `view.refused` for a
 /// program that traps or a value outside its column's type.
+#[utoipa::path(get, path = "/v1/views/{viewId}", operation_id = "query_view", params(("viewId" = String, Path, description = "The percent-encoded view id."), ScopeQuery, ("limit" = Option<u32>, Query, description = "At most this many rows, within the view's maxLimit; the view's default when absent.")), responses((status = 200, description = "The view's rows over the caller's readable rows and reveal clearance.", body = NornViewRows), (status = 400, description = "The request was refused as invalid: a malformed limit or path, or a limit outside the view's bounds (`view.limit`).", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied (one opaque document), or a column the caller's clearance does not reveal (`view.withheld`).", body = Refusal), (status = 404, description = "The request was refused: the active definitions declare no such view (`view.not_found`).", body = Refusal), (status = 409, description = "The request was refused (`object.snapshot_moved`, retryable): the definitions changed between the reads.", body = Refusal), (status = 413, description = "The request was refused: the view's object type exceeds the scan bound.", body = Refusal), (status = 422, description = "The request was refused: the view's program trapped or produced a value outside its column's type (`view.refused`).", body = Refusal), (status = 501, description = "The request was refused: this host executes no views (`view.unavailable`).", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal)))]
 pub fn query_view<E: SqlEngine>(
     host: &DevHost<E>,
     (scope, actor): (&ScopeQuery, Option<&str>),
@@ -85,14 +100,14 @@ pub fn query_view<E: SqlEngine>(
     limit: Option<&str>,
     access: &dyn ObjectAccess,
 ) -> Result<NornViewRows, Refusal> {
-    let limit = limit
-        .map(str::parse::<u32>)
-        .transpose()
-        .map_err(|_bad| Refusal::invalid("limit must be a positive integer"))?;
     let actor_raw = actor.ok_or_else(crate::authz::read_denied)?;
     host.scope()
         .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
         .map_err(|_denied| crate::authz::read_denied())?;
+    let limit = limit
+        .map(str::parse::<u32>)
+        .transpose()
+        .map_err(|_bad| Refusal::invalid("limit must be a positive integer"))?;
     let initial = host
         .active_definitions()?
         .ok_or_else(crate::authz::read_denied)?;
@@ -218,14 +233,18 @@ fn declared_object_types(envelopes: &[Value]) -> Vec<String> {
     envelopes
         .iter()
         .filter_map(|envelope| {
-            envelope
-                .get("payload")?
-                .get("extensions")?
-                .get(EXT)?
-                .get("object")?
-                .get("name")?
-                .as_str()
-                .map(str::to_owned)
+            let payload = envelope.get("payload")?;
+            let ext_name = payload
+                .get("extensions")
+                .and_then(|ext| ext.get(EXT))
+                .and_then(|v2| v2.get("object"))
+                .and_then(|obj| obj.get("name"))
+                .and_then(Value::as_str);
+            let obj_name = payload
+                .get("objectType")
+                .and_then(|obj| obj.get("name"))
+                .and_then(Value::as_str);
+            ext_name.or(obj_name).map(str::to_owned)
         })
         .collect()
 }

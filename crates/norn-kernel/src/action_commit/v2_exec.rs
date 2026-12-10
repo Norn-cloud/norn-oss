@@ -38,6 +38,9 @@ pub(crate) mod effects;
 #[path = "v2_rules.rs"]
 mod rules;
 
+#[path = "v2_inherit.rs"]
+mod inherit;
+
 #[path = "v2_bind.rs"]
 mod bind;
 
