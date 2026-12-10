@@ -294,12 +294,12 @@ pub(super) fn receipt(
     }
     .ok_or_else(|| effect_error(node, "acceptReceipt writes onto a binding of the action"))?;
     let decl = registry.objects.get(&binding.object_type.0);
-    let property = |node: P<Node>, text: bool| -> Result<String, CompileError> {
-        let name = scope.string(node)?;
+    let property = |name: &str, node: P<Node>, text: bool| -> Result<String, CompileError> {
         let ty = decl
             .and_then(|decl| decl.properties.get(name))
             .map(|prop| &prop.ty);
-        if ty.is_some_and(|ty| !text || matches!(ty, CoreType::Text { .. })) {
+        let plain = is_member_id(name) && !name.starts_with(RESERVED);
+        if plain && ty.is_some_and(|ty| !text || matches!(ty, CoreType::Text { .. })) {
             Ok(name.to_owned())
         } else {
             Err(effect_error(
@@ -318,10 +318,18 @@ pub(super) fn receipt(
             "referenceField is a plain input field name",
         ));
     }
+    let digest_node = spec.require("digestProperty")?;
+    let digest = property(scope.string(digest_node)?, digest_node, true)?;
     let mut result_bindings = BTreeMap::new();
     if let Some(node) = spec.get("resultBindings") {
         for (target, member, prop) in scope.entries(node)? {
-            property(prop, false)?;
+            if target == digest {
+                return Err(effect_error(
+                    prop,
+                    format!("resultBindings may not overwrite digestProperty {digest:?}"),
+                ));
+            }
+            property(target, prop, false)?;
             result_bindings.insert(target.to_owned(), non_empty(scope, member)?);
         }
     }
@@ -329,7 +337,7 @@ pub(super) fn receipt(
         binding: binding.name.clone(),
         reference_field: reference.to_owned(),
         manifest_digest: non_empty(scope, spec.require("manifestDigest")?)?,
-        digest_property: PropertyId(property(spec.require("digestProperty")?, true)?),
+        digest_property: PropertyId(digest),
         result_bindings,
     }))
 }

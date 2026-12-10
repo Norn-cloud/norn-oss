@@ -9,9 +9,11 @@
 use std::collections::BTreeMap;
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
+use norn_checker::v2_ext::law_flow;
 use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
 use norn_ir::v2::label::{LabelExpr, LabelSet};
-use norn_ir::{ActionRoot, ObjectTypeName, RuntimeValue, SliceKey, SliceReadPolicy};
+use norn_ir::{ActionRoot, JsonValue, ObjectTypeName, RuntimeValue, SliceKey, SliceReadPolicy};
+use serde::Deserialize;
 
 use crate::cell_host::{CellHost, FactKey, JsonObject, LinkKey, LinkMutation, LinkWrite};
 
@@ -23,7 +25,8 @@ use super::super::v2_claims::{ClaimRead, ClaimSnapshotState, bind_claims};
 use super::super::v2_commit::V2Stop;
 use super::super::v2_labels::{ClearanceStage, HostSnapshot, LabelRefusal, instantiate};
 use super::rules::{ActionDecl, LinkLog, V2Policy, liveness_path};
-use super::{Bound, Refused, invalid, stopped};
+use super::values::decode;
+use super::{Bound, Refused, invalid, stopped, unwired};
 
 type Bindings<X> = (Vec<Bound>, Option<Refused<X>>);
 
@@ -356,4 +359,82 @@ pub(super) fn state(values: Option<&JsonObject>, property: &str) -> Option<Strin
         | RuntimeValue::Array(_)
         | RuntimeValue::Object(_) => None,
     }
+}
+
+/// The `linkWrites` of a v2 action declaration.
+#[derive(Deserialize)]
+struct LinkExt {
+    action: LinkDecls,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkDecls {
+    #[serde(default)]
+    link_writes: Vec<LinkDecl>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkDecl {
+    alias: String,
+    link: String,
+    #[serde(default)]
+    target_binding: Option<String>,
+    #[serde(default)]
+    rule: Option<serde::de::IgnoredAny>,
+}
+
+impl LinkDecl {
+    /// The binding this link targets, unless a rule computes its target.
+    fn target(&self) -> Option<&str> {
+        if self.rule.is_some() {
+            return None;
+        }
+        self.target_binding.as_deref()
+    }
+}
+
+/// The bindings of `bound` and the links the action `raw` declares writes,
+/// with every object type's links from `policy`, as the law flow reads them.
+pub(super) fn shape<X>(
+    raw: &JsonValue,
+    bound: &[Bound],
+    policy: &V2Policy,
+) -> Result<law_flow::Bindings, Refused<X>> {
+    let decls: LinkExt = decode(raw.clone()).map_err(|e| unwired(&e))?;
+    let groups: Vec<String> = bound
+        .iter()
+        .map(|row| format!("{}/{}", row.key.object_type.as_str(), row.key.key))
+        .collect();
+    let bindings: Vec<law_flow::Binding<'_>> = bound
+        .iter()
+        .zip(&groups)
+        .map(|(row, group)| law_flow::Binding {
+            name: &row.name,
+            object_type: row.key.object_type.as_str(),
+            group: group.as_str(),
+            produced: row.mode == BindingMode::Produce,
+        })
+        .collect();
+    let writes: Vec<law_flow::LinkWrite<'_>> = decls
+        .action
+        .link_writes
+        .iter()
+        .map(|decl| law_flow::LinkWrite {
+            alias: &decl.alias,
+            link: &decl.link,
+            target: decl.target(),
+        })
+        .collect();
+    let links_of = |object_type: &str| {
+        let mut out = Vec::new();
+        for ((owner, link), target) in &policy.links {
+            if owner.as_str() == object_type {
+                out.push((link.clone(), target.as_str().to_owned()));
+            }
+        }
+        out
+    };
+    Ok(law_flow::Bindings::new(&bindings, &writes, &links_of))
 }

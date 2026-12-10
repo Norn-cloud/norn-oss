@@ -16,7 +16,8 @@
 //! - `action.transfers`, `action.commands`, `action.timers` and
 //!   `action.acceptReceipt` ([`clauses`]): conserved ledger moves, outbox
 //!   commands, timers and an authenticated receipt, all in the one commit.
-//!   `action.ownedRows` refuses the call, never committing without it.
+//!   `action.ownedRows` replaces owned child rows in the same commit
+//!   (`v2_owned_rows`).
 //! - `quantityEffects`: an entry naming a `template` posts one transfer whose
 //!   amounts the core evaluates; the host's quantity ledger prepares it and
 //!   enforces conservation and unit balance in the same commit. An entry
@@ -118,8 +119,6 @@ struct SystemDecl {
     commands: Vec<clauses::ActionCommand>,
     #[serde(default)]
     timers: Vec<clauses::ActionTimer>,
-    #[serde(default)]
-    owned_rows: Vec<clauses::OwnedRows>,
     #[serde(default)]
     accept_receipt: Option<clauses::Receipt>,
 }
@@ -978,11 +977,11 @@ mod tests {
         for (instant, want) in [("2026-01-01T23:30:00-02:00", "2026-01-02"), ("2026-03-04", "2026-03-04"), ("2026-03-04T+1:00:00Z", ""), ("2026-01-01T01:02:03+-1:00", "")] { assert_eq!(utc_date(instant), Date::parse(want), "{instant}"); }
         for (input, spoofed) in [(r#"{"__norn_actor_id":"boss"}"#, true), (r#"{"qty":1}"#, false)] { assert_eq!(Clauses::refuse_spoofed::<()>(&row(input)).is_err(), spoofed); }
         for (decl, posts) in [(r#"{"ledger":"l","template":"t"}"#, Some(Some("t"))), (r#"{"ledger":"l","binding":"a","property":"p"}"#, Some(None)), (r#"{"ledger":"l","transfer":{}}"#, Some(None)), (r#"{"ledger":"l","transfer":{},"binding":"a"}"#, None), (r#"{"ledger":"l"}"#, None)] { assert_eq!(serde_json::from_str::<QuantityDecl>(decl).unwrap().posting::<()>().ok(), posts); }
-        for (decl, decodes) in [(r#"{"action":{"ownedRows":[{"binding":"b","collection":"c","childType":"t","input":"i"}]}}"#, true), (r#"{"action":{"ownedRows":[{}]}}"#, false), (r#"{"action":{"timers":[{"id":"t","after":"PT1H","action":"a","x":1}]}}"#, false), (r#"{"action":{"timers":[{"id":"","after":"PT1H","action":"a"}]}}"#, true), (r#"{"action":{"timers":[{"id":"t","after":"PT1H","action":"a"},{"id":"t","after":"PT2H","action":"a"}]}}"#, true)] { let refused = serde_json::from_str::<Clauses>(decl).ok().map(|clauses| clauses.admit::<()>(&norn_core::CoreEnv::default()).is_err()); assert_eq!(refused, decodes.then_some(true), "{decl}"); }
+        for (decl, decodes) in [(r#"{"action":{"timers":[{"id":"t","after":"PT1H","action":"a","x":1}]}}"#, false), (r#"{"action":{"timers":[{"id":"","after":"PT1H","action":"a"}]}}"#, true), (r#"{"action":{"timers":[{"id":"t","after":"PT1H","action":"a"},{"id":"t","after":"PT2H","action":"a"}]}}"#, true)] { let refused = serde_json::from_str::<Clauses>(decl).ok().map(|clauses| clauses.admit::<()>(&norn_core::CoreEnv::default()).is_err()); assert_eq!(refused, decodes.then_some(true), "{decl}"); }
         let (rule, digest) = (r#"{"ruleId":"r","ruleVersion":"3","params":{},"output":{"kind":"bool"}}"#, format!("sha256:{}", "0123456789abcdef".repeat(4))); for (text, want) in [("PT24H", Some(86_400_000)), ("P1W2D", Some(777_600_000)), ("P1DT1M1S", Some(86_461_000)), ("PT90S", Some(90_000)), ("P1Y", None), ("P1M", None), ("PT", None), ("P1DT", None), ("P", None), ("PT1.5S", None), ("PT1M1H", None), ("24H", None), ("PTH", None), ("P1D1W", None)] { assert_eq!(c::duration_millis(text), want, "{text}"); }
         for (before, moved, after, sign, want) in [((10_000, 2), (2_550, 2), (7_450, 2), -1, Some(true)), ((10_000, 2), (2_550, 2), (12_550, 2), 1, Some(true)), ((100, 0), (2_550, 2), (7_450, 2), -1, Some(true)), ((10_000, 2), (2_550, 2), (7_451, 2), -1, Some(false)), ((i128::MAX, 0), (1, 0), (0, 0), 1, None)] { assert_eq!(c::conserved(before, moved, after, sign), want, "{before:?} {moved:?} {after:?}"); } assert_eq!(serde_json::from_str::<c::Transfer>(&format!(r#"{{"ledger":"l","from":"a","to":"b","property":"p","amount":{rule}}}"#)).unwrap().sides(), [(&"a".to_owned(), &"p".to_owned()), (&"b".to_owned(), &"p".to_owned())]);
         let receipt = |reference: &str, digest: &str, prop: &str| serde_json::from_str::<c::Receipt>(&format!(r#"{{"binding":"o","referenceField":"{reference}","manifestDigest":"{digest}","digestProperty":"d","resultBindings":{{"{prop}":"amount"}}}}"#)).unwrap().acceptance::<()>().map(|accepted| accepted.result_bindings.len()).ok(); assert_eq!([receipt("ref", &digest, "total"), receipt("ref", "sha256:x", "total"), receipt("__norn_now", &digest, "total"), receipt("ref", &digest, "d")], [Some(1), None, None, None]);
-        let shapes: [(&str, Holds); 5] = [(r#"{"connector":"e","operation":"create","doctype":"D","fields":{"o":"ids.o"}}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_ok()), (r#"{"connector":"e","operation":"create","doctype":"D","extra":1}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_err()), (r#"{"id":"t","after":"PT24H","action":"a.b"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_ok()), (r#"{"id":"t","after":"PT1H"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_err()), (r#"{"binding":"i","collection":"l","childType":"b.L","input":"l"}"#, |t| serde_json::from_str::<c::OwnedRows>(t).is_ok())]; for (text, holds) in shapes { assert!(holds(text), "{text}"); }
+        let shapes: [(&str, Holds); 4] = [(r#"{"connector":"e","operation":"create","doctype":"D","fields":{"o":"ids.o"}}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_ok()), (r#"{"connector":"e","operation":"create","doctype":"D","extra":1}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_err()), (r#"{"id":"t","after":"PT24H","action":"a.b"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_ok()), (r#"{"id":"t","after":"PT1H"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_err())]; for (text, holds) in shapes { assert!(holds(text), "{text}"); }
         for (text, want) in [("PT-5H+3M", None), ("PT1H2M3.5S", Some(3_723_500_000_000)), ("-PT1S", Some(-1_000_000_000))] { assert_eq!(super::super::values::parse_duration_nanos(text), want, "{text}"); }
         for (decl, clocked) in [(r#"{"systemParams":{"__norn_today":{}}}"#, true), (r#"{"lets":[{"op":{"kind":"read-setting","key":"k"}}]}"#, true), (r#"{"action":{"timers":[{"id":"t","after":"PT1H","action":"a"}]}}"#, true), (r#"{"systemParams":{"__norn_actor_id":{}}}"#, false)] { assert_eq!(super::super::super::post_slice::v2_reads_clock(&serde_json::from_str(decl).unwrap()), clocked); }
     }

@@ -1,0 +1,410 @@
+{
+  "name": "v2 owned rows and receipt result bindings",
+  "org": "org_demo",
+  "env": "dev",
+  "pack": {
+    "source": "rows.ts"
+  },
+  "functionAuthorities": [
+    "svc.rows-pay"
+  ],
+  "steps": [
+    {
+      "op": "seed",
+      "type": "rows.Invoice",
+      "id": "inv1",
+      "values": {
+        "note": "",
+        "payer": "",
+        "receipt_digest": ""
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.fill",
+      "idempotencyKey": "f1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {
+          "lines": [
+            {
+              "sku": "A",
+              "qty": 1
+            },
+            {
+              "sku": "B",
+              "qty": 2
+            },
+            {
+              "sku": "C",
+              "qty": 3
+            }
+          ]
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.fill",
+      "idempotencyKey": "f1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {
+          "lines": [
+            {
+              "sku": "A",
+              "qty": 1
+            },
+            {
+              "sku": "B",
+              "qty": 2
+            },
+            {
+              "sku": "C",
+              "qty": 3
+            }
+          ]
+        }
+      },
+      "expect": {
+        "replayed": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "inv1:lines:1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "inv1:lines:1",
+          "position": 1,
+          "sku": "A",
+          "qty": 1
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "inv1:lines:2",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "inv1:lines:2",
+          "position": 2,
+          "sku": "B",
+          "qty": 2
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "inv1:lines:3",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "inv1:lines:3",
+          "position": 3,
+          "sku": "C",
+          "qty": 3
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.fill",
+      "idempotencyKey": "f2",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {
+          "lines": [
+            {
+              "sku": "C",
+              "qty": 3
+            },
+            {
+              "sku": "A",
+              "qty": 5
+            }
+          ]
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "inv1:lines:1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "inv1:lines:1",
+          "position": 1,
+          "sku": "C",
+          "qty": 3
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "inv1:lines:2",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "inv1:lines:2",
+          "position": 2,
+          "sku": "A",
+          "qty": 5
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "inv1:lines:3",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "object.not_found"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.fill",
+      "idempotencyKey": "f3",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {
+          "lines": [
+            {
+              "sku": "A",
+              "qty": 1
+            },
+            {
+              "sku": "B",
+              "qty": 2
+            },
+            {
+              "sku": "C",
+              "qty": 3
+            },
+            {
+              "sku": "D",
+              "qty": 4
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.invalid_input"
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "inv1:lines:1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "inv1:lines:1",
+          "position": 1,
+          "sku": "C",
+          "qty": 3
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "inv1:lines:3",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "object.not_found"
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.Invoice",
+      "id": "inv1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "note": "filled"
+        }
+      }
+    },
+    {
+      "op": "retain_function_receipt",
+      "as": "p1",
+      "commandId": "rows-inv1",
+      "runId": "inv1",
+      "authority": "svc.rows-pay",
+      "manifest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "inputs": {
+        "invoice": "inv1"
+      },
+      "pins": [
+        {
+          "type": "rows.Invoice",
+          "id": "inv1"
+        }
+      ],
+      "result": {
+        "payer": "bank-1"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.confirm",
+      "idempotencyKey": "c1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      },
+      "receiptInputs": {
+        "payment_ref": "p1"
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.Invoice",
+      "id": "inv1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "note": "confirmed",
+          "payer": "bank-1"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.confirm",
+      "idempotencyKey": "c2",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "ok": false
+      },
+      "receiptInputs": {
+        "payment_ref": "p1"
+      }
+    }
+  ]
+}
