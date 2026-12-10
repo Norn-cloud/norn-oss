@@ -32,6 +32,9 @@
 
 mod action;
 
+/// Service subject used by the governed action path on a timer wake.
+pub const TIMER_PRINCIPAL: &str = "service:norn.timer";
+
 use std::collections::BTreeSet;
 
 use norn_cell::MAIN_WORLD;

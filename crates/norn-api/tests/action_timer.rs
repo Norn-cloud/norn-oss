@@ -42,13 +42,11 @@ fn call(host: &DevHost<FaultEngine>, action: &str, ids: &Value, now: u64) -> Che
 }
 
 #[test]
-fn expiry_commits_after_a_transient_store_failure() -> Checked {
-    assert_timer_disposition(false)
-}
-
-#[test]
-fn a_confirmed_order_consumes_its_refused_expiry() -> Checked {
-    assert_timer_disposition(true)
+fn expiry_is_atomic_after_a_store_failure_or_prior_confirmation() -> Checked {
+    for confirmed in [false, true] {
+        assert_timer_disposition(confirmed)?;
+    }
+    Ok(())
 }
 
 fn assert_timer_disposition(confirm: bool) -> Checked {

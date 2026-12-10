@@ -777,6 +777,23 @@ impl Authorizer for Provisioners {
 }
 
 impl Authorizer for ReadPolicy {
+    /// A timer is an ordinary service member of its own cell. The installed
+    /// action and row policies still decide every operation for its subject.
+    fn with_timer_principal(
+        &self,
+        deliver: &mut dyn FnMut() -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        let caller = Caller {
+            subject_id: norn_api::timers::TIMER_PRINCIPAL.into(),
+            actor_kind: "service",
+            roles: vec!["member".into()],
+            role_table: self.table.version,
+            accountable_person: None,
+            attributes: std::collections::BTreeMap::new(),
+        };
+        self.caller.with_acting(caller, deliver)
+    }
+
     fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
         let granted = match request.operation {
             Operation::ReadDefinitions => request

@@ -16,7 +16,7 @@ use crate::host::{ActionCell, DevHost};
 use crate::refusal::Refusal;
 
 pub(super) const TYPE: &str = "norn.action.timer/v1";
-const ACTOR: &str = "service:norn.timer";
+use super::TIMER_PRINCIPAL as ACTOR;
 
 struct Delivery<'a> {
     action: &'a str,
@@ -96,6 +96,19 @@ pub(super) fn deliver<E: SqlEngine>(
     meter: &mut TurnEnvelopeMeter,
 ) -> Result<(), Refusal> {
     let delivery = Delivery::read(cell, due)?;
+    host.authorizer.with_timer_principal(&mut || {
+        dispatch(host, cell, &delivery, due, now, meter)
+    })
+}
+
+fn dispatch<E: SqlEngine>(
+    host: &DevHost<E>,
+    cell: &mut ActionCell<E>,
+    delivery: &Delivery<'_>,
+    due: &DueTimer<RuntimeObject>,
+    now: LogicalTime,
+    meter: &mut TurnEnvelopeMeter,
+) -> Result<(), Refusal> {
     host.authorizer.authorize(&AccessRequest {
         scope: host.scope(),
         actor: Some(ACTOR),
