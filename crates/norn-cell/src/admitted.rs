@@ -40,12 +40,22 @@ pub struct AdmittedDefinitions {
     guards: Vec<norn_kernel::TransitionGuard>,
 }
 
+/// Whether a v2 action's `norn.v2/1.0.0` declaration accepts a receipt.
+fn v2_accepts_receipt(extensions: Option<&BTreeMap<String, norn_ir::JsonValue>>) -> bool {
+    let action = extensions
+        .and_then(|ext| ext.get("norn.v2/1.0.0"))
+        .and_then(norn_ir::JsonValue::as_object)
+        .and_then(|ext| ext.get("action"))
+        .and_then(norn_ir::JsonValue::as_object);
+    action.is_some_and(|action| action.contains_key("acceptReceipt"))
+}
+
 impl AdmittedDefinitions {
     /// Project `artifacts` (an admitted set, with the base artifacts its
     /// references resolve against): the model holds every `EntityIR` v2 object
     /// type, interface and property type, plus exactly the
     /// [`crate::kernel_record_types`] (and [`crate::function_command_record_type`]
-    /// when any admitted action accepts a Function receipt) and
+    /// when any admitted action, v1 or v2, accepts a Function receipt) and
     /// [`crate::observed_tombstone_record_type`] when mappings are admitted.
     /// Installation accepts this projection. It retains the set's laws and
     /// uses the guards from its actions.
@@ -101,13 +111,14 @@ impl AdmittedDefinitions {
         Model::apply_extensions(&mut types, extensions)?;
         types.extend(crate::kernel_record_types());
         let needs_function_receipts = actions.iter().any(|action| {
-            matches!(
-                &action.root.effect_program,
-                Some(norn_ir::ActionEffectProgram::FireTransition {
-                    accept_receipt: Some(_),
-                    ..
-                })
-            )
+            v2_accepts_receipt(action.root.extensions.as_ref())
+                || matches!(
+                    &action.root.effect_program,
+                    Some(norn_ir::ActionEffectProgram::FireTransition {
+                        accept_receipt: Some(_),
+                        ..
+                    })
+                )
         });
         if needs_function_receipts {
             types.push(crate::function_command_record_type());
