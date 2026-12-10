@@ -1205,7 +1205,7 @@ mod mitosis_split {
     }
 
     fn forged(forge: fn(&CellStore, &CellStore)) -> Result<(), CellError> {
-        let (parent, plan) = parent(false);
+        let (mut parent, plan) = parent(false); commit(&mut parent, &touch());
         let (left, right, proof) = mitosis(&parent, &plan, partition)?; forge(&parent, &left); verify_mitosis(&parent, &left, &right, &proof)
     }
 
@@ -1221,30 +1221,27 @@ mod mitosis_split {
         assert_eq!(mitosis(&parent, &plan, partition).expect("repeat").2, proof);
         let (hash, seq) = ("0".repeat(64), proof.right_head_seq + 1);
         for forged in [MitosisReceipt { left_head_hash: hash.clone(), ..proof.clone() }, MitosisReceipt { right_head_seq: seq, ..proof.clone() },
-            MitosisReceipt { logical_time: 9, ..proof.clone() }, MitosisReceipt { definition_history: hash, ..proof.clone() }] {
+            MitosisReceipt { logical_time: 9, ..proof.clone() }, MitosisReceipt { definition_history: hash.clone(), ..proof.clone() }, MitosisReceipt { parent_commits: hash, ..proof.clone() }] {
             assert!(matches!(verify_mitosis(&parent, &left, &right, &forged), Err(CellError::ComputeRefused("mitosis.receipt_mismatch"))), "{forged:?}");
         }
-        let (mut advanced, right_copy, _) = mitosis(&parent, &plan, partition).expect("partition");
-        advanced.put_at(put_type(ITEM, "a-1", "advanced", None), 4);
+        let (mut advanced, right_copy, _) = mitosis(&parent, &plan, partition).expect("partition"); advanced.put_at(put_type(ITEM, "a-1", "advanced", None), 4);
         assert!(verify_mitosis(&parent, &advanced, &right_copy, &proof).is_err(), "an advanced child no longer matches");
-        let edge = |parent: &CellStore, left: &CellStore| for store in [parent, left] { store.conn.execute_batch("INSERT INTO _norn_link_version SELECT world, link_table, source, 'b-2', link, source_type, target_type, 1 FROM _norn_link_version WHERE source = 'a-1'").expect("edge"); };
-        let retimed = |_: &CellStore, left: &CellStore| {
-            let mut body = j(&left.conn.query_row("SELECT receipt FROM _norn_receipt WHERE commit_seq = 2", &[], |row| row.get::<String>(0)).expect("receipt")); body["logicalTime"] = json!(3);
-            let bytes = norn_ir::canonical::canonical_json_of(&body).expect("canonical"); let hash = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes);
-            left.conn.execute("UPDATE _norn_receipt SET receipt = ?1, receipt_hash = ?2 WHERE commit_seq = 2", &[SqlValue::Text(String::from_utf8(bytes).expect("utf8")), SqlValue::Text(hash)]).expect("retime");
-        };
-        assert!(matches!(forged(edge), Err(CellError::ComputeRefused("mitosis.cross_boundary_link"))));
-        assert!(forged(retimed).is_err(), "a retimed eventless commit no longer verifies");
+        let edge = |p: &CellStore, l: &CellStore| for s in [p, l] { s.conn.execute_batch("INSERT INTO _norn_link_version SELECT world, link_table, source, 'b-2', link, source_type, target_type, 1 FROM _norn_link_version WHERE source = 'a-1'").expect("edge"); };
+        let dangling = |p: &CellStore, l: &CellStore| for s in [p, l] { s.conn.execute_batch("INSERT INTO _norn_link_version SELECT world, link_table, source, 'ghost', link, source_type, target_type, 1 FROM _norn_link_version WHERE source = 'a-1'").expect("dangling"); };
+        let retimed = |_: &CellStore, l: &CellStore| {
+            let mut body = j(&l.conn.query_row("SELECT receipt FROM _norn_receipt WHERE commit_seq = 2", &[], |r| r.get::<String>(0)).expect("receipt")); body["logicalTime"] = json!(9);
+            let bytes = norn_ir::canonical::canonical_json_of(&body).expect("canon"); let h = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes);
+            l.conn.execute("UPDATE _norn_receipt SET receipt = ?1, receipt_hash = ?2 WHERE commit_seq = 2", &[SqlValue::Text(String::from_utf8(bytes).expect("utf8")), SqlValue::Text(h)]).expect("retime"); };
+        let asof_child = |_: &CellStore, l: &CellStore| { l.conn.execute_batch("UPDATE _norn_fact_time_state SET commit_seq = commit_seq + 1 WHERE id = 1").expect("asof"); };
+        let asof_parent = |p: &CellStore, _: &CellStore| { p.conn.execute_batch("UPDATE _norn_fact_time_state SET commit_seq = commit_seq + 1 WHERE id = 1").expect("asof"); };
+        for (forge, code) in [(edge as fn(&CellStore, &CellStore), "mitosis.cross_boundary_link"), (dangling, "mitosis.fact_owner_missing"), (retimed, "mitosis.journal_mismatch"), (asof_child, "mitosis.receipt_mismatch"), (asof_parent, "mitosis.receipt_mismatch")] {
+            assert!(matches!(forged(forge), Err(CellError::ComputeRefused(got)) if got == code), "{code}: {:?}", forged(forge)); }
         for (mut child, id) in [(left, "a-1"), (right, "b-1")] {
             assert_eq!((child.read().pending_commands().expect("outbox").len(), child.read().pending_timers().expect("timers").len()), (1, 1));
             let positioned = vec![EffectRow::Enqueue { command: command("late", Some(u64::MAX >> 11)) }];
             let refused = child.commit(&CommitBatch { effects: positioned, ..writes_batch(SCOPE, 4, Vec::new()) });
-            assert!(matches!(refused, Err(CellError::ComputeRefused("outbox.enqueue_position_reserved"))), "{refused:?}");
-            child.put_at(put_type(ITEM, id, "updated", None), 4);
-            for version in [None, Some(1)] {
-                let labels = child.read().effective_markings(MAIN_WORLD, ITEM, id, version).expect("markings").expect("lineage");
-                assert_eq!(labels.get("name"), Some(&vec!["restricted".to_owned()]));
-            }
+            assert!(matches!(refused, Err(CellError::ComputeRefused("outbox.enqueue_position_reserved"))), "{refused:?}"); child.put_at(put_type(ITEM, id, "updated", None), 4);
+            for version in [None, Some(1)] { assert_eq!(child.read().effective_markings(MAIN_WORLD, ITEM, id, version).expect("markings").expect("lineage").get("name"), Some(&vec!["restricted".to_owned()])); }
         }
     }
 

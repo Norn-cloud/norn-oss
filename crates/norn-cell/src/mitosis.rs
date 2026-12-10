@@ -62,6 +62,8 @@ pub struct MitosisReceipt {
     pub parent_head_hash: String,
     /// Parent commit count, including commits without events.
     pub parent_head_commits: u64,
+    /// Digest of the parent's full commit history.
+    pub parent_commits: String,
     /// Model hash shared by the parent and both children.
     pub model_hash: String,
     /// Logical clock shared by the parent and both children.
@@ -176,6 +178,9 @@ fn receipt(parent: &Image, left: &Image, right: &Image) -> Result<MitosisReceipt
         if !child.link_ends.is_disjoint(&other.owned) {
             return Err(refuse("mitosis.cross_boundary_link"));
         }
+        if !child.link_ends.is_subset(&child.owned) {
+            return Err(refuse("mitosis.fact_owner_missing"));
+        }
     }
     check_partition(
         &parent.rows,
@@ -218,6 +223,7 @@ fn receipt(parent: &Image, left: &Image, right: &Image) -> Result<MitosisReceipt
         parent_head_seq: parent.head.seq,
         parent_head_hash: parent.head.hash.clone(),
         parent_head_commits: parent.head.commits,
+        parent_commits: parent.commits.clone(),
         model_hash: parent.model_hash.clone(),
         logical_time: parent.logical_time,
         definition_history: parent.history.clone(),

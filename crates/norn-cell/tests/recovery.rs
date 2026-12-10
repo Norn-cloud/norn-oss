@@ -378,7 +378,7 @@ mod sigkill {
             match lines.recv_timeout(std::time::Duration::from_secs(30)) {
                 Ok(Ok(line)) if line == "uncommitted" => break child.kill().expect("SIGKILL"),
                 Ok(Ok(line)) => acks.extend(line.strip_prefix("ack ").map(str::to_owned)),
-                failure => { child.kill().expect("SIGKILL"); child.wait().expect("reap"); panic!("writer never reached the barrier: {failure:?}") }
+                failure => { let _ = child.kill(); let _ = child.wait(); panic!("writer never reached the barrier: {failure:?}") }
             }
         }
         assert_eq!(child.wait().expect("reap").signal(), Some(9));

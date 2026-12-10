@@ -5,7 +5,7 @@ use norn_projections::sqlite_ddl::{SOURCE_COLUMN, TARGET_COLUMN, WORLD_COLUMN, q
 
 use super::{Rows, SplitChild, refuse};
 use crate::codec::hash_json;
-use crate::engine::{NativeEngine, SqlEngine, SqlRow};
+use crate::engine::{NativeEngine, SqlEngine, SqlRow, SqlValue};
 use crate::export::ExportManifest;
 use crate::outbox_ledger::{dedup_contract, load_epochs, operation_key_for_cell, payload_digest};
 use crate::system::{
@@ -316,6 +316,18 @@ fn commit_history(store: &CellStore<NativeEngine>, head: &LedgerHead) -> Result<
     )?;
     if u64::try_from(stored.len()).ok() != Some(head.commits) {
         return Err(refuse("mitosis.journal_gap"));
+    }
+    let head_seq = crate::read::to_i64(head.commits, "commit sequence")?;
+    if store
+        .conn
+        .query_optional(
+            "SELECT 1 FROM _norn_export_journal WHERE commit_seq < 1 OR commit_seq > ?1 LIMIT 1",
+            &[SqlValue::Integer(head_seq)],
+            |_| Ok(()),
+        )?
+        .is_some()
+    {
+        return Err(refuse("mitosis.journal_mismatch"));
     }
     let mut manifest = ExportManifest::default();
     for (seq, values) in (1..=head.commits).zip(stored) {
