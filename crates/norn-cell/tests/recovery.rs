@@ -129,39 +129,26 @@ fn reopen_after(sql: &str) -> Result<CellStore, CellError> {
 /// corrupt ledger, and a receipt numbered below zero or below the exact
 /// integer range at all.
 #[test]
+#[rustfmt::skip]
 fn out_of_band_ledger_and_receipt_edits_are_refused_on_reopen() {
     type Refused = fn(&Result<CellStore, CellError>) -> bool;
-    let cases: [(&str, &str, Refused); 6] = [
-        (
-            "orphan event at sequence zero",
-            "INSERT INTO \"_norn_ledger\" (\"seq\", \"commit_seq\", \"world\", \"event\", \"prev_hash\", \"hash\") VALUES (0, 1, 'main', '{\"type\":\"orphan\"}', 'unused', 'unused')",
-            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { seq: 0, .. })),
-        ),
-        (
-            "tampered ledger event",
-            "UPDATE \"_norn_ledger\" SET \"event\" = '{\"type\":\"forged\"}' WHERE \"seq\" = 2",
-            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { seq: 2, .. })),
-        ),
-        (
-            "cleared idempotency key",
-            "UPDATE \"_norn_receipt\" SET \"idempotency_key\" = NULL WHERE \"commit_seq\" = 1",
-            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { .. })),
-        ),
-        (
-            "renumbered receipt",
-            "UPDATE \"_norn_receipt\" SET \"commit_seq\" = 99 WHERE \"commit_seq\" = 2",
-            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { .. })),
-        ),
-        (
-            "negatively numbered receipt",
-            "INSERT INTO \"_norn_receipt\" SELECT -1, \"world\", NULL, \"request_hash\", \"receipt\", \"receipt_hash\" FROM \"_norn_receipt\" WHERE \"commit_seq\" = 1",
-            Result::is_err,
-        ),
-        (
-            "receipt below the exact integer range",
-            "INSERT INTO \"_norn_receipt\" SELECT -9007199254740993, \"world\", NULL, \"request_hash\", \"receipt\", \"receipt_hash\" FROM \"_norn_receipt\" WHERE \"commit_seq\" = 1",
-            Result::is_err,
-        ),
+    let cases: [(&str, &str, Refused); 8] = [
+        ("dropped receipt", "DELETE FROM _norn_receipt WHERE commit_seq = 2",
+            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { seq: 2, reason }) if reason.contains("receipt row is missing"))),
+        ("orphan event moved to another commit", "UPDATE _norn_ledger SET commit_seq = 2 WHERE seq = 3",
+            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { .. }))),
+        ("orphan event at sequence zero", "INSERT INTO _norn_ledger (seq, commit_seq, world, event, prev_hash, hash) VALUES (0, 1, 'main', '{\"type\":\"orphan\"}', 'unused', 'unused')",
+            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { seq: 0, .. }))),
+        ("tampered ledger event", "UPDATE _norn_ledger SET event = '{\"type\":\"forged\"}' WHERE seq = 2",
+            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { seq: 2, .. }))),
+        ("cleared idempotency key", "UPDATE _norn_receipt SET idempotency_key = NULL WHERE commit_seq = 1",
+            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { .. }))),
+        ("renumbered receipt", "UPDATE _norn_receipt SET commit_seq = 99 WHERE commit_seq = 2",
+            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { .. }))),
+        ("negatively numbered receipt", "INSERT INTO _norn_receipt SELECT -1, world, NULL, request_hash, receipt, receipt_hash FROM _norn_receipt WHERE commit_seq = 1",
+            Result::is_err),
+        ("receipt below the exact integer range", "INSERT INTO _norn_receipt SELECT -9007199254740993, world, NULL, request_hash, receipt, receipt_hash FROM _norn_receipt WHERE commit_seq = 1",
+            Result::is_err),
     ];
     for (label, sql, refused) in cases {
         let reopened = reopen_after(sql);
@@ -212,23 +199,6 @@ fn the_ledger_verifies_incrementally_from_a_checkpoint() {
     assert!(matches!(store.read().verify_ledger_from(&checkpoint), Err(CellError::LedgerCorrupt { seq: 5, .. })));
     raw.execute("UPDATE _norn_ledger SET hash = 'forged' WHERE seq = 6", []).expect("tamper anchor");
     assert!(matches!(store.verified_head(), Err(CellError::LedgerCorrupt { .. })));
-}
-
-#[test]
-fn orphan_ledger_events_are_refused_on_reopen() {
-    let reopened = reopen_after("DELETE FROM \"_norn_receipt\" WHERE \"commit_seq\" = 2");
-    assert!(
-        matches!(
-            &reopened,
-            Err(CellError::LedgerCorrupt { seq: 2, reason }) if reason.contains("receipt row is missing")
-        ),
-        "{reopened:?}"
-    );
-    let reopened = reopen_after("UPDATE \"_norn_ledger\" SET \"commit_seq\" = 2 WHERE \"seq\" = 3");
-    assert!(
-        matches!(reopened, Err(CellError::LedgerCorrupt { .. })),
-        "{reopened:?}"
-    );
 }
 
 /// A store with two committed rounds, in `dir`.
@@ -302,32 +272,23 @@ fn a_crash_at_any_commit_point_recovers_to_a_committed_state() {
 /// record again (no residue to rebuild from the receipt), dropping receipt 2
 /// leaves events 4 and 5 without a receipt and the ledger pass refuses them.
 #[test]
+#[rustfmt::skip]
 fn orphan_ledger_events_without_a_journal_residue_are_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("cell.sqlite");
     let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("opens");
-    store.commit(&batch(1, 3)).expect("commits");
-    store.commit(&batch(2, 2)).expect("commits");
-    let record = store
-        .export_record(2)
-        .expect("record reads")
-        .expect("record exists");
+    for (round, size) in [(1, 3), (2, 2)] {
+        store.commit(&batch(round, size)).expect("commits");
+    }
+    let record = serde_json::to_string(&store.export_record(2).expect("read").expect("record")).expect("text");
     drop(store);
     let raw = rusqlite::Connection::open(&path).expect("raw open");
-    raw.execute(
-        "UPDATE \"_norn_export_journal\" SET \"record\" = ?1 WHERE \"commit_seq\" = 2",
-        [serde_json::to_string(&record).expect("record text")],
-    )
-    .expect("inline record");
-    raw.execute("DELETE FROM \"_norn_receipt\" WHERE \"commit_seq\" = 2", [])
-        .expect("tampers");
+    raw.execute("UPDATE _norn_export_journal SET record = ?1 WHERE commit_seq = 2", [record]).expect("inline");
+    raw.execute("DELETE FROM _norn_receipt WHERE commit_seq = 2", []).expect("tampers");
     drop(raw);
     let reopened = CellStore::open(&path, model(), StoreOptions::default());
     assert!(
-        matches!(
-            &reopened,
-            Err(CellError::LedgerCorrupt { seq: 4, reason }) if reason == "ledger events without a receipt"
-        ),
+        matches!(&reopened, Err(CellError::LedgerCorrupt { seq: 4, reason }) if reason == "ledger events without a receipt"),
         "{reopened:?}"
     );
 }
@@ -348,11 +309,8 @@ mod sigkill {
         let mut snapshot = model().definitions_snapshot();
         snapshot.object_types.extend(norn_cell::kernel_record_types());
         let identity = norn_cell::cell_identity::CellId::try_from("00000000000000000000000000000002".to_owned()).expect("identity");
-        let options = StoreOptions {
-            journal_mode: JournalMode::Wal,
-            cache_pages: Some(10),
-            checkpoint_key: Some(norn_cell::CheckpointKey::from_bytes([9; 32])),
-        };
+        let checkpoint_key = Some(norn_cell::CheckpointKey::from_bytes([9; 32]));
+        let options = StoreOptions { journal_mode: JournalMode::Wal, cache_pages: Some(10), checkpoint_key };
         let mut store = CellStore::open_bound(path, Model::from_snapshot(&snapshot).expect("model"), options, &identity).expect("open");
         store.bind("scope", "org_demo/dev").expect("scope");
         store
@@ -378,10 +336,11 @@ mod sigkill {
         }
         let line = std::io::stdin().lock().lines().next().expect("path").expect("read");
         let mut store = open(Path::new(&line));
-        let pragma = |sql| store.conn.query_row(sql, &[], |row| row.get::<String>(0)).expect(sql);
-        assert_eq!(pragma("PRAGMA journal_mode"), "wal");
+        let journal = store.conn.query_row("PRAGMA journal_mode", &[], |row| row.get::<String>(0)).expect("journal mode");
         let synchronous = store.conn.query_row("PRAGMA synchronous", &[], |row| row.get::<i64>(0)).expect("synchronous");
-        assert_eq!(synchronous, 2);
+        for (pragma, actual, expected) in [("journal_mode", journal, "wal"), ("synchronous", synchronous.to_string(), "2")] {
+            assert_eq!(actual, expected, "{pragma}");
+        }
         for n in 1..=ACKS {
             let committed = store.commit(&turn(n, 2).0).expect("commit");
             let ack = serde_json::to_string(committed.receipt()).expect("encode");
@@ -437,8 +396,11 @@ mod sigkill {
             let row = recovered.read().object(MAIN_WORLD, ACTION_CALL_TYPE, &record.turn).expect("read").expect("record");
             assert_eq!(ActionCallRecord::from_values(&row.values), Some(record));
         }
-        assert_eq!(recovered.read().verify_ledger().expect("chain"), reference.read().verify_ledger().expect("chain"));
         let conserved = |name: &str| !name.starts_with("_norn_open_checkpoint") && !name.starts_with("_norn_merkle_") && name != "_norn_link_claim_checkpoint";
-        assert_eq!(recovered.read().dump_filtered(conserved).expect("recovered"), reference.read().dump_filtered(conserved).expect("reference"));
+        let head = |store: &CellStore| format!("{:?}", store.read().verify_ledger().expect("chain"));
+        let state = |store: &CellStore| format!("{:?}", store.read().dump_filtered(conserved).expect("conserved state"));
+        for (view, after, expected) in [("ledger head", head(&recovered), head(&reference)), ("conserved state", state(&recovered), state(&reference))] {
+            assert_eq!(after, expected, "{view}");
+        }
     }
 }

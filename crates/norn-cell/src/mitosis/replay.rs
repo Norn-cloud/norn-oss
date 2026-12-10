@@ -112,15 +112,6 @@ pub(super) fn replay(
     retain(&mut batch.links, |link| {
         Ok(link_owner(child, owners, link)? == side)
     })?;
-    if batch.writes.is_empty() && batch.facts.is_empty() && batch.links.is_empty() {
-        *batch = crate::CommitBatch {
-            scope: std::mem::take(&mut batch.scope),
-            world: std::mem::take(&mut batch.world),
-            logical_time: batch.logical_time,
-            effects: std::mem::take(&mut batch.effects),
-            ..crate::CommitBatch::default()
-        };
-    }
     batch.effects.retain_mut(|effect| match effect {
         EffectRow::Enqueue { command } => {
             commands
@@ -148,10 +139,20 @@ pub(super) fn replay(
         | EffectRow::RecordCompensation { .. }
         | EffectRow::RecordLateOutcome { .. } => false,
     });
-    if !batch.marking_declassifications.is_empty() {
-        return Err(refuse("mitosis.requires_declassification_evidence"));
+    if batch.writes.is_empty()
+        && batch.facts.is_empty()
+        && batch.links.is_empty()
+        && batch.effects.is_empty()
+    {
+        *batch = CommitBatch {
+            scope: std::mem::take(&mut batch.scope),
+            world: std::mem::take(&mut batch.world),
+            logical_time: batch.logical_time,
+            ..CommitBatch::default()
+        };
+    } else {
+        check_read_owners(child, owners, batch, side)?;
     }
-    check_read_owners(child, owners, batch, side)?;
     batch.events.clear();
     child.commit_retained_batch(&record)?;
     Ok(())
@@ -163,6 +164,9 @@ fn check_read_owners(
     batch: &CommitBatch,
     side: PartitionSide,
 ) -> Result<(), CellError> {
+    if !batch.marking_predicate_reads.is_empty() {
+        return Err(refuse("mitosis.cross_boundary_lineage"));
+    }
     let reads = batch
         .marking_reads
         .iter()

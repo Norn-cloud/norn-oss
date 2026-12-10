@@ -63,6 +63,20 @@ pub struct MitosisReceipt {
     pub parent_head_hash: String,
     /// Parent commit count, including commits without events.
     pub parent_head_commits: u64,
+    /// Model hash shared by the parent and both children.
+    pub model_hash: String,
+    /// Logical clock shared by the parent and both children.
+    pub logical_time: u64,
+    /// Digest of the full definition history every child reproduces.
+    pub definition_history: String,
+    /// Left child event sequence.
+    pub left_head_seq: u64,
+    /// Left child ledger hash.
+    pub left_head_hash: String,
+    /// Right child event sequence.
+    pub right_head_seq: u64,
+    /// Right child ledger hash.
+    pub right_head_hash: String,
     /// Left child identity and scope.
     pub left: SplitChild,
     /// Right child identity and scope.
@@ -96,18 +110,20 @@ const fn refuse(code: &'static str) -> CellError {
     CellError::ComputeRefused(code)
 }
 
-fn assign_effects<'a>(
-    ids: impl Iterator<Item = &'a String>,
+fn assign_effects<'a, T>(
+    rows: &'a [T],
+    id: impl Fn(&'a T) -> &'a str,
     effect_owners: &BTreeMap<String, FactKey>,
     owners: &Owners,
-) -> Result<BTreeMap<&'a str, PartitionSide>, CellError> {
+) -> Result<Assigned<'a, T>, CellError> {
     let mut assigned = BTreeMap::new();
-    for id in ids {
+    for row in rows {
+        let key = id(row);
         let side = effect_owners
-            .get(id)
+            .get(key)
             .and_then(|owner| owners.get(owner))
             .ok_or_else(|| refuse("mitosis.effect_owner_missing"))?;
-        assigned.insert(id.as_str(), *side);
+        assigned.insert(key, (*side, row));
     }
     if assigned.len() != effect_owners.len() {
         return Err(refuse("mitosis.unknown_effect"));
@@ -145,8 +161,13 @@ fn receipt(parent: &Image, left: &Image, right: &Image) -> Result<MitosisReceipt
         if child.definitions != parent.definitions
             || child.model_hash != parent.model_hash
             || child.head.commits != parent.head.commits
+            || child.logical_time != parent.logical_time
+            || child.history != parent.history
         {
             return Err(refuse("mitosis.definition_or_head_mismatch"));
+        }
+        if !parent.meta.is_subset(&child.meta) {
+            return Err(refuse("mitosis.unsupported_cell_state"));
         }
     }
     check_partition(
@@ -190,6 +211,13 @@ fn receipt(parent: &Image, left: &Image, right: &Image) -> Result<MitosisReceipt
         parent_head_seq: parent.head.seq,
         parent_head_hash: parent.head.hash.clone(),
         parent_head_commits: parent.head.commits,
+        model_hash: parent.model_hash.clone(),
+        logical_time: parent.logical_time,
+        definition_history: parent.history.clone(),
+        left_head_seq: left.head.seq,
+        left_head_hash: left.head.hash.clone(),
+        right_head_seq: right.head.seq,
+        right_head_hash: right.head.hash.clone(),
         left: left.child.clone(),
         right: right.child.clone(),
         left_count: left.facts.len(),
@@ -199,7 +227,7 @@ fn receipt(parent: &Image, left: &Image, right: &Image) -> Result<MitosisReceipt
         cross_boundary_links: Vec::new(),
         digest: String::new(),
     };
-    result.digest = hash_json(&("norn.mitosis.receipt/1", &result))?;
+    result.digest = hash_json(&("norn.mitosis.receipt/2", &result))?;
     Ok(result)
 }
 
@@ -244,38 +272,18 @@ pub fn mitosis(
             );
             owners.insert(key, side);
         }
-        let assigned = assign_effects(
-            source.commands.iter().map(|row| &row.command.command_id),
+        let commands = assign_effects(
+            &source.commands,
+            |row| row.command.command_id.as_str(),
             &plan.command_owners,
             &owners,
         )?;
-        let commands = source
-            .commands
-            .iter()
-            .map(|row| {
-                let id = row.command.command_id.as_str();
-                let side = assigned
-                    .get(id)
-                    .ok_or_else(|| refuse("mitosis.effect_owner_missing"))?;
-                Ok((id, (*side, row)))
-            })
-            .collect::<Result<BTreeMap<_, _>, CellError>>()?;
-        let assigned = assign_effects(
-            source.timers.iter().map(|row| &row.timer.timer_id),
+        let timers = assign_effects(
+            &source.timers,
+            |row| row.timer.timer_id.as_str(),
             &plan.timer_owners,
             &owners,
         )?;
-        let timers = source
-            .timers
-            .iter()
-            .map(|row| {
-                let id = row.timer.timer_id.as_str();
-                assigned
-                    .get(id)
-                    .map(|side| (id, (*side, row)))
-                    .ok_or_else(|| refuse("mitosis.effect_owner_missing"))
-            })
-            .collect::<Result<BTreeMap<_, _>, _>>()?;
         let mut manifest = ExportManifest::default();
         let mut records = (1..=source.head.commits).map(|seq| {
             let record = parent
@@ -284,14 +292,8 @@ pub fn mitosis(
             manifest = record
                 .advance(&manifest)
                 .map_err(|error| CellError::HistoricalValueUnproven(error.to_string()))?;
-            if record.batch.quantity.is_some()
-                || record.batch.consumes.is_some()
-                || !record.batch.marking_events.is_empty()
-                || record.receipt.body.is_incomplete_atomic_frontier()
-            {
-                return Err(refuse("mitosis.unsupported_replay"));
-            }
-            Ok(record)
+            check_record(&record)?;
+            Ok::<_, CellError>(record)
         });
         let first = records
             .next()
@@ -337,6 +339,14 @@ pub fn mitosis(
                 &timers,
             )?;
         }
+        if manifest.head_ledger_hash != source.head.hash
+            || manifest.head_ledger_seq != source.head.seq
+            || manifest.head_commit_seq != source.head.commits
+        {
+            return Err(CellError::HistoricalValueUnproven(
+                "mitosis journal does not reach the verified parent head".to_owned(),
+            ));
+        }
         left.admit_reconstructed_model()?;
         right.admit_reconstructed_model()?;
         Ok((
@@ -346,6 +356,33 @@ pub fn mitosis(
     })?;
     let evidence = snapshot_receipt(parent, &left, &right)?;
     Ok((left, right, evidence))
+}
+
+/// Idempotency keys and declassifications bind to the parent's receipts and
+/// cannot move with a partition, so the split fails closed on either.
+fn check_record(record: &crate::export::ExportRecord) -> Result<(), CellError> {
+    let batch = &record.batch;
+    if batch.idempotency_key.is_some() || record.receipt.body.idempotency_key.is_some() {
+        return Err(refuse("mitosis.idempotency_fence"));
+    }
+    if !batch.marking_declassifications.is_empty() {
+        return Err(refuse("mitosis.requires_declassification_evidence"));
+    }
+    if record
+        .bindings
+        .keys()
+        .any(|key| !matches!(key.as_str(), "scope" | "cell_id" | "cell_identity_format"))
+    {
+        return Err(refuse("mitosis.unsupported_binding"));
+    }
+    if batch.quantity.is_some()
+        || batch.consumes.is_some()
+        || !batch.marking_events.is_empty()
+        || record.receipt.body.is_incomplete_atomic_frontier()
+    {
+        return Err(refuse("mitosis.unsupported_replay"));
+    }
+    Ok(())
 }
 
 fn snapshot_receipt(

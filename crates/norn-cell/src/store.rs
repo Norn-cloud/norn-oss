@@ -2981,6 +2981,12 @@ impl<E: SqlEngine> CellStore<E> {
         }) {
             self.refuse_perform_in_fork()?;
         }
+        let positioned = batch.effects.iter().any(|effect| {
+            matches!(effect, EffectRow::Enqueue { command } if command.enqueue_position.is_some())
+        });
+        if positioned && !matches!(origin, CommitOrigin::Retained(_)) {
+            return Err(CellError::ComputeRefused("outbox.enqueue_position_reserved").into());
+        }
         let identity_proof = RefCell::new(None);
         let admitted_boundary = Cell::new(self.quantity_boundary.get());
         let result = self.conn.transaction(|| -> Result<_, GuardedError<X>> {
