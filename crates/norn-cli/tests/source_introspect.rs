@@ -178,3 +178,42 @@ fn drafts_compile_check_and_report_deterministically() -> Result<()> {
     assert_eq!(fs::read(path.join("source.sqlite"))?, sqlite_before);
     Ok(())
 }
+
+#[test]
+fn v2_drafts_match_goldens_and_are_admitted() -> Result<()> {
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/brownfield_v2");
+    let workspace = tempfile::tempdir()?;
+    let path = workspace.path();
+    fixtures(path)?;
+    for (cwd, input, name) in [
+        (golden.as_path(), "source", "dir"),
+        (golden.as_path(), "source/orders.jsonl", "jsonl"),
+        (path, "source.sqlite", "sqlite"),
+    ] {
+        let args = [
+            "source",
+            "introspect",
+            input,
+            "--v2",
+            "--namespace",
+            "shop",
+            "--json",
+        ];
+        let mut report: Value = serde_json::from_str(&cli(cwd, &args)?)?;
+        let ts = report["typescript"].take();
+        let read = |ext: &str| fs::read_to_string(golden.join(format!("{name}.{ext}")));
+        let want: Value = serde_json::from_str(&read("json")?)?;
+        assert_eq!(
+            (ts.as_str(), &report),
+            (Some(read("ts")?.as_str()), &want),
+            "{input}"
+        );
+        fs::write(path.join("draft.ts"), ts.as_str().unwrap_or_default())?;
+        let check = [
+            "check", "--source", "draft.ts", "--org", "o", "--env", "e", "--json",
+        ];
+        let checked: Value = serde_json::from_str(&cli(path, &check)?)?;
+        assert_eq!(checked["admitted"], true, "{input}: {checked}");
+    }
+    Ok(())
+}

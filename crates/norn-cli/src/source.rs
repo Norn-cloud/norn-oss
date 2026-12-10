@@ -32,7 +32,7 @@ pub(super) struct SourceArgs {
 #[derive(Debug, Subcommand)]
 enum SourceCommand {
     /// Draft an authoring pack from an existing file or delimited-file directory.
-    Introspect(introspect_command::IntrospectArgs),
+    Introspect(introspect_command::IntrospectCli),
     /// Read a pack's pinned schema originals and print the source schema with its loss report.
     Schema(schema_command::SchemaArgs),
     /// Read a source and print one sealed raw observation per line.
@@ -326,7 +326,7 @@ fn read_connector(path: &Path) -> Result<ConnectorRoot, String> {
 
 pub(super) fn execute(args: &SourceArgs) -> Result<(String, bool), String> {
     match &args.command {
-        SourceCommand::Introspect(args) => introspect_command::execute(args),
+        SourceCommand::Introspect(args) => introspect_command::execute_cli(args),
         SourceCommand::Schema(args) => schema_command::execute(args),
         SourceCommand::Pull {
             crosswalk_env,

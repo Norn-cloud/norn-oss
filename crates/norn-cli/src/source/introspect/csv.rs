@@ -12,6 +12,17 @@ pub(in crate::source) fn read_delimited(
     text: &str,
     delimiter: char,
 ) -> Result<Table, String> {
+    let (headers, rows, _) = delimited_rows(text, delimiter, ROW_LIMIT)?;
+    table_from_rows(name, headers, &rows)
+}
+
+type DelimitedRows = (Vec<String>, Vec<Vec<String>>, bool);
+
+pub(super) fn delimited_rows(
+    text: &str,
+    delimiter: char,
+    limit: usize,
+) -> Result<DelimitedRows, String> {
     let mut records = Records {
         chars: text.trim_start_matches('\u{feff}').chars().peekable(),
         delimiter,
@@ -20,14 +31,33 @@ pub(in crate::source) fn read_delimited(
         .next()
         .transpose()?
         .ok_or("missing delimited header")?;
+    check_headers(&headers)?;
+    let rows = records
+        .by_ref()
+        .take(limit)
+        .collect::<Result<Vec<_>, _>>()?;
+    if rows.iter().any(|row| row.len() != headers.len()) {
+        return Err("delimited record width differs from the header".into());
+    }
+    let truncated = records.next().is_some();
+    Ok((headers, rows, truncated))
+}
+
+fn check_headers(headers: &[String]) -> Result<(), String> {
     let unique: BTreeSet<_> = headers.iter().map(|name| snake(name)).collect();
     if unique.len() != headers.len() || unique.contains("") {
         return Err("delimited headers must have distinct, nonempty normalized names".into());
     }
-    let rows = records.take(ROW_LIMIT).collect::<Result<Vec<_>, _>>()?;
-    if rows.iter().any(|row| row.len() != headers.len()) {
-        return Err("delimited record width differs from the header".into());
-    }
+    Ok(())
+}
+
+pub(in crate::source) fn table_from_rows(
+    name: &str,
+    headers: Vec<String>,
+    rows: &[Vec<String>],
+) -> Result<Table, String> {
+    check_headers(&headers)?;
+    let rows = rows.get(..ROW_LIMIT).unwrap_or(rows);
     let mut table = Table::new(name.to_owned());
     let native = snake(&table.name);
     let key_candidate = format!("{}_id", singular(&native));

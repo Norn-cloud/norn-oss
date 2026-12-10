@@ -1,6 +1,6 @@
 //! Native, read-only catalog access for brownfield introspection.
 
-use rusqlite::{Connection, OpenFlags, config::DbConfig};
+use rusqlite::{Connection, OpenFlags, config::DbConfig, types::ValueRef};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
@@ -46,14 +46,21 @@ pub struct SqliteForeignKey {
     pub columns: Vec<(String, Option<String>)>,
 }
 
-/// Inspect a checkpointed SQLite snapshot without writing database sidecars or exposing rows.
-///
-/// # Errors
-/// Returns an error when the database cannot be read, has a pending journal, or exceeds catalog bounds.
-pub fn inspect_sqlite(path: &Path) -> Result<Vec<SqliteTable>, String> {
+/// A bounded row sample of one ordinary SQLite table, read in storage order.
+#[derive(Debug)]
+pub struct SqliteSample {
+    /// Catalog metadata for the sampled table.
+    pub table: SqliteTable,
+    /// Up to the requested number of rows, each cell rendered as SQLite text.
+    pub rows: Vec<Vec<Option<String>>>,
+    /// The table holds more rows than the sample.
+    pub truncated: bool,
+}
+
+fn open_snapshot(path: &Path) -> Result<Connection, String> {
     check_snapshot(path)?;
     let uri = snapshot_uri(path)?;
-    let mut connection = Connection::open_with_flags(
+    let connection = Connection::open_with_flags(
         uri,
         OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -64,15 +71,98 @@ pub fn inspect_sqlite(path: &Path) -> Result<Vec<SqliteTable>, String> {
     connection
         .set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
         .map_err(|error| error.to_string())?;
+    Ok(connection)
+}
+
+fn bounded(tables: Vec<SqliteTable>) -> Result<Vec<SqliteTable>, String> {
+    if tables.len() > 128 || tables.iter().any(|table| table.columns.len() > 256) {
+        return Err("SQLite catalog exceeds 128 tables or 256 columns per table".into());
+    }
+    Ok(tables)
+}
+
+/// Inspect a checkpointed SQLite snapshot without writing database sidecars or exposing rows.
+///
+/// # Errors
+/// Returns an error when the database cannot be read, has a pending journal, or exceeds catalog bounds.
+pub fn inspect_sqlite(path: &Path) -> Result<Vec<SqliteTable>, String> {
+    let mut connection = open_snapshot(path)?;
     let snapshot = connection
         .transaction()
         .map_err(|error| error.to_string())?;
     let tables = inspect(&snapshot).map_err(|error| error.to_string())?;
     check_snapshot(path)?;
-    if tables.len() > 128 || tables.iter().any(|table| table.columns.len() > 256) {
-        return Err("SQLite catalog exceeds 128 tables or 256 columns per table".into());
+    bounded(tables)
+}
+
+/// Read the catalog and up to `limit` rows per table from a checkpointed SQLite snapshot.
+///
+/// # Errors
+/// Returns an error when the database cannot be read, has a pending journal, or exceeds catalog bounds.
+pub fn sample_sqlite(path: &Path, limit: u32) -> Result<Vec<SqliteSample>, String> {
+    let mut connection = open_snapshot(path)?;
+    let snapshot = connection
+        .transaction()
+        .map_err(|error| error.to_string())?;
+    let tables = bounded(inspect(&snapshot).map_err(|error| error.to_string())?)?;
+    let samples = tables
+        .into_iter()
+        .map(|table| sample(&snapshot, table, limit))
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| error.to_string())?;
+    check_snapshot(path)?;
+    Ok(samples)
+}
+
+fn text(value: ValueRef<'_>) -> Option<String> {
+    match value {
+        ValueRef::Null => None,
+        ValueRef::Integer(value) => Some(value.to_string()),
+        ValueRef::Real(value) => Some(value.to_string()),
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+            Some(String::from_utf8_lossy(bytes).into_owned())
+        }
     }
-    Ok(tables)
+}
+
+fn sample(
+    connection: &Connection,
+    table: SqliteTable,
+    limit: u32,
+) -> rusqlite::Result<SqliteSample> {
+    let mut query = String::from("SELECT ");
+    for (index, column) in table.columns.iter().enumerate() {
+        if index > 0 {
+            query.push_str(", ");
+        }
+        query.push_str("CAST(\"");
+        query.push_str(&column.name.replace('"', "\"\""));
+        query.push_str("\" AS TEXT)");
+    }
+    query.push_str(" FROM main.\"");
+    query.push_str(&table.name.replace('"', "\"\""));
+    query.push_str("\" LIMIT ?1");
+    let width = table.columns.len();
+    let mut statement = connection.prepare(&query)?;
+    let mut cursor = statement.query([i64::from(limit).saturating_add(1)])?;
+    let mut rows = Vec::new();
+    let mut truncated = false;
+    while let Some(row) = cursor.next()? {
+        if rows.len() >= usize::try_from(limit).unwrap_or(usize::MAX) {
+            truncated = true;
+            break;
+        }
+        rows.push(
+            (0..width)
+                .map(|index| row.get_ref(index).map(text))
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+        );
+    }
+    Ok(SqliteSample {
+        table,
+        rows,
+        truncated,
+    })
 }
 
 fn check_snapshot(path: &Path) -> Result<(), String> {

@@ -228,7 +228,9 @@ mod read_envelope;
 #[cfg(feature = "native")]
 mod sqlite_introspect;
 #[cfg(feature = "native")]
-pub use sqlite_introspect::{SqliteColumn, SqliteForeignKey, SqliteTable, inspect_sqlite};
+pub use sqlite_introspect::{
+    SqliteColumn, SqliteForeignKey, SqliteSample, SqliteTable, inspect_sqlite, sample_sqlite,
+};
 
 #[cfg(all(test, feature = "native"))]
 #[path = "../tests/multi_cell_commitment.rs"]
