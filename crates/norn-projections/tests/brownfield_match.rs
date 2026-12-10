@@ -114,7 +114,7 @@ fn ontology_matcher_maps_tables_one_to_one_and_reports_gaps() {
         let rev_t: Vec<Ty> = targets.iter().rev().cloned().collect();
         assert_eq!(match_all(&[rev_src], &rev_t, 0.0), proposals);
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert!(match_all(one, &targets, bad).is_empty());
+            assert_eq!(match_all(one, &targets, bad), Vec::new());
         }
         if min_score > 0.0 {
             let cut = match_all(one, &targets, min_score);
@@ -143,7 +143,7 @@ fn auto_resolve_clusters_cross_source_duplicates_order_independently() {
              | erp:c1,shop:c9,wa:u4 erp:c2,shop:c3",
         ),
         (
-            "s1|nom=Acme Trading;ville=Cairo/s2|nom=ACME Trading Co;ville=Cairo/\
+            "s1|nom=Acme Trading;ville=Cairo;   =x/s2|nom=ACME Trading Co;ville=Cairo;   =x/\
              s3|nom=Delta Foods;ville=Giza",
             "nom:Fallback ville:Fallback em=false | s1,s2",
         ),
