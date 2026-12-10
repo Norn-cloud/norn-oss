@@ -214,12 +214,6 @@ pub fn mitosis(
         let commands = source.commands.iter().map(|row| {
             let id = row.command.command_id.as_str();
             let side = assigned.get(id).ok_or_else(|| refuse("mitosis.effect_owner_missing"))?;
-            let records = crate::outbox_ledger::load_epochs(&parent.conn, id)?;
-            if row.result.is_some() || parent.perform_is_fenced(id)?
-                || !matches!(records.as_slice(), [(_, records)] if records.len() == 1)
-            {
-                return Err(refuse("mitosis.unresolved_command_history"));
-            }
             Ok((id, (*side, row)))
         }).collect::<Result<BTreeMap<_, _>, CellError>>()?;
         let assigned = assign_effects(source.timers.iter().map(|row| &row.timer.timer_id),

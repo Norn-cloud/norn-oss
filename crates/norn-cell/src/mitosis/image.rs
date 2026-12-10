@@ -1,10 +1,12 @@
 use std::collections::BTreeSet;
 
+use norn_kernel::world::outbox_ledger::{OutboxRecord, OutboxRecordKind};
 use norn_projections::sqlite_ddl::quote_identifier;
 
 use super::{Rows, SplitChild, refuse};
 use crate::codec::hash_json;
 use crate::engine::{NativeEngine, SqlEngine, SqlRow};
+use crate::outbox_ledger::{dedup_contract, load_epochs, operation_key_for_cell, payload_digest};
 use crate::system::{
     FACT_VALUES, LINK_CREATION, LINK_MARKINGS, LINK_VERSIONS, MARKING_CURRENT, MARKING_SNAPSHOT,
     MARKING_SUBJECT, MARKING_VERSION, PENDING_LINK_INDEX, VERSIONS,
@@ -75,6 +77,8 @@ impl Image {
             return Err(refuse("mitosis.pending_observations"));
         }
         reject_unpartitioned_state(store)?;
+        let commands = reader.pending_commands()?;
+        check_pending_commands(store, &cell_id, &commands)?;
         Ok(Self {
             child: SplitChild { cell_id, scope },
             head,
@@ -82,7 +86,7 @@ impl Image {
             definitions: reader.installed_definitions(None)?,
             facts,
             rows,
-            commands: reader.pending_commands()?,
+            commands,
             timers: reader.pending_timers()?,
         })
     }
@@ -111,6 +115,36 @@ fn reject_unpartitioned_state(store: &CellStore<NativeEngine>) -> Result<(), Cel
         )?;
         if exists.is_some() {
             return Err(refuse("mitosis.unsupported_cell_state"));
+        }
+    }
+    Ok(())
+}
+
+fn check_pending_commands(
+    store: &CellStore<NativeEngine>,
+    cell_id: &crate::cell_identity::CellId,
+    rows: &[PendingCommand],
+) -> Result<(), CellError> {
+    for row in rows {
+        let command = &row.command;
+        let id = &command.command_id;
+        let requested = OutboxRecord {
+            operation: operation_key_for_cell(Some(cell_id), id)?,
+            generation: command.generation,
+            kind: OutboxRecordKind::Requested {
+                queue: row.queue,
+                payload_digest: payload_digest(&command.command)?,
+                dedup_contract: dedup_contract(&command.command)?,
+                commit_seq: row.commit_seq,
+            },
+        };
+        let epochs = load_epochs(&store.conn, id)?;
+        if row.result.is_some()
+            || store.perform_is_fenced(id)?
+            || store.read().perform_claimed(id, command.generation)?
+            || !matches!(epochs.as_slice(), [(0, records)] if records.as_slice() == [requested])
+        {
+            return Err(refuse("mitosis.unresolved_command_history"));
         }
     }
     Ok(())

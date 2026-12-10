@@ -47,6 +47,8 @@ fn retain<T>(items: &mut Vec<T>, mut keep: impl FnMut(&T) -> Result<bool, CellEr
     Ok(())
 }
 
+/// Ledger event payloads have no typed partition owner. Replay creates new
+/// authenticated receipts without copying opaque event payloads.
 pub(super) fn replay(
     child: &mut CellStore<NativeEngine>, mut record: ExportRecord, side: PartitionSide,
     owners: &Owners, commands: &Assigned<'_, PendingCommand>,
@@ -102,8 +104,6 @@ pub(super) fn replay(
         return Err(refuse("mitosis.requires_declassification_evidence"));
     }
     check_read_owners(child, owners, batch, side)?;
-    // A ledger event has no typed partition owner. Applying a child's writes
-    // creates its own authenticated receipts without copying opaque payloads.
     batch.events.clear();
     child.commit_retained_batch(&record)?;
     Ok(())

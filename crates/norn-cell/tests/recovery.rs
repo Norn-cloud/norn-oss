@@ -364,7 +364,7 @@ mod sigkill {
         let mut input = batch(n, size);
         let record: ActionCallRecord = serde_json::from_value(json!({
             "actionId": "fixture.hire", "object": {"objectType": "hr.Employee", "key": format!("E{}", n * 1000)},
-            "actor": "operator", "input": {}, "turn": format!("turn-{n}"),
+            "actor": "operator", "input": {}, "effectKind": "fire_transition", "turn": format!("turn-{n}"),
             "transition": "hire", "from": "offered", "to": "hired",
         })).expect("action call");
         input.writes.push(super::super::builders::put_row(ACTION_CALL_TYPE, &record.turn, record.to_values()));
