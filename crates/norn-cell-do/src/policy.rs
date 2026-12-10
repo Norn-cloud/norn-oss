@@ -948,6 +948,17 @@ impl Authorizer for ReadPolicy {
             .is_some_and(|policy| self.caller.reveals(policy, &caller, marking_id))
     }
 
+    fn declassify(&self, actor: &str, marking_id: &str) -> bool {
+        let Some(caller) = self.member(actor) else {
+            return false;
+        };
+        self.reveal
+            .read()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .is_some_and(|policy| self.caller.declassifies(policy, &caller, marking_id))
+    }
+
     fn disclose_refusal_detail(&self, request: &RefusalDetailRequest<'_>) -> bool {
         scope_key(request.scope) == self.key
             && self

@@ -495,13 +495,18 @@ impl Walk<'_> {
         let target = input.declassify.rules.get(rule);
         let from_lower = self.lower_bound(&observed);
         let releases = |to: &LabelSet| match rule.split_once('/') {
-            Some((marking, _)) => self
-                .catalog
-                .label([&MarkingId(marking.to_owned())])
-                .is_ok_and(|allowed| {
-                    let ceiling = self.catalog.join(&allowed, to);
-                    self.catalog.flows_to(&from_lower, &ceiling)
-                }),
+            Some((marking, purpose)) => {
+                !marking.is_empty()
+                    && !purpose.is_empty()
+                    && !purpose.contains('/')
+                    && self
+                        .catalog
+                        .label([&MarkingId(marking.to_owned())])
+                        .is_ok_and(|allowed| {
+                            let ceiling = self.catalog.join(&allowed, to);
+                            self.catalog.flows_to(&from_lower, &ceiling)
+                        })
+            }
             None => true,
         };
         let approved = target.filter(|to| {

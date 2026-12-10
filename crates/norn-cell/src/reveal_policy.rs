@@ -34,9 +34,12 @@ impl RevealRuleIndex {
         let mut unscoped = BTreeSet::new();
         let mut by_marking = BTreeMap::<String, BTreeSet<usize>>::new();
         for artifact in artifacts {
-            let Ok(decoded) = norn_ir::access::decode_policy_reveal_rules(artifact) else {
+            let Ok(mut decoded) = norn_ir::access::decode_policy_reveal_rules(artifact) else {
                 continue;
             };
+            if let Ok(declassify) = norn_ir::access::decode_policy_declassify_rules(artifact) {
+                decoded.extend(declassify);
+            }
             for mut rule in decoded {
                 let mut scoped_markings: Option<BTreeSet<String>> = None;
                 for condition in &rule.all_of {

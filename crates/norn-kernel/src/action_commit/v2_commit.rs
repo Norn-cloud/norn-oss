@@ -3,7 +3,7 @@
 //! [`check_v2_commit`] runs, in the order [`certify`] fixes: idempotent replay
 //! (an exact retry, bound by its claim-delta digest, answers before any
 //! liveness or claim check; a different call at the same slot is refused),
-//! authorization, label clearance ([`clear`]), the claim delta
+//! authorization, label clearance ([`clear_with_declassify`]), the claim delta
 //! ([`verify_claim_delta`]) and every write law under the local closed-world
 //! assumption at the commit-recorded `now_ms`, then every read version. A
 //! host that does not enforce v2 end to end refuses before any check runs.
@@ -22,7 +22,9 @@ use crate::refusal::{Refusable, Refusal, RefusalCategory, RefusalReason};
 
 use super::types::ActionCallRecord;
 use super::v2_claims::{ClaimFence, ClaimRead, claim_delta_digest, verify_claim_delta};
-use super::v2_labels::{ClearanceStage, ClearedLabels, HostSnapshot, LabelRefusal, clear};
+use super::v2_labels::{
+    ClearanceStage, ClearedLabels, HostSnapshot, LabelRefusal, clear_with_declassify,
+};
 use super::v2_lcwa::{
     KleeneVal, LawAdmission, SliceCoverage, UnknownPolicy, admit_write_law, eval_exists_slice,
     eval_forall_slice, evaluate_slice_closure,
@@ -107,6 +109,7 @@ pub struct V2Admitted {
 
 struct Checks<'p, 'a, H: ?Sized> {
     plan: &'p V2CommitPlan<'a, H>,
+    declassify: &'p LabelSet,
     labels: ClearedLabels,
     fences: Vec<ClaimFence>,
 }
@@ -145,11 +148,12 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
             rows: plan.rows,
             links: plan.links,
         };
-        let labels = clear(
+        let labels = clear_with_declassify(
             plan.summary,
             &snapshot,
             plan.catalog,
             plan.clearance,
+            self.declassify,
             plan.sinks,
         )
         .map_err(|refused| V2Stop::Labels(Box::new(refused)))?;
@@ -208,11 +212,21 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
 pub fn check_v2_commit<H: CellHost + ?Sized>(
     plan: &V2CommitPlan<'_, H>,
 ) -> Result<V2Admitted, V2Stop<H::Error>> {
+    check_v2_commit_with_declassify(plan, plan.clearance)
+}
+
+/// As [`check_v2_commit`], checking declassification sites against
+/// `declassify` in strict witness order (`replay -> authorize -> clear_ifc`).
+pub(crate) fn check_v2_commit_with_declassify<H: CellHost + ?Sized>(
+    plan: &V2CommitPlan<'_, H>,
+    declassify: &LabelSet,
+) -> Result<V2Admitted, V2Stop<H::Error>> {
     if !plan.host.supports_v2_commit() {
         return Err(V2Stop::Unwired);
     }
     let mut checks = Checks {
         plan,
+        declassify,
         labels: ClearedLabels::default(),
         fences: Vec::new(),
     };

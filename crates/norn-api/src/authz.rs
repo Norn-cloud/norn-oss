@@ -235,6 +235,12 @@ pub trait Authorizer: Send + Sync {
         false
     }
 
+    /// Whether the PDP allows `actor` `norn.declassify` (or `norn.reveal`) on
+    /// `marking_id` in this cell. Defaults to [`Self::reveal`].
+    fn declassify(&self, actor: &str, marking_id: &str) -> bool {
+        self.reveal(actor, marking_id)
+    }
+
     /// DIAG-DISCLOSE-1: only an explicit scoped PDP grant discloses a diagnostic.
     /// Action/read grants do not imply this decision; absent policy denies.
     fn disclose_refusal_detail(&self, _request: &RefusalDetailRequest<'_>) -> bool {
@@ -343,6 +349,9 @@ impl norn_kernel::ActionAuthorizer for KernelAuthorizer<'_> {
     }
     fn reveals_marking(&self, actor: &str, marking_id: &str) -> bool {
         self.0.reveal(actor, marking_id)
+    }
+    fn declassifies_marking(&self, actor: &str, marking_id: &str) -> bool {
+        self.0.declassify(actor, marking_id)
     }
     fn resolve_principal_inputs(
         &self,

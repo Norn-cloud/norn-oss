@@ -15,7 +15,9 @@ use std::sync::Arc;
 
 use norn_api::scope::CellScope;
 use norn_cell::Model;
-use norn_ir::access::{AccessIr, AccessRule, MARKING_RESOURCE_TYPE, REVEAL_ACTION};
+use norn_ir::access::{
+    AccessIr, AccessRule, DECLASSIFY_ACTION, MARKING_RESOURCE_TYPE, REVEAL_ACTION,
+};
 use norn_ir::{ArtifactEnvelope, IrVersion01};
 use norn_kernel::authz::{
     self, AccessRequest, ActorKind, AuthzSchema, Binding, CapabilityGrant, Pdp, PdpDecision,
@@ -27,6 +29,9 @@ use crate::seed::SeedError;
 
 /// The `AccessIR` action and capability of a reveal.
 pub const REVEAL: &str = REVEAL_ACTION;
+
+/// The `AccessIR` action and capability of an audited declassification.
+pub const DECLASSIFY: &str = DECLASSIFY_ACTION;
 
 /// The synthetic resource type a reveal rule governs.
 pub const MARKING_TYPE: &str = MARKING_RESOURCE_TYPE;
@@ -47,27 +52,41 @@ pub(crate) struct RequestReveals {
 }
 
 impl RequestReveals {
-    pub(crate) fn reveals(
+    fn decide(
         &mut self,
         policy: Arc<RevealPolicy>,
         caller: &Caller,
-        marking: &str,
+        check: impl FnOnce(&mut CallerReveal) -> bool,
     ) -> bool {
         let decision = self
             .revisions
             .iter_mut()
             .find(|(revision, _)| Arc::ptr_eq(revision, &policy));
         if let Some((_, decision)) = decision {
-            return decision
-                .as_mut()
-                .is_some_and(|decision| decision.reveals(marking));
+            return decision.as_mut().is_some_and(check);
         }
         let mut decision = policy.for_caller(caller);
-        let allowed = decision
-            .as_mut()
-            .is_some_and(|decision| decision.reveals(marking));
+        let allowed = decision.as_mut().is_some_and(check);
         self.revisions.push((policy, decision));
         allowed
+    }
+
+    pub(crate) fn reveals(
+        &mut self,
+        policy: Arc<RevealPolicy>,
+        caller: &Caller,
+        marking: &str,
+    ) -> bool {
+        self.decide(policy, caller, |decision| decision.reveals(marking))
+    }
+
+    pub(crate) fn declassifies(
+        &mut self,
+        policy: Arc<RevealPolicy>,
+        caller: &Caller,
+        marking: &str,
+    ) -> bool {
+        self.decide(policy, caller, |decision| decision.declassifies(marking))
     }
 }
 
@@ -76,19 +95,20 @@ struct CallerReveal {
     pdp: Pdp,
     principal: VerifiedPrincipal,
     key: ScopeKey,
-    decisions: BTreeMap<String, bool>,
+    decisions: BTreeMap<(&'static str, String), bool>,
 }
 
 impl CallerReveal {
-    fn reveals(&mut self, marking: &str) -> bool {
-        if let Some(allowed) = self.decisions.get(marking) {
+    fn allows(&mut self, action: &'static str, marking: &str) -> bool {
+        let key = (action, marking.to_owned());
+        if let Some(allowed) = self.decisions.get(&key) {
             return *allowed;
         }
         let request = AccessRequest::new(
             &self.principal,
             Some(self.key.clone()),
-            REVEAL,
-            REVEAL,
+            action,
+            action,
             ResourceInput {
                 object_type: MARKING_TYPE.to_owned(),
                 id: marking.to_owned(),
@@ -98,9 +118,17 @@ impl CallerReveal {
             BTreeMap::new(),
             Binding::Unbound(UnboundProfile::MarkingDecision),
         );
-        let allowed = self.pdp.decide_marking(&request, marking, REVEAL) == PdpDecision::Allow;
-        self.decisions.insert(marking.to_owned(), allowed);
+        let allowed = self.pdp.decide_marking(&request, marking, action) == PdpDecision::Allow;
+        self.decisions.insert(key, allowed);
         allowed
+    }
+
+    fn reveals(&mut self, marking: &str) -> bool {
+        self.allows(REVEAL, marking)
+    }
+
+    fn declassifies(&mut self, marking: &str) -> bool {
+        self.allows(DECLASSIFY, marking) || self.allows(REVEAL, marking)
     }
 }
 
@@ -127,9 +155,21 @@ pub fn reveal_rules(artifacts: &[ArtifactEnvelope]) -> Result<Vec<AccessRule>, S
         .collect())
 }
 
+fn marking_rules(artifacts: &[ArtifactEnvelope]) -> Result<Vec<AccessRule>, SeedError> {
+    let extracted = norn_ir::access::extract_marking_rules(artifacts)
+        .map_err(|(policy_id, error)| SeedError(format!("{policy_id}: {error}")))?;
+    Ok(extracted
+        .into_iter()
+        .map(|(policy_id, mut rule)| {
+            rule.rule_id = format!("{}:{policy_id}.{}", policy_id.len(), rule.rule_id);
+            rule
+        })
+        .collect())
+}
+
 impl RevealPolicy {
-    /// Compile the reveal rules of `artifacts` installed over `model`, for
-    /// `scope`. `Ok(None)` when they declare none.
+    /// Compile the reveal and declassify rules of `artifacts` installed over
+    /// `model`, for `scope`. `Ok(None)` when they declare none.
     ///
     /// # Errors
     /// A policy does not decode, or the rules do not compile.
@@ -138,7 +178,7 @@ impl RevealPolicy {
         artifacts: &[ArtifactEnvelope],
         scope: &CellScope,
     ) -> Result<Option<Self>, SeedError> {
-        let rules = reveal_rules(artifacts)?;
+        let rules = marking_rules(artifacts)?;
         if rules.is_empty() {
             return Ok(None);
         }
@@ -174,6 +214,13 @@ impl RevealPolicy {
             .is_some_and(|mut decision| decision.reveals(marking))
     }
 
+    /// Whether the verified `caller` may declassify (or reveal) `marking`.
+    #[must_use]
+    pub fn declassifies(&self, caller: &Caller, marking: &str) -> bool {
+        self.for_caller(caller)
+            .is_some_and(|mut decision| decision.declassifies(marking))
+    }
+
     fn for_caller(&self, caller: &Caller) -> Option<CallerReveal> {
         let actor_kind = match caller.actor_kind {
             "user" => ActorKind::User,
@@ -185,7 +232,7 @@ impl RevealPolicy {
             actor_kind,
             agent_session_id: None,
             scope: Some(self.key.clone()),
-            capabilities: vec![REVEAL.to_owned()],
+            capabilities: vec![REVEAL.to_owned(), DECLASSIFY.to_owned()],
             binding: None,
         };
         #[cfg(test)]

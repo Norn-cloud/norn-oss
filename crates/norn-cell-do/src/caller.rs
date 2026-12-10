@@ -139,11 +139,10 @@ impl CallerSlot {
         })
     }
 
-    pub(crate) fn reveals(
+    fn with_reveals(
         &self,
-        policy: Arc<RevealPolicy>,
         caller: &Caller,
-        marking: &str,
+        check: impl FnOnce(&mut crate::reveal::RequestReveals) -> bool,
     ) -> bool {
         let me = this_thread();
         let cache = self.0.lock().ok().and_then(|slot| {
@@ -151,10 +150,26 @@ impl CallerSlot {
                 .find(|held| held.thread == me && held.caller == *caller)
                 .map(|held| Arc::clone(held.reveals.get_or_init(Arc::default)))
         });
-        cache.is_some_and(|cache| {
-            cache
-                .lock()
-                .is_ok_and(|mut reveals| reveals.reveals(policy, caller, marking))
+        cache.is_some_and(|cache| cache.lock().is_ok_and(|mut reveals| check(&mut reveals)))
+    }
+
+    pub(crate) fn reveals(
+        &self,
+        policy: Arc<RevealPolicy>,
+        caller: &Caller,
+        marking: &str,
+    ) -> bool {
+        self.with_reveals(caller, |reveals| reveals.reveals(policy, caller, marking))
+    }
+
+    pub(crate) fn declassifies(
+        &self,
+        policy: Arc<RevealPolicy>,
+        caller: &Caller,
+        marking: &str,
+    ) -> bool {
+        self.with_reveals(caller, |reveals| {
+            reveals.declassifies(policy, caller, marking)
         })
     }
 

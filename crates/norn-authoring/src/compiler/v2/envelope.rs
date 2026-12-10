@@ -688,6 +688,15 @@ impl<'a> Module<'a> {
                 "allOf": [{ "role": { "anyOf": [role] } }, { "marking": { "anyOf": markings } }],
             }));
         }
+        for (role, markings) in &access.declassify {
+            rules.push(json!({
+                "ruleId": format!("declassify_{role}"),
+                "actions": [norn_ir::access::DECLASSIFY_ACTION],
+                "resourceType": norn_ir::access::MARKING_RESOURCE_TYPE,
+                "scope": { "dimensions": dimensions },
+                "allOf": [{ "role": { "anyOf": [role] } }, { "marking": { "anyOf": markings } }],
+            }));
+        }
         Ok(rules)
     }
 }

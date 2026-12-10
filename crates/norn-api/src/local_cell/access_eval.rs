@@ -126,6 +126,7 @@ struct PolicyRules {
     reads: BTreeMap<String, Vec<PolicyRule>>,
     slice_reads: BTreeMap<String, Vec<PolicyRule>>,
     reveal_rules: Vec<AccessRule>,
+    declassify_rules: Vec<AccessRule>,
     reference_actions: BTreeSet<String>,
     relation_roles: BTreeMap<String, BTreeSet<String>>,
     /// Every admitted object type and the names it is (itself, transitive
@@ -304,6 +305,11 @@ impl PolicySnapshot {
             .filter_map(|artifact| norn_ir::access::decode_policy_reveal_rules(artifact).ok())
             .flatten()
             .collect();
+        let declassify_rules = artifacts
+            .iter()
+            .filter_map(|artifact| norn_ir::access::decode_policy_declassify_rules(artifact).ok())
+            .flatten()
+            .collect();
         let safe_types =
             super::reference_eval::row_independent_types(&ancestry, &reads, &slice_reads);
         let reference_actions =
@@ -314,6 +320,7 @@ impl PolicySnapshot {
                 reads,
                 slice_reads,
                 reveal_rules,
+                declassify_rules,
                 reference_actions,
                 relation_roles,
                 ancestry,
@@ -350,6 +357,28 @@ impl PolicySnapshot {
             return false;
         }
         super::reference_eval::authorize_reveal(&self.rules.reveal_rules, actor, marking_id, scope)
+    }
+
+    pub(super) fn authorize_declassify(
+        &self,
+        actor: &LocalActor,
+        marking_id: &str,
+        scope: &CellScope,
+    ) -> bool {
+        if self.fail_closed || !actor.is_valid() {
+            return false;
+        }
+        super::reference_eval::authorize_reveal(
+            &self.rules.declassify_rules,
+            actor,
+            marking_id,
+            scope,
+        ) || super::reference_eval::authorize_reveal(
+            &self.rules.reveal_rules,
+            actor,
+            marking_id,
+            scope,
+        )
     }
 
     fn has_read_policy(&self, object_type: &str) -> bool {
