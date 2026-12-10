@@ -404,6 +404,12 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         propose,
     } = *invocation;
     let (attempt, step_pin) = (step.attempt(), step.pin());
+    if request
+        .idempotency_key
+        .starts_with(crate::timers::TIMER_KEY_PREFIX)
+    {
+        return Err(invalid_at("/idempotencyKey", "reserved for timer delivery"));
+    }
     let actor = actor
         .filter(|actor| !actor.trim().is_empty())
         .ok_or_else(action_denied)?;

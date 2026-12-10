@@ -473,6 +473,16 @@ impl HostedCell {
         caller: &Caller<'_, S>,
         msg: &ActionMsg,
     ) -> Result<norn_cell_wasm::Decided, Box<RefusalV2>> {
+        if msg
+            .idempotency_key
+            .starts_with(crate::timers::TIMER_KEY_PREFIX)
+        {
+            return Err(refusal(
+                "action.idempotency_key",
+                RefusalCategory::Invalid,
+                "reserved for timer delivery",
+            ));
+        }
         let keys = self.bound(msg);
         let consumed = cell.consumed_claims(&keys).map_err(|_error| internal())?;
         let ctx = Ctx {

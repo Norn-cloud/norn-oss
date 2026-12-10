@@ -145,7 +145,11 @@ fn assert_timer_disposition(confirm: bool) -> Checked {
             Some("till.already_confirmed")
         );
     } else {
-        let key = format!("till.expire/norn.timer/{timer_id}/{incarnation}");
+        let digest = norn_ir::canonical::domain_hash_hex(
+            b"norn.action.timer/v1\0",
+            &(timer_id, incarnation),
+        )?;
+        let key = format!("till.expire/norn.timer/{digest}");
         assert!(
             receipt
                 .body

@@ -16,7 +16,7 @@ use crate::host::{ActionCell, DevHost};
 use crate::refusal::Refusal;
 
 pub(super) const TYPE: &str = "norn.action.timer/v1";
-use super::TIMER_PRINCIPAL as ACTOR;
+use super::{TIMER_KEY_PREFIX, TIMER_PRINCIPAL as ACTOR};
 
 struct Delivery<'a> {
     action: &'a str,
@@ -96,9 +96,8 @@ pub(super) fn deliver<E: SqlEngine>(
     meter: &mut TurnEnvelopeMeter,
 ) -> Result<(), Refusal> {
     let delivery = Delivery::read(cell, due)?;
-    host.authorizer.with_timer_principal(&mut || {
-        dispatch(host, cell, &delivery, due, now, meter)
-    })
+    host.authorizer
+        .with_timer_principal(&mut || dispatch(host, cell, &delivery, due, now, meter))
 }
 
 fn dispatch<E: SqlEngine>(
@@ -149,7 +148,12 @@ fn dispatch<E: SqlEngine>(
         })
         .collect();
     let input = RuntimeObject::from([("ids".to_owned(), RuntimeValue::Object(ids))]);
-    let key = format!("norn.timer/{}/{}", due.timer.id.0, due.incarnation.0);
+    let digest = norn_ir::canonical::domain_hash_hex(
+        b"norn.action.timer/v1\0",
+        &(&due.timer.id.0, due.incarnation.0),
+    )
+    .map_err(Refusal::host)?;
+    let key = format!("{TIMER_KEY_PREFIX}{digest}");
     let mut call = crate::step_pin::build_kernel_call(
         host, cell, artifact, action, ACTOR, &input, &key, now, None,
     );
