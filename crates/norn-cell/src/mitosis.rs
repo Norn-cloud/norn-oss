@@ -82,7 +82,11 @@ pub struct MitosisReceipt {
 }
 
 /// Both independently writable in-memory children and their receipt.
-pub type SplitResult = (CellStore<NativeEngine>, CellStore<NativeEngine>, MitosisReceipt);
+pub type SplitResult = (
+    CellStore<NativeEngine>,
+    CellStore<NativeEngine>,
+    MitosisReceipt,
+);
 
 type Owners = BTreeMap<FactKey, PartitionSide>;
 type Rows = BTreeMap<String, BTreeSet<String>>;
@@ -99,7 +103,9 @@ fn assign_effects<'a>(
 ) -> Result<BTreeMap<&'a str, PartitionSide>, CellError> {
     let mut assigned = BTreeMap::new();
     for id in ids {
-        let side = effect_owners.get(id).and_then(|owner| owners.get(owner))
+        let side = effect_owners
+            .get(id)
+            .and_then(|owner| owners.get(owner))
             .ok_or_else(|| refuse("mitosis.effect_owner_missing"))?;
         assigned.insert(id.as_str(), *side);
     }
@@ -110,9 +116,11 @@ fn assign_effects<'a>(
 }
 
 fn valid_children(parent: &Image, left: &SplitChild, right: &SplitChild) -> Result<(), CellError> {
-    if left.cell_id == right.cell_id || left.cell_id == parent.child.cell_id
+    if left.cell_id == right.cell_id
+        || left.cell_id == parent.child.cell_id
         || right.cell_id == parent.child.cell_id
-        || left.scope != parent.child.scope || right.scope != parent.child.scope
+        || left.scope != parent.child.scope
+        || right.scope != parent.child.scope
     {
         return Err(refuse("mitosis.invalid_child_binding"));
     }
@@ -120,7 +128,10 @@ fn valid_children(parent: &Image, left: &SplitChild, right: &SplitChild) -> Resu
 }
 
 fn check_partition<T: PartialEq>(
-    parent: &T, left: T, right: T, merge: impl FnOnce(T, T) -> Option<T>,
+    parent: &T,
+    left: T,
+    right: T,
+    merge: impl FnOnce(T, T) -> Option<T>,
 ) -> Result<(), CellError> {
     if merge(left, right).as_ref() != Some(parent) {
         return Err(refuse("mitosis.conservation_mismatch"));
@@ -131,29 +142,48 @@ fn check_partition<T: PartialEq>(
 fn receipt(parent: &Image, left: &Image, right: &Image) -> Result<MitosisReceipt, CellError> {
     valid_children(parent, &left.child, &right.child)?;
     for child in [left, right] {
-        if child.definitions != parent.definitions || child.model_hash != parent.model_hash
+        if child.definitions != parent.definitions
+            || child.model_hash != parent.model_hash
             || child.head.commits != parent.head.commits
         {
             return Err(refuse("mitosis.definition_or_head_mismatch"));
         }
     }
-    check_partition(&parent.rows, left.rows.clone(), right.rows.clone(), |mut left, right| {
-        for (table, rows) in right {
-            let existing = left.entry(table).or_default();
-            if !existing.is_disjoint(&rows) {
-                return None;
+    check_partition(
+        &parent.rows,
+        left.rows.clone(),
+        right.rows.clone(),
+        |mut left, right| {
+            for (table, rows) in right {
+                let existing = left.entry(table).or_default();
+                if !existing.is_disjoint(&rows) {
+                    return None;
+                }
+                existing.extend(rows);
             }
-            existing.extend(rows);
-        }
-        Some(left)
-    })?;
-    let commands = |image: &Image| image.commands.iter().map(|row| {
-        (row.command.command_id.clone(), row.clone())
-    }).collect::<BTreeMap<_, _>>();
-    let timers = |image: &Image| image.timers.iter().map(|row| {
-        (row.timer.timer_id.clone(), row.clone())
-    }).collect::<BTreeMap<_, _>>();
-    check_partition(&commands(parent), commands(left), commands(right), disjoint_union)?;
+            Some(left)
+        },
+    )?;
+    let commands = |image: &Image| {
+        image
+            .commands
+            .iter()
+            .map(|row| (row.command.command_id.clone(), row.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let timers = |image: &Image| {
+        image
+            .timers
+            .iter()
+            .map(|row| (row.timer.timer_id.clone(), row.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    check_partition(
+        &commands(parent),
+        commands(left),
+        commands(right),
+        disjoint_union,
+    )?;
     check_partition(&timers(parent), timers(left), timers(right), disjoint_union)?;
     let mut result = MitosisReceipt {
         parent_cell: parent.child.cell_id.clone(),
@@ -173,9 +203,10 @@ fn receipt(parent: &Image, left: &Image, right: &Image) -> Result<MitosisReceipt
     Ok(result)
 }
 
-fn disjoint_union<T>(mut left: BTreeMap<String, T>, right: BTreeMap<String, T>)
-    -> Option<BTreeMap<String, T>>
-{
+fn disjoint_union<T>(
+    mut left: BTreeMap<String, T>,
+    right: BTreeMap<String, T>,
+) -> Option<BTreeMap<String, T>> {
     for (id, value) in right {
         if left.insert(id, value).is_some() {
             return None;
@@ -196,7 +227,8 @@ fn disjoint_union<T>(mut left: BTreeMap<String, T>, right: BTreeMap<String, T>)
 /// Invalid ownership or bindings, a changed parent, unproven history, or any
 /// difference between the source and combined destination state.
 pub fn mitosis(
-    parent: &CellStore<NativeEngine>, plan: &SplitPlan,
+    parent: &CellStore<NativeEngine>,
+    plan: &SplitPlan,
     partition: impl Fn(&FactKey, &JsonObject) -> PartitionSide,
 ) -> Result<SplitResult, CellError> {
     let (left, right) = parent.conn.read_snapshot(|| {
@@ -206,29 +238,54 @@ pub fn mitosis(
         for fact in &source.facts {
             let key = FactKey::new(&fact.object_type, &fact.id);
             let side = partition(&key, &fact.values);
-            owners.insert(FactKey::new(parent.read().root_type(&fact.object_type)?, &fact.id), side);
+            owners.insert(
+                FactKey::new(parent.read().root_type(&fact.object_type)?, &fact.id),
+                side,
+            );
             owners.insert(key, side);
         }
-        let assigned = assign_effects(source.commands.iter().map(|row| &row.command.command_id),
-            &plan.command_owners, &owners)?;
-        let commands = source.commands.iter().map(|row| {
-            let id = row.command.command_id.as_str();
-            let side = assigned.get(id).ok_or_else(|| refuse("mitosis.effect_owner_missing"))?;
-            Ok((id, (*side, row)))
-        }).collect::<Result<BTreeMap<_, _>, CellError>>()?;
-        let assigned = assign_effects(source.timers.iter().map(|row| &row.timer.timer_id),
-            &plan.timer_owners, &owners)?;
-        let timers = source.timers.iter().map(|row| {
-            let id = row.timer.timer_id.as_str();
-            assigned.get(id).map(|side| (id, (*side, row)))
-                .ok_or_else(|| refuse("mitosis.effect_owner_missing"))
-        }).collect::<Result<BTreeMap<_, _>, _>>()?;
+        let assigned = assign_effects(
+            source.commands.iter().map(|row| &row.command.command_id),
+            &plan.command_owners,
+            &owners,
+        )?;
+        let commands = source
+            .commands
+            .iter()
+            .map(|row| {
+                let id = row.command.command_id.as_str();
+                let side = assigned
+                    .get(id)
+                    .ok_or_else(|| refuse("mitosis.effect_owner_missing"))?;
+                Ok((id, (*side, row)))
+            })
+            .collect::<Result<BTreeMap<_, _>, CellError>>()?;
+        let assigned = assign_effects(
+            source.timers.iter().map(|row| &row.timer.timer_id),
+            &plan.timer_owners,
+            &owners,
+        )?;
+        let timers = source
+            .timers
+            .iter()
+            .map(|row| {
+                let id = row.timer.timer_id.as_str();
+                assigned
+                    .get(id)
+                    .map(|side| (id, (*side, row)))
+                    .ok_or_else(|| refuse("mitosis.effect_owner_missing"))
+            })
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
         let mut manifest = ExportManifest::default();
         let mut records = (1..=source.head.commits).map(|seq| {
-            let record = parent.export_record(seq)?.ok_or_else(|| refuse("mitosis.journal_gap"))?;
-            manifest = record.advance(&manifest)
+            let record = parent
+                .export_record(seq)?
+                .ok_or_else(|| refuse("mitosis.journal_gap"))?;
+            manifest = record
+                .advance(&manifest)
                 .map_err(|error| CellError::HistoricalValueUnproven(error.to_string()))?;
-            if record.batch.quantity.is_some() || record.batch.consumes.is_some()
+            if record.batch.quantity.is_some()
+                || record.batch.consumes.is_some()
                 || !record.batch.marking_events.is_empty()
                 || record.receipt.body.is_incomplete_atomic_frontier()
             {
@@ -236,14 +293,26 @@ pub fn mitosis(
             }
             Ok(record)
         });
-        let first = records.next().transpose()?.ok_or_else(|| refuse("mitosis.empty_journal"))?;
-        let initial = first.initial_model.as_ref()
-            .or_else(|| first.definition_install.as_ref().map(|install| &install.model))
+        let first = records
+            .next()
+            .transpose()?
+            .ok_or_else(|| refuse("mitosis.empty_journal"))?;
+        let initial = first
+            .initial_model
+            .as_ref()
+            .or_else(|| {
+                first
+                    .definition_install
+                    .as_ref()
+                    .map(|install| &install.model)
+            })
             .ok_or_else(|| refuse("mitosis.initial_model_missing"))?;
         let model = Model::from_retained_snapshot(initial)?;
         let open = |child: &SplitChild| {
             let mut store = CellStore::from_retained_engine(
-                NativeEngine::open_in_memory()?, model.clone(), &child.cell_id,
+                NativeEngine::open_in_memory()?,
+                model.clone(),
+                &child.cell_id,
             )?;
             store.bind("scope", &child.scope)?;
             Ok::<_, CellError>(store)
@@ -251,8 +320,22 @@ pub fn mitosis(
         let (mut left, mut right) = (open(&plan.left)?, open(&plan.right)?);
         for record in std::iter::once(Ok(first)).chain(records) {
             let record = record?;
-            replay(&mut left, record.clone(), PartitionSide::Left, &owners, &commands, &timers)?;
-            replay(&mut right, record, PartitionSide::Right, &owners, &commands, &timers)?;
+            replay(
+                &mut left,
+                record.clone(),
+                PartitionSide::Left,
+                &owners,
+                &commands,
+                &timers,
+            )?;
+            replay(
+                &mut right,
+                record,
+                PartitionSide::Right,
+                &owners,
+                &commands,
+                &timers,
+            )?;
         }
         left.admit_reconstructed_model()?;
         right.admit_reconstructed_model()?;
@@ -265,12 +348,22 @@ pub fn mitosis(
     Ok((left, right, evidence))
 }
 
-fn snapshot_receipt(parent: &CellStore, left: &CellStore, right: &CellStore)
-    -> Result<MitosisReceipt, CellError>
-{
-    parent.conn.read_snapshot(|| left.conn.read_snapshot(|| right.conn.read_snapshot(|| {
-        receipt(&Image::read(parent)?, &Image::read(left)?, &Image::read(right)?)
-    })))
+fn snapshot_receipt(
+    parent: &CellStore,
+    left: &CellStore,
+    right: &CellStore,
+) -> Result<MitosisReceipt, CellError> {
+    parent.conn.read_snapshot(|| {
+        left.conn.read_snapshot(|| {
+            right.conn.read_snapshot(|| {
+                receipt(
+                    &Image::read(parent)?,
+                    &Image::read(left)?,
+                    &Image::read(right)?,
+                )
+            })
+        })
+    })
 }
 
 /// Verify disjointness, completeness and exact definition parity at the
@@ -279,7 +372,10 @@ fn snapshot_receipt(parent: &CellStore, left: &CellStore, right: &CellStore)
 /// # Errors
 /// Any difference in identity, frontier, conserved state, or receipt digest.
 pub fn verify_mitosis(
-    parent: &CellStore, left: &CellStore, right: &CellStore, expected: &MitosisReceipt,
+    parent: &CellStore,
+    left: &CellStore,
+    right: &CellStore,
+    expected: &MitosisReceipt,
 ) -> Result<(), CellError> {
     if &snapshot_receipt(parent, left, right)? != expected {
         return Err(refuse("mitosis.receipt_mismatch"));

@@ -404,6 +404,7 @@ mod sigkill {
 
         let dir = tempfile::tempdir().expect("directory");
         let path = dir.path().join("crash.sqlite");
+        #[expect(clippy::disallowed_methods, reason = "the crash test must kill an isolated writer process")]
         let mut child = Command::new(std::env::current_exe().expect("test binary"))
             .arg0(CHILD)
             .args(["--exact", "suites::recovery::sigkill::writer", "--nocapture"])

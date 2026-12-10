@@ -29,14 +29,24 @@ pub(super) struct Image {
 
 impl Image {
     pub(super) fn read(store: &CellStore<NativeEngine>) -> Result<Self, CellError> {
+        if store.fork_pin().is_some() {
+            return Err(refuse("mitosis.fork_world"));
+        }
         let reader = store.read();
         let head = reader.verify_ledger()?;
-        let cell_id = store.cell_id()?.ok_or_else(|| refuse("mitosis.unbound_cell"))?;
+        let cell_id = store
+            .cell_id()?
+            .ok_or_else(|| refuse("mitosis.unbound_cell"))?;
         let scope = crate::definition_scope::bound_scope(&store.conn)?
             .ok_or_else(|| refuse("mitosis.unbound_scope"))?;
         let schema = store.model().schema();
         let mut tables = BTreeSet::from([
-            FACT_VALUES, VERSIONS, MARKING_SNAPSHOT, LINK_CREATION, LINK_MARKINGS, LINK_VERSIONS,
+            FACT_VALUES,
+            VERSIONS,
+            MARKING_SNAPSHOT,
+            LINK_CREATION,
+            LINK_MARKINGS,
+            LINK_VERSIONS,
         ]);
         let mut facts = Vec::new();
         for table in &schema.object_tables {
@@ -44,33 +54,50 @@ impl Image {
             tables.extend(table.subtype_keys.iter().map(|key| key.table.as_str()));
             if table.is_root() {
                 let name = quote_identifier(&table.table);
-                for values in store.conn.query(&format!("SELECT _world, _id FROM {name} ORDER BY _world, _id"), &[])? {
+                for values in store.conn.query(
+                    &format!("SELECT _world, _id FROM {name} ORDER BY _world, _id"),
+                    &[],
+                )? {
                     let row = SqlRow(values);
                     let world: String = row.get(0)?;
                     let id: String = row.get(1)?;
                     if world != MAIN_WORLD {
                         return Err(refuse("mitosis.foreign_world"));
                     }
-                    facts.push(reader.object(&world, table.object_type.as_str(), &id)?
-                        .ok_or_else(|| refuse("mitosis.missing_fact"))?);
+                    facts.push(
+                        reader
+                            .object(&world, table.object_type.as_str(), &id)?
+                            .ok_or_else(|| refuse("mitosis.missing_fact"))?,
+                    );
                 }
             }
         }
         tables.extend(schema.link_tables.iter().map(|link| link.table.as_str()));
-        let mut rows: Rows = reader.dump_filtered(|table| tables.contains(table))?
-            .into_iter().map(|(table, rows)| (table, rows.into_iter().collect())).collect();
+        let mut rows: Rows = reader
+            .dump_filtered(|table| tables.contains(table))?
+            .into_iter()
+            .map(|(table, rows)| (table, rows.into_iter().collect()))
+            .collect();
         for table in [MARKING_CURRENT, MARKING_VERSION] {
             let values = store.conn.query(&format!(
                 "SELECT m.world,m.object_type,s.id,m.property,m.version,m.markings FROM \"{table}\" m
                  JOIN \"{MARKING_SUBJECT}\" s USING (subject,world,object_type)"
             ), &[])?;
-            let markings = values.into_iter().map(|values| {
-                let row = SqlRow(values);
-                serde_json::to_string(&(
-                    row.get::<String>(0)?, row.get::<String>(1)?, row.get::<String>(2)?,
-                    row.get::<String>(3)?, row.get::<i64>(4)?, row.get::<String>(5)?,
-                )).map_err(CellError::from)
-            }).collect::<Result<_, _>>()?;
+            let markings = values
+                .into_iter()
+                .map(|values| {
+                    let row = SqlRow(values);
+                    serde_json::to_string(&(
+                        row.get::<String>(0)?,
+                        row.get::<String>(1)?,
+                        row.get::<String>(2)?,
+                        row.get::<String>(3)?,
+                        row.get::<i64>(4)?,
+                        row.get::<String>(5)?,
+                    ))
+                    .map_err(CellError::from)
+                })
+                .collect::<Result<_, _>>()?;
             rows.insert(table.to_owned(), markings);
         }
         if !reader.pending_observations()?.is_empty() {
@@ -92,7 +119,11 @@ impl Image {
     }
 
     pub(super) fn checksum(&self) -> Result<String, CellError> {
-        let commands: Vec<_> = self.commands.iter().map(|row| (row, row.queue.as_str())).collect();
+        let commands: Vec<_> = self
+            .commands
+            .iter()
+            .map(|row| (row, row.queue.as_str()))
+            .collect();
         hash_json(&("norn.mitosis.state/1", &self.rows, commands, &self.timers))
     }
 }

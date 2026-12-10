@@ -1216,7 +1216,7 @@ fn mitosis_conserves_both_branches_and_refuses_a_cross_boundary_link() {
     let (left, right, proof) = mitosis(&parent, &plan, partition).expect("partition");
     verify_mitosis(&parent, &left, &right, &proof).expect("conservation");
     assert_eq!((proof.left_count, proof.right_count), (2, 2));
-    assert!(proof.cross_boundary_links.is_empty());
+    assert_eq!(proof.cross_boundary_links, Vec::<norn_kernel::LinkKey>::new());
     assert_eq!(mitosis(&parent, &plan, partition).expect("repeat").2, proof);
     for (mut child, id) in [(left, "a-1"), (right, "b-1")] {
         assert_eq!(child.read().pending_commands().expect("outbox").len(), 1);

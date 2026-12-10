@@ -4,29 +4,55 @@ use norn_kernel::FactKey;
 use super::{Assigned, Owners, PartitionSide, refuse};
 use crate::engine::NativeEngine;
 use crate::export::ExportRecord;
-use crate::{CellError, CellStore, CommitBatch, EffectRow, LinkChange, PendingCommand, PendingTimer};
+use crate::{
+    CellError, CellStore, CommitBatch, EffectRow, LinkChange, PendingCommand, PendingTimer,
+};
 
-fn owner(store: &CellStore<NativeEngine>, owners: &Owners, ty: &str, key: &str)
-    -> Result<PartitionSide, CellError>
-{
+fn owner(
+    store: &CellStore<NativeEngine>,
+    owners: &Owners,
+    ty: &str,
+    key: &str,
+) -> Result<PartitionSide, CellError> {
     let root = store.read().root_type(ty)?;
-    owners.get(&FactKey::new(root, key)).copied()
+    owners
+        .get(&FactKey::new(root, key))
+        .copied()
         .ok_or_else(|| refuse("mitosis.fact_owner_missing"))
 }
 
-fn link_owner(store: &CellStore<NativeEngine>, owners: &Owners, change: &LinkChange)
-    -> Result<PartitionSide, CellError>
-{
+fn link_owner(
+    store: &CellStore<NativeEngine>,
+    owners: &Owners,
+    change: &LinkChange,
+) -> Result<PartitionSide, CellError> {
     let (ty, link, source, target, target_type) = match change {
-        LinkChange::Add { object_type, link, source, target, target_type, .. }
-        | LinkChange::Remove { object_type, link, source, target, target_type } =>
-            (object_type, link, source, target, target_type),
+        LinkChange::Add {
+            object_type,
+            link,
+            source,
+            target,
+            target_type,
+            ..
+        }
+        | LinkChange::Remove {
+            object_type,
+            link,
+            source,
+            target,
+            target_type,
+        } => (object_type, link, source, target, target_type),
     };
     let schema = store.model().schema();
-    let declaration = store.model().chain(ty)?.iter()
+    let declaration = store
+        .model()
+        .chain(ty)?
+        .iter()
         .find_map(|ty| schema.link_table(ty, link))
         .ok_or_else(|| refuse("mitosis.link_type_missing"))?;
-    let target_type = target_type.as_deref().unwrap_or(declaration.target.as_str());
+    let target_type = target_type
+        .as_deref()
+        .unwrap_or(declaration.target.as_str());
     let from = owner(store, owners, ty, source)?;
     if from != owner(store, owners, target_type, target)? {
         return Err(refuse("mitosis.cross_boundary_link"));
@@ -34,9 +60,10 @@ fn link_owner(store: &CellStore<NativeEngine>, owners: &Owners, change: &LinkCha
     Ok(from)
 }
 
-fn retain<T>(items: &mut Vec<T>, mut keep: impl FnMut(&T) -> Result<bool, CellError>)
-    -> Result<(), CellError>
-{
+fn retain<T>(
+    items: &mut Vec<T>,
+    mut keep: impl FnMut(&T) -> Result<bool, CellError>,
+) -> Result<(), CellError> {
     let mut selected = Vec::new();
     for item in std::mem::take(items) {
         if keep(&item)? {
@@ -50,8 +77,11 @@ fn retain<T>(items: &mut Vec<T>, mut keep: impl FnMut(&T) -> Result<bool, CellEr
 /// Ledger event payloads have no typed partition owner. Replay creates new
 /// authenticated receipts without copying opaque event payloads.
 pub(super) fn replay(
-    child: &mut CellStore<NativeEngine>, mut record: ExportRecord, side: PartitionSide,
-    owners: &Owners, commands: &Assigned<'_, PendingCommand>,
+    child: &mut CellStore<NativeEngine>,
+    mut record: ExportRecord,
+    side: PartitionSide,
+    owners: &Owners,
+    commands: &Assigned<'_, PendingCommand>,
     timers: &Assigned<'_, PendingTimer>,
 ) -> Result<(), CellError> {
     if record.definition_install.is_some() {
@@ -66,14 +96,22 @@ pub(super) fn replay(
     })?;
     retain(&mut batch.facts, |fact| {
         let (ty, key) = match fact {
-            FactChange::Create { object_type, key, .. }
-            | FactChange::Set { object_type, key, .. }
+            FactChange::Create {
+                object_type, key, ..
+            }
+            | FactChange::Set {
+                object_type, key, ..
+            }
             | FactChange::Delete { object_type, key }
-            | FactChange::Transition { object_type, key, .. } => (object_type, key),
+            | FactChange::Transition {
+                object_type, key, ..
+            } => (object_type, key),
         };
         Ok(owner(child, owners, ty.as_str(), key)? == side)
     })?;
-    retain(&mut batch.links, |link| Ok(link_owner(child, owners, link)? == side))?;
+    retain(&mut batch.links, |link| {
+        Ok(link_owner(child, owners, link)? == side)
+    })?;
     if batch.writes.is_empty() && batch.facts.is_empty() && batch.links.is_empty() {
         *batch = crate::CommitBatch {
             scope: std::mem::take(&mut batch.scope),
@@ -84,20 +122,30 @@ pub(super) fn replay(
         };
     }
     batch.effects.retain_mut(|effect| match effect {
-        EffectRow::Enqueue { command } => commands.get(command.command_id.as_str())
-            .is_some_and(|(owner, row)| {
-                command.enqueue_position = None;
-                if *owner == side && row.commit_seq == seq && row.command == *command {
-                    command.enqueue_position = Some(row.position);
-                    true
-                } else {
-                    false
-                }
-            }),
-        EffectRow::Schedule { timer } => timers.get(timer.timer_id.as_str())
-            .is_some_and(|(owner, row)| *owner == side && row.commit_seq == seq && row.timer == *timer),
-        EffectRow::CancelTimer { .. } | EffectRow::ClaimPerform { .. }
-        | EffectRow::ReconcileOutbox { .. } | EffectRow::RecordCompensation { .. }
+        EffectRow::Enqueue { command } => {
+            commands
+                .get(command.command_id.as_str())
+                .is_some_and(|(owner, row)| {
+                    command.enqueue_position = None;
+                    if *owner == side && row.commit_seq == seq && row.command == *command {
+                        command.enqueue_position = Some(row.position);
+                        true
+                    } else {
+                        false
+                    }
+                })
+        }
+        EffectRow::Schedule { timer } => {
+            timers
+                .get(timer.timer_id.as_str())
+                .is_some_and(|(owner, row)| {
+                    *owner == side && row.commit_seq == seq && row.timer == *timer
+                })
+        }
+        EffectRow::CancelTimer { .. }
+        | EffectRow::ClaimPerform { .. }
+        | EffectRow::ReconcileOutbox { .. }
+        | EffectRow::RecordCompensation { .. }
         | EffectRow::RecordLateOutcome { .. } => false,
     });
     if !batch.marking_declassifications.is_empty() {
@@ -115,19 +163,34 @@ fn check_read_owners(
     batch: &CommitBatch,
     side: PartitionSide,
 ) -> Result<(), CellError> {
-    let reads = batch.marking_reads.iter()
+    let reads = batch
+        .marking_reads
+        .iter()
         .chain(&batch.marking_reference_reads)
         .chain(&batch.marking_historical_reads)
         .chain(&batch.marking_value_reads)
-        .chain(batch.marking_occurrence_reads.as_deref().unwrap_or_default())
+        .chain(
+            batch
+                .marking_occurrence_reads
+                .as_deref()
+                .unwrap_or_default(),
+        )
         .chain(batch.marking_property_reads.iter().map(|(read, _)| read))
-        .chain(batch.marking_write_reads.iter().flat_map(|(_, _, reads)| reads.iter().map(|(read, _)| read)));
+        .chain(
+            batch
+                .marking_write_reads
+                .iter()
+                .flat_map(|(_, _, reads)| reads.iter().map(|(read, _)| read)),
+        );
     for read in reads {
         if owner(child, owners, read.key.object_type.as_str(), &read.key.key)? != side {
             return Err(refuse("mitosis.cross_boundary_lineage"));
         }
     }
-    for key in batch.marking_derived_properties.iter().map(|(key, _)| key)
+    for key in batch
+        .marking_derived_properties
+        .iter()
+        .map(|(key, _)| key)
         .chain(batch.marking_write_reads.iter().map(|(key, _, _)| key))
     {
         if owner(child, owners, key.object_type.as_str(), &key.key)? != side {
