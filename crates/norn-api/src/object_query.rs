@@ -736,7 +736,7 @@ pub(crate) fn stored(value: Option<&RuntimeValue>, kind: &Kind) -> Option<Scalar
 }
 
 /// Days from 1970-01-01 for a proleptic Gregorian `YYYY-MM-DD`.
-fn date_days(text: &str) -> Option<i64> {
+pub(crate) fn date_days(text: &str) -> Option<i64> {
     if text.len() != 10 || text.get(4..5) != Some("-") || text.get(7..8) != Some("-") {
         return None;
     }

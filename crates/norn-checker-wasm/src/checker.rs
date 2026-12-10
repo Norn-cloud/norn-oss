@@ -972,18 +972,20 @@ pub fn restate_question_json(question_json: &str, metrics_json: &str) -> Result<
 
 /// A dashboard in plain words, for sign-off
 /// (`norn_checker::metric::restate::restate_dashboard`): its title, then one
-/// numbered line per tile.
+/// numbered line per tile, then one line per control.
 ///
 /// `payload_json` is the dashboard definition's payload; `metrics_json` as
 /// for [`restate_question_json`]. Returns `{"format", "text", "sha256"}`.
+/// The payload text itself is restated, so a control's numbers are read as
+/// exact decimals, digit for digit as the cell reads them at admission.
 ///
 /// # Errors
 ///
 /// Invalid JSON, a payload of another shape, or an undeclared metric.
 pub fn restate_dashboard_json(payload_json: &str, metrics_json: &str) -> Result<String, AbiError> {
-    let payload = parse_json("payload", payload_json)?;
+    parse_json("payload", payload_json)?;
     let metrics = metric_declarations(metrics_json)?;
-    let text = norn_checker::metric::restate::restate_dashboard(&payload, &metrics)
+    let text = norn_checker::metric::restate::restate_dashboard(payload_json, &metrics)
         .map_err(|error| invalid("payload", error.to_string()))?;
     Ok(restatement_document(&text))
 }
