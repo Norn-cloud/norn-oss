@@ -204,7 +204,7 @@ pub(super) fn bind<H: CellHost + ?Sized>(
 ///
 /// # Errors
 /// An uncleared caller, unavailable or undeclared lineage, or a host failure.
-fn link_cleared<H: CellHost + ?Sized>(
+pub(super) fn link_cleared<H: CellHost + ?Sized>(
     host: &H,
     source: &Bound,
     target: &ObjectTypeName,

@@ -23,15 +23,15 @@ use super::{Clauses, MAX_PREDICATE_BYTES, binding};
 
 impl Clauses {
     /// Check `unique` and `noOverlap` (the action's own, and every entity
-    /// `noOverlap` law of a written row's type) against the other rows of
-    /// each row's type: live ones, at their post-state when this commit
-    /// writes them too, and the rows of that type it writes. Returns the
-    /// predicate reads the commit re-checks.
+    /// `noOverlap` law of the type of a written bound or `owned` row) against
+    /// the other rows of each row's type: live ones, at their post-state when
+    /// this commit writes them too, and the rows of that type it writes.
+    /// Returns the predicate reads the commit re-checks.
     pub(in super::super) fn check_constraints<H: CellHost + ?Sized>(
         &self,
         host: &H,
         policy: &V2Policy,
-        bound: &[Bound],
+        (bound, owned): (&[Bound], &[Bound]),
         pending: &BTreeMap<FactKey, JsonObject>,
     ) -> Result<Vec<PredicateReadExpectation>, Refused<H::Error>> {
         let mut reads: Vec<PredicateReadExpectation> = Vec::new();
@@ -57,6 +57,7 @@ impl Clauses {
         });
         let declared = bound
             .iter()
+            .chain(owned)
             .filter(|row| pending.contains_key(&row.key))
             .flat_map(|row| {
                 policy

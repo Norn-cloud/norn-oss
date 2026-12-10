@@ -279,6 +279,14 @@ where
             (row.key.clone(), row.state.version),
         );
     }
+    let (mut owned, deferred) = owned::Owned::load(
+        raw,
+        (catalog, call),
+        (&view, &gate, (policy, &labels, &clearance)),
+        (&bound, &inputs),
+        &mut snapshot,
+    )?;
+    let contradicted = contradicted.or(deferred);
     let mut summaries = summarize(
         call,
         decl,
@@ -297,19 +305,13 @@ where
             Some((((*object_type).clone(), write.property.clone()), label))
         })
         .collect();
+    let constrained: Vec<&Bound> = written.iter().copied().chain(&owned.rows).collect();
     admitted_clauses.summarize_into(
         &mut summaries.main,
         &mut sinks,
         &labels,
         (&view, &snapshot),
-        &written,
-    )?;
-    let owned = owned::Owned::load(
-        raw,
-        catalog,
-        (&view, &gate),
-        (&bound, &inputs),
-        &mut snapshot,
+        &constrained,
     )?;
     owned.summarize(policy, &mut summaries.main, &mut sinks, &labels);
     let at = HostSnapshot {
@@ -460,7 +462,8 @@ where
         &mut pending,
         (&mut fact_writes, &mut events, &mut link_writes),
     )?;
-    let predicate_reads = clauses.check_constraints(&*host, policy, &bound, &pending)?;
+    let predicate_reads =
+        clauses.check_constraints(&*host, policy, (&bound, &owned.rows), &pending)?;
     let action_call = format!("{}/{}", call.action.action_id, call.idempotency_key);
     super::append_command_events(&mut events, &staged.effects, &action_call);
     for claim in &delta.consume {

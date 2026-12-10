@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use norn_ir::ObjectTypeDef;
+use norn_ir::{ObjectTypeDef, ObjectTypeName};
+
+use super::TypeCatalog;
 
 /// A cell retains its index with the model. Other callers can let the catalog index it.
 #[derive(Debug, Clone)]
@@ -39,5 +41,25 @@ impl<'a> ObjectTypeIndex<'a> {
             .into_iter()
             .flatten()
             .chain(borrowed.into_iter().flatten())
+    }
+}
+
+impl TypeCatalog<'_> {
+    /// Whether `object_type`, a supertype, or an interface one of them
+    /// implements (or extends) declares a consumption discipline other than
+    /// unrestricted.
+    pub(crate) fn restricts_consumption(&self, object_type: &ObjectTypeName) -> bool {
+        let lookup = |name: &norn_ir::InterfaceName| self.interfaces.get(name.as_str()).copied();
+        self.ancestry(object_type).into_iter().any(|def| {
+            !def.consumption.is_unrestricted()
+                || def.implements.iter().filter_map(lookup).any(|interface| {
+                    !interface.consumption.is_unrestricted()
+                        || norn_expr::env::interface_lineage(interface, lookup)
+                            .ok()
+                            .into_iter()
+                            .flatten()
+                            .any(|parent| !parent.consumption.is_unrestricted())
+                })
+        })
     }
 }
