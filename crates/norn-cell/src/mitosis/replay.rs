@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use norn_ir::FactChange;
 use norn_kernel::FactKey;
 
@@ -90,6 +92,14 @@ pub(super) fn replay(
     }
     let seq = record.receipt.body.commit_seq;
     let batch = &mut record.batch;
+    let mut elsewhere = BTreeSet::new();
+    for write in &batch.writes {
+        let (ty, key) = write.target();
+        if owner(child, owners, ty, key)? != side {
+            elsewhere.insert((child.read().root_type(ty)?.to_owned(), key.to_owned()));
+        }
+    }
+    retain_lineage(child, owners, batch, side, &elsewhere)?;
     retain(&mut batch.writes, |write| {
         let (ty, key) = write.target();
         Ok(owner(child, owners, ty, key)? == side)
@@ -156,6 +166,38 @@ pub(super) fn replay(
     batch.events.clear();
     child.commit_retained_batch(&record)?;
     Ok(())
+}
+
+/// Keep the per-destination lineage this side owns. Each written property's
+/// operands must share its destination's side. A value pin names only its
+/// own written destination, so pins on the other side's writes drop out.
+fn retain_lineage(
+    child: &CellStore<NativeEngine>,
+    owners: &Owners,
+    batch: &mut CommitBatch,
+    side: PartitionSide,
+    elsewhere: &BTreeSet<(String, String)>,
+) -> Result<(), CellError> {
+    let of = |key: &FactKey| owner(child, owners, key.object_type.as_str(), &key.key);
+    retain(&mut batch.marking_write_reads, |(target, _, reads)| {
+        let destination = of(target)?;
+        for (read, _) in reads {
+            if of(&read.key)? != destination {
+                return Err(refuse("mitosis.cross_boundary_lineage"));
+            }
+        }
+        Ok(destination == side)
+    })?;
+    retain(&mut batch.marking_derived_properties, |(key, _)| {
+        Ok(of(key)? == side)
+    })?;
+    retain(&mut batch.marking_value_reads, |read| {
+        let root = child
+            .read()
+            .root_type(read.key.object_type.as_str())?
+            .to_owned();
+        Ok(of(&read.key)? == side || !elsewhere.contains(&(root, read.key.key.clone())))
+    })
 }
 
 fn check_read_owners(

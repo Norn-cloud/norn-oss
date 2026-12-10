@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use crate::cell_identity::CellId;
 use crate::codec::hash_json;
 use crate::engine::{NativeEngine, SqlEngine};
-use crate::export::ExportManifest;
 use crate::{CellError, CellStore, Model};
 
 mod image;
@@ -169,6 +168,14 @@ fn receipt(parent: &Image, left: &Image, right: &Image) -> Result<MitosisReceipt
         if !parent.meta.is_subset(&child.meta) {
             return Err(refuse("mitosis.unsupported_cell_state"));
         }
+        if child.provisioned {
+            return Err(refuse("mitosis.unsupported_binding"));
+        }
+    }
+    for (child, other) in [(left, right), (right, left)] {
+        if !child.link_ends.is_disjoint(&other.owned) {
+            return Err(refuse("mitosis.cross_boundary_link"));
+        }
     }
     check_partition(
         &parent.rows,
@@ -284,14 +291,10 @@ pub fn mitosis(
             &plan.timer_owners,
             &owners,
         )?;
-        let mut manifest = ExportManifest::default();
         let mut records = (1..=source.head.commits).map(|seq| {
             let record = parent
                 .export_record(seq)?
                 .ok_or_else(|| refuse("mitosis.journal_gap"))?;
-            manifest = record
-                .advance(&manifest)
-                .map_err(|error| CellError::HistoricalValueUnproven(error.to_string()))?;
             check_record(&record)?;
             Ok::<_, CellError>(record)
         });
@@ -339,14 +342,6 @@ pub fn mitosis(
                 &timers,
             )?;
         }
-        if manifest.head_ledger_hash != source.head.hash
-            || manifest.head_ledger_seq != source.head.seq
-            || manifest.head_commit_seq != source.head.commits
-        {
-            return Err(CellError::HistoricalValueUnproven(
-                "mitosis journal does not reach the verified parent head".to_owned(),
-            ));
-        }
         left.admit_reconstructed_model()?;
         right.admit_reconstructed_model()?;
         Ok((
@@ -359,7 +354,8 @@ pub fn mitosis(
 }
 
 /// Idempotency keys and declassifications bind to the parent's receipts and
-/// cannot move with a partition, so the split fails closed on either.
+/// cannot move with a partition, so the split fails closed on either. The
+/// parent's provisioning request stays with the parent.
 fn check_record(record: &crate::export::ExportRecord) -> Result<(), CellError> {
     let batch = &record.batch;
     if batch.idempotency_key.is_some() || record.receipt.body.idempotency_key.is_some() {
@@ -368,11 +364,12 @@ fn check_record(record: &crate::export::ExportRecord) -> Result<(), CellError> {
     if !batch.marking_declassifications.is_empty() {
         return Err(refuse("mitosis.requires_declassification_evidence"));
     }
-    if record
-        .bindings
-        .keys()
-        .any(|key| !matches!(key.as_str(), "scope" | "cell_id" | "cell_identity_format"))
-    {
+    if record.bindings.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "scope" | "cell_id" | "cell_identity_format" | "provision"
+        )
+    }) {
         return Err(refuse("mitosis.unsupported_binding"));
     }
     if batch.quantity.is_some()

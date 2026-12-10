@@ -371,15 +371,14 @@ mod sigkill {
             .args(["--exact", "suites::recovery::sigkill::writer", "--nocapture"])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("child process");
         writeln!(child.stdin.take().expect("input"), "{}", path.display()).expect("path");
+        let ((send, lines), output) = (std::sync::mpsc::channel(), std::io::BufReader::new(child.stdout.take().expect("output")));
+        std::thread::spawn(move || output.lines().try_for_each(|line| send.send(line)));
         let mut acks = Vec::new();
-        for line in std::io::BufReader::new(child.stdout.take().expect("output")).lines() {
-            let line = line.expect("child output");
-            if line == "uncommitted" {
-                child.kill().expect("SIGKILL");
-                break;
-            }
-            if let Some(ack) = line.strip_prefix("ack ") {
-                acks.push(ack.to_owned());
+        loop {
+            match lines.recv_timeout(std::time::Duration::from_secs(30)) {
+                Ok(Ok(line)) if line == "uncommitted" => break child.kill().expect("SIGKILL"),
+                Ok(Ok(line)) => acks.extend(line.strip_prefix("ack ").map(str::to_owned)),
+                failure => { child.kill().expect("SIGKILL"); child.wait().expect("reap"); panic!("writer never reached the barrier: {failure:?}") }
             }
         }
         assert_eq!(child.wait().expect("reap").signal(), Some(9));

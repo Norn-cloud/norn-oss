@@ -1,11 +1,12 @@
 use std::collections::BTreeSet;
 
 use norn_kernel::world::outbox_ledger::{OutboxRecord, OutboxRecordKind};
-use norn_projections::sqlite_ddl::quote_identifier;
+use norn_projections::sqlite_ddl::{SOURCE_COLUMN, TARGET_COLUMN, WORLD_COLUMN, quote_identifier};
 
 use super::{Rows, SplitChild, refuse};
 use crate::codec::hash_json;
 use crate::engine::{NativeEngine, SqlEngine, SqlRow};
+use crate::export::ExportManifest;
 use crate::outbox_ledger::{dedup_contract, load_epochs, operation_key_for_cell, payload_digest};
 use crate::system::{
     DEFINITION_ACTIVE, DEFINITION_ADMISSION_RECEIPT, DEFINITION_LAYOUT, DEFINITION_REGISTRY,
@@ -56,15 +57,25 @@ const HISTORY: [&str; 7] = [
 ];
 
 /// Identity and scope bindings; children rebind each to their own values.
-const BINDINGS: [&str; 3] = [
+/// A provisioning request binds only the parent, so no child carries it.
+const BINDINGS: [&str; 4] = [
     "binding:scope",
     "binding:cell_id",
     "binding:cell_identity_format",
+    PROVISION,
 ];
+
+const PROVISION: &str = "binding:provision";
+
+type Ends = BTreeSet<(String, String)>;
 
 pub(super) struct Image {
     pub(super) child: SplitChild,
     pub(super) head: LedgerHead,
+    pub(super) commits: String,
+    pub(super) provisioned: bool,
+    pub(super) owned: Ends,
+    pub(super) link_ends: Ends,
     pub(super) model_hash: String,
     pub(super) logical_time: u64,
     pub(super) history: String,
@@ -83,6 +94,7 @@ impl Image {
         }
         let reader = store.read();
         let head = reader.verify_ledger()?;
+        let commits = commit_history(store, &head)?;
         let cell_id = store
             .cell_id()?
             .ok_or_else(|| refuse("mitosis.unbound_cell"))?;
@@ -139,7 +151,7 @@ impl Image {
         tables.extend(HISTORY);
         let names = strings(
             store,
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'",
         )?;
         reject_unpartitioned_state(store, &names, &tables)?;
         let idempotent = format!("SELECT 1 FROM \"{RECEIPT}\" WHERE idempotency_key IS NOT NULL");
@@ -150,7 +162,8 @@ impl Image {
         reject_cross_partition_invariants(store, definitions.as_ref())?;
         let commands = reader.pending_commands()?;
         check_pending_commands(store, &names, &cell_id, &commands)?;
-        let meta = meta_keys(store)?;
+        let (meta, provisioned) = meta_keys(store)?;
+        let (owned, link_ends) = link_endpoints(store)?;
         let clock = store.conn.query_row(
             "SELECT logical_time FROM \"_norn_clock\" WHERE id = 1",
             &[],
@@ -160,6 +173,10 @@ impl Image {
         Ok(Self {
             child: SplitChild { cell_id, scope },
             head,
+            commits,
+            provisioned,
+            owned,
+            link_ends,
             model_hash: store.model().model_hash().to_owned(),
             logical_time: crate::read::to_u64(clock, "logical time")?,
             history: hash_json(&("norn.mitosis.definitions/1", history))?,
@@ -185,9 +202,10 @@ impl Image {
             &self.model_hash,
             self.logical_time,
             &self.history,
+            &self.commits,
         );
         hash_json(&(
-            "norn.mitosis.state/2",
+            "norn.mitosis.state/3",
             frontier,
             &self.rows,
             commands,
@@ -273,10 +291,12 @@ fn reject_unpartitioned_state(
     Ok(())
 }
 
-/// Meta keys a child must also carry. Bindings other than identity and
-/// scope have no partition owner and fail closed.
-fn meta_keys(store: &CellStore<NativeEngine>) -> Result<BTreeSet<String>, CellError> {
+/// Meta keys a child must also carry, and whether a provisioning request
+/// bound this cell. Bindings other than identity, scope and provisioning
+/// have no partition owner and fail closed.
+fn meta_keys(store: &CellStore<NativeEngine>) -> Result<(BTreeSet<String>, bool), CellError> {
     let mut keys = strings(store, &format!("SELECT key FROM \"{META}\""))?;
+    let provisioned = keys.contains(PROVISION);
     if keys
         .iter()
         .any(|key| key.starts_with("binding:") && !BINDINGS.contains(&key.as_str()))
@@ -284,7 +304,105 @@ fn meta_keys(store: &CellStore<NativeEngine>) -> Result<BTreeSet<String>, CellEr
         return Err(refuse("mitosis.unsupported_binding"));
     }
     keys.retain(|key| !key.starts_with("binding:"));
-    Ok(keys)
+    Ok((keys, provisioned))
+}
+
+/// Commit the verified journal, every receipt and the as-of index, so an
+/// eventless commit's logical time or receipt cannot change unnoticed.
+fn commit_history(store: &CellStore<NativeEngine>, head: &LedgerHead) -> Result<String, CellError> {
+    let stored = store.conn.query(
+        &format!("SELECT commit_seq, receipt_hash FROM \"{RECEIPT}\" ORDER BY commit_seq"),
+        &[],
+    )?;
+    if u64::try_from(stored.len()).ok() != Some(head.commits) {
+        return Err(refuse("mitosis.journal_gap"));
+    }
+    let mut manifest = ExportManifest::default();
+    for (seq, values) in (1..=head.commits).zip(stored) {
+        let row = SqlRow(values);
+        let record = store
+            .export_record(seq)?
+            .ok_or_else(|| refuse("mitosis.journal_gap"))?;
+        manifest = record
+            .advance(&manifest)
+            .map_err(|error| CellError::HistoricalValueUnproven(error.to_string()))?;
+        if row.get::<i64>(0)? != crate::read::to_i64(seq, "commit sequence")?
+            || row.get::<String>(1)? != record.receipt.hash
+        {
+            return Err(refuse("mitosis.journal_mismatch"));
+        }
+    }
+    if manifest.head_ledger_hash != head.hash
+        || manifest.head_ledger_seq != head.seq
+        || manifest.head_commit_seq != head.commits
+    {
+        return Err(CellError::HistoricalValueUnproven(
+            "mitosis journal does not reach the verified parent head".to_owned(),
+        ));
+    }
+    let indexed = store.read().dump_filtered(|table| {
+        matches!(
+            table,
+            RECEIPT | "_norn_fact_time_index" | "_norn_fact_time_state"
+        )
+    })?;
+    hash_json(&("norn.mitosis.commits/1", &manifest.head_hash, indexed))
+}
+
+/// Versioned facts by root, and the root-resolved endpoints of every
+/// retained link version. Link rows without a version have no owner.
+fn link_endpoints(store: &CellStore<NativeEngine>) -> Result<(Ends, Ends), CellError> {
+    let reader = store.read();
+    let pairs = |sql: &str| -> Result<Vec<(String, String)>, CellError> {
+        store
+            .conn
+            .query(sql, &[])?
+            .into_iter()
+            .map(|values| {
+                let row = SqlRow(values);
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .collect()
+    };
+    let owned = pairs(&format!("SELECT root_type, id FROM \"{VERSIONS}\""))?
+        .into_iter()
+        .collect();
+    let mut ends = Ends::new();
+    for (ty, key) in pairs(&format!(
+        "SELECT source_type, source FROM \"{LINK_VERSIONS}\" UNION SELECT target_type, target FROM \"{LINK_VERSIONS}\""
+    ))? {
+        ends.insert((reader.root_type(&ty)?.to_owned(), key));
+    }
+    let versioned = |table: &str, world: &str, source: &str, target: &str, name: &str| {
+        format!(
+            "SELECT 1 FROM {table} l WHERE NOT EXISTS (SELECT 1 FROM \"{LINK_VERSIONS}\" v WHERE v.world = l.{world} AND v.link_table = {name} AND v.source = l.{source} AND v.target = l.{target})"
+        )
+    };
+    let mut orphans = Vec::from([LINK_CREATION, LINK_MARKINGS].map(|table| {
+        versioned(
+            &quote_identifier(table),
+            "world",
+            "source",
+            "target",
+            "l.link_table",
+        )
+    }));
+    for link in &store.model().schema().link_tables {
+        let name = link.table.replace('\'', "''");
+        orphans.push(versioned(
+            &quote_identifier(&link.table),
+            &quote_identifier(WORLD_COLUMN),
+            &quote_identifier(SOURCE_COLUMN),
+            &quote_identifier(TARGET_COLUMN),
+            &format!("'{name}'"),
+        ));
+    }
+    for sql in orphans {
+        if exists(store, &sql)? {
+            return Err(refuse("mitosis.unsupported_cell_state"));
+        }
+    }
+    Ok((owned, ends))
 }
 
 /// Identity keys, governing laws, path equations, accounting legs and v2
