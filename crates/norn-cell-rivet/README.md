@@ -47,7 +47,8 @@ Object Worker):
 - `NORN_SOURCES`, `NORN_SECRET_*`, `NORN_S3_*` (each connection names its owning
   `orgId`/`environmentId` and the `secretRefs` it may resolve; a cell loads only
   its own, SOURCE-SCOPE-1)
-- `NORN_OLAP_URL`, `NORN_OLAP_SIGNING_KEY`
+- `NORN_OLAP_URL`, `NORN_OLAP_SIGNING_KEY` (engine exports stream through to the
+  caller; any other engine reply is read whole, up to 64 MiB)
 - `ALLOWED_ORIGINS`
 - `NORN_SYNC_STEP_MS`
 
@@ -67,5 +68,4 @@ RivetKit is pinned at `=3.1.1` (`RIVETKIT_VERSION` in `src/config.rs`). RivetKit
 
 - WebSocket hibernation: an open socket keeps the actor awake.
 - Streaming request bodies, which the router never sends.
-- Streaming engine exports: an export is read whole, up to 64 MiB.
 - Telemetry export (`OTEL-OFF-1`).

@@ -29,7 +29,9 @@
     "treasury.begin_count": {
       "ids": { "shift": "treasury.CashShift" },
       "input": {},
-      "refusals": { "treasury.shift_not_open": {} }
+      "refusals": { "treasury.shift_not_open": {} },
+      "consumption": "unrestricted",
+      "requiredConfirmation": "none"
     },
     "treasury.reconcile_count": {
       "ids": { "shift": "treasury.CashShift", "drawer": "treasury.CashDrawer", "count": "treasury.CashCount" },
@@ -37,7 +39,9 @@
       "refusals": {
         "treasury.shift_not_counting": {},
         "treasury.variance_out_of_band": { "band": { "kind": "enum", "values": ["exact", "major", "minor"] } }
-      }
+      },
+      "consumption": "affine",
+      "requiredConfirmation": "click"
     }
   }
 }
