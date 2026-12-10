@@ -216,6 +216,42 @@ pub(super) fn row_writes(action: &ActionDecl, writes: &mut BTreeSet<(String, &'s
     }
 }
 
+/// Every object type in `objects` that a role granted an action in `access`
+/// must be able to read: each bound type, each `ownedRows` child type, and
+/// every transitive `extends` supertype of those types.
+pub(super) fn granted_readers<'a>(
+    access: &'a AccessDecl,
+    objects: &[&'a ObjectDecl],
+    declared: &BTreeMap<&'a str, &'a ActionDecl>,
+) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
+    let parents: BTreeMap<&str, &str> = objects
+        .iter()
+        .filter_map(|object| Some((object.name.0.as_str(), object.extends.as_ref()?.0.as_str())))
+        .collect();
+    let mut readers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (role, actions) in &access.grants {
+        for action in actions.iter().filter_map(|id| declared.get(id.as_str())) {
+            let types = action
+                .contract
+                .bindings
+                .iter()
+                .map(|binding| binding.object_type.0.as_str())
+                .chain(action.owned_rows.iter().map(|rows| rows.child_type.0.as_str()));
+            for ty in types {
+                let mut current = Some(ty);
+                let mut seen = BTreeSet::new();
+                while let Some(name) = current
+                    && seen.insert(name)
+                {
+                    readers.entry(name).or_default().insert(role.as_str());
+                    current = parents.get(name).copied();
+                }
+            }
+        }
+    }
+    readers
+}
+
 /// Every interface an object implements that the module does not declare as
 /// an object type, by name.
 pub(super) fn interfaces<'a>(objects: &[&'a ObjectDecl]) -> BTreeSet<&'a str> {

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::io::{BufReader, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use clap::Args;
@@ -39,6 +39,7 @@ use super::http_wire::{
 use super::pack::PackInput;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
+const DEV_WORKERS: usize = 4;
 const MAX_THREADS: usize = 64;
 
 /// Optional app pack source/artifacts for `norn dev`.
@@ -168,49 +169,28 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
 
 /// Serve incoming HTTP/1.1 connections on `listener` until it closes.
 pub(super) fn serve_listener(listener: &TcpListener, cell: &LocalCell, auth: &DevAuth) {
-    let active = AtomicUsize::new(0);
+    let (tx, rx) = mpsc::sync_channel::<TcpStream>(MAX_THREADS);
+    let rx = Mutex::new(rx);
     std::thread::scope(|scope| {
-        for stream in listener.incoming().flatten() {
-            let Some(slot) = ThreadSlot::try_acquire(&active) else {
-                drop(stream);
-                continue;
-            };
+        for idx in 0..DEV_WORKERS {
+            let rx = &rx;
             let _spawned = std::thread::Builder::new()
-                .name("norn-dev-http".to_owned())
+                .name(format!("norn-dev-http-{idx}"))
                 .spawn_scoped(scope, move || {
-                    let _handled = handle_connection(&stream, cell, auth);
-                    drop(slot);
+                    loop {
+                        let next = rx.lock().ok().and_then(|guard| guard.recv().ok());
+                        let Some(stream) = next else {
+                            break;
+                        };
+                        let _handled = handle_connection(&stream, cell, auth);
+                    }
                 });
         }
-    });
-}
-
-struct ThreadSlot<'a>(&'a AtomicUsize);
-
-impl<'a> ThreadSlot<'a> {
-    fn try_acquire(counter: &'a AtomicUsize) -> Option<Self> {
-        let mut current = counter.load(Ordering::Acquire);
-        loop {
-            if current >= MAX_THREADS {
-                return None;
-            }
-            match counter.compare_exchange_weak(
-                current,
-                current.saturating_add(1),
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return Some(Self(counter)),
-                Err(next) => current = next,
-            }
+        for stream in listener.incoming().flatten() {
+            let _queued = tx.try_send(stream);
         }
-    }
-}
-
-impl Drop for ThreadSlot<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
+        drop(tx);
+    });
 }
 
 /// Handle one bounded HTTP/1.1 request on `stream` under the default 30s whole-request deadline.

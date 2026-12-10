@@ -82,6 +82,97 @@ struct ViewScan {
     version: u64,
 }
 
+/// Parsed `Norn.view` declarations, object type names, and marking catalog
+/// extracted once per active definitions revision.
+pub(crate) struct ViewIndex {
+    views: BTreeMap<String, (ViewIrV2, Value)>,
+    declared_object_types: Vec<String>,
+    markings: Vec<norn_ir::MarkingIr>,
+}
+
+impl ViewIndex {
+    pub(crate) fn from_canonical_set(canonical_set: &str) -> Result<Self, Refusal> {
+        let envelopes: Vec<Value> = serde_json::from_str(canonical_set).map_err(Refusal::host)?;
+        let declared_object_types = declared_object_types(&envelopes);
+        let markings: Vec<norn_ir::MarkingIr> = envelopes
+            .iter()
+            .filter_map(|envelope| envelope.pointer("/payload/markings"))
+            .filter_map(|catalog| {
+                serde_json::from_value::<Vec<norn_ir::MarkingIr>>(catalog.clone()).ok()
+            })
+            .flatten()
+            .collect();
+        let mut objects: BTreeMap<String, Value> = BTreeMap::new();
+        for envelope in &envelopes {
+            if let Some(obj) = envelope
+                .get("payload")
+                .and_then(|payload| payload.get("extensions"))
+                .and_then(|ext| ext.get(EXT))
+                .and_then(|v2| v2.get("object"))
+                && let Some(name) = obj.get("name").and_then(Value::as_str)
+            {
+                objects.entry(name.to_owned()).or_insert_with(|| obj.clone());
+            }
+        }
+        let mut first_views: BTreeMap<String, ViewIrV2> = BTreeMap::new();
+        for envelope in &envelopes {
+            let Some(ext) = envelope
+                .get("payload")
+                .and_then(|payload| payload.get("extensions"))
+                .and_then(|ext| ext.get(EXT))
+            else {
+                continue;
+            };
+            let owner = ext
+                .get("object")
+                .and_then(|obj| obj.get("name"))
+                .and_then(Value::as_str);
+            let Some(raw_views) = ext.get("views").and_then(Value::as_array) else {
+                continue;
+            };
+            for raw in raw_views {
+                let Some(view_id) = raw.get("viewId").and_then(Value::as_str) else {
+                    continue;
+                };
+                if first_views.contains_key(view_id) {
+                    continue;
+                }
+                let Ok(view) = serde_json::from_value::<ViewIrV2>(raw.clone()) else {
+                    continue;
+                };
+                if owner.is_some_and(|owner| owner != view.from.0) {
+                    continue;
+                }
+                first_views.insert(view_id.to_owned(), view);
+            }
+        }
+        let views = first_views
+            .into_iter()
+            .filter_map(|(view_id, view)| {
+                let object = objects.get(view.from.0.as_str())?.clone();
+                Some((view_id, (view, object)))
+            })
+            .collect();
+        Ok(Self {
+            views,
+            declared_object_types,
+            markings,
+        })
+    }
+
+    fn view(&self, view_id: &str) -> Option<&(ViewIrV2, Value)> {
+        self.views.get(view_id)
+    }
+
+    fn declared_object_types(&self) -> &[String] {
+        &self.declared_object_types
+    }
+
+    fn markings(&self) -> &[norn_ir::MarkingIr] {
+        &self.markings
+    }
+}
+
 /// Execute view `view_id` for `actor` with at most `limit` rows.
 ///
 /// # Errors
@@ -108,16 +199,12 @@ pub fn query_view<E: SqlEngine>(
         .map(str::parse::<u32>)
         .transpose()
         .map_err(|_bad| Refusal::invalid("limit must be a positive integer"))?;
-    let initial = host
-        .active_definitions()?
-        .ok_or_else(crate::authz::read_denied)?;
-    let initial_envelopes: Vec<Value> =
-        serde_json::from_str(&initial.canonical_set).map_err(Refusal::host)?;
-    let Some((provisional_view, _)) = declared(&initial_envelopes, view_id) else {
-        let types = declared_object_types(&initial_envelopes);
+    let initial = host.view_index()?.ok_or_else(crate::authz::read_denied)?;
+    let Some((provisional_view, _)) = initial.view(view_id) else {
+        let types = initial.declared_object_types();
         let can_read_all = !types.is_empty()
-            && types.into_iter().all(|ty| {
-                crate::object_routes::collection(host, scope, Some(actor_raw), &ty, access).is_ok()
+            && types.iter().all(|ty| {
+                crate::object_routes::collection(host, scope, Some(actor_raw), ty, access).is_ok()
             });
         return Err(if can_read_all {
             not_found(view_id)
@@ -125,25 +212,15 @@ pub fn query_view<E: SqlEngine>(
             crate::authz::read_denied()
         });
     };
-    let object_type = provisional_view.from.0;
+    let object_type = provisional_view.from.0.clone();
     let (_epoch, actor) =
         crate::object_routes::collection(host, scope, Some(actor_raw), &object_type, access)?;
-    let set = host
-        .active_definitions()?
-        .ok_or_else(|| not_found(view_id))?;
-    let envelopes: Vec<Value> = serde_json::from_str(&set.canonical_set).map_err(Refusal::host)?;
-    let (view, object) = declared(&envelopes, view_id).ok_or_else(|| not_found(view_id))?;
+    let index = host.view_index_under_epoch()?.ok_or_else(|| not_found(view_id))?;
+    let (view, object) = index.view(view_id).ok_or_else(|| not_found(view_id))?;
     if view.from.0 != object_type {
         return Err(crate::object_routes::snapshot_moved());
     }
-    let markings: Vec<norn_ir::MarkingIr> = envelopes
-        .iter()
-        .filter_map(|envelope| envelope.pointer("/payload/markings"))
-        .filter_map(|catalog| {
-            serde_json::from_value::<Vec<norn_ir::MarkingIr>>(catalog.clone()).ok()
-        })
-        .flatten()
-        .collect();
+    let markings = index.markings();
     let clearance: Vec<&norn_ir::MarkingId> = markings
         .iter()
         .map(|marking| &marking.id)
@@ -154,10 +231,10 @@ pub fn query_view<E: SqlEngine>(
         return Err(crate::object_routes::scan_bound_exceeded());
     }
     let effective = limit.unwrap_or(view.default_limit);
-    let rows = execute(&view, &object, (&markings, &clearance), &scan.rows, limit)?;
-    let (field_markings, reveal_purposes) = column_metadata(&view, &object);
+    let rows = execute(view, object, (markings, &clearance), &scan.rows, limit)?;
+    let (field_markings, reveal_purposes) = column_metadata(view, object);
     Ok(NornViewRows {
-        view_id: view.view_id,
+        view_id: view.view_id.clone(),
         limit: effective,
         rows,
         snapshot_version: scan.version,
@@ -247,39 +324,6 @@ fn declared_object_types(envelopes: &[Value]) -> Vec<String> {
             ext_name.or(obj_name).map(str::to_owned)
         })
         .collect()
-}
-
-/// The view `view_id` and the v2 object declaration of the type `view.from`
-/// names (resolved by matching `object.name == view.from`, never trusting a
-/// mismatched enclosing envelope).
-fn declared(envelopes: &[Value], view_id: &str) -> Option<(ViewIrV2, Value)> {
-    let view: ViewIrV2 = envelopes.iter().find_map(|envelope| {
-        let ext = envelope.get("payload")?.get("extensions")?.get(EXT)?;
-        let raw = ext
-            .get("views")?
-            .as_array()?
-            .iter()
-            .find(|view| view.get("viewId").and_then(Value::as_str) == Some(view_id))?;
-        let view: ViewIrV2 = serde_json::from_value(raw.clone()).ok()?;
-        if let Some(owner) = ext
-            .get("object")
-            .and_then(|obj| obj.get("name"))
-            .and_then(Value::as_str)
-            && owner != view.from.0
-        {
-            return None;
-        }
-        Some(view)
-    })?;
-    let object = envelopes.iter().find_map(|envelope| {
-        let obj = envelope
-            .get("payload")?
-            .get("extensions")?
-            .get(EXT)?
-            .get("object")?;
-        (obj.get("name").and_then(Value::as_str) == Some(view.from.0.as_str())).then(|| obj.clone())
-    })?;
-    Some((view, object))
 }
 
 fn not_found(view_id: &str) -> Refusal {

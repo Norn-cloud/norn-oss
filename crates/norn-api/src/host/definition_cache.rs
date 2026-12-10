@@ -26,6 +26,13 @@ pub(super) struct CachedCatalog {
     stored: Option<(u64, bool)>,
 }
 
+pub(super) struct CachedViews {
+    version: u64,
+    foreign: u64,
+    receipt: String,
+    index: Arc<crate::view_routes::ViewIndex>,
+}
+
 impl<E: SqlEngine> DevHost<E> {
     /// Make a committed copy while the caller holds the parent cell.
     pub(crate) fn scenario_host(
@@ -85,6 +92,20 @@ impl<E: SqlEngine> DevHost<E> {
                     stored: cached.stored.and_then(|(local, present)| {
                         (local == parent_local).then_some((child_local, present))
                     }),
+                });
+            }
+            let views = self.views.lock().map_err(Refusal::host)?;
+            if let Some(cached) = views.as_ref()
+                && let Some((version, digest)) = identity.as_ref()
+                && cached.foreign == parent_foreign
+                && cached.version == *version
+                && cached.receipt == *digest
+            {
+                *child.views.lock().map_err(Refusal::host)? = Some(CachedViews {
+                    version: cached.version,
+                    foreign: child_foreign,
+                    receipt: cached.receipt.clone(),
+                    index: Arc::clone(&cached.index),
                 });
             }
         }
@@ -202,5 +223,117 @@ impl<E: SqlEngine> DevHost<E> {
             });
         }
         Ok(Some((identity, actions)))
+    }
+
+    /// Cached `Norn.view` index for the active definitions, read under a fresh
+    /// definition read epoch.
+    ///
+    /// # Errors
+    /// Poisoned synchronization, invalid JSON, or a store failure.
+    pub(crate) fn view_index(&self) -> Result<Option<Arc<crate::view_routes::ViewIndex>>, Refusal> {
+        let _epoch = self.definition_read()?;
+        self.view_index_under_epoch()
+    }
+
+    /// Cached `Norn.view` index when the caller already holds a definition
+    /// read epoch, keyed by active definitions identity and foreign-write
+    /// revision.
+    ///
+    /// # Errors
+    /// Poisoned synchronization, invalid JSON, or a store failure.
+    pub(crate) fn view_index_under_epoch(
+        &self,
+    ) -> Result<Option<Arc<crate::view_routes::ViewIndex>>, Refusal> {
+        let cell = self.cell()?;
+        let reader = cell.store().read();
+        let foreign = reader
+            .database_revision()
+            .map_err(Refusal::host)?
+            .map(|(_local, foreign)| foreign);
+        let Some(identity) = reader
+            .active_definitions_identity()
+            .map_err(Refusal::host)?
+        else {
+            *self.views.lock().map_err(Refusal::host)? = None;
+            return Ok(None);
+        };
+        let mut cache = self.views.lock().map_err(Refusal::host)?;
+        if let (Some(foreign), Some(cached)) = (foreign, cache.as_ref())
+            && cached.version == identity.0
+            && cached.receipt == identity.1
+            && cached.foreign == foreign
+        {
+            return Ok(Some(Arc::clone(&cached.index)));
+        }
+        *cache = None;
+        let installed = reader
+            .installed_definitions(Some(identity.0))
+            .map_err(Refusal::host)?
+            .ok_or_else(|| Refusal::host("the active definitions are not retained"))?;
+        if installed.version != identity.0 || installed.receipt_sha256 != identity.1 {
+            return Err(Refusal::host("the active definitions changed while read"));
+        }
+        let index = Arc::new(crate::view_routes::ViewIndex::from_canonical_set(
+            &installed.canonical_set,
+        )?);
+        if let Some(foreign) = foreign {
+            *cache = Some(CachedViews {
+                version: identity.0,
+                foreign,
+                receipt: identity.1,
+                index: Arc::clone(&index),
+            });
+        }
+        Ok(Some(index))
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[rustfmt::skip]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+    use norn_cell::classification::ClassificationLabel;
+    use norn_cell::disclosure::{AuthorityGrants, DisclosureError, DisclosureRole};
+    use norn_cell::engine::{NativeEngine, SqlEngine as _};
+    use norn_cell::{CellStore, InstalledDefinitionInput, StoreOptions};
+    use crate::{action_admission::Serving, host::{DevHost, reopen_model}, scope::CellScope};
+
+    fn item_set(names: &[&str]) -> String {
+        let items: Vec<String> = names.iter().map(|n| format!(r#"{{"artifactId":"{n}.entity","dependencies":[],"irVersion":"0.1","kind":"entity","lifecycle":"active","name":"{n}","namespace":"cache","provenance":{{"source":"system","sourcePath":"t"}},"scope":{{}},"version":"1.0.0","payload":{{"entityVersion":"2.0","objectType":{{"identity":[{{"name":"primary","properties":["id"]}}],"links":[],"name":"{n}","properties":[{{"id":"id","type":{{"kind":"text"}}}}]}}}}}}"#)).collect();
+        format!("[{}]", items.join(","))
+    }
+
+    fn def_input(canonical_set: String, receipt: &str, installed_at: u64) -> InstalledDefinitionInput {
+        InstalledDefinitionInput { canonical_set, registry: Vec::new(), receipt_sha256: receipt.to_owned(), admission_receipt: None, readmission: None, diff: serde_json::json!({}), installed_at, layout: None }
+    }
+
+    #[test]
+    fn view_index_and_disclosure_catalog_cache_and_invalidate() -> Result<(), Box<dyn std::error::Error>> {
+        let (dir, scope) = (tempfile::tempdir()?, CellScope { org_id: "org_cache".into(), environment_id: "dev".into() });
+        let (path, v1_set) = (dir.path().join("cache.sqlite"), item_set(&["cache.Item"]));
+        let v1_model = reopen_model(&v1_set, Serving::ACTIONS).map_err(|e| e.message)?;
+        let host = DevHost::from_store(CellStore::open(&path, v1_model.clone(), StoreOptions::default())?, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?;
+        host.install_definitions(v1_model, def_input(v1_set, "r-v1", 1), None).map_err(|e| e.message)?;
+        let mut prev = host.view_index().map_err(|e| e.message)?.ok_or("missing v1")?;
+        let list_once = || -> Result<usize, DisclosureError> {
+            let cell = host.cell().map_err(|_| DisclosureError::Unavailable)?;
+            let auth = cell.store().issue_caller_authority(AuthorityGrants { principal: "reader".into(), clearance: ClassificationLabel::default(), roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([scope.key()]))]), declassifications: BTreeSet::new() });
+            cell.store().governed(&auth).list("cache.Item", None, 10).map(|rows| rows.len())
+        };
+        assert_eq!(list_once()?, 0);
+        for (step, expect_hit, expect_err) in [("repeat", true, false), ("install_v2", false, false), ("external_tamper", false, true)] {
+            if step == "install_v2" {
+                let v2_set = item_set(&["cache.Item", "cache.Extra"]);
+                let v2_model = reopen_model(&v2_set, Serving::ACTIONS).map_err(|e| e.message)?;
+                host.install_definitions(v2_model, def_input(v2_set, "r-v2", 2), Some(1)).map_err(|e| e.message)?;
+            } else if step == "external_tamper" {
+                NativeEngine::open(&path, StoreOptions::default())?.execute("UPDATE \"_norn_definition_version\" SET \"canonical_set\" = 'bad' WHERE \"version\" = 2", &[])?;
+            }
+            let (view_res, disc_res) = (host.view_index(), list_once());
+            assert_eq!((view_res.is_err(), disc_res.is_err()), (expect_err, expect_err), "{step}");
+            if let Ok(Some(cur)) = view_res { assert_eq!(Arc::ptr_eq(&prev, &cur), expect_hit, "{step} ptr_eq"); prev = cur; }
+        }
+        Ok(())
     }
 }

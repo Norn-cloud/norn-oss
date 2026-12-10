@@ -329,16 +329,12 @@ fn norn_dev_object_reveal_route_matrix() -> TestResult {
 #[test]
 #[rustfmt::skip]
 fn norn_dev_serves_v2_views_live_and_withholds_uncleared_columns() -> TestResult {
-    let pack = PackInput::Source(repo_root().join("fixtures/authoring_v2/sales/sales.ts"));
+    let (pack, auth, q) = (PackInput::Source(repo_root().join("fixtures/authoring_v2/sales/sales.ts")), test_auth(), "orgId=org_demo&environmentId=dev");
     let cell = super::boot_local_cell_with_seeds(("org_demo", "dev"), None, &[], Some(&pack), None, &[], &std::collections::BTreeSet::new()).map_err(boot_err)?;
     for (id, row) in [("o1", r#"{"region":"north","stage":"open","amount":120.50,"margin":30.25}"#), ("o2", r#"{"region":"north","stage":"open","amount":79.50,"margin":-5.00}"#), ("o3", r#"{"region":"south","stage":"open","amount":10.00,"margin":1.00}"#), ("o4", r#"{"region":"south","stage":"shipped","amount":500.00,"margin":90.00}"#)] {
-        let values = RuntimeValue::from_json_text(row)?.as_object().cloned().ok_or("seed row")?;
-        cell.seed_object(("sales.SalesOrder", id), values, Vec::new()).map_err(|refusal| format_refusal(&refusal))?;
+        cell.seed_object(("sales.SalesOrder", id), RuntimeValue::from_json_text(row)?.as_object().cloned().ok_or("seed row")?, Vec::new()).map_err(|refusal| format_refusal(&refusal))?;
     }
-    let (auth, q) = (test_auth(), "orgId=org_demo&environmentId=dev");
-    let tok = auth.token();
-    let manager = [("x-norn-dev-token", tok), ("x-norn-actor", "m1"), ("x-norn-roles", "clerk,manager")];
-    let clerk = [("x-norn-dev-token", tok), ("x-norn-actor", "c1"), ("x-norn-roles", "clerk")];
+    let (manager, clerk) = ([("x-norn-dev-token", auth.token()), ("x-norn-actor", "m1"), ("x-norn-roles", "clerk,manager")], [("x-norn-dev-token", auth.token()), ("x-norn-actor", "c1"), ("x-norn-roles", "clerk")]);
     let get = |view: &str, query: &str, h: &[(&str, &str)]| {
         let resp = dispatch_http_request(&cell, &auth, &make_http_request("GET", &format!("/v1/views/{view}"), &format!("{q}{query}"), h, ""));
         let mut body = serde_json::from_str::<Value>(&resp.body).unwrap_or(Value::Null);
@@ -348,9 +344,22 @@ fn norn_dev_serves_v2_views_live_and_withholds_uncleared_columns() -> TestResult
     let summary = json!({"viewId": "sales.open_orders_summary", "limit": 20, "rows": [{"region": "north", "total": "200.00", "orders": 2, "largest": "120.50"}, {"region": "south", "total": "10.00", "orders": 1, "largest": "10.00"}]});
     for (label, h) in [("cleared", &manager[..]), ("uncleared", &clerk[..])] { assert_eq!(get("sales.open_orders_summary", "", h), (200, summary.clone()), "{label}"); }
     assert_eq!(get("sales.margin_by_region", "&limit=1", &manager), (200, json!({"viewId": "sales.margin_by_region", "limit": 1, "rows": [{"region": "north", "margin": "25.25"}], "fieldMarkings": {"margin": ["sales.margin"]}})));
-    for (label, view, query, h, status, code) in [("withheld", "sales.margin_by_region", "", &clerk[..], 403, "view.withheld"), ("unknown", "sales.nope", "", &manager[..], 404, "view.not_found"), ("limit", "sales.open_orders_summary", "&limit=0", &manager[..], 400, "view.limit"), ("anonymous", "sales.open_orders_summary", "", &[("x-norn-dev-token", tok)][..], 403, "")] {
-        let (got, body) = get(view, query, h);
-        assert!(got == status && (code.is_empty() || body["code"] == code), "{label}: {got} {body}");
+    for (label, view, query, h, status, code) in [("withheld", "sales.margin_by_region", "", &clerk[..], 403, "view.withheld"), ("unknown", "sales.nope", "", &manager[..], 404, "view.not_found"), ("limit", "sales.open_orders_summary", "&limit=0", &manager[..], 400, "view.limit"), ("anonymous", "sales.open_orders_summary", "", &[("x-norn-dev-token", auth.token())][..], 403, "")] {
+        let (got, body) = get(view, query, h); assert!(got == status && (code.is_empty() || body["code"] == code), "{label}: {got} {body}");
     }
     Ok(())
+}
+
+#[test]
+#[rustfmt::skip]
+fn norn_dev_grants_owned_rows_and_supertype_reads_for_granted_action() -> TestResult {
+    let (pack, auth, q) = (PackInput::Source(repo_root().join("crates/norn-authoring/tests/fixtures/v2/dx/rows_grants.ts")), test_auth(), "orgId=org_demo&environmentId=dev");
+    let cell = boot_local_cell("org_demo", "dev", None, None, &[], Some(&pack)).map_err(boot_err)?;
+    let (op, owner) = ([("x-norn-dev-token", auth.token()), ("x-norn-actor", "op1"), ("x-norn-roles", "operator")], [("x-norn-dev-token", auth.token()), ("x-norn-actor", "own1"), ("x-norn-roles", "owner")]);
+    let call = |m: &str, p: &str, h: &[(&str, &str)], b: &str| dispatch_http_request(&cell, &auth, &make_http_request(m, p, q, h, b));
+    let commit = call("POST", "/v1/actions/rows_grants.fill:call", &op, r#"{"idempotencyKey":"k1","input":{"ids":{"order":"o1"},"input":{"lines":[{"qty":2,"sku":"A"},{"qty":3,"sku":"B"}]}}}"#); assert_eq!(commit.status, 200, "{}", commit.body);
+    for (label, path, hdrs, want_status, want_items) in [("op_order", "/v1/objects/rows_grants.Order/o1", &op[..], 200_u16, None), ("op_lines", "/v1/objects/rows_grants.OrderLine", &op[..], 200_u16, Some(2_usize)), ("op_other_denied", "/v1/objects/rows_grants.OtherLine", &op[..], 403_u16, None), ("owner_other_ok", "/v1/objects/rows_grants.OtherLine", &owner[..], 200_u16, Some(0_usize))] {
+        let resp = call("GET", path, hdrs, ""); assert_eq!(resp.status, want_status, "{label}: {}", resp.body);
+        if let Some(count) = want_items { assert_eq!(serde_json::from_str::<Value>(&resp.body)?.get("items").and_then(Value::as_array).map(Vec::len), Some(count), "{label}: {}", resp.body); }
+    } Ok(())
 }

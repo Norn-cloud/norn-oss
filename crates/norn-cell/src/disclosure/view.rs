@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use norn_ir::RuntimeValue;
 
@@ -47,7 +48,7 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
             let Some(row) = reader.object(MAIN_WORLD, object_type, id)? else {
                 return Ok(None);
             };
-            let catalog = catalog(&reader)?;
+            let catalog = catalog(self.store, &reader)?;
             let projection = Projection {
                 reader,
                 catalog,
@@ -144,7 +145,7 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
         self.authority.check(self.store, role)?;
         Ok(self.store.conn.read_snapshot(|| {
             let reader = self.store.read();
-            let catalog = catalog(&reader)?;
+            let catalog = catalog(self.store, &reader)?;
             Projection {
                 reader,
                 catalog,
@@ -158,7 +159,7 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
 
 struct Projection<'a, E: SqlEngine> {
     reader: StoreReader<'a, E>,
-    catalog: MarkingCatalog,
+    catalog: Arc<MarkingCatalog>,
     authority: &'a CallerAuthority,
     role: DisclosureRole,
 }

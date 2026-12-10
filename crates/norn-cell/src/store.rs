@@ -1795,6 +1795,9 @@ pub struct CellStore<E: SqlEngine = DefaultEngine> {
     /// OPEN-CHECKPOINT-1: the history scrub, the reads it
     /// holds back, and the checkpoint this handle validated.
     pub(crate) scrub: RefCell<crate::scrub::Scrub>,
+    /// Cached disclosure marking catalog keyed by active definitions identity
+    /// and external-writer revision.
+    pub(crate) disclosure_catalog: RefCell<Option<crate::disclosure::CachedCatalog>>,
 }
 
 #[derive(Clone, Copy)]
@@ -2055,6 +2058,7 @@ impl<E: SqlEngine> CellStore<E> {
         let model = Model::from_snapshot(&self.model.definitions_snapshot())?;
         crate::identity::validate(&StoreReader::new(&self.conn, &model))?;
         self.model = model;
+        *self.disclosure_catalog.borrow_mut() = None;
         Ok(())
     }
 
@@ -2281,6 +2285,7 @@ impl<E: SqlEngine> CellStore<E> {
             fork_state: Cell::new(None),
             law_checked: Cell::new(0),
             scrub: RefCell::default(),
+            disclosure_catalog: RefCell::default(),
         }
     }
 
@@ -2900,6 +2905,7 @@ impl<E: SqlEngine> CellStore<E> {
         match result {
             Ok(((), CommitOutcome::Committed(receipt))) => {
                 self.model = candidate_model;
+                *self.disclosure_catalog.borrow_mut() = None;
                 committed
                     .into_inner()
                     .ok_or_else(|| CellError::LedgerCorrupt {
