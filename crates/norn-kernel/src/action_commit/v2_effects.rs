@@ -684,14 +684,21 @@ impl Admitted<'_> {
                 .now
                 .checked_add_millis(decl.after_millis)
                 .ok_or_else(|| invalid("afterMillis"))?;
+            if decl.id.as_deref().is_some_and(|id| id.contains("/timer/")) {
+                return Err(unwired("timer clause id may not reserve /timer/"));
+            }
             let id = decl
                 .id
                 .clone()
                 .unwrap_or_else(|| format!("{}/v2/timer/{index}", turn.id));
+            let body = payload(fields)?;
+            if body.get("type").and_then(RuntimeValue::as_str) == Some("norn.action.timer/v1") {
+                return Err(unwired("timer clause may not emit norn.action.timer/v1"));
+            }
             staged.effects.push(Effect::Schedule(Timer {
                 id: TimerId(id),
                 due,
-                payload: payload(fields)?,
+                payload: body,
             }));
         }
         self.effects

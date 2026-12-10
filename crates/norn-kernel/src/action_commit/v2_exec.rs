@@ -499,10 +499,11 @@ where
         }
     }
     commit.predicate_reads = predicate_reads;
+    commit.consumes.clone_from(&call.turn.consumes);
     if let Some(receipt) = &accepted {
         let consumed = super::receipt::consume_receipt::<H::Error>(
             catalog,
-            false,
+            commit.consumes.is_some(),
             &receipt.acceptance,
             &commit.writes,
             &mut commit.reads,

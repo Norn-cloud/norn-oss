@@ -1011,6 +1011,40 @@ fn unrelated_install_keeps_an_unpinned_parked_call_identity() -> TestResult {
     assert_eq!(parked(&cell)?, first);
     Ok(())
 }
+/// The catalog exposed for the same governed call a picker can park.
+fn assert_pick_catalog(cell: &LocalCell, picker: &LocalActor) -> TestResult {
+    let scope = demo_scope();
+    let query = crate::action_catalog::ActionCatalogQuery {
+        org_id: Some(scope.org_id),
+        environment_id: Some(scope.environment_id),
+        object_kind: Some("stock.Bin".into()),
+        object_id: None,
+    };
+    let catalog = serde_json::to_value(cell.list_actions(&query, Some(picker)).map_err(rerr)?)?;
+    for (pointer, want) in [
+        ("/items/0/actionId", json!("stock.pick")),
+        ("/items/0/objectIdField", json!("ids.bin")),
+        ("/items/0/effect", json!("upsert_input_object")),
+        (
+            "/items/0/inputSchema/properties/input/properties/qty/type",
+            json!("integer"),
+        ),
+        ("/items/0/requiredConfirmation", json!("click")),
+        (
+            "/items/0/refusalCodes",
+            json!(["stock.bin_blocked", "stock.short_pick"]),
+        ),
+    ] {
+        assert_eq!(
+            catalog.pointer(pointer),
+            Some(&want),
+            "{pointer} in {catalog}"
+        );
+    }
+    assert_eq!(catalog.pointer("/items/0/consumption"), None);
+    Ok(())
+}
+
 #[test]
 #[rustfmt::skip]
 fn a_gated_v2_call_parks_then_commits_once_on_approval() -> TestResult {
@@ -1022,6 +1056,8 @@ fn a_gated_v2_call_parks_then_commits_once_on_approval() -> TestResult {
     let (picker, pick) = (actor("p1", &["picker"]), json!({"ids":{"bin":"b1"},"input":{"qty":3}}));
     let on_hand = |c: &LocalCell| -> Result<_, Box<dyn Error>> { Ok(c.host.cell().map_err(rerr)?.load(&bin).map_err(|e| format!("{e:?}"))?.values.and_then(|v| v.get("on_hand").cloned())) };
     let ActionAnswer::Pending(parked) = call_in(&cell, &picker, "stock.pick", "k1", pick.clone()).map_err(rerr)? else { return Err("a gated v2 call parks".into()) };
+    assert_pick_catalog(&cell, &picker)?;
+    assert_eq!(parked.outcome, "pending");
     let ((_, snapshot), scope, body) = (cell.prepare_read().map_err(rerr)?, scope_query(), crate::decisions::DecideRequest { choice: crate::approvals::APPROVE.into(), note: None, idempotency_key: "d1".into() });
     let decide = crate::decisions::DecideCall { scope: &scope, actor: Some("boss"), id: &parked.decision.id, body: &body, now: cell.clock.now() };
     super::policy::with_authority(Some(&actor("boss", &["admin"])), &cell.policies, &snapshot, || crate::decisions::decide(&cell.host, &decide, &|_, _| unreachable!("a call decision reads no run"), &cell.disclosure, &|_, _| None)).map_err(|r| rerr(r.refusal))?;

@@ -17,7 +17,7 @@ pub(crate) struct CommitProofs<'a> {
 pub(crate) struct CommitAttachments<'a> {
     pub(crate) quantity: Option<(&'a [norn_ir::quantity_ledger::QuantityRequest], &'a str)>,
     pub(crate) quantity_auto_fence: bool,
-    pub(crate) bookkeeping: Option<norn_ir::RuntimeValue>,
+    pub(crate) bookkeeping: Option<(norn_ir::RuntimeValue, Option<u64>)>,
     pub(crate) settling: Option<crate::store::ParkedSettlement>,
 }
 
@@ -49,7 +49,7 @@ impl<'a> CommitOptions<'a> {
     }
 
     pub(crate) fn with_bookkeeping(mut self, event: norn_ir::RuntimeValue) -> Self {
-        self.attachments.bookkeeping = Some(event);
+        self.attachments.bookkeeping = Some((event, None));
         self
     }
 

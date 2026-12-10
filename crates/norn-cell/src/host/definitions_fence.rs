@@ -3,6 +3,10 @@
 
 use std::sync::{Arc, Mutex};
 
+use norn_kernel::{CellCommit, CommitError, CommitReceipt, DueTimer};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
 use super::SqliteCell;
 use crate::engine::SqlEngine;
 use crate::error::CellError;
@@ -47,5 +51,43 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         };
         let _guard = ActionDefinitionsGuard { slot, previous };
         Ok(run(self))
+    }
+}
+
+impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S>
+where
+    E: Serialize + 'static,
+    C: Serialize + DeserializeOwned,
+    I: Serialize + DeserializeOwned,
+{
+    /// Record a refused timer and consume its incarnation only while the
+    /// entire ledger is still at the head observed before evaluating the guard.
+    ///
+    /// # Errors
+    /// A concurrent change, a superseded timer, or a store failure.
+    pub fn commit_timer_refusal(
+        &mut self,
+        due: &DueTimer<I>,
+        head: u64,
+        action: &str,
+        code: &str,
+    ) -> Result<CommitReceipt, CommitError<CellError>> {
+        let event = norn_ir::runtime::encode(&serde_json::json!({
+            "type": "norn.action.timer.refused/v1",
+            "timer": due.timer.id.0,
+            "incarnation": due.incarnation.0,
+            "action": action,
+            "code": code,
+        }))
+        .map_err(|error| CommitError::Host(CellError::Encoding(error)))?;
+        let mut options = super::CommitOptions::default();
+        options.attachments.bookkeeping = Some((event, Some(head)));
+        self.commit_admitted(
+            CellCommit {
+                consumes: Some(due.consumed()),
+                ..CellCommit::empty()
+            },
+            options,
+        )
     }
 }

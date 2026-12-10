@@ -24,7 +24,7 @@
 //! declared [`REFUSAL_DISCLOSERS`] policy, decided by the same PDP; a scope
 //! with no cell has no governed action, so [`Provisioners`] discloses nothing.
 
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
 use norn_api::authz::{
     AccessRequest, Authorizer, DenyAll, Operation, ReadCapability, ReadRequest,
@@ -45,7 +45,7 @@ use norn_kernel::{
     ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest, ActionReadTypeAuthzRequest,
 };
 
-use crate::actions::{ActionPolicy, collection_access_key};
+use crate::actions::{ActionPolicy, collection_access_key, collection_access_key_for};
 pub use crate::caller::{Caller, CallerSlot};
 
 use crate::seed::SeedError;
@@ -252,139 +252,8 @@ pub use crate::connector_policy::{
     CONNECTOR_GRANTS, ConnectorGrants, ConnectorPolicy, TOOL_BINDING_RESOURCE, WORKSPACE_RESOURCE,
 };
 
-/// The compiled read rules with no grant, one per object type of the cell's
-/// model. They are recompiled when an install changes the model
-/// ([`Authorizer::model_changed`]), so a type added after the cell opened (a
-/// flow's Run type) is decided like every other; until then it is denied.
-///
-/// Each read decision asks for the PDP of its caller's grant. Building one
-/// clones the compiled rules and compiles the grant (it parses the
-/// capability schema), a few milliseconds; a list or the catalog's counts
-/// decide twice per row, so the PDP of each grant is built once per rules
-/// revision and kept in `granted`. A PDP is a pure value of the
-/// rules and the grant, so a kept one decides exactly as a fresh one would.
-pub(crate) struct ReadRules {
-    rules: RwLock<Pdp>,
-    /// The PDP of each grant over the current `rules`, emptied under the
-    /// rules' write lock whenever they are replaced.
-    granted: Mutex<GrantedPdps>,
-}
-
-/// One grant: its subject and the capability names the table gives its roles.
-type GrantKey = (String, Vec<&'static str>);
-
-/// The kept PDPs by grant; at most [`GRANTED_PDPS`] are kept at once.
-type GrantedPdps = std::collections::HashMap<GrantKey, Arc<Pdp>>;
-
-/// Grants whose PDP is kept at once. A cell has a handful of active callers;
-/// past this many the kept PDPs are dropped and rebuilt on demand.
-const GRANTED_PDPS: usize = 256;
-
-impl ReadRules {
-    fn compile<'a>(
-        object_types: impl IntoIterator<Item = &'a ObjectTypeDef>,
-    ) -> Result<Pdp, SeedError> {
-        let types: Vec<ObjectTypeDef> = object_types.into_iter().cloned().collect();
-        let projection = norn_projections::project_cedar_schema(&types, &[], &[]);
-        let host = norn_projections::project_host_access_schema(&types);
-        let schema =
-            AuthzSchema::from_projected_cedarschema_fragments(&[&projection.schema, &host])
-                .map_err(|e| SeedError(format!("read schema: {e}")))?;
-        let policy = AccessIr {
-            access_version: IrVersion01::V0_1,
-            policy_id: READ_POLICY_ID.into(),
-            rules: types
-                .iter()
-                .map(|object_type| AccessRule {
-                    rule_id: format!("read_{}", object_type.name.as_str()),
-                    actions: vec![READ_ACTION.into()],
-                    resource_type: object_type.name.clone(),
-                    scope: AccessScope {
-                        dimensions: vec![ScopeDimension::Org, ScopeDimension::Environment],
-                    },
-                    all_of: vec![],
-                })
-                .collect(),
-            generic_rules: vec![],
-            principal_catalog: vec![],
-            extensions: None,
-        };
-        let compiled =
-            authz::compile(&schema, &policy).map_err(|e| SeedError(format!("read policy: {e}")))?;
-        Pdp::new(compiled, &[]).map_err(|e| SeedError(format!("read policy: {e}")))
-    }
-
-    /// Recompile the rules over the model's current `object_types`. On a
-    /// refusal the previous rules stay in force, so a new type stays denied.
-    ///
-    /// # Errors
-    /// The projected schema or the policy does not compile.
-    fn recompile<'a>(
-        &self,
-        object_types: impl IntoIterator<Item = &'a ObjectTypeDef>,
-    ) -> Result<(), SeedError> {
-        let compiled = Self::compile(object_types)?;
-        let mut rules = self
-            .rules
-            .write()
-            .map_err(|_poisoned| SeedError("read rules: poisoned".to_owned()))?;
-        *rules = compiled;
-        self.granted
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-        Ok(())
-    }
-
-    fn new(rules: Pdp) -> Self {
-        Self {
-            rules: RwLock::new(rules),
-            granted: Mutex::default(),
-        }
-    }
-
-    /// The PDP of `subject`'s grant of `capabilities` in `key`, over the
-    /// current rules: the kept one, or built and kept. `None` (deny) when the
-    /// rules are poisoned or the grant does not compile.
-    pub(crate) fn granted(
-        &self,
-        key: &ScopeKey,
-        subject: &str,
-        capabilities: &[ReadCapability],
-    ) -> Option<Arc<Pdp>> {
-        let rules = self.rules.read().ok()?;
-        let grant: GrantKey = (
-            subject.to_owned(),
-            capabilities.iter().copied().map(capability_name).collect(),
-        );
-        let mut granted = self
-            .granted
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(pdp) = granted.get(&grant) {
-            return Some(Arc::clone(pdp));
-        }
-        let pdp = Arc::new(
-            Pdp::new(
-                rules.policy_set().clone(),
-                &[CapabilityGrant {
-                    subject_id: grant.0.clone(),
-                    actor_kind: ActorKind::User,
-                    agent_session_id: None,
-                    scope: Some(key.clone()),
-                    capabilities: grant.1.iter().map(|&name| name.to_owned()).collect(),
-                    binding: None,
-                }],
-            )
-            .ok()?,
-        );
-        if granted.len() >= GRANTED_PDPS {
-            granted.clear();
-        }
-        granted.insert(grant, Arc::clone(&pdp));
-        Some(pdp)
-    }
-}
+mod read_rules;
+pub(crate) use read_rules::ReadRules;
 
 /// The cell's action policy for its active definitions, replaced when they
 /// change; `None` serves no action.
@@ -393,6 +262,10 @@ pub type ActionSlot = Arc<RwLock<Option<Arc<ActionPolicy>>>>;
 /// The cell's reveal policy for its active definitions (PRIVACY-2), replaced
 /// when they change; `None` reveals nothing.
 pub type RevealSlot = Arc<RwLock<Option<Arc<crate::reveal::RevealPolicy>>>>;
+
+/// The definitions identity `(version, receipt_sha256)` the installed action
+/// and reveal policies were compiled from.
+pub type AuthoritySlot = Arc<RwLock<Option<(u64, String)>>>;
 
 /// The compiled policy for one cell.
 pub struct ReadPolicy {
@@ -407,6 +280,7 @@ pub struct ReadPolicy {
     caller: Arc<CallerSlot>,
     actions: ActionSlot,
     reveal: RevealSlot,
+    authority: AuthoritySlot,
     /// [`REFUSAL_DISCLOSERS`] compiled, with no grant.
     disclosure: Pdp,
 }
@@ -441,6 +315,7 @@ impl ReadPolicy {
             caller: Arc::default(),
             actions: Arc::default(),
             reveal: Arc::default(),
+            authority: Arc::default(),
             disclosure: REFUSAL_DISCLOSERS.compile()?,
         })
     }
@@ -464,6 +339,12 @@ impl ReadPolicy {
     #[must_use]
     pub fn reads_slot(&self) -> crate::reads::ReadsSlot {
         Arc::clone(&self.reads)
+    }
+
+    /// The slot holding the active definitions identity this policy compiled from.
+    #[must_use]
+    pub fn authority_slot(&self) -> AuthoritySlot {
+        Arc::clone(&self.authority)
     }
 
     /// The request's verified principal, when it is `subject`.
@@ -554,6 +435,21 @@ impl ReadPolicy {
             .filter(|caller| !self.table.capabilities(&caller.roles).is_empty())
     }
 
+    fn timer_caller(&self, actor: &str) -> Option<Caller> {
+        if actor != norn_api::timers::TIMER_PRINCIPAL || !self.caller.is_acting() {
+            return None;
+        }
+        self.caller.current().filter(|caller| {
+            caller.subject_id == norn_api::timers::TIMER_PRINCIPAL
+                && caller.actor_kind == "service"
+                && caller.roles.as_slice() == [norn_api::timers::TIMER_ROLE]
+        })
+    }
+
+    fn action_caller(&self, actor: &str) -> Option<Caller> {
+        self.member(actor).or_else(|| self.timer_caller(actor))
+    }
+
     /// Whether the request's verified principal may read objects of
     /// `object_type` at all. The kernel's own call records (who called which
     /// action, with which input and idempotency key) are read by the table's
@@ -583,14 +479,38 @@ impl ReadPolicy {
         if scope.len() != 2
             || scope.get("orgId") != Some(&self.key.org)
             || scope.get("environmentId") != self.key.environment.as_ref()
+            || !self.reads_type(actor, object_type)
         {
             return None;
         }
-        let pdp = self
-            .pdp_for(actor)
-            .filter(|_| self.reads_type(actor, object_type))?;
-        let mut request =
-            collection_access_key(&self.key, actor, ReadCapability::Values, object_type);
+        if self.timer_caller(actor).is_some() {
+            if !crate::reads::current(&self.reads).is_some_and(|reads| reads.governs(object_type)) {
+                return None;
+            }
+            let mut request = collection_access_key_for(
+                &self.key,
+                actor,
+                ActorKind::Service,
+                ReadCapability::Values,
+                object_type,
+            );
+            id.clone_into(&mut request.resource_mut().id);
+            return Some(request);
+        }
+        let caller = self.verified(actor)?;
+        let actor_kind = match caller.actor_kind {
+            "user" => ActorKind::User,
+            "service" => ActorKind::Service,
+            _ => return None,
+        };
+        let pdp = self.pdp_for(actor)?;
+        let mut request = collection_access_key_for(
+            &self.key,
+            actor,
+            actor_kind,
+            ReadCapability::Values,
+            object_type,
+        );
         id.clone_into(&mut request.resource_mut().id);
         authz::authorize(&pdp, &request).is_ok().then_some(request)
     }
@@ -613,7 +533,7 @@ impl ReadPolicy {
         {
             return false;
         }
-        let (Some(caller), Some(policy)) = (self.member(actor), self.action_policy()) else {
+        let (Some(caller), Some(policy)) = (self.action_caller(actor), self.action_policy()) else {
             return false;
         };
         let Some(object_kind) = action
@@ -732,51 +652,53 @@ impl ReadPolicy {
         if capabilities.is_empty() {
             return None;
         }
-        self.base
-            .granted(&self.key, &caller.subject_id, &capabilities)
+        let actor_kind = match caller.actor_kind {
+            "user" => ActorKind::User,
+            "service" => ActorKind::Service,
+            _ => return None,
+        };
+        self.base.granted(
+            &self.key,
+            &caller.subject_id,
+            (caller.actor_kind, actor_kind),
+            &capabilities,
+        )
     }
 }
 
-/// Whether the request's verified principal is `actor` and holds a declared
-/// provisioner role.
-fn provisioner(table: &GrantTable, caller: &CallerSlot, actor: &str) -> bool {
-    caller
-        .current()
-        .filter(|caller| caller.subject_id == actor)
-        .is_some_and(|caller| table.provisions(&caller.roles))
-}
-
-/// The server policy of a scope with no cell: the declared provisioners may
-/// create it, and nothing else is granted to anyone.
-pub struct Provisioners {
-    table: &'static GrantTable,
-    caller: Arc<CallerSlot>,
-}
-
-impl Provisioners {
-    /// The provisioner grant of `table`, read against the principal the
-    /// resolver records in `caller`.
-    #[must_use]
-    pub const fn new(table: &'static GrantTable, caller: Arc<CallerSlot>) -> Self {
-        Self { table, caller }
-    }
-}
-
-impl Authorizer for Provisioners {
-    fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
-        let granted = matches!(request.operation, Operation::ProvisionCell)
-            && request
-                .actor
-                .is_some_and(|actor| provisioner(self.table, &self.caller, actor));
-        if granted {
-            Ok(())
-        } else {
-            DenyAll.authorize(request)
-        }
-    }
-}
+mod provisioners;
+pub use provisioners::Provisioners;
+use provisioners::provisioner;
 
 impl Authorizer for ReadPolicy {
+    /// A timer runs as a dedicated least-privilege service subject (`norn.timer`),
+    /// holding no host table grants; only explicitly declared action & read rules decide it.
+    fn with_timer_principal(
+        &self,
+        deliver: &mut dyn FnMut() -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        let caller = Caller {
+            subject_id: norn_api::timers::TIMER_PRINCIPAL.into(),
+            actor_kind: "service",
+            roles: vec![norn_api::timers::TIMER_ROLE.into()],
+            role_table: self.table.version,
+            accountable_person: None,
+            attributes: std::collections::BTreeMap::new(),
+        };
+        self.caller.with_acting(caller, deliver)
+    }
+
+    fn authority_version(&self) -> Option<u64> {
+        self.authority
+            .read()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|(version, _)| *version))
+    }
+
+    fn authority_identity(&self) -> Option<(u64, String)> {
+        self.authority.read().ok().and_then(|slot| slot.clone())
+    }
+
     fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
         let granted = match request.operation {
             Operation::ReadDefinitions => request
@@ -795,7 +717,7 @@ impl Authorizer for ReadPolicy {
                 .actor
                 .is_some_and(|actor| provisioner(self.table, &self.caller, actor)),
             Operation::CallAction(ref action_id) => request.actor.is_some_and(|actor| {
-                self.member(actor).is_some()
+                self.action_caller(actor).is_some()
                     && self
                         .action_policy()
                         .is_some_and(|policy| policy.callable(action_id))
@@ -842,7 +764,8 @@ impl Authorizer for ReadPolicy {
         let denied = || ActionDenial::Forbidden {
             reason: norn_api::refusal::codes::AUTHZ_DENIED.into(),
         };
-        let (Some(caller), Some(policy)) = (self.member(request.actor), self.action_policy())
+        let (Some(caller), Some(policy)) =
+            (self.action_caller(request.actor), self.action_policy())
         else {
             return Err(denied());
         };
@@ -990,19 +913,54 @@ impl Authorizer for ReadPolicy {
     }
 
     fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
-        let asked = request.access.capability() == capability_name(request.capability)
-            && request.access.action_id() == READ_ACTION
-            && self.reads_type(
-                &request.access.principal().subject_id,
-                &request.access.resource().object_type,
+        let access = request.access;
+        let subject = &access.principal().subject_id;
+        let asked = access.capability() == capability_name(request.capability)
+            && access.action_id() == READ_ACTION
+            && self.reads_type(subject, &access.resource().object_type);
+        let caller_kind = self.verified(subject).and_then(|c| match c.actor_kind {
+            "user" => Some(ActorKind::User),
+            "service" => Some(ActorKind::Service),
+            _ => None,
+        });
+        let kind_ok = caller_kind.is_some_and(|kind| {
+            kind == ActorKind::Service || access.principal().actor_kind == ActorKind::User
+        });
+        let granted = caller_kind.map(|kind| {
+            let mut resource = access.resource().clone();
+            resource.attributes.clear();
+            let p = access.principal();
+            let who = VerifiedPrincipal::new(
+                p.subject_id.clone(),
+                kind,
+                p.agent_session_id.clone(),
+                p.roles.clone(),
+                p.attributes.clone(),
             );
-        let mut granted = request.access.clone();
-        granted.resource_mut().attributes.clear();
+            let profile = access
+                .unbound_profile()
+                .unwrap_or(UnboundProfile::HostedRead);
+            let binding = access.binding().map_or(Binding::Unbound(profile), |b| {
+                Binding::Bound(Box::new(b.clone()))
+            });
+            authz::AccessRequest::new(
+                &who,
+                access.scope().cloned(),
+                access.capability(),
+                access.action_id(),
+                resource,
+                access.context().clone(),
+                binding,
+            )
+            .with_delegation(access.delegation().clone())
+        });
         let allowed = asked
-            && self
-                .pdp_for(&request.access.principal().subject_id)
-                .is_some_and(|pdp| authz::authorize(&pdp, &granted).is_ok())
-            && self.declared_permits(request.access);
+            && kind_ok
+            && granted.is_some_and(|req| {
+                self.pdp_for(subject)
+                    .is_some_and(|pdp| authz::authorize(&pdp, &req).is_ok())
+            })
+            && self.declared_permits(access);
         if allowed {
             Ok(())
         } else {
