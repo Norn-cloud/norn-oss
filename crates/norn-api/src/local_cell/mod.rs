@@ -308,10 +308,67 @@ impl LocalCell {
                 environment_id: Some(scope.environment_id),
             };
             let owner = LocalActor::owner(LOCAL_OWNER_ACTOR);
-            cell.apply_definitions_inner(&scope_query, Some(&owner), &body, false)?;
+            if body.len() <= crate::provision::MAX_PROVISION_BYTES {
+                cell.apply_definitions_inner(&scope_query, Some(&owner), &body, false)?;
+            } else {
+                cell.install_staged_bundle(&scope_query, &owner, &body)?;
+            }
             cell.capture_authority(!fresh_in_memory)?;
         }
         Ok(cell)
+    }
+
+    /// Installs an app pack whose apply body exceeds the single-request bound
+    /// through the governed definition stage, under the same admission,
+    /// install and aggregate caps as `POST /v1/definitions:stage`.
+    fn install_staged_bundle(
+        &self,
+        scope: &ScopeQuery,
+        owner: &LocalActor,
+        body: &str,
+    ) -> Result<(), Refusal> {
+        use crate::definition_staging::{
+            BeginStageRequest, MAX_STAGE_PART_BYTES, StageInstallRequest, StagePartRequest,
+            begin_stage, install_stage, put_part,
+        };
+        use base64::Engine as _;
+        let parts: Vec<&[u8]> = body.as_bytes().chunks(MAX_STAGE_PART_BYTES).collect();
+        let actor = Some(owner.user_id.as_str());
+        let now = self.clock_ms();
+        with_actor(Some(owner), || {
+            let begin = BeginStageRequest {
+                total_parts: u32::try_from(parts.len()).unwrap_or(u32::MAX),
+                expected_sha256: crate::uploads::sha256_hex(body.as_bytes()),
+                kind: None,
+                id: None,
+                metadata: None,
+                ttl_seconds: None,
+                expected_version: None,
+                expected_bytes: Some(u64::try_from(body.len()).unwrap_or(u64::MAX)),
+            };
+            let stage = begin_stage(&self.host, scope, actor, &begin, now)?;
+            for (index, part) in (0_u32..).zip(&parts) {
+                let request = StagePartRequest {
+                    data: None,
+                    data_base64: Some(base64::engine::general_purpose::STANDARD.encode(part)),
+                    sha256: Some(crate::uploads::sha256_hex(part)),
+                };
+                put_part(&self.host, scope, actor, &stage.stage_id, index, &request, now)?;
+            }
+            let install = StageInstallRequest {
+                expected_version: None,
+                signoff: None,
+            };
+            install_stage(
+                &self.host,
+                scope,
+                actor,
+                &self.kinds,
+                None,
+                (&stage.stage_id, &install, now),
+            )
+            .map(drop)
+        })
     }
 
     #[cfg(feature = "scenario-harness")]

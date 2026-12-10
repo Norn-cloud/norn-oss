@@ -1068,6 +1068,16 @@ fn a_gated_v2_call_parks_then_commits_once_on_approval() -> TestResult {
     }
     Ok(())
 }
+#[test]
+#[rustfmt::skip]
+fn app_packs_above_the_request_bound_install_through_a_stage_within_its_cap() -> TestResult {
+    let (docs, mut versions) = (serde_json::from_str::<Vec<serde_json::Value>>(include_str!("../../../norn-checker/tests/fixtures/v2/stock.json"))?, Vec::new());
+    for (pad, refused) in [(0, ""), (crate::provision::MAX_PROVISION_BYTES, ""), (crate::definition_staging::MAX_STAGE_TOTAL_BYTES, "stage.bundle_too_large")] {
+        let arts = docs.iter().map(|doc| RawValue::from_string(doc.to_string().replacen('{', &format!("{{{}", " ".repeat(pad / docs.len())), 1))).collect::<Result<Vec<_>, _>>()?;
+        match LocalCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &LocalCellPacks { base_artifacts: &[], app_artifacts: &arts }) { Ok(cell) if refused.is_empty() => versions.push(cell.active_definitions_version().map_err(rerr)?), Err(refusal) if refusal.code == refused => {}, other => return Err(format!("pad {pad}: {:?}", other.map(drop).map_err(rerr)).into()) }
+    }
+    assert!(matches!(versions.as_slice(), [Some(fast), Some(staged)] if fast == staged && *fast > 1), "{versions:?}"); Ok(())
+}
 const RECEIPT_MANIFEST: &str =
     "sha256:5f1c0a54b8f0e5d6a1d3c2b4e6f8091a2b3c4d5e6f708192a3b4c5d6e7f80910";
 fn receipt_set() -> Result<Vec<Box<RawValue>>, Box<dyn Error>> {

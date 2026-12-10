@@ -8,7 +8,8 @@
 //! lifecycle of a `status` property gets its transitions from the actions that
 //! write it, actions declare their write sets and access policy, and policies
 //! hold one permit rule per action, one `norn.read` rule per object type of
-//! their namespace and one reveal rule per role. The full v2
+//! their namespace (for granted, policy and reveal roles) and one reveal rule
+//! per role. The full v2
 //! declaration, every `RuleIR` v3 payload with its structured core program
 //! (`program`), refusals, ledgers and quantity effects ride in the payload's
 //! [`EXTENSION_KEY`] extension slot, so nothing the v2 compiler derived is lost.
@@ -681,6 +682,7 @@ impl<'a> Module<'a> {
             }
             let mut readers = granted_readers.remove(name).unwrap_or_default();
             readers.extend(access.roles.iter().map(String::as_str));
+            readers.extend(access.reveal.keys().map(String::as_str));
             if readers.is_empty() {
                 continue;
             }

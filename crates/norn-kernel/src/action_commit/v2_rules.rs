@@ -188,8 +188,8 @@ struct PolicyWire {
 }
 
 impl V2Policy {
-    /// The policy of an admitted artifact set, from its entity artifacts.
-    ///
+    /// The policy of an admitted artifact set, from its entity artifacts,
+    /// with each subtype inheriting its supertype chain's metadata.
     /// # Errors
     /// An entity whose markings, object type or v2 extension does not decode,
     /// or a norm the definitions do not ground.
@@ -270,7 +270,7 @@ impl V2Policy {
                 }
             }
         }
-        Ok(policy)
+        super::inherit::resolve(policy, artifacts)
     }
 
     fn reveal_rules(&mut self, artifact: &ArtifactEnvelope) -> Result<(), String> {

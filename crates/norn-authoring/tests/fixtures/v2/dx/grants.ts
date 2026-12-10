@@ -10,4 +10,4 @@ export const countBay = Norn.action(depot, { id: "count_bay", pins: { bay: Bay }
 
 export const auditTill = Norn.action(depot, { id: "audit_till", pins: { till: Till }, decide: (ctx) => ({ write: { till: { total: 0 } } }) })
 
-export const floor = Norn.access(depot, { id: "floor", roles: ["clerk"], grants: { picker: [countBay] } })
+export const floor = Norn.access(depot, { id: "floor", roles: ["clerk"], grants: { picker: [countBay] }, reveal: { auditor: ["depot.count"] }, declassify: { scorer: ["depot.count"] } })
