@@ -38,7 +38,7 @@ fn golden_questions_and_dashboards_restate_byte_for_byte_with_their_hashes() {
             let question = serde_json::from_value(question.clone()).expect("QuestionIR");
             restate_question(&question, &metrics)
         } else {
-            restate_dashboard(&case["payload"], &metrics)
+            restate_dashboard(&case["payload"].to_string(), &metrics)
         }
         .expect("restates");
         assert_eq!(
@@ -66,6 +66,7 @@ fn the_hash_is_lower_case_hex_sha256_of_the_utf8_bytes() {
 }
 
 #[test]
+#[rustfmt::skip]
 fn malformed_dashboards_and_unsupported_metrics_refuse() {
     let (cases, metrics) = fixtures();
     let inline = json!({
@@ -73,36 +74,23 @@ fn malformed_dashboards_and_unsupported_metrics_refuse() {
         "aggTimeDimension": { "property": "occurred_at" },
         "x-norn": { "irVersion": "0.1", "additivity": { "kind": "additive" }, "owner": "ops", "certified": false }
     });
-    for (aggregate, expected) in [
-        (
-            json!([{"metric": "demo.purity"}]),
-            RestateError::UnknownMetric("demo.purity".into()),
-        ),
-        (
-            json!([{"metric": "demo.weight", "inline": inline}]),
-            RestateError::Inline("demo.weight".into()),
-        ),
-    ] {
+    for (aggregate, expected) in [(json!([{"metric": "demo.purity"}]), RestateError::UnknownMetric("demo.purity".into())), (json!([{"metric": "demo.weight", "inline": inline}]), RestateError::Inline("demo.weight".into()))] {
         let mut question = cases["questions"][0]["question"].clone();
         question["aggregate"] = aggregate;
-        let question = serde_json::from_value(question).expect("QuestionIR");
-        assert_eq!(restate_question(&question, &metrics), Err(expected));
+        assert_eq!(restate_question(&serde_json::from_value(question).expect("QuestionIR"), &metrics), Err(expected));
     }
-    for dashboard in [
-        json!({"tiles": []}),
-        json!({"title": "x", "tiles": [{"title": "t"}]}),
-        json!({"title": "x", "tiles": [], "controls": {}}),
-        json!({"title": "x", "tiles": [], "controls": [{"kind": "knob"}]}),
-        json!({"title": "x", "tiles": [], "controls": [{"kind": "toggle", "defaultValue": 1}]}),
-    ] {
-        assert!(
-            matches!(
-                restate_dashboard(&dashboard, &metrics),
-                Err(RestateError::Dashboard(_))
-            ),
-            "{dashboard}"
-        );
-    }
+    let slider = |members: &str| format!(r#"{{"title":"x","tiles":[],"controls":[{{"id":"p","label":"P","kind":"slider","target":{{"mode":"whatIf","param":"p"}},{members}}}]}}"#);
+    let select = |options: &str| format!(r#"{{"title":"x","tiles":[],"controls":[{{"id":"m","label":"M","kind":"select","target":{{"mode":"filter","param":"m"}},"options":{options},"defaultValue":"a"}}]}}"#);
+    let (bounds, words) = (r#""min":0,"max":1,"step":0.5,"defaultValue":0,"scale":"#, |members: &str| restate_dashboard(&slider(members), &metrics).expect("restates"));
+    let mut refused: Vec<String> = [json!({"tiles": []}), json!({"title": "x", "tiles": [{"title": "t"}]}), json!({"title": "x", "tiles": [], "controls": {}}), json!({"title": "x", "tiles": [], "controls": [{"kind": "knob"}]}), json!({"title": "x", "tiles": [], "controls": [{"kind": "toggle", "defaultValue": 1}]})].iter().map(Value::to_string).collect();
+    refused.extend(["{", r#"{"title":"x","tiles":[],"controls":[{"min":1e40}]}"#].map(String::from).into_iter().chain(["2.5", "-1", "19", "true", "null", r#""2""#].map(|scale| slider(&format!("{bounds}{scale}")))));
+    refused.extend([r#""min":"0","max":1,"step":1,"defaultValue":0"#, r#""max":1,"step":1,"defaultValue":0"#].map(slider).into_iter().chain(["[]", r#"["a",1]"#, r#"{"a":"a"}"#].map(select)));
+    for dashboard in &refused { assert!(matches!(restate_dashboard(dashboard, &metrics), Err(RestateError::Dashboard(_))), "{dashboard}"); }
+    for (scale, read) in [("2", "scale 2,"), ("2.0", "scale 2,"), ("0.2e1", "scale 2,"), ("-0.0", "scale 0,"), ("18", "scale 18,")] { assert!(words(&format!("{bounds}{scale}")).contains(read), "{scale}"); }
+    let (low, high) = (words(r#""min":0,"max":1,"step":1,"defaultValue":0.123456789012345678"#), words(r#""min":0,"max":1,"step":1,"defaultValue":0.123456789012345679"#));
+    assert!(low.contains("default 0.123456789012345678;") && high.contains("default 0.123456789012345679;") && restatement_sha256(&low) != restatement_sha256(&high));
+    let huge = words(r#""min":-79228162514264337593543950335,"max":79228162514264337593543950335,"step":18446744073709551616,"defaultValue":18446744073709551617"#);
+    assert!(huge.contains("from -79228162514264337593543950335 to 79228162514264337593543950335 in steps of 18446744073709551616, default 18446744073709551617;"), "{huge}");
 }
 
 #[test]

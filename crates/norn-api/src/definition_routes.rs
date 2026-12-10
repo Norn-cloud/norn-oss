@@ -228,11 +228,7 @@ pub fn checker_restatement(
                 serde_json::from_str(canonical).map_err(|error| error.to_string())?;
             restate_question(&question, metrics).map_err(|error| error.to_string())
         }
-        "dashboard" => {
-            let payload: Value =
-                serde_json::from_str(canonical).map_err(|error| error.to_string())?;
-            restate_dashboard(&payload, metrics).map_err(|error| error.to_string())
-        }
+        "dashboard" => restate_dashboard(canonical, metrics).map_err(|error| error.to_string()),
         "flow" => crate::flow_definitions::restate(canonical),
         "approval" => crate::approval_definitions::restate(canonical),
         "automation" => crate::automation_definitions::restate(canonical),
@@ -676,7 +672,10 @@ fn validate<E: SqlEngine>(
             findings.extend(flow_findings);
             flow = checked;
         }
-        "dashboard" => dashboard(host, scope, actor, questions, &value, &mut findings)?,
+        "dashboard" => {
+            dashboard(host, scope, actor, questions, &value, &mut findings)?;
+            controls::check(&canonical, &mut findings);
+        }
         "view" => crate::view_definitions::check(
             host,
             &value,
@@ -945,7 +944,6 @@ fn dashboard<E: SqlEngine>(
     };
     title(object.get("title"), "/title", findings);
     origin(object.get("origin"), findings);
-    controls::check(object.get("controls"), findings);
     let Some(tiles) = object.get("tiles").and_then(Value::as_array) else {
         findings.push(RefusalDiagnostic::error(
             codes::INVALID_PAYLOAD,

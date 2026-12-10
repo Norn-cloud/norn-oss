@@ -10,7 +10,7 @@
 
 use super::hosted::{
     ANALYTICS_SCOPE as SCOPE, AnalyticsCell as Cell, NOW, analytics_question,
-    dashboard as host_dash, request,
+    dashboard as host_dash, document, request,
 };
 use norn_api::binding_definitions::{derived_version, manifest_digest};
 use norn_api::definition_routes::{
@@ -231,24 +231,25 @@ fn dashboard_admit_views_origins_and_code_lowering() {
     let comp: Value = j(include_str!("../../../tools/norn-ts/fixtures/dashboards/refinery.dashboard.json"));
     let adm = c2.adm("dashboard", "code.dashboard.refinery", &comp[0]);
     assert!(adm["admitted"] == true && adm["restatement"].as_str().unwrap().starts_with("Refinery weekly\nWritten as code.\n1. Recovered in total: "));
-    let four = j(r#"[{"id":"price","label":"Price change","kind":"slider","target":{"mode":"whatIf","param":"price_delta"},"min":-10,"max":10,"step":0.5,"defaultValue":0,"unit":"%","scale":2},{"id":"metal","label":"Metal","kind":"select","target":{"mode":"filter","param":"metal"},"options":["gold","silver"],"defaultValue":"gold"},{"id":"live","label":"Live lots only","kind":"toggle","target":{"mode":"filter","param":"live"},"defaultValue":true},{"id":"span","label":"Span","kind":"dateRange","target":{"mode":"filter","param":"occurred_at"},"defaultFrom":"2026-07-06","defaultTo":"2026-10-25"}]"#);
-    let ctl = |i: usize, patch: &str| { let mut cs = four.clone(); for (k, v) in j(patch).as_object().unwrap() { cs[i][k] = v.clone(); } cs };
-    let with = |cs: Value| { let mut p = dash("Controls"); p["controls"] = cs; c2.adm("dashboard", "studio.dashboard.controls", &p) };
+    let four = j(r#"[{"id":"price","label":"Price change","kind":"slider","target":{"mode":"whatIf","param":"price_delta"},"min":-10,"max":10,"step":0.5,"defaultValue":0,"unit":"%","scale":2},{"id":"metal","label":"Metal","kind":"select","target":{"mode":"filter","param":"metal"},"options":["gold","silver"],"defaultValue":"gold"},{"id":"live","label":"Live lots only","kind":"toggle","target":{"mode":"filter","param":"live"},"defaultValue":true},{"id":"span","label":"Span","kind":"dateRange","target":{"mode":"filter","param":"occurred_at"},"defaultFrom":"2026-07-06","defaultTo":"2026-10-25"}]"#); let ctl = |i: usize, patch: &str| { let mut cs = four.clone(); for (k, v) in j(patch).as_object().unwrap() { cs[i][k] = v.clone(); } cs };
+    let send = |cs: Value| { let mut p = dash("Controls"); p["controls"] = cs; let body = json!({"kind": "dashboard", "id": "studio.dashboard.controls", "payload": p}).to_string(); c2.raw("POST", ADMIT, SCOPE, ADM, &body.split("\"@").enumerate().map(|(i, part)| if i == 0 { part.to_owned() } else { part.replacen('"', "", 1) }).collect::<String>()) };
+    let with = |cs: Value| { let (st, d) = document(&send(cs)); assert_eq!(st, 200, "{d}"); d };
     assert!(with(four.clone())["restatement"].as_str().unwrap().contains("\nControl 1. \"Price change\" (\"price\"): slider from -10 to 10 in steps of 0.5, unit \"%\", scale 2, default 0; sets the what-if parameter \"price_delta\"\nControl 2. "));
     assert_eq!(with(json!([]))["restatement"], c2.adm("dashboard", "studio.dashboard.controls", &dash("Controls"))["restatement"]);
     for (cs, ptr) in [
-        (ctl(0, "{}"), None), (json!({}), Some("/controls")), (json!(vec![four[0].clone(); 17]), Some("/controls")), (ctl(1, r#"{"label":" "}"#), Some("/controls/1/label")),
-        (ctl(1, r#"{"id":"price"}"#), Some("/controls/1/id")), (ctl(0, r#"{"id":"a b"}"#), Some("/controls/0/id")), (ctl(0, r#"{"kind":"knob"}"#), Some("/controls/0/kind")),
-        (ctl(2, r#"{"colour":"red"}"#), Some("/controls/2/colour")), (ctl(0, r#"{"target":{"mode":"sort","param":"x"}}"#), Some("/controls/0/target/mode")),
-        (ctl(0, r#"{"min":10}"#), Some("/controls/0/max")), (ctl(0, r#"{"max":"10"}"#), Some("/controls/0/max")), (ctl(0, r#"{"step":0}"#), Some("/controls/0/step")),
-        (ctl(0, r#"{"step":25}"#), Some("/controls/0/step")), (ctl(0, r#"{"defaultValue":11}"#), Some("/controls/0/defaultValue")), (ctl(0, r#"{"scale":19}"#), Some("/controls/0/scale")),
-        (ctl(1, r#"{"defaultValue":"copper"}"#), Some("/controls/1/defaultValue")), (ctl(1, r#"{"options":["gold","gold"]}"#), Some("/controls/1/options/1")), (ctl(2, r#"{"defaultValue":"yes"}"#), Some("/controls/2/defaultValue")),
-        (ctl(3, r#"{"defaultFrom":"2026-10-26"}"#), Some("/controls/3/defaultTo")), (ctl(3, r#"{"defaultTo":"2026-02-29"}"#), Some("/controls/3/defaultTo")), (ctl(3, r#"{"defaultFrom":"+026-07-06"}"#), Some("/controls/3/defaultFrom")),
-    ] {
-        let d = with(cs);
-        assert_eq!(d["admitted"], ptr.is_none(), "{d}");
-        if let Some(pt) = ptr { has_p(&d, "definition.invalid_payload", pt); }
-    }
+        (ctl(0, "{}"), None), (json!({}), Some("/controls")), (json!(vec![four[0].clone(); 17]), Some("/controls")), (ctl(1, r#"{"label":" "}"#), Some("/controls/1/label")), (ctl(1, r#"{"id":"price"}"#), Some("/controls/1/id")), (ctl(0, r#"{"id":"a b"}"#), Some("/controls/0/id")),
+        (ctl(0, r#"{"kind":"knob"}"#), Some("/controls/0/kind")), (ctl(2, r#"{"colour":"red"}"#), Some("/controls/2/colour")), (ctl(0, r#"{"target":{"mode":"sort","param":"x"}}"#), Some("/controls/0/target/mode")), (ctl(0, r#"{"min":10}"#), Some("/controls/0/max")), (ctl(0, r#"{"max":"10"}"#), Some("/controls/0/max")), (ctl(0, r#"{"step":0}"#), Some("/controls/0/step")),
+        (ctl(0, r#"{"step":25}"#), Some("/controls/0/step")), (ctl(0, r#"{"defaultValue":11}"#), Some("/controls/0/defaultValue")), (ctl(0, r#"{"scale":19}"#), Some("/controls/0/scale")), (ctl(1, r#"{"defaultValue":"copper"}"#), Some("/controls/1/defaultValue")), (ctl(1, r#"{"options":["gold","gold"]}"#), Some("/controls/1/options/1")), (ctl(2, r#"{"defaultValue":"yes"}"#), Some("/controls/2/defaultValue")),
+        (ctl(3, r#"{"defaultFrom":"2026-10-26"}"#), Some("/controls/3/defaultTo")), (ctl(3, r#"{"defaultTo":"2026-02-29"}"#), Some("/controls/3/defaultTo")), (ctl(3, r#"{"defaultFrom":"+026-07-06"}"#), Some("/controls/3/defaultFrom")), (ctl(3, r#"{"defaultFrom":"2024-02-29"}"#), None), (ctl(3, r#"{"defaultTo":"2100-02-29"}"#), Some("/controls/3/defaultTo")), (ctl(0, r#"{"scale":2.0}"#), None),
+        (ctl(0, r#"{"scale":0}"#), None), (ctl(0, r#"{"scale":18}"#), None), (ctl(0, r#"{"scale":1e1}"#), None), (ctl(0, r#"{"scale":-0.0}"#), None), (ctl(0, r#"{"scale":2.5}"#), Some("/controls/0/scale")), (ctl(0, r#"{"scale":-1}"#), Some("/controls/0/scale")),
+        (ctl(0, r#"{"scale":true}"#), Some("/controls/0/scale")), (ctl(0, r#"{"scale":null}"#), Some("/controls/0/scale")), (ctl(0, r#"{"scale":"2"}"#), Some("/controls/0/scale")), (ctl(0, r#"{"unit":null}"#), Some("/controls/0/unit")), (ctl(0, r#"{"unit":""}"#), Some("/controls/0/unit")), (ctl(0, &format!(r#"{{"unit":"{}"}}"#, "u".repeat(33))), Some("/controls/0/unit")),
+        (ctl(0, r#"{"unit":"%\u0007"}"#), Some("/controls/0/unit")), (ctl(1, r#"{"options":[]}"#), Some("/controls/1/options")), (ctl(1, &json!({"options": (0..65).map(|i| format!("o{i}")).collect::<Vec<_>>()}).to_string()), Some("/controls/1/options")), (ctl(1, r#"{"target":{"mode":"filter"}}"#), Some("/controls/1/target/param")), (ctl(1, r#"{"target":{"mode":"filter","param":" "}}"#), Some("/controls/1/target/param")), (ctl(1, r#"{"target":{"mode":"filter","param":"m","on":"x"}}"#), Some("/controls/1/target/on")),
+        (ctl(0, r#"{"min":"@1e-28","max":10,"step":1000000,"defaultValue":1}"#), Some("/controls/0/step")), (ctl(0, r#"{"min":"@1e-18","max":1e11,"step":1e12,"defaultValue":1}"#), Some("/controls/0/step")), (ctl(0, r#"{"min":"@0.123456789012345679","max":1,"step":1,"defaultValue":"@0.123456789012345678","scale":18}"#), Some("/controls/0/defaultValue")),
+    ] { let d = with(cs); assert!(d["admitted"] == ptr.is_none() && ptr.is_none_or(|pt| { has_p(&d, "definition.invalid_payload", pt); true }), "{d}"); }
+    let (words, huge) = (|patch: &str| with(ctl(0, patch))["restatement"].as_str().unwrap().to_owned(), send(ctl(0, r#"{"max":"@79228162514264337593543950336"}"#)).status);
+    let (lo, hi) = (words(r#"{"min":0,"max":1,"step":1,"defaultValue":"@0.123456789012345678","scale":18}"#), words(r#"{"min":0,"max":1,"step":1,"defaultValue":"@0.123456789012345679","scale":18}"#));
+    assert!(lo.contains("scale 18, default 0.123456789012345678;") && hi.contains("default 0.123456789012345679;") && sha(&lo) != sha(&hi), "{lo}");
+    assert!(words(r#"{"scale":2.0}"#).contains("unit \"%\", scale 2, default 0;") && words(r#"{"min":0,"max":"@79228162514264337593543950335","step":"@18446744073709551616"}"#).contains("to 79228162514264337593543950335 in steps of 18446744073709551616,") && huge == 400);
 }
 
 #[test]

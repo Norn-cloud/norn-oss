@@ -25,12 +25,12 @@
 
 use std::fmt;
 
+use norn_ir::RuntimeValue;
 use norn_ir::metric::{
     CalendarPolicy, DimensionPath, FilterOperator, FreshnessPolicy, MeasureAggregate,
     MetricDefinition, MetricFilter, MetricRollup, MetricType, QuestionComparison, QuestionIR,
     QuestionMetric, QuestionTimeWindow, Reaggregate, TimeGrain,
 };
-use norn_ir::{Decimal, RuntimeValue};
 use sha2::{Digest, Sha256};
 
 /// Why a question or dashboard cannot be restated.
@@ -499,18 +499,25 @@ pub fn restate_question(
 /// interactive control in order (`control_words`). A dashboard without
 /// controls, or with none, reads exactly as it did before controls existed.
 ///
-/// `payload` is the dashboard definition's payload, `{title, tiles: [{title,
-/// question, ...}], controls?: [...]}`; members the restatement does not read
-/// are ignored.
+/// `payload_json` is the dashboard definition's payload as JSON text,
+/// `{title, tiles: [{title, question, ...}], controls?: [...]}`; members the
+/// restatement does not read are ignored. Controls are read from the text as
+/// exact decimals, never through binary floating point, so two payloads that
+/// differ in any digit restate differently.
 ///
 /// # Errors
 ///
-/// A payload of another shape, a tile whose question cannot be restated, or
-/// a control missing a member its words need.
+/// Invalid JSON, a payload of another shape, a tile whose question cannot be
+/// restated, or a control missing a member its words need.
 pub fn restate_dashboard(
-    payload: &serde_json::Value,
+    payload_json: &str,
     metrics: &[MetricDefinition],
 ) -> Result<String, RestateError> {
+    let invalid = |error: String| RestateError::Dashboard(format!("payload: {error}"));
+    let payload: serde_json::Value =
+        serde_json::from_str(payload_json).map_err(|error| invalid(error.to_string()))?;
+    let exact =
+        RuntimeValue::from_json_text(payload_json).map_err(|error| invalid(error.to_string()))?;
     let title = payload
         .get("title")
         .and_then(serde_json::Value::as_str)
@@ -541,7 +548,7 @@ pub fn restate_dashboard(
             restate_question(&question, metrics)?
         ));
     }
-    if let Some(controls) = payload.get("controls") {
+    if let Some(controls) = exact.get("controls") {
         let controls = controls
             .as_array()
             .ok_or_else(|| RestateError::Dashboard("controls is not an array".to_owned()))?;
@@ -558,7 +565,7 @@ pub fn restate_dashboard(
 /// default 0; sets the what-if parameter "price_delta"`. Its bounds, options,
 /// default and target are all read, so a change to any of them changes the
 /// words, so the signed hash.
-fn control_words(number: usize, control: &serde_json::Value) -> Result<String, RestateError> {
+fn control_words(number: usize, control: &RuntimeValue) -> Result<String, RestateError> {
     let malformed = |key: &str| RestateError::Dashboard(format!("control {number} has no {key}"));
     let member = |key: &str| control.get(key).ok_or_else(|| malformed(key));
     let quoted = |key: &str| -> Result<String, RestateError> {
@@ -566,9 +573,8 @@ fn control_words(number: usize, control: &serde_json::Value) -> Result<String, R
         Ok(serde_json::Value::from(value).to_string())
     };
     let exact = |key: &str| -> Result<String, RestateError> {
-        let number = member(key)?.as_number().ok_or_else(|| malformed(key))?;
-        let exact = Decimal::parse(&number.to_string()).ok();
-        Ok(exact.ok_or_else(|| malformed(key))?.canonical())
+        let number = member(key)?.as_decimal().ok_or_else(|| malformed(key))?;
+        Ok(number.canonical())
     };
     let kind = match member("kind")?.as_str().unwrap_or_default() {
         "slider" => {
@@ -579,18 +585,19 @@ fn control_words(number: usize, control: &serde_json::Value) -> Result<String, R
                 words.push(format!("unit {}", quoted("unit")?));
             }
             if let Some(scale) = control.get("scale") {
-                let scale = scale.as_u64().ok_or_else(|| malformed("scale"))?;
+                let scale = control_scale(scale).ok_or_else(|| malformed("scale"))?;
                 words.push(format!("scale {scale}"));
             }
             words.push(format!("default {}", exact("defaultValue")?));
             words.join(", ")
         }
         "select" => {
-            let options = member("options")?;
-            let texts = options.as_array();
-            if !texts.is_some_and(|all| all.iter().all(serde_json::Value::is_string)) {
-                return Err(malformed("options"));
-            }
+            let options = member("options")?
+                .as_array()
+                .ok_or_else(|| malformed("options"))?;
+            let texts: Option<Vec<&str>> = options.iter().map(RuntimeValue::as_str).collect();
+            let texts = texts.filter(|texts| !texts.is_empty());
+            let options = serde_json::Value::from(texts.ok_or_else(|| malformed("options"))?);
             let default = quoted("defaultValue")?;
             format!("select one of {options}, default {default}")
         }
@@ -606,9 +613,9 @@ fn control_words(number: usize, control: &serde_json::Value) -> Result<String, R
         _ => return Err(malformed("kind")),
     };
     let target = member("target")?;
-    let param = target.get("param").and_then(serde_json::Value::as_str);
+    let param = target.get("param").and_then(RuntimeValue::as_str);
     let param = serde_json::Value::from(param.ok_or_else(|| malformed("target param"))?);
-    let target = match target.get("mode").and_then(serde_json::Value::as_str) {
+    let target = match target.get("mode").and_then(RuntimeValue::as_str) {
         Some("filter") => format!("filters {param}"),
         Some("whatIf") => format!("sets the what-if parameter {param}"),
         _ => return Err(malformed("target mode")),
@@ -617,6 +624,19 @@ fn control_words(number: usize, control: &serde_json::Value) -> Result<String, R
     Ok(format!(
         "Control {number}. {label} ({id}): {kind}; {target}"
     ))
+}
+
+/// The largest fixed decimal scale a dashboard slider may declare.
+pub const MAX_CONTROL_SCALE: u32 = 18;
+
+/// A slider's `scale`: an integer from 0 to [`MAX_CONTROL_SCALE`] by exact
+/// decimal value, so `2`, `2.0` and `0.2e1` are all scale 2, while `2.5`,
+/// `-1`, `19`, `true`, `null` and `"2"` are none. Admission and restatement
+/// both read a scale through this one function.
+#[must_use]
+pub fn control_scale(scale: &RuntimeValue) -> Option<u32> {
+    let scale = u32::try_from(scale.as_i64()?).ok()?;
+    (scale <= MAX_CONTROL_SCALE).then_some(scale)
 }
 
 /// Who authored a dashboard version, in words; an assistant's proposal quotes
