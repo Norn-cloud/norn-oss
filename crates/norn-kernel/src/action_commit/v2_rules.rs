@@ -1,6 +1,4 @@
-//! The definitions a v2 action is checked against: its declaration, the
-//! policy of its object types, its admitted rules and their evaluation over
-//! one snapshot or the commit's post-state.
+//! V2 action declarations, policy metadata, admitted rules, and evaluation.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,8 +8,11 @@ use norn_checker::ifc::v2::{
     lattice::LabelCatalog,
     summary::{DeclassifyGuard, WriteTarget},
 };
+use norn_checker::v2_ext::law_flow::{self, Bindings, Writes};
 use norn_core::{Abs, CoreEnv, Date, EvalExit, ValidatedInputs, Value, eval};
-use norn_ir::access::{AccessCondition, decode_policy_reveal_rules};
+use norn_ir::access::{
+    AccessCondition, decode_policy_declassify_rules, decode_policy_reveal_rules,
+};
 use norn_ir::action::ActionLedgerEffect;
 use norn_ir::v2::claims::{ActionContractV2, ClaimDelta, ClaimRef};
 use norn_ir::v2::core::{Block, CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3};
@@ -38,16 +39,13 @@ use super::super::{
 };
 use super::bind::read_target;
 use super::values::{core, decode, present};
-use super::{Bound, FUEL_BUDGET, Refused, V2_EXTENSION, invalid, typed, unwired};
+use super::{Bound, FUEL_BUDGET, Refused, V2_EXTENSION, invalid, rule_refusal, typed, unwired};
 
 /// Every complete link target set the turn read from the host, by source and link.
 pub(super) type LinkLog = RefCell<BTreeMap<(FactKey, String), Vec<LinkReadTarget>>>;
 
-/// What a v2 commit is checked against beyond its action root: the declared
-/// markings, every object's and property's markings, every link's target,
-/// every object type's write laws (laws, invariants and ledger laws), its
-/// interval exclusions, and the markings each access policy has a
-/// `norn.reveal` rule for.
+/// Policy metadata a v2 commit checks beyond its action root: markings, links,
+/// write laws, lifecycles, settings, `noOverlap`, timezones and reveal grants.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct V2Policy {
     pub markings: Vec<MarkingIr>,
@@ -57,10 +55,9 @@ pub struct V2Policy {
     pub links: BTreeMap<(ObjectTypeName, String), ObjectTypeName>,
     pub laws: BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>,
     pub lifecycles: BTreeMap<ObjectTypeName, Vec<V2Lifecycle>>,
-    /// Every admitted setting's effective-dated versions, by key.
     pub settings: BTreeMap<String, Vec<V2Setting>>,
-    /// Every `noOverlap` law, by the object type it constrains.
     pub no_overlap: BTreeMap<ObjectTypeName, Vec<V2NoOverlap>>,
+    pub timezones: BTreeMap<ObjectTypeName, String>,
 }
 
 /// `noOverlap`: no two rows of one partition hold overlapping half-open
@@ -75,7 +72,7 @@ pub struct V2NoOverlap {
     pub end: String,
 }
 
-/// One admitted version of a setting, active on `[from, to)` UTC dates.
+/// One admitted version of a setting, active on `[from, to)` calendar dates.
 #[derive(Debug, Clone, PartialEq)]
 pub struct V2Setting {
     pub from: Date,
@@ -173,6 +170,8 @@ struct ObjectExt {
     markings: Vec<MarkingId>,
     #[serde(default)]
     properties: BTreeMap<String, MarkedWire>,
+    #[serde(default)]
+    timezone: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -253,6 +252,9 @@ impl V2Policy {
                 }
                 if let Some(declared) = ext.object {
                     laws.extend(declared.invariants);
+                    if let Some(tz) = declared.timezone {
+                        policy.timezones.insert(object.name.clone(), tz);
+                    }
                     policy
                         .objects
                         .entry(object.name.clone())
@@ -277,7 +279,8 @@ impl V2Policy {
         let Some(id) = wire.policy_id else {
             return Ok(());
         };
-        let rules = decode_policy_reveal_rules(artifact)?;
+        let mut rules = decode_policy_reveal_rules(artifact)?;
+        rules.extend(decode_policy_declassify_rules(artifact)?);
         let granted = self.reveals.entry(id).or_default();
         for rule in &rules {
             let (mut named, mut marked) = (false, Vec::new());
@@ -389,6 +392,8 @@ pub(super) struct RefusalDecl {
 type Walked = Option<(FactKey, Vec<LinkKey>, Vec<FactKey>)>;
 pub(super) type WrittenLaw<'b> = (&'b Bound, String, Rule);
 pub(super) type Guard<'a> = (&'a str, Rule, Vec<(String, Rule)>);
+/// Each `(row, law)` a commit leaves unchanged ([`law_flow::framed`]).
+pub(super) type Framed = BTreeSet<(FactKey, String)>;
 
 pub(super) struct Rule {
     pub(super) id: String,
@@ -422,7 +427,7 @@ pub(super) fn admit<X>(payload: &RulePayloadV3, env: &CoreEnv) -> Result<Rule, R
     let mut reads = BTreeMap::new();
     let mut declassify = BTreeSet::new();
     footprint(&program.body, &program, &mut reads, &mut declassify);
-    let facts = ProgramFacts::admit(program, env)
+    let facts = ProgramFacts::admit_output(program, &payload.output, env)
         .map_err(|e| unwired(&format!("{}: {e}", payload.rule_id)))?;
     Ok(Rule {
         id: payload.rule_id.clone(),
@@ -604,33 +609,39 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         Ok(out)
     }
 
-    /// Every read of the laws of `written`, rooted at each row's binding.
+    /// Every read of the laws of `written`, rooted at each row's binding,
+    /// but those of a total linear identity over `writes`, and each law of an
+    /// existing row every binding of that row leaves [`law_flow::framed`]:
+    /// its post-state value is its pre-state value, so it is neither read
+    /// nor observed again.
     ///
     /// # Errors
     /// As [`Self::written_laws`].
-    pub(super) fn governing_paths<'b>(
+    pub(super) fn governing_paths(
         &self,
-        written: impl Iterator<Item = &'b Bound>,
-        action_writes: &norn_checker::v2_ext::law_flow::Writes,
-    ) -> Result<Vec<ReadPath>, Refused<H::Error>> {
-        Ok(self
-            .written_laws(written)?
-            .into_iter()
-            .filter(|(row, alias, rule)| {
-                !(norn_checker::v2_ext::law_flow::holds(
-                    rule.facts.admitted().program(),
-                    alias,
-                    &row.name,
-                    action_writes,
-                ) && rule.facts.total())
-            })
-            .flat_map(|(row, _, rule)| {
-                rule.reads.into_keys().map(move |path| ReadPath {
-                    alias: row.name.clone(),
-                    ..path
-                })
-            })
-            .collect())
+        written: &[&Bound],
+        (writes, shape): (&Writes, &Bindings),
+    ) -> Result<(Vec<ReadPath>, Framed), Refused<H::Error>> {
+        let (mut paths, mut framed) = (Vec::new(), Framed::new());
+        for (row, alias, rule) in self.written_laws(written.iter().copied())? {
+            let program = rule.facts.admitted().program();
+            let mut unchanged = row.state.exists();
+            for other in written.iter().filter(|other| other.key == row.key) {
+                unchanged &= law_flow::framed(program, (&alias, &other.name), writes, shape);
+            }
+            if unchanged {
+                framed.insert((row.key.clone(), rule.id));
+                continue;
+            }
+            if law_flow::holds(program, (&alias, &row.name), writes, shape) && rule.facts.total() {
+                continue;
+            }
+            for path in rule.reads.into_keys() {
+                let alias = row.name.clone();
+                paths.push(ReadPath { alias, ..path });
+            }
+        }
+        Ok((paths, framed))
     }
 
     fn value(
@@ -657,7 +668,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         rule: &Rule,
         inputs: &BTreeMap<String, Value>,
     ) -> Result<Value, Refused<H::Error>> {
-        self.evaluate_at(rule, inputs, &self.aliases)
+        self.evaluate_at(rule, inputs, &self.aliases, self.today)
     }
 
     fn evaluate_at(
@@ -665,6 +676,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         rule: &Rule,
         inputs: &BTreeMap<String, Value>,
         aliases: &BTreeMap<&str, &FactKey>,
+        today: Date,
     ) -> Result<Value, Refused<H::Error>> {
         let admitted = rule.facts.admitted();
         let params = admitted
@@ -693,7 +705,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             };
             reads.insert(path.clone(), value);
         }
-        let settings = super::effects::settings(self.policy, admitted, self.today)
+        let settings = super::effects::settings(self.policy, admitted, today)
             .ok_or_else(|| rule_refusal(rule, "core.setting"))?;
         let validated = ValidatedInputs::new(admitted, params, reads)
             .and_then(|validated| validated.with_settings(admitted, settings))
@@ -712,14 +724,16 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         }
     }
 
-    /// Every write law of the rows this commit writes, observed over the
-    /// post-state. A changed property another type's law reads through a
-    /// link refuses: no inverse link read can find the rows it governs.
+    /// Unframed post-state write laws of written rows, refusing link-mutated reads.
     ///
     /// # Errors
-    /// An alias-less or unadmitted law, or a law reaching a changed property
-    /// through a link.
-    pub(super) fn laws(&self, bound: &[Bound]) -> Result<Vec<WriteLaw>, Refused<H::Error>> {
+    /// An alias-less/unadmitted law, bad timezone, or a law reading a mutated link property.
+    pub(super) fn laws(
+        &self,
+        bound: &[Bound],
+        framed: &Framed,
+        now_ms: u64,
+    ) -> Result<Vec<WriteLaw>, Refused<H::Error>> {
         let written = bound
             .iter()
             .filter(|row| self.pending.contains_key(&row.key));
@@ -755,10 +769,14 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             }
         }
         let mut laws = Vec::new();
-        for (row, alias, rule) in self.written_laws(written)? {
+        let mut observed = self.written_laws(written)?;
+        observed.retain(|(row, _, rule)| !framed.contains(&(row.key.clone(), rule.id.clone())));
+        for (row, alias, rule) in observed {
             let aliases = BTreeMap::from([(alias.as_str(), &row.key)]);
+            let tz = self.policy.timezones.get(&row.key.object_type);
+            let day = super::effects::today_in(now_ms, tz.map(String::as_str))?;
             let holds = matches!(
-                self.evaluate_at(&rule, &BTreeMap::new(), &aliases),
+                self.evaluate_at(&rule, &BTreeMap::new(), &aliases, day),
                 Ok(Value::Bool(true))
             );
             laws.push(WriteLaw {
@@ -845,7 +863,7 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         }))
         .flat_map(|rule| rule.declassify.iter())
         .filter(|rule| {
-            rule.split_once('/').is_some_and(|(marking, _)| {
+            law_flow::canonical_declassify_rule(rule).is_some_and(|(marking, _)| {
                 declared.contains_key(marking)
                     && policy.reveal_granted(decl.access.as_deref(), marking)
             })
@@ -978,12 +996,4 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         refusals: joined(refusals, Vec::new()),
         refusal_sinks,
     })
-}
-
-pub(super) fn rule_refusal<X>(rule: &Rule, code: &str) -> Refused<X> {
-    typed(
-        code,
-        RefusalCategory::Precondition,
-        &format!("{} cannot be evaluated", rule.id),
-    )
 }

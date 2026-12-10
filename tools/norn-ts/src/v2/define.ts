@@ -50,6 +50,8 @@ export interface DomainDef<NS extends string = string> {
   readonly version: SemVer
   readonly scope: readonly [ScopeDimension, ...ScopeDimension[]]
   readonly access: QualifiedId
+  /** Optional IANA timezone (e.g. `"Africa/Cairo"`) for `ctx.today`, settings and naming series; defaults to `"UTC"`. */
+  readonly timezone?: string
 }
 
 /** A tenant scope dimension every commit of a domain is bound to. */
@@ -271,6 +273,7 @@ export interface AccessDef<Id extends string = string> {
   readonly roles: ReadonlyArray<string>
   readonly grants: Readonly<Record<string, ReadonlyArray<Pick<ActionDef, "kind" | "actionId"> | QualifiedId>>>
   readonly reveal: Readonly<Record<string, ReadonlyArray<string>>>
+  readonly declassify: Readonly<Record<string, ReadonlyArray<string>>>
   readonly abac: Abac | null
 }
 
@@ -465,6 +468,7 @@ export const Define = {
       readonly roles?: readonly [string, ...string[]]
       readonly grants?: Readonly<Record<string, ReadonlyArray<Pick<ActionDef, "kind" | "actionId"> | QualifiedId>>>
       readonly reveal?: Readonly<Record<string, ReadonlyArray<string>>>
+      readonly declassify?: Readonly<Record<string, ReadonlyArray<string>>>
       readonly abac?: Abac
     },
   ): AccessDef<`${NS}.${Id}`> => ({
@@ -473,6 +477,7 @@ export const Define = {
     roles: spec.roles ?? [],
     grants: spec.grants ?? {},
     reveal: spec.reveal ?? {},
+    declassify: spec.declassify ?? {},
     abac: spec.abac ?? null,
   }),
   noOverlap: <const NS extends string, const Id extends string, const D extends ObjectDef>(

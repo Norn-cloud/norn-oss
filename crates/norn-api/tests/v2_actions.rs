@@ -285,3 +285,45 @@ fn an_approval_binds_the_exact_v2_commit_and_commits_it_once() -> Checked {
     }
     Ok(())
 }
+
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::indexing_slicing, reason = "static stock.json fixture mutation")]
+fn blind_write_escaping_declared_output_refuses_ifc_before_out_of_range_oracle() -> Checked {
+    let ext = "norn.v2/1.0.0";
+    let mut documents: Vec<Value> = serde_json::from_str(include_str!("../../norn-checker/tests/fixtures/v2/stock.json"))?;
+    let markings = json!({"artifactId": "stock.markings.entity", "dependencies": [], "irVersion": "0.1", "kind": "entity", "lifecycle": "draft", "name": "markings", "namespace": "stock", "payload": {"entityVersion": "2.0", "markings": [{"id": "stock.secret", "label": "stock.secret", "severity": "high", "category": "stock", "mask": {"kind": "redacted"}}]}, "provenance": {"source": "authoring_sdk", "sourcePath": "fixtures/authoring_v2/stock/stock.ts"}, "scope": {"environmentId": "dev", "orgId": "org_demo"}, "version": "1.0.0"});
+    let id_law = json!({"ruleId": "stock.bin.on_hand_id", "ruleVersion": "3", "body": "(slice.bin.on_hand == slice.bin.on_hand)", "params": {}, "output": {"kind": "bool"}, "slice": [{"key": "triggerObject", "name": "bin", "objectType": "stock.Bin"}], "program": {"params": [], "body": {"result": 1, "lets": [{"id": 0, "op": {"kind": "read", "path": {"alias": "bin", "property": "on_hand"}}, "ty": {"kind": "int", "lo": 0, "hi": 1_000_000}}, {"id": 1, "op": {"kind": "bin", "fun": "eq", "lhs": 0, "rhs": 0}, "ty": {"kind": "bool"}}]}}});
+    documents[0]["payload"]["objectType"]["properties"][1]["markings"] = json!(["stock.secret"]);
+    documents[0]["payload"]["extensions"][ext]["ledgers"] = json!([]);
+    documents[0]["payload"]["extensions"][ext]["object"]["invariants"] = json!([id_law]);
+    documents[0]["payload"]["extensions"][ext]["object"]["properties"]["on_hand"]["markings"] = json!(["stock.secret"]);
+    let mut esc_payload = documents[1]["payload"].clone();
+    esc_payload["extensions"][ext]["quantityEffects"] = json!([]);
+    esc_payload["extensions"][ext]["action"]["preconditions"] = json!([]);
+    esc_payload["extensions"][ext]["action"]["refusals"] = json!([]);
+    let esc_write = esc_payload["extensions"][ext]["action"]["writes"][0].clone();
+    esc_payload["extensions"][ext]["action"]["writes"] = json!([esc_write]);
+    let mut safe_payload = esc_payload.clone();
+    let read0 = &esc_write["rule"]["program"]["body"]["lets"][0];
+    safe_payload["extensions"][ext]["action"]["writes"][0]["rule"]["program"]["body"] = json!({"lets": [read0], "result": 0});
+    documents[1]["payload"] = safe_payload.clone();
+    documents.insert(0, markings);
+    let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(documents.clone().into())?;
+    let mut store = admitted_store(&documents, |model| norn_api::action_admission::prepare_action_model_for(model, &artifacts));
+    let values = serde_json::from_value(json!({"on_hand": 10, "reserved": 2, "blocked": false}))?;
+    store.commit(&CommitBatch { world: MAIN_WORLD.to_owned(), scope: SCOPE.to_owned(), logical_time: 2, writes: vec![FactWriteRow::Put { object_type: "stock.Bin".into(), key: "b1".into(), values }], ..CommitBatch::default() })?;
+    let policy = V2Policy::from_artifacts(&artifacts)?;
+    let model = store.model().clone();
+    let types = TypeCatalog::new(model.object_types());
+    let mut cell = SqliteCell::<FactEvent, JsonObject, JsonObject>::new(store, SCOPE, |_| JsonObject::new())?;
+    let authorizer = KernelAuthorizer(&Floor, &demo_scope(), Some(&policy));
+    for (key, payload, qty, want) in [("esc-in", &esc_payload, 3, "ifc.v2.uncleared"), ("esc-oor", &esc_payload, 20, "ifc.v2.uncleared"), ("safe", &safe_payload, 3, "Committed")] {
+        let action: ActionRoot = serde_json::from_value(payload.clone())?;
+        let turn = DecisionTurn { id: format!("turn-{key}"), now: LogicalTime::from_millis(1_800_000_000_000), world: World::Main, consumes: None };
+        let call = ActionCall { action: &action, action_artifact_id: "stock.pick.action", action_version: "1.0.0", scope: [("orgId".into(), "org_demo".into()), ("environmentId".into(), "dev".into())].into(), actor: "p1".into(), approved_intent: None, input: serde_json::from_value(json!({"ids": {"bin": "b1"}, "input": {"qty": qty}}))?, idempotency_key: key.into(), object_type: None, trace: None, turn };
+        let outcome = norn_kernel::commit_action(&mut cell, &types, &call, &authorizer);
+        assert!(format!("{outcome:?}").contains(want), "{key}: {outcome:?}");
+    }
+    Ok(())
+}

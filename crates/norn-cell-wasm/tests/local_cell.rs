@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 #[path = "support/treasury.rs"]
 mod treasury;
-use treasury::{BLIND, Cell, fixture, keys, msg, principal, seeded};
+use treasury::{BLIND, Cell, SCOPE, fixture, keys, msg, principal, seeded};
 
 #[test]
 #[rustfmt::skip]
@@ -60,6 +60,8 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Resu
     assert_eq!((stale.can_run, fresh.can_run, server.preflight.refusal.map(|r| r.code), server.commit.is_none()), (true, false, Some("authz.denied".to_owned()), true));
     let admitted = both(&mut cases, &cell, &supervisor, &reconcile("t1"))?;
     let (preview, commit) = (admitted.preflight.optimistic_preview.ok_or("preview")?, admitted.commit.ok_or("commit")?);
+    let exact = commit.writes.iter().find_map(|w| match &w.mutation { norn_kernel::FactMutation::Put { values } => values.get("variance").cloned(), norn_kernel::FactMutation::Delete => None });
+    assert_eq!((preview.output.get("count").and_then(|count| count.get("variance")), exact.map(|v| matches!(v, RuntimeValue::Number(_)))), (Some(&RuntimeValue::String("-10.00".into())), Some(true)), "a decimal crosses the wire as canonical text and commits as an exact number");
     cell.commit_v2(CellCommit { events: cell.lifecycle_events(&commit.writes)?, writes: commit.writes, ..CellCommit::empty() }, &commit.admitted, None, None, None)?;
     let stored = cell.load(&FactKey::new("treasury.CashCount", "c-t1"))?.values.ok_or("row")?;
     assert_eq!(stored.get("band"), preview.output.get("count").and_then(|count| count.get("band")));
@@ -86,5 +88,39 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Resu
     if let Some(dir) = std::env::var_os("NORN_CELL_WASM_PARITY_OUT") {
         std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(std::path::Path::new(&dir).join("cases.json"), json!({"definitions": definitions, "cases": cases}).to_string()))?;
     }
+    Ok(())
+}
+
+#[test]
+#[rustfmt::skip]
+fn a_pinned_cell_refuses_stray_deltas_and_a_what_if_fork_never_moves_or_unmasks_its_parent() -> Result<(), Box<dyn std::error::Error>> {
+    let ((definitions, _), cell) = (fixture(&SigningKey::from_bytes(&[7; 32])), seeded()?);
+    let load = |who: Principal| -> Result<LocalCell, Box<dyn std::error::Error>> { Ok(LocalCell::load(&definitions, &serde_json::to_string(&Snapshot::capture(&cell, who, &keys(), BTreeSet::new(), 10)?.pinned(SCOPE, 3))?)?) };
+    let read = |local: &LocalCell, query: &Value| -> Result<Value, Box<dyn std::error::Error>> { Ok(serde_json::from_str(&local.query_json(&query.to_string())?)?) };
+    let (drawer, open) = (json!({"objectType": "treasury.CashDrawer", "select": ["expected_balance"]}), json!({"objectType": "treasury.CashShift", "where": {"status": "counting"}, "select": ["status"]}));
+    for (who, before, after) in [(principal("sam", &["supervisor"], true), json!({"expected_balance": "1000.00"}), json!({"expected_balance": "990.00"})), (principal("cal", &["cashier"], false), json!({}), json!({}))] {
+        let parent = load(who)?;
+        let fork = parent.fork_json(Some(json!({"rows": [{"objectType": "treasury.CashDrawer", "key": "d1", "values": {"expected_balance": "990.00"}}]}).to_string().as_str()))?;
+        assert_eq!((read(&fork, &drawer)?.pointer("/rows/0/values"), read(&fork, &open)?.pointer("/rows/0/key"), read(&parent, &drawer)?.pointer("/rows/0/values")), (Some(&after), Some(&json!("s1")), Some(&before)), "a fork reads its overlay, never unmasks it, never writes through");
+    }
+    let mut local = load(principal("sam", &["supervisor"], true))?;
+    for (scope, base, version, refused) in [("other/dev", 3, 4, Some("delta.scope_mismatch")), (SCOPE, 2, 4, Some("delta.out_of_order")), (SCOPE, 3, 3, Some("delta.not_advancing")), (SCOPE, 3, 4, None), (SCOPE, 3, 5, Some("delta.out_of_order"))] {
+        assert_eq!(local.apply(&json!({"scopeKey": scope, "baseVersion": base, "version": version}).to_string()).err().map(|e| e.0.split(':').next().unwrap_or_default().to_owned()).as_deref(), refused, "{scope}@{base}->{version}");
+    }
+    assert_eq!(read(&local, &drawer)?.get("version"), Some(&json!(4)));
+    Ok(())
+}
+
+#[test]
+#[rustfmt::skip]
+fn conformance_corpus_answers_match_the_manifest() -> Result<(), Box<dyn std::error::Error>> {
+    const MANIFEST: &str = include_str!("../../../fixtures/v2_conformance/manifest.json");
+    let answer = norn_cell_wasm::conformance_json(MANIFEST)?;
+    let (got, manifest): (Value, Value) = (serde_json::from_str(&answer)?, serde_json::from_str(MANIFEST)?);
+    for (section, key, want) in [("parity", "value", "want"), ("unsupported", "construct", "construct")] {
+        let (rows, answers) = (manifest.get(section).and_then(Value::as_array).ok_or(section)?, got.get(section).and_then(Value::as_array).ok_or(section)?);
+        assert_eq!(answers.iter().map(|answer| answer.get(key)).collect::<Vec<_>>(), rows.iter().map(|row| row.get(want)).collect::<Vec<_>>(), "{section}");
+    }
+    if let Some(dir) = std::env::var_os("NORN_CELL_WASM_PARITY_OUT").map(std::path::PathBuf::from) { std::fs::create_dir_all(&dir)?; std::fs::write(dir.join("conformance.json"), answer)?; }
     Ok(())
 }

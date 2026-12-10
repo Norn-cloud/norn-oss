@@ -8,6 +8,21 @@ impl Cell {
     pub fn apply(&mut self, delta_json: &str) -> Result<(), JsError> {
         self.0.apply(delta_json).map_err(JsError::from)
     }
+
+    pub fn query(&self, query_json: &str) -> Result<String, JsError> {
+        self.0.query_json(query_json).map_err(JsError::from)
+    }
+
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "wasm-bindgen passes an optional string by value"
+    )]
+    pub fn fork(&self, overlay_json: Option<String>) -> Result<Self, JsError> {
+        self.0
+            .fork_json(overlay_json.as_deref())
+            .map(Self)
+            .map_err(JsError::from)
+    }
 }
 
 #[wasm_bindgen(js_name = loadSnapshot)]

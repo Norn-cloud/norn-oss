@@ -1,19 +1,12 @@
 import { expect, test } from "bun:test"
-import { type FetchLike, actionCaller, createHttpTransport, createNornClient, objectDecoder, objectIdOf, parseDecimal, viewQuery } from "../src/client/index.ts"
+import { type FetchLike, type Masked, actionCaller, createHttpTransport, createNornClient, isMasked, maskedValue, objectDecoder, objectIdOf, parseDecimal, revealed, viewQuery } from "../src/client/index.ts"
 import type { Decimal, ObjectId } from "../src/v2/brand.ts"
 
-interface CountRow {
-  readonly band: "exact" | "major"
-  readonly variance: Decimal
-}
-interface ReconcileCall {
-  readonly ids: { readonly count: ObjectId<"treasury.CashCount"> }
-  readonly input: { readonly counted: Decimal }
-}
-const Count = objectDecoder<CountRow, "treasury.CashCount">("treasury.CashCount", {
-  band: { kind: "enum", values: ["exact", "major"] },
-  variance: { kind: "decimal", scale: 2, lo: "-100.00", hi: "100.00" },
-})
+interface CountRow { readonly band: "exact" | "major"; readonly variance: Masked<Decimal> }
+interface ReconcileCall { readonly ids: { readonly count: ObjectId<"treasury.CashCount"> }; readonly input: { readonly counted: Decimal } }
+const blind = ["treasury.blind_count"]
+const DEC = "an exact decimal with at most 2 fraction digits"
+const Count = objectDecoder<CountRow, "treasury.CashCount">("treasury.CashCount", { band: { kind: "enum", values: ["exact", "major"] }, variance: { kind: "decimal", scale: 2, lo: "-100.00", hi: "100.00" } }, { variance: blind })
 type Refused = { readonly code: "treasury.variance_out_of_band"; readonly payload: { readonly band: "exact" | "major" } }
 const reconcile = actionCaller<ReconcileCall, unknown, "treasury.reconcile_count", Refused>("treasury.reconcile_count", { count: "treasury.CashCount" }, {
   counted: { kind: "decimal", scale: 2, lo: "0", hi: "100.00" },
@@ -50,16 +43,9 @@ test("a submit posts the scoped wire body, commits once and invalidates cached r
   if (!state.canRun) throw new Error(state.refusal.message)
   expect(client.useNornAction(reconcile, call("1.00"))).toBe(state)
   expect(client.useNornAction(reconcile, call("2.00")).canRun).toBe(false)
-  const first = await state.submit(call("1.00"), state.proof)
-  const again = await state.submit(call("1.00"), state.proof)
-  expect([first.status, again.status]).toEqual(["committed", "replayed"])
-  expect(first.ok && first.receiptHash).toBe("h1")
-  const post = sent[1]
-  expect(post?.method).toBe("POST")
-  expect(`${post?.url.pathname}${post?.url.search}`).toBe("/v1/actions/treasury.reconcile_count?orgId=o&environmentId=e")
-  expect(post?.headers.authorization).toBe("Bearer t")
-  expect(post?.body).toEqual({ input: { ids: { count: "c1" }, input: { counted: "1.00" } }, idempotencyKey: "c1" })
-  expect(sent[2]?.body).toEqual(post?.body)
+  const [first, again] = [await state.submit(call("1.00"), state.proof), await state.submit(call("1.00"), state.proof)]
+  expect([first.status, again.status, first.ok && first.receiptHash]).toEqual(["committed", "replayed", "h1"])
+  expect([sent[1]?.method, `${sent[1]?.url.pathname}${sent[1]?.url.search}`, sent[1]?.headers.authorization, sent[1]?.body, sent[2]?.body]).toEqual(["POST", "/v1/actions/treasury.reconcile_count?orgId=o&environmentId=e", "Bearer t", ...[0, 1].map(() => ({ input: { ids: { count: "c1" }, input: { counted: "1.00" } }, idempotencyKey: "c1" }))])
   expect(client.useNornAction(reconcile, call("1.00")).canRun).toBe(false)
   expect(client.useNornObject(Count, id).status).toBe("loading")
   await Bun.sleep(0)
@@ -73,8 +59,7 @@ test("a 202 parks the call as pending and a refusal@2 keeps its reason.values op
   const state = await client.check(reconcile, call("1.00"))
   if (!state.canRun) throw new Error("unchecked")
   const parked = await state.submit(call("1.00"), state.proof)
-  expect(parked.status === "pending" && parked.decision).toEqual({ id: "d1", expiresAtMs: 9 })
-  expect(parked.ok || parked.refusal.code).toBe("approval.pending")
+  expect([parked.status === "pending" && parked.decision, parked.ok || parked.refusal.code]).toEqual([{ id: "d1", expiresAtMs: 9 }, "approval.pending"])
   const refused = await state.submit(call("1.00"), state.proof, { idempotencyKey: "mine" })
   expect(refused.ok || [refused.refusal.code, refused.refusal.reason?.values]).toEqual(["treasury.variance_out_of_band", { band: "major" }])
   const mocked = await state.submit(call("1.00"), state.proof)
@@ -94,8 +79,7 @@ test("a masked row decodes with honest maskedFields; list pages by cursor and re
   expect(one?.state.status === "ready" && [one.state.row.band, one.state.maskedFields]).toEqual(["exact", [{ pointer: "/variance", marking: "treasury.blind_count", revealable: false, mode: "redacted" }]])
   expect(client.useNornObject(Count, call("1.00").ids.count).status).toBe("ready")
   const second = await client.list(Count, { limit: 2, after: first.page.next ?? "" })
-  expect(second.ok && second.page.items.map((item) => item.state.status)).toEqual(["withheld"])
-  expect(second.ok && second.page.next).toBeNull()
+  expect(second.ok && [second.page.items.map((item) => item.state.status), second.page.next]).toEqual([["withheld"], null])
   expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual({ orgId: "o", environmentId: "e", limit: "2", sort: "band:desc", filter: '{"all":[{"property":"band","op":"in","value":["exact","major"]}]}' })
   expect(sent[1]?.url.searchParams.get("after")).toBe("cur1")
   const checked = await client.check(reconcile, call("1.00"))
@@ -121,9 +105,53 @@ test("a view read sends its checked limit, decodes typed rows and keeps a withhe
   if (total === null) throw new Error("bad fixture")
   expect(read.ok && read.rows).toEqual([{ region: "north", total }])
   expect(`${sent[0]?.url.pathname}${sent[0]?.url.search}`).toBe("/v1/views/sales.totals?orgId=o&environmentId=e&limit=5")
-  const refused = await client.view(totals({ limit: 5 }))
-  expect(refused.ok || refused.refusal.code).toBe("view.withheld")
-  const malformed = await client.view(totals({ limit: 5 }))
-  expect(malformed.ok || malformed.refusal.code).toBe("transport.malformed_view")
+  const [refused, malformed] = [await client.view(totals({ limit: 5 })), await client.view(totals({ limit: 5 }))]
+  expect([refused.ok || refused.refusal.code, malformed.ok || malformed.refusal.code]).toEqual(["view.withheld", "transport.malformed_view"])
   expect(() => totals({ limit: 201 })).toThrow(RangeError)
+})
+
+test("a prepared intent freezes its bytes and key: mutated input and key reuse across payloads refuse", async () => {
+  const { sent, client } = host([[200, receipt], [200, { ...receipt, outcome: "replayed" }]])
+  const [state, prepared] = [await client.check(reconcile, call("1.00")), client.prepare(reconcile, call("1.00"))]
+  if (!state.canRun || !prepared.ok) throw new Error("unchecked")
+  const { intent } = prepared
+  expect([Object.isFrozen(intent), intent.body, Reflect.set(intent, "idempotencyKey", "other")]).toEqual([true, '{"actionId":"treasury.reconcile_count","ids":{"count":"c1"},"input":{"counted":"1.00"}}', false])
+  const outcomes = [await client.submit(reconcile, intent.intentId, call("2.00")), await client.submit(reconcile, intent.intentId, call("1.00")), await client.submit(reconcile, intent.intentId, call("1.00")), await state.submit(call("2.00"), state.proof, { idempotencyKey: intent.idempotencyKey }), await client.submit(reconcile, intent.body as never, call("1.00"))]
+  expect(outcomes.map((outcome) => (outcome.ok ? outcome.status : outcome.refusal.code))).toEqual(["norn.intent.mismatch", "committed", "replayed", "norn.intent.key_reused", "norn.intent.unknown"])
+  expect(sent.map((request) => request.body)).toEqual([0, 1].map(() => ({ input: { ids: { count: "c1" }, input: { counted: "1.00" } }, idempotencyKey: intent.idempotencyKey })))
+})
+
+test("a bare row decodes a marked property as revealed or wrapped-masked; an unmasked invalid value fails closed", () => {
+  const wrapped = { masked: true, markings: blind, revealable: true, mode: "redacted", projected: "[REDACTED]" } as const
+  for (const [variance, expected] of [["4.50", revealed("4.50")], [wrapped, wrapped], [{ masked: true, mode: "bogus" }, null], [{ masked: true, markings: blind, revealable: false, extra: 1 }, null], ["[REDACTED]", null], [4.5, null], [{ masked: false, value: "1.00" }, null]] as const) {
+    expect<unknown>(Count.decode({ band: "exact", variance })).toEqual(expected === null ? { ok: false, pointer: "/variance", expected: DEC } : { ok: true, value: { band: "exact", variance: expected } })
+  }
+  expect([Count.decode({ band: "x", variance: "1.00" }).ok, Count.decode("row").ok, objectDecoder("a.B", {}).markings, isMasked(revealed(1)), isMasked(wrapped)]).toEqual([false, false, {}, false, true])
+})
+
+test("an envelope masks a marked property in every mode without checking its projection; an unmasked bad value errors", async () => {
+  const mask = (mode: string, revealable = false) => ({ variance: { mode, markings: blind, revealable } })
+  const cases = [
+    [{ variance: "[REDACTED]" }, mask("redacted"), [], { masked: true, markings: blind, mode: "redacted", revealable: false, projected: "[REDACTED]" }],
+    [{ variance: null }, mask("null", true), [], maskedValue(blind, true, "null")],
+    [{ variance: "p_7f3a" }, mask("pseudonym"), [], maskedValue(blind, false, "pseudonym", "p_7f3a")],
+    [{}, mask("refuse"), [], maskedValue(blind, false, "refuse")],
+    [{}, {}, ["variance"], maskedValue(blind, false, "refuse")],
+    [{ variance: "2.00" }, {}, [], revealed("2.00")],
+    [{ variance: "[REDACTED]" }, {}, [], `/variance must be ${DEC}`],
+    [{ variance: { masked: true, markings: blind, revealable: false } }, {}, [], `/variance must be ${DEC}`],
+  ] as const
+  const records = cases.map(([values, masked, withheldProperties], index) => ({ objectType: "treasury.CashCount", id: `c${index}`, version: 1, values: { band: "exact", ...values }, withheld: false, withheldProperties, masked }))
+  const { client } = host([[200, { objectType: "treasury.CashCount", records, quarantineCount: 0, next: null }]])
+  const floor = parseDecimal("2.00")
+  const listed = await client.list(Count, { filter: floor === null ? [] : [{ property: "variance", op: "gte", value: floor }] })
+  expect<unknown>(listed.ok && listed.page.items.map(({ state }) => (state.status === "ready" ? state.row.variance : state.error))).toEqual(cases.map((entry) => entry[3]))
+})
+
+test("an action caller carries its consumption, required confirmation and sorted refusal codes", () => {
+  const meta = [[undefined, "unrestricted", "none"], [{ consumption: "affine", requiredConfirmation: "click" }, "affine", "click"], [{ consumption: "linear" }, "linear", "none"], [{ requiredConfirmation: "typed" }, "unrestricted", "typed"]] as const
+  for (const [given, consumption, requiredConfirmation] of meta) {
+    const caller = actionCaller("a.close", { item: "a.Item" }, {}, { "a.short": {}, "a.busy": {} }, given)
+    expect([caller.consumption, caller.requiredConfirmation, caller.refusalCodes]).toEqual([consumption, requiredConfirmation, ["a.busy", "a.short"]])
+  }
 })

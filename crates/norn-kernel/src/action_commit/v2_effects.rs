@@ -3,7 +3,8 @@
 //! exactly as before:
 //!
 //! - `action.systemParams`: the verified caller (`__norn_actor_id`), the
-//!   turn's logical time (`__norn_now`) and its UTC date (`__norn_today`),
+//!   turn's logical time (`__norn_now`) and its calendar date in the domain's
+//!   declared IANA timezone (UTC by default, `__norn_today`),
 //!   bound as program parameters. Caller input naming any `__norn_` key is
 //!   refused, so none of them can be spoofed.
 //! - Reviewed, effective-dated settings: every admitted `setting` artifact
@@ -100,6 +101,8 @@ pub(super) struct Clauses {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SystemDecl {
+    #[serde(default)]
+    timezone: Option<String>,
     #[serde(default)]
     system_params: BTreeMap<String, CoreType>,
     #[serde(default)]
@@ -263,12 +266,18 @@ impl Clauses {
                     .checked_mul(NANOS_PER_MILLI)
                     .map(Value::Instant)
                     .ok_or_else(|| unwired("the turn time is out of range"))?,
-                TODAY => Value::Date(today(call.turn.now.as_millis())?),
+                TODAY => Value::Date(self.today(call.turn.now.as_millis())?),
                 other => return Err(unwired(&format!("unknown system parameter {other}"))),
             };
             inputs.insert(name.clone(), value);
         }
         Ok(())
+    }
+
+    /// The calendar date of `millis` in this action's declared IANA timezone
+    /// (UTC when omitted), used for `__norn_today` and effective-dated settings.
+    pub(super) fn today<X>(&self, millis: u64) -> Result<Date, Refused<X>> {
+        today_in(millis, self.action.timezone.as_deref())
     }
 
     /// Admit every program the clauses evaluate under the action's `env`.
@@ -725,6 +734,21 @@ fn unscaled(value: &Value, scale: u8) -> Option<String> {
     mantissa.checked_mul(factor).map(|n| n.to_string())
 }
 
+/// The calendar date of `millis` since the epoch in `timezone` (UTC when `None`),
+/// using the pinned offline IANA timezone database.
+pub(crate) fn today_in<X>(millis: u64, timezone: Option<&str>) -> Result<Date, Refused<X>> {
+    let Some(tz) = timezone else {
+        return today(millis);
+    };
+    let signed = i64::try_from(millis)
+        .ok()
+        .ok_or_else(|| unwired("the turn date is out of range"))?;
+    let date = norn_expr::temporal::naming_series_date_at(signed, tz)
+        .map_err(|e| unwired(&format!("timezone {tz:?}: {e}")))?;
+    Date::new(date.year, date.month, date.day)
+        .ok_or_else(|| unwired("the turn date is out of range"))
+}
+
 /// The UTC calendar date of `millis` since the epoch.
 pub(crate) fn today<X>(millis: u64) -> Result<Date, Refused<X>> {
     let days = millis
@@ -828,35 +852,31 @@ mod tests {
     use super::constraints::{interval, order, overlaps};
     use norn_core::Dec;
 
-    use super::{Clauses, Date, QuantityDecl, RuntimeValue, Value, today, unscaled, utc_date};
+    use super::{
+        Clauses, Date, QuantityDecl, RuntimeValue, Value, today, today_in, unscaled, utc_date,
+    };
 
     #[test]
     #[rustfmt::skip]
     fn intervals_amounts_dates_clauses_and_spoofs_fail_closed() {
         use super::clauses as c; type Holds = fn(&str) -> bool; let row = |text: &str| { let RuntimeValue::Object(row) = RuntimeValue::from_json_text(text).unwrap() else { panic!() }; row };
-        let spans = [(r#"{"s":"2026-01-01","e":"2026-02-01"}"#, r#"{"s":"2026-02-01"}"#, false), (r#"{"s":1,"e":5}"#, r#"{"s":4}"#, true),
-            (r#"{"s":"2026-01-01","e":"2026-03-01"}"#, r#"{"s":"2026-02-01","e":"2026-02-02"}"#, true), (r#"{"s":1,"e":2}"#, r#"{"s":"x","e":"y"}"#, true)];
+        let spans = [(r#"{"s":"2026-01-01","e":"2026-02-01"}"#, r#"{"s":"2026-02-01"}"#, false), (r#"{"s":1,"e":5}"#, r#"{"s":4}"#, true), (r#"{"s":"2026-01-01","e":"2026-03-01"}"#, r#"{"s":"2026-02-01","e":"2026-02-02"}"#, true), (r#"{"s":1,"e":2}"#, r#"{"s":"x","e":"y"}"#, true)];
         for (a, b, want) in spans { let (a, b) = (row(a), row(b)); assert_eq!(overlaps(interval(&a, "s", "e").unwrap(), interval(&b, "s", "e").unwrap()), want, "{a:?} {b:?}"); }
-        let text = |t: &str| RuntimeValue::String(t.into());
-        for (a, b, want) in [("2026-01-01T10:00:00Z", "2026-01-01T10:00:00.5Z", Some(Less)), ("2.00", "10.00", Some(Less)), ("2026-01-01", "2026-01-01T00:00:00Z", None), ("b", "a", Some(Greater))] { assert_eq!(order(&text(a), &text(b)), want, "{a} {b}"); }
-        let dec = |m, s| Value::Dec(Dec::new(m, s).unwrap());
-        for (value, scale, want) in [(Value::Int(5), 2, Some("500")), (dec(125, 2), 2, Some("125")), (dec(1255, 3), 2, None), (Value::Text("1".into()), 0, None)] { assert_eq!(unscaled(&value, scale).as_deref(), want); }
+        let text = |t: &str| RuntimeValue::String(t.into()); for (a, b, want) in [("2026-01-01T10:00:00Z", "2026-01-01T10:00:00.5Z", Some(Less)), ("2.00", "10.00", Some(Less)), ("2026-01-01", "2026-01-01T00:00:00Z", None), ("b", "a", Some(Greater))] { assert_eq!(order(&text(a), &text(b)), want, "{a} {b}"); }
+        let dec = |m, s| Value::Dec(Dec::new(m, s).unwrap()); for (value, scale, want) in [(Value::Int(5), 2, Some("500")), (dec(125, 2), 2, Some("125")), (dec(1255, 3), 2, None), (Value::Text("1".into()), 0, None)] { assert_eq!(unscaled(&value, scale).as_deref(), want); }
         for (millis, want) in [(0, "1970-01-01"), (31_536_000_000, "1971-01-01"), (1_796_083_200_000, "2026-12-01")] { assert_eq!(today::<()>(millis).ok(), Date::parse(want)); }
+        for (millis, tz, want) in [(1_768_514_399_000, Some("Africa/Cairo"), Some("2026-01-15")), (1_768_514_400_000, Some("Africa/Cairo"), Some("2026-01-16")), (1_768_514_400_000, None, Some("2026-01-15")), (1_776_981_599_000, Some("Africa/Cairo"), Some("2026-04-23")), (1_776_981_600_000, Some("Africa/Cairo"), Some("2026-04-24")), (1_782_939_599_000, Some("Africa/Cairo"), Some("2026-07-01")), (1_782_939_600_000, Some("Africa/Cairo"), Some("2026-07-02")), (1_782_939_600_000, None, Some("2026-07-01")), (1_793_307_599_000, Some("Africa/Cairo"), Some("2026-10-29")), (1_793_307_600_000, Some("Africa/Cairo"), Some("2026-10-29")), (1_793_311_200_000, Some("Africa/Cairo"), Some("2026-10-30")), (1_782_939_600_000, Some("Mars/Olympus"), None)] { assert_eq!(today_in::<()>(millis, tz).ok(), want.and_then(Date::parse), "{millis} {tz:?}"); }
+        let (cairo, mut pol): (Clauses, super::V2Policy) = (serde_json::from_str(r#"{"action":{"timezone":"Africa/Cairo"}}"#).unwrap(), super::V2Policy::default());
+        assert_eq!((cairo.today::<()>(1_782_939_599_000).ok(), cairo.today::<()>(1_782_939_600_000).ok()), (Date::parse("2026-07-01"), Date::parse("2026-07-02")));
+        for (ty, tz, want) in [("a.Cairo", Some("Africa/Cairo"), Some("2026-07-02")), ("a.Utc", None, Some("2026-07-01")), ("a.Bad", Some("Mars/Olympus"), None)] { if let Some(tz) = tz { pol.timezones.insert(norn_ir::ObjectTypeName(ty.into()), tz.into()); } assert_eq!(super::super::super::v2_row_laws::RowSettings::for_type(&pol, &norn_ir::ObjectTypeName(ty.into()), 1_782_939_600_000).map(|s| s.today), want.and_then(Date::parse), "{ty}"); }
         for (instant, want) in [("2026-01-01T23:30:00-02:00", "2026-01-02"), ("2026-03-04", "2026-03-04"), ("2026-03-04T+1:00:00Z", ""), ("2026-01-01T01:02:03+-1:00", "")] { assert_eq!(utc_date(instant), Date::parse(want), "{instant}"); }
         for (input, spoofed) in [(r#"{"__norn_actor_id":"boss"}"#, true), (r#"{"qty":1}"#, false)] { assert_eq!(Clauses::refuse_spoofed::<()>(&row(input)).is_err(), spoofed); }
         for (decl, posts) in [(r#"{"ledger":"l","template":"t"}"#, Some(Some("t"))), (r#"{"ledger":"l","binding":"a","property":"p"}"#, Some(None)), (r#"{"ledger":"l","transfer":{}}"#, Some(None)), (r#"{"ledger":"l","transfer":{},"binding":"a"}"#, None), (r#"{"ledger":"l"}"#, None)] { assert_eq!(serde_json::from_str::<QuantityDecl>(decl).unwrap().posting::<()>().ok(), posts); }
-        for (decl, decodes) in [(r#"{"action":{"ownedRows":[{"binding":"b","collection":"c","childType":"t","input":"i"}]}}"#, true), (r#"{"action":{"ownedRows":[{}]}}"#, false), (r#"{"action":{"timers":[{"id":"t","after":"PT1H","action":"a","x":1}]}}"#, false)] {
-            let refused = serde_json::from_str::<Clauses>(decl).ok().map(|clauses| clauses.admit::<()>(&norn_core::CoreEnv::default()).is_err());
-            assert_eq!(refused, decodes.then_some(true), "{decl}");
-        }
-        let (rule, digest) = (r#"{"ruleId":"r","ruleVersion":"3","params":{},"output":{"kind":"bool"}}"#, format!("sha256:{}", "0123456789abcdef".repeat(4)));
-        for (text, want) in [("PT24H", Some(86_400_000)), ("P1W2D", Some(777_600_000)), ("P1DT1M1S", Some(86_461_000)), ("PT90S", Some(90_000)), ("P1Y", None), ("P1M", None), ("PT", None), ("P1DT", None), ("P", None), ("PT1.5S", None), ("PT1M1H", None), ("24H", None), ("PTH", None), ("P1D1W", None)] { assert_eq!(c::duration_millis(text), want, "{text}"); }
-        for (before, moved, after, sign, want) in [((10_000, 2), (2_550, 2), (7_450, 2), -1, Some(true)), ((10_000, 2), (2_550, 2), (12_550, 2), 1, Some(true)), ((100, 0), (2_550, 2), (7_450, 2), -1, Some(true)), ((10_000, 2), (2_550, 2), (7_451, 2), -1, Some(false)), ((i128::MAX, 0), (1, 0), (0, 0), 1, None)] { assert_eq!(c::conserved(before, moved, after, sign), want, "{before:?} {moved:?} {after:?}"); }
-        assert_eq!(serde_json::from_str::<c::Transfer>(&format!(r#"{{"ledger":"l","from":"a","to":"b","property":"p","amount":{rule}}}"#)).unwrap().sides(), [(&"a".to_owned(), &"p".to_owned()), (&"b".to_owned(), &"p".to_owned())]);
-        let receipt = |reference: &str, digest: &str| serde_json::from_str::<c::Receipt>(&format!(r#"{{"binding":"o","referenceField":"{reference}","manifestDigest":"{digest}","digestProperty":"d","resultBindings":{{"total":"amount"}}}}"#)).unwrap().acceptance::<()>().map(|accepted| accepted.result_bindings.len()).ok();
-        assert_eq!([receipt("ref", &digest), receipt("ref", "sha256:x"), receipt("__norn_now", &digest)], [Some(1), None, None]);
-        let shapes: [(&str, Holds); 5] = [(r#"{"connector":"e","operation":"create","doctype":"D","fields":{"o":"ids.o"}}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_ok()), (r#"{"connector":"e","operation":"create","doctype":"D","extra":1}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_err()), (r#"{"id":"t","after":"PT24H","action":"a.b"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_ok()), (r#"{"id":"t","after":"PT1H"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_err()), (r#"{"binding":"i","collection":"l","childType":"b.L","input":"l"}"#, |t| serde_json::from_str::<c::OwnedRows>(t).is_ok())];
-        for (text, holds) in shapes { assert!(holds(text), "{text}"); }
+        for (decl, decodes) in [(r#"{"action":{"ownedRows":[{"binding":"b","collection":"c","childType":"t","input":"i"}]}}"#, true), (r#"{"action":{"ownedRows":[{}]}}"#, false), (r#"{"action":{"timers":[{"id":"t","after":"PT1H","action":"a","x":1}]}}"#, false)] { let refused = serde_json::from_str::<Clauses>(decl).ok().map(|clauses| clauses.admit::<()>(&norn_core::CoreEnv::default()).is_err()); assert_eq!(refused, decodes.then_some(true), "{decl}"); }
+        let (rule, digest) = (r#"{"ruleId":"r","ruleVersion":"3","params":{},"output":{"kind":"bool"}}"#, format!("sha256:{}", "0123456789abcdef".repeat(4))); for (text, want) in [("PT24H", Some(86_400_000)), ("P1W2D", Some(777_600_000)), ("P1DT1M1S", Some(86_461_000)), ("PT90S", Some(90_000)), ("P1Y", None), ("P1M", None), ("PT", None), ("P1DT", None), ("P", None), ("PT1.5S", None), ("PT1M1H", None), ("24H", None), ("PTH", None), ("P1D1W", None)] { assert_eq!(c::duration_millis(text), want, "{text}"); }
+        for (before, moved, after, sign, want) in [((10_000, 2), (2_550, 2), (7_450, 2), -1, Some(true)), ((10_000, 2), (2_550, 2), (12_550, 2), 1, Some(true)), ((100, 0), (2_550, 2), (7_450, 2), -1, Some(true)), ((10_000, 2), (2_550, 2), (7_451, 2), -1, Some(false)), ((i128::MAX, 0), (1, 0), (0, 0), 1, None)] { assert_eq!(c::conserved(before, moved, after, sign), want, "{before:?} {moved:?} {after:?}"); } assert_eq!(serde_json::from_str::<c::Transfer>(&format!(r#"{{"ledger":"l","from":"a","to":"b","property":"p","amount":{rule}}}"#)).unwrap().sides(), [(&"a".to_owned(), &"p".to_owned()), (&"b".to_owned(), &"p".to_owned())]);
+        let receipt = |reference: &str, digest: &str| serde_json::from_str::<c::Receipt>(&format!(r#"{{"binding":"o","referenceField":"{reference}","manifestDigest":"{digest}","digestProperty":"d","resultBindings":{{"total":"amount"}}}}"#)).unwrap().acceptance::<()>().map(|accepted| accepted.result_bindings.len()).ok(); assert_eq!([receipt("ref", &digest), receipt("ref", "sha256:x"), receipt("__norn_now", &digest)], [Some(1), None, None]);
+        let shapes: [(&str, Holds); 5] = [(r#"{"connector":"e","operation":"create","doctype":"D","fields":{"o":"ids.o"}}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_ok()), (r#"{"connector":"e","operation":"create","doctype":"D","extra":1}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_err()), (r#"{"id":"t","after":"PT24H","action":"a.b"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_ok()), (r#"{"id":"t","after":"PT1H"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_err()), (r#"{"binding":"i","collection":"l","childType":"b.L","input":"l"}"#, |t| serde_json::from_str::<c::OwnedRows>(t).is_ok())]; for (text, holds) in shapes { assert!(holds(text), "{text}"); }
         for (text, want) in [("PT-5H+3M", None), ("PT1H2M3.5S", Some(3_723_500_000_000)), ("-PT1S", Some(-1_000_000_000))] { assert_eq!(super::super::values::parse_duration_nanos(text), want, "{text}"); }
         for (decl, clocked) in [(r#"{"systemParams":{"__norn_today":{}}}"#, true), (r#"{"lets":[{"op":{"kind":"read-setting","key":"k"}}]}"#, true), (r#"{"systemParams":{"__norn_actor_id":{}}}"#, false)] { assert_eq!(super::super::super::post_slice::v2_reads_clock(&serde_json::from_str(decl).unwrap()), clocked); }
     }

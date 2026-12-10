@@ -158,7 +158,7 @@ fn scope_key(dimension: &str) -> Option<(u8, (&'static str, &'static str))> {
 }
 
 /// The generated identity key of `object`'s naming series.
-pub(super) fn naming_key(object: &ObjectDecl) -> Option<Value> {
+pub(super) fn naming_key(object: &ObjectDecl, timezone: Option<&str>) -> Option<Value> {
     let series = object.naming_series.as_ref()?;
     let (period, reset) = match series.reset.as_str() {
         "yearly" => ("{YYYY}-", "year"),
@@ -171,7 +171,7 @@ pub(super) fn naming_key(object: &ObjectDecl) -> Option<Value> {
         "properties": [series.property],
         "namingSeries": {
             "pattern": format!("{}{period}{{{counter}}}", series.prefix),
-            "timezone": "UTC",
+            "timezone": timezone.unwrap_or("UTC"),
             "resetPolicy": reset,
             "gapPolicy": "gapless_within_commit",
         },

@@ -1,8 +1,8 @@
 /**
- * Typed client codegen: renders a signed `generated/norn.ts` with one row type (marked properties say
- * so in their JSDoc), branded id codec and row decoder per object type, one typed caller and
- * refusal union per action, and one row type and `view.<name>` query per view, from the compiled v2 module (or the
- * client schema derived from it). Regenerate instead of editing; the header carries the sha256 the
+ * Typed client codegen: renders a signed `generated/norn.ts` with one row type (marked properties are
+ * `Masked` and say so in their JSDoc), branded id codec and row decoder per object type, one typed
+ * caller (with its consumption mode and required confirmation) and refusal union per action, and one
+ * row type and `view.<name>` query per view, from the compiled v2 module (or the client schema derived from it). Regenerate instead of editing; the header carries the sha256 the
  * `no-generated-edits` lint rule checks.
  *
  *     bun src/codegen/v2.ts <compiled-output-or-client-schema.json> <generated/norn.ts>
@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto"
 import { readFileSync, writeFileSync } from "node:fs"
 import { basename } from "node:path"
-import type { FieldSchema } from "../client/index.ts"
+import type { Consumption, FieldSchema, RequiredConfirmation } from "../client/index.ts"
 
 /** The fields of one object type (properties, its lifecycle `status`, links) and each marked property's markings. */
 export interface ClientObject {
@@ -18,11 +18,16 @@ export interface ClientObject {
   readonly markings: Readonly<Record<string, ReadonlyArray<string>>>
 }
 
-/** One action: the object type of each bound object, its input schema, and the payload of every refusal it may raise. */
+/**
+ * One action: the object type of each bound object, its input schema, the payload of every refusal it
+ * may raise, the strictest consumption mode of the object types it consumes, and how a UI confirms it.
+ */
 export interface ClientAction {
   readonly ids: Readonly<Record<string, string>>
   readonly input: Readonly<Record<string, FieldSchema>>
   readonly refusals: Readonly<Record<string, Readonly<Record<string, FieldSchema>>>>
+  readonly consumption: Consumption
+  readonly requiredConfirmation: RequiredConfirmation
 }
 
 /** One view: its typed output columns and its default and largest row limits. */
@@ -49,6 +54,31 @@ const text = (value: unknown, what: string): string => {
 }
 const entries = (value: unknown): ReadonlyArray<[string, unknown]> => Object.entries(record(value))
 const strings = (value: unknown, what: string): ReadonlyArray<string> => (Array.isArray(value) ? value.map((item) => text(item, what)) : [])
+const CONSUMPTION: ReadonlyArray<Consumption> = ["unrestricted", "affine", "linear"]
+const CONFIRMATION: ReadonlyArray<RequiredConfirmation> = ["none", "click", "typed"]
+/** `value` as one of `allowed`; the first (least strict) when it is not a string. */
+const mode = <T extends string>(allowed: ReadonlyArray<T>, value: unknown, what: string): T => {
+  const least = allowed[0]
+  if (least === undefined) throw new Error(`client schema: no ${what} is known`)
+  if (typeof value !== "string") return least
+  const found = allowed.find((item) => item === value)
+  if (found === undefined) throw new Error(`client schema: unknown ${what} ${JSON.stringify(value)}`)
+  return found
+}
+/** Whether `ui` (an object of flags or a list of effect names) declares the effect `name`. */
+const flagged = (ui: unknown, name: string): boolean => (Array.isArray(ui) ? ui.includes(name) : record(ui)[name] === true)
+const nonEmpty = (value: unknown): boolean => Array.isArray(value) && value.length > 0
+
+/**
+ * ACTION-CATALOG-UI-1: an action that declares a destructive or irreversible effect is confirmed by
+ * typing; one that consumes a restricted object, moves a ledgered quantity, issues a command or moves
+ * money, by a click; any other needs no confirmation.
+ */
+const confirmationOf = (consumption: Consumption, ui: unknown, effects: boolean): RequiredConfirmation => {
+  if (flagged(ui, "destructive") || flagged(ui, "irreversible")) return "typed"
+  return consumption !== "unrestricted" || effects || nonEmpty(record(ui)["money"]) ? "click" : "none"
+}
+
 const markingsOf = (properties: unknown): Record<string, ReadonlyArray<string>> =>
   Object.fromEntries(
     entries(properties)
@@ -112,11 +142,15 @@ export function clientSchemaFromOutput(output: unknown): ClientSchema {
   const actions: Record<string, ClientAction> = {}
   const views: Record<string, ClientView> = {}
   const declared = new Map<string, Readonly<Record<string, FieldSchema>>>()
+  const consumptions = new Map<string, Consumption>()
+  const ledgered = new Set<string>()
   const definitions = record(output)["definitions"]
   const all = Array.isArray(definitions) ? definitions.map(record) : []
   for (const { kind, payload } of all) {
     const body = record(payload)
     if (kind === "refusal") declared.set(text(body["code"], "a refusal code"), fields(body["payload"]))
+    if (kind === "object") consumptions.set(text(body["name"], "an object name"), mode(CONSUMPTION, body["consumption"], "consumption mode"))
+    if (kind === "ledger") ledgered.add(`${String(body["objectType"])}\u0000${String(body["property"])}`)
   }
   for (const { kind, payload } of all) {
     const body = record(payload)
@@ -127,11 +161,16 @@ export function clientSchemaFromOutput(output: unknown): ClientSchema {
       objects[text(body["name"], "an object name")] = { fields: fieldMap, markings: markingsOf(body["properties"]) }
     } else if (kind === "action") {
       const contract = record(body["contract"])
-      const bindings = contract["bindings"]
-      const ids = Object.fromEntries((Array.isArray(bindings) ? bindings : []).map((binding) => [text(record(binding)["name"], "a binding"), text(record(binding)["objectType"], "a binding type")]))
+      const bindings = (Array.isArray(contract["bindings"]) ? contract["bindings"] : []).map(record)
+      const ids = Object.fromEntries(bindings.map((binding) => [text(binding["name"], "a binding"), text(binding["objectType"], "a binding type")]))
       const input = fields(body["inputSchema"])
       const refusals = Object.fromEntries(strings(body["refusals"], "a refusal code").map((code) => [code, declared.get(code) ?? {}]))
-      actions[text(contract["actionId"], "an action id")] = { ids, input, refusals }
+      const consumed = bindings.filter((binding) => binding["mode"] === "consume").map((binding) => CONSUMPTION.indexOf(consumptions.get(String(binding["objectType"])) ?? "unrestricted"))
+      const consumption = CONSUMPTION[Math.max(0, ...consumed)] ?? "unrestricted"
+      const writes = Array.isArray(body["writes"]) ? body["writes"].map(record) : []
+      const quantities = nonEmpty(body["transfers"]) || writes.some((write) => ledgered.has(`${String(write["objectType"])}\u0000${String(write["property"])}`))
+      const requiredConfirmation = confirmationOf(consumption, body["uiEffects"], quantities || nonEmpty(body["commands"]))
+      actions[text(contract["actionId"], "an action id")] = { ids, input, refusals, consumption, requiredConfirmation }
     } else if (kind === "view") {
       const select = Array.isArray(body["select"]) ? body["select"].map(record) : []
       views[text(body["viewId"], "a view id")] = {
@@ -201,9 +240,10 @@ const shape = (
 ): string =>
   sorted(fields)
     .map(([name, field]) => {
-      const member = `${indent}readonly ${key(name)}: ${typeOf(field, uses)}`
       const marks = markings[name] ?? []
-      if (marks.length === 0) return member
+      if (marks.length === 0) return `${indent}readonly ${key(name)}: ${typeOf(field, uses)}`
+      uses.add("Masked")
+      const member = `${indent}readonly ${key(name)}: Masked<${typeOf(field, uses)}>`
       return `${indent}/** Marked ${marks.map((mark) => `\`${mark}\``).join(", ")}: masked unless the caller may reveal it. */\n${member}`
     })
     .join("\n")
@@ -212,6 +252,8 @@ const literal = (value: unknown): string => JSON.stringify(value)
 
 function renderObject(type: string, object: ClientObject, uses: Set<string>): string {
   const name = pascal(localName(type))
+  const marked = sorted(object.markings).filter(([, marks]) => marks.length > 0)
+  const markings = marked.length === 0 ? "" : `, ${literal(Object.fromEntries(marked))}`
   return [
     `/** A decoded \`${type}\` row. */`,
     `export interface ${name}Row {`,
@@ -221,7 +263,7 @@ function renderObject(type: string, object: ClientObject, uses: Set<string>): st
     `/** \`${type}\`: its branded id codec and row decoder. */`,
     `export const ${name} = {`,
     `  id: objectIdOf(${literal(type)}),`,
-    `  decoder: objectDecoder<${name}Row, ${literal(type)}>(${literal(type)}, ${literal(Object.fromEntries(sorted(object.fields)))}),`,
+    `  decoder: objectDecoder<${name}Row, ${literal(type)}>(${literal(type)}, ${literal(Object.fromEntries(sorted(object.fields)))}${markings}),`,
     "} as const",
   ].join("\n")
 }
@@ -254,7 +296,7 @@ function renderAction(id: string, action: ClientAction, uses: Set<string>): stri
     renderRefusals(id, action, uses),
     "",
     `/** The typed caller of \`${id}\`; \`${camel(localName(id))}.refused(refusal)\` narrows a refusal to \`${name}Refusal\`. */`,
-    `export const ${camel(localName(id))} = actionCaller<${name}Call, unknown, ${literal(id)}, ${name}Refusal>(${literal(id)}, ${literal(action.ids)}, ${literal(action.input)}, ${literal(Object.fromEntries(sorted(action.refusals).map(([code, payload]) => [code, Object.fromEntries(sorted(payload))])))})`,
+    `export const ${camel(localName(id))} = actionCaller<${name}Call, unknown, ${literal(id)}, ${name}Refusal>(${literal(id)}, ${literal(action.ids)}, ${literal(action.input)}, ${literal(Object.fromEntries(sorted(action.refusals).map(([code, payload]) => [code, Object.fromEntries(sorted(payload))])))}, ${literal({ consumption: action.consumption, requiredConfirmation: action.requiredConfirmation })})`,
   ].join("\n")
 }
 
@@ -272,7 +314,7 @@ function renderViews(views: ReadonlyArray<[string, ClientView]>, uses: Set<strin
 const reserved = new Set(
   `arguments await break case catch class const continue debugger default delete do else enum eval export extends false finally for function if
   implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var
-  void while with yield actionCaller objectDecoder objectIdOf viewQuery CalendarDate Decimal ObjectId`.split(/\s+/),
+  void while with yield actionCaller objectDecoder objectIdOf viewQuery CalendarDate Decimal Masked ObjectId`.split(/\s+/),
 )
 
 /** `name` when it is dot-separated ASCII identifiers, so it can neither close a JSDoc comment nor form a malformed export. */
@@ -343,6 +385,8 @@ export function readClientSchema(json: unknown): ClientSchema {
           ids: Object.fromEntries(entries(record(action)["ids"]).map(([name, type]) => [name, text(type, "a binding type")])),
           input: fields(record(action)["input"]),
           refusals: Object.fromEntries(entries(record(action)["refusals"]).map(([code, payload]) => [code, fields(payload)])),
+          consumption: mode(CONSUMPTION, record(action)["consumption"], "consumption mode"),
+          requiredConfirmation: mode(CONFIRMATION, record(action)["requiredConfirmation"], "required confirmation"),
         },
       ]),
     ),

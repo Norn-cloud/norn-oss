@@ -100,11 +100,16 @@ pub fn default_budgets() -> Vec<KpiBudget> {
         metric: "cache_hit_speedup".to_owned(),
         floor: CACHE_SPEEDUP_FLOOR,
     };
+    let full_sync = BudgetLimit::MinMetric {
+        metric: "sqlite_synchronous".to_owned(),
+        floor: 2.0,
+    };
     vec![
         KpiBudget::new("core_eval.rule_eval", rule.clone()),
         KpiBudget::new("core_eval.match_dag", rule),
         KpiBudget::new("cell_commit.single", tps.clone()),
         KpiBudget::new("cell_commit.batch", tps),
+        KpiBudget::new("cell_commit.single_durable_full", full_sync),
         KpiBudget::new("arrow_datalog.bus_read", speedup),
         KpiBudget::new("scaling.core_fold", exponent.clone()),
         KpiBudget::new("scaling.datalog_closure", exponent.clone()),

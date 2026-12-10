@@ -587,6 +587,13 @@ impl Authorizer for LocalPolicy {
         })
     }
 
+    fn declassify(&self, actor: &str, marking_id: &str) -> bool {
+        Self::active_matching(Some(actor)).is_some_and(|active| {
+            self.snapshot()
+                .authorize_declassify(&active, marking_id, &self.scope)
+        })
+    }
+
     fn disclose_refusal_detail(&self, request: &RefusalDetailRequest<'_>) -> bool {
         Self::active_matching(Some(request.actor))
             .is_some_and(|actor| actor.has_any(&["admin", "owner"]))

@@ -1,0 +1,117 @@
+//! Independent evaluation of structured v2 JSON programs, views, and action traces.
+//!
+//! Standalone workspace (`serde`, `serde_json`, `sha2` only; verified by `tests/independence.rs`).
+//! CLI subcommands: `eval-program`, `eval-view`, `replay-trace`, and `diff-fixtures`.
+
+mod action;
+mod calendar;
+mod catalog;
+mod decimal;
+mod eval;
+mod fixtures;
+mod ir;
+mod labels;
+mod laws;
+mod ops;
+mod rational;
+mod state;
+mod store;
+pub mod value;
+mod view;
+
+use serde::de::DeserializeOwned;
+use serde_json::{Value as Json, json};
+
+pub use fixtures::diff_fixtures;
+pub use rational::Rat;
+
+/// An interpreter trap or a refusal declared by the application.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Fault {
+    Code(&'static str),
+    Refused(String),
+}
+
+impl Fault {
+    #[must_use]
+    pub fn code(&self) -> &str {
+        match self {
+            Self::Code(code) => code,
+            Self::Refused(code) => code,
+        }
+    }
+}
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(self.code())
+    }
+}
+
+impl std::error::Error for Fault {}
+
+pub type Result<T> = std::result::Result<T, Fault>;
+
+fn decode<T: DeserializeOwned>(v: &Json) -> Result<T> {
+    serde_json::from_value(v.clone()).map_err(|_| Fault::Code("invalid-ir"))
+}
+
+fn optional<T: DeserializeOwned + Default>(v: &Json, name: &str) -> Result<T> {
+    v.get(name).map_or_else(|| Ok(T::default()), decode)
+}
+
+fn array(v: &Json) -> Result<&[Json]> {
+    v.as_array().map(Vec::as_slice).ok_or(Fault::Code("array"))
+}
+
+fn items<'a>(v: &'a Json, field: &str) -> Result<&'a [Json]> {
+    v.get(field).map_or(Ok(&[]), array)
+}
+
+fn string(v: &Json) -> Result<&str> {
+    v.as_str().ok_or(Fault::Code("string"))
+}
+
+fn program(request: &Json, fuel: &mut u64) -> Result<Json> {
+    let read = |p: &ir::Path| {
+        let mut current = request["reads"].get(&p.alias);
+        for hop in &p.hops {
+            current = current.and_then(|v| v.get(hop));
+        }
+        Ok(current.and_then(|v| v.get(&p.property)).cloned())
+    };
+    let settings = optional::<Vec<ir::Setting>>(request, "settings")?;
+    let today = request
+        .get("today")
+        .map(|v| calendar::date(string(v)?))
+        .transpose()?;
+    let ctx = eval::Context {
+        input: &request["input"],
+        read: &read,
+        settings: &settings,
+        today,
+    };
+    Ok(eval::rule(request.get("program").unwrap_or(request), &ctx, fuel)?.wire())
+}
+
+/// Execute one JSON request in a fresh evaluator.
+///
+/// # Errors
+/// Returns the trap code or application refusal when evaluation fails.
+pub fn execute(command: &str, request: &Json) -> Result<Json> {
+    let initial = request
+        .get("fuel")
+        .map(decode)
+        .transpose()?
+        .unwrap_or(1_000_000);
+    let mut fuel = initial;
+    match command {
+        "eval-program" => {
+            let value = program(request, &mut fuel)?;
+            Ok(json!({"value":value,"fuelUsed":initial - fuel}))
+        }
+        "eval-view" => Ok(json!({"rows":view::evaluate(request, &mut fuel)?})),
+        "replay-trace" => state::replay(request, &mut fuel),
+        _ => Err(Fault::Code("unknown-command")),
+    }
+}

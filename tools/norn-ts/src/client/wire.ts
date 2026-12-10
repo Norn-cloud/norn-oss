@@ -23,6 +23,9 @@ const MODES: ReadonlyArray<MaskMode> = ["pseudonym", "redacted", "null", "last-n
 
 const oneOf = <T extends string>(allowed: ReadonlyArray<T>, value: unknown): T | null => allowed.find((item) => item === value) ?? null
 
+/** `value` as a mask mode, or `null` when it names none. */
+export const maskMode = (value: unknown): MaskMode | null => oneOf(MODES, value)
+
 /** A refusal the client raises itself (transport failures, malformed bodies, unchecked input). */
 export const clientRefusal = (code: string, message: string, category: RefusalCategory = "precondition", retryable = true): Refusal => ({
   format: "norn/refusal@2",

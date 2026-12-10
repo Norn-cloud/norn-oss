@@ -165,14 +165,8 @@ fn pinned_mount_ignores_internal_symlinks() -> Result<(), Box<dyn std::error::Er
     assert_eq!(mounted, 2);
     assert!(vfs.is_pinned_file("/__norn_pinned__/symtest/dist/Effect.d.ts"));
     assert!(!vfs.file_exists("/__norn_pinned__/symtest/dist/Leaked.d.ts"));
-    let caller_write = vfs.add_file(
-        "/__norn_pinned__/symtest/dist/Caller.d.ts",
-        "export declare const x: number\n",
-    );
-    assert!(matches!(
-        caller_write,
-        Err(AuthoringError::InvalidPath { .. })
-    ));
+    let caller = "/__norn_pinned__/symtest/dist/Caller.d.ts";
+    assert_invalid_path(&vfs.add_file(caller, "export declare const x: number\n"));
     Ok(())
 }
 
