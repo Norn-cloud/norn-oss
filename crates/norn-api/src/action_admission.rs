@@ -2,7 +2,7 @@
 //! register the kernel's own action types in a cell model before provisioning.
 use crate::{refusal::Refusal, scope::CellScope};
 use norn_cell::InstalledDefinitionSet;
-use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, RuleRoot, RuntimeValue};
+use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, JsonValue, RuleRoot, RuntimeValue};
 use norn_kernel::{ActionSliceExtensions, DecisionBinding, SynchronousRule};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -226,24 +226,30 @@ pub fn gains_function_commands(stored: Serving, candidate: &norn_cell::Model) ->
     !stored.function_commands && Serving::of(candidate).function_commands
 }
 
+/// Whether any action accepts a Function receipt: a v1 `fire_transition`
+/// effect program or a v2 declaration with `acceptReceipt`.
 #[must_use]
 pub fn accepts_function_receipts(artifacts: &[ArtifactEnvelope]) -> bool {
     artifacts.iter().any(|artifact| {
-        artifact.kind() == ArtifactKind::Action
-            && artifact
-                .payload
-                .to_json_value()
-                .as_object()
-                .and_then(|payload| payload.get("effectProgram"))
-                .and_then(norn_ir::JsonValue::as_object)
-                .is_some_and(|program| {
-                    program.get("kind").and_then(norn_ir::JsonValue::as_string)
-                        == Some("fire_transition")
-                        && program
-                            .get("acceptReceipt")
-                            .is_some_and(|accept| accept.as_object().is_some())
-                })
+        let payload = artifact.payload.to_json_value();
+        let program = member(Some(&payload), "effectProgram");
+        let sync = member(Some(&payload), "synchronousRule");
+        let fires = member(program, "kind").and_then(JsonValue::as_string);
+        let v1 = fires == Some("fire_transition") && accepts(program);
+        let is_v2 = program.is_none_or(|v| matches!(v, JsonValue::Null))
+            && sync.is_none_or(|v| matches!(v, JsonValue::Null));
+        let v2 = member(member(Some(&payload), "extensions"), "norn.v2/1.0.0");
+        let v2_accepts = is_v2 && accepts(member(v2, "action"));
+        artifact.kind() == ArtifactKind::Action && (v1 || v2_accepts)
     })
+}
+
+fn member<'v>(value: Option<&'v JsonValue>, key: &str) -> Option<&'v JsonValue> {
+    value.and_then(JsonValue::as_object)?.get(key)
+}
+
+fn accepts(declaration: Option<&JsonValue>) -> bool {
+    member(declaration, "acceptReceipt").is_some_and(|accept| accept.as_object().is_some())
 }
 
 fn declares_mappings(artifacts: &[ArtifactEnvelope]) -> bool {

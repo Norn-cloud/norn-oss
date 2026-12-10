@@ -1,25 +1,11 @@
-//! The live commit of an `@norn/authoring/v2` action: one whose root carries
-//! its declaration in the `norn.v2/1.0.0` extension instead of a v1 effect.
+//! Live commit of an `@norn/authoring/v2` action (`norn.v2/1.0.0` extension).
 //!
-//! The turn binds every declared object (by id, or through a declared slice
-//! link), authorizing each row for the caller as it is loaded, so neither
-//! existence, link targets nor claim state answer an unauthorized caller.
-//! It records the call bound to its claim-delta digest, replays an exact
-//! retry, and clears the caller's labels through `check_v2_commit_with_declassify` (with
-//! every governing law read and every claimed key's liveness in `commit_pc`)
-//! and every refusal guard and payload against a public sink before any
-//! guard, contradicted link id or claim conflict can answer. A guard that
-//! holds refuses under its own declared code and payload. Every written or
-//! produced row's post-state is checked against its lifecycle and
-//! authorized: a produced row as written, an existing row (authorized on its
-//! pre-state at bind) as written except that a lifecycle property a declared
-//! transition moved keeps its pre-state value, so a permit scoped to the
-//! state an action leaves never refuses the action's own transition. The
-//! writes, produced links and consumed-claim markers are then
-//! checked against every write law over the post-state and committed through
-//! [`CellHost::commit_v2`], fencing every read row and link set and holding
-//! the claim fences in the commit's own compare-and-swap. An approved call's
-//! intent digest binds those claim fences with the reads.
+//! Binds and authorizes declared rows (by id or slice link), records the call
+//! with its claim-delta digest, replays exact retries, clears labels through
+//! `check_v2_commit_with_declassify` (plus public refusal and egress sinks)
+//! before guards or claim conflicts answer, checks lifecycles, post-state
+//! authorization and write laws, and commits via [`CellHost::commit_v2`] with
+//! read, link, predicate and claim CAS fences.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -138,8 +124,8 @@ where
     let log = LinkLog::default();
     let gate = Gate::new(call, authorizer, decl);
     let labels = LabelCatalog::new(&policy.markings);
-    let clearance = clearance(call, authorizer, &labels, policy)?;
-    let declassify_clearance = declassify_clearance(call, authorizer, &labels, policy)?;
+    let clearance = resolve_clearance(call, authorizer, &labels, policy, false)?;
+    let declassify_clearance = resolve_clearance(call, authorizer, &labels, policy, true)?;
     let (bound, contradicted) = bind(
         &*host,
         &gate,
@@ -211,9 +197,14 @@ where
         .enumerate()
         .map(|(at, write)| (write.binding.as_str(), at))
         .collect();
+    let receipt_binding = admitted_clauses.receipt_binding();
     let written: Vec<&Bound> = bound
         .iter()
-        .filter(|row| row.mode != BindingMode::Pin || writers.contains_key(row.name.as_str()))
+        .filter(|row| {
+            row.mode != BindingMode::Pin
+                || writers.contains_key(row.name.as_str())
+                || receipt_binding == Some(row.name.as_str())
+        })
         .collect();
     let mut link_writes = produced_links(&*host, policy, &bound)?;
     let today = clauses.today(call.turn.now.as_millis())?;
@@ -262,6 +253,7 @@ where
                 output: Some(rule.output.clone()),
             });
     }
+    admitted_clauses.register_receipt_writes(&mut action_writes);
     let links = shape(raw, &bound, policy)?;
     let flow = (&action_writes, &links);
     let (governing, framed) = produced.governing_paths(&written, flow)?;
@@ -272,7 +264,13 @@ where
             std::iter::once(rule).chain(payload.iter().map(|(_, rule)| rule))
         }))
         .chain(admitted_clauses.rules());
-    view.snapshot(rules.flat_map(|rule| rule.reads.keys()), &mut snapshot)?;
+    let extra_paths = admitted_clauses.snapshot_paths(&decl.slice, &bound);
+    view.snapshot(
+        rules
+            .flat_map(|rule| rule.reads.keys())
+            .chain(extra_paths.iter()),
+        &mut snapshot,
+    )?;
     produced.snapshot(governing.iter(), &mut snapshot)?;
     for row in bound.iter().filter(|row| row.state.exists()) {
         snapshot.0.insert(
@@ -289,13 +287,7 @@ where
         &guards,
         (&governing, &snapshot, &delta, &bound),
     )?;
-    admitted_clauses.summarize_into(&mut summaries.main, &labels, &view, &written);
-    let at = HostSnapshot {
-        host: &*host,
-        rows: &snapshot.0,
-        links: &snapshot.1,
-    };
-    let sinks = decl
+    let mut sinks: BTreeMap<_, _> = decl
         .writes
         .iter()
         .filter_map(|write| {
@@ -304,6 +296,18 @@ where
             Some((((*object_type).clone(), write.property.clone()), label))
         })
         .collect();
+    admitted_clauses.summarize_into(
+        &mut summaries.main,
+        &mut sinks,
+        &labels,
+        (&view, &snapshot),
+        &written,
+    )?;
+    let at = HostSnapshot {
+        host: &*host,
+        rows: &snapshot.0,
+        links: &snapshot.1,
+    };
     let now_ms = call.turn.now.as_millis();
     let plan = |laws: &[WriteLaw]| -> Result<V2Admitted, Refused<H::Error>> {
         super::v2_commit::check_v2_commit_with_declassify(
@@ -337,6 +341,12 @@ where
         &summaries.refusal_sinks,
     )
     .map_err(|refused| stopped(V2Stop::Labels(Box::new(refused))))?;
+    admitted_clauses.check_egress(
+        (&decl.slice, &bound),
+        &summaries.main,
+        (&view, &at, &snapshot),
+        (&labels, &clearance, &declassify_clearance),
+    )?;
     if let Some(refusal) = contradicted {
         return Err(refusal);
     }
@@ -356,6 +366,7 @@ where
             return Err(domain(&ext.refusals, code, &rule.id, subject, values));
         }
     }
+    let accepted = admitted_clauses.accept(&*host, &input, &bound)?;
     let mut changed: BTreeMap<String, JsonObject> = BTreeMap::new();
     for (write, rule) in decl.writes.iter().zip(&writes) {
         let value = runtime(&view.evaluate(rule, &inputs)?, &rule.output)?;
@@ -363,6 +374,17 @@ where
             .entry(write.binding.clone())
             .or_default()
             .insert(write.property.as_str().to_owned(), value);
+    }
+    if let Some(receipt) = &accepted {
+        let row = changed.entry(receipt.binding.clone()).or_default();
+        if receipt
+            .values
+            .keys()
+            .any(|property| row.contains_key(property))
+        {
+            return Err(unwired("a receipt property is also written by the action"));
+        }
+        row.extend(receipt.values.clone());
     }
     let mut fact_writes: Vec<FactWrite> = Vec::new();
     let mut events = Vec::new();
@@ -415,7 +437,7 @@ where
         gate: &gate,
         clearance: (policy, &labels, &clearance),
     };
-    let staged = admitted_clauses.stage(call, (&view, &access), &bound, &inputs)?;
+    let staged = admitted_clauses.stage(call, (&view, &access), (&bound, &pending), &inputs)?;
     let replaced: BTreeSet<(&FactKey, &str)> = staged
         .links
         .iter()
@@ -477,6 +499,16 @@ where
         }
     }
     commit.predicate_reads = predicate_reads;
+    if let Some(receipt) = &accepted {
+        let consumed = super::receipt::consume_receipt::<H::Error>(
+            catalog,
+            false,
+            &receipt.acceptance,
+            &commit.writes,
+            &mut commit.reads,
+        )?;
+        commit.consumes = Some(consumed);
+    }
     let mut intent_reads = commit.reads.clone();
     intent_reads.extend(admitted.fences.iter().map(|fence| FactExpectation {
         key: FactKey::new(
@@ -492,7 +524,7 @@ where
             effective_input: &call.input,
             record: &record_key,
             parameter_pins: &[],
-            consumes: None,
+            consumes: commit.consumes.as_ref(),
             reads: &intent_reads,
             link_reads: &commit.link_reads,
             predicate_reads: &commit.predicate_reads,
@@ -518,7 +550,11 @@ where
         .filter_map(|write| named.get(write.binding.as_str()))
         .map(|row| row.key.clone())
         .collect();
-    let proof = lineage::proof(catalog, &commit, &snapshot.0, &summaries.main, &targets);
+    let proof = if commit.consumes.is_some() {
+        None
+    } else {
+        lineage::proof(catalog, &commit, &snapshot.0, &summaries.main, &targets)
+    };
     let target = trigger_row.key.clone();
     match host.commit_v2(commit, &admitted, None, proof, quantity) {
         Ok(receipt) => {
@@ -534,7 +570,10 @@ where
             })
         }
         Err(error) => {
-            if matches!(error, CommitError::Conflict { .. }) {
+            if matches!(
+                error,
+                CommitError::Conflict { .. } | CommitError::NotPending { .. }
+            ) {
                 let raced = host.load(&record_key).map_err(super::host_failure)?;
                 if let Some(outcome) = super::replay(&raced, &record, &call.idempotency_key)? {
                     return Ok(outcome);
@@ -756,36 +795,20 @@ fn record<X>(
     Ok(record)
 }
 
-fn clearance<X>(
+fn resolve_clearance<X>(
     call: &ActionCall<'_>,
     authorizer: &dyn ActionAuthorizer,
     catalog: &LabelCatalog,
     policy: &V2Policy,
-) -> Result<LabelSet, Refused<X>> {
-    let revealed: Vec<MarkingId> = policy
-        .markings
-        .iter()
-        .filter(|marking| authorizer.reveals_marking(&call.actor, marking.id.as_str()))
-        .map(|marking| marking.id.clone())
-        .collect();
-    catalog
-        .label(&revealed)
-        .map_err(|unknown| unwired(&format!("undeclared marking {}", unknown.0.as_str())))
-}
-
-fn declassify_clearance<X>(
-    call: &ActionCall<'_>,
-    authorizer: &dyn ActionAuthorizer,
-    catalog: &LabelCatalog,
-    policy: &V2Policy,
+    include_declassify: bool,
 ) -> Result<LabelSet, Refused<X>> {
     let allowed: Vec<MarkingId> = policy
         .markings
         .iter()
         .filter(|marking| {
             let id = marking.id.as_str();
-            authorizer.declassifies_marking(&call.actor, id)
-                || authorizer.reveals_marking(&call.actor, id)
+            authorizer.reveals_marking(&call.actor, id)
+                || (include_declassify && authorizer.declassifies_marking(&call.actor, id))
         })
         .map(|marking| marking.id.clone())
         .collect();

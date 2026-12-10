@@ -202,79 +202,32 @@ fn norn_dev_auth_discovery_and_actionable_bad_request_hints() -> TestResult {
 }
 
 #[test]
+#[rustfmt::skip]
 fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding() -> TestResult {
     let scratch = TempWorkspace::new("linked-crm-http")?;
     let pack = PackInput::Source(linked_crm_source(&scratch)?);
-    let cell =
-        boot_local_cell("org_demo", "dev", None, None, &[], Some(&pack)).map_err(boot_err)?;
+    let cell = boot_local_cell("org_demo", "dev", None, None, &[], Some(&pack)).map_err(boot_err)?;
     let (auth, q) = (test_auth(), "orgId=org_demo&environmentId=dev");
     let tok = auth.token();
-    let member_headers = [
-        ("x-norn-dev-token", tok),
-        ("x-norn-actor", "m1"),
-        ("x-norn-roles", "member,Staff"),
-        ("x-norn-represents-type", "crm.Account"),
-        ("x-norn-represents-key", "dev+1"),
-    ];
-    let req = |m: &str, p: &str, q: &str, h: &[(&str, &str)], b: &str| {
-        dispatch_http_request(&cell, &auth, &make_http_request(m, p, q, h, b))
-    };
-    for (m, p, query, status) in [("POST", "/health", "", 405), ("GET", "/v1/defs", q, 403)] {
-        assert_eq!(
-            req(m, p, query, &[("x-norn-dev-token", tok)], "").status,
-            status,
-            "{m} {p}"
-        );
+    let staff = |actor, account| [("x-norn-dev-token", tok), ("x-norn-actor", actor), ("x-norn-roles", "member,Staff"), ("x-norn-represents-type", "crm.Account"), ("x-norn-represents-key", account)];
+    let (member_headers, unrelated) = (staff("m1", "dev+1"), staff("other-staff", "unrelated-account"));
+    let req = |m: &str, p: &str, q: &str, h: &[(&str, &str)], b: &str| dispatch_http_request(&cell, &auth, &make_http_request(m, p, q, h, b));
+    for (m, p, query, h, status) in [("POST", "/health", "", &[("x-norn-dev-token", tok)][..], 405), ("GET", "/v1/defs", q, &[("x-norn-dev-token", tok)][..], 403), ("GET", "/v1/actions", q, &[("x-norn-dev-token", tok)][..], 403), ("POST", "/v1/actions", q, &member_headers[..], 405), ("GET", "/v1/actions", q, &member_headers[..], 200)] {
+        assert_eq!(req(m, p, query, h, "").status, status, "{m} {p}");
     }
+    let catalog: Value = serde_json::from_str(&req("GET", "/v1/actions", q, &member_headers, "").body)?;
+    assert!(catalog["items"].as_array().is_some_and(|items| items.iter().all(|item| ["consumption", "requiredConfirmation", "refusalCodes"].iter().all(|key| item.get(key).is_none()))), "{catalog}");
     seed_crm_account(&cell, "dev+1")?;
-    let body =
-        json!({"input":{"contact_id":"dev+1","email":"dev@example.com"},"idempotencyKey":"dev-k1"})
-            .to_string();
-    let committed = req(
-        "POST",
-        "/v1/actions/crm.contact.upsert:call",
-        q,
-        &member_headers,
-        &body,
-    );
+    let body = json!({"input":{"contact_id":"dev+1","email":"dev@example.com"},"idempotencyKey":"dev-k1"}).to_string();
+    let committed = req("POST", "/v1/actions/crm.contact.upsert:call", q, &member_headers, &body);
     assert_eq!(committed.status, 200, "body={}", committed.body);
-    let obj = req(
-        "GET",
-        "/v1/objects/crm.Contact/dev+1",
-        q,
-        &member_headers,
-        "",
-    );
+    let obj = req("GET", "/v1/objects/crm.Contact/dev+1", q, &member_headers, "");
     assert_eq!(obj.status, 200, "body={}", obj.body);
-    assert_eq!(
-        serde_json::from_str::<Value>(&obj.body)?
-            .pointer("/values/contact_id")
-            .and_then(Value::as_str),
-        Some("dev+1")
-    );
-    let unrelated = [
-        ("x-norn-dev-token", tok),
-        ("x-norn-actor", "other-staff"),
-        ("x-norn-roles", "member,Staff"),
-        ("x-norn-represents-type", "crm.Account"),
-        ("x-norn-represents-key", "unrelated-account"),
-    ];
-    let [denied, absent] = [
-        "/v1/objects/crm.Contact/dev+1",
-        "/v1/objects/crm.Contact/absent",
-    ]
-    .map(|p| req("GET", p, q, &unrelated, ""));
-    assert_eq!(
-        (denied.status, absent.status, absent.body.as_str()),
-        (404, 404, denied.body.as_str())
-    );
-    assert!(
-        serde_json::from_str::<Value>(&denied.body)?
-            .get("values")
-            .is_none()
-    );
-    assert_eq!(percent_decode_path("a+b%20c")?, "a+b c");
-    assert_eq!(percent_decode_query("a+b%20c")?, "a b c");
+    assert_eq!(serde_json::from_str::<Value>(&obj.body)?.pointer("/values/contact_id").and_then(Value::as_str), Some("dev+1"));
+    let [denied, absent] = ["/v1/objects/crm.Contact/dev+1", "/v1/objects/crm.Contact/absent"].map(|p| req("GET", p, q, &unrelated, ""));
+    assert_eq!((denied.status, absent.status, absent.body.as_str()), (404, 404, denied.body.as_str()));
+    assert!(serde_json::from_str::<Value>(&denied.body)?.get("values").is_none());
+    assert_eq!((percent_decode_path("a+b%20c")?, percent_decode_query("a+b%20c")?), ("a+b c".to_owned(), "a b c".to_owned()));
     assert!(percent_decode_path("bad%ZZ").is_err());
     Ok(())
 }
@@ -388,11 +341,13 @@ fn norn_dev_serves_v2_views_live_and_withholds_uncleared_columns() -> TestResult
     let clerk = [("x-norn-dev-token", tok), ("x-norn-actor", "c1"), ("x-norn-roles", "clerk")];
     let get = |view: &str, query: &str, h: &[(&str, &str)]| {
         let resp = dispatch_http_request(&cell, &auth, &make_http_request("GET", &format!("/v1/views/{view}"), &format!("{q}{query}"), h, ""));
-        (resp.status, serde_json::from_str::<Value>(&resp.body).unwrap_or(Value::Null))
+        let mut body = serde_json::from_str::<Value>(&resp.body).unwrap_or(Value::Null);
+        assert!(body.as_object_mut().filter(|_| resp.status == 200).map(|fields| fields.remove("snapshotVersion")).is_none_or(|read| read.as_ref().is_some_and(Value::is_u64)), "{view}: {}", resp.body);
+        (resp.status, body)
     };
     let summary = json!({"viewId": "sales.open_orders_summary", "limit": 20, "rows": [{"region": "north", "total": "200.00", "orders": 2, "largest": "120.50"}, {"region": "south", "total": "10.00", "orders": 1, "largest": "10.00"}]});
     for (label, h) in [("cleared", &manager[..]), ("uncleared", &clerk[..])] { assert_eq!(get("sales.open_orders_summary", "", h), (200, summary.clone()), "{label}"); }
-    assert_eq!(get("sales.margin_by_region", "&limit=1", &manager), (200, json!({"viewId": "sales.margin_by_region", "limit": 1, "rows": [{"region": "north", "margin": "25.25"}]})));
+    assert_eq!(get("sales.margin_by_region", "&limit=1", &manager), (200, json!({"viewId": "sales.margin_by_region", "limit": 1, "rows": [{"region": "north", "margin": "25.25"}], "fieldMarkings": {"margin": ["sales.margin"]}})));
     for (label, view, query, h, status, code) in [("withheld", "sales.margin_by_region", "", &clerk[..], 403, "view.withheld"), ("unknown", "sales.nope", "", &manager[..], 404, "view.not_found"), ("limit", "sales.open_orders_summary", "&limit=0", &manager[..], 400, "view.limit"), ("anonymous", "sales.open_orders_summary", "", &[("x-norn-dev-token", tok)][..], 403, "")] {
         let (got, body) = get(view, query, h);
         assert!(got == status && (code.is_empty() || body["code"] == code), "{label}: {got} {body}");

@@ -11873,6 +11873,24 @@
           }
         }
       },
+      "NornActionConfirmation": {
+        "type": "string",
+        "description": "The confirmation a form asks for before it calls an action.",
+        "enum": [
+          "none",
+          "click",
+          "typed"
+        ]
+      },
+      "NornActionConsumption": {
+        "type": "string",
+        "description": "How strictly an action consumes the objects it binds.",
+        "enum": [
+          "unrestricted",
+          "affine",
+          "linear"
+        ]
+      },
       "NornActionEffect": {
         "type": "string",
         "description": "How an action's admitted effect program changes its target.",
@@ -11957,6 +11975,10 @@
             "type": "string",
             "description": "The admitted action identity, the path segment of its call."
           },
+          "consumption": {
+            "$ref": "#/components/schemas/NornActionConsumption",
+            "description": "How strictly it consumes what it binds; omitted when unrestricted."
+          },
           "description": {
             "type": [
               "string",
@@ -11997,6 +12019,17 @@
           "objectKind": {
             "type": "string",
             "description": "The object type its effect targets."
+          },
+          "refusalCodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every refusal code it declares it may raise; omitted when none."
+          },
+          "requiredConfirmation": {
+            "$ref": "#/components/schemas/NornActionConfirmation",
+            "description": "The confirmation a form asks for before it calls; omitted when none."
           },
           "title": {
             "type": "string",

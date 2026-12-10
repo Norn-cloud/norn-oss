@@ -74,6 +74,10 @@ pub(super) fn v2_reads_clock(value: &JsonValue) -> bool {
         JsonValue::Array(items) => items.iter().any(v2_reads_clock),
         JsonValue::Object(members) => {
             members.get("kind") == Some(&JsonValue::String("read-setting".to_owned()))
+                || members
+                    .get("timers")
+                    .and_then(JsonValue::as_array)
+                    .is_some_and(|items| !items.is_empty())
                 || members.iter().any(|(name, member)| {
                     CLOCKED.contains(&name.as_str()) || v2_reads_clock(member)
                 })

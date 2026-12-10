@@ -738,11 +738,17 @@ fn with_bindings<'a>(
         };
         return Err(format!("`{binding}` needs an object `input`"));
     };
+    let nested = input.contains_key("ids");
     for (field, name) in &step.receipt_inputs {
         let digest = bindings.receipts.get(name).ok_or_else(|| {
             format!("receipt `{name}` was not retained by an earlier retain_function_receipt step")
         })?;
-        input.insert(field.clone(), RuntimeValue::String(digest.clone()));
+        let digest = RuntimeValue::String(digest.clone());
+        if let (true, Some(RuntimeValue::Object(fields))) = (nested, input.get_mut("input")) {
+            fields.insert(field.clone(), digest);
+        } else {
+            input.insert(field.clone(), digest);
+        }
     }
     for (field, reference) in &step.upload_inputs {
         let value = reference

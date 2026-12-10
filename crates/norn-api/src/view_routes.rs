@@ -9,14 +9,23 @@
 //! fewer columns. Execution is the governed Arrow snapshot bus
 //! ([`norn_olap_datafusion::v2_view`]); a host built without it refuses
 //! `view.unavailable`.
+//!
+//! An answer also carries the store version it was read at and, for each
+//! selected column, only declared metadata: the markings of the row and of
+//! every property the column reads, and the purposes its program
+//! declassifies under. A withheld view is refused whole, so this metadata
+//! never accompanies withheld values.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use http::StatusCode;
 use norn_cell::MAIN_WORLD;
 use norn_cell::engine::SqlEngine;
 use serde::Serialize;
 use serde_json::Value;
+
+use norn_ir::v2::core::{Block, CoreProgram, Op};
+use norn_ir::v2::view::{ViewIrV2, ViewValue};
 
 use crate::host::DevHost;
 use crate::object_routes::{
@@ -41,6 +50,14 @@ pub struct NornViewRows {
     /// The limit applied: the caller's, or the view's default.
     pub limit: u32,
     pub rows: Vec<serde_json::Map<String, Value>>,
+    /// The store version every row was read at.
+    pub snapshot_version: u64,
+    /// The declared markings of each selected column that carries any.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub field_markings: BTreeMap<String, Vec<String>>,
+    /// The purposes each selected column's program declassifies under.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub reveal_purposes: BTreeMap<String, Vec<String>>,
 }
 
 type DynamicMarkings = Option<BTreeMap<String, Vec<String>>>;
@@ -48,6 +65,7 @@ type DynamicMarkings = Option<BTreeMap<String, Vec<String>>>;
 struct ViewScan {
     rows: Vec<(norn_ir::RuntimeObject, DynamicMarkings)>,
     exhausted: bool,
+    version: u64,
 }
 
 /// Execute view `view_id` for `actor` with at most `limit` rows.
@@ -122,10 +140,14 @@ pub fn query_view<E: SqlEngine>(
     }
     let effective = limit.unwrap_or(view.default_limit);
     let rows = execute(&view, &object, (&markings, &clearance), &scan.rows, limit)?;
+    let (field_markings, reveal_purposes) = column_metadata(&view, &object);
     Ok(NornViewRows {
         view_id: view.view_id,
         limit: effective,
         rows,
+        snapshot_version: scan.version,
+        field_markings,
+        reveal_purposes,
     })
 }
 
@@ -178,6 +200,7 @@ fn scan_view_rows<E: SqlEngine>(
                 return Ok(ViewScan {
                     rows,
                     exhausted: false,
+                    version: start.map_or(0, |(version, _)| version),
                 });
             }
         }
@@ -185,6 +208,7 @@ fn scan_view_rows<E: SqlEngine>(
             return Ok(ViewScan {
                 rows,
                 exhausted: true,
+                version: start.map_or(0, |(version, _)| version),
             });
         }
     }
@@ -209,15 +233,15 @@ fn declared_object_types(envelopes: &[Value]) -> Vec<String> {
 /// The view `view_id` and the v2 object declaration of the type `view.from`
 /// names (resolved by matching `object.name == view.from`, never trusting a
 /// mismatched enclosing envelope).
-fn declared(envelopes: &[Value], view_id: &str) -> Option<(norn_ir::v2::view::ViewIrV2, Value)> {
-    let view: norn_ir::v2::view::ViewIrV2 = envelopes.iter().find_map(|envelope| {
+fn declared(envelopes: &[Value], view_id: &str) -> Option<(ViewIrV2, Value)> {
+    let view: ViewIrV2 = envelopes.iter().find_map(|envelope| {
         let ext = envelope.get("payload")?.get("extensions")?.get(EXT)?;
         let raw = ext
             .get("views")?
             .as_array()?
             .iter()
             .find(|view| view.get("viewId").and_then(Value::as_str) == Some(view_id))?;
-        let view: norn_ir::v2::view::ViewIrV2 = serde_json::from_value(raw.clone()).ok()?;
+        let view: ViewIrV2 = serde_json::from_value(raw.clone()).ok()?;
         if let Some(owner) = ext
             .get("object")
             .and_then(|obj| obj.get("name"))
@@ -248,51 +272,115 @@ fn not_found(view_id: &str) -> Refusal {
     )
 }
 
-#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-fn referenced_properties(view: &norn_ir::v2::view::ViewIrV2) -> std::collections::BTreeSet<String> {
-    use std::collections::BTreeSet;
-    fn collect_block(block: &norn_ir::v2::core::Block, out: &mut BTreeSet<String>) {
-        for binding in &block.lets {
-            match &binding.op {
-                norn_ir::v2::core::Op::Read { path } | norn_ir::v2::core::Op::Exists { path } => {
-                    out.insert(path.property.as_str().to_owned());
-                }
-                norn_ir::v2::core::Op::If {
-                    then, otherwise, ..
-                } => {
-                    collect_block(then, out);
-                    collect_block(otherwise, out);
-                }
-                norn_ir::v2::core::Op::Fold { step, .. } => collect_block(step, out),
-                norn_ir::v2::core::Op::Const { .. }
-                | norn_ir::v2::core::Op::Param { .. }
-                | norn_ir::v2::core::Op::Un { .. }
-                | norn_ir::v2::core::Op::Bin { .. }
-                | norn_ir::v2::core::Op::Div { .. }
-                | norn_ir::v2::core::Op::DateAddMonths { .. }
-                | norn_ir::v2::core::Op::Match { .. }
-                | norn_ir::v2::core::Op::Unwrap { .. }
-                | norn_ir::v2::core::Op::Field { .. }
-                | norn_ir::v2::core::Op::Declassify { .. }
-                | norn_ir::v2::core::Op::ReadSetting { .. } => {}
+type ColumnLabels = BTreeMap<String, Vec<String>>;
+
+/// Each selected column's declared markings (the row's and those of every
+/// property it reads) and the purposes its program declassifies under;
+/// columns with none are left out.
+fn column_metadata(view: &ViewIrV2, object: &Value) -> (ColumnLabels, ColumnLabels) {
+    let declared = |markings: Option<&Value>| {
+        markings
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let properties = object.get("properties");
+    let mut markings = BTreeMap::new();
+    let mut purposes = BTreeMap::new();
+    for column in &view.select {
+        let (mut reads, mut reveals) = (BTreeSet::new(), BTreeSet::new());
+        match &column.value {
+            ViewValue::Field { path }
+            | ViewValue::Aggregate {
+                path: Some(path), ..
+            } => {
+                reads.insert(path.property.as_str().to_owned());
             }
+            ViewValue::Computed { rule } => {
+                if let Some(program) = &rule.program {
+                    scan_program(program, &mut reads, &mut reveals);
+                }
+            }
+            ViewValue::Aggregate { path: None, .. } => {}
+        }
+        let mut labels: BTreeSet<String> = declared(object.get("markings")).into_iter().collect();
+        for name in &reads {
+            let property = properties.and_then(|all| all.get(name));
+            labels.extend(declared(property.and_then(|one| one.get("markings"))));
+        }
+        if !labels.is_empty() {
+            markings.insert(column.name.clone(), labels.into_iter().collect());
+        }
+        if !reveals.is_empty() {
+            purposes.insert(column.name.clone(), reveals.into_iter().collect());
         }
     }
-    let mut out = BTreeSet::new();
+    (markings, purposes)
+}
+
+/// The properties `program` reads into `reads` and the purposes of the
+/// `marking/purpose` rules it declassifies under into `reveals`.
+fn scan_program(
+    program: &CoreProgram,
+    reads: &mut BTreeSet<String>,
+    reveals: &mut BTreeSet<String>,
+) {
+    scan_block(&program.body, reads, reveals);
+    for arm in program.tables.iter().flat_map(|table| table.arms.iter()) {
+        scan_block(&arm.body, reads, reveals);
+        if let Some(guard) = &arm.guard {
+            scan_block(guard, reads, reveals);
+        }
+    }
+}
+
+fn scan_block(block: &Block, reads: &mut BTreeSet<String>, reveals: &mut BTreeSet<String>) {
+    for binding in &block.lets {
+        match &binding.op {
+            Op::Read { path } | Op::Exists { path } => {
+                reads.insert(path.property.as_str().to_owned());
+            }
+            Op::If {
+                then, otherwise, ..
+            } => {
+                scan_block(then, reads, reveals);
+                scan_block(otherwise, reads, reveals);
+            }
+            Op::Fold { step, .. } => scan_block(step, reads, reveals),
+            Op::Declassify { rule, .. } => {
+                let purpose = rule
+                    .rsplit_once('/')
+                    .map_or(rule.as_str(), |(_, purpose)| purpose);
+                if !purpose.is_empty() {
+                    reveals.insert(purpose.to_owned());
+                }
+            }
+            Op::Const { .. }
+            | Op::Param { .. }
+            | Op::Un { .. }
+            | Op::Bin { .. }
+            | Op::Div { .. }
+            | Op::DateAddMonths { .. }
+            | Op::Match { .. }
+            | Op::Unwrap { .. }
+            | Op::Field { .. }
+            | Op::ReadSetting { .. } => {}
+        }
+    }
+}
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+fn referenced_properties(view: &ViewIrV2) -> BTreeSet<String> {
+    let (mut out, mut reveals) = (BTreeSet::new(), BTreeSet::new());
     for (_, path) in view.paths() {
         out.insert(path.property.as_str().to_owned());
     }
     for (_, rule) in view.rules() {
         if let Some(program) = &rule.program {
-            collect_block(&program.body, &mut out);
-            for table in program.tables.iter() {
-                for arm in table.arms.iter() {
-                    collect_block(&arm.body, &mut out);
-                    if let Some(guard) = &arm.guard {
-                        collect_block(guard, &mut out);
-                    }
-                }
-            }
+            scan_program(program, &mut out, &mut reveals);
         }
     }
     out
@@ -300,7 +388,7 @@ fn referenced_properties(view: &norn_ir::v2::view::ViewIrV2) -> std::collections
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn execute(
-    view: &norn_ir::v2::view::ViewIrV2,
+    view: &ViewIrV2,
     object: &Value,
     (markings, clearance): (&[norn_ir::MarkingIr], &[&norn_ir::MarkingId]),
     scanned: &[(norn_ir::RuntimeObject, DynamicMarkings)],
@@ -310,7 +398,6 @@ fn execute(
     use norn_ir::v2::label::LabelSet;
     use norn_olap_datafusion::snapshot_bus::{ArrowSnapshotBus, label_join};
     use norn_olap_datafusion::v2_view::{ViewError, view_table_labelled};
-    use std::collections::BTreeSet;
 
     let catalog = LabelCatalog::new(markings);
     let unrevealable = LabelSet {
@@ -424,7 +511,7 @@ fn view_refusal(view_id: &str, error: norn_olap_datafusion::v2_view::ViewError) 
 
 #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
 fn execute(
-    _view: &norn_ir::v2::view::ViewIrV2,
+    _view: &ViewIrV2,
     _object: &Value,
     _clearance: (&[norn_ir::MarkingIr], &[&norn_ir::MarkingId]),
     _scanned: &[(norn_ir::RuntimeObject, DynamicMarkings)],

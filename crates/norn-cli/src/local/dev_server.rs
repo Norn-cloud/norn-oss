@@ -298,6 +298,9 @@ pub(super) fn dispatch_http_request(
         }
         return route_apply(cell, req);
     }
+    if req.path == "/v1/actions" {
+        return route_action_catalog(cell, req);
+    }
     if let Some(action_seg) = req.path.strip_prefix("/v1/actions/") {
         if req.method != "POST" {
             return method_not_allowed("POST");
@@ -330,6 +333,7 @@ fn dev_routes_catalog(org: &str, env: &str) -> Value {
         { "method": "GET", "path": format!("/v1/objects/{{type}}/{{id}}?orgId={org}&environmentId={env}"), "description": "Fetch one object by id" },
         { "method": "POST", "path": format!("/v1/objects/{{type}}/{{id}}/reveal?orgId={org}&environmentId={env}"), "description": "Reveal one marked property with an audited ledger receipt" },
         { "method": "GET", "path": format!("/v1/views/{{viewId}}?orgId={org}&environmentId={env}&limit={{limit}}"), "description": "Execute a Norn.view under the caller's clearance" },
+        { "method": "GET", "path": format!("/v1/actions?orgId={org}&environmentId={env}&objectKind={{type}}&objectId={{id}}"), "description": "List the actions the caller may call, with their form and confirmation metadata" },
         { "method": "POST", "path": format!("/v1/actions/{{actionId}}:call?orgId={org}&environmentId={env}"), "description": "Invoke a governed action" },
         { "method": "POST", "path": format!("{PLAN_PATH}?orgId={org}&environmentId={env}"), "description": "Plan a definitions update" },
         { "method": "POST", "path": format!("{APPLY_PATH}?orgId={org}&environmentId={env}"), "description": "Apply a definitions update" },
@@ -653,6 +657,27 @@ fn route_view(cell: &LocalCell, req: &HttpRequest, raw_view: &str) -> HttpRespon
     let limit = query_map.get("limit").map(String::as_str);
     match cell.query_view(&scope, actor.as_ref(), &view_id, limit) {
         Ok(rows) => encoded_json_response(200, serde_json::to_string(&rows)),
+        Err(refusal) => attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell)),
+    }
+}
+
+fn route_action_catalog(cell: &LocalCell, req: &HttpRequest) -> HttpResponse {
+    if req.method != "GET" {
+        return method_not_allowed("GET");
+    }
+    let (scope, query_map) = match extract_scope_and_query(cell, req) {
+        Ok(pair) => pair,
+        Err(err_response) => return err_response,
+    };
+    let query = norn_api::action_catalog::ActionCatalogQuery {
+        org_id: scope.org_id,
+        environment_id: scope.environment_id,
+        object_kind: query_map.get("objectKind").cloned(),
+        object_id: query_map.get("objectId").cloned(),
+    };
+    let actor = extract_actor(&req.headers);
+    match cell.list_actions(&query, actor.as_ref()) {
+        Ok(catalog) => encoded_json_response(200, serde_json::to_string(&catalog)),
         Err(refusal) => attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell)),
     }
 }
