@@ -23,6 +23,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_checker::EffectiveProperty;
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_core::Value;
 use norn_ir::quantity_ledger::QuantityRequest;
@@ -54,6 +55,7 @@ const MAX_ROWS: usize = 100;
 const MAX_KEY_BYTES: u64 = 65_536;
 
 type Sinks = BTreeMap<(ObjectTypeName, PropertyId), LabelSet>;
+type Outcome<X> = Result<CommitReceipt, CommitError<X>>;
 type Quantity<'q> = Option<(&'q QuantityRequest, &'q str, QuantityFenceMode)>;
 
 #[derive(Deserialize)]
@@ -284,14 +286,20 @@ impl Owned {
         &self,
         (policy, call, gate): (&V2Policy, &ActionCall<'_>, &Gate<'_>),
         pending: &mut BTreeMap<FactKey, JsonObject>,
-        (writes, events, links): (&mut Vec<FactWrite>, &mut Vec<FactEvent>, &mut Vec<LinkWrite>),
+        (writes, events, links): (
+            &mut Vec<FactWrite>,
+            &mut Vec<FactEvent>,
+            &mut Vec<LinkWrite>,
+        ),
     ) -> Result<(), Refused<X>> {
         let targeted: BTreeSet<(FactKey, String)> = links
             .iter()
             .map(|link| (link.key.source.clone(), link.key.link.clone()))
             .collect();
         if !targeted.is_disjoint(&self.sources) {
-            return Err(unwired("an action link write targets an owned row collection"));
+            return Err(unwired(
+                "an action link write targets an owned row collection",
+            ));
         }
         for (row, (after, link)) in self.rows.iter().zip(&self.posts) {
             let mut after = after.clone();
@@ -333,7 +341,7 @@ impl Owned {
         commit: CellCommit<H::Event, H::Command, H::Input>,
         admitted: &V2Admitted,
         (lineage, quantity): (Option<ActionReferenceReads>, Quantity<'_>),
-    ) -> Result<Result<CommitReceipt, CommitError<H::Error>>, Refused<H::Error>> {
+    ) -> Result<Outcome<H::Error>, Refused<H::Error>> {
         if self.rows.is_empty() && self.removed.is_empty() {
             return Ok(host.commit_v2(commit, admitted, None, lineage, quantity));
         }
@@ -390,7 +398,9 @@ fn row_type<'s, X>(
     decl: &Decl,
 ) -> Result<&'s CoreType, Refused<X>> {
     match schema.get(&decl.input) {
-        Some(CoreType::List { elem, .. }) if matches!(**elem, CoreType::Record { .. }) => Ok(&**elem),
+        Some(CoreType::List { elem, .. }) if matches!(**elem, CoreType::Record { .. }) => {
+            Ok(&**elem)
+        }
         Some(_) | None => Err(unwired(&format!(
             "input {} is not a list of {} rows",
             decl.input,
@@ -440,8 +450,8 @@ fn upsert<H: CellHost + ?Sized>(
     let mut after = child.state.values.clone().unwrap_or_default();
     after.extend(values);
     after.insert(rows.row_id_property.0.clone(), RuntimeValue::String(id));
-    let order = RuntimeValue::from_json_text(position.to_string())
-        .map_err(|_e| invalid(&decl.input))?;
+    let order =
+        RuntimeValue::from_json_text(position.to_string()).map_err(|_e| invalid(&decl.input))?;
     after.insert(rows.ordering_key.0.clone(), order);
     Ok((child, after, link))
 }
@@ -476,13 +486,10 @@ fn load<H: CellHost + ?Sized>(
 }
 
 /// Refuse `object_type` when it has protected properties or no effective view.
-fn protected<X>(
-    catalog: &TypeCatalog<'_>,
-    object_type: &ObjectTypeName,
-) -> Result<(), Refused<X>> {
+fn protected<X>(catalog: &TypeCatalog<'_>, object_type: &ObjectTypeName) -> Result<(), Refused<X>> {
     let guarded = catalog
         .effective_type(object_type)
-        .is_none_or(|view| view.properties.iter().any(|property| property.protected()));
+        .is_none_or(|view| view.properties.iter().any(EffectiveProperty::protected));
     if guarded {
         return Err(unwired(&format!(
             "an owned-row commit cannot write {}, which has protected properties",
