@@ -10,7 +10,7 @@
 
 use super::hosted::{
     ANALYTICS_SCOPE as SCOPE, AnalyticsCell as Cell, NOW, analytics_question,
-    dashboard as host_dash, request,
+    dashboard as host_dash, document, request,
 };
 use norn_api::binding_definitions::{derived_version, manifest_digest};
 use norn_api::definition_routes::{
@@ -163,13 +163,9 @@ fn dashboard_admit_views_origins_and_code_lowering() {
     assert_eq!(before["version"], c.0.get("/v1/definitions", "", ADM).1["version"]);
 
     let mut bad = dash("  ");
-    bad["extra"] = json!(1);
-    bad["tiles"][0]["title"] = json!("two\nlines");
-    bad["tiles"][0]["view"] = j(r#"{"kind":"table","chart":"bar"}"#);
-    bad["tiles"][0]["layout"] = j(r#"{"x":-1,"y":0,"w":0,"h":4}"#);
+    (bad["extra"], bad["tiles"][0]["title"], bad["tiles"][0]["view"], bad["tiles"][0]["layout"]) = (json!(1), json!("two\nlines"), j(r#"{"kind":"table","chart":"bar"}"#), j(r#"{"x":-1,"y":0,"w":0,"h":4}"#));
     let mut t2 = dash("x")["tiles"][0].clone();
-    t2["id"] = json!("t2");
-    t2["question"]["groupBy"] = j(r#"[{"path":{"property":"no_such_property"},"grain":"week"}]"#);
+    (t2["id"], t2["question"]["groupBy"]) = (json!("t2"), j(r#"[{"path":{"property":"no_such_property"},"grain":"week"}]"#));
     let mut t3 = t2.clone();
     (t3["id"], t3["question"]) = (json!("t3"), j(r#"{"name":7}"#));
     bad["tiles"].as_array_mut().unwrap().extend([t2, t3]);
@@ -235,6 +231,25 @@ fn dashboard_admit_views_origins_and_code_lowering() {
     let comp: Value = j(include_str!("../../../tools/norn-ts/fixtures/dashboards/refinery.dashboard.json"));
     let adm = c2.adm("dashboard", "code.dashboard.refinery", &comp[0]);
     assert!(adm["admitted"] == true && adm["restatement"].as_str().unwrap().starts_with("Refinery weekly\nWritten as code.\n1. Recovered in total: "));
+    let four = j(r#"[{"id":"price","label":"Price change","kind":"slider","target":{"mode":"whatIf","param":"price_delta"},"min":-10,"max":10,"step":0.5,"defaultValue":0,"unit":"%","scale":2},{"id":"metal","label":"Metal","kind":"select","target":{"mode":"filter","param":"metal"},"options":["gold","silver"],"defaultValue":"gold"},{"id":"live","label":"Live lots only","kind":"toggle","target":{"mode":"filter","param":"live"},"defaultValue":true},{"id":"span","label":"Span","kind":"dateRange","target":{"mode":"filter","param":"occurred_at"},"defaultFrom":"2026-07-06","defaultTo":"2026-10-25"}]"#); let ctl = |i: usize, patch: &str| { let mut cs = four.clone(); for (k, v) in j(patch).as_object().unwrap() { cs[i][k] = v.clone(); } cs };
+    let send = |cs: Value| { let mut p = dash("Controls"); p["controls"] = cs; let body = json!({"kind": "dashboard", "id": "studio.dashboard.controls", "payload": p}).to_string(); c2.raw("POST", ADMIT, SCOPE, ADM, &body.split("\"@").enumerate().map(|(i, part)| if i == 0 { part.to_owned() } else { part.replacen('"', "", 1) }).collect::<String>()) };
+    let with = |cs: Value| { let (st, d) = document(&send(cs)); assert_eq!(st, 200, "{d}"); d };
+    assert!(with(four.clone())["restatement"].as_str().unwrap().contains("\nControl 1. \"Price change\" (\"price\"): slider from -10 to 10 in steps of 0.5, unit \"%\", scale 2, default 0; sets the what-if parameter \"price_delta\"\nControl 2. "));
+    assert_eq!(with(json!([]))["restatement"], c2.adm("dashboard", "studio.dashboard.controls", &dash("Controls"))["restatement"]);
+    for (cs, ptr) in [
+        (ctl(0, "{}"), None), (json!({}), Some("/controls")), (json!(vec![four[0].clone(); 17]), Some("/controls")), (ctl(1, r#"{"label":" "}"#), Some("/controls/1/label")), (ctl(1, r#"{"id":"price"}"#), Some("/controls/1/id")), (ctl(0, r#"{"id":"a b"}"#), Some("/controls/0/id")),
+        (ctl(0, r#"{"kind":"knob"}"#), Some("/controls/0/kind")), (ctl(2, r#"{"colour":"red"}"#), Some("/controls/2/colour")), (ctl(0, r#"{"target":{"mode":"sort","param":"x"}}"#), Some("/controls/0/target/mode")), (ctl(0, r#"{"min":10}"#), Some("/controls/0/max")), (ctl(0, r#"{"max":"10"}"#), Some("/controls/0/max")), (ctl(0, r#"{"step":0}"#), Some("/controls/0/step")),
+        (ctl(0, r#"{"step":25}"#), Some("/controls/0/step")), (ctl(0, r#"{"defaultValue":11}"#), Some("/controls/0/defaultValue")), (ctl(0, r#"{"scale":19}"#), Some("/controls/0/scale")), (ctl(1, r#"{"defaultValue":"copper"}"#), Some("/controls/1/defaultValue")), (ctl(1, r#"{"options":["gold","gold"]}"#), Some("/controls/1/options/1")), (ctl(2, r#"{"defaultValue":"yes"}"#), Some("/controls/2/defaultValue")),
+        (ctl(3, r#"{"defaultFrom":"2026-10-26"}"#), Some("/controls/3/defaultTo")), (ctl(3, r#"{"defaultTo":"2026-02-29"}"#), Some("/controls/3/defaultTo")), (ctl(3, r#"{"defaultFrom":"+026-07-06"}"#), Some("/controls/3/defaultFrom")), (ctl(3, r#"{"defaultFrom":"2024-02-29"}"#), None), (ctl(3, r#"{"defaultTo":"2100-02-29"}"#), Some("/controls/3/defaultTo")), (ctl(0, r#"{"scale":2.0}"#), None),
+        (ctl(0, r#"{"scale":0}"#), None), (ctl(0, r#"{"scale":18}"#), None), (ctl(0, r#"{"scale":1e1}"#), None), (ctl(0, r#"{"scale":-0.0}"#), None), (ctl(0, r#"{"scale":2.5}"#), Some("/controls/0/scale")), (ctl(0, r#"{"scale":-1}"#), Some("/controls/0/scale")),
+        (ctl(0, r#"{"scale":true}"#), Some("/controls/0/scale")), (ctl(0, r#"{"scale":null}"#), Some("/controls/0/scale")), (ctl(0, r#"{"scale":"2"}"#), Some("/controls/0/scale")), (ctl(0, r#"{"unit":null}"#), Some("/controls/0/unit")), (ctl(0, r#"{"unit":""}"#), Some("/controls/0/unit")), (ctl(0, &format!(r#"{{"unit":"{}"}}"#, "u".repeat(33))), Some("/controls/0/unit")),
+        (ctl(0, r#"{"unit":"%\u0007"}"#), Some("/controls/0/unit")), (ctl(1, r#"{"options":[]}"#), Some("/controls/1/options")), (ctl(1, &json!({"options": (0..65).map(|i| format!("o{i}")).collect::<Vec<_>>()}).to_string()), Some("/controls/1/options")), (ctl(1, r#"{"target":{"mode":"filter"}}"#), Some("/controls/1/target/param")), (ctl(1, r#"{"target":{"mode":"filter","param":" "}}"#), Some("/controls/1/target/param")), (ctl(1, r#"{"target":{"mode":"filter","param":"m","on":"x"}}"#), Some("/controls/1/target/on")),
+        (ctl(0, r#"{"min":"@1e-28","max":10,"step":1000000,"defaultValue":1}"#), Some("/controls/0/step")), (ctl(0, r#"{"min":"@1e-18","max":1e11,"step":1e12,"defaultValue":1}"#), Some("/controls/0/step")), (ctl(0, r#"{"min":"@0.123456789012345679","max":1,"step":1,"defaultValue":"@0.123456789012345678","scale":18}"#), Some("/controls/0/defaultValue")),
+    ] { let d = with(cs); assert!(d["admitted"] == ptr.is_none() && ptr.is_none_or(|pt| { has_p(&d, "definition.invalid_payload", pt); true }), "{d}"); }
+    let (words, huge) = (|patch: &str| with(ctl(0, patch))["restatement"].as_str().unwrap().to_owned(), send(ctl(0, r#"{"max":"@79228162514264337593543950336"}"#)).status);
+    let (lo, hi) = (words(r#"{"min":0,"max":1,"step":1,"defaultValue":"@0.123456789012345678","scale":18}"#), words(r#"{"min":0,"max":1,"step":1,"defaultValue":"@0.123456789012345679","scale":18}"#));
+    assert!(lo.contains("scale 18, default 0.123456789012345678;") && hi.contains("default 0.123456789012345679;") && sha(&lo) != sha(&hi), "{lo}");
+    assert!(words(r#"{"scale":2.0}"#).contains("unit \"%\", scale 2, default 0;") && words(r#"{"min":0,"max":"@79228162514264337593543950335","step":"@18446744073709551616"}"#).contains("to 79228162514264337593543950335 in steps of 18446744073709551616,") && huge == 400);
 }
 
 #[test]
@@ -252,10 +267,7 @@ fn writes_ids_kinds_methods_cursors_and_cas_history() {
         ("POST", "/v1/definitions/studio.dashboard.a:retire", SCOPE, VWR, &b),
         ("POST", INST, SCOPE, VWR, "{"),
         ("GET", LIST, &format!("{SCOPE}&kind=dashboard"), None, ""),
-    ]
-    .into_iter()
-    .map(|(m, p, q, a, body)| c.raw(m, p, q, a, body))
-    .collect();
+    ].into_iter().map(|(m, p, q, a, body)| c.raw(m, p, q, a, body)).collect();
     assert!(denied.iter().all(|r| r.status == 403 && r.body == denied[0].body));
     assert_eq!(c.list("&kind=dashboard"), j(r#"{"items":[],"cursor":null}"#));
 
@@ -266,9 +278,7 @@ fn writes_ids_kinds_methods_cursors_and_cas_history() {
     for k in ["widget", "agent"] {
         chk_code(c.0.post(ADMIT, ADM, &json!({"kind": k, "id": "studio.x", "payload": {}})), 422, "definition.kind_unknown");
     }
-    assert_eq!(c.raw("GET", INST, SCOPE, ADM, "").status, 405);
-    assert_eq!(c.raw("POST", LIST, SCOPE, ADM, "{}").status, 405);
-    assert_eq!(c.raw("POST", INST, SCOPE, ADM, "{").status, 400);
+    for (m, p, bd, st) in [("GET", INST, "", 405), ("POST", LIST, "{}", 405), ("POST", INST, "{", 400)] { assert_eq!(c.raw(m, p, SCOPE, ADM, bd).status, st, "{m} {p}"); }
 
     for id in ["studio.dashboard.c", "studio.dashboard.a", BID] {
         assert_eq!(c.ins("dashboard", id, &dash(id), None).0, 200);
@@ -337,8 +347,7 @@ fn writes_ids_kinds_methods_cursors_and_cas_history() {
             }
         }
         assert!(h.windows(2).all(|w| w[0].2["commitSeq"].as_u64() < w[1].2["commitSeq"].as_u64()));
-        chk_code(c.get("studio.dashboard.none", "", VWR), 404, "definition.not_found");
-        chk_code(c.get(BID, "&version=99", VWR), 404, "definition.not_found");
+        for (id, q) in [("studio.dashboard.none", ""), (BID, "&version=99")] { chk_code(c.get(id, q, VWR), 404, "definition.not_found"); }
         assert_eq!(c.0.get("/v1/definitions", "", VWR).0, 200);
     });
 }
@@ -363,10 +372,7 @@ fn views_questions_and_signoff_restatements_follow_the_contract() {
     let (st, rq) = c.ins("question", "studio.question.yield", &bq, None);
     assert_eq!((st, rq["code"].as_str()), (422, Some("definition.refused")));
     let tile = json!({"title": "Q", "tiles": [{"id": "t", "title": "T", "question": bq, "view": {"kind": "table"}, "layout": {"x": 0, "y": 0, "w": 1, "h": 1}}]});
-    let nested: Vec<_> = ptrs(&c.adm("dashboard", "studio.dashboard.q", &tile))
-        .into_iter()
-        .map(|(cd, p)| (cd, p.trim_start_matches("/tiles/0/question").into()))
-        .collect();
+    let nested: Vec<_> = ptrs(&c.adm("dashboard", "studio.dashboard.q", &tile)).into_iter().map(|(cd, p)| (cd, p.trim_start_matches("/tiles/0/question").into())).collect();
     assert_eq!(ptrs(&rq), nested);
     let (st, und) = c.ins("question", "studio.question.yield", &j(r#"{"name":7}"#), None);
     assert_eq!((st, ptrs(&und)), (422, vec![("definition.question_invalid".into(), String::new())]));
@@ -449,10 +455,7 @@ fn bindings_jcs_nfc_legacy_fallback_and_agents() {
     assert_eq!(c.ins("binding", "studio.binding.issues", &good, None).0, 200);
     assert_eq!(c.list("&kind=binding")["items"][0]["title"], "Open issues");
     let (mut tamp, mut ver, mut unk, mut blank) = (good.clone(), good.clone(), good.clone(), good.clone());
-    tamp["inputSchema"]["properties"]["repo"]["type"] = json!("number");
-    ver["connector"]["version"] = json!("sha256-000000000000");
-    unk["extra"] = json!(true);
-    blank["connector"]["app"] = json!(" ");
+    (tamp["inputSchema"]["properties"]["repo"]["type"], ver["connector"]["version"], unk["extra"], blank["connector"]["app"]) = (json!("number"), json!("sha256-000000000000"), json!(true), json!(" "));
     for (p, cd, pt) in [
         (tamp, "definition.binding_digest_mismatch", "/manifestDigest"),
         (ver, "definition.binding_version_mismatch", "/connector/version"),

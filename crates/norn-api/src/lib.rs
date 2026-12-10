@@ -149,6 +149,8 @@ pub mod provision;
 pub mod refusal_disclosure;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+extern crate self as norn_api;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../tests/support/action_cell.rs"]
 mod action_cell;
 #[cfg(test)]

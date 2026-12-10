@@ -1,3 +1,6 @@
+/// Deterministic brownfield ontology auto-matching and zero-config
+/// cross-source Fellegi-Sunter entity resolution.
+pub mod brownfield_match;
 pub mod cedar;
 /// Borrowed columnar views feeding the forecasting, conformal, survival and
 /// lexicographic optimization engines without a JSON round trip.
@@ -22,6 +25,12 @@ pub mod optimization;
 pub mod sqlite_ddl;
 pub mod tool_manifest;
 
+pub use brownfield_match::{
+    AutoResolveReport, CanonicalPropertySpec, CanonicalTypeSpec, ColumnMappingProposal,
+    DerivedField, FieldRole, MatchConfidence, OntologyMatchProposal, SourceColumnProfile,
+    SourceTableProfile, auto_resolve_entities, match_tables_to_ontology, name_similarity,
+    name_tokens,
+};
 pub use cedar::{
     CedarAttribute, CedarLoss, CedarPrincipalAttribute, CedarSchemaProjection, HOST_ATTRIBUTES,
     project_cedar_schema, project_cedar_schema_with_catalog,

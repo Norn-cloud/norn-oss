@@ -1,9 +1,5 @@
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "integration-test crate"
-)]
+#![allow(clippy::expect_used, reason = "integration tests")]
+#![allow(clippy::indexing_slicing, missing_docs, reason = "integration tests")]
 //! Declared lifecycle → Mermaid state diagram and goal optimization compiler tests.
 
 use std::collections::BTreeSet;
@@ -38,22 +34,18 @@ fn duplicate_states_are_deduplicated_and_front_matter_strips_newlines() {
             .contains('\n')
     );
 }
-
 fn wire(value: serde_json::Value) -> JsonValue {
     serde_json::from_value(value).expect("goal JSON")
 }
-
 fn lowered_goals() -> serde_json::Value {
     json!({"goalTiers": {"g.safe": "safety_harm_floor", "g.dept": "operational_target"}, "objectives": [{"id":"o.cost","goalId":"g.dept","scopeOwner":"dept","metricExpr":"budget.spend","direction":"minimize","priorityTier":"operational_target","unitCode":"USD","weight":1}, {"id":"o.care","goalId":"g.safe","scopeOwner":"org","metricExpr":"budget.spend","direction":"maximize","priorityTier":"safety_harm_floor","unitCode":"EUR","weight":1,"targetValue":2,"epsilonTolerance":0}], "constraints": [{"id":"c.lo","goalId":"g.safe","scopeOwner":"org","metricExpr":"staff.ratio","predicateExpr":"staff.ratio >= 10","priorityTier":"safety_harm_floor","nonCompensatory":true,"lowerBound":10,"unitCode":"1","sourceArtifactId":"c.lo"}, {"id":"c.hi","goalId":"g.dept","scopeOwner":"dept","metricExpr":"staff.ratio","predicateExpr":"staff.ratio <= 5","priorityTier":"legal_normative","nonCompensatory":true,"upperBound":5,"unitCode":"1","sourceArtifactId":"c.hi"}], "contributions": [{"id":"k.1","sourceGoalId":"g.dept","targetGoalId":"g.safe","effect":"hurts"}]})
 }
-
 fn compile_records(value: serde_json::Value) -> norn_projections::OptimizationProblemSpec {
     let records: Vec<(String, JsonValue)> = serde_json::from_value(value).expect("record payloads");
     let refs: Vec<_> = records.iter().map(|(k, v)| (k.as_str(), v)).collect();
     let input = GoalProgramInput::from_goal_records(&refs).expect("projects records");
     compile_optimization_problem(&input).expect("compiles records")
 }
-
 #[test]
 fn optimization_compiler_enforces_lexicographic_tiers_and_detects_conflicts() {
     let input = GoalProgramInput::from_lowered_json(&wire(lowered_goals())).expect("lowers");
@@ -105,7 +97,6 @@ fn optimization_compiler_enforces_lexicographic_tiers_and_detects_conflicts() {
         ("treasury", "law.cashflow.band")
     );
 }
-
 #[test]
 fn optimization_bridge_refuses_invalid_inputs_and_compensable_safety() {
     let mut bad = lowered_goals();

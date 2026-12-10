@@ -446,6 +446,7 @@ fn probes(route: Route, ids: &Ids) -> Vec<Probe> {
         ("type", ids.kind),
         ("id", id),
         ("actionId", ACTION),
+        ("viewId", "view-1"),
         ("question", ids.question),
         ("stageId", "stg-1"),
         ("index", "0"),

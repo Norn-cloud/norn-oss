@@ -17,7 +17,9 @@ run_authoring_tests() (
   tests=(test/*.test.ts)
   (( ${#tests[@]} )) || { echo "no authoring tests discovered" >&2; exit 1; }
   # Start the longer files early so workers take the next file as they finish.
-  workers=$(bun -e 'console.log(Math.min(8, require("node:os").availableParallelism()))')
+  # On <=4 vCPU runners, cap parallelism to half the cores so subprocess-heavy
+  # pack compilation and dev-loop tests do not starve each other's hooks.
+  workers=$(bun -e 'const cpus = require("node:os").availableParallelism(); console.log(cpus <= 4 ? Math.max(1, Math.floor(cpus / 2)) : Math.min(8, cpus))')
   printf '%s\n' '{"version":1,"files":{"test/dev-loop.test.ts":90000,"test/fmt.test.ts":60000,"test/registry-packs.test.ts":50000}}' \
     > "$upstream/authoring-timings.json"
   bun test --parallel="$workers" --timings="$upstream/authoring-timings.json" --timeout 60000 \

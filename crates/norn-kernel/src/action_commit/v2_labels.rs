@@ -395,11 +395,7 @@ mod tests {
     use crate::cell_host::{FactKey, FactVersion};
 
     struct Snap(Option<BTreeSet<String>>);
-    impl SnapshotMarkings for Snap {
-        type Error = ();
-        fn row_markings(&self, _: &ReadPath) -> Result<Option<BTreeSet<String>>, ()> { Ok(self.0.clone()) }
-        fn link_markings(&self, _: &ReadPath) -> Result<Option<BTreeSet<String>>, ()> { Ok(self.0.clone()) }
-    }
+    impl SnapshotMarkings for Snap { type Error = (); fn row_markings(&self, _: &ReadPath) -> Result<Option<BTreeSet<String>>, ()> { Ok(self.0.clone()) } fn link_markings(&self, _: &ReadPath) -> Result<Option<BTreeSet<String>>, ()> { Ok(self.0.clone()) } }
     fn secret() -> Snap { Snap(Some(BTreeSet::from(["pii.salary".to_owned()]))) }
     fn fixture() -> (LabelCatalog, LabelSet, BTreeMap<(ObjectTypeName, PropertyId), LabelSet>) {
         let m = json!({"id":"pii.salary","label":"S","severity":"high","category":"pii","mask":{"kind":"null"}});
@@ -431,10 +427,8 @@ mod tests {
         clear(summary, snapshot, &cat, clearance, &sinks).map(drop).map_err(|r| if let LabelRefusal::Uncleared { stage, .. } = r { Some(stage) } else { None })
     }
 
-    /// Over secret-derived writes the public view is constant, and a
-    /// governing law read through a link (a tag law reading its crate's
-    /// secret cap) bounds every write: a caller cleared for the secret still
-    /// cannot write a public sink. A read is labelled by every row it passes.
+    /// Over secret-derived writes the public view is constant; a law read through a link bounds every write,
+    /// so a caller cleared for the secret still cannot write a public sink. A read is labelled by every row it passes.
     #[test]
     fn noninterference_and_multi_shift_precision_over_secret_derives() {
         let (cat, sec, _) = fixture();
@@ -454,15 +448,11 @@ mod tests {
         let (rows, links, host) = (BTreeMap::from([(deep.clone(), key("end")), (visited(&deep, 0), key("src")), (visited(&deep, 1), key("mid"))]), BTreeMap::new(), Stub { v2: true, marked: "mid" });
         let hops = HostSnapshot { host: &host, rows: &rows, links: &links };
         assert_eq!(instantiate(&LabelExpr::RowMarkings { path: deep }, &hops, &cat), Ok(sec.clone()));
-        for (clearance, want) in [(LabelSet::default(), [Err(Some(S::CommitPc)), Err(Some(S::CommitPc))]), (sec, [Err(Some(S::Write)), Ok(())])] {
-            assert_eq!([stage(&governed, &secret(), &clearance), stage(&read, &hops, &clearance)], want);
-        }
+        for (clearance, want) in [(LabelSet::default(), [Err(Some(S::CommitPc)), Err(Some(S::CommitPc))]), (sec, [Err(Some(S::Write)), Ok(())])] { assert_eq!([stage(&governed, &secret(), &clearance), stage(&read, &hops, &clearance)], want); }
     }
 
-    /// A `<marking>/<purpose>` rule lowers no descendant marked more
-    /// severely than its own marking, a blind caller triggers one only when
-    /// granted that exact rule, and a reveal rule naming no role reveals
-    /// nothing.
+    /// A `<marking>/<purpose>` rule lowers no descendant marked more severely than its own marking, a blind caller
+    /// triggers one only when granted that exact rule, and a reveal rule naming no role reveals nothing.
     #[test]
     fn declassify_respects_severity_and_role_less_reveals_grant_nothing() {
         let mark = |id: &str, severity: &str| from_value::<norn_ir::MarkingIr>(json!({"id": id, "label": id, "severity": severity, "category": "pii", "mask": {"kind": "null"}})).expect("marking");
@@ -479,5 +469,16 @@ mod tests {
             let reveals = V2Policy::from_artifacts(&[policy(all_of)]).expect("decoded").reveals;
             assert_eq!(reveals.get("t.p").is_some_and(|granted| granted.contains("pii")), revealed);
         }
+    }
+    /// A subtype inherits its supertype's declared laws (not its compiler-rebound invariants), `noOverlap` (nearest ancestor wins) and timezone; cyclic `extends` terminates.
+    #[test]
+    fn subtypes_inherit_supertype_laws_and_no_overlap_through_cycle_safe_extends() {
+        let mut docs: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../norn-checker/tests/fixtures/v2/stock.json")).expect("fixture");
+        let ext = &mut docs[0]["payload"]["extensions"]["norn.v2/1.0.0"]; (ext["noOverlap"], ext["object"]["timezone"]) = (json!([{"id": "stock.slot", "start": "from", "end": "to"}]), json!("Africa/Cairo"));
+        let subs = [("stock.SubBin", "stock.Bin", Some(json!([{"id": "stock.slot", "start": "s2", "end": "e2"}]))), ("stock.GrandSub", "stock.SubBin", None), ("stock.LoopA", "stock.LoopB", None), ("stock.LoopB", "stock.LoopA", None)].map(|(name, parent, ov)| { let mut doc = docs[0].clone(); let mut payload = json!({"entityVersion": doc["payload"]["entityVersion"], "objectType": {"name": name, "extends": parent, "properties": []}}); if let Some(ov) = ov { payload["extensions"] = json!({"norn.v2/1.0.0": {"noOverlap": ov}}); } (doc["artifactId"], doc["payload"]) = (json!(format!("{name}.entity")), payload); doc });
+        let policy = V2Policy::from_artifacts(&subs.into_iter().chain(docs).map(|doc| from_value::<norn_ir::ArtifactEnvelope>(doc).expect("artifact")).collect::<Vec<_>>()).expect("decoded");
+        for (name, want_laws, want_start, want_tz) in [("stock.Bin", &["stock.on_hand.non_negative", "stock.bin.reserved_within_on_hand"][..], Some("from"), Some("Africa/Cairo")), ("stock.SubBin", &["stock.on_hand.non_negative"][..], Some("s2"), Some("Africa/Cairo")), ("stock.GrandSub", &["stock.on_hand.non_negative"][..], Some("s2"), Some("Africa/Cairo")), ("stock.LoopA", &[][..], None, None)] {
+            let ty = ObjectTypeName(name.into()); let laws: Vec<_> = policy.laws.get(&ty).into_iter().flatten().map(|law| law.rule_id.as_str()).collect();
+            assert_eq!((laws.as_slice(), policy.no_overlap.get(&ty).and_then(|o| o.first()).map(|o| o.start.as_str()), policy.timezones.get(&ty).map(String::as_str)), (want_laws, want_start, want_tz), "{name}"); }
     }
 }

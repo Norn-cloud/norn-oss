@@ -96,7 +96,30 @@ struct Held {
 #[derive(Debug, Default)]
 pub struct CallerSlot(Mutex<Vec<Held>>);
 
+/// Puts the request's own verified caller back into the slot when dropped,
+/// on every path, including unwinding.
+struct Restore<'a> {
+    slot: &'a CallerSlot,
+    /// The slot's caller before, and whether it was itself acting.
+    previous: (Option<Caller>, bool),
+}
+
+impl Drop for Restore<'_> {
+    fn drop(&mut self) {
+        self.slot.replace(self.previous.0.take(), self.previous.1);
+    }
+}
+
 impl CallerSlot {
+    /// Run under an acting principal, restoring the current thread's caller on every exit.
+    pub(crate) fn with_acting<T>(&self, acting: Caller, run: impl FnOnce() -> T) -> T {
+        let _restore = Restore {
+            slot: self,
+            previous: self.replace(Some(acting), true),
+        };
+        run()
+    }
+
     /// Record the request's verified principal, or nobody, for the calling
     /// thread's request.
     pub fn record(&self, caller: Option<Caller>) {

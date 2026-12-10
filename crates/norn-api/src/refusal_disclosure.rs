@@ -28,6 +28,12 @@ impl<A: Authorizer, F> Authorizer for PdpRefusalAuthorizer<A, F>
 where
     F: for<'a> Fn(&RefusalDetailRequest<'a>) -> Option<authz::AccessRequest> + Send + Sync,
 {
+    fn with_timer_principal(
+        &self,
+        deliver: &mut dyn FnMut() -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        self.inner.with_timer_principal(deliver)
+    }
     fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
         self.inner.authorize(request)
     }

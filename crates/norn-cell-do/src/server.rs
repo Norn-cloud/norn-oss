@@ -154,8 +154,7 @@ macro_rules! routes {
 routes! {
     Access => ("GET", "/v1/access"),
     ActionCatalog => ("GET", "/v1/actions"),
-    /// `POST /v1/cell:provision`, dispatched by the tenant before any cell
-    /// route (HOST-PROVISION-1).
+    /// `POST /v1/cell:provision`, dispatched by the tenant before any cell route (HOST-PROVISION-1).
     Provision => ("POST", "/v1/cell:provision"),
     /// `POST /v1/cell/definitions:plan` (HOST-INSTALL-1).
     DefinitionsPlan => ("POST", "/v1/cell/definitions:plan"),
@@ -239,6 +238,7 @@ routes! {
     TransformsCompile => ("POST", "/v1/transforms:compile"),
     TransformRefresh => ("POST", "/v1/transforms/{transform}:refresh"),
     Inbox => ("GET", "/v1/inbox"),
+    View => ("GET", "/v1/views/{viewId}"),
     ScenarioFork => ("POST", "/v1/scenarios:fork"),
     Scenarios => ("GET", "/v1/scenarios"),
     Scenario => ("GET", "/v1/scenarios/{scenarioId}"),
@@ -775,6 +775,8 @@ fn route<E: SqlEngine>(
         intelligence::dispatch(host, actor, target, request)
     } else if let Some(target) = route_of.and_then(lake_transparency::target) {
         lake_transparency::dispatch(host, actor, target, request)
+    } else if route_of == Some(Route::View) {
+        v2::view(host, actor, request)
     } else if route_of == Some(Route::Inbox) {
         inbox(
             cell(host)?,
@@ -842,17 +844,15 @@ fn route<E: SqlEngine>(
     }
 }
 
-/// The cell a read service runs on. A scope with no cell answers the one
-/// opaque read denial, as every read service answers a caller nobody
-/// verified.
+/// The cell a read service runs on. A scope with no cell answers the one opaque
+/// read denial, as every read service answers a caller nobody verified.
 fn cell<E: SqlEngine>(host: Option<&DevHost<E>>) -> Result<&DevHost<E>, Refusal> {
     host.ok_or_else(norn_api::authz::read_denied)
 }
 
-/// `POST /v1/cell:provision` on a cell this dispatch already serves: a
-/// tenant host provisions a vacant scope before any cell route
-/// ([`crate::tenant::Tenant`]); a cell served here exists, so a provisioner
-/// is told so, and anyone else gets the opaque denial.
+/// `POST /v1/cell:provision` on a cell this dispatch already serves: a tenant host provisions
+/// a vacant scope before any cell route ([`crate::tenant::Tenant`]); a cell served here
+/// exists, so a provisioner is told so, and anyone else gets the opaque denial.
 fn provisioned<E: SqlEngine>(
     host: Option<&DevHost<E>>,
     actor: Option<&str>,

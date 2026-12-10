@@ -284,7 +284,7 @@ struct TypeGovernance {
 }
 
 /// Caller identity and scope for PDP caching.
-type CallerKey = (String, ScopeKey);
+type CallerKey = (String, &'static str, ScopeKey);
 
 /// One stage, slice-mode flag, and layer within a caller's PDP cache entry.
 type StageKey = (bool, bool, LayerId);
@@ -731,10 +731,16 @@ impl DeclaredReads {
             ReadStage::Collection => (false, &compiled.collection, None),
             ReadStage::Row(values) => (true, &compiled.rows, Some(values)),
         };
+        let actor_kind = match caller.actor_kind {
+            "user" => ActorKind::User,
+            "service" => ActorKind::Service,
+            _ => return false,
+        };
         let Some(pdp) = self.pdp(
             (allow_slice, rows, layer),
             policy,
             &caller.subject_id,
+            (caller.actor_kind, actor_kind),
             scope,
         ) else {
             return false;
@@ -743,7 +749,7 @@ impl DeclaredReads {
         let request = AccessRequest::new(
             &VerifiedPrincipal::new(
                 caller.subject_id.clone(),
-                ActorKind::User,
+                actor_kind,
                 None,
                 caller.roles.clone(),
                 principal,
@@ -771,9 +777,10 @@ impl DeclaredReads {
         stage_key: StageKey,
         policy: &Stage,
         subject: &str,
+        (actor_kind_tag, actor_kind): (&'static str, ActorKind),
         scope: &ScopeKey,
     ) -> Option<Arc<Pdp>> {
-        let caller_key: CallerKey = (subject.to_owned(), scope.clone());
+        let caller_key: CallerKey = (subject.to_owned(), actor_kind_tag, scope.clone());
         let mut kept = self
             .pdps
             .lock()
@@ -789,7 +796,7 @@ impl DeclaredReads {
                 policy.base.policy_set().clone(),
                 &[CapabilityGrant {
                     subject_id: subject.to_owned(),
-                    actor_kind: ActorKind::User,
+                    actor_kind,
                     agent_session_id: None,
                     scope: Some(scope.clone()),
                     capabilities: [

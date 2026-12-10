@@ -1,11 +1,7 @@
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::panic,
-    missing_docs,
-    reason = "integration-test crate"
-)]
+#![allow(clippy::arithmetic_side_effects, reason = "integration tests")]
+#![allow(clippy::expect_used, reason = "integration tests")]
+#![allow(clippy::indexing_slicing, clippy::panic, reason = "integration tests")]
+#![allow(missing_docs, reason = "integration tests")]
 //! `EntityIR` v2 → SQLite DDL: golden over the fixture corpus, determinism, and fail-closed cases.
 
 use std::path::{Path, PathBuf};
@@ -61,12 +57,17 @@ fn logical_ddl(
         property_types: props,
     })
 }
-
 #[test]
 fn property_columns_are_prefixed_and_the_logical_rendering_keeps_raw_ids() {
-    let (objs, props) = (object_types(), property_types());
+    let (mut objs, mut props) = (object_types(), property_types());
     let physical = ddl(&objs, &props).expect("physical projects");
     let logical = logical_ddl(&objs, &props).expect("logical projects");
+    objs.reverse();
+    props.reverse();
+    assert_eq!(
+        physical,
+        ddl(&objs, &props).expect("input order is irrelevant")
+    );
     assert_eq!(logical.to_sql(), physical.to_sql().replace("\"p:", "\""));
     for table in &physical.object_tables {
         for col in &table.columns {
@@ -75,19 +76,10 @@ fn property_columns_are_prefixed_and_the_logical_rendering_keeps_raw_ids() {
             }
         }
     }
-    let reserved = [
-        "_world",
-        "_id",
-        "_type",
-        "_version",
-        "_scope",
-        "_overflow",
-        "_source",
-        "_target",
-        "rowid",
-        "oid",
-        "_rowid_",
-    ];
+    let reserved: Vec<&str> =
+        "_world _id _type _version _scope _overflow _source _target rowid oid _rowid_"
+            .split_whitespace()
+            .collect();
     let properties: Vec<_> = reserved
         .iter()
         .map(|id| json!({"id": id, "type": {"kind": "text"}}))
@@ -111,16 +103,6 @@ fn property_columns_are_prefixed_and_the_logical_rendering_keeps_raw_ids() {
         "{idx}"
     );
 }
-
-#[test]
-fn the_projection_is_independent_of_input_order() {
-    let (mut objs, mut props) = (object_types(), property_types());
-    let forward = ddl(&objs, &props).expect("projects");
-    objs.reverse();
-    props.reverse();
-    assert_eq!(forward, ddl(&objs, &props).expect("projects"));
-}
-
 #[test]
 fn a_subtype_key_over_inherited_properties_projects_scoped_uniqueness() {
     let mut objects = object_types();
@@ -135,7 +117,6 @@ fn a_subtype_key_over_inherited_properties_projects_scoped_uniqueness() {
     assert!(sql.contains(r#"FOREIGN KEY ("_world", "_id") REFERENCES "o:test.Sub" ("_world", "_id") ON DELETE CASCADE"#));
     assert!(sql.contains(r#"CREATE UNIQUE INDEX IF NOT EXISTS "o:test.Sub/key:by_manager/uniq" ON "o:test.Sub/key:by_manager" ("_scope", "_world", "p:account_manager", "p:customer_number")"#));
 }
-
 #[test]
 fn ascii_case_equivalent_physical_names_fail_closed() {
     let refused = |objs: &[ObjectTypeDef], first: &str, second: &str| {
@@ -161,7 +142,6 @@ fn ascii_case_equivalent_physical_names_fail_closed() {
     );
     refused(&[links, sku], "l:acme.Owner.ITEM", "l:acme.Owner.item");
 }
-
 #[test]
 fn a_wide_type_overflows_into_one_json_column() {
     let properties: Vec<_> = (0..120)

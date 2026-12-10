@@ -114,6 +114,18 @@ pub struct AutomationGrantRequest<'a> {
 
 /// HOST-AUTH-1: trusted server policy; every kernel callback denies by default.
 pub trait Authorizer: Send + Sync {
+    /// Bind the host's timer principal while dispatching a validated action timer.
+    /// Policies keyed directly by subject can evaluate the call as supplied.
+    ///
+    /// # Errors
+    /// The delivery's refusal or a failure to establish its authority.
+    fn with_timer_principal(
+        &self,
+        deliver: &mut dyn FnMut() -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        deliver()
+    }
+
     /// HOST-READ-1: metadata/action authority supplies no data disclosure grant.
     /// # Errors
     /// Denies unless a trusted policy explicitly supplies this capability.

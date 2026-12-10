@@ -9510,6 +9510,154 @@
         ]
       },
       "x-norn-commits": []
+    },
+    "/v1/views/{viewId}": {
+      "get": {
+        "tags": [
+          "crate::view_routes"
+        ],
+        "summary": "Execute view `view_id` for `actor` with at most `limit` rows.",
+        "description": "# Errors\n\n`request.invalid` for a limit that is not a number, the opaque read\ndenial without a verified caller or Population on the view's type,\n`view.not_found` for a view the active definitions do not declare,\n`view.limit` for a limit outside `1..=maxLimit`, `view.withheld` for a\ncolumn the caller's clearance does not reveal, and `view.refused` for a\nprogram that traps or a value outside its column's type.",
+        "operationId": "query_view",
+        "parameters": [
+          {
+            "name": "viewId",
+            "in": "path",
+            "description": "The percent-encoded view id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many rows, within the view's maxLimit; the view's default when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The view's rows over the caller's readable rows and reveal clearance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornViewRows"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid: a malformed limit or path, or a limit outside the view's bounds (`view.limit`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied (one opaque document), or a column the caller's clearance does not reveal (`view.withheld`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The request was refused: the active definitions declare no such view (`view.not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was refused (`object.snapshot_moved`, retryable): the definitions changed between the reads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request was refused: the view's object type exceeds the scan bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request was refused: the view's program trapped or produced a value outside its column's type (`view.refused`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The request was refused: this host executes no views (`view.unavailable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": []
     }
   },
   "components": {
@@ -19096,6 +19244,69 @@
           }
         ],
         "description": "What wrote one version."
+      },
+      "NornViewRows": {
+        "type": "object",
+        "description": "The rows one view answered.",
+        "required": [
+          "viewId",
+          "limit",
+          "rows",
+          "snapshotVersion"
+        ],
+        "properties": {
+          "fieldMarkings": {
+            "type": "object",
+            "description": "The declared markings of each selected column that carries any.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The limit applied: the caller's, or the view's default.",
+            "minimum": 0
+          },
+          "revealPurposes": {
+            "type": "object",
+            "description": "The purposes each selected column's program declassifies under.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One view row mapping each selected column to its JSON value.",
+              "additionalProperties": true
+            },
+            "description": "The view's rows, in its declared order."
+          },
+          "snapshotVersion": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The store version every row was read at.",
+            "minimum": 0
+          },
+          "viewId": {
+            "type": "string",
+            "description": "The view that answered."
+          }
+        }
       },
       "NornWorld": {
         "oneOf": [

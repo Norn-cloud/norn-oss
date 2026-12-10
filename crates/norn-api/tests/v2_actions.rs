@@ -1,20 +1,13 @@
-//! `@norn/authoring/v2` actions on the host. ACTION-CATALOG-V2-1:
-//! `GET /v1/actions` lists the installed v2 action as a form needs it.
-//! ACTION-CATALOG-UI-1: a ledger-moving pin asks for a click, names its
-//! refusal codes, and omits its unrestricted consumption.
-//! APPROVAL-1: an approval gate parks a v2 call with nothing committed.
+//! Governed v2 action calls.
 //! APPROVAL-INTENT-1: an approval binds the exact v2 commit; a changed intent
 //! refuses, the approved one commits once, and its retry replays.
 #![cfg(not(target_arch = "wasm32"))]
 
-use norn_api::action_catalog::{ActionCatalogQuery, list_actions};
-use norn_api::actions::{ActionAnswer, ActionQuery, call_action, decode_action_request};
 use norn_api::authz::{AccessRequest, Authorizer, KernelAuthorizer, ReadCapability, read_denied};
 use norn_api::question_routes::{QuestionRuntime, QuestionSnapshot};
-use norn_api::{host::DevHost, refusal::Refusal, scope::CellScope};
+use norn_api::{refusal::Refusal, scope::CellScope};
 use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::flow_run::RunStarter;
-use norn_cell::retained::{RetainedDefinition, RetainedDefinitionChange, RetainedLifecycle};
 use norn_cell::{CellStore, CommitBatch, FactWriteRow, MAIN_WORLD, ObjectRecord, SqliteCell};
 use norn_checker::metric::compute::QuestionPlan;
 use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject as JsonObject};
@@ -30,21 +23,20 @@ use super::query_support::governed::GovernedCommit as _;
 
 type Checked = Result<(), Box<dyn std::error::Error>>;
 const SCOPE: &str = "org_demo/dev";
-const CALL: &str = r#"{"input":{"ids":{"bin":"b1"},"input":{"qty":3}},"idempotencyKey":"k1"}"#;
 
-fn demo_scope() -> CellScope {
+pub(super) fn demo_scope() -> CellScope {
     CellScope {
         org_id: "org_demo".into(),
         environment_id: "dev".into(),
     }
 }
 
-fn refused(Refusal { code, message, .. }: Refusal) -> Box<dyn std::error::Error> {
+pub(super) fn refused(Refusal { code, message, .. }: Refusal) -> Box<dyn std::error::Error> {
     format!("{code}: {message}").into()
 }
 
 /// Every caller is a verified, accountable picker; no question is disclosed.
-struct Floor;
+pub(super) struct Floor;
 impl Authorizer for Floor {
     fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
         request.actor.map(|_| ()).ok_or_else(read_denied)
@@ -124,97 +116,6 @@ fn stock() -> Result<(Vec<Value>, CellStore<NativeEngine>), Box<dyn std::error::
     };
     store.commit(&batch)?;
     Ok((documents, store))
-}
-
-#[test]
-fn the_catalog_lists_a_v2_action_and_its_approval_gate_parks_the_call() -> Checked {
-    let (_, mut store) = stock()?;
-    let active = store
-        .read()
-        .installed_definitions(None)?
-        .ok_or("installed")?;
-    let payload = json!({"action": "stock.pick", "decider": {"roles": ["admin"]}, "question": "Pick?", "risk": "high"});
-    let (payload, lifecycle) = (payload.to_string(), RetainedLifecycle::Active);
-    let definition = RetainedDefinition {
-        kind: "approval".into(),
-        id: "stock.pick_approval".into(),
-        revision: 1,
-        lifecycle,
-        title: "stock.pick".into(),
-        payload_sha256: norn_cell::retained::payload_sha256(&payload),
-        payload,
-        signoff: None,
-        authority: None,
-    };
-    let change = RetainedDefinitionChange {
-        definition,
-        expected_revision: None,
-    };
-    let input = norn_cell::InstalledDefinitionInput {
-        installed_at: active.installed_at.saturating_add(1),
-        canonical_set: active.canonical_set,
-        registry: active.registry,
-        receipt_sha256: active.receipt_sha256,
-        admission_receipt: active.admission_receipt,
-        readmission: None,
-        diff: json!({}),
-        layout: None,
-    };
-    let model = store.model().clone();
-    store.install_retained_definition(model, &input, Some(active.version), SCOPE, &change)?;
-    let host = DevHost::from_store(store, demo_scope(), |command| command.payload.clone());
-    let host = host.map_err(refused)?.with_authorizer(Floor);
-    let (org_id, environment_id) = (Some("org_demo".to_owned()), Some("dev".to_owned()));
-    let (object_kind, object_id) = (Some("stock.Bin".into()), None);
-    let query = ActionCatalogQuery {
-        org_id: org_id.clone(),
-        environment_id: environment_id.clone(),
-        object_kind,
-        object_id,
-    };
-    let catalog = serde_json::to_value(list_actions(&host, &query, Some("p1")).map_err(refused)?)?;
-    for (pointer, want) in [
-        ("/items/0/actionId", json!("stock.pick")),
-        ("/items/0/objectIdField", json!("ids.bin")),
-        ("/items/0/effect", json!("upsert_input_object")),
-        (
-            "/items/0/inputSchema/properties/input/properties/qty/type",
-            json!("integer"),
-        ),
-        ("/items/0/requiredConfirmation", json!("click")),
-        (
-            "/items/0/refusalCodes",
-            json!(["stock.bin_blocked", "stock.short_pick"]),
-        ),
-    ] {
-        assert_eq!(
-            catalog.pointer(pointer),
-            Some(&want),
-            "{pointer} in {catalog}"
-        );
-    }
-    assert_eq!(catalog.pointer("/items/0/consumption"), None);
-    let query = ActionQuery {
-        org_id,
-        environment_id,
-        version: None,
-    };
-    let request = decode_action_request(CALL).map_err(refused)?;
-    let at = LogicalTime::from_millis(1_800_000_000_000);
-    let answer = call_action(
-        &host,
-        &query,
-        Some("p1"),
-        "stock.pick",
-        &request,
-        &Floor,
-        at,
-    );
-    let ActionAnswer::Pending(pending) = answer.map_err(refused)? else {
-        return Err("a gated v2 call parks".into());
-    };
-    assert_eq!(pending.outcome, "pending");
-    Ok(())
 }
 
 #[test]

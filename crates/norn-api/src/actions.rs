@@ -404,8 +404,14 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         propose,
     } = *invocation;
     let (attempt, step_pin) = (step.attempt(), step.pin());
+    if request
+        .idempotency_key
+        .starts_with(crate::timers::TIMER_KEY_PREFIX)
+    {
+        return Err(invalid_at("/idempotencyKey", "reserved for timer delivery"));
+    }
     let actor = actor
-        .filter(|actor| !actor.trim().is_empty())
+        .filter(|actor| !actor.trim().is_empty() && !crate::timers::is_reserved_principal(actor))
         .ok_or_else(action_denied)?;
     let _epoch = authorize_action_call(host, query, actor, action_id)?;
     let key = handle_key(disclosure)?;
@@ -580,7 +586,7 @@ fn stale_pin<E: SqlEngine>(
 /// are the one opaque action document: the kernel decides them per target, so
 /// a typed 404 or 403 would tell a known action from an unknown one. Laws,
 /// preconditions, conflicts, invalid input and limits stay typed.
-fn kernel_refusal<E: SqlEngine>(
+pub(crate) fn kernel_refusal<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,
     action_id: &str,

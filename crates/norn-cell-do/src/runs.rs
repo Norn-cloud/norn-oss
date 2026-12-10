@@ -360,11 +360,7 @@ impl<E: SqlEngine> Steps<'_, E> {
     ) -> Option<Result<(), Refusal>> {
         let slot = self.caller?;
         let acting = acting_caller(principal, slot.current().as_ref())?;
-        let _restore = Restore {
-            slot,
-            previous: slot.replace(Some(acting), true),
-        };
-        Some(call())
+        Some(slot.with_acting(acting, call))
     }
 
     /// Run one approved call as its requester (APPROVAL-RECOVERY-1): only
@@ -673,11 +669,7 @@ pub fn run_due_with_runtime<E: SqlEngine>(
     let now = norn_kernel::LogicalTime::from_millis(now_ms);
     let as_starter = |principal: &RunStarter, call: &mut dyn FnMut() -> Result<(), Refusal>| {
         let acting = acting_caller_for_wake(principal, table_version)?;
-        let _restore = Restore {
-            slot: caller,
-            previous: caller.replace(Some(acting), true),
-        };
-        Some(call())
+        Some(caller.with_acting(acting, call))
     };
     let wake = questions.map(|runtime| norn_api::timers::StepWake {
         as_starter: &as_starter,
@@ -713,20 +705,6 @@ fn acting_caller_for_wake(starter: &RunStarter, table_version: &'static str) -> 
         accountable_person: starter.accountable_person.clone(),
         attributes: std::collections::BTreeMap::new(),
     })
-}
-
-/// Puts the request's own verified caller back into the slot when dropped,
-/// on every path, including unwinding.
-struct Restore<'a> {
-    slot: &'a CallerSlot,
-    /// The slot's caller before, and whether it was itself acting.
-    previous: (Option<Caller>, bool),
-}
-
-impl Drop for Restore<'_> {
-    fn drop(&mut self) {
-        self.slot.replace(self.previous.0.take(), self.previous.1);
-    }
 }
 
 #[cfg(test)]

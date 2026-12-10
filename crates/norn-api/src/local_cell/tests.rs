@@ -1011,6 +1011,40 @@ fn unrelated_install_keeps_an_unpinned_parked_call_identity() -> TestResult {
     assert_eq!(parked(&cell)?, first);
     Ok(())
 }
+/// The catalog exposed for the same governed call a picker can park.
+fn assert_pick_catalog(cell: &LocalCell, picker: &LocalActor) -> TestResult {
+    let scope = demo_scope();
+    let query = crate::action_catalog::ActionCatalogQuery {
+        org_id: Some(scope.org_id),
+        environment_id: Some(scope.environment_id),
+        object_kind: Some("stock.Bin".into()),
+        object_id: None,
+    };
+    let catalog = serde_json::to_value(cell.list_actions(&query, Some(picker)).map_err(rerr)?)?;
+    for (pointer, want) in [
+        ("/items/0/actionId", json!("stock.pick")),
+        ("/items/0/objectIdField", json!("ids.bin")),
+        ("/items/0/effect", json!("upsert_input_object")),
+        (
+            "/items/0/inputSchema/properties/input/properties/qty/type",
+            json!("integer"),
+        ),
+        ("/items/0/requiredConfirmation", json!("click")),
+        (
+            "/items/0/refusalCodes",
+            json!(["stock.bin_blocked", "stock.short_pick"]),
+        ),
+    ] {
+        assert_eq!(
+            catalog.pointer(pointer),
+            Some(&want),
+            "{pointer} in {catalog}"
+        );
+    }
+    assert_eq!(catalog.pointer("/items/0/consumption"), None);
+    Ok(())
+}
+
 #[test]
 #[rustfmt::skip]
 fn a_gated_v2_call_parks_then_commits_once_on_approval() -> TestResult {
@@ -1022,6 +1056,8 @@ fn a_gated_v2_call_parks_then_commits_once_on_approval() -> TestResult {
     let (picker, pick) = (actor("p1", &["picker"]), json!({"ids":{"bin":"b1"},"input":{"qty":3}}));
     let on_hand = |c: &LocalCell| -> Result<_, Box<dyn Error>> { Ok(c.host.cell().map_err(rerr)?.load(&bin).map_err(|e| format!("{e:?}"))?.values.and_then(|v| v.get("on_hand").cloned())) };
     let ActionAnswer::Pending(parked) = call_in(&cell, &picker, "stock.pick", "k1", pick.clone()).map_err(rerr)? else { return Err("a gated v2 call parks".into()) };
+    assert_pick_catalog(&cell, &picker)?;
+    assert_eq!(parked.outcome, "pending");
     let ((_, snapshot), scope, body) = (cell.prepare_read().map_err(rerr)?, scope_query(), crate::decisions::DecideRequest { choice: crate::approvals::APPROVE.into(), note: None, idempotency_key: "d1".into() });
     let decide = crate::decisions::DecideCall { scope: &scope, actor: Some("boss"), id: &parked.decision.id, body: &body, now: cell.clock.now() };
     super::policy::with_authority(Some(&actor("boss", &["admin"])), &cell.policies, &snapshot, || crate::decisions::decide(&cell.host, &decide, &|_, _| unreachable!("a call decision reads no run"), &cell.disclosure, &|_, _| None)).map_err(|r| rerr(r.refusal))?;
@@ -1031,6 +1067,16 @@ fn a_gated_v2_call_parks_then_commits_once_on_approval() -> TestResult {
         assert_eq!((rc.outcome, on_hand(&cell)?), (outcome, Some(RuntimeValue::from(7))));
     }
     Ok(())
+}
+#[test]
+#[rustfmt::skip]
+fn app_packs_above_the_request_bound_install_through_a_stage_within_its_cap() -> TestResult {
+    let (docs, mut versions) = (serde_json::from_str::<Vec<serde_json::Value>>(include_str!("../../../norn-checker/tests/fixtures/v2/stock.json"))?, Vec::new());
+    for (pad, refused) in [(0, ""), (crate::provision::MAX_PROVISION_BYTES, ""), (crate::definition_staging::MAX_STAGE_TOTAL_BYTES, "stage.bundle_too_large")] {
+        let arts = docs.iter().map(|doc| RawValue::from_string(doc.to_string().replacen('{', &format!("{{{}", " ".repeat(pad / docs.len())), 1))).collect::<Result<Vec<_>, _>>()?;
+        match LocalCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &LocalCellPacks { base_artifacts: &[], app_artifacts: &arts }) { Ok(cell) if refused.is_empty() => versions.push(cell.active_definitions_version().map_err(rerr)?), Err(refusal) if refusal.code == refused => {}, other => return Err(format!("pad {pad}: {:?}", other.map(drop).map_err(rerr)).into()) }
+    }
+    assert!(matches!(versions.as_slice(), [Some(fast), Some(staged)] if fast == staged && *fast > 1), "{versions:?}"); Ok(())
 }
 const RECEIPT_MANIFEST: &str =
     "sha256:5f1c0a54b8f0e5d6a1d3c2b4e6f8091a2b3c4d5e6f708192a3b4c5d6e7f80910";

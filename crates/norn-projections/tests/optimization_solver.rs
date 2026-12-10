@@ -47,7 +47,6 @@ fn scen(id: String, core: f64, trend: f64, rhs: f64) -> ScenarioDraw {
         rhs,
     }
 }
-
 #[test]
 fn shift_rostering_milp_finds_exact_optimal_binary_schedule() -> TestResult {
     let cfg = SolverConfig::default();
@@ -80,7 +79,6 @@ fn shift_rostering_milp_finds_exact_optimal_binary_schedule() -> TestResult {
     close(b_out.objective_value.unwrap_or(-1.0), 6.0, "branch");
     Ok(())
 }
-
 #[test]
 fn po_otb_budget_lp_enforces_exact_rockafellar_uryasev_cvar_cash_trough() -> TestResult {
     let mut sc: Vec<_> = (0_u8..9)
@@ -89,7 +87,6 @@ fn po_otb_budget_lp_enforces_exact_rockafellar_uryasev_cvar_cash_trough() -> Tes
     sc.push(scen("s09_recession".into(), 0.3, 1.5, 60.0));
     let saa = np::expected_saa_objective(&sc, ObjectiveSense::Minimize)?;
     close(val(&saa.terms, "trend"), 0.33, "saa trend");
-
     let mut prob = lp(
         vec![
             V::continuous("core", 0.0, f64::INFINITY),
@@ -113,7 +110,6 @@ fn po_otb_budget_lp_enforces_exact_rockafellar_uryasev_cvar_cash_trough() -> Tes
     close(out.objective_value.unwrap_or(-1.0), 33.75, "otb");
     let cert = np::evaluate_cvar_certificate(&cvar, &out.solution, 1e-6)?;
     assert!(cert.satisfied && cert.realized_cvar <= 1e-6 && cert.worst_scenario_loss <= 1e-6);
-
     let bad = CvarConstraint {
         scenarios: vec![scen("x".into(), 0.0, 0.0, 0.0)],
         ..cvar
@@ -122,7 +118,6 @@ fn po_otb_budget_lp_enforces_exact_rockafellar_uryasev_cvar_cash_trough() -> Tes
     assert!(matches!(err, Err(CvarError::ProbabilitySumMismatch { .. })));
     Ok(())
 }
-
 #[test]
 fn lexicographic_safety_floor_strictly_dominates_profit_and_bridges_goal_spec() -> TestResult {
     let raw = r#"{"goalTiers":{"g.safe":"safety_harm_floor","g.ops":"operational_target"},"objectives":[{"id":"o.p","goalId":"g.ops","scopeOwner":"org","metricExpr":"dept.profit","direction":"maximize","priorityTier":"operational_target","lowerBound":0,"weight":1000000,"epsilonTolerance":0},{"id":"o.c","goalId":"g.safe","scopeOwner":"org","metricExpr":"care.hours","direction":"maximize","priorityTier":"safety_harm_floor","lowerBound":0,"upperBound":60,"weight":1,"epsilonTolerance":0}],"constraints":[],"contributions":[]}"#;
@@ -146,14 +141,12 @@ fn lexicographic_safety_floor_strictly_dominates_profit_and_bridges_goal_spec() 
     assert_eq!(r.receipt_sha256.len(), 64);
     Ok(())
 }
-
 #[test]
 fn asymmetric_economics_derives_thresholds_overrides_and_refuses_defaults() -> TestResult {
     let b1 = P::bayes_binary("fraud", 10.0, 90.0, None)?;
     let n1 = P::newsvendor("sku", 80.0, 20.0, None)?;
     close(b1.effective_value(), 0.10, "p*");
     close(n1.effective_value(), 0.80, "q*");
-
     let sf = Some(floor(T::SafetyHarmFloor, 0.02, "clinical"));
     let ov = P::bayes_binary("sepsis", 10.0, 90.0, sf)?;
     assert!(matches!(
@@ -168,7 +161,6 @@ fn asymmetric_economics_derives_thresholds_overrides_and_refuses_defaults() -> T
     let ch = Some(floor(T::ConstitutionalHard, 0.99, "life"));
     let nv_ov = P::newsvendor("oxygen", 80.0, 20.0, ch)?;
     close(nv_ov.effective_value(), 0.99, "nv override");
-
     let missing = np::DecisionEconomicsInput {
         decision_id: "unpriced".into(),
         binary_costs: np::optimization::BinaryDecisionCosts::default(),
@@ -193,7 +185,6 @@ fn asymmetric_economics_derives_thresholds_overrides_and_refuses_defaults() -> T
     }
     Ok(())
 }
-
 #[test]
 fn fail_closed_statuses_and_deterministic_receipt_commitments() -> TestResult {
     let cfg = SolverConfig::default();
@@ -204,11 +195,9 @@ fn fail_closed_statuses_and_deterministic_receipt_commitments() -> TestResult {
     ];
     let inf_out = np::solve_lp(&lp(x.clone(), inf_c, O::minimize([("x", 1.0)])), &cfg)?;
     assert!(inf_out.status == S::Infeasible && inf_out.solution.is_empty());
-
     let unb_v = vec![V::continuous("x", 0.0, f64::INFINITY)];
     let unb = lp(unb_v, Vec::new(), O::maximize([("x", 1.0)]));
     assert_eq!(np::solve_lp(&unb, &cfg)?.status, S::Unbounded);
-
     let prob = milp(
         vec![V::integer("x", 0.0, 3.0), V::integer("y", 0.0, 3.0)],
         vec![C::le("c", [("x", 2.0), ("y", 2.0)], 5.0)],
@@ -216,7 +205,6 @@ fn fail_closed_statuses_and_deterministic_receipt_commitments() -> TestResult {
     );
     let exh = np::solve_milp(&prob, &cfg_with(|c| c.max_bnb_nodes = 1))?;
     assert!(exh.status == S::WorkBudgetExhausted && exh.solution.is_empty());
-
     let lp0 = lp(
         x,
         vec![C::le("c", [("x", 1.0)], 5.0)],
@@ -224,13 +212,11 @@ fn fail_closed_statuses_and_deterministic_receipt_commitments() -> TestResult {
     );
     let it0 = cfg_with(|c| c.max_simplex_iterations = 0);
     assert_eq!(np::solve_lp(&lp0, &it0)?.status, S::WorkBudgetExhausted);
-
     let (o1, o2) = (np::solve_milp(&prob, &cfg)?, np::solve_milp(&prob, &cfg)?);
     let r1 = R::from_milp_outcome(&prob, &o1, None, Vec::new())?;
     let r2 = R::from_milp_outcome(&prob, &o2, None, Vec::new())?;
     assert_eq!(r1.to_canonical_json_bytes()?, r2.to_canonical_json_bytes()?);
     assert!(r1.optimality_gap == Some(0.0) && r1.max_constraint_violation <= 1e-8);
-
     let lex = |stages| LexicographicProblem {
         variables: vec![V::continuous("x", 0.0, 1.0)],
         constraints: Vec::new(),
