@@ -229,7 +229,9 @@ fn marking_rows(
 /// tombstones) fence retries across the whole cell, so no child may own them.
 fn reject_kernel_records(store: &CellStore<NativeEngine>) -> Result<(), CellError> {
     for table in &store.model().schema().object_tables {
-        if crate::is_reserved_kernel_name(&table.object_type) && has_rows(store, &table.table)? {
+        if crate::is_reserved_kernel_name(table.object_type.as_str())
+            && has_rows(store, &table.table)?
+        {
             return Err(refuse("mitosis.idempotency_fence"));
         }
     }
