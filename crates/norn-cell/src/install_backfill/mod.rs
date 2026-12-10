@@ -135,6 +135,7 @@ impl<S: SqlEngine> SqliteCell<FactEvent, JsonObject, JsonObject, S> {
         self.store.quantity_boundary.set(boundary);
 
         self.store.model = candidate_model;
+        *self.store.disclosure_catalog.borrow_mut() = None;
         for receipt in &receipts {
             if self.store.transparency.borrow().len().checked_add(1)
                 == Some(receipt.body.commit_seq)

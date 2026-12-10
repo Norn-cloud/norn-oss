@@ -127,7 +127,10 @@ fn catalog<E: SqlEngine>(
         None => Arc::new(BTreeMap::new()),
         Some((version, receipt)) => {
             let Some(installed) = reader.installed_definitions(Some(*version))? else {
-                return Ok(Arc::new(BTreeMap::new()));
+                return Err(CellError::LedgerCorrupt {
+                    seq: *version,
+                    reason: "active definitions pointer has no retained version".to_owned(),
+                });
             };
             if installed.version != *version || installed.receipt_sha256 != *receipt {
                 return Err(CellError::LedgerCorrupt {

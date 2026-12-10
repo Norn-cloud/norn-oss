@@ -317,9 +317,9 @@ mod tests {
         host.install_definitions(v1_model, def_input(v1_set, "r-v1", 1), None).map_err(|e| e.message)?;
         let mut prev = host.view_index().map_err(|e| e.message)?.ok_or("missing v1")?;
         let list_once = || -> Result<usize, DisclosureError> {
-            let cell = host.cell().map_err(|_| DisclosureError::Unavailable)?;
+            let cell = host.cell().map_err(|_err| DisclosureError::Unavailable)?;
             let auth = cell.store().issue_caller_authority(AuthorityGrants { principal: "reader".into(), clearance: ClassificationLabel::default(), roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([scope.key()]))]), declassifications: BTreeSet::new() });
-            cell.store().governed(&auth).list("cache.Item", None, 10).map(|rows| rows.len())
+            cell.store().governed(&auth).list("cache.Item", None, 10).map(Vec::len)
         };
         assert_eq!(list_once()?, 0);
         for (step, expect_hit, expect_err) in [("repeat", true, false), ("install_v2", false, false), ("external_tamper", false, true)] {

@@ -40,7 +40,7 @@ use super::pack::PackInput;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const DEV_WORKERS: usize = 4;
-const MAX_THREADS: usize = 64;
+const MAX_PENDING_CONNECTIONS: usize = 64;
 
 /// Optional app pack source/artifacts for `norn dev`.
 #[derive(Debug, Args)]
@@ -169,7 +169,7 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
 
 /// Serve incoming HTTP/1.1 connections on `listener` until it closes.
 pub(super) fn serve_listener(listener: &TcpListener, cell: &LocalCell, auth: &DevAuth) {
-    let (tx, rx) = mpsc::sync_channel::<TcpStream>(MAX_THREADS);
+    let (tx, rx) = mpsc::sync_channel::<TcpStream>(MAX_PENDING_CONNECTIONS);
     let rx = Mutex::new(rx);
     std::thread::scope(|scope| {
         for idx in 0..DEV_WORKERS {
