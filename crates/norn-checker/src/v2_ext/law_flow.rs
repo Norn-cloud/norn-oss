@@ -52,7 +52,9 @@ pub(crate) fn bad_timezone(action_id: &str, action: &Value) -> Option<String> {
         return None;
     }
     let Some(tz) = raw.as_str() else {
-        return Some(format!("{action_id}: timezone must be an IANA timezone string"));
+        return Some(format!(
+            "{action_id}: timezone must be an IANA timezone string"
+        ));
     };
     norn_expr::temporal::validate_timezone(tz).err().map(|_| {
         format!("{action_id}: timezone {tz:?} is not present in the pinned IANA timezone database")

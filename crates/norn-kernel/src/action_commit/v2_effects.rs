@@ -712,7 +712,9 @@ pub(crate) fn today_in<X>(millis: u64, timezone: Option<&str>) -> Result<Date, R
     let Some(tz) = timezone else {
         return today(millis);
     };
-    let signed = i64::try_from(millis).map_err(|_| unwired("the turn date is out of range"))?;
+    let signed = i64::try_from(millis)
+        .ok()
+        .ok_or_else(|| unwired("the turn date is out of range"))?;
     let date = norn_expr::temporal::naming_series_date_at(signed, tz)
         .map_err(|e| unwired(&format!("timezone {tz:?}: {e}")))?;
     Date::new(date.year, date.month, date.day)
