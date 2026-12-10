@@ -141,6 +141,7 @@ fn unqualified_local_history_can_record_external_results() {
         .commit(&CommitBatch {
             effects: vec![EffectRow::Enqueue {
                 command: OutboxCommand {
+                    enqueue_position: None,
                     command_id: "legacy-command".into(),
                     generation: 0,
                     idempotency_key: "legacy-operation".into(),

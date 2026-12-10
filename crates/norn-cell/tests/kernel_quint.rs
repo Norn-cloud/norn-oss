@@ -170,6 +170,7 @@ fn replay_admission(trace_files: Vec<(PathBuf, Vec<Value>)>) -> BTreeSet<String>
                 events: vec![event],
                 effects: vec![EffectRow::Enqueue {
                     command: OutboxCommand {
+                        enqueue_position: None,
                         command_id: key.clone(),
                         generation: 0,
                         idempotency_key: key.clone(),

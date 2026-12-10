@@ -251,6 +251,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                 let deadline: Option<i64> = row.get(3)?;
                 let command: String = row.get(4)?;
                 Ok(OutboxCommand {
+                    enqueue_position: None,
                     command_id: row.get(0)?,
                     generation: to_u64(row.get(1)?, "generation")?,
                     idempotency_key: row.get(2)?,
@@ -436,6 +437,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                 position: to_u64(row.get(0)?, "position")?,
                 commit_seq: to_u64(row.get(1)?, "commit_seq")?,
                 command: OutboxCommand {
+                    enqueue_position: None,
                     command_id: row.get(2)?,
                     generation: to_u64(row.get(3)?, "generation")?,
                     idempotency_key: row.get(4)?,

@@ -949,6 +949,7 @@ mod tests {
         let mut enqueue = batch("enqueue");
         enqueue.effects.push(EffectRow::Enqueue {
             command: OutboxCommand {
+                enqueue_position: None,
                 command_id: "read-1".to_owned(),
                 generation: 0,
                 idempotency_key: "read-1".to_owned(),

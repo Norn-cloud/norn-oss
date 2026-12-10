@@ -1121,3 +1121,156 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
     s.put_at(delete_row("app.Policy", "p-2"), 6);
     assert!(s.obj(MAIN_WORLD, "gov.Norm", "p-2").is_none());
 }
+
+#[test]
+#[rustfmt::skip]
+fn live_upgrade_preserves_rows_and_refuses_tightening_and_stale_callers() {
+    let v1 = total_invariant_model(true, None, false);
+    let version = |minimum| {
+        let mut row = item_type(vec![text_property("name"), integer_property("total", None), null_text("note")]);
+        row["invariants"] = invariant("minimum", &format!("self.total >= {minimum}"), "minimum total");
+        model_from_json(vec![row])
+    };
+    let mut store = seeded(&v1, "v1");
+    store.bind("scope", SCOPE).expect("scope");
+    for (time, key, total) in [(2, "one", 3), (3, "two", 7)] {
+        store.put_at(total_fact(ITEM, key, total), time);
+    }
+    let snapshot = |s: &CellStore| ["one", "two"].map(|key| s.obj(MAIN_WORLD, ITEM, key).expect("live row"));
+    let before = snapshot(&store);
+    let v2 = store.inst(&version(0), "v2", 4, Some(1));
+    assert_eq!(v2.version, 2);
+    let live = snapshot(&store);
+    for (old, mut new) in before.into_iter().zip(live) {
+        assert_eq!(new.values.remove("note"), Some(Value::Null));
+        assert_eq!(new, old);
+    }
+    let state = store.read().dump().expect("state");
+    assert!(matches!(store.try_inst(&version(5), "v3", 5, Some(2)), Err(CellError::DefinitionInvariantViolation { .. })));
+    assert_eq!(store.defs(None), Some(v2));
+    assert_eq!(store.read().dump().expect("state"), state);
+
+    let mut host = norn_cell::SqliteCell::<(), (), ()>::new(store, SCOPE, |_| ()).expect("host");
+    let refused = host.with_definitions_version(1, |host| host.commit_host_events_idempotently("stale", vec![()])).expect("version pin");
+    assert!(matches!(refused, Err(CellError::DefinitionVersionConflict { expected: Some(1), actual: Some(2) })));
+    assert_eq!(host.store().read().dump().expect("state"), state);
+}
+
+#[cfg(feature = "native")]
+#[rustfmt::skip]
+mod mitosis_split {
+    use super::*;
+    use norn_cell::cell_identity::CellId;
+    use norn_cell::{EffectRow, MarkingDeclassification, MitosisReceipt, OutboxCommand, PartitionSide, SplitChild, SplitPlan, TimerEntry, mitosis, verify_mitosis};
+    use norn_kernel::FactKey;
+    use norn_kernel::cell_host::JsonObject;
+
+    use super::super::builders::{install_input, links_batch};
+
+    type Case = (bool, fn(&mut CellStore), &'static str);
+
+    fn parent(identity: bool) -> (CellStore, SplitPlan) {
+        let markings = if identity { "[]" } else { r#"["restricted"]"# };
+        let mut def = item_type(vec![j(&format!(r#"{{"id":"name","type":{{"kind":"text"}},"markings":{markings}}}"#))]);
+        def["links"] = json!([{"id":"children","target":ITEM,"cardinality":{"to":"many","from":"many"}}]);
+        if identity { def["identity"] = json!([{"name": "by_name", "properties": ["name"]}]); }
+        let (model, scope, mut catalog) = (model_from_json(vec![def]), json!({"orgId": "org_demo", "environmentId": "dev"}), j(ENT_TMPL));
+        let (mut artifacts, marking) = (j(&model_set(&model, &scope)), json!({"id": "restricted", "label": "Restricted", "severity": "high", "category": "restricted", "mask": {"kind": "redacted"}}));
+        for (field, value) in [("artifactId", json!("defs.labels.entity")), ("namespace", json!("defs")), ("name", json!("labels")), ("scope", scope), ("payload", json!({"entityVersion": "2.0", "markings": [marking]}))] { catalog[field] = value; }
+        artifacts.as_array_mut().expect("artifacts").push(catalog);
+        let (receipt, digest) = admission_receipt("0.1.0", "norn-zen/6");
+        let input = InstalledDefinitionInput { admission_receipt: Some(receipt), ..install_input(canon_val(artifacts), digest, json!({}), 1) };
+        let mut parent = CellStore::provision_definitions(NativeEngine::open_in_memory().expect("engine"), model, &input, SCOPE).expect("provision");
+        let child = |id: &str| SplitChild { cell_id: CellId::try_from(id.repeat(32)).expect("child id"), scope: SCOPE.to_owned() };
+        let (mut plan, mut batch) = (SplitPlan { left: child("a"), right: child("b"), command_owners: BTreeMap::new(), timer_owners: BTreeMap::new() }, writes_batch(SCOPE, 2, Vec::new()));
+        for (from, to) in [("a-1", "a-2"), ("b-1", "b-2")] {
+            batch.writes.extend([put_type(ITEM, from, from, None), put_type(ITEM, to, to, None)]); batch.links.push(add_link(ITEM, "children", from, to));
+            for owners in [&mut plan.command_owners, &mut plan.timer_owners] { owners.insert(from.to_owned(), FactKey::new(ITEM, from)); }
+            batch.effects.extend([EffectRow::Enqueue { command: command(from, None) }, EffectRow::Schedule { timer: TimerEntry { timer_id: from.to_owned(), due: 40, timer: Value::from(from) } }]);
+        }
+        parent.commit(&batch).expect("seed branches");
+        (parent, plan)
+    }
+
+    fn command(id: &str, enqueue_position: Option<u64>) -> OutboxCommand { OutboxCommand { enqueue_position, command_id: id.to_owned(), generation: 0, idempotency_key: id.to_owned(), deadline: Some(50), command: Value::from(id) } }
+    fn partition(key: &FactKey, _: &JsonObject) -> PartitionSide { if key.key.starts_with('a') { PartitionSide::Left } else { PartitionSide::Right } }
+    fn commit(parent: &mut CellStore, batch: &CommitBatch) { parent.commit(batch).expect("parent commit"); }
+    fn touch() -> CommitBatch { writes_batch(SCOPE, 3, vec![put_type(ITEM, "a-1", "touched", None)]) }
+
+    fn lineage(pairs: [(&str, &str); 2]) -> CommitBatch {
+        let (read, name) = (|key: &str| from_v::<norn_kernel::FactExpectation>(json!({"key": {"objectType": ITEM, "key": key}, "expected": 1})), || vec!["name".to_owned()]);
+        let (writes, value_reads) = (pairs.map(|(to, _)| put_type(ITEM, to, "derived", None)).into(), pairs.map(|(to, _)| read(to)).into());
+        let (write_reads, derived) = (pairs.map(|(to, from)| (FactKey::new(ITEM, to), "name".to_owned(), vec![(read(from), name())])).into(), pairs.map(|(to, _)| (FactKey::new(ITEM, to), name())).into());
+        CommitBatch { marking_write_reads: write_reads, marking_derived_properties: derived, marking_value_reads: value_reads, ..writes_batch(SCOPE, 3, writes) }
+    }
+
+    type Forge = fn(&CellStore, &CellStore);
+    fn forged(forge: Forge) -> Result<(), CellError> {
+        let (mut parent, plan) = parent(false); commit(&mut parent, &touch());
+        let (left, right, proof) = mitosis(&parent, &plan, partition)?; forge(&parent, &left); verify_mitosis(&parent, &left, &right, &proof)
+    }
+
+    #[test]
+    fn mitosis_conserves_both_branches_and_binds_each_child_frontier() {
+        let (mut parent, plan) = parent(false);
+        commit(&mut parent, &lineage([("a-1", "a-2"), ("b-1", "b-2")]));
+        let (left, right, proof) = mitosis(&parent, &plan, partition).expect("partition");
+        verify_mitosis(&parent, &left, &right, &proof).expect("conservation");
+        let provisioned = [&parent, &left, &right].map(|s| s.conn.query_optional("SELECT 1 FROM _norn_meta WHERE key = 'binding:provision'", &[], |_| Ok(())).expect("meta").is_some());
+        assert_eq!((provisioned, proof.left_count, proof.right_count), ([true, false, false], 2, 2));
+        assert_eq!(proof.cross_boundary_links, Vec::<norn_kernel::LinkKey>::new());
+        assert_eq!(mitosis(&parent, &plan, partition).expect("repeat").2, proof);
+        let (hash, seq) = ("0".repeat(64), proof.right_head_seq + 1);
+        for forged in [MitosisReceipt { left_head_hash: hash.clone(), ..proof.clone() }, MitosisReceipt { right_head_seq: seq, ..proof.clone() },
+            MitosisReceipt { logical_time: 9, ..proof.clone() }, MitosisReceipt { definition_history: hash.clone(), ..proof.clone() }, MitosisReceipt { parent_commits: hash, ..proof.clone() }] {
+            assert!(matches!(verify_mitosis(&parent, &left, &right, &forged), Err(CellError::ComputeRefused("mitosis.receipt_mismatch"))), "{forged:?}");
+        }
+        let (mut advanced, right_copy, _) = mitosis(&parent, &plan, partition).expect("partition"); advanced.put_at(put_type(ITEM, "a-1", "advanced", None), 4);
+        assert!(verify_mitosis(&parent, &advanced, &right_copy, &proof).is_err(), "an advanced child no longer matches");
+        let edge = |p: &CellStore, l: &CellStore| for s in [p, l] { s.conn.execute_batch("INSERT INTO _norn_link_version SELECT world, link_table, source, 'b-2', link, source_type, target_type, 1 FROM _norn_link_version WHERE source = 'a-1'").expect("edge"); };
+        let dangling = |p: &CellStore, l: &CellStore| for s in [p, l] { s.conn.execute_batch("INSERT INTO _norn_link_version SELECT world, link_table, source, 'ghost', link, source_type, target_type, 1 FROM _norn_link_version WHERE source = 'a-1'").expect("dangling"); };
+        let retimed = |_: &CellStore, l: &CellStore| {
+            let rec = serde_json::to_string(&l.export_record(2).expect("read").expect("record")).expect("text");
+            l.conn.execute("UPDATE _norn_export_journal SET record = ?1 WHERE commit_seq = 2", &[SqlValue::Text(rec)]).expect("inline");
+            let mut body = j(&l.conn.query_row("SELECT receipt FROM _norn_receipt WHERE commit_seq = 2", &[], |r| r.get::<String>(0)).expect("receipt")); body["logicalTime"] = json!(3);
+            let bytes = norn_ir::canonical::canonical_json_of(&body).expect("canon"); let h = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes);
+            l.conn.execute("UPDATE _norn_receipt SET receipt = ?1, receipt_hash = ?2 WHERE commit_seq = 2", &[SqlValue::Text(String::from_utf8(bytes).expect("utf8")), SqlValue::Text(h)]).expect("retime"); };
+        let asof_child = |_: &CellStore, l: &CellStore| { l.conn.execute_batch("UPDATE _norn_fact_time_state SET commit_seq = commit_seq + 1 WHERE id = 1").expect("asof"); };
+        let asof_parent = |p: &CellStore, _: &CellStore| { p.conn.execute_batch("UPDATE _norn_fact_time_state SET commit_seq = commit_seq + 1 WHERE id = 1").expect("asof"); };
+        let forges: [(Forge, &str); 5] = [(edge, "mitosis.cross_boundary_link"), (dangling, "mitosis.fact_owner_missing"), (retimed, "mitosis.journal_mismatch"), (asof_child, "mitosis.receipt_mismatch"), (asof_parent, "mitosis.receipt_mismatch")];
+        for (forge, code) in forges { assert!(matches!(forged(forge), Err(CellError::ComputeRefused(got)) if got == code), "{code}: {:?}", forged(forge)); }
+        for (mut child, id) in [(left, "a-1"), (right, "b-1")] {
+            assert_eq!((child.read().pending_commands().expect("outbox").len(), child.read().pending_timers().expect("timers").len()), (1, 1));
+            let positioned = vec![EffectRow::Enqueue { command: command("late", Some(u64::MAX >> 11)) }];
+            let refused = child.commit(&CommitBatch { effects: positioned, ..writes_batch(SCOPE, 4, Vec::new()) });
+            assert!(matches!(refused, Err(CellError::ComputeRefused("outbox.enqueue_position_reserved"))), "{refused:?}"); child.put_at(put_type(ITEM, id, "updated", None), 4);
+            for version in [None, Some(1)] { assert_eq!(child.read().effective_markings(MAIN_WORLD, ITEM, id, version).expect("markings").expect("lineage").get("name"), Some(&vec!["restricted".to_owned()])); }
+        }
+    }
+
+    #[test]
+    fn mitosis_refuses_state_that_no_single_child_can_own() {
+        let cases: [Case; 9] = [
+            (false, |p| commit(p, &links_batch(SCOPE, 3, vec![add_link(ITEM, "children", "a-1", "b-2")])), "mitosis.cross_boundary_link"),
+            (false, |p| commit(p, &lineage([("a-1", "b-2"), ("b-1", "b-2")])), "mitosis.cross_boundary_lineage"),
+            (false, |p| commit(p, &links_batch(SCOPE, 3, vec![norn_cell::LinkChange::Remove { object_type: ITEM.into(), link: "children".into(), source: "a-1".into(), target: "b-2".into(), target_type: None }])), "mitosis.cross_boundary_link"),
+            (false, |p| commit(p, &CommitBatch { idempotency_key: Some("retry".to_owned()), ..touch() }), "mitosis.idempotency_fence"),
+            (false, |p| commit(p, &CommitBatch { marking_predicate_reads: vec![(from_v(json!(ITEM)), vec!["name".to_owned()])], ..touch() }), "mitosis.cross_boundary_lineage"),
+            (false, |p| {
+                let change: MarkingDeclassification = from_v(json!({"objectType": ITEM, "key": "a-1", "property": "name", "expectedVersion": 1,
+                    "markings": ["restricted"], "actor": "officer", "reason": "approved disclosure"}));
+                let events = vec![change.ledger_event().expect("declassification event")];
+                commit(p, &CommitBatch { events, marking_declassifications: vec![change], ..writes_batch(SCOPE, 3, Vec::new()) });
+            }, "mitosis.requires_declassification_evidence"),
+            (false, |p| p.conn.execute_batch("CREATE TABLE stray (x); INSERT INTO stray VALUES (1)").expect("stray"), "mitosis.unsupported_cell_state"),
+            (false, |p| p.conn.execute_batch("CREATE TABLE sqliteXnotes (x); INSERT INTO sqliteXnotes VALUES (1)").expect("stray"), "mitosis.unsupported_cell_state"),
+            (true, |_| {}, "mitosis.cross_partition_invariant"),
+        ];
+        for (identity, mutate, code) in cases {
+            let (mut parent, plan) = parent(identity);
+            mutate(&mut parent);
+            let refused = mitosis(&parent, &plan, partition).map(|(_, _, proof)| proof);
+            assert!(matches!(refused, Err(CellError::ComputeRefused(found)) if found == code), "{code}: {refused:?}");
+        }
+    }
+}
