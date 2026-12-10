@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use norn_kernel::world::outbox_ledger::{OutboxRecord, OutboxRecordKind};
 use norn_projections::sqlite_ddl::quote_identifier;
@@ -147,7 +147,7 @@ impl Image {
             return Err(refuse("mitosis.idempotency_fence"));
         }
         let definitions = reader.installed_definitions(None)?;
-        reject_cross_partition_invariants(store, &facts, definitions.as_ref())?;
+        reject_cross_partition_invariants(store, definitions.as_ref())?;
         let commands = reader.pending_commands()?;
         check_pending_commands(store, &names, &cell_id, &commands)?;
         let meta = meta_keys(store)?;
@@ -228,17 +228,8 @@ fn marking_rows(
 /// Kernel records (action calls, owned rows, function commands, observed
 /// tombstones) fence retries across the whole cell, so no child may own them.
 fn reject_kernel_records(store: &CellStore<NativeEngine>) -> Result<(), CellError> {
-    let by_type: BTreeMap<&str, &str> = store
-        .model()
-        .schema()
-        .object_tables
-        .iter()
-        .map(|table| (table.object_type.as_str(), table.table.as_str()))
-        .collect();
-    for def in crate::kernel_record_types() {
-        if let Some(table) = by_type.get(def.name.as_str())
-            && has_rows(store, table)?
-        {
+    for table in &store.model().schema().object_tables {
+        if crate::is_reserved_kernel_name(&table.object_type) && has_rows(store, &table.table)? {
             return Err(refuse("mitosis.idempotency_fence"));
         }
     }
@@ -298,36 +289,20 @@ fn meta_keys(store: &CellStore<NativeEngine>) -> Result<BTreeSet<String>, CellEr
 /// write laws relate rows across the cell. No child can check them alone.
 fn reject_cross_partition_invariants(
     store: &CellStore<NativeEngine>,
-    facts: &[ObjectRecord],
     definitions: Option<&InstalledDefinitionSet>,
 ) -> Result<(), CellError> {
     let model = store.model();
-    let mut live = BTreeSet::new();
-    for fact in facts {
-        live.extend(model.chain(&fact.object_type)?.iter().map(String::as_str));
-    }
-    if live.is_empty() {
-        return Ok(());
-    }
     let policy = definitions
         .map(|set| Model::v2_write_laws(&set.canonical_set))
         .transpose()?
         .unwrap_or_default();
-    let governed = |ty: &str| live.contains(ty);
     if !model.law_artifacts().is_empty()
         || !model.path_equations().is_empty()
-        || model.object_types().any(|def| {
-            governed(def.name.as_str())
-                && (!def.identity.is_empty() || def.accounting_leg.is_some())
-        })
-        || policy
-            .laws
-            .iter()
-            .any(|(ty, laws)| governed(ty.as_str()) && !laws.is_empty())
-        || policy
-            .no_overlap
-            .iter()
-            .any(|(ty, rules)| governed(ty.as_str()) && !rules.is_empty())
+        || model
+            .object_types()
+            .any(|def| !def.identity.is_empty() || def.accounting_leg.is_some())
+        || policy.laws.values().any(|laws| !laws.is_empty())
+        || policy.no_overlap.values().any(|rules| !rules.is_empty())
     {
         return Err(refuse("mitosis.cross_partition_invariant"));
     }
