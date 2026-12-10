@@ -683,6 +683,7 @@ fn history_masks_unproven_findings_and_consumed_payloads() {
     }
     let mut s = mem();
     let cmd = OutboxCommand {
+        enqueue_position: None,
         command_id: "c".into(),
         generation: 1,
         idempotency_key: "c".into(),

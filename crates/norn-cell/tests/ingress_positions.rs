@@ -18,6 +18,7 @@ fn enqueue(id: &str, generation: u64) -> CommitBatch {
         events: vec![RuntimeValue::String(id.to_owned())],
         effects: vec![EffectRow::Enqueue {
             command: OutboxCommand {
+                enqueue_position: None,
                 command_id: id.to_owned(),
                 generation,
                 idempotency_key: id.to_owned(),

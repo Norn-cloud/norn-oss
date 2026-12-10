@@ -89,6 +89,8 @@ pub mod mapping_page;
 mod mapping_process;
 mod migration;
 pub mod mining;
+#[cfg(feature = "native")]
+pub mod mitosis;
 mod observation_quality;
 mod open_checkpoint;
 pub use open_checkpoint::CheckpointKey;

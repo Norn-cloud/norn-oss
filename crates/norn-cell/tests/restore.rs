@@ -244,6 +244,7 @@ fn bindings() -> BTreeMap<String, String> {
 }
 fn command(generation: u64) -> OutboxCommand {
     OutboxCommand {
+        enqueue_position: None,
         command_id: "command".to_owned(),
         generation,
         idempotency_key: format!("external-{generation}"),

@@ -932,6 +932,7 @@ where
             effects.push(match effect {
                 Effect::Perform(command) => EffectRow::Enqueue {
                     command: OutboxCommand {
+                        enqueue_position: None,
                         command_id: command.id.0.clone(),
                         generation: command.generation.0,
                         idempotency_key: command.idempotency_key.0.clone(),

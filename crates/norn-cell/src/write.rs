@@ -3270,10 +3270,12 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     params![],
                     |row| row.get::<i64>(0),
                 )?;
-                Some(to_i64(
-                    next(to_u64(maximum, "outbox position")?, "outbox position")?,
-                    "outbox position",
-                )?)
+                let next_position = next(to_u64(maximum, "outbox position")?, "outbox position")?;
+                let position = command.enqueue_position.unwrap_or(next_position);
+                if position < next_position {
+                    return Err(CellError::ComputeRefused("mitosis.outbox_position_reused"));
+                }
+                Some(to_i64(position, "outbox position")?)
             }
         };
         self.conn.execute(

@@ -1121,3 +1121,113 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
     s.put_at(delete_row("app.Policy", "p-2"), 6);
     assert!(s.obj(MAIN_WORLD, "gov.Norm", "p-2").is_none());
 }
+
+#[test]
+#[rustfmt::skip]
+fn live_upgrade_preserves_rows_and_refuses_tightening_and_stale_callers() {
+    let v1 = total_invariant_model(true, None, false);
+    let version = |minimum| {
+        let mut row = item_type(vec![text_property("name"), integer_property("total", None), null_text("note")]);
+        row["invariants"] = invariant("minimum", &format!("self.total >= {minimum}"), "minimum total");
+        model_from_json(vec![row])
+    };
+    let mut store = seeded(&v1, "v1");
+    for (time, key, total) in [(2, "one", 3), (3, "two", 7)] {
+        store.put_at(total_fact(ITEM, key, total), time);
+    }
+    let snapshot = |s: &CellStore| ["one", "two"].map(|key| s.obj(MAIN_WORLD, ITEM, key).expect("live row"));
+    let before = snapshot(&store);
+    let v2 = store.inst(&version(0), "v2", 4, Some(1));
+    assert_eq!(v2.version, 2);
+    let live = snapshot(&store);
+    for (old, mut new) in before.into_iter().zip(live) {
+        assert_eq!(new.values.remove("note"), Some(Value::Null));
+        assert_eq!(new, old);
+    }
+    let state = store.read().dump().expect("state");
+    assert!(matches!(store.try_inst(&version(5), "v3", 5, Some(2)), Err(CellError::DefinitionInvariantViolation { .. })));
+    assert_eq!(store.defs(None), Some(v2));
+    assert_eq!(store.read().dump().expect("state"), state);
+
+    let mut host = norn_cell::SqliteCell::<(), (), ()>::new(store, SCOPE, |_| ()).expect("host");
+    let refused = host.with_definitions_version(1, |host| host.commit_host_events_idempotently("stale", vec![()])).expect("version pin");
+    assert!(matches!(refused, Err(CellError::DefinitionVersionConflict { expected: Some(1), actual: Some(2) })));
+    assert_eq!(host.store().read().dump().expect("state"), state);
+}
+
+#[test]
+#[cfg(feature = "native")]
+#[rustfmt::skip]
+fn mitosis_conserves_both_branches_and_refuses_a_cross_boundary_link() {
+    use norn_cell::cell_identity::CellId;
+    use norn_cell::mitosis::{PartitionSide, SplitChild, SplitPlan, mitosis, verify_mitosis};
+    use norn_cell::{EffectRow, OutboxCommand, TimerEntry};
+    use norn_kernel::FactKey;
+
+    let mut def = item_type(vec![j(r#"{"id":"name","type":{"kind":"text"},"markings":["restricted"]}"#)]);
+    def["links"] = json!([{"id":"children","target":ITEM,"cardinality":{"to":"many","from":"many"}}]);
+    let model = model_from_json(vec![def]);
+    let scope = json!({"orgId": "org_demo", "environmentId": "dev"});
+    let mut artifacts = j(&model_set(&model, &scope));
+    let mut catalog = j(ENT_TMPL);
+    catalog["artifactId"] = json!("defs.labels.entity");
+    catalog["namespace"] = json!("defs");
+    catalog["name"] = json!("labels");
+    catalog["scope"] = scope;
+    catalog["payload"] = json!({"entityVersion":"2.0","markings":[{
+        "id":"restricted","label":"Restricted","severity":"high","category":"restricted","mask":{"kind":"redacted"}
+    }]});
+    artifacts.as_array_mut().expect("artifacts").push(catalog);
+    let mut parent = CellStore::open_in_memory(model.clone()).expect("store");
+    parent.bind("scope", SCOPE).expect("scope");
+    let input = super::builders::install_input(canon_val(artifacts), "split".to_owned(), json!({}), 1);
+    parent.install_definitions(model, input, Some(0), SCOPE).expect("install");
+    let child = |id: &str| SplitChild {
+        cell_id: CellId::try_from(id.to_owned()).expect("child id"),
+        scope: SCOPE.to_owned(),
+    };
+    let mut plan = SplitPlan {
+        left: child("0000000000000000000000000000000a"),
+        right: child("0000000000000000000000000000000b"),
+        command_owners: BTreeMap::new(),
+        timer_owners: BTreeMap::new(),
+    };
+    let mut batch = writes_batch(SCOPE, 2, Vec::new());
+    for (from, to) in [("a-1", "a-2"), ("b-1", "b-2")] {
+        batch.writes.extend([put_type(ITEM, from, from, None), put_type(ITEM, to, to, None)]);
+        batch.links.push(add_link(ITEM, "children", from, to));
+        let owner = FactKey::new(ITEM, from);
+        plan.command_owners.insert(from.to_owned(), owner.clone());
+        plan.timer_owners.insert(from.to_owned(), owner);
+        batch.effects.extend([
+            EffectRow::Enqueue { command: OutboxCommand {
+                enqueue_position: None, command_id: from.to_owned(), generation: 0,
+                idempotency_key: from.to_owned(), deadline: Some(50), command: Value::from(from),
+            }},
+            EffectRow::Schedule { timer: TimerEntry {
+                timer_id: from.to_owned(), due: 40, timer: Value::from(from),
+            }},
+        ]);
+    }
+    parent.commit(&batch).expect("seed branches");
+    let partition = |key: &FactKey, _: &norn_kernel::cell_host::JsonObject| {
+        if key.key.starts_with('a') { PartitionSide::Left } else { PartitionSide::Right }
+    };
+    let (left, right, proof) = mitosis(&parent, &plan, partition).expect("partition");
+    verify_mitosis(&parent, &left, &right, &proof).expect("conservation");
+    assert_eq!((proof.left_count, proof.right_count), (2, 2));
+    assert!(proof.cross_boundary_links.is_empty());
+    assert_eq!(mitosis(&parent, &plan, partition).expect("repeat").2, proof);
+    for (mut child, id) in [(left, "a-1"), (right, "b-1")] {
+        assert_eq!(child.read().pending_commands().expect("outbox").len(), 1);
+        assert_eq!(child.read().pending_timers().expect("timers").len(), 1);
+        child.put_at(put_type(ITEM, id, "updated", None), 3);
+        for version in [None, Some(1)] {
+            let labels = child.read().effective_markings(MAIN_WORLD, ITEM, id, version).expect("markings").expect("lineage");
+            assert_eq!(labels.get("name"), Some(&vec!["restricted".to_owned()]));
+        }
+    }
+
+    parent.commit(&super::builders::links_batch(SCOPE, 3, vec![add_link(ITEM, "children", "a-1", "b-2")])).expect("cross link");
+    assert!(matches!(mitosis(&parent, &plan, partition), Err(CellError::ComputeRefused("mitosis.cross_boundary_link"))));
+}

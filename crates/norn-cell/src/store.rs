@@ -1227,6 +1227,10 @@ pub struct LinkedRow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutboxCommand {
+    /// Preserve a sparse queue position when rebuilding a partition. Normal
+    /// enqueue allocates the next position; replay retains the explicit one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enqueue_position: Option<u64>,
     /// Stable command id (unique in the outbox).
     pub command_id: String,
     /// Request generation the result must match.
