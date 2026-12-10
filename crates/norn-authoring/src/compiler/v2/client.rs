@@ -181,12 +181,11 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
                 }
                 refusals.insert(text(&refusal["code"], "a refusal code")?, payload);
             }
-            let non_empty = |value: &Value| value.as_array().is_some_and(|items| !items.is_empty());
             let effects = non_empty(&extension["quantityEffects"])
                 || non_empty(&action["commands"])
-                || non_empty(&action["uiEffects"]["money"])
-                || non_empty(&payload["uiEffects"]["money"]);
-            let typed = is_typed_ui(&action["uiEffects"]) || is_typed_ui(&payload["uiEffects"]);
+                || has_money(action)
+                || has_money(payload);
+            let typed = is_typed_ui(action) || is_typed_ui(payload);
             actions.insert(
                 text(&contract["actionId"], "an action id")?,
                 Action {
@@ -706,12 +705,31 @@ fn camel(name: &str) -> String {
     })
 }
 
-fn is_typed_ui(ui: &Value) -> bool {
-    if ui["destructive"] == true || ui["irreversible"] == true {
+fn non_empty(value: &Value) -> bool {
+    value.as_array().is_some_and(|items| !items.is_empty())
+}
+
+fn has_money(root: &Value) -> bool {
+    let Some(ui) = root.get("uiEffects") else {
+        return false;
+    };
+    ui.get("money").is_some_and(non_empty)
+}
+
+fn is_typed_ui(root: &Value) -> bool {
+    let Some(ui) = root.get("uiEffects") else {
+        return false;
+    };
+    if ui.get("destructive") == Some(&Value::Bool(true))
+        || ui.get("irreversible") == Some(&Value::Bool(true))
+    {
         return true;
     }
-    ui.as_array()
-        .is_some_and(|items| items.iter().any(|e| e == "destructive" || e == "irreversible"))
+    ui.as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|e| e == "destructive" || e == "irreversible")
+    })
 }
 
 /// A bare property key when `name` is an identifier, else its JSON string.
