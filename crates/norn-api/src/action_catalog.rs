@@ -781,10 +781,8 @@ fn consumption_modes<E: SqlEngine>(
         .object_types()
         .map(|def| (def.name.as_str(), def))
         .collect();
-    let interfaces: BTreeMap<&norn_ir::InterfaceName, &norn_ir::InterfaceDef> = model
-        .interfaces()
-        .map(|def| (&def.name, def))
-        .collect();
+    let interfaces: BTreeMap<&norn_ir::InterfaceName, &norn_ir::InterfaceDef> =
+        model.interfaces().map(|def| (&def.name, def)).collect();
     Ok(objects
         .iter()
         .map(|(&name, &def)| {
