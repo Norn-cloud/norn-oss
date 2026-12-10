@@ -170,7 +170,7 @@ fn assert_timer_disposition(confirm: bool) -> Checked {
         )?;
         let key = format!("till.expire/norn.timer/{digest}");
         let written = &receipt.body.written;
-        let has = |ty, k| written.iter().any(|r| r.object_type == ty && r.key == k);
+        let has = |ty, k: &str| written.iter().any(|r| r.object_type == ty && r.key == k);
         assert!(has(ACTION_CALL_TYPE, &key) && has("till.Order", "o1"));
         let rd = store.read();
         let call = rd
