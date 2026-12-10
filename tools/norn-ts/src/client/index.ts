@@ -6,10 +6,23 @@
  * browser preflight is optimistic; the server cell decides and its receipt is final.
  */
 import { type CalendarDate, type Decimal, type ObjectId, mint } from "../v2/brand.ts"
-import type { ActionHookState, ActionRef, MaskedField, Refusal, RunProof, Settlement, SubmitResult } from "../v2/hooks.ts"
+import type { Consumption } from "../v2/define.ts"
+import {
+  type ActionHookState,
+  type ActionRef,
+  type MaskMode,
+  type Masked,
+  type MaskedField,
+  type Refusal,
+  type RunProof,
+  type Settlement,
+  type SubmitResult,
+  maskedValue,
+  revealed,
+} from "../v2/hooks.ts"
 import { NornRequestError, type NornTransport, type ObjectQueryWire } from "./http.ts"
 import type { CapabilityToken, LocalActionMsg, LocalCell, LocalPreflight } from "./local-cell.ts"
-import { type ObjectEnvelope, type QueryTotal, clientRefusal, decodeEnvelope, decodePage, isRecord } from "./wire.ts"
+import { type ObjectEnvelope, type QueryTotal, clientRefusal, decodeEnvelope, decodePage, field, isRecord, maskMode } from "./wire.ts"
 
 /** A refined core type as the compiler serializes it (`norn_ir::v2::ty::CoreType`). */
 export type CoreTypeJson =
@@ -127,18 +140,69 @@ export function decodeRecord(fields: Readonly<Record<string, FieldSchema>>, valu
   return pass(out)
 }
 
-/** A typed decoder of one object type's rows. */
+/** The markings of each marked property, keyed by property. */
+export type Markings = Readonly<Record<string, ReadonlyArray<string>>>
+
+/** How the server hid one property of a readable row. */
+interface Hidden {
+  readonly markings: ReadonlyArray<string>
+  readonly revealable: boolean
+  readonly mode?: MaskMode
+}
+
+const strings = (value: unknown): ReadonlyArray<string> => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [])
+
+/** A marked property's mask: the server's when it hid the property, a `{ masked: true }` wrapper's, else `null`. */
+function maskOf(marks: ReadonlyArray<string>, hidden: Hidden | undefined, value: unknown): Masked<unknown> | null {
+  if (hidden !== undefined) return maskedValue(hidden.markings.length > 0 ? hidden.markings : marks, hidden.revealable, hidden.mode, value ?? undefined)
+  if (!isRecord(value) || value["masked"] !== true) return null
+  const named = strings(field(value, "markings"))
+  return maskedValue(named.length > 0 ? named : marks, field(value, "revealable") === true, maskMode(field(value, "mode")) ?? undefined, field(value, "projected"))
+}
+
+/**
+ * Decodes a row's values: a marked property to a `Masked` value (a hidden or wrapped one is
+ * masked unchecked, any other must match its schema), a hidden unmarked one to its projection.
+ */
+function decodeValues(fields: Readonly<Record<string, FieldSchema>>, markings: Markings, raw: unknown, hidden: ReadonlyMap<string, Hidden> = new Map()): Decoded<unknown> {
+  if (!isRecord(raw)) return fail("", "an object")
+  const values = new Map(Object.entries(raw))
+  const marked = new Map(Object.entries(markings))
+  const row: Record<string, unknown> = {}
+  for (const [name, schema] of Object.entries(fields)) {
+    const value = values.get(name)
+    const marks = marked.get(name) ?? []
+    const shown = hidden.get(name)
+    const mask = marks.length > 0 ? maskOf(marks, shown, value) : null
+    if (mask !== null || shown !== undefined) {
+      row[name] = mask ?? value ?? null
+      continue
+    }
+    const decoded = decodeField(schema, value, `/${name}`)
+    if (!decoded.ok) return decoded
+    row[name] = marks.length > 0 ? revealed(decoded.value) : decoded.value
+  }
+  return pass(row)
+}
+
+/** A typed decoder of one object type's rows; each marked property decodes to a `Masked` value. */
 export interface ObjectDecoder<T extends string, Row> {
   readonly objectType: T
   readonly fields: Readonly<Record<string, FieldSchema>>
+  readonly markings: Markings
   readonly decode: (raw: unknown) => Decoded<Row>
 }
 
-/** The row decoder of `objectType`; `Row` is the generated row type the schema checks. */
-export const objectDecoder = <Row, const T extends string = string>(objectType: T, fields: Readonly<Record<string, FieldSchema>>): ObjectDecoder<T, Row> => ({
+/** The row decoder of `objectType`; `Row` is the generated row type the schema checks, `markings` its marked properties. */
+export const objectDecoder = <Row, const T extends string = string>(
+  objectType: T,
+  fields: Readonly<Record<string, FieldSchema>>,
+  markings: Markings = {},
+): ObjectDecoder<T, Row> => ({
   objectType,
   fields,
-  decode: (raw) => mint<Decoded<Row>>(decodeRecord(fields, raw)),
+  markings,
+  decode: (raw) => mint<Decoded<Row>>(decodeValues(fields, markings, raw)),
 })
 
 /** One bounded read of a view: its id, the checked row limit and the decoder of each result row. */
@@ -157,24 +221,42 @@ export const viewQuery =
     return { viewId, limit, decode: (raw) => mint<Decoded<Row>>(decodeRecord(fields, raw)) }
   }
 
+/** How firmly a UI confirms a call before it submits: not at all, with a click, or by typing. */
+export type RequiredConfirmation = "none" | "click" | "typed"
+
+/** What a UI needs to know before it calls an action; both default to the least strict. */
+export interface ActionMeta {
+  /** The strictest consumption mode among the object types the action consumes. */
+  readonly consumption?: Consumption
+  readonly requiredConfirmation?: RequiredConfirmation
+}
+
 /** A typed action caller: the action reference, its checked input encoder and its declared refusals. */
 export interface ActionCaller<Id extends string, In, Out, Refused extends { readonly code: string } = { readonly code: string }> extends ActionRef<Id, In, Out> {
   readonly ids: Readonly<Record<string, string>>
   readonly input: Readonly<Record<string, FieldSchema>>
   /** The payload schema of every refusal the action declares, keyed by refusal code. */
   readonly refusals: Readonly<Record<string, Readonly<Record<string, FieldSchema>>>>
+  readonly consumption: Consumption
+  readonly requiredConfirmation: RequiredConfirmation
+  /** Every declared refusal code, sorted. */
+  readonly refusalCodes: ReadonlyArray<string>
   /** The wire body of a call, or the first field that does not match the input schema. */
   readonly encode: (call: In) => Decoded<unknown>
   /** `refusal` as one of the declared refusals, its payload decoded from `reason.values`; `null` for any other refusal. */
   readonly refused: (refusal: Refusal) => Refused | null
 }
 
-/** The caller of `actionId`; `ids` maps each consumed or pinned binding to its object type, `refusals` each declared refusal to its payload. */
+/**
+ * The caller of `actionId`; `ids` maps each consumed or pinned binding to its object type,
+ * `refusals` each declared refusal to its payload, `meta` says how a UI confirms a call.
+ */
 export const actionCaller = <In, Out, const Id extends string = string, Refused extends { readonly code: string } = never>(
   actionId: Id,
   ids: Readonly<Record<string, string>>,
   input: Readonly<Record<string, FieldSchema>>,
   refusals: Readonly<Record<string, Readonly<Record<string, FieldSchema>>>> = {},
+  meta: ActionMeta = {},
 ): ActionCaller<Id, In, Out, Refused> => {
   const idFields: Readonly<Record<string, FieldSchema>> = Object.fromEntries(Object.entries(ids).map(([name, target]) => [name, { kind: "link", target }]))
   return {
@@ -182,6 +264,9 @@ export const actionCaller = <In, Out, const Id extends string = string, Refused 
     ids,
     input,
     refusals,
+    consumption: meta.consumption ?? "unrestricted",
+    requiredConfirmation: meta.requiredConfirmation ?? "none",
+    refusalCodes: Object.keys(refusals).sort(),
     encode: (call) => {
       const body = new Map(Object.entries(mint<Readonly<Record<string, unknown>>>(call)))
       const decodedIds = decodeRecord(idFields, body.get("ids"), "/ids")
@@ -232,7 +317,7 @@ export function hostedTransport(base: string, send: Send = (url, init) => fetch(
   }
 }
 
-/** One object's load state; masked and policy-withheld properties hold their projection, unchecked. */
+/** One object's load state; a hidden marked property is a masked `Masked` value, a hidden unmarked one holds its projection, unchecked. */
 export type ObjectState<Row> =
   | { readonly status: "loading"; readonly row: null; readonly error: null }
   | {
@@ -251,12 +336,15 @@ export type ObjectState<Row> =
 /** A loaded object state (never `loading`). */
 export type LoadedState<Row> = Exclude<ObjectState<Row>, { readonly status: "loading" }>
 
+/** The value a filter compares a property with: a marked property's underlying value. */
+export type Comparable<V> = [V] extends [Masked<infer T>] ? T : V
+
 /** One filter clause of `GET /v1/objects/{type}`, typed by the row's properties. */
 export type FilterClause<Row> = {
   readonly [K in keyof Row & string]:
-    | { readonly property: K; readonly op: "eq" | "ne" | "contains" | "prefix" | "lt" | "lte" | "gt" | "gte"; readonly value: Row[K] }
-    | { readonly property: K; readonly op: "in"; readonly value: ReadonlyArray<Row[K]> }
-    | { readonly property: K; readonly op: "between"; readonly value: readonly [Row[K], Row[K]] }
+    | { readonly property: K; readonly op: "eq" | "ne" | "contains" | "prefix" | "lt" | "lte" | "gt" | "gte"; readonly value: Comparable<Row[K]> }
+    | { readonly property: K; readonly op: "in"; readonly value: ReadonlyArray<Comparable<Row[K]>> }
+    | { readonly property: K; readonly op: "between"; readonly value: readonly [Comparable<Row[K]>, Comparable<Row[K]>] }
     | { readonly property: K; readonly op: "empty" | "present" }
 }[keyof Row & string]
 
@@ -381,24 +469,23 @@ const canonical = (value: unknown): string =>
 
 const reason = (error: unknown): string => (error instanceof NornRequestError ? `${error.refusal.code}: ${error.message}` : String(error))
 
-/** Checks a readable envelope's row; masked and withheld properties pass through as projected. */
-function decodeRow<Row>(fields: Readonly<Record<string, FieldSchema>>, envelope: ObjectEnvelope): LoadedState<Row> {
+/** Checks a readable envelope's row; a masked or withheld property is not checked (see `decodeValues`). */
+function decodeRow<Row>(decoder: ObjectDecoder<string, Row>, envelope: ObjectEnvelope): LoadedState<Row> {
   if (envelope.withheld || envelope.values === null) return { status: "withheld", row: null, error: null }
-  const hidden = new Set([...envelope.withheldProperties, ...envelope.maskedFields.map((masked) => masked.pointer.slice(1))])
-  const values = new Map(Object.entries(envelope.values))
-  const row: Record<string, unknown> = {}
-  for (const [name, schema] of Object.entries(fields)) {
-    if (hidden.has(name)) {
-      row[name] = values.get(name) ?? null
-      continue
-    }
-    const decoded = decodeField(schema, values.get(name), `/${name}`)
-    if (!decoded.ok) return { status: "error", row: null, error: `${decoded.pointer} must be ${decoded.expected}` }
-    row[name] = decoded.value
+  const hidden = new Map<string, Hidden>()
+  for (const masked of envelope.maskedFields) {
+    const name = masked.pointer.slice(1)
+    const held = hidden.get(name)
+    const markings = [...(held?.markings ?? []), ...(masked.marking === "" ? [] : [masked.marking])]
+    const revealable = (held?.revealable ?? true) && masked.revealable
+    hidden.set(name, masked.mode === undefined ? { markings, revealable } : { markings, revealable, mode: masked.mode })
   }
+  for (const name of envelope.withheldProperties) if (!hidden.has(name)) hidden.set(name, { markings: [], revealable: false, mode: "refuse" })
+  const decoded = decodeValues(decoder.fields, decoder.markings, envelope.values, hidden)
+  if (!decoded.ok) return { status: "error", row: null, error: `${decoded.pointer} must be ${decoded.expected}` }
   return {
     status: "ready",
-    row: mint<Row>(row),
+    row: mint<Row>(decoded.value),
     error: null,
     version: envelope.version,
     maskedFields: envelope.maskedFields,
@@ -607,7 +694,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
       (raw) => {
         const envelope = decodeEnvelope(raw, decoder.objectType, id)
         const state: ObjectState<Row> =
-          envelope === null ? { status: "error", row: null, error: "the object envelope did not decode" } : decodeRow<Row>(decoder.fields, envelope)
+          envelope === null ? { status: "error", row: null, error: "the object envelope did not decode" } : decodeRow<Row>(decoder, envelope)
         if (objects.get(key)?.state === loading) settle(key, decoder.objectType, state)
         notify()
       },
@@ -639,7 +726,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
     for (const envelope of page.records) {
       const id = ids.parse(envelope.id)
       if (id === null) return { ok: false, refusal: clientRefusal("transport.malformed_page", `the listed id ${JSON.stringify(envelope.id)} is not an object id`, "internal", false) }
-      const state = decodeRow<Row>(decoder.fields, envelope)
+      const state = decodeRow<Row>(decoder, envelope)
       settle(`${decoder.objectType}/${id}`, decoder.objectType, state)
       items.push({ id, state })
     }
@@ -688,7 +775,9 @@ export { createHttpTransport, NornRequestError } from "./http.ts"
 export type { FetchLike, HttpTransportOptions, NornTransport, ObjectQueryWire } from "./http.ts"
 export { clientRefusal, decodeEnvelope, decodePage, decodePending, decodeReceipt, decodeRefusal } from "./wire.ts"
 export type { ActionReceipt, EnvelopePage, ObjectEnvelope, QueryTotal } from "./wire.ts"
-export type { MaskMode, MaskedField, PendingDecision, Refusal, SubmitOptions, SubmitResult } from "../v2/hooks.ts"
+export type { MaskMode, Masked, MaskedField, PendingDecision, Refusal, SubmitOptions, SubmitResult } from "../v2/hooks.ts"
+export { isMasked, maskedValue, revealed } from "../v2/hooks.ts"
+export type { Consumption }
 export type { CalendarDate, Decimal, ObjectId }
 export { wasmLocalCell } from "./local-cell.ts"
 export type { CapabilityToken, CellWasm, Explanation, LocalActionMsg, LocalCell, LocalPreflight } from "./local-cell.ts"

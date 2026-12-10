@@ -60,7 +60,9 @@ export type {
   ActionHookState,
   ActionMsg,
   ActionRef,
+  Masked,
   MaskedField,
+  MaskMode,
   OptimisticPreview,
   PreviewChange,
   Refusal,
@@ -73,3 +75,4 @@ export type {
   SubmitResult,
   UseNornAction,
 } from "./hooks.ts"
+export { isMasked, maskedValue, revealed } from "./hooks.ts"

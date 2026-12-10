@@ -1,19 +1,12 @@
 import { expect, test } from "bun:test"
-import { type FetchLike, actionCaller, createHttpTransport, createNornClient, objectDecoder, objectIdOf, parseDecimal, viewQuery } from "../src/client/index.ts"
+import { type FetchLike, type Masked, actionCaller, createHttpTransport, createNornClient, isMasked, maskedValue, objectDecoder, objectIdOf, parseDecimal, revealed, viewQuery } from "../src/client/index.ts"
 import type { Decimal, ObjectId } from "../src/v2/brand.ts"
 
-interface CountRow {
-  readonly band: "exact" | "major"
-  readonly variance: Decimal
-}
-interface ReconcileCall {
-  readonly ids: { readonly count: ObjectId<"treasury.CashCount"> }
-  readonly input: { readonly counted: Decimal }
-}
-const Count = objectDecoder<CountRow, "treasury.CashCount">("treasury.CashCount", {
-  band: { kind: "enum", values: ["exact", "major"] },
-  variance: { kind: "decimal", scale: 2, lo: "-100.00", hi: "100.00" },
-})
+interface CountRow { readonly band: "exact" | "major"; readonly variance: Masked<Decimal> }
+interface ReconcileCall { readonly ids: { readonly count: ObjectId<"treasury.CashCount"> }; readonly input: { readonly counted: Decimal } }
+const blind = ["treasury.blind_count"]
+const DEC = "an exact decimal with at most 2 fraction digits"
+const Count = objectDecoder<CountRow, "treasury.CashCount">("treasury.CashCount", { band: { kind: "enum", values: ["exact", "major"] }, variance: { kind: "decimal", scale: 2, lo: "-100.00", hi: "100.00" } }, { variance: blind })
 type Refused = { readonly code: "treasury.variance_out_of_band"; readonly payload: { readonly band: "exact" | "major" } }
 const reconcile = actionCaller<ReconcileCall, unknown, "treasury.reconcile_count", Refused>("treasury.reconcile_count", { count: "treasury.CashCount" }, {
   counted: { kind: "decimal", scale: 2, lo: "0", hi: "100.00" },
@@ -126,4 +119,38 @@ test("a prepared intent freezes its bytes and key: mutated input and key reuse a
   const outcomes = [await client.submit(reconcile, intent.intentId, call("2.00")), await client.submit(reconcile, intent.intentId, call("1.00")), await client.submit(reconcile, intent.intentId, call("1.00")), await state.submit(call("2.00"), state.proof, { idempotencyKey: intent.idempotencyKey }), await client.submit(reconcile, intent.body as never, call("1.00"))]
   expect(outcomes.map((outcome) => (outcome.ok ? outcome.status : outcome.refusal.code))).toEqual(["norn.intent.mismatch", "committed", "replayed", "norn.intent.key_reused", "norn.intent.unknown"])
   expect(sent.map((request) => request.body)).toEqual([0, 1].map(() => ({ input: { ids: { count: "c1" }, input: { counted: "1.00" } }, idempotencyKey: intent.idempotencyKey })))
+})
+
+test("a bare row decodes a marked property as revealed or wrapped-masked; an unmasked invalid value fails closed", () => {
+  const wrapped = { masked: true, markings: blind, revealable: true, mode: "redacted", projected: "[REDACTED]" } as const
+  for (const [variance, expected] of [["4.50", revealed("4.50")], [wrapped, wrapped], [{ masked: true, mode: "bogus" }, maskedValue(blind, false)], ["[REDACTED]", null], [4.5, null], [{ masked: false, value: "1.00" }, null]] as const) {
+    expect<unknown>(Count.decode({ band: "exact", variance })).toEqual(expected === null ? { ok: false, pointer: "/variance", expected: DEC } : { ok: true, value: { band: "exact", variance: expected } })
+  }
+  expect([Count.decode({ band: "x", variance: "1.00" }).ok, Count.decode("row").ok, objectDecoder("a.B", {}).markings, isMasked(revealed(1)), isMasked(wrapped)]).toEqual([false, false, {}, false, true])
+})
+
+test("an envelope masks a marked property in every mode without checking its projection; an unmasked bad value errors", async () => {
+  const mask = (mode: string, revealable = false) => ({ variance: { mode, markings: blind, revealable } })
+  const cases = [
+    [{ variance: "[REDACTED]" }, mask("redacted"), [], { masked: true, markings: blind, mode: "redacted", revealable: false, projected: "[REDACTED]" }],
+    [{ variance: null }, mask("null", true), [], maskedValue(blind, true, "null")],
+    [{ variance: "p_7f3a" }, mask("pseudonym"), [], maskedValue(blind, false, "pseudonym", "p_7f3a")],
+    [{}, mask("refuse"), [], maskedValue(blind, false, "refuse")],
+    [{}, {}, ["variance"], maskedValue(blind, false, "refuse")],
+    [{ variance: "2.00" }, {}, [], revealed("2.00")],
+    [{ variance: "[REDACTED]" }, {}, [], `/variance must be ${DEC}`],
+  ] as const
+  const records = cases.map(([values, masked, withheldProperties], index) => ({ objectType: "treasury.CashCount", id: `c${index}`, version: 1, values: { band: "exact", ...values }, withheld: false, withheldProperties, masked }))
+  const { client } = host([[200, { objectType: "treasury.CashCount", records, quarantineCount: 0, next: null }]])
+  const floor = parseDecimal("2.00")
+  const listed = await client.list(Count, { filter: floor === null ? [] : [{ property: "variance", op: "gte", value: floor }] })
+  expect<unknown>(listed.ok && listed.page.items.map(({ state }) => (state.status === "ready" ? state.row.variance : state.error))).toEqual(cases.map((entry) => entry[3]))
+})
+
+test("an action caller carries its consumption, required confirmation and sorted refusal codes", () => {
+  const meta = [[undefined, "unrestricted", "none"], [{ consumption: "affine", requiredConfirmation: "click" }, "affine", "click"], [{ consumption: "linear" }, "linear", "none"], [{ requiredConfirmation: "typed" }, "unrestricted", "typed"]] as const
+  for (const [given, consumption, requiredConfirmation] of meta) {
+    const caller = actionCaller("a.close", { item: "a.Item" }, {}, { "a.short": {}, "a.busy": {} }, given)
+    expect([caller.consumption, caller.requiredConfirmation, caller.refusalCodes]).toEqual([consumption, requiredConfirmation, ["a.busy", "a.short"]])
+  }
 })

@@ -1,8 +1,9 @@
 //! Typed client codegen: renders the signed `generated/norn.ts` module behind
 //! `@norn/authoring/client` (`createNornClient`) from compiled v2 envelopes.
 //! It is byte-for-byte the output of `tools/norn-ts/src/codegen/v2.ts`: one
-//! row type (marked properties say so in their `JSDoc`), branded id codec and
-//! row decoder per object type, one typed caller and refusal union per
+//! row type (marked properties are `Masked` and say so in their `JSDoc`),
+//! branded id codec and row decoder per object type, one typed caller (with
+//! its consumption mode and required confirmation) and refusal union per
 //! action, and one row type and `view.<name>` query per view, all read from
 //! each envelope's v2 extension slot.
 
@@ -40,13 +41,25 @@ type Fields = BTreeMap<String, Field>;
 struct Object {
     fields: Fields,
     markings: BTreeMap<String, Vec<String>>,
+    /// The index of its mode in [`CONSUMPTION`].
+    consumption: usize,
 }
 
 struct Action {
     ids: Vec<(String, String)>,
     input: Fields,
     refusals: BTreeMap<String, Fields>,
+    /// The object types of its `consume` bindings.
+    consumes: Vec<String>,
+    /// The index in [`CONFIRMATION`] its declared effects alone require.
+    confirmation: usize,
 }
+
+/// The object consumption modes, least to most strict.
+const CONSUMPTION: [&str; 3] = ["unrestricted", "affine", "linear"];
+
+/// The confirmations a UI asks for before a call, least to most strict.
+const CONFIRMATION: [&str; 3] = ["none", "click", "typed"];
 
 struct View {
     fields: Fields,
@@ -63,7 +76,7 @@ const RESERVED: &str = "arguments await break case catch class const continue de
 
 /// The names the module imports, which no generated export may shadow.
 const IMPORTED: &str =
-    "actionCaller objectDecoder objectIdOf viewQuery CalendarDate Decimal ObjectId";
+    "actionCaller objectDecoder objectIdOf viewQuery CalendarDate Decimal Masked ObjectId";
 
 /// The signed `generated/norn.ts` of the v2 envelopes in `artifacts`; `from`
 /// names the authoring module in the header.
@@ -120,19 +133,32 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
             for (id, link) in entries(&object["links"]) {
                 fields.insert(id.clone(), link_field(link)?);
             }
-            objects.insert(name, Object { fields, markings });
+            let consumption = object["consumption"]
+                .as_str()
+                .map_or(Ok(0), consumption_rank)?;
+            objects.insert(
+                name,
+                Object {
+                    fields,
+                    markings,
+                    consumption,
+                },
+            );
         } else if let Some(action) = extension.get("action") {
             let contract = &action["contract"];
             let bindings = contract["bindings"]
                 .as_array()
                 .map_or(&[][..], Vec::as_slice);
             let mut ids = Vec::new();
+            let mut consumes = Vec::new();
             for mode in ["consume", "pin", "produce"] {
                 for binding in bindings.iter().filter(|binding| binding["mode"] == mode) {
-                    ids.push((
-                        text(&binding["name"], "a binding")?,
-                        text(&binding["objectType"], "a binding type")?,
-                    ));
+                    let name = text(&binding["name"], "a binding")?;
+                    let object_type = text(&binding["objectType"], "a binding type")?;
+                    if mode == "consume" {
+                        consumes.push(object_type.clone());
+                    }
+                    ids.push((name, object_type));
                 }
             }
             let mut input = Fields::new();
@@ -153,12 +179,23 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
                 }
                 refusals.insert(text(&refusal["code"], "a refusal code")?, payload);
             }
+            let ui = &action["uiEffects"];
+            let non_empty = |value: &Value| value.as_array().is_some_and(|items| !items.is_empty());
+            let effects = non_empty(&extension["quantityEffects"])
+                || non_empty(&action["commands"])
+                || non_empty(&ui["money"]);
+            let mut typed = ui["destructive"] == true || ui["irreversible"] == true;
+            for effect in ui.as_array().map_or(&[][..], Vec::as_slice) {
+                typed |= effect == "destructive" || effect == "irreversible";
+            }
             actions.insert(
                 text(&contract["actionId"], "an action id")?,
                 Action {
                     ids,
                     input,
                     refusals,
+                    consumes,
+                    confirmation: if typed { 2 } else { usize::from(effects) },
                 },
             );
         }
@@ -208,7 +245,7 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
         sections.push(render_object(name, object, &mut uses));
     }
     for (id, action) in &actions {
-        sections.push(render_action(id, action, &mut uses));
+        sections.push(render_action(id, action, &objects, &mut uses));
     }
     for (id, view) in &views {
         sections.push(format!(
@@ -320,6 +357,14 @@ fn text(value: &Value, what: &str) -> Result<String, String> {
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| format!("client schema: {what} must be a string"))
+}
+
+/// The index of `mode` in [`CONSUMPTION`].
+fn consumption_rank(mode: &str) -> Result<usize, String> {
+    CONSUMPTION
+        .iter()
+        .position(|known| *known == mode)
+        .ok_or_else(|| format!("client schema: unknown consumption mode {mode:?}"))
 }
 
 fn number(value: &Value) -> u64 {
@@ -478,7 +523,8 @@ fn shape(fields: &Fields, uses: &mut BTreeSet<&'static str>, indent: &str) -> St
     marked_shape(fields, &BTreeMap::new(), uses, indent)
 }
 
-/// The members of `fields`, each marked one preceded by a `JSDoc` line naming its markings.
+/// The members of `fields`, each marked one `Masked` and preceded by a
+/// `JSDoc` line naming its markings.
 fn marked_shape(
     fields: &Fields,
     markings: &BTreeMap<String, Vec<String>>,
@@ -488,17 +534,17 @@ fn marked_shape(
     let lines: Vec<String> = fields
         .iter()
         .map(|(name, field)| {
-            let member = format!("{indent}readonly {}: {}", key(name), type_of(field, uses));
-            match markings.get(name) {
-                Some(marks) => {
-                    let marks: Vec<String> = marks.iter().map(|mark| format!("`{mark}`")).collect();
-                    format!(
-                        "{indent}/** Marked {}: masked unless the caller may reveal it. */\n{member}",
-                        marks.join(", ")
-                    )
-                }
-                None => member,
-            }
+            let ty = type_of(field, uses);
+            let Some(marks) = markings.get(name) else {
+                return format!("{indent}readonly {}: {ty}", key(name));
+            };
+            uses.insert("Masked");
+            let marks: Vec<String> = marks.iter().map(|mark| format!("`{mark}`")).collect();
+            format!(
+                "{indent}/** Marked {}: masked unless the caller may reveal it. */\n{indent}readonly {}: Masked<{ty}>",
+                marks.join(", "),
+                key(name)
+            )
         })
         .collect();
     lines.join("\n")
@@ -511,8 +557,21 @@ fn render_object(name: &str, object: &Object, uses: &mut BTreeSet<&'static str>)
         "/** A decoded `{name}` row. */\nexport interface {local}Row {{\n{}\n}}\n\n",
         marked_shape(&object.fields, &object.markings, uses, "  ")
     );
+    let marked: Vec<String> = object
+        .markings
+        .iter()
+        .map(|(property, marks)| {
+            let marks: Vec<String> = marks.iter().map(|mark| quote(mark)).collect();
+            format!("{}:[{}]", quote(property), marks.join(","))
+        })
+        .collect();
+    let markings = if marked.is_empty() {
+        String::new()
+    } else {
+        format!(", {{{}}}", marked.join(","))
+    };
     let codec = format!(
-        "/** `{name}`: its branded id codec and row decoder. */\nexport const {local} = {{\n  id: objectIdOf({type_name}),\n  decoder: objectDecoder<{local}Row, {type_name}>({type_name}, {}),\n}} as const",
+        "/** `{name}`: its branded id codec and row decoder. */\nexport const {local} = {{\n  id: objectIdOf({type_name}),\n  decoder: objectDecoder<{local}Row, {type_name}>({type_name}, {}{markings}),\n}} as const",
         fields_literal(&object.fields)
     );
     row + &codec
@@ -545,7 +604,36 @@ fn render_refusals(id: &str, action: &Action, uses: &mut BTreeSet<&'static str>)
     format!("{doc}\n{}", arms.join("\n"))
 }
 
-fn render_action(id: &str, action: &Action, uses: &mut BTreeSet<&'static str>) -> String {
+/// ACTION-CATALOG-UI-1: the strictest consumption mode of the object types
+/// `action` consumes, and how a UI confirms it: by typing for a destructive or
+/// irreversible effect; by a click when it consumes a restricted object,
+/// moves a ledgered quantity, issues a command or moves money; else not at all.
+fn action_meta(action: &Action, objects: &BTreeMap<String, Object>) -> String {
+    let consumption = action
+        .consumes
+        .iter()
+        .filter_map(|object_type| objects.get(object_type))
+        .map(|object| object.consumption)
+        .max()
+        .unwrap_or_default();
+    let confirmation = if consumption > 0 {
+        action.confirmation.max(1)
+    } else {
+        action.confirmation
+    };
+    format!(
+        "{{\"consumption\":{},\"requiredConfirmation\":{}}}",
+        quote(CONSUMPTION.get(consumption).copied().unwrap_or_default()),
+        quote(CONFIRMATION.get(confirmation).copied().unwrap_or_default())
+    )
+}
+
+fn render_action(
+    id: &str,
+    action: &Action,
+    objects: &BTreeMap<String, Object>,
+    uses: &mut BTreeSet<&'static str>,
+) -> String {
     let local = pascal(local_name(id));
     let ids: Fields = action
         .ids
@@ -571,10 +659,11 @@ fn render_action(id: &str, action: &Action, uses: &mut BTreeSet<&'static str>) -
         .collect();
     let name = camel(local_name(id));
     let caller = format!(
-        "/** The typed caller of `{id}`; `{name}.refused(refusal)` narrows a refusal to `{local}Refusal`. */\nexport const {name} = actionCaller<{local}Call, unknown, {action_quoted}, {local}Refusal>({action_quoted}, {{{}}}, {}, {{{}}})",
+        "/** The typed caller of `{id}`; `{name}.refused(refusal)` narrows a refusal to `{local}Refusal`. */\nexport const {name} = actionCaller<{local}Call, unknown, {action_quoted}, {local}Refusal>({action_quoted}, {{{}}}, {}, {{{}}}, {})",
         ids_literal.join(","),
         fields_literal(&action.input),
         payloads.join(","),
+        action_meta(action, objects),
     );
     format!("{call}{refusals}\n\n{caller}")
 }
@@ -637,4 +726,10 @@ fn render_client_refuses_unsafe_names_renders_an_empty_module_and_types_refusals
         assert!(render_client(&[slot(serde_json::json!({"object": {"name": object}})), slot(serde_json::json!({"action": {"contract": {"actionId": action}}}))], from).map_or(refused, |m| !refused && !m.contains("export interface B.") && m.contains("export interface ItemRow")), "{object} {action}");
     }
     assert!(render_client(&[], "m.ts").is_ok_and(|module| module.ends_with("\nexport {}\n")) && render_client(&[slot(serde_json::json!({"action": {"contract": {"actionId": "a.close"}, "refusals": ["a.busy", "a.short"]}, "refusals": [{"code": "a.short", "payload": {"qty": {"kind": "int", "lo": 0, "hi": 9}}}]}))], "m.ts").is_ok_and(|m| m.contains("export type CloseRefusal =\n  | { readonly code: \"a.busy\" }\n  | { readonly code: \"a.short\"; readonly payload: { readonly qty: number } }\n")));
+    let objects = [("a.Plain", "unrestricted"), ("a.Token", "affine"), ("a.Seal", "linear"), ("a.Odd", "shared")].map(|(name, consumption)| slot(serde_json::json!({"object": {"name": name, "consumption": consumption, "properties": {"cost": {"type": {"kind": "int", "lo": 0, "hi": 9}, "markings": ["a.secret"]}}}})));
+    for (bindings, mut extension, consumption, confirmation) in [("pin:a.Token", serde_json::json!({"action": {}}), "unrestricted", "none"), ("consume:a.Plain consume:a.Token", serde_json::json!({"action": {}}), "affine", "click"), ("consume:a.Seal consume:a.Missing", serde_json::json!({"action": {}}), "linear", "click"), ("", serde_json::json!({"action": {"commands": [{}]}}), "unrestricted", "click"), ("", serde_json::json!({"action": {}, "quantityEffects": [{}]}), "unrestricted", "click"), ("", serde_json::json!({"action": {"uiEffects": {"money": ["EGP"]}}}), "unrestricted", "click"), ("consume:a.Seal", serde_json::json!({"action": {"uiEffects": {"destructive": true}}}), "linear", "typed"), ("", serde_json::json!({"action": {"uiEffects": ["irreversible"]}}), "unrestricted", "typed")] {
+        extension["action"]["contract"] = serde_json::json!({"actionId": "a.act", "bindings": bindings.split_whitespace().filter_map(|binding| binding.split_once(':')).enumerate().map(|(index, (mode, ty))| serde_json::json!({"name": format!("b{index}"), "mode": mode, "objectType": ty})).collect::<Vec<_>>()});
+        assert!(render_client(&objects[..3].iter().cloned().chain([slot(extension)]).collect::<Vec<_>>(), "m.ts").is_ok_and(|m| m.ends_with(&format!(", {{\"consumption\":\"{consumption}\",\"requiredConfirmation\":\"{confirmation}\"}})\n")) && m.contains(", type Masked") && m.contains("  readonly cost: Masked<number>\n") && m.contains(r#", {"cost":["a.secret"]}),"#)), "{bindings} {consumption} {confirmation}");
+    }
+    assert!(render_client(&objects[3..], "m.ts").is_err_and(|error| error.contains("unknown consumption mode")));
 }

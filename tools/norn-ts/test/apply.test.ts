@@ -21,14 +21,8 @@ test("apply plans first, applies against the planned revision, and stops at a re
   try {
     const target = { url: `http://127.0.0.1:${server.port}/api/host`, org: "org a", env: "prod", headers: { authorization: "Bearer t" } }
     const applied = await change(target, "apply", [{ artifactId: "lab.Batch.entity" }], false)
-    expect(applied.ok).toBe(true)
-    expect(seen.map((s) => s.path)).toEqual([`/api/host${PLAN_PATH}`, `/api/host${APPLY_PATH}`])
-    expect(seen[0]!.query).toBe("?orgId=org+a&environmentId=prod")
-    expect(seen[0]!.body).toEqual({ artifacts: [{ artifactId: "lab.Batch.entity" }] })
-    expect(seen[1]!.body.expectedVersion).toBe(2)
-    expect(seen[1]!.auth).toBe("Bearer t")
-    expect(applied.out.join("\n")).toContain("new types: lab.Batch")
-    expect(applied.out.join("\n")).toContain("installed revision 3 over 2")
+    expect([applied.ok, seen.map((s) => s.path), seen[0]!.query, seen[0]!.body, seen[1]!.body.expectedVersion, seen[1]!.auth]).toEqual([true, [`/api/host${PLAN_PATH}`, `/api/host${APPLY_PATH}`], "?orgId=org+a&environmentId=prod", { artifacts: [{ artifactId: "lab.Batch.entity" }] }, 2, "Bearer t"])
+    for (const line of ["new types: lab.Batch", "installed revision 3 over 2"]) expect(applied.out.join("\n")).toContain(line)
     const machine = await change(target, "apply", [], true)
     expect(JSON.parse(machine.out.join("\n"))).toMatchObject({ outcome: "installed", definitionsVersion: 3 })
 
@@ -315,42 +309,11 @@ test("post enforces response byte bounds, HTTP timeouts, redirects, and target U
       return Response.json({ ok: true })
   } })
   try {
-    await expect(
-      post({ url: `http://127.0.0.1:${server.port}/api?inject=1`, org: "o", env: "e", headers: {} }, PLAN_PATH, {}),
-    ).rejects.toThrow("query or fragment")
-
-    await expect(
-      post({ url: `http://127.0.0.1:${server.port}/redirect`, org: "o", env: "e", headers: {} }, PLAN_PATH, {}),
-    ).rejects.toThrow("unexpected redirect (302)")
-
-    await expect(
-      post(
-        { url: `http://127.0.0.1:${server.port}/large`, org: "o", env: "e", headers: {}, maxResponseBytes: 256 },
-        PLAN_PATH,
-        {},
-      ),
-    ).rejects.toThrow("exceeds size limit")
-
-    await expect(
-      post(
-        { url: `http://127.0.0.1:${server.port}/stream-large`, org: "o", env: "e", headers: {}, maxResponseBytes: 256 },
-        PLAN_PATH,
-        {},
-      ),
-    ).rejects.toThrow("exceeds size limit")
-
-    let slowError: unknown
-    try {
-      await post(
-        { url: `http://127.0.0.1:${server.port}/slow`, org: "o", env: "e", headers: {}, timeoutMs: 50 },
-        PLAN_PATH,
-        {},
-      )
-    } catch (error) {
-      slowError = error
+    const at = (path: string, extra: object = {}) => ({ url: `http://127.0.0.1:${server.port}${path}`, org: "o", env: "e", headers: {}, ...extra })
+    for (const [path, extra, message] of [["/api?inject=1", {}, "query or fragment"], ["/redirect", {}, "unexpected redirect (302)"], ["/large", { maxResponseBytes: 256 }, "exceeds size limit"], ["/stream-large", { maxResponseBytes: 256 }, "exceeds size limit"]] as const) {
+      await expect(post(at(path, extra), PLAN_PATH, {})).rejects.toThrow(message)
     }
-    expect(slowError).toBeInstanceOf(Error)
-    expect((slowError as Error).name).toBe("TimeoutError")
+    expect(await post(at("/slow", { timeoutMs: 50 }), PLAN_PATH, {}).then(() => null, (error: unknown) => error instanceof Error && error.name)).toBe("TimeoutError")
 
     // Observe the first chunk on the client side before the body read times out.
     let clientObservedFirstChunk = ""
@@ -370,23 +333,8 @@ test("post enforces response byte bounds, HTTP timeouts, redirects, and target U
       )
       return new Response(tapped, { status: upstream.status, headers: upstream.headers })
     }
-    await expect(
-      post(
-        {
-          url: `http://127.0.0.1:${server.port}/stream-slow`,
-          org: "o",
-          env: "e",
-          headers: {},
-          timeoutMs: 120,
-          fetchImpl: tappedFetch,
-        },
-        PLAN_PATH,
-        {},
-      ),
-    ).rejects.toThrow(`${PLAN_PATH} timed out reading response`)
-    expect(sawAbortSignal).toBe(true)
-    expect(streamSlowChunkSent).toBe(true)
-    expect(clientObservedFirstChunk).toBe("{\"ok\":")
+    await expect(post(at("/stream-slow", { timeoutMs: 120, fetchImpl: tappedFetch }), PLAN_PATH, {})).rejects.toThrow(`${PLAN_PATH} timed out reading response`)
+    expect([sawAbortSignal, streamSlowChunkSent, clientObservedFirstChunk]).toEqual([true, true, "{\"ok\":"])
   } finally {
     server.stop(true)
   }

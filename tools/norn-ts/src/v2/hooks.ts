@@ -54,6 +54,35 @@ export interface MaskedField {
   readonly mode?: MaskMode
 }
 
+/**
+ * A marked property's value: revealed to this viewer, or masked under its markings, holding the
+ * projection the server sent (`"[REDACTED]"`, a pseudonym, `null`) unchecked when there was one.
+ */
+export type Masked<T> =
+  | { readonly masked: false; readonly value: T }
+  | {
+      readonly masked: true
+      readonly markings: ReadonlyArray<string>
+      readonly mode?: MaskMode
+      readonly revealable: boolean
+      readonly projected?: unknown
+    }
+
+/** A marked value the viewer may read. */
+export const revealed = <T>(value: T): Masked<T> => ({ masked: false, value })
+
+/** A marked value the server masked; `mode` and `projected` are kept only when known. */
+export const maskedValue = <T>(markings: ReadonlyArray<string>, revealable: boolean, mode?: MaskMode, projected?: unknown): Masked<T> => ({
+  masked: true,
+  markings,
+  revealable,
+  ...(mode === undefined ? {} : { mode }),
+  ...(projected === undefined ? {} : { projected }),
+})
+
+/** Whether `value` is masked for this viewer. */
+export const isMasked = <T>(value: Masked<T>): value is Extract<Masked<T>, { readonly masked: true }> => value.masked
+
 /** A pending request to reveal a masked field for a declared purpose. */
 export interface RevealPrompt {
   readonly pointer: string
