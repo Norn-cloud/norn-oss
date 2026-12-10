@@ -360,6 +360,6 @@ fn norn_dev_grants_owned_rows_and_supertype_reads_for_granted_action() -> TestRe
     let commit = call("POST", "/v1/actions/rows_grants.fill:call", &op, r#"{"idempotencyKey":"k1","input":{"ids":{"order":"o1"},"input":{"lines":[{"qty":2,"sku":"A"},{"qty":3,"sku":"B"}]}}}"#); assert_eq!(commit.status, 200, "{}", commit.body);
     for (label, path, hdrs, want_status, want_items) in [("op_order", "/v1/objects/rows_grants.Order/o1", &op[..], 200_u16, None), ("op_lines", "/v1/objects/rows_grants.OrderLine", &op[..], 200_u16, Some(2_usize)), ("op_other_denied", "/v1/objects/rows_grants.OtherLine", &op[..], 403_u16, None), ("owner_other_ok", "/v1/objects/rows_grants.OtherLine", &owner[..], 200_u16, Some(0_usize))] {
         let resp = call("GET", path, hdrs, ""); assert_eq!(resp.status, want_status, "{label}: {}", resp.body);
-        if let Some(count) = want_items { assert_eq!(serde_json::from_str::<Value>(&resp.body)?.get("items").and_then(Value::as_array).map(Vec::len), Some(count), "{label}: {}", resp.body); }
+        if let Some(count) = want_items { assert_eq!(serde_json::from_str::<Value>(&resp.body)?.get("records").and_then(Value::as_array).map(Vec::len), Some(count), "{label}: {}", resp.body); }
     } Ok(())
 }

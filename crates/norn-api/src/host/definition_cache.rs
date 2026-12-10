@@ -328,7 +328,8 @@ mod tests {
                 let v2_model = reopen_model(&v2_set, Serving::ACTIONS).map_err(|e| e.message)?;
                 host.install_definitions(v2_model, def_input(v2_set, "r-v2", 2), Some(1)).map_err(|e| e.message)?;
             } else if step == "external_tamper" {
-                NativeEngine::open(&path, StoreOptions::default())?.execute("UPDATE \"_norn_definition_version\" SET \"canonical_set\" = 'bad' WHERE \"version\" = 2", &[])?;
+                let raw = NativeEngine::open(&path, StoreOptions::default())?;
+                raw.definition_writes(|| raw.execute("UPDATE \"_norn_definition_version\" SET \"canonical_set\" = 'bad' WHERE \"version\" = 2", &[]))?;
             }
             let (view_res, disc_res) = (host.view_index(), list_once());
             assert_eq!((view_res.is_err(), disc_res.is_err()), (expect_err, expect_err), "{step}");
