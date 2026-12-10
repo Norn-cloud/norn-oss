@@ -320,21 +320,26 @@ mod tests {
 
     #[test]
     fn sampling_is_read_only_typed_and_cell_bounded() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("s.sqlite");
-        Connection::open(&path)?.execute_batch(
-            "CREATE TABLE t (id INTEGER PRIMARY KEY, r REAL, b BLOB); INSERT INTO t VALUES (7, 2.0, x'41');",
-        )?;
-        let before = fs::read(&path)?;
-        let samples = sample_sqlite(&path, u32::MAX)?;
-        let cells = samples.first().map(|sample| sample.rows.clone());
-        let want = ["7", "2.0", "A"].map(|cell| Some(cell.to_owned()));
-        assert_eq!(cells, Some(vec![want.to_vec()]));
-        assert_eq!(fs::read(&path)?, before);
-        assert!(!dir.path().join("s.sqlite-wal").exists());
-        Connection::open(&path)?.execute("INSERT INTO t VALUES (8, 0, zeroblob(65537))", [])?;
-        let error = sample_sqlite(&path, 8).err().unwrap_or_default();
-        assert_eq!(error, "t.b: a sampled cell exceeds 64 KiB");
+        let ddl = "CREATE TABLE t (id INTEGER PRIMARY KEY, r REAL, b BLOB);";
+        let row = ["7", "2.0", "A"].map(|cell| Some(cell.to_owned())).to_vec();
+        let cap = ["1", "1.5", "A"].map(|cell| Some(cell.to_owned())).to_vec();
+        let err = "t.b: a sampled cell exceeds 64 KiB".to_owned();
+        let cases = [
+            ("typed", "INSERT INTO t VALUES (7, 2.0, x'41');", u32::MAX, Ok(vec![row])),
+            ("cap", "INSERT INTO t VALUES (1,1.5,x'41'),(2,2.5,x'42');", 1, Ok(vec![cap])),
+            ("oversized", "INSERT INTO t VALUES (8, 0, zeroblob(65537));", 8, Err(err)),
+        ];
+        for (name, insert, limit, want) in cases {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join(format!("{name}.sqlite"));
+            Connection::open(&path)?.execute_batch(&format!("{ddl} {insert}"))?;
+            let before = fs::read(&path)?;
+            let got = sample_sqlite(&path, limit)
+                .map(|samples| samples.into_iter().next().map_or_default(|s| s.rows));
+            assert_eq!(got, want, "{name}");
+            assert_eq!(fs::read(&path)?, before, "{name}");
+            assert!(!dir.path().join(format!("{name}.sqlite-wal")).exists());
+        }
         Ok(())
     }
 }

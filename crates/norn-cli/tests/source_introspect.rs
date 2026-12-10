@@ -163,8 +163,16 @@ fn drafts_compile_check_and_report_deterministically() -> Result<()> {
     }
     let ext = tempfile::tempdir()?;
     let ext_out = ext.path().join("draft.ts").to_string_lossy().into_owned();
-    let args = format!("source introspect schema.sql --namespace brownfield --out {ext_out}");
-    cli(path, &args.split(' ').collect::<Vec<_>>())?;
+    let args = [
+        "source",
+        "introspect",
+        "schema.sql",
+        "--namespace",
+        "brownfield",
+        "--out",
+        &ext_out,
+    ];
+    cli(path, &args)?;
     assert!(fs::read_to_string(&ext_out)?.contains("implements: [\"core.Observation\"]"));
     assert_eq!(fs::read(path.join("source.sqlite"))?, sqlite_before);
     Ok(())
