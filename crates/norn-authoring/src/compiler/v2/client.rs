@@ -95,9 +95,11 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
     let mut actions: BTreeMap<String, Action> = BTreeMap::new();
     let mut views: BTreeMap<String, View> = BTreeMap::new();
     for artifact in artifacts {
-        let Some(extension) = artifact
-            .get("payload")
-            .and_then(|payload| payload.get("extensions"))
+        let Some(payload) = artifact.get("payload") else {
+            continue;
+        };
+        let Some(extension) = payload
+            .get("extensions")
             .and_then(|extensions| extensions.get(EXTENSION_KEY))
         else {
             continue;
@@ -179,15 +181,12 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
                 }
                 refusals.insert(text(&refusal["code"], "a refusal code")?, payload);
             }
-            let ui = &action["uiEffects"];
             let non_empty = |value: &Value| value.as_array().is_some_and(|items| !items.is_empty());
             let effects = non_empty(&extension["quantityEffects"])
                 || non_empty(&action["commands"])
-                || non_empty(&ui["money"]);
-            let mut typed = ui["destructive"] == true || ui["irreversible"] == true;
-            for effect in ui.as_array().map_or(&[][..], Vec::as_slice) {
-                typed |= effect == "destructive" || effect == "irreversible";
-            }
+                || non_empty(&action["uiEffects"]["money"])
+                || non_empty(&payload["uiEffects"]["money"]);
+            let typed = is_typed_ui(&action["uiEffects"]) || is_typed_ui(&payload["uiEffects"]);
             actions.insert(
                 text(&contract["actionId"], "an action id")?,
                 Action {
@@ -707,6 +706,14 @@ fn camel(name: &str) -> String {
     })
 }
 
+fn is_typed_ui(ui: &Value) -> bool {
+    if ui["destructive"] == true || ui["irreversible"] == true {
+        return true;
+    }
+    ui.as_array()
+        .is_some_and(|items| items.iter().any(|e| e == "destructive" || e == "irreversible"))
+}
+
 /// A bare property key when `name` is an identifier, else its JSON string.
 fn key(name: &str) -> String {
     let mut chars = name.chars();
@@ -727,9 +734,9 @@ fn render_client_refuses_unsafe_names_renders_an_empty_module_and_types_refusals
     }
     assert!(render_client(&[], "m.ts").is_ok_and(|module| module.ends_with("\nexport {}\n")) && render_client(&[slot(serde_json::json!({"action": {"contract": {"actionId": "a.close"}, "refusals": ["a.busy", "a.short"]}, "refusals": [{"code": "a.short", "payload": {"qty": {"kind": "int", "lo": 0, "hi": 9}}}]}))], "m.ts").is_ok_and(|m| m.contains("export type CloseRefusal =\n  | { readonly code: \"a.busy\" }\n  | { readonly code: \"a.short\"; readonly payload: { readonly qty: number } }\n")));
     let objects = [("a.Plain", "unrestricted"), ("a.Token", "affine"), ("a.Seal", "linear"), ("a.Odd", "shared")].map(|(name, consumption)| slot(serde_json::json!({"object": {"name": name, "consumption": consumption, "properties": {"cost": {"type": {"kind": "int", "lo": 0, "hi": 9}, "markings": ["a.secret"]}}}})));
-    for (bindings, mut extension, consumption, confirmation) in [("pin:a.Token", serde_json::json!({"action": {}}), "unrestricted", "none"), ("consume:a.Plain consume:a.Token", serde_json::json!({"action": {}}), "affine", "click"), ("consume:a.Seal consume:a.Missing", serde_json::json!({"action": {}}), "linear", "click"), ("", serde_json::json!({"action": {"commands": [{}]}}), "unrestricted", "click"), ("", serde_json::json!({"action": {}, "quantityEffects": [{}]}), "unrestricted", "click"), ("", serde_json::json!({"action": {"uiEffects": {"money": ["EGP"]}}}), "unrestricted", "click"), ("consume:a.Seal", serde_json::json!({"action": {"uiEffects": {"destructive": true}}}), "linear", "typed"), ("", serde_json::json!({"action": {"uiEffects": ["irreversible"]}}), "unrestricted", "typed")] {
-        extension["action"]["contract"] = serde_json::json!({"actionId": "a.act", "bindings": bindings.split_whitespace().filter_map(|binding| binding.split_once(':')).enumerate().map(|(index, (mode, ty))| serde_json::json!({"name": format!("b{index}"), "mode": mode, "objectType": ty})).collect::<Vec<_>>()});
-        assert!(render_client(&objects[..3].iter().cloned().chain([slot(extension)]).collect::<Vec<_>>(), "m.ts").is_ok_and(|m| m.ends_with(&format!(", {{\"consumption\":\"{consumption}\",\"requiredConfirmation\":\"{confirmation}\"}})\n")) && m.contains(", type Masked") && m.contains("  readonly cost: Masked<number>\n") && m.contains(r#", {"cost":["a.secret"]}),"#)), "{bindings} {consumption} {confirmation}");
+    for (bindings, mut extension, payload_ui, consumption, confirmation) in [("pin:a.Token", serde_json::json!({"action": {}}), Value::Null, "unrestricted", "none"), ("consume:a.Plain consume:a.Token", serde_json::json!({"action": {}}), Value::Null, "affine", "click"), ("consume:a.Seal consume:a.Missing", serde_json::json!({"action": {}}), Value::Null, "linear", "click"), ("", serde_json::json!({"action": {"commands": [{}]}}), Value::Null, "unrestricted", "click"), ("", serde_json::json!({"action": {}, "quantityEffects": [{}]}), Value::Null, "unrestricted", "click"), ("", serde_json::json!({"action": {"uiEffects": {"money": ["EGP"]}}}), Value::Null, "unrestricted", "click"), ("consume:a.Seal", serde_json::json!({"action": {"uiEffects": {"destructive": true}}}), Value::Null, "linear", "typed"), ("", serde_json::json!({"action": {"uiEffects": ["irreversible"]}}), Value::Null, "unrestricted", "typed"), ("", serde_json::json!({"action": {}}), serde_json::json!({"money": ["EGP"]}), "unrestricted", "click"), ("", serde_json::json!({"action": {}}), serde_json::json!({"destructive": true}), "unrestricted", "typed")] {
+        extension["action"]["contract"] = serde_json::json!({"actionId": "a.act", "bindings": bindings.split_whitespace().filter_map(|binding| binding.split_once(':')).enumerate().map(|(index, (mode, ty))| serde_json::json!({"name": format!("b{index}"), "mode": mode, "objectType": ty})).collect::<Vec<_>>()}); let mut envelope = slot(extension); if !payload_ui.is_null() { envelope["payload"]["uiEffects"] = payload_ui; }
+        assert!(render_client(&objects[..3].iter().cloned().chain([envelope]).collect::<Vec<_>>(), "m.ts").is_ok_and(|m| m.ends_with(&format!(", {{\"consumption\":\"{consumption}\",\"requiredConfirmation\":\"{confirmation}\"}})\n")) && m.contains(", type Masked") && m.contains("  readonly cost: Masked<number>\n") && m.contains(r#", {"cost":["a.secret"]}),"#)), "{bindings} {consumption} {confirmation}");
     }
     assert!(render_client(&objects[3..], "m.ts").is_err_and(|error| error.contains("unknown consumption mode")));
 }

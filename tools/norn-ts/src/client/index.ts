@@ -150,21 +150,34 @@ interface Hidden {
   readonly mode?: MaskMode
 }
 
-const strings = (value: unknown): ReadonlyArray<string> => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [])
+const MASKED_KEYS = new Set(["masked", "markings", "mode", "revealable", "projected"])
 
-/** A marked property's mask: the server's when it hid the property, a `{ masked: true }` wrapper's, else `null`. */
-function maskOf(marks: ReadonlyArray<string>, hidden: Hidden | undefined, value: unknown): Masked<unknown> | null {
+/** A marked property's mask: the server's when it hid the property, or a strict `{ masked: true }` wrapper on a bare row. */
+function maskOf(marks: ReadonlyArray<string>, hidden: Hidden | undefined, value: unknown, allowWrapped: boolean): Masked<unknown> | null {
   if (hidden !== undefined) return maskedValue(hidden.markings.length > 0 ? hidden.markings : marks, hidden.revealable, hidden.mode, value ?? undefined)
-  if (!isRecord(value) || value["masked"] !== true) return null
-  const named = strings(field(value, "markings"))
-  return maskedValue(named.length > 0 ? named : marks, field(value, "revealable") === true, maskMode(field(value, "mode")) ?? undefined, field(value, "projected"))
+  if (!allowWrapped || !isRecord(value) || value["masked"] !== true) return null
+  if (!Object.keys(value).every((k) => MASKED_KEYS.has(k))) return null
+  const revealable = field(value, "revealable")
+  const rawMarkings = field(value, "markings")
+  const rawMode = field(value, "mode")
+  if (typeof revealable !== "boolean" || !Array.isArray(rawMarkings) || !rawMarkings.every((m): m is string => typeof m === "string" && m.length > 0)) return null
+  const mode = rawMode === undefined ? undefined : maskMode(rawMode)
+  if (rawMode !== undefined && mode === null) return null
+  return maskedValue(rawMarkings.length > 0 ? rawMarkings : marks, revealable, mode ?? undefined, field(value, "projected"))
 }
 
 /**
- * Decodes a row's values: a marked property to a `Masked` value (a hidden or wrapped one is
- * masked unchecked, any other must match its schema), a hidden unmarked one to its projection.
+ * Decodes a row's values: a marked property to a `Masked` value (a hidden one, or a strict wrapper
+ * on a bare row, is masked unchecked; any other must match its schema), a hidden unmarked one to
+ * its projection.
  */
-function decodeValues(fields: Readonly<Record<string, FieldSchema>>, markings: Markings, raw: unknown, hidden: ReadonlyMap<string, Hidden> = new Map()): Decoded<unknown> {
+function decodeValues(
+  fields: Readonly<Record<string, FieldSchema>>,
+  markings: Markings,
+  raw: unknown,
+  hidden: ReadonlyMap<string, Hidden> = new Map(),
+  allowWrapped = false,
+): Decoded<unknown> {
   if (!isRecord(raw)) return fail("", "an object")
   const values = new Map(Object.entries(raw))
   const marked = new Map(Object.entries(markings))
@@ -173,7 +186,7 @@ function decodeValues(fields: Readonly<Record<string, FieldSchema>>, markings: M
     const value = values.get(name)
     const marks = marked.get(name) ?? []
     const shown = hidden.get(name)
-    const mask = marks.length > 0 ? maskOf(marks, shown, value) : null
+    const mask = marks.length > 0 ? maskOf(marks, shown, value, allowWrapped) : null
     if (mask !== null || shown !== undefined) {
       row[name] = mask ?? value ?? null
       continue
@@ -202,7 +215,7 @@ export const objectDecoder = <Row, const T extends string = string>(
   objectType,
   fields,
   markings,
-  decode: (raw) => mint<Decoded<Row>>(decodeValues(fields, markings, raw)),
+  decode: (raw) => mint<Decoded<Row>>(decodeValues(fields, markings, raw, new Map(), true)),
 })
 
 /** One bounded read of a view: its id, the checked row limit and the decoder of each result row. */
@@ -478,10 +491,11 @@ function decodeRow<Row>(decoder: ObjectDecoder<string, Row>, envelope: ObjectEnv
     const held = hidden.get(name)
     const markings = [...(held?.markings ?? []), ...(masked.marking === "" ? [] : [masked.marking])]
     const revealable = (held?.revealable ?? true) && masked.revealable
-    hidden.set(name, masked.mode === undefined ? { markings, revealable } : { markings, revealable, mode: masked.mode })
+    const mode = masked.mode ?? held?.mode
+    hidden.set(name, mode === undefined ? { markings, revealable } : { markings, revealable, mode })
   }
   for (const name of envelope.withheldProperties) if (!hidden.has(name)) hidden.set(name, { markings: [], revealable: false, mode: "refuse" })
-  const decoded = decodeValues(decoder.fields, decoder.markings, envelope.values, hidden)
+  const decoded = decodeValues(decoder.fields, decoder.markings, envelope.values, hidden, false)
   if (!decoded.ok) return { status: "error", row: null, error: `${decoded.pointer} must be ${decoded.expected}` }
   return {
     status: "ready",

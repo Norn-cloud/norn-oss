@@ -56,7 +56,7 @@ export interface MaskedField {
 
 /**
  * A marked property's value: revealed to this viewer, or masked under its markings, holding the
- * projection the server sent (`"[REDACTED]"`, a pseudonym, `null`) unchecked when there was one.
+ * non-null projection the server sent (`"[REDACTED]"`, a pseudonym) unchecked when there was one.
  */
 export type Masked<T> =
   | { readonly masked: false; readonly value: T }

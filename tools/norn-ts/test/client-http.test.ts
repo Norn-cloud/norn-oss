@@ -123,7 +123,7 @@ test("a prepared intent freezes its bytes and key: mutated input and key reuse a
 
 test("a bare row decodes a marked property as revealed or wrapped-masked; an unmasked invalid value fails closed", () => {
   const wrapped = { masked: true, markings: blind, revealable: true, mode: "redacted", projected: "[REDACTED]" } as const
-  for (const [variance, expected] of [["4.50", revealed("4.50")], [wrapped, wrapped], [{ masked: true, mode: "bogus" }, maskedValue(blind, false)], ["[REDACTED]", null], [4.5, null], [{ masked: false, value: "1.00" }, null]] as const) {
+  for (const [variance, expected] of [["4.50", revealed("4.50")], [wrapped, wrapped], [{ masked: true, mode: "bogus" }, null], [{ masked: true, markings: blind, revealable: false, extra: 1 }, null], ["[REDACTED]", null], [4.5, null], [{ masked: false, value: "1.00" }, null]] as const) {
     expect<unknown>(Count.decode({ band: "exact", variance })).toEqual(expected === null ? { ok: false, pointer: "/variance", expected: DEC } : { ok: true, value: { band: "exact", variance: expected } })
   }
   expect([Count.decode({ band: "x", variance: "1.00" }).ok, Count.decode("row").ok, objectDecoder("a.B", {}).markings, isMasked(revealed(1)), isMasked(wrapped)]).toEqual([false, false, {}, false, true])
@@ -139,6 +139,7 @@ test("an envelope masks a marked property in every mode without checking its pro
     [{}, {}, ["variance"], maskedValue(blind, false, "refuse")],
     [{ variance: "2.00" }, {}, [], revealed("2.00")],
     [{ variance: "[REDACTED]" }, {}, [], `/variance must be ${DEC}`],
+    [{ variance: { masked: true, markings: blind, revealable: false } }, {}, [], `/variance must be ${DEC}`],
   ] as const
   const records = cases.map(([values, masked, withheldProperties], index) => ({ objectType: "treasury.CashCount", id: `c${index}`, version: 1, values: { band: "exact", ...values }, withheld: false, withheldProperties, masked }))
   const { client } = host([[200, { objectType: "treasury.CashCount", records, quarantineCount: 0, next: null }]])
