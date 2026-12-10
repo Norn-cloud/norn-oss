@@ -280,7 +280,11 @@ impl<'a> Module<'a> {
             .copied()
             .filter(|ledger| ledger.object_type == object.name)
             .collect();
-        let mut extension = json!({ "object": object });
+        let mut obj_json = json!(object);
+        if let Some(tz) = self.timezone(namespace_of(&object.name.0)) {
+            set(&mut obj_json, "timezone", json!(tz));
+        }
+        let mut extension = json!({ "object": obj_json });
         if !laws.is_empty() {
             set(&mut extension, "laws", json!(laws));
         }

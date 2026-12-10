@@ -240,6 +240,7 @@
     "/diagnostics/0": null,
     "/definitions/0/payload/timezone": "Africa/Cairo",
     "/envelopes/0/payload/objectType/identity/0/namingSeries/timezone": "Africa/Cairo",
+    "/envelopes/0/payload/extensions/norn.v2~11.0.0/object/timezone": "Africa/Cairo",
     "/envelopes/1/payload/extensions/norn.v2~11.0.0/action/timezone": "Africa/Cairo"
   } },
   { "file": "dx/tz_bad.ts", "probes": {

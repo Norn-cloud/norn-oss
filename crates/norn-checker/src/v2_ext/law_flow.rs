@@ -44,21 +44,39 @@ pub fn canonical_declassify_rule(rule: &str) -> Option<(&str, &str)> {
         .then_some((marking, purpose))
 }
 
-/// If `action` carries a `timezone` field that is not a valid pinned IANA
-/// timezone identifier, return a diagnostic message describing the error.
-pub(crate) fn bad_timezone(action_id: &str, action: &Value) -> Option<String> {
-    let raw = at(action, "/timezone");
-    if raw.is_null() {
-        return None;
+/// Validate any `timezone` field declared on `ext`'s `action` or `object`
+/// against the pinned offline IANA timezone database.
+pub(crate) fn bad_timezones(ext: &Value) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    for (slot, id_ptr, suffix) in [
+        ("action", "/contract/actionId", "/action/timezone"),
+        ("object", "/name", "/object/timezone"),
+    ] {
+        let Some(decl) = ext.get(slot) else {
+            continue;
+        };
+        let raw = at(decl, "/timezone");
+        if raw.is_null() {
+            continue;
+        }
+        let name = at(decl, id_ptr).as_str().unwrap_or_default();
+        let Some(tz) = raw.as_str() else {
+            out.push((
+                suffix,
+                format!("{name}: timezone must be an IANA timezone string"),
+            ));
+            continue;
+        };
+        if norn_expr::temporal::validate_timezone(tz).is_err() {
+            out.push((
+                suffix,
+                format!(
+                    "{name}: timezone {tz:?} is not present in the pinned IANA timezone database"
+                ),
+            ));
+        }
     }
-    let Some(tz) = raw.as_str() else {
-        return Some(format!(
-            "{action_id}: timezone must be an IANA timezone string"
-        ));
-    };
-    norn_expr::temporal::validate_timezone(tz).err().map(|_| {
-        format!("{action_id}: timezone {tz:?} is not present in the pinned IANA timezone database")
-    })
+    out
 }
 
 /// One binding of an action: its name, object type, aliasing group (object

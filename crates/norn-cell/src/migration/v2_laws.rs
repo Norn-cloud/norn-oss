@@ -5,8 +5,9 @@
 //! overlaid with the defaults the migration will materialize, and the links
 //! the store holds). Each law is evaluated by the kernel exactly as a v2
 //! commit's post-state law check evaluates it, its setting reads answered by
-//! the candidate's settings as of the install's UTC date; a type whose laws
-//! read a setting is rechecked whenever the settings change. A violated law,
+//! the candidate's settings as of the install's date in the type's declared
+//! IANA timezone (UTC by default); a type whose laws read a setting is
+//! rechecked whenever the settings or its timezone change. A violated law,
 //! one that cannot be evaluated on an object, or one with no trigger alias to
 //! evaluate it under, refuses the install, as a v1 governing law does.
 //! Returns how many objects were evaluated.
@@ -48,8 +49,6 @@ pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
         .unwrap_or_default();
     let before = &previous_policy.laws;
     let settings_changed = previous_policy.settings != policy.settings;
-    let settings = RowSettings::at(&policy, installed_at)
-        .ok_or_else(|| refused("the install time has no UTC date".to_owned()))?;
     let declared = |model: &Model, name: &str| {
         model
             .object_types()
@@ -61,13 +60,17 @@ pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
     let (mut checked, mut findings) = (0_u64, Vec::new());
     for (object_type, laws) in after {
         let name = object_type.as_str().to_owned();
+        let tz_changed =
+            previous_policy.timezones.get(object_type) != policy.timezones.get(object_type);
         if (!post_backfill && !previous.has_type(&name))
             || (before.get(object_type) == Some(laws)
                 && declared(previous, &name) == declared(candidate, &name)
-                && !(settings_changed && reads_settings(laws)))
+                && !((settings_changed || tz_changed) && reads_settings(laws)))
         {
             continue;
         }
+        let settings = RowSettings::for_type(&policy, object_type, installed_at)
+            .ok_or_else(|| refused(format!("no local date at install time for `{name}`")))?;
         let root = active_model
             .tables(&name)?
             .first()

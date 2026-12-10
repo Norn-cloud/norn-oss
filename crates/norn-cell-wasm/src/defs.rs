@@ -81,6 +81,8 @@ pub struct ActionDef {
     pub refusals: Vec<String>,
     pub access: String,
     pub scope: Vec<String>,
+    #[serde(default)]
+    pub timezone: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

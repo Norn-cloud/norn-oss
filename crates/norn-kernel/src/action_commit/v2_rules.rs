@@ -44,11 +44,8 @@ use super::{Bound, FUEL_BUDGET, Refused, V2_EXTENSION, invalid, rule_refusal, ty
 /// Every complete link target set the turn read from the host, by source and link.
 pub(super) type LinkLog = RefCell<BTreeMap<(FactKey, String), Vec<LinkReadTarget>>>;
 
-/// What a v2 commit is checked against beyond its action root: the declared
-/// markings, every object's and property's markings, every link's target,
-/// every object type's write laws (laws, invariants and ledger laws), its
-/// interval exclusions, and the markings each access policy has a
-/// `norn.reveal` rule for.
+/// Policy metadata a v2 commit checks beyond its action root: markings, links,
+/// write laws, lifecycles, settings, `noOverlap`, timezones and reveal grants.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct V2Policy {
     pub markings: Vec<MarkingIr>,
@@ -58,10 +55,9 @@ pub struct V2Policy {
     pub links: BTreeMap<(ObjectTypeName, String), ObjectTypeName>,
     pub laws: BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>,
     pub lifecycles: BTreeMap<ObjectTypeName, Vec<V2Lifecycle>>,
-    /// Every admitted setting's effective-dated versions, by key.
     pub settings: BTreeMap<String, Vec<V2Setting>>,
-    /// Every `noOverlap` law, by the object type it constrains.
     pub no_overlap: BTreeMap<ObjectTypeName, Vec<V2NoOverlap>>,
+    pub timezones: BTreeMap<ObjectTypeName, String>,
 }
 
 /// `noOverlap`: no two rows of one partition hold overlapping half-open
@@ -174,6 +170,8 @@ struct ObjectExt {
     markings: Vec<MarkingId>,
     #[serde(default)]
     properties: BTreeMap<String, MarkedWire>,
+    #[serde(default)]
+    timezone: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -254,6 +252,9 @@ impl V2Policy {
                 }
                 if let Some(declared) = ext.object {
                     laws.extend(declared.invariants);
+                    if let Some(tz) = declared.timezone {
+                        policy.timezones.insert(object.name.clone(), tz);
+                    }
                     policy
                         .objects
                         .entry(object.name.clone())
