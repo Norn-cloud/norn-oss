@@ -11,7 +11,6 @@
 use std::collections::BTreeSet;
 
 use norn_cell::{CellStore, InstalledDefinitionInput, Model, engine::NativeEngine};
-use norn_ir::RuntimeValue;
 use serde_json::{Value, json};
 
 /// The admitted action identity.
@@ -129,69 +128,12 @@ where
     P: FnOnce(&Model) -> Result<Model, X>,
     X: std::fmt::Debug,
 {
-    let mut types = Vec::new();
-    let mut properties = Vec::new();
-    let mut interfaces = Vec::new();
-    for document in documents {
-        let payload = &document["payload"];
-        if let Some(object_type) = payload.get("objectType") {
-            types.push(serde_json::from_value(object_type.clone()).unwrap());
-        }
-        if let Some(interface) = payload.get("interface") {
-            interfaces.push(serde_json::from_value(interface.clone()).unwrap());
-        }
-        for property_type in payload
-            .get("propertyTypes")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            properties.push(serde_json::from_value(property_type.clone()).unwrap());
-        }
-    }
     let artifacts: Vec<norn_ir::ArtifactEnvelope> =
         serde_json::from_value(Value::Array(documents.to_vec())).unwrap();
-    let model = Model::from_definitions_with_interfaces(&types, &properties, &interfaces)
-        .unwrap()
-        .with_governing_laws(&artifacts)
-        .unwrap();
-    let model = prepare(&model).unwrap();
-    let sources: Vec<RuntimeValue> = documents
-        .iter()
-        .cloned()
-        .map(RuntimeValue::from_json)
-        .collect::<Result<_, _>>()
-        .unwrap();
-    let checked = norn_checker::check_artifact_set_with_receipt(
-        &norn_checker::ReceiptSources::new(&sources, &[]).unwrap(),
-        &norn_checker::EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-        &norn_ir::ResourceLimitProfile::norn_limits_v1(),
-    )
-    .unwrap();
-    assert!(checked.receipt.admitted, "{:?}", checked.diagnostics);
-    let input = InstalledDefinitionInput {
-        canonical_set: String::from_utf8(
-            RuntimeValue::from_json(Value::Array(documents.to_vec()))
-                .unwrap()
-                .canonical_json()
-                .unwrap(),
-        )
-        .unwrap(),
-        registry: vec![],
-        receipt_sha256: checked.receipt.content_sha256().unwrap(),
-        admission_receipt: Some(
-            String::from_utf8(checked.receipt.canonical_json().unwrap()).unwrap(),
-        ),
-        readmission: None,
-        diff: json!({}),
-        installed_at,
-        layout: None,
-    };
-    (model, input)
+    let admitted = norn_api::kernel_set::admit_kernel_set_with_base(&artifacts, &BTreeSet::new())
+        .expect("fixture admission");
+    let input = norn_api::provision::install_input(&admitted, installed_at);
+    (prepare(&admitted.model).unwrap(), input)
 }
 
 /// A request body for one melt. Exact decimals travel as their text (VAL-EXACT-1).

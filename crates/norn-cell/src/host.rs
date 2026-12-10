@@ -1551,10 +1551,13 @@ where
                     .saturating_add(attached),
             )?;
         }
-        match bookkeeping {
-            Some(event) => batch.events.push(event),
-            None => batch.events.append(&mut self.attached),
-        }
+        let bookkeeping_head = if let Some((event, expected_head)) = bookkeeping {
+            batch.events.push(event);
+            expected_head
+        } else {
+            batch.events.append(&mut self.attached);
+            None
+        };
         batch
             .marking_reads
             .retain(|read| !references.contains(read));
@@ -1576,6 +1579,13 @@ where
             }
         }
         let guard = |reader: &StoreReader<'_, S>| {
+            if let Some(head) = bookkeeping_head
+                && reader.head_commit_seq().map_err(CommitError::Host)? != head
+            {
+                return Err(CommitError::Host(CellError::Engine(
+                    "the cell changed during action timer evaluation".into(),
+                )));
+            }
             crate::mapping_conflict::verify_source_fence_in_tx(reader, source_fence)
                 .map_err(CommitError::Host)?;
             let mapping_proof =

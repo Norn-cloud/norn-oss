@@ -22,13 +22,15 @@
 //! A flow timer runs under its run's pinned rule and environment
 //! (TIMER-PIN-1).
 //!
-//! APPROVAL-RECOVERY-1: a wake never calls an action. An action step whose
+//! APPROVAL-RECOVERY-1: a wake never executes an approved step on its own. An action step whose
 //! approved call already has its outcome (it committed, or its refusal is
 //! recorded) while its run has not consumed it is due work: the wake
 //! delivers that outcome to the run, and it stays due until the run
 //! consumes it. An approved call
 //! that did not commit is not due work: it stays visibly approved and not
 //! executed until the requester's own retry runs it.
+
+mod action;
 
 use std::collections::BTreeSet;
 
@@ -363,7 +365,7 @@ fn run_due_in_cell<E: SqlEngine>(
             pending_questions.push(*step);
             continue;
         }
-        let handled = dispatch_due_item(&mut cell, &item, now, &mut meter, work, woken_runs);
+        let handled = dispatch_due_item(host, &mut cell, &item, now, &mut meter, work, woken_runs);
         match handled {
             Ok(count) => {
                 *count = count.saturating_add(1);
@@ -389,6 +391,7 @@ fn run_due_in_cell<E: SqlEngine>(
 }
 
 fn dispatch_due_item<'w, E: SqlEngine>(
+    host: &DevHost<E>,
     cell: &mut ActionCell<E>,
     item: &Item,
     now: LogicalTime,
@@ -410,7 +413,7 @@ fn dispatch_due_item<'w, E: SqlEngine>(
                     timer,
                     incarnation: norn_kernel::LedgerSeq(pending.commit_seq),
                 };
-                fire_timer(cell, &due, now, meter)
+                fire_timer(host, cell, &due, now, meter)
             })
             .map(|run_id| {
                 if let Some(run_id) = run_id {
@@ -659,6 +662,7 @@ fn why(refusal: &Refusal) -> &str {
 /// fires again. A run whose flow is retired, or whose pin is unavailable,
 /// keeps waiting.
 fn fire_timer<E: SqlEngine>(
+    host: &DevHost<E>,
     cell: &mut ActionCell<E>,
     due: &DueTimer<RuntimeObject>,
     now: LogicalTime,
@@ -666,6 +670,9 @@ fn fire_timer<E: SqlEngine>(
 ) -> Result<Option<String>, Refusal> {
     let consumed = Some(due.consumed());
     let record = &due.timer.payload;
+    if record.get("type").and_then(norn_ir::RuntimeValue::as_str) == Some(action::TYPE) {
+        return action::deliver(host, cell, due, now, meter).map(|()| None);
+    }
     let run_id = match (
         record.get("kind").and_then(norn_ir::RuntimeValue::as_str),
         record.get("runId").and_then(norn_ir::RuntimeValue::as_str),

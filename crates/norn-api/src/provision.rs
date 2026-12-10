@@ -495,7 +495,8 @@ pub(crate) fn placed(
 }
 
 /// The install input of `admitted` at the logical time `installed_at`.
-fn install_input(admitted: &AdmittedSet, installed_at: u64) -> InstalledDefinitionInput {
+#[must_use]
+pub fn install_input(admitted: &AdmittedSet, installed_at: u64) -> InstalledDefinitionInput {
     InstalledDefinitionInput {
         canonical_set: admitted.canonical_set.clone(),
         registry: vec![],

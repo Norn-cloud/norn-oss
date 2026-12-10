@@ -580,7 +580,7 @@ fn stale_pin<E: SqlEngine>(
 /// are the one opaque action document: the kernel decides them per target, so
 /// a typed 404 or 403 would tell a known action from an unknown one. Laws,
 /// preconditions, conflicts, invalid input and limits stay typed.
-fn kernel_refusal<E: SqlEngine>(
+pub(crate) fn kernel_refusal<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,
     action_id: &str,

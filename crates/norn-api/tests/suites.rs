@@ -66,6 +66,9 @@ mod read_authority;
 #[path = "source_capture_atomicity.rs"]
 mod source_capture_atomicity;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "action_timer.rs"]
+mod action_timer;
 #[path = "transform_routes.rs"]
 mod transform_routes;
 #[cfg(not(target_arch = "wasm32"))]

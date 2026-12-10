@@ -384,6 +384,10 @@ fn v2_extension(action: &ActionRoot) -> Option<V2Extension> {
 }
 
 /// The `norn.v2/1.0.0` declaration of `action`, if it is a v2 action.
+pub(crate) fn v2_contract(action: &ActionRoot) -> Option<ActionContractV2> {
+    v2_declaration(action).map(|decl| decl.contract)
+}
+
 fn v2_declaration(action: &ActionRoot) -> Option<V2Declaration> {
     v2_extension(action).map(|ext| ext.action)
 }

@@ -1,11 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use norn_api::{pull::PullProfile, scope::CellScope};
 use norn_cell::{InstalledDefinitionInput, Model};
-use norn_checker::{EntityArtifactSetContext, receipt::ReceiptSources};
-use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
-use norn_ui_checker::check_artifact_set_with_receipt;
+use norn_ir::ArtifactEnvelope;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -119,84 +117,19 @@ fn json_value(value: impl serde::Serialize) -> FixtureResult<Value> {
     serde_json::to_value(value).map_err(|error| error.to_string())
 }
 
-fn runtime_value(value: impl serde::Serialize) -> FixtureResult<RuntimeValue> {
-    RuntimeValue::from_json(json_value(value)?).map_err(|error| format!("{error:?}"))
-}
-
 pub(crate) fn admitted_input(
     artifacts: &[ArtifactEnvelope],
 ) -> FixtureResult<InstalledDefinitionInput> {
-    let (base, candidate): (Vec<_>, Vec<_>) = artifacts.iter().cloned().partition(|artifact| {
-        artifact.artifact_id.starts_with("core.") || artifact.artifact_id.starts_with("std.")
-    });
-    let values = |set: &[ArtifactEnvelope]| {
-        set.iter()
-            .map(runtime_value)
-            .collect::<FixtureResult<Vec<_>>>()
-    };
-    let sources = ReceiptSources::new(&values(&candidate)?, &values(&base)?)
-        .map_err(|error| format!("{error:?}"))?;
-    let checked = check_artifact_set_with_receipt(
-        &sources,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-        &ResourceLimitProfile::norn_limits_v1(),
-    )
-    .map_err(|error| format!("{error:?}"))?;
-    if !checked.receipt.admitted {
-        return Err(format!("{:#?}", checked.diagnostics));
-    }
-    let bytes = runtime_value(artifacts)?
-        .canonical_json()
-        .map_err(|error| format!("{error:?}"))?;
-    let receipt_bytes = checked
-        .receipt
-        .canonical_json()
-        .map_err(|error| format!("{error:?}"))?;
-    Ok(InstalledDefinitionInput {
-        canonical_set: String::from_utf8(bytes).map_err(|error| error.to_string())?,
-        registry: vec![],
-        receipt_sha256: checked
-            .receipt
-            .content_sha256()
-            .map_err(|error| format!("{error:?}"))?,
-        admission_receipt: Some(
-            String::from_utf8(receipt_bytes).map_err(|error| error.to_string())?,
-        ),
-        readmission: None,
-        diff: json!({}),
-        installed_at: 1,
-        layout: None,
-    })
+    admit_and_model(artifacts).map(|(_, input)| input)
 }
 
 pub(crate) fn admit_and_model(
     artifacts: &[ArtifactEnvelope],
 ) -> FixtureResult<(Model, InstalledDefinitionInput)> {
-    let input = admitted_input(artifacts)?;
-    let (mut objects, mut interfaces, mut properties) = (Vec::new(), Vec::new(), Vec::new());
-    for artifact in artifacts
-        .iter()
-        .filter(|artifact| artifact.kind() == ArtifactKind::Entity)
-    {
-        let root = serde_json::from_value(json_value(artifact.payload.to_json_value())?)
-            .map_err(|error| format!("{}: {error}", artifact.artifact_id))?;
-        match root {
-            EntityRoot::V2(root) => objects.push(root.object_type),
-            EntityRoot::V2Interface(root) => interfaces.push(root.interface),
-            EntityRoot::V2PropertyTypes(root) => properties.extend(root.property_types),
-            EntityRoot::V2Extension(_) | EntityRoot::V2Markings(_) | EntityRoot::V1(_) => {
-                return Err(format!("unsupported entity root {}", artifact.artifact_id));
-            }
-        }
-    }
-    let model = Model::from_definitions_with_interfaces(&objects, &properties, &interfaces)
-        .and_then(|model| model.with_governing_laws(artifacts))
-        .map_err(|error| format!("{error:?}"))?;
-    Ok((model, input))
+    let admitted =
+        norn_api::kernel_set::admit_kernel_set(artifacts).map_err(|error| format!("{error:?}"))?;
+    let input = norn_api::provision::install_input(&admitted, 1);
+    Ok((admitted.model, input))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
