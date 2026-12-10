@@ -157,6 +157,14 @@ fn assert_timer_disposition(confirm: bool) -> Checked {
                 .iter()
                 .any(|r| r.object_type == ACTION_CALL_TYPE && r.key == key)
         );
+        let call = store
+            .read()
+            .object(MAIN_WORLD, ACTION_CALL_TYPE, &key)?
+            .ok_or("call")?;
+        assert_eq!(
+            call.values.get("actor").and_then(RuntimeValue::as_str),
+            Some(norn_api::timers::TIMER_PRINCIPAL)
+        );
         assert!(
             receipt
                 .body

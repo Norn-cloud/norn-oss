@@ -18,6 +18,7 @@ export const Confirmed = Norn.refusal(till, { code: "already_confirmed", status:
 
 export const expire = Norn.action(till, {
   id: "expire",
+  access: "till.clock",
   pins: { order: Order },
   refusal: [Confirmed],
   decide: ({ order }) => ({
@@ -40,3 +41,4 @@ export const confirm = Norn.action(till, {
 })
 
 export const desk = Norn.access(till, { id: "desk", roles: ["clerk"] })
+export const clock = Norn.access(till, { id: "clock", roles: ["member"] })

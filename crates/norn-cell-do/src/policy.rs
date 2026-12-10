@@ -737,44 +737,9 @@ impl ReadPolicy {
     }
 }
 
-/// Whether the request's verified principal is `actor` and holds a declared
-/// provisioner role.
-fn provisioner(table: &GrantTable, caller: &CallerSlot, actor: &str) -> bool {
-    caller
-        .current()
-        .filter(|caller| caller.subject_id == actor)
-        .is_some_and(|caller| table.provisions(&caller.roles))
-}
-
-/// The server policy of a scope with no cell: the declared provisioners may
-/// create it, and nothing else is granted to anyone.
-pub struct Provisioners {
-    table: &'static GrantTable,
-    caller: Arc<CallerSlot>,
-}
-
-impl Provisioners {
-    /// The provisioner grant of `table`, read against the principal the
-    /// resolver records in `caller`.
-    #[must_use]
-    pub const fn new(table: &'static GrantTable, caller: Arc<CallerSlot>) -> Self {
-        Self { table, caller }
-    }
-}
-
-impl Authorizer for Provisioners {
-    fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
-        let granted = matches!(request.operation, Operation::ProvisionCell)
-            && request
-                .actor
-                .is_some_and(|actor| provisioner(self.table, &self.caller, actor));
-        if granted {
-            Ok(())
-        } else {
-            DenyAll.authorize(request)
-        }
-    }
-}
+mod provisioners;
+pub use provisioners::Provisioners;
+use provisioners::provisioner;
 
 impl Authorizer for ReadPolicy {
     /// A timer is an ordinary service member of its own cell. The installed
@@ -1054,8 +1019,30 @@ pub fn role_subject(role: &str) -> String {
 
 pub use crate::role_reads::RoleReads;
 
-mod object_access;
-pub use object_access::CellObjectAccess;
+/// The cell's object read mapping (HOST-READ-2/3): the collection request, or
+/// for one row the same request naming that row's id and type. Nothing in a
+/// request chooses the principal, scope or capability.
+pub struct CellObjectAccess;
+
+impl norn_api::object_routes::ObjectAccess for CellObjectAccess {
+    fn access(
+        &self,
+        scope: &CellScope,
+        actor: &str,
+        capability: ReadCapability,
+        object_type: &str,
+        row: Option<&norn_cell::ObjectRecord>,
+    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
+        let mut request = collection_access(scope, actor, capability, object_type);
+        if let Some(row) = row {
+            let resource = request.resource_mut();
+            row.object_type.clone_into(&mut resource.object_type);
+            row.id.clone_into(&mut resource.id);
+            resource.attributes = crate::reads::row_attributes(&row.values);
+        }
+        Ok(request)
+    }
+}
 
 #[cfg(test)]
 #[allow(clippy::expect_used, reason = "caller slot scenarios")]
