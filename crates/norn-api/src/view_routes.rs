@@ -111,7 +111,9 @@ impl ViewIndex {
                 .and_then(|v2| v2.get("object"))
                 && let Some(name) = obj.get("name").and_then(Value::as_str)
             {
-                objects.entry(name.to_owned()).or_insert_with(|| obj.clone());
+                objects
+                    .entry(name.to_owned())
+                    .or_insert_with(|| obj.clone());
             }
         }
         let mut first_views: BTreeMap<String, ViewIrV2> = BTreeMap::new();
@@ -215,7 +217,9 @@ pub fn query_view<E: SqlEngine>(
     let object_type = provisional_view.from.0.clone();
     let (_epoch, actor) =
         crate::object_routes::collection(host, scope, Some(actor_raw), &object_type, access)?;
-    let index = host.view_index_under_epoch()?.ok_or_else(|| not_found(view_id))?;
+    let index = host
+        .view_index_under_epoch()?
+        .ok_or_else(|| not_found(view_id))?;
     let (view, object) = index.view(view_id).ok_or_else(|| not_found(view_id))?;
     if view.from.0 != object_type {
         return Err(crate::object_routes::snapshot_moved());

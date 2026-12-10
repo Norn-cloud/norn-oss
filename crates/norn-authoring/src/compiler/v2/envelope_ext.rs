@@ -236,7 +236,12 @@ pub(super) fn granted_readers<'a>(
                 .bindings
                 .iter()
                 .map(|binding| binding.object_type.0.as_str())
-                .chain(action.owned_rows.iter().map(|rows| rows.child_type.0.as_str()));
+                .chain(
+                    action
+                        .owned_rows
+                        .iter()
+                        .map(|rows| rows.child_type.0.as_str()),
+                );
             for ty in types {
                 let mut current = Some(ty);
                 let mut seen = BTreeSet::new();
