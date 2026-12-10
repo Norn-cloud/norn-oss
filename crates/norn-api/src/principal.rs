@@ -383,6 +383,9 @@ impl TokenVerifier {
             attributes.insert(key.clone(), value);
         }
         let subject_id = format!("{prefix}:{}", custom.sub);
+        if crate::timers::is_reserved_principal(&subject_id) {
+            return None;
+        }
         let accountable_person = match norn.accountable_person.as_deref() {
             Some(_) if actor_kind == ActorKind::Service => return None,
             Some(person) => {
@@ -413,6 +416,8 @@ impl TokenVerifier {
                 .iter()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
             && !RESERVED_HOST_ROLES.contains(&role)
+            && role != crate::timers::TIMER_ROLE
+            && !role.starts_with("norn.")
             && !self
                 .roles
                 .entries

@@ -1230,6 +1230,27 @@ pub trait CellHost {
         self.commit_action_with_quantity_mode(commit, stamp, references, quantity)
     }
 
+    /// Commit a v2 action turn that replaces owned rows: the one-use `proof`
+    /// admits exactly its prepared child writes and collection links, and
+    /// every claim fence of `admitted` is held as [`Self::commit_v2`] holds
+    /// it, with the turn's `references` lineage. The default holds no fence
+    /// and records no lineage, so it refuses either.
+    ///
+    /// # Errors
+    /// A commit refusal; nothing was applied.
+    fn commit_v2_owned_rows(
+        &mut self,
+        commit: CellCommit<Self::Event, Self::Command, Self::Input>,
+        admitted: &crate::action_commit::v2_commit::V2Admitted,
+        references: Option<crate::action_commit::ActionReferenceReads>,
+        proof: OwnedRowsCommitProof,
+    ) -> Result<CommitReceipt, CommitError<Self::Error>> {
+        if !admitted.fences.is_empty() || references.is_some() {
+            return Err(CommitError::ObservationAuthorization);
+        }
+        self.commit_owned_rows(commit, proof)
+    }
+
     /// Commit a snapshot prepared by the kernel's observation reconciler.
     /// The opaque authorization is scoped to the exact prepared writes; a
     /// generic host implementation only accepts it when no invariant

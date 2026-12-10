@@ -44,21 +44,17 @@ fn the_dev_host_serves_issue_preflight_and_commit_and_rechecks_at_commit() {
     };
     let (host, served, live, revoked) = (mounted(), mounted(), FixturePrincipals::new(NAMES, Arc::clone(&caller)), FixturePrincipals::new(REVOKED, Arc::clone(&caller)));
     let body = |turn: &str| serde_json::to_string(&treasury::msg("reconcile_count", turn)).unwrap();
-    for (principals, verb, status, pointer, want) in [(&live, "/capability", 200, "/claims/decision", "allow"), (&live, "/capability", 200, "/claims/roles/0", "supervisor"),
-        (&live, "/cancel", 404, "/code", "route.not_found"), (&revoked, "", 403, "/refusal/code", "authz.denied")] {
-        let (got, answer) = post(&host, principals, "sam", &format!("{ROUTE}{verb}"), &body("t1"));
-        assert_eq!((got, answer.pointer(pointer).and_then(Value::as_str)), (status, Some(want)), "{answer}");
-    }
+    for (principals, verb, status, pointer, want) in [(&live, "/capability", 200, "/claims/decision", "allow"), (&live, "/capability", 200, "/claims/roles/0", "supervisor"), (&live, "/cancel", 404, "/code", "route.not_found"), (&revoked, "", 403, "/refusal/code", "authz.denied")] {
+        let (got, answer) = post(&host, principals, "sam", &format!("{ROUTE}{verb}"), &body("t1")); assert_eq!((got, answer.pointer(pointer).and_then(Value::as_str)), (status, Some(want)), "{answer}"); }
     assert_eq!(post(&host, &live, "sam", &format!("{ROUTE}/preflight"), &body("t1")), (200, serde_json::json!({"ok": true})));
-    let (status, done) = post(&host, &live, "sam", ROUTE, &body("t1"));
-    assert!(status == 200 && done["receiptHash"].as_str().is_some_and(|hash| hash.starts_with("sha256:")), "{done}");
+    let (status, done) = post(&host, &live, "sam", ROUTE, &body("t1")); assert!(status == 200 && done["receiptHash"].as_str().is_some_and(|hash| hash.starts_with("sha256:")), "{done}");
     assert_eq!(post(&host, &live, "sam", ROUTE, &body("t1")), (200, done), "an exact replay answers the original outcome");
     for (principals, turn, status, want) in [(&revoked, "t1", 403, "authz.denied"), (&live, "t2", 409, "claims.already_consumed")] {
-        let (got, answer) = post(&host, principals, "sam", ROUTE, &body(turn));
-        assert_eq!((got, answer.pointer("/refusal/code").and_then(Value::as_str)), (status, Some(want)), "{answer}");
-    }
+        let (got, answer) = post(&host, principals, "sam", ROUTE, &body(turn)); assert_eq!((got, answer.pointer("/refusal/code").and_then(Value::as_str)), (status, Some(want)), "{answer}"); }
     let types = |who: &str| post(&host, &live, who, &format!("{ROUTE}/snapshot"), &body("t1")).1["rows"].as_array().map(|rows| rows.iter().filter_map(|row| row["objectType"].as_str()).collect::<Vec<_>>().join(","));
     assert_eq!((types("sam"), types("cal")), (Some("treasury.CashShift,treasury.CashDrawer,treasury.CashCount,norn.ActionCall".into()), Some("treasury.CashShift".into())));
+    for (method, who, query, status, code) in [("GET", "sam", "orgId=example&environmentId=dev", 404, "view.not_found"), ("GET", "cal", "orgId=example&environmentId=dev", 403, "authz.denied"), ("GET", "cal", "orgId=other&environmentId=dev&limit=zz", 403, "authz.denied"), ("POST", "sam", "orgId=example&environmentId=dev", 405, "route.method_not_allowed")] {
+        let r = server::handle_all(&host, &live, None, &norn_api::definition_routes::DefinitionKinds::default(), &crate::hosted::request(method, "/v1/views/treasury.missing", query, Some(&format!("Bearer fixture:{who}")), 1, "")); assert_eq!((r.status, serde_json::from_str::<Value>(&r.body).unwrap()["code"].as_str()), (status, Some(code)), "{method} {who} {query}: {}", r.body); }
     let (Some(dir), Some(pkg)) = (std::env::var_os("NORN_CELL_WASM_PARITY_OUT"), std::env::var_os("NORN_CELL_WASM_DEMO")) else { return };
     #[allow(clippy::disallowed_methods, reason = "test-only: the demo reaches the dev host through bun")] let mut child = Command::new("bun").current_dir("../../tools/norn-ts").arg("../../crates/norn-cell-wasm/tests/parity/demo.ts").arg(pkg).arg(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let (mut to_demo, from_demo) = (child.stdin.take().unwrap(), BufReader::new(child.stdout.take().unwrap()));

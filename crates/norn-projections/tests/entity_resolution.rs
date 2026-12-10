@@ -14,7 +14,6 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn hit_ids(hs: &[norn_projections::VectorSearchHit]) -> Vec<&str> {
     hs.iter().map(|h| h.id.as_str()).collect()
 }
-
 fn rec(id: &str, name: &str, city: &str, phone: &str, amt: &str) -> Rec {
     let f = [
         ("name", name),
@@ -24,7 +23,6 @@ fn rec(id: &str, name: &str, city: &str, phone: &str, amt: &str) -> Rec {
     ];
     Rec::new(id, f)
 }
-
 #[test]
 fn arabic_normalization_and_multilingual_comparators_match_canonical_forms() {
     for (i, n) in [
@@ -45,7 +43,6 @@ fn arabic_normalization_and_multilingual_comparators_match_canonical_forms() {
     assert_eq!(ph("أحمد"), ph("احمد"));
     assert_eq!(ph("Robert"), ph("Rupert"));
 }
-
 #[test]
 fn fellegi_sunter_em_recovers_duplicates_emits_proposals_and_preserves_reversible_lineage()
 -> TestResult {
@@ -80,7 +77,6 @@ fn fellegi_sunter_em_recovers_duplicates_emits_proposals_and_preserves_reversibl
         p.agree_weight_log2.is_finite() && p.disagree_weight_log2.is_finite()
     };
     assert!(m1.field_parameters.iter().all(finite));
-
     let dup = m1.score_pair(&records[0], &records[1])?;
     let non = m1.score_pair(&records[0], &records[6])?;
     let s = PS::SuggestedNotAdmitted;
@@ -129,7 +125,6 @@ fn fellegi_sunter_em_recovers_duplicates_emits_proposals_and_preserves_reversibl
     assert_eq!(hist, Some(["merge-1".into(), "split-1".into()].as_slice()));
     Ok(())
 }
-
 #[test]
 fn vector_index_retrieves_exact_and_quantized_top_k_deterministically() -> TestResult {
     let entries: Vec<_> = [

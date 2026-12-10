@@ -116,7 +116,8 @@ pub(super) const fn target(route: Route) -> Option<Target> {
         | Route::ScenarioAction
         | Route::ScenarioObjects
         | Route::ScenarioObject
-        | Route::ScenarioAnswer => None,
+        | Route::ScenarioAnswer
+        | Route::View => None,
     }
 }
 

@@ -1,20 +1,10 @@
-#![allow(
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::pedantic,
-    missing_docs,
-    reason = "integration-test crate"
-)]
-#![deny(
-    clippy::match_wildcard_for_single_variants,
-    clippy::format_collect,
-    clippy::format_push_string,
-    clippy::inefficient_to_string,
-    clippy::large_types_passed_by_value,
-    clippy::needless_pass_by_value,
-    clippy::large_futures
-)]
+#![allow(clippy::expect_used, clippy::panic, reason = "tests")]
+#![allow(clippy::indexing_slicing, missing_docs, reason = "tests")]
+#![allow(clippy::pedantic, reason = "tests")]
+#![deny(clippy::match_wildcard_for_single_variants, clippy::format_collect)]
+#![deny(clippy::format_push_string, clippy::inefficient_to_string)]
+#![deny(clippy::large_futures)]
+#![deny(clippy::large_types_passed_by_value, clippy::needless_pass_by_value)]
 
 use super::lineage::input;
 use norn_ir::{LineageInput, ObjectTypeName};
@@ -77,13 +67,10 @@ fn interop_exports_openlineage_run_events_validate() {
     let facet_schema = json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/NornCommitRunFacet", "$defs": facets["$defs"].clone()});
     for event in &events {
         assert_eq!(errors(&schema, event), Vec::<String>::new(), "{event:#}");
-        assert_eq!(
-            errors(&facet_schema, &event["run"]["facets"]["nornCommit"]),
-            Vec::<String>::new()
-        );
+        let facet = &event["run"]["facets"]["nornCommit"];
+        assert_eq!(errors(&facet_schema, facet), Vec::<String>::new());
     }
 }
-
 #[test]
 fn interop_exports_scope_rejects_empty_whitespace_and_control_ids() {
     use norn_projections::InteropError as IE;
@@ -96,7 +83,6 @@ fn interop_exports_scope_rejects_empty_whitespace_and_control_ids() {
         assert_eq!(ExportScope::new(id), Err(err));
     }
 }
-
 #[test]
 fn interop_exports_scope_hashing_is_delimiter_safe_and_preserves_exact_unicode() {
     let sc = |id: &str| ExportScope::new(id).expect(id);
@@ -109,66 +95,46 @@ fn interop_exports_scope_hashing_is_delimiter_safe_and_preserves_exact_unicode()
         sc("cafe\u{301}").resource_id("commit:main/3").expect("d")
     );
 }
-
 fn prov_schema() -> Value {
     let mut schema: Value =
         serde_json::from_str(&interop_input("prov-jsonld.schema.json")).expect("schema");
-    for def in schema["definitions"]
-        .as_object_mut()
-        .expect("defs")
-        .values_mut()
-    {
+    let defs = schema["definitions"].as_object_mut().expect("defs");
+    for def in defs.values_mut() {
+        let is_frag = |v: &Value| v.as_str().is_some_and(|id| id.starts_with('#'));
         if let Some(m) = def.as_object_mut()
-            && m.get("$id")
-                .and_then(Value::as_str)
-                .is_some_and(|id| id.starts_with('#'))
+            && m.get("$id").is_some_and(is_frag)
         {
             m.remove("$id");
         }
     }
     schema
 }
-
 #[test]
 fn interop_exports_prov_document_validates() {
     let ch = chain(&input());
     let doc = json_of(&export_prov_document(&scope(), &ch).expect("prov"));
-    assert_eq!(
-        errors(&prov_schema(), &doc),
-        Vec::<String>::new(),
-        "{doc:#}"
-    );
+    let errs = errors(&prov_schema(), &doc);
+    assert!(errs.is_empty(), "{errs:?}\n{doc:#}");
     let graph = doc["@graph"].as_array().expect("graph");
     assert_eq!(graph.len(), ch.nodes.len() + ch.edges.len());
-    assert_eq!(
-        doc["@context"][0],
-        "https://openprovenance.org/prov-jsonld/context.jsonld"
-    );
-    assert_eq!(doc["@context"][1], json!({"norn": "urn:norn:"}));
-    assert!(
-        doc["@context"][2]["cell"]
-            .as_str()
-            .expect("cell")
-            .starts_with("urn:norn:cell:")
-    );
-    assert!(
-        graph
-            .iter()
-            .filter(|i| i.get("@id").is_some())
-            .all(|i| i["@id"].as_str().is_some_and(|id| id.starts_with("cell:")))
-    );
-
+    let ctx = &doc["@context"];
+    let url = "https://openprovenance.org/prov-jsonld/context.jsonld";
+    assert_eq!(ctx[0], url);
+    assert_eq!(ctx[1], json!({"norn": "urn:norn:"}));
+    let cell = ctx[2]["cell"].as_str().expect("cell");
+    assert!(cell.starts_with("urn:norn:cell:"));
+    let cell_id = |i: &Value| {
+        i.get("@id").is_none() || i["@id"].as_str().is_some_and(|id| id.starts_with("cell:"))
+    };
+    assert!(graph.iter().all(cell_id));
     let context: Value =
         serde_json::from_str(&interop_input("prov-jsonld.context.jsonld")).expect("ctx");
     let terms = context["@context"].as_object().expect("terms");
     for stmt in graph {
         let obj = stmt.as_object().expect("stmt");
         let kind = obj["@type"].as_str().expect("@type");
-        let scoped = terms
-            .get(kind)
-            .unwrap_or_else(|| panic!("{kind}"))
-            .get("@context")
-            .and_then(Value::as_object);
+        let entry = terms.get(kind).unwrap_or_else(|| panic!("{kind}"));
+        let scoped = entry.get("@context").and_then(Value::as_object);
         for name in obj.keys() {
             assert!(
                 name.starts_with('@')
@@ -180,30 +146,22 @@ fn interop_exports_prov_document_validates() {
         }
     }
 }
-
 #[test]
 fn interop_exports_all_four_formats_are_unique_per_cell() {
     let (inp, defs) = (input(), artifact_set());
     let ch = chain(&inp);
-    let (a, b) = (
-        ExportScope::new("tenant/a").expect("a"),
-        ExportScope::new("tenant/a:b").expect("b"),
-    );
+    let a = ExportScope::new("tenant/a").expect("a");
+    let b = ExportScope::new("tenant/a:b").expect("b");
     let ol = |s: &ExportScope| -> Vec<Value> {
-        export_openlineage_run_events(s, &ch)
-            .expect("ol")
-            .iter()
-            .map(json_of)
-            .collect()
+        let evs = export_openlineage_run_events(s, &ch).expect("ol");
+        evs.iter().map(json_of).collect()
     };
     let (e1, e2) = (ol(&a), ol(&b));
     assert_eq!(e1, ol(&a));
     assert_ne!(e1[0], e2[0]);
     assert_ne!(e1[0]["run"]["runId"], e2[0]["run"]["runId"]);
-    assert_ne!(
-        e1[0]["run"]["facets"]["nornCommit"]["commit"],
-        e2[0]["run"]["facets"]["nornCommit"]["commit"]
-    );
+    let p = "/run/facets/nornCommit/commit";
+    assert_ne!(e1[0].pointer(p), e2[0].pointer(p));
     assert_ne!(e1[0]["job"]["namespace"], e2[0]["job"]["namespace"]);
     assert_ne!(datasets(&e1[1], "inputs"), datasets(&e2[1], "inputs"));
     let export = |scope: &ExportScope| {
@@ -226,7 +184,6 @@ fn interop_exports_all_four_formats_are_unique_per_cell() {
         }
     }
 }
-
 fn interop_input(name: &str) -> String {
     let dir = std::env::var_os("NORN_UPSTREAM_FIXTURE_DIR")
         .map(std::path::PathBuf::from)
@@ -250,7 +207,6 @@ fn interop_input(name: &str) -> String {
     );
     String::from_utf8(bytes).expect("utf8")
 }
-
 fn artifact_set() -> Vec<norn_ir::ObjectTypeDef> {
     let mut defs: Vec<norn_ir::ObjectTypeDef> = serde_json::from_str(TECHNICAL).expect("tech");
     defs.extend(serde_json::from_str::<Vec<norn_ir::ObjectTypeDef>>(BUSINESS).expect("biz"));

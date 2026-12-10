@@ -358,6 +358,12 @@ struct V2Extension {
 }
 
 #[derive(Deserialize)]
+struct V2TimerDecl {
+    id: String,
+    action: String,
+}
+
+#[derive(Deserialize)]
 struct V2Declaration {
     contract: ActionContractV2,
     #[serde(default)]
@@ -368,6 +374,8 @@ struct V2Declaration {
     commands: Vec<serde::de::IgnoredAny>,
     #[serde(default)]
     transfers: Vec<serde::de::IgnoredAny>,
+    #[serde(default)]
+    timers: Vec<V2TimerDecl>,
     #[serde(default, rename = "uiEffects")]
     ui_effects: Option<serde_json::Value>,
 }
@@ -384,6 +392,19 @@ fn v2_extension(action: &ActionRoot) -> Option<V2Extension> {
 }
 
 /// The `norn.v2/1.0.0` declaration of `action`, if it is a v2 action.
+pub(crate) fn v2_contract(action: &ActionRoot) -> Option<ActionContractV2> {
+    v2_declaration(action).map(|decl| decl.contract)
+}
+
+/// Whether `action` explicitly declares a v2 `action.timers` entry `(timer_id, target)`.
+pub(crate) fn declares_v2_timer(action: &ActionRoot, timer_id: &str, target: &str) -> bool {
+    v2_declaration(action).is_some_and(|decl| {
+        decl.timers
+            .iter()
+            .any(|entry| entry.id == timer_id && entry.action == target)
+    })
+}
+
 fn v2_declaration(action: &ActionRoot) -> Option<V2Declaration> {
     v2_extension(action).map(|ext| ext.action)
 }

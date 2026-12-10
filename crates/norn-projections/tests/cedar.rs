@@ -1,11 +1,7 @@
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::panic,
-    missing_docs,
-    reason = "integration-test crate"
-)]
+#![allow(clippy::arithmetic_side_effects, reason = "integration tests")]
+#![allow(clippy::expect_used, reason = "integration tests")]
+#![allow(clippy::indexing_slicing, clippy::panic, reason = "integration tests")]
+#![allow(missing_docs, reason = "integration tests")]
 
 use std::collections::BTreeMap;
 
@@ -25,7 +21,6 @@ fn prop(value: serde_json::Value) -> PropertyTypeDef {
 fn act(value: serde_json::Value) -> ActionRoot {
     serde_json::from_value(value).expect("action decodes")
 }
-
 fn representative_model() -> (Vec<ObjectTypeDef>, Vec<PropertyTypeDef>, Vec<ActionRoot>) {
     let types = vec![
         obj(
@@ -50,7 +45,6 @@ fn representative_model() -> (Vec<ObjectTypeDef>, Vec<PropertyTypeDef>, Vec<Acti
     )];
     (types, catalog, actions)
 }
-
 #[test]
 fn principal_attribute_projection_emits_only_safe_typed_actor_fields() {
     let objs = vec![obj(json!({"name": "demo.Note"}))];
@@ -73,17 +67,8 @@ fn principal_attribute_projection_emits_only_safe_typed_actor_fields() {
     ] {
         assert!(p.schema.contains(s), "{s}");
     }
-    let bad_keys = [
-        "scope",
-        "represents",
-        "acted_by",
-        "bad-name",
-        "x }; entity Escape {",
-    ];
-    let invalid: BTreeMap<_, _> = bad_keys
-        .into_iter()
-        .map(|k| (k.into(), CPA::String))
-        .collect();
+    let bad_keys = "scope|represents|acted_by|bad-name|x }; entity Escape {".split('|');
+    let invalid: BTreeMap<_, _> = bad_keys.map(|k| (k.into(), CPA::String)).collect();
     let p2 = project(&invalid);
     assert_eq!(
         (p2.principal_attributes.len(), p2.losses.len()),
@@ -91,7 +76,6 @@ fn principal_attribute_projection_emits_only_safe_typed_actor_fields() {
     );
     assert!(!p2.schema.contains("bad-name") && !p2.schema.contains("entity Escape"));
 }
-
 #[test]
 fn inheritance_catalog_refs_links_and_actions_project_deterministically() {
     let (types, catalog, actions) = representative_model();
@@ -143,7 +127,6 @@ fn inheritance_catalog_refs_links_and_actions_project_deterministically() {
     assert_eq!(p, project_cedar_schema_with_catalog(&rt, &[], &rc, &ra));
     assert!(p.losses.windows(2).all(|pair| pair[0] < pair[1]));
 }
-
 #[test]
 fn missing_and_cyclic_property_refs_are_losses_and_omit_the_attribute() {
     let objs = vec![obj(
@@ -172,7 +155,6 @@ fn missing_and_cyclic_property_refs_are_losses_and_omit_the_attribute() {
         );
     }
 }
-
 #[test]
 fn cedar_rejects_reserved_keywords_host_collisions_and_duplicate_action_resource_actions() {
     let (mut types, properties, actions) = representative_model();

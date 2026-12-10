@@ -72,6 +72,7 @@ struct Serving<E: SqlEngine> {
     actions: ActionSlot,
     /// Where the cell's reveal policy is installed (PRIVACY-2).
     reveal: RevealSlot,
+    authority: crate::policy::AuthoritySlot,
     /// Where the active definitions' declared read rules are installed
     /// refreshed before any request reads.
     reads: crate::reads::ReadsSlot,
@@ -96,6 +97,7 @@ impl<E: SqlEngine> Serving<E> {
             .with_caller(Arc::clone(caller));
         let actions = policy.action_slot();
         let reveal = policy.reveal_slot();
+        let authority = policy.authority_slot();
         let reads = policy.reads_slot();
         let role_reads = policy.role_reads();
         let object_types = collections(
@@ -115,6 +117,7 @@ impl<E: SqlEngine> Serving<E> {
             role_reads,
             actions,
             reveal,
+            authority,
             reads,
             compiled: None,
             policy_error: None,
@@ -136,7 +139,7 @@ impl<E: SqlEngine> Serving<E> {
             Ok(version) => version,
             Err(refusal) => {
                 self.clear_reveal();
-                self.install_actions(None, None, Some(refusal.explanation));
+                self.install_actions(None, None, None, Some(refusal.explanation));
                 return;
             }
         };
@@ -147,33 +150,32 @@ impl<E: SqlEngine> Serving<E> {
         let active = match self.host.active_definitions() {
             Ok(active) => active,
             Err(refusal) => {
-                self.install_actions(None, None, Some(refusal.explanation));
+                self.install_actions(None, None, None, Some(refusal.explanation));
                 return;
             }
         };
         let compiled = active.map(|set| {
-            let artifacts = norn_api::kernel_set::retained_artifacts(&set.canonical_set)?;
-            let model = norn_api::kernel_set::kernel_model(&artifacts)
-                .map_err(|error| format!("{error:?}"))?;
-            let live = self
-                .host
-                .object_type_names()
-                .map_err(|refusal| refusal.explanation)?;
+            let id = (set.version, set.receipt_sha256.clone());
+            let arts = norn_api::kernel_set::retained_artifacts(&set.canonical_set)?;
+            let model = norn_api::kernel_set::kernel_model(&arts).map_err(|e| format!("{e:?}"))?;
+            let live = self.host.object_type_names().map_err(|r| r.explanation)?;
             self.object_types = collections(live.iter().map(String::as_str));
-            let reveal = RevealPolicy::compile(&model, &artifacts, self.host.scope())
-                .map_err(|error| error.0)?;
+            let scope = self.host.scope();
+            let reveal = RevealPolicy::compile(&model, &arts, scope).map_err(|e| e.0)?;
             if let Ok(mut slot) = self.reveal.write() {
                 *slot = reveal.map(Arc::new);
             }
             self.policy_compiles = self.policy_compiles.saturating_add(1);
-            Ok(ActionPolicy::compile(&model, &artifacts, self.host.scope())
-                .map_err(|error| error.0))
+            Ok((
+                id,
+                ActionPolicy::compile(&model, &arts, scope).map_err(|e| e.0),
+            ))
         });
         match compiled {
-            Some(Ok(Ok(policy))) => self.install_actions(policy, version, None),
-            Some(Ok(Err(reason))) => self.install_actions(None, version, Some(reason)),
-            Some(Err(reason)) => self.install_actions(None, None, Some(reason)),
-            None => self.install_actions(None, version, None),
+            Some(Ok((id, Ok(p)))) => self.install_actions(p, version, Some(id), None),
+            Some(Ok((_, Err(r)))) => self.install_actions(None, version, None, Some(r)),
+            Some(Err(r)) => self.install_actions(None, None, None, Some(r)),
+            None => self.install_actions(None, version, None, None),
         }
     }
 
@@ -187,12 +189,16 @@ impl<E: SqlEngine> Serving<E> {
         &mut self,
         policy: Option<ActionPolicy>,
         version: Option<u64>,
+        identity: Option<(u64, String)>,
         error: Option<String>,
     ) {
         if let Ok(mut slot) = self.actions.write() {
             *slot = policy.map(Arc::new);
             self.compiled = version;
             self.policy_error = error;
+        }
+        if let Ok(mut slot) = self.authority.write() {
+            *slot = identity;
         }
     }
 }
@@ -552,15 +558,17 @@ impl<E: SqlEngine> Tenant<E> {
     /// # Errors
     /// A host failure reading the cell; an item that fails stays due.
     pub fn run_due(
-        &self,
+        &mut self,
         connect: Option<&Connect>,
         now_ms: u64,
     ) -> Result<norn_api::timers::DueWork, Refusal> {
+        if let State::Serving(serving) = &mut self.state {
+            serving.refresh_definitions();
+        }
         let State::Serving(serving) = &self.state else {
             return Ok(norn_api::timers::DueWork::default());
         };
         let configured = connect.map(Connect::configured_bindings);
-        crate::reads::refresh(&serving.reads, &serving.host);
         self.with_questions(serving, now_ms, configured, |questions| {
             crate::runs::run_due_with_runtime(
                 &serving.host,

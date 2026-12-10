@@ -572,7 +572,7 @@ fn check_param(ok: bool, msg: &str) -> Result<(), EntityResolutionError> {
     }
 }
 
-fn validate_config(config: &FellegiSunterConfig) -> Result<(), EntityResolutionError> {
+pub(crate) fn validate_config(config: &FellegiSunterConfig) -> Result<(), EntityResolutionError> {
     check_param(config.max_iterations > 0, "max_iterations must be >= 1")?;
     check_param(
         config.convergence_tol.is_finite() && config.convergence_tol > 0.0,

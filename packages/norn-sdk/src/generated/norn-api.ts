@@ -1601,6 +1601,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/views/{viewId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Execute view `view_id` for `actor` with at most `limit` rows.
+         * @description # Errors
+         *
+         *     `request.invalid` for a limit that is not a number, the opaque read
+         *     denial without a verified caller or Population on the view's type,
+         *     `view.not_found` for a view the active definitions do not declare,
+         *     `view.limit` for a limit outside `1..=maxLimit`, `view.withheld` for a
+         *     column the caller's clearance does not reveal, and `view.refused` for a
+         *     program that traps or a value outside its column's type.
+         */
+        get: operations["query_view"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -5622,6 +5649,33 @@ export interface components {
         } | {
             /** @enum {string} */
             kind: "other";
+        };
+        /** @description The rows one view answered. */
+        NornViewRows: {
+            /** @description The declared markings of each selected column that carries any. */
+            fieldMarkings?: {
+                [key: string]: string[];
+            };
+            /**
+             * Format: int32
+             * @description The limit applied: the caller's, or the view's default.
+             */
+            limit: number;
+            /** @description The purposes each selected column's program declassifies under. */
+            revealPurposes?: {
+                [key: string]: string[];
+            };
+            /** @description The view's rows, in its declared order. */
+            rows: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Format: int64
+             * @description The store version every row was read at.
+             */
+            snapshotVersion: number;
+            /** @description The view that answered. */
+            viewId: string;
         };
         /** @description An execution world. */
         NornWorld: "main" | {
@@ -12119,6 +12173,108 @@ export interface operations {
             };
             /** @description Host failure. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    query_view: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+                /** @description At most this many rows, within the view's maxLimit; the view's default when absent. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The percent-encoded view id. */
+                viewId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The view's rows over the caller's readable rows and reveal clearance. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NornViewRows"];
+                };
+            };
+            /** @description The request was refused as invalid: a malformed limit or path, or a limit outside the view's bounds (`view.limit`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: scope or authority denied (one opaque document), or a column the caller's clearance does not reveal (`view.withheld`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: the active definitions declare no such view (`view.not_found`). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused (`object.snapshot_moved`, retryable): the definitions changed between the reads. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: the view's object type exceeds the scan bound. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: the view's program trapped or produced a value outside its column's type (`view.refused`). */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: this host executes no views (`view.unavailable`). */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };

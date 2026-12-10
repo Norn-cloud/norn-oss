@@ -84,11 +84,16 @@ impl LocalActor {
 
     pub(super) fn is_valid(&self) -> bool {
         !matches!(self.user_id.trim(), "" | "*")
+            && !crate::timers::is_reserved_principal(&self.user_id)
             && self.represents.as_ref().is_none_or(|resource| {
                 !resource.object_type.as_str().trim().is_empty() && !resource.key.trim().is_empty()
             })
             && !self.roles.is_empty()
-            && self.roles.iter().all(|role| !role.trim().is_empty())
+            && self.roles.iter().all(|role| {
+                !role.trim().is_empty()
+                    && role != crate::timers::TIMER_ROLE
+                    && !role.starts_with("norn.")
+            })
             && self.attributes.len() <= crate::principal::MAX_PRINCIPAL_ATTRIBUTES
             && self.attributes.iter().all(|(key, value)| {
                 crate::principal::is_valid_principal_attribute_name(key)

@@ -447,6 +447,13 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     },
     RouteMeta {
         method: "GET",
+        template: "/v1/views/{viewId}",
+        effect: RouteEffect::Reads,
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
         template: "/v1/objects/{type}",
         effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
