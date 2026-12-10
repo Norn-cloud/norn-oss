@@ -13,7 +13,7 @@ const Item = Norn.object(tz, {
   implements: ["inventory.Location"],
   namingSeries: { prefix: "I-", pad: 4, reset: "yearly", property: "code" },
   properties: {
-    code: T.text(32),
+    code: T.text({ maxBytes: 32 }),
     day: T.date(),
   },
 })

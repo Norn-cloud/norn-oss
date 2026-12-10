@@ -25,7 +25,7 @@ const FUEL_BUDGET: u64 = 10_000;
 /// property (or a link on the way to it) is absent.
 pub type RowRead<'r> = dyn FnMut(&ReadPath) -> Result<Option<RuntimeValue>, String> + 'r;
 
-/// The reviewed settings a law reads and the UTC date it is evaluated on.
+/// The reviewed settings a law reads and the calendar date it is evaluated on.
 pub struct RowSettings<'p> {
     /// The policy holding every admitted setting version.
     pub policy: &'p V2Policy,

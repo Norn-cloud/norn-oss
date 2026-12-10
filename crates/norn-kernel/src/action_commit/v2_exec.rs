@@ -443,7 +443,7 @@ where
         links: &link_writes,
         ..view
     };
-    let laws = after.laws(&bound, &framed)?;
+    let laws = after.laws(&bound, &framed, now_ms)?;
     let mut admitted = plan(&laws)?;
     let written_keys: BTreeSet<&FactKey> = fact_writes.iter().map(|write| &write.key).collect();
     admitted.fences.retain(|fence| {
