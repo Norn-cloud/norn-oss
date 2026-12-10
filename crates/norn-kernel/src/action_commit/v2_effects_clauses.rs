@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_core::{CoreEnv, Dec, Value};
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
-use norn_ir::v2::idx::ValueId;
+use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{IfcSummary, LabelExpr, LabelSet, WriteSite};
 use norn_ir::{
     FactChange, LinkId, ObjectTypeName, PropertyId, ReceiptAcceptance, RuntimeValue,

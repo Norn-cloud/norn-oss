@@ -42,7 +42,7 @@ use norn_ir::quantity_ledger::{
     LedgerParameterValue, QUANTITY_CELL_VERSION, QuantityOperation, QuantityRequest,
 };
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
-use norn_ir::v2::idx::ValueId;
+use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{IfcSummary, LabelExpr, LabelSet, WriteSite};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
@@ -483,11 +483,14 @@ impl Admitted<'_> {
             .transfers
             .iter()
             .flat_map(|transfer| {
-                transfer.sides().into_iter().map(|(binding, prop)| ReadPath {
-                    alias: binding.clone(),
-                    hops: Vec::new(),
-                    property: PropertyId(prop.clone()),
-                })
+                transfer
+                    .sides()
+                    .into_iter()
+                    .map(|(binding, prop)| ReadPath {
+                        alias: binding.clone(),
+                        hops: Vec::new(),
+                        property: PropertyId(prop.clone()),
+                    })
             })
             .collect();
         paths.extend(self.effects.egress_paths(slice, bound));
@@ -981,6 +984,6 @@ mod tests {
         let receipt = |reference: &str, digest: &str, prop: &str| serde_json::from_str::<c::Receipt>(&format!(r#"{{"binding":"o","referenceField":"{reference}","manifestDigest":"{digest}","digestProperty":"d","resultBindings":{{"{prop}":"amount"}}}}"#)).unwrap().acceptance::<()>().map(|accepted| accepted.result_bindings.len()).ok(); assert_eq!([receipt("ref", &digest, "total"), receipt("ref", "sha256:x", "total"), receipt("__norn_now", &digest, "total"), receipt("ref", &digest, "d")], [Some(1), None, None, None]);
         let shapes: [(&str, Holds); 5] = [(r#"{"connector":"e","operation":"create","doctype":"D","fields":{"o":"ids.o"}}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_ok()), (r#"{"connector":"e","operation":"create","doctype":"D","extra":1}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_err()), (r#"{"id":"t","after":"PT24H","action":"a.b"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_ok()), (r#"{"id":"t","after":"PT1H"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_err()), (r#"{"binding":"i","collection":"l","childType":"b.L","input":"l"}"#, |t| serde_json::from_str::<c::OwnedRows>(t).is_ok())]; for (text, holds) in shapes { assert!(holds(text), "{text}"); }
         for (text, want) in [("PT-5H+3M", None), ("PT1H2M3.5S", Some(3_723_500_000_000)), ("-PT1S", Some(-1_000_000_000))] { assert_eq!(super::super::values::parse_duration_nanos(text), want, "{text}"); }
-        for (decl, clocked) in [(r#"{"systemParams":{"__norn_today":{}}}"#, true), (r#"{"lets":[{"op":{"kind":"read-setting","key":"k"}}]}"#, true), (r#"{"systemParams":{"__norn_actor_id":{}}}"#, false)] { assert_eq!(super::super::super::post_slice::v2_reads_clock(&serde_json::from_str(decl).unwrap()), clocked); }
+        for (decl, clocked) in [(r#"{"systemParams":{"__norn_today":{}}}"#, true), (r#"{"lets":[{"op":{"kind":"read-setting","key":"k"}}]}"#, true), (r#"{"action":{"timers":[{"id":"t","after":"PT1H","action":"a"}]}}"#, true), (r#"{"systemParams":{"__norn_actor_id":{}}}"#, false)] { assert_eq!(super::super::super::post_slice::v2_reads_clock(&serde_json::from_str(decl).unwrap()), clocked); }
     }
 }

@@ -769,22 +769,49 @@ fn confirmation(action: &ActionRoot, item: &NornActionSummary) -> NornActionConf
     }
 }
 
-/// Every object type's consumption discipline, by type name.
+/// Every object type's effective consumption discipline (including inherited
+/// supertype and interface disciplines), by type name.
 fn consumption_modes<E: SqlEngine>(
     host: &DevHost<E>,
 ) -> Result<BTreeMap<String, NornActionConsumption>, Refusal> {
     let cell = host.cell()?;
     let reader = cell.store().read();
-    Ok(reader
-        .model()
+    let model = reader.model();
+    let objects: BTreeMap<&str, &norn_ir::ObjectTypeDef> = model
         .object_types()
-        .map(|object_type| {
-            let mode = match object_type.consumption {
+        .map(|def| (def.name.as_str(), def))
+        .collect();
+    let interfaces: BTreeMap<&norn_ir::InterfaceName, &norn_ir::InterfaceDef> = model
+        .interfaces()
+        .map(|def| (&def.name, def))
+        .collect();
+    Ok(objects
+        .iter()
+        .map(|(&name, &def)| {
+            let mut strictest = def.consumption;
+            let mut seen = BTreeSet::from([name]);
+            let mut cur = Some(def);
+            while let Some(ty) = cur {
+                strictest = strictest.max(ty.consumption);
+                for iface_name in &ty.implements {
+                    if let Some(iface) = interfaces.get(iface_name) {
+                        for owner in iface.contract_owners(|id| interfaces.get(id).copied()) {
+                            strictest = strictest.max(owner.consumption);
+                        }
+                    }
+                }
+                cur = ty.extends.as_ref().and_then(|parent| {
+                    seen.insert(parent.as_str())
+                        .then(|| objects.get(parent.as_str()).copied())
+                        .flatten()
+                });
+            }
+            let mode = match strictest {
                 ConsumptionMode::Unrestricted => NornActionConsumption::Unrestricted,
                 ConsumptionMode::Affine => NornActionConsumption::Affine,
                 ConsumptionMode::Linear => NornActionConsumption::Linear,
             };
-            (object_type.name.as_str().to_owned(), mode)
+            (name.to_owned(), mode)
         })
         .collect())
 }
