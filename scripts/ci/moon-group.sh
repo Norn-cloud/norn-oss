@@ -20,6 +20,13 @@ if [[ ${NORN_CI_SCOPE:-full} == affected ]]; then
   export NORN_CI_CRATES
   echo "::notice title=Affected $group::targets: ${targets[*]:-none}; crates: ${NORN_CI_CRATES:-all}"
 fi
+cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)
+if [[ $group == checks && ${#targets[@]} -eq 1 && ${targets[0]:-} == scripts:checks && $cpus =~ ^[0-9]+$ ]] && (( cpus <= 4 )); then
+  checks_deps=$(moon query tasks | python3 -c 'import json, sys; print("\n".join(dep["target"] for dep in json.load(sys.stdin)["tasks"]["scripts"]["checks"]["deps"]))')
+  if [[ -n $checks_deps ]]; then
+    mapfile -t targets <<< "$checks_deps"
+  fi
+fi
 rmdir "$PYTHONPYCACHEPREFIX"
 if [[ -z ${targets[0]:-} ]]; then
   echo "Nothing in $group is affected by this change"
@@ -96,5 +103,18 @@ if [[ $group == native-1 && " ${targets[*]} " == *" scripts:runnable-status "* ]
   fi
   moon run rust:tests-1 "$@"
   exec moon run scripts:runnable-status "$@"
+fi
+# On low-core runners, running authoring:test alongside heavy Rust/Wasm builds
+# in `checks` starves subprocess-heavy authoring hooks (such as pack compilation).
+# Run the remaining checks targets first, then give authoring:test the runner alone.
+if [[ $group == checks && " ${targets[*]} " == *" authoring:test "* && ${#targets[@]} -gt 1 && $cpus =~ ^[0-9]+$ ]] && (( cpus <= 4 )); then
+  other_targets=()
+  for target in "${targets[@]}"; do
+    [[ $target == authoring:test ]] || other_targets+=("$target")
+  done
+  if (( ${#other_targets[@]} > 0 )); then
+    moon run "${other_targets[@]}" "$@"
+  fi
+  exec moon run authoring:test "$@"
 fi
 exec moon run "${targets[@]}" "$@"
