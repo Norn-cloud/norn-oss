@@ -432,6 +432,13 @@ impl HostedCell {
         caller: &Caller<'_, S>,
         msg: &ActionMsg,
     ) -> Option<Snapshot> {
+        if msg
+            .idempotency_key
+            .starts_with(crate::timers::TIMER_KEY_PREFIX)
+            || crate::timers::is_reserved_principal(&caller.principal.subject)
+        {
+            return None;
+        }
         let action = self.defs.actions.get(&msg.action_id)?;
         let trigger = action
             .trigger()
@@ -473,6 +480,13 @@ impl HostedCell {
         caller: &Caller<'_, S>,
         msg: &ActionMsg,
     ) -> Result<norn_cell_wasm::Decided, Box<RefusalV2>> {
+        if crate::timers::is_reserved_principal(&caller.principal.subject) {
+            return Err(refusal(
+                "authz.denied",
+                RefusalCategory::Permission,
+                "reserved principal",
+            ));
+        }
         if msg
             .idempotency_key
             .starts_with(crate::timers::TIMER_KEY_PREFIX)

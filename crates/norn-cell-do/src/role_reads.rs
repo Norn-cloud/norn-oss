@@ -94,7 +94,7 @@ impl RoleReads {
         }
         let subject = role_subject(role);
         self.base
-            .granted(&self.key, &subject, &capabilities)
+            .granted(&self.key, &subject, ("user", authz::ActorKind::User), &capabilities)
             .is_some_and(|pdp| {
                 authz::authorize(
                     &pdp,

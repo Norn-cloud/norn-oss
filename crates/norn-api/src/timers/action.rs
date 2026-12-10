@@ -19,6 +19,8 @@ pub(super) const TYPE: &str = "norn.action.timer/v1";
 use super::{TIMER_KEY_PREFIX, TIMER_PRINCIPAL as ACTOR};
 
 struct Delivery<'a> {
+    source: &'a str,
+    timer: &'a str,
     action: &'a str,
     ids: &'a RuntimeObject,
 }
@@ -82,6 +84,8 @@ impl<'a> Delivery<'a> {
             return Err(Refusal::host("timer was not staged by its v2 source call"));
         }
         Ok(Self {
+            source,
+            timer,
             action: field("action")?,
             ids,
         })
@@ -126,6 +130,14 @@ fn dispatch<E: SqlEngine>(
             .is_some_and(|id| id != (version, receipt))
     {
         return Err(Refusal::host("timer action authority is stale"));
+    }
+    let (_, source_action) = admitted
+        .actions
+        .iter()
+        .find(|(_, a)| a.action_id == delivery.source)
+        .ok_or_else(|| Refusal::host("timer source action is not installed"))?;
+    if !crate::action_catalog::declares_v2_timer(source_action, delivery.timer, delivery.action) {
+        return Err(Refusal::host("timer target is not declared by source action"));
     }
     let (artifact, action) = admitted
         .actions

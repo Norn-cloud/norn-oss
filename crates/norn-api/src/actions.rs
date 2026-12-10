@@ -411,7 +411,7 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         return Err(invalid_at("/idempotencyKey", "reserved for timer delivery"));
     }
     let actor = actor
-        .filter(|actor| !actor.trim().is_empty())
+        .filter(|actor| !actor.trim().is_empty() && !crate::timers::is_reserved_principal(actor))
         .ok_or_else(action_denied)?;
     let _epoch = authorize_action_call(host, query, actor, action_id)?;
     let key = handle_key(disclosure)?;

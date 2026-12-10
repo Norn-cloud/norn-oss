@@ -19,25 +19,31 @@ use super::v2_actions::{Floor, demo_scope, refused};
 
 type Checked = Result<(), Box<dyn std::error::Error>>;
 
-fn call(host: &DevHost<FaultEngine>, action: &str, ids: &Value, now: u64) -> Checked {
-    let query = ActionQuery {
+fn demo_query() -> ActionQuery {
+    ActionQuery {
         org_id: Some("org_demo".into()),
         environment_id: Some("dev".into()),
         version: None,
-    };
-    let body = json!({"idempotencyKey":"k", "input":{"ids":ids}}).to_string();
-    let request = decode_action_request(&body).map_err(refused)?;
-    let result = call_action(
-        host,
-        &query,
-        Some("clerk"),
-        action,
-        &request,
-        &Floor,
-        LogicalTime::from_millis(now),
-    )
-    .map_err(refused)?;
-    assert!(matches!(result, ActionAnswer::Receipt(_)));
+    }
+}
+
+fn invoke(
+    host: &DevHost<FaultEngine>,
+    actor: &str,
+    action: &str,
+    key: &str,
+    ids: &Value,
+    now: u64,
+) -> Result<ActionAnswer, norn_api::refusal::Refusal> {
+    let body = json!({"idempotencyKey": key, "input": {"ids": ids}}).to_string();
+    let req = decode_action_request(&body)?;
+    let at = LogicalTime::from_millis(now);
+    call_action(host, &demo_query(), Some(actor), action, &req, &Floor, at)
+}
+
+fn call(host: &DevHost<FaultEngine>, action: &str, ids: &Value, now: u64) -> Checked {
+    let res = invoke(host, "clerk", action, "k", ids, now).map_err(refused)?;
+    assert!(matches!(res, ActionAnswer::Receipt(_)));
     Ok(())
 }
 
@@ -83,6 +89,19 @@ fn assert_timer_disposition(confirm: bool) -> Checked {
     let host = DevHost::from_store(store, demo_scope(), |cmd| cmd.payload.clone())
         .map_err(refused)?
         .with_authorizer(Floor);
+    if !confirm {
+        for (actor, key, want) in [
+            (norn_api::timers::TIMER_PRINCIPAL, "k1", "authz.denied"),
+            ("service:norn.internal", "k2", "authz.denied"),
+            ("clerk", "norn.timer/forged", "request.invalid"),
+        ] {
+            let Err(err) = invoke(&host, actor, "till.expire", key, &json!({"order": "o1"}), 10)
+            else {
+                return Err(format!("expected refusal for {actor}/{key}").into());
+            };
+            assert_eq!(err.code, want, "{actor}/{key}");
+        }
+    }
     call(&host, "till.settle", &json!({"order":"o1","other":"o2"}), 3)?;
     let due = 3 + 3_600_000;
     assert_eq!(next_due(&host).map_err(refused)?, Some(due));
@@ -150,28 +169,12 @@ fn assert_timer_disposition(confirm: bool) -> Checked {
             &(timer_id, incarnation),
         )?;
         let key = format!("till.expire/norn.timer/{digest}");
-        assert!(
-            receipt
-                .body
-                .written
-                .iter()
-                .any(|r| r.object_type == ACTION_CALL_TYPE && r.key == key)
-        );
-        let call = store
-            .read()
-            .object(MAIN_WORLD, ACTION_CALL_TYPE, &key)?
-            .ok_or("call")?;
-        assert_eq!(
-            call.values.get("actor").and_then(RuntimeValue::as_str),
-            Some(norn_api::timers::TIMER_PRINCIPAL)
-        );
-        assert!(
-            receipt
-                .body
-                .written
-                .iter()
-                .any(|r| r.object_type == "till.Order" && r.key == "o1")
-        );
+        let written = &receipt.body.written;
+        assert!(written.iter().any(|r| r.object_type == ACTION_CALL_TYPE && r.key == key));
+        let call = store.read().object(MAIN_WORLD, ACTION_CALL_TYPE, &key)?.ok_or("call")?;
+        let actor = call.values.get("actor").and_then(RuntimeValue::as_str);
+        assert_eq!(actor, Some(norn_api::timers::TIMER_PRINCIPAL));
+        assert!(written.iter().any(|r| r.object_type == "till.Order" && r.key == "o1"));
     }
     Ok(())
 }

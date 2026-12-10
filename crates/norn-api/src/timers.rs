@@ -35,6 +35,19 @@ mod action;
 /// Service subject used by the governed action path on a timer wake.
 pub const TIMER_PRINCIPAL: &str = "service:norn.timer";
 
+/// Dedicated role held exclusively by [`TIMER_PRINCIPAL`], never assignable
+/// to external callers or listed in standard host grant tables.
+pub const TIMER_ROLE: &str = "norn.timer";
+
+/// Prefix reserved for internal Norn service subjects.
+pub const RESERVED_SERVICE_PREFIX: &str = "service:norn.";
+
+/// Whether `subject` names a reserved internal Norn service principal.
+#[must_use]
+pub fn is_reserved_principal(subject: &str) -> bool {
+    subject == TIMER_PRINCIPAL || subject.starts_with(RESERVED_SERVICE_PREFIX)
+}
+
 pub(crate) const TIMER_KEY_PREFIX: &str = "norn.timer/";
 
 use std::collections::BTreeSet;

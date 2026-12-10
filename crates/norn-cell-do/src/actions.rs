@@ -967,8 +967,18 @@ pub(crate) fn collection_access_key(
     capability: norn_api::authz::ReadCapability,
     object_type: &str,
 ) -> AccessRequest {
+    collection_access_key_for(key, subject, ActorKind::User, capability, object_type)
+}
+
+pub(crate) fn collection_access_key_for(
+    key: &ScopeKey,
+    subject: &str,
+    actor_kind: ActorKind,
+    capability: norn_api::authz::ReadCapability,
+    object_type: &str,
+) -> AccessRequest {
     let key = key.clone();
-    let who = VerifiedPrincipal::new(subject, ActorKind::User, None, vec![], BTreeMap::new());
+    let who = VerifiedPrincipal::new(subject, actor_kind, None, vec![], BTreeMap::new());
     AccessRequest::new(
         &who,
         Some(key.clone()),
