@@ -89,8 +89,8 @@ fn ontology_matcher_maps_tables_one_to_one_and_reports_gaps() {
             0.0,
         ),
         (
-            "customers|cust_no:text name:text full_name:text",
-            "party.Customer cust_no>customer_id full_name>name | missing | unmatched name",
+            "customers|cust_no:text customer_id:text full_name:text",
+            "party.Customer cust_no>customer_id full_name>name | missing | unmatched customer_id",
             0.0,
         ),
     ] {
