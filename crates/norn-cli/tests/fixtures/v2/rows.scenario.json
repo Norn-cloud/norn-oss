@@ -1,0 +1,941 @@
+{
+  "name": "v2 owned rows and receipt result bindings",
+  "org": "org_demo",
+  "env": "dev",
+  "pack": {
+    "source": "rows.ts"
+  },
+  "functionAuthorities": [
+    "svc.rows-pay"
+  ],
+  "steps": [
+    {
+      "op": "seed",
+      "type": "rows.Invoice",
+      "id": "inv1",
+      "values": {
+        "note": "",
+        "payer": "",
+        "receipt_digest": ""
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.fill",
+      "idempotencyKey": "f1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {
+          "lines": [
+            {
+              "sku": "A",
+              "qty": 1
+            },
+            {
+              "sku": "B",
+              "qty": 2
+            },
+            {
+              "sku": "C",
+              "qty": 3
+            }
+          ]
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.fill",
+      "idempotencyKey": "f1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {
+          "lines": [
+            {
+              "sku": "A",
+              "qty": 1
+            },
+            {
+              "sku": "B",
+              "qty": 2
+            },
+            {
+              "sku": "C",
+              "qty": 3
+            }
+          ]
+        }
+      },
+      "expect": {
+        "replayed": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "b96bbb63b58f25f101d059447ae5ba89",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "b96bbb63b58f25f101d059447ae5ba89",
+          "position": 1,
+          "sku": "A",
+          "qty": 1
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "f33aa7b283ea3174b7c097ce2f211e56",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "f33aa7b283ea3174b7c097ce2f211e56",
+          "position": 2,
+          "sku": "B",
+          "qty": 2
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "e3a9985dfd9c4ee6a0acb6e6aeeff24b",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "e3a9985dfd9c4ee6a0acb6e6aeeff24b",
+          "position": 3,
+          "sku": "C",
+          "qty": 3
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.fill",
+      "idempotencyKey": "f2",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {
+          "lines": [
+            {
+              "sku": "C",
+              "qty": 3
+            },
+            {
+              "sku": "A",
+              "qty": 5
+            }
+          ]
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "b96bbb63b58f25f101d059447ae5ba89",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "b96bbb63b58f25f101d059447ae5ba89",
+          "position": 1,
+          "sku": "C",
+          "qty": 3
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "f33aa7b283ea3174b7c097ce2f211e56",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "f33aa7b283ea3174b7c097ce2f211e56",
+          "position": 2,
+          "sku": "A",
+          "qty": 5
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "e3a9985dfd9c4ee6a0acb6e6aeeff24b",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "object.not_found"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.fill",
+      "idempotencyKey": "f3",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {
+          "lines": [
+            {
+              "sku": "A",
+              "qty": 1
+            },
+            {
+              "sku": "B",
+              "qty": 2
+            },
+            {
+              "sku": "C",
+              "qty": 3
+            },
+            {
+              "sku": "D",
+              "qty": 4
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.invalid_input"
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "b96bbb63b58f25f101d059447ae5ba89",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "b96bbb63b58f25f101d059447ae5ba89",
+          "position": 1,
+          "sku": "C",
+          "qty": 3
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "e3a9985dfd9c4ee6a0acb6e6aeeff24b",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "object.not_found"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.fill",
+      "idempotencyKey": "f4",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {
+          "lines": [
+            {
+              "sku": "X",
+              "qty": 1
+            },
+            {
+              "sku": "Y",
+              "qty": 2
+            },
+            {
+              "sku": "Z",
+              "qty": 3
+            }
+          ]
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "b96bbb63b58f25f101d059447ae5ba89",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "b96bbb63b58f25f101d059447ae5ba89",
+          "position": 1,
+          "sku": "X",
+          "qty": 1
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "f33aa7b283ea3174b7c097ce2f211e56",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "f33aa7b283ea3174b7c097ce2f211e56",
+          "position": 2,
+          "sku": "Y",
+          "qty": 2
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "c7b13e148db4b12dd846b477a1d9dddf",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "c7b13e148db4b12dd846b477a1d9dddf",
+          "position": 3,
+          "sku": "Z",
+          "qty": 3
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "e3a9985dfd9c4ee6a0acb6e6aeeff24b",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "object.not_found"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.fill",
+      "idempotencyKey": "f5",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {
+          "lines": []
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "b96bbb63b58f25f101d059447ae5ba89",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "object.not_found"
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "c7b13e148db4b12dd846b477a1d9dddf",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "object.not_found"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.fill",
+      "idempotencyKey": "f6",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {
+          "lines": [
+            {
+              "sku": "P",
+              "qty": 7
+            }
+          ]
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "aea87c89a02a1859afbc2a432f284c17",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "aea87c89a02a1859afbc2a432f284c17",
+          "position": 1,
+          "sku": "P",
+          "qty": 7
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "b96bbb63b58f25f101d059447ae5ba89",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "object.not_found"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.fill",
+      "idempotencyKey": "f7",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {
+          "lines": [
+            {
+              "sku": "Q",
+              "qty": 60
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": false
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "aea87c89a02a1859afbc2a432f284c17",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "aea87c89a02a1859afbc2a432f284c17",
+          "position": 1,
+          "sku": "P",
+          "qty": 7
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.Invoice",
+      "id": "inv1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "note": "filled"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.book",
+      "idempotencyKey": "b1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {
+          "slots": [
+            {
+              "starts": "2026-01-01",
+              "ends": "2026-01-02"
+            },
+            {
+              "starts": "2026-01-02",
+              "ends": "2026-01-03"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.Slot",
+      "id": "24db5383eb957364d5bdd8457372d7df",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "24db5383eb957364d5bdd8457372d7df",
+          "position": 1,
+          "starts": "2026-01-01",
+          "ends": "2026-01-02"
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.Slot",
+      "id": "64eddd19223d30a17016604941f16308",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "64eddd19223d30a17016604941f16308",
+          "position": 2,
+          "starts": "2026-01-02",
+          "ends": "2026-01-03"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.book",
+      "idempotencyKey": "b2",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {
+          "slots": [
+            {
+              "starts": "2026-01-01",
+              "ends": "2026-01-03"
+            },
+            {
+              "starts": "2026-01-02",
+              "ends": "2026-01-04"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": false
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.book",
+      "idempotencyKey": "b3",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {
+          "slots": [
+            {
+              "starts": "2026-01-05",
+              "ends": "2026-01-06"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.Slot",
+      "id": "24db5383eb957364d5bdd8457372d7df",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "24db5383eb957364d5bdd8457372d7df",
+          "position": 1,
+          "starts": "2026-01-05",
+          "ends": "2026-01-06"
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.Slot",
+      "id": "64eddd19223d30a17016604941f16308",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "64eddd19223d30a17016604941f16308",
+          "position": 2,
+          "starts": "2026-01-02",
+          "ends": "2026-01-03"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.book",
+      "idempotencyKey": "b4",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {
+          "slots": [
+            {
+              "starts": "2026-01-05",
+              "ends": "2026-01-06"
+            },
+            {
+              "starts": "2026-01-07",
+              "ends": "2026-01-08"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.Slot",
+      "id": "620f6e79c5f7f2492b17666121f38b32",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "620f6e79c5f7f2492b17666121f38b32",
+          "position": 2,
+          "starts": "2026-01-07",
+          "ends": "2026-01-08"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.book",
+      "idempotencyKey": "b5",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {
+          "slots": [
+            {
+              "starts": "2026-01-05",
+              "ends": "2026-01-06"
+            },
+            {
+              "starts": "2026-01-02",
+              "ends": "2026-01-03"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": false
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.Slot",
+      "id": "620f6e79c5f7f2492b17666121f38b32",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "row_id": "620f6e79c5f7f2492b17666121f38b32",
+          "position": 2,
+          "starts": "2026-01-07",
+          "ends": "2026-01-08"
+        }
+      }
+    },
+    {
+      "op": "retain_function_receipt",
+      "as": "p1",
+      "commandId": "rows-inv1",
+      "runId": "inv1",
+      "authority": "svc.rows-pay",
+      "manifest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "inputs": {
+        "invoice": "inv1"
+      },
+      "pins": [
+        {
+          "type": "rows.Invoice",
+          "id": "inv1"
+        }
+      ],
+      "result": {
+        "payer": "bank-1"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.confirm",
+      "idempotencyKey": "c1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      },
+      "receiptInputs": {
+        "payment_ref": "p1"
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.Invoice",
+      "id": "inv1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "note": "confirmed",
+          "payer": "bank-1"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.confirm",
+      "idempotencyKey": "c2",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "invoice": "inv1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "ok": false
+      },
+      "receiptInputs": {
+        "payment_ref": "p1"
+      }
+    }
+  ]
+}

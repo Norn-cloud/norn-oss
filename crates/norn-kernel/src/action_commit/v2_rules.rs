@@ -438,7 +438,7 @@ pub(super) fn admit<X>(payload: &RulePayloadV3, env: &CoreEnv) -> Result<Rule, R
     })
 }
 
-fn footprint(
+pub(super) fn footprint(
     block: &Block,
     program: &CoreProgram,
     reads: &mut BTreeMap<ReadPath, Option<CoreType>>,

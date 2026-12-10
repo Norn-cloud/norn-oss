@@ -17,7 +17,6 @@
 //!   names against the admitted Function manifest and the bound object; its
 //!   digest and result members are written onto the binding and its delivery
 //!   is consumed by the same commit, so it is accepted at most once.
-//! - `ownedRows`: refused, since the v2 commit carries no owned-row proof.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -84,16 +83,6 @@ pub(super) struct ActionTimer {
     action: String,
 }
 
-/// One owned row collection a call replaces.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct OwnedRows {
-    binding: String,
-    collection: String,
-    child_type: String,
-    input: String,
-}
-
 /// The host-authenticated Function receipt an action accepts.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -125,17 +114,11 @@ pub(in super::super) struct Accepted {
 /// Admit every effect clause of `action` under `env`.
 ///
 /// # Errors
-/// Owned rows; a malformed transfer, command, timer or receipt.
+/// A malformed transfer, command, timer or receipt.
 pub(super) fn plan<'c, X>(
     action: &'c SystemDecl,
     env: &CoreEnv,
 ) -> Result<Planned<'c>, Refused<X>> {
-    if let Some(rows) = action.owned_rows.first() {
-        return Err(unwired(&format!(
-            "this host does not execute v2 ownedRows {}.{} of {} from input {}",
-            rows.binding, rows.collection, rows.child_type, rows.input
-        )));
-    }
     let mut transfers = Vec::with_capacity(action.transfers.len());
     for transfer in &action.transfers {
         if transfer.from == transfer.to {

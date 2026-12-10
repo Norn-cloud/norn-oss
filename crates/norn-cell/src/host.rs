@@ -2062,6 +2062,27 @@ where
         self.commit_admitted(commit, opts)
     }
 
+    /// Holds every claim fence of `admitted` and admits the owned-row writes
+    /// `proof` prepared, with the turn's lineage, in one transaction.
+    fn commit_v2_owned_rows(
+        &mut self,
+        commit: CellCommit<E, C, I>,
+        admitted: &norn_kernel::action_commit::v2_commit::V2Admitted,
+        references: Option<norn_kernel::action_commit::ActionReferenceReads>,
+        proof: OwnedRowsCommitProof,
+    ) -> Result<CommitReceipt, CommitError<CellError>> {
+        if references.as_ref().is_some_and(|p| !p.validates(&commit)) {
+            return Err(CommitError::ObservationAuthorization);
+        }
+        let quantity = proof
+            .quantity()
+            .map(|(request, key)| (request.clone(), key.to_owned()));
+        let mut opts = CommitOptions::for_owned_rows(proof, quantity.as_ref());
+        opts.apply_reference_proof(references.as_ref(), self.store.model());
+        opts.claim_fences = &admitted.fences;
+        self.commit_admitted(commit, opts)
+    }
+
     fn commit_owned_rows(
         &mut self,
         commit: CellCommit<E, C, I>,

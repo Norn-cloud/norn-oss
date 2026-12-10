@@ -190,6 +190,21 @@
     "/diagnostics/1/code": "NORN-V2-LAW",
     "/diagnostics/2": null
   } },
+  { "file": "dx/receipt_bad.ts", "probes": {
+    "/diagnostics/0/code": "NORN-V2-EFFECT",
+    "/diagnostics/0/message": "\"missing\" is not a property of pay.Order it can hold",
+    "/diagnostics/1/code": "NORN-V2-EFFECT",
+    "/diagnostics/1/message": "resultBindings may not overwrite digestProperty \"digest\"",
+    "/diagnostics/2": null
+  } },
+  { "file": "../../../../norn-cli/tests/fixtures/v2/rows.ts", "probes": {
+    "/outcome": "ok",
+    "/diagnostics/0": null,
+    "/envelopes/3/payload/extensions/norn.v2~11.0.0/action/ownedRows/0/input": "lines",
+    "/envelopes/4/payload/extensions/norn.v2~11.0.0/action/ownedRows/0/input": "slots",
+    "/envelopes/5/payload/extensions/norn.v2~11.0.0/action/acceptReceipt/resultBindings/payer": "payer",
+    "/envelopes/5/payload/extensions/norn.v2~11.0.0/action/acceptReceipt/digestProperty": "receipt_digest"
+  } },
   { "file": "dx/rows_bad.ts", "probes": {
     "/diagnostics/0/code": "NORN-V2-ROWS",
     "/diagnostics/1/code": "NORN-V2-ROWS",
