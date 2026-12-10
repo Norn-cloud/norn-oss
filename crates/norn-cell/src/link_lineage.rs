@@ -281,7 +281,10 @@ fn record_link_markings<E: SqlEngine>(
         )?;
         return Ok(());
     }
-    if matches!(writer.batch.consumes, Some(crate::Consumption::Observation { .. })) {
+    if matches!(
+        writer.batch.consumes,
+        Some(crate::Consumption::Observation { .. })
+    ) {
         return Ok(());
     }
     let mut labels = if replaces_same_edge {

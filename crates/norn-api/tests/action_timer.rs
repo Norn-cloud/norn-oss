@@ -90,13 +90,13 @@ fn assert_timer_disposition(confirm: bool) -> Checked {
         .map_err(refused)?
         .with_authorizer(Floor);
     if !confirm {
+        let o1 = json!({"order": "o1"});
         for (actor, key, want) in [
             (norn_api::timers::TIMER_PRINCIPAL, "k1", "authz.denied"),
             ("service:norn.internal", "k2", "authz.denied"),
             ("clerk", "norn.timer/forged", "request.invalid"),
         ] {
-            let Err(err) = invoke(&host, actor, "till.expire", key, &json!({"order": "o1"}), 10)
-            else {
+            let Err(err) = invoke(&host, actor, "till.expire", key, &o1, 10) else {
                 return Err(format!("expected refusal for {actor}/{key}").into());
             };
             assert_eq!(err.code, want, "{actor}/{key}");
@@ -170,11 +170,14 @@ fn assert_timer_disposition(confirm: bool) -> Checked {
         )?;
         let key = format!("till.expire/norn.timer/{digest}");
         let written = &receipt.body.written;
-        assert!(written.iter().any(|r| r.object_type == ACTION_CALL_TYPE && r.key == key));
-        let call = store.read().object(MAIN_WORLD, ACTION_CALL_TYPE, &key)?.ok_or("call")?;
+        let has = |ty, k| written.iter().any(|r| r.object_type == ty && r.key == k);
+        assert!(has(ACTION_CALL_TYPE, &key) && has("till.Order", "o1"));
+        let rd = store.read();
+        let call = rd
+            .object(MAIN_WORLD, ACTION_CALL_TYPE, &key)?
+            .ok_or("call")?;
         let actor = call.values.get("actor").and_then(RuntimeValue::as_str);
         assert_eq!(actor, Some(norn_api::timers::TIMER_PRINCIPAL));
-        assert!(written.iter().any(|r| r.object_type == "till.Order" && r.key == "o1"));
     }
     Ok(())
 }

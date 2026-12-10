@@ -222,6 +222,33 @@ fn store(slot: &DevActions, (compiled, reads, reveal): CompiledSet) -> Result<Ve
 /// exactly the roles it holds.
 pub(crate) type NamedPrincipals = Arc<BTreeMap<String, Vec<String>>>;
 
+thread_local! {
+    static DEV_TIMER_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct DevTimerGuard(bool);
+
+impl Drop for DevTimerGuard {
+    fn drop(&mut self) {
+        DEV_TIMER_ACTIVE.with(|flag| flag.set(self.0));
+    }
+}
+
+fn active_dev_timer(actor: &str) -> bool {
+    actor == norn_api::timers::TIMER_PRINCIPAL && DEV_TIMER_ACTIVE.with(std::cell::Cell::get)
+}
+
+fn dev_timer_caller() -> Caller {
+    Caller {
+        subject_id: norn_api::timers::TIMER_PRINCIPAL.into(),
+        roles: vec![norn_api::timers::TIMER_ROLE.into()],
+        actor_kind: "service",
+        role_table: DEMO_GRANTS.version,
+        accountable_person: None,
+        attributes: BTreeMap::new(),
+    }
+}
+
 /// Every grant to exactly the local actors; default deny for everyone else.
 /// Governed actions are decided by the active revision's policy
 /// (DEV-ACCESS-1).
@@ -301,13 +328,16 @@ impl LocalDeveloper {
         declared_type: &norn_ir::ObjectTypeName,
         concrete_type: Option<&norn_ir::ObjectTypeName>,
     ) -> bool {
-        if !self.is(actor)
+        let timer = active_dev_timer(actor);
+        if (!timer && !self.is(actor))
             || action_scope(scope).is_none_or(|key| scope.len() != 2 || key.environment.is_none())
         {
             return false;
         }
         if action.access.is_none() {
-            return !self.named.contains_key(actor) && action.declares_slice_type(declared_type);
+            return !timer
+                && !self.named.contains_key(actor)
+                && action.declares_slice_type(declared_type);
         }
         let Some(policy) = self.policy() else {
             return false;
@@ -319,8 +349,13 @@ impl LocalDeveloper {
         else {
             return false;
         };
+        let caller = if timer {
+            dev_timer_caller()
+        } else {
+            self.caller(actor)
+        };
         policy.action_declares_slice_type(action, declared_type, concrete_type)
-            && policy.permits_pre_storage(&self.caller(actor), &action.action_id, object_kind)
+            && policy.permits_pre_storage(&caller, &action.action_id, object_kind)
     }
 
     /// whether local `actor` may read what `access` asks under the
@@ -351,21 +386,27 @@ impl LocalDeveloper {
         (object_type, id): (&str, &str),
         values: Option<&norn_kernel::cell_host::JsonObject>,
     ) -> bool {
-        if !self.holds(actor, ReadCapability::Values) {
+        let timer = active_dev_timer(actor);
+        if !timer && !self.holds(actor, ReadCapability::Values) {
             return false;
         }
         let Some(reads) = self.reads() else {
             return false;
         };
         if !reads.governs(object_type) {
-            return true;
+            return !timer;
         }
         let Some(key) = action_scope(scope) else {
             return false;
         };
         let attributes = values.map_or_else(BTreeMap::new, crate::reads::row_attributes);
+        let caller = if timer {
+            dev_timer_caller()
+        } else {
+            self.caller(actor)
+        };
         reads.permits_slice(
-            &self.caller(actor),
+            &caller,
             Some(&key),
             (object_type, id, &key),
             crate::policy::capability_name(norn_api::authz::ReadCapability::Values),
@@ -420,6 +461,14 @@ fn local_caller(actor: &str, named: &BTreeMap<String, Vec<String>>) -> Caller {
 }
 
 impl Authorizer for LocalDeveloper {
+    fn with_timer_principal(
+        &self,
+        deliver: &mut dyn FnMut() -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        let prev = DEV_TIMER_ACTIVE.with(|flag| flag.replace(true));
+        let _guard = DevTimerGuard(prev);
+        deliver()
+    }
     fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
         if self.reads_request(
             &request.access.principal().subject_id,
@@ -453,18 +502,24 @@ impl Authorizer for LocalDeveloper {
         let denied = || ActionDenial::Forbidden {
             reason: norn_api::refusal::codes::AUTHZ_DENIED.into(),
         };
-        if !self.is(request.actor) {
+        let timer = active_dev_timer(request.actor);
+        if !timer && !self.is(request.actor) {
             return Err(denied());
         }
         if request.action.access.is_none() {
-            return if self.named.contains_key(request.actor) {
+            return if timer || self.named.contains_key(request.actor) {
                 Err(denied())
             } else {
                 Ok(())
             };
         }
         let policy = self.policy().ok_or_else(denied)?;
-        policy.decide(&self.caller(request.actor), request)
+        let caller = if timer {
+            dev_timer_caller()
+        } else {
+            self.caller(request.actor)
+        };
+        policy.decide(&caller, request)
     }
     fn action_read(&self, request: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
         let allowed =
@@ -507,21 +562,35 @@ impl Authorizer for LocalDeveloper {
                 Err(ActionDenial::Invisible)
             };
         }
-        if !self.holds(request.actor, ReadCapability::Values) {
+        let timer = active_dev_timer(request.actor);
+        if !timer && !self.holds(request.actor, ReadCapability::Values) {
             return Err(ActionDenial::Invisible);
         }
         let reads = self.reads().ok_or(ActionDenial::Invisible)?;
+        let object_type = request.object_type.as_str();
+        if timer && !reads.governs(object_type) {
+            return Err(ActionDenial::Invisible);
+        }
         let key = action_scope(request.scope)
             .filter(|scope| request.scope.len() == 2 && scope.environment.is_some())
             .ok_or(ActionDenial::Invisible)?;
-        let object_type = request.object_type.as_str();
-        let access = crate::actions::collection_access_key(
+        let actor_kind = if timer {
+            norn_kernel::authz::ActorKind::Service
+        } else {
+            norn_kernel::authz::ActorKind::User
+        };
+        let access = crate::actions::collection_access_key_for(
             &key,
             request.actor,
+            actor_kind,
             ReadCapability::Values,
             object_type,
         );
-        let caller = self.caller(request.actor);
+        let caller = if timer {
+            dev_timer_caller()
+        } else {
+            self.caller(request.actor)
+        };
         let permitted = if request.is_multi_row() {
             reads.unconditional_slice(&caller, &access)
         } else {
@@ -608,6 +677,12 @@ impl LocalDeveloper {
     /// connections, provisions or starts runs only when the hosted grant
     /// table gives its roles that.
     fn grants(&self, actor: &str, operation: &Operation) -> bool {
+        if active_dev_timer(actor) {
+            return matches!(
+                operation,
+                Operation::CallAction(action_id) if self.callable(action_id)
+            );
+        }
         if !self.is(actor) {
             return false;
         }

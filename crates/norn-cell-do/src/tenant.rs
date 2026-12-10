@@ -166,7 +166,10 @@ impl<E: SqlEngine> Serving<E> {
                 *slot = reveal.map(Arc::new);
             }
             self.policy_compiles = self.policy_compiles.saturating_add(1);
-            Ok((id, ActionPolicy::compile(&model, &arts, scope).map_err(|e| e.0)))
+            Ok((
+                id,
+                ActionPolicy::compile(&model, &arts, scope).map_err(|e| e.0),
+            ))
         });
         match compiled {
             Some(Ok((id, Ok(p)))) => self.install_actions(p, version, Some(id), None),

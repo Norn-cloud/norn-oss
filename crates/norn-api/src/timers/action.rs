@@ -137,7 +137,9 @@ fn dispatch<E: SqlEngine>(
         .find(|(_, a)| a.action_id == delivery.source)
         .ok_or_else(|| Refusal::host("timer source action is not installed"))?;
     if !crate::action_catalog::declares_v2_timer(source_action, delivery.timer, delivery.action) {
-        return Err(Refusal::host("timer target is not declared by source action"));
+        return Err(Refusal::host(
+            "timer target is not declared by source action",
+        ));
     }
     let (artifact, action) = admitted
         .actions
