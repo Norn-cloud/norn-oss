@@ -19,11 +19,17 @@
 //!   is consumed by the same commit, so it is accepted at most once.
 //! - `ownedRows`: refused, since the v2 commit carries no owned-row proof.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use norn_core::{CoreEnv, Value};
-use norn_ir::v2::core::RulePayloadV3;
-use norn_ir::{FactChange, PropertyId, ReceiptAcceptance, RuntimeValue};
+use norn_checker::ifc::v2::lattice::LabelCatalog;
+use norn_core::{CoreEnv, Dec, Value};
+use norn_ir::v2::core::{ReadPath, RulePayloadV3};
+use norn_ir::v2::idx::ValueId;
+use norn_ir::v2::label::{IfcSummary, LabelExpr, LabelSet, WriteSite};
+use norn_ir::{
+    FactChange, LinkId, ObjectTypeName, PropertyId, ReceiptAcceptance, RuntimeValue,
+    SliceDeclaration, SliceKey,
+};
 use serde::Deserialize;
 
 use crate::cell_host::{CellHost, FactKey, JsonObject};
@@ -34,9 +40,10 @@ use crate::refusal::RefusalCategory;
 use crate::result_reconciliation::Acceptance;
 
 use super::super::super::receipt::resolve_receipt_effect;
-use super::super::rules::{Rule, View, admit};
-use super::super::values::{core, present};
-use super::super::{ActionCall, BindingMode, Bound, Refused, invalid, typed, unwired};
+use super::super::super::v2_commit::V2Stop;
+use super::super::super::v2_labels::{HostSnapshot, clear_with_declassify, occurrences};
+use super::super::rules::{Rule, Snapshot, View, admit, liveness_path};
+use super::super::{ActionCall, BindingMode, Bound, Refused, invalid, stopped, typed, unwired};
 use super::{SYSTEM_PREFIX, SystemDecl, binding};
 
 const COMMAND_TYPE: &str = "norn.connector.command/v1";
@@ -152,10 +159,17 @@ pub(super) fn plan<'c, X>(
             )));
         }
     }
+    let mut timer_ids = BTreeSet::new();
     let timers = action
         .timers
         .iter()
         .map(|timer| {
+            if timer.id.is_empty() || !timer_ids.insert(timer.id.as_str()) {
+                return Err(unwired(&format!(
+                    "timer id {:?} must be non-empty and unique",
+                    timer.id
+                )));
+            }
             duration_millis(&timer.after)
                 .map(|after| (timer, after))
                 .ok_or_else(|| unwired(&format!("timer {} waits {}", timer.id, timer.after)))
@@ -177,9 +191,12 @@ pub(super) fn plan<'c, X>(
 impl Receipt {
     pub(super) fn acceptance<X>(&self) -> Result<ReceiptAcceptance, Refused<X>> {
         let digest = norn_ir::function::Digest(self.manifest_digest.clone());
-        if !digest.is_well_formed() || self.reference_field.starts_with(SYSTEM_PREFIX) {
+        if !digest.is_well_formed()
+            || self.reference_field.starts_with(SYSTEM_PREFIX)
+            || self.result_bindings.contains_key(&self.digest_property)
+        {
             return Err(unwired(&format!(
-                "acceptReceipt on {} names no admitted manifest",
+                "acceptReceipt on {} names no admitted manifest or overwrites digest",
                 self.binding
             )));
         }
@@ -211,6 +228,136 @@ impl Planned<'_> {
             .map(|(receipt, _)| receipt.binding.as_str())
     }
 
+    /// Every `(binding, property)` an accepted receipt writes onto.
+    pub(super) fn receipt_writes(&self) -> Vec<(&str, &str)> {
+        let Some((receipt, _)) = &self.receipt else {
+            return Vec::new();
+        };
+        std::iter::once((receipt.binding.as_str(), receipt.digest_property.as_str()))
+            .chain(
+                receipt
+                    .result_bindings
+                    .keys()
+                    .map(|prop| (receipt.binding.as_str(), prop.as_str())),
+            )
+            .collect()
+    }
+
+    /// Whether any outbound command or timer clause is present.
+    pub(super) const fn has_egress(&self) -> bool {
+        !self.commands.is_empty() || !self.timers.is_empty()
+    }
+
+    /// Every binding name whose id is emitted into an outbound command or timer.
+    pub(super) fn emitted_bindings<'a>(&'a self, bound: &'a [Bound]) -> BTreeSet<&'a str> {
+        let mut names = BTreeSet::new();
+        if !self.timers.is_empty() {
+            names.extend(bound.iter().map(|row| row.name.as_str()));
+        }
+        for cmd in self.commands {
+            for reference in cmd.name.iter().chain(cmd.fields.values()) {
+                if let Some(("ids", name)) = reference.split_once('.') {
+                    names.insert(name);
+                }
+            }
+        }
+        names
+    }
+
+    /// Link-derivation paths for every emitted binding, to snapshot before IFC.
+    pub(super) fn egress_paths(
+        &self,
+        slice: &[SliceDeclaration],
+        bound: &[Bound],
+    ) -> Vec<ReadPath> {
+        self.emitted_bindings(bound)
+            .into_iter()
+            .filter_map(|name| {
+                let (root, hops, _) = link_chain(slice, name);
+                (!hops.is_empty()).then(|| ReadPath {
+                    alias: root.to_owned(),
+                    hops,
+                    property: PropertyId(String::new()),
+                })
+            })
+            .collect()
+    }
+
+    /// Verify outbound `commands`/`timers` flow only public, non-`local_only`
+    /// control-flow and emitted binding identities.
+    pub(super) fn check_egress<H: CellHost + ?Sized>(
+        &self,
+        has_top_egress: bool,
+        (slice, bound): (&[SliceDeclaration], &[Bound]),
+        main: &IfcSummary,
+        (view, at, snapshot): (&View<'_, H>, &HostSnapshot<'_, H>, &Snapshot),
+        (catalog, clearance, declassify_clearance): (&LabelCatalog, &LabelSet, &LabelSet),
+    ) -> Result<(), Refused<H::Error>> {
+        if !has_top_egress && !self.has_egress() {
+            return Ok(());
+        }
+        let egress_ty = ObjectTypeName("$egress".to_owned());
+        let commit_prop = PropertyId("commit".to_owned());
+        let mut writes = vec![WriteSite {
+            object_type: egress_ty.clone(),
+            property: commit_prop.clone(),
+            value: ValueId::from_raw(0),
+            label: LabelExpr::Static {
+                label: LabelSet::default(),
+            },
+        }];
+        let mut sinks = BTreeMap::from([((egress_ty.clone(), commit_prop), LabelSet::default())]);
+        for name in self.emitted_bindings(bound) {
+            let (root, hops, chain) = link_chain(slice, name);
+            let mut parts = Vec::new();
+            for member in chain {
+                let Some(object_type) = view.types.get(member) else {
+                    return Err(unwired(&format!("ids.{member} is not a bound object")));
+                };
+                parts.push(LabelExpr::Static {
+                    label: view.policy.object_label(catalog, object_type),
+                });
+                let live = liveness_path(member);
+                if snapshot.0.contains_key(&live) {
+                    parts.push(LabelExpr::RowMarkings { path: live });
+                }
+            }
+            if !hops.is_empty() {
+                let derived = ReadPath {
+                    alias: root.to_owned(),
+                    hops,
+                    property: PropertyId(String::new()),
+                };
+                parts.push(occurrences(&derived, Vec::new(), &snapshot.0, &snapshot.1));
+            }
+            let prop = PropertyId(format!("ids.{name}"));
+            sinks.insert((egress_ty.clone(), prop.clone()), LabelSet::default());
+            writes.push(WriteSite {
+                object_type: egress_ty.clone(),
+                property: prop,
+                value: ValueId::from_raw(0),
+                label: LabelExpr::Join { parts },
+            });
+        }
+        let summary = IfcSummary {
+            commit_pc: main.commit_pc.clone(),
+            write_set_pc: main.write_set_pc.clone(),
+            writes,
+            implicit_reads: main.implicit_reads.clone(),
+            declassify: Vec::new(),
+        };
+        clear_with_declassify(
+            &summary,
+            at,
+            catalog,
+            clearance,
+            declassify_clearance,
+            &sinks,
+        )
+        .map_err(|refused| stopped(V2Stop::Labels(Box::new(refused))))?;
+        Ok(())
+    }
+
     /// Authenticate the receipt through `host` and turn it into writes onto
     /// its binding.
     ///
@@ -235,7 +382,9 @@ impl Planned<'_> {
             else {
                 return Err(unwired("a receipt yields only property values"));
             };
-            values.insert(property.0, value);
+            if values.insert(property.0, value).is_some() {
+                return Err(unwired("a receipt may not write a property twice"));
+            }
         }
         Ok(Some(Accepted {
             binding: receipt.binding.clone(),
@@ -314,7 +463,6 @@ impl Transfer {
         bound: &[Bound],
         pending: &BTreeMap<FactKey, JsonObject>,
     ) -> Result<(), Refused<X>> {
-        let ty = present(&rule.output);
         let moved = exact(amount).ok_or_else(|| unwired(&format!("{} is not exact", rule.id)))?;
         if moved.0 < 0 {
             return Err(typed(
@@ -325,7 +473,8 @@ impl Transfer {
         }
         let (from, to) = (binding(bound, &self.from)?, binding(bound, &self.to)?);
         let unbalanced = || unwired(&format!("the transfer on {} is not conserved", self.ledger));
-        if from.key.object_type != to.key.object_type
+        if from.key == to.key
+            || from.key.object_type != to.key.object_type
             || from.mode == BindingMode::Produce
             || to.mode == BindingMode::Produce
         {
@@ -335,9 +484,7 @@ impl Transfer {
             let read = |values: Option<&JsonObject>| {
                 values
                     .and_then(|values| values.get(&self.property))
-                    .and_then(|raw| core(ty, raw))
-                    .as_ref()
-                    .and_then(exact)
+                    .and_then(exact_runtime)
             };
             let before = read(row.state.values.as_ref()).ok_or_else(unbalanced)?;
             let after = read(pending.get(&row.key)).ok_or_else(unbalanced)?;
@@ -452,6 +599,56 @@ fn exact(value: &Value) -> Option<(i128, u8)> {
     } else {
         None
     }
+}
+
+/// Stored numeric `RuntimeValue` as an exact mantissa and scale.
+fn exact_runtime(value: &RuntimeValue) -> Option<(i128, u8)> {
+    match value {
+        RuntimeValue::Number(number) => {
+            let dec = Dec::parse(&number.to_string())?;
+            Some((dec.mantissa(), dec.scale()))
+        }
+        RuntimeValue::String(text) => {
+            let dec = Dec::parse(text)?;
+            Some((dec.mantissa(), dec.scale()))
+        }
+        RuntimeValue::Null
+        | RuntimeValue::Bool(_)
+        | RuntimeValue::Array(_)
+        | RuntimeValue::Object(_) => None,
+    }
+}
+
+/// Reconstruct the root alias, link hops, and binding chain of `name`.
+fn link_chain<'a>(
+    slice: &'a [SliceDeclaration],
+    name: &'a str,
+) -> (&'a str, Vec<LinkId>, Vec<&'a str>) {
+    let mut cur = name;
+    let mut hops = Vec::new();
+    let mut chain = vec![name];
+    let mut seen = BTreeSet::from([name]);
+    while let Some((from, link)) = slice.iter().find_map(|entry| match &entry.key {
+        SliceKey::Link { from, link } if entry.name == cur => Some((from.as_str(), link.as_str())),
+        SliceKey::Parameter { .. }
+        | SliceKey::Link { .. }
+        | SliceKey::TriggerObject
+        | SliceKey::TriggerBefore
+        | SliceKey::TriggerAfter
+        | SliceKey::TriggerChanges
+        | SliceKey::Property { .. }
+        | SliceKey::Predicate { .. } => None,
+    }) {
+        if !seen.insert(from) {
+            break;
+        }
+        hops.push(LinkId(link.to_owned()));
+        chain.push(from);
+        cur = from;
+    }
+    hops.reverse();
+    chain.reverse();
+    (cur, hops, chain)
 }
 
 /// Whether `before + sign * moved == after`, exactly.

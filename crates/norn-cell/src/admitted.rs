@@ -41,13 +41,19 @@ pub struct AdmittedDefinitions {
 }
 
 /// Whether a v2 action's `norn.v2/1.0.0` declaration accepts a receipt.
-fn v2_accepts_receipt(extensions: Option<&BTreeMap<String, norn_ir::JsonValue>>) -> bool {
-    let action = extensions
+fn v2_accepts_receipt(action: &ActionRoot) -> bool {
+    if action.effect_program.is_some() || action.synchronous_rule.is_some() {
+        return false;
+    }
+    action
+        .extensions
+        .as_ref()
         .and_then(|ext| ext.get("norn.v2/1.0.0"))
         .and_then(norn_ir::JsonValue::as_object)
         .and_then(|ext| ext.get("action"))
-        .and_then(norn_ir::JsonValue::as_object);
-    action.is_some_and(|action| action.contains_key("acceptReceipt"))
+        .and_then(norn_ir::JsonValue::as_object)
+        .and_then(|decl| decl.get("acceptReceipt"))
+        .is_some_and(|accept| accept.as_object().is_some())
 }
 
 impl AdmittedDefinitions {
@@ -111,7 +117,7 @@ impl AdmittedDefinitions {
         Model::apply_extensions(&mut types, extensions)?;
         types.extend(crate::kernel_record_types());
         let needs_function_receipts = actions.iter().any(|action| {
-            v2_accepts_receipt(action.root.extensions.as_ref())
+            v2_accepts_receipt(&action.root)
                 || matches!(
                     &action.root.effect_program,
                     Some(norn_ir::ActionEffectProgram::FireTransition {

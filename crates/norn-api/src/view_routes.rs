@@ -354,7 +354,9 @@ fn scan_block(block: &Block, reads: &mut BTreeSet<String>, reveals: &mut BTreeSe
                 let purpose = rule
                     .rsplit_once('/')
                     .map_or(rule.as_str(), |(_, purpose)| purpose);
-                reveals.insert(purpose.to_owned());
+                if !purpose.is_empty() {
+                    reveals.insert(purpose.to_owned());
+                }
             }
             Op::Const { .. }
             | Op::Param { .. }

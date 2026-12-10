@@ -44,7 +44,7 @@ use norn_ir::entity_v2::object::ConsumptionMode;
 use norn_ir::v2::claims::{ActionContractV2, BindingMode, ResourceBinding};
 use norn_ir::{ActionEffectProgram, ActionRoot, ActionUiEffect, ArtifactEnvelope, SliceKey};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use utoipa::openapi::schema::Object;
 use utoipa::{IntoParams, ToSchema};
 
@@ -351,6 +351,10 @@ struct V2Extension {
     action: V2Declaration,
     #[serde(default, rename = "quantityEffects")]
     quantity_effects: Vec<serde::de::IgnoredAny>,
+    #[serde(default)]
+    commands: Vec<serde::de::IgnoredAny>,
+    #[serde(default)]
+    refusals: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -362,6 +366,10 @@ struct V2Declaration {
     refusals: Vec<String>,
     #[serde(default)]
     commands: Vec<serde::de::IgnoredAny>,
+    #[serde(default)]
+    transfers: Vec<serde::de::IgnoredAny>,
+    #[serde(default, rename = "uiEffects")]
+    ui_effects: Option<serde_json::Value>,
 }
 
 /// The `norn.v2/1.0.0` extension of `action`, if it is a v2 action.
@@ -451,6 +459,37 @@ fn summary(action: &ActionRoot) -> Result<Option<NornActionSummary>, Refusal> {
         )
     };
     let effects = action.effective_ui_effects();
+    let v2 = v2_extension(action);
+    let mut refusal_codes = BTreeSet::new();
+    if let Some(ext) = &v2 {
+        refusal_codes.extend(ext.action.refusals.iter().cloned());
+        for entry in &ext.refusals {
+            if let Some(code) = entry.get("code").and_then(serde_json::Value::as_str) {
+                refusal_codes.insert(code.to_owned());
+            }
+        }
+    }
+    let mut ui_effects = NornActionUiEffects {
+        irreversible: if effects.contains(&ActionUiEffect::Irreversible) {
+            ActionReversibility::Irreversible
+        } else {
+            ActionReversibility::Reversible
+        },
+        destructive: effects.contains(&ActionUiEffect::Destructive),
+        money: effects
+            .iter()
+            .filter_map(|effect| {
+                if let ActionUiEffect::Money { currency_ref } = effect {
+                    Some(currency_ref.clone())
+                } else {
+                    None
+                }
+            })
+            .collect(),
+    };
+    if let Some(ui) = v2.as_ref().and_then(|ext| ext.action.ui_effects.as_ref()) {
+        merge_v2_ui_effects(&mut ui_effects, ui);
+    }
     Ok(Some(NornActionSummary {
         action_id: action.action_id.clone(),
         title: action
@@ -466,7 +505,7 @@ fn summary(action: &ActionRoot) -> Result<Option<NornActionSummary>, Refusal> {
         to_state: None,
         consumption: NornActionConsumption::Unrestricted,
         required_confirmation: NornActionConfirmation::None,
-        refusal_codes: v2_declaration(action).map_or_else(Vec::new, |decl| decl.refusals),
+        refusal_codes: refusal_codes.into_iter().collect(),
         interval: action.interval.as_ref().map(|interval| NornActionInterval {
             start: NornActionIntervalBound {
                 input: interval.start.input.clone(),
@@ -477,24 +516,7 @@ fn summary(action: &ActionRoot) -> Result<Option<NornActionSummary>, Refusal> {
                 property: interval.end.property.as_str().to_owned(),
             },
         }),
-        ui_effects: NornActionUiEffects {
-            irreversible: if effects.contains(&ActionUiEffect::Irreversible) {
-                ActionReversibility::Irreversible
-            } else {
-                ActionReversibility::Reversible
-            },
-            destructive: effects.contains(&ActionUiEffect::Destructive),
-            money: effects
-                .iter()
-                .filter_map(|effect| {
-                    if let ActionUiEffect::Money { currency_ref } = effect {
-                        Some(currency_ref.clone())
-                    } else {
-                        None
-                    }
-                })
-                .collect(),
-        },
+        ui_effects,
     }))
 }
 
@@ -689,14 +711,56 @@ fn consumed(
         .unwrap_or_default()
 }
 
+fn merge_v2_ui_effects(target: &mut NornActionUiEffects, ui: &serde_json::Value) {
+    let mut seen: BTreeSet<String> = target.money.iter().cloned().collect();
+    if ui.get("destructive") == Some(&serde_json::Value::Bool(true)) {
+        target.destructive = true;
+    }
+    if ui.get("irreversible") == Some(&serde_json::Value::Bool(true)) {
+        target.irreversible = ActionReversibility::Irreversible;
+    }
+    if let Some(items) = ui.get("money").and_then(serde_json::Value::as_array) {
+        for item in items {
+            let entry = item
+                .as_str()
+                .or_else(|| item.get("currencyRef").and_then(serde_json::Value::as_str));
+            if let Some(currency) = entry
+                && seen.insert(currency.to_owned())
+            {
+                target.money.push(currency.to_owned());
+            }
+        }
+    }
+    if let Some(items) = ui.as_array() {
+        for item in items {
+            if item.as_str() == Some("destructive") {
+                target.destructive = true;
+            } else if item.as_str() == Some("irreversible") {
+                target.irreversible = ActionReversibility::Irreversible;
+            } else if let Some(currency) = item
+                .get("currencyRef")
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| item.get("money").and_then(serde_json::Value::as_str))
+                && seen.insert(currency.to_owned())
+            {
+                target.money.push(currency.to_owned());
+            }
+        }
+    }
+}
+
 /// The confirmation `item` asks for (ACTION-CATALOG-UI-1).
 fn confirmation(action: &ActionRoot, item: &NornActionSummary) -> NornActionConfirmation {
     let effects = &item.ui_effects;
     if effects.destructive || effects.irreversible == ActionReversibility::Irreversible {
         return NornActionConfirmation::Typed;
     }
-    let moves = v2_extension(action)
-        .is_some_and(|ext| !ext.quantity_effects.is_empty() || !ext.action.commands.is_empty());
+    let moves = v2_extension(action).is_some_and(|ext| {
+        !ext.quantity_effects.is_empty()
+            || !ext.commands.is_empty()
+            || !ext.action.commands.is_empty()
+            || !ext.action.transfers.is_empty()
+    });
     let consumes = item.consumption != NornActionConsumption::Unrestricted;
     if consumes || moves || !effects.money.is_empty() {
         NornActionConfirmation::Click

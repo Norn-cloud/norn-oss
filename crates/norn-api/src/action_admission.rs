@@ -233,10 +233,14 @@ pub fn accepts_function_receipts(artifacts: &[ArtifactEnvelope]) -> bool {
     artifacts.iter().any(|artifact| {
         let payload = artifact.payload.to_json_value();
         let program = member(Some(&payload), "effectProgram");
+        let sync = member(Some(&payload), "synchronousRule");
         let fires = member(program, "kind").and_then(JsonValue::as_string);
         let v1 = fires == Some("fire_transition") && accepts(program);
+        let is_v2 = program.is_none_or(|v| matches!(v, JsonValue::Null))
+            && sync.is_none_or(|v| matches!(v, JsonValue::Null));
         let v2 = member(member(Some(&payload), "extensions"), "norn.v2/1.0.0");
-        artifact.kind() == ArtifactKind::Action && (v1 || accepts(member(v2, "action")))
+        let v2_accepts = is_v2 && accepts(member(v2, "action"));
+        artifact.kind() == ArtifactKind::Action && (v1 || v2_accepts)
     })
 }
 

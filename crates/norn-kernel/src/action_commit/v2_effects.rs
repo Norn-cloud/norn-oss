@@ -36,14 +36,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_checker::ifc::v2::admission::ActionFlows;
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::ifc::v2::summary::DeclassifyGuard;
+use norn_checker::v2_ext::law_flow::{Writes, Written};
 use norn_core::{AdmittedCore, CoreEnv, Date, SettingVersion, Settings, Value};
 use norn_ir::quantity_ledger::{
     LedgerParameterValue, QUANTITY_CELL_VERSION, QuantityOperation, QuantityRequest,
 };
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
-use norn_ir::v2::label::{IfcSummary, LabelExpr, LabelSet};
+use norn_ir::v2::idx::ValueId;
+use norn_ir::v2::label::{IfcSummary, LabelExpr, LabelSet, WriteSite};
 use norn_ir::v2::ty::CoreType;
-use norn_ir::{RuntimeValue, SettingRoot, SettingValue};
+use norn_ir::{
+    ObjectTypeName, PropertyId, RuntimeValue, SettingRoot, SettingValue, SliceDeclaration,
+};
 use serde::Deserialize;
 
 use crate::cell_host::{
@@ -52,18 +56,19 @@ use crate::cell_host::{
 use crate::effect::{
     Command, CommandId, Effect, FreshnessPolicy, Generation, IdempotencyKey, Timer, TimerId,
 };
+use crate::refusal::RefusalCategory;
 
 use super::super::v2_commit::V2Stop;
 use super::super::v2_labels::{HostSnapshot, LabelRefusal, instantiate};
 use super::bind::{Clearance, Gate};
-use super::rules::{Rule, V2Policy, V2Setting, View, admit, liveness_path};
+use super::rules::{Rule, Snapshot, V2Policy, V2Setting, View, admit, liveness_path};
 use super::values::{core, decode, parse_instant_nanos, runtime};
 
 #[path = "v2_effects_clauses.rs"]
 mod clauses;
 #[path = "v2_constraints.rs"]
 mod constraints;
-use super::{Bound, Refused, invalid, stopped, unwired};
+use super::{Bound, Refused, invalid, stopped, typed, unwired};
 
 use clauses::Transfer;
 
@@ -448,15 +453,57 @@ impl Admitted<'_> {
         self.effects.accept(host, input, bound)
     }
 
-    /// Join every evaluated program, as a decision input, and every field a
-    /// constraint reads into `summary`.
+    /// Register receipt-written properties so law framing never skips them.
+    pub(super) fn register_receipt_writes(&self, action_writes: &mut Writes) {
+        for (binding, prop) in self.effects.receipt_writes() {
+            action_writes
+                .entry((binding.to_owned(), prop.to_owned()))
+                .and_modify(|slot| {
+                    slot.program = None;
+                    slot.output = None;
+                })
+                .or_insert_with(|| Written {
+                    label: LabelSet::default(),
+                    program: None,
+                    output: None,
+                });
+        }
+    }
+
+    /// Extra paths (`action.transfers` balances and link-derived egress ids)
+    /// to include in the pre-commit IFC snapshot.
+    pub(super) fn snapshot_paths(
+        &self,
+        slice: &[SliceDeclaration],
+        bound: &[Bound],
+    ) -> Vec<ReadPath> {
+        let mut paths: Vec<ReadPath> = self
+            .clauses
+            .action
+            .transfers
+            .iter()
+            .flat_map(|transfer| {
+                transfer.sides().into_iter().map(|(binding, prop)| ReadPath {
+                    alias: binding.clone(),
+                    hops: Vec::new(),
+                    property: PropertyId(prop.clone()),
+                })
+            })
+            .collect();
+        paths.extend(self.effects.egress_paths(slice, bound));
+        paths
+    }
+
+    /// Join every evaluated program, transfer balance markings, receipt write
+    /// sites/sinks, and constraint fields into `summary`.
     pub(super) fn summarize_into<H: CellHost + ?Sized>(
         &self,
         summary: &mut IfcSummary,
+        sinks: &mut BTreeMap<(ObjectTypeName, PropertyId), LabelSet>,
         catalog: &LabelCatalog,
-        view: &View<'_, H>,
+        (view, snapshot): (&View<'_, H>, &Snapshot),
         written: &[&Bound],
-    ) {
+    ) -> Result<(), Refused<H::Error>> {
         let mut commit = vec![std::mem::replace(&mut summary.commit_pc, public())];
         let mut write_set = vec![std::mem::replace(&mut summary.write_set_pc, public())];
         for rule in self.rules() {
@@ -474,19 +521,75 @@ impl Admitted<'_> {
                 declassify: DeclassifyGuard::default(),
                 schema: &schema,
             };
-            let part = rule.facts.summarize(catalog, &flows).summary;
+            let report = rule.facts.summarize(catalog, &flows);
+            if !report.findings.is_empty() {
+                return Err(typed(
+                    "ifc.v2.flow",
+                    RefusalCategory::Permission,
+                    &format!(
+                        "{} lets marked data reach a sink its markings do not allow",
+                        rule.id
+                    ),
+                ));
+            }
+            let part = report.summary;
             commit.push(part.commit_pc);
             write_set.push(part.write_set_pc);
             summary.implicit_reads.extend(part.implicit_reads);
             summary.declassify.extend(part.declassify);
         }
-        let constraints =
+        let mut constraints =
             self.clauses
                 .constraint_labels(catalog, view.policy, &view.types, written);
+        for transfer in &self.clauses.action.transfers {
+            for (binding, prop) in transfer.sides() {
+                let path = ReadPath {
+                    alias: binding.clone(),
+                    hops: Vec::new(),
+                    property: PropertyId(prop.clone()),
+                };
+                if snapshot.0.contains_key(&path) {
+                    constraints.push(LabelExpr::RowMarkings { path });
+                }
+            }
+        }
         commit.extend(constraints.iter().cloned());
         write_set.extend(constraints);
         summary.commit_pc = LabelExpr::Join { parts: commit };
         summary.write_set_pc = LabelExpr::Join { parts: write_set };
+        for (binding, prop) in self.effects.receipt_writes() {
+            let Some(object_type) = view.types.get(binding) else {
+                return Err(unwired(&format!("undeclared receipt binding {binding}")));
+            };
+            let property = PropertyId(prop.to_owned());
+            let sink = view.policy.label(catalog, object_type, prop);
+            sinks.insert(((*object_type).clone(), property.clone()), sink);
+            summary.writes.push(WriteSite {
+                object_type: (*object_type).clone(),
+                property,
+                value: ValueId::from_raw(0),
+                label: public(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Enforce public/egress IFC on outbound commands and timers.
+    pub(super) fn check_egress<H: CellHost + ?Sized>(
+        &self,
+        (slice, bound): (&[SliceDeclaration], &[Bound]),
+        main: &IfcSummary,
+        (view, at, snapshot): (&View<'_, H>, &HostSnapshot<'_, H>, &Snapshot),
+        (catalog, clearance, declassify_clearance): (&LabelCatalog, &LabelSet, &LabelSet),
+    ) -> Result<(), Refused<H::Error>> {
+        let top = !self.clauses.commands.is_empty() || !self.clauses.timers.is_empty();
+        self.effects.check_egress(
+            top,
+            (slice, bound),
+            main,
+            (view, at, snapshot),
+            (catalog, clearance, declassify_clearance),
+        )
     }
 
     /// Evaluate the clauses into link writes, one transfer, and effects,
@@ -872,10 +975,10 @@ mod tests {
         for (instant, want) in [("2026-01-01T23:30:00-02:00", "2026-01-02"), ("2026-03-04", "2026-03-04"), ("2026-03-04T+1:00:00Z", ""), ("2026-01-01T01:02:03+-1:00", "")] { assert_eq!(utc_date(instant), Date::parse(want), "{instant}"); }
         for (input, spoofed) in [(r#"{"__norn_actor_id":"boss"}"#, true), (r#"{"qty":1}"#, false)] { assert_eq!(Clauses::refuse_spoofed::<()>(&row(input)).is_err(), spoofed); }
         for (decl, posts) in [(r#"{"ledger":"l","template":"t"}"#, Some(Some("t"))), (r#"{"ledger":"l","binding":"a","property":"p"}"#, Some(None)), (r#"{"ledger":"l","transfer":{}}"#, Some(None)), (r#"{"ledger":"l","transfer":{},"binding":"a"}"#, None), (r#"{"ledger":"l"}"#, None)] { assert_eq!(serde_json::from_str::<QuantityDecl>(decl).unwrap().posting::<()>().ok(), posts); }
-        for (decl, decodes) in [(r#"{"action":{"ownedRows":[{"binding":"b","collection":"c","childType":"t","input":"i"}]}}"#, true), (r#"{"action":{"ownedRows":[{}]}}"#, false), (r#"{"action":{"timers":[{"id":"t","after":"PT1H","action":"a","x":1}]}}"#, false)] { let refused = serde_json::from_str::<Clauses>(decl).ok().map(|clauses| clauses.admit::<()>(&norn_core::CoreEnv::default()).is_err()); assert_eq!(refused, decodes.then_some(true), "{decl}"); }
+        for (decl, decodes) in [(r#"{"action":{"ownedRows":[{"binding":"b","collection":"c","childType":"t","input":"i"}]}}"#, true), (r#"{"action":{"ownedRows":[{}]}}"#, false), (r#"{"action":{"timers":[{"id":"t","after":"PT1H","action":"a","x":1}]}}"#, false), (r#"{"action":{"timers":[{"id":"","after":"PT1H","action":"a"}]}}"#, true), (r#"{"action":{"timers":[{"id":"t","after":"PT1H","action":"a"},{"id":"t","after":"PT2H","action":"a"}]}}"#, true)] { let refused = serde_json::from_str::<Clauses>(decl).ok().map(|clauses| clauses.admit::<()>(&norn_core::CoreEnv::default()).is_err()); assert_eq!(refused, decodes.then_some(true), "{decl}"); }
         let (rule, digest) = (r#"{"ruleId":"r","ruleVersion":"3","params":{},"output":{"kind":"bool"}}"#, format!("sha256:{}", "0123456789abcdef".repeat(4))); for (text, want) in [("PT24H", Some(86_400_000)), ("P1W2D", Some(777_600_000)), ("P1DT1M1S", Some(86_461_000)), ("PT90S", Some(90_000)), ("P1Y", None), ("P1M", None), ("PT", None), ("P1DT", None), ("P", None), ("PT1.5S", None), ("PT1M1H", None), ("24H", None), ("PTH", None), ("P1D1W", None)] { assert_eq!(c::duration_millis(text), want, "{text}"); }
         for (before, moved, after, sign, want) in [((10_000, 2), (2_550, 2), (7_450, 2), -1, Some(true)), ((10_000, 2), (2_550, 2), (12_550, 2), 1, Some(true)), ((100, 0), (2_550, 2), (7_450, 2), -1, Some(true)), ((10_000, 2), (2_550, 2), (7_451, 2), -1, Some(false)), ((i128::MAX, 0), (1, 0), (0, 0), 1, None)] { assert_eq!(c::conserved(before, moved, after, sign), want, "{before:?} {moved:?} {after:?}"); } assert_eq!(serde_json::from_str::<c::Transfer>(&format!(r#"{{"ledger":"l","from":"a","to":"b","property":"p","amount":{rule}}}"#)).unwrap().sides(), [(&"a".to_owned(), &"p".to_owned()), (&"b".to_owned(), &"p".to_owned())]);
-        let receipt = |reference: &str, digest: &str| serde_json::from_str::<c::Receipt>(&format!(r#"{{"binding":"o","referenceField":"{reference}","manifestDigest":"{digest}","digestProperty":"d","resultBindings":{{"total":"amount"}}}}"#)).unwrap().acceptance::<()>().map(|accepted| accepted.result_bindings.len()).ok(); assert_eq!([receipt("ref", &digest), receipt("ref", "sha256:x"), receipt("__norn_now", &digest)], [Some(1), None, None]);
+        let receipt = |reference: &str, digest: &str, prop: &str| serde_json::from_str::<c::Receipt>(&format!(r#"{{"binding":"o","referenceField":"{reference}","manifestDigest":"{digest}","digestProperty":"d","resultBindings":{{"{prop}":"amount"}}}}"#)).unwrap().acceptance::<()>().map(|accepted| accepted.result_bindings.len()).ok(); assert_eq!([receipt("ref", &digest, "total"), receipt("ref", "sha256:x", "total"), receipt("__norn_now", &digest, "total"), receipt("ref", &digest, "d")], [Some(1), None, None, None]);
         let shapes: [(&str, Holds); 5] = [(r#"{"connector":"e","operation":"create","doctype":"D","fields":{"o":"ids.o"}}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_ok()), (r#"{"connector":"e","operation":"create","doctype":"D","extra":1}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_err()), (r#"{"id":"t","after":"PT24H","action":"a.b"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_ok()), (r#"{"id":"t","after":"PT1H"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_err()), (r#"{"binding":"i","collection":"l","childType":"b.L","input":"l"}"#, |t| serde_json::from_str::<c::OwnedRows>(t).is_ok())]; for (text, holds) in shapes { assert!(holds(text), "{text}"); }
         for (text, want) in [("PT-5H+3M", None), ("PT1H2M3.5S", Some(3_723_500_000_000)), ("-PT1S", Some(-1_000_000_000))] { assert_eq!(super::super::values::parse_duration_nanos(text), want, "{text}"); }
         for (decl, clocked) in [(r#"{"systemParams":{"__norn_today":{}}}"#, true), (r#"{"lets":[{"op":{"kind":"read-setting","key":"k"}}]}"#, true), (r#"{"systemParams":{"__norn_actor_id":{}}}"#, false)] { assert_eq!(super::super::super::post_slice::v2_reads_clock(&serde_json::from_str(decl).unwrap()), clocked); }
