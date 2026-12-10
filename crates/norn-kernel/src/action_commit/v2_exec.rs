@@ -216,7 +216,7 @@ where
         .filter(|row| row.mode != BindingMode::Pin || writers.contains_key(row.name.as_str()))
         .collect();
     let mut link_writes = produced_links(&*host, policy, &bound)?;
-    let today = effects::today(call.turn.now.as_millis())?;
+    let today = clauses.today(call.turn.now.as_millis())?;
     let view = View {
         host: &*host,
         policy,

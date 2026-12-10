@@ -177,6 +177,7 @@ pub(super) fn action(
         refusals,
         access,
         scope: domain.scope.clone(),
+        timezone: domain.timezone.clone(),
         system_params: system,
         link_writes,
         transfers: finished.transfers,

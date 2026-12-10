@@ -410,6 +410,9 @@ impl World {
         let action_id = at(action, "/contract/actionId")
             .as_str()
             .unwrap_or_default();
+        if let Some(msg) = law_flow::bad_timezone(action_id, action) {
+            site.push(codes::CORE_ADMIT, &format!("{SLOT}/action/timezone"), msg);
+        }
         let access = at(action, "/access").as_str();
         let scope: Vec<String> = strings(at(payload, "/scopeRequired"));
         let ledgered = at(payload, "/ledgered").as_bool() == Some(true);

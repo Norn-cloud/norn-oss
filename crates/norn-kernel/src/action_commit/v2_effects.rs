@@ -3,7 +3,8 @@
 //! exactly as before:
 //!
 //! - `action.systemParams`: the verified caller (`__norn_actor_id`), the
-//!   turn's logical time (`__norn_now`) and its UTC date (`__norn_today`),
+//!   turn's logical time (`__norn_now`) and its calendar date in the domain's
+//!   declared IANA timezone (UTC by default, `__norn_today`),
 //!   bound as program parameters. Caller input naming any `__norn_` key is
 //!   refused, so none of them can be spoofed.
 //! - Reviewed, effective-dated settings: every admitted `setting` artifact
@@ -96,6 +97,8 @@ pub(super) struct Clauses {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SystemDecl {
+    #[serde(default)]
+    timezone: Option<String>,
     #[serde(default)]
     system_params: BTreeMap<String, CoreType>,
     #[serde(default)]
@@ -271,12 +274,18 @@ impl Clauses {
                     .checked_mul(NANOS_PER_MILLI)
                     .map(Value::Instant)
                     .ok_or_else(|| unwired("the turn time is out of range"))?,
-                TODAY => Value::Date(today(call.turn.now.as_millis())?),
+                TODAY => Value::Date(self.today(call.turn.now.as_millis())?),
                 other => return Err(unwired(&format!("unknown system parameter {other}"))),
             };
             inputs.insert(name.clone(), value);
         }
         Ok(())
+    }
+
+    /// The calendar date of `millis` in this action's declared IANA timezone
+    /// (UTC when omitted), used for `__norn_today` and effective-dated settings.
+    pub(super) fn today<X>(&self, millis: u64) -> Result<Date, Refused<X>> {
+        today_in(millis, self.action.timezone.as_deref())
     }
 
     /// Admit every program the clauses evaluate under the action's `env`.
@@ -697,6 +706,19 @@ fn unscaled(value: &Value, scale: u8) -> Option<String> {
     mantissa.checked_mul(factor).map(|n| n.to_string())
 }
 
+/// The calendar date of `millis` since the epoch in `timezone` (UTC when `None`),
+/// using the pinned offline IANA timezone database.
+pub(crate) fn today_in<X>(millis: u64, timezone: Option<&str>) -> Result<Date, Refused<X>> {
+    let Some(tz) = timezone else {
+        return today(millis);
+    };
+    let signed = i64::try_from(millis).map_err(|_| unwired("the turn date is out of range"))?;
+    let date = norn_expr::temporal::naming_series_date_at(signed, tz)
+        .map_err(|e| unwired(&format!("timezone {tz:?}: {e}")))?;
+    Date::new(date.year, date.month, date.day)
+        .ok_or_else(|| unwired("the turn date is out of range"))
+}
+
 /// The UTC calendar date of `millis` since the epoch.
 pub(crate) fn today<X>(millis: u64) -> Result<Date, Refused<X>> {
     let days = millis
@@ -800,7 +822,9 @@ mod tests {
     use super::constraints::{interval, order, overlaps};
     use norn_core::Dec;
 
-    use super::{Clauses, Date, QuantityDecl, RuntimeValue, Value, today, unscaled, utc_date};
+    use super::{
+        Clauses, Date, QuantityDecl, RuntimeValue, Value, today, today_in, unscaled, utc_date,
+    };
 
     #[test]
     #[rustfmt::skip]
@@ -814,6 +838,9 @@ mod tests {
         let dec = |m, s| Value::Dec(Dec::new(m, s).unwrap());
         for (value, scale, want) in [(Value::Int(5), 2, Some("500")), (dec(125, 2), 2, Some("125")), (dec(1255, 3), 2, None), (Value::Text("1".into()), 0, None)] { assert_eq!(unscaled(&value, scale).as_deref(), want); }
         for (millis, want) in [(0, "1970-01-01"), (31_536_000_000, "1971-01-01"), (1_796_083_200_000, "2026-12-01")] { assert_eq!(today::<()>(millis).ok(), Date::parse(want)); }
+        for (millis, tz, want) in [(1_768_514_399_000, Some("Africa/Cairo"), Some("2026-01-15")), (1_768_514_400_000, Some("Africa/Cairo"), Some("2026-01-16")), (1_768_514_400_000, None, Some("2026-01-15")), (1_776_981_599_000, Some("Africa/Cairo"), Some("2026-04-23")), (1_776_981_600_000, Some("Africa/Cairo"), Some("2026-04-24")), (1_782_939_599_000, Some("Africa/Cairo"), Some("2026-07-01")), (1_782_939_600_000, Some("Africa/Cairo"), Some("2026-07-02")), (1_782_939_600_000, None, Some("2026-07-01")), (1_793_307_599_000, Some("Africa/Cairo"), Some("2026-10-29")), (1_793_307_600_000, Some("Africa/Cairo"), Some("2026-10-29")), (1_793_311_200_000, Some("Africa/Cairo"), Some("2026-10-30")), (1_782_939_600_000, Some("Mars/Olympus"), None)] { assert_eq!(today_in::<()>(millis, tz).ok(), want.and_then(Date::parse), "{millis} {tz:?}"); }
+        let cairo: Clauses = serde_json::from_str(r#"{"action":{"timezone":"Africa/Cairo"}}"#).unwrap();
+        assert_eq!((cairo.today::<()>(1_782_939_599_000).ok(), cairo.today::<()>(1_782_939_600_000).ok()), (Date::parse("2026-07-01"), Date::parse("2026-07-02")));
         for (instant, want) in [("2026-01-01T23:30:00-02:00", "2026-01-02"), ("2026-03-04", "2026-03-04"), ("2026-03-04T+1:00:00Z", ""), ("2026-01-01T01:02:03+-1:00", "")] { assert_eq!(utc_date(instant), Date::parse(want), "{instant}"); }
         for (input, spoofed) in [(r#"{"__norn_actor_id":"boss"}"#, true), (r#"{"qty":1}"#, false)] { assert_eq!(Clauses::refuse_spoofed::<()>(&row(input)).is_err(), spoofed); }
         for (decl, posts) in [(r#"{"ledger":"l","template":"t"}"#, Some(Some("t"))), (r#"{"ledger":"l","binding":"a","property":"p"}"#, Some(None)), (r#"{"ledger":"l","transfer":{}}"#, None), (r#"{"ledger":"l"}"#, None)] { assert_eq!(serde_json::from_str::<QuantityDecl>(decl).unwrap().posting::<()>().ok(), posts); }

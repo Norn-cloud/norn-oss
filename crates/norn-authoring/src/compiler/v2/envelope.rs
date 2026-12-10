@@ -256,7 +256,10 @@ impl<'a> Module<'a> {
         }
         let identity: Vec<Value> = ext::identity(object)
             .into_iter()
-            .chain(ext::naming_key(object))
+            .chain(ext::naming_key(
+                object,
+                self.timezone(namespace_of(&object.name.0)),
+            ))
             .collect();
         if !identity.is_empty() {
             object_type.insert("identity".to_owned(), Value::Array(identity));
@@ -451,6 +454,12 @@ impl<'a> Module<'a> {
         self.domains
             .get(namespace)
             .map_or(&[][..], |domain| domain.scope.as_slice())
+    }
+
+    fn timezone(&self, namespace: &str) -> Option<&'a str> {
+        self.domains
+            .get(namespace)
+            .and_then(|domain| domain.timezone.as_deref())
     }
 
     /// The artifacts `payload` of `id` references that another file of the

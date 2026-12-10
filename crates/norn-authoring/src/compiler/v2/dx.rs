@@ -30,7 +30,8 @@ use super::types::core_type;
 use super::{DefinitionKind, Payload};
 use crate::compiler::types::{CompileError, is_string_literal_like};
 
-const DOMAIN_MEMBERS: [&str; 4] = ["namespace", "version", "scope", "access"];
+const DOMAIN_REQUIRED: [&str; 4] = ["namespace", "version", "scope", "access"];
+const DOMAIN_MEMBERS: [&str; 5] = ["namespace", "version", "scope", "access", "timezone"];
 const OBJECT_MEMBERS: [&str; 12] = [
     "name",
     "namingSeries",
@@ -211,7 +212,7 @@ fn domain(scope: &Scope, call: P<Node>) -> Result<DomainDecl, CompileError> {
             call,
         ));
     };
-    let record = scope.record(*spec, &DOMAIN_MEMBERS, &DOMAIN_MEMBERS)?;
+    let record = scope.record(*spec, &DOMAIN_MEMBERS, &DOMAIN_REQUIRED)?;
     let namespace_node = record.require("namespace")?;
     let namespace = scope.string(namespace_node)?;
     let version_node = record.require("version")?;
@@ -257,11 +258,30 @@ fn domain(scope: &Scope, call: P<Node>) -> Result<DomainDecl, CompileError> {
             scope_node,
         ));
     }
+    let timezone = match record.get("timezone") {
+        Some(node) => {
+            let tz = scope.string(node)?;
+            if tz.is_empty()
+                || tz.bytes().any(|b| !b.is_ascii_graphic())
+                || tz.starts_with('/')
+                || tz.ends_with('/')
+            {
+                return Err(CompileError::new(
+                    "NORN-V2-TIMEZONE",
+                    "timezone must be a non-empty IANA timezone such as \"Africa/Cairo\"",
+                    node,
+                ));
+            }
+            Some(tz.to_owned())
+        }
+        None => None,
+    };
     Ok(DomainDecl {
         namespace: namespace.to_owned(),
         version: version.to_owned(),
         scope: dimensions,
         access: access.to_owned(),
+        timezone,
     })
 }
 

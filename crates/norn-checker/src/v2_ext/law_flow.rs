@@ -44,6 +44,21 @@ pub fn canonical_declassify_rule(rule: &str) -> Option<(&str, &str)> {
         .then_some((marking, purpose))
 }
 
+/// If `action` carries a `timezone` field that is not a valid pinned IANA
+/// timezone identifier, return a diagnostic message describing the error.
+pub(crate) fn bad_timezone(action_id: &str, action: &Value) -> Option<String> {
+    let raw = at(action, "/timezone");
+    if raw.is_null() {
+        return None;
+    }
+    let Some(tz) = raw.as_str() else {
+        return Some(format!("{action_id}: timezone must be an IANA timezone string"));
+    };
+    norn_expr::temporal::validate_timezone(tz).err().map(|_| {
+        format!("{action_id}: timezone {tz:?} is not present in the pinned IANA timezone database")
+    })
+}
+
 /// One binding of an action: its name, object type, aliasing group (object
 /// type statically; concrete row key at runtime) and whether it produces its
 /// row.
