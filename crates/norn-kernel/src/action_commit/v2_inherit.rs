@@ -57,6 +57,9 @@ struct ObjectWire {
     extends: Option<ObjectTypeName>,
 }
 
+type Parents = BTreeMap<ObjectTypeName, ObjectTypeName>;
+type InheritableLaws = BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>;
+
 /// `policy` with every subtype's inherited metadata resolved.
 ///
 /// # Errors
@@ -65,9 +68,26 @@ pub(super) fn resolve(
     mut policy: V2Policy,
     artifacts: &[ArtifactEnvelope],
 ) -> Result<V2Policy, String> {
+    let (parents, inheritable) = parse_hierarchy(artifacts)?;
+    if parents.is_empty() {
+        return Ok(policy);
+    }
+    let own = policy.clone();
+    for child in parents.keys() {
+        let chain = ancestor_chain(&parents, child);
+        inherit_rules(&mut policy, &own, &inheritable, child, &chain);
+        inherit_metadata(&mut policy, &own, child, &chain);
+    }
+    Ok(policy)
+}
+
+fn parse_hierarchy(artifacts: &[ArtifactEnvelope]) -> Result<(Parents, InheritableLaws), String> {
     let mut parents = BTreeMap::new();
-    let mut inheritable: BTreeMap<ObjectTypeName, Vec<RulePayloadV3>> = BTreeMap::new();
-    for artifact in artifacts.iter().filter(|a| a.kind() == ArtifactKind::Entity) {
+    let mut inheritable: InheritableLaws = BTreeMap::new();
+    for artifact in artifacts
+        .iter()
+        .filter(|a| a.kind() == ArtifactKind::Entity)
+    {
         let entity: EntityWire = decode(artifact.payload.to_json_value())
             .map_err(|e| format!("{}: {e}", artifact.artifact_id))?;
         let Some(object) = entity.object_type else {
@@ -82,113 +102,141 @@ pub(super) fn resolve(
         };
         let mut extends = object.extends;
         if let Some(ext) = ext {
-            extends = extends.or(ext.object.and_then(|declared| declared.extends));
+            extends = extends.or_else(|| ext.object.and_then(|declared| declared.extends));
             let laws: Vec<RulePayloadV3> = ext
                 .laws
                 .into_iter()
                 .chain(ext.ledgers.into_iter().filter_map(|ledger| ledger.law))
                 .collect();
             if !laws.is_empty() {
-                inheritable.insert(object.name.clone(), laws);
+                inheritable
+                    .entry(object.name.clone())
+                    .or_default()
+                    .extend(laws);
             }
         }
         if let Some(parent) = extends {
             parents.insert(object.name, parent);
         }
     }
-    if parents.is_empty() {
-        return Ok(policy);
+    Ok((parents, inheritable))
+}
+
+fn ancestor_chain<'a>(parents: &'a Parents, child: &'a ObjectTypeName) -> Vec<&'a ObjectTypeName> {
+    let mut chain = Vec::new();
+    let mut seen = BTreeSet::from([child]);
+    let mut at = child;
+    while let Some(parent) = parents.get(at).filter(|parent| seen.insert(*parent)) {
+        chain.push(parent);
+        at = parent;
     }
-    let own = policy.clone();
-    for child in parents.keys() {
-        let mut chain = Vec::new();
-        let mut seen = BTreeSet::from([child]);
-        let mut at = child;
-        while let Some(parent) = parents.get(at).filter(|parent| seen.insert(*parent)) {
-            chain.push(parent);
-            at = parent;
-        }
-        let mut law_ids: BTreeSet<String> = own
-            .laws
-            .get(child)
+    chain
+}
+
+fn inherit_rules(
+    policy: &mut V2Policy,
+    own: &V2Policy,
+    inheritable: &InheritableLaws,
+    child: &ObjectTypeName,
+    chain: &[&ObjectTypeName],
+) {
+    let mut law_ids: BTreeSet<String> = own
+        .laws
+        .get(child)
+        .into_iter()
+        .flatten()
+        .map(|law| law.rule_id.clone())
+        .collect();
+    let mut overlap_ids: BTreeSet<String> = own
+        .no_overlap
+        .get(child)
+        .into_iter()
+        .flatten()
+        .map(|law| law.id.clone())
+        .collect();
+    let (mut by_ancestor_laws, mut by_ancestor_overlaps) = (Vec::new(), Vec::new());
+    for ancestor in chain {
+        let kept_laws: Vec<_> = inheritable
+            .get(*ancestor)
             .into_iter()
             .flatten()
-            .map(|law| law.rule_id.clone())
+            .filter(|law| law_ids.insert(law.rule_id.clone()))
+            .cloned()
             .collect();
-        let mut overlap_ids: BTreeSet<String> = own
+        by_ancestor_laws.push(kept_laws);
+        let kept_overlaps: Vec<_> = own
             .no_overlap
-            .get(child)
+            .get(*ancestor)
             .into_iter()
             .flatten()
-            .map(|law| law.id.clone())
+            .filter(|law| overlap_ids.insert(law.id.clone()))
+            .cloned()
             .collect();
-        let (mut laws, mut overlaps) = (Vec::new(), Vec::new());
-        for ancestor in chain.iter().rev() {
-            laws.extend(
-                inheritable
-                    .get(*ancestor)
-                    .into_iter()
-                    .flatten()
-                    .filter(|law| law_ids.insert(law.rule_id.clone()))
+        by_ancestor_overlaps.push(kept_overlaps);
+    }
+    let mut laws: Vec<_> = by_ancestor_laws.into_iter().rev().flatten().collect();
+    if !laws.is_empty() {
+        let held = policy.laws.entry(child.clone()).or_default();
+        laws.append(held);
+        *held = laws;
+    }
+    let mut overlaps: Vec<_> = by_ancestor_overlaps.into_iter().rev().flatten().collect();
+    if !overlaps.is_empty() {
+        let held = policy.no_overlap.entry(child.clone()).or_default();
+        overlaps.append(held);
+        *held = overlaps;
+    }
+}
+
+fn inherit_metadata(
+    policy: &mut V2Policy,
+    own: &V2Policy,
+    child: &ObjectTypeName,
+    chain: &[&ObjectTypeName],
+) {
+    for &ancestor in chain {
+        if let Some(inherited) = own.objects.get(ancestor).filter(|m| !m.is_empty()) {
+            union(policy.objects.entry(child.clone()).or_default(), inherited);
+        }
+        let start = (ancestor.clone(), String::new());
+        for ((_, property), inherited) in own
+            .properties
+            .range(start.clone()..)
+            .take_while(|((owner, _), _)| owner == ancestor)
+        {
+            if !inherited.is_empty() {
+                let key = (child.clone(), property.clone());
+                union(policy.properties.entry(key).or_default(), inherited);
+            }
+        }
+        for ((_, link), target) in own
+            .links
+            .range(start..)
+            .take_while(|((owner, _), _)| owner == ancestor)
+        {
+            policy
+                .links
+                .entry((child.clone(), link.clone()))
+                .or_insert_with(|| target.clone());
+        }
+        if let Some(inherited) = own.lifecycles.get(ancestor) {
+            let held = policy.lifecycles.entry(child.clone()).or_default();
+            let mut properties: BTreeSet<String> =
+                held.iter().map(|kept| kept.property.clone()).collect();
+            held.extend(
+                inherited
+                    .iter()
+                    .filter(|lifecycle| properties.insert(lifecycle.property.clone()))
                     .cloned(),
             );
-            overlaps.extend(
-                own.no_overlap
-                    .get(*ancestor)
-                    .into_iter()
-                    .flatten()
-                    .filter(|law| overlap_ids.insert(law.id.clone()))
-                    .cloned(),
-            );
         }
-        if !laws.is_empty() {
-            let held = policy.laws.entry(child.clone()).or_default();
-            laws.append(held);
-            *held = laws;
-        }
-        if !overlaps.is_empty() {
-            let held = policy.no_overlap.entry(child.clone()).or_default();
-            overlaps.append(held);
-            *held = overlaps;
-        }
-        for ancestor in chain {
-            if let Some(inherited) = own.objects.get(ancestor) {
-                union(policy.objects.entry(child.clone()).or_default(), inherited);
-            }
-            for ((owner, property), inherited) in &own.properties {
-                if owner == ancestor {
-                    let key = (child.clone(), property.clone());
-                    union(policy.properties.entry(key).or_default(), inherited);
-                }
-            }
-            for ((owner, link), target) in &own.links {
-                if owner == ancestor {
-                    policy
-                        .links
-                        .entry((child.clone(), link.clone()))
-                        .or_insert_with(|| target.clone());
-                }
-            }
-            if let Some(inherited) = own.lifecycles.get(ancestor) {
-                let held = policy.lifecycles.entry(child.clone()).or_default();
-                let mut properties: BTreeSet<String> =
-                    held.iter().map(|kept| kept.property.clone()).collect();
-                held.extend(
-                    inherited
-                        .iter()
-                        .filter(|lifecycle| properties.insert(lifecycle.property.clone()))
-                        .cloned(),
-                );
-            }
-            if let Some(tz) = own.timezones.get(ancestor) {
-                policy
-                    .timezones
-                    .entry(child.clone())
-                    .or_insert_with(|| tz.clone());
-            }
+        if let Some(tz) = own.timezones.get(ancestor) {
+            policy
+                .timezones
+                .entry(child.clone())
+                .or_insert_with(|| tz.clone());
         }
     }
-    Ok(policy)
 }
 
 /// Appends to `held` each of `inherited` it does not hold yet, in order.

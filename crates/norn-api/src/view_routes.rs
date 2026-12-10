@@ -100,14 +100,14 @@ pub fn query_view<E: SqlEngine>(
     limit: Option<&str>,
     access: &dyn ObjectAccess,
 ) -> Result<NornViewRows, Refusal> {
-    let limit = limit
-        .map(str::parse::<u32>)
-        .transpose()
-        .map_err(|_bad| Refusal::invalid("limit must be a positive integer"))?;
     let actor_raw = actor.ok_or_else(crate::authz::read_denied)?;
     host.scope()
         .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
         .map_err(|_denied| crate::authz::read_denied())?;
+    let limit = limit
+        .map(str::parse::<u32>)
+        .transpose()
+        .map_err(|_bad| Refusal::invalid("limit must be a positive integer"))?;
     let initial = host
         .active_definitions()?
         .ok_or_else(crate::authz::read_denied)?;

@@ -328,16 +328,22 @@ impl LocalCell {
         body: &str,
     ) -> Result<(), Refusal> {
         use crate::definition_staging::{
-            BeginStageRequest, MAX_STAGE_PART_BYTES, StageInstallRequest, StagePartRequest,
-            begin_stage, install_stage, put_part,
+            BeginStageRequest, MAX_STAGE_PART_BYTES, MAX_STAGE_TOTAL_BYTES, StageInstallRequest,
+            StagePartRequest, abort_stage, begin_stage, install_stage, put_part,
         };
         use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD;
         let parts: Vec<&[u8]> = body.as_bytes().chunks(MAX_STAGE_PART_BYTES).collect();
+        let total_parts = if body.len() > MAX_STAGE_TOTAL_BYTES {
+            1
+        } else {
+            u32::try_from(parts.len()).unwrap_or(u32::MAX)
+        };
         let actor = Some(owner.user_id.as_str());
         let now = self.clock_ms();
         with_actor(Some(owner), || {
             let begin = BeginStageRequest {
-                total_parts: u32::try_from(parts.len()).unwrap_or(u32::MAX),
+                total_parts,
                 expected_sha256: crate::uploads::sha256_hex(body.as_bytes()),
                 kind: None,
                 id: None,
@@ -347,27 +353,41 @@ impl LocalCell {
                 expected_bytes: Some(u64::try_from(body.len()).unwrap_or(u64::MAX)),
             };
             let stage = begin_stage(&self.host, scope, actor, &begin, now)?;
-            for (index, part) in (0_u32..).zip(&parts) {
-                let request = StagePartRequest {
-                    data: None,
-                    data_base64: Some(base64::engine::general_purpose::STANDARD.encode(part)),
-                    sha256: Some(crate::uploads::sha256_hex(part)),
+            let outcome = (|| -> Result<(), Refusal> {
+                for (index, part) in (0_u32..).zip(&parts) {
+                    let request = StagePartRequest {
+                        data: None,
+                        data_base64: Some(STANDARD.encode(part)),
+                        sha256: Some(crate::uploads::sha256_hex(part)),
+                    };
+                    put_part(
+                        &self.host,
+                        scope,
+                        actor,
+                        &stage.stage_id,
+                        index,
+                        &request,
+                        now,
+                    )?;
+                }
+                let install = StageInstallRequest {
+                    expected_version: None,
+                    signoff: None,
                 };
-                put_part(&self.host, scope, actor, &stage.stage_id, index, &request, now)?;
+                install_stage(
+                    &self.host,
+                    scope,
+                    actor,
+                    &self.kinds,
+                    None,
+                    (&stage.stage_id, &install, now),
+                )
+                .map(drop)
+            })();
+            if outcome.is_err() {
+                let _aborted = abort_stage(&self.host, scope, actor, &stage.stage_id, now);
             }
-            let install = StageInstallRequest {
-                expected_version: None,
-                signoff: None,
-            };
-            install_stage(
-                &self.host,
-                scope,
-                actor,
-                &self.kinds,
-                None,
-                (&stage.stage_id, &install, now),
-            )
-            .map(drop)
+            outcome
         })
     }
 

@@ -470,15 +470,15 @@ mod tests {
             assert_eq!(reveals.get("t.p").is_some_and(|granted| granted.contains("pii")), revealed);
         }
     }
-    /// A subtype inherits its supertype's declared laws (not its compiler-rebound invariants), `noOverlap` and timezone; cyclic `extends` terminates.
+    /// A subtype inherits its supertype's declared laws (not its compiler-rebound invariants), `noOverlap` (nearest ancestor wins) and timezone; cyclic `extends` terminates.
     #[test]
     fn subtypes_inherit_supertype_laws_and_no_overlap_through_cycle_safe_extends() {
         let mut docs: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../norn-checker/tests/fixtures/v2/stock.json")).expect("fixture");
         let ext = &mut docs[0]["payload"]["extensions"]["norn.v2/1.0.0"]; (ext["noOverlap"], ext["object"]["timezone"]) = (json!([{"id": "stock.slot", "start": "from", "end": "to"}]), json!("Africa/Cairo"));
-        let subs = [("stock.SubBin", "stock.Bin"), ("stock.LoopA", "stock.LoopB"), ("stock.LoopB", "stock.LoopA")].map(|(name, parent)| { let mut doc = docs[0].clone(); (doc["artifactId"], doc["payload"]) = (json!(format!("{name}.entity")), json!({"entityVersion": doc["payload"]["entityVersion"], "objectType": {"name": name, "extends": parent, "properties": []}})); doc });
+        let subs = [("stock.SubBin", "stock.Bin", Some(json!([{"id": "stock.slot", "start": "s2", "end": "e2"}]))), ("stock.GrandSub", "stock.SubBin", None), ("stock.LoopA", "stock.LoopB", None), ("stock.LoopB", "stock.LoopA", None)].map(|(name, parent, ov)| { let mut doc = docs[0].clone(); let mut payload = json!({"entityVersion": doc["payload"]["entityVersion"], "objectType": {"name": name, "extends": parent, "properties": []}}); if let Some(ov) = ov { payload["extensions"] = json!({"norn.v2/1.0.0": {"noOverlap": ov}}); } (doc["artifactId"], doc["payload"]) = (json!(format!("{name}.entity")), payload); doc });
         let policy = V2Policy::from_artifacts(&subs.into_iter().chain(docs).map(|doc| from_value::<norn_ir::ArtifactEnvelope>(doc).expect("artifact")).collect::<Vec<_>>()).expect("decoded");
-        let (ty, laws) = (|n: &str| ObjectTypeName(n.into()), |n: &str| policy.laws.get(&ObjectTypeName(n.into())).into_iter().flatten().map(|law| law.rule_id.as_str()).collect::<Vec<_>>());
-        assert_eq!((laws("stock.SubBin"), laws("stock.Bin"), laws("stock.LoopA")), (vec!["stock.on_hand.non_negative"], vec!["stock.on_hand.non_negative", "stock.bin.reserved_within_on_hand"], vec![]));
-        assert_eq!((policy.no_overlap.get(&ty("stock.SubBin")).map(|own| own[0].id.as_str()), policy.timezones.get(&ty("stock.SubBin")).map(String::as_str)), (Some("stock.slot"), Some("Africa/Cairo")));
+        for (name, want_laws, want_start, want_tz) in [("stock.Bin", &["stock.on_hand.non_negative", "stock.bin.reserved_within_on_hand"][..], Some("from"), Some("Africa/Cairo")), ("stock.SubBin", &["stock.on_hand.non_negative"][..], Some("s2"), Some("Africa/Cairo")), ("stock.GrandSub", &["stock.on_hand.non_negative"][..], Some("s2"), Some("Africa/Cairo")), ("stock.LoopA", &[][..], None, None)] {
+            let ty = ObjectTypeName(name.into()); let laws: Vec<_> = policy.laws.get(&ty).into_iter().flatten().map(|law| law.rule_id.as_str()).collect();
+            assert_eq!((laws.as_slice(), policy.no_overlap.get(&ty).and_then(|o| o.first()).map(|o| o.start.as_str()), policy.timezones.get(&ty).map(String::as_str)), (want_laws, want_start, want_tz), "{name}"); }
     }
 }

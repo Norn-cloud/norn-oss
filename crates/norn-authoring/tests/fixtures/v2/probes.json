@@ -64,14 +64,14 @@
   {
     "file": "dx/grants.ts",
     "probes": {
-      "/envelopes/4/kind": "policy",
-      "/envelopes/4/payload/rules/2/ruleId": "read_Bay",
-      "/envelopes/4/payload/rules/2/allOf/0/role/anyOf": ["auditor", "clerk", "picker"],
-      "/envelopes/4/payload/rules/3/ruleId": "read_Till",
-      "/envelopes/4/payload/rules/3/allOf/0/role/anyOf": ["auditor", "clerk"],
-      "/envelopes/4/payload/rules/4/ruleId": "reveal_auditor",
-      "/envelopes/4/payload/rules/5/ruleId": "declassify_scorer",
-      "/envelopes/4/payload/rules/6": null
+      "/envelopes/5/kind": "policy",
+      "/envelopes/5/payload/rules/2/ruleId": "read_Bay",
+      "/envelopes/5/payload/rules/2/allOf/0/role/anyOf": ["auditor", "clerk", "picker"],
+      "/envelopes/5/payload/rules/3/ruleId": "read_Till",
+      "/envelopes/5/payload/rules/3/allOf/0/role/anyOf": ["auditor", "clerk"],
+      "/envelopes/5/payload/rules/4/ruleId": "reveal_auditor",
+      "/envelopes/5/payload/rules/5/ruleId": "declassify_scorer",
+      "/envelopes/5/payload/rules/6": null
     }
   },
   {

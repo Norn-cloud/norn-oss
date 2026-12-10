@@ -682,7 +682,13 @@ impl<'a> Module<'a> {
             }
             let mut readers = granted_readers.remove(name).unwrap_or_default();
             readers.extend(access.roles.iter().map(String::as_str));
-            readers.extend(access.reveal.keys().map(String::as_str));
+            readers.extend(
+                access
+                    .reveal
+                    .iter()
+                    .filter(|(_, markings)| !markings.is_empty())
+                    .map(|(role, _)| role.as_str()),
+            );
             if readers.is_empty() {
                 continue;
             }
