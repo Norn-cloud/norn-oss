@@ -298,5 +298,22 @@
     "/envelopes/6/payload/rules/5/ruleId": "read_Order",
     "/envelopes/6/payload/rules/5/allOf/0/role/anyOf": ["operator"],
     "/envelopes/6/payload/rules/6": null
+  } },
+  { "file": "dx/rows_grants_deep.ts", "probes": {
+    "/outcome": "ok",
+    "/diagnostics/0": null,
+    "/envelopes/10/payload/rules/3/ruleId": "read_Grand",
+    "/envelopes/10/payload/rules/3/allOf/0/role/anyOf": ["auditor", "manager", "operator"],
+    "/envelopes/10/payload/rules/4/ruleId": "read_Mid",
+    "/envelopes/10/payload/rules/4/allOf/0/role/anyOf": ["auditor", "operator"],
+    "/envelopes/10/payload/rules/5/ruleId": "read_Leaf1",
+    "/envelopes/10/payload/rules/5/allOf/0/role/anyOf": ["operator"],
+    "/envelopes/10/payload/rules/6/ruleId": "read_Leaf2",
+    "/envelopes/10/payload/rules/6/allOf/0/role/anyOf": ["auditor"],
+    "/envelopes/10/payload/rules/7/ruleId": "read_Parent",
+    "/envelopes/10/payload/rules/7/allOf/0/role/anyOf": ["manager"],
+    "/envelopes/10/payload/rules/8/ruleId": "read_Order",
+    "/envelopes/10/payload/rules/8/allOf/0/role/anyOf": ["operator"],
+    "/envelopes/10/payload/rules/9": null
   } }
 ]

@@ -273,17 +273,21 @@ pub(super) fn read_roles_by_object<'a>(
     }
     let mut effective = direct.clone();
     let mut widened: BTreeSet<&str> = BTreeSet::new();
+    let mut descendant_grants: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for (ty, role) in grants {
         let mut current = parents.get(ty).copied();
         let mut seen = BTreeSet::from([ty]);
         while let Some(ancestor) = current
             && seen.insert(ancestor)
         {
-            if direct.get(ancestor).is_some_and(|roles| !roles.is_empty())
-                && let Some(roles) = effective.get_mut(ancestor)
-                && roles.insert(role)
-            {
-                widened.insert(ancestor);
+            if let Some(direct_roles) = direct.get(ancestor) {
+                descendant_grants.entry(ancestor).or_default().insert(role);
+                if !direct_roles.is_empty()
+                    && let Some(roles) = effective.get_mut(ancestor)
+                    && roles.insert(role)
+                {
+                    widened.insert(ancestor);
+                }
             }
             current = parents.get(ancestor).copied();
         }
@@ -292,8 +296,11 @@ pub(super) fn read_roles_by_object<'a>(
         for object in objects {
             let name = object.name.0.as_str();
             if direct.get(name).is_some_and(BTreeSet::is_empty)
-                && let Some(roles) = sibling_boundary(name, &parents, &direct, &widened)
+                && let Some(mut roles) = sibling_boundary(name, &parents, &direct, &widened)
             {
+                if let Some(extra) = descendant_grants.get(name) {
+                    roles.extend(extra.iter().copied());
+                }
                 effective.insert(name, roles);
             }
         }
@@ -302,7 +309,8 @@ pub(super) fn read_roles_by_object<'a>(
 }
 
 /// Pre-propagation governing reader roles for an ungoverned subtype beneath a
-/// widened ancestor, keeping sibling grants from widening ungranted types.
+/// widened nearest governed ancestor, keeping sibling grants from widening
+/// ungranted branches while leaving unwidened governed parents intact.
 fn sibling_boundary<'a>(
     name: &'a str,
     parents: &BTreeMap<&'a str, &'a str>,
@@ -311,29 +319,20 @@ fn sibling_boundary<'a>(
 ) -> Option<BTreeSet<&'a str>> {
     let mut current = parents.get(name).copied();
     let mut seen = BTreeSet::from([name]);
-    let mut ancestor_roles: Option<BTreeSet<&str>> = None;
-    let mut first_widened: Option<&str> = None;
     while let Some(ancestor) = current
         && seen.insert(ancestor)
     {
-        if first_widened.is_none() && widened.get(ancestor).is_some() {
-            first_widened = Some(ancestor);
-        }
         if let Some(roles) = direct.get(ancestor)
             && !roles.is_empty()
         {
-            ancestor_roles = Some(match ancestor_roles {
-                None => roles.clone(),
-                Some(prev) => prev.intersection(roles).copied().collect(),
-            });
+            if widened.get(ancestor).is_some() {
+                return Some(roles.clone());
+            }
+            return None;
         }
         current = parents.get(ancestor).copied();
     }
-    let widened_ancestor = first_widened?;
-    ancestor_roles
-        .filter(|roles| !roles.is_empty())
-        .or_else(|| direct.get(widened_ancestor).cloned())
-        .filter(|roles| !roles.is_empty())
+    None
 }
 
 /// Every interface an object implements that the module does not declare as
