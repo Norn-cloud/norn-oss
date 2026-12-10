@@ -151,9 +151,9 @@ pub(super) fn instant_key(text: &str) -> Option<i128> {
     let offset = match bytes.get(at..)? {
         [] | [b'Z' | b'z'] => 0,
         [sign @ (b'+' | b'-'), rest @ ..] if rest.len() == 5 && rest.get(2) == Some(&b':') => {
-            let minutes = digits(rest, 0, 2)?
-                .checked_mul(60)?
-                .checked_add(digits(rest, 3, 2)?)?;
+            let (hours, minutes) = (digits(rest, 0, 2)?, digits(rest, 3, 2)?);
+            (hours < 24 && minutes < 60).then_some(())?;
+            let minutes = hours.checked_mul(60)?.checked_add(minutes)?;
             if *sign == b'-' {
                 minutes.checked_neg()?
             } else {

@@ -231,27 +231,30 @@ impl Miner<'_> {
         for kind in [Kind::Int, Kind::Decimal] {
             let terms = self.terms(kind);
             let mut found: BTreeSet<Vec<usize>> = BTreeSet::new();
-            for (c, a, b) in triples(terms.len()) {
+            for [x, y, z] in triples(terms.len()) {
                 if found.len() >= MAX_ADDITIVE {
                     break;
                 }
-                let tally = self.equation(&terms, &[c], &[a, b]);
-                if tally.holds() {
-                    found.insert(sorted(&[c, a, b]));
-                    self.sum(&terms, (c, a, b), tally);
+                let orientations = [(x, y, z), (y, x, z), (z, x, y)];
+                if let Some((slots, tally)) = best(orientations, |(c, a, b)| {
+                    self.equation(&terms, &[c], &[a, b])
+                }) {
+                    found.insert(vec![x, y, z]);
+                    self.sum(&terms, slots, tally);
                 }
             }
-            for (left, right) in quads(terms.len()) {
+            for [i, j, k, l] in quads(terms.len()) {
                 if found.len() >= MAX_ADDITIVE {
                     break;
                 }
-                let all = sorted(&[left, right].concat());
-                if covered(&found, &all) {
+                if covered(&found, &[i, j, k, l]) {
                     continue;
                 }
-                let tally = self.equation(&terms, &left, &right);
-                if tally.holds() {
-                    found.insert(all);
+                let partitions = [([i, j], [k, l]), ([i, k], [j, l]), ([i, l], [j, k])];
+                if let Some(((left, right), tally)) = best(partitions, |(left, right)| {
+                    self.equation(&terms, &left, &right)
+                }) {
+                    found.insert(vec![i, j, k, l]);
                     self.difference(&terms, left, right, tally);
                 }
             }
@@ -365,12 +368,6 @@ impl Miner<'_> {
     }
 }
 
-fn sorted(slots: &[usize]) -> Vec<usize> {
-    let mut slots = slots.to_vec();
-    slots.sort_unstable();
-    slots
-}
-
 fn covered(found: &BTreeSet<Vec<usize>>, all: &[usize]) -> bool {
     BTreeSet::contains(found, all)
         || (0..all.len()).any(|skip| {
@@ -391,25 +388,22 @@ fn ordered_pair(a: &[String], b: &[String]) -> bool {
     }
 }
 
-fn triples(n: usize) -> impl Iterator<Item = (usize, usize, usize)> {
-    (0..n).flat_map(move |c| {
-        (0..n).flat_map(move |a| {
-            (a.saturating_add(1)..n)
-                .filter(move |b| a != c && *b != c)
-                .map(move |b| (c, a, b))
-        })
+fn best<S: Copy, const N: usize>(shapes: [S; N], tally: impl Fn(S) -> Tally) -> Option<(S, Tally)> {
+    shapes
+        .into_iter()
+        .map(|shape| (shape, tally(shape)))
+        .filter(|(_, tally)| tally.holds())
+        .min_by_key(|(_, tally)| (std::cmp::Reverse(tally.satisfied), tally.violated))
+}
+
+fn triples(n: usize) -> impl Iterator<Item = [usize; 3]> {
+    (0..n).flat_map(move |i| {
+        (i.saturating_add(1)..n).flat_map(move |j| (j.saturating_add(1)..n).map(move |k| [i, j, k]))
     })
 }
 
-fn quads(n: usize) -> impl Iterator<Item = ([usize; 2], [usize; 2])> {
-    (0..n).flat_map(move |i| {
-        (i.saturating_add(1)..n).flat_map(move |j| {
-            (j.saturating_add(1)..n).flat_map(move |k| {
-                (k.saturating_add(1)..n)
-                    .flat_map(move |l| [([i, j], [k, l]), ([i, k], [j, l]), ([i, l], [j, k])])
-            })
-        })
-    })
+fn quads(n: usize) -> impl Iterator<Item = [usize; 4]> {
+    triples(n).flat_map(move |[i, j, k]| (k.saturating_add(1)..n).map(move |l| [i, j, k, l]))
 }
 
 pub(super) fn mine(

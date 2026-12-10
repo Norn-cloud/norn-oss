@@ -67,10 +67,9 @@ fn json_cell(raw: &RawValue) -> Result<Option<String>, String> {
         return Err("JSON cell exceeds the 64 KiB sample bound".into());
     }
     if text.starts_with('"') {
-        let value: String = serde_json::from_str(text).map_err(|error| error.to_string())?;
-        return Ok(cell(&value));
+        return serde_json::from_str(text).map_err(|error| error.to_string());
     }
-    Ok(cell(text))
+    Ok((text != "null").then(|| text.to_owned()))
 }
 
 pub(in crate::source) fn from_json(name: &str, text: &str) -> Result<SampleTable, String> {
@@ -147,10 +146,5 @@ pub(in crate::source) fn from_sqlite(sample: norn_api::SqliteSample) -> SampleTa
             Err(_) => None,
         })
         .collect();
-    for row in &mut table.rows {
-        for value in row.iter_mut() {
-            *value = value.as_deref().and_then(cell);
-        }
-    }
     table
 }

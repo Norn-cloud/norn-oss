@@ -51,7 +51,7 @@ pub struct SqliteForeignKey {
 pub struct SqliteSample {
     /// Catalog metadata for the sampled table.
     pub table: SqliteTable,
-    /// Up to the requested number of rows, each cell rendered as SQLite text.
+    /// Up to the requested number of rows; numbers render in decimal and text or blobs as UTF-8.
     pub rows: Vec<Vec<Option<String>>>,
     /// The table holds more rows than the sample.
     pub truncated: bool,
@@ -95,68 +95,97 @@ pub fn inspect_sqlite(path: &Path) -> Result<Vec<SqliteTable>, String> {
     bounded(tables)
 }
 
-/// Read the catalog and up to `limit` rows per table from a checkpointed SQLite snapshot.
+const MAX_SAMPLE_ROWS: u32 = 4096;
+const MAX_CELL_BYTES: usize = 64 * 1024;
+const MAX_SAMPLE_BYTES: usize = 32 * 1024 * 1024;
+
+/// Read the catalog and up to `limit` rows per table (at most 4096) from a
+/// checkpointed SQLite snapshot.
 ///
 /// # Errors
-/// Returns an error when the database cannot be read, has a pending journal, or exceeds catalog bounds.
+/// Returns an error when the database cannot be read, has a pending journal, exceeds catalog
+/// bounds, holds a cell above 64 KiB, or the sample exceeds 32 MiB in total.
 pub fn sample_sqlite(path: &Path, limit: u32) -> Result<Vec<SqliteSample>, String> {
     let mut connection = open_snapshot(path)?;
     let snapshot = connection
         .transaction()
         .map_err(|error| error.to_string())?;
     let tables = bounded(inspect(&snapshot).map_err(|error| error.to_string())?)?;
+    let mut budget = MAX_SAMPLE_BYTES;
     let samples = tables
         .into_iter()
-        .map(|table| sample(&snapshot, table, limit))
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|error| error.to_string())?;
+        .map(|table| sample(&snapshot, table, limit.min(MAX_SAMPLE_ROWS), &mut budget))
+        .collect::<Result<Vec<_>, String>>()?;
     check_snapshot(path)?;
     Ok(samples)
 }
 
-fn text(value: ValueRef<'_>) -> Option<String> {
-    match value {
-        ValueRef::Null => None,
-        ValueRef::Integer(value) => Some(value.to_string()),
-        ValueRef::Real(value) => Some(value.to_string()),
-        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
-            Some(String::from_utf8_lossy(bytes).into_owned())
-        }
+fn charge(budget: &mut usize, bytes: usize) -> Result<(), &'static str> {
+    if bytes > MAX_CELL_BYTES {
+        return Err("a sampled cell exceeds 64 KiB");
     }
+    *budget = budget
+        .checked_sub(bytes)
+        .ok_or("the SQLite sample exceeds 32 MiB")?;
+    Ok(())
+}
+
+fn text(value: ValueRef<'_>, budget: &mut usize) -> Result<Option<String>, &'static str> {
+    let rendered = match value {
+        ValueRef::Null => return Ok(None),
+        ValueRef::Integer(value) => value.to_string(),
+        ValueRef::Real(value) => {
+            let text = value.to_string();
+            if value.is_finite() && !text.contains('.') {
+                format!("{text}.0")
+            } else {
+                text
+            }
+        }
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+            charge(budget, bytes.len())?;
+            return Ok(Some(String::from_utf8_lossy(bytes).into_owned()));
+        }
+    };
+    charge(budget, rendered.len())?;
+    Ok(Some(rendered))
 }
 
 fn sample(
     connection: &Connection,
     table: SqliteTable,
     limit: u32,
-) -> rusqlite::Result<SqliteSample> {
-    let mut query = String::from("SELECT ");
-    for (index, column) in table.columns.iter().enumerate() {
-        if index > 0 {
-            query.push_str(", ");
-        }
-        query.push_str("CAST(\"");
-        query.push_str(&column.name.replace('"', "\"\""));
-        query.push_str("\" AS TEXT)");
-    }
-    query.push_str(" FROM main.\"");
-    query.push_str(&table.name.replace('"', "\"\""));
-    query.push_str("\" LIMIT ?1");
+    budget: &mut usize,
+) -> Result<SqliteSample, String> {
+    let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+    let columns: Vec<String> = table.columns.iter().map(|c| quote(&c.name)).collect();
+    let query = format!(
+        "SELECT {} FROM main.{} LIMIT ?1",
+        columns.join(", "),
+        quote(&table.name)
+    );
+    let sql = |error: rusqlite::Error| error.to_string();
     let width = table.columns.len();
-    let mut statement = connection.prepare(&query)?;
-    let mut cursor = statement.query([i64::from(limit).saturating_add(1)])?;
+    let mut statement = connection.prepare(&query).map_err(sql)?;
+    let mut cursor = statement
+        .query([i64::from(limit).saturating_add(1)])
+        .map_err(sql)?;
     let mut rows = Vec::new();
     let mut truncated = false;
-    while let Some(row) = cursor.next()? {
+    while let Some(row) = cursor.next().map_err(sql)? {
         if rows.len() >= usize::try_from(limit).unwrap_or(usize::MAX) {
             truncated = true;
             break;
         }
-        rows.push(
-            (0..width)
-                .map(|index| row.get_ref(index).map(text))
-                .collect::<rusqlite::Result<Vec<_>>>()?,
-        );
+        let mut cells = Vec::with_capacity(width);
+        for (index, column) in table.columns.iter().enumerate() {
+            let value = row.get_ref(index).map_err(sql)?;
+            cells.push(
+                text(value, budget)
+                    .map_err(|error| format!("{}.{}: {error}", table.name, column.name))?,
+            );
+        }
+        rows.push(cells);
     }
     Ok(SqliteSample {
         table,
@@ -283,4 +312,29 @@ fn foreign_keys(connection: &Connection, name: &str) -> rusqlite::Result<Vec<Sql
             .push((row.get(2)?, row.get(3)?));
     }
     Ok(keys.into_values().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sampling_is_read_only_typed_and_cell_bounded() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("s.sqlite");
+        Connection::open(&path)?.execute_batch(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, r REAL, b BLOB); INSERT INTO t VALUES (7, 2.0, x'41');",
+        )?;
+        let before = fs::read(&path)?;
+        let samples = sample_sqlite(&path, u32::MAX)?;
+        let cells = samples.first().map(|sample| sample.rows.clone());
+        let want = ["7", "2.0", "A"].map(|cell| Some(cell.to_owned()));
+        assert_eq!(cells, Some(vec![want.to_vec()]));
+        assert_eq!(fs::read(&path)?, before);
+        assert!(!dir.path().join("s.sqlite-wal").exists());
+        Connection::open(&path)?.execute("INSERT INTO t VALUES (8, 0, zeroblob(65537))", [])?;
+        let error = sample_sqlite(&path, 8).err().unwrap_or_default();
+        assert_eq!(error, "t.b: a sampled cell exceeds 64 KiB");
+        Ok(())
+    }
 }

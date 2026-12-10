@@ -75,6 +75,7 @@ struct Emitter<'a> {
     draft: &'a Draft<'a>,
     out: Vec<String>,
     bindings: BTreeSet<String>,
+    ids: BTreeSet<String>,
 }
 
 impl Emitter<'_> {
@@ -146,6 +147,7 @@ impl Emitter<'_> {
             .filter(|key| !BTreeSet::contains(&linked, key))
             && let Some(column) = table.columns.get(key)
             && lifecycle.is_none_or(|l| l.column != column.name)
+            && !column.nullable()
         {
             lines.push(format!("  unique: [[\"{}\"]],", column.property));
         }
@@ -234,7 +236,7 @@ impl Emitter<'_> {
         let mut grouping = String::new();
         if let Some(lifecycle) = &table.lifecycle {
             for state in lifecycle.states.iter().filter(|s| **s != lifecycle.initial) {
-                let id = format!("{entity}_set_{state}");
+                let id = super::draft::unique(&format!("{entity}_set_{state}"), "_", &mut self.ids);
                 let binding = self.binding(&id);
                 self.out.push(format!(
                     "export const {binding} = Norn.action(domain, {{ id: \"{id}\", pins: {{ row: {} }}, decide: (_ctx) => ({{ refuse: [], write: {{ row: {{ status: \"{state}\" }} }} }}) }})",
@@ -261,7 +263,7 @@ impl Emitter<'_> {
         } else {
             "orderBy: [{ column: \"status\" }], ".to_owned()
         };
-        let id = format!("{entity}_summary");
+        let id = super::draft::unique(&format!("{entity}_summary"), "_", &mut self.ids);
         let binding = self.binding(&id);
         self.out.push(format!(
             "export const {binding} = Norn.view(domain, {{ id: \"{id}\", from: {}, {grouping}select: {{ {} }}, {order}{LIMIT} }})",
@@ -307,6 +309,7 @@ pub(super) fn emit(draft: &Draft<'_>) -> Result<String, String> {
             ),
         ],
         bindings,
+        ids: BTreeSet::from(["quarantine_row_summary".to_owned()]),
     };
     for (index, table) in draft.tables.iter().enumerate() {
         emitter.object(index, table)?;

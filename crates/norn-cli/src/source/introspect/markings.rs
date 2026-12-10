@@ -41,10 +41,10 @@ type Detector = (&'static str, fn(&str) -> bool);
 
 const VALUE_DETECTORS: [Detector; 5] = [
     ("email", is_email),
-    ("phone", is_phone),
     ("iban", is_iban),
     ("payment_card", is_card),
     ("national_id", is_national_id),
+    ("phone", is_phone),
 ];
 
 #[derive(Debug, Serialize)]
@@ -76,7 +76,24 @@ fn is_email(value: &str) -> bool {
             .is_some_and(|tld| tld.len() >= 2 && tld.chars().all(|ch| ch.is_ascii_alphabetic()))
 }
 
+fn dotted_quad(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('.').collect();
+    parts.len() == 4
+        && parts
+            .iter()
+            .all(|p| (1..=3).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn iso_date(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('-').collect();
+    parts.iter().map(|p| p.len()).eq([4, 2, 2])
+        && parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn is_phone(value: &str) -> bool {
+    if dotted_quad(value) || iso_date(value) {
+        return false;
+    }
     let digits = value.chars().filter(char::is_ascii_digit).count();
     value
         .chars()
@@ -87,6 +104,9 @@ fn is_phone(value: &str) -> bool {
 }
 
 fn luhn(digits: &[u32]) -> bool {
+    if digits.iter().all(|digit| *digit == 0) {
+        return false;
+    }
     let sum = digits
         .iter()
         .rev()

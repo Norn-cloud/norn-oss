@@ -29,8 +29,31 @@ export const Order = Norn.object(domain, {
   unique: [["id"]],
 })
 
+export const Shipment = Norn.object(domain, {
+  name: "Shipment",
+  implements: ["shop.SourceRecord"],
+  properties: {
+    id: T.text({ maxBytes: 256 }),
+  },
+  links: { order: T.link("shop.Order", "one") },
+  unique: [["id"]],
+})
+
+export const Ware = Norn.object(domain, {
+  name: "Ware",
+  implements: ["shop.SourceRecord"],
+  properties: {
+    code: T.option(T.text({ maxBytes: 256 })),
+    label: T.text({ maxBytes: 256 }),
+  },
+})
+
 export const customerSummary = Norn.view(domain, { id: "customer_summary", from: Customer, select: { rows: Agg.count() }, limit: { default: 50, max: 500 } })
 
 export const orderSummary = Norn.view(domain, { id: "order_summary", from: Order, select: { rows: Agg.count(), sum_total: Agg.sum("total") }, limit: { default: 50, max: 500 } })
+
+export const shipmentSummary = Norn.view(domain, { id: "shipment_summary", from: Shipment, select: { rows: Agg.count() }, limit: { default: 50, max: 500 } })
+
+export const wareSummary = Norn.view(domain, { id: "ware_summary", from: Ware, select: { rows: Agg.count() }, limit: { default: 50, max: 500 } })
 
 export const operatorAccess = Norn.access(domain, { id: "operator", roles: ["operator"] })

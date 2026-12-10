@@ -174,6 +174,11 @@ pub(super) fn discover(tables: &[TableProfile]) -> Vec<LinkDraft> {
     let keys = key_sets(tables);
     let mut links = Vec::new();
     for (source_index, source) in tables.iter().enumerate() {
+        let declared: BTreeSet<&str> = source
+            .declared_refs
+            .iter()
+            .map(|r| r.column.as_str())
+            .collect();
         for (column_index, column) in source.columns.iter().enumerate() {
             if source.key_index == Some(column_index)
                 || source
@@ -181,7 +186,8 @@ pub(super) fn discover(tables: &[TableProfile]) -> Vec<LinkDraft> {
                     .as_ref()
                     .is_some_and(|l| l.column == column.name)
                 || !column.kind.keyish()
-                || column.present_rows == 0
+                || (column.present_rows == 0
+                    && !BTreeSet::contains(&declared, column.name.as_str()))
             {
                 continue;
             }
@@ -222,7 +228,7 @@ pub(super) fn assign_members(tables: &[TableProfile], links: &mut [LinkDraft]) {
                 .get(link.source.1)
                 .map_or_else(String::new, |column| column.property.clone());
             let base = base_name(&property);
-            let base = if base == property {
+            let base = if base == property || super::profiler::is_reserved(base) {
                 format!("{base}_ref")
             } else {
                 base.to_owned()

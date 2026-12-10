@@ -111,6 +111,66 @@
           "unique": true
         }
       ]
+    },
+    {
+      "dataset": "shipments",
+      "entity": "Shipment",
+      "sampledRows": 0,
+      "truncated": false,
+      "rowKey": "id",
+      "candidateKeys": [],
+      "currencyPairs": [],
+      "columns": [
+        {
+          "name": "id",
+          "property": "id",
+          "kind": "text",
+          "presentRows": 0,
+          "nullRows": 0,
+          "distinctValues": 0,
+          "unique": false
+        },
+        {
+          "name": "order_id",
+          "property": "order_id",
+          "kind": "text",
+          "presentRows": 0,
+          "nullRows": 0,
+          "distinctValues": 0,
+          "unique": false
+        }
+      ]
+    },
+    {
+      "dataset": "wares",
+      "entity": "Ware",
+      "sampledRows": 2,
+      "truncated": false,
+      "rowKey": "code",
+      "candidateKeys": [
+        "label"
+      ],
+      "currencyPairs": [],
+      "columns": [
+        {
+          "name": "code",
+          "property": "code",
+          "kind": "text",
+          "presentRows": 1,
+          "nullRows": 1,
+          "distinctValues": 1,
+          "unique": false
+        },
+        {
+          "name": "label",
+          "property": "label",
+          "kind": "text",
+          "presentRows": 2,
+          "nullRows": 0,
+          "distinctValues": 2,
+          "unique": true
+        }
+      ]
     }
   ],
   "links": [
@@ -125,6 +185,20 @@
       "declared": true,
       "linkCardinality": "one",
       "matchedRows": 1,
+      "orphanRows": 0,
+      "sampleOrphanValues": []
+    },
+    {
+      "dataset": "shipments",
+      "column": "order_id",
+      "target": "orders",
+      "targetColumn": "id",
+      "member": "order",
+      "confidence": "high",
+      "cardinality": "one_to_one",
+      "declared": true,
+      "linkCardinality": "one",
+      "matchedRows": 0,
       "orphanRows": 0,
       "sampleOrphanValues": []
     }

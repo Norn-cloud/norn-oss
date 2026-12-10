@@ -15,6 +15,10 @@ const INITIAL_STATES: [&str; 7] = [
 ];
 const KEY_SUFFIXES: [&str; 6] = ["_id", "_code", "_key", "_no", "_number", "_uuid"];
 const MAX_ENUM: usize = 16;
+const RESERVED: &str = "arguments await break case catch class const continue debugger default \
+    delete do else enum eval export extends false finally for from function if implements import \
+    in instanceof interface let new null package private protected public return static super \
+    switch this throw true try typeof undefined var void while with yield";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -139,6 +143,10 @@ pub(super) fn is_member(text: &str) -> bool {
         && text
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+pub(super) fn is_reserved(text: &str) -> bool {
+    RESERVED.split_ascii_whitespace().any(|word| word == text)
 }
 
 pub(super) fn pascal(native: &str) -> String {
@@ -266,6 +274,9 @@ fn assign_properties(table: &mut TableProfile) {
             && !BTreeSet::contains(&used, rest)
         {
             property = rest.to_owned();
+        }
+        if is_reserved(&property) {
+            property.push_str("_col");
         }
         column.property = super::draft::unique(&property, "_", &mut used);
     }

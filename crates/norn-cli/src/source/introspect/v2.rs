@@ -37,7 +37,9 @@ fn profiles(mut samples: Vec<SampleTable>) -> Result<Vec<TableProfile>, String> 
     if let Some(wide) = samples.iter().find(|sample| sample.columns.len() > 256) {
         return Err(format!("{} exceeds 256 columns", wide.name));
     }
-    let mut used = BTreeSet::from(["QuarantineRow".to_owned()]);
+    let mut used: BTreeSet<String> = ["QuarantineRow", "Norn", "T", "E", "Agg"]
+        .map(str::to_owned)
+        .into();
     Ok(samples
         .into_iter()
         .map(|sample| {
