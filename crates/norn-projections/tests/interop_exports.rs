@@ -1,20 +1,6 @@
-#![allow(
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::pedantic,
-    missing_docs,
-    reason = "integration-test crate"
-)]
-#![deny(
-    clippy::match_wildcard_for_single_variants,
-    clippy::format_collect,
-    clippy::format_push_string,
-    clippy::inefficient_to_string,
-    clippy::large_types_passed_by_value,
-    clippy::needless_pass_by_value,
-    clippy::large_futures
-)]
+#![allow(clippy::expect_used, clippy::panic, reason = "integration tests")]
+#![allow(clippy::indexing_slicing, reason = "integration tests")]
+#![allow(clippy::pedantic, missing_docs, reason = "integration tests")]
 
 use super::lineage::input;
 use norn_ir::{LineageInput, ObjectTypeName};
@@ -83,7 +69,6 @@ fn interop_exports_openlineage_run_events_validate() {
         );
     }
 }
-
 #[test]
 fn interop_exports_scope_rejects_empty_whitespace_and_control_ids() {
     use norn_projections::InteropError as IE;
@@ -96,7 +81,6 @@ fn interop_exports_scope_rejects_empty_whitespace_and_control_ids() {
         assert_eq!(ExportScope::new(id), Err(err));
     }
 }
-
 #[test]
 fn interop_exports_scope_hashing_is_delimiter_safe_and_preserves_exact_unicode() {
     let sc = |id: &str| ExportScope::new(id).expect(id);
@@ -109,7 +93,6 @@ fn interop_exports_scope_hashing_is_delimiter_safe_and_preserves_exact_unicode()
         sc("cafe\u{301}").resource_id("commit:main/3").expect("d")
     );
 }
-
 fn prov_schema() -> Value {
     let mut schema: Value =
         serde_json::from_str(&interop_input("prov-jsonld.schema.json")).expect("schema");
@@ -128,7 +111,6 @@ fn prov_schema() -> Value {
     }
     schema
 }
-
 #[test]
 fn interop_exports_prov_document_validates() {
     let ch = chain(&input());
@@ -157,7 +139,6 @@ fn interop_exports_prov_document_validates() {
             .filter(|i| i.get("@id").is_some())
             .all(|i| i["@id"].as_str().is_some_and(|id| id.starts_with("cell:")))
     );
-
     let context: Value =
         serde_json::from_str(&interop_input("prov-jsonld.context.jsonld")).expect("ctx");
     let terms = context["@context"].as_object().expect("terms");
@@ -180,7 +161,6 @@ fn interop_exports_prov_document_validates() {
         }
     }
 }
-
 #[test]
 fn interop_exports_all_four_formats_are_unique_per_cell() {
     let (inp, defs) = (input(), artifact_set());
@@ -226,7 +206,6 @@ fn interop_exports_all_four_formats_are_unique_per_cell() {
         }
     }
 }
-
 fn interop_input(name: &str) -> String {
     let dir = std::env::var_os("NORN_UPSTREAM_FIXTURE_DIR")
         .map(std::path::PathBuf::from)
@@ -250,7 +229,6 @@ fn interop_input(name: &str) -> String {
     );
     String::from_utf8(bytes).expect("utf8")
 }
-
 fn artifact_set() -> Vec<norn_ir::ObjectTypeDef> {
     let mut defs: Vec<norn_ir::ObjectTypeDef> = serde_json::from_str(TECHNICAL).expect("tech");
     defs.extend(serde_json::from_str::<Vec<norn_ir::ObjectTypeDef>>(BUSINESS).expect("biz"));

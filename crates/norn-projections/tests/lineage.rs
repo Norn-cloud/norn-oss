@@ -1,20 +1,6 @@
-#![allow(
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::pedantic,
-    missing_docs,
-    reason = "integration-test crate"
-)]
-#![deny(
-    clippy::match_wildcard_for_single_variants,
-    clippy::format_collect,
-    clippy::format_push_string,
-    clippy::inefficient_to_string,
-    clippy::large_types_passed_by_value,
-    clippy::needless_pass_by_value,
-    clippy::large_futures
-)]
+#![allow(clippy::expect_used, clippy::panic, reason = "integration tests")]
+#![allow(clippy::indexing_slicing, reason = "integration tests")]
+#![allow(clippy::pedantic, missing_docs, reason = "integration tests")]
 //! Technical lineage traversal over ledger commits, observation provenance, and links.
 
 use norn_ir::{
@@ -29,21 +15,6 @@ pub(crate) const ORDER_ON_HOLD: &str =
 pub(crate) fn input() -> LineageInput {
     serde_json::from_str(ORDER_ON_HOLD).expect("lineage fixture decodes")
 }
-
-#[test]
-fn lineage_is_deterministic_under_input_order() {
-    let forward = input();
-    let mut rev = forward.clone();
-    rev.commits.reverse();
-    rev.observations.reverse();
-    rev.objects.reverse();
-    let fact = FactRef::new("commerce.SalesOrder", "1001", 2);
-    assert_eq!(
-        explain(&forward, &fact).expect("ok"),
-        explain(&rev, &fact).expect("ok")
-    );
-}
-
 #[test]
 fn lineage_follows_stored_instance_provenance() {
     let mut inp = input();
@@ -76,11 +47,18 @@ fn lineage_follows_stored_instance_provenance() {
     );
     assert!(chain.node("commit:main/1").is_some());
 }
-
 #[test]
 fn lineage_refuses_unknown_and_ambiguous_input() {
     let inp = input();
     let fact2 = FactRef::new("commerce.SalesOrder", "1001", 2);
+    let mut rev = inp.clone();
+    rev.commits.reverse();
+    rev.observations.reverse();
+    rev.objects.reverse();
+    assert_eq!(
+        explain(&inp, &fact2).expect("ok"),
+        explain(&rev, &fact2).expect("ok")
+    );
     let unk_f = FactRef::new("commerce.SalesOrder", "1001", 9);
     let exp_f = Err(LineageError::UnknownFact {
         fact: "fact:commerce.SalesOrder/1001@v9".into(),

@@ -11,7 +11,6 @@ fn seven_compilers_prove_repeatable_governed_results() -> Result<(), Intelligenc
     assert_eq!(bench::prove_synthetic()?.len(), 3);
     Ok(())
 }
-
 #[test]
 fn unsupported_infeasible_and_unauthorized_paths_refuse() -> Result<(), IntelligenceError> {
     let cases = bench::synthetic_domains()?;

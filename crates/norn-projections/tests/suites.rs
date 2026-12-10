@@ -13,6 +13,8 @@
     reason = "each suite keeps the visibility it had as its own test binary"
 )]
 
+#[path = "brownfield_match.rs"]
+mod brownfield_match;
 #[path = "cedar.rs"]
 mod cedar;
 #[cfg(feature = "data-science")]

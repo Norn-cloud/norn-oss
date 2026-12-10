@@ -60,7 +60,6 @@ fn the_projection_binds_each_domain_to_the_callers_workspace() {
         json!({"type": "string", "description": "An object type from norn_catalog."})
     );
 }
-
 #[test]
 fn a_path_segment_bound_outside_the_path_is_refused() {
     for location in ["local", "query", "body"] {
@@ -84,7 +83,6 @@ fn a_path_segment_bound_outside_the_path_is_refused() {
         assert!(manifest_err(&doc).contains("path segment id has no argument in the path"));
     }
 }
-
 #[test]
 fn a_scope_parameter_is_never_a_tool_argument() {
     for scope in ["orgId", "environmentId"] {

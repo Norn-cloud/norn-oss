@@ -1,10 +1,5 @@
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "integration-test crate"
-)]
-
+#![allow(clippy::expect_used, reason = "integration tests")]
+#![allow(clippy::indexing_slicing, missing_docs, reason = "integration tests")]
 use norn_ir::{
     ActionCommand, ActionEffectProgram, ActionRoot, McpToolAnnotations, UpsertWriteMode,
     WriteChange,
@@ -17,14 +12,12 @@ fn fixture_action() -> ActionRoot {
     let envelope: Value = serde_json::from_str(REORDER_JSON).expect("fixture should parse");
     serde_json::from_value(envelope["payload"].clone()).expect("payload should be an ActionRoot")
 }
-
 fn ann(action: &ActionRoot) -> McpToolAnnotations {
     action_tool(action)
         .expect("projects")
         .annotations
         .expect("ann")
 }
-
 fn command(operation: &str) -> ActionCommand {
     let mut value =
         json!({"connector": "erpnext", "operation": operation, "doctype": "Purchase Request"});
@@ -33,7 +26,6 @@ fn command(operation: &str) -> ActionCommand {
     }
     serde_json::from_value(value).expect("command should decode")
 }
-
 #[test]
 fn commands_drive_open_world_and_conservative_mutation_hints() {
     let mut create_only = fixture_action();
@@ -45,7 +37,6 @@ fn commands_drive_open_world_and_conservative_mutation_hints() {
     assert_eq!(read.effects.destructive_hint, Some(false));
     assert_eq!(read.effects.idempotent_hint, Some(true));
     assert_eq!(read.open_world_hint, Some(true));
-
     let mut update = fixture_action();
     update.commands = vec![command("update")];
     let write = ann(&update);
@@ -53,7 +44,6 @@ fn commands_drive_open_world_and_conservative_mutation_hints() {
     assert_eq!(write.effects.destructive_hint, Some(true));
     assert_eq!(write.open_world_hint, Some(true));
 }
-
 fn upsert_create_only() -> ActionEffectProgram {
     ActionEffectProgram::UpsertInputObject {
         object_id_field: "requestId".into(),
@@ -63,7 +53,6 @@ fn upsert_create_only() -> ActionEffectProgram {
         write_mode: UpsertWriteMode::CreateOnly,
     }
 }
-
 #[test]
 fn non_object_input_schema_does_not_project() {
     let mut action = fixture_action();
@@ -73,7 +62,6 @@ fn non_object_input_schema_does_not_project() {
         Err(McpProjectionError::InputSchemaNotObject)
     );
 }
-
 #[test]
 fn destructive_hint_covers_deleted_writes_and_writes_alongside_create_only_effect() {
     let mut parent_delete = fixture_action();

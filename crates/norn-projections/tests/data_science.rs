@@ -67,7 +67,6 @@ fn base_study(id: &str) -> Audit {
         experiment: None,
     }
 }
-
 #[test]
 fn kaplan_meier_and_weibull_survival_match_analytic_lifecycles() -> TestResult {
     bounds("commerce.Invoice", "days_to_pay", Some("status == 'open'")).validate()?;
@@ -117,7 +116,6 @@ fn kaplan_meier_and_weibull_survival_match_analytic_lifecycles() -> TestResult {
     assert!(fit.survival_at(10.0) > fit.survival_at(25.0) && fit.hazard_at(20.0) > 0.0);
     Ok(())
 }
-
 #[test]
 fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> TestResult {
     let season = [10.0, -6.0, 14.0, -18.0];
@@ -138,7 +136,6 @@ fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> Tes
     let e2 = np::run_bitemporal_tournament(&leaked, &cfg);
     assert!(matches!(e1, Err(ForecastError::TemporalLeakage { .. })));
     assert!(matches!(e2, Err(ForecastError::TemporalLeakage { .. })));
-
     let res = np::run_bitemporal_tournament(&seasonal, &cfg)?;
     assert_eq!(res.winner, M::DampedHoltWinters);
     assert!(res.beats_seasonal_naive() && !res.intermittent_series);
@@ -146,7 +143,6 @@ fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> Tes
     let dhw = score(M::DampedHoltWinters).ok_or("dhw")?;
     let naive = score(M::SeasonalNaive).ok_or("naive")?;
     assert!(dhw.wape < naive.wape && dhw.mase < naive.mase);
-
     let sparse = [
         0.0, 9.0, 0.0, 0.0, 11.0, 0.0, 8.0, 0.0, 0.0, 10.0, 0.0, 0.0, 9.0, 0.0, 12.0, 0.0, 0.0,
         8.0, 0.0, 10.0, 0.0, 0.0, 9.0, 0.0, 11.0, 0.0, 0.0, 10.0,
@@ -160,7 +156,6 @@ fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> Tes
     assert_eq!(ires.winner, M::CrostonSba);
     assert!(ires.intermittent_series && ires.beats_seasonal_naive());
     assert!(ires.point_forecasts.iter().all(|&f| f > 1.0 && f < 8.0));
-
     let nodes = ["Total", "StoreA", "StoreB", "SKU1", "SKU2", "SKU3", "SKU4"];
     let spec = HierarchySpec {
         node_names: nodes.map(String::from).into(),
@@ -205,7 +200,6 @@ fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> Tes
     }
     Ok(())
 }
-
 #[test]
 fn split_conformal_aci_shift_coverage_and_drift_detection() -> TestResult {
     let cal: Vec<f64> = (1_u32..=19).map(|i| f64::from(i) * 0.1).collect();
@@ -213,20 +207,17 @@ fn split_conformal_aci_shift_coverage_and_drift_detection() -> TestResult {
     assert_eq!(split.quantile_rank, 18);
     assert!(split.finite_sample_guaranteed);
     close(split.radius, 1.8, 1e-12, "radius");
-
     let actuals: Vec<f64> = (0_u32..200)
         .map(|t| 13.5 + (f64::from(t) * 1.3).sin() * 2.5)
         .collect();
     let preds = vec![10.0; actuals.len()];
     assert!(split.evaluate_coverage(&actuals, &preds)? < 0.35);
-
     let mut aci = AdaptiveConformalState::new(&cal, 0.10, 0.05, Some(80))?;
     for (&y, &yhat) in actuals.iter().zip(preds.iter()) {
         let _ = aci.update(yhat, y)?;
     }
     let cov = aci.empirical_coverage();
     assert!((cov - 0.90).abs() <= 0.07, "cov={cov}");
-
     let stream: Vec<f64> = (0_u32..80)
         .map(|i| (if i < 40 { 0.0 } else { 2.5 }) + (f64::from(i) * 0.5).sin() * 0.1)
         .collect();
@@ -240,12 +231,10 @@ fn split_conformal_aci_shift_coverage_and_drift_detection() -> TestResult {
     let alert = alerts.first().ok_or("drift alert")?;
     assert_eq!(alert.direction, DriftDirection::Upward);
     assert!((35..=55).contains(&alert.detected_at));
-
     let anom = np::detect_residual_anomalies(&[0.1, -0.2, 0.05, -0.1, 0.15, 8.5, -0.05, 0.0], 3.0)?;
     assert_eq!((anom.len(), anom.first().map(|a| a.index)), (1, Some(5)));
     Ok(())
 }
-
 fn exp(id: &str, hash: Option<String>, counts: Vec<usize>) -> Exp {
     Exp {
         experiment_id: id.into(),
@@ -254,7 +243,6 @@ fn exp(id: &str, hash: Option<String>, counts: Vec<usize>) -> Exp {
         expected_arm_shares: vec![0.5, 0.5],
     }
 }
-
 #[test]
 fn statistical_checker_refuses_all_six_failure_modes_and_emits_receipt() -> TestResult {
     type CheckCase = (Code, fn(&mut Audit));
@@ -270,14 +258,12 @@ fn statistical_checker_refuses_all_six_failure_modes_and_emits_receipt() -> Test
     let canonical = r1.canonical_json()?;
     assert_eq!(canonical, again.canonical_json()?);
     assert!(canonical.contains(&r1.receipt_sha256));
-
     let mut exp_ok = base_study("exp-ok");
     exp_ok.experiment = Some(exp("pricing-ab", Some("a".repeat(64)), vec![1005, 995]));
     let ok = np::check_statistical_study(&exp_ok)?;
     assert_eq!(ok.verdict, V::Admitted);
     assert_eq!(ok.evidence_level, E::PreregisteredRandomized);
     assert!(ok.srm_p_value.unwrap_or(0.0) > 0.5);
-
     let cases: [CheckCase; 5] = [
         (Code::TemporalLeakage, |s| {
             s.training_knowledge_times.push(105);
