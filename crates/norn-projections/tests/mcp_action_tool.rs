@@ -1,9 +1,6 @@
 #![allow(clippy::expect_used, reason = "integration tests")]
 #![allow(clippy::indexing_slicing, missing_docs, reason = "integration tests")]
-use norn_ir::{
-    ActionCommand, ActionEffectProgram, ActionRoot, McpToolAnnotations, UpsertWriteMode,
-    WriteChange,
-};
+use norn_ir::{ActionCommand, ActionEffectProgram, ActionRoot, McpToolAnnotations, WriteChange};
 use norn_projections::mcp::{McpProjectionError, action_tool};
 use serde_json::{Value, json};
 
@@ -13,10 +10,8 @@ fn fixture_action() -> ActionRoot {
     serde_json::from_value(envelope["payload"].clone()).expect("payload should be an ActionRoot")
 }
 fn ann(action: &ActionRoot) -> McpToolAnnotations {
-    action_tool(action)
-        .expect("projects")
-        .annotations
-        .expect("ann")
+    let tool = action_tool(action).expect("projects");
+    tool.annotations.expect("ann")
 }
 fn command(operation: &str) -> ActionCommand {
     let mut value =
@@ -44,44 +39,27 @@ fn commands_drive_open_world_and_conservative_mutation_hints() {
     assert_eq!(write.effects.destructive_hint, Some(true));
     assert_eq!(write.open_world_hint, Some(true));
 }
-fn upsert_create_only() -> ActionEffectProgram {
-    ActionEffectProgram::UpsertInputObject {
-        object_id_field: "requestId".into(),
-        object_kind: "retail.PurchaseRequest".into(),
-        entity_artifact_id: "retail.PurchaseRequest.entity".into(),
-        entity_artifact_version: "0.1.0".into(),
-        write_mode: UpsertWriteMode::CreateOnly,
-    }
+fn effect(raw: Value) -> ActionEffectProgram {
+    serde_json::from_value(raw).expect("effect decodes")
 }
 #[test]
 fn non_object_input_schema_does_not_project() {
     let mut action = fixture_action();
     action.input_schema = serde_json::from_value(json!({"type": "string"})).expect("schema");
-    assert_eq!(
-        action_tool(&action),
-        Err(McpProjectionError::InputSchemaNotObject)
-    );
+    let err = Err(McpProjectionError::InputSchemaNotObject);
+    assert_eq!(action_tool(&action), err);
 }
 #[test]
 fn destructive_hint_covers_deleted_writes_and_writes_alongside_create_only_effect() {
     let mut parent_delete = fixture_action();
     parent_delete.writes.clear();
-    parent_delete.effect_program = Some(ActionEffectProgram::MutateParentWithRows {
-        object_id_field: "orderId".into(),
-        object_kind: "commerce.SalesOrder".into(),
-        entity_artifact_id: "commerce.SalesOrder.entity".into(),
-        entity_artifact_version: "0.1.0".into(),
-        parent_values_field: "parent".into(),
-        row_ops_field: "rows".into(),
-        parent_version_field: "version".into(),
-        parent_delete_field: Some("deleteParent".into()),
-        collections: Vec::new(),
-    });
+    parent_delete.effect_program = Some(effect(json!({"kind": "mutate_parent_with_rows", "objectIdField": "orderId", "objectKind": "commerce.SalesOrder", "entityArtifactId": "commerce.SalesOrder.entity", "entityArtifactVersion": "0.1.0", "parentValuesField": "parent", "rowOpsField": "rows", "parentVersionField": "version", "parentDeleteField": "deleteParent", "collections": []})));
     assert_eq!(ann(&parent_delete).effects.destructive_hint, Some(true));
+    let create = effect(json!({"kind": "upsert_input_object", "objectIdField": "requestId", "objectKind": "retail.PurchaseRequest", "entityArtifactId": "retail.PurchaseRequest.entity", "entityArtifactVersion": "0.1.0", "writeMode": {"kind": "create_only"}}));
     for change in [WriteChange::Modified, WriteChange::Deleted] {
         let mut act = fixture_action();
         act.writes[0].change = change;
-        act.effect_program = Some(upsert_create_only());
+        act.effect_program = Some(create.clone());
         assert_eq!(ann(&act).effects.destructive_hint, Some(true), "{change:?}");
     }
 }

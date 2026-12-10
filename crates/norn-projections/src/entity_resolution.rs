@@ -26,6 +26,7 @@ pub mod lineage;
 pub mod normalize;
 pub mod vector_ann;
 
+pub(crate) use fellegi_sunter::validate_config;
 pub use fellegi_sunter::{
     ComparisonLevel, ComparisonRule, EntityLineageStore, FellegiSunterConfig, FellegiSunterModel,
     FieldEvidence, FieldParameters, MatchProposal, MergeDecision, MergeRequest, ProposalStatus,

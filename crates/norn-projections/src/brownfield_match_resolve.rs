@@ -9,6 +9,7 @@ use crate::entity_resolution::{
     BlockingKeySpec, BlockingRule, ComparisonRule, EntityRecord, EntityResolutionError,
     FellegiSunterConfig, FellegiSunterModel, FieldParameters, MatchProposal, ProposedCluster,
     RecordBlock, build_record_blocks, cluster_proposals, normalize_float, normalize_text,
+    validate_config,
 };
 
 const MAX_DERIVED_FIELDS: usize = 24;
@@ -185,14 +186,7 @@ fn validate_inputs(
             "min_probability `{min_probability}` must be within [0.0, 1.0]"
         )));
     }
-    let lambda_ok = config.initial_lambda.is_finite()
-        && config.initial_lambda > 0.0
-        && config.initial_lambda < 1.0;
-    if !lambda_ok {
-        return Err(EntityResolutionError::InvalidParameter(
-            "initial_lambda must be strictly within (0.0, 1.0)".to_owned(),
-        ));
-    }
+    validate_config(config)?;
     let mut seen = BTreeSet::new();
     for record in records {
         if record.id.trim().is_empty() {
@@ -225,7 +219,7 @@ fn derive_fields(records: &[EntityRecord]) -> Vec<DerivedField> {
     let mut populated: BTreeMap<&str, usize> = BTreeMap::new();
     for record in records {
         for (field, value) in &record.fields {
-            if !normalize_text(value).is_empty() {
+            if !field.trim().is_empty() && !normalize_text(value).is_empty() {
                 let count = populated.entry(field.as_str()).or_default();
                 *count = count.saturating_add(1);
             }
@@ -233,6 +227,7 @@ fn derive_fields(records: &[EntityRecord]) -> Vec<DerivedField> {
     }
     let mut fields: Vec<DerivedField> = populated
         .iter()
+        .filter(|(_, count)| **count >= 2)
         .filter_map(|(field, count)| {
             classify(field).map(|role| DerivedField {
                 field: (*field).to_owned(),

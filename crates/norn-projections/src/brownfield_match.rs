@@ -337,7 +337,10 @@ fn score_column(
     let mut best_label = property.name.as_str();
     for alias in &property.aliases {
         let similarity = name_similarity(&column.name, alias);
-        if similarity > best_name {
+        let ord = similarity
+            .total_cmp(&best_name)
+            .then_with(|| best_label.cmp(alias.as_str()));
+        if ord.is_gt() {
             best_name = similarity;
             best_label = alias.as_str();
         }
@@ -449,15 +452,24 @@ fn split_camel_case(raw: &str) -> String {
 }
 
 fn singularize(token: &str) -> String {
+    if token == "skus" {
+        return "sku".to_owned();
+    }
     let length = token.chars().count();
     if length > 4
         && let Some(stem) = token.strip_suffix("ies")
     {
         return format!("{stem}y");
     }
-    let keeps_s = ["ss", "us", "is"]
-        .iter()
-        .any(|suffix| token.ends_with(suffix));
+    if length > 4
+        && ["sses", "xes", "ches", "shes"]
+            .iter()
+            .any(|s| token.ends_with(s))
+        && let Some(stem) = token.strip_suffix("es")
+    {
+        return stem.to_owned();
+    }
+    let keeps_s = ["ss", "us", "is"].iter().any(|s| token.ends_with(s));
     if length > 3
         && !keeps_s
         && let Some(stem) = token.strip_suffix('s')
