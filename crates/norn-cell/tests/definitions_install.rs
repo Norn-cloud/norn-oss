@@ -1180,7 +1180,9 @@ fn mitosis_conserves_both_branches_and_refuses_a_cross_boundary_link() {
     artifacts.as_array_mut().expect("artifacts").push(catalog);
     let mut parent = CellStore::open_in_memory(model.clone()).expect("store");
     parent.bind("scope", SCOPE).expect("scope");
-    let input = super::builders::install_input(canon_val(artifacts), "split".to_owned(), json!({}), 1);
+    let (receipt, digest) = admission_receipt("0.1.0", "norn-zen/6");
+    let mut input = super::builders::install_input(canon_val(artifacts), digest, json!({}), 1);
+    input.admission_receipt = Some(receipt);
     parent.install_definitions(model, input, Some(0), SCOPE).expect("install");
     let child = |id: &str| SplitChild {
         cell_id: CellId::try_from(id.to_owned()).expect("child id"),

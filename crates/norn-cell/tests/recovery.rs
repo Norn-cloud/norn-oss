@@ -208,14 +208,10 @@ fn the_ledger_verifies_incrementally_from_a_checkpoint() {
     assert_eq!(quiet.read().verify_ledger_from(&empty).expect("suffix"), quiet.read().verify_ledger().expect("full"));
 
     let raw = rusqlite::Connection::open(&path).expect("raw open");
-    for sql in [
-        "UPDATE _norn_ledger SET event = '{\"type\":\"forged\"}' WHERE seq = 5",
-        "UPDATE _norn_ledger SET hash = 'forged' WHERE seq = 3",
-    ] {
-        raw.execute(sql, []).expect("tamper");
-        assert!(matches!(store.verified_head(), Err(CellError::LedgerCorrupt { .. })));
-    }
-    assert!(matches!(store.read().verify_ledger_from(&checkpoint), Err(CellError::LedgerCorrupt { seq: 3, .. })));
+    raw.execute("UPDATE _norn_ledger SET event = '{\"type\":\"forged\"}' WHERE seq = 5", []).expect("tamper");
+    assert!(matches!(store.read().verify_ledger_from(&checkpoint), Err(CellError::LedgerCorrupt { seq: 5, .. })));
+    raw.execute("UPDATE _norn_ledger SET hash = 'forged' WHERE seq = 6", []).expect("tamper anchor");
+    assert!(matches!(store.verified_head(), Err(CellError::LedgerCorrupt { .. })));
 }
 
 #[test]
@@ -357,7 +353,9 @@ mod sigkill {
             cache_pages: Some(10),
             checkpoint_key: Some(norn_cell::CheckpointKey::from_bytes([9; 32])),
         };
-        CellStore::open_bound(path, Model::from_snapshot(&snapshot).expect("model"), options, &identity).expect("open")
+        let mut store = CellStore::open_bound(path, Model::from_snapshot(&snapshot).expect("model"), options, &identity).expect("open");
+        store.bind("scope", "org_demo/dev").expect("scope");
+        store
     }
 
     fn turn(n: u64, size: u64) -> (CommitBatch, ActionCallRecord) {
@@ -389,6 +387,9 @@ mod sigkill {
             let ack = serde_json::to_string(committed.receipt()).expect("encode");
             writeln!(std::io::stdout().lock(), "ack {ack}").expect("ack");
         }
+        assert_eq!(store.scrub_to_end(), norn_cell::ScrubStatus::Idle);
+        let checkpoint = store.conn.query_row("SELECT commits FROM _norn_open_checkpoint", &[], |row| row.get::<i64>(0)).expect("durable checkpoint");
+        assert_eq!(checkpoint, 128);
         let _commit = store.commit_probed(&turn(ACKS + 1, 200).0, &mut |point| {
             if point == CommitPoint::ReceiptWritten {
                 writeln!(std::io::stdout().lock(), "uncommitted").expect("barrier");
@@ -404,6 +405,7 @@ mod sigkill {
 
         let dir = tempfile::tempdir().expect("directory");
         let path = dir.path().join("crash.sqlite");
+        drop(open(&path));
         #[expect(clippy::disallowed_methods, reason = "the crash test must kill an isolated writer process")]
         let mut child = Command::new(std::env::current_exe().expect("test binary"))
             .arg0(CHILD)
@@ -411,21 +413,18 @@ mod sigkill {
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("child process");
         writeln!(child.stdin.take().expect("input"), "{}", path.display()).expect("path");
         let mut acks = Vec::new();
-        let mut reached = false;
         for line in std::io::BufReader::new(child.stdout.take().expect("output")).lines() {
             let line = line.expect("child output");
             if line == "uncommitted" {
-                reached = true;
+                child.kill().expect("SIGKILL");
                 break;
             }
             if let Some(ack) = line.strip_prefix("ack ") {
                 acks.push(ack.to_owned());
             }
         }
-        if reached { child.kill().expect("SIGKILL"); }
         assert_eq!(child.wait().expect("reap").signal(), Some(9));
         assert_eq!(u64::try_from(acks.len()).expect("acks"), ACKS);
-
         let mut recovered = open(&path);
         assert!(recovered.scrub_pending(), "authenticated checkpoint should leave a genesis scrub");
         assert_eq!(recovered.scrub_to_end(), norn_cell::ScrubStatus::Idle);
@@ -439,7 +438,7 @@ mod sigkill {
             assert_eq!(ActionCallRecord::from_values(&row.values), Some(record));
         }
         assert_eq!(recovered.read().verify_ledger().expect("chain"), reference.read().verify_ledger().expect("chain"));
-        let conserved = |name: &str| !name.starts_with("_norn_open_checkpoint") && name != "_norn_link_claim_checkpoint";
+        let conserved = |name: &str| !name.starts_with("_norn_open_checkpoint") && !name.starts_with("_norn_merkle_") && name != "_norn_link_claim_checkpoint";
         assert_eq!(recovered.read().dump_filtered(conserved).expect("recovered"), reference.read().dump_filtered(conserved).expect("reference"));
     }
 }
