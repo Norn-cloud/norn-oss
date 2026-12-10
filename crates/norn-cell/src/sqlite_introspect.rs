@@ -325,9 +325,24 @@ mod tests {
         let cap = ["1", "1.5", "A"].map(|cell| Some(cell.to_owned())).to_vec();
         let err = "t.b: a sampled cell exceeds 64 KiB".to_owned();
         let cases = [
-            ("typed", "INSERT INTO t VALUES (7, 2.0, x'41');", u32::MAX, Ok(vec![row])),
-            ("cap", "INSERT INTO t VALUES (1,1.5,x'41'),(2,2.5,x'42');", 1, Ok(vec![cap])),
-            ("oversized", "INSERT INTO t VALUES (8, 0, zeroblob(65537));", 8, Err(err)),
+            (
+                "typed",
+                "INSERT INTO t VALUES (7, 2.0, x'41');",
+                u32::MAX,
+                Ok(vec![row]),
+            ),
+            (
+                "cap",
+                "INSERT INTO t VALUES (1,1.5,x'41'),(2,2.5,x'42');",
+                1,
+                Ok(vec![cap]),
+            ),
+            (
+                "oversized",
+                "INSERT INTO t VALUES (8, 0, zeroblob(65537));",
+                8,
+                Err(err),
+            ),
         ];
         for (name, insert, limit, want) in cases {
             let dir = tempfile::tempdir()?;
