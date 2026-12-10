@@ -107,8 +107,10 @@ pub(super) struct Owned {
     posts: Vec<(JsonObject, Option<LinkWrite>)>,
     /// Each removed row, the link removing it, and whether it is deleted.
     removed: Vec<(Bound, LinkWrite, bool)>,
+    /// Each existing child row's alias and ordering property read for sorting.
+    ordered: Vec<(String, PropertyId)>,
     /// What the replacement reads: collection links, existing rows' lifecycle
-    /// states and the child laws' reads.
+    /// and ordering markings, and the child laws' reads.
     implicit: Vec<LabelExpr>,
     /// Every write and link change [`Self::stage`] prepared.
     staged: (Vec<FactWrite>, Vec<LinkWrite>),
@@ -134,9 +136,19 @@ impl Owned {
             rows: Vec::new(),
             posts: Vec::new(),
             removed: Vec::new(),
+            ordered: Vec::new(),
             implicit: Vec::new(),
             staged: (Vec::new(), Vec::new()),
         };
+        let mut total_inputs = 0_usize;
+        for decl in &ext.action.owned_rows {
+            if let Some(Value::List(items)) = inputs.get(&decl.input) {
+                total_inputs = total_inputs.saturating_add(items.len());
+                if total_inputs > MAX_ROWS {
+                    return Err(invalid(&decl.input));
+                }
+            }
+        }
         let (mut sources, mut deferred) = (BTreeSet::new(), None);
         for decl in &ext.action.owned_rows {
             let row = row_type(&ext.action.input_schema, decl)?;
@@ -152,7 +164,8 @@ impl Owned {
                 (&mut *snapshot, &mut deferred),
             )?;
             if written.saturating_add(owned.removed.len()) > MAX_ROWS {
-                return Err(invalid(&decl.input));
+                deferred.get_or_insert_with(|| invalid(&decl.input));
+                break;
             }
         }
         owned.govern(view, clearance.1, snapshot)?;
@@ -194,18 +207,22 @@ impl Owned {
                 decl.child_type.as_str()
             )));
         }
+        let mut decoded = Vec::with_capacity(items.len());
+        for item in items {
+            let RuntimeValue::Object(values) = runtime(item, row)? else {
+                return Err(invalid(&decl.input));
+            };
+            decoded.push(values);
+        }
         unguarded(view.policy, catalog, &decl.child_type)?;
         let live = self.linked(
             (decl, parent),
             (view, gate, clearance),
-            order,
+            &declared.ordering_key,
             (&mut *snapshot, &mut *deferred),
         )?;
         let mut live = live.into_iter();
-        for (at, item) in items.iter().enumerate() {
-            let RuntimeValue::Object(values) = runtime(item, row)? else {
-                return Err(invalid(&decl.input));
-            };
+        for (at, values) in decoded.into_iter().enumerate() {
             let position = at.saturating_add(1);
             let (child, link) = if let Some((child, _)) = live.next() {
                 (child, None)
@@ -237,7 +254,7 @@ impl Owned {
         &mut self,
         (decl, parent): (&Decl, &Bound),
         (view, gate, clearance): (&View<'_, H>, &Gate<'_>, Clearance<'_>),
-        order: &str,
+        order: &PropertyId,
         (snapshot, deferred): (&mut Snapshot, &mut Deferred<H::Error>),
     ) -> Result<Vec<(Bound, LinkReadTarget)>, Refused<H::Error>> {
         link_cleared(view.host, parent, &decl.child_type, clearance)?;
@@ -268,14 +285,16 @@ impl Owned {
         for target in current {
             let sink = (&mut *snapshot, &mut *deferred);
             let child = load(view.host, gate, target.key.target.clone(), sink)?;
-            if !child.state.exists() {
+            if child.state.exists() {
+                self.ordered.push((child.name.clone(), order.clone()));
+            } else {
                 deferred.get_or_insert_with(|| detached(&child.key, decl));
             }
             let at = child
                 .state
                 .values
                 .as_ref()
-                .and_then(|values| values.get(order))
+                .and_then(|values| values.get(order.as_str()))
                 .and_then(|value| {
                     if let RuntimeValue::Number(at) = value {
                         Some(*at)
@@ -338,6 +357,11 @@ impl Owned {
                 property: PropertyId(lifecycle.property.clone()),
             }));
         }
+        paths.extend(self.ordered.iter().map(|(alias, property)| ReadPath {
+            alias: alias.clone(),
+            hops: Vec::new(),
+            property: property.clone(),
+        }));
         child.snapshot(paths.iter(), snapshot)?;
         let all = || labels.label(view.policy.markings.iter().map(|marking| &marking.id));
         let mut implicit = Vec::new();

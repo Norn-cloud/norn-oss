@@ -200,9 +200,10 @@
   { "file": "../../../../norn-cli/tests/fixtures/v2/rows.ts", "probes": {
     "/outcome": "ok",
     "/diagnostics/0": null,
-    "/envelopes/2/payload/extensions/norn.v2~11.0.0/action/ownedRows/0/input": "lines",
-    "/envelopes/3/payload/extensions/norn.v2~11.0.0/action/acceptReceipt/resultBindings/payer": "payer",
-    "/envelopes/3/payload/extensions/norn.v2~11.0.0/action/acceptReceipt/digestProperty": "receipt_digest"
+    "/envelopes/3/payload/extensions/norn.v2~11.0.0/action/ownedRows/0/input": "lines",
+    "/envelopes/4/payload/extensions/norn.v2~11.0.0/action/ownedRows/0/input": "slots",
+    "/envelopes/5/payload/extensions/norn.v2~11.0.0/action/acceptReceipt/resultBindings/payer": "payer",
+    "/envelopes/5/payload/extensions/norn.v2~11.0.0/action/acceptReceipt/digestProperty": "receipt_digest"
   } },
   { "file": "dx/rows_bad.ts", "probes": {
     "/diagnostics/0/code": "NORN-V2-ROWS",

@@ -462,8 +462,13 @@ where
         &mut pending,
         (&mut fact_writes, &mut events, &mut link_writes),
     )?;
+    let deleted: BTreeSet<FactKey> = fact_writes
+        .iter()
+        .filter(|write| matches!(write.mutation, FactMutation::Delete))
+        .map(|write| write.key.clone())
+        .collect();
     let predicate_reads =
-        clauses.check_constraints(&*host, policy, (&bound, &owned.rows), &pending)?;
+        clauses.check_constraints(&*host, policy, (&bound, &owned.rows), (&pending, &deleted))?;
     let action_call = format!("{}/{}", call.action.action_id, call.idempotency_key);
     super::append_command_events(&mut events, &staged.effects, &action_call);
     for claim in &delta.consume {

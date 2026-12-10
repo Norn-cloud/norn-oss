@@ -7,7 +7,7 @@
 //! refusal names only the caller's own row.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{Date, Dec, Value};
 use norn_ir::{RefusalReason, RuntimeValue};
@@ -21,19 +21,23 @@ use super::super::values::parse_instant_nanos;
 use super::super::{Bound, Refused, invalid, unwired};
 use super::{Clauses, MAX_PREDICATE_BYTES, binding};
 
+type Changes<'a> = (&'a BTreeMap<FactKey, JsonObject>, &'a BTreeSet<FactKey>);
+
 impl Clauses {
     /// Check `unique` and `noOverlap` (the action's own, and every entity
     /// `noOverlap` law of the type of a written bound or `owned` row) against
-    /// the other rows of each row's type: live ones, at their post-state when
-    /// this commit writes them too, and the rows of that type it writes.
-    /// Returns the predicate reads the commit re-checks.
+    /// the other rows of each row's type: live ones (excluding rows deleted in
+    /// the same commit), at their post-state when this commit writes them too,
+    /// and the rows of that type it writes. Returns the predicate reads the
+    /// commit re-checks.
     pub(in super::super) fn check_constraints<H: CellHost + ?Sized>(
         &self,
         host: &H,
         policy: &V2Policy,
         (bound, owned): (&[Bound], &[Bound]),
-        pending: &BTreeMap<FactKey, JsonObject>,
+        changes: Changes<'_>,
     ) -> Result<Vec<PredicateReadExpectation>, Refused<H::Error>> {
+        let (pending, _) = changes;
         let mut reads: Vec<PredicateReadExpectation> = Vec::new();
         for decl in &self.unique {
             let row = binding(bound, &decl.binding)?;
@@ -41,7 +45,7 @@ impl Clauses {
             let Some(filter) = filter(&values, &decl.fields) else {
                 continue;
             };
-            if !others(host, row, pending, filter, &mut reads)?.is_empty() {
+            if !others(host, row, changes, filter, &mut reads)?.is_empty() {
                 let code = decl.refusal.as_deref().unwrap_or("v2.unique");
                 return Err(conflict(code, &row.key, &values, &decl.fields));
             }
@@ -70,7 +74,7 @@ impl Clauses {
         for checked in own.chain(declared) {
             let (row, law, refusal) = checked?;
             let code = refusal.unwrap_or("v2.no_overlap");
-            no_overlap(host, policy, (row, &law, code), pending, &mut reads)?;
+            no_overlap(host, policy, (row, &law, code), changes, &mut reads)?;
         }
         Ok(reads)
     }
@@ -103,10 +107,11 @@ fn post(row: &Bound, pending: &BTreeMap<FactKey, JsonObject>) -> JsonObject {
 fn others<H: CellHost + ?Sized>(
     host: &H,
     row: &Bound,
-    pending: &BTreeMap<FactKey, JsonObject>,
+    changes: Changes<'_>,
     filter: JsonObject,
     reads: &mut Vec<PredicateReadExpectation>,
 ) -> Result<Vec<JsonObject>, Refused<H::Error>> {
+    let (pending, deleted) = changes;
     let predicate = PredicateQuery {
         object_type: row.key.object_type.clone(),
         filter,
@@ -130,6 +135,7 @@ fn others<H: CellHost + ?Sized>(
         .into_iter()
         .filter(|object| object.key.key != row.key.key)
         .filter(|object| !pending.contains_key(&object.key))
+        .filter(|object| deleted.get(&object.key).is_none())
         .map(|object| object.values)
         .collect();
     found.extend(
@@ -154,9 +160,10 @@ fn no_overlap<H: CellHost + ?Sized>(
     host: &H,
     policy: &V2Policy,
     (row, law, code): (&Bound, &V2NoOverlap, &str),
-    pending: &BTreeMap<FactKey, JsonObject>,
+    changes: Changes<'_>,
     reads: &mut Vec<PredicateReadExpectation>,
 ) -> Result<(), Refused<H::Error>> {
+    let (pending, _) = changes;
     let linked = |field: &String| {
         policy
             .links
@@ -179,7 +186,7 @@ fn no_overlap<H: CellHost + ?Sized>(
     let Some(filter) = filter(&values, &law.partition_by) else {
         return Ok(());
     };
-    for other in others(host, row, pending, filter, reads)? {
+    for other in others(host, row, changes, filter, reads)? {
         let theirs = interval(&other, &law.start, &law.end);
         if theirs.is_none_or(|theirs| overlaps(own, theirs)) {
             return Err(conflict(code, &row.key, &values, &law.partition_by));
