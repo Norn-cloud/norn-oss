@@ -501,7 +501,11 @@ where
         .filter_map(|write| named.get(write.binding.as_str()))
         .map(|row| row.key.clone())
         .collect();
-    let proof = lineage::proof(catalog, &commit, &snapshot.0, &summaries.main, &targets);
+    let proof = if commit.consumes.is_some() {
+        None
+    } else {
+        lineage::proof(catalog, &commit, &snapshot.0, &summaries.main, &targets)
+    };
     let target = trigger_row.key.clone();
     match host.commit_v2(commit, &admitted, None, proof, quantity) {
         Ok(receipt) => {
