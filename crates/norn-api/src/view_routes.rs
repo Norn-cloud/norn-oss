@@ -233,14 +233,18 @@ fn declared_object_types(envelopes: &[Value]) -> Vec<String> {
     envelopes
         .iter()
         .filter_map(|envelope| {
-            envelope
-                .get("payload")?
-                .get("extensions")?
-                .get(EXT)?
-                .get("object")?
-                .get("name")?
-                .as_str()
-                .map(str::to_owned)
+            let payload = envelope.get("payload")?;
+            let ext_name = payload
+                .get("extensions")
+                .and_then(|ext| ext.get(EXT))
+                .and_then(|v2| v2.get("object"))
+                .and_then(|obj| obj.get("name"))
+                .and_then(Value::as_str);
+            let obj_name = payload
+                .get("objectType")
+                .and_then(|obj| obj.get("name"))
+                .and_then(Value::as_str);
+            ext_name.or(obj_name).map(str::to_owned)
         })
         .collect()
 }
