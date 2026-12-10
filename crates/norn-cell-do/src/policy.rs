@@ -913,19 +913,54 @@ impl Authorizer for ReadPolicy {
     }
 
     fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
-        let asked = request.access.capability() == capability_name(request.capability)
-            && request.access.action_id() == READ_ACTION
-            && self.reads_type(
-                &request.access.principal().subject_id,
-                &request.access.resource().object_type,
+        let access = request.access;
+        let subject = &access.principal().subject_id;
+        let asked = access.capability() == capability_name(request.capability)
+            && access.action_id() == READ_ACTION
+            && self.reads_type(subject, &access.resource().object_type);
+        let caller_kind = self.verified(subject).and_then(|c| match c.actor_kind {
+            "user" => Some(ActorKind::User),
+            "service" => Some(ActorKind::Service),
+            _ => None,
+        });
+        let kind_ok = caller_kind.is_some_and(|kind| {
+            kind == ActorKind::Service || access.principal().actor_kind == ActorKind::User
+        });
+        let granted = caller_kind.map(|kind| {
+            let mut resource = access.resource().clone();
+            resource.attributes.clear();
+            let p = access.principal();
+            let who = VerifiedPrincipal::new(
+                p.subject_id.clone(),
+                kind,
+                p.agent_session_id.clone(),
+                p.roles.clone(),
+                p.attributes.clone(),
             );
-        let mut granted = request.access.clone();
-        granted.resource_mut().attributes.clear();
+            let profile = access
+                .unbound_profile()
+                .unwrap_or(UnboundProfile::HostedRead);
+            let binding = access.binding().map_or(Binding::Unbound(profile), |b| {
+                Binding::Bound(Box::new(b.clone()))
+            });
+            authz::AccessRequest::new(
+                &who,
+                access.scope().cloned(),
+                access.capability(),
+                access.action_id(),
+                resource,
+                access.context().clone(),
+                binding,
+            )
+            .with_delegation(access.delegation().clone())
+        });
         let allowed = asked
-            && self
-                .pdp_for(&request.access.principal().subject_id)
-                .is_some_and(|pdp| authz::authorize(&pdp, &granted).is_ok())
-            && self.declared_permits(request.access);
+            && kind_ok
+            && granted.is_some_and(|req| {
+                self.pdp_for(subject)
+                    .is_some_and(|pdp| authz::authorize(&pdp, &req).is_ok())
+            })
+            && self.declared_permits(access);
         if allowed {
             Ok(())
         } else {
