@@ -25,12 +25,12 @@
 
 use std::fmt;
 
-use norn_ir::RuntimeValue;
 use norn_ir::metric::{
     CalendarPolicy, DimensionPath, FilterOperator, FreshnessPolicy, MeasureAggregate,
     MetricDefinition, MetricFilter, MetricRollup, MetricType, QuestionComparison, QuestionIR,
     QuestionMetric, QuestionTimeWindow, Reaggregate, TimeGrain,
 };
+use norn_ir::{Decimal, RuntimeValue};
 use sha2::{Digest, Sha256};
 
 /// Why a question or dashboard cannot be restated.
@@ -495,14 +495,18 @@ pub fn restate_question(
 
 /// A dashboard in plain words: its title, who authored it when its payload
 /// names an origin, then `n. <tile title>: <the tile's question restated>`
-/// for each tile in order, one per line.
+/// for each tile in order, one per line, then `Control n. ...` for each
+/// interactive control in order (`control_words`). A dashboard without
+/// controls, or with none, reads exactly as it did before controls existed.
 ///
 /// `payload` is the dashboard definition's payload, `{title, tiles: [{title,
-/// question, ...}]}`; members the restatement does not read are ignored.
+/// question, ...}], controls?: [...]}`; members the restatement does not read
+/// are ignored.
 ///
 /// # Errors
 ///
-/// A payload of another shape, or a tile whose question cannot be restated.
+/// A payload of another shape, a tile whose question cannot be restated, or
+/// a control missing a member its words need.
 pub fn restate_dashboard(
     payload: &serde_json::Value,
     metrics: &[MetricDefinition],
@@ -537,7 +541,82 @@ pub fn restate_dashboard(
             restate_question(&question, metrics)?
         ));
     }
+    if let Some(controls) = payload.get("controls") {
+        let controls = controls
+            .as_array()
+            .ok_or_else(|| RestateError::Dashboard("controls is not an array".to_owned()))?;
+        for (number, control) in (1_usize..).zip(controls) {
+            lines.push(control_words(number, control)?);
+        }
+    }
     Ok(lines.join("\n"))
+}
+
+/// One interactive control in words, every text quoted as JSON so no label
+/// can pass for another line or member: `Control 1. "Price change"
+/// ("price"): slider from -10 to 10 in steps of 0.5, unit "%", scale 2,
+/// default 0; sets the what-if parameter "price_delta"`. Its bounds, options,
+/// default and target are all read, so a change to any of them changes the
+/// words, so the signed hash.
+fn control_words(number: usize, control: &serde_json::Value) -> Result<String, RestateError> {
+    let malformed = |key: &str| RestateError::Dashboard(format!("control {number} has no {key}"));
+    let member = |key: &str| control.get(key).ok_or_else(|| malformed(key));
+    let quoted = |key: &str| -> Result<String, RestateError> {
+        let value = member(key)?.as_str().ok_or_else(|| malformed(key))?;
+        Ok(serde_json::Value::from(value).to_string())
+    };
+    let exact = |key: &str| -> Result<String, RestateError> {
+        let number = member(key)?.as_number().ok_or_else(|| malformed(key))?;
+        let exact = Decimal::parse(&number.to_string()).ok();
+        Ok(exact.ok_or_else(|| malformed(key))?.canonical())
+    };
+    let kind = match member("kind")?.as_str().unwrap_or_default() {
+        "slider" => {
+            let (min, max, step) = (exact("min")?, exact("max")?, exact("step")?);
+            let range = format!("slider from {min} to {max} in steps of {step}");
+            let mut words = vec![range];
+            if control.get("unit").is_some() {
+                words.push(format!("unit {}", quoted("unit")?));
+            }
+            if let Some(scale) = control.get("scale") {
+                let scale = scale.as_u64().ok_or_else(|| malformed("scale"))?;
+                words.push(format!("scale {scale}"));
+            }
+            words.push(format!("default {}", exact("defaultValue")?));
+            words.join(", ")
+        }
+        "select" => {
+            let options = member("options")?;
+            let texts = options.as_array();
+            if !texts.is_some_and(|all| all.iter().all(serde_json::Value::is_string)) {
+                return Err(malformed("options"));
+            }
+            let default = quoted("defaultValue")?;
+            format!("select one of {options}, default {default}")
+        }
+        "toggle" => match member("defaultValue")?.as_bool() {
+            Some(true) => "toggle, default on".to_owned(),
+            Some(false) => "toggle, default off".to_owned(),
+            None => return Err(malformed("defaultValue")),
+        },
+        "dateRange" => {
+            let (from, to) = (quoted("defaultFrom")?, quoted("defaultTo")?);
+            format!("date range, default {from} to {to}")
+        }
+        _ => return Err(malformed("kind")),
+    };
+    let target = member("target")?;
+    let param = target.get("param").and_then(serde_json::Value::as_str);
+    let param = serde_json::Value::from(param.ok_or_else(|| malformed("target param"))?);
+    let target = match target.get("mode").and_then(serde_json::Value::as_str) {
+        Some("filter") => format!("filters {param}"),
+        Some("whatIf") => format!("sets the what-if parameter {param}"),
+        _ => return Err(malformed("target mode")),
+    };
+    let (label, id) = (quoted("label")?, quoted("id")?);
+    Ok(format!(
+        "Control {number}. {label} ({id}): {kind}; {target}"
+    ))
 }
 
 /// Who authored a dashboard version, in words; an assistant's proposal quotes

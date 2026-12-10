@@ -524,6 +524,1289 @@
       },
       "restatement": "Refinery weekly\nProposed by the assistant (claude-sonnet-5-5) for the request: \"Weekly gold yield and the inputs behind it\"\n1. Gold Yield, weekly: Yield (recovered ÷ input) of demo Conversion records, by week of occurred at, where metal is \"gold\", from 6 Jul to 26 Oct 2026 (26 Oct not included), live data at most 5 seconds old\n2. Input in total: Input (sum of input) and Recovered (sum of recovered) of demo Conversion records, in total, from 6 Jul to 26 Oct 2026 (26 Oct not included), live data at most 5 seconds old",
       "restatementSha256": "82d764e132194ac5cdbb37dfc3fe2686e02fa60d3ea5723237ae31d1641b5e84"
+    },
+    {
+      "name": "an empty controls list reads exactly as no controls",
+      "payload": {
+        "title": "Refinery weekly",
+        "tiles": [
+          {
+            "id": "t1",
+            "title": "Gold Yield, weekly",
+            "question": {
+              "irVersion": "0.1",
+              "name": "demo.yield_week",
+              "objectSet": "demo.Conversion",
+              "aggregate": [
+                {
+                  "metric": "demo.yield"
+                }
+              ],
+              "groupBy": [
+                {
+                  "path": {
+                    "property": "occurred_at"
+                  },
+                  "grain": "week"
+                }
+              ],
+              "filter": [
+                {
+                  "path": {
+                    "property": "metal"
+                  },
+                  "operator": "eq",
+                  "value": "gold"
+                }
+              ],
+              "window": {
+                "start": "2026-07-06T00:00:00Z",
+                "end": "2026-10-26T00:00:00Z"
+              },
+              "calendar": "iso_utc",
+              "freshness": {
+                "kind": "live",
+                "maxAgeMs": 5000
+              }
+            },
+            "view": {
+              "kind": "chart",
+              "chart": "line"
+            },
+            "layout": {
+              "x": 0,
+              "y": 0,
+              "w": 2,
+              "h": 1
+            }
+          },
+          {
+            "id": "t2",
+            "title": "Input in total",
+            "question": {
+              "irVersion": "0.1",
+              "name": "studio.inputs",
+              "objectSet": "demo.Conversion",
+              "aggregate": [
+                {
+                  "metric": "demo.input"
+                },
+                {
+                  "metric": "demo.recovered"
+                }
+              ],
+              "groupBy": [],
+              "filter": [],
+              "window": {
+                "start": "2026-07-06T00:00:00Z",
+                "end": "2026-10-26T00:00:00Z"
+              },
+              "calendar": "iso_utc",
+              "freshness": {
+                "kind": "live",
+                "maxAgeMs": 5000
+              }
+            },
+            "view": {
+              "kind": "table"
+            },
+            "layout": {
+              "x": 0,
+              "y": 1,
+              "w": 1,
+              "h": 1
+            }
+          }
+        ],
+        "controls": []
+      },
+      "restatement": "Refinery weekly\n1. Gold Yield, weekly: Yield (recovered ÷ input) of demo Conversion records, by week of occurred at, where metal is \"gold\", from 6 Jul to 26 Oct 2026 (26 Oct not included), live data at most 5 seconds old\n2. Input in total: Input (sum of input) and Recovered (sum of recovered) of demo Conversion records, in total, from 6 Jul to 26 Oct 2026 (26 Oct not included), live data at most 5 seconds old",
+      "restatementSha256": "25fee0ad971f77c4caec9df5a2a28fb551d438a816bc9e00f27eaaa3922d6c72"
+    },
+    {
+      "name": "every control kind is restated after the tiles, in order",
+      "payload": {
+        "title": "Refinery weekly",
+        "tiles": [
+          {
+            "id": "t1",
+            "title": "Gold Yield, weekly",
+            "question": {
+              "irVersion": "0.1",
+              "name": "demo.yield_week",
+              "objectSet": "demo.Conversion",
+              "aggregate": [
+                {
+                  "metric": "demo.yield"
+                }
+              ],
+              "groupBy": [
+                {
+                  "path": {
+                    "property": "occurred_at"
+                  },
+                  "grain": "week"
+                }
+              ],
+              "filter": [
+                {
+                  "path": {
+                    "property": "metal"
+                  },
+                  "operator": "eq",
+                  "value": "gold"
+                }
+              ],
+              "window": {
+                "start": "2026-07-06T00:00:00Z",
+                "end": "2026-10-26T00:00:00Z"
+              },
+              "calendar": "iso_utc",
+              "freshness": {
+                "kind": "live",
+                "maxAgeMs": 5000
+              }
+            },
+            "view": {
+              "kind": "chart",
+              "chart": "line"
+            },
+            "layout": {
+              "x": 0,
+              "y": 0,
+              "w": 2,
+              "h": 1
+            }
+          },
+          {
+            "id": "t2",
+            "title": "Input in total",
+            "question": {
+              "irVersion": "0.1",
+              "name": "studio.inputs",
+              "objectSet": "demo.Conversion",
+              "aggregate": [
+                {
+                  "metric": "demo.input"
+                },
+                {
+                  "metric": "demo.recovered"
+                }
+              ],
+              "groupBy": [],
+              "filter": [],
+              "window": {
+                "start": "2026-07-06T00:00:00Z",
+                "end": "2026-10-26T00:00:00Z"
+              },
+              "calendar": "iso_utc",
+              "freshness": {
+                "kind": "live",
+                "maxAgeMs": 5000
+              }
+            },
+            "view": {
+              "kind": "table"
+            },
+            "layout": {
+              "x": 0,
+              "y": 1,
+              "w": 1,
+              "h": 1
+            }
+          }
+        ],
+        "controls": [
+          {
+            "id": "price",
+            "label": "Price change",
+            "kind": "slider",
+            "target": {
+              "mode": "whatIf",
+              "param": "price_delta"
+            },
+            "min": -10,
+            "max": 10,
+            "step": 0.5,
+            "defaultValue": 0,
+            "unit": "%",
+            "scale": 2
+          },
+          {
+            "id": "metal",
+            "label": "Metal",
+            "kind": "select",
+            "target": {
+              "mode": "filter",
+              "param": "metal"
+            },
+            "options": [
+              "gold",
+              "silver"
+            ],
+            "defaultValue": "gold"
+          },
+          {
+            "id": "live",
+            "label": "Live lots only",
+            "kind": "toggle",
+            "target": {
+              "mode": "filter",
+              "param": "live"
+            },
+            "defaultValue": true
+          },
+          {
+            "id": "span",
+            "label": "Span",
+            "kind": "dateRange",
+            "target": {
+              "mode": "filter",
+              "param": "occurred_at"
+            },
+            "defaultFrom": "2026-07-06",
+            "defaultTo": "2026-10-25"
+          }
+        ]
+      },
+      "restatement": "Refinery weekly\n1. Gold Yield, weekly: Yield (recovered ÷ input) of demo Conversion records, by week of occurred at, where metal is \"gold\", from 6 Jul to 26 Oct 2026 (26 Oct not included), live data at most 5 seconds old\n2. Input in total: Input (sum of input) and Recovered (sum of recovered) of demo Conversion records, in total, from 6 Jul to 26 Oct 2026 (26 Oct not included), live data at most 5 seconds old\nControl 1. \"Price change\" (\"price\"): slider from -10 to 10 in steps of 0.5, unit \"%\", scale 2, default 0; sets the what-if parameter \"price_delta\"\nControl 2. \"Metal\" (\"metal\"): select one of [\"gold\",\"silver\"], default \"gold\"; filters \"metal\"\nControl 3. \"Live lots only\" (\"live\"): toggle, default on; filters \"live\"\nControl 4. \"Span\" (\"span\"): date range, default \"2026-07-06\" to \"2026-10-25\"; filters \"occurred_at\"",
+      "restatementSha256": "74dcf4581ce1f460f28710902594dc5108e0dc058059d7d3ce82a8f39cc6c0db"
+    },
+    {
+      "name": "controls on a dashboard without tiles",
+      "payload": {
+        "title": "What-if",
+        "tiles": [],
+        "controls": [
+          {
+            "id": "price",
+            "label": "Price change",
+            "kind": "slider",
+            "target": {
+              "mode": "whatIf",
+              "param": "price_delta"
+            },
+            "min": -10,
+            "max": 10,
+            "step": 0.5,
+            "defaultValue": 0,
+            "unit": "%",
+            "scale": 2
+          },
+          {
+            "id": "metal",
+            "label": "Metal",
+            "kind": "select",
+            "target": {
+              "mode": "filter",
+              "param": "metal"
+            },
+            "options": [
+              "gold",
+              "silver"
+            ],
+            "defaultValue": "gold"
+          },
+          {
+            "id": "live",
+            "label": "Live lots only",
+            "kind": "toggle",
+            "target": {
+              "mode": "filter",
+              "param": "live"
+            },
+            "defaultValue": true
+          },
+          {
+            "id": "span",
+            "label": "Span",
+            "kind": "dateRange",
+            "target": {
+              "mode": "filter",
+              "param": "occurred_at"
+            },
+            "defaultFrom": "2026-07-06",
+            "defaultTo": "2026-10-25"
+          }
+        ]
+      },
+      "restatement": "What-if\nControl 1. \"Price change\" (\"price\"): slider from -10 to 10 in steps of 0.5, unit \"%\", scale 2, default 0; sets the what-if parameter \"price_delta\"\nControl 2. \"Metal\" (\"metal\"): select one of [\"gold\",\"silver\"], default \"gold\"; filters \"metal\"\nControl 3. \"Live lots only\" (\"live\"): toggle, default on; filters \"live\"\nControl 4. \"Span\" (\"span\"): date range, default \"2026-07-06\" to \"2026-10-25\"; filters \"occurred_at\"",
+      "restatementSha256": "8a21912d20f22db1b9238c0cdf1371372ee20a8ca24c68c98384fad571e2d651"
+    },
+    {
+      "name": "a changed slider min changes the words",
+      "payload": {
+        "title": "What-if",
+        "tiles": [],
+        "controls": [
+          {
+            "id": "price",
+            "label": "Price change",
+            "kind": "slider",
+            "target": {
+              "mode": "whatIf",
+              "param": "price_delta"
+            },
+            "min": -5,
+            "max": 10,
+            "step": 0.5,
+            "defaultValue": 0,
+            "unit": "%",
+            "scale": 2
+          },
+          {
+            "id": "metal",
+            "label": "Metal",
+            "kind": "select",
+            "target": {
+              "mode": "filter",
+              "param": "metal"
+            },
+            "options": [
+              "gold",
+              "silver"
+            ],
+            "defaultValue": "gold"
+          },
+          {
+            "id": "live",
+            "label": "Live lots only",
+            "kind": "toggle",
+            "target": {
+              "mode": "filter",
+              "param": "live"
+            },
+            "defaultValue": true
+          },
+          {
+            "id": "span",
+            "label": "Span",
+            "kind": "dateRange",
+            "target": {
+              "mode": "filter",
+              "param": "occurred_at"
+            },
+            "defaultFrom": "2026-07-06",
+            "defaultTo": "2026-10-25"
+          }
+        ]
+      },
+      "restatement": "What-if\nControl 1. \"Price change\" (\"price\"): slider from -5 to 10 in steps of 0.5, unit \"%\", scale 2, default 0; sets the what-if parameter \"price_delta\"\nControl 2. \"Metal\" (\"metal\"): select one of [\"gold\",\"silver\"], default \"gold\"; filters \"metal\"\nControl 3. \"Live lots only\" (\"live\"): toggle, default on; filters \"live\"\nControl 4. \"Span\" (\"span\"): date range, default \"2026-07-06\" to \"2026-10-25\"; filters \"occurred_at\"",
+      "restatementSha256": "e47f6282fe8082fa4c1a668bd306111d975da76a461776d0fa8a8c5c446cd8f6"
+    },
+    {
+      "name": "a changed slider max changes the words",
+      "payload": {
+        "title": "What-if",
+        "tiles": [],
+        "controls": [
+          {
+            "id": "price",
+            "label": "Price change",
+            "kind": "slider",
+            "target": {
+              "mode": "whatIf",
+              "param": "price_delta"
+            },
+            "min": -10,
+            "max": 20,
+            "step": 0.5,
+            "defaultValue": 0,
+            "unit": "%",
+            "scale": 2
+          },
+          {
+            "id": "metal",
+            "label": "Metal",
+            "kind": "select",
+            "target": {
+              "mode": "filter",
+              "param": "metal"
+            },
+            "options": [
+              "gold",
+              "silver"
+            ],
+            "defaultValue": "gold"
+          },
+          {
+            "id": "live",
+            "label": "Live lots only",
+            "kind": "toggle",
+            "target": {
+              "mode": "filter",
+              "param": "live"
+            },
+            "defaultValue": true
+          },
+          {
+            "id": "span",
+            "label": "Span",
+            "kind": "dateRange",
+            "target": {
+              "mode": "filter",
+              "param": "occurred_at"
+            },
+            "defaultFrom": "2026-07-06",
+            "defaultTo": "2026-10-25"
+          }
+        ]
+      },
+      "restatement": "What-if\nControl 1. \"Price change\" (\"price\"): slider from -10 to 20 in steps of 0.5, unit \"%\", scale 2, default 0; sets the what-if parameter \"price_delta\"\nControl 2. \"Metal\" (\"metal\"): select one of [\"gold\",\"silver\"], default \"gold\"; filters \"metal\"\nControl 3. \"Live lots only\" (\"live\"): toggle, default on; filters \"live\"\nControl 4. \"Span\" (\"span\"): date range, default \"2026-07-06\" to \"2026-10-25\"; filters \"occurred_at\"",
+      "restatementSha256": "f31cbd819366908fa2777e8a523dcaad1a8d0e71eb6a3e52b4e312da2508bdd3"
+    },
+    {
+      "name": "a changed slider step changes the words",
+      "payload": {
+        "title": "What-if",
+        "tiles": [],
+        "controls": [
+          {
+            "id": "price",
+            "label": "Price change",
+            "kind": "slider",
+            "target": {
+              "mode": "whatIf",
+              "param": "price_delta"
+            },
+            "min": -10,
+            "max": 10,
+            "step": 0.25,
+            "defaultValue": 0,
+            "unit": "%",
+            "scale": 2
+          },
+          {
+            "id": "metal",
+            "label": "Metal",
+            "kind": "select",
+            "target": {
+              "mode": "filter",
+              "param": "metal"
+            },
+            "options": [
+              "gold",
+              "silver"
+            ],
+            "defaultValue": "gold"
+          },
+          {
+            "id": "live",
+            "label": "Live lots only",
+            "kind": "toggle",
+            "target": {
+              "mode": "filter",
+              "param": "live"
+            },
+            "defaultValue": true
+          },
+          {
+            "id": "span",
+            "label": "Span",
+            "kind": "dateRange",
+            "target": {
+              "mode": "filter",
+              "param": "occurred_at"
+            },
+            "defaultFrom": "2026-07-06",
+            "defaultTo": "2026-10-25"
+          }
+        ]
+      },
+      "restatement": "What-if\nControl 1. \"Price change\" (\"price\"): slider from -10 to 10 in steps of 0.25, unit \"%\", scale 2, default 0; sets the what-if parameter \"price_delta\"\nControl 2. \"Metal\" (\"metal\"): select one of [\"gold\",\"silver\"], default \"gold\"; filters \"metal\"\nControl 3. \"Live lots only\" (\"live\"): toggle, default on; filters \"live\"\nControl 4. \"Span\" (\"span\"): date range, default \"2026-07-06\" to \"2026-10-25\"; filters \"occurred_at\"",
+      "restatementSha256": "5d5786fd2be61de6135b2362c7f89581de059ca7dbea0dcb377865494494e334"
+    },
+    {
+      "name": "a changed slider default changes the words",
+      "payload": {
+        "title": "What-if",
+        "tiles": [],
+        "controls": [
+          {
+            "id": "price",
+            "label": "Price change",
+            "kind": "slider",
+            "target": {
+              "mode": "whatIf",
+              "param": "price_delta"
+            },
+            "min": -10,
+            "max": 10,
+            "step": 0.5,
+            "defaultValue": 1.5,
+            "unit": "%",
+            "scale": 2
+          },
+          {
+            "id": "metal",
+            "label": "Metal",
+            "kind": "select",
+            "target": {
+              "mode": "filter",
+              "param": "metal"
+            },
+            "options": [
+              "gold",
+              "silver"
+            ],
+            "defaultValue": "gold"
+          },
+          {
+            "id": "live",
+            "label": "Live lots only",
+            "kind": "toggle",
+            "target": {
+              "mode": "filter",
+              "param": "live"
+            },
+            "defaultValue": true
+          },
+          {
+            "id": "span",
+            "label": "Span",
+            "kind": "dateRange",
+            "target": {
+              "mode": "filter",
+              "param": "occurred_at"
+            },
+            "defaultFrom": "2026-07-06",
+            "defaultTo": "2026-10-25"
+          }
+        ]
+      },
+      "restatement": "What-if\nControl 1. \"Price change\" (\"price\"): slider from -10 to 10 in steps of 0.5, unit \"%\", scale 2, default 1.5; sets the what-if parameter \"price_delta\"\nControl 2. \"Metal\" (\"metal\"): select one of [\"gold\",\"silver\"], default \"gold\"; filters \"metal\"\nControl 3. \"Live lots only\" (\"live\"): toggle, default on; filters \"live\"\nControl 4. \"Span\" (\"span\"): date range, default \"2026-07-06\" to \"2026-10-25\"; filters \"occurred_at\"",
+      "restatementSha256": "45129363150faca679f1aff61973efca60e18dcc48a3dd9ccc530404b9cde637"
+    },
+    {
+      "name": "a changed slider unit changes the words",
+      "payload": {
+        "title": "What-if",
+        "tiles": [],
+        "controls": [
+          {
+            "id": "price",
+            "label": "Price change",
+            "kind": "slider",
+            "target": {
+              "mode": "whatIf",
+              "param": "price_delta"
+            },
+            "min": -10,
+            "max": 10,
+            "step": 0.5,
+            "defaultValue": 0,
+            "unit": "pp",
+            "scale": 2
+          },
+          {
+            "id": "metal",
+            "label": "Metal",
+            "kind": "select",
+            "target": {
+              "mode": "filter",
+              "param": "metal"
+            },
+            "options": [
+              "gold",
+              "silver"
+            ],
+            "defaultValue": "gold"
+          },
+          {
+            "id": "live",
+            "label": "Live lots only",
+            "kind": "toggle",
+            "target": {
+              "mode": "filter",
+              "param": "live"
+            },
+            "defaultValue": true
+          },
+          {
+            "id": "span",
+            "label": "Span",
+            "kind": "dateRange",
+            "target": {
+              "mode": "filter",
+              "param": "occurred_at"
+            },
+            "defaultFrom": "2026-07-06",
+            "defaultTo": "2026-10-25"
+          }
+        ]
+      },
+      "restatement": "What-if\nControl 1. \"Price change\" (\"price\"): slider from -10 to 10 in steps of 0.5, unit \"pp\", scale 2, default 0; sets the what-if parameter \"price_delta\"\nControl 2. \"Metal\" (\"metal\"): select one of [\"gold\",\"silver\"], default \"gold\"; filters \"metal\"\nControl 3. \"Live lots only\" (\"live\"): toggle, default on; filters \"live\"\nControl 4. \"Span\" (\"span\"): date range, default \"2026-07-06\" to \"2026-10-25\"; filters \"occurred_at\"",
+      "restatementSha256": "9e40d4bf4a7fecc15c66e18122a25d7949193b4aea98e117eff533244e0b9d7b"
+    },
+    {
+      "name": "a changed slider scale changes the words",
+      "payload": {
+        "title": "What-if",
+        "tiles": [],
+        "controls": [
+          {
+            "id": "price",
+            "label": "Price change",
+            "kind": "slider",
+            "target": {
+              "mode": "whatIf",
+              "param": "price_delta"
+            },
+            "min": -10,
+            "max": 10,
+            "step": 0.5,
+            "defaultValue": 0,
+            "unit": "%",
+            "scale": 3
+          },
+          {
+            "id": "metal",
+            "label": "Metal",
+            "kind": "select",
+            "target": {
+              "mode": "filter",
+              "param": "metal"
+            },
+            "options": [
+              "gold",
+              "silver"
+            ],
+            "defaultValue": "gold"
+          },
+          {
+            "id": "live",
+            "label": "Live lots only",
+            "kind": "toggle",
+            "target": {
+              "mode": "filter",
+              "param": "live"
+            },
+            "defaultValue": true
+          },
+          {
+            "id": "span",
+            "label": "Span",
+            "kind": "dateRange",
+            "target": {
+              "mode": "filter",
+              "param": "occurred_at"
+            },
+            "defaultFrom": "2026-07-06",
+            "defaultTo": "2026-10-25"
+          }
+        ]
+      },
+      "restatement": "What-if\nControl 1. \"Price change\" (\"price\"): slider from -10 to 10 in steps of 0.5, unit \"%\", scale 3, default 0; sets the what-if parameter \"price_delta\"\nControl 2. \"Metal\" (\"metal\"): select one of [\"gold\",\"silver\"], default \"gold\"; filters \"metal\"\nControl 3. \"Live lots only\" (\"live\"): toggle, default on; filters \"live\"\nControl 4. \"Span\" (\"span\"): date range, default \"2026-07-06\" to \"2026-10-25\"; filters \"occurred_at\"",
+      "restatementSha256": "4a86b094c9337b532ec93d8771a845697cdcf784c2ab9e06fdd5e89cb9d24e8c"
+    },
+    {
+      "name": "a changed select options changes the words",
+      "payload": {
+        "title": "What-if",
+        "tiles": [],
+        "controls": [
+          {
+            "id": "price",
+            "label": "Price change",
+            "kind": "slider",
+            "target": {
+              "mode": "whatIf",
+              "param": "price_delta"
+            },
+            "min": -10,
+            "max": 10,
+            "step": 0.5,
+            "defaultValue": 0,
+            "unit": "%",
+            "scale": 2
+          },
+          {
+            "id": "metal",
+            "label": "Metal",
+            "kind": "select",
+            "target": {
+              "mode": "filter",
+              "param": "metal"
+            },
+            "options": [
+              "gold",
+              "silver",
+              "copper"
+            ],
+            "defaultValue": "gold"
+          },
+          {
+            "id": "live",
+            "label": "Live lots only",
+            "kind": "toggle",
+            "target": {
+              "mode": "filter",
+              "param": "live"
+            },
+            "defaultValue": true
+          },
+          {
+            "id": "span",
+            "label": "Span",
+            "kind": "dateRange",
+            "target": {
+              "mode": "filter",
+              "param": "occurred_at"
+            },
+            "defaultFrom": "2026-07-06",
+            "defaultTo": "2026-10-25"
+          }
+        ]
+      },
+      "restatement": "What-if\nControl 1. \"Price change\" (\"price\"): slider from -10 to 10 in steps of 0.5, unit \"%\", scale 2, default 0; sets the what-if parameter \"price_delta\"\nControl 2. \"Metal\" (\"metal\"): select one of [\"gold\",\"silver\",\"copper\"], default \"gold\"; filters \"metal\"\nControl 3. \"Live lots only\" (\"live\"): toggle, default on; filters \"live\"\nControl 4. \"Span\" (\"span\"): date range, default \"2026-07-06\" to \"2026-10-25\"; filters \"occurred_at\"",
+      "restatementSha256": "a14eb8b4666ce97a9914db75bea31268d3bd17c56f11481efefeb5c178c2c14b"
+    },
+    {
+      "name": "a changed select default changes the words",
+      "payload": {
+        "title": "What-if",
+        "tiles": [],
+        "controls": [
+          {
+            "id": "price",
+            "label": "Price change",
+            "kind": "slider",
+            "target": {
+              "mode": "whatIf",
+              "param": "price_delta"
+            },
+            "min": -10,
+            "max": 10,
+            "step": 0.5,
+            "defaultValue": 0,
+            "unit": "%",
+            "scale": 2
+          },
+          {
+            "id": "metal",
+            "label": "Metal",
+            "kind": "select",
+            "target": {
+              "mode": "filter",
+              "param": "metal"
+            },
+            "options": [
+              "gold",
+              "silver"
+            ],
+            "defaultValue": "silver"
+          },
+          {
+            "id": "live",
+            "label": "Live lots only",
+            "kind": "toggle",
+            "target": {
+              "mode": "filter",
+              "param": "live"
+            },
+            "defaultValue": true
+          },
+          {
+            "id": "span",
+            "label": "Span",
+            "kind": "dateRange",
+            "target": {
+              "mode": "filter",
+              "param": "occurred_at"
+            },
+            "defaultFrom": "2026-07-06",
+            "defaultTo": "2026-10-25"
+          }
+        ]
+      },
+      "restatement": "What-if\nControl 1. \"Price change\" (\"price\"): slider from -10 to 10 in steps of 0.5, unit \"%\", scale 2, default 0; sets the what-if parameter \"price_delta\"\nControl 2. \"Metal\" (\"metal\"): select one of [\"gold\",\"silver\"], default \"silver\"; filters \"metal\"\nControl 3. \"Live lots only\" (\"live\"): toggle, default on; filters \"live\"\nControl 4. \"Span\" (\"span\"): date range, default \"2026-07-06\" to \"2026-10-25\"; filters \"occurred_at\"",
+      "restatementSha256": "0934d43316d563cbaa65ca931a1feb325ec4ef42566e8141b56fbe5d21493d97"
+    },
+    {
+      "name": "a changed toggle default changes the words",
+      "payload": {
+        "title": "What-if",
+        "tiles": [],
+        "controls": [
+          {
+            "id": "price",
+            "label": "Price change",
+            "kind": "slider",
+            "target": {
+              "mode": "whatIf",
+              "param": "price_delta"
+            },
+            "min": -10,
+            "max": 10,
+            "step": 0.5,
+            "defaultValue": 0,
+            "unit": "%",
+            "scale": 2
+          },
+          {
+            "id": "metal",
+            "label": "Metal",
+            "kind": "select",
+            "target": {
+              "mode": "filter",
+              "param": "metal"
+            },
+            "options": [
+              "gold",
+              "silver"
+            ],
+            "defaultValue": "gold"
+          },
+          {
+            "id": "live",
+            "label": "Live lots only",
+            "kind": "toggle",
+            "target": {
+              "mode": "filter",
+              "param": "live"
+            },
+            "defaultValue": false
+          },
+          {
+            "id": "span",
+            "label": "Span",
+            "kind": "dateRange",
+            "target": {
+              "mode": "filter",
+              "param": "occurred_at"
+            },
+            "defaultFrom": "2026-07-06",
+            "defaultTo": "2026-10-25"
+          }
+        ]
+      },
+      "restatement": "What-if\nControl 1. \"Price change\" (\"price\"): slider from -10 to 10 in steps of 0.5, unit \"%\", scale 2, default 0; sets the what-if parameter \"price_delta\"\nControl 2. \"Metal\" (\"metal\"): select one of [\"gold\",\"silver\"], default \"gold\"; filters \"metal\"\nControl 3. \"Live lots only\" (\"live\"): toggle, default off; filters \"live\"\nControl 4. \"Span\" (\"span\"): date range, default \"2026-07-06\" to \"2026-10-25\"; filters \"occurred_at\"",
+      "restatementSha256": "f855ad4c510333991ef0aa31c293d3cdd590a23f2086c662917663828a94b448"
+    },
+    {
+      "name": "a changed date range from changes the words",
+      "payload": {
+        "title": "What-if",
+        "tiles": [],
+        "controls": [
+          {
+            "id": "price",
+            "label": "Price change",
+            "kind": "slider",
+            "target": {
+              "mode": "whatIf",
+              "param": "price_delta"
+            },
+            "min": -10,
+            "max": 10,
+            "step": 0.5,
+            "defaultValue": 0,
+            "unit": "%",
+            "scale": 2
+          },
+          {
+            "id": "metal",
+            "label": "Metal",
+            "kind": "select",
+            "target": {
+              "mode": "filter",
+              "param": "metal"
+            },
+            "options": [
+              "gold",
+              "silver"
+            ],
+            "defaultValue": "gold"
+          },
+          {
+            "id": "live",
+            "label": "Live lots only",
+            "kind": "toggle",
+            "target": {
+              "mode": "filter",
+              "param": "live"
+            },
+            "defaultValue": true
+          },
+          {
+            "id": "span",
+            "label": "Span",
+            "kind": "dateRange",
+            "target": {
+              "mode": "filter",
+              "param": "occurred_at"
+            },
+            "defaultFrom": "2026-07-07",
+            "defaultTo": "2026-10-25"
+          }
+        ]
+      },
+      "restatement": "What-if\nControl 1. \"Price change\" (\"price\"): slider from -10 to 10 in steps of 0.5, unit \"%\", scale 2, default 0; sets the what-if parameter \"price_delta\"\nControl 2. \"Metal\" (\"metal\"): select one of [\"gold\",\"silver\"], default \"gold\"; filters \"metal\"\nControl 3. \"Live lots only\" (\"live\"): toggle, default on; filters \"live\"\nControl 4. \"Span\" (\"span\"): date range, default \"2026-07-07\" to \"2026-10-25\"; filters \"occurred_at\"",
+      "restatementSha256": "fbb7d18a8522690d0894704885adef36d01d0536fc0015f885b1006b92d2e329"
+    },
+    {
+      "name": "a changed date range to changes the words",
+      "payload": {
+        "title": "What-if",
+        "tiles": [],
+        "controls": [
+          {
+            "id": "price",
+            "label": "Price change",
+            "kind": "slider",
+            "target": {
+              "mode": "whatIf",
+              "param": "price_delta"
+            },
+            "min": -10,
+            "max": 10,
+            "step": 0.5,
+            "defaultValue": 0,
+            "unit": "%",
+            "scale": 2
+          },
+          {
+            "id": "metal",
+            "label": "Metal",
+            "kind": "select",
+            "target": {
+              "mode": "filter",
+              "param": "metal"
+            },
+            "options": [
+              "gold",
+              "silver"
+            ],
+            "defaultValue": "gold"
+          },
+          {
+            "id": "live",
+            "label": "Live lots only",
+            "kind": "toggle",
+            "target": {
+              "mode": "filter",
+              "param": "live"
+            },
+            "defaultValue": true
+          },
+          {
+            "id": "span",
+            "label": "Span",
+            "kind": "dateRange",
+            "target": {
+              "mode": "filter",
+              "param": "occurred_at"
+            },
+            "defaultFrom": "2026-07-06",
+            "defaultTo": "2026-10-24"
+          }
+        ]
+      },
+      "restatement": "What-if\nControl 1. \"Price change\" (\"price\"): slider from -10 to 10 in steps of 0.5, unit \"%\", scale 2, default 0; sets the what-if parameter \"price_delta\"\nControl 2. \"Metal\" (\"metal\"): select one of [\"gold\",\"silver\"], default \"gold\"; filters \"metal\"\nControl 3. \"Live lots only\" (\"live\"): toggle, default on; filters \"live\"\nControl 4. \"Span\" (\"span\"): date range, default \"2026-07-06\" to \"2026-10-24\"; filters \"occurred_at\"",
+      "restatementSha256": "40239f9be39c9f9712c48c6c8aa77aef9b066f712a723e1238422a3f28308063"
+    },
+    {
+      "name": "a changed target mode changes the words",
+      "payload": {
+        "title": "What-if",
+        "tiles": [],
+        "controls": [
+          {
+            "id": "price",
+            "label": "Price change",
+            "kind": "slider",
+            "target": {
+              "mode": "filter",
+              "param": "price_delta"
+            },
+            "min": -10,
+            "max": 10,
+            "step": 0.5,
+            "defaultValue": 0,
+            "unit": "%",
+            "scale": 2
+          },
+          {
+            "id": "metal",
+            "label": "Metal",
+            "kind": "select",
+            "target": {
+              "mode": "filter",
+              "param": "metal"
+            },
+            "options": [
+              "gold",
+              "silver"
+            ],
+            "defaultValue": "gold"
+          },
+          {
+            "id": "live",
+            "label": "Live lots only",
+            "kind": "toggle",
+            "target": {
+              "mode": "filter",
+              "param": "live"
+            },
+            "defaultValue": true
+          },
+          {
+            "id": "span",
+            "label": "Span",
+            "kind": "dateRange",
+            "target": {
+              "mode": "filter",
+              "param": "occurred_at"
+            },
+            "defaultFrom": "2026-07-06",
+            "defaultTo": "2026-10-25"
+          }
+        ]
+      },
+      "restatement": "What-if\nControl 1. \"Price change\" (\"price\"): slider from -10 to 10 in steps of 0.5, unit \"%\", scale 2, default 0; filters \"price_delta\"\nControl 2. \"Metal\" (\"metal\"): select one of [\"gold\",\"silver\"], default \"gold\"; filters \"metal\"\nControl 3. \"Live lots only\" (\"live\"): toggle, default on; filters \"live\"\nControl 4. \"Span\" (\"span\"): date range, default \"2026-07-06\" to \"2026-10-25\"; filters \"occurred_at\"",
+      "restatementSha256": "d852a2052e3806cb527a6419405e27a49f3200ede25d265a0d338f7fa09b76a7"
+    },
+    {
+      "name": "a changed target param changes the words",
+      "payload": {
+        "title": "What-if",
+        "tiles": [],
+        "controls": [
+          {
+            "id": "price",
+            "label": "Price change",
+            "kind": "slider",
+            "target": {
+              "mode": "whatIf",
+              "param": "price_delta"
+            },
+            "min": -10,
+            "max": 10,
+            "step": 0.5,
+            "defaultValue": 0,
+            "unit": "%",
+            "scale": 2
+          },
+          {
+            "id": "metal",
+            "label": "Metal",
+            "kind": "select",
+            "target": {
+              "mode": "filter",
+              "param": "lot_metal"
+            },
+            "options": [
+              "gold",
+              "silver"
+            ],
+            "defaultValue": "gold"
+          },
+          {
+            "id": "live",
+            "label": "Live lots only",
+            "kind": "toggle",
+            "target": {
+              "mode": "filter",
+              "param": "live"
+            },
+            "defaultValue": true
+          },
+          {
+            "id": "span",
+            "label": "Span",
+            "kind": "dateRange",
+            "target": {
+              "mode": "filter",
+              "param": "occurred_at"
+            },
+            "defaultFrom": "2026-07-06",
+            "defaultTo": "2026-10-25"
+          }
+        ]
+      },
+      "restatement": "What-if\nControl 1. \"Price change\" (\"price\"): slider from -10 to 10 in steps of 0.5, unit \"%\", scale 2, default 0; sets the what-if parameter \"price_delta\"\nControl 2. \"Metal\" (\"metal\"): select one of [\"gold\",\"silver\"], default \"gold\"; filters \"lot_metal\"\nControl 3. \"Live lots only\" (\"live\"): toggle, default on; filters \"live\"\nControl 4. \"Span\" (\"span\"): date range, default \"2026-07-06\" to \"2026-10-25\"; filters \"occurred_at\"",
+      "restatementSha256": "0f1e918f00abd0019aa27c98e7f61153ad8d983b698459977e7d1b762ae221e3"
+    },
+    {
+      "name": "a changed label changes the words",
+      "payload": {
+        "title": "What-if",
+        "tiles": [],
+        "controls": [
+          {
+            "id": "price",
+            "label": "Price change",
+            "kind": "slider",
+            "target": {
+              "mode": "whatIf",
+              "param": "price_delta"
+            },
+            "min": -10,
+            "max": 10,
+            "step": 0.5,
+            "defaultValue": 0,
+            "unit": "%",
+            "scale": 2
+          },
+          {
+            "id": "metal",
+            "label": "Metal",
+            "kind": "select",
+            "target": {
+              "mode": "filter",
+              "param": "metal"
+            },
+            "options": [
+              "gold",
+              "silver"
+            ],
+            "defaultValue": "gold"
+          },
+          {
+            "id": "live",
+            "label": "Live only",
+            "kind": "toggle",
+            "target": {
+              "mode": "filter",
+              "param": "live"
+            },
+            "defaultValue": true
+          },
+          {
+            "id": "span",
+            "label": "Span",
+            "kind": "dateRange",
+            "target": {
+              "mode": "filter",
+              "param": "occurred_at"
+            },
+            "defaultFrom": "2026-07-06",
+            "defaultTo": "2026-10-25"
+          }
+        ]
+      },
+      "restatement": "What-if\nControl 1. \"Price change\" (\"price\"): slider from -10 to 10 in steps of 0.5, unit \"%\", scale 2, default 0; sets the what-if parameter \"price_delta\"\nControl 2. \"Metal\" (\"metal\"): select one of [\"gold\",\"silver\"], default \"gold\"; filters \"metal\"\nControl 3. \"Live only\" (\"live\"): toggle, default on; filters \"live\"\nControl 4. \"Span\" (\"span\"): date range, default \"2026-07-06\" to \"2026-10-25\"; filters \"occurred_at\"",
+      "restatementSha256": "ef7b43fe8d7f3d691c2e7904aad05258b8aded15eead6bb39a99eb9d844d7792"
+    },
+    {
+      "name": "a changed id changes the words",
+      "payload": {
+        "title": "What-if",
+        "tiles": [],
+        "controls": [
+          {
+            "id": "price",
+            "label": "Price change",
+            "kind": "slider",
+            "target": {
+              "mode": "whatIf",
+              "param": "price_delta"
+            },
+            "min": -10,
+            "max": 10,
+            "step": 0.5,
+            "defaultValue": 0,
+            "unit": "%",
+            "scale": 2
+          },
+          {
+            "id": "metal",
+            "label": "Metal",
+            "kind": "select",
+            "target": {
+              "mode": "filter",
+              "param": "metal"
+            },
+            "options": [
+              "gold",
+              "silver"
+            ],
+            "defaultValue": "gold"
+          },
+          {
+            "id": "live",
+            "label": "Live lots only",
+            "kind": "toggle",
+            "target": {
+              "mode": "filter",
+              "param": "live"
+            },
+            "defaultValue": true
+          },
+          {
+            "id": "window",
+            "label": "Span",
+            "kind": "dateRange",
+            "target": {
+              "mode": "filter",
+              "param": "occurred_at"
+            },
+            "defaultFrom": "2026-07-06",
+            "defaultTo": "2026-10-25"
+          }
+        ]
+      },
+      "restatement": "What-if\nControl 1. \"Price change\" (\"price\"): slider from -10 to 10 in steps of 0.5, unit \"%\", scale 2, default 0; sets the what-if parameter \"price_delta\"\nControl 2. \"Metal\" (\"metal\"): select one of [\"gold\",\"silver\"], default \"gold\"; filters \"metal\"\nControl 3. \"Live lots only\" (\"live\"): toggle, default on; filters \"live\"\nControl 4. \"Span\" (\"window\"): date range, default \"2026-07-06\" to \"2026-10-25\"; filters \"occurred_at\"",
+      "restatementSha256": "1de717ccf5539190f3356cc23dfc9c704d4a8459ea4c14b3d66b78de2e067dc1"
+    },
+    {
+      "name": "a slider without unit or scale omits them",
+      "payload": {
+        "title": "What-if",
+        "tiles": [],
+        "controls": [
+          {
+            "id": "price",
+            "label": "Price change",
+            "kind": "slider",
+            "target": {
+              "mode": "whatIf",
+              "param": "price_delta"
+            },
+            "min": -10,
+            "max": 10,
+            "step": 0.5,
+            "defaultValue": 0
+          },
+          {
+            "id": "metal",
+            "label": "Metal",
+            "kind": "select",
+            "target": {
+              "mode": "filter",
+              "param": "metal"
+            },
+            "options": [
+              "gold",
+              "silver"
+            ],
+            "defaultValue": "gold"
+          },
+          {
+            "id": "live",
+            "label": "Live lots only",
+            "kind": "toggle",
+            "target": {
+              "mode": "filter",
+              "param": "live"
+            },
+            "defaultValue": true
+          },
+          {
+            "id": "span",
+            "label": "Span",
+            "kind": "dateRange",
+            "target": {
+              "mode": "filter",
+              "param": "occurred_at"
+            },
+            "defaultFrom": "2026-07-06",
+            "defaultTo": "2026-10-25"
+          }
+        ]
+      },
+      "restatement": "What-if\nControl 1. \"Price change\" (\"price\"): slider from -10 to 10 in steps of 0.5, default 0; sets the what-if parameter \"price_delta\"\nControl 2. \"Metal\" (\"metal\"): select one of [\"gold\",\"silver\"], default \"gold\"; filters \"metal\"\nControl 3. \"Live lots only\" (\"live\"): toggle, default on; filters \"live\"\nControl 4. \"Span\" (\"span\"): date range, default \"2026-07-06\" to \"2026-10-25\"; filters \"occurred_at\"",
+      "restatementSha256": "891281c8a3d35fed4e587507f8bb2fc7b786f47ea53f434c5077c68f19874a70"
     }
   ]
 }

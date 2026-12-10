@@ -91,6 +91,9 @@ fn malformed_dashboards_and_unsupported_metrics_refuse() {
     for dashboard in [
         json!({"tiles": []}),
         json!({"title": "x", "tiles": [{"title": "t"}]}),
+        json!({"title": "x", "tiles": [], "controls": {}}),
+        json!({"title": "x", "tiles": [], "controls": [{"kind": "knob"}]}),
+        json!({"title": "x", "tiles": [], "controls": [{"kind": "toggle", "defaultValue": 1}]}),
     ] {
         assert!(
             matches!(

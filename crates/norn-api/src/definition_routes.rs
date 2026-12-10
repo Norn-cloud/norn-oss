@@ -37,6 +37,7 @@ use crate::question_routes::{AdHocQuestions, check_ad_hoc, disclosed_receipt};
 use crate::refusal::{Refusal, RefusalDiagnostic, RefusalRestatement};
 use crate::scope::ScopeQuery;
 
+mod controls;
 /// The largest canonical payload a definition may carry, in bytes.
 pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 /// The most tiles a dashboard may hold.
@@ -915,8 +916,7 @@ fn pointer_token(key: &str) -> String {
 }
 
 fn title(value: Option<&Value>, at: &str, findings: &mut Vec<RefusalDiagnostic>) {
-    let text = value.and_then(Value::as_str);
-    let trimmed = text.map(str::trim);
+    let trimmed = value.and_then(Value::as_str).map(str::trim);
     let ok = trimmed.is_some_and(|title| {
         let chars = title.chars().count();
         (1..=MAX_TITLE_CHARS).contains(&chars) && !title.chars().any(char::is_control)
@@ -940,13 +940,12 @@ fn dashboard<E: SqlEngine>(
     value: &Value,
     findings: &mut Vec<RefusalDiagnostic>,
 ) -> Result<(), Refusal> {
-    let Some(object) = members(value, "", &["title", "tiles", "origin"], findings) else {
+    let Some(object) = members(value, "", controls::MEMBERS, findings) else {
         return Ok(());
     };
     title(object.get("title"), "/title", findings);
-    if let Some(origin_value) = object.get("origin") {
-        origin(origin_value, findings);
-    }
+    origin(object.get("origin"), findings);
+    controls::check(object.get("controls"), findings);
     let Some(tiles) = object.get("tiles").and_then(Value::as_array) else {
         findings.push(RefusalDiagnostic::error(
             codes::INVALID_PAYLOAD,
@@ -1056,7 +1055,8 @@ pub const MAX_REQUEST_CHARS: usize = 2000;
 /// A dashboard's lineage: who authored this version (`studio`, `code` or
 /// `assistant`), and for an assistant's proposal its id, the model and the
 /// person's request, which the restatement quotes and the sign-off covers.
-fn origin(value: &Value, findings: &mut Vec<RefusalDiagnostic>) {
+fn origin(value: Option<&Value>, findings: &mut Vec<RefusalDiagnostic>) {
+    let Some(value) = value else { return };
     let Some(object) = members(
         value,
         "/origin",
