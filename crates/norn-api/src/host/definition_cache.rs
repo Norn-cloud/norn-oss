@@ -319,7 +319,7 @@ mod tests {
         let list_once = || -> Result<usize, DisclosureError> {
             let cell = host.cell().map_err(|_err| DisclosureError::Unavailable)?;
             let auth = cell.store().issue_caller_authority(AuthorityGrants { principal: "reader".into(), clearance: ClassificationLabel::default(), roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([scope.key()]))]), declassifications: BTreeSet::new() });
-            cell.store().governed(&auth).list("cache.Item", None, 10).map(Vec::len)
+            Ok(cell.store().governed(&auth).list("cache.Item", None, 10)?.len())
         };
         assert_eq!(list_once()?, 0);
         for (step, expect_hit, expect_err) in [("repeat", true, false), ("install_v2", false, false), ("external_tamper", false, true)] {
