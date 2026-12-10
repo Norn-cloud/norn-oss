@@ -10,7 +10,7 @@ const tz = Norn.domain({
 
 const Item = Norn.object(tz, {
   name: "Item",
-  implements: ["core.Item"],
+  implements: ["inventory.Location"],
   namingSeries: { prefix: "I-", pad: 4, reset: "yearly", property: "code" },
   properties: {
     code: T.text(32),
