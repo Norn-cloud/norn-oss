@@ -663,22 +663,14 @@ impl<'a> Module<'a> {
             }));
         }
         rules.extend(ext::abac_rules(access, &dimensions));
-        let mut granted_readers = ext::granted_readers(access, &self.objects, &declared);
         let namespace = namespace_of(policy_id);
+        let mut read_roles = ext::read_roles_by_object(namespace, access, &self.objects, &declared);
         for object in &self.objects {
             let name = object.name.0.as_str();
             if namespace_of(name) != namespace {
                 continue;
             }
-            let mut readers = granted_readers.remove(name).unwrap_or_default();
-            readers.extend(access.roles.iter().map(String::as_str));
-            readers.extend(
-                access
-                    .reveal
-                    .iter()
-                    .filter(|(_, markings)| !markings.is_empty())
-                    .map(|(role, _)| role.as_str()),
-            );
+            let readers = read_roles.remove(name).unwrap_or_default();
             if readers.is_empty() {
                 continue;
             }

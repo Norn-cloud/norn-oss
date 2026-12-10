@@ -85,7 +85,8 @@ struct ViewScan {
 /// Parsed `Norn.view` declarations, object type names, and marking catalog
 /// extracted once per active definitions revision.
 pub(crate) struct ViewIndex {
-    views: BTreeMap<String, (ViewIrV2, Value)>,
+    views: BTreeMap<String, ViewIrV2>,
+    objects: BTreeMap<String, Value>,
     declared_object_types: Vec<String>,
     markings: Vec<norn_ir::MarkingIr>,
 }
@@ -148,22 +149,24 @@ impl ViewIndex {
                 first_views.insert(view_id.to_owned(), view);
             }
         }
-        let views = first_views
+        let views: BTreeMap<String, ViewIrV2> = first_views
             .into_iter()
-            .filter_map(|(view_id, view)| {
-                let object = objects.get(view.from.0.as_str())?.clone();
-                Some((view_id, (view, object)))
-            })
+            .filter(|(_, view)| objects.contains_key(view.from.0.as_str()))
             .collect();
+        let referenced: BTreeSet<&str> = views.values().map(|view| view.from.0.as_str()).collect();
+        objects.retain(|name, _| referenced.contains(name.as_str()));
         Ok(Self {
             views,
+            objects,
             declared_object_types,
             markings,
         })
     }
 
-    fn view(&self, view_id: &str) -> Option<&(ViewIrV2, Value)> {
-        self.views.get(view_id)
+    fn view(&self, view_id: &str) -> Option<(&ViewIrV2, &Value)> {
+        let view = self.views.get(view_id)?;
+        let object = self.objects.get(view.from.0.as_str())?;
+        Some((view, object))
     }
 
     fn declared_object_types(&self) -> &[String] {

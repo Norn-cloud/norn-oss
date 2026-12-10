@@ -276,5 +276,27 @@
     "/envelopes/5/payload/rules/3/allOf/0/role/anyOf": ["owner"],
     "/envelopes/5/payload/rules/4/ruleId": "read_Order",
     "/envelopes/5/payload/rules/4/allOf/0/role/anyOf": ["operator", "owner"]
+  } },
+  { "file": "dx/rows_grants_only.ts", "probes": {
+    "/outcome": "ok",
+    "/diagnostics/0": null,
+    "/envelopes/5/payload/rules/1/ruleId": "read_OrderLine",
+    "/envelopes/5/payload/rules/1/allOf/0/role/anyOf": ["operator"],
+    "/envelopes/5/payload/rules/2/ruleId": "read_Order",
+    "/envelopes/5/payload/rules/2/allOf/0/role/anyOf": ["operator"],
+    "/envelopes/5/payload/rules/3": null
+  } },
+  { "file": "dx/rows_grants_boundary.ts", "probes": {
+    "/outcome": "ok",
+    "/diagnostics/0": null,
+    "/envelopes/6/payload/rules/2/ruleId": "read_BaseLine",
+    "/envelopes/6/payload/rules/2/allOf/0/role/anyOf": ["auditor", "operator"],
+    "/envelopes/6/payload/rules/3/ruleId": "read_OrderLine",
+    "/envelopes/6/payload/rules/3/allOf/0/role/anyOf": ["operator"],
+    "/envelopes/6/payload/rules/4/ruleId": "read_OtherLine",
+    "/envelopes/6/payload/rules/4/allOf/0/role/anyOf": ["auditor"],
+    "/envelopes/6/payload/rules/5/ruleId": "read_Order",
+    "/envelopes/6/payload/rules/5/allOf/0/role/anyOf": ["operator"],
+    "/envelopes/6/payload/rules/6": null
   } }
 ]
