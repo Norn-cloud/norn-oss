@@ -4,18 +4,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::FactChange;
-use norn_kernel::{FactKey, cell_host::JsonObject};
+use norn_kernel::{FactKey, LinkKey, cell_host::JsonObject};
 use serde::{Deserialize, Serialize};
 
 use crate::cell_identity::CellId;
 use crate::codec::hash_json;
 use crate::engine::{NativeEngine, SqlEngine};
-use crate::export::{ExportManifest, ExportRecord};
-use crate::{CellError, CellStore, EffectRow, LinkChange, Model, PendingCommand, PendingTimer};
+use crate::export::ExportManifest;
+use crate::{CellError, CellStore, Model};
 
 mod image;
+mod replay;
+
 use image::Image;
+use replay::replay;
 
 /// Which child owns a fact.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,7 +76,7 @@ pub struct MitosisReceipt {
     /// Right child's conserved-state checksum.
     pub right_checksum: String,
     /// Cross-boundary links. Successful splits have none.
-    pub cross_boundary_links: Vec<FactKey>,
+    pub cross_boundary_links: Vec<LinkKey>,
     /// Domain-separated digest of the receipt with this field empty.
     pub digest: String,
 }
@@ -84,6 +86,7 @@ pub type SplitResult = (CellStore<NativeEngine>, CellStore<NativeEngine>, Mitosi
 
 type Owners = BTreeMap<FactKey, PartitionSide>;
 type Rows = BTreeMap<String, BTreeSet<String>>;
+type Assigned<'a, T> = BTreeMap<&'a str, (PartitionSide, &'a T)>;
 
 const fn refuse(code: &'static str) -> CellError {
     CellError::ComputeRefused(code)
@@ -104,103 +107,6 @@ fn assign_effects<'a>(
         return Err(refuse("mitosis.unknown_effect"));
     }
     Ok(assigned)
-}
-
-fn owner(store: &CellStore<NativeEngine>, owners: &Owners, ty: &str, key: &str)
-    -> Result<PartitionSide, CellError>
-{
-    let root = store.read().root_type(ty)?;
-    owners.get(&FactKey::new(root, key)).copied()
-        .ok_or_else(|| refuse("mitosis.fact_owner_missing"))
-}
-
-fn link_owner(store: &CellStore<NativeEngine>, owners: &Owners, change: &LinkChange)
-    -> Result<PartitionSide, CellError>
-{
-    let (ty, link, source, target, target_type) = match change {
-        LinkChange::Add { object_type, link, source, target, target_type, .. }
-        | LinkChange::Remove { object_type, link, source, target, target_type } =>
-            (object_type, link, source, target, target_type),
-    };
-    let schema = store.model().schema();
-    let declaration = store.model().chain(ty)?.iter()
-        .find_map(|ty| schema.link_table(ty, link))
-        .ok_or_else(|| refuse("mitosis.link_type_missing"))?;
-    let target_type = target_type.as_deref().unwrap_or(declaration.target.as_str());
-    let from = owner(store, owners, ty, source)?;
-    if from != owner(store, owners, target_type, target)? {
-        return Err(refuse("mitosis.cross_boundary_link"));
-    }
-    Ok(from)
-}
-
-fn retain<T>(items: &mut Vec<T>, mut keep: impl FnMut(&T) -> Result<bool, CellError>)
-    -> Result<(), CellError>
-{
-    let mut selected = Vec::new();
-    for item in std::mem::take(items) {
-        if keep(&item)? {
-            selected.push(item);
-        }
-    }
-    *items = selected;
-    Ok(())
-}
-
-fn replay(
-    child: &mut CellStore<NativeEngine>, mut record: ExportRecord, side: PartitionSide,
-    owners: &Owners, commands: &BTreeMap<&str, (PartitionSide, &PendingCommand)>,
-    timers: &BTreeMap<&str, (PartitionSide, &PendingTimer)>,
-) -> Result<(), CellError> {
-    if record.definition_install.is_some() {
-        child.install_retained_definitions(&record)?;
-        return Ok(());
-    }
-    let seq = record.receipt.body.commit_seq;
-    let batch = &mut record.batch;
-    retain(&mut batch.writes, |write| {
-        let (ty, key) = write.target();
-        Ok(owner(child, owners, ty, key)? == side)
-    })?;
-    retain(&mut batch.facts, |fact| {
-        let (ty, key) = match fact {
-            FactChange::Create { object_type, key, .. }
-            | FactChange::Set { object_type, key, .. }
-            | FactChange::Delete { object_type, key }
-            | FactChange::Transition { object_type, key, .. } => (object_type, key),
-        };
-        Ok(owner(child, owners, ty.as_str(), key)? == side)
-    })?;
-    retain(&mut batch.links, |link| Ok(link_owner(child, owners, link)? == side))?;
-    if batch.writes.is_empty() && batch.facts.is_empty() && batch.links.is_empty() {
-        *batch = crate::CommitBatch {
-            scope: std::mem::take(&mut batch.scope),
-            world: std::mem::take(&mut batch.world),
-            logical_time: batch.logical_time,
-            effects: std::mem::take(&mut batch.effects),
-            ..crate::CommitBatch::default()
-        };
-    }
-    batch.effects.retain_mut(|effect| match effect {
-        EffectRow::Enqueue { command } => commands.get(command.command_id.as_str())
-            .is_some_and(|(owner, row)| {
-                command.enqueue_position = None;
-                if *owner == side && row.commit_seq == seq && row.command == *command {
-                    command.enqueue_position = Some(row.position);
-                    true
-                } else {
-                    false
-                }
-            }),
-        EffectRow::Schedule { timer } => timers.get(timer.timer_id.as_str())
-            .is_some_and(|(owner, row)| *owner == side && row.commit_seq == seq && row.timer == *timer),
-        EffectRow::CancelTimer { .. } | EffectRow::ClaimPerform { .. }
-        | EffectRow::ReconcileOutbox { .. } | EffectRow::RecordCompensation { .. }
-        | EffectRow::RecordLateOutcome { .. } => false,
-    });
-    batch.events.clear();
-    child.commit_retained_batch(&record)?;
-    Ok(())
 }
 
 fn valid_children(parent: &Image, left: &SplitChild, right: &SplitChild) -> Result<(), CellError> {
@@ -281,9 +187,10 @@ fn disjoint_union<T>(mut left: BTreeMap<String, T>, right: BTreeMap<String, T>)
 /// Materialize a deterministic partition. The host must quiesce the parent
 /// before calling and retire its serving route before activating either child.
 ///
+/// Children use the parent's definition scope and distinct logical identities.
 /// Pending commands must be unclaimed, and effects must have explicit fact
-/// owners. A split refuses cross-partition links and unsupported replay inputs
-/// instead of publishing a partially reconstructed child.
+/// owners. This replay refuses cross-partition links and lineage, and state
+/// whose ownership or replay inputs cannot be established from the journal.
 ///
 /// # Errors
 /// Invalid ownership or bindings, a changed parent, unproven history, or any
@@ -341,8 +248,8 @@ pub fn mitosis(
             .ok_or_else(|| refuse("mitosis.initial_model_missing"))?;
         let model = Model::from_retained_snapshot(initial)?;
         let open = |child: &SplitChild| {
-            let mut store = CellStore::from_engine_with_identity_source(
-                NativeEngine::open_in_memory()?, model.clone(), |_| Ok(child.cell_id.clone()),
+            let mut store = CellStore::from_retained_engine(
+                NativeEngine::open_in_memory()?, model.clone(), &child.cell_id,
             )?;
             store.bind("scope", &child.scope)?;
             Ok::<_, CellError>(store)
@@ -353,7 +260,12 @@ pub fn mitosis(
             replay(&mut left, record.clone(), PartitionSide::Left, &owners, &commands, &timers)?;
             replay(&mut right, record, PartitionSide::Right, &owners, &commands, &timers)?;
         }
-        Ok((left, right))
+        left.admit_reconstructed_model()?;
+        right.admit_reconstructed_model()?;
+        Ok((
+            CellStore::from_engine_bound(left.conn, left.model, &plan.left.cell_id)?,
+            CellStore::from_engine_bound(right.conn, right.model, &plan.right.cell_id)?,
+        ))
     })?;
     let evidence = snapshot_receipt(parent, &left, &right)?;
     Ok((left, right, evidence))

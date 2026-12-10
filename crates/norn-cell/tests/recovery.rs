@@ -194,7 +194,7 @@ fn the_ledger_verifies_incrementally_from_a_checkpoint() {
     for forged in [
         LedgerHead { hash: "0".repeat(64), ..checkpoint.clone() },
         LedgerHead { commits: 2, ..checkpoint.clone() },
-        LedgerHead { seq: full.seq + 1, ..full.clone() },
+        LedgerHead { seq: full.seq + 1, ..full },
         LedgerHead { seq: 0, commits: 1, ..LedgerHead::genesis() },
     ] {
         assert!(matches!(store.read().verify_ledger_from(&forged), Err(CellError::LedgerCorrupt { .. })));

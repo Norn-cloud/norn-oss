@@ -1132,6 +1132,7 @@ fn live_upgrade_preserves_rows_and_refuses_tightening_and_stale_callers() {
         model_from_json(vec![row])
     };
     let mut store = seeded(&v1, "v1");
+    store.bind("scope", SCOPE).expect("scope");
     for (time, key, total) in [(2, "one", 3), (3, "two", 7)] {
         store.put_at(total_fact(ITEM, key, total), time);
     }
@@ -1160,8 +1161,7 @@ fn live_upgrade_preserves_rows_and_refuses_tightening_and_stale_callers() {
 #[rustfmt::skip]
 fn mitosis_conserves_both_branches_and_refuses_a_cross_boundary_link() {
     use norn_cell::cell_identity::CellId;
-    use norn_cell::mitosis::{PartitionSide, SplitChild, SplitPlan, mitosis, verify_mitosis};
-    use norn_cell::{EffectRow, OutboxCommand, TimerEntry};
+    use norn_cell::{EffectRow, OutboxCommand, PartitionSide, SplitChild, SplitPlan, TimerEntry, mitosis, verify_mitosis};
     use norn_kernel::FactKey;
 
     let mut def = item_type(vec![j(r#"{"id":"name","type":{"kind":"text"},"markings":["restricted"]}"#)]);

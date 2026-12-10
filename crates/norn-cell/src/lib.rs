@@ -90,7 +90,7 @@ mod mapping_process;
 mod migration;
 pub mod mining;
 #[cfg(feature = "native")]
-pub mod mitosis;
+mod mitosis;
 mod observation_quality;
 mod open_checkpoint;
 pub use open_checkpoint::CheckpointKey;
@@ -187,6 +187,10 @@ pub use mapping_dispute_resolve::{
     MAPPING_DISPUTE_RESOLVE_ACTION,
 };
 pub use mapping_process::{MappingOutcome, QuarantineFieldMismatch, QuarantineReason};
+#[cfg(feature = "native")]
+pub use mitosis::{
+    MitosisReceipt, PartitionSide, SplitChild, SplitPlan, SplitResult, mitosis, verify_mitosis,
+};
 pub use model::{BindingIndexMode, BindingIndexSpec, Model, ModelDefinitionSnapshot};
 /// Pure Ring-0 optimization solver, `CVaR` lowering, decision economics, and receipts.
 pub use norn_projections::optimization;

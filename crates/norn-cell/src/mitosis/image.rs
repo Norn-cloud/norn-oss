@@ -7,7 +7,7 @@ use crate::codec::hash_json;
 use crate::engine::{NativeEngine, SqlEngine, SqlRow};
 use crate::system::{
     FACT_VALUES, LINK_CREATION, LINK_MARKINGS, LINK_VERSIONS, MARKING_CURRENT, MARKING_SNAPSHOT,
-    MARKING_SUBJECT, MARKING_VERSION, VERSIONS,
+    MARKING_SUBJECT, MARKING_VERSION, PENDING_LINK_INDEX, VERSIONS,
 };
 use crate::{
     CellError, CellStore, InstalledDefinitionSet, LedgerHead, MAIN_WORLD, ObjectRecord,
@@ -74,6 +74,7 @@ impl Image {
         if !reader.pending_observations()?.is_empty() {
             return Err(refuse("mitosis.pending_observations"));
         }
+        reject_unpartitioned_state(store)?;
         Ok(Self {
             child: SplitChild { cell_id, scope },
             head,
@@ -92,3 +93,25 @@ impl Image {
     }
 }
 
+fn reject_unpartitioned_state(store: &CellStore<NativeEngine>) -> Result<(), CellError> {
+    for table in [
+        PENDING_LINK_INDEX,
+        "_norn_flow_run",
+        "_norn_decision",
+        "_norn_approved_call",
+        "_norn_step_call",
+        "_norn_due_retry",
+        "_norn_automation_outbox",
+        "_norn_automation_outbox_continuation",
+    ] {
+        let exists = store.conn.query_optional(
+            &format!("SELECT 1 FROM {} LIMIT 1", quote_identifier(table)),
+            &[],
+            |_| Ok(()),
+        )?;
+        if exists.is_some() {
+            return Err(refuse("mitosis.unsupported_cell_state"));
+        }
+    }
+    Ok(())
+}
