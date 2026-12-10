@@ -4,11 +4,8 @@ use norn_ir::JsonValue;
 use norn_projections::tool_manifest::{Domains, TOOL_EXTENSION, ToolManifest, route_tool};
 use serde_json::{Value, json};
 
-fn paths(value: &Value) -> Result<JsonValue, serde_json::Error> {
-    serde_json::from_value(value.clone())
-}
 fn manifest_err(doc: &Value) -> String {
-    let Ok(p) = paths(doc) else {
+    let Ok(p) = serde_json::from_value::<JsonValue>(doc.clone()) else {
         return "invalid JSON".into();
     };
     match ToolManifest::from_openapi_paths(&p) {
@@ -25,42 +22,31 @@ fn document(tool: &Value) -> Value {
 fn bound() -> Value {
     json!([{"name": "type", "in": "path"}, {"name": "id", "in": "path"}, {"name": "detail", "in": "local"}])
 }
-#[test]
-fn the_projection_binds_each_domain_to_the_callers_workspace() {
-    let manifest =
-        ToolManifest::from_openapi_paths(&paths(&document(&declared(&bound()))).expect("JSON"))
-            .expect("fits");
-    let tool = manifest.tool("norn_get_object").expect("declared");
-    let types = vec!["demo.Batch".to_owned()];
-    let domains = |object_types: &'static [String]| Domains {
+fn dom(object_types: &[String]) -> Domains<'_> {
+    Domains {
         object_types,
         questions: &[],
-    };
-    let projected = serde_json::to_value(route_tool(
-        tool,
-        &Domains {
-            object_types: &types,
-            questions: &[],
-        },
-    ))
-    .expect("JSON");
-    assert_eq!(
-        (&projected["name"], &projected["title"]),
-        (&json!("norn_get_object"), &json!("Read a record"))
-    );
-    assert_eq!(
-        projected["inputSchema"]["properties"]["type"],
-        json!({"type": "string", "enum": ["demo.Batch"], "description": "An object type this workspace declares."})
-    );
+    }
+}
+#[test]
+fn the_projection_binds_each_domain_to_the_callers_workspace() {
+    let raw: JsonValue = serde_json::from_value(document(&declared(&bound()))).expect("JSON");
+    let manifest = ToolManifest::from_openapi_paths(&raw).expect("fits");
+    let tool = manifest.tool("norn_get_object").expect("declared");
+    let types = vec!["demo.Batch".to_owned()];
+    let projected = serde_json::to_value(route_tool(tool, &dom(&types))).expect("JSON");
+    assert_eq!(projected["name"], "norn_get_object");
+    assert_eq!(projected["title"], "Read a record");
+    let ty = &projected["inputSchema"]["properties"]["type"];
+    let exp = json!({"type": "string", "enum": ["demo.Batch"], "description": "An object type this workspace declares."});
+    assert_eq!(*ty, exp);
     assert_eq!(projected["annotations"]["readOnlyHint"], true);
     assert!(projected.get("_meta").is_none() && projected.get("outputSchema").is_none());
-    let open = serde_json::to_value(route_tool(tool, &domains(&[]))).expect("JSON");
-    assert_eq!(
-        open["inputSchema"]["properties"]["type"],
-        json!({"type": "string", "description": "An object type from norn_catalog."})
-    );
+    let open = serde_json::to_value(route_tool(tool, &dom(&[]))).expect("JSON");
+    let ty = &open["inputSchema"]["properties"]["type"];
+    let exp = json!({"type": "string", "description": "An object type from norn_catalog."});
+    assert_eq!(*ty, exp);
 }
-
 #[test]
 fn a_path_segment_bound_outside_the_path_is_refused() {
     for location in ["local", "query", "body"] {
@@ -69,10 +55,10 @@ fn a_path_segment_bound_outside_the_path_is_refused() {
         let mut doc = document(&declared(&arguments));
         let op = &mut doc["/v1/objects/{type}/{id}"];
         match location {
-            "query" => op["get"]["parameters"]
-                .as_array_mut()
-                .expect("array")
-                .push(json!({"in": "query", "name": "id"})),
+            "query" => {
+                let ps = op["get"]["parameters"].as_array_mut().expect("array");
+                ps.push(json!({"in": "query", "name": "id"}));
+            }
             "body" => {
                 let mut post = op["get"].take();
                 post["requestBody"] =
@@ -84,16 +70,13 @@ fn a_path_segment_bound_outside_the_path_is_refused() {
         assert!(manifest_err(&doc).contains("path segment id has no argument in the path"));
     }
 }
-
 #[test]
 fn a_scope_parameter_is_never_a_tool_argument() {
     for scope in ["orgId", "environmentId"] {
         let mut tool = declared(&bound());
         tool["inputSchema"]["properties"][scope] = json!({"type": "string"});
-        tool["arguments"]
-            .as_array_mut()
-            .expect("array")
-            .push(json!({"name": scope, "in": "query"}));
+        let args = tool["arguments"].as_array_mut().expect("array");
+        args.push(json!({"name": scope, "in": "query"}));
         assert!(manifest_err(&document(&tool)).contains("scope parameters"));
     }
 }

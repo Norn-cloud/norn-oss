@@ -6,10 +6,11 @@ use norn_api::entity_routes::{
     EntityBlockingRule, EntityComparisonRule, EntityResolveRequest, NornEntityResolveResponse,
 };
 use norn_api::refusal::{Refusal, RefusalCategory};
+use norn_projections::brownfield_match::auto_resolve_entities;
 use norn_projections::entity_resolution::{
     BlockingKeySpec, BlockingRule, ComparisonRule, DistanceMetric, EntityRecord,
-    FellegiSunterConfig, FellegiSunterModel, ProposalStatus, QuantizationMode, VectorEntry,
-    VectorIndex, build_record_blocks, cluster_proposals,
+    FellegiSunterConfig, FellegiSunterModel, MatchProposal, ProposalStatus, ProposedCluster,
+    QuantizationMode, VectorEntry, VectorIndex, build_record_blocks, cluster_proposals,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,6 +24,8 @@ struct WireFsConfig {
     max_iterations: usize,
     #[serde(default = "default_convergence_tol", alias = "convergence_tol")]
     convergence_tol: f64,
+    #[serde(default)]
+    auto: bool,
 }
 
 const fn default_match_threshold() -> f64 {
@@ -169,6 +172,101 @@ fn run_vector_search(raw: &Value) -> Result<Vec<Value>, Refusal> {
         .collect())
 }
 
+fn parse_wire_config(raw: Option<&Value>) -> Result<WireFsConfig, Refusal> {
+    match raw {
+        Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
+            Refusal::invalid(format!("invalid entity resolution config: {error}"))
+        }),
+        None => Ok(WireFsConfig {
+            min_probability: default_match_threshold(),
+            max_iterations: default_max_iterations(),
+            convergence_tol: default_convergence_tol(),
+            auto: false,
+        }),
+    }
+}
+
+fn serialize_results(
+    proposals: &[MatchProposal],
+    clusters: &[ProposedCluster],
+) -> Result<(Vec<Value>, Vec<Value>), Refusal> {
+    let raw_proposals: Vec<norn_ir::JsonValue> =
+        proposals.iter().map(MatchProposal::to_json).collect();
+    let proposals_json: Vec<Value> = match serde_json::to_value(raw_proposals)
+        .map_err(Refusal::host)?
+    {
+        Value::Array(items) => items,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_) => {
+            Vec::new()
+        }
+    };
+    let clusters_json: Vec<Value> = clusters
+        .iter()
+        .map(|c| {
+            let status = match c.status {
+                ProposalStatus::SuggestedNotAdmitted => "suggested_not_admitted",
+                ProposalStatus::ApprovedForMerge => "approved_for_merge",
+                ProposalStatus::Rejected => "rejected",
+            };
+            json!({
+                "clusterId": c.cluster_id,
+                "memberIds": c.member_ids,
+                "supportingProposalHashes": c.supporting_proposal_hashes,
+                "status": status,
+            })
+        })
+        .collect();
+    Ok((proposals_json, clusters_json))
+}
+
+fn run_auto_resolve(
+    records: &[EntityRecord],
+    wire_cfg: &WireFsConfig,
+    vector_hits: Option<Vec<Value>>,
+) -> Result<NornEntityResolveResponse, Refusal> {
+    let fs_config = FellegiSunterConfig {
+        max_iterations: wire_cfg.max_iterations,
+        convergence_tol: wire_cfg.convergence_tol,
+        ..FellegiSunterConfig::default()
+    };
+    let report = auto_resolve_entities(records, Some(fs_config), wire_cfg.min_probability)
+        .map_err(er_refusal)?;
+    let (proposals_json, clusters_json) = serialize_results(&report.proposals, &report.clusters)?;
+    let derived_fields: Vec<Value> = report
+        .derived_fields
+        .iter()
+        .map(|f| {
+            json!({
+                "field": f.field,
+                "role": f.role.as_str(),
+                "populated": f.populated,
+            })
+        })
+        .collect();
+    let model = report.model.map(|m| {
+        json!({
+            "auto": true,
+            "emFitted": report.em_fitted,
+            "blocksEvaluated": report.blocks_evaluated,
+            "oversizedBlocksSkipped": report.oversized_blocks_skipped,
+            "derivedFields": derived_fields,
+            "lambda": m.lambda,
+            "priorLogOdds": m.prior_log_odds,
+            "trainingPairCount": m.training_pair_count,
+            "iterations": m.iterations,
+            "converged": m.converged,
+        })
+    });
+    Ok(NornEntityResolveResponse {
+        format: "norn.entity_resolution/1".to_owned(),
+        blocks: Vec::new(),
+        model,
+        proposals: proposals_json,
+        clusters: clusters_json,
+        vector_hits,
+    })
+}
+
 pub(super) fn run_resolve(
     request: &EntityResolveRequest,
 ) -> Result<NornEntityResolveResponse, Refusal> {
@@ -202,6 +300,16 @@ pub(super) fn run_resolve(
             fields: record.fields.clone(),
         })
         .collect();
+    let wire_cfg = parse_wire_config(request.config.as_ref())?;
+    if wire_cfg.auto {
+        if !request.blocking_rules.is_empty() || !request.comparison_rules.is_empty() {
+            return Err(Refusal::invalid(
+                "auto mode derives rules; omit `blockingRules` and `comparisonRules`",
+            ));
+        }
+        return run_auto_resolve(&records, &wire_cfg, vector_hits);
+    }
+
     let blocking_rules: Vec<BlockingRule> = request
         .blocking_rules
         .iter()
@@ -229,16 +337,6 @@ pub(super) fn run_resolve(
         .iter()
         .map(lower_comparison_rule)
         .collect::<Result<_, _>>()?;
-    let wire_cfg: WireFsConfig = match &request.config {
-        Some(raw) => serde_json::from_value(raw.clone()).map_err(|error| {
-            Refusal::invalid(format!("invalid entity resolution config: {error}"))
-        })?,
-        None => WireFsConfig {
-            min_probability: default_match_threshold(),
-            max_iterations: default_max_iterations(),
-            convergence_tol: default_convergence_tol(),
-        },
-    };
     let fs_config = FellegiSunterConfig {
         max_iterations: wire_cfg.max_iterations,
         convergence_tol: wire_cfg.convergence_tol,
@@ -252,35 +350,7 @@ pub(super) fn run_resolve(
         .map_err(er_refusal)?;
     let record_ids: Vec<String> = records.iter().map(|r| r.id.clone()).collect();
     let clusters = cluster_proposals(&record_ids, &proposals, wire_cfg.min_probability);
-
-    let raw_proposals: Vec<norn_ir::JsonValue> = proposals
-        .iter()
-        .map(norn_projections::MatchProposal::to_json)
-        .collect();
-    let proposals_json: Vec<Value> = match serde_json::to_value(raw_proposals)
-        .map_err(Refusal::host)?
-    {
-        Value::Array(items) => items,
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_) => {
-            Vec::new()
-        }
-    };
-    let clusters_json: Vec<Value> = clusters
-        .iter()
-        .map(|c| {
-            let status = match c.status {
-                ProposalStatus::SuggestedNotAdmitted => "suggested_not_admitted",
-                ProposalStatus::ApprovedForMerge => "approved_for_merge",
-                ProposalStatus::Rejected => "rejected",
-            };
-            json!({
-                "clusterId": c.cluster_id,
-                "memberIds": c.member_ids,
-                "supportingProposalHashes": c.supporting_proposal_hashes,
-                "status": status,
-            })
-        })
-        .collect();
+    let (proposals_json, clusters_json) = serialize_results(&proposals, &clusters)?;
 
     Ok(NornEntityResolveResponse {
         format: "norn.entity_resolution/1".to_owned(),

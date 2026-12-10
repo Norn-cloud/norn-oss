@@ -1,19 +1,9 @@
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::pedantic,
-    missing_docs,
-    reason = "integration-test crate"
-)]
-#![deny(
-    clippy::match_wildcard_for_single_variants,
-    clippy::format_collect,
-    clippy::format_push_string,
-    clippy::inefficient_to_string,
-    clippy::large_types_passed_by_value,
-    clippy::needless_pass_by_value,
-    clippy::large_futures
-)]
+#![allow(clippy::expect_used, clippy::indexing_slicing, reason = "tests")]
+#![allow(clippy::pedantic, missing_docs, reason = "tests")]
+#![deny(clippy::match_wildcard_for_single_variants, clippy::format_collect)]
+#![deny(clippy::format_push_string, clippy::inefficient_to_string)]
+#![deny(clippy::large_futures)]
+#![deny(clippy::large_types_passed_by_value, clippy::needless_pass_by_value)]
 
 //! Lineage queries cannot mix main and fork fact-version namespaces.
 
@@ -35,7 +25,6 @@ fn lineage_rejects_foreign_world_collisions_and_newer_versions() {
             commit: fork.stable_id(),
         };
         input.commits.push(fork);
-
         for _ in 0..2 {
             assert_eq!(explain(&input, &fact), Err(expected.clone()));
             assert_eq!(
@@ -46,7 +35,6 @@ fn lineage_rejects_foreign_world_collisions_and_newer_versions() {
         }
     }
 }
-
 #[test]
 fn lineage_explicit_fork_queries_stay_in_the_selected_world() {
     let mut input = input();
@@ -65,7 +53,6 @@ fn lineage_explicit_fork_queries_stay_in_the_selected_world() {
     assert!(chain.node("commit:scenario/2").is_some());
     assert!(chain.node("commit:main/3").is_none());
 }
-
 #[test]
 fn lineage_requires_an_explicit_world_even_without_commits() {
     let mut input = input();
@@ -77,7 +64,6 @@ fn lineage_requires_an_explicit_world_even_without_commits() {
         explain_latest(&input, &fact.object_type, &fact.key),
         Err(LineageError::MissingWorld)
     );
-
     let mut wire: serde_json::Value = serde_json::from_str(ORDER_ON_HOLD).expect("fixture is JSON");
     let object = wire.as_object_mut().expect("fixture is an object");
     object.remove("world");
