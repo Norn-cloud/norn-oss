@@ -363,7 +363,12 @@ fn commit_history(store: &CellStore<NativeEngine>, head: &LedgerHead) -> Result<
         &[],
         |row| row.get::<String>(0),
     )?;
-    let summary = ("norn.mitosis.commits/1", &manifest.head_hash, indexed, provision);
+    let summary = (
+        "norn.mitosis.commits/1",
+        &manifest.head_hash,
+        indexed,
+        provision,
+    );
     hash_json(&summary)
 }
 
