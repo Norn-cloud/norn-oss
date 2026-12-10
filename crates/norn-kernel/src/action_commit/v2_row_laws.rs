@@ -13,10 +13,10 @@ use norn_checker::ifc::v2::admission::ProgramFacts;
 use norn_core::{Abs, CoreEnv, Date, EvalExit, ValidatedInputs, Value, eval};
 use norn_ir::v2::core::{Block, CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3};
 use norn_ir::v2::ty::CoreType;
-use norn_ir::{RuntimeValue, SliceKey};
+use norn_ir::{ObjectTypeName, RuntimeValue, SliceKey};
 
 use super::v2_exec::V2Policy;
-use super::v2_exec::effects::{settings, today};
+use super::v2_exec::effects::{settings, today, today_in};
 use super::v2_exec::values::{core, present};
 
 const FUEL_BUDGET: u64 = 10_000;
@@ -25,7 +25,7 @@ const FUEL_BUDGET: u64 = 10_000;
 /// property (or a link on the way to it) is absent.
 pub type RowRead<'r> = dyn FnMut(&ReadPath) -> Result<Option<RuntimeValue>, String> + 'r;
 
-/// The reviewed settings a law reads and the UTC date it is evaluated on.
+/// The reviewed settings a law reads and the calendar date it is evaluated on.
 pub struct RowSettings<'p> {
     /// The policy holding every admitted setting version.
     pub policy: &'p V2Policy,
@@ -39,6 +39,20 @@ impl<'p> RowSettings<'p> {
     #[must_use]
     pub fn at(policy: &'p V2Policy, millis: u64) -> Option<Self> {
         let today = today::<()>(millis).ok()?;
+        Some(Self { policy, today })
+    }
+
+    /// `policy`'s settings as of the local calendar date of `millis` in
+    /// `object_type`'s declared IANA timezone (UTC when omitted); `None` when
+    /// the timezone is unknown or the date is out of range.
+    #[must_use]
+    pub fn for_type(
+        policy: &'p V2Policy,
+        object_type: &ObjectTypeName,
+        millis: u64,
+    ) -> Option<Self> {
+        let tz = policy.timezones.get(object_type).map(String::as_str);
+        let today = today_in::<()>(millis, tz).ok()?;
         Some(Self { policy, today })
     }
 }

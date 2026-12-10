@@ -256,7 +256,10 @@ impl<'a> Module<'a> {
         }
         let identity: Vec<Value> = ext::identity(object)
             .into_iter()
-            .chain(ext::naming_key(object))
+            .chain(ext::naming_key(
+                object,
+                self.timezone(namespace_of(&object.name.0)),
+            ))
             .collect();
         if !identity.is_empty() {
             object_type.insert("identity".to_owned(), Value::Array(identity));
@@ -277,7 +280,11 @@ impl<'a> Module<'a> {
             .copied()
             .filter(|ledger| ledger.object_type == object.name)
             .collect();
-        let mut extension = json!({ "object": object });
+        let mut obj_json = json!(object);
+        if let Some(tz) = self.timezone(namespace_of(&object.name.0)) {
+            set(&mut obj_json, "timezone", json!(tz));
+        }
+        let mut extension = json!({ "object": obj_json });
         if !laws.is_empty() {
             set(&mut extension, "laws", json!(laws));
         }
@@ -451,6 +458,12 @@ impl<'a> Module<'a> {
         self.domains
             .get(namespace)
             .map_or(&[][..], |domain| domain.scope.as_slice())
+    }
+
+    fn timezone(&self, namespace: &str) -> Option<&'a str> {
+        self.domains
+            .get(namespace)
+            .and_then(|domain| domain.timezone.as_deref())
     }
 
     /// The artifacts `payload` of `id` references that another file of the

@@ -119,6 +119,9 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
             artifact: &artifact.artifact_id,
             out: &mut out,
         };
+        for (suffix, msg) in law_flow::bad_timezones(ext) {
+            site.push(codes::CORE_ADMIT, &format!("{SLOT}{suffix}"), msg);
+        }
         if let Some(action) = ext.get("action") {
             world.action(&mut site, payload, action);
         }

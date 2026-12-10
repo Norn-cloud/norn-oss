@@ -50,6 +50,8 @@ export interface DomainDef<NS extends string = string> {
   readonly version: SemVer
   readonly scope: readonly [ScopeDimension, ...ScopeDimension[]]
   readonly access: QualifiedId
+  /** Optional IANA timezone (e.g. `"Africa/Cairo"`) for `ctx.today`, settings and naming series; defaults to `"UTC"`. */
+  readonly timezone?: string
 }
 
 /** A tenant scope dimension every commit of a domain is bound to. */

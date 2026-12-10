@@ -44,11 +44,8 @@ use super::{Bound, FUEL_BUDGET, Refused, V2_EXTENSION, invalid, rule_refusal, ty
 /// Every complete link target set the turn read from the host, by source and link.
 pub(super) type LinkLog = RefCell<BTreeMap<(FactKey, String), Vec<LinkReadTarget>>>;
 
-/// What a v2 commit is checked against beyond its action root: the declared
-/// markings, every object's and property's markings, every link's target,
-/// every object type's write laws (laws, invariants and ledger laws), its
-/// interval exclusions, and the markings each access policy has a
-/// `norn.reveal` rule for.
+/// Policy metadata a v2 commit checks beyond its action root: markings, links,
+/// write laws, lifecycles, settings, `noOverlap`, timezones and reveal grants.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct V2Policy {
     pub markings: Vec<MarkingIr>,
@@ -58,10 +55,9 @@ pub struct V2Policy {
     pub links: BTreeMap<(ObjectTypeName, String), ObjectTypeName>,
     pub laws: BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>,
     pub lifecycles: BTreeMap<ObjectTypeName, Vec<V2Lifecycle>>,
-    /// Every admitted setting's effective-dated versions, by key.
     pub settings: BTreeMap<String, Vec<V2Setting>>,
-    /// Every `noOverlap` law, by the object type it constrains.
     pub no_overlap: BTreeMap<ObjectTypeName, Vec<V2NoOverlap>>,
+    pub timezones: BTreeMap<ObjectTypeName, String>,
 }
 
 /// `noOverlap`: no two rows of one partition hold overlapping half-open
@@ -76,7 +72,7 @@ pub struct V2NoOverlap {
     pub end: String,
 }
 
-/// One admitted version of a setting, active on `[from, to)` UTC dates.
+/// One admitted version of a setting, active on `[from, to)` calendar dates.
 #[derive(Debug, Clone, PartialEq)]
 pub struct V2Setting {
     pub from: Date,
@@ -174,6 +170,8 @@ struct ObjectExt {
     markings: Vec<MarkingId>,
     #[serde(default)]
     properties: BTreeMap<String, MarkedWire>,
+    #[serde(default)]
+    timezone: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -254,6 +252,9 @@ impl V2Policy {
                 }
                 if let Some(declared) = ext.object {
                     laws.extend(declared.invariants);
+                    if let Some(tz) = declared.timezone {
+                        policy.timezones.insert(object.name.clone(), tz);
+                    }
                     policy
                         .objects
                         .entry(object.name.clone())
@@ -667,7 +668,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         rule: &Rule,
         inputs: &BTreeMap<String, Value>,
     ) -> Result<Value, Refused<H::Error>> {
-        self.evaluate_at(rule, inputs, &self.aliases)
+        self.evaluate_at(rule, inputs, &self.aliases, self.today)
     }
 
     fn evaluate_at(
@@ -675,6 +676,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         rule: &Rule,
         inputs: &BTreeMap<String, Value>,
         aliases: &BTreeMap<&str, &FactKey>,
+        today: Date,
     ) -> Result<Value, Refused<H::Error>> {
         let admitted = rule.facts.admitted();
         let params = admitted
@@ -703,7 +705,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             };
             reads.insert(path.clone(), value);
         }
-        let settings = super::effects::settings(self.policy, admitted, self.today)
+        let settings = super::effects::settings(self.policy, admitted, today)
             .ok_or_else(|| rule_refusal(rule, "core.setting"))?;
         let validated = ValidatedInputs::new(admitted, params, reads)
             .and_then(|validated| validated.with_settings(admitted, settings))
@@ -722,18 +724,15 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         }
     }
 
-    /// Every write law of the rows this commit writes but the `framed` ones,
-    /// observed over the post-state. A changed property another type's law
-    /// reads through a link refuses: no inverse link read can find the rows
-    /// it governs.
+    /// Unframed post-state write laws of written rows, refusing link-mutated reads.
     ///
     /// # Errors
-    /// An alias-less or unadmitted law, or a law reaching a changed property
-    /// through a link.
+    /// An alias-less/unadmitted law, bad timezone, or a law reading a mutated link property.
     pub(super) fn laws(
         &self,
         bound: &[Bound],
         framed: &Framed,
+        now_ms: u64,
     ) -> Result<Vec<WriteLaw>, Refused<H::Error>> {
         let written = bound
             .iter()
@@ -774,8 +773,10 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         observed.retain(|(row, _, rule)| !framed.contains(&(row.key.clone(), rule.id.clone())));
         for (row, alias, rule) in observed {
             let aliases = BTreeMap::from([(alias.as_str(), &row.key)]);
+            let tz = self.policy.timezones.get(&row.key.object_type);
+            let day = super::effects::today_in(now_ms, tz.map(String::as_str))?;
             let holds = matches!(
-                self.evaluate_at(&rule, &BTreeMap::new(), &aliases),
+                self.evaluate_at(&rule, &BTreeMap::new(), &aliases, day),
                 Ok(Value::Bool(true))
             );
             laws.push(WriteLaw {

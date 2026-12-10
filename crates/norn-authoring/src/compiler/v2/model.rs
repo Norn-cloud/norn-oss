@@ -35,6 +35,9 @@ pub struct DomainDecl {
     pub scope: Vec<String>,
     /// The access policy actions bind to unless they name their own.
     pub access: String,
+    /// Optional IANA timezone for `ctx.today`, effective-dated settings and naming series.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
 }
 
 /// One stored property of an object type.
@@ -224,6 +227,9 @@ pub struct ActionDecl {
     pub access: String,
     /// The domain's tenant scope.
     pub scope: Vec<String>,
+    /// Optional IANA timezone inherited from `Norn.domain` for `__norn_today` and settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
     /// Reserved runtime parameters (`__norn_*`) the programs read; never caller input.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub system_params: BTreeMap<String, CoreType>,

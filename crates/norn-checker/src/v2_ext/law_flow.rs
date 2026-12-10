@@ -44,6 +44,41 @@ pub fn canonical_declassify_rule(rule: &str) -> Option<(&str, &str)> {
         .then_some((marking, purpose))
 }
 
+/// Validate any `timezone` field declared on `ext`'s `action` or `object`
+/// against the pinned offline IANA timezone database.
+pub(crate) fn bad_timezones(ext: &Value) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    for (slot, id_ptr, suffix) in [
+        ("action", "/contract/actionId", "/action/timezone"),
+        ("object", "/name", "/object/timezone"),
+    ] {
+        let Some(decl) = ext.get(slot) else {
+            continue;
+        };
+        let raw = at(decl, "/timezone");
+        if raw.is_null() {
+            continue;
+        }
+        let name = at(decl, id_ptr).as_str().unwrap_or_default();
+        let Some(tz) = raw.as_str() else {
+            out.push((
+                suffix,
+                format!("{name}: timezone must be an IANA timezone string"),
+            ));
+            continue;
+        };
+        if norn_expr::temporal::validate_timezone(tz).is_err() {
+            out.push((
+                suffix,
+                format!(
+                    "{name}: timezone {tz:?} is not present in the pinned IANA timezone database"
+                ),
+            ));
+        }
+    }
+    out
+}
+
 /// One binding of an action: its name, object type, aliasing group (object
 /// type statically; concrete row key at runtime) and whether it produces its
 /// row.
