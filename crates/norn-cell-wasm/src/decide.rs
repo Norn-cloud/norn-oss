@@ -100,13 +100,13 @@ pub struct Preflight {
     pub optimistic_preview: Option<Preview>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Commit {
     pub admitted: V2Admitted,
     pub writes: Vec<FactWrite>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Decided {
     pub preflight: Preflight,
     pub commit: Option<Commit>,

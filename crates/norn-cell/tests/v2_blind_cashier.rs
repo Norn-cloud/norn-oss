@@ -25,7 +25,7 @@ use norn_ir::v2::label::{IfcSummary, LabelSet};
 use norn_ir::{MarkingId, ObjectTypeDef, RuntimeValue};
 use norn_kernel::action_commit::v2_claims::{ClaimFence, claim_delta_digest};
 use norn_kernel::action_commit::v2_claims::{ClaimRead, ClaimSnapshotState as St};
-use norn_kernel::action_commit::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, check_v2_commit};
+use norn_kernel::action_commit::v2_commit::{V2CommitPlan, V2Stop, check_v2_commit};
 use norn_kernel::action_commit::v2_labels::{ClearanceStage, LabelRefusal};
 use norn_kernel::action_commit::{ActionCallRecord, ClaimBinding};
 use norn_kernel::{
@@ -175,9 +175,14 @@ fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() -> Resul
     let at_commit_pc = |r: &LabelRefusal<CellError>| matches!(r, LabelRefusal::Uncleared { stage: ClearanceStage::CommitPc, .. });
     assert!(matches!(&refused, Err(V2Stop::Labels(r)) if at_commit_pc(r)), "{refused:?}");
 
+    let produce = ClaimDelta { produce: BTreeSet::from([claim.clone()]), ..ClaimDelta::default() };
+    let absent = [ClaimRead { claim: claim.clone(), state: St::Absent, version: 0 }];
     let admitted = check(&cell, &total, None, &first, &consume, &live, 1).map_err(|stop| format!("{stop:?}"))?;
-    assert_eq!((&admitted.labels.commit_pc, &admitted.labels.writes), (&public, &sinks.to_vec()));
-    assert_eq!(admitted.fences, [ClaimFence { claim: claim.clone(), mode: BindingMode::Consume, expected_version: 1 }]);
+    let stale_pin = check(&cell, &total, None, &record("turn-3", &pin), &pin, &live, 1).map_err(|stop| format!("{stop:?}"))?;
+    let blind = check(&cell, &total, None, &record("turn-5", &produce), &produce, &absent, 1).map_err(|stop| format!("{stop:?}"))?;
+    assert_eq!((&admitted.labels().commit_pc, &admitted.labels().writes), (&public, &sinks.to_vec()));
+    assert_eq!(admitted.fences(), [ClaimFence { claim: claim.clone(), mode: BindingMode::Consume, expected_version: 1 }]);
+    assert_ne!(admitted.contract_digest(), stale_pin.contract_digest());
     cell.commit_v2(commit(&first, Some(FactVersion(1))), &admitted, None, None, None)?;
 
     let after = seen(&cell)?;
@@ -203,15 +208,12 @@ fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() -> Resul
         assert!(ok, "{tag}: {got:?}");
     }
     assert!(conflicted(cell.commit_v2(commit(&second, Some(FactVersion(1))), &admitted, None, None, None), 1, 2));
-    let stale_pin = V2Admitted { fences: vec![ClaimFence { claim: claim.clone(), mode: BindingMode::Pin, expected_version: 1 }], ..admitted.clone() };
     assert!(conflicted(cell.commit_v2(commit(&record("turn-3", &pin), None), &stale_pin, None, None, None), 1, 2));
 
     cell.commit(CellCommit { writes: vec![FactWrite { key: s1.clone(), expected: FactVersion(2), mutation: FactMutation::Delete }], ..CellCommit::empty() })?;
-    let produce = ClaimDelta { produce: BTreeSet::from([claim.clone()]), ..ClaimDelta::default() };
-    let tombstone = [ClaimRead::tombstone(claim.clone(), 3)];
+    let tombstone = [ClaimRead::tombstone(claim, 3)];
     let reborn = check(&cell, &total, None, &record("turn-4", &produce), &produce, &tombstone, 2);
     assert!(matches!(reborn, Err(V2Stop::Claims(_))), "{reborn:?}");
-    let blind = V2Admitted { fences: vec![ClaimFence { claim, mode: BindingMode::Produce, expected_version: 0 }], ..admitted };
     assert!(conflicted(cell.commit_v2(commit(&record("turn-5", &produce), Some(FactVersion(0))), &blind, None, None, None), 0, 3));
     Ok(())
 }

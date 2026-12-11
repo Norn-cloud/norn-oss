@@ -627,13 +627,7 @@ where
     laws.extend(after.laws(&owned.rows, &rules::Framed::new(), now_ms)?);
     let mut admitted = plan(&laws)?;
     let written_keys: BTreeSet<&FactKey> = fact_writes.iter().map(|write| &write.key).collect();
-    admitted.fences.retain(|fence| {
-        fence.mode != BindingMode::Pin
-            || !written_keys.contains(&FactKey::new(
-                fence.claim.object_type.as_str(),
-                fence.claim.object_id.clone(),
-            ))
-    });
+    admitted.drop_written_pin_fences(&written_keys);
     let (skipped_reads, series_conflict_keys, series_targets) =
         super::series::stage_v2_series_commit(allocations, &mut events, &mut fact_writes);
     fact_writes.push(FactWrite {
@@ -672,7 +666,7 @@ where
         commit.consumes = Some(consumed);
     }
     let mut intent_reads = commit.reads.clone();
-    intent_reads.extend(admitted.fences.iter().map(|fence| FactExpectation {
+    intent_reads.extend(admitted.fences().iter().map(|fence| FactExpectation {
         key: FactKey::new(
             fence.claim.object_type.as_str(),
             fence.claim.object_id.clone(),

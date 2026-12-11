@@ -30,9 +30,41 @@ use super::v2_lcwa::{
     eval_forall_slice, evaluate_slice_closure,
 };
 use super::v2_witness::{
-    AuthzProof, ClaimsVerified, CommitChecks, IfcCleared, ReplayChecked, Snap, certify, sealed,
-    with_snapshot,
+    AuthzProof, CertifiedParts, ClaimsVerified, CommitChecks, IfcCleared, ReplayChecked, Snap,
+    VersionsChecked, certify, sealed, with_snapshot,
 };
+
+pub use super::v2_witness::V2Admitted;
+
+const V2_ADMITTED_CONTRACT_DOMAIN: &[u8] = b"norn.v2.admitted-contract/1\0";
+
+/// Canonical digest binding a [`V2Admitted`] witness to one action call, its
+/// attributed artifact revision, IFC summary, and claim delta.
+///
+/// # Errors
+///
+/// Returns a canonical encoding error if the binding tuple cannot be encoded.
+pub fn v2_contract_digest(
+    record: &ActionCallRecord,
+    summary: &IfcSummary,
+    delta: &ClaimDelta,
+) -> Result<String, norn_ir::canonical::CanonicalJsonError> {
+    norn_ir::canonical::domain_hash_hex(
+        V2_ADMITTED_CONTRACT_DOMAIN,
+        &(
+            record.action_id.as_str(),
+            record.action_artifact_id(),
+            record.action_version(),
+            record.actor.as_str(),
+            record.turn.as_str(),
+            record.object.object_type.as_str(),
+            record.object.key.as_str(),
+            record.claim_binding.digest(),
+            summary,
+            delta,
+        ),
+    )
+}
 
 /// What a write law observed over its slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,14 +129,6 @@ pub enum V2Stop<E> {
         read: FactVersion,
         now: FactVersion,
     },
-}
-
-/// A commit every v2 check admitted: its cleared labels and the claim fences
-/// its CAS must hold.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V2Admitted {
-    pub labels: ClearedLabels,
-    pub fences: Vec<ClaimFence>,
 }
 
 struct Checks<'p, 'a, H: ?Sized> {
@@ -201,6 +225,21 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
         }
         Ok(())
     }
+
+    fn finalize(
+        &mut self,
+        _versions: VersionsChecked<'id>,
+    ) -> Result<CertifiedParts, Self::Refusal> {
+        let plan = self.plan;
+        let contract_digest = v2_contract_digest(plan.record, plan.summary, plan.delta)
+            .ok()
+            .ok_or(V2Stop::DeltaDigestUnbound)?;
+        Ok(CertifiedParts {
+            labels: std::mem::take(&mut self.labels),
+            fences: std::mem::take(&mut self.fences),
+            contract_digest,
+        })
+    }
 }
 
 /// Run every v2 commit check against `plan`, in the fixed witness order.
@@ -230,11 +269,7 @@ pub(crate) fn check_v2_commit_with_declassify<H: CellHost + ?Sized>(
         labels: ClearedLabels::default(),
         fences: Vec::new(),
     };
-    with_snapshot(|snap| certify(snap, &mut checks).map(|_| ()))?;
-    Ok(V2Admitted {
-        labels: checks.labels,
-        fences: checks.fences,
-    })
+    with_snapshot(|snap| certify(snap, &mut checks))
 }
 
 impl<E> Refusable for V2Stop<E> {
@@ -387,7 +422,7 @@ mod tests {
     use norn_checker::ifc::v2::lattice::LabelCatalog;
     use norn_ir::v2::{claims::{ClaimDelta, ClaimRef}, label::{IfcSummary, LabelExpr, LabelSet}};
     use super::super::{stub::Stub, types::{ActionCallRecord, ClaimBinding}, v2_claims::claim_delta_digest, v2_lcwa::{LawAdmission, SliceCoverage, UnknownPolicy, UnknownReason}};
-    use super::{LawObservation as O, V2CommitPlan, V2Stop, WriteLaw, check_v2_commit};
+    use super::{LawObservation as O, V2CommitPlan, V2Stop, WriteLaw, check_v2_commit, v2_contract_digest};
     fn record(input: i64, delta: Option<&ClaimDelta>) -> ActionCallRecord {
         let mut r: ActionCallRecord = serde_json::from_value(serde_json::json!({"actionId": "t.pay", "object": {"objectType": "t.P", "key": "p1"}, "input": {"n": format!("v{input}")}, "actor": "a", "turn": "t1", "transition": "pay", "from": "", "to": ""})).expect("record");
         r.claim_binding = delta.map_or(ClaimBinding::Unclaimed, |d| ClaimBinding::Delta(claim_delta_digest(d).expect("digest"))); r
@@ -408,7 +443,10 @@ mod tests {
             (true, None, &bound, empty, false, V2Stop::Unauthorized("denied".into())), (true, None, &bound, std::slice::from_ref(&stale), true, V2Stop::Law { law: "fresh".into(), admission: LawAdmission::EvidenceMissing(UnknownReason::StaleWatermark) }),
         ];
         for (wired, recorded, rec, laws, ok, want) in cases { assert_eq!(run(wired, recorded, rec, laws, if ok { &allow } else { &deny }), Err(want)); }
-        assert_eq!(run(true, None, &bound, &[], &allow).expect("admitted").fences.iter().map(|f| f.expected_version).collect::<Vec<_>>(), [0]);
+        let admitted = run(true, None, &bound, &[], &allow).expect("admitted");
+        assert_eq!(admitted.fences().iter().map(|f| f.expected_version).collect::<Vec<_>>(), [0]);
+        assert_eq!(admitted.contract_digest(), v2_contract_digest(&bound, &summary, &delta).expect("contract digest"));
+        assert_ne!(admitted.contract_digest(), v2_contract_digest(&other, &summary, &delta).expect("other digest"));
         let slot = crate::cell_host::FactState { version: crate::cell_host::FactVersion(1), values: Some(bound.to_values()) };
         assert!(matches!(super::super::replay::<E>(&slot, &bound, "k"), Ok(Some(super::super::ActionOutcome::Replayed { .. }))));
     }

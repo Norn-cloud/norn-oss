@@ -1,0 +1,286 @@
+//! Single typed ingress decoder for executable action specifications.
+//!
+//! Every [`ActionRoot`] decodes once into [`ActionSpec`], separating v1
+//! synchronous rules, v1 whitelisted effect programs, v2 extension
+//! declarations (`norn.v2/1.0.0`), and purely declarative actions while
+//! rejecting mixed v1+v2 actions, malformed v2 slots, and unknown executable
+//! versions fail-closed.
+
+use crate::action::{ActionRoot, ActionRuleRef};
+use crate::rule::JsonObject;
+use crate::v2::claims::ACTION_V2_VERSION;
+use crate::{ActionEffectProgram, JsonValue};
+
+/// The canonical versioned extension slot for v2 declarations.
+pub const V2_EXTENSION_SLOT: &str = "norn.v2/1.0.0";
+
+/// Typed view of an action's `extensions["norn.v2/1.0.0"]` declaration.
+///
+/// Decoded once by [`ActionRoot::decode_spec`] so callers do not re-parse
+/// `extensions["norn.v2/1.0.0"]` JSON maps ad-hoc.
+#[derive(Debug, Clone, PartialEq)]
+pub struct V2ActionEnvelope<'a> {
+    extension: &'a JsonObject,
+    action: &'a JsonObject,
+    accepts_receipt: bool,
+}
+
+impl<'a> V2ActionEnvelope<'a> {
+    /// Full `norn.v2/1.0.0` extension object.
+    #[must_use]
+    pub const fn extension(&self) -> &'a JsonObject {
+        self.extension
+    }
+
+    /// Inner `norn.v2/1.0.0.action` declaration object.
+    #[must_use]
+    pub const fn action(&self) -> &'a JsonObject {
+        self.action
+    }
+
+    /// Whether the v2 action declaration includes an `acceptReceipt` object.
+    #[must_use]
+    pub const fn accepts_receipt(&self) -> bool {
+        self.accepts_receipt
+    }
+
+    /// The `acceptReceipt` declaration object, if present.
+    #[must_use]
+    pub fn accept_receipt(&self) -> Option<&'a JsonObject> {
+        self.action
+            .get("acceptReceipt")
+            .and_then(JsonValue::as_object)
+    }
+}
+
+/// Exhaustive execution kind of an [`ActionRoot`], decoded once at ingress.
+///
+/// Intentionally exhaustive (no `#[non_exhaustive]`): adding a new executable
+/// action form must update every consumer in lockstep.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ActionSpec<'a> {
+    /// V1 synchronous `RuleIR` writer (`synchronousRule`).
+    V1Synchronous(&'a ActionRuleRef),
+    /// V1 whitelisted effect program (`effectProgram`).
+    V1Effect(&'a ActionEffectProgram),
+    /// V2 action declaration in `extensions["norn.v2/1.0.0"].action`.
+    V2(V2ActionEnvelope<'a>),
+    /// Purely declarative action with neither a v1 nor v2 executable body.
+    Declarative,
+}
+
+impl ActionSpec<'_> {
+    /// Whether this action declares a v2 executable specification.
+    #[must_use]
+    pub const fn is_v2(&self) -> bool {
+        matches!(self, Self::V2(_))
+    }
+
+    /// Whether this action accepts a host-authenticated Function receipt
+    /// (either v1 `fire_transition` with `acceptReceipt` or v2 with
+    /// `acceptReceipt`).
+    #[must_use]
+    pub const fn accepts_function_receipt(&self) -> bool {
+        match self {
+            Self::V1Synchronous(_) | Self::Declarative => false,
+            Self::V1Effect(program) => matches!(
+                program,
+                ActionEffectProgram::FireTransition {
+                    accept_receipt: Some(_),
+                    ..
+                }
+            ),
+            Self::V2(envelope) => envelope.accepts_receipt(),
+        }
+    }
+}
+
+/// Fail-closed ingress error returned by [`ActionRoot::decode_spec`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionSpecError {
+    /// An action declares more than one executable mode (such as both
+    /// `synchronousRule` and `effectProgram`, or v1 combined with v2).
+    MixedExecutionModes {
+        /// Description of the conflicting execution modes.
+        detail: &'static str,
+    },
+    /// The `norn.v2/1.0.0` extension slot or its `action` member is malformed.
+    MalformedV2Slot {
+        /// Description of the malformed slot.
+        detail: &'static str,
+    },
+    /// An unrecognized executable version was declared.
+    UnknownExecutableVersion {
+        /// The unrecognized extension slot or contract version.
+        slot: String,
+    },
+}
+
+impl std::fmt::Display for ActionSpecError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MixedExecutionModes { detail } => {
+                write!(formatter, "mixed action execution modes: {detail}")
+            }
+            Self::MalformedV2Slot { detail } => {
+                write!(formatter, "malformed v2 action extension: {detail}")
+            }
+            Self::UnknownExecutableVersion { slot } => {
+                write!(formatter, "unknown executable action version: {slot}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ActionSpecError {}
+
+fn is_versioned_executable_slot(key: &str) -> bool {
+    let Some(rest) = key.strip_prefix("norn.v") else {
+        return false;
+    };
+    let Some((major, _version)) = rest.split_once('/') else {
+        return false;
+    };
+    !major.is_empty() && major.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn decode_v2_envelope(
+    extensions: &JsonObject,
+) -> Result<Option<V2ActionEnvelope<'_>>, ActionSpecError> {
+    for key in extensions.keys() {
+        if key != V2_EXTENSION_SLOT && is_versioned_executable_slot(key) {
+            return Err(ActionSpecError::UnknownExecutableVersion { slot: key.clone() });
+        }
+    }
+    let Some(raw_slot) = extensions.get(V2_EXTENSION_SLOT) else {
+        return Ok(None);
+    };
+    let Some(extension) = raw_slot.as_object() else {
+        return Err(ActionSpecError::MalformedV2Slot {
+            detail: "norn.v2/1.0.0 extension must be an object",
+        });
+    };
+    let Some(raw_action) = extension.get("action") else {
+        return Err(ActionSpecError::MalformedV2Slot {
+            detail: "norn.v2/1.0.0 extension on action must contain an action object",
+        });
+    };
+    let Some(action) = raw_action.as_object() else {
+        return Err(ActionSpecError::MalformedV2Slot {
+            detail: "norn.v2/1.0.0.action must be an object",
+        });
+    };
+    let accepts_receipt = match action.get("acceptReceipt") {
+        None | Some(JsonValue::Null) => false,
+        Some(JsonValue::Object(_)) => true,
+        Some(
+            JsonValue::Bool(_)
+            | JsonValue::Number(_)
+            | JsonValue::String(_)
+            | JsonValue::Array(_),
+        ) => {
+            return Err(ActionSpecError::MalformedV2Slot {
+                detail: "norn.v2/1.0.0.action.acceptReceipt must be an object",
+            });
+        }
+    };
+    if let Some(raw_contract) = action.get("contract") {
+        let Some(contract) = raw_contract.as_object() else {
+            return Err(ActionSpecError::MalformedV2Slot {
+                detail: "norn.v2/1.0.0.action.contract must be an object",
+            });
+        };
+        if let Some(raw_version) = contract.get("actionVersion") {
+            let Some(version) = raw_version.as_string() else {
+                return Err(ActionSpecError::MalformedV2Slot {
+                    detail: "norn.v2/1.0.0.action.contract.actionVersion must be a string",
+                });
+            };
+            if version != ACTION_V2_VERSION {
+                return Err(ActionSpecError::UnknownExecutableVersion {
+                    slot: format!("actionVersion:{version}"),
+                });
+            }
+        }
+    }
+    Ok(Some(V2ActionEnvelope {
+        extension,
+        action,
+        accepts_receipt,
+    }))
+}
+
+impl ActionRoot {
+    /// Decode this action's executable specification once into the exhaustive
+    /// [`ActionSpec`] enum, failing closed on mixed v1+v2 declarations,
+    /// malformed v2 extension slots, or unknown executable versions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ActionSpecError`] when execution modes conflict, the v2
+    /// extension slot is malformed, or an unknown executable version is
+    /// declared.
+    pub fn decode_spec(&self) -> Result<ActionSpec<'_>, ActionSpecError> {
+        let v2 = self
+            .extensions
+            .as_ref()
+            .map(decode_v2_envelope)
+            .transpose()?
+            .flatten();
+        match (self.synchronous_rule.as_ref(), self.effect_program.as_ref(), v2) {
+            (Some(_), Some(_), _) => Err(ActionSpecError::MixedExecutionModes {
+                detail: "action declares both synchronousRule and effectProgram",
+            }),
+            (Some(_), None, Some(_)) => Err(ActionSpecError::MixedExecutionModes {
+                detail: "action mixes v1 synchronousRule with norn.v2/1.0.0 extension",
+            }),
+            (None, Some(_), Some(_)) => Err(ActionSpecError::MixedExecutionModes {
+                detail: "action mixes v1 effectProgram with norn.v2/1.0.0 extension",
+            }),
+            (Some(rule), None, None) => Ok(ActionSpec::V1Synchronous(rule)),
+            (None, Some(effect), None) => Ok(ActionSpec::V1Effect(effect)),
+            (None, None, Some(envelope)) => Ok(ActionSpec::V2(envelope)),
+            (None, None, None) => Ok(ActionSpec::Declarative),
+        }
+    }
+}
+
+#[cfg(test)]
+#[rustfmt::skip]
+mod tests {
+    use serde_json::{Value, json};
+    use crate::ActionRoot;
+    use super::{ActionSpec, ActionSpecError, V2_EXTENSION_SLOT};
+
+    fn action(extra: Value) -> Result<ActionRoot, Box<dyn std::error::Error>> {
+        let mut p = json!({"actionId": "acme.a", "scopeRequired": ["orgId", "environmentId"], "idempotent": false, "ledgered": true, "inputSchema": {"type": "object"}, "outputSchema": {"type": "object"}});
+        if let (Some(dst), Some(src)) = (p.as_object_mut(), extra.as_object()) { for (k, v) in src { dst.insert(k.clone(), v.clone()); } }
+        Ok(serde_json::from_value(p)?)
+    }
+
+    #[test]
+    fn decode_spec_table() -> Result<(), Box<dyn std::error::Error>> {
+        let sync = json!({"artifactId": "acme.r.rule", "version": "1.0.0"});
+        let eff = json!({"kind": "fire_transition", "objectIdField": "id", "objectKind": "acme.Item", "entityArtifactId": "acme.Item.entity", "entityArtifactVersion": "1.0.0", "lifecycle": "status", "transition": "go", "acceptReceipt": {"referenceField": "r", "manifestDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "digestProperty": "d", "resultBindings": {}}});
+        let v2 = json!({"extensions": {V2_EXTENSION_SLOT: {"action": {"contract": {"actionId": "acme.a", "actionVersion": "2", "bindings": []}, "acceptReceipt": {"referenceField": "r"}}}}});
+        let unknown = format!("norn.v{}/1.0.0", 3);
+        let cases: [(&str, Value, &str, bool); 12] = [
+            ("declarative", json!({}), "declarative", false), ("v1_sync", json!({"synchronousRule": sync}), "v1_sync", false),
+            ("v1_effect", json!({"effectProgram": eff}), "v1_effect", true), ("v2_clean", v2, "v2", true),
+            ("mixed_v1", json!({"synchronousRule": sync, "effectProgram": eff}), "mixed", false),
+            ("mixed_sync_v2", json!({"synchronousRule": sync, "extensions": {V2_EXTENSION_SLOT: {"action": {}}}}), "mixed", false),
+            ("mixed_eff_v2", json!({"effectProgram": eff, "extensions": {V2_EXTENSION_SLOT: {"action": {}}}}), "mixed", false),
+            ("bad_slot", json!({"extensions": {V2_EXTENSION_SLOT: "bad"}}), "malformed", false),
+            ("missing_action", json!({"extensions": {V2_EXTENSION_SLOT: {}}}), "malformed", false),
+            ("bad_rcpt", json!({"extensions": {V2_EXTENSION_SLOT: {"action": {"acceptReceipt": true}}}}), "malformed", false),
+            ("unknown_slot", json!({"extensions": {unknown: {"action": {}}}}), "unknown", false),
+            ("unknown_ver", json!({"extensions": {V2_EXTENSION_SLOT: {"action": {"contract": {"actionVersion": "99"}}}}}), "unknown", false),
+        ];
+        for (name, extra, want, want_receipt) in cases {
+            let root = action(extra)?; let got = root.decode_spec();
+            let tag = match &got { Ok(ActionSpec::Declarative) => "declarative", Ok(ActionSpec::V1Synchronous(_)) => "v1_sync", Ok(ActionSpec::V1Effect(_)) => "v1_effect", Ok(ActionSpec::V2(_)) => "v2", Err(ActionSpecError::MixedExecutionModes { .. }) => "mixed", Err(ActionSpecError::MalformedV2Slot { .. }) => "malformed", Err(ActionSpecError::UnknownExecutableVersion { .. }) => "unknown" };
+            assert_eq!((tag, got.as_ref().is_ok_and(ActionSpec::accepts_function_receipt)), (want, want_receipt), "{name}: {got:?}");
+        }
+        Ok(())
+    }
+}

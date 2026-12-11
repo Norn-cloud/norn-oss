@@ -105,6 +105,7 @@ pub mod refusal;
 mod replay_decision;
 pub mod result_reconciliation;
 pub mod snapshot_observe;
+pub mod system_types;
 pub mod timer_schedule;
 mod version_check;
 pub use commit::check_live_path_equation;
@@ -237,6 +238,7 @@ pub use observations::{
     WorldId,
 };
 pub use refusal::{INTERNAL_MESSAGE, NOT_FOUND_MESSAGE, Refusable, Refusal, RefusalCategory};
+pub use system_types::{FUNCTION_COMMAND_TYPE, KernelRecordKind, PENDING_LINKS_TYPE};
 
 mod action_quantity;
 

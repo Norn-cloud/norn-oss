@@ -112,10 +112,10 @@ pub use action::{
     ACTOR_SUBJECT_STAMP, AccessRef, ActionCommand, ActionCommandChildMerge, ActionCommandOperation,
     ActionCompensation, ActionCreateLink, ActionInputDerivation, ActionInterval,
     ActionIntervalBound, ActionLinkSource, ActionQuantityEffect, ActionQuantityOperation,
-    ActionQuantityParameter, ActionRoot, ActionRuleRef, ActionUiEffect, ActionUiEffects,
-    ActionWrite, CLOCK_NOW_ISO_STAMP, CLOCK_NOW_MILLIS_STAMP, MAX_INTENT_REF_BYTES,
-    MAX_TRACE_ID_BYTES, McpTool, McpToolAnnotations, SliceReadPolicy, TraceContext,
-    TraceContextError, WriteChange,
+    ActionQuantityParameter, ActionRoot, ActionRuleRef, ActionSpec, ActionSpecError,
+    ActionUiEffect, ActionUiEffects, ActionWrite, CLOCK_NOW_ISO_STAMP, CLOCK_NOW_MILLIS_STAMP,
+    MAX_INTENT_REF_BYTES, MAX_TRACE_ID_BYTES, McpTool, McpToolAnnotations, SliceReadPolicy,
+    TraceContext, TraceContextError, V2_EXTENSION_SLOT, V2ActionEnvelope, WriteChange,
 };
 pub use aggregate_input::{ActionAggregateInput, AggregateFunction, AggregateWindow};
 pub use business_pack::{

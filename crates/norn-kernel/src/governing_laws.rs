@@ -615,15 +615,7 @@ impl TypeCatalog<'_> {
             return Ok(Vec::new());
         }
         if !self.contains(object_type) {
-            if matches!(
-                object_type.as_str(),
-                crate::action_commit::ACTION_CALL_TYPE
-                    | crate::action_commit::OWNED_ROWS_TYPE
-                    | crate::snapshot_observe::OBSERVED_TOMBSTONE_TYPE
-                    | crate::snapshot_observe::SOURCE_OWNERSHIP_TYPE
-                    | crate::naming_series::NAMING_SERIES_COUNTER_TYPE
-                    | "norn.PendingLinks"
-            ) {
+            if crate::system_types::KernelRecordKind::from_name(object_type.as_str()).is_some() {
                 return Ok(Vec::new());
             }
             return Err(LawEvaluationError::Invalid(object_type.as_str().to_owned()));
