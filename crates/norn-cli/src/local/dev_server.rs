@@ -43,6 +43,10 @@ const TIMER_POLL_CAP: Duration = Duration::from_secs(1);
 const DEV_WORKERS: usize = 4;
 const MAX_PENDING_CONNECTIONS: usize = 64;
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the local dev server is the trusted host boundary that supplies live wall time"
+)]
 fn wall_clock_ms() -> Option<u64> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -205,6 +209,7 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
 }
 
 /// Serve incoming HTTP/1.1 connections on `listener` until it closes.
+#[cfg(test)]
 pub(super) fn serve_listener(listener: &TcpListener, cell: &LocalCell, auth: &DevAuth) {
     serve_listener_with_clock(listener, cell, auth, false);
 }
