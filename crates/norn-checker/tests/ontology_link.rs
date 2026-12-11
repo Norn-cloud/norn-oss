@@ -12,40 +12,18 @@ use norn_ir::ArtifactEnvelope;
 use serde_json::{Value, json};
 
 fn link() -> Value {
-    ir::Envelope::draft("norn.link.fixture-shop.fixture-canon", "business_pack", "norn.ontology", "Fixture shop to canon", "0.1.0").authored(Some("fixture.ts")).payload(json!({
-            "packId": "norn.link.fixture-shop.fixture-canon",
-            "packVersion": "0.1",
-            "packKind": "link",
-            "fromPack": {"packId": "norn.ontology-pack.fixture-shop", "version": "0.1.0"},
-            "toPack": {"packId": "norn.ontology-pack.fixture-canon", "version": "0.1.0"},
-            "correspondences": [
-                {
-                    "correspondenceId": "corr.order",
-                    "fromTermId": "norn.shop.order",
-                    "relation": "subsumed_by",
-                    "toTermIds": ["norn.canon.commitment"],
-                    "justification": "A shop order is a commitment to transfer goods for payment.",
-                    "evidenceRefs": ["source.shop-api", "https://example.com/docs/order"],
-                    "confidenceBasisPoints": 8000,
-                    "reviewedBy": "fixture",
-                    "reviewedAt": "2026-10-30T00:00:00Z"
-                },
-                {
-                    "correspondenceId": "corr.order.outstanding",
-                    "fromTermId": "norn.shop.order.outstanding",
-                    "relation": "derived",
-                    "toTermIds": ["norn.canon.claim.amount", "norn.canon.settlement.amount"],
-                    "justification": "Outstanding is the claim less its settlements.",
-                    "evidenceRefs": ["source.shop-api"],
-                    "confidenceBasisPoints": 6000,
-                    "reviewedBy": "fixture",
-                    "reviewedAt": "2026-10-30T00:00:00Z"
-                }
-            ],
-            "residuals": [
-                {"termId": "norn.shop.order.theme", "reason": "system_specific", "note": "Storefront presentation."}
-            ]
-        }))
+    ir::Envelope::draft(
+        "norn.link.fixture-shop.fixture-canon",
+        "business_pack",
+        "norn.ontology",
+        "Fixture shop to canon",
+        "0.1.0",
+    )
+    .authored(Some("fixture.ts"))
+    .payload(
+        serde_json::from_str(include_str!("fixtures/ontology_link.json"))
+            .expect("link fixture JSON"),
+    )
 }
 
 #[expect(
@@ -174,12 +152,14 @@ fn registry(link: Value) -> Vec<ArtifactEnvelope> {
 }
 
 fn registry_refuses(link: Value, message: &str) {
-    let diagnostics = validate_link_registry(&registry(link)).expect_err("registry must refuse");
+    expect_registry_error(&registry(link), message);
+}
+
+fn expect_registry_error(set: &[ArtifactEnvelope], message: &str) {
+    let errors = validate_link_registry(set).expect_err("registry must refuse");
     assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains(message)),
-        "expected '{message}': {diagnostics:#?}"
+        errors.iter().any(|d| d.message.contains(message)),
+        "expected {message}: {errors:#?}"
     );
 }
 
@@ -226,21 +206,14 @@ fn links_resolve_pinned_packs_and_active_terms_of_one_kind() {
 #[test]
 fn a_link_without_a_pinned_endpoint_is_refused_not_dropped() {
     let mut artifacts = registry(link());
-    let mut payload = artifacts[2].payload.to_json_value();
-    if let norn_ir::JsonValue::Object(object) = &mut payload
-        && let Some(norn_ir::JsonValue::Object(from)) = object.get_mut("fromPack")
-    {
-        from.remove("version");
-    }
     let mut envelope = serde_json::to_value(&artifacts[2]).expect("envelope serializes");
-    envelope["payload"] = serde_json::to_value(&payload).expect("payload serializes");
+    envelope["payload"]["fromPack"]
+        .as_object_mut()
+        .expect("from pack")
+        .remove("version")
+        .expect("version pin");
     artifacts[2] = serde_json::from_value(envelope).expect("envelope decodes");
-    let diagnostics = validate_link_registry(&artifacts).expect_err("the link must be refused");
-    assert!(
-        diagnostics
-            .iter()
-            .any(|d| d.message.contains("must pin a packId and a version"))
-    );
+    expect_registry_error(&artifacts, "must pin a packId and a version");
 }
 
 #[test]
