@@ -684,22 +684,15 @@ mod tests {
     }
 
     #[test]
-    fn another_base_digest_refuses_and_states_the_hosts() {
-        let base = TrustedBase::from_sources(&[UNITS]).unwrap();
-        let body = serde_json::json!({ "baseSha256": "0".repeat(64), "artifacts": [] }).to_string();
-        let refusal = admit_submission(&base, &cell(), &body).expect_err("mismatch");
-        assert_eq!(refusal.code, codes::BASE_MISMATCH);
-        assert_eq!(refusal.status, 409);
-        assert!(refusal.explanation.contains(base.sha256()));
-    }
-
-    #[test]
-    fn a_body_over_the_bound_or_not_a_submission_refuses() {
+    fn a_body_over_the_bound_not_a_submission_or_on_another_base_refuses() {
         let base = TrustedBase::from_sources(&[UNITS]).unwrap();
         let large = " ".repeat(MAX_PROVISION_BYTES + 1);
         let nameless =
             serde_json::json!({ "baseSha256": base.sha256(), "artifacts": [{}] }).to_string();
+        let other = serde_json::json!({ "baseSha256": "0".repeat(64), "artifacts": [] });
+        let other = other.to_string();
         for (body, status) in [
+            (other.as_str(), 409),
             (large.as_str(), 413),
             ("", 400),
             ("[]", 400),
@@ -709,6 +702,9 @@ mod tests {
         ] {
             let refusal = admit_submission(&base, &cell(), body).expect_err("refused");
             assert_eq!(refusal.status, status, "{}", body.len());
+            let mismatch = refusal.code == codes::BASE_MISMATCH;
+            assert!(!mismatch || refusal.explanation.contains(base.sha256()));
+            assert_eq!(mismatch, status == 409);
         }
     }
 
@@ -729,11 +725,12 @@ mod tests {
             .err()
             .ok_or("base scope conflict")?;
         assert_eq!(refusal.code, codes::PROVISION_REFUSED);
+        let conflict = refusal
+            .diagnostics
+            .iter()
+            .any(|d| d.code == codes::SCOPE_CONFLICT);
         assert!(
-            refusal
-                .diagnostics
-                .iter()
-                .any(|d| d.code == codes::SCOPE_CONFLICT),
+            conflict,
             "expected scope conflict diagnostic, got: {refusal:?}"
         );
         Ok(())

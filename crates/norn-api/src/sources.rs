@@ -1263,19 +1263,18 @@ mod tests {
             ("NORN_SECRET_ERP_C".to_owned(), "c".to_owned()),
         ]);
         let sources = Sources::new(&scope("org_a", "prod"), &config, &secrets)?;
-        let ids: Vec<&str> = sources
+        let ids: Vec<_> = sources
             .connections()
             .iter()
             .map(|c| c.id.as_str())
             .collect();
-        assert_eq!(ids, ["a"]);
-        assert_eq!(
-            sources.secrets.keys().collect::<Vec<_>>(),
-            ["NORN_SECRET_ERP_A"]
+        let keys: Vec<_> = sources.secrets.keys().collect();
+        assert!(
+            ids == ["a"] && keys == ["NORN_SECRET_ERP_A"],
+            "{ids:?} {keys:?}"
         );
         let other = Sources::new(&scope("org_b", "dev"), &config, &secrets)?;
-        assert_eq!(other.connections().len(), 0);
-        assert_eq!(other.secrets.len(), 0);
+        assert!(other.connections().is_empty() && other.secrets.is_empty());
         let shared = serde_json::json!([
             one("a", "org_a", "prod", &["erp_shared"]),
             one("b", "org_b", "prod", &["erp-shared"]),
@@ -1338,10 +1337,8 @@ mod tests {
         let request = auth::client_credentials(&payload, &secrets, &config())
             .expect("planned")
             .expect("a token request");
-        assert_eq!(
-            request.url,
-            "https://dev-store.example/admin/oauth/access_token"
-        );
+        let url = "https://dev-store.example/admin/oauth/access_token";
+        assert_eq!(request.url, url);
         assert_eq!(
             request.body.as_deref(),
             Some("grant_type=client_credentials&client_id=id%201&client_secret=s%26ecret")
@@ -1349,13 +1346,8 @@ mod tests {
         assert!(auth::client_credentials(&payload, &BTreeMap::new(), &config()).is_err());
         let absolute = serde_json::json!({"auth": {"kind": "oauth2", "tokenUrl": "https://elsewhere.example/token", "clientSecretRef": "shopify_dev_client"}});
         assert!(auth::client_credentials(&absolute, &secrets, &config()).is_err());
-        assert_eq!(
-            auth::client_credentials(
-                &serde_json::json!({"auth": {"kind": "none"}}),
-                &secrets,
-                &config()
-            ),
-            Ok(None)
-        );
+        let none = serde_json::json!({"auth": {"kind": "none"}});
+        let got = auth::client_credentials(&none, &secrets, &config());
+        assert_eq!(got, Ok(None));
     }
 }

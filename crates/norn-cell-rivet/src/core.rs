@@ -386,6 +386,19 @@ impl CellCore {
         })
     }
 
+    /// The cell's scope and the markings the verified caller may reveal
+    /// under its active policy, which decide the `norn_web_fetch` offer;
+    /// `None` when no caller verifies or the cell is not serving.
+    pub(crate) fn web_fetch_caller(
+        &self,
+        authorization: Option<&str>,
+        now_ms: u64,
+    ) -> Option<(CellScope, Vec<String>)> {
+        let caller = self.session_caller(authorization, now_ms)?;
+        let scope = self.tenant.serving_host()?.scope().clone();
+        Some((scope, caller.markings))
+    }
+
     pub(crate) fn expand_changes(&self, changes: &mut Changes) {
         if changes.touches(Domain::AllObjects) || changes.objects.is_empty() {
             return;

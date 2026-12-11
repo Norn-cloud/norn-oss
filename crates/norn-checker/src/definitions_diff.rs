@@ -16,6 +16,7 @@ use crate::entity_instance::{
     EffectiveCatalog, EffectiveKey, EffectiveKind, EffectiveLink, EffectiveProperty,
 };
 
+mod endorsement;
 mod lifecycles;
 mod source_acl;
 
@@ -268,7 +269,7 @@ pub fn diff_definition_sets(
     );
     diff_effective_lifecycles(&previous_model, &candidate_model, &mut diff.narrowing);
     diff_effective_invariants(&previous_model, &candidate_model, &mut diff.narrowing);
-
+    endorsement::diff(previous, candidate, &mut diff.narrowing);
     diff.added.sort();
     diff.removed.sort();
     diff.changed.sort();

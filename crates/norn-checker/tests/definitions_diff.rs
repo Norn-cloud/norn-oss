@@ -169,3 +169,81 @@ fn inherited_invariant_class_changes_are_directional_for_parent_and_interface() 
         }
     }
 }
+
+#[test]
+fn endorsement_widenings_are_flagged_and_tightenings_are_not() {
+    const TREASURY: &str = include_str!("fixtures/v2/treasury.json");
+    const LETS: &str =
+        "/payload/extensions/norn.v2~11.0.0/action/preconditions/0/rule/program/body/lets";
+    const OPENED: &str = "/payload/objectType/properties/0/markings";
+    const RULES: &str = "/payload/rules";
+    let (entity, action, policy) = (0, 1, 2);
+    let fixture: Vec<Value> = serde_json::from_str(TREASURY).unwrap();
+    let endorse = |(rule, id): (&&str, u64)| json!({"id": id, "op": {"kind": "endorse", "rule": rule, "value": 2}, "ty": {"kind": "bool"}});
+    let lets = |rules: &[&str]| {
+        let mut lets = fixture[5]
+            .pointer(LETS)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone();
+        lets.extend(rules.iter().zip(9..).map(endorse));
+        json!(lets)
+    };
+    let grant = |action: &str, role: &str, marking: &str| json!({"actions": [action], "resourceType": "norn.Marking", "ruleId": format!("{role}_{}", marking.replace('.', "_")), "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": [role]}}, {"marking": {"anyOf": [marking]}}]});
+    let web = grant("norn.reveal", "supervisor", "untrusted.web");
+    let rules = |extra: &[Value]| {
+        let mut rules = fixture[6]["payload"]["rules"].as_array().unwrap().clone();
+        rules.extend_from_slice(extra);
+        json!(rules)
+    };
+    let set = |patches: &[(usize, &str, Value)]| {
+        let mut set = [fixture[2].clone(), fixture[5].clone(), fixture[6].clone()];
+        let base = [
+            (action, LETS, lets(&["schema/a"])),
+            (policy, RULES, rules(std::slice::from_ref(&web))),
+            (entity, OPENED, json!(["untrusted.web"])),
+        ];
+        for (artifact, pointer, value) in base.iter().chain(patches) {
+            let (parent, key) = pointer.rsplit_once('/').unwrap();
+            set[*artifact].pointer_mut(parent).unwrap()[key] = value.clone();
+        }
+        set.iter().map(decode).collect::<Vec<_>>()
+    };
+    let cashier = grant("norn.reveal", "cashier", "untrusted.web");
+    let declassify = grant("norn.declassify", "supervisor", "untrusted");
+    let other = grant("norn.reveal", "cashier", "treasury.blind_count");
+    let (site, granted, dropped) = (
+        ["endorse_site_added"],
+        ["endorse_grant_widened"],
+        ["untrusted_marking_removed"],
+    );
+    for (patch, expected) in [
+        ((action, LETS, lets(&["schema/a", "schema/a"])), &site[..]),
+        ((action, LETS, lets(&["sig/b"])), &site),
+        ((policy, RULES, rules(&[web.clone(), cashier])), &granted),
+        ((policy, RULES, rules(&[web.clone(), declassify])), &granted),
+        ((entity, OPENED, json!([])), &dropped),
+        ((entity, OPENED, json!(["untrusted.email"])), &dropped),
+        ((action, LETS, lets(&[])), &[]),
+        ((policy, RULES, rules(&[])), &[]),
+        ((policy, RULES, rules(&[web.clone(), other])), &[]),
+        (
+            (
+                entity,
+                "/payload/objectType/markings",
+                json!(["untrusted.mail"]),
+            ),
+            &[],
+        ),
+        (
+            (entity, OPENED, json!(["untrusted.web", "untrusted.mail"])),
+            &[],
+        ),
+    ] {
+        let diff = diff_definition_sets(&set(&[]), &set(std::slice::from_ref(&patch)));
+        let ours = |kind: &&str| kind.starts_with("endorse_") || kind.starts_with("untrusted_");
+        let found: Vec<&str> = kinds(&diff).into_iter().filter(ours).collect();
+        assert_eq!(found, expected, "{patch:?}");
+    }
+}

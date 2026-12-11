@@ -54,6 +54,7 @@ mod live;
 mod mirror;
 mod scenarios;
 pub mod sessions;
+mod web_fetch;
 
 /// The cell actor's name in the registry.
 pub const CELL_ACTOR: &str = "cell";
@@ -955,7 +956,9 @@ impl CellActor {
         call: &Call,
     ) -> Result<ActorHttpResponse> {
         let dispatch = || async {
-            if scenarios::may_forward(call) {
+            if let Some(reply) = self.web_fetch_call(call).await? {
+                Ok(reply)
+            } else if scenarios::may_forward(call) {
                 self.scenario_call(ctx, call.clone()).await
             } else {
                 self.cell_fetch(call.clone()).await.map_err(Into::into)
@@ -1021,6 +1024,7 @@ impl CellActor {
         if reply.status == 503 && reply.body.contains("analytics.frontier_behind") {
             self.schedule_mirror(ctx);
         }
+        let reply = self.web_fetch_listed(call, reply).await?;
         Ok(json_response(reply.status, reply.body).into())
     }
 

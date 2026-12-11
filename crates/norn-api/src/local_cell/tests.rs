@@ -9,8 +9,8 @@ use crate::clock::Clock as _;
 use crate::refusal::Refusal;
 use crate::scope::{CellScope, ScopeQuery};
 use norn_ir::access::{
-    AccessCondition, AccessIr, AccessLiteral, AccessRule, AccessScope, PolicyRoot,
-    ResourceCompareOp, ResourceCondition, ResourceOperand, RoleCondition, ScopeDimension,
+    AccessCondition, AccessIr, AccessLiteral, AccessRule, PolicyRoot, ResourceCompareOp,
+    ResourceCondition, ResourceOperand, RoleCondition,
 };
 use norn_ir::{ObjectTypeName, RuntimeObject, RuntimeValue};
 use norn_kernel::{ActionAuthzRequest, ActionDenial, CellHost as _, FactKey};
@@ -101,21 +101,9 @@ fn build_policy_from_rule(
     ))
 }
 fn base_rule(all_of: Vec<AccessCondition>) -> AccessRule {
-    let scope = AccessScope {
-        dimensions: vec![ScopeDimension::Org, ScopeDimension::Environment],
-    };
-    let (rule_id, actions, resource_type) = (
-        "r1".into(),
-        vec!["demo.item.upsert".into()],
-        ObjectTypeName("demo.Item".into()),
-    );
-    AccessRule {
-        rule_id,
-        actions,
-        resource_type,
-        scope,
-        all_of,
-    }
+    let scope = json!({"dimensions": ["org", "environment"]});
+    let rule = json!({"ruleId": "r1", "actions": ["demo.item.upsert"], "resourceType": "demo.Item", "scope": scope, "allOf": all_of});
+    serde_json::from_value(rule).expect("access rule")
 }
 #[test]
 fn independently_open_handles_refresh_newly_governed_action() -> TestResult {
