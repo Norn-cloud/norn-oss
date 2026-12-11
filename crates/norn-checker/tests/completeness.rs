@@ -206,8 +206,22 @@ fn collector_cannot_settle_or_establish_interval() -> Result<(), &'static str> {
         measurement.analysis = analysis;
         assert_verdict(&p, "measure", Some("instance-7"), expected);
         event(&mut p, 6).kind = Kind::Collector;
-        assert_verdict(&p,"settlement",Some("instance-5"),Verdict::MissingEvidence);
-        assert_verdict(&p, "hold", Some("instance-5"), if complete {Verdict::Satisfied} else {Verdict::MissingEvidence});
+        assert_verdict(
+            &p,
+            "settlement",
+            Some("instance-5"),
+            Verdict::MissingEvidence,
+        );
+        assert_verdict(
+            &p,
+            "hold",
+            Some("instance-5"),
+            if complete {
+                Verdict::Satisfied
+            } else {
+                Verdict::MissingEvidence
+            },
+        );
         p.assertions.first_mut().ok_or("reserve")?.applicability = Applicability::Excluded;
         p.assertions.get_mut(1).ok_or("release")?.applicability = Applicability::Unknown;
         assert_eq!(compare(&p)?.applicable_assertions, 3);
@@ -217,17 +231,29 @@ fn collector_cannot_settle_or_establish_interval() -> Result<(), &'static str> {
 
 #[test]
 fn only_closed_transitions_support_a_model_gap() -> Result<(), &'static str> {
-    for (witness, opaque, gap) in [(true,false,true),(true,true,false),(false,false,false)] {
+    for (witness, opaque, gap) in [
+        (true, false, true),
+        (true, true, false),
+        (false, false, false),
+    ] {
         let mut p = commerce();
         batch(&mut p).observations.remove(1);
         let b = p.bindings.first_mut().ok_or("binding")?;
         b.path_refs.clear();
-        b.closed_transition_ref = witness.then(||"transition-set".into());
-        if opaque { b.opaque_edges.insert("opaque".into()); }
+        b.closed_transition_ref = witness.then(|| "transition-set".into());
+        if opaque {
+            b.opaque_edges.insert("opaque".into());
+        }
         let report = compare(&p)?;
-        let model = report.findings.iter().find(|f| f.analysis == Analysis::CapabilityGap);
-        assert_eq!(model.map(|f| f.verdict), gap.then_some(Verdict::ProvenAbsence));
-        assert_verdict(&p,"reserve",Some("instance-1"),Verdict::MissingEvidence);
+        let model = report
+            .findings
+            .iter()
+            .find(|f| f.analysis == Analysis::CapabilityGap);
+        assert_eq!(
+            model.map(|f| f.verdict),
+            gap.then_some(Verdict::ProvenAbsence)
+        );
+        assert_verdict(&p, "reserve", Some("instance-1"), Verdict::MissingEvidence);
     }
     Ok(())
 }
