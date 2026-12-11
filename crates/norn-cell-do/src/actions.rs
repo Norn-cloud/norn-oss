@@ -125,11 +125,14 @@ fn target_kind(action: &ActionRoot) -> Option<&str> {
     if let Some(program) = &action.effect_program {
         return Some(program.target().object_kind);
     }
-    let bindings = action
-        .extensions
-        .as_ref()
-        .and_then(|e| e.get(V2_EXTENSION)?.as_object()?.get("action")?.as_object())
-        .and_then(|a| a.get("contract")?.as_object()?.get("bindings")?.as_array());
+    if action.synchronous_rule.is_some() {
+        return None;
+    }
+    let ext = action.extensions.as_ref()?.get(V2_EXTENSION)?;
+    let v2 = ext.as_object()?.get("action")?.as_object()?;
+    let bindings = v2
+        .get("contract")
+        .and_then(|c| c.as_object()?.get("bindings")?.as_array());
     for mode in ["consume", "pin", "produce"] {
         if let Some(kind) = bindings.into_iter().flatten().find_map(|b| {
             let entry = b.as_object()?;

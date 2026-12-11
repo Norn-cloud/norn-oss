@@ -10,11 +10,9 @@ use super::{CedarLoss, CedarObjectTypes, add_loss, writer_resource_kinds};
 const V2_EXTENSION: &str = "norn.v2/1.0.0";
 
 pub(super) fn v2_action_resource_kinds(action: &ActionRoot) -> BTreeSet<&str> {
-    let mut kinds: BTreeSet<&str> = action
-        .writes
-        .iter()
-        .map(|write| write.entity_kind.as_str())
-        .collect();
+    if action.synchronous_rule.is_some() {
+        return BTreeSet::new();
+    }
     let Some(v2_action) = action
         .extensions
         .as_ref()
@@ -23,8 +21,13 @@ pub(super) fn v2_action_resource_kinds(action: &ActionRoot) -> BTreeSet<&str> {
         .and_then(|ext| ext.get("action"))
         .and_then(JsonValue::as_object)
     else {
-        return kinds;
+        return BTreeSet::new();
     };
+    let mut kinds: BTreeSet<&str> = action
+        .writes
+        .iter()
+        .map(|write| write.entity_kind.as_str())
+        .collect();
     if let Some(bindings) = v2_action
         .get("contract")
         .and_then(JsonValue::as_object)

@@ -554,7 +554,7 @@ fn v2_pack() -> Vec<Value> {
     for doc in &mut docs {
         doc["scope"] = json!({"orgId": "org_a", "environmentId": "prod"});
         doc["lifecycle"] = json!("active");
-        let role = match doc["artifactId"].as_str() { Some("till.desk.policy") => Some("admin"), Some("till.clock.policy") => Some(norn_api::timers::TIMER_ROLE), _ => None };
+        let role = match doc["artifactId"].as_str() { Some("till.desk.policy") => Some("admin"), Some("till.clock.policy") => Some(norn_api::timers::TIMER_ROLE), Some(_) | None => None };
         if let Some(role) = role {
             doc["payload"]["extensions"]["norn.v2/1.0.0"]["access"]["roles"] = json!([role]);
             for rule in doc["payload"]["rules"].as_array_mut().unwrap() { rule["allOf"] = json!([{"role": {"anyOf": [role]}}]); }
