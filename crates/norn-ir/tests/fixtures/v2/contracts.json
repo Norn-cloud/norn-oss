@@ -386,6 +386,15 @@
       }
     ]
   },
+  "elision": {
+    "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+    "programDigest": "1111111111111111111111111111111111111111111111111111111111111111",
+    "provenElidable": [
+      0,
+      2,
+      5
+    ]
+  },
   "footprintMap": {
     "input": {
       "reads": [
@@ -674,6 +683,9 @@
   ],
   "rulePayloadV3": {
     "body": "amount > 0",
+    "bound": {
+      "kind": "non_negative"
+    },
     "output": {
       "kind": "bool"
     },

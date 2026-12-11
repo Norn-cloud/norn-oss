@@ -5817,6 +5817,22 @@
       "no_fix": null
     },
     {
+      "code": "v2.bound.refuted",
+      "tier": "T3",
+      "severity": "error",
+      "message": "{rule}: returns {result}, outside {lo}..={hi}, on {inputs}",
+      "fix": "Correct the body so it stays within the bound on the reported inputs, narrow the parameter types that admit them, or widen the declared bound.",
+      "no_fix": null
+    },
+    {
+      "code": "v2.bound.unknown",
+      "tier": "T3",
+      "severity": "error",
+      "message": "{rule}: bound {lo}..={hi} is not proved ({reason}); declare a narrower output or simplify the body",
+      "fix": "Narrow the parameter and binding ranges so the result interval fits the bound, keep the body total with no trap site, or declare an output type within the bound; an unproved bound is never treated as proved and its runtime checks stay enforced.",
+      "no_fix": null
+    },
+    {
       "code": "v2.core.admit",
       "tier": "T3",
       "severity": "error",
