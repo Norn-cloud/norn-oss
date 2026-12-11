@@ -105,7 +105,10 @@ fn sync<E: SqlEngine>(
 ) -> (RunSummary, Vec<HttpRequest>) {
     let system = id.split_once('.').unwrap().0;
     let profile = profile_of(system);
-    let mut pages = replay.then(|| recorded_pages(system)).unwrap_or_default();
+    let mut pages = recorded_pages(system);
+    if !replay {
+        pages.clear();
+    }
     let mut sent = Vec::new();
     let mut step = sources.step(host, id, None, now);
     loop {

@@ -102,7 +102,7 @@ pub(crate) fn validate_profile(
         let at = format!("{path}.bindings[{index}]");
         let blank = |text: &str| text.trim().is_empty() || text.chars().any(char::is_control);
         let signature = &binding.signature;
-        let problem = if webhooks.get(binding.resource_id.as_str()).is_none() {
+        let problem = if !declared(&webhooks, &binding.resource_id) {
             Some("resourceId must name a webhook resource of this connector")
         } else if !bound.insert(binding.resource_id.as_str()) {
             Some("a webhook resource has one binding")
@@ -128,6 +128,11 @@ pub(crate) fn validate_profile(
             diagnostics.push(invalid_diagnostic(CODE, problem, at, artifact_id));
         }
     }
+}
+
+/// Whether the connector declares the webhook resource `id`.
+fn declared(webhooks: &BTreeSet<&str>, id: &str) -> bool {
+    webhooks.contains(id)
 }
 
 /// Resolve every candidate connector's bindings against the mappings and
@@ -186,7 +191,9 @@ fn resolve(
             reference.artifact_id
         ));
     }
-    let mapping: MappingIr = decode(mapping_artifact).ok_or("the bound mapping does not decode")?;
+    let mapping = decode(mapping_artifact)
+        .and_then(|value| serde_json::from_value::<MappingIr>(value).ok())
+        .ok_or("the bound mapping does not decode")?;
     let schema_artifact = pool
         .iter()
         .find(|artifact| {
@@ -195,8 +202,9 @@ fn resolve(
                 && artifact.version == mapping.source.version
         })
         .ok_or("the bound mapping's source schema is unresolved")?;
-    let schema: SourceSchemaIr =
-        decode(schema_artifact).ok_or("the bound source schema does not decode")?;
+    let schema = decode(schema_artifact)
+        .and_then(|value| serde_json::from_value::<SourceSchemaIr>(value).ok())
+        .ok_or("the bound source schema does not decode")?;
     if schema.source.system != connector.namespace {
         return Err(format!(
             "the bound source schema describes {}, not this connector's {}",
@@ -226,8 +234,6 @@ fn resolve(
     Ok(())
 }
 
-fn decode<T: serde::de::DeserializeOwned>(artifact: &ArtifactEnvelope) -> Option<T> {
-    serde_json::to_value(artifact.payload.to_json_value())
-        .ok()
-        .and_then(|value| serde_json::from_value(value).ok())
+fn decode(artifact: &ArtifactEnvelope) -> Option<serde_json::Value> {
+    serde_json::to_value(artifact.payload.to_json_value()).ok()
 }

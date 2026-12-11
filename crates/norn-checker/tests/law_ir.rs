@@ -312,7 +312,7 @@ fn law_types_and_absent_bindings_fail_closed() {
     } {
         assert_law_code(mutate(&definitions[0], pointer, value), &base, code);
     }
-    let mut linked = base.clone();
+    let mut linked = base;
     let link = json!([{"id": "request", "target": "erpnext.Request",
         "cardinality": {"to": "one", "from": "many", "required": true}}]);
     linked[1] = decode(mutate(&json!(linked[1]), "/payload/objectType/links", link));

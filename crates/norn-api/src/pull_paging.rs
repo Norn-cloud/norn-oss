@@ -221,7 +221,9 @@ impl Paging {
             Self::Offset { .. } => at
                 .unwrap_or_default()
                 .checked_add(u64::try_from(rows).ok()?),
-            Self::Page { start_page, .. } => at.unwrap_or(u64::from(*start_page)).checked_add(1),
+            Self::Page { start_page, .. } => {
+                at.unwrap_or_else(|| u64::from(*start_page)).checked_add(1)
+            }
             Self::Keyset { .. }
             | Self::Snapshot { .. }
             | Self::LastItem { .. }
