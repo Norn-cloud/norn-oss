@@ -141,7 +141,7 @@ fn dump(h: &Host) -> BTreeMap<String, Vec<String>> {
     h.cell().unwrap().store().read().dump().unwrap()
 }
 
-#[allow(clippy::indexing_slicing, reason = "metadata includes artifact id and kind")]
+#[allow(clippy::indexing_slicing, reason = "meta has id and kind")]
 fn mk_doc(meta: &str, body: &str) -> Value {
     let p: Vec<_> = meta.split('|').collect();
     let (id, kind, deps) = (p[0], p[1], p.get(2).copied().unwrap_or(""));
@@ -192,7 +192,7 @@ fn twins(w: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
 }
 
 #[test]
-#[allow(clippy::many_single_char_names, reason = "short names mirror the table-driven cases")]
+#[allow(clippy::many_single_char_names, reason = "table cases")]
 fn tamper_triggers_and_install_invalidation() {
     let (t1, t2) = (t_ms(1_700_000_000_000), t_ms(1_700_000_000_001));
     let warm_b = mb("melt-1", "12", "10", "one");
@@ -301,7 +301,7 @@ fn seed_rows() -> Seed {
     }
     Seed(dir, path, model, opts, created)
 }
-#[allow(clippy::large_enum_variant, reason = "the race hook carries its reopen inputs")]
+#[allow(clippy::large_enum_variant, reason = "race hook inputs")]
 enum HookMode {
     Fence,
     Race(PathBuf, Model, StoreOptions),
@@ -544,7 +544,7 @@ fn clock_deriving_actions_refuse_approval_gates_and_conditional_when_matches() {
 }
 
 #[test]
-#[allow(clippy::many_single_char_names, reason = "short names mirror the receipt case fields")]
+#[allow(clippy::many_single_char_names, reason = "receipt cases")]
 fn receipts_denials_refusals_body_decoding_and_internal_names() {
     let c1 = (OP, "melt-1", "12", "10", "draft-1", "2", false);
     let c2 = (AUD, "melt-a", "5", "5", "audit-1", "0", true);
