@@ -174,16 +174,7 @@ impl Authorizer for DefinitionWriter {
 }
 
 fn object_artifact(name: &str) -> serde_json::Value {
-    json!({
-        "irVersion": "0.1", "artifactId": format!("schedule.{name}.entity"),
-        "kind": "entity", "namespace": "schedule", "name": name, "version": "0.1.0",
-        "scope": {"orgId": "protocol", "environmentId": "test"},
-        "lifecycle": "draft", "dependencies": [], "provenance": {"source": "authoring_sdk"},
-        "payload": {"entityVersion": "2.0", "objectType": {
-            "name": format!("schedule.{name}"),
-            "properties": [{"id": "label", "type": {"kind": "text"}}]
-        }}
-    })
+    json!({"irVersion": "0.1", "artifactId": format!("schedule.{name}.entity"), "kind": "entity", "namespace": "schedule", "name": name, "version": "0.1.0", "scope": {"orgId": "protocol", "environmentId": "test"}, "lifecycle": "draft", "dependencies": [], "provenance": {"source": "authoring_sdk"}, "payload": {"entityVersion": "2.0", "objectType": {"name": format!("schedule.{name}"), "properties": [{"id": "label", "type": {"kind": "text"}}]}}})
 }
 
 #[test]
