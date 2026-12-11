@@ -318,30 +318,56 @@ fn norn_dev_serves_v2_views_live_and_withholds_uncleared_columns() -> TestResult
 }
 
 #[test]
-#[rustfmt::skip]
 fn i18n_extract_sync_and_check_then_dev_serves_rtl_labels_with_etag() -> TestResult {
-    use crate::i18n::{ExtractArgs, ExtractTargetArgs, I18nArgs, I18nCommand, I18nOutputArgs, SyncArgs};
-    let (dir, auth) = (tempfile::tempdir()?, test_auth()); let app = dir.path().join("app");
-    let (src, lexicon) = (app.join("src"), app.join("src/lexicon.ts"));
-    std::fs::create_dir_all(&src)?; std::fs::copy(repo_root().join("fixtures/authoring_v2/sales/sales.ts"), src.join("sales.ts"))?;
-    std::fs::write(app.join("norn.json"), r#"{"sources":["src"],"scope":{"orgId":"org_demo","environmentId":"dev"}}"#)?;
-    let extract = ExtractArgs { source: src.clone(), ui: None, target: ExtractTargetArgs { out: Some(lexicon.clone()), id: None }, default_locale: "en".to_owned(), layer: "base".to_owned(), dry_run: false, output: I18nOutputArgs::default() };
-    assert!(crate::i18n::execute(&I18nArgs { command: I18nCommand::Extract(extract) })?.1);
+    use clap::Parser as _;
+    let (dir, auth) = (tempfile::tempdir()?, test_auth());
+    let (app, src) = (dir.path().join("app"), dir.path().join("app/src"));
+    let lexicon = src.join("lexicon.ts");
+    std::fs::create_dir_all(&src)?;
+    let sales = repo_root().join("fixtures/authoring_v2/sales/sales.ts");
+    std::fs::copy(sales, src.join("sales.ts"))?;
+    let manifest = r#"{"sources":["src"],"scope":{"orgId":"org_demo","environmentId":"dev"}}"#;
+    std::fs::write(app.join("norn.json"), manifest)?;
+    let (src_arg, lex_arg) = (src.display().to_string(), lexicon.display().to_string());
+    let i18n = |command: &str, args: &[&str]| -> Result<(String, bool), Box<dyn Error>> {
+        let argv = [&["norn", "i18n", command, "--source", &src_arg][..], args].concat();
+        let crate::Command::I18n(args) = crate::Cli::try_parse_from(argv)?.command else {
+            return Err("not an i18n command".into());
+        };
+        Ok(crate::i18n::execute(&args)?)
+    };
+    assert!(i18n("extract", &["--out", &lex_arg])?.1);
     let extracted = std::fs::read_to_string(&lexicon)?;
     for dry_run in [true, false] {
-        let sync = SyncArgs { source: src.clone(), lexicon: Some(lexicon.clone()), locale: vec!["ar-EG".to_owned()], source_locale: "en".to_owned(), dry_run, output: I18nOutputArgs { json: true } };
-        let (out, admitted) = crate::i18n::execute(&I18nArgs { command: I18nCommand::Sync(sync) })?;
+        let mut sync = vec!["--lexicon", &lex_arg, "--locale", "ar-EG", "--json"];
+        sync.extend(dry_run.then_some("--dry-run"));
+        let (out, admitted) = i18n("sync", &sync)?;
         let doc: Value = serde_json::from_str(&out)?;
-        assert!(admitted && doc["written"] == !dry_run && doc["rendered"].as_str().is_some_and(|ts| ts.contains("needs_review")), "{out}");
+        let rendered = doc["rendered"].as_str().unwrap_or_default();
+        let fresh = doc["written"] == !dry_run && rendered.contains("needs_review");
+        assert!(admitted && fresh, "{out}");
         assert_eq!(std::fs::read_to_string(&lexicon)? == extracted, dry_run);
     }
-    let cell = boot_local_cell("org_demo", "dev", None, None, &[], Some(&PackInput::Source(app))).map_err(boot_err)?;
-    let get = |locale: &str, cached: &str| dispatch_http_request(&cell, &auth, &make_http_request("GET", "/v1/labels", &format!("orgId=org_demo&environmentId=dev&locale={locale}"), &[("x-norn-dev-token", auth.token()), ("x-norn-actor", "o1"), ("x-norn-roles", "owner"), ("if-none-match", cached)], ""));
+    let pack = PackInput::Source(app);
+    let cell =
+        boot_local_cell("org_demo", "dev", None, None, &[], Some(&pack)).map_err(boot_err)?;
+    let get = |locale: &str, cached: &str| {
+        let query = format!("orgId=org_demo&environmentId=dev&locale={locale}");
+        let (actor, roles) = (("x-norn-actor", "o1"), ("x-norn-roles", "owner"));
+        let token = ("x-norn-dev-token", auth.token());
+        let headers = [token, actor, roles, ("if-none-match", cached)];
+        let request = make_http_request("GET", "/v1/labels", &query, &headers, "");
+        dispatch_http_request(&cell, &auth, &request)
+    };
     let served = get("ar-eg", "");
-    let doc: Value = serde_json::from_str(&served.body)?;
-    assert_eq!((served.status, &doc["locale"], &doc["direction"], served.etag.as_deref()), (200, &json!("ar-EG"), &json!("rtl"), doc["etag"].as_str()), "{}", served.body);
-    assert_eq!(doc.pointer("/entries/objectType:sales.SalesOrder/review"), Some(&json!("needs_review")), "{}", served.body);
-    assert_eq!(get("ar-EG", doc["etag"].as_str().unwrap_or_default()).status, 304);
+    let (body, status, etag) = (&served.body, served.status, served.etag.as_deref());
+    let doc: Value = serde_json::from_str(body)?;
+    assert_eq!((status, etag), (200, doc["etag"].as_str()), "{body}");
+    assert_eq!(doc["locale"], json!("ar-EG"), "{body}");
+    assert_eq!(doc["direction"], json!("rtl"), "{body}");
+    let review = doc.pointer("/entries/objectType:sales.SalesOrder/review");
+    assert_eq!(review, Some(&json!("needs_review")), "{body}");
+    assert_eq!(get("ar-EG", etag.unwrap_or_default()).status, 304);
     Ok(())
 }
 

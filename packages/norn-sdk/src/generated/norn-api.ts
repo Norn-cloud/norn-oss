@@ -677,6 +677,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/labels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Resolve the active (or requested) definitions' layered label catalogs for one
+         *     BCP 47 locale (`GET /v1/labels?locale=<bcp47>`).
+         * @description # Errors
+         *     Missing/mismatched scope or denied `Operation::ReadDefinitions` authority (403),
+         *     missing/invalid BCP 47 `locale` (400), absent definitions version (404), or host failure (500).
+         */
+        get: operations["get_labels_catalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/mcp": {
         parameters: {
             query?: never;
@@ -3125,6 +3148,20 @@ export interface components {
             /** @description A stored value: text or a boolean. */
             value: unknown;
         };
+        /** @description One active glossary lock resolved for the requested locale. */
+        NornGlossaryLock: {
+            /** @description Whether glossary matching is case-sensitive. */
+            caseSensitive: boolean;
+            /** @description Lock kind (`"do_not_translate"` or `"fixed"`). */
+            kind: string;
+            /** @description Source reference term. */
+            term: string;
+            /**
+             * @description Locked rendering for the requested locale (the term itself for `do_not_translate`,
+             *     or the fixed locale translation when specified).
+             */
+            translation?: string | null;
+        };
         /** @description One record whose fields are context for the call. */
         NornGuardRef: {
             /** @description The object id. */
@@ -4324,6 +4361,39 @@ export interface components {
         NornIrUnitSystem: "ucum" | "qudt";
         /** @description An RFC 3339 instant in UTC (`2026-10-01T09:30:00Z`). */
         NornIrUtcTimestamp: string;
+        /**
+         * @description Review state of one resolved localized label.
+         * @enum {string}
+         */
+        NornLabelReview: "needs_review" | "reviewed";
+        /** @description Resolved layered label catalog returned by `GET /v1/labels?locale=<bcp47>`. */
+        NornLabelsCatalog: {
+            /**
+             * Format: int64
+             * @description Definitions version from which this label catalog was resolved.
+             */
+            definitionsVersion: number;
+            /** @description Text direction for this locale (`"rtl"` or `"ltr"`). */
+            direction: string;
+            /** @description Resolved definition labels keyed by canonical `LabelTarget::key()`. */
+            entries: {
+                [key: string]: components["schemas"]["NornResolvedLabel"];
+            };
+            /** @description Strong HTTP `ETag` keyed deterministically by `(definitionsVersion, locale)`. */
+            etag: string;
+            /** @description Active glossary locks for this catalog. */
+            glossary: components["schemas"]["NornGlossaryLock"][];
+            /** @description Requested BCP 47 locale tag in canonical case (`ar-EG`, `zh-Hant-TW`). */
+            locale: string;
+            /** @description Union of required BCP 47 locale tags declared across installed layers. */
+            requiredLocales: string[];
+            /** @description Whether this locale renders right-to-left. */
+            rtl: boolean;
+            /** @description Resolved inline UI strings keyed by `<namespace>/<contentHash>`. */
+            uiStrings: {
+                [key: string]: components["schemas"]["NornResolvedLabel"];
+            };
+        };
         /** @description The verified ledger head an answer was read at. */
         NornLedgerHead: {
             /**
@@ -5123,6 +5193,21 @@ export interface components {
              *     only `POST /v1/transforms/{transform}:refresh` does.
              */
             policy: string;
+        };
+        /** @description One resolved localized label entry for the requested locale. */
+        NornResolvedLabel: {
+            /** @description Alternative search/taxonomy aliases for this target in the resolved locale. */
+            aliases?: string[];
+            /** @description Optional longer description in the resolved locale. */
+            description?: string | null;
+            /** @description Human-readable label text in the resolved locale. */
+            label: string;
+            /** @description 6-form CLDR cardinal plural templates (`zero`, `one`, `two`, `few`, `many`, `other`). */
+            plural?: {
+                [key: string]: string;
+            };
+            /** @description Review status of this localized entry. */
+            review: components["schemas"]["NornLabelReview"];
         };
         /** @description `POST /v1/guard/{id}:restore` request body. */
         NornRestoreRequest: {
@@ -8898,6 +8983,78 @@ export interface operations {
                 };
             };
             /** @description Host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    get_labels_catalog: {
+        parameters: {
+            query: {
+                /** @description Required organization identifier. */
+                orgId: string;
+                /** @description Required environment identifier. */
+                environmentId: string;
+                /** @description Required BCP 47 locale tag (for example `"en"` or `"ar-EG"`). */
+                locale: string;
+                /** @description Optional retained definitions version; absent selects the active revision. */
+                version?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The resolved layered label catalog for the requested BCP 47 locale. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NornLabelsCatalog"];
+                };
+            };
+            /** @description Not Modified: caller's `If-None-Match` matches the deterministic `(definitionsVersion, locale)` ETag. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request was refused as invalid (`labels.invalid_locale` or malformed query). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: missing/foreign scope or denied `ReadDefinitions` authority. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused (`defs.version_not_found`): no definitions installed for the requested version. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
             500: {
                 headers: {
                     [name: string]: unknown;

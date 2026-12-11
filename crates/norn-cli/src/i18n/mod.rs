@@ -270,7 +270,8 @@ fn run_sync_with_provider(
         .clone()
         .or_else(|| compiled.real_paths.get(&lexicon_vpath).cloned())
         .unwrap_or_else(|| resolve_extract_output(&args.source, None));
-    let check_admitted = check_synced_pack(&compiled, &lexicon_vpath, &rendered)?;
+    let (check_admitted, check_diagnostics) =
+        check_synced_pack(&compiled, &lexicon_vpath, &rendered)?;
     let written = check_admitted && !args.dry_run;
     if written {
         std::fs::write(&out_path, &rendered)
@@ -286,6 +287,7 @@ fn run_sync_with_provider(
             "locales": target_locales,
             "updatedEntries": updated_count,
             "checkAdmitted": check_admitted,
+            "checkDiagnostics": check_diagnostics,
             "rendered": rendered,
         });
         Ok((
@@ -303,7 +305,7 @@ fn run_sync_with_provider(
                 )
             } else {
                 format!(
-                    "norn i18n sync: norn check refused the synced lexicon; {} was not written",
+                    "norn i18n sync: norn check refused the synced lexicon; {} was not written: {check_diagnostics}",
                     out_path.display()
                 )
             },
@@ -674,7 +676,7 @@ fn check_synced_pack(
     compiled: &CompiledV2Tree,
     lexicon_vpath: &str,
     rendered_lexicon: &str,
-) -> Result<bool, String> {
+) -> Result<(bool, serde_json::Value), String> {
     let mut updated_sources = compiled.sources.clone();
     updated_sources.insert(lexicon_vpath.to_owned(), rendered_lexicon.to_owned());
     let mut vfs = BoundedVfs::default();
@@ -691,7 +693,6 @@ fn check_synced_pack(
         .collect();
     let mut artifacts = Vec::new();
     let opts = v2::Options::default();
-    let env_opts = EnvelopeOptions::default();
     for group in v2::module_groups(&program, &v2_roots).map_err(|err| err.to_string())? {
         let files: Vec<&str> = group.iter().map(String::as_str).collect();
         let outcome = match files.as_slice() {
@@ -699,17 +700,35 @@ fn check_synced_pack(
             _ => v2::compile_program_graph(&program, &files, &opts),
         }
         .map_err(|err| err.to_string())?;
-        let v2::Outcome::Ok(output) = outcome else {
-            return Ok(false);
-        };
-        let envs = v2::envelopes(&output, &env_opts)?;
-        artifacts.extend(envs);
+        match outcome {
+            v2::Outcome::Ok(output) => {
+                let env_opts = EnvelopeOptions {
+                    source_path: files
+                        .first()
+                        .map_or_else(String::new, |path| path.trim_start_matches('/').to_owned()),
+                    ..EnvelopeOptions::default()
+                };
+                artifacts.extend(v2::envelopes(&output, &env_opts)?);
+            }
+            v2::Outcome::Err { diagnostics } => {
+                let refused = diagnostics
+                    .iter()
+                    .map(|diagnostic| json!({ "code": diagnostic.code, "message": diagnostic.message }))
+                    .collect();
+                return Ok((false, serde_json::Value::Array(refused)));
+            }
+        }
     }
     let artifacts_json = serde_json::to_string(&artifacts).map_err(|err| err.to_string())?;
     let report = norn_checker_wasm::check_artifact_set_json(&artifacts_json, "{}")
         .map_err(|err| err.to_string())?;
-    let parsed: serde_json::Value = serde_json::from_str(&report).map_err(|err| err.to_string())?;
-    Ok(parsed.get("admitted").and_then(serde_json::Value::as_bool) == Some(true))
+    let mut parsed: serde_json::Value =
+        serde_json::from_str(&report).map_err(|err| err.to_string())?;
+    let admitted = parsed.get("admitted").and_then(serde_json::Value::as_bool) == Some(true);
+    let diagnostics = parsed
+        .get_mut("diagnostics")
+        .map_or(serde_json::Value::Null, serde_json::Value::take);
+    Ok((admitted, diagnostics))
 }
 
 fn resolve_extract_output(source: &Path, explicit: Option<&Path>) -> PathBuf {
@@ -801,23 +820,34 @@ mod tests {
         }
     }
 
-    const V2_DOMAIN: &str = "import { Norn, T } from \"@norn/authoring/v2\"\nconst sales = Norn.domain({ namespace: \"sales\", version: \"1.0.0\", scope: [\"org\"], access: \"sales.desk\" })\nconst desk = Norn.access(sales, { id: \"desk\", roles: [\"operator\"] })\nconst Invoice = Norn.object(sales, { name: \"Invoice\", implements: [\"core.Document\"], properties: { total: T.int({ lo: 0, hi: 1000 }), state: T.enum([\"draft\", \"paid\"]) } })\nconst bad = Norn.refusal(sales, { code: \"bad_total\" })\nconst open = Norn.view(sales, { id: \"open_invoices\", from: Invoice, select: { total: (r) => r.total } })\nconst issue = Norn.action(sales, { id: \"issue\", produces: { inv: Invoice }, decide: () => ({ write: { inv: { total: 10, state: \"draft\" } } }) })\n";
-
-    #[rustfmt::skip]
     #[test]
-    fn checker_lints_lexicons_and_sync_refuses_a_translation_that_drops_a_locked_term() -> Result<(), Box<dyn std::error::Error>> {
-        for (name, lex_ts, code) in [
-            ("alias", "import { Norn } from \"@norn/authoring/v2\"\nconst l = Norn.lexicon({ id: \"sales.a\", entries: [{ target: { kind: \"property\", objectType: \"sales.Invoice\", property: \"total\" }, label: { en: \"Total\" }, aliases: { en: [\"Amt\"] } }, { target: { kind: \"property\", objectType: \"sales.Invoice\", property: \"state\" }, label: { en: \"State\" }, aliases: { en: [\"Amt\"] } }] })\n", "lexicon.lint.ambiguous_alias"),
-            ("glossary", "import { Norn } from \"@norn/authoring/v2\"\nconst l = Norn.lexicon({ id: \"sales.g\", entries: [{ target: { kind: \"objectType\", objectType: \"sales.Invoice\" }, label: { en: \"VAT Invoice\", \"ar-EG\": \"فاتورة\" } }], glossary: [{ term: \"VAT\", mode: { kind: \"do_not_translate\" } }] })\n", "lexicon.lint.glossary_violation"),
-        ] {
+    fn checker_lints_lexicons_and_sync_refuses_a_translation_that_drops_a_locked_term()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for code in ["ambiguous_alias", "glossary_violation"] {
             let dir = tempfile::tempdir()?;
-            std::fs::write(dir.path().join("sales.ts"), V2_DOMAIN)?; std::fs::write(dir.path().join("lex.ts"), lex_ts)?;
+            let sales = root.join("../../fixtures/authoring_v2/sales/sales.ts");
+            std::fs::copy(sales, dir.path().join("sales.ts"))?;
+            let lexicon = root.join(format!("tests/fixtures/i18n/{code}.ts"));
+            std::fs::copy(lexicon, dir.path().join("lex.ts"))?;
             let mut envs = Vec::new();
-            for (_, o) in &compile_v2_source_tree(dir.path())?.outputs { envs.extend(v2::envelopes(o, &EnvelopeOptions::default())?); }
-            let report = norn_checker_wasm::check_artifact_set_json(&serde_json::to_string(&envs)?, "{}")?;
-            assert!(report.contains(code), "{name}: {report}");
-            let sync = SyncArgs { source: dir.path().to_path_buf(), lexicon: None, locale: vec!["ar".to_owned()], source_locale: "en".to_owned(), dry_run: true, output: I18nOutputArgs::default() };
-            assert_eq!(run_sync_with_provider(&sync, &BrokenProvider).is_err(), name == "glossary", "{name}");
+            for (_, output) in &compile_v2_source_tree(dir.path())?.outputs {
+                envs.extend(v2::envelopes(output, &EnvelopeOptions::default())?);
+            }
+            let envs = serde_json::to_string(&envs)?;
+            let report = norn_checker_wasm::check_artifact_set_json(&envs, "{}")?;
+            let lint = format!("lexicon.lint.{code}");
+            assert!(report.contains(&lint), "{code}: {report}");
+            let sync = SyncArgs {
+                source: dir.path().to_path_buf(),
+                lexicon: None,
+                locale: vec!["ar".to_owned()],
+                source_locale: "en".to_owned(),
+                dry_run: true,
+                output: I18nOutputArgs::default(),
+            };
+            let refused = run_sync_with_provider(&sync, &BrokenProvider).is_err();
+            assert_eq!(refused, code == "glossary_violation", "{code}");
         }
         Ok(())
     }
