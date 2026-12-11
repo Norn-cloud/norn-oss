@@ -242,10 +242,8 @@ pub fn query_view<E: SqlEngine>(
         return Err(crate::object_routes::snapshot_moved());
     }
     let markings = index.markings();
-    let declared_markings: BTreeSet<&str> = markings
-        .iter()
-        .map(|marking| marking.id.as_str())
-        .collect();
+    let declared_markings: BTreeSet<&str> =
+        markings.iter().map(|marking| marking.id.as_str()).collect();
     let clearance: Vec<&norn_ir::MarkingId> = markings
         .iter()
         .map(|marking| &marking.id)

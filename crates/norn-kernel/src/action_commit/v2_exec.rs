@@ -172,9 +172,14 @@ where
         1
     };
     for _attempt in 0..max_attempts {
-        if let Some(outcome) =
-            commit_v2_attempt(host, catalog, call, authorizer, &ctx, capture.as_deref_mut())?
-        {
+        if let Some(outcome) = commit_v2_attempt(
+            host,
+            catalog,
+            call,
+            authorizer,
+            &ctx,
+            capture.as_deref_mut(),
+        )? {
             return Ok(outcome);
         }
     }

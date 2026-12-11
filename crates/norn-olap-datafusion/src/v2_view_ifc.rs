@@ -150,7 +150,10 @@ impl ProgramIfc<'_> {
                 let branch_pc = label_join(pc, &self.label_of(*cond));
                 let then_label = self.eval_block(then, &branch_pc)?;
                 let else_label = self.eval_block(otherwise, &branch_pc)?;
-                Ok(label_join(&branch_pc, &label_join(&then_label, &else_label)))
+                Ok(label_join(
+                    &branch_pc,
+                    &label_join(&then_label, &else_label),
+                ))
             }
             Op::Match { table, scrutinees } => self.eval_match(*table, scrutinees, pc),
             Op::Fold {

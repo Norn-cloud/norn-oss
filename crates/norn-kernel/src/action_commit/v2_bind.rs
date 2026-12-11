@@ -267,7 +267,11 @@ pub(super) fn bind_attempt<H: CellHost + ?Sized>(
     catalog: &TypeCatalog<'_>,
     has_series: bool,
     (call, authorizer, gate): (&ActionCall<'_>, &dyn ActionAuthorizer, &Gate<'_>),
-    (decl, ids, inputs): (&ActionDecl, &BTreeMap<String, String>, &BTreeMap<String, Value>),
+    (decl, ids, inputs): (
+        &ActionDecl,
+        &BTreeMap<String, String>,
+        &BTreeMap<String, Value>,
+    ),
     (record_key, today): (&FactKey, Option<Date>),
     (log, clearance): (&LinkLog, Clearance<'_>),
 ) -> Result<SeriesBind<H::Error>, Refused<H::Error>> {
@@ -453,7 +457,11 @@ fn bind_with_series<H: CellHost + ?Sized>(
     host: &H,
     catalog: &TypeCatalog<'_>,
     (call, authorizer, gate): (&ActionCall<'_>, &dyn ActionAuthorizer, &Gate<'_>),
-    (decl, ids, inputs): (&ActionDecl, &BTreeMap<String, String>, &BTreeMap<String, Value>),
+    (decl, ids, inputs): (
+        &ActionDecl,
+        &BTreeMap<String, String>,
+        &BTreeMap<String, Value>,
+    ),
     (record_key, today): (&FactKey, Option<Date>),
     (log, clearance): (&LinkLog, Clearance<'_>),
 ) -> Result<SeriesBind<H::Error>, Refused<H::Error>> {
@@ -502,12 +510,9 @@ fn bind_with_series<H: CellHost + ?Sized>(
         .and_then(Option::as_ref)
         .map(|row| &row.key);
     let recorded = host.load(record_key).map_err(super::super::host_failure)?;
-    if let Some(existing) = recorded_v2_generated_call(
-        &recorded,
-        call,
-        &trigger_binding.object_type,
-        fixed_trigger,
-    )? {
+    if let Some(existing) =
+        recorded_v2_generated_call(&recorded, call, &trigger_binding.object_type, fixed_trigger)?
+    {
         authorize_v2_generated_replay(host, call, authorizer, &existing)?;
         return Ok(SeriesBind::Replayed(Box::new(existing)));
     }
