@@ -52,6 +52,12 @@ pub struct RulePayloadV3 {
     /// refutes it with a replayed counterexample, or refuses it as unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bound: Option<DerivationBound>,
+    /// Explicit handling of incomplete evidence for write laws. Omission defaults to refusal.
+    #[serde(
+        default,
+        skip_serializing_if = "super::closure::LawPolicy::is_implicit"
+    )]
+    pub on_unknown: super::closure::LawPolicy,
 }
 
 /// An author-declared range of a pure integer derivation's result, tagged by `kind`.
