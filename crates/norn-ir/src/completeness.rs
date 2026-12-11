@@ -276,9 +276,23 @@ pub struct Report {
 /// Reviewed semantic roles mapped to opaque identities or exact normalized values.
 pub type Keys = BTreeMap<String, String>;
 
-pub fn probe_schema() -> Schema {
-    schema_for!(Probe)
+// Feature unification can enable serde_json/preserve_order. Keep schemars'
+// root keyword order and canonicalize every nested property map.
+fn stable_schema(mut schema: Schema) -> Schema {
+    if let Some(fields) = schema.as_object_mut() {
+        for value in fields.values_mut() {
+            value.sort_all_objects();
+        }
+    }
+    schema
 }
+
+#[must_use]
+pub fn probe_schema() -> Schema {
+    stable_schema(schema_for!(Probe))
+}
+
+#[must_use]
 pub fn report_schema() -> Schema {
-    schema_for!(Report)
+    stable_schema(schema_for!(Report))
 }

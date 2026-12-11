@@ -36,10 +36,13 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
             return Err("duplicate binding");
         }
     }
-    let assertions=reviewed(probe)?;
-    let events=observations(probe)?;
+    let assertions = reviewed(probe)?;
+    let events = observations(probe)?;
     let mut findings = Vec::new();
-    let applicable_assertions = assertions.values().filter(|a| a.applicability==Applicability::Applicable).count();
+    let applicable_assertions = assertions
+        .values()
+        .filter(|a| a.applicability == Applicability::Applicable)
+        .count();
     for (id, a) in assertions {
         let binding = bindings.get(&id).copied();
         let base = baseline(a, binding);
@@ -83,7 +86,12 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
         }
         if !triggered {
             let mut f = base;
-            if complete && f.capability == Capability::Present && !events.values().any(|e|e.action==a.trigger && e.commit_seq<=a.deadline_commit) {
+            if complete
+                && f.capability == Capability::Present
+                && !events
+                    .values()
+                    .any(|e| e.action == a.trigger && e.commit_seq <= a.deadline_commit)
+            {
                 f.evidence.insert(cite(p, &p.window_ref, Grade::Structural));
                 f = result(f, Verdict::NotTriggered, Reason::NoTrigger);
             }
@@ -104,9 +112,9 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
     })
 }
 
-type Assertions<'a> = BTreeMap<(&'a String,&'a String),&'a Assertion>;
+type Assertions<'a> = BTreeMap<(&'a String, &'a String), &'a Assertion>;
 
-fn reviewed(probe:&Probe)->Result<Assertions<'_>,&'static str>{
+fn reviewed(probe: &Probe) -> Result<Assertions<'_>, &'static str> {
     let mut assertions = BTreeMap::new();
     for a in &probe.assertions {
         if a.keys.is_empty()
@@ -139,8 +147,8 @@ fn reviewed(probe:&Probe)->Result<Assertions<'_>,&'static str>{
     Ok(assertions)
 }
 
-fn observations(probe:&Probe)->Result<BTreeMap<&String,&Observation>,&'static str>{
-    let p=&probe.pins;
+fn observations(probe: &Probe) -> Result<BTreeMap<&String, &Observation>, &'static str> {
+    let p = &probe.pins;
     let mut events = BTreeMap::new();
     for e in probe
         .evidence
@@ -165,8 +173,8 @@ fn observations(probe:&Probe)->Result<BTreeMap<&String,&Observation>,&'static st
 }
 
 fn baseline(a: &Assertion, b: Option<&Binding>) -> Finding {
-    let ids = b.map_or_else(BTreeSet::new,|b| b.implementation_ids.clone());
-    let mut missing = b.map_or_else(BTreeSet::new,|b| b.missing_bindings.clone());
+    let ids = b.map_or_else(BTreeSet::new, |b| b.implementation_ids.clone());
+    let mut missing = b.map_or_else(BTreeSet::new, |b| b.missing_bindings.clone());
     for (role, action) in [("trigger", &a.trigger), ("effect", &a.effect)] {
         if !ids.contains(action) {
             missing.insert(role.to_owned());
@@ -181,7 +189,7 @@ fn baseline(a: &Assertion, b: Option<&Binding>) -> Finding {
     };
     let present = status == BindingStatus::Complete
         && b.is_some_and(|b| {
-            b.path_refs.iter().any(|r|!r.trim().is_empty())
+            b.path_refs.iter().any(|r| !r.trim().is_empty())
                 && b.opaque_edges.is_empty()
                 && b.closed_transition_ref.is_none()
         });
@@ -252,7 +260,7 @@ fn evaluate<'a>(
     events: impl Iterator<Item = &'a Observation>,
     complete: bool,
 ) -> Finding {
-    if f.binding_status != BindingStatus::Complete || !linked(a, t) || t.grade==Grade::Unknown {
+    if f.binding_status != BindingStatus::Complete || !linked(a, t) || t.grade == Grade::Unknown {
         return result(f, Verdict::MissingEvidence, Reason::UnlinkedEffect);
     }
     let expected = match a.analysis {
@@ -273,17 +281,16 @@ fn evaluate<'a>(
         let outstanding = a.analysis == Analysis::Compensation
             && e.kind == Kind::Outstanding
             && e.commit_seq > a.deadline_commit;
-        if e.commit_seq<=a.deadline_commit && (e.kind==Kind::Collector || e.grade==Grade::Unknown) {
-            uncertain=true;
+        if e.commit_seq <= a.deadline_commit
+            && (e.kind == Kind::Collector || e.grade == Grade::Unknown)
+        {
+            uncertain = true;
             continue;
         }
         if !outstanding && (e.kind != expected || e.commit_seq > a.deadline_commit) {
             continue;
         }
-        if e.commit_seq < t.commit_seq
-            || !linked(a, e)
-            || e.commit_ref == t.commit_ref
-        {
+        if e.commit_seq < t.commit_seq || !linked(a, e) || e.commit_ref == t.commit_ref {
             uncertain = true;
             continue;
         }
