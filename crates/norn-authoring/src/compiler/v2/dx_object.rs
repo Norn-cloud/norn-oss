@@ -114,7 +114,7 @@ pub(super) fn inherit(
                 .singletons
                 .insert(InheritedSingleton::Lifecycle);
         }
-        (None, None) | (Some(_), None) => {}
+        (None | Some(_), None) => {}
     }
     if consumption.is_none() {
         decl.consumption = parent.consumption;
