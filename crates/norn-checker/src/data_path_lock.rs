@@ -17,8 +17,6 @@
 
 mod delta;
 mod extract;
-#[cfg(test)]
-mod tests;
 
 use std::collections::BTreeSet;
 
@@ -230,7 +228,7 @@ impl DataPathEntry {
         entry.declassifications = string_set(value, "declassifications")?;
         entry.transitions = string_set(value, "transitions")?;
         entry.opaque = string_set(value, "opaque")?;
-        entry.transform = text("transform")?.to_owned();
+        text("transform")?.clone_into(&mut entry.transform);
         for grant in array(value, "grants")? {
             let role = grant
                 .get("role")
@@ -360,3 +358,6 @@ fn string_set(value: &Value, key: &str) -> Result<BTreeSet<String>, String> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

@@ -399,8 +399,7 @@ fn action_scope<'a>(
         .input_schema
         .get("properties")
         .and_then(JsonValue::as_object)
-        .map(|properties| properties.keys().cloned().collect())
-        .unwrap_or_default();
+        .map_or_default(|properties| properties.keys().cloned().collect());
     Scope {
         set,
         aliases,
@@ -711,7 +710,7 @@ fn view_paths(index: &Index<'_>, view: &JsonValue, paths: &mut Paths) {
             control.sources.insert(format!("{from}.{property}"));
         }
     }
-    let filter_hash = filter.map(transform_hash).unwrap_or_default();
+    let filter_hash = filter.map_or_default(transform_hash);
     for column in v2_json_array(view, "select") {
         let name = v2_json_str(column, "name").unwrap_or("?");
         let mut entry =
@@ -724,7 +723,7 @@ fn view_paths(index: &Index<'_>, view: &JsonValue, paths: &mut Paths) {
         if let Some(value) = value {
             column_facts(&scope, value, from).absorb(&mut entry);
         }
-        let column_hash = value.map(transform_hash).unwrap_or_default();
+        let column_hash = value.map_or_default(transform_hash);
         entry.transform = sha256_hex(&format!("{column_hash}|{filter_hash}"));
         emit(index, from, entry, paths);
     }
@@ -772,7 +771,7 @@ fn read_paths(index: &Index<'_>, paths: &mut Paths) {
             .into_iter()
             .map(|property| format!("{name}.{}", property.id.as_str()))
             .collect();
-        entry.transform = "stored".to_owned();
+        "stored".clone_into(&mut entry.transform);
         emit(index, name, entry, paths);
     }
 }

@@ -150,7 +150,7 @@ mod tests {
         for (baseline, write, set, exit) in [
             (None, lock.clone(), base, 0),
             (lock.clone(), None, base, 0),
-            (lock.clone(), None, widened, 1),
+            (lock, None, widened, 1),
         ] {
             let output = CommandOutput::ok("{}".to_owned());
             let gate = DataPathGate { baseline, write };
