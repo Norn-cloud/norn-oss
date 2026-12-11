@@ -131,6 +131,12 @@
       "/definitions/13/payload/writes/0/rule/body": null,
       "/definitions/13/payload/inputSchema": null,
       "/envelopes/1/payload/objectType/identity/0/properties/0": "code",
+      "/envelopes/3/payload/objectType/extends": "commerce.Product",
+      "/envelopes/3/payload/objectType/implements": ["commerce.Recurring"],
+      "/envelopes/3/payload/objectType/identity": null,
+      "/envelopes/3/payload/objectType/properties/0/id": "kind",
+      "/envelopes/3/payload/objectType/properties/1/id": "term_months",
+      "/envelopes/3/payload/objectType/properties/2": null,
       "/envelopes/6/payload/commands": null,
       "/envelopes/6/payload/extensions/norn.v2~11.0.0/action/commands/0/fields/order": "ids.order",
       "/envelopes/6/payload/extensions/norn.v2~11.0.0/action/systemParams/__norn_today/kind": "date",
@@ -335,5 +341,22 @@
   { "file": "dx/waiver_bad.ts", "probes": {
     "/diagnostics/0/code": "NORN-V2-WAIVER",
     "/diagnostics/1": null
-  } }
+  } },
+  {
+    "file": "dx/cross_pack.ts",
+    "baseFiles": [
+      "../../../../../registry/core/artifacts/core.value_types.entity.json",
+      "../../../../../registry/packs/org/artifacts/org.OrgUnit.entity.json"
+    ],
+    "probes": {
+      "/outcome": "ok",
+      "/diagnostics/0": null,
+      "/envelopes/0/payload/objectType/extends": "org.OrgUnit",
+      "/envelopes/0/payload/objectType/properties/0/id": "region",
+      "/envelopes/0/payload/objectType/properties/1": null,
+      "/envelopes/0/payload/objectType/implements": null,
+      "/corePrograms/ops.tag_branch.refuse.bad_code/body/lets/0/ty/kind": "text",
+      "/corePrograms/ops.tag_branch.write.branch.region/body/lets/0/ty/kind": "text"
+    }
+  }
 ]

@@ -22,6 +22,7 @@
 //! v1 modules never reach this pass, so every v1 artifact keeps its bytes.
 
 mod anf;
+mod base;
 mod client;
 mod core_ty;
 mod core_zen;
@@ -47,6 +48,7 @@ mod types;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::ObjectTypeName;
 use norn_ir::v2::claims::ActionContractV2;
 use norn_ir::v2::core::{CoreProgram, RulePayloadV3};
 use norn_ir::v2::proof::OriginMap;
@@ -57,6 +59,7 @@ use tsrs_core::P;
 use crate::compiler::types::{CompileError, CompilerLimits};
 use crate::{AuthoringError, AuthoringProgram, BoundedVfs, Profile, ProfileDiagnostic};
 
+pub use self::base::{BaseObjectSchema, base_objects_from_envelopes};
 pub use self::client::render_client;
 pub use self::envelope::{EXTENSION_KEY, envelopes, envelopes_with_base};
 pub use self::model::{
@@ -77,6 +80,9 @@ pub struct Options {
     pub tool_root: String,
     /// Compiler resource ceilings.
     pub limits: CompilerLimits,
+    /// External base object schemas (e.g. from `--base` / `--foundation`) for
+    /// cross-pack `extends` and typed cross-pack `pins` reads.
+    pub base_objects: BTreeMap<ObjectTypeName, BaseObjectSchema>,
 }
 
 impl Default for Options {
@@ -84,6 +90,7 @@ impl Default for Options {
         Self {
             tool_root: "/".to_owned(),
             limits: CompilerLimits::default(),
+            base_objects: BTreeMap::new(),
         }
     }
 }
@@ -361,6 +368,11 @@ fn compile_sources(
         return Outcome::Err { diagnostics };
     }
     let mut session = Session::default();
+    session.registry.base_objects = options
+        .base_objects
+        .iter()
+        .map(|(name, schema)| (name.0.clone(), schema.to_object_decl()))
+        .collect();
     for &source in sources {
         match Scope::new(source, &options.tool_root, exports) {
             Ok(scope) => session.file(&scope, source, exports.is_some(), &mut diagnostics),
@@ -618,7 +630,7 @@ mod tests {
                 let files: Vec<&str> = case["files"].as_array().map_or_else(|| case["file"].as_str().into_iter().collect(), |files| files.iter().filter_map(Value::as_str).collect());
                 let name = files.first().unwrap().rsplit('/').next().unwrap();
                 let texts: Vec<(String, String)> = files.iter().map(|file| (if files.len() == 1 { format!("/{name}") } else { format!("/{}", file.rsplit("../").next().unwrap()) }, std::fs::read_to_string(dir.join(file)).unwrap())).collect();
-                let out = if let [(path, text)] = texts.as_slice() { super::compile_source(path, text, &super::Options::default()) } else { super::compile_module_graph(&texts.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect::<Vec<_>>(), &super::Options::default()) }.unwrap();
+                let opts = super::Options { base_objects: super::base_objects_from_envelopes(&case["baseFiles"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|f| serde_json::from_str(&std::fs::read_to_string(dir.join(f)).unwrap()).unwrap()).collect::<Vec<_>>()), ..super::Options::default() }; let out = if let [(path, text)] = texts.as_slice() { super::compile_source(path, text, &opts) } else { super::compile_module_graph(&texts.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect::<Vec<_>>(), &opts) }.unwrap();
                 let envelopes = if let super::Outcome::Ok(output) = &out { assert_eq!(output.compiled_rules().len(), output.core_programs.len(), "{name}"); super::envelopes(output, &crate::compiler::types::EnvelopeOptions::default()).unwrap() } else { Vec::new() };
                 let mut actual = serde_json::to_value(out).unwrap();
                 if let Some(golden) = case["golden"].as_str() { assert_eq!(crate::canonical_json(&actual).unwrap(), std::fs::read_to_string(dir.join(golden)).unwrap(), "{name}"); }

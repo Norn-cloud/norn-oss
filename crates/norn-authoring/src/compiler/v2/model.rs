@@ -3,7 +3,7 @@
 //! [`CompiledV2Rule`] pairing of a `RuleIR` v3 payload with its structured
 //! [`CoreProgram`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::ActionContractV2;
 use norn_ir::v2::core::{CoreProgram, RulePayloadV3};
@@ -12,7 +12,7 @@ use norn_ir::{
     ConsumptionMode, InterfaceName, LinkCardinality, MarkingId, ObjectTypeName, PropertyId,
     SliceDeclaration,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// A `RuleIR` v3 payload and the structured core program its body lowers to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +83,35 @@ pub struct DistinctFromDecl {
     pub reason: String,
 }
 
+/// Single-value object metadata inherited from a supertype.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum InheritedSingleton {
+    /// `lifecycle` was inherited from the supertype.
+    Lifecycle,
+    /// `naming_series` was inherited from the supertype.
+    NamingSeries,
+}
+
+/// Inherited member summary recorded during `extends` merging so `envelope.rs`
+/// emits `objectType.extends` without redeclaring unchanged inherited members.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct InheritedMembers {
+    /// Properties inherited unchanged from the supertype.
+    pub(super) properties: BTreeSet<String>,
+    /// Links inherited unchanged from the supertype.
+    pub(super) links: BTreeSet<String>,
+    /// Interfaces inherited from the supertype (not directly listed on the subtype).
+    pub(super) implements: BTreeSet<InterfaceName>,
+    /// Markings inherited from the supertype (not directly listed on the subtype).
+    pub(super) markings: BTreeSet<MarkingId>,
+    /// Single-value declarations (`lifecycle`, `naming_series`) inherited from the supertype.
+    pub(super) singletons: BTreeSet<InheritedSingleton>,
+    /// Number of leading `unique` entries inherited from the supertype.
+    pub(super) unique_prefix: usize,
+    /// Owned row collection ids inherited from the supertype.
+    pub(super) owned_rows: BTreeSet<String>,
+}
+
 /// `Norn.object`: an object type anchored to at least one L1/L2 interface.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -127,11 +156,14 @@ pub struct ObjectDecl {
     /// Auditable `STRUCT-FP-1` waivers declaring this type distinct from other types.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub distinct_from: Vec<DistinctFromDecl>,
+    /// Unchanged inherited member tracker for `EntityIR` v2 `extends` lowering.
+    #[serde(skip)]
+    pub(super) inherited: InheritedMembers,
 }
 
 /// `namingSeries` of `Norn.object`: `prefix`, an optional date part, and a
 /// zero-padded counter, generated into `property` inside the create commit.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NamingSeriesDecl {
     /// The generated text property, the type's naming key.
@@ -146,7 +178,7 @@ pub struct NamingSeriesDecl {
 
 /// One `ownedRows` collection of `Norn.object`: ordered child rows that live
 /// and die inside the parent's write boundary, held through a many/from-one link.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OwnedRowsDecl {
     /// The child object type.

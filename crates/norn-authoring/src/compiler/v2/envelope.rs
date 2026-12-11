@@ -23,8 +23,8 @@ use serde_json::{Map, Value, json};
 
 use super::envelope_ext as ext;
 use super::model::{
-    AccessDecl, ActionDecl, DomainDecl, LedgerDecl, LifecycleDecl, NoOverlapDecl, ObjectDecl,
-    RefusalDecl, SettingDecl,
+    AccessDecl, ActionDecl, DomainDecl, InheritedSingleton, LedgerDecl, LifecycleDecl,
+    NoOverlapDecl, ObjectDecl, RefusalDecl, SettingDecl,
 };
 use super::{DefinitionKind, Output, Payload};
 use crate::compiler::types::{EnvelopeMeta, EnvelopeOptions, build_envelope};
@@ -208,8 +208,17 @@ impl<'a> Module<'a> {
         let mut used = Vec::new();
         for object in &self.objects {
             let namespace = namespace_of(&object.name.0);
-            used.extend(object.markings.iter().map(|id| (namespace, id.0.as_str())));
-            for property in object.properties.values() {
+            used.extend(
+                object
+                    .markings
+                    .iter()
+                    .filter(|id| !BTreeSet::contains(&object.inherited.markings, *id))
+                    .map(|id| (namespace, id.0.as_str())),
+            );
+            for (prop_id, property) in &object.properties {
+                if BTreeSet::contains(&object.inherited.properties, prop_id) {
+                    continue;
+                }
                 used.extend(
                     property
                         .markings
@@ -232,7 +241,7 @@ impl<'a> Module<'a> {
         out
     }
 
-    fn entity(&self, object: &ObjectDecl) -> Value {
+    fn object_type_json(&self, object: &ObjectDecl) -> Map<String, Value> {
         let ledgered: BTreeMap<&str, &str> = self
             .ledgers
             .iter()
@@ -242,6 +251,7 @@ impl<'a> Module<'a> {
         let properties: Vec<Value> = object
             .properties
             .iter()
+            .filter(|(id, _)| !BTreeSet::contains(&object.inherited.properties, *id))
             .map(|(id, property)| {
                 let mut value =
                     property_value(id, &property.ty, ledgered.contains_key(id.as_str()));
@@ -253,8 +263,16 @@ impl<'a> Module<'a> {
             .collect();
         let mut object_type = Map::new();
         object_type.insert("name".to_owned(), json!(object.name));
-        if !object.implements.is_empty() {
-            object_type.insert("implements".to_owned(), json!(object.implements));
+        if let Some(parent) = &object.extends {
+            object_type.insert("extends".to_owned(), json!(parent));
+        }
+        let own_implements: Vec<_> = object
+            .implements
+            .iter()
+            .filter(|iface| !BTreeSet::contains(&object.inherited.implements, *iface))
+            .collect();
+        if !own_implements.is_empty() {
+            object_type.insert("implements".to_owned(), json!(own_implements));
         }
         if !object.consumption.is_unrestricted() {
             object_type.insert("consumption".to_owned(), json!(object.consumption));
@@ -263,7 +281,10 @@ impl<'a> Module<'a> {
         let links: Vec<Value> = object
             .links
             .iter()
-            .map(|(id, link)| json!({ "id": id, "target": link.target, "cardinality": link.cardinality }))
+            .filter(|(id, _)| !BTreeSet::contains(&object.inherited.links, *id))
+            .map(|(id, link)| {
+                json!({ "id": id, "target": link.target, "cardinality": link.cardinality })
+            })
             .collect();
         if !links.is_empty() {
             object_type.insert("links".to_owned(), Value::Array(links));
@@ -272,14 +293,21 @@ impl<'a> Module<'a> {
         if !owned.is_empty() {
             object_type.insert("ownedCollections".to_owned(), Value::Array(owned));
         }
-        if let Some(lifecycle) = &object.lifecycle {
+        if let Some(lifecycle) = &object.lifecycle
+            && !BTreeSet::contains(&object.inherited.singletons, &InheritedSingleton::Lifecycle)
+        {
             object_type.insert(
                 "lifecycles".to_owned(),
                 json!([self.lifecycle(object, lifecycle)]),
             );
         }
-        if !object.markings.is_empty() {
-            object_type.insert("markings".to_owned(), json!(object.markings));
+        let own_markings: Vec<_> = object
+            .markings
+            .iter()
+            .filter(|m| !BTreeSet::contains(&object.inherited.markings, *m))
+            .collect();
+        if !own_markings.is_empty() {
+            object_type.insert("markings".to_owned(), json!(own_markings));
         }
         if !object.distinct_from.is_empty() {
             object_type.insert("distinctFrom".to_owned(), json!(object.distinct_from));
@@ -294,6 +322,11 @@ impl<'a> Module<'a> {
         if !identity.is_empty() {
             object_type.insert("identity".to_owned(), Value::Array(identity));
         }
+        object_type
+    }
+
+    fn entity(&self, object: &ObjectDecl) -> Value {
+        let object_type = self.object_type_json(object);
         let laws: Vec<&RulePayloadV3> = self
             .laws
             .iter()
@@ -470,7 +503,7 @@ impl<'a> Module<'a> {
             "scopeRequired": ext::scope_keys(&action.scope).0,
             "idempotent": false,
             "ledgered": true,
-            "inputSchema": call_schema(action),
+            "inputSchema": ext::call_schema(action),
             "outputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "access": {
                 "artifactId": format!("{}.policy", action.access),
@@ -516,6 +549,9 @@ impl<'a> Module<'a> {
         };
         let mut targets: BTreeSet<(&str, &str)> = BTreeSet::new();
         if let Some(object) = self.objects.iter().find(|object| object.name.0 == id) {
+            if let Some(parent) = &object.extends {
+                targets.insert((parent.0.as_str(), "entity"));
+            }
             targets.extend(
                 object
                     .links
@@ -656,13 +692,19 @@ impl<'a> Module<'a> {
             return Ok(Vec::new());
         };
         let dimensions = self.dimensions(namespace_of(policy_id));
+        let timer_targets: BTreeSet<&str> = self
+            .actions
+            .iter()
+            .flat_map(|action| action.timers.iter().map(|timer| timer.action.as_str()))
+            .collect();
         let mut granted: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         for action in &self.actions {
             if action.access == policy_id {
-                granted
-                    .entry(&action.contract.action_id)
-                    .or_default()
-                    .extend(access.roles.iter().map(String::as_str));
+                let roles = granted.entry(&action.contract.action_id).or_default();
+                roles.extend(access.roles.iter().map(String::as_str));
+                if BTreeSet::contains(&timer_targets, action.contract.action_id.as_str()) {
+                    roles.insert("norn.timer");
+                }
             }
         }
         for (role, actions) in &access.grants {
@@ -702,6 +744,7 @@ impl<'a> Module<'a> {
         rules.extend(ext::abac_rules(access, &dimensions));
         let namespace = namespace_of(policy_id);
         let mut read_roles = ext::read_roles_by_object(namespace, access, &self.objects, &declared);
+        ext::add_timer_read_roles(policy_id, &self.actions, &timer_targets, &mut read_roles);
         for object in &self.objects {
             let name = object.name.0.as_str();
             if namespace_of(name) != namespace {
@@ -856,96 +899,6 @@ fn property_value(id: &str, ty: &CoreType, ledgered: bool) -> Value {
         set(&mut out, "constraints", Value::Object(constraints));
     }
     out
-}
-
-/// The closed JSON Schema of one action call, `{ ids, input }`: the id of
-/// every bound object and the checked input, as the typed client sends it.
-fn call_schema(action: &ActionDecl) -> Value {
-    let ids: Map<String, Value> = action
-        .contract
-        .bindings
-        .iter()
-        .map(|binding| (binding.name.clone(), json!({ "type": "string" })))
-        .collect();
-    let id_names: Vec<&String> = ids.keys().collect();
-    let mut fields = Map::new();
-    let mut required = Vec::new();
-    for (name, ty) in &action.input_schema {
-        fields.insert(name.clone(), input_schema(ty));
-        if !matches!(ty, CoreType::Option { .. }) {
-            required.push(name.clone());
-        }
-    }
-    let call = if required.is_empty() {
-        vec!["ids"]
-    } else {
-        vec!["ids", "input"]
-    };
-    json!({
-        "type": "object",
-        "properties": {
-            "ids": { "type": "object", "properties": ids, "required": id_names, "additionalProperties": false },
-            "input": { "type": "object", "properties": fields, "required": required, "additionalProperties": false },
-        },
-        "required": call,
-        "additionalProperties": false,
-    })
-}
-
-/// The closed JSON Schema of one action input.
-fn input_schema(ty: &CoreType) -> Value {
-    match ty {
-        CoreType::Bool => json!({ "type": "boolean" }),
-        CoreType::Int(_) => json!({ "type": "integer" }),
-        CoreType::Decimal(spec) => {
-            json!({ "type": "number", "nornType": { "kind": "decimal", "scale": spec.scale } })
-        }
-        CoreType::Quantity(spec) => {
-            json!({ "type": "number", "nornType": { "kind": "decimal", "scale": spec.amount.scale } })
-        }
-        CoreType::Enum { values } => json!({ "type": "string", "enum": values }),
-        CoreType::Option { inner } => {
-            let mut schema = input_schema(inner);
-            if !matches!(
-                inner.as_ref(),
-                CoreType::List { .. } | CoreType::Record { .. } | CoreType::JsonExt
-            ) && let Some(object) = schema.as_object_mut()
-                && let Some(kind) = object
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            {
-                object.insert("type".to_owned(), json!([kind, "null"]));
-            }
-            schema
-        }
-        CoreType::List { elem, .. } => json!({
-            "type": "array",
-            "items": input_schema(elem),
-        }),
-        CoreType::Record { members } => {
-            let mut properties = serde_json::Map::new();
-            let mut required = Vec::new();
-            for (name, field_ty) in members {
-                if !matches!(field_ty, CoreType::Option { .. }) {
-                    required.push(name.clone());
-                }
-                properties.insert(name.clone(), input_schema(field_ty));
-            }
-            json!({
-                "type": "object",
-                "additionalProperties": false,
-                "properties": properties,
-                "required": required,
-            })
-        }
-        CoreType::JsonExt => json!({ "type": "object" }),
-        CoreType::Currency
-        | CoreType::Text { .. }
-        | CoreType::Instant
-        | CoreType::Date
-        | CoreType::Duration => json!({ "type": "string" }),
-    }
 }
 
 fn setting_payload(setting: &SettingDecl, scope_required: &[&str]) -> Value {

@@ -6,7 +6,7 @@ export const domain = Norn.domain({ namespace: "shop", version: "1.0.0", scope: 
 
 export const Customer = Norn.object(domain, {
   name: "Customer",
-  implements: ["shop.SourceRecord"],
+  implements: ["source.Synced"],
   properties: {
     id: T.text({ maxBytes: 256 }),
     name: T.text({ maxBytes: 256 }),
@@ -23,7 +23,7 @@ export const Customer = Norn.object(domain, {
 
 export const OrderLine = Norn.object(domain, {
   name: "OrderLine",
-  implements: ["shop.SourceRecord"],
+  implements: ["source.Synced"],
   properties: {
     discount: T.decimal({ scale: 2, lo: "-999999999999999.99", hi: "999999999999999.99" }),
     gross: T.decimal({ scale: 2, lo: "-999999999999999.99", hi: "999999999999999.99" }),
@@ -38,7 +38,7 @@ export const OrderLine = Norn.object(domain, {
 
 export const Order = Norn.object(domain, {
   name: "Order",
-  implements: ["shop.SourceRecord"],
+  implements: ["source.Synced"],
   properties: {
     currency: T.currency(),
     customer_id: T.text({ maxBytes: 256 }),
@@ -55,8 +55,9 @@ export const Order = Norn.object(domain, {
 
 export const QuarantineRow = Norn.object(domain, {
   name: "QuarantineRow",
-  implements: ["shop.SourceQuarantine"],
+  implements: ["source.Synced"],
   properties: {
+    id: T.text({ maxBytes: 256 }),
     dataset: T.text({ maxBytes: 256 }),
     row_id: T.text({ maxBytes: 256 }),
     reason: T.enum(["law_violation", "orphan_reference"]),

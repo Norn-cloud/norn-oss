@@ -53,6 +53,39 @@ pub(crate) fn expand_foundation_base(foundation: bool, base: &[PathBuf]) -> Vec<
     out
 }
 
+fn is_shadowed_v2_stub(artifact: &Value, base_names: &BTreeSet<String>) -> bool {
+    artifact.get("kind").and_then(Value::as_str) == Some("entity")
+        && artifact
+            .get("payload")
+            .and_then(|payload| payload.get("extensions"))
+            .and_then(|ext| ext.get(norn_authoring::v2::EXTENSION_KEY))
+            .and_then(|v2| v2.get("synthesizedStub"))
+            .and_then(Value::as_bool)
+            == Some(true)
+        && artifact
+            .pointer("/payload/interface/name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| BTreeSet::contains(base_names, name))
+}
+
+fn collect_base_type_names<'a>(entries: impl IntoIterator<Item = &'a Value>) -> BTreeSet<String> {
+    let mut base_names = BTreeSet::new();
+    for entry in entries {
+        if let Some(name) = entry
+            .pointer("/payload/interface/name")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                entry
+                    .pointer("/payload/objectType/name")
+                    .and_then(Value::as_str)
+            })
+        {
+            base_names.insert(name.to_owned());
+        }
+    }
+    base_names
+}
+
 /// Drops v2-synthesized empty interface stub envelopes from `artifacts_json`
 /// whenever `context_json`'s `base` layer already provides an interface or
 /// object type with the same name. Hand-authored interfaces are never touched.
@@ -66,45 +99,47 @@ pub(crate) fn strip_shadowed_v2_interface_stubs(
     let Some(base_entries) = context.get("base").and_then(Value::as_array) else {
         return Ok(artifacts_json.to_owned());
     };
-    let mut base_names = BTreeSet::new();
-    for entry in base_entries {
-        if let Some(name) = entry
-            .pointer("/payload/interface/name")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                entry
-                    .pointer("/payload/objectType/name")
-                    .and_then(Value::as_str)
-            })
-        {
-            base_names.insert(name);
-        }
-    }
+    let base_names = collect_base_type_names(base_entries);
     if base_names.is_empty() {
         return Ok(artifacts_json.to_owned());
     }
     let Ok(mut artifacts) = serde_json::from_str::<Vec<Value>>(artifacts_json) else {
         return Ok(artifacts_json.to_owned());
     };
-    let is_shadowed_stub = |artifact: &Value| {
-        artifact.get("kind").and_then(Value::as_str) == Some("entity")
-            && artifact
-                .get("payload")
-                .and_then(|payload| payload.get("extensions"))
-                .and_then(|ext| ext.get(norn_authoring::v2::EXTENSION_KEY))
-                .and_then(|v2| v2.get("synthesizedStub"))
-                .and_then(Value::as_bool)
-                == Some(true)
-            && artifact
-                .pointer("/payload/interface/name")
-                .and_then(Value::as_str)
-                .is_some_and(|name| base_names.contains(name))
-    };
-    if !artifacts.iter().any(is_shadowed_stub) {
+    if !artifacts
+        .iter()
+        .any(|artifact| is_shadowed_v2_stub(artifact, &base_names))
+    {
         return Ok(artifacts_json.to_owned());
     }
-    artifacts.retain(|artifact| !is_shadowed_stub(artifact));
+    artifacts.retain(|artifact| !is_shadowed_v2_stub(artifact, &base_names));
     serde_json::to_string(&artifacts).map_err(|err| format!("serialize filtered artifacts: {err}"))
+}
+
+/// Drops v2-synthesized empty interface stub envelopes from raw `app_artifacts`
+/// whenever `base_artifacts` already provides an interface or object type with
+/// the same name.
+pub(crate) fn strip_shadowed_v2_stubs_raw(
+    mut app_artifacts: Vec<Box<RawValue>>,
+    base_artifacts: &[Box<RawValue>],
+) -> Vec<Box<RawValue>> {
+    if app_artifacts.is_empty() || base_artifacts.is_empty() {
+        return app_artifacts;
+    }
+    let parsed_base: Vec<Value> = base_artifacts
+        .iter()
+        .filter_map(|raw| serde_json::from_str::<Value>(raw.get()).ok())
+        .collect();
+    let base_names = collect_base_type_names(&parsed_base);
+    if base_names.is_empty() {
+        return app_artifacts;
+    }
+    app_artifacts.retain(|raw| {
+        serde_json::from_str::<Value>(raw.get())
+            .ok()
+            .is_none_or(|artifact| !is_shadowed_v2_stub(&artifact, &base_names))
+    });
+    app_artifacts
 }
 
 /// Filter shadowed v2 interface stubs against `context_json` and execute
@@ -213,7 +248,7 @@ pub(super) fn parse_manifest_foundation(
 
 /// Reads the optional `"basePacks"`, `"strictAnchoring"`, and `"foundation"` check options from
 /// `norn.json` inside `app_root`.
-pub(super) fn read_manifest_check_options_from_dir(
+pub(crate) fn read_manifest_check_options_from_dir(
     app_root: &TrustedDir,
     budget: &mut InvocationBudget,
 ) -> Result<(Vec<PathBuf>, bool), String> {
@@ -871,12 +906,23 @@ mod tests {
         }
         let scratch = TempWorkspace::new("v2-foundation-strict")?;
         let v2_src = "import { Norn, T } from \"@norn/authoring/v2\"\nexport const lib = Norn.domain({ namespace: \"lib\", version: \"1.0.0\", scope: [\"org\", \"environment\"], access: \"lib.clerk\" })\nexport const clerk = Norn.access(lib, { id: \"clerk\", roles: [\"clerk\"] })\nexport const badState = Norn.refusal(lib, { code: \"bad_state\", status: \"conflict\" })\nexport const Book = Norn.object(lib, { name: \"Book\", implements: [\"canon.Catalog\"], properties: { id: T.text({ maxBytes: 64 }), code: T.text({ maxBytes: 32 }), label: T.text({ maxBytes: 120 }) }, lifecycle: { states: [\"open\", \"closed\"], initial: \"open\" } })\nexport const Loan = Norn.object(lib, { name: \"Loan\", implements: [\"core.Conversion\"], properties: { id: T.text({ maxBytes: 64 }), note: T.text({ maxBytes: 120 }) } })\nexport const closeBook = Norn.action(lib, { id: \"close_book\", pins: { book: Book }, refusal: [badState], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.book.status !== \"open\", badState)], write: { book: { status: \"closed\" } } }) })\nexport const reopenBook = Norn.action(lib, { id: \"reopen_book\", pins: { book: Book }, refusal: [badState], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.book.status !== \"closed\", badState)], write: { book: { status: \"open\" } } }) })\n";
-        let mut args = CheckArgs::default();
-        args.source_input.source = Some(scratch.write("lib.ts", v2_src)?);
-        args.artifact_input.foundation = FoundationArgs { foundation: true };
-        args.strict_anchoring = true; args.artifact_input.forbid_structural_duplicates = true;
-        args.scope.org = Some("org_demo".into()); args.scope.env = Some("dev".into());
-        args.output.format = crate::check_render::CheckFormat::Json;
-        assert_check_admitted(&args)
+        let ops_src = "import { E, Norn, T } from \"@norn/authoring/v2\"\nexport const ops = Norn.domain({ namespace: \"ops\", version: \"1.0.0\", scope: [\"org\", \"environment\"], access: \"ops.desk\" })\nexport const Branch = Norn.object(ops, { name: \"Branch\", extends: \"org.OrgUnit\", properties: { region: T.text({ maxBytes: 256 }) } })\nexport const BadCode = Norn.refusal(ops, { code: \"bad_code\", status: \"precondition\" })\nexport const tagBranch = Norn.action(ops, { id: \"tag_branch\", pins: { unit: \"org.OrgUnit\", branch: Branch }, refusal: [BadCode], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.unit.unit_code === E.text(\"\"), BadCode)], write: { branch: { region: ctx.unit.parent.display_name } } }) })\nexport const desk = Norn.access(ops, { id: \"desk\", roles: [\"clerk\"] })\n";
+        for (file, body, forbid_dups) in [("lib.ts", v2_src, true), ("ops.ts", ops_src, false)] {
+            let mut args = CheckArgs::default();
+            args.source_input.source = Some(scratch.write(file, body)?);
+            args.artifact_input.foundation = FoundationArgs { foundation: true };
+            args.strict_anchoring = true; args.artifact_input.forbid_structural_duplicates = forbid_dups;
+            args.scope.org = Some("org_demo".into()); args.scope.env = Some("dev".into());
+            args.output.format = crate::check_render::CheckFormat::Json;
+            assert_check_admitted(&args)?;
+        }
+        let app = scratch.path().join("art_app");
+        std::fs::create_dir_all(app.join("base"))?; std::fs::create_dir_all(app.join("dist"))?;
+        std::fs::write(app.join("norn.json"), r#"{"sources":["dist"],"basePacks":["base/shared.json"],"scope":{"orgId":"org_demo","environmentId":"dev"}}"#)?;
+        std::fs::write(app.join("base/shared.json"), json!([{"irVersion":"0.1","artifactId":"shared.Tag.interface","kind":"entity","namespace":"shared","name":"Tag","version":"0.1.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"base/shared.ts"},"payload":{"entityVersion":"2.0","interface":{"name":"shared.Tag","properties":[{"id":"id","type":{"kind":"text"}}]}}}]).to_string())?;
+        let cand = app.join("dist/item.json");
+        std::fs::write(&cand, json!([{"irVersion":"0.1","artifactId":"acme.Item.entity","kind":"entity","namespace":"acme","name":"Item","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"dist/item.ts"},"payload":{"entityVersion":"2.0","objectType":{"name":"acme.Item","implements":["shared.Tag"],"properties":[{"id":"id","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}}]).to_string())?;
+        let mut art_args = CheckArgs::default(); art_args.artifact_input.artifacts = Some(cand); art_args.output.format = crate::check_render::CheckFormat::Json;
+        assert_check_admitted(&art_args)
     }
 }

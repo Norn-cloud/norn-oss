@@ -44,6 +44,33 @@ pub fn canonical_declassify_rule(rule: &str) -> Option<(&str, &str)> {
         .then_some((marking, purpose))
 }
 
+/// Project a v1/base `payload.objectType` into the map shape `World` reads for
+/// object markings, property markings, and link targets.
+pub(crate) fn entity_object_shape(payload: &Value) -> Option<(String, Value)> {
+    let object_type = payload.get("objectType")?;
+    let name = at(object_type, "/name").as_str()?.to_owned();
+    let mut properties = serde_json::Map::new();
+    for prop in array(at(object_type, "/properties")) {
+        if let Some(id) = at(prop, "/id").as_str() {
+            properties.insert(id.to_owned(), prop.clone());
+        }
+    }
+    let mut links = serde_json::Map::new();
+    for link in array(at(object_type, "/links")) {
+        if let Some(id) = at(link, "/id").as_str() {
+            links.insert(id.to_owned(), link.clone());
+        }
+    }
+    let mut shape = serde_json::Map::new();
+    shape.insert("name".to_owned(), Value::String(name.clone()));
+    if let Some(markings) = object_type.get("markings") {
+        shape.insert("markings".to_owned(), markings.clone());
+    }
+    shape.insert("properties".to_owned(), Value::Object(properties));
+    shape.insert("links".to_owned(), Value::Object(links));
+    Some((name, Value::Object(shape)))
+}
+
 /// Validate any `timezone` field declared on `ext`'s `action` or `object`
 /// against the pinned offline IANA timezone database.
 pub(crate) fn bad_timezones(ext: &Value) -> Vec<(&'static str, String)> {

@@ -39,8 +39,47 @@ use super::http_wire::{
 use super::pack::PackInput;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
+const TIMER_POLL_CAP: Duration = Duration::from_secs(1);
 const DEV_WORKERS: usize = 4;
 const MAX_PENDING_CONNECTIONS: usize = 64;
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the local dev server is the trusted host boundary that supplies live wall time"
+)]
+fn wall_clock_ms() -> Option<u64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+}
+
+fn current_wake_ms(cell: &LocalCell, live_clock: bool) -> u64 {
+    if live_clock {
+        wall_clock_ms().map_or_else(|| cell.clock_ms(), |wall| cell.advance_clock_to(wall))
+    } else {
+        cell.clock_ms()
+    }
+}
+
+fn wake_due_timers(cell: &LocalCell, live_clock: bool) -> bool {
+    let now_ms = current_wake_ms(cell, live_clock);
+    if let Ok(Some(due)) = cell.next_due_timer()
+        && due <= now_ms
+    {
+        return cell.run_due_timers_at(now_ms).is_ok();
+    }
+    true
+}
+
+fn timer_wake_sleep(cell: &LocalCell, live_clock: bool) -> Duration {
+    let now_ms = current_wake_ms(cell, live_clock);
+    match cell.next_due_timer() {
+        Ok(Some(due)) if due <= now_ms => Duration::from_millis(10),
+        Ok(Some(due)) => Duration::from_millis(due.saturating_sub(now_ms)).min(TIMER_POLL_CAP),
+        Ok(None) | Err(_) => TIMER_POLL_CAP,
+    }
+}
 
 /// Optional app pack source/artifacts for `norn dev`.
 #[derive(Debug, Args)]
@@ -123,10 +162,12 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
         args.foundation.foundation,
         &args.base,
     );
+    let live_clock = args.clock_ms.is_none();
+    let start_clock_ms = args.clock_ms.or_else(wall_clock_ms);
     let cell = match boot_local_cell(
         &args.org,
         &args.env,
-        args.clock_ms,
+        start_clock_ms,
         args.db.as_deref(),
         &effective_base,
         app_pack.as_ref(),
@@ -163,15 +204,35 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
     );
     let _written = writeln!(stderr, "{DEV_TOKEN_ENV}={token_banner}");
     drop(stderr);
-    serve_listener(&listener, &cell, &auth);
+    serve_listener_with_clock(&listener, &cell, &auth, live_clock);
     CommandOutput::ok(String::new())
 }
 
-/// Serve incoming HTTP/1.1 connections on `listener` until it closes.
-pub(super) fn serve_listener(listener: &TcpListener, cell: &LocalCell, auth: &DevAuth) {
+fn serve_listener_with_clock(
+    listener: &TcpListener,
+    cell: &LocalCell,
+    auth: &DevAuth,
+    live_clock: bool,
+) {
     let (tx, rx) = mpsc::sync_channel::<(TcpStream, Instant)>(MAX_PENDING_CONNECTIONS);
+    let (stop_tx, stop_rx) = mpsc::sync_channel::<()>(1);
     let rx = Mutex::new(rx);
     std::thread::scope(|scope| {
+        let _timer_thread = std::thread::Builder::new()
+            .name("norn-dev-timers".to_owned())
+            .spawn_scoped(scope, move || {
+                loop {
+                    let wait = if wake_due_timers(cell, live_clock) {
+                        timer_wake_sleep(cell, live_clock)
+                    } else {
+                        TIMER_POLL_CAP
+                    };
+                    match stop_rx.recv_timeout(wait) {
+                        Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                }
+            });
         let mut spawned = 0_usize;
         for idx in 0..DEV_WORKERS {
             let rx = &rx;
@@ -183,6 +244,7 @@ pub(super) fn serve_listener(listener: &TcpListener, cell: &LocalCell, auth: &De
                         let Some((stream, deadline)) = next else {
                             break;
                         };
+                        let _woke = wake_due_timers(cell, live_clock);
                         let _handled = handle_connection_by_deadline(&stream, cell, auth, deadline);
                     }
                 })
@@ -194,8 +256,10 @@ pub(super) fn serve_listener(listener: &TcpListener, cell: &LocalCell, auth: &De
         if spawned == 0 {
             drop(tx);
             for stream in listener.incoming().flatten() {
+                let _woke = wake_due_timers(cell, live_clock);
                 let _handled = handle_connection(&stream, cell, auth);
             }
+            drop(stop_tx);
             return;
         }
         for stream in listener.incoming().flatten() {
@@ -204,6 +268,7 @@ pub(super) fn serve_listener(listener: &TcpListener, cell: &LocalCell, auth: &De
             }
         }
         drop(tx);
+        drop(stop_tx);
     });
 }
 
@@ -308,18 +373,22 @@ pub(super) fn dispatch_http_request(
         return route_apply(cell, req);
     }
     if req.path == "/v1/actions" {
+        let _woke = wake_due_timers(cell, false);
         return route_action_catalog(cell, req);
     }
     if let Some(action_seg) = req.path.strip_prefix("/v1/actions/") {
         if req.method != "POST" {
             return method_not_allowed("POST");
         }
+        let _woke = wake_due_timers(cell, false);
         return route_action(cell, req, action_seg);
     }
     if let Some(obj_rest) = req.path.strip_prefix("/v1/objects/") {
+        let _woke = wake_due_timers(cell, false);
         return route_objects(cell, req, obj_rest);
     }
     if let Some(raw_view) = req.path.strip_prefix(norn_api::view_routes::VIEW_PREFIX) {
+        let _woke = wake_due_timers(cell, false);
         return route_view(cell, req, raw_view);
     }
     synthetic_refusal(

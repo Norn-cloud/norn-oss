@@ -25,6 +25,11 @@ impl ManualClock {
     pub fn set(&self, millis: u64) {
         self.0.store(millis, Ordering::SeqCst);
     }
+
+    /// Monotonically advances the clock to at least `millis`.
+    pub fn advance_to(&self, millis: u64) {
+        self.0.fetch_max(millis, Ordering::SeqCst);
+    }
 }
 
 impl Clock for ManualClock {
