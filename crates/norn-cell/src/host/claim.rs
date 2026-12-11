@@ -314,8 +314,8 @@ where
     ) -> Result<Command<C>, CellError> {
         self.store.refuse_perform_in_fork()?;
         let plan = self.prepare_idempotent_connector_reissue(target)?;
-        let encoded_state = norn_ir::runtime::encode(&plan.next_state)
-            .map_err(|error| CellError::Encoding(error.to_string()))?;
+        let encoded_state =
+            norn_ir::runtime::encode(&plan.next_state).map_err(CellError::Encoding)?;
         let state_values =
             norn_kernel::cell_host::JsonObject::from([("state".to_owned(), encoded_state)]);
         let commit = CellCommit {

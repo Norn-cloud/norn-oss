@@ -346,7 +346,10 @@ where
         let Some(pending) = pending else {
             return Ok(Err(ReceiptIntakeError::NotPending));
         };
-        if delivers(&pending, completion.receipt, dispatched).is_none() {
+        if matches!(
+            delivers(&pending, completion.receipt, dispatched),
+            DeliveryMatch::NoMatch
+        ) {
             return Ok(Err(ReceiptIntakeError::DispatchMismatch));
         }
         let Some((state, _version)) = command_state(&reader, &invocation.command_id)? else {
@@ -515,6 +518,11 @@ fn extract_pending_dispatch(pending: &PendingCommand) -> PendingDispatch {
     }
 }
 
+enum DeliveryMatch {
+    NoMatch,
+    Matched { receiving_action: Option<String> },
+}
+
 /// Whether `pending` is the recorded delivery of `receipt` for the enqueued
 /// Function invocation (direct `norn.function/v1` or bound
 /// `norn.connector.command/v1`) of exactly `dispatched`, returning any pinned
@@ -523,30 +531,34 @@ fn delivers(
     pending: &PendingCommand,
     receipt: &FunctionReceipt,
     dispatched: &DispatchedCommand,
-) -> Option<Option<String>> {
+) -> DeliveryMatch {
     let PendingDispatch::Valid {
         invocation,
         execution_profile,
         receiving_action,
     } = extract_pending_dispatch(pending)
     else {
-        return None;
+        return DeliveryMatch::NoMatch;
     };
     if *invocation != dispatched.invocation {
-        return None;
+        return DeliveryMatch::NoMatch;
     }
     if execution_profile
         .as_ref()
         .is_some_and(|pinned| *pinned != dispatched.execution_profile)
     {
-        return None;
+        return DeliveryMatch::NoMatch;
     }
     let recorded = pending
         .result
         .as_ref()
         .and_then(|value| norn_ir::runtime::decode::<FunctionReceipt>(value).ok())
         .is_some_and(|recorded| recorded == *receipt);
-    recorded.then_some(receiving_action)
+    if recorded {
+        DeliveryMatch::Matched { receiving_action }
+    } else {
+        DeliveryMatch::NoMatch
+    }
 }
 
 /// The command's persisted reconciliation state and the version of the same
@@ -865,7 +877,9 @@ fn evidence<S: SqlEngine>(
             Ok(Resolved::Replayed)
         };
     };
-    let Some(receiving_action) = delivers(&pending, receipt, &retained.dispatched) else {
+    let DeliveryMatch::Matched { receiving_action } =
+        delivers(&pending, receipt, &retained.dispatched)
+    else {
         return Err(ReceiptBindingError::Mismatch);
     };
     let Some((state, state_version)) =
