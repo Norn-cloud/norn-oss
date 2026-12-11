@@ -629,7 +629,7 @@ fn dpor_opposite_acyclic_edges_have_both_winners() {
                 t.snap.links[winner].2,
                 vec![if winner == 0 { b.clone() } else { a.clone() }]
             );
-            assert!(t.snap.links[1 - winner].2.is_empty());
+            assert_eq!(t.snap.links[1 - winner].2, Vec::<FactKey>::new());
         });
     }
 }
