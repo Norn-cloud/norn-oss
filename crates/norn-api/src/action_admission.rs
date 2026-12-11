@@ -267,14 +267,15 @@ pub fn gains_function_commands(stored: Serving, candidate: &norn_cell::Model) ->
 }
 
 /// Whether any action accepts a Function receipt: a v1 `fire_transition`
-/// effect program or a v2 declaration with `acceptReceipt`.
+/// effect program, a v2 declaration with `acceptReceipt`, or a v2 connector
+/// command bound to a Function receipt.
 #[must_use]
 pub fn accepts_function_receipts(artifacts: &[ArtifactEnvelope]) -> bool {
     artifacts.iter().any(|artifact| {
         decode_action_root(artifact).is_some_and(|action| {
-            action
-                .decode_spec()
-                .is_ok_and(|spec| spec.accepts_function_receipt())
+            action.decode_spec().is_ok_and(|spec| {
+                spec.accepts_function_receipt() || spec.binds_connector_function()
+            })
         })
     })
 }

@@ -7,6 +7,7 @@
 //! `Norn.declassify` requires a policy `reveal` or `declassify` grant on an audited
 //! action; `Norn.view` (`view`) requires `reveal` grants only.
 
+mod connector_binding;
 pub mod law_flow;
 mod view;
 
@@ -129,20 +130,17 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
             world.view(&mut site, index, view, at(ext, "/object/name").as_str());
         }
         for (pointer, rule) in laws(ext) {
-            let Some((payload, facts)) = site.admit(&pointer, &rule, &env_of(&rule)) else {
-                continue;
-            };
-            site.matches(&pointer, &payload.rule_id, &facts);
+            if let Some((payload, facts)) = site.admit(&pointer, &rule, &env_of(&rule)) {
+                site.matches(&pointer, &payload.rule_id, &facts);
+            }
         }
     }
-    let declared: Vec<(&ArtifactEnvelope, Value)> = pool
+    let declared: Vec<_> = pool.iter().map(|a| (*a, payload_json(a))).collect();
+    let named: BTreeSet<_> = candidates
         .iter()
-        .map(|artifact| (*artifact, payload_json(artifact)))
+        .map(|(a, _)| a.artifact_id.as_str())
         .collect();
-    let named: BTreeSet<&str> = candidates
-        .iter()
-        .map(|(artifact, _)| artifact.artifact_id.as_str())
-        .collect();
+    out.extend(connector_binding::check(&candidates, &pool));
     out.extend(crate::v2_mc::check(&declared, &named));
     out
 }

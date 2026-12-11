@@ -11,8 +11,13 @@
 //! taking whatever is at the head.
 
 use norn_kernel::world::outbox::{OutboxEvent, OutboxRefusal, OutboxState, Queue, step};
-use norn_kernel::world::outbox_ledger::{DispatchProof, ReconciliationDecision};
-use norn_kernel::{Command, CommandId, Generation, Performed};
+use norn_kernel::world::outbox_ledger::{
+    DispatchProof, OutboxLedgerRefusal, ProviderDedupContract, ReconciliationDecision,
+};
+use norn_kernel::{
+    CellCommit, Command, CommandId, CommitError, Effect, FactKey, FactMutation, FactVersion,
+    FactWrite, Generation, Performed,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -273,5 +278,166 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             generation.0,
             ok,
         )
+    }
+}
+
+struct ReissuePlan<C> {
+    next_command: Command<C>,
+    state_version: FactVersion,
+    next_state: norn_kernel::result_reconciliation::CommandState,
+}
+
+impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S>
+where
+    E: Serialize + 'static,
+    C: Clone + Serialize + DeserializeOwned,
+    I: Serialize + DeserializeOwned,
+{
+    /// Reissue an ambiguous FIFO connector command (`OutcomeUnknown`) at the
+    /// next generation under a declared `operationKeyIdempotent` provider
+    /// deduplication contract, atomically advancing its persisted
+    /// `norn.FunctionCommand` state in the same commit.
+    ///
+    /// Fails closed (keeping unknown external outcomes fenced) when the command
+    /// is restore-fenced, is not an ambiguous dispatch, lacks a qualified
+    /// `operationKeyIdempotent` deduplication contract, or has no matching
+    /// active `norn.FunctionCommand` state.
+    ///
+    /// # Errors
+    /// `core.world.perform_forbidden` in a fork;
+    /// [`CellError::OutboxLedgerRefused`] when fenced or lacking a qualified
+    /// deduplication contract; [`CellError::PerformClaimNotPending`] when
+    /// `target` is not the FIFO head; or commit/encoding/SQLite errors.
+    pub fn reissue_idempotent_connector_command(
+        &mut self,
+        target: &CommandId,
+    ) -> Result<Command<C>, CellError> {
+        self.store.refuse_perform_in_fork()?;
+        let plan = self.prepare_idempotent_connector_reissue(target)?;
+        let encoded_state = norn_ir::runtime::encode(&plan.next_state)
+            .map_err(|error| CellError::Encoding(error.to_string()))?;
+        let state_values =
+            norn_kernel::cell_host::JsonObject::from([("state".to_owned(), encoded_state)]);
+        let commit = CellCommit {
+            writes: vec![FactWrite {
+                key: FactKey::new(
+                    crate::function_receipt::FUNCTION_COMMAND_TYPE,
+                    target.0.clone(),
+                ),
+                expected: plan.state_version,
+                mutation: FactMutation::Put {
+                    values: state_values,
+                },
+            }],
+            effects: vec![Effect::Perform(plan.next_command.clone())],
+            ..CellCommit::empty()
+        };
+        let _receipt = self
+            .commit_admitted(commit, crate::host::CommitOptions::default())
+            .map_err(|error| {
+                if let CommitError::Host(cell_error) = error {
+                    cell_error
+                } else {
+                    CellError::Encoding(format!("connector reissue commit refused: {error}"))
+                }
+            })?;
+        Ok(plan.next_command)
+    }
+
+    fn prepare_idempotent_connector_reissue(
+        &self,
+        target: &CommandId,
+    ) -> Result<ReissuePlan<C>, CellError> {
+        let reader = self.store.read();
+        let Some(head) = reader
+            .head_command()?
+            .filter(|row| row.queue == Queue::Fifo && row.command.command_id == target.0)
+        else {
+            return Err(CellError::PerformClaimNotPending {
+                command_id: target.0.clone(),
+                generation: 0,
+            });
+        };
+        let generation = head.command.generation;
+        let refused = |refusal| CellError::OutboxLedgerRefused {
+            command_id: target.0.clone(),
+            generation,
+            refusal,
+        };
+        let ledger =
+            reader
+                .outbox_ledger(&target.0)?
+                .ok_or_else(|| CellError::PerformClaimNotPending {
+                    command_id: target.0.clone(),
+                    generation,
+                })?;
+        if let crate::outbox_generations::RestoreFence::FencedAt {
+            generation: fenced_at,
+        } = self.store.restore_fence(&target.0)?
+            && !ledger.active().has_reconciled_outcome()
+            && generation <= fenced_at
+        {
+            return Err(refused(OutboxLedgerRefusal::Fenced { fenced_at }));
+        }
+        if !ledger.active().is_ambiguous_dispatch() {
+            return Err(refused(OutboxLedgerRefusal::NotPending));
+        }
+        let payload_obj = head
+            .command
+            .command
+            .get("payload")
+            .and_then(norn_ir::RuntimeValue::as_object)
+            .ok_or_else(|| {
+                CellError::Encoding("connector command payload must be an object".to_owned())
+            })?;
+        let binding = norn_kernel::connector_function::parse_pinned_binding(payload_obj)
+            .map_err(CellError::Encoding)?
+            .ok_or_else(|| {
+                refused(OutboxLedgerRefusal::AmbiguousDispatchRequiresReconciliation { generation })
+            })?;
+        if ledger.active().dedup_contract != ProviderDedupContract::OperationKeyIdempotent
+            || norn_kernel::connector_function::dedup_contract_of(&binding)
+                != ProviderDedupContract::OperationKeyIdempotent
+        {
+            return Err(refused(
+                OutboxLedgerRefusal::AmbiguousDispatchRequiresReconciliation { generation },
+            ));
+        }
+        let Some(state_record) = reader.object(
+            MAIN_WORLD,
+            crate::function_receipt::FUNCTION_COMMAND_TYPE,
+            &target.0,
+        )?
+        else {
+            return Err(refused(OutboxLedgerRefusal::NotPending));
+        };
+        let state: norn_kernel::result_reconciliation::CommandState = state_record
+            .values
+            .get("state")
+            .and_then(|value| norn_ir::runtime::decode(value).ok())
+            .ok_or_else(|| CellError::Encoding("invalid norn.FunctionCommand state".to_owned()))?;
+        if state.generation.0 != generation || state.cancelled || state.accepted.is_some() {
+            return Err(refused(OutboxLedgerRefusal::StaleGeneration));
+        }
+        let next_generation = state
+            .generation
+            .checked_next()
+            .ok_or(CellError::OutOfRange("generation"))?;
+        let next_reschedules = state
+            .reschedules
+            .checked_add(1)
+            .ok_or(CellError::OutOfRange("reschedules"))?;
+        let mut next_command: Command<C> = from_runtime(&head.command.command)?;
+        next_command.generation = next_generation;
+        Ok(ReissuePlan {
+            next_command,
+            state_version: FactVersion(state_record.version),
+            next_state: norn_kernel::result_reconciliation::CommandState {
+                generation: next_generation,
+                cancelled: false,
+                accepted: None,
+                reschedules: next_reschedules,
+            },
+        })
     }
 }

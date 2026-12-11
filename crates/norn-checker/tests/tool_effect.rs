@@ -163,3 +163,36 @@ fn artifact_set_admission_enforces_connector_tool_effect_and_reconcile() {
         assert_eq!(got, want, "{label}");
     }
 }
+
+#[test]
+#[rustfmt::skip]
+fn v2_connector_function_binding_admission_table() {
+    let (ext, m_ok, m_bad, prof) = ("norn.v2/1.0.0", format!("sha256:{}", "a".repeat(64)), format!("sha256:{}", "b".repeat(64)), format!("sha256:{}", "c".repeat(64)));
+    let schema = submit_schema();
+    let conn = connector_envelope("acme.pay.connector", Some(json!({"bindings": [{"id": "charge_idem", "effect": {"kind": "command", "providerKey": "requestRef"}, "inputSchema": schema}, {"id": "charge_query", "effect": {"kind": "query"}}, {"id": "charge_reconcile_only", "effect": {"kind": "command", "reconcile": "charge_query"}, "inputSchema": schema}]})));
+    let env = |id: &str, kind: &str, name: &str, payload: Value| decode_artifact_json(&json!({"artifactId": id, "dependencies": [], "irVersion": "0.1", "kind": kind, "lifecycle": "draft", "name": name, "namespace": "acme", "payload": payload, "provenance": {"source": "authoring_sdk"}, "scope": {}, "version": "1.0.0"})).expect("envelope");
+    let st = json!({"kind": "enum", "values": ["confirmed", "dispatched", "draft"]});
+    let entity = env("acme.Order.entity", "entity", "Order", json!({"entityVersion": "2.0", "objectType": {"name": "acme.Order", "properties": [{"id": "order_id", "type": {"kind": "text"}}, {"id": "status", "type": {"kind": "enum", "values": [{"value": "draft"}, {"value": "dispatched"}, {"value": "confirmed"}]}, "default": "draft"}, {"id": "receipt_digest", "type": {"kind": "text"}, "constraints": {"nullable": true}}, {"id": "charge_id", "type": {"kind": "text"}, "constraints": {"nullable": true}}], "lifecycles": [{"property": "status", "initial": ["draft"], "transitions": [{"id": "dispatch", "from": ["draft"], "to": "dispatched"}, {"id": "confirm", "from": ["dispatched"], "to": "confirmed"}]}]}, "extensions": {ext: {"object": {"name": "acme.Order", "version": "1.0.0", "properties": {"order_id": {"type": {"kind": "text", "maxBytes": 64}}, "status": {"type": st}, "receipt_digest": {"type": {"kind": "text", "maxBytes": 128}}, "charge_id": {"type": {"kind": "text", "maxBytes": 64}}}, "invariants": []}}}}));
+    let cst = |id: &str, val: &str| json!({"ruleId": id, "ruleVersion": "3", "body": format!("\"{val}\""), "params": {}, "output": st, "slice": [], "program": {"params": [], "body": {"result": 0, "lets": [{"id": 0, "ty": st, "op": {"kind": "const", "value": {"kind": "enum", "value": val}}}]}}});
+    let act_env = |id: &str, name: &str, v2: Value| env(id, "action", name, json!({"actionId": format!("acme.{name}"), "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": true}, "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "writes": [{"entityKind": "acme.Order", "change": "modified"}], "extensions": {ext: {"action": v2}}}));
+    let confirm = act_env("acme.confirm.action", "confirm", json!({"contract": {"actionId": "acme.confirm", "actionVersion": "2", "bindings": [{"mode": "pin", "name": "order", "objectType": "acme.Order"}]}, "inputSchema": {"receipt": {"kind": "text", "maxBytes": 128}}, "slice": [], "preconditions": [], "refusals": [], "scope": [], "writes": [{"binding": "order", "objectType": "acme.Order", "property": "status", "rule": cst("acme.confirm.status", "confirmed")}], "acceptReceipt": {"binding": "order", "referenceField": "receipt", "manifestDigest": m_ok, "digestProperty": "receipt_digest", "resultBindings": {"charge_id": "charge_id"}}}));
+    let plain = act_env("acme.plain.action", "plain", json!({"contract": {"actionId": "acme.plain", "actionVersion": "2", "bindings": [{"mode": "pin", "name": "order", "objectType": "acme.Order"}]}, "inputSchema": {}, "slice": [], "preconditions": [], "refusals": [], "scope": [], "writes": []}));
+    let base_b = json!({"manifestDigest": m_ok, "executionProfile": prof, "receivingAction": "acme.confirm", "authority": {"kind": "service", "id": "svc.payments"}, "runBinding": "order", "dedupContract": "operationKeyIdempotent", "toolBinding": "charge_idem", "deadlineAfter": "PT1H", "freshness": "relevant_state", "pinBindings": ["order"], "retry": {"maxAttempts": 2, "maxCostUnits": 10}});
+    let mut cases: Vec<(&str, Value, &[&str])> = vec![
+        ("valid", base_b.clone(), &[]),
+        ("manifest", { let mut b = base_b.clone(); b["manifestDigest"] = json!(m_bad); b }, &["function.invocation.manifest_mismatch"]),
+        ("missing-recv", { let mut b = base_b.clone(); b["receivingAction"] = json!("acme.missing"); b }, &["v2.core.admit"]),
+        ("no-accept", { let mut b = base_b.clone(); b["receivingAction"] = json!("acme.plain"); b }, &["v2.core.admit"]),
+        ("no-key", { let mut b = base_b.clone(); b["toolBinding"] = json!("charge_reconcile_only"); b }, &[EFFECT_NO_DEDUP_CONTRACT]),
+        ("query-tool", { let mut b = base_b.clone(); b["toolBinding"] = json!("charge_query"); b }, &[EFFECT_INVALID]),
+        ("dest-cas", { let mut b = base_b.clone(); b["freshness"] = json!("destination_cas"); b }, &["function.invocation.freshness_shape"]),
+        ("blank-auth", { let mut b = base_b.clone(); b["authority"]["id"] = json!(" "); b }, &["v2.core.admit"]),
+    ];
+    let (registry, base) = (BTreeSet::new(), vec![entity, conn, confirm, plain]);
+    let ctx = EntityArtifactSetContext { registry: &registry, base: &base, tenant: None };
+    for (label, binding, want_codes) in cases.drain(..) {
+        let dispatch = act_env("acme.dispatch.action", "dispatch", json!({"contract": {"actionId": "acme.dispatch", "actionVersion": "2", "bindings": [{"mode": "pin", "name": "order", "objectType": "acme.Order"}]}, "inputSchema": {}, "slice": [], "preconditions": [], "refusals": [], "scope": [], "writes": [{"binding": "order", "objectType": "acme.Order", "property": "status", "rule": cst("acme.dispatch.status", "dispatched")}], "commands": [{"connector": "acme.pay.connector", "operation": "create", "doctype": "Charge", "fields": {"order": "ids.order"}, "functionBinding": binding}]}));
+        let got: Vec<String> = check_artifact_set(&[dispatch], &ctx).into_iter().filter(norn_checker::Diagnostic::is_error).map(|d| d.code.as_str().to_owned()).collect();
+        assert_eq!(got, want_codes.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>(), "{label}");
+    }
+}

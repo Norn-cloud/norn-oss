@@ -207,6 +207,7 @@ pub struct ReceiptBinding<T> {
     acceptance: Acceptance,
     run: RunRef,
     manifest: Digest,
+    receiving_action: Option<String>,
 }
 
 impl<T> ReceiptBinding<T> {
@@ -220,6 +221,42 @@ impl<T> ReceiptBinding<T> {
     #[must_use]
     pub const fn manifest(&self) -> &Digest {
         &self.manifest
+    }
+
+    /// Pin the exact receiving action id bound at connector dispatch time.
+    #[must_use]
+    pub fn with_receiving_action(mut self, action_id: String) -> Self {
+        self.receiving_action = Some(action_id);
+        self
+    }
+
+    /// The bound receiving action id, if this receipt came from a bound
+    /// connector command.
+    #[must_use]
+    pub fn receiving_action(&self) -> Option<&str> {
+        self.receiving_action.as_deref()
+    }
+
+    /// RUN-BIND-1 plus connector receiver binding: verify manifest, target run,
+    /// generation, and (when bound at dispatch) the receiving action id.
+    ///
+    /// # Errors
+    /// [`ReceiptRefusal::BindingMismatch`] for another manifest or receiving
+    /// action, then [`ReceiptRefusal::RunMismatch`] for another run or
+    /// generation.
+    pub(crate) fn check_commit_for_action(
+        &self,
+        declared_manifest: &Digest,
+        target_run: &str,
+        action_id: &str,
+    ) -> Result<(), ReceiptRefusal> {
+        self.check_commit(declared_manifest, target_run)?;
+        if let Some(bound_action) = &self.receiving_action
+            && bound_action != action_id
+        {
+            return Err(ReceiptRefusal::BindingMismatch);
+        }
+        Ok(())
     }
 
     /// RUN-BIND-1: the receipt binds exactly the action's commit: it executed
@@ -336,5 +373,6 @@ pub fn bind_receipt<T: DeserializeOwned, S: AcceptedReceiptStore>(
         acceptance: acceptance.clone(),
         run: receipt.run.clone(),
         manifest: receipt.manifest.clone(),
+        receiving_action: None,
     })
 }

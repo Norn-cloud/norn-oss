@@ -171,8 +171,13 @@ where
         });
     let receipt = match accept_receipt {
         Some(declaration) => {
-            let accepted =
-                resolve_receipt_effect(host, &preparation.effective_input, declaration, &target)?;
+            let accepted = resolve_receipt_effect(
+                host,
+                &action.action_id,
+                &preparation.effective_input,
+                declaration,
+                &target,
+            )?;
             changes.extend(accepted.changes);
             Some(accepted.acceptance)
         }

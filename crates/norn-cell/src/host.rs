@@ -1006,19 +1006,18 @@ where
             generation,
         }) = &commit.consumes
             && let Some(pending) = self.store.read().pending_result(&command.0, generation.0)?
-            && pending
-                .command
-                .command
-                .get("payload")
-                .and_then(|payload| payload.get("type"))
-                .and_then(Value::as_str)
-                == Some(crate::function_receipt::FUNCTION_PAYLOAD_TYPE)
+            && crate::function_receipt::is_function_dispatch_command(&pending.command.command)
         {
             self.dispatch_lineage(&pending, &mut marking_historical_reads, &mut marking_events)?;
         }
         for effect in &effects {
             if let EffectRow::Enqueue { command } = effect {
-                Self::function_lineage(&command.command, &mut marking_reads, &mut marking_events);
+                crate::function_receipt::collect_dispatch_lineage(
+                    &command.command,
+                    &commit.writes,
+                    &mut marking_reads,
+                    &mut marking_events,
+                );
             }
         }
         marking_historical_reads.sort_unstable_by(|left, right| {
@@ -1053,48 +1052,6 @@ where
             effects,
             ..CommitBatch::default()
         })
-    }
-
-    fn function_lineage(
-        command: &Value,
-        reads: &mut Vec<norn_kernel::FactExpectation>,
-        events: &mut Vec<u64>,
-    ) {
-        let Some(payload) = command.get("payload") else {
-            return;
-        };
-        if payload.get("type").and_then(Value::as_str)
-            != Some(crate::function_receipt::FUNCTION_PAYLOAD_TYPE)
-        {
-            return;
-        }
-        let invocation = payload.get("invocation").and_then(|value| {
-            norn_ir::runtime::decode::<norn_ir::function::FunctionInvocation>(value).ok()
-        });
-        let Some(invocation) = invocation else {
-            events.push(0);
-            return;
-        };
-        let mut pins = invocation.dependency.facts;
-        for predicate in invocation.dependency.predicates {
-            pins.extend(
-                predicate
-                    .members
-                    .into_iter()
-                    .map(|member| norn_ir::function::FactPin {
-                        object_type: predicate.object_type.clone(),
-                        key: member.key,
-                        version: member.version,
-                    }),
-            );
-        }
-        if !invocation.dependency.collections.is_empty() {
-            events.push(0);
-        }
-        reads.extend(pins.into_iter().map(|pin| norn_kernel::FactExpectation {
-            key: FactKey::new(pin.object_type, pin.key),
-            expected: FactVersion(pin.version),
-        }));
     }
 
     fn occurrence_reads(

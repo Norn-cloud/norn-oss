@@ -380,6 +380,23 @@ fn extract_bindings(artifact: &ArtifactEnvelope) -> Vec<ParsedBinding> {
     }
 }
 
+/// Admitted tool-effect bindings declared on one connector artifact.
+pub(crate) fn admitted_bindings(artifact: &ArtifactEnvelope) -> BTreeMap<String, Effect> {
+    let mut out = BTreeMap::new();
+    for entry in extract_bindings(artifact) {
+        if let Ok(binding) = entry
+            && let Ok(effect) = check_effect(
+                &binding.effect,
+                &binding.input_schema,
+                &binding.input_mapping,
+            )
+        {
+            out.insert(binding.binding_id, effect);
+        }
+    }
+    out
+}
+
 /// Admit declared connector tool effects and reconcile targets across the
 /// candidate set and installed base.
 pub(crate) fn check_artifact_set(

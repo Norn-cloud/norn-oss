@@ -31,6 +31,9 @@ use norn_ir::function::{
     Digest, FreshnessMode, FunctionInvocation, FunctionReceipt, MemberPin, PredicatePin,
 };
 use norn_kernel::cell_host::JsonObject;
+use norn_kernel::connector_function::{
+    CONNECTOR_COMMAND_PAYLOAD_TYPE, derive_invocation, parse_pinned_binding,
+};
 use norn_kernel::receipt_binding::{
     AcceptedReceiptStore, ReceiptBinding, ReceiptBindingError, ReceiptReference, ReceiptResolution,
     bind_receipt,
@@ -51,7 +54,7 @@ use crate::engine::{SqlEngine, params};
 use crate::error::CellError;
 use crate::host::SqliteCell;
 use crate::read::{PendingCommand, StoreReader};
-use crate::store::{CellStore, CommitBatch, Consumption, MAIN_WORLD};
+use crate::store::{CellStore, CommitBatch, Consumption, FactWriteRow, MAIN_WORLD};
 use crate::system::OUTBOX;
 
 /// The object type whose `state` property holds a Function command's
@@ -60,6 +63,85 @@ pub const FUNCTION_COMMAND_TYPE: &str = norn_kernel::FUNCTION_COMMAND_TYPE;
 
 /// The `payload.type` of an enqueued Function invocation command.
 pub const FUNCTION_PAYLOAD_TYPE: &str = "norn.function/v1";
+
+/// Whether `command` is an enqueued `norn.function/v1` invocation or a
+/// `norn.connector.command/v1` carrying a valid pinned `functionBinding`.
+#[must_use]
+pub(crate) fn is_function_dispatch_command(command: &Value) -> bool {
+    let Some(payload) = command.get("payload").and_then(Value::as_object) else {
+        return false;
+    };
+    match payload.get("type").and_then(Value::as_str) {
+        Some(FUNCTION_PAYLOAD_TYPE) => true,
+        Some(CONNECTOR_COMMAND_PAYLOAD_TYPE) => {
+            matches!(parse_pinned_binding(payload), Ok(Some(_)))
+        }
+        Some(_) | None => false,
+    }
+}
+
+/// Extract marking read/event lineage for an enqueued Function or bound
+/// connector command, mapping post-commit write pins back to their pre-commit
+/// versions so pre-write lineage reads stay exact.
+pub(crate) fn collect_dispatch_lineage(
+    command: &Value,
+    writes: &[norn_kernel::FactWrite],
+    reads: &mut Vec<FactExpectation>,
+    events: &mut Vec<u64>,
+) {
+    let Some(payload) = command.get("payload").and_then(Value::as_object) else {
+        return;
+    };
+    let dependency = match payload.get("type").and_then(Value::as_str) {
+        Some(FUNCTION_PAYLOAD_TYPE) => {
+            let invocation = payload
+                .get("invocation")
+                .and_then(|value| norn_ir::runtime::decode::<FunctionInvocation>(value).ok());
+            let Some(invocation) = invocation else {
+                events.push(0);
+                return;
+            };
+            invocation.dependency
+        }
+        Some(CONNECTOR_COMMAND_PAYLOAD_TYPE) if payload.contains_key("functionBinding") => {
+            let Ok(Some(binding)) = parse_pinned_binding(payload) else {
+                events.push(0);
+                return;
+            };
+            binding.dependency
+        }
+        Some(_) | None => return,
+    };
+    let mut pins = dependency.facts;
+    for predicate in dependency.predicates {
+        pins.extend(
+            predicate
+                .members
+                .into_iter()
+                .map(|member| norn_ir::function::FactPin {
+                    object_type: predicate.object_type.clone(),
+                    key: member.key,
+                    version: member.version,
+                }),
+        );
+    }
+    if !dependency.collections.is_empty() {
+        events.push(0);
+    }
+    let write_versions: std::collections::BTreeMap<&FactKey, FactVersion> = writes
+        .iter()
+        .map(|write| (&write.key, write.expected))
+        .collect();
+    reads.extend(pins.into_iter().map(|pin| {
+        let key = FactKey::new(pin.object_type, pin.key);
+        let expected = write_versions
+            .get(&key)
+            .copied()
+            .filter(|expected| expected.0.checked_add(1) == Some(pin.version))
+            .unwrap_or(FactVersion(pin.version));
+        FactExpectation { key, expected }
+    }));
+}
 
 const TABLE: &str = "_norn_function_receipt";
 
@@ -214,10 +296,10 @@ where
         &mut self,
         consumed: Consumed,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
-        if pending_invocation(&self.store().read(), Some(&consumed))
-            .map_err(CommitError::Host)?
-            .is_none()
-        {
+        if matches!(
+            pending_dispatch(&self.store().read(), Some(&consumed)).map_err(CommitError::Host)?,
+            PendingDispatch::None
+        ) {
             return Err(CommitError::ReceiptNotAccepted { consumed });
         }
         let commit = CellCommit {
@@ -264,7 +346,7 @@ where
         let Some(pending) = pending else {
             return Ok(Err(ReceiptIntakeError::NotPending));
         };
-        if !delivers(&pending, completion.receipt, invocation) {
+        if delivers(&pending, completion.receipt, dispatched).is_none() {
             return Ok(Err(ReceiptIntakeError::DispatchMismatch));
         }
         let Some((state, _version)) = command_state(&reader, &invocation.command_id)? else {
@@ -381,28 +463,90 @@ fn load<S: SqlEngine>(
     Ok(Some(retained))
 }
 
-/// Whether `pending` is the recorded delivery of `receipt` for the
-/// `norn.function/v1` enqueue of exactly `invocation`.
+enum PendingDispatch {
+    None,
+    Malformed,
+    Valid {
+        invocation: Box<FunctionInvocation>,
+        execution_profile: Option<Digest>,
+        receiving_action: Option<String>,
+    },
+}
+
+fn extract_pending_dispatch(pending: &PendingCommand) -> PendingDispatch {
+    let Some(payload) = pending
+        .command
+        .command
+        .get("payload")
+        .and_then(Value::as_object)
+    else {
+        return PendingDispatch::None;
+    };
+    match payload.get("type").and_then(Value::as_str) {
+        Some(FUNCTION_PAYLOAD_TYPE) => payload
+            .get("invocation")
+            .and_then(|value| norn_ir::runtime::decode::<FunctionInvocation>(value).ok())
+            .map_or(PendingDispatch::Malformed, |invocation| {
+                PendingDispatch::Valid {
+                    invocation: Box::new(invocation),
+                    execution_profile: None,
+                    receiving_action: None,
+                }
+            }),
+        Some(CONNECTOR_COMMAND_PAYLOAD_TYPE) if payload.contains_key("functionBinding") => {
+            let Ok(Some(binding)) = parse_pinned_binding(payload) else {
+                return PendingDispatch::Malformed;
+            };
+            let Ok(invocation) = derive_invocation(
+                &pending.command.command_id,
+                pending.command.generation,
+                payload,
+                &binding,
+            ) else {
+                return PendingDispatch::Malformed;
+            };
+            PendingDispatch::Valid {
+                invocation: Box::new(invocation),
+                execution_profile: Some(binding.execution_profile),
+                receiving_action: Some(binding.receiving_action),
+            }
+        }
+        Some(_) | None => PendingDispatch::None,
+    }
+}
+
+/// Whether `pending` is the recorded delivery of `receipt` for the enqueued
+/// Function invocation (direct `norn.function/v1` or bound
+/// `norn.connector.command/v1`) of exactly `dispatched`, returning any pinned
+/// receiving action id.
 fn delivers(
     pending: &PendingCommand,
     receipt: &FunctionReceipt,
-    invocation: &FunctionInvocation,
-) -> bool {
-    let payload = pending.command.command.get("payload");
-    let typed = payload
-        .and_then(|payload| payload.get("type"))
-        .and_then(Value::as_str)
-        == Some(FUNCTION_PAYLOAD_TYPE);
-    let enqueued = payload
-        .and_then(|payload| payload.get("invocation"))
-        .and_then(|value| norn_ir::runtime::decode::<FunctionInvocation>(value).ok())
-        .is_some_and(|enqueued| enqueued == *invocation);
+    dispatched: &DispatchedCommand,
+) -> Option<Option<String>> {
+    let PendingDispatch::Valid {
+        invocation,
+        execution_profile,
+        receiving_action,
+    } = extract_pending_dispatch(pending)
+    else {
+        return None;
+    };
+    if *invocation != dispatched.invocation {
+        return None;
+    }
+    if execution_profile
+        .as_ref()
+        .is_some_and(|pinned| *pinned != dispatched.execution_profile)
+    {
+        return None;
+    }
     let recorded = pending
         .result
         .as_ref()
         .and_then(|value| norn_ir::runtime::decode::<FunctionReceipt>(value).ok())
         .is_some_and(|recorded| recorded == *receipt);
-    typed && enqueued && recorded
+    recorded.then_some(receiving_action)
 }
 
 /// The command's persisted reconciliation state and the version of the same
@@ -421,31 +565,45 @@ fn command_state<S: SqlEngine>(
         .map(|state| (state, FactVersion(record.version))))
 }
 
-/// The `norn.function/v1` invocation whose recorded result `consumes`
-/// names, if it is still pending.
-fn pending_invocation<S: SqlEngine>(
+/// The pending Function or bound connector invocation whose recorded result
+/// `consumes` names, if it is still pending.
+fn pending_dispatch<S: SqlEngine>(
     reader: &StoreReader<'_, S>,
     consumes: Option<&Consumed>,
-) -> Result<Option<Value>, CellError> {
+) -> Result<PendingDispatch, CellError> {
     let Some(Consumed::Result {
         command,
         generation,
     }) = consumes
     else {
-        return Ok(None);
+        return Ok(PendingDispatch::None);
     };
     let Some(pending) = reader.pending_result(&command.0, generation.0)? else {
-        return Ok(None);
+        return Ok(PendingDispatch::None);
     };
-    let Some(payload) = pending.command.command.get("payload") else {
-        return Ok(None);
-    };
-    if payload.get("type").and_then(Value::as_str) != Some(FUNCTION_PAYLOAD_TYPE) {
-        return Ok(None);
+    Ok(extract_pending_dispatch(&pending))
+}
+
+fn matches_receiving_action(batch: &CommitBatch, expected_action: &str) -> bool {
+    let mut matched = false;
+    for write in &batch.writes {
+        let FactWriteRow::Put {
+            object_type,
+            values,
+            ..
+        } = write
+        else {
+            continue;
+        };
+        if object_type != norn_kernel::ACTION_CALL_TYPE {
+            continue;
+        }
+        if values.get("actionId").and_then(Value::as_str) != Some(expected_action) {
+            return false;
+        }
+        matched = true;
     }
-    Ok(Some(
-        payload.get("invocation").cloned().unwrap_or(Value::Null),
-    ))
+    matched
 }
 
 /// Whether a host batch's time follows the durable clock floor, read inside
@@ -476,9 +634,14 @@ pub(crate) fn follows_floor<E: SqlEngine>(
     };
     let function = conn.query_optional(
         &format!(
-            "SELECT json_type(\"command\", '$.payload.type') = 'text' AND json_extract(\"command\", '$.payload.type') = ?3 FROM \"{OUTBOX}\" WHERE \"command_id\" = ?1 AND \"generation\" = ?2 AND \"consumed_commit_seq\" IS NULL AND \"result\" IS NOT NULL LIMIT 1"
+            "SELECT json_type(\"command\", '$.payload.type') = 'text' AND (json_extract(\"command\", '$.payload.type') = ?3 OR (json_extract(\"command\", '$.payload.type') = ?4 AND json_type(\"command\", '$.payload.functionBinding') = 'object')) FROM \"{OUTBOX}\" WHERE \"command_id\" = ?1 AND \"generation\" = ?2 AND \"consumed_commit_seq\" IS NULL AND \"result\" IS NOT NULL LIMIT 1"
         ),
-        params![command_id, generation, FUNCTION_PAYLOAD_TYPE],
+        params![
+            command_id,
+            generation,
+            FUNCTION_PAYLOAD_TYPE,
+            CONNECTOR_COMMAND_PAYLOAD_TYPE
+        ],
         |row| row.get::<Option<i64>>(0),
     )?;
     Ok(function.is_none_or(|function| function == Some(1)))
@@ -507,7 +670,7 @@ pub(crate) fn check_consumption<S: SqlEngine, E, C, I>(
     let refused = || CommitError::ReceiptNotAccepted {
         consumed: consumed.clone(),
     };
-    let invocation = pending_invocation(reader, Some(consumed)).map_err(CommitError::Host)?;
+    let dispatch = pending_dispatch(reader, Some(consumed)).map_err(CommitError::Host)?;
     if mode == ReceiptCommitMode::ResultRefusal {
         let bare = batch.writes.is_empty()
             && batch.facts.is_empty()
@@ -515,23 +678,32 @@ pub(crate) fn check_consumption<S: SqlEngine, E, C, I>(
             && batch.events.is_empty()
             && batch.effects.is_empty()
             && batch.quantity.is_none();
-        return if invocation.is_some() && bare {
+        return if !matches!(dispatch, PendingDispatch::None) && bare {
             Ok(())
         } else {
             Err(refused())
         };
     }
-    let Some(invocation) = invocation else {
-        return Ok(());
+    let (invocation, receiving_action) = match dispatch {
+        PendingDispatch::None => return Ok(()),
+        PendingDispatch::Malformed => return Err(refused()),
+        PendingDispatch::Valid {
+            invocation,
+            receiving_action,
+            ..
+        } => (invocation, receiving_action),
     };
-    let invocation = norn_ir::runtime::decode::<FunctionInvocation>(&invocation)
-        .map_err(|_invalid| refused())?;
     let authorizer = receipts.authorizer.as_deref().ok_or_else(refused)?;
     let floor = reader.clock_floor().map_err(CommitError::Host)?;
     let now = now.max(LogicalTime::from_millis(floor));
     let expired =
         !ReconcilePolicy::DEFAULT.accept_late && now.as_millis() > invocation.deadline_millis;
     if invocation.tenant != scope || invocation.world != MAIN_WORLD || expired {
+        return Err(refused());
+    }
+    if let Some(expected_action) = receiving_action.as_deref()
+        && !matches_receiving_action(batch, expected_action)
+    {
         return Err(refused());
     }
     authorizer
@@ -588,6 +760,7 @@ impl ReceiptValidator for RetainedContract {
 struct Evidence {
     acceptance: Acceptance,
     receipt: FunctionReceipt,
+    receiving_action: Option<String>,
 }
 
 /// The outcome of looking up one reference.
@@ -638,8 +811,16 @@ pub(crate) fn resolve<E, C, I, S: SqlEngine>(
     };
     let resolved = store
         .write_tx(|| Ok(evidence(store, &lookup, reference.digest(), manifest)))
-        .map_err(ReceiptBindingError::Store)?;
-    bind_receipt(&resolved?, reference).map(Some)
+        .map_err(ReceiptBindingError::Store)??;
+    let receiving_action = match &resolved {
+        Resolved::Accepted(evidence) => evidence.receiving_action.clone(),
+        Resolved::Unknown | Resolved::Replayed => None,
+    };
+    let mut binding = bind_receipt(&resolved, reference)?;
+    if let Some(action_id) = receiving_action {
+        binding = binding.with_receiving_action(action_id);
+    }
+    Ok(Some(binding))
 }
 
 /// The cell context a lookup resolves under.
@@ -684,9 +865,9 @@ fn evidence<S: SqlEngine>(
             Ok(Resolved::Replayed)
         };
     };
-    if !delivers(&pending, receipt, &retained.dispatched.invocation) {
+    let Some(receiving_action) = delivers(&pending, receipt, &retained.dispatched) else {
         return Err(ReceiptBindingError::Mismatch);
-    }
+    };
     let Some((state, state_version)) =
         command_state(&reader, &receipt.command_id).map_err(ReceiptBindingError::Store)?
     else {
@@ -731,5 +912,6 @@ fn evidence<S: SqlEngine>(
     Ok(Resolved::Accepted(Box::new(Evidence {
         acceptance,
         receipt: retained.receipt,
+        receiving_action,
     })))
 }
