@@ -161,7 +161,10 @@ fn scope_key(dimension: &str) -> Option<(u8, (&'static str, &'static str))> {
 
 /// The generated identity key of `object`'s own (non-inherited) naming series.
 pub(super) fn naming_key(object: &ObjectDecl, timezone: Option<&str>) -> Option<Value> {
-    if BTreeSet::contains(&object.inherited.singletons, &InheritedSingleton::NamingSeries) {
+    if BTreeSet::contains(
+        &object.inherited.singletons,
+        &InheritedSingleton::NamingSeries,
+    ) {
         return None;
     }
     let series = object.naming_series.as_ref()?;

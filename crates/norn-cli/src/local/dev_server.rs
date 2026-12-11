@@ -52,7 +52,7 @@ fn wall_clock_ms() -> Option<u64> {
 
 fn current_wake_ms(cell: &LocalCell, live_clock: bool) -> u64 {
     if live_clock {
-        wall_clock_ms().map_or_else(|| cell.clock_ms(), |wall| wall.max(cell.clock_ms()))
+        wall_clock_ms().map_or_else(|| cell.clock_ms(), |wall| cell.advance_clock_to(wall))
     } else {
         cell.clock_ms()
     }

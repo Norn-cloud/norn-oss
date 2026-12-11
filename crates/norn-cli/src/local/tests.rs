@@ -343,11 +343,11 @@ fn local_cell_honors_manifest_foundation_strips_stubs_and_fires_v2_timer() -> Te
     let clerk = [("x-norn-dev-token", auth.token()), ("x-norn-actor", "c1"), ("x-norn-roles", "clerk")];
     let call = |m: &str, p: &str, b: &str| dispatch_http_request(&cell, &auth, &make_http_request(m, p, q, &clerk, b));
     for (a, k) in [("till.open", "k1"), ("till.hold", "k2")] { let r = call("POST", &format!("/v1/actions/{a}:call"), &format!(r#"{{"idempotencyKey":"{k}","input":{{"ids":{{"ticket":"t1"}}}}}}"#)); assert_eq!(r.status, 200, "{a}: {}", r.body); }
-    assert_eq!(cell.next_due_timer().map_err(|r| r.summary)?, Some(3_601_000));
+    assert_eq!(cell.next_due_timer().map_err(|r| r.message)?, Some(3_601_000));
     assert_eq!(cell.advance_clock(3_600_000), 3_601_000);
     let get = call("GET", "/v1/objects/till.Ticket/t1", ""); assert_eq!(get.status, 200, "{}", get.body);
     assert_eq!(serde_json::from_str::<Value>(&get.body)?.pointer("/values/status"), Some(&json!("expired")));
-    assert_eq!(cell.next_due_timer().map_err(|r| r.summary)?, None);
+    assert_eq!(cell.next_due_timer().map_err(|r| r.message)?, None);
     let spoof = [("x-norn-dev-token", auth.token()), ("x-norn-actor", norn_api::timers::TIMER_PRINCIPAL), ("x-norn-roles", norn_api::timers::TIMER_ROLE)];
     assert_eq!(dispatch_http_request(&cell, &auth, &make_http_request("POST", "/v1/actions/till.expire:call", q, &spoof, r#"{"idempotencyKey":"k3","input":{"ids":{"ticket":"t1"}}}"#)).status, 403);
     Ok(())

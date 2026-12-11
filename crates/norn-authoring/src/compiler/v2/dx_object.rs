@@ -79,7 +79,7 @@ pub(super) fn inherit(
     for (id, link) in parent.links {
         match decl.links.get(&id) {
             Some(own) if *own == link => {
-                decl.inherited.links.insert(id.clone());
+                decl.inherited.links.insert(id);
             }
             Some(_) => {
                 return Err(extends_error(
@@ -110,7 +110,9 @@ pub(super) fn inherit(
         }
         (None, Some(inherited)) => {
             decl.lifecycle = Some(inherited);
-            decl.inherited.singletons.insert(InheritedSingleton::Lifecycle);
+            decl.inherited
+                .singletons
+                .insert(InheritedSingleton::Lifecycle);
         }
         (None, None) | (Some(_), None) => {}
     }

@@ -449,7 +449,11 @@ enum FoundationPolicy {
 
 impl FoundationPolicy {
     const fn from_flag(enabled: bool) -> Self {
-        if enabled { Self::Enabled } else { Self::Disabled }
+        if enabled {
+            Self::Enabled
+        } else {
+            Self::Disabled
+        }
     }
 
     const fn is_enabled(self) -> bool {

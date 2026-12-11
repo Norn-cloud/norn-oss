@@ -519,6 +519,13 @@ impl LocalCell {
         next
     }
 
+    /// Monotonically advance the logical clock to at least `now_ms` milliseconds.
+    #[must_use]
+    pub fn advance_clock_to(&self, now_ms: u64) -> u64 {
+        self.clock.advance_to(now_ms);
+        self.clock_ms()
+    }
+
     /// Earliest pending timer or due-work deadline in logical milliseconds, or `None`.
     ///
     /// # Errors

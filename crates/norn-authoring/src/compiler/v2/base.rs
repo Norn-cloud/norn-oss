@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::v2::core::RulePayloadV3;
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
 use norn_ir::{
     ConsumptionMode, DecimalLiteral, InterfaceName, LinkCardinality, MarkingId, ObjectTypeName,
@@ -59,6 +60,9 @@ pub struct BaseObjectSchema {
     /// Owned row collections declared on the base object.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub owned_rows: BTreeMap<String, OwnedRowsDecl>,
+    /// Invariants declared on the base v2 object.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invariants: Vec<RulePayloadV3>,
 }
 
 impl BaseObjectSchema {
@@ -73,7 +77,7 @@ impl BaseObjectSchema {
             markings: self.markings.clone(),
             extends: self.extends.clone(),
             unique: self.unique.clone(),
-            invariants: Vec::new(),
+            invariants: self.invariants.clone(),
             version: "0.1.0".to_owned(),
             scope: Vec::new(),
             naming_series: self.naming_series.clone(),
@@ -162,13 +166,6 @@ fn parse_base_object(
     let links = parse_entity_links(obj.get("links"));
     let lifecycle = parse_entity_lifecycle(obj.get("lifecycles"));
     let unique = parse_entity_unique(obj.get("identity"));
-    let naming_series = v2
-        .get("namingSeries")
-        .and_then(|v| serde_json::from_value::<NamingSeriesDecl>(v.clone()).ok());
-    let owned_rows = v2
-        .get("ownedRows")
-        .and_then(|v| serde_json::from_value::<BTreeMap<String, OwnedRowsDecl>>(v.clone()).ok())
-        .unwrap_or_default();
     Some(BaseObjectSchema {
         name,
         extends,
@@ -179,8 +176,9 @@ fn parse_base_object(
         markings,
         lifecycle,
         unique,
-        naming_series,
-        owned_rows,
+        naming_series: None,
+        owned_rows: BTreeMap::new(),
+        invariants: Vec::new(),
     })
 }
 
@@ -266,6 +264,10 @@ fn parse_v2_extension_object(v2: &Value) -> Option<BaseObjectSchema> {
         .get("ownedRows")
         .and_then(|v| serde_json::from_value::<BTreeMap<String, OwnedRowsDecl>>(v.clone()).ok())
         .unwrap_or_default();
+    let invariants = v2
+        .get("invariants")
+        .and_then(|v| serde_json::from_value::<Vec<RulePayloadV3>>(v.clone()).ok())
+        .unwrap_or_default();
     Some(BaseObjectSchema {
         name,
         extends,
@@ -278,6 +280,7 @@ fn parse_v2_extension_object(v2: &Value) -> Option<BaseObjectSchema> {
         unique,
         naming_series,
         owned_rows,
+        invariants,
     })
 }
 
@@ -336,7 +339,7 @@ fn entity_type_to_core(
                     .and_then(Value::as_u64)
                     .and_then(|n| u32::try_from(n).ok())
                     .filter(|n| *n > 0)
-                    .unwrap_or(DEFAULT_TEXT_MAX_BYTES);
+                    .map_or(DEFAULT_TEXT_MAX_BYTES, |chars| chars.saturating_mul(4));
                 CoreType::Text { max_bytes }
             }
             "enum" => {
@@ -572,8 +575,13 @@ fn resolve_one(
         schema.consumption = parent.consumption;
     }
     if !parent.unique.is_empty() {
-        let mut unique = parent.unique;
-        unique.extend(schema.unique);
+        let mut seen_unique: BTreeSet<Vec<PropertyId>> = BTreeSet::new();
+        let mut unique = Vec::new();
+        for key in parent.unique.into_iter().chain(schema.unique) {
+            if seen_unique.insert(key.clone()) {
+                unique.push(key);
+            }
+        }
         schema.unique = unique;
     }
     if schema.naming_series.is_none() {
@@ -582,11 +590,24 @@ fn resolve_one(
     for (id, rows) in parent.owned_rows {
         schema.owned_rows.entry(id).or_insert(rows);
     }
+    if !parent.invariants.is_empty() {
+        let mut seen_inv: BTreeSet<String> = BTreeSet::new();
+        let mut invariants = Vec::new();
+        for rule in parent.invariants.into_iter().chain(schema.invariants) {
+            if seen_inv.insert(rule.rule_id.clone()) {
+                invariants.push(rule);
+            }
+        }
+        schema.invariants = invariants;
+    }
     Some(schema)
 }
 
 fn merge_constraints(base: Option<&Value>, own: Option<&Value>) -> Option<Value> {
-    match (base.and_then(Value::as_object), own.and_then(Value::as_object)) {
+    match (
+        base.and_then(Value::as_object),
+        own.and_then(Value::as_object),
+    ) {
         (Some(base_map), Some(own_map)) => {
             let mut merged = base_map.clone();
             for (key, value) in own_map {
@@ -594,7 +615,7 @@ fn merge_constraints(base: Option<&Value>, own: Option<&Value>) -> Option<Value>
             }
             Some(Value::Object(merged))
         }
-        (_, Some(_)) => own.cloned(),
+        (None, Some(_)) => own.cloned(),
         (Some(_), None) => base.cloned(),
         (None, None) => None,
     }

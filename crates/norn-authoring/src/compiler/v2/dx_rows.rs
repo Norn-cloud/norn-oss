@@ -49,7 +49,9 @@ pub(super) fn object_rows(
 ) -> Result<(), CompileError> {
     let (series, rows) = inherited.unwrap_or_default();
     if series.is_some() {
-        decl.inherited.singletons.insert(InheritedSingleton::NamingSeries);
+        decl.inherited
+            .singletons
+            .insert(InheritedSingleton::NamingSeries);
     }
     decl.inherited.owned_rows.extend(rows.keys().cloned());
     decl.naming_series = series;
