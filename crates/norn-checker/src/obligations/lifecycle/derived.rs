@@ -9,6 +9,10 @@ use norn_ir::{
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "inventory.rs"]
+mod inventory;
+pub use inventory::check_lifecycles_within;
+
 pub const DEAD_STATE: &str = "domain.lifecycle.dead_state";
 pub const DEAD_TRANSITION: &str = "domain.lifecycle.dead_transition";
 pub const LAW_REFUSED_TRANSITION: &str = "domain.lifecycle.law_refused_transition";
@@ -38,6 +42,7 @@ pub struct LifecycleCheck {
     pub reachable: usize,
     pub steps: u64,
     pub findings: Vec<DerivedFinding>,
+    inventory: inventory::Inventory,
 }
 
 impl LifecycleCheck {
@@ -53,6 +58,7 @@ impl LifecycleCheck {
             reachable: 0,
             steps: 0,
             findings: Vec::new(),
+            inventory: inventory::Inventory::default(),
         }
     }
 
@@ -60,6 +66,7 @@ impl LifecycleCheck {
     pub fn to_json(&self) -> Value {
         json!({
             "kind": "lifecycle",
+            "inventory": self.inventory_json(),
             "objectType": self.object_type,
             "property": self.property,
             "grade": self.grade.as_str(),
@@ -149,55 +156,6 @@ pub fn check_lifecycles(
     registry: &BTreeSet<norn_ir::PropertyTypeName>,
 ) -> Vec<LifecycleCheck> {
     check_lifecycles_within(pool, registry, &mut Work::new(WORK))
-}
-
-#[must_use]
-pub fn check_lifecycles_within(
-    pool: &[ArtifactEnvelope],
-    registry: &BTreeSet<norn_ir::PropertyTypeName>,
-    work: &mut Work,
-) -> Vec<LifecycleCheck> {
-    let catalog = EffectiveCatalog::from_artifacts_with_registry(pool, registry);
-    let objects: BTreeMap<&str, &EffectiveObjectType> = catalog
-        .by_artifact
-        .values()
-        .filter_map(|object| object.as_ref().ok())
-        .filter(|object| !object.lifecycles.is_empty())
-        .map(|object| (object.name.0.as_str(), object))
-        .collect();
-    let laws = super::law_bindings(pool);
-    let mut checks = Vec::new();
-    for (name, object) in objects {
-        for machine in &object.lifecycles {
-            let property = machine.lifecycle.property.as_str();
-            if object.lifecycles.len() != 1 {
-                checks.push(LifecycleCheck::unknown(
-                    name,
-                    property,
-                    "more than one lifecycle on the type is outside the derived profile".into(),
-                ));
-                continue;
-            }
-            let Ok(laws) = &laws else {
-                checks.push(LifecycleCheck::unknown(
-                    name,
-                    property,
-                    "a law payload does not decode".into(),
-                ));
-                continue;
-            };
-            let context = Context {
-                pool,
-                registry,
-                catalog: &catalog,
-                object,
-                property,
-                laws,
-            };
-            checks.push(check_one(&context, work));
-        }
-    }
-    checks
 }
 
 struct Context<'a> {
@@ -760,12 +718,14 @@ impl Reached<'_> {
                     message: format!(
                         "{name}.{property}: transition `{id}` is never enabled: its guard holds on no reachable row"
                     ),
-                    witness: sources.first().map_or(Value::Null, |row| self.run(*row)),
+                    witness: sources.iter().copied()
+                        .min_by_key(|row| self.rows.get(row).copied())
+                        .map_or(Value::Null, |row| self.attempt(row, id)),
                 });
             }
             let replayed = !self.patched.all && !self.patched.transitions.contains(id);
             if let Some(blocked) = self.first_blocked.get(id).filter(|_| replayed) {
-                let mut witness = self.run(blocked.from);
+                let mut witness = self.attempt(blocked.from, id);
                 if let Some(object) = witness.as_object_mut() {
                     object.insert("laws".to_owned(), json!(blocked.laws));
                     object.insert(
@@ -954,6 +914,11 @@ fn explore_graph(
         if rows.contains_key(&edge.from) {
             first_blocked
                 .entry(edge.transition.as_str())
+                .and_modify(|prior: &mut &super::graph::Blocked| {
+                    if rows.get(&edge.from) < rows.get(&prior.from) {
+                        *prior = edge;
+                    }
+                })
                 .or_insert(edge);
         }
     }
@@ -992,6 +957,7 @@ fn explore_graph(
         reachable: reached.rows.len(),
         steps: reached.explored.steps,
         findings,
+        inventory: reached.inventory(),
     })
 }
 

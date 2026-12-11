@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CellStore, CommitBatch, Model, SqliteCell};
 use norn_checker::obligations::lifecycle::{
+    derived::{LAW_REFUSED_TRANSITION, check_lifecycles},
     finite::{Bounds, Row},
     graph::Graph,
 };
@@ -37,13 +38,21 @@ fn create_for(object_type: &str, row: &Row) -> FactChange {
         values: row.clone(),
     }
 }
+fn step(kind: &str, id: &str) -> FactChange {
+    FactChange::Transition {
+        object_type: ObjectTypeName(kind.into()),
+        key: "synthetic".into(),
+        lifecycle: PropertyId("status".into()),
+        transition: TransitionId(id.into()),
+    }
+}
 fn native_for(
     object_type: &str,
     model: &Model,
     catalog: &TypeCatalog<'_>,
     before: Option<&Row>,
     change: FactChange,
-) -> (bool, Option<Row>) {
+) -> (bool, Option<Row>, Option<String>) {
     let mut store = CellStore::open_in_memory(model.clone()).expect("native model");
     if let Some(row) = before {
         let batch = CommitBatch {
@@ -76,18 +85,24 @@ fn native_for(
         timers: vec![],
     };
     let result = commit_decision(&mut cell, catalog, &slice, &turn, &output);
+    let mut refused_law = None;
     let (accepted, invariant_refused) = match result {
         Ok(_) => (true, false),
         Err(DecisionRefusal::InvariantViolation { .. }) => (false, true),
         Err(
             DecisionRefusal::NotFromState { .. }
             | DecisionRefusal::InvalidInitialState { .. }
-            | DecisionRefusal::GuardFalse { .. }
-            | DecisionRefusal::Law {
-                reason: norn_kernel::governing_laws::LawEvaluationError::Violated(_),
-                ..
-            },
+            | DecisionRefusal::GuardFalse { .. },
         ) => (false, false),
+        Err(DecisionRefusal::Law {
+            reason: norn_kernel::governing_laws::LawEvaluationError::Violated(failure),
+            ..
+        }) => {
+            if let norn_ir::DataQualityRuleRef::Law { artifact_id, .. } = failure.rule_ref {
+                refused_law = Some(artifact_id);
+            }
+            (false, false)
+        }
         Err(error) => panic!("unexpected native error: {error:?}"),
     };
     if !accepted {
@@ -98,7 +113,11 @@ fn native_for(
             assert_eq!(prior, after_dump);
         }
     }
-    (accepted, cell.load(&key).expect("after").values)
+    (
+        accepted,
+        cell.load(&key).expect("after").values,
+        refused_law,
+    )
 }
 fn assert_invariant_refusal_atomic(
     prior: &BTreeMap<String, Vec<String>>,
@@ -136,7 +155,7 @@ fn assert_invariant_refusal_atomic(
         serde_json::from_str(appended[3].as_str().expect("event str")).expect("event json");
     assert_eq!(event["op"], json!("invariant_refused"));
 }
-fn fixture(joint: bool, disabled: bool, input: u8) -> (Vec<ArtifactEnvelope>, Bounds, Graph) {
+fn fixture(joint: bool, disabled: bool, input: u8) -> (Vec<ArtifactEnvelope>, Graph) {
     let mut decls: Value = serde_json::from_str(include_str!(
         "../../norn-checker/tests/fixtures/jewelry_demo.json"
     ))
@@ -193,7 +212,6 @@ fn fixture(joint: bool, disabled: bool, input: u8) -> (Vec<ArtifactEnvelope>, Bo
         .expect("qualified graph");
     (
         serde_json::from_str(&source_text).expect("same native declarations"),
-        bounds,
         graph,
     )
 }
@@ -203,21 +221,12 @@ fn verify_graph(
     catalog: &TypeCatalog<'_>,
     graph: &Graph,
 ) -> usize {
+    let apply = |row, change| native_for(object_type, model, catalog, row, change);
     let mut compared = 0_usize;
     let mut committed_steps = 0_usize;
     for (from, row) in graph.inputs.nodes.iter().enumerate() {
-        let (committed, after) = native_for(
-            object_type,
-            model,
-            catalog,
-            None,
-            create_for(object_type, row),
-        );
-        assert_eq!(
-            committed,
-            graph.initial.contains(&from),
-            "initial row {from} ({row:?})"
-        );
+        let (committed, after, _) = apply(None, create_for(object_type, row));
+        assert_eq!(committed, graph.initial.contains(&from), "initial {from}");
         assert_eq!(after.as_ref(), if committed { Some(row) } else { None });
         compared = compared.checked_add(1).expect("bounded case count");
         for tr in &graph.inputs.machine.lifecycle.transitions {
@@ -226,19 +235,8 @@ fn verify_graph(
                 .edges
                 .iter()
                 .find(|e| e.from == from && e.transition == tid);
-            let change = FactChange::Transition {
-                object_type: ObjectTypeName(object_type.into()),
-                key: "synthetic".into(),
-                lifecycle: PropertyId("status".into()),
-                transition: TransitionId(tr.id.as_str().into()),
-            };
-            let (committed, after) = native_for(object_type, model, catalog, Some(row), change);
-            assert_eq!(
-                committed,
-                edge.is_some(),
-                "pre {from}, tr {}",
-                tr.id.as_str()
-            );
+            let (committed, after, _) = apply(Some(row), step(object_type, tid));
+            assert_eq!(committed, edge.is_some(), "pre {from}, tr {tid}");
             committed_steps = committed_steps
                 .checked_add(usize::from(committed))
                 .expect("count");
@@ -256,7 +254,7 @@ fn verify_graph(
     );
     compared
 }
-fn compare(artifacts: &[ArtifactEnvelope], graph: &Graph) {
+fn compare(artifacts: &[ArtifactEnvelope], graph: &Graph, replay: bool) {
     let entity: EntityRootV2 = artifacts[0]
         .payload
         .to_json_value()
@@ -275,6 +273,47 @@ fn compare(artifacts: &[ArtifactEnvelope], graph: &Graph) {
         graph.initial.len()
     );
     assert_eq!(compared, 50, "10 initializations + 10 x 4 transitions");
+    if !replay {
+        return;
+    }
+    let units = serde_json::from_str(include_str!(
+        "../../../registry/core/artifacts/core.units.json"
+    ))
+    .expect("units");
+    let pool = [artifacts, &[units]].concat();
+    let checks = check_lifecycles(&pool, &BTreeSet::new());
+    let refused = checks[0]
+        .findings
+        .iter()
+        .find(|f| f.code == LAW_REFUSED_TRANSITION)
+        .expect("counterexample");
+    let witness = &refused.witness;
+    let mut row = Row::new();
+    for (key, value) in witness["row"].as_object().expect("row") {
+        let text = value.as_str().expect("exact");
+        let scalar = if key.ends_with("_fine_g") {
+            norn_ir::RuntimeValue::Number(text.parse().expect("decimal"))
+        } else {
+            text.into()
+        };
+        row.insert(key.clone(), scalar);
+    }
+    let kind = checks[0].object_type.as_str();
+    let target = row.clone();
+    row.insert("status".into(), "draft".into());
+    assert!(native_for(kind, &model, &catalog, None, create_for(kind, &row)).0);
+    for id in witness["run"].as_array().expect("path") {
+        let change = step(kind, id.as_str().expect("step"));
+        let (accepted, after, _) = native_for(kind, &model, &catalog, Some(&row), change);
+        assert!(accepted);
+        row = after.expect("persisted");
+    }
+    let attempt = step(kind, witness["attempt"].as_str().expect("attempt"));
+    let (ok, after, law) = native_for(kind, &model, &catalog, Some(&row), attempt);
+    assert!(!ok);
+    assert_eq!(witness["laws"], json!([law.expect("native law refusal")]));
+    assert_eq!(after.as_ref(), Some(&row));
+    assert_eq!(row, target);
 }
 
 #[test]
@@ -285,11 +324,11 @@ fn every_bounded_initialization_and_transition_matches_native_commit() {
         (false, true, 6),
         (true, true, 3),
     ] {
-        let (source, _, graph) = fixture(joint, disabled, 2);
+        let (source, graph) = fixture(joint, disabled, 2);
         assert_eq!(graph.inputs.laws.len(), if joint { 2 } else { 1 });
         assert_eq!(graph.initial.len(), if joint { 1 } else { 2 });
         assert_eq!(graph.edges.len(), expected_edges);
-        compare(&source, &graph);
+        compare(&source, &graph, !joint && !disabled);
     }
 }
 
@@ -301,8 +340,8 @@ proptest::proptest! {
         joint in proptest::prelude::any::<bool>(),
         disabled in proptest::prelude::any::<bool>(),
     ) {
-        let (source, _, graph) = fixture(joint, disabled, input);
-        compare(&source, &graph);
+        let (source, graph) = fixture(joint, disabled, input);
+        compare(&source, &graph, false);
     }
 }
 
@@ -323,30 +362,21 @@ fn invariants_nullables_and_exact_decimal_match_native_commit() {
     let (interfaces, defs) = ([iface.interface], [obj.object_type]);
     let model = Model::from_definitions_with_interfaces(&defs, &[], &interfaces).expect("model");
     let catalog = TypeCatalog::new(defs.iter()).with_interfaces(interfaces.iter());
-    for (frozen, exp_init, exp_edges) in [
-        (
-            BTreeMap::from([
-                ("quantity".into(), vec!["5".into(), "10".into()]),
-                ("unit".into(), vec!["\"each\"".into(), "null".into()]),
-                ("currency".into(), vec!["null".into()]),
-                ("a".into(), vec!["0.5".into()]),
-                ("b".into(), vec!["0.5".into()]),
-            ]),
-            2,
-            3,
-        ),
-        (
-            BTreeMap::from([
-                ("quantity".into(), vec!["10".into()]),
-                ("unit".into(), vec!["\"each\"".into()]),
-                ("currency".into(), vec!["null".into()]),
-                ("a".into(), vec!["0.0000000001".into()]),
-                ("b".into(), vec!["0.0000000001".into()]),
-            ]),
-            0,
-            0,
-        ),
+    let tiny = "0.0000000001";
+    for (qty, units, factor, exp_init, exp_edges) in [
+        (vec!["5", "10"], vec!["\"each\"", "null"], "0.5", 2, 3),
+        (vec!["10"], vec!["\"each\""], tiny, 0, 0),
     ] {
+        let frozen = BTreeMap::from([
+            (
+                "quantity".into(),
+                qty.into_iter().map(String::from).collect(),
+            ),
+            ("unit".into(), units.into_iter().map(String::from).collect()),
+            ("currency".into(), vec!["null".into()]),
+            ("a".into(), vec![factor.into()]),
+            ("b".into(), vec![factor.into()]),
+        ]);
         let bounds = Bounds {
             object_type: "test.ExactOrder".into(),
             property: "status".into(),

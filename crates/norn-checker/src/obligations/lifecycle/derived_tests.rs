@@ -16,32 +16,25 @@ fn mutable_jewelry() -> Value {
 }
 
 fn jewelry() -> Value {
-    let mut declarations = mutable_jewelry();
-    for property in declarations[0]["payload"]["objectType"]["properties"]
-        .as_array_mut()
-        .expect("properties")
-    {
-        if property["id"]
-            .as_str()
-            .is_some_and(|id| id.ends_with("_fine_g"))
-        {
-            property["immutableAfterCreate"] = json!(true);
-        }
-    }
-    declarations
+    measured(false)
 }
 
 fn bounded_jewelry() -> Value {
-    let mut declarations = jewelry();
-    for property in declarations[0]["payload"]["objectType"]["properties"]
-        .as_array_mut()
-        .expect("properties")
-    {
-        if property["id"]
+    measured(true)
+}
+
+fn measured(bounded: bool) -> Value {
+    let mut declarations = mutable_jewelry();
+    let properties = &mut declarations[0]["payload"]["objectType"]["properties"];
+    for field in properties.as_array_mut().expect("properties") {
+        if field["id"]
             .as_str()
             .is_some_and(|id| id.ends_with("_fine_g"))
         {
-            property["constraints"] = json!({"min": "0", "max": "0.005"});
+            field["immutableAfterCreate"] = json!(true);
+            if bounded {
+                field["constraints"] = json!({"min": "0", "max": "0.005"});
+            }
         }
     }
     declarations
@@ -80,6 +73,14 @@ fn a_sampled_domain_publishes_only_replayed_existential_findings() {
     let refused = &melt.findings[0];
     assert_eq!(refused.witness["run"], json!(["measure", "approve"]));
     assert!(refused.witness["after"]["input_fine_g"].is_string());
+    assert_eq!(
+        refused.witness["trace"],
+        "demo.Melt.status — measure → approve → post"
+    );
+    let inventory = &melt.to_json()["inventory"];
+    assert_eq!(inventory["method"], "sampled");
+    assert_eq!(inventory["laws"][0]["refused"], 20);
+    assert_eq!(inventory["transitions"][2]["accepted"], 7);
     assert_eq!(found, checks(&jewelry()), "deterministic");
 }
 
@@ -153,34 +154,74 @@ fn ticket(guard: &str) -> Value {
 }
 
 #[test]
-fn an_enum_and_boolean_space_is_proved_and_a_seeded_deadlock_is_found() {
-    let clean = &checks(&ticket("self.urgent == false or self.urgent == true"))[0];
-    assert_eq!(clean.grade, Grade::Proved, "{}", clean.reason);
-    assert_eq!(clean.fragment, Some(FINITE_EXHAUSTIVE));
-    assert_eq!(clean.rows, 6);
-    assert_eq!(clean.reachable, 6);
-    assert_eq!(codes(clean), Vec::<&str>::new());
+fn transition_inventory_tracks_all_boolean_guards_independently_of_order_and_revision() {
+    let mut ids = BTreeSet::new();
+    for (guard, count, trapped) in [
+        ("self.urgent == true and self.urgent == false", 0, None),
+        ("self.urgent == true", 1, Some(false)),
+        ("self.urgent == false", 1, Some(true)),
+        ("self.urgent == false or self.urgent == true", 2, None),
+    ] {
+        let mut declarations = ticket(guard);
+        let check = &checks(&declarations)[0];
+        assert_eq!(check.grade, Grade::Proved, "{}", check.reason);
+        assert_eq!(check.fragment, Some(FINITE_EXHAUSTIVE));
+        assert_eq!((check.rows, check.reachable), (6, 2 + 2 * count));
+        let findings = codes(check);
+        if let Some(urgent) = trapped {
+            let trap = check
+                .findings
+                .iter()
+                .find(|f| f.code == crate::lifecycle_soundness::codes::TRAP)
+                .expect("blocked row");
+            assert_eq!(trap.witness["row"]["urgent"], urgent);
+            assert_eq!(trap.witness["run"], json!([]));
+        } else if count == 0 {
+            assert!(findings.contains(&DEAD_TRANSITION));
+            assert_eq!(findings.iter().filter(|&&c| c == DEAD_STATE).count(), 2);
+        } else {
+            assert!(findings.is_empty());
+        }
+        let inventory = check.inventory_json();
+        declarations[0]["version"] = json!("0.2.0");
+        declarations[0]["payload"]["objectType"]["lifecycles"][0]["transitions"]
+            .as_array_mut()
+            .expect("steps")
+            .reverse();
+        let other = checks(&declarations)[0].inventory_json();
+        assert_eq!(other["revision"], "0.2.0");
+        assert_eq!(inventory["transitions"], other["transitions"]);
+        let result = if count == 0 {
+            "unreachable"
+        } else {
+            "witnessed"
+        };
+        for entry in inventory["transitions"].as_array().expect("inventory") {
+            ids.insert(entry["id"].to_string());
+            assert_eq!(entry["accepted"], count);
+            assert_eq!(entry["result"], result);
+        }
+    }
+    assert_eq!(ids.len(), 2);
+}
 
-    let stuck = &checks(&ticket("self.urgent == false"))[0];
-    assert_eq!(stuck.grade, Grade::Proved, "{}", stuck.reason);
-    assert_eq!(stuck.reachable, 4);
-    let trap = stuck
+#[test]
+fn shortest_refusal_ignores_row_order() {
+    let mut declarations = jewelry();
+    let object = &mut declarations[0]["payload"]["objectType"];
+    object["properties"][4]["type"]["values"]
+        .as_array_mut()
+        .expect("states")
+        .reverse();
+    object["lifecycles"][0]["transitions"][3]["from"] = json!(["approved", "draft"]);
+    let check = &checks(&declarations)[0];
+    let post = check
         .findings
         .iter()
-        .find(|finding| finding.code == crate::lifecycle_soundness::codes::TRAP)
-        .expect("the urgent row cannot complete");
-    assert_eq!(trap.witness["row"]["urgent"], json!(true));
-    assert_eq!(trap.witness["run"], json!([]));
-
-    let dead = &checks(&ticket("self.urgent == true and self.urgent == false"))[0];
-    assert!(codes(dead).contains(&DEAD_TRANSITION));
-    assert_eq!(
-        dead.findings
-            .iter()
-            .filter(|finding| finding.code == DEAD_STATE)
-            .count(),
-        2
-    );
+        .find(|f| f.code == LAW_REFUSED_TRANSITION)
+        .expect("post");
+    assert_eq!(post.witness["trace"], "demo.Melt.status — post");
+    assert_eq!(post.witness["row"]["status"], "draft");
 }
 
 #[test]
@@ -242,6 +283,9 @@ fn one_meter_bounds_every_phase_and_exhaustion_is_unknown() {
                 .expect("a budget refusal")
                 .to_owned();
             assert_eq!(codes(&found[0]), Vec::<&str>::new());
+            let inventory = &found[0].to_json()["inventory"];
+            assert_eq!(inventory["transitions"][2]["result"], "unknown");
+            assert!(inventory["laws"][0]["refused"].is_null());
             phases.insert(phase);
         }
     }
