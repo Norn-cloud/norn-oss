@@ -266,7 +266,7 @@ fn cell_store_enforce_invariant_fences_cell_and_refuses_subsequent_writes() {
         assert_eq!(check_kernel(cond).is_ok(), cond, "{label}");
         let path = dir.path().join(format!("{label}.sqlite"));
         let store = CellStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
-        let mut cell: crate::governed::Governed = norn_cell::SqliteCell::new(store, scope().key(), |c| c.payload.clone()).unwrap();
+        let mut cell = crate::governed::Governed::new(store, scope().key(), |c| c.payload.clone()).unwrap();
         let res = cell.store().enforce_invariant(cond, id, detail);
         if cond {
             assert!(res.is_ok(), "{label}: {res:?}");
@@ -279,7 +279,7 @@ fn cell_store_enforce_invariant_fences_cell_and_refuses_subsequent_writes() {
             drop(cell);
             assert!(matches!(CellStore::open(&path, model.clone(), StoreOptions::default()), Err(CellError::Fenced(_))), "{label}");
             let sib = CellStore::open(&dir.path().join("sibling.sqlite"), model.clone(), StoreOptions::default()).unwrap();
-            let mut sib_cell: crate::governed::Governed = norn_cell::SqliteCell::new(sib, scope().key(), |c| c.payload.clone()).unwrap();
+            let mut sib_cell = crate::governed::Governed::new(sib, scope().key(), |c| c.payload.clone()).unwrap();
             assert!(sib_cell.commit(CellCommit::empty()).is_ok(), "sibling unaffected");
         }
     }
