@@ -20,8 +20,8 @@ use super::anf::{Core, Env, SettingConst, flatten};
 use super::core_zen;
 use super::lambda::lambda;
 use super::model::{
-    CollaborativeDecl, DomainDecl, LifecycleDecl, LinkDecl, ObjectDecl, PropertyDecl, RefusalDecl,
-    cardinality,
+    CollaborativeDecl, DomainDecl, InheritedMembers, LifecycleDecl, LinkDecl, ObjectDecl,
+    PropertyDecl, RefusalDecl, cardinality,
 };
 use super::syntax::{
     Builder, Namespace, Record, Scope, is_dotted_id, is_member_id, is_object_type_name,
@@ -67,6 +67,8 @@ pub(super) struct Registry {
     domains: BTreeMap<String, DomainDecl>,
     /// Object declarations by qualified type name.
     pub(super) objects: BTreeMap<String, ObjectDecl>,
+    /// External base object schemas (from `--base` / `--foundation`) by qualified type name.
+    pub(super) base_objects: BTreeMap<String, ObjectDecl>,
     object_bindings: BTreeMap<String, ObjectTypeName>,
     /// Refusal declarations by binding.
     pub(super) refusals: BTreeMap<String, RefusalDecl>,
@@ -78,6 +80,15 @@ pub(super) struct Registry {
     pub(super) action_bindings: BTreeMap<String, Vec<norn_ir::v2::claims::ResourceBinding>>,
     /// Ledger declarations by binding.
     pub(super) ledgers: BTreeMap<String, super::model::LedgerDecl>,
+}
+
+impl Registry {
+    /// Looks up a local object declaration first, then an external base object schema.
+    pub(super) fn object(&self, name: &str) -> Option<&ObjectDecl> {
+        self.objects
+            .get(name)
+            .or_else(|| self.base_objects.get(name))
+    }
 }
 
 /// One lowered declaration and the core programs it owns, by rule id.
@@ -338,6 +349,7 @@ fn object(
         naming_series: None,
         owned_rows: BTreeMap::new(),
         distinct_from,
+        inherited: InheritedMembers::default(),
     };
     members(scope, registry, &mut decl, &record)?;
     let rows = parent
@@ -879,6 +891,7 @@ pub(super) fn row_program(
         locals: &row.locals,
         inputs: &inputs,
         objects: &registry.objects,
+        base_objects: &registry.base_objects,
         settings: &registry.settings,
     };
     let (core, ty) = Core::program(scope, &env, row.result)?;

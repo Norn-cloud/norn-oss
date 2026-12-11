@@ -26,7 +26,7 @@
 //!   `principalAttribute` any other name never holds (default deny).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use norn_api::scope::CellScope;
 use norn_cell::Model;
@@ -100,10 +100,7 @@ const CALLER_PDPS: usize = 1024;
 /// actor wakes and revisions.
 const ACTION_POLICY_CACHE_CAP: usize = 32;
 
-fn action_policy_cache() -> &'static Mutex<BTreeMap<String, Arc<CompiledCore>>> {
-    static CACHE: OnceLock<Mutex<BTreeMap<String, Arc<CompiledCore>>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
+type PolicyCache = BTreeMap<String, Arc<CompiledCore>>;
 
 impl std::fmt::Debug for ActionPolicy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -439,20 +436,23 @@ fn cache_digest(
     .ok()
 }
 
-fn cache_lookup(digest: Option<&str>) -> Option<Arc<CompiledCore>> {
-    let key = digest?;
-    action_policy_cache().lock().ok()?.get(key).map(Arc::clone)
+fn lock_policy_cache() -> Result<MutexGuard<'static, PolicyCache>, SeedError> {
+    static CACHE: OnceLock<Mutex<PolicyCache>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| Mutex::new(BTreeMap::new()))
+        .lock()
+        .map_err(|error| SeedError(format!("action policy cache lock poisoned: {error}")))
 }
 
-fn cache_store(digest: Option<String>, core: &Arc<CompiledCore>) {
-    if let Some(cache_key) = digest
-        && let Ok(mut cache) = action_policy_cache().lock()
-    {
+fn cache_store(digest: Option<String>, core: &Arc<CompiledCore>) -> Result<(), SeedError> {
+    if let Some(cache_key) = digest {
+        let mut cache = lock_policy_cache()?;
         if cache.len() >= ACTION_POLICY_CACHE_CAP {
             cache.clear();
         }
         cache.insert(cache_key, Arc::clone(core));
     }
+    Ok(())
 }
 
 impl ActionPolicy {
@@ -547,7 +547,9 @@ impl ActionPolicy {
             .collect();
         let key = scope_key(scope);
         let digest = cache_digest(&key, &types, &interfaces, &roots, &rules, artifacts);
-        if let Some(core) = cache_lookup(digest.as_deref()) {
+        if let Some(key) = digest.as_deref()
+            && let Some(core) = lock_policy_cache()?.get(key).map(Arc::clone)
+        {
             return Ok(Some(Self {
                 core,
                 callers: Mutex::new(BTreeMap::new()),
@@ -580,7 +582,7 @@ impl ActionPolicy {
             targets,
             conditional,
         });
-        cache_store(digest, &core);
+        cache_store(digest, &core)?;
         Ok(Some(Self {
             core,
             callers: Mutex::new(BTreeMap::new()),

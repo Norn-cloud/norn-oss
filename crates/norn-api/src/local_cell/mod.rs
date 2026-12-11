@@ -519,6 +519,48 @@ impl LocalCell {
         next
     }
 
+    /// Monotonically advance the logical clock to at least `now_ms` milliseconds.
+    #[must_use]
+    pub fn advance_clock_to(&self, now_ms: u64) -> u64 {
+        self.clock.advance_to(now_ms);
+        self.clock_ms()
+    }
+
+    /// Earliest pending timer or due-work deadline in logical milliseconds, or `None`.
+    ///
+    /// # Errors
+    /// Store or synchronization failure.
+    pub fn next_due_timer(&self) -> Result<Option<u64>, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        crate::timers::next_due(&self.host)
+    }
+
+    /// Run all timers and due work eligible at the cell's current logical clock.
+    ///
+    /// # Errors
+    /// Synchronization, authority refresh, or store failure.
+    pub fn run_due_timers(&self) -> Result<crate::timers::DueWork, Refusal> {
+        self.run_due_timers_at(self.clock_ms())
+    }
+
+    /// Run all timers and due work eligible at `now_ms` (epoch milliseconds),
+    /// advancing the cell's logical clock forward when `now_ms` is later than it.
+    ///
+    /// # Errors
+    /// Synchronization, authority refresh, or store failure.
+    pub fn run_due_timers_at(&self, now_ms: u64) -> Result<crate::timers::DueWork, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let (_data_version, snapshot) = self.prepare_read()?;
+        if snapshot.identity().is_none() {
+            return Err(Refusal::host("policy snapshot unavailable"));
+        }
+        self.clock.advance_to(now_ms);
+        let now = norn_kernel::LogicalTime::from_millis(now_ms);
+        with_authority(None, &self.policies, &snapshot, || {
+            crate::timers::run_due(&self.host, now)
+        })
+    }
+
     /// Active definitions version, if installed.
     ///
     /// # Errors

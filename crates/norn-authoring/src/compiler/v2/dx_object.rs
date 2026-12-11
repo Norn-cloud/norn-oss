@@ -12,26 +12,26 @@ use std::collections::BTreeSet;
 
 use norn_ir::v2::core::{CoreProgram, RulePayloadV3};
 use norn_ir::v2::ty::CoreType;
-use norn_ir::{ConsumptionMode, ObjectTypeName, PropertyId};
+use norn_ir::{ConsumptionMode, InterfaceName, MarkingId, ObjectTypeName, PropertyId};
 use tsrs_ast::Node;
 use tsrs_core::P;
 
 use super::dx::{Declared, Registry, local_id, object_ref, snake};
-use super::model::{DomainDecl, NoOverlapDecl, ObjectDecl, PropertyDecl};
+use super::model::{DomainDecl, InheritedSingleton, NoOverlapDecl, ObjectDecl, PropertyDecl};
 use super::syntax::Scope;
 use super::{DefinitionKind, Payload};
 use crate::compiler::types::CompileError;
 
 const NO_OVERLAP_MEMBERS: [&str; 5] = ["id", "on", "partitionBy", "start", "end"];
 
-/// The supertype `node` names: a `Norn.object` binding declared above.
+/// The supertype `node` names: a `Norn.object` binding declared above or a base object schema.
 pub(super) fn parent(
     scope: &Scope,
     registry: &Registry,
     node: P<Node>,
 ) -> Result<ObjectDecl, CompileError> {
     let name = object_ref(scope, registry, node)?;
-    registry.objects.get(&name.0).cloned().ok_or_else(|| {
+    registry.object(&name.0).cloned().ok_or_else(|| {
         extends_error(
             node,
             format!(
@@ -71,13 +71,16 @@ pub(super) fn inherit(
                 ));
             }
             None => {
+                decl.inherited.properties.insert(id.clone());
                 decl.properties.insert(id, inherited);
             }
         }
     }
     for (id, link) in parent.links {
         match decl.links.get(&id) {
-            Some(own) if *own == link => {}
+            Some(own) if *own == link => {
+                decl.inherited.links.insert(id);
+            }
             Some(_) => {
                 return Err(extends_error(
                     at,
@@ -93,6 +96,7 @@ pub(super) fn inherit(
                 ));
             }
             None => {
+                decl.inherited.links.insert(id.clone());
                 decl.links.insert(id, link);
             }
         }
@@ -104,8 +108,13 @@ pub(super) fn inherit(
                 "the supertype owns the lifecycle; a subtype cannot declare another",
             ));
         }
-        (None, inherited) => decl.lifecycle = inherited,
-        (Some(_), None) => {}
+        (None, Some(inherited)) => {
+            decl.lifecycle = Some(inherited);
+            decl.inherited
+                .singletons
+                .insert(InheritedSingleton::Lifecycle);
+        }
+        (None | Some(_), None) => {}
     }
     if consumption.is_none() {
         decl.consumption = parent.consumption;
@@ -115,23 +124,39 @@ pub(super) fn inherit(
             "a subtype may tighten the supertype's consumption, never loosen it",
         ));
     }
+    inherit_meta(decl, parent.implements, parent.markings, parent.unique);
+    decl.extends = Some(parent.name);
+    Ok(parent.invariants)
+}
+
+fn inherit_meta(
+    decl: &mut ObjectDecl,
+    parent_implements: Vec<InterfaceName>,
+    parent_markings: Vec<MarkingId>,
+    parent_unique: Vec<Vec<PropertyId>>,
+) {
     let own = std::mem::take(&mut decl.implements);
+    let own_set: BTreeSet<InterfaceName> = own.iter().cloned().collect();
     let mut seen = BTreeSet::new();
-    decl.implements = parent
-        .implements
+    for iface in &parent_implements {
+        if !BTreeSet::contains(&own_set, iface) {
+            decl.inherited.implements.insert(iface.clone());
+        }
+    }
+    decl.implements = parent_implements
         .into_iter()
         .chain(own)
         .filter(|name| seen.insert(name.clone()))
         .collect();
     let mut markings: BTreeSet<_> = decl.markings.iter().cloned().collect();
-    for marking in parent.markings {
+    for marking in parent_markings {
         if markings.insert(marking.clone()) {
+            decl.inherited.markings.insert(marking.clone());
             decl.markings.push(marking);
         }
     }
-    decl.unique = parent.unique;
-    decl.extends = Some(parent.name);
-    Ok(parent.invariants)
+    decl.inherited.unique_prefix = parent_unique.len();
+    decl.unique = parent_unique;
 }
 
 /// Rebinds every inherited invariant to the subtype, ahead of its own ones.

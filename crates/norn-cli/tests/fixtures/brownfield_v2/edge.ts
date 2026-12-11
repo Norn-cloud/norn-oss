@@ -6,7 +6,7 @@ export const domain = Norn.domain({ namespace: "shop", version: "1.0.0", scope: 
 
 export const Class = Norn.object(domain, {
   name: "Class",
-  implements: ["shop.SourceRecord"],
+  implements: ["source.Synced"],
   properties: {
     id: T.text({ maxBytes: 256 }),
     name: T.text({ maxBytes: 256 }),
@@ -16,7 +16,7 @@ export const Class = Norn.object(domain, {
 
 export const T2 = Norn.object(domain, {
   name: "T2",
-  implements: ["shop.SourceRecord"],
+  implements: ["source.Synced"],
   properties: {
     id: T.text({ maxBytes: 256 }),
     default_col: T.enum(["x", "y"]),

@@ -83,6 +83,14 @@ impl LocalActor {
     }
 
     pub(super) fn is_valid(&self) -> bool {
+        if TIMER_PRINCIPAL_ACTIVE.with(std::cell::Cell::get)
+            && self.user_id == crate::timers::TIMER_PRINCIPAL
+            && self.roles.as_slice() == [crate::timers::TIMER_ROLE]
+            && self.represents.is_none()
+            && self.attributes.is_empty()
+        {
+            return true;
+        }
         !matches!(self.user_id.trim(), "" | "*")
             && !crate::timers::is_reserved_principal(&self.user_id)
             && self.represents.as_ref().is_none_or(|resource| {
@@ -126,8 +134,17 @@ struct BoundAuthority {
 thread_local! {
     static ACTIVE_ACTOR: RefCell<Option<LocalActor>> = const { RefCell::new(None) };
     static ACTIVE_AUTHORITY: RefCell<Option<BoundAuthority>> = const { RefCell::new(None) };
+    static TIMER_PRINCIPAL_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     #[cfg(feature = "scenario-harness")]
     static PACK_QUESTION_BOOTSTRAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct TimerPrincipalGuard(bool);
+
+impl Drop for TimerPrincipalGuard {
+    fn drop(&mut self) {
+        TIMER_PRINCIPAL_ACTIVE.with(|flag| flag.set(self.0));
+    }
 }
 
 #[cfg(feature = "scenario-harness")]
@@ -231,9 +248,21 @@ impl LocalPolicy {
         })
     }
 
+    fn timer_actor() -> LocalActor {
+        LocalActor::new(
+            crate::timers::TIMER_PRINCIPAL,
+            vec![crate::timers::TIMER_ROLE.to_owned()],
+        )
+    }
+
     fn active_matching(expected_actor: Option<&str>) -> Option<LocalActor> {
-        let active = current_actor()?;
         let expected = expected_actor?;
+        if expected == crate::timers::TIMER_PRINCIPAL
+            && TIMER_PRINCIPAL_ACTIVE.with(std::cell::Cell::get)
+        {
+            return Some(Self::timer_actor());
+        }
+        let active = current_actor()?;
         (active.is_valid() && active.user_id == expected).then_some(active)
     }
 
@@ -248,6 +277,15 @@ impl LocalPolicy {
 }
 
 impl Authorizer for LocalPolicy {
+    fn with_timer_principal(
+        &self,
+        deliver: &mut dyn FnMut() -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        let previous = TIMER_PRINCIPAL_ACTIVE.with(|flag| flag.replace(true));
+        let _guard = TimerPrincipalGuard(previous);
+        deliver()
+    }
+
     fn supports_action_reference_lineage(&self, action: &norn_ir::ActionRoot) -> bool {
         self.bound_snapshot()
             .is_some_and(|snapshot| snapshot.supports_reference_lineage(action))
@@ -575,6 +613,9 @@ impl Authorizer for LocalPolicy {
     }
 
     fn verified_principal(&self, actor: &str) -> Option<norn_cell::flow_run::RunStarter> {
+        if actor == crate::timers::TIMER_PRINCIPAL {
+            return None;
+        }
         let active = Self::active_matching(Some(actor))?;
         Some(norn_cell::flow_run::RunStarter {
             subject: active.user_id.clone(),

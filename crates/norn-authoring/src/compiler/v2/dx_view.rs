@@ -511,8 +511,7 @@ fn joins<'a>(
             let mut target = from.clone();
             for hop in &hops {
                 target = registry
-                    .objects
-                    .get(&target.0)?
+                    .object(&target.0)?
                     .links
                     .get(hop.as_str())?
                     .target

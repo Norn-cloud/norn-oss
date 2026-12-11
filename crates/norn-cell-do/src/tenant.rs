@@ -14,7 +14,7 @@
 //!   (HOST-REOPEN-1): the model is rebuilt from the retained set and nothing
 //!   is written.
 //! - Governed actions (HOST-ACTION-2) are decided by the scope's own
-//!   policy ([`ActionPolicy`]), compiled from the active definitions and
+//!   policy ([`crate::actions::ActionPolicy`]), compiled from the active definitions and
 //!   recompiled before the first request after they change. A tenant cell's
 //!   receipt handles are keyed by the stage's lineage key; without one it
 //!   serves no action.
@@ -33,17 +33,20 @@ use norn_cell::CellStore;
 use norn_cell::engine::SqlEngine;
 use norn_checker::EffectiveCatalog;
 
-use crate::actions::ActionPolicy;
 use crate::analytics::DemoQuestions;
 use crate::connect::Connect;
 use crate::policy::{ActionSlot, CallerSlot, GrantTable, Provisioners, ReadPolicy, RevealSlot};
 use crate::principal::{PrincipalResolver, RequestScope};
 use crate::questions::DerivedQuestions;
-use crate::reveal::RevealPolicy;
 use crate::seed::SeedError;
 use crate::server::{self, Request, Response};
 
 mod analytics_exchange;
+mod policy_preflight;
+pub(crate) use policy_preflight::preflight_definitions;
+use policy_preflight::{
+    PolicyRefresh, RefreshError, collections, poisoned_state, write_policy_slots,
+};
 
 pub type OpenEngine<E> = Box<dyn Fn() -> Result<E, String>>;
 
@@ -125,81 +128,73 @@ impl<E: SqlEngine> Serving<E> {
         })
     }
 
-    /// Recompile what the active definitions decide (the action policy and
-    /// the `/v1/access` collections; the read rules follow the install
-    /// through the host's model-changed hook) when their version
-    /// changed since the last compile: a flow install adds its run type to a
-    /// live cell, and it is served at once, never only after a restart. A
-    /// policy that does not compile, or definitions that cannot be read,
-    /// install no action policy: the cell then serves no action, and the
-    /// reason is kept for the operator ([`Tenant::action_policy_error`]).
-    fn refresh_definitions(&mut self) {
+    /// Recompile what the active definitions decide (the action policy, reveal
+    /// policy, and `/v1/access` collections) when their version changed since
+    /// the last compile. Fails closed if already-admitted definitions cannot
+    /// compile or if any tenant state lock is poisoned rather than silently
+    /// degrading to serving zero actions.
+    fn refresh_definitions(&mut self) -> Result<(), RefreshError> {
         crate::reads::refresh(&self.reads, &self.host);
-        let version = match self.host.active_definitions_version() {
-            Ok(version) => version,
+        let refresh = match policy_preflight::fetch_policy_refresh(&self.host, self.compiled) {
+            Ok(refresh) => refresh,
             Err(refusal) => {
-                self.clear_reveal();
-                self.install_actions(None, None, None, Some(refusal.explanation));
-                return;
+                self.clear_policies(refusal.explanation.clone())
+                    .map_err(RefreshError::Fatal)?;
+                return Err(RefreshError::Fatal(refusal));
             }
         };
-        if version == self.compiled && version.is_some() {
-            return;
-        }
-        self.clear_reveal();
-        let active = match self.host.active_definitions() {
-            Ok(active) => active,
-            Err(refusal) => {
-                self.install_actions(None, None, None, Some(refusal.explanation));
-                return;
+        match refresh {
+            PolicyRefresh::Unchanged => Ok(()),
+            PolicyRefresh::Empty(version) => self
+                .set_policies(None, None, version, None, None)
+                .map_err(RefreshError::Fatal),
+            PolicyRefresh::Compiled(version, compiled) => {
+                let compiled = *compiled;
+                self.object_types = compiled.object_types;
+                self.policy_compiles = self.policy_compiles.saturating_add(1);
+                self.set_policies(
+                    compiled.reveal,
+                    compiled.actions,
+                    version,
+                    Some(compiled.identity),
+                    None,
+                )
+                .map_err(RefreshError::Fatal)
             }
-        };
-        let compiled = active.map(|set| {
-            let id = (set.version, set.receipt_sha256.clone());
-            let arts = norn_api::kernel_set::retained_artifacts(&set.canonical_set)?;
-            let model = norn_api::kernel_set::kernel_model(&arts).map_err(|e| format!("{e:?}"))?;
-            let live = self.host.object_type_names().map_err(|r| r.explanation)?;
-            self.object_types = collections(live.iter().map(String::as_str));
-            let scope = self.host.scope();
-            let reveal = RevealPolicy::compile(&model, &arts, scope).map_err(|e| e.0)?;
-            if let Ok(mut slot) = self.reveal.write() {
-                *slot = reveal.map(Arc::new);
+            PolicyRefresh::CompileFailed(reason) => {
+                self.clear_policies(reason.clone())
+                    .map_err(RefreshError::Fatal)?;
+                Err(RefreshError::PolicyCompile(
+                    policy_preflight::refresh_invariant_refusal(reason),
+                ))
             }
-            self.policy_compiles = self.policy_compiles.saturating_add(1);
-            Ok((
-                id,
-                ActionPolicy::compile(&model, &arts, scope).map_err(|e| e.0),
-            ))
-        });
-        match compiled {
-            Some(Ok((id, Ok(p)))) => self.install_actions(p, version, Some(id), None),
-            Some(Ok((_, Err(r)))) => self.install_actions(None, version, None, Some(r)),
-            Some(Err(r)) => self.install_actions(None, None, None, Some(r)),
-            None => self.install_actions(None, version, None, None),
         }
     }
 
-    fn clear_reveal(&self) {
-        if let Ok(mut slot) = self.reveal.write() {
-            *slot = None;
-        }
+    fn clear_policies(&mut self, error: String) -> Result<(), Refusal> {
+        self.set_policies(None, None, None, None, Some(error))
     }
 
-    fn install_actions(
+    fn set_policies(
         &mut self,
-        policy: Option<ActionPolicy>,
+        reveal: Option<crate::reveal::RevealPolicy>,
+        actions: Option<crate::actions::ActionPolicy>,
         version: Option<u64>,
         identity: Option<(u64, String)>,
         error: Option<String>,
-    ) {
-        if let Ok(mut slot) = self.actions.write() {
-            *slot = policy.map(Arc::new);
-            self.compiled = version;
-            self.policy_error = error;
-        }
-        if let Ok(mut slot) = self.authority.write() {
-            *slot = identity;
-        }
+    ) -> Result<(), Refusal> {
+        self.compiled = None;
+        self.policy_error = error;
+        write_policy_slots(
+            &self.reveal,
+            &self.actions,
+            &self.authority,
+            reveal,
+            actions,
+            identity,
+        )?;
+        self.compiled = version;
+        Ok(())
     }
 }
 
@@ -563,7 +558,9 @@ impl<E: SqlEngine> Tenant<E> {
         now_ms: u64,
     ) -> Result<norn_api::timers::DueWork, Refusal> {
         if let State::Serving(serving) = &mut self.state {
-            serving.refresh_definitions();
+            serving
+                .refresh_definitions()
+                .map_err(RefreshError::into_refusal)?;
         }
         let State::Serving(serving) = &self.state else {
             return Ok(norn_api::timers::DueWork::default());
@@ -784,7 +781,11 @@ impl<E: SqlEngine> Tenant<E> {
             return server::respond_at(Err(norn_api::authz::read_denied()), request.now);
         };
         if let State::Serving(serving) = &mut self.state {
-            serving.refresh_definitions();
+            if let Err(error) = serving.refresh_definitions()
+                && !error.allows_repair(request)
+            {
+                return server::respond_at(Err(error.into_refusal()), request.now);
+            }
             if !serving.host.has_pseudonym_key() {
                 serving
                     .host
@@ -801,7 +802,12 @@ impl<E: SqlEngine> Tenant<E> {
                 self.decide_access(&serving.host, request, &caller)
             }
             State::Serving(serving) if request.path == "/v1/access" => {
-                let actions = serving.actions.read().ok().and_then(|slot| slot.clone());
+                let actions = match serving.actions.read() {
+                    Ok(slot) => slot.clone(),
+                    Err(error) => {
+                        return server::respond_at(Err(poisoned_state(&error)), request.now);
+                    }
+                };
                 server::access(
                     &serving.host,
                     principals,
@@ -1047,6 +1053,8 @@ impl<E: SqlEngine> Tenant<E> {
                 let admitted = admitted?;
                 ReadPolicy::compile(admitted.model.object_types(), &self.scope, self.table)
                     .map_err(|error| provision::unservable(error.to_string()))?;
+                policy_preflight::dry_run_policies(&admitted.canonical_set, &self.scope)
+                    .map_err(provision::unservable)?;
                 let (store, receipt) = provision::provision_cell(
                     engine,
                     &self.scope,
@@ -1151,18 +1159,4 @@ fn reopen<E: SqlEngine>(
     Ok(Ok(State::Serving(Box::new(Serving::from_store(
         store, scope, table, caller, None,
     )?))))
-}
-
-/// The cell's own collections, for `GET /v1/access`: every model type but the
-/// kernel's call records, which only definition writers read.
-fn collections<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    names
-        .into_iter()
-        .filter(|name| {
-            *name != norn_kernel::ACTION_CALL_TYPE
-                && *name != norn_kernel::OWNED_ROWS_TYPE
-                && *name != norn_cell::function_receipt::FUNCTION_COMMAND_TYPE
-        })
-        .map(str::to_owned)
-        .collect()
 }

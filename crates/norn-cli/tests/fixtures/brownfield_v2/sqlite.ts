@@ -6,7 +6,7 @@ export const domain = Norn.domain({ namespace: "shop", version: "1.0.0", scope: 
 
 export const Customer = Norn.object(domain, {
   name: "Customer",
-  implements: ["shop.SourceRecord"],
+  implements: ["source.Synced"],
   properties: {
     id: T.text({ maxBytes: 256 }),
   },
@@ -15,7 +15,7 @@ export const Customer = Norn.object(domain, {
 
 export const Order = Norn.object(domain, {
   name: "Order",
-  implements: ["shop.SourceRecord"],
+  implements: ["source.Synced"],
   properties: {
     id: T.text({ maxBytes: 256 }),
     status: T.text({ maxBytes: 256 }),
@@ -31,7 +31,7 @@ export const Order = Norn.object(domain, {
 
 export const Shipment = Norn.object(domain, {
   name: "Shipment",
-  implements: ["shop.SourceRecord"],
+  implements: ["source.Synced"],
   properties: {
     id: T.text({ maxBytes: 256 }),
   },
@@ -41,10 +41,11 @@ export const Shipment = Norn.object(domain, {
 
 export const Ware = Norn.object(domain, {
   name: "Ware",
-  implements: ["shop.SourceRecord"],
+  implements: ["source.Synced"],
   properties: {
     code: T.option(T.text({ maxBytes: 256 })),
     label: T.text({ maxBytes: 256 }),
+    id: T.text({ maxBytes: 256 }),
   },
 })
 

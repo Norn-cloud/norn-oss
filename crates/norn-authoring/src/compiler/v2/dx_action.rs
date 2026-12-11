@@ -133,6 +133,7 @@ pub(super) fn action(
         locals: &decide.locals,
         inputs: &params,
         objects: &registry.objects,
+        base_objects: &registry.base_objects,
         settings: &registry.settings,
     };
     let lowered = lower(scope, &env, &action_id, targets, refuses, moves)?;
@@ -458,8 +459,7 @@ fn bindings(
             let object_type = object_ref(scope, registry, value)?;
             if mode == BindingMode::Consume
                 && registry
-                    .objects
-                    .get(&object_type.0)
+                    .object(&object_type.0)
                     .is_some_and(|decl| decl.consumption.is_unrestricted())
             {
                 return Err(CompileError::new(
@@ -510,7 +510,7 @@ fn targets(
                 format!("{name:?} is not a consumes, pins or produces binding"),
             ));
         };
-        let decl = registry.objects.get(&resource.object_type.0);
+        let decl = registry.object(&resource.object_type.0);
         for (property, expr, at) in scope.entries(value)? {
             let mut target = Target {
                 binding: name.to_owned(),
@@ -776,7 +776,7 @@ fn slice(
     let Some(trigger) = trigger else {
         return Vec::new();
     };
-    let trigger_decl = registry.objects.get(&trigger.object_type.0);
+    let trigger_decl = registry.object(&trigger.object_type.0);
     let mut links: BTreeMap<&ObjectTypeName, Vec<&String>> = BTreeMap::new();
     for (id, link) in trigger_decl.into_iter().flat_map(|decl| &decl.links) {
         links.entry(&link.target).or_default().push(id);

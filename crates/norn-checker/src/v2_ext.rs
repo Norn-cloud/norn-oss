@@ -220,10 +220,10 @@ impl World {
                 && let Some(name) = at(object, "/name").as_str()
             {
                 objects.insert(name.to_owned(), object.clone());
-                governed.insert(
-                    name.to_owned(),
-                    laws(ext).into_iter().map(|(_, rule)| rule).collect(),
-                );
+                let rules = laws(ext).into_iter().map(|(_, rule)| rule).collect();
+                governed.insert(name.to_owned(), rules);
+            } else if let Some((name, object)) = law_flow::entity_object_shape(&payload) {
+                objects.entry(name).or_insert(object);
             }
             if let Some(id) = at(&payload, "/policyId").as_str()
                 && let Ok(mut rules) = decode_policy_reveal_rules(artifact)

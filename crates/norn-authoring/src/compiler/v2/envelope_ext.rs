@@ -9,19 +9,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::BindingMode;
-use serde_json::{Value, json};
+use norn_ir::v2::ty::CoreType;
+use serde_json::{Map, Value, json};
 
-use super::model::{AccessDecl, ActionDecl, NoOverlapDecl, ObjectDecl};
+use super::model::{AccessDecl, ActionDecl, InheritedSingleton, NoOverlapDecl, ObjectDecl};
 
 /// The principal attribute holding the runner's subject id.
 pub(super) const SUBJECT_ATTRIBUTE: &str = "subject_id";
 
-/// `EntityIR` identity keys of `object`'s unique keys, in declaration order.
+/// `EntityIR` identity keys of `object`'s own (non-inherited) unique keys.
 pub(super) fn identity(object: &ObjectDecl) -> Vec<Value> {
     object
         .unique
         .iter()
         .enumerate()
+        .skip(object.inherited.unique_prefix)
         .map(|(index, key)| json!({ "name": format!("unique_{index}"), "properties": key }))
         .collect()
 }
@@ -157,8 +159,14 @@ fn scope_key(dimension: &str) -> Option<(u8, (&'static str, &'static str))> {
     }
 }
 
-/// The generated identity key of `object`'s naming series.
+/// The generated identity key of `object`'s own (non-inherited) naming series.
 pub(super) fn naming_key(object: &ObjectDecl, timezone: Option<&str>) -> Option<Value> {
+    if BTreeSet::contains(
+        &object.inherited.singletons,
+        &InheritedSingleton::NamingSeries,
+    ) {
+        return None;
+    }
     let series = object.naming_series.as_ref()?;
     let (period, reset) = match series.reset.as_str() {
         "yearly" => ("{YYYY}-", "year"),
@@ -178,11 +186,12 @@ pub(super) fn naming_key(object: &ObjectDecl, timezone: Option<&str>) -> Option<
     }))
 }
 
-/// The owned child collections of `object`, each backed by its link.
+/// The own (non-inherited) owned child collections of `object`, each backed by its link.
 pub(super) fn owned_collections(object: &ObjectDecl) -> Vec<Value> {
     object
         .owned_rows
         .iter()
+        .filter(|(id, _)| !BTreeSet::contains(&object.inherited.owned_rows, *id))
         .map(|(id, rows)| {
             json!({
                 "id": id,
@@ -335,8 +344,8 @@ fn sibling_boundary<'a>(
     None
 }
 
-/// Every interface an object implements that the module does not declare as
-/// an object type, by name.
+/// Every interface directly implemented by a local object that this module
+/// does not declare as an object type, by name.
 pub(super) fn interfaces<'a>(objects: &[&'a ObjectDecl]) -> BTreeSet<&'a str> {
     let types: BTreeSet<&str> = objects
         .iter()
@@ -344,8 +353,135 @@ pub(super) fn interfaces<'a>(objects: &[&'a ObjectDecl]) -> BTreeSet<&'a str> {
         .collect();
     let implemented: BTreeSet<&str> = objects
         .iter()
-        .flat_map(|object| &object.implements)
-        .map(|name| name.0.as_str())
+        .flat_map(|object| {
+            object
+                .implements
+                .iter()
+                .filter(|iface| !BTreeSet::contains(&object.inherited.implements, *iface))
+                .map(|name| name.0.as_str())
+        })
         .collect();
     implemented.difference(&types).copied().collect()
+}
+
+/// The closed JSON Schema of one action call, `{ ids, input }`: the id of
+/// every bound object and the checked input, as the typed client sends it.
+pub(super) fn call_schema(action: &ActionDecl) -> Value {
+    let ids: Map<String, Value> = action
+        .contract
+        .bindings
+        .iter()
+        .map(|binding| (binding.name.clone(), json!({ "type": "string" })))
+        .collect();
+    let id_names: Vec<&String> = ids.keys().collect();
+    let mut fields = Map::new();
+    let mut required = Vec::new();
+    for (name, ty) in &action.input_schema {
+        fields.insert(name.clone(), input_schema(ty));
+        if !matches!(ty, CoreType::Option { .. }) {
+            required.push(name.clone());
+        }
+    }
+    let call = if required.is_empty() {
+        vec!["ids"]
+    } else {
+        vec!["ids", "input"]
+    };
+    json!({
+        "type": "object",
+        "properties": {
+            "ids": { "type": "object", "properties": ids, "required": id_names, "additionalProperties": false },
+            "input": { "type": "object", "properties": fields, "required": required, "additionalProperties": false },
+        },
+        "required": call,
+        "additionalProperties": false,
+    })
+}
+
+/// The closed JSON Schema of one action input.
+fn input_schema(ty: &CoreType) -> Value {
+    match ty {
+        CoreType::Bool => json!({ "type": "boolean" }),
+        CoreType::Int(_) => json!({ "type": "integer" }),
+        CoreType::Decimal(spec) => {
+            json!({ "type": "number", "nornType": { "kind": "decimal", "scale": spec.scale } })
+        }
+        CoreType::Quantity(spec) => {
+            json!({ "type": "number", "nornType": { "kind": "decimal", "scale": spec.amount.scale } })
+        }
+        CoreType::Enum { values } => json!({ "type": "string", "enum": values }),
+        CoreType::Option { inner } => {
+            let mut schema = input_schema(inner);
+            if !matches!(
+                inner.as_ref(),
+                CoreType::List { .. } | CoreType::Record { .. } | CoreType::JsonExt
+            ) && let Some(object) = schema.as_object_mut()
+                && let Some(kind) = object
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            {
+                object.insert("type".to_owned(), json!([kind, "null"]));
+            }
+            schema
+        }
+        CoreType::List { elem, .. } => json!({
+            "type": "array",
+            "items": input_schema(elem),
+        }),
+        CoreType::Record { members } => {
+            let mut properties = Map::new();
+            let mut required = Vec::new();
+            for (name, field_ty) in members {
+                if !matches!(field_ty, CoreType::Option { .. }) {
+                    required.push(name.clone());
+                }
+                properties.insert(name.clone(), input_schema(field_ty));
+            }
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": properties,
+                "required": required,
+            })
+        }
+        CoreType::JsonExt => json!({ "type": "object" }),
+        CoreType::Currency
+        | CoreType::Text { .. }
+        | CoreType::Instant
+        | CoreType::Date
+        | CoreType::Duration => json!({ "type": "string" }),
+    }
+}
+
+/// Grants the dedicated timer service role (`norn.timer`) read access to every
+/// object type bound by a timer-targeted action governed by `policy_id`.
+pub(super) fn add_timer_read_roles<'a>(
+    policy_id: &str,
+    actions: &[&'a ActionDecl],
+    timer_targets: &BTreeSet<&str>,
+    read_roles: &mut BTreeMap<&'a str, BTreeSet<&'a str>>,
+) {
+    for action in actions {
+        if action.access == policy_id
+            && BTreeSet::contains(timer_targets, action.contract.action_id.as_str())
+        {
+            for ty in action
+                .contract
+                .bindings
+                .iter()
+                .map(|binding| binding.object_type.0.as_str())
+                .chain(
+                    action
+                        .owned_rows
+                        .iter()
+                        .map(|rows| rows.child_type.0.as_str()),
+                )
+            {
+                if let Some(roles) = read_roles.get_mut(ty) {
+                    roles.insert("norn.timer");
+                }
+            }
+        }
+    }
 }
