@@ -454,6 +454,26 @@ mod tests {
             (true, None, &bound, empty, false, V2Stop::Unauthorized("denied".into())), (true, None, &bound, std::slice::from_ref(&stale), true, V2Stop::Law { law: "fresh".into(), admission: LawAdmission::EvidenceMissing(UnknownReason::StaleWatermark) }),
         ];
         for (wired, recorded, rec, laws, ok, want) in cases { assert_eq!(run(wired, recorded, rec, laws, if ok { &allow } else { &deny }), Err(want)); }
+        use super::super::v2_exec::{V2Policy, observed_laws};
+        use serde_json::{Value, json};
+        use LawAdmission::{EvidenceMissing, NeedsApproval, Violated};
+        use UnknownReason::{IncompleteScope, StaleWatermark};
+        let docs: Vec<Value> = serde_json::from_str(include_str!("../../../norn-checker/tests/fixtures/v2/treasury.json")).expect("domain");
+        let mut entity = docs.into_iter().nth(3).expect("count");
+        let mut connector: Value = serde_json::from_str(include_str!("../../../../fixtures/ir/retail-inventory.connector.json")).expect("connector");
+        let (fresh, partial, missing, old) = (json!({"completeFor":{"asOf":95,"maxLagMs":5}}), json!({"coverage":"partial"}), json!({}), json!({"completeFor":{"asOf":94,"maxLagMs":5}}));
+        let (approve, refuse, pass, fail) = ("require_approval", "refuse", Some("minor"), Some("major"));
+        for (source, policy, band, expected) in [(&fresh, approve, pass, None), (&fresh, approve, fail, Some(Violated)), (&partial, approve, fail, Some(Violated)), (&partial, approve, pass, Some(NeedsApproval(IncompleteScope))), (&partial, refuse, pass, Some(EvidenceMissing(IncompleteScope))), (&missing, approve, pass, Some(NeedsApproval(IncompleteScope))), (&fresh, refuse, None, Some(EvidenceMissing(IncompleteScope))), (&old, refuse, pass, Some(EvidenceMissing(StaleWatermark)))] {
+            let ext = &mut entity["payload"]["extensions"]["norn.v2/1.0.0"];
+            ext["object"]["invariants"] = json!([]); ext["laws"][0]["onUnknown"] = json!(policy);
+            let mut mapping = json!({"kind":"field","resourceId":"inventory_csv","sourcePath":"$.sku","targetObjectKind":"treasury.CashCount","targetField":"band"});
+            mapping.as_object_mut().expect("mapping").extend(source.as_object().expect("coverage").clone()); connector["payload"]["mappings"] = json!([mapping]);
+            let artifacts = [entity.clone(), connector.clone()].map(|doc| serde_json::from_value(doc).expect("envelope"));
+            let laws = observed_laws(&V2Policy::from_artifacts(&artifacts).expect("policy"), band).expect("observations");
+            assert_eq!(laws.len(), 1);
+            assert_eq!(run(true, None, &bound, &laws, &allow).err(), expected.map(|admission| V2Stop::Law { law: "treasury.no_major_variance".into(), admission }), "{source} {policy} {band:?}");
+            assert_eq!(run(true, None, &bound, &laws, &deny), Err(V2Stop::Unauthorized("denied".into())));
+        }
         let admitted = run(true, None, &bound, &[], &allow).expect("admitted");
         assert_eq!(admitted.fences().iter().map(|f| f.expected_version).collect::<Vec<_>>(), [0]);
         assert_eq!(admitted.contract_digest(), v2_contract_digest(&bound, &summary, &delta).expect("contract digest"));

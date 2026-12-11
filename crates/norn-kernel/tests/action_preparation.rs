@@ -54,6 +54,14 @@ fn call<'a>(action: &'a ActionRoot, input: JsonObject, action_version: &'a str) 
 fn cell() -> Cell {
     MemoryCell::new(|_| JsonObject::new()).with_types(types())
 }
+fn prepare<'a>(
+    act: &'a ActionRoot,
+    raw: &'a JsonObject,
+    actor: &str,
+) -> Result<ActionInputPreparation<'a>, norn_kernel::ActionRefusal<Infallible>> {
+    prepare_action_input_for_call(act, raw, "test.target.create.action", "1.0.0", actor)
+}
+
 fn assert_rejected_preparation(
     label: &str,
     preparation: ActionInputPreparation<'_>,
@@ -64,13 +72,8 @@ fn assert_rejected_preparation(
     let refusal = commit_action_with_preparation(&mut storage, catalog, call, &Allow, preparation)
         .unwrap_err();
     assert_eq!(refusal.code(), "action.invalid_input", "{label}");
-    assert!(
-        !storage
-            .load(&FactKey::new("test.Target", "C26"))
-            .unwrap()
-            .exists(),
-        "{label}"
-    );
+    let target = storage.load(&FactKey::new("test.Target", "C26")).unwrap();
+    assert!(!target.exists(), "{label}");
 }
 #[test]
 fn actor_preparation_binding_and_null_derivation_refuse() {
@@ -78,27 +81,11 @@ fn actor_preparation_binding_and_null_derivation_refuse() {
     let raw = input(" c26 ");
     let definitions = types();
     let catalog = TypeCatalog::new(&definitions);
-    let prep = prepare_action_input_for_call::<Infallible>(
-        &act,
-        &raw,
-        "test.target.create.action",
-        "1.0.0",
-        "test:caller",
-    )
-    .unwrap();
+    let prep = prepare(&act, &raw, "test:caller").unwrap();
     let mut other = call(&act, raw.clone(), "1.0.0");
     other.actor = "person:other".into();
     assert_rejected_preparation("different principal", prep, &other, &catalog);
-    assert!(
-        prepare_action_input_for_call::<Infallible>(
-            &act,
-            &raw,
-            "test.target.create.action",
-            "1.0.0",
-            ""
-        )
-        .is_err()
-    );
+    assert!(prepare(&act, &raw, "").is_err());
     let mut derived = act;
     derived.derive = vec![norn_ir::ActionInputDerivation {
         field: "code".into(),
@@ -106,14 +93,7 @@ fn actor_preparation_binding_and_null_derivation_refuse() {
         input_required: false,
     }];
     let null_in: JsonObject = serde_json::from_value(json!({ "code": null })).unwrap();
-    let err = prepare_action_input_for_call::<Infallible>(
-        &derived,
-        &null_in,
-        "test.target.create.action",
-        "1.0.0",
-        "person:authenticated",
-    )
-    .unwrap_err();
+    let err = prepare(&derived, &null_in, "person:authenticated").unwrap_err();
     assert!(
         matches!(err, norn_kernel::ActionRefusal::InvalidInput { ref field } if field == "code"),
         "{err:?}"
@@ -158,7 +138,7 @@ proptest::proptest! {
         let mut payload = json!({field:forgery});
         for _ in 0..depth { payload = json!({"nested":[payload]}); }
         let raw: JsonObject = serde_json::from_value(payload).unwrap();
-        let error = prepare_action_input_for_call::<Infallible>(&action,&raw,"test.target.create.action","1.0.0","person:authenticated").unwrap_err();
+        let error = prepare(&action, &raw, "person:authenticated").unwrap_err();
         proptest::prop_assert!(matches!(error,norn_kernel::ActionRefusal::InvalidInput {field: ref rejected} if rejected == field), "caller authority field must refuse");
         let mut invocation = call(&action,raw,"1.0.0"); invocation.actor = "person:authenticated".into();
         let definitions = types(); let catalog = TypeCatalog::new(&definitions); let mut storage = cell();
@@ -191,34 +171,19 @@ fn prepared_input_token_binding_unbound_and_size_bounds_refuse() {
         ("action artifact", wrong_art),
         ("action definition", call(&changed, raw.clone(), "1.0.0")),
     ] {
-        let p = prepare_action_input_for_call::<Infallible>(
-            &act,
-            &raw,
-            "test.target.create.action",
-            "1.0.0",
-            "test:caller",
-        )
-        .unwrap();
+        let p = prepare(&act, &raw, "test:caller").unwrap();
         assert_rejected_preparation(label, p, &wrong, &catalog);
     }
-    let max = usize::try_from(
-        norn_kernel::ResourceLimitProfile::norn_limits_v1()
-            .slice
-            .max_canonical_bytes,
-    )
-    .unwrap();
+    let limits = norn_kernel::ResourceLimitProfile::norn_limits_v1();
+    let max = usize::try_from(limits.slice.max_canonical_bytes).unwrap();
     for (len, code) in [
         (max + 1, "action.input_bound_exceeded"),
         (1, "action.invalid_input"),
     ] {
         let obj: JsonObject =
             serde_json::from_value(json!({"code": "x".repeat(len), "extra": 1})).unwrap();
-        assert_eq!(
-            prepare_action_input::<Infallible>(&act, &obj)
-                .unwrap_err()
-                .code(),
-            code
-        );
+        let refusal = prepare_action_input::<Infallible>(&act, &obj).unwrap_err();
+        assert_eq!(refusal.code(), code);
     }
 }
 const PAYOUT: &str = "test.Payout";

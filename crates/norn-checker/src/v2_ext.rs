@@ -8,6 +8,7 @@
 //! action; `Norn.view` (`view`) requires `reveal` grants only.
 
 mod connector_binding;
+pub mod coverage;
 mod flow_text;
 pub mod law_flow;
 mod view;
@@ -111,7 +112,11 @@ pub fn v2_laws(artifacts: &[ArtifactEnvelope]) -> Vec<V2Law> {
 #[must_use]
 pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
     let candidates = extensions(artifacts);
-    if candidates.is_empty() {
+    if candidates.is_empty()
+        && !artifacts
+            .iter()
+            .any(|a| a.kind() == norn_ir::ArtifactKind::Connector)
+    {
         return Vec::new();
     }
     let pool: Vec<&ArtifactEnvelope> = base.iter().chain(artifacts).collect();
@@ -140,6 +145,7 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
         out.extend(crate::derivation_bounds::check(&artifact.artifact_id, ext));
     }
     let declared: Vec<_> = pool.iter().map(|a| (*a, payload_json(a))).collect();
+    coverage::check(&declared, &world, &mut out);
     let named: BTreeSet<_> = candidates
         .iter()
         .map(|(a, _)| a.artifact_id.as_str())

@@ -23,6 +23,6 @@ export const chargeFee = Norn.action(bank, {
   decide: (ctx) => ({ write: { account: { balance: E.round(ctx.account.balance - ctx.account.balance * feeRate, 2, "half_even") } } }),
 })
 
-export const minimumBalance = Norn.law(bank, { id: "minimum_balance", on: Account, invariant: (account) => account.balance >= floor })
+export const minimumBalance = Norn.law(bank, { id: "minimum_balance", on: Account, onUnknown: "require_approval", invariant: (account) => account.balance >= floor })
 
 export const teller = Norn.access(bank, { id: "teller", roles: ["teller"] })

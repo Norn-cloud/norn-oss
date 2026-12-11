@@ -33,6 +33,14 @@ pub enum ClosureMode {
     Partial,
 }
 
+/// An unfiltered source assertion. Freshness is checked at commit time.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Watermark {
+    pub as_of: u64,
+    pub max_lag_ms: u64,
+}
+
 /// The slice a federated source is complete for, and how stale it may get.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -108,6 +116,32 @@ pub enum UnknownPolicy {
     #[default]
     Refuse,
     RequireApproval,
+}
+
+/// A default refusal is safe at runtime, but only an explicit choice
+/// acknowledges an open slice during admission.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum LawPolicy {
+    #[default]
+    #[serde(skip)]
+    ImplicitRefusal,
+    Explicit(UnknownPolicy),
+}
+
+impl LawPolicy {
+    #[must_use]
+    pub const fn is_implicit(&self) -> bool {
+        matches!(self, Self::ImplicitRefusal)
+    }
+
+    #[must_use]
+    pub const fn effective(self) -> UnknownPolicy {
+        match self {
+            Self::ImplicitRefusal => UnknownPolicy::Refuse,
+            Self::Explicit(policy) => policy,
+        }
+    }
 }
 
 /// Why a value is `Unknown`.

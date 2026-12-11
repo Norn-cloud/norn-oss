@@ -923,6 +923,15 @@ fn stopped<X>(stop: V2Stop<X>) -> Refused<X> {
                 "a claimed object is no longer available",
             )
         }
+        V2Stop::Law {
+            admission:
+                super::v2_lcwa::LawAdmission::EvidenceMissing(_)
+                | super::v2_lcwa::LawAdmission::NeedsApproval(_),
+            ..
+        } => ActionRefusal::V2Domain {
+            category: RefusalCategory::Precondition,
+            refusal: Box::new(crate::refusal::Refusable::refusal(&stop)),
+        },
         V2Stop::Law { law, .. } => typed(
             &law,
             RefusalCategory::Precondition,
@@ -955,4 +964,14 @@ fn unwired<X>(reason: &str) -> Refused<X> {
     ActionRefusal::V2Refused {
         reason: reason.to_owned(),
     }
+}
+
+#[cfg(test)]
+#[rustfmt::skip]
+pub(super) fn observed_laws(policy: &V2Policy, band: Option<&str>) -> Result<Vec<WriteLaw>, Refused<std::fmt::Error>> {
+    let key = FactKey::new("treasury.CashCount", "one");
+    let row = Bound { key: key.clone(), name: "count".into(), mode: BindingMode::Pin, state: FactState::default() };
+    let values = band.map(|v| ("band".to_owned(), RuntimeValue::String(v.into()))).into_iter().collect();
+    let view = View { host: &super::stub::NULL, policy, aliases: BTreeMap::new(), types: BTreeMap::new(), pending: BTreeMap::from([(key, values)]), links: &[], log: &LinkLog::default(), today: effects::today(100)? };
+    view.laws(&[row], &rules::Framed::new(), 100)
 }
