@@ -101,19 +101,13 @@ fn build_policy_from_rule(
     ))
 }
 fn base_rule(all_of: Vec<AccessCondition>) -> AccessRule {
-    let scope = AccessScope {
-        dimensions: vec![ScopeDimension::Org, ScopeDimension::Environment],
-    };
-    let (rule_id, actions, resource_type) = (
-        "r1".into(),
-        vec!["demo.item.upsert".into()],
-        ObjectTypeName("demo.Item".into()),
-    );
     AccessRule {
-        rule_id,
-        actions,
-        resource_type,
-        scope,
+        rule_id: "r1".into(),
+        actions: vec!["demo.item.upsert".into()],
+        resource_type: ObjectTypeName("demo.Item".into()),
+        scope: AccessScope {
+            dimensions: vec![ScopeDimension::Org, ScopeDimension::Environment],
+        },
         all_of,
     }
 }
@@ -269,20 +263,13 @@ fn inspect_documents(aggregate: bool) -> Result<Vec<serde_json::Value>, Box<dyn 
         ins["payload"]["slice"] = json!([{"name":"source","objectType":"demo.Item","key":{"property":{"from":"input","property":"source_id"}}}]);
         ins["payload"]["preconditions"] = json!(["slice.source.priority == 5"]);
     }
+    let priority = Some(("priority", AccessLiteral::Long(5)));
     let rules = vec![
-        read_rule(
-            "r1",
-            &["manager"],
-            Some(("priority", AccessLiteral::Long(5))),
-        ),
+        read_rule("r1", &["manager"], priority),
         read_rule("auditor.full", &["auditor"], None),
     ];
-    Ok(vec![
-        e,
-        seed,
-        ins,
-        policy_artifact_json(&AccessIr::with_rules("demo.item.access", rules))?,
-    ])
+    let policy = policy_artifact_json(&AccessIr::with_rules("demo.item.access", rules))?;
+    Ok(vec![e, seed, ins, policy])
 }
 #[test]
 fn action_slice_and_aggregate_reads_require_the_declared_read_grant() -> TestResult {
@@ -756,9 +743,7 @@ fn verify_restored_patch(cell: &LocalCell, dir: &std::path::Path, email: &str) -
     assert!(links.len() == 1 && links.first().is_some_and(|l| l.target == "person"));
     Ok(())
 }
-#[test]
-fn subtype_rows_obey_every_declared_read_policy_in_their_lineage() -> TestResult {
-    let (item, upsert) = flagged_item_documents()?;
+fn subtype(upsert: &serde_json::Value) -> (serde_json::Value, serde_json::Value) {
     let sp_pl = json!({"entityVersion":"2.0","objectType":{"name":"demo.SpecialItem","extends":"demo.Item","properties":[]}});
     let mut sp = demo_artifact("demo.SpecialItem.entity", "entity", "SpecialItem", &sp_pl);
     sp["dependencies"] = json!([{"artifactId":"demo.Item.entity","kind":"entity","version":"0.1.0","required":true}]);
@@ -768,6 +753,12 @@ fn subtype_rows_obey_every_declared_read_policy_in_their_lineage() -> TestResult
     sp_up["payload"]["effectProgram"]["objectKind"] = json!("demo.SpecialItem");
     sp_up["payload"]["effectProgram"]["entityArtifactId"] = json!("demo.SpecialItem.entity");
     sp_up["payload"]["writes"] = json!([{"change":"created","entityKind":"demo.SpecialItem"},{"change":"modified","entityKind":"demo.SpecialItem"}]);
+    (sp, sp_up)
+}
+#[test]
+fn subtype_rows_obey_every_declared_read_policy_in_their_lineage() -> TestResult {
+    let (item, upsert) = flagged_item_documents()?;
+    let (sp, sp_up) = subtype(&upsert);
     let base = read_rule(
         "visible",
         &["member"],
@@ -1707,39 +1698,48 @@ fn reference_eligibility_and_read_decisions() -> TestResult {
     struct Case {
         name: String,
         rules: Vec<AccessRule>,
+        target: Option<String>,
         eligible: bool,
         direct: [bool; 2],
         slice: [bool; 2],
     }
     let mut act = sample_action_json(None);
     act["payload"]["sliceReadPolicy"] = json!("explicit_grant");
-    let action = serde_json::from_value(act["payload"].clone())?;
+    let (mut child, sub) = subtype(&act);
+    child["payload"]["objectType"]["implements"] = json!(["demo.Tagged"]);
+    let pl = json!({"entityVersion":"2.0","interface":{"name":"demo.Tagged","properties":[{"id":"tier","type":{"kind":"text"}}]}});
+    let tag = demo_artifact("demo.Tagged.interface", "entity", "Tagged", &pl);
+    let action = |a: &serde_json::Value| serde_json::from_value(a["payload"].clone());
+    let actions = [action(&act)?, action(&sub)?];
     let who = actor("u1", &["member"]);
     let raw = include_str!("../../tests/fixtures/reference_reads.json");
     let cases: Vec<Case> = serde_json::from_str(raw)?;
-    assert_eq!(cases.len(), 8);
+    assert_eq!(cases.len(), 12);
     for case in cases {
         let name = case.name;
         let policy = policy_artifact_json(&AccessIr::with_rules("demo.item.access", case.rules))?;
-        let canon = json!([sample_entity_json(), act, policy]).to_string();
+        let canon = json!([sample_entity_json(), tag, child, act, sub, policy]).to_string();
         let snap = PolicySnapshot::from_canonical_set(&canon).map_err(rerr)?;
-        assert!(!snap.supports_reference_lineage(&action));
-        let snap = snap.for_revision((1, "installed".into()), Some(1));
-        assert_eq!(
-            snap.supports_reference_lineage(&action),
-            case.eligible,
-            "{name}"
-        );
-        for (i, tier) in ["gold", "silver"].into_iter().enumerate() {
+        let pinned = snap.for_revision((1, "installed".into()), Some(1));
+        for action in &actions {
+            assert!(!snap.supports_reference_lineage(action));
+            assert_eq!(
+                pinned.supports_reference_lineage(action),
+                case.eligible,
+                "{name}"
+            );
+        }
+        let target_type = case.target.as_deref().unwrap_or("demo.Item");
+        for (i, tier) in [(0, "gold"), (1, "silver")] {
             let values = RuntimeObject::from([("tier".into(), tier.into())]);
             let stage = super::access_eval::EvalStage::Read {
                 scope: &demo_scope(),
-                target_type: "demo.Item",
+                target_type,
                 target_values: Some(&values),
                 relations: None,
             };
-            let direct = snap.authorize_read(&who, "demo.Item", &stage).ok();
-            let slice = snap.authorize_slice_read(&who, "demo.Item", &stage).ok();
+            let direct = pinned.authorize_read(&who, target_type, &stage).ok();
+            let slice = pinned.authorize_slice_read(&who, target_type, &stage).ok();
             assert_eq!(direct, case.direct[i].then_some(true), "{name} {tier}");
             assert_eq!(slice, case.slice[i].then_some(true), "{name} {tier}");
         }

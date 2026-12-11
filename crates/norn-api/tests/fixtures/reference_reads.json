@@ -58,5 +58,38 @@
       {"ruleId": "read", "actions": ["norn.read"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}, {"context": {"name": "active", "op": "eq", "value": true}}]}
     ],
     "eligible": false, "direct": [false, false], "slice": [false, false]
+  },
+  {
+    "name": "child predicate survives parent grant", "target": "demo.SpecialItem",
+    "rules": [
+      {"ruleId": "parent", "actions": ["norn.read"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}]},
+      {"ruleId": "child", "actions": ["norn.read"], "resourceType": "demo.SpecialItem", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}, {"resource": {"name": "tier", "op": "eq", "value": "gold"}}]}
+    ],
+    "eligible": false, "direct": [true, false], "slice": [true, false]
+  },
+  {
+    "name": "parent predicate survives child grant", "target": "demo.SpecialItem",
+    "rules": [
+      {"ruleId": "parent", "actions": ["norn.read"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}, {"resource": {"name": "tier", "op": "eq", "value": "gold"}}]},
+      {"ruleId": "child", "actions": ["norn.read"], "resourceType": "demo.SpecialItem", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}]}
+    ],
+    "eligible": false, "direct": [true, false], "slice": [true, false]
+  },
+  {
+    "name": "independent governor predicates intersect", "target": "demo.SpecialItem",
+    "rules": [
+      {"ruleId": "parent", "actions": ["norn.read"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}, {"resource": {"name": "tier", "op": "eq", "value": "gold"}}]},
+      {"ruleId": "child", "actions": ["norn.read"], "resourceType": "demo.SpecialItem", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}, {"resource": {"name": "tier", "op": "eq", "value": "silver"}}]}
+    ],
+    "eligible": false, "direct": [false, false], "slice": [false, false]
+  },
+  {
+    "name": "interface predicate survives parent and child grants", "target": "demo.SpecialItem",
+    "rules": [
+      {"ruleId": "parent", "actions": ["norn.read"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}]},
+      {"ruleId": "child", "actions": ["norn.read"], "resourceType": "demo.SpecialItem", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}]},
+      {"ruleId": "tag", "actions": ["norn.read"], "resourceType": "demo.Tagged", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}, {"resource": {"name": "tier", "op": "eq", "value": "gold"}}]}
+    ],
+    "eligible": false, "direct": [true, false], "slice": [true, false]
   }
 ]
