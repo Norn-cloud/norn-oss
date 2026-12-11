@@ -736,9 +736,9 @@ fn classify_v2_action(
         {
             Some(fields)
         }
-        V2FieldPrecision::Closed(_)
-        | V2FieldPrecision::WholeObject
-        | V2FieldPrecision::Open => None,
+        V2FieldPrecision::Closed(_) | V2FieldPrecision::WholeObject | V2FieldPrecision::Open => {
+            None
+        }
     };
     WriterEffect::Closed {
         targets: scan.targets,

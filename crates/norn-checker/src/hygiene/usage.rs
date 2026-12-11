@@ -472,9 +472,8 @@ impl Uses {
                         .and_then(|fields| string(fields, field))
                         .unwrap_or(field);
                     let spec = input.and_then(|schema| get(schema, source));
-                    let literal = spec.and_then(|spec| {
-                        string(spec, "default").or_else(|| string(spec, "const"))
-                    });
+                    let literal = spec
+                        .and_then(|spec| string(spec, "default").or_else(|| string(spec, "const")));
                     types.write(self, object, field, literal);
                     if let Some(spec) = spec {
                         for value in items(spec, "enum").iter().filter_map(JsonValue::as_string) {

@@ -607,11 +607,11 @@ fn parent_object_type<'a>(
         .as_ref()
         .map(norn_ir::ObjectTypeName::as_str)
         .or_else(|| {
-        set.entity_v2_extensions
-            .get(def.name.as_str())
-            .and_then(|ext| v2_json_get(ext, "object"))
-            .and_then(|obj| v2_json_str(obj, "extends"))
-    })?;
+            set.entity_v2_extensions
+                .get(def.name.as_str())
+                .and_then(|ext| v2_json_get(ext, "object"))
+                .and_then(|obj| v2_json_str(obj, "extends"))
+        })?;
     set.object_types.get(parent_name)
 }
 
