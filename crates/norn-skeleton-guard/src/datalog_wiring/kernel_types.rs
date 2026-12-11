@@ -77,11 +77,11 @@ pub(super) fn collect_kernel_kind_impl(item: &syn::ItemImpl, refs: &mut BTreeSet
     let Type::Path(type_path) = item.self_ty.as_ref() else {
         return;
     };
-    if !type_path
+    if type_path
         .path
         .segments
         .last()
-        .is_some_and(|seg| name(&seg.ident) == "KernelRecordKind")
+        .is_none_or(|seg| name(&seg.ident) != "KernelRecordKind")
     {
         return;
     }
