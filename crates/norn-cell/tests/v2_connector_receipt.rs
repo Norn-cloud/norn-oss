@@ -122,7 +122,7 @@ fn handle_http(mut stream: TcpStream, state: &Arc<Mutex<ProviderState>>) -> std:
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 || line.trim().is_empty() { break; }
         if let Some((name, val)) = line.trim().split_once(':') {
-            if name.eq_ignore_ascii_case("idempotency-key") { idem_key = val.trim().to_owned(); }
+            if name.eq_ignore_ascii_case("idempotency-key") { val.trim().clone_into(&mut idem_key); }
             else if name.eq_ignore_ascii_case("content-length") { content_len = val.trim().parse().unwrap_or(0); }
         }
     }
@@ -290,11 +290,12 @@ fn connector_function_crash_recovery_dedup_and_single_use_commit() -> TestResult
     common::crash_image(&path, &after_commit);
     drop(after_rec);
 
-    let mut rec_before = open_cell(&before_commit, &pack.model, true)?;
-    assert_eq!(rec_before.load(&FactKey::new(ORDER, "ord-1"))?.values.ok_or("ord-1")?.get("status").and_then(RuntimeValue::as_str), Some("dispatched"));
-    assert!(matches!(invoke_v2(&mut rec_before, &pack, &pack.confirm, "order.confirm.action", "conf-1", conf_in.clone()), Ok(ActionOutcome::Committed { .. })));
-    let mut rec_after = open_cell(&after_commit, &pack.model, true)?;
-    assert_eq!(invoke_v2(&mut rec_after, &pack, &pack.confirm, "order.confirm.action", "conf-3", conf_in).err().as_deref(), Some("action.receipt_replayed"));
+    for (img, want_status, key, expect_ok) in [(&before_commit, "dispatched", "conf-1", true), (&after_commit, "confirmed", "conf-3", false)] {
+        let mut rec_img = open_cell(img, &pack.model, true)?;
+        assert_eq!(rec_img.load(&FactKey::new(ORDER, "ord-1"))?.values.ok_or("ord-1")?.get("status").and_then(RuntimeValue::as_str), Some(want_status));
+        let res = invoke_v2(&mut rec_img, &pack, &pack.confirm, "order.confirm.action", key, conf_in.clone());
+        if expect_ok { assert!(matches!(res, Ok(ActionOutcome::Committed { .. }))); } else { assert_eq!(res.err().as_deref(), Some("action.receipt_replayed")); }
+    }
     Ok(())
 }
 

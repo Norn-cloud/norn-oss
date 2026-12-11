@@ -254,6 +254,7 @@ impl Planned<'_> {
             }
             if let Some(spec) = &cmd.function_binding {
                 names.insert(spec.run_binding.as_str());
+                names.extend(spec.pin_bindings.iter().map(String::as_str));
             }
         }
         names
@@ -582,6 +583,7 @@ fn validate_function_spec<X>(spec: &ConnectorFunctionSpec) -> Result<(), Refused
         || spec.authority.id.trim().is_empty()
         || spec.run_binding.trim().is_empty()
         || spec.freshness == FreshnessMode::DestinationCas
+        || (spec.freshness == FreshnessMode::RelevantState && spec.pin_bindings.is_empty())
         || duration_millis(&spec.deadline_after).is_none_or(|millis| millis == 0)
         || spec.retry.max_attempts == 0
         || spec.retry.max_cost_units == 0

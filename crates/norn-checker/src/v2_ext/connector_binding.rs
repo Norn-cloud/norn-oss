@@ -165,13 +165,16 @@ fn check_spec_fields(
             "connector functionBinding authority.id must be non-blank".to_owned(),
         );
     }
-    if spec.freshness == FreshnessMode::DestinationCas {
+    if spec.freshness == FreshnessMode::DestinationCas
+        || (spec.freshness == FreshnessMode::RelevantState && spec.pin_bindings.is_empty())
+    {
         push(
             out,
             artifact_id,
             FRESHNESS_SHAPE,
             &format!("{pointer}/freshness"),
-            "connector functionBinding does not support destination_cas freshness".to_owned(),
+            "connector functionBinding freshness requires non-empty pinBindings for relevant_state and forbids destination_cas"
+                .to_owned(),
         );
     }
     if duration_millis(&spec.deadline_after).is_none_or(|millis| millis == 0) {
@@ -312,29 +315,30 @@ fn check_dedup_contract(
                 );
             }
         }
-    } else if spec.dedup_contract == ConnectorDedupContract::OperationKeyIdempotent
-        && let Some(connector) = connectors.get(connector_name)
-        && !connector.tool_effects.is_empty()
-        && !connector.has_command_idempotency
-        && !connector.tool_effects.values().any(|effect| {
-            matches!(
-                effect,
-                Effect::Command {
-                    provider_key: Some(_),
-                    ..
-                }
-            )
-        })
-    {
-        push(
-            out,
-            artifact_id,
-            tool_effect::EFFECT_NO_DEDUP_CONTRACT,
-            &format!("{pointer}/dedupContract"),
-            format!(
-                "connector {connector_name:?} declares no providerKey or idempotency profile to back operationKeyIdempotent"
-            ),
-        );
+    } else if spec.dedup_contract == ConnectorDedupContract::OperationKeyIdempotent {
+        let qualified = connectors.get(connector_name).is_some_and(|connector| {
+            connector.has_command_idempotency
+                || connector.tool_effects.values().any(|effect| {
+                    matches!(
+                        effect,
+                        Effect::Command {
+                            provider_key: Some(_),
+                            ..
+                        }
+                    )
+                })
+        });
+        if !qualified {
+            push(
+                out,
+                artifact_id,
+                tool_effect::EFFECT_NO_DEDUP_CONTRACT,
+                &format!("{pointer}/dedupContract"),
+                format!(
+                    "connector {connector_name:?} declares no providerKey or idempotency profile to back operationKeyIdempotent"
+                ),
+            );
+        }
     }
 }
 
@@ -428,12 +432,13 @@ fn primary_binding_type(action: &Value) -> Option<&str> {
     None
 }
 
-fn connector_has_idempotency(conn: &norn_ir::ConnectorRoot) -> bool {
+fn connector_has_idempotency(conn: &norn_ir::ConnectorPayload) -> bool {
     conn.commands
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .any(|cmd| cmd.idempotency.is_some())
+        .as_value()
+        .and_then(|value| {
+            serde_json::from_value::<Vec<norn_ir::ConnectorCommand>>(value.clone()).ok()
+        })
+        .is_some_and(|commands| commands.iter().any(|cmd| cmd.idempotency.is_some()))
 }
 
 fn index_connectors(pool: &[&ArtifactEnvelope]) -> BTreeMap<String, ConnectorInfo> {

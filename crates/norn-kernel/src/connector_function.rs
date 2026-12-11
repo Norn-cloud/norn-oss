@@ -84,8 +84,13 @@ fn validate_pinned_binding(
     if binding.run_id.trim().is_empty() {
         return Err("connector functionBinding runId must be non-blank".to_owned());
     }
-    if binding.freshness == FreshnessMode::DestinationCas {
-        return Err("connector functionBinding does not support destination_cas".to_owned());
+    if binding.freshness == FreshnessMode::DestinationCas
+        || (binding.freshness == FreshnessMode::RelevantState && binding.dependency.is_empty())
+    {
+        return Err(
+            "connector functionBinding freshness requires non-empty dependency for relevant_state and forbids destination_cas"
+                .to_owned(),
+        );
     }
     if binding.retry.max_attempts == 0 || binding.retry.max_cost_units == 0 {
         return Err("connector functionBinding retry ceilings must be positive".to_owned());
