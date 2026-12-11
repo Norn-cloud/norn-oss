@@ -80,7 +80,10 @@ impl Projection<'_> {
             }
         }
         let mut events = Vec::new();
-        for fact in &self.history {
+        for batch in self.history.chunk_by(|a, b| a.sequence == b.sequence) {
+            let [fact] = batch else {
+                return Err(invalid("action controls require single-object commits"));
+            };
             let kind = if let Some(target) = targets.get(&fact.action) {
                 compliance::EventKind::Approval {
                     approved_action: (*target).clone(),

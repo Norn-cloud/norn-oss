@@ -12,6 +12,7 @@ use compliance::Finding::{DeadlineBreach, SegregationOfDuties, UnapprovedAction}
 pub(super) fn check(domain: &Domain, report: &Receipt<Compilers>) -> Result<(), IntelligenceError> {
     let fail = |engine| mismatch(&domain.name, engine);
     let snapshot = &domain.snapshot;
+    check_reopen(domain)?;
     let e = &report.evidence;
     if [
         &report.snapshot,
@@ -189,6 +190,53 @@ fn check_compliance(domain: &Domain, audit: &compliance::Audit) -> Result<(), In
             }
         ]
     ) {
+        return Err(fail());
+    }
+    Ok(())
+}
+
+/// Reopening a terminal object must cite the later call even at a timestamp tie.
+fn check_reopen(domain: &Domain) -> Result<(), IntelligenceError> {
+    use crate::intelligence::ocel_trace as trace;
+    use std::collections::BTreeSet;
+    let fail = || mismatch(&domain.name, "terminal reopening");
+    let first = domain.transitions.first().ok_or_else(fail)?;
+    let lifecycle = norn_ir::RuntimeValue::from_json_text(r#"{"property":"status","initial":["new"],"terminal":["done"],
+        "transitions":[{"id":"start","from":["new"],"to":"active"},{"id":"finish","from":["active"],"to":"done"}]}"#)
+        .map_err(|e| mismatch(&domain.name, &e.to_string()))?;
+    let mut model = trace::ConformanceModel::default();
+    model.lifecycles.insert(
+        first.object.object_type.clone(),
+        norn_ir::runtime::decode(&lifecycle).map_err(super::invalid)?,
+    );
+    let calls = domain
+        .transitions
+        .iter()
+        .map(|t| trace::CellActionTrace {
+            action_id: t.activity.clone(),
+            call_id: t.event_id.clone(),
+            committed_at_ms: t.timestamp_ms,
+            actor_id: t.actor.clone(),
+            outcome: trace::TraceOutcome::Committed,
+            pinned_objects: t.linked_objects.clone(),
+            latency_us: 0,
+            consumed_objects: BTreeSet::new(),
+            produced_objects: BTreeSet::new(),
+            read_paths: BTreeSet::new(),
+            markings: BTreeSet::new(),
+            transitions: vec![trace::ObjectTransition {
+                object: t.object.clone(),
+                from_state: Some(t.from_state.clone()),
+                to_state: t.to_state.clone(),
+            }],
+        })
+        .collect::<Vec<_>>();
+    let report = trace::discover(&domain.snapshot, &calls, &model, &BTreeSet::new())?
+        .evidence
+        .conformance;
+    if report.checked_transitions != 3
+        || !matches!(report.violations.as_slice(), [v] if v.witness_call_ids == ["a-reopen"])
+    {
         return Err(fail());
     }
     Ok(())
