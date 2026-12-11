@@ -729,14 +729,10 @@ fn mcp_action_tools_refuse_malformed_or_conflicting_trace() {
     let name = melt_mcp_tool_name(&cell);
     let commits_before = cell.host.verified_head().unwrap().commits;
 
-    let conflict = mcp_rpc(
-        &cell,
-        OPERATOR,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "tools/call",
-            "params": {
+    for (id, params) in [
+        (
+            4,
+            json!({
                 "name": "norn_call_action",
                 "arguments": {
                     "action": "constitution.melt.convert",
@@ -747,40 +743,22 @@ fn mcp_action_tools_refuse_malformed_or_conflicting_trace() {
                     "norn/idempotencyKey": "k-mcp-trace-3",
                     "norn/trace": {"traceId": "trace-b"},
                 }
-            }
-        }),
-    );
-    assert_eq!(conflict["result"]["isError"], true, "{conflict}");
-    assert_eq!(cell.host.verified_head().unwrap().commits, commits_before);
-
-    let malformed = mcp_rpc(
-        &cell,
-        OPERATOR,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 5,
-            "method": "tools/call",
-            "params": {
+            }),
+        ),
+        (
+            5,
+            json!({
                 "name": name,
                 "arguments": {"id": "melt-mcp-4", "input_fine_g": "12", "output_fine_g": "10"},
                 "_meta": {
                     "norn/idempotencyKey": "k-mcp-trace-4",
                     "norn/trace": {"traceId": "t", "sessionDigest": "raw transcript"},
                 }
-            }
-        }),
-    );
-    assert_eq!(malformed["result"]["isError"], true, "{malformed}");
-    assert_eq!(cell.host.verified_head().unwrap().commits, commits_before);
-
-    let unexpected_key = mcp_rpc(
-        &cell,
-        OPERATOR,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 6,
-            "method": "tools/call",
-            "params": {
+            }),
+        ),
+        (
+            6,
+            json!({
                 "name": "norn_call_action",
                 "arguments": {
                     "action": "constitution.melt.convert",
@@ -790,14 +768,14 @@ fn mcp_action_tools_refuse_malformed_or_conflicting_trace() {
                 "_meta": {
                     "norn/idempotencyKey": "k-mcp-trace-5",
                 }
-            }
-        }),
-    );
-    assert_eq!(
-        unexpected_key["result"]["isError"], true,
-        "{unexpected_key}"
-    );
-    assert_eq!(cell.host.verified_head().unwrap().commits, commits_before);
+            }),
+        ),
+    ] {
+        let request = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params});
+        let refused = mcp_rpc(&cell, OPERATOR, &request);
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        assert_eq!(cell.host.verified_head().unwrap().commits, commits_before);
+    }
     let oversized = post(
         &cell,
         Some(OPERATOR),
