@@ -69,6 +69,7 @@ mod commit;
 mod commit_check;
 mod commit_order;
 mod commit_versions;
+pub mod connector_function;
 pub mod constitution;
 mod creator_stamp;
 mod decider;

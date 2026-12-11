@@ -512,7 +512,7 @@ where
             return Err(domain(&ext.refusals, code, &rule.id, subject, values));
         }
     }
-    let accepted = admitted_clauses.accept(&*host, input, &bound)?;
+    let accepted = admitted_clauses.accept(&*host, &call.action.action_id, input, &bound)?;
     let mut changed: BTreeMap<String, JsonObject> = BTreeMap::new();
     for (write, rule) in decl.writes.iter().zip(&writes) {
         let value = runtime(&view.evaluate(rule, inputs)?, &rule.output)?;
@@ -630,6 +630,7 @@ where
     admitted.drop_written_pin_fences(&written_keys);
     let (skipped_reads, series_conflict_keys, series_targets) =
         super::series::stage_v2_series_commit(allocations, &mut events, &mut fact_writes);
+    fact_writes.extend(staged.function_commands);
     fact_writes.push(FactWrite {
         key: record_key.clone(),
         expected: recorded.version,

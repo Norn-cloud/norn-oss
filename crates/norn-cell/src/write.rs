@@ -2317,12 +2317,9 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                             };
                             command.command_id == record.id
                                 && command.generation == state.generation.0
-                                && command
-                                    .command
-                                    .get("payload")
-                                    .and_then(|payload| payload.get("type"))
-                                    .and_then(Value::as_str)
-                                    == Some(crate::function_receipt::FUNCTION_PAYLOAD_TYPE)
+                                && crate::function_receipt::is_function_dispatch_command(
+                                    &command.command,
+                                )
                         })
                     });
                     if state.is_some()

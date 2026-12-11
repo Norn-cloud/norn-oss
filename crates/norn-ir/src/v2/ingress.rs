@@ -14,6 +14,24 @@ use crate::{ActionEffectProgram, JsonValue};
 /// The canonical versioned extension slot for v2 declarations.
 pub const V2_EXTENSION_SLOT: &str = "norn.v2/1.0.0";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReceiptRole {
+    None,
+    AcceptsOnly,
+    BindsOnly,
+    AcceptsAndBinds,
+}
+
+impl ReceiptRole {
+    const fn accepts_receipt(self) -> bool {
+        matches!(self, Self::AcceptsOnly | Self::AcceptsAndBinds)
+    }
+
+    const fn binds_connector_function(self) -> bool {
+        matches!(self, Self::BindsOnly | Self::AcceptsAndBinds)
+    }
+}
+
 /// Typed view of an action's `extensions["norn.v2/1.0.0"]` declaration.
 ///
 /// Decoded once by [`ActionRoot::decode_spec`] so callers do not re-parse
@@ -22,7 +40,7 @@ pub const V2_EXTENSION_SLOT: &str = "norn.v2/1.0.0";
 pub struct V2ActionEnvelope<'a> {
     extension: &'a JsonObject,
     action: &'a JsonObject,
-    accepts_receipt: bool,
+    receipt_role: ReceiptRole,
 }
 
 impl<'a> V2ActionEnvelope<'a> {
@@ -41,7 +59,13 @@ impl<'a> V2ActionEnvelope<'a> {
     /// Whether the v2 action declaration includes an `acceptReceipt` object.
     #[must_use]
     pub const fn accepts_receipt(&self) -> bool {
-        self.accepts_receipt
+        self.receipt_role.accepts_receipt()
+    }
+
+    /// Whether any outbound v2 connector command binds a Function receipt.
+    #[must_use]
+    pub const fn binds_connector_function(&self) -> bool {
+        self.receipt_role.binds_connector_function()
     }
 
     /// The `acceptReceipt` declaration object, if present.
@@ -74,6 +98,16 @@ impl ActionSpec<'_> {
     #[must_use]
     pub const fn is_v2(&self) -> bool {
         matches!(self, Self::V2(_))
+    }
+
+    /// Whether this action declares a v2 connector command bound to a Function
+    /// receipt (`commands[].functionBinding`).
+    #[must_use]
+    pub const fn binds_connector_function(&self) -> bool {
+        match self {
+            Self::V1Synchronous(_) | Self::V1Effect(_) | Self::Declarative => false,
+            Self::V2(envelope) => envelope.binds_connector_function(),
+        }
     }
 
     /// Whether this action accepts a host-authenticated Function receipt
@@ -200,10 +234,48 @@ fn decode_v2_envelope(
             }
         }
     }
+    let binds_connector_function = match action.get("commands") {
+        None | Some(JsonValue::Null) => false,
+        Some(JsonValue::Array(commands)) => {
+            let mut bound = false;
+            for entry in commands {
+                if let Some(obj) = entry.as_object() {
+                    match obj.get("functionBinding") {
+                        None | Some(JsonValue::Null) => {}
+                        Some(JsonValue::Object(_)) => bound = true,
+                        Some(
+                            JsonValue::Bool(_)
+                            | JsonValue::Number(_)
+                            | JsonValue::String(_)
+                            | JsonValue::Array(_),
+                        ) => {
+                            return Err(ActionSpecError::MalformedV2Slot {
+                                detail: "norn.v2/1.0.0.action.commands[].functionBinding must be an object",
+                            });
+                        }
+                    }
+                }
+            }
+            bound
+        }
+        Some(
+            JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) | JsonValue::Object(_),
+        ) => {
+            return Err(ActionSpecError::MalformedV2Slot {
+                detail: "norn.v2/1.0.0.action.commands must be an array",
+            });
+        }
+    };
+    let receipt_role = match (accepts_receipt, binds_connector_function) {
+        (false, false) => ReceiptRole::None,
+        (true, false) => ReceiptRole::AcceptsOnly,
+        (false, true) => ReceiptRole::BindsOnly,
+        (true, true) => ReceiptRole::AcceptsAndBinds,
+    };
     Ok(Some(V2ActionEnvelope {
         extension,
         action,
-        accepts_receipt,
+        receipt_role,
     }))
 }
 

@@ -22,6 +22,7 @@ pub(super) struct ReceiptEffect {
 /// the same commit as the transition.
 pub(super) fn resolve_receipt_effect<H: CellHost + ?Sized>(
     host: &H,
+    action_id: &str,
     effective_input: &JsonObject,
     declaration: &norn_ir::ReceiptAcceptance,
     target: &FactKey,
@@ -40,7 +41,7 @@ pub(super) fn resolve_receipt_effect<H: CellHost + ?Sized>(
         Err(error) => return Err(error.into_refusal().map_or_else(host_failure, refuse)),
     };
     binding
-        .check_commit(&declaration.manifest_digest, &target.key)
+        .check_commit_for_action(&declaration.manifest_digest, &target.key, action_id)
         .map_err(refuse)?;
     let (digest, result, acceptance) = binding.into_parts();
     if acceptance.requires_cell_lane || acceptance.destination.is_some() {

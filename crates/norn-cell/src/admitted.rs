@@ -101,10 +101,9 @@ impl AdmittedDefinitions {
         Model::apply_extensions(&mut types, extensions)?;
         types.extend(crate::kernel_record_types());
         let needs_function_receipts = actions.iter().any(|action| {
-            action
-                .root
-                .decode_spec()
-                .is_ok_and(|spec| spec.accepts_function_receipt())
+            action.root.decode_spec().is_ok_and(|spec| {
+                spec.accepts_function_receipt() || spec.binds_connector_function()
+            })
         });
         if needs_function_receipts {
             types.push(crate::function_command_record_type());

@@ -23,6 +23,7 @@
 
 pub mod claims;
 pub mod closure;
+pub mod connector_function;
 pub mod core;
 pub mod idx;
 pub mod ingress;

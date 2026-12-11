@@ -22,6 +22,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_core::{CoreEnv, Dec, Value};
+use norn_ir::function::{FactPin, Fencing, FreshnessMode, RelevantStateToken};
+use norn_ir::v2::connector_function::{
+    CONNECTOR_COMMAND_PAYLOAD_TYPE, ConnectorFunctionSpec, PinnedConnectorFunctionBinding,
+};
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{IfcSummary, LabelExpr, LabelSet, WriteSite};
@@ -31,12 +35,14 @@ use norn_ir::{
 };
 use serde::Deserialize;
 
-use crate::cell_host::{CellHost, FactKey, JsonObject};
+use crate::cell_host::{CellHost, FactKey, FactMutation, FactWrite, JsonObject};
+use crate::connector_function::derive_invocation;
 use crate::effect::{
     Command, CommandId, Effect, FreshnessPolicy, Generation, IdempotencyKey, Timer, TimerId,
 };
+use crate::observations::LogicalTime;
 use crate::refusal::RefusalCategory;
-use crate::result_reconciliation::Acceptance;
+use crate::result_reconciliation::{Acceptance, CommandState, DispatchedCommand};
 
 use super::super::super::receipt::resolve_receipt_effect;
 use super::super::super::v2_commit::V2Stop;
@@ -45,10 +51,8 @@ use super::super::rules::{Rule, Snapshot, View, admit, liveness_path};
 use super::super::{ActionCall, BindingMode, Bound, Refused, invalid, stopped, typed, unwired};
 use super::{SYSTEM_PREFIX, SystemDecl, binding};
 
-const COMMAND_TYPE: &str = "norn.connector.command/v1";
+const COMMAND_TYPE: &str = CONNECTOR_COMMAND_PAYLOAD_TYPE;
 const TIMER_TYPE: &str = "norn.action.timer/v1";
-const DATE_UNITS: [(char, u64); 2] = [('W', 604_800_000), ('D', 86_400_000)];
-const TIME_UNITS: [(char, u64); 3] = [('H', 3_600_000), ('M', 60_000), ('S', 1_000)];
 
 /// One conserved move of `amount` between two bindings of a ledger's type.
 #[derive(Debug, Deserialize)]
@@ -63,7 +67,7 @@ pub(super) struct Transfer {
 
 /// One outbound connector command.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ActionCommand {
     connector: String,
     operation: String,
@@ -72,6 +76,8 @@ pub(super) struct ActionCommand {
     name: Option<String>,
     #[serde(default)]
     fields: BTreeMap<String, String>,
+    #[serde(default)]
+    function_binding: Option<ConnectorFunctionSpec>,
 }
 
 /// One follow-up action scheduled `after` an ISO 8601 duration.
@@ -140,6 +146,9 @@ pub(super) fn plan<'c, X>(
                 "command {} {} needs a known operation and a name",
                 command.connector, command.doctype
             )));
+        }
+        if let Some(spec) = &command.function_binding {
+            validate_function_spec(spec)?;
         }
     }
     let mut timer_ids = BTreeSet::new();
@@ -242,6 +251,10 @@ impl Planned<'_> {
                 if let Some(("ids", name)) = reference.split_once('.') {
                     names.insert(name);
                 }
+            }
+            if let Some(spec) = &cmd.function_binding {
+                names.insert(spec.run_binding.as_str());
+                names.extend(spec.pin_bindings.iter().map(String::as_str));
             }
         }
         names
@@ -349,6 +362,7 @@ impl Planned<'_> {
     pub(super) fn accept<H: CellHost + ?Sized>(
         &self,
         host: &H,
+        action_id: &str,
         input: &JsonObject,
         bound: &[Bound],
     ) -> Result<Option<Accepted>, Refused<H::Error>> {
@@ -356,7 +370,7 @@ impl Planned<'_> {
             return Ok(None);
         };
         let row = binding(bound, &receipt.binding)?;
-        let effect = resolve_receipt_effect(host, input, acceptance, &row.key)?;
+        let effect = resolve_receipt_effect(host, action_id, input, acceptance, &row.key)?;
         let mut values = JsonObject::new();
         for change in effect.changes {
             let FactChange::Set {
@@ -389,6 +403,7 @@ impl Planned<'_> {
         (bound, pending): (&[Bound], &BTreeMap<FactKey, JsonObject>),
         inputs: &BTreeMap<String, Value>,
         effects: &mut Vec<Effect<JsonObject, JsonObject>>,
+        function_commands: &mut Vec<FactWrite>,
     ) -> Result<(), Refused<H::Error>> {
         for (transfer, rule) in &self.transfers {
             let amount = view.evaluate(rule, inputs)?;
@@ -397,14 +412,22 @@ impl Planned<'_> {
         let action_call = format!("{}/{}", call.action.action_id, call.idempotency_key);
         let (_, input) = super::super::split_input(call)?;
         for (index, command) in self.commands.iter().enumerate() {
-            let payload = command.payload(call, &action_call, (bound, &input), inputs)?;
+            let mut payload = command.payload(call, &action_call, (bound, &input), inputs)?;
             let id = format!("{action_call}/command/{index}");
+            let (freshness, deadline) = if let Some(spec) = &command.function_binding {
+                let (freshness, deadline, state_write) =
+                    bind_function(spec, call, &id, view, (bound, pending), &mut payload)?;
+                function_commands.push(state_write);
+                (freshness, Some(deadline))
+            } else {
+                (FreshnessPolicy::AppendOnly, None)
+            };
             effects.push(Effect::Perform(Command {
                 id: CommandId(id.clone()),
                 generation: Generation::default(),
                 idempotency_key: IdempotencyKey(id),
-                freshness: FreshnessPolicy::AppendOnly,
-                deadline: None,
+                freshness,
+                deadline,
                 payload,
             }));
         }
@@ -545,32 +568,145 @@ impl ActionTimer {
 /// `P[nW][nD][T[nH][nM][nS]]` in milliseconds; calendar years and months,
 /// fractions and an empty part are refused.
 pub(super) fn duration_millis(text: &str) -> Option<u64> {
-    let body = text.strip_prefix('P')?;
-    let (date, time) = body
-        .split_once('T')
-        .map_or((body, None), |(date, time)| (date, Some(time)));
-    let mut total: u64 = 0;
-    let mut any = false;
-    let parts = [
-        (date, DATE_UNITS.as_slice()),
-        (time.unwrap_or_default(), TIME_UNITS.as_slice()),
-    ];
-    for (part, units) in parts {
-        let mut allowed = units.iter();
-        let mut rest = part;
-        while !rest.is_empty() {
-            let end = rest.find(|ch: char| !ch.is_ascii_digit())?;
-            let (digits, tail) = rest.split_at(end);
-            let mut chars = tail.chars();
-            let unit = chars.next()?;
-            let (_, scale) = allowed.by_ref().find(|(name, _)| *name == unit)?;
-            let count: u64 = digits.parse().ok()?;
-            total = total.checked_add(count.checked_mul(*scale)?)?;
-            any = true;
-            rest = chars.as_str();
-        }
+    norn_ir::v2::connector_function::duration_millis(text)
+}
+
+fn validate_function_spec<X>(spec: &ConnectorFunctionSpec) -> Result<(), Refused<X>> {
+    let mut pins = BTreeSet::new();
+    let pins_unique = spec
+        .pin_bindings
+        .iter()
+        .all(|pin| pins.insert(pin.as_str()));
+    if !spec.manifest_digest.is_well_formed()
+        || !spec.execution_profile.is_well_formed()
+        || spec.receiving_action.trim().is_empty()
+        || spec.authority.id.trim().is_empty()
+        || spec.run_binding.trim().is_empty()
+        || spec.freshness == FreshnessMode::DestinationCas
+        || (spec.freshness == FreshnessMode::RelevantState && spec.pin_bindings.is_empty())
+        || duration_millis(&spec.deadline_after).is_none_or(|millis| millis == 0)
+        || spec.retry.max_attempts == 0
+        || spec.retry.max_cost_units == 0
+        || !pins_unique
+    {
+        return Err(unwired(
+            "connector functionBinding must pin valid manifest, executionProfile, authority, receiver, runBinding, deadline and freshness",
+        ));
     }
-    (any && time.is_none_or(|time| !time.is_empty())).then_some(total)
+    Ok(())
+}
+
+fn tenant_scope<X>(scope: &BTreeMap<String, String>) -> Result<String, Refused<X>> {
+    let escape = |part: &str| part.replace('%', "%25").replace('/', "%2F");
+    let org = scope
+        .get("orgId")
+        .map(String::as_str)
+        .filter(|value| !value.trim().is_empty());
+    let env = scope
+        .get("environmentId")
+        .map(String::as_str)
+        .filter(|value| !value.trim().is_empty());
+    match (org, env) {
+        (Some(org), Some(env)) => Ok(format!("{}/{}", escape(org), escape(env))),
+        (Some(_), None) | (None, Some(_) | None) => Err(unwired(
+            "connector functionBinding requires non-blank orgId and environmentId scope",
+        )),
+    }
+}
+
+fn bind_function<H: CellHost + ?Sized>(
+    spec: &ConnectorFunctionSpec,
+    call: &ActionCall<'_>,
+    id: &str,
+    view: &View<'_, H>,
+    (bound, pending): (&[Bound], &BTreeMap<FactKey, JsonObject>),
+    payload: &mut JsonObject,
+) -> Result<(FreshnessPolicy, LogicalTime, FactWrite), Refused<H::Error>> {
+    let tenant = tenant_scope(&call.scope)?;
+    let run_id = binding(bound, &spec.run_binding)?.key.key.clone();
+    let deadline_offset = duration_millis(&spec.deadline_after)
+        .filter(|millis| *millis > 0)
+        .ok_or_else(|| unwired("connector functionBinding deadlineAfter must be positive"))?;
+    let deadline_millis = call
+        .turn
+        .now
+        .as_millis()
+        .checked_add(deadline_offset)
+        .ok_or_else(|| invalid("deadlineAfter"))?;
+    let mut facts = Vec::with_capacity(spec.pin_bindings.len());
+    for name in &spec.pin_bindings {
+        let row = binding(bound, name)?;
+        let version = if pending.contains_key(&row.key) {
+            row.state
+                .version
+                .0
+                .checked_add(1)
+                .ok_or_else(|| unwired("pinned fact version overflow"))?
+        } else {
+            row.state.version.0
+        };
+        facts.push(FactPin {
+            object_type: row.key.object_type.0.clone(),
+            key: row.key.key.clone(),
+            version,
+        });
+    }
+    let pinned = PinnedConnectorFunctionBinding {
+        tenant,
+        world: crate::result_reconciliation::MAIN_WORLD.to_owned(),
+        authority: spec.authority.clone(),
+        receiving_action: spec.receiving_action.clone(),
+        run_id,
+        manifest: spec.manifest_digest.clone(),
+        execution_profile: spec.execution_profile.clone(),
+        dedup_contract: spec.dedup_contract,
+        tool_binding: spec.tool_binding.clone(),
+        dependency: RelevantStateToken {
+            facts,
+            predicates: Vec::new(),
+            collections: Vec::new(),
+        },
+        freshness: spec.freshness,
+        deadline_millis,
+        retry: spec.retry.clone(),
+        fencing: Fencing {
+            token: format!("connector/{id}"),
+            cancellation_generation: 0,
+        },
+    };
+    payload.insert(
+        "dedupContract".to_owned(),
+        RuntimeValue::String(spec.dedup_contract.as_str().to_owned()),
+    );
+    let encoded_binding = norn_ir::runtime::encode(&pinned)
+        .map_err(|error| unwired(&format!("connector functionBinding encode: {error}")))?;
+    payload.insert("functionBinding".to_owned(), encoded_binding);
+    let invocation = derive_invocation(id, 0, payload, &pinned).map_err(|error| unwired(&error))?;
+    let dispatched = DispatchedCommand::pin(invocation, pinned.execution_profile)
+        .map_err(|error| unwired(&format!("connector dispatch pin: {error}")))?;
+    let freshness = dispatched
+        .freshness()
+        .ok_or_else(|| unwired("connector functionBinding has no freshness policy"))?;
+    let state_key = FactKey::new(crate::FUNCTION_COMMAND_TYPE, id);
+    let expected = view
+        .host
+        .load(&state_key)
+        .map_err(super::super::super::host_failure)?
+        .version;
+    let encoded_state = norn_ir::runtime::encode(&CommandState::dispatched(&dispatched))
+        .map_err(|error| unwired(&format!("connector command state encode: {error}")))?;
+    let state_write = FactWrite {
+        key: state_key,
+        expected,
+        mutation: FactMutation::Put {
+            values: JsonObject::from([("state".to_owned(), encoded_state)]),
+        },
+    };
+    Ok((
+        freshness,
+        LogicalTime::from_millis(deadline_millis),
+        state_write,
+    ))
 }
 
 /// `value` as an exact mantissa and scale.

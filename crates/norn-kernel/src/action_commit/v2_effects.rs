@@ -52,7 +52,7 @@ use norn_ir::{
 use serde::Deserialize;
 
 use crate::cell_host::{
-    CellHost, FactExpectation, FactKey, JsonObject, LinkKey, LinkMutation, LinkWrite,
+    CellHost, FactExpectation, FactKey, FactWrite, JsonObject, LinkKey, LinkMutation, LinkWrite,
 };
 use crate::effect::{
     Command, CommandId, Effect, FreshnessPolicy, Generation, IdempotencyKey, Timer, TimerId,
@@ -237,6 +237,7 @@ pub(super) struct Staged {
     pub(super) links: Vec<LinkWrite>,
     pub(super) quantity: Option<(QuantityRequest, String)>,
     pub(super) effects: Vec<Effect<JsonObject, JsonObject>>,
+    pub(super) function_commands: Vec<FactWrite>,
     /// Link targets the commit reads but does not write, fenced at the
     /// version their authorization and existence were decided on.
     pub(super) reads: Vec<FactExpectation>,
@@ -446,10 +447,11 @@ impl Admitted<'_> {
     pub(super) fn accept<H: CellHost + ?Sized>(
         &self,
         host: &H,
+        action_id: &str,
         input: &JsonObject,
         bound: &[Bound],
     ) -> Result<Option<clauses::Accepted>, Refused<H::Error>> {
-        self.effects.accept(host, input, bound)
+        self.effects.accept(host, action_id, input, bound)
     }
 
     /// Register receipt-written properties so law framing never skips them.
@@ -700,8 +702,14 @@ impl Admitted<'_> {
                 payload: body,
             }));
         }
-        self.effects
-            .stage(call, view, (bound, pending), inputs, &mut staged.effects)?;
+        self.effects.stage(
+            call,
+            view,
+            (bound, pending),
+            inputs,
+            &mut staged.effects,
+            &mut staged.function_commands,
+        )?;
         Ok(staged)
     }
 }
