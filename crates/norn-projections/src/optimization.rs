@@ -28,7 +28,7 @@ mod bridge;
 pub mod cvar;
 /// Asymmetric decision economics (Bayes `p*`, Newsvendor `q*`, safety floors).
 pub mod economics;
-mod json;
+pub(crate) mod json;
 mod microlp_backend;
 /// Governed canonical optimization execution receipts.
 pub mod receipt;
