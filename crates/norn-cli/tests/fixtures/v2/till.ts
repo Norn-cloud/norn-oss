@@ -22,7 +22,7 @@ export const Order = Norn.object(till, {
     confirmed: T.bool(),
     receipt_digest: T.text({ maxBytes: 128 }),
   },
-  lifecycle: { states: ["open", "settled", "archived"], initial: "open" },
+  lifecycle: { states: ["open", "settled", "confirmed"], initial: "open" },
 })
 
 export const cash = Norn.ledger(till, { id: "cash", on: Wallet, quantity: "balance", unit: "minor_unit" })
@@ -54,7 +54,7 @@ export const confirm = Norn.action(till, {
     digestProperty: "receipt_digest",
   },
   commands: [{ connector: "erp", operation: "create", doctype: "Payment", fields: { order: "ids.order" } }],
-  decide: (_ctx) => ({ refuse: [], write: { order: { confirmed: true } } }),
+  decide: (_ctx) => ({ refuse: [], write: { order: { confirmed: true, status: "confirmed" } } }),
 })
 
 export const desk = Norn.access(till, { id: "desk", roles: ["clerk"] })

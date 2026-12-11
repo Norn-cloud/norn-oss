@@ -612,7 +612,7 @@ fn lineage_documents(case: &str, explicit: bool) -> Result<Vec<serde_json::Value
         ("link", "create_only", "created"),
         ("patch", "update_only", "modified"),
     ] {
-        let mut action = sample_action_json(None);
+        let mut action = sample_action_json(Some("demo.item.access.policy"));
         action["artifactId"] = json!(format!("demo.{name}.action"));
         let payload = &mut action["payload"];
         payload["actionId"] = json!(format!("demo.{name}"));
@@ -654,7 +654,12 @@ fn lineage_documents(case: &str, explicit: bool) -> Result<Vec<serde_json::Value
         docs.push(action);
     }
     let filter = (case == "row-policy").then_some(("active", AccessLiteral::Bool(true)));
-    let mut rules = vec![read_rule("visible", &["member"], filter)];
+    let mut rules = vec![
+        read_rule("visible", &["member"], filter),
+        serde_json::from_value(
+            json!({"ruleId":"write_item","actions":["demo.seed","demo.link","demo.patch"],"resourceType":"demo.Item","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}}]}),
+        )?,
+    ];
     if matches!(case, "guard" | "whole") {
         rules.push(serde_json::from_value(json!({"ruleId":"reveal_contact","actions":["norn.reveal"],"resourceType":"norn.Marking","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}},{"marking":{"anyOf":["pii.contact"]}}]}))?);
     }
@@ -1490,7 +1495,7 @@ fn wave2_hub_ifc_precondition_clearance_and_action_governed_slices() -> TestResu
 const REVEAL_LINK_EXTRA: &str = r#"[
 {"irVersion":"0.1","artifactId":"norn.SourceEvidence.interface","kind":"entity","namespace":"norn","name":"Evidence","version":"0.1.0","lifecycle":"active","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","interface":{"name":"norn.SourceEvidence","properties":[{"id":"item_id","type":{"kind":"text"}}]}}},
 {"irVersion":"0.1","artifactId":"demo.attach_cleared.action","kind":"action","namespace":"demo","name":"Attach","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"demo.Item.entity","version":"0.1.0","kind":"entity","required":true},{"artifactId":"demo.item.access.policy","version":"0.1.0","kind":"policy","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"actionId":"demo.attach_cleared","scopeRequired":["orgId","environmentId"],"access":{"artifactId":"demo.item.access.policy","version":"0.1.0"},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"item_id":{"type":"string"},"parent_id":{"type":"string"}},"required":["item_id","parent_id"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"item_id":{"type":"string"}},"required":["item_id"]},"writes":[{"entityKind":"demo.Item","change":"modified"}],"slice":[{"name":"parent","objectType":"demo.Item","key":{"property":{"from":"input","property":"parent_id"}}}],"preconditions":["slice.parent.email != null"],"createLinks":[{"link":"parent","targetType":"demo.Item","targetIdField":"parent_id"}],"effectProgram":{"kind":"fire_transition","lifecycle":"status","transition":"attach","objectIdField":"item_id","objectKind":"demo.Item","entityArtifactId":"demo.Item.entity","entityArtifactVersion":"0.1.0","setFields":{"parent_id":"parent_id"}},"idempotent":true,"ledgered":true}},
-{"irVersion":"0.1","artifactId":"demo.item.access.policy","kind":"policy","namespace":"demo","name":"Access","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"demo.item.access","rules":[{"ruleId":"read_all","actions":["norn.read"],"resourceType":"demo.Item","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared","member"]}}]},{"ruleId":"call_attach","actions":["demo.attach_cleared"],"resourceType":"demo.Item","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared"]}}]},{"ruleId":"reveal_contact","actions":["norn.reveal"],"resourceType":"norn.Marking","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared"]}},{"marking":{"anyOf":["pii.contact"]}}]}]}},
+{"irVersion":"0.1","artifactId":"demo.item.access.policy","kind":"policy","namespace":"demo","name":"Access","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"demo.item.access","rules":[{"ruleId":"read_all","actions":["norn.read"],"resourceType":"demo.Item","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared","member"]}}]},{"ruleId":"call_attach","actions":["demo.attach_cleared","demo.seed","demo.link","demo.patch"],"resourceType":"demo.Item","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared"]}}]},{"ruleId":"reveal_contact","actions":["norn.reveal"],"resourceType":"norn.Marking","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared"]}},{"marking":{"anyOf":["pii.contact"]}}]}]}},
 {"irVersion":"0.1","artifactId":"demo.int.policy","kind":"policy","namespace":"demo","name":"IntPolicy","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"demo.int.policy","rules":[{"ruleId":"score_gate","actions":["demo.seed"],"resourceType":"demo.Item","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}},{"resource":{"name":"score","op":"ge","value":0}}]}]}}
 ]"#;
 #[test]

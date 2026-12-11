@@ -205,10 +205,10 @@ fn narrowed(
         let Some((_, access)) = policies.get(policy_id) else {
             continue;
         };
-        let unknown_ext = access
-            .extensions
-            .as_ref()
-            .is_some_and(|e| e.keys().any(|k| k != V2_EXTENSION));
+        let unknown_ext = access.extensions.as_ref().is_some_and(|e| {
+            e.keys()
+                .any(|k| k != V2_EXTENSION && k != "norn.red_team/1")
+        });
         if !access.generic_rules.is_empty() || unknown_ext {
             return Err(SeedError(format!(
                 "{policy_id}: generic rules and extensions are not served on this host"

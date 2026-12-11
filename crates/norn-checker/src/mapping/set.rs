@@ -819,6 +819,8 @@ fn generated_action_base(view: &ScopedView<'_>) -> Vec<ArtifactEnvelope> {
         .collect()
 }
 
+/// Outer artifact-set admission runs `RED-TEAM-1` over the complete entity+policy+action pool;
+/// synthetic mapping-generated observe actions carry no user HTTP access policy of their own.
 fn generated_action_findings(
     compiled: &CompiledMapping,
     entities: &[ArtifactEnvelope],
@@ -832,7 +834,9 @@ fn generated_action_findings(
         },
     )
     .into_iter()
-    .filter(Diagnostic::is_error)
+    .filter(|finding| {
+        finding.is_error() && !finding.code.as_str().starts_with("red_team.admission.")
+    })
     .map(|finding| {
         error(
             codes::UNENCODABLE_MEMBER,
