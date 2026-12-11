@@ -112,62 +112,20 @@ fn function_admission_admits_all_three_profiles() {
 
 /// Every file under `fixtures/function/invalid` is refused with exactly the
 /// expected code at the expected pointer, and every file is listed here.
+#[rustfmt::skip]
 #[test]
 fn function_admission_refuses_every_negative_fixture() {
     let expected: [(&str, &str, &[&str]); 10] = [
-        (
-            "manifest.credential-locator.json",
-            codes::EMBEDDED_SECRET,
-            &["/implementation/locator"],
-        ),
-        (
-            "invocation.bearer-authorization.json",
-            codes::SECRET_INPUT,
-            &["/inputs/authorization"],
-        ),
-        (
-            "manifest.mutable-image-tag.json",
-            codes::MUTABLE_IDENTITY,
-            &["/implementation/locator"],
-        ),
-        (
-            "manifest.bare-uri-code.json",
-            codes::MUTABLE_IDENTITY,
-            &["/implementation/digest"],
-        ),
-        (
-            "manifest.missing-dependency-closure.json",
-            codes::MISSING_DEPENDENCY_CLOSURE,
-            &["/dependencyClosure"],
-        ),
-        (
-            "manifest.determinism-without-evidence.json",
-            codes::MISSING_DETERMINISM_EVIDENCE,
-            &[
-                "/determinism/qualified_wasm/importClosure",
-                "/determinism/qualified_wasm/fuel",
-            ],
-        ),
-        (
-            "manifest.unbounded-output.json",
-            codes::UNBOUNDED_RESOURCE,
-            &["/bounds/maxOutputBytes"],
-        ),
-        (
-            "invocation.secret-input.json",
-            codes::SECRET_INPUT,
-            &["/inputs/apiKey"],
-        ),
-        (
-            "invocation.mutable-url-input.json",
-            codes::MUTABLE_INPUT,
-            &["/inputs/attachment"],
-        ),
-        (
-            "invocation.object-key-blob.json",
-            codes::MUTABLE_INPUT,
-            &["/blobs/image/digest"],
-        ),
+        ("manifest.credential-locator.json", codes::EMBEDDED_SECRET, &["/implementation/locator"]),
+        ("invocation.bearer-authorization.json", codes::SECRET_INPUT, &["/inputs/authorization"]),
+        ("manifest.mutable-image-tag.json", codes::MUTABLE_IDENTITY, &["/implementation/locator"]),
+        ("manifest.bare-uri-code.json", codes::MUTABLE_IDENTITY, &["/implementation/digest"]),
+        ("manifest.missing-dependency-closure.json", codes::MISSING_DEPENDENCY_CLOSURE, &["/dependencyClosure"]),
+        ("manifest.determinism-without-evidence.json", codes::MISSING_DETERMINISM_EVIDENCE, &["/determinism/qualified_wasm/importClosure", "/determinism/qualified_wasm/fuel"]),
+        ("manifest.unbounded-output.json", codes::UNBOUNDED_RESOURCE, &["/bounds/maxOutputBytes"]),
+        ("invocation.secret-input.json", codes::SECRET_INPUT, &["/inputs/apiKey"]),
+        ("invocation.mutable-url-input.json", codes::MUTABLE_INPUT, &["/inputs/attachment"]),
+        ("invocation.object-key-blob.json", codes::MUTABLE_INPUT, &["/blobs/image/digest"]),
     ];
     let listed: BTreeSet<String> = expected
         .iter()
