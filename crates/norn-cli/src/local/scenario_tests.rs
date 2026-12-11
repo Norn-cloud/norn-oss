@@ -72,9 +72,9 @@ fn scenario_upload_ingests_verified_csv_through_admitted_mapping() -> TestResult
 
 #[test]
 #[rustfmt::skip]
-fn projection_and_v2_action_scenarios_run_live_through_the_cell() {
+fn fixture_scenarios_run_live_through_the_cell() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    for scenario in ["projection/stock", "v2/stock", "v2/treasury", "v2/vault", "v2/sealed", "v2/till", "v2/rows"] {
+    for scenario in ["projection/stock", "v2/stock", "v2/treasury", "v2/vault", "v2/sealed", "v2/till", "v2/rows", "explore/chaos"] {
         let output = execute_test(&args_for(vec![dir.join(format!("{scenario}.scenario.json"))]));
         assert_eq!(output.exit_code, 0, "{scenario}: {output:?}");
     }
@@ -243,49 +243,30 @@ fn exploration_stdio_branches_and_exports_a_replayable_counterexample() -> TestR
         assert_eq!(response(i)?.pointer(ptr), Some(&expected), "reply {i}: {ptr}");
     }
     assert!(response(7)?.pointer("/witnesses/0/worldId").is_some());
-    let repro_path = scratch.write("repro.json", &response(8)?.get("scenario").ok_or("missing repro")?.to_string())?;
-    assert_eq!(execute_test(&args_for(vec![repro_path])).exit_code, 0);
-    let reg_path = scratch.write("regression.json", &response(9)?.get("scenario").ok_or("missing reg")?.to_string())?;
-    assert_eq!(execute_test(&args_for(vec![reg_path])).exit_code, 1);
+    for (i, name, exit_code) in [(8, "repro.json", 0), (9, "regression.json", 1)] {
+        let path = scratch.write(name, &response(i)?.get("scenario").ok_or("missing exported scenario")?.to_string())?;
+        assert_eq!(execute_test(&args_for(vec![path])).exit_code, exit_code, "{name}");
+    }
     Ok(())
 }
 
-const ADVERSARIAL_EXPLORE_PACK: &str = concat!(
-    r#"[{"irVersion":"0.1","artifactId":"adv.Order.entity","kind":"entity","namespace":"adv","name":"Order","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"adv.Order","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"status","type":{"kind":"enum","values":[{"value":"pending"},{"value":"approved"},{"value":"a"},{"value":"b"},{"value":"closed"}]},"default":"pending"}],"lifecycles":[{"property":"status","initial":["pending"],"terminal":["closed"],"transitions":[{"id":"approve","from":["pending"],"to":"approved"},{"id":"mark_a","from":["pending","approved","b"],"to":"a"},{"id":"mark_b","from":["pending","approved","a"],"to":"b"},{"id":"close","from":["approved","a","b"],"to":"closed"}]}]}}},"#,
-    r#"{"irVersion":"0.1","artifactId":"adv.access.policy","kind":"policy","namespace":"adv","name":"Access","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"adv.access","rules":[{"ruleId":"allow_all","actions":["norn.read","adv.create","adv.approve","adv.mark_a","adv.mark_b"],"resourceType":"adv.Order","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member","owner"]}}]}]}},"#,
-    r#"{"irVersion":"0.1","artifactId":"adv.create.action","kind":"action","namespace":"adv","name":"Create","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"adv.Order.entity","version":"1.0.0","kind":"entity","required":true},{"artifactId":"adv.access.policy","version":"1.0.0","kind":"policy","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"actionId":"adv.create","scopeRequired":["orgId","environmentId"],"access":{"artifactId":"adv.access.policy","version":"1.0.0"},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]},"writes":[{"entityKind":"adv.Order","change":"created"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"id","objectKind":"adv.Order","entityArtifactId":"adv.Order.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}},"idempotent":true,"ledgered":true}},"#,
-    r#"{"irVersion":"0.1","artifactId":"adv.approve.action","kind":"action","namespace":"adv","name":"Approve","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"adv.Order.entity","version":"1.0.0","kind":"entity","required":true},{"artifactId":"adv.access.policy","version":"1.0.0","kind":"policy","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"actionId":"adv.approve","scopeRequired":["orgId","environmentId"],"access":{"artifactId":"adv.access.policy","version":"1.0.0"},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]},"writes":[{"entityKind":"adv.Order","change":"modified"}],"effectProgram":{"kind":"fire_transition","objectIdField":"id","objectKind":"adv.Order","entityArtifactId":"adv.Order.entity","entityArtifactVersion":"1.0.0","lifecycle":"status","transition":"approve"},"idempotent":true,"ledgered":true}},"#,
-    r#"{"irVersion":"0.1","artifactId":"adv.mark_a.action","kind":"action","namespace":"adv","name":"MarkA","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"adv.Order.entity","version":"1.0.0","kind":"entity","required":true},{"artifactId":"adv.access.policy","version":"1.0.0","kind":"policy","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"actionId":"adv.mark_a","scopeRequired":["orgId","environmentId"],"access":{"artifactId":"adv.access.policy","version":"1.0.0"},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]},"writes":[{"entityKind":"adv.Order","change":"modified"}],"effectProgram":{"kind":"fire_transition","objectIdField":"id","objectKind":"adv.Order","entityArtifactId":"adv.Order.entity","entityArtifactVersion":"1.0.0","lifecycle":"status","transition":"mark_a"},"idempotent":true,"ledgered":true}},"#,
-    r#"{"irVersion":"0.1","artifactId":"adv.mark_b.action","kind":"action","namespace":"adv","name":"MarkB","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"adv.Order.entity","version":"1.0.0","kind":"entity","required":true},{"artifactId":"adv.access.policy","version":"1.0.0","kind":"policy","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"actionId":"adv.mark_b","scopeRequired":["orgId","environmentId"],"access":{"artifactId":"adv.access.policy","version":"1.0.0"},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]},"writes":[{"entityKind":"adv.Order","change":"modified"}],"effectProgram":{"kind":"fire_transition","objectIdField":"id","objectKind":"adv.Order","entityArtifactId":"adv.Order.entity","entityArtifactVersion":"1.0.0","lifecycle":"status","transition":"mark_b"},"idempotent":true,"ledgered":true}}]"#,
-);
-
 #[rustfmt::skip]
 #[test]
-fn explore_cli_adversarial_generators_and_connector_chaos_step() -> TestResult {
+fn explore_cli_adversarial_generators_export_replayable_scenarios() -> TestResult {
     use super::explore::{ExploreArgs, ExploreExportMode as Mode};
-    let scratch = TempWorkspace::new("explore-404")?;
-    let pack = scratch.write("adv.json", ADVERSARIAL_EXPLORE_PACK)?;
-    let steps: Vec<Value> = ["commitThenTimeout", "duplicateDelivery", "reorder", "staleGenerationAck"].iter().enumerate().map(|(i, f)| json!({"op":"connector_fault","commandId":format!("c-{i}"),"fault":f,"expect":{"ok":true,"remoteEffects":1,"localSettlements":1}})).collect();
-    let chaos_path = scratch.write("chaos.json", &json!({"name":"connector-chaos","org":"org_demo","env":"dev","pack":{"artifacts":"adv.json"},"steps":steps}).to_string())?;
-    let chaos_out = execute_test(&args_for(vec![chaos_path]));
-    assert_eq!(chaos_out.exit_code, 0, "chaos: {chaos_out:?}");
+    let (scratch, pack) = (TempWorkspace::new("explore-404")?, Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/explore/adversarial.pack.json"));
     for (target, mode, export_name, ptr) in [
         ("sod:adv.create:adv.approve", Mode::Regression, Some("sod-reg.json"), None),
         ("race:adv.mark_a:adv.mark_b:adv.Order", Mode::Repro, None, Some("/search/witnesses/0/evidence/diverged")),
         ("sla:adv.Order:1000", Mode::Regression, Some("sla-reg.json"), None),
     ] {
-        let export = export_name.map(|name| scratch.path().join(name));
         let mut args = args_for(Vec::new());
         (args.pack.artifacts, args.scope.org, args.scope.env) = (Some(pack.clone()), Some("org_demo".into()), Some("dev".into()));
-        args.explore = ExploreArgs { explore: Some(target.into()), mode, seed: 3, max_steps: 48, export: export.clone() };
+        args.explore = ExploreArgs { explore: Some(target.into()), mode, seed: 3, max_steps: 48, export: export_name.map(|name| scratch.path().join(name)) };
         let out = execute_test(&args);
         assert_eq!(out.exit_code, 1, "{target}: {out:?}");
-        if let Some(p) = ptr {
-            assert_eq!(serde_json::from_str::<Value>(&out.stdout)?.pointer(p), Some(&json!(true)));
-        }
-        if let Some(path) = export {
-            assert_eq!(execute_test(&args_for(vec![path])).exit_code, 1, "exported {target}");
-        }
+        if let Some(p) = ptr { assert_eq!(serde_json::from_str::<Value>(&out.stdout)?.pointer(p), Some(&json!(true)), "{target}"); }
+        if let Some(path) = args.explore.export { assert_eq!(execute_test(&args_for(vec![path])).exit_code, 1, "exported {target}"); }
     }
     Ok(())
 }

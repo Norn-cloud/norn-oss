@@ -1,0 +1,491 @@
+[
+  {
+    "irVersion": "0.1",
+    "artifactId": "adv.Order.entity",
+    "kind": "entity",
+    "namespace": "adv",
+    "name": "Order",
+    "version": "1.0.0",
+    "lifecycle": "draft",
+    "scope": {
+      "orgId": "org_demo",
+      "environmentId": "dev"
+    },
+    "dependencies": [],
+    "provenance": {
+      "source": "authoring_sdk"
+    },
+    "payload": {
+      "entityVersion": "2.0",
+      "objectType": {
+        "name": "adv.Order",
+        "identity": [
+          {
+            "name": "primary",
+            "properties": [
+              "id"
+            ]
+          }
+        ],
+        "properties": [
+          {
+            "id": "id",
+            "type": {
+              "kind": "text"
+            }
+          },
+          {
+            "id": "status",
+            "type": {
+              "kind": "enum",
+              "values": [
+                {
+                  "value": "pending"
+                },
+                {
+                  "value": "approved"
+                },
+                {
+                  "value": "a"
+                },
+                {
+                  "value": "b"
+                },
+                {
+                  "value": "closed"
+                }
+              ]
+            },
+            "default": "pending"
+          }
+        ],
+        "lifecycles": [
+          {
+            "property": "status",
+            "initial": [
+              "pending"
+            ],
+            "terminal": [
+              "closed"
+            ],
+            "transitions": [
+              {
+                "id": "approve",
+                "from": [
+                  "pending"
+                ],
+                "to": "approved"
+              },
+              {
+                "id": "mark_a",
+                "from": [
+                  "pending",
+                  "approved",
+                  "b"
+                ],
+                "to": "a"
+              },
+              {
+                "id": "mark_b",
+                "from": [
+                  "pending",
+                  "approved",
+                  "a"
+                ],
+                "to": "b"
+              },
+              {
+                "id": "close",
+                "from": [
+                  "approved",
+                  "a",
+                  "b"
+                ],
+                "to": "closed"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "irVersion": "0.1",
+    "artifactId": "adv.access.policy",
+    "kind": "policy",
+    "namespace": "adv",
+    "name": "Access",
+    "version": "1.0.0",
+    "lifecycle": "draft",
+    "scope": {
+      "orgId": "org_demo",
+      "environmentId": "dev"
+    },
+    "dependencies": [],
+    "provenance": {
+      "source": "authoring_sdk"
+    },
+    "payload": {
+      "accessVersion": "0.1",
+      "policyId": "adv.access",
+      "rules": [
+        {
+          "ruleId": "allow_all",
+          "actions": [
+            "norn.read",
+            "adv.create",
+            "adv.approve",
+            "adv.mark_a",
+            "adv.mark_b"
+          ],
+          "resourceType": "adv.Order",
+          "scope": {
+            "dimensions": [
+              "org",
+              "environment"
+            ]
+          },
+          "allOf": [
+            {
+              "role": {
+                "anyOf": [
+                  "member",
+                  "owner"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "irVersion": "0.1",
+    "artifactId": "adv.create.action",
+    "kind": "action",
+    "namespace": "adv",
+    "name": "Create",
+    "version": "1.0.0",
+    "lifecycle": "draft",
+    "scope": {
+      "orgId": "org_demo",
+      "environmentId": "dev"
+    },
+    "dependencies": [
+      {
+        "artifactId": "adv.Order.entity",
+        "version": "1.0.0",
+        "kind": "entity",
+        "required": true
+      },
+      {
+        "artifactId": "adv.access.policy",
+        "version": "1.0.0",
+        "kind": "policy",
+        "required": true
+      }
+    ],
+    "provenance": {
+      "source": "authoring_sdk"
+    },
+    "payload": {
+      "actionId": "adv.create",
+      "scopeRequired": [
+        "orgId",
+        "environmentId"
+      ],
+      "access": {
+        "artifactId": "adv.access.policy",
+        "version": "1.0.0"
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "writes": [
+        {
+          "entityKind": "adv.Order",
+          "change": "created"
+        }
+      ],
+      "effectProgram": {
+        "kind": "upsert_input_object",
+        "objectIdField": "id",
+        "objectKind": "adv.Order",
+        "entityArtifactId": "adv.Order.entity",
+        "entityArtifactVersion": "1.0.0",
+        "writeMode": {
+          "kind": "create_only"
+        }
+      },
+      "idempotent": true,
+      "ledgered": true
+    }
+  },
+  {
+    "irVersion": "0.1",
+    "artifactId": "adv.approve.action",
+    "kind": "action",
+    "namespace": "adv",
+    "name": "Approve",
+    "version": "1.0.0",
+    "lifecycle": "draft",
+    "scope": {
+      "orgId": "org_demo",
+      "environmentId": "dev"
+    },
+    "dependencies": [
+      {
+        "artifactId": "adv.Order.entity",
+        "version": "1.0.0",
+        "kind": "entity",
+        "required": true
+      },
+      {
+        "artifactId": "adv.access.policy",
+        "version": "1.0.0",
+        "kind": "policy",
+        "required": true
+      }
+    ],
+    "provenance": {
+      "source": "authoring_sdk"
+    },
+    "payload": {
+      "actionId": "adv.approve",
+      "scopeRequired": [
+        "orgId",
+        "environmentId"
+      ],
+      "access": {
+        "artifactId": "adv.access.policy",
+        "version": "1.0.0"
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "writes": [
+        {
+          "entityKind": "adv.Order",
+          "change": "modified"
+        }
+      ],
+      "effectProgram": {
+        "kind": "fire_transition",
+        "objectIdField": "id",
+        "objectKind": "adv.Order",
+        "entityArtifactId": "adv.Order.entity",
+        "entityArtifactVersion": "1.0.0",
+        "lifecycle": "status",
+        "transition": "approve"
+      },
+      "idempotent": true,
+      "ledgered": true
+    }
+  },
+  {
+    "irVersion": "0.1",
+    "artifactId": "adv.mark_a.action",
+    "kind": "action",
+    "namespace": "adv",
+    "name": "MarkA",
+    "version": "1.0.0",
+    "lifecycle": "draft",
+    "scope": {
+      "orgId": "org_demo",
+      "environmentId": "dev"
+    },
+    "dependencies": [
+      {
+        "artifactId": "adv.Order.entity",
+        "version": "1.0.0",
+        "kind": "entity",
+        "required": true
+      },
+      {
+        "artifactId": "adv.access.policy",
+        "version": "1.0.0",
+        "kind": "policy",
+        "required": true
+      }
+    ],
+    "provenance": {
+      "source": "authoring_sdk"
+    },
+    "payload": {
+      "actionId": "adv.mark_a",
+      "scopeRequired": [
+        "orgId",
+        "environmentId"
+      ],
+      "access": {
+        "artifactId": "adv.access.policy",
+        "version": "1.0.0"
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "writes": [
+        {
+          "entityKind": "adv.Order",
+          "change": "modified"
+        }
+      ],
+      "effectProgram": {
+        "kind": "fire_transition",
+        "objectIdField": "id",
+        "objectKind": "adv.Order",
+        "entityArtifactId": "adv.Order.entity",
+        "entityArtifactVersion": "1.0.0",
+        "lifecycle": "status",
+        "transition": "mark_a"
+      },
+      "idempotent": true,
+      "ledgered": true
+    }
+  },
+  {
+    "irVersion": "0.1",
+    "artifactId": "adv.mark_b.action",
+    "kind": "action",
+    "namespace": "adv",
+    "name": "MarkB",
+    "version": "1.0.0",
+    "lifecycle": "draft",
+    "scope": {
+      "orgId": "org_demo",
+      "environmentId": "dev"
+    },
+    "dependencies": [
+      {
+        "artifactId": "adv.Order.entity",
+        "version": "1.0.0",
+        "kind": "entity",
+        "required": true
+      },
+      {
+        "artifactId": "adv.access.policy",
+        "version": "1.0.0",
+        "kind": "policy",
+        "required": true
+      }
+    ],
+    "provenance": {
+      "source": "authoring_sdk"
+    },
+    "payload": {
+      "actionId": "adv.mark_b",
+      "scopeRequired": [
+        "orgId",
+        "environmentId"
+      ],
+      "access": {
+        "artifactId": "adv.access.policy",
+        "version": "1.0.0"
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "writes": [
+        {
+          "entityKind": "adv.Order",
+          "change": "modified"
+        }
+      ],
+      "effectProgram": {
+        "kind": "fire_transition",
+        "objectIdField": "id",
+        "objectKind": "adv.Order",
+        "entityArtifactId": "adv.Order.entity",
+        "entityArtifactVersion": "1.0.0",
+        "lifecycle": "status",
+        "transition": "mark_b"
+      },
+      "idempotent": true,
+      "ledgered": true
+    }
+  }
+]
