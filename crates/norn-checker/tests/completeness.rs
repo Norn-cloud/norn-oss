@@ -16,17 +16,22 @@ fn commerce() -> Probe {
 fn assert_case(p: &Probe, id: &str, trigger: u8, v: Verdict) -> Finding {
     let key = (trigger != 0).then(|| format!("instance-{trigger}"));
     let r = compare(p).expect("comparison");
-    let mut cases=r.findings.into_iter().filter(|f| f.analysis!=Analysis::CapabilityGap);
+    let mut cases=r.findings.into_iter();
     let f=cases.find(|f| f.assertion_id==id && f.trigger_ref==key).expect("case");
     assert_eq!(f.verdict, v, "{f:?}");
     f
 }
 
-#[allow(clippy::expect_used,reason="fixed batch")]
+#[allow(clippy::expect_used, reason = "fixed batch")]
 fn covered() -> Probe {
     let mut p = commerce();
-    let sources=p.assertions.iter().flat_map(|a| a.sources.clone()).collect();
-    p.evidence.first_mut().expect("batch").window=Some(Window{first_commit:1,through_commit:10,gap_free:true,sources});
+    let sources=p.assertions.iter().flat_map(|a|&a.sources).cloned().collect();
+    p.evidence.first_mut().expect("batch").window = Some(Window {
+        first_commit: 1,
+        through_commit: 10,
+        gap_free: true,
+        sources,
+    });
     p
 }
 
@@ -40,8 +45,8 @@ fn generated_contract_and_permutation() -> Result<(), Box<dyn std::error::Error>
         ("report", report_schema(), serde_json::to_value(&r)?),
     ] {
         let file = format!("../../fixtures/completeness/{name}.schema.json");
-        let golden=std::fs::read_to_string(file)?;
-        assert_eq!(serde_json::to_string_pretty(&schema)?,golden.trim_end());
+        let golden = std::fs::read_to_string(file)?;
+        assert_eq!(serde_json::to_string_pretty(&schema)?, golden.trim_end());
         assert!(jsonschema::validator_for(schema.as_value())?.is_valid(&value));
     }
     let report = include_str!("../../../fixtures/completeness/commerce.report.json");
@@ -52,7 +57,7 @@ fn generated_contract_and_permutation() -> Result<(), Box<dyn std::error::Error>
     p.evidence.extend(p.evidence.clone());
     assert_eq!(compare(&p)?, r);
 
-    let pins=serde_json::to_value(commerce().pins)?;
+    let pins = serde_json::to_value(p.pins)?;
     for key in pins.as_object().ok_or("pins")?.keys() {
         let mut p = covered();
         let effect = p.evidence[0].observations.remove(1);
@@ -69,7 +74,7 @@ fn generated_contract_and_permutation() -> Result<(), Box<dyn std::error::Error>
 fn causal_keys_and_original_commits() {
     for k in ["order", "line", "quantity", "unit"] {
         let mut p = commerce();
-        let effect=&mut p.evidence[0].observations[1];
+        let effect = &mut p.evidence[0].observations[1];
         effect.keys.insert(k.into(), "other".into());
         assert_case(&p, "reserve", 1, Counterexample);
         p.evidence[0].observations[1].trigger_ref = None;
@@ -94,20 +99,16 @@ fn compensation_and_coverage() {
     let mut p = commerce();
     let mut release = p.evidence[0].observations.remove(3);
     assert_case(&p, "release", 3, MissingEvidence);
-    for (first_commit, through_commit, gap_free, all, v) in [
-        (1, 9, true, true, MissingEvidence),
-        (2, 10, true, true, MissingEvidence),
-        (1, 10, false, true, MissingEvidence),
-        (1, 10, true, false, MissingEvidence),
-        (1, 10, true, true, ProvenAbsence),
+    for (first,through,gap_free,all,v) in [
+        (1,9,true,true,MissingEvidence),(2,10,true,true,MissingEvidence),
+        (1,10,false,true,MissingEvidence),(1,10,true,false,MissingEvidence),
+        (1,10,true,true,ProvenAbsence),
     ] {
-        let sources=all.then(||p.assertions[1].sources.clone()).unwrap_or_default();
-        p.evidence[0].window = Some(Window {
-            first_commit,
-            through_commit,
-            gap_free,
-            sources,
-        });
+        let w=p.evidence[0].window.insert(covered().evidence[0].window.take().expect("window"));
+        w.first_commit=first;
+        w.through_commit=through;
+        w.gap_free=gap_free;
+        if !all {w.sources.clear();}
         assert_case(&p, "release", 3, v);
     }
     p.evidence[0].observations[2].action = "cancel-draft".into();
@@ -153,7 +154,7 @@ fn only_closed_transitions_support_a_model_gap() {
             b.opaque_edges.insert("opaque".into());
         }
         let r = compare(&p).expect("report");
-        let model=r.findings.iter().find(|f|f.trigger_ref.is_none() && f.assertion_id=="reserve");
+        let model=r.findings.iter().find(|f|f.analysis==Analysis::CapabilityGap);
         assert_eq!(model.map(|f| f.verdict), gap.then_some(ProvenAbsence));
         assert_case(&p, "reserve", 1, MissingEvidence);
     }
@@ -174,10 +175,10 @@ fn exact_cardinality_requires_coverage() {
             ("measure", 7, 8),
         ] {
             let f = assert_case(&p, id, t, v);
-            let refs=f.evidence.into_iter().map(|c|c.reference).collect::<std::collections::BTreeSet<_>>();
+            let cited=|key:&str| f.evidence.iter().any(|c|c.reference==key);
             assert_eq!(f.reason, why);
-            assert!(refs.contains(&format!("commit-{e}")));
-            assert_eq!(refs.contains(&p.pins.window_ref), v == Satisfied);
+            assert!(cited(&format!("commit-{e}")));
+            assert_eq!(cited(&p.pins.window_ref), v == Satisfied);
         }
     }
     let mut p = covered();
