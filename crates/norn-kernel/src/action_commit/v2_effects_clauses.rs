@@ -608,7 +608,7 @@ fn tenant_scope<X>(scope: &BTreeMap<String, String>) -> Result<String, Refused<X
         .filter(|value| !value.trim().is_empty());
     match (org, env) {
         (Some(org), Some(env)) => Ok(format!("{}/{}", escape(org), escape(env))),
-        (Some(_), None) | (None, Some(_)) | (None, None) => Err(unwired(
+        (Some(_), None) | (None, Some(_) | None) => Err(unwired(
             "connector functionBinding requires non-blank orgId and environmentId scope",
         )),
     }

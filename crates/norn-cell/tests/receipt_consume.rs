@@ -725,7 +725,7 @@ fn only_a_bare_refusal_skips_the_embedded_acceptance_authority_check() {
     let mut f = Fixture::new("delivered");
     let digest = f.retain();
     let (_, _, acceptance) = f.cell.resolve_accepted_receipt(&reference(&digest), &manifest()).unwrap().unwrap().into_parts();
-    let (cell, base) = (&mut f.cell, count(&f.cell));
+    let (base, cell) = (count(&f.cell), &mut f.cell);
     cell.set_result_authorizer(Some(Box::new(Contract(false))));
     let writes = vec![put(RUN, "run-1", 1, json!({"run_id":"run-1","status":"awaiting_perform_confirm","outcome":"delivered"}))];
     for writes in [writes, Vec::new()] {
