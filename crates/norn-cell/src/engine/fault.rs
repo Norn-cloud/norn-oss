@@ -19,6 +19,25 @@ pub enum EngineFaultKind {
     /// `DoStorageEmulator` given the switch) fires it, through
     /// [`FaultSwitch::take_commit_fault`].
     Commit,
+    /// Caps the underlying SQLite engine via `PRAGMA max_page_count = <max_pages>`
+    /// (supporting both WAL and rollback journal modes) so writes requiring a
+    /// new page fail with SQLite's own `SQLITE_FULL` error and roll back
+    /// cleanly; the prior `max_page_count` is restored once the transaction
+    /// ends.
+    DiskFull {
+        /// Page ceiling passed to `PRAGMA max_page_count` (clamped to `>= 1`).
+        max_pages: u32,
+    },
+}
+
+const DEFAULT_MAX_PAGE_COUNT: i64 = 1_073_741_823;
+
+fn is_disk_full_error(error: &CellError) -> bool {
+    matches!(error, CellError::Sqlite(_) | CellError::Engine(_))
+        && error
+            .to_string()
+            .to_ascii_lowercase()
+            .contains("database or disk is full")
 }
 
 /// One scheduled fault: SQL statement `at_statement` (counting from 0) of
@@ -104,6 +123,7 @@ pub struct FaultEngine<S> {
     inner: S,
     switch: FaultSwitch,
     crashed: std::cell::Cell<bool>,
+    saved_max_pages: std::cell::Cell<Option<i64>>,
 }
 
 impl<S: SqlEngine> FaultEngine<S> {
@@ -114,6 +134,7 @@ impl<S: SqlEngine> FaultEngine<S> {
             inner,
             switch,
             crashed: std::cell::Cell::new(false),
+            saved_max_pages: std::cell::Cell::new(None),
         }
     }
 
@@ -128,7 +149,53 @@ impl<S: SqlEngine> FaultEngine<S> {
             EngineFaultKind::Crash => "injected fault: host crashed".to_owned(),
             EngineFaultKind::Io => "injected fault: disk I/O error".to_owned(),
             EngineFaultKind::Commit => "injected fault: COMMIT failed".to_owned(),
+            EngineFaultKind::DiskFull { max_pages } => {
+                format!("injected fault: disk full (max_page_count={max_pages})")
+            }
         })
+    }
+
+    fn apply_disk_full(&self, max_pages: u32) -> Result<(), CellError> {
+        if self.saved_max_pages.get().is_some() {
+            return Ok(());
+        }
+        let previous = self
+            .inner
+            .query("PRAGMA max_page_count", &[])?
+            .into_iter()
+            .next()
+            .and_then(|row| row.into_iter().next())
+            .and_then(|value| match value {
+                SqlValue::Integer(pages) if pages > 0 => Some(pages),
+                SqlValue::Null
+                | SqlValue::Integer(_)
+                | SqlValue::Real(_)
+                | SqlValue::Text(_)
+                | SqlValue::Blob(_) => None,
+            })
+            .unwrap_or(DEFAULT_MAX_PAGE_COUNT);
+        let capped = max_pages.max(1);
+        let sql = format!("PRAGMA max_page_count = {capped}");
+        let _applied = self.inner.query(&sql, &[])?;
+        self.saved_max_pages.set(Some(previous));
+        Ok(())
+    }
+
+    fn restore_disk_full(&self) {
+        if let Some(previous) = self.saved_max_pages.take() {
+            let sql = format!("PRAGMA max_page_count = {previous}");
+            let _restored = self.inner.query(&sql, &[]);
+        }
+    }
+
+    fn observe_disk_full<T>(&self, result: Result<T, CellError>) -> Result<T, CellError> {
+        if let Err(ref error) = result
+            && self.saved_max_pages.get().is_some()
+            && is_disk_full_error(error)
+        {
+            self.switch.0.fired.set(true);
+        }
+        result
     }
 
     fn fire(&self, kind: EngineFaultKind) -> CellError {
@@ -154,15 +221,29 @@ impl<S: SqlEngine> FaultEngine<S> {
         let Some(fault) = state.armed.get() else {
             return Ok(());
         };
+        if self.saved_max_pages.get().is_some() && state.fired.get() {
+            return Err(Self::error(fault.kind));
+        }
         if !state.targeting.get() || state.fired.get() || fault.kind == EngineFaultKind::Commit {
             return Ok(());
         }
         let index = state.statements.get();
         state.statements.set(index.saturating_add(1));
-        if index == fault.at_statement {
-            return Err(self.fire(fault.kind));
+        match fault.kind {
+            EngineFaultKind::DiskFull { max_pages } => {
+                if index == fault.at_statement {
+                    self.apply_disk_full(max_pages)?;
+                }
+                Ok(())
+            }
+            EngineFaultKind::Crash | EngineFaultKind::Io => {
+                if index == fault.at_statement {
+                    return Err(self.fire(fault.kind));
+                }
+                Ok(())
+            }
+            EngineFaultKind::Commit => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -184,17 +265,17 @@ impl<S: SqlEngine> SqlEngine for FaultEngine<S> {
 
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         self.statement()?;
-        self.inner.execute(sql, params)
+        self.observe_disk_full(self.inner.execute(sql, params))
     }
 
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         self.statement()?;
-        self.inner.query(sql, params)
+        self.observe_disk_full(self.inner.query(sql, params))
     }
 
     fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
         self.statement()?;
-        self.inner.execute_batch(sql)
+        self.observe_disk_full(self.inner.execute_batch(sql))
     }
 
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
@@ -202,6 +283,12 @@ impl<S: SqlEngine> SqlEngine for FaultEngine<S> {
         impl Drop for Targeting<'_> {
             fn drop(&mut self) {
                 self.0.set(false);
+            }
+        }
+        struct DiskFullGuard<'a, S: SqlEngine>(&'a FaultEngine<S>);
+        impl<S: SqlEngine> Drop for DiskFullGuard<'_, S> {
+            fn drop(&mut self) {
+                self.0.restore_disk_full();
             }
         }
         self.live()?;
@@ -217,12 +304,33 @@ impl<S: SqlEngine> SqlEngine for FaultEngine<S> {
         state.statements.set(0);
         state.targeting.set(true);
         let targeting = Targeting(&state.targeting);
+        let disk_full_guard = DiskFullGuard(self);
+        if let EngineFaultKind::DiskFull { max_pages } = fault.kind
+            && fault.at_statement == 0
+        {
+            self.apply_disk_full(max_pages)?;
+        }
+        let mut body_ok = false;
         let result = self.inner.transaction(|| match f() {
             Err(error) => Err(error),
             Ok(_) if state.fired.get() => Err(Self::error(fault.kind).into()),
-            Ok(value) if fault.kind == EngineFaultKind::Commit => Ok(value),
-            Ok(_) => Err(self.fire(fault.kind).into()),
+            Ok(value) => match fault.kind {
+                EngineFaultKind::Commit => Ok(value),
+                EngineFaultKind::DiskFull { max_pages } => {
+                    if self.saved_max_pages.get().is_none() {
+                        self.apply_disk_full(max_pages)?;
+                    }
+                    body_ok = true;
+                    Ok(value)
+                }
+                EngineFaultKind::Crash | EngineFaultKind::Io => Err(self.fire(fault.kind).into()),
+            },
         });
+        if body_ok && result.is_err() && self.saved_max_pages.get().is_some() && !state.fired.get()
+        {
+            state.fired.set(true);
+        }
+        drop(disk_full_guard);
         drop(targeting);
         result
     }

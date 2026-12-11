@@ -981,6 +981,7 @@ impl SqlEngine for NativeEngine {
                 guard.committed = true;
                 Ok(value)
             }
+            Err(error) if self.conn.is_autocommit() => Err(error),
             Err(error) => {
                 tx.rollback().map_err(CellError::from)?;
                 Err(error)

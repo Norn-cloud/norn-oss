@@ -29,8 +29,6 @@ mod analytics_backend;
 mod asof_reader;
 #[path = "cell_host.rs"]
 mod cell_host;
-#[path = "cell_host_dst.rs"]
-mod cell_host_dst;
 #[cfg(feature = "native")]
 #[path = "concurrency_exhaustive.rs"]
 mod concurrency_exhaustive;
@@ -125,6 +123,9 @@ mod v2_blind_cashier;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "v2_install_laws.rs"]
 mod v2_install_laws;
+#[cfg(feature = "native")]
+#[path = "vopr/mod.rs"]
+mod vopr;
 #[cfg(feature = "native")]
 #[path = "vortex_iceberg.rs"]
 mod vortex_iceberg;

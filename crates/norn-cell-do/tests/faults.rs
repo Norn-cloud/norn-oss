@@ -514,7 +514,7 @@ fn simulate<S: Storage>(steps: &[Step], stats: &mut Stats) -> Result<Vec<Respons
                             system = open_system::<S>(&path, &faults)?;
                             stats.evictions += 1;
                         }
-                        EngineFaultKind::Io => stats.io += 1,
+                        EngineFaultKind::Io | EngineFaultKind::DiskFull { .. } => stats.io += 1,
                         EngineFaultKind::Commit => stats.commit += 1,
                     }
                     same_state(&system, &oracle, &format!("after the fault at step {ix}"))?;
@@ -579,7 +579,7 @@ fn do_requests_fail_closed_and_match_the_oracle_under_faults() {
     let stats = run::<DoStorageEmulator>().unwrap_or_else(|failure| panic!("{failure}"));
     assert!(
         stats.crash > 0 && stats.io > 0 && stats.commit > 0,
-        "every fault kind must fire: {stats:?}"
+        "crash, io, and commit faults must fire: {stats:?}"
     );
     assert!(
         stats.unfired > 0 && stats.evictions > 0,

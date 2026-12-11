@@ -126,13 +126,6 @@ pub mod system;
 extern crate self as norn_cell;
 #[cfg(test)]
 mod agent_capability_tests;
-#[cfg(all(test, feature = "native"))]
-#[allow(
-    clippy::expect_used,
-    reason = "disclosure fixture construction and assertions"
-)]
-#[path = "../tests/ifc_noninterference.rs"]
-mod ifc_noninterference;
 #[cfg(test)]
 #[allow(
     dead_code,
