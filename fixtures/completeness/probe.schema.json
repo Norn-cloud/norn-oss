@@ -235,6 +235,30 @@
         "at_least_one"
       ]
     },
+    "Coverage": {
+      "type": "object",
+      "properties": {
+        "assertionId": {
+          "type": "string"
+        },
+        "causalLinksComplete": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/Kind"
+        },
+        "requirementId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "requirementId",
+        "assertionId",
+        "kind",
+        "causalLinksComplete"
+      ]
+    },
     "Grade": {
       "type": "string",
       "enum": [
@@ -378,6 +402,12 @@
     "Window": {
       "type": "object",
       "properties": {
+        "coverage": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Coverage"
+          }
+        },
         "firstCommit": {
           "type": "integer",
           "format": "uint64",
@@ -401,6 +431,7 @@
       },
       "additionalProperties": false,
       "required": [
+        "coverage",
         "firstCommit",
         "throughCommit",
         "sources",
