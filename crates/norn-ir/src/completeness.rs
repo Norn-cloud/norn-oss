@@ -269,7 +269,7 @@ pub struct Report {
     pub run_ref: String,
     pub window_ref: String,
     pub origin: Origin,
-    pub applicable_assertions: usize,
+    pub applicable_assertions: u64,
     pub findings: Vec<Finding>,
 }
 

@@ -38,6 +38,7 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
     }
     let assertions = reviewed(probe)?;
     let events = observations(probe)?;
+    let windows: Vec<_> = probe.evidence.iter().filter(|batch|batch.pins==*p && batch.window.as_ref().is_some_and(|w|w.gap_free && w.first_commit<=probe.first_commit)).collect();
     let mut findings = Vec::new();
     let applicable_assertions = assertions
         .values()
@@ -65,14 +66,8 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
                 Reason::UnsupportedTransition,
             ));
         }
-        let complete = probe.evidence.iter().any(|batch| {
-            batch.pins == *p
-                && batch.window.as_ref().is_some_and(|w| {
-                    w.gap_free
-                        && w.first_commit <= probe.first_commit
-                        && w.through_commit >= a.deadline_commit
-                        && w.sources.is_superset(&a.sources)
-                })
+        let complete = windows.iter().copied().any(|batch| {
+            batch.window.as_ref().is_some_and(|w| w.through_commit >= a.deadline_commit && w.sources.is_superset(&a.sources))
         });
         let mut triggered = false;
         for t in events.values().copied().filter(|e| {
@@ -107,7 +102,7 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
         run_ref: p.run_ref.clone(),
         window_ref: p.window_ref.clone(),
         origin: p.origin,
-        applicable_assertions,
+        applicable_assertions: u64::try_from(applicable_assertions).map_err(|_| "assertion count overflow")?,
         findings,
     })
 }
@@ -175,11 +170,8 @@ fn observations(probe: &Probe) -> Result<BTreeMap<&String, &Observation>, &'stat
 fn baseline(a: &Assertion, b: Option<&Binding>) -> Finding {
     let ids = b.map_or_else(BTreeSet::new, |b| b.implementation_ids.clone());
     let mut missing = b.map_or_else(BTreeSet::new, |b| b.missing_bindings.clone());
-    for (role, action) in [("trigger", &a.trigger), ("effect", &a.effect)] {
-        if !ids.contains(action) {
-            missing.insert(role.to_owned());
-        }
-    }
+    if !ids.contains(&a.trigger) { missing.insert("trigger".to_owned()); }
+    if !ids.contains(&a.effect) { missing.insert("effect".to_owned()); }
     let status = if ids.is_empty() {
         BindingStatus::Unresolved
     } else if missing.is_empty() {
@@ -295,7 +287,7 @@ fn evaluate<'a>(
             continue;
         }
         record(&mut f, p, e);
-        if a.keys.iter().any(|k| t.keys.get(k) != e.keys.get(k)) {
+        if !a.keys.iter().all(|k| t.keys.get(k) == e.keys.get(k)) {
             return result(f, Verdict::Counterexample, Reason::KeyMismatch);
         }
         if outstanding {
