@@ -451,32 +451,16 @@ impl World {
                 schema: &schema,
             };
             let report = facts.summarize(&self.catalog, &flows);
-            if let Some(out) = sites.as_deref_mut()
-                && !report.summary.endorse.is_empty()
-            {
-                let mut operands = BTreeMap::new();
-                law_flow::each_let(core, &mut |binding| {
-                    if let Op::Endorse { value, .. } = &binding.op {
-                        operands.insert(binding.id, *value);
-                    }
-                });
-                let admitted = std::sync::Arc::new(core.clone());
-                for endorsement in report.summary.endorse {
-                    if let Some(&operand) = operands.get(&endorsement.at) {
-                        out.push(ActionEndorsement {
-                            artifact_id: site.artifact.to_owned(),
-                            action_id: action_id.to_owned(),
-                            policy_id: access.unwrap_or_default().to_owned(),
-                            pointer: program.pointer.clone(),
-                            rule_id: rule.rule_id.clone(),
-                            sink: (object_type.clone(), property.clone()),
-                            aliases: aliases.clone(),
-                            program: std::sync::Arc::clone(&admitted),
-                            operand,
-                            site: endorsement,
-                        });
-                    }
-                }
+            if let Some(out) = sites.as_deref_mut() {
+                endorsements::record(
+                    out,
+                    (site.artifact, action_id, access.unwrap_or_default()),
+                    (&program.pointer, &rule.rule_id),
+                    (&object_type, &property),
+                    &aliases,
+                    core,
+                    report.summary.endorse,
+                );
             }
             if !self.public(&report.summary.commit_pc, &schema) {
                 untrusted_decider |= self.untrusted(&report.summary.commit_pc, &schema);

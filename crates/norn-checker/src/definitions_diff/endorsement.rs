@@ -17,7 +17,7 @@ use norn_ir::v2::label::grants_endorse;
 /// Each `(policy, "role:action:marking")` grant that authorizes an endorse,
 /// or the policy that does not decode.
 fn grants(artifacts: &[ArtifactEnvelope]) -> Result<BTreeSet<(String, String)>, String> {
-    let rules = extract_marking_rules(artifacts).map_err(|(policy, _)| policy.to_owned())?;
+    let permissions = extract_marking_rules(artifacts).map_err(|(policy, _)| policy.to_owned())?;
     let mut out = BTreeSet::new();
     let identities: BTreeMap<_, _> = artifacts
         .iter()
@@ -31,7 +31,7 @@ fn grants(artifacts: &[ArtifactEnvelope]) -> Result<BTreeSet<(String, String)>, 
             ))
         })
         .collect();
-    for (policy, rule) in rules {
+    for (policy, rule) in permissions {
         let identity = identities.get(policy).ok_or_else(|| policy.to_owned())?;
         let action = rule.actions.first().map_or("", String::as_str);
         let (mut roles, mut markings) = (Vec::new(), Vec::new());
