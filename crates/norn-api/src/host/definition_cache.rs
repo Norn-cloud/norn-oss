@@ -37,7 +37,7 @@ pub(super) struct CachedViews {
 const MAX_CACHED_VIEW_RESULTS: usize = 32;
 const MAX_CACHED_VIEW_ROWS: usize = 256;
 
-pub(crate) type ViewResultRows = Arc<Vec<serde_json::Map<String, serde_json::Value>>>;
+pub(crate) type ViewResultRows = Arc<[serde_json::Map<String, serde_json::Value>]>;
 
 #[derive(Default)]
 pub(super) struct CachedViewResults {
@@ -249,18 +249,18 @@ impl<E: SqlEngine> DevHost<E> {
     /// Poisoned synchronization, invalid JSON, or a store failure.
     pub(crate) fn view_index(&self) -> Result<Option<Arc<crate::view_routes::ViewIndex>>, Refusal> {
         let _epoch = self.definition_read()?;
-        self.view_index_under_epoch()
+        Ok(self.view_index_under_epoch()?.map(|(_, index)| index))
     }
 
-    /// Cached `Norn.view` index when the caller already holds a definition
-    /// read epoch, keyed by active definitions identity and foreign-write
-    /// revision.
+    /// Cached `Norn.view` index and observed foreign-write revision when the
+    /// caller already holds a definition read epoch, keyed by active
+    /// definitions identity and foreign-write revision.
     ///
     /// # Errors
     /// Poisoned synchronization, invalid JSON, or a store failure.
     pub(crate) fn view_index_under_epoch(
         &self,
-    ) -> Result<Option<Arc<crate::view_routes::ViewIndex>>, Refusal> {
+    ) -> Result<Option<(Option<u64>, Arc<crate::view_routes::ViewIndex>)>, Refusal> {
         let cell = self.cell()?;
         let reader = cell.store().read();
         let foreign = reader
@@ -280,7 +280,7 @@ impl<E: SqlEngine> DevHost<E> {
             && cached.receipt == identity.1
             && cached.foreign == foreign
         {
-            return Ok(Some(Arc::clone(&cached.index)));
+            return Ok(Some((Some(foreign), Arc::clone(&cached.index))));
         }
         *cache = None;
         let installed = reader
@@ -303,7 +303,7 @@ impl<E: SqlEngine> DevHost<E> {
                 index: Arc::clone(&index),
             });
         }
-        Ok(Some(index))
+        Ok(Some((foreign, index)))
     }
 
     /// Look up previously answered `Norn.view` rows by exact snapshot/clearance
@@ -331,7 +331,7 @@ impl<E: SqlEngine> DevHost<E> {
     pub(crate) fn cache_view_rows(
         &self,
         key: [u8; 32],
-        rows: Vec<serde_json::Map<String, serde_json::Value>>,
+        rows: &[serde_json::Map<String, serde_json::Value>],
     ) -> Result<(), Refusal> {
         if rows.len() > MAX_CACHED_VIEW_ROWS {
             return Ok(());
@@ -341,7 +341,7 @@ impl<E: SqlEngine> DevHost<E> {
         if cache.entries.len() >= MAX_CACHED_VIEW_RESULTS {
             cache.entries.pop_front();
         }
-        cache.entries.push_back((key, Arc::new(rows)));
+        cache.entries.push_back((key, Arc::from(rows)));
         Ok(())
     }
 }
@@ -350,8 +350,7 @@ impl<E: SqlEngine> DevHost<E> {
 #[rustfmt::skip]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
-    use std::collections::VecDeque;
-use std::sync::Arc;
+    use std::sync::Arc;
     use norn_cell::classification::ClassificationLabel;
     use norn_cell::disclosure::{AuthorityGrants, DisclosureError, DisclosureRole};
     use norn_cell::engine::{NativeEngine, SqlEngine as _};
@@ -382,15 +381,16 @@ use std::sync::Arc;
         };
         assert_eq!(list_once()?, 0);
         let v1_key = [1_u8; 32];
-        host.cache_view_rows(v1_key, vec![serde_json::Map::new()]).map_err(|e| e.message)?;
+        host.cache_view_rows(v1_key, &[serde_json::Map::new()]).map_err(|e| e.message)?;
         let hit_a = host.cached_view_rows(&v1_key).map_err(|e| e.message)?.ok_or("missing cached view rows")?;
         let hit_b = host.cached_view_rows(&v1_key).map_err(|e| e.message)?.ok_or("missing repeat view rows")?;
         assert!(Arc::ptr_eq(&hit_a, &hit_b), "view result cache hit");
-        host.cache_view_rows([2_u8; 32], vec![serde_json::Map::new(); super::MAX_CACHED_VIEW_ROWS.saturating_add(1)]).map_err(|e| e.message)?;
+        let oversize = vec![serde_json::Map::new(); super::MAX_CACHED_VIEW_ROWS.saturating_add(1)];
+        host.cache_view_rows([2_u8; 32], &oversize).map_err(|e| e.message)?;
         assert!(host.cached_view_rows(&[2_u8; 32]).map_err(|e| e.message)?.is_none(), "oversize view skipped");
-        for i in 0_u8..=u8::try_from(super::MAX_CACHED_VIEW_RESULTS)? { host.cache_view_rows([i.saturating_add(10); 32], vec![]).map_err(|e| e.message)?; }
+        for i in 0_u8..=u8::try_from(super::MAX_CACHED_VIEW_RESULTS)? { host.cache_view_rows([i.saturating_add(10); 32], &[]).map_err(|e| e.message)?; }
         assert!(host.cached_view_rows(&v1_key).map_err(|e| e.message)?.is_none(), "fifo eviction");
-        host.cache_view_rows(v1_key, vec![serde_json::Map::new()]).map_err(|e| e.message)?;
+        host.cache_view_rows(v1_key, &[serde_json::Map::new()]).map_err(|e| e.message)?;
         for (step, expect_hit, expect_err) in [("repeat", true, false), ("install_v2", false, false), ("external_tamper", false, true)] {
             if step == "install_v2" {
                 let v2_set = item_set(&["cache.Item", "cache.Extra"]);

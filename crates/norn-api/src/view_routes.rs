@@ -234,7 +234,7 @@ pub fn query_view<E: SqlEngine>(
     let object_type = provisional_view.from.0.clone();
     let (_epoch, actor) =
         crate::object_routes::collection(host, scope, Some(actor_raw), &object_type, access)?;
-    let index = host
+    let (index_foreign, index) = host
         .view_index_under_epoch()?
         .ok_or_else(|| not_found(view_id))?;
     let (view, object) = index.view(view_id).ok_or_else(|| not_found(view_id))?;
@@ -252,24 +252,27 @@ pub fn query_view<E: SqlEngine>(
         return Err(crate::object_routes::scan_bound_exceeded());
     }
     let effective = limit.unwrap_or(view.default_limit);
-    let cache_key = scan.revision.map(|revision| {
-        view_result_cache_key(
-            &view.view_id,
-            index.identity(),
-            revision,
-            limit,
-            &clearance,
-            &scan,
-        )
-    });
+    let cache_key = scan
+        .revision
+        .filter(|&(_, foreign)| index_foreign == Some(foreign))
+        .map(|revision| {
+            view_result_cache_key(
+                &view.view_id,
+                index.identity(),
+                revision,
+                limit,
+                &clearance,
+                &scan,
+            )
+        });
     let rows = if let Some(key) = cache_key
         && let Some(cached) = host.cached_view_rows(&key)?
     {
-        (*cached).clone()
+        cached.to_vec()
     } else {
         let computed = execute(view, object, (markings, &clearance), &scan.rows, limit)?;
         if let Some(key) = cache_key {
-            host.cache_view_rows(key, computed.clone())?;
+            host.cache_view_rows(key, &computed)?;
         }
         computed
     };
