@@ -579,7 +579,7 @@ fn do_requests_fail_closed_and_match_the_oracle_under_faults() {
     let stats = run::<DoStorageEmulator>().unwrap_or_else(|failure| panic!("{failure}"));
     assert!(
         stats.crash > 0 && stats.io > 0 && stats.commit > 0,
-        "every fault kind must fire: {stats:?}"
+        "crash, io, and commit faults must fire: {stats:?}"
     );
     assert!(
         stats.unfired > 0 && stats.evictions > 0,

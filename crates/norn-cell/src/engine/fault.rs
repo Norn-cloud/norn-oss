@@ -221,6 +221,9 @@ impl<S: SqlEngine> FaultEngine<S> {
         let Some(fault) = state.armed.get() else {
             return Ok(());
         };
+        if self.saved_max_pages.get().is_some() && state.fired.get() {
+            return Err(Self::error(fault.kind));
+        }
         if !state.targeting.get() || state.fired.get() || fault.kind == EngineFaultKind::Commit {
             return Ok(());
         }

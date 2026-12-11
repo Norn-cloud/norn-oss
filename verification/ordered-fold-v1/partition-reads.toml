@@ -76,5 +76,4 @@ evidence = [
   "crates/norn-kernel/src/partition_slice.rs",
   "crates/norn-kernel/src/decision_commit.rs",
   "crates/norn-cell/tests/cell_host.rs",
-  "crates/norn-cell/tests/vopr/mod.rs",
 ]

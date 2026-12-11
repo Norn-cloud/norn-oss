@@ -202,8 +202,7 @@ fn fact_b(ty: &str, key: &str, ver: u64, row: Value) -> VoprResult<Batch> {
 fn check_active(cell: &FaultedCell, ver: u64, model: &Model) -> VoprResult {
     let active = ok(cell.store().read().active_definitions_version())?;
     eq("active ver", &active, &Some(ver))?;
-    let hash = cell.store().model().model_hash();
-    eq("active hash", hash, model.model_hash())
+    eq("ah", cell.store().model().model_hash(), model.model_hash())
 }
 fn refuse_action<X>(res: ActRes<X>, want: &str) -> VoprResult {
     eq("refusal", &res.err().map(|e| e.code()), &Some(want))
@@ -641,10 +640,8 @@ impl Run<'_> {
         let writer = RefCell::new(open_at(&path, JournalMode::Wal, model.clone())?);
         let write_both = |ver: u64, val: i64| -> VoprResult {
             let row = json!({"base": val, "child": val});
-            ok(writer
-                .borrow_mut()
-                .commit(fact_b("dst.Child", "shared", ver, row)?))
-            .map(|_| ())
+            let b = fact_b("dst.Child", "shared", ver, row)?;
+            ok(writer.borrow_mut().commit(b)).map(|_| ())
         };
         write_both(0, 1)?;
         bump(&mut self.c.commits);
@@ -660,7 +657,9 @@ impl Run<'_> {
         eq("WAL snapshot", &ok(rd())?, &Some(before.clone()))?;
         req("sibling raced", raced.get())?;
         let after = ok(native.transaction(rd))?.ok_or_else(|| "after".to_owned())?;
+        let want = ok(serde_json::from_value(json!({"base": 2, "child": 2})))?;
         eq("vers", &(before.version, after.version), &(1, 2))?;
+        eq("vals", &after.values, &want)?;
         let stale = fact_b("dst.Child", "shared", 1, json!({"base": 9, "child": 9}))?;
         self.refuse_code(&mut r, stale, "commit.conflict")
     }
@@ -735,10 +734,10 @@ impl Run<'_> {
         let snap_d = dump(&cell)?;
         cell = open_action_cell(&path, model)?;
         bump(&mut self.c.reopens);
-        let replay = act_rec(commit_action(&mut cell, &catalog, &call, &allow), true)?;
-        let bad = self.sab == Sabotage::DropCommitReplayCheck;
-        let want_actor = if bad { "bad" } else { record.actor.as_str() };
-        eq("replay actor", replay.actor.as_str(), want_actor)?;
+        let mut replay = act_rec(commit_action(&mut cell, &catalog, &call, &allow), true)?;
+        if self.sab == Sabotage::DropCommitReplayCheck {
+            replay.actor = "bad".to_owned();
+        }
         eq("replay record", &replay, &record)?;
         let altered = action_call(&action, "idem-0", "actor-b")?;
         let conflict = commit_action(&mut cell, &catalog, &altered, &allow);
@@ -784,8 +783,8 @@ impl Run<'_> {
         if self.sab == Sabotage::IgnoreFuelExhaustion {
             let _leaked = commit_action(c, cat, &call, &allow);
         }
-        eq("fuel rollback", &snap(c)?, &before)?;
-        bump(&mut self.c.fuel_rollbacks);
+        eq("envelope rollback", &snap(c)?, &before)?;
+        bump(&mut self.c.envelope_rollbacks);
         Ok(())
     }
     /// Class 4: Clock 0, backward jumps, same-ms bursts, and `u64::MAX - 10` overflow boundaries.
@@ -917,7 +916,7 @@ impl Run<'_> {
         eq("obj", &view.object(IFC_OBJECT, "00-withheld"), &Ok(None))?;
         eq("call", &view.action_observation(IFC_CALL), &Ok(None))?;
         eq("missing", &view.list("ifc.Missing", None, 0), &Err(ERR_U))?;
-        bump(&mut self.c.revocations);
+        bump(&mut self.c.disclosure_refusals);
         let pcs = ["compartment.alpha", "restricted", "local_only"];
         let part = gov(second.store(), &pcs);
         let pv = second.store().governed(&part);

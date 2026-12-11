@@ -36,8 +36,8 @@ pub(super) struct CoverageCounters {
     pub(super) conflicts: u64,
     pub(super) clock_jumps: u64,
     pub(super) twin_world_checks: u64,
-    pub(super) revocations: u64,
-    pub(super) fuel_rollbacks: u64,
+    pub(super) disclosure_refusals: u64,
+    pub(super) envelope_rollbacks: u64,
     pub(super) outbox_stale_acks: u64,
     pub(super) upgrade_rollbacks: u64,
 }
@@ -117,8 +117,8 @@ fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
         ("conflicts", c.conflicts, 16),
         ("clock_jumps", c.clock_jumps, 16),
         ("twin_world_checks", c.twin_world_checks, 8),
-        ("revocations", c.revocations, 8),
-        ("fuel_rollbacks", c.fuel_rollbacks, 8),
+        ("disclosure_refusals", c.disclosure_refusals, 8),
+        ("envelope_rollbacks", c.envelope_rollbacks, 8),
         ("outbox_stale_acks", c.outbox_stale_acks, 8),
         ("upgrade_rollbacks", c.upgrade_rollbacks, 8),
     ] {
@@ -131,19 +131,19 @@ fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
 fn vopr_sabotage_self_test_kills_every_mutant() -> VoprResult {
     let mut base = CoverageCounters::default();
     run_seed(0x42, &mut base, Sabotage::None, false)?;
-    for mutant in [
-        Sabotage::DropCommitReplayCheck,
-        Sabotage::AllowBackwardsClock,
-        Sabotage::LeakMarkedValueToPublic,
-        Sabotage::SkipDiskFullRollbackCheck,
-        Sabotage::AcceptStaleGenerationAck,
-        Sabotage::CorruptModelHashOnReopen,
-        Sabotage::IgnoreFuelExhaustion,
-        Sabotage::SkipSiblingCellIsolation,
+    for (mutant, want) in [
+        (Sabotage::DropCommitReplayCheck, "replay record"),
+        (Sabotage::AllowBackwardsClock, "clock floor"),
+        (Sabotage::LeakMarkedValueToPublic, "twin low bytes"),
+        (Sabotage::SkipDiskFullRollbackCheck, "disk rb"),
+        (Sabotage::AcceptStaleGenerationAck, "stale ACK"),
+        (Sabotage::CorruptModelHashOnReopen, "model hash"),
+        (Sabotage::IgnoreFuelExhaustion, "envelope rollback"),
+        (Sabotage::SkipSiblingCellIsolation, "idle"),
     ] {
         let mut c = CoverageCounters::default();
-        let killed = run_seed(0x42, &mut c, mutant, false).is_err();
-        req(&format!("mutant {mutant:?}"), killed)?;
+        let e = run_seed(0x42, &mut c, mutant, false).err();
+        req(want, e.is_some_and(|m| m.contains(want)))?;
     }
     Ok(())
 }
