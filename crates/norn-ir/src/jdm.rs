@@ -1,23 +1,18 @@
-//! RuleIR v2 decision graph: the GoRules JSON Decision Model (JDM) under the
-//! Norn profile ().
+//! RuleIR v2 decision graphs use the GoRules JSON Decision Model (JDM) under
+//! the Norn profile.
 //!
-//! These are the wire types only. They mirror the JDM model of the pinned
-//! `the ZEN fork` tag (`core/types/src/decision/mod.rs`: `DecisionNode`,
-//! `DecisionNodeKind`, `DecisionEdge`, and the per-node content structs) so a
-//! graph authored in `jdm-editor` decodes here and reaches `zen-engine`
-//! unchanged, but they are closed: every struct denies unknown members, so a
-//! graph that `zen-engine` would silently accept with an extra member is a
-//! decode diagnostic in `norn-checker` instead.
+//! These are wire types that mirror the pinned JDM model. They are closed:
+//! every struct denies unknown members, so extra fields produce a decode
+//! diagnostic in `norn-checker` even if an evaluator would ignore them.
 //!
 //! The Norn profile admits `inputNode`, `outputNode`, `expressionNode`,
 //! `decisionTableNode`, `switchNode`, and `decisionNode` (sub-decision).
-//! `functionNode` () and `customNode`
-//! compute boundary; decided v1: no inline custom node) are still
-//! *decodable* — [`JdmNode::FunctionNode`] and [`JdmNode::CustomNode`] — so the
-//! checker rejects them with a stable diagnostic at the node's path instead of
-//! failing the whole graph decode. The admission policy (which node types the
-//! Norn profile admits) lives only in `norn-checker`; `norn-ir` does not
-//! validate.
+//! `functionNode` and `customNode` are outside the compute boundary, but remain
+//! *decodable* as [`JdmNode::FunctionNode`] and [`JdmNode::CustomNode`]. The
+//! checker rejects them with a stable diagnostic at the node's path rather
+//! than failing to decode the whole graph. The admission policy (which node
+//! types the Norn profile admits) lives only in `norn-checker`; `norn-ir` does
+//! not validate.
 //! No `zen-*` type crosses this boundary and `norn-ir` never depends on
 //! `zen-engine`.
 

@@ -1,5 +1,5 @@
-//! Declared lifecycles (): the codes,
-//! the effective state machine of a lifecycle property, and the rule-write
+//! Declared lifecycles: their diagnostic codes, the effective state machine
+//! of a lifecycle property, and the rule-write
 //! conformance hook.
 //!
 //! The model-level checks (the lifecycle property, state names, structure,

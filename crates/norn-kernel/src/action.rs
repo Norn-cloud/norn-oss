@@ -404,8 +404,8 @@ pub fn evolve_versioned<O: Ord + Clone>(
 /// The versioned action transition as a [`Decider`].
 ///
 /// `decide` is [`decide_versioned`]: a replay decides no events, a commit
-/// decides one [`ActionTransitionCommitted`]. No effects: external commands
-/// are.
+/// decides one [`ActionTransitionCommitted`]. External commands are handled
+/// outside this decider.
 pub struct VersionedAction<O>(PhantomData<fn() -> O>);
 
 impl<O> VersionedAction<O> {

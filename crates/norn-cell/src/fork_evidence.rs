@@ -1,4 +1,4 @@
-//! Core 08 Fork Unit 2b (E4,, `FORK-EVIDENCE-1` Lemma L6): pin-bound
+//! Core 08 Fork Unit 2b (E4, `FORK-EVIDENCE-1` Lemma L6): pin-bound
 //! fork writes and auditable fork-local simulated evidence for Decision Cards.
 //!
 //! Under storage version 12, every commit newly minted inside a forked store

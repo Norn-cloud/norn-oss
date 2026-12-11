@@ -58,7 +58,7 @@ pub struct AnalysisQuery<'a> {
     pub stage: RequestStage,
     /// The policy pin the caller's lineage was computed under.
     pub policy_pin: &'a str,
-    /// The row's concrete type and every supertype and interface it is.
+    /// The row's concrete type and its full supertype and interface lineage.
     pub lineage: &'a BTreeSet<String>,
 }
 

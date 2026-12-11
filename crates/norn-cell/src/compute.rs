@@ -296,8 +296,8 @@ fn asof_matches(plan: &QuestionPlan, millis: u64) -> bool {
     plan.as_of_instant()
         .is_some_and(|instant| millis_coordinates(millis) == Some(instant))
 }
-/// A question scans under its own bound (), not the bound
-/// on records a slice returns.
+/// A question scans under its own bound, independently of the bound on
+/// records returned by a slice.
 pub(crate) fn question_budget() -> Result<DecodeBudget, CellError> {
     let profile = ResourceLimitProfile::norn_limits_v1();
     let question = profile.question_limits();

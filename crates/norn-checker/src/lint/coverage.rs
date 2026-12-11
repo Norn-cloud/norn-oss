@@ -1,21 +1,18 @@
-//! Mapping coverage: the one shared description of what a `MappingIR`
-//! mapping fills on its target object type and which source fields it reads
-//! ().
+//! Mapping coverage is the shared description of the target members a `MappingIR`
+//! mapping fills and the source fields it reads.
 //!
-//! A [`MappingCoverage`] is computed **from** a mapping (the `MappingIR`
-//! compile step,, fills it) and **consumed** by the ontology lint
-//! (the mapping-coverage rules of and the source-mirroring smell of
-//! ). It is a plain value with no IO, so both sides agree on one
-//! shape and neither re-derives coverage on its own.
+//! The compiler computes [`MappingCoverage`] from a mapping. The ontology lint
+//! consumes it for mapping-coverage and source-mirroring checks. It is a plain
+//! value with no IO, so both sides use the same shape.
 //!
 //! One coverage value describes one mapping into one target object type:
 //!
 //! - every member of the target the mapping accounts for, either
 //!   [`MemberStatus::Mapped`] from zero or more source fields (zero for a
 //!   constant or a pure transform) or an explicit [`MemberStatus::Gap`] with
-//!   a reason ("every required property/link has a map or an explicit gap",
+//!   a reason explaining why it is not mapped;
 //! - the source it reads ([`SourceRef`]): the source schema, the source
-//!   entity (table, sheet, `DocType`), and every field that entity has;
+//!   entity (table, sheet, or `DocType`), and every field on that entity;
 //! - the source fields it deliberately does not read
 //!   ([`IgnoredSourceField`]), so an unread field is either ignored with a
 //!   reason or reported as unmapped.

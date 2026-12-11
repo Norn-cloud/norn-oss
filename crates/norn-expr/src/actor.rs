@@ -2,7 +2,7 @@
 //!
 //! What an expression may read about who is acting is exactly the ratified
 //! authorization identity tuple `(actorKind, subjectId, agentSessionId?,
-//! scope, capability)` (), plus derived, read-only facts
+//! scope, capability)`, plus derived, read-only facts
 //! (`roles`, `authMethod`). It is never a flat user record: a `service` and a
 //! `user` with the same subject id stay distinct through `actorKind`, and the
 //! agent session binding is kept. Nothing else is ambient; reading any other
@@ -37,7 +37,7 @@ pub const ACTOR_RECORD: &str = "norn:Actor";
 /// Record name of the actor's scope.
 pub const ACTOR_SCOPE_RECORD: &str = "norn:ActorScope";
 
-/// The admitted `actorKind` values ().
+/// The `actorKind` values admitted by this expression environment.
 pub const ACTOR_KINDS: [&str; 4] = ["agent", "service", "system", "user"];
 
 fn builtin(fields: impl IntoIterator<Item = (&'static str, Type)>) -> RecordType {

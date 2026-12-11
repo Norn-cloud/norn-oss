@@ -1405,8 +1405,9 @@ impl Builder<'_, '_> {
         })
     }
 
-    /// VIEW-AGG-1: the metric layer's refusals for summing (and, for an
-    /// undeclared numeric, any aggregate of) a column.
+    /// VIEW-AGG-1: refuses every aggregate of a numeric column whose additivity
+    /// is undeclared, and refuses sums of non-numeric, non-additive, or fanned
+    /// columns.
     fn measure_law(&mut self, column: &Column, function: &str, sum: bool, at: &str) -> bool {
         if numeric(&column.ty) && matches!(column.additivity, PropertyAdditivity::Undeclared {}) {
             self.fail(

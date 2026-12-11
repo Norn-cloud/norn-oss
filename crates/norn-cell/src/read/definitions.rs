@@ -325,9 +325,9 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         validate_active_definition_pointer(self.conn)
     }
 
-    /// ADMIT-CACHE-1: the active definitions' identity, its version
-    /// and admission receipt digest, without loading its payload: what a host
-    /// keys the work it does once per definitions version by.
+    /// ADMIT-CACHE-1: the active definitions' identity, version, and
+    /// admission receipt digest, without loading its payload. A host uses this
+    /// identity to key work performed once per definitions version.
     ///
     /// # Errors
     /// SQL errors or a dangling active-version pointer.

@@ -1,4 +1,4 @@
-//! The Cedar PDP and the AND rule ().
+//! The Cedar policy decision point applies the AND rule.
 //!
 //! A request is allowed only when **all** of these hold:
 //!

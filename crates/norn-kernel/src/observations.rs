@@ -72,7 +72,7 @@ pub struct WorldId(pub String);
 #[serde(transparent)]
 pub struct CommitId(pub String);
 
-/// The world a turn runs in ().
+/// The world in which a turn runs.
 ///
 /// Only [`World::Main`] may `perform`; a fork produces plans and diffs only; a
 /// historical view is read-only.
