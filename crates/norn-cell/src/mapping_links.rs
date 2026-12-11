@@ -27,6 +27,7 @@ thread_local! {
 
 /// Successful comparisons on this thread since the check was enabled.
 #[doc(hidden)]
+#[must_use]
 pub fn wide_scope_comparisons() -> usize {
     WIDE_SCOPE_CHECK.get().unwrap_or_default()
 }

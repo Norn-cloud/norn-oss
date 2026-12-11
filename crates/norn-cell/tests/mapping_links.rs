@@ -589,11 +589,13 @@ fn check_link_plans(many: bool, steps: &[Step]) -> Vec<&'static str> {
 
 #[test]
 fn obs_link_dispute_does_not_end_plan_checks() {
-    let steps = [(6, 1, 3), (6, 2, 3), (0, 0, 4)];
-    assert_eq!(
-        check_link_plans(false, &steps),
-        ["compared", "quarantined", "compared"]
-    );
+    for (many, row) in [(false, 6), (true, 4)] {
+        let steps = [(row, 1, 3), (row, 2, 3), (0, 0, 4)];
+        assert_eq!(
+            check_link_plans(many, &steps),
+            ["compared", "quarantined", "compared"]
+        );
+    }
 }
 
 proptest::proptest! {
