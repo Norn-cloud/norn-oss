@@ -388,7 +388,7 @@ impl SessionActor {
                 false,
             )));
         }
-        serde_json::from_slice::<SessionControlCommand>(req.body()).map_err(|_| {
+        serde_json::from_slice::<SessionControlCommand>(req.body()).map_err(|_err| {
             Box::new(refusal(
                 400,
                 "session.invalid_control",

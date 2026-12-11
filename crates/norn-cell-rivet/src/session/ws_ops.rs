@@ -484,22 +484,7 @@ impl SessionActor {
             }
             Ok(answer) => {
                 let code = answer.refusal_code.as_deref().unwrap_or("action.refused");
-                self.telemetry.emit(
-                    TelemetryEvent::structural(
-                        TelemetryEventKind::ActionRefused,
-                        now_ms(),
-                        &address.scope_key(),
-                        address.kind.as_str(),
-                        &address.resource_key,
-                    )
-                    .with_principal(&cap.principal)
-                    .with_refusal_code(code)
-                    .with_metrics(bytes, latency, 0),
-                );
-                send_frame(
-                    ws,
-                    &SessionFrame::error(code, "CellActor refused checkpoint", false),
-                );
+                self.emit_checkpoint_refusal(address, ws, &cap.principal, code, (bytes, latency));
             }
             Err(_error) => {
                 send_frame(
@@ -513,6 +498,33 @@ impl SessionActor {
             }
         }
         true
+    }
+
+    fn emit_checkpoint_refusal(
+        &self,
+        address: &SessionAddress,
+        ws: &WebSocket,
+        principal: &str,
+        code: &str,
+        metrics: (u64, u64),
+    ) {
+        let (bytes, latency) = metrics;
+        self.telemetry.emit(
+            TelemetryEvent::structural(
+                TelemetryEventKind::ActionRefused,
+                now_ms(),
+                &address.scope_key(),
+                address.kind.as_str(),
+                &address.resource_key,
+            )
+            .with_principal(principal)
+            .with_refusal_code(code)
+            .with_metrics(bytes, latency, 0),
+        );
+        send_frame(
+            ws,
+            &SessionFrame::error(code, "CellActor refused checkpoint", false),
+        );
     }
 
     async fn commit_checkpoint_success(
