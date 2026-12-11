@@ -5193,6 +5193,62 @@
       "no_fix": null
     },
     {
+      "code": "red_team.admission.analysis_incomplete",
+      "tier": "T3",
+      "severity": "error",
+      "message": "RED-TEAM-1 compulsory safety analysis did not complete: {reason}",
+      "fix": "Fix any undecodable entity, action, policy, or law envelopes and keep the red-team Datalog domain within admission limits.",
+      "no_fix": null
+    },
+    {
+      "code": "red_team.admission.invalid_waiver",
+      "tier": "T3",
+      "severity": "error",
+      "message": "Invalid norn.red_team/1 acknowledge waiver: {reason}",
+      "fix": "Use `acknowledge: [{ rule, subject, reason }]` inside `norn.red_team/1` with `rule` set to `scope_confinement` or `self_ratifiable_transitions` and non-empty `subject` and `reason` strings.",
+      "no_fix": null
+    },
+    {
+      "code": "red_team.admission.missing_read_policy",
+      "tier": "T3",
+      "severity": "error",
+      "message": "Governed or sensitive object type `{objectType}` omits an explicit `norn.read` policy ({reasons})",
+      "fix": "Add an explicit AccessIR rule granting `norn.read` for the object type (or a supertype or interface it implements).",
+      "no_fix": null
+    },
+    {
+      "code": "red_team.admission.missing_write_policy",
+      "tier": "T3",
+      "severity": "error",
+      "message": "Action `{actionId}` mutates governed or sensitive object type `{objectType}` without access policy coverage ({reasons})",
+      "fix": "Bind an explicit AccessIR policy (`access`) or permit rule covering this action on the target object type.",
+      "no_fix": null
+    },
+    {
+      "code": "red_team.admission.scope_confinement",
+      "tier": "T3",
+      "severity": "error",
+      "message": "Scoped role `{role}` holds unscoped grant `{ruleId}` for `{actionId}` on `{resourceType}` without `{missingAttribute}`",
+      "fix": "Constrain the AccessIR rule with the role's scope attribute (or self-scope predicate), or add an auditable waiver `acknowledge: [{ rule: \"scope_confinement\", subject: \"<ruleId>\", reason: \"<why>\" }]`.",
+      "no_fix": null
+    },
+    {
+      "code": "red_team.admission.self_ratifiable_transition",
+      "tier": "T3",
+      "severity": "error",
+      "message": "Role `{role}` can both create `{objectType}` and fire sensitive transition `{transitionId}` via `{actionId}` without separation of duties",
+      "fix": "Add `independentOf` on the transition action or a per-rule separation-of-duties resource guard, or add an auditable waiver `acknowledge: [{ rule: \"self_ratifiable_transitions\", subject: \"<actionId>\", reason: \"<why>\" }]`.",
+      "no_fix": null
+    },
+    {
+      "code": "red_team.admission.unauthenticated_settlement",
+      "tier": "T3",
+      "severity": "error",
+      "message": "External settlement transition `{objectType}.{transitionId}` fired by `{actionId}` lacks an `acceptReceipt` contract",
+      "fix": "Attach an `acceptReceipt` contract to the action firing the external settlement transition so settlement requires authenticated evidence.",
+      "no_fix": null
+    },
+    {
       "code": "relation.validation.invalid_payload",
       "tier": "T2",
       "severity": "error",
