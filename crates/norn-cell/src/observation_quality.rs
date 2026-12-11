@@ -491,9 +491,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         if first == last {
             if first != 0 {
                 if installed_hash.is_none() {
-                    *installed_hash = self
-                        .installed_definitions(Some(first))?
-                        .map(|installed| installed.model_hash);
+                    *installed_hash = self.installed_definition_model_hash(first)?;
                 }
                 if installed_hash.as_deref() != Some(snapshot.model_hash.as_str()) {
                     return Ok(false);

@@ -38,7 +38,7 @@ pub(crate) use batch::{
 };
 pub use definitions::{MarkingCatalogHint, QuestionMarkingScope};
 pub(crate) use definitions::{
-    active_definition_version, definition_by_version, refuse_stale_model,
+    ModelHashCache, active_definition_version, definition_by_version, refuse_stale_model,
     validate_active_definition_pointer,
 };
 pub use findings::FindingLedgerPage;

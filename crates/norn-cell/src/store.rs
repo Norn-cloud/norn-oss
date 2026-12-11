@@ -1781,7 +1781,7 @@ pub struct CellStore<E: SqlEngine = DefaultEngine> {
     verified: RefCell<LedgerHead>,
     pub(crate) source_disputes: RefCell<crate::mapping_conflict::SourceDisputeIndex>,
     pub(crate) mapping_plans: RefCell<crate::mapping_bundle::MappingPlanCache>,
-    verified_receipts: RefCell<crate::history::VerifiedReceipts>,
+    pub(crate) verified_receipts: RefCell<crate::history::VerifiedReceipts>,
     /// Immutable quantity boundary found at open or established by a committed
     /// upgrade. Mutable metadata is checked against it, never used as authority.
     pub(crate) quantity_boundary: Cell<Option<crate::quantity::FormatBoundary>>,
@@ -2059,6 +2059,7 @@ impl<E: SqlEngine> CellStore<E> {
         crate::identity::validate(&StoreReader::new(&self.conn, &model))?;
         self.model = model;
         *self.disclosure_catalog.borrow_mut() = None;
+        self.verified_receipts.borrow_mut().model_hashes.clear();
         Ok(())
     }
 
@@ -2906,6 +2907,7 @@ impl<E: SqlEngine> CellStore<E> {
             Ok(((), CommitOutcome::Committed(receipt))) => {
                 self.model = candidate_model;
                 *self.disclosure_catalog.borrow_mut() = None;
+                self.verified_receipts.borrow_mut().model_hashes.clear();
                 self.conn.shrink_memory();
                 committed
                     .into_inner()
@@ -3646,118 +3648,56 @@ mod identity_history_tests {
     };
     use std::{collections::BTreeMap, path::Path};
 
+    #[rustfmt::skip]
     fn snapshot(steps: usize) -> ModelDefinitionSnapshot {
         ModelDefinitionSnapshot {
             object_types: vec![ObjectTypeDef {
-                immutable: false,
-                name: ObjectTypeName("identity.Legacy".into()),
-                role: None,
-                description: None,
-                status: norn_ir::ResourceStatus::default(),
-                extends: None,
-                implements: vec![],
+                immutable: false, name: ObjectTypeName("identity.Legacy".into()), role: None, description: None,
+                status: norn_ir::ResourceStatus::default(), extends: None, implements: vec![],
                 properties: vec![norn_ir::entity_v2::object::Property {
-                    protected: false,
-                    origin: None,
-                    immutable_after_create: norn_ir::PropertyUpdatePolicy::Updatable,
-                    id: PropertyId("code".into()),
-                    description: None,
-                    property_type: PropertyType::Text { format: None },
-                    constraints: norn_ir::PropertyConstraints::default(),
-                    default: None,
-                    markings: vec![],
-                    computed: None,
-                    currency_field: None,
-                    semantic_unit: None,
+                    protected: false, origin: None, immutable_after_create: norn_ir::PropertyUpdatePolicy::Updatable,
+                    id: PropertyId("code".into()), description: None, property_type: PropertyType::Text { format: None },
+                    constraints: norn_ir::PropertyConstraints::default(), default: None, markings: vec![],
+                    computed: None, currency_field: None, semantic_unit: None,
                 }],
-                links: vec![],
-                owned_collections: vec![],
+                links: vec![], owned_collections: vec![],
                 identity: vec![KeySpec {
-                    name: KeyName("primary".into()),
-                    properties: vec![PropertyId("code".into())],
-                    naming_series: None,
+                    name: KeyName("primary".into()), properties: vec![PropertyId("code".into())], naming_series: None,
                     rule: Some(IdentityRule {
-                        normalize: vec![ComponentNormalization {
-                            property: PropertyId("code".into()),
-                            steps: vec![Normalization::Uppercase; steps],
-                        }],
+                        normalize: vec![ComponentNormalization { property: PropertyId("code".into()), steps: vec![Normalization::Uppercase; steps] }],
                         match_policy: None,
                     }),
                 }],
-                invariants: vec![],
-                lifecycles: vec![],
-                markings: vec![],
-                accounting_leg: None,
-                distinct_from: vec![],
-                consumption: norn_ir::ConsumptionMode::Unrestricted,
+                invariants: vec![], lifecycles: vec![], markings: vec![], accounting_leg: None,
+                distinct_from: vec![], consumption: norn_ir::ConsumptionMode::Unrestricted,
             }],
-            property_types: vec![],
-            interfaces: vec![],
-            binding_indexes: vec![],
-            law_artifacts: vec![],
-            setting_artifacts: vec![],
-            path_equations: std::collections::BTreeMap::new(),
+            property_types: vec![], interfaces: vec![], binding_indexes: vec![], law_artifacts: vec![],
+            setting_artifacts: vec![], path_equations: std::collections::BTreeMap::new(),
         }
     }
 
+    #[rustfmt::skip]
     fn put(key: &str, code: &str) -> FactWriteRow {
-        FactWriteRow::Put {
-            object_type: "identity.Legacy".into(),
-            key: key.into(),
-            values: BTreeMap::from([("code".into(), Value::from(code))]),
-        }
+        FactWriteRow::Put { object_type: "identity.Legacy".into(), key: key.into(), values: BTreeMap::from([("code".into(), Value::from(code))]) }
     }
 
+    #[rustfmt::skip]
     fn batch(writes: Vec<FactWriteRow>) -> CommitBatch {
-        CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: "s".into(),
-            writes,
-            ..CommitBatch::default()
-        }
+        CommitBatch { world: MAIN_WORLD.into(), scope: "s".into(), writes, ..CommitBatch::default() }
     }
 
+    #[rustfmt::skip]
     fn definition_input(model: &Model) -> InstalledDefinitionInput {
-        let root = norn_ir::entity::EntityRootV2 {
-            entity_version: norn_ir::EntityIrVersion::default(),
-            object_type: model.object_types().next().expect("type").clone(),
-            mutation_authority: None,
-            extensions: None,
-        };
+        let root = norn_ir::entity::EntityRootV2 { entity_version: norn_ir::EntityIrVersion::default(), object_type: model.object_types().next().expect("type").clone(), mutation_authority: None, extensions: None };
         let artifact = norn_ir::ArtifactEnvelope {
-            ir_version: "0.1".into(),
-            artifact_id: "identity.Legacy.entity".into(),
-            namespace: "identity".into(),
-            name: "Legacy".into(),
-            version: "0.1.0".into(),
-            lifecycle: norn_ir::ArtifactLifecycle::Draft,
-            scope: norn_ir::ScopeRef::default(),
-            dependencies: vec![],
-            provenance: norn_ir::ArtifactProvenance {
-                source: norn_ir::ProvenanceSource::AuthoringSdk,
-                source_path: None,
-                actor_id: None,
-                created_at: None,
-            },
-            payload: norn_ir::ArtifactPayload::from_kind_json(
-                &norn_ir::ArtifactKind::Entity,
-                serde_json::from_value(serde_json::to_value(root).expect("typed entity"))
-                    .expect("IR value"),
-            )
-            .expect("typed payload"),
+            ir_version: "0.1".into(), artifact_id: "identity.Legacy.entity".into(), namespace: "identity".into(), name: "Legacy".into(), version: "0.1.0".into(),
+            lifecycle: norn_ir::ArtifactLifecycle::Draft, scope: norn_ir::ScopeRef::default(), dependencies: vec![],
+            provenance: norn_ir::ArtifactProvenance { source: norn_ir::ProvenanceSource::AuthoringSdk, source_path: None, actor_id: None, created_at: None },
+            payload: norn_ir::ArtifactPayload::from_kind_json(&norn_ir::ArtifactKind::Entity, serde_json::from_value(serde_json::to_value(root).expect("typed entity")).expect("IR value")).expect("typed payload"),
         };
         InstalledDefinitionInput {
-            canonical_set: String::from_utf8(
-                norn_ir::canonical::canonical_json_of(&[artifact]).expect("artifact set"),
-            )
-            .expect("UTF-8"),
-            registry: vec![],
-            receipt_sha256: "a".repeat(64),
-            admission_receipt: None,
-            readmission: None,
-            diff: serde_json::Value::Null,
-            installed_at: 0,
-            layout: None,
+            canonical_set: String::from_utf8(norn_ir::canonical::canonical_json_of(&[artifact]).expect("artifact set")).expect("UTF-8"),
+            registry: vec![], receipt_sha256: "a".repeat(64), admission_receipt: None, readmission: None, diff: serde_json::Value::Null, installed_at: 0, layout: None,
         }
     }
 
@@ -3927,6 +3867,33 @@ mod identity_history_tests {
             retried.read().receipts().expect("unchanged receipts").len(),
             4
         );
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn model_hash_cache_survives_writes_and_invalidates_on_install_or_tamper() {
+        use crate::engine::SqlEngine as _;
+        let dir = tempfile::tempdir().expect("directory");
+        let path = dir.path().join("model_hash_cache.sqlite");
+        let (mut store, current) = legacy_fixture(&path, 1);
+        assert!(store.read().installed_definition_model_hash(99).expect("missing").is_none());
+        let expected = Some(current.model_hash().to_owned());
+        assert_eq!(store.read().installed_definition_model_hash(1).expect("cold"), expected);
+        assert!(store.verified_receipts.borrow().model_hashes.contains_version(1));
+        store.commit(&batch(vec![put("third", "xyz")])).expect("ordinary write");
+        assert!(store.verified_receipts.borrow().model_hashes.contains_version(1));
+        assert_eq!(store.conn.read_snapshot(|| store.read().installed_definition_model_hash(1)).expect("snapshot hit"), expected);
+        let mut v2_input = definition_input(&current);
+        v2_input.receipt_sha256 = "b".repeat(64);
+        store.install_definitions(current.clone(), v2_input, Some(1), "s").expect("v2 install");
+        assert!(store.verified_receipts.borrow().model_hashes.is_empty());
+        assert_eq!(store.read().installed_definition_model_hash(2).expect("v2 cold"), expected);
+        let raw = NativeEngine::open(&path, StoreOptions::default()).expect("external engine");
+        raw.definition_writes(|| raw.execute("UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'tampered-ext' WHERE \"version\" = 2", &[])).expect("external tamper");
+        drop(raw);
+        assert_eq!(store.read().installed_definition_model_hash(2).expect("ext invalidated"), Some("tampered-ext".to_owned()));
+        store.conn.definition_writes(|| store.conn.execute("UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'tampered-local' WHERE \"version\" = 2", &[])).expect("local tamper");
+        assert_eq!(store.read().installed_definition_model_hash(2).expect("local invalidated"), Some("tampered-local".to_owned()));
     }
 
     #[tokio::test]

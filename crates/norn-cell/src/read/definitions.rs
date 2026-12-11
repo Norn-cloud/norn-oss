@@ -1,5 +1,7 @@
 //! Retained definition version reads on [`StoreReader`].
 
+use std::collections::BTreeMap;
+
 use super::{StoreReader, to_i64, to_u64};
 use crate::codec::hash_json;
 use crate::engine::{SqlEngine, SqlRow, params};
@@ -9,6 +11,67 @@ use crate::system::{
     DEFINITION_ACTIVE, DEFINITION_ADMISSION_RECEIPT, DEFINITION_LAYOUT, DEFINITION_REGISTRY,
     DEFINITION_VERSION, RECEIPT,
 };
+
+const MAX_CACHED_MODEL_HASHES: usize = 1_024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelHashRevision {
+    InTransaction,
+    Table { epoch: u64, table_revision: u64 },
+    External(u64),
+}
+
+/// Disposable cache of retained `(receipt_sha256, model_hash)` pairs keyed by
+/// definitions version and invalidated on any `_norn_definition_version` write.
+#[derive(Debug, Default)]
+pub(crate) struct ModelHashCache {
+    revision: Option<ModelHashRevision>,
+    entries: BTreeMap<u64, (String, String)>,
+}
+
+impl ModelHashCache {
+    pub(crate) fn clear(&mut self) {
+        self.revision = None;
+        self.entries.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains_version(&self, version: u64) -> bool {
+        self.entries.contains_key(&version)
+    }
+
+    fn get(&self, revision: ModelHashRevision, version: u64, receipt_sha256: &str) -> Option<&str> {
+        if self.revision != Some(revision) {
+            return None;
+        }
+        self.entries
+            .get(&version)
+            .filter(|(cached_receipt, _)| cached_receipt == receipt_sha256)
+            .map(|(_, hash)| hash.as_str())
+    }
+
+    fn insert(
+        &mut self,
+        revision: ModelHashRevision,
+        version: u64,
+        receipt_sha256: String,
+        model_hash: String,
+    ) {
+        if self.revision != Some(revision) {
+            self.revision = Some(revision);
+            self.entries.clear();
+        }
+        if self.entries.len() >= MAX_CACHED_MODEL_HASHES && !self.entries.contains_key(&version) {
+            self.entries.clear();
+        }
+        self.entries.insert(version, (receipt_sha256, model_hash));
+    }
+}
 
 pub(crate) fn active_definition_version(engine: &impl SqlEngine) -> Result<Option<u64>, CellError> {
     let version: Option<i64> = engine.query_optional(
@@ -339,6 +402,98 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             });
         }
         Ok(installed)
+    }
+
+    fn model_hash_cache_revision(&self) -> Result<Option<ModelHashRevision>, CellError> {
+        if let Some((epoch, revisions)) = self.conn.table_write_revisions(&[DEFINITION_VERSION])?
+            && let [table_revision] = revisions.as_slice()
+        {
+            return Ok(Some(ModelHashRevision::Table {
+                epoch,
+                table_revision: *table_revision,
+            }));
+        }
+        Ok(self
+            .conn
+            .external_data_version()?
+            .map(ModelHashRevision::External))
+    }
+
+    /// The retained `model_hash` for definition `version`, avoiding reading
+    /// the `canonical_set` payload on cache hits.
+    ///
+    /// # Errors
+    /// SQL errors or a dangling active-version pointer.
+    pub(crate) fn installed_definition_model_hash(
+        &self,
+        version: u64,
+    ) -> Result<Option<String>, CellError> {
+        self.check_live()?;
+        let version_sql = to_i64(version, "definitions version")?;
+        let receipt_sha256: Option<String> = self.conn.query_optional(
+            &format!(
+                "SELECT \"receipt_sha256\" FROM \"{DEFINITION_VERSION}\" WHERE \"version\" = ?1"
+            ),
+            params![version_sql],
+            |row| row.get(0),
+        )?;
+        let Some(receipt_sha256) = receipt_sha256 else {
+            if version == validate_active_definition_pointer(self.conn)?.unwrap_or(0) {
+                return Err(CellError::LedgerCorrupt {
+                    seq: version,
+                    reason: "active definitions pointer has no retained version".to_owned(),
+                });
+            }
+            return Ok(None);
+        };
+        let cache_entry = match self.verified_receipts {
+            crate::read::ScopedCache::None => None,
+            crate::read::ScopedCache::InTransaction(cache) => {
+                Some((cache, ModelHashRevision::InTransaction))
+            }
+            crate::read::ScopedCache::Shared(cache) => self
+                .model_hash_cache_revision()?
+                .map(|revision| (cache, revision)),
+        };
+        if let Some((cache, revision)) = cache_entry {
+            let cached = cache.borrow();
+            if let Some(model_hash) = cached.model_hashes.get(revision, version, &receipt_sha256) {
+                return Ok(Some(model_hash.to_owned()));
+            }
+        }
+        let row: Option<(String, String)> = self.conn.query_optional(
+            &format!(
+                "SELECT \"receipt_sha256\", \"model_hash\" FROM \"{DEFINITION_VERSION}\" WHERE \"version\" = ?1"
+            ),
+            params![version_sql],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let Some((loaded_receipt, model_hash)) = row else {
+            if version == validate_active_definition_pointer(self.conn)?.unwrap_or(0) {
+                return Err(CellError::LedgerCorrupt {
+                    seq: version,
+                    reason: "active definitions pointer has no retained version".to_owned(),
+                });
+            }
+            return Ok(None);
+        };
+        if let Some((cache, revision)) = cache_entry {
+            let still_valid = match revision {
+                ModelHashRevision::InTransaction => true,
+                ModelHashRevision::Table { .. } | ModelHashRevision::External(_) => {
+                    self.model_hash_cache_revision()? == Some(revision)
+                }
+            };
+            if still_valid {
+                cache.borrow_mut().model_hashes.insert(
+                    revision,
+                    version,
+                    loaded_receipt,
+                    model_hash.clone(),
+                );
+            }
+        }
+        Ok(Some(model_hash))
     }
 
     /// The active definition version in force at `commit_seq`, derived from

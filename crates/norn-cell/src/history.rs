@@ -133,6 +133,7 @@ pub(crate) struct VerifiedReceipts {
     receipts: BTreeMap<u64, Arc<IndexedReceipt>>,
     /// Retained writer models proven at this revision, by definitions version.
     models: BTreeMap<u64, Arc<Model>>,
+    pub(crate) model_hashes: crate::read::ModelHashCache,
 }
 
 impl<S: SqlEngine> HistoryRead<'_, '_, S> {
@@ -1011,8 +1012,8 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         if first >= last
             || (first != 0
                 && self
-                    .installed_definitions(Some(first))?
-                    .is_none_or(|installed| installed.model_hash != snapshot.model_hash))
+                    .installed_definition_model_hash(first)?
+                    .is_none_or(|model_hash| model_hash != snapshot.model_hash))
         {
             return Err(unproven_event());
         }
