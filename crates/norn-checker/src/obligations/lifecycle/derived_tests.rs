@@ -1,30 +1,9 @@
 use super::*;
-
-fn units() -> Value {
-    serde_json::from_str(include_str!(
-        "../../../../../registry/core/artifacts/core.units.json"
-    ))
-    .expect("units")
-}
-
-fn mutable_jewelry() -> Value {
-    let mut declarations: Value =
-        serde_json::from_str(include_str!("../../../tests/fixtures/jewelry_demo.json"))
-            .expect("authored source");
-    declarations[1]["payload"]["scope"]["root"] = json!({"kind":"entity","id":"demo.Melt"});
-    declarations
-}
-
-fn jewelry() -> Value {
-    measured(false)
-}
-
-fn bounded_jewelry() -> Value {
-    measured(true)
-}
+use crate::lifecycle_soundness::codes::{FACT_REFUSED, TRAP};
+use crate::obligations::lifecycle_tests::{jewelry, units};
 
 fn measured(bounded: bool) -> Value {
-    let mut declarations = mutable_jewelry();
+    let mut declarations = jewelry(true);
     let properties = &mut declarations[0]["payload"]["objectType"]["properties"];
     for field in properties.as_array_mut().expect("properties") {
         if field["id"]
@@ -51,13 +30,21 @@ fn checks(declarations: &Value) -> Vec<LifecycleCheck> {
     check_lifecycles(&pool(declarations), &BTreeSet::new())
 }
 
+fn finding<'a>(check: &'a LifecycleCheck, code: &str) -> &'a DerivedFinding {
+    check
+        .findings
+        .iter()
+        .find(|f| f.code == code)
+        .expect("finding")
+}
+
 fn codes(check: &LifecycleCheck) -> Vec<&'static str> {
     check.findings.iter().map(|finding| finding.code).collect()
 }
 
 #[test]
 fn a_sampled_domain_publishes_only_replayed_existential_findings() {
-    let found = checks(&jewelry());
+    let found = checks(&measured(false));
     assert_eq!(found.len(), 1);
     let melt = &found[0];
     assert_eq!(melt.object_type, "demo.Melt");
@@ -81,12 +68,12 @@ fn a_sampled_domain_publishes_only_replayed_existential_findings() {
     assert_eq!(inventory["method"], "sampled");
     assert_eq!(inventory["laws"][0]["refused"], 20);
     assert_eq!(inventory["transitions"][2]["accepted"], 7);
-    assert_eq!(found, checks(&jewelry()), "deterministic");
+    assert_eq!(found, checks(&measured(false)), "deterministic");
 }
 
 #[test]
 fn malformed_law_keeps_valid_identities_without_exploring() {
-    let mut source = jewelry();
+    let mut source = measured(false);
     let original = checks(&source)[0].inventory_json();
     source[1]["payload"]["id"] = json!("demo.renamed");
     let renamed = checks(&source)[0].inventory_json();
@@ -120,14 +107,14 @@ fn malformed_law_keeps_valid_identities_without_exploring() {
 
 #[test]
 fn a_bounded_finite_domain_is_proved_and_a_seeded_dead_guard_is_found() {
-    let clean = &checks(&bounded_jewelry())[0];
+    let clean = &checks(&measured(true))[0];
     assert_eq!(clean.grade, Grade::Proved, "{}", clean.reason);
     assert_eq!(clean.fragment, Some(FINITE_EXHAUSTIVE));
     assert_eq!(
         clean.domains["loss_fine_g"],
         ["0", "0.001", "0.002", "0.003", "0.004", "0.005"]
     );
-    let mut declarations = bounded_jewelry();
+    let mut declarations = measured(true);
     let transitions = &mut declarations[0]["payload"]["objectType"]["lifecycles"][0]["transitions"];
     transitions[1]["guards"] = json!(["self.loss_fine_g > 0 and self.loss_fine_g < 0"]);
     let melt = &checks(&declarations)[0];
@@ -139,11 +126,7 @@ fn a_bounded_finite_domain_is_proved_and_a_seeded_dead_guard_is_found() {
         .map(|finding| finding.witness["state"].as_str().expect("state"))
         .collect();
     assert_eq!(dead, ["approved", "posted"]);
-    let transition = melt
-        .findings
-        .iter()
-        .find(|finding| finding.code == DEAD_TRANSITION)
-        .expect("approve never fires");
+    let transition = finding(melt, DEAD_TRANSITION);
     assert!(transition.message.contains("`approve`"));
     assert_eq!(transition.witness["run"], json!(["measure"]));
     assert_eq!(transition.witness["row"]["loss_fine_g"], json!("0"));
@@ -151,22 +134,20 @@ fn a_bounded_finite_domain_is_proved_and_a_seeded_dead_guard_is_found() {
 
 #[test]
 fn no_lawful_initial_is_published_only_after_an_exhaustive_initial_domain() {
-    let unsatisfiable = |declarations: &mut Value| {
+    for (bounded, grade) in [(false, Grade::Unknown), (true, Grade::Proved)] {
+        let mut declarations = measured(bounded);
         let law = &mut declarations[1]["payload"];
         law.as_object_mut().expect("law").remove("condition");
-        law["response"] = json!({"kind": "predicate",
-            "expression": "self.loss_fine_g > 0.001 and self.loss_fine_g < 0.002"});
-    };
-    let mut sampled = jewelry();
-    unsatisfiable(&mut sampled);
-    let sampled = &checks(&sampled)[0];
-    assert_eq!(sampled.grade, Grade::Unknown);
-    assert!(!codes(sampled).contains(&NO_LAWFUL_INITIAL));
-    let mut finite = bounded_jewelry();
-    unsatisfiable(&mut finite);
-    let finite = &checks(&finite)[0];
-    assert_eq!(finite.grade, Grade::Proved, "{}", finite.reason);
-    assert_eq!(codes(finite), [NO_LAWFUL_INITIAL]);
+        law["response"] = json!({"kind":"predicate",
+            "expression":"self.loss_fine_g > 0.001 and self.loss_fine_g < 0.002"});
+        let check = &checks(&declarations)[0];
+        assert_eq!(check.grade, grade, "{}", check.reason);
+        if bounded {
+            assert_eq!(codes(check), [NO_LAWFUL_INITIAL]);
+        } else {
+            assert!(!codes(check).contains(&NO_LAWFUL_INITIAL));
+        }
+    }
 }
 
 fn ticket(guard: &str) -> Value {
@@ -203,11 +184,7 @@ fn transition_inventory_tracks_all_boolean_guards_independently_of_order_and_rev
         assert_eq!((check.rows, check.reachable), (6, 2 + 2 * count));
         let findings = codes(check);
         if let Some(urgent) = trapped {
-            let trap = check
-                .findings
-                .iter()
-                .find(|f| f.code == crate::lifecycle_soundness::codes::TRAP)
-                .expect("blocked row");
+            let trap = finding(check, TRAP);
             assert_eq!(trap.witness["row"]["urgent"], urgent);
             assert_eq!(trap.witness["run"], json!([]));
         } else if count == 0 {
@@ -241,7 +218,7 @@ fn transition_inventory_tracks_all_boolean_guards_independently_of_order_and_rev
 
 #[test]
 fn shortest_refusal_ignores_row_order() {
-    let mut declarations = jewelry();
+    let mut declarations = measured(false);
     let object = &mut declarations[0]["payload"]["objectType"];
     object["properties"][4]["type"]["values"]
         .as_array_mut()
@@ -254,11 +231,7 @@ fn shortest_refusal_ignores_row_order() {
         declarations[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][3]["from"] =
             json!(["approved", state]);
         let check = &checks(&declarations)[0];
-        let post = check
-            .findings
-            .iter()
-            .find(|f| f.code == LAW_REFUSED_TRANSITION)
-            .expect("post");
+        let post = finding(check, LAW_REFUSED_TRANSITION);
         assert_eq!(post.witness["trace"], trace);
         assert_eq!(post.witness["row"]["status"], state);
     }
@@ -266,13 +239,9 @@ fn shortest_refusal_ignores_row_order() {
 
 #[test]
 fn derived_literals_and_decimals_are_exact() {
-    assert_eq!(
-        literals("self.a > 10.50 and self.b == 'x\\'y' or self.c3 < 2"),
-        (
-            vec!["10.50".to_owned(), "2".to_owned()],
-            vec!["x'y".to_owned()]
-        )
-    );
+    let (numbers, strings) = literals("self.a > 10.50 and self.b == 'x\\'y' or self.c3 < 2");
+    assert_eq!(numbers, ["10.50", "2"]);
+    assert_eq!(strings, ["x'y"]);
     assert_eq!(coefficient("10.50", 2), Some(1050));
     assert_eq!(coefficient("10.501", 2), None);
     assert_eq!(decimal(-1, 3), "-0.001");
@@ -282,7 +251,7 @@ fn derived_literals_and_decimals_are_exact() {
 
 #[test]
 fn a_deciding_field_that_ordinary_writes_change_is_never_proved_dead() {
-    let mut declarations = mutable_jewelry();
+    let mut declarations = jewelry(true);
     declarations[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][1]["guards"] =
         json!(["self.loss_fine_g > 0 and self.loss_fine_g < 0"]);
     let melt = &checks(&declarations)[0];
@@ -292,21 +261,15 @@ fn a_deciding_field_that_ordinary_writes_change_is_never_proved_dead() {
         melt.reason,
         "field mutable outside transitions: input_fine_g, loss_fine_g, output_fine_g"
     );
+    let allowed = [LAW_REFUSED_TRANSITION, FACT_REFUSED];
     for code in codes(melt) {
-        assert!(
-            [
-                LAW_REFUSED_TRANSITION,
-                crate::lifecycle_soundness::codes::FACT_REFUSED
-            ]
-            .contains(&code),
-            "{code}"
-        );
+        assert!(allowed.contains(&code), "{code}");
     }
 }
 
 #[test]
 fn one_meter_bounds_every_phase_and_exhaustion_is_unknown() {
-    let pool = pool(&bounded_jewelry());
+    let pool = pool(&measured(true));
     let registry = BTreeSet::new();
     let mut phases = BTreeSet::new();
     for units in [0, 1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 64_000] {
@@ -317,32 +280,27 @@ fn one_meter_bounds_every_phase_and_exhaustion_is_unknown() {
         assert_eq!(limits["availableWork"], units);
         if found[0].grade == Grade::Unknown {
             let reason = &found[0].reason;
-            let phase = reason
-                .strip_prefix("derived-check work budget exhausted during ")
-                .or_else(|| {
-                    reason
-                        .starts_with("graph construction: ")
-                        .then_some("graph compilation")
-                })
-                .expect("a budget refusal")
-                .to_owned();
+            let prefix = "derived-check work budget exhausted during ";
+            let phase = if reason.starts_with("graph construction: ") {
+                "graph compilation"
+            } else {
+                reason.strip_prefix(prefix).expect("a budget refusal")
+            };
             assert_eq!(codes(&found[0]), Vec::<&str>::new());
             let inventory = &found[0].to_json()["inventory"];
             assert_eq!(inventory["transitions"][2]["result"], "unknown");
             assert!(inventory["laws"][0]["refused"].is_null());
-            phases.insert(phase);
+            phases.insert(phase.to_owned());
         }
     }
     let small = self::pool(&ticket("self.urgent == true"));
     let custom = check_lifecycles_within(&small, &registry, &mut Work::new(10_000));
     let limits = &custom[0].inventory_json()["limits"];
     assert_eq!(limits["defaultExploration"]["maxSteps"], BUDGET.max_steps);
-    assert!(
-        limits["exploration"]["maxSteps"]
-            .as_u64()
-            .expect("actual cap")
-            < 10_000
-    );
+    let cap = limits["exploration"]["maxSteps"]
+        .as_u64()
+        .expect("actual cap");
+    assert!(cap < 10_000);
     assert!(phases.contains("domain expansion"), "{phases:?}");
     assert!(phases.len() >= 2, "{phases:?}");
     let found = check_lifecycles_within(&pool, &registry, &mut Work::new(WORK));
@@ -351,12 +309,12 @@ fn one_meter_bounds_every_phase_and_exhaustion_is_unknown() {
 
 #[test]
 fn every_chart_draws_on_the_one_allowance() {
-    let one = pool(&bounded_jewelry());
+    let one = pool(&measured(true));
     let mut work = Work::new(WORK);
     let alone = check_lifecycles_within(&one, &BTreeSet::new(), &mut work);
     assert_eq!(alone[0].grade, Grade::Proved, "{}", alone[0].reason);
     let spent = WORK.saturating_sub(work.left);
-    let mut declarations = bounded_jewelry();
+    let mut declarations = measured(true);
     let mut entity = declarations[0].clone();
     entity["artifactId"] = json!("demo.Melt2.entity");
     entity["payload"]["objectType"]["name"] = json!("demo.Melt2");
@@ -434,16 +392,9 @@ fn approval(set_fields: &Value) -> Value {
 
 #[test]
 fn a_refusal_is_published_only_when_the_replay_is_the_whole_post_state() {
-    let status_only = &checks(&approval(&json!({})))[0];
-    assert!(
-        codes(status_only).contains(&LAW_REFUSED_TRANSITION),
-        "{:?}",
-        codes(status_only)
-    );
-    let patched = &checks(&approval(&json!({"ready": "ready"})))[0];
-    assert!(
-        !codes(patched).contains(&LAW_REFUSED_TRANSITION),
-        "{:?}",
-        codes(patched)
-    );
+    for (patch, expected) in [(json!({}), true), (json!({"ready":"ready"}), false)] {
+        let findings = codes(&checks(&approval(&patch))[0]);
+        let refused = findings.contains(&LAW_REFUSED_TRANSITION);
+        assert_eq!(refused, expected, "{findings:?}");
+    }
 }
