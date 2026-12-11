@@ -137,9 +137,8 @@ fn collect_governed_properties(set: &ExtractedSet) -> BTreeMap<String, BTreeSet<
     }
     for (type_name, ext) in &set.entity_v2_extensions {
         let entry = by_subject.entry(type_name.clone()).or_default();
-        let obj_invariants = v2_json_get(ext, "object")
-            .map(|obj| v2_json_array(obj, "invariants"))
-            .unwrap_or_default();
+        let obj = v2_json_get(ext, "object");
+        let obj_invariants = obj.map_or_default(|o| v2_json_array(o, "invariants"));
         for rule in obj_invariants
             .iter()
             .chain(v2_json_array(ext, "invariants"))

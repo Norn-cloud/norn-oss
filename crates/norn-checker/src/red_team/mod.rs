@@ -460,15 +460,11 @@ pub(super) fn action_v2_decl(action: &ActionRoot) -> Option<&norn_ir::JsonValue>
 }
 
 pub(super) fn action_v2_commands(action: &ActionRoot) -> &[norn_ir::JsonValue] {
-    let from_decl = action_v2_decl(action)
-        .map(|decl| v2_json_array(decl, "commands"))
-        .unwrap_or_default();
+    let from_decl = action_v2_decl(action).map_or_default(|d| v2_json_array(d, "commands"));
     if !from_decl.is_empty() {
         return from_decl;
     }
-    action_v2_ext(action)
-        .map(|ext| v2_json_array(ext, "commands"))
-        .unwrap_or_default()
+    action_v2_ext(action).map_or_default(|ext| v2_json_array(ext, "commands"))
 }
 
 pub(super) fn action_v2_accepts_receipt(action: &ActionRoot) -> bool {
@@ -510,8 +506,7 @@ pub(super) fn v2_action_transitions(
         .map_or(action.action_id.as_str(), |(_, local)| local);
     if let Some(v2_action) = action_v2_decl(action) {
         let produced: BTreeSet<&str> = v2_json_get(v2_action, "contract")
-            .map(|contract| v2_json_array(contract, "bindings"))
-            .unwrap_or_default()
+            .map_or_default(|contract| v2_json_array(contract, "bindings"))
             .iter()
             .filter(|b| v2_json_str(b, "mode") == Some("produce"))
             .filter_map(|b| v2_json_str(b, "name"))

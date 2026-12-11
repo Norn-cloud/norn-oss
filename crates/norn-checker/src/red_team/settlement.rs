@@ -44,9 +44,8 @@ fn collect_external_settlement_facts(set: &ExtractedSet) -> Facts {
                 }
             }
             if let Some(v2_action) = action_v2_decl(action) {
-                let bindings = v2_json_get(v2_action, "contract")
-                    .map(|contract| v2_json_array(contract, "bindings"))
-                    .unwrap_or_default();
+                let contract = v2_json_get(v2_action, "contract");
+                let bindings = contract.map_or_default(|c| v2_json_array(c, "bindings"));
                 for entry in bindings.iter().chain(v2_json_array(v2_action, "writes")) {
                     if let Some(object_type) = v2_json_str(entry, "objectType")
                         && seen_external.insert(object_type.to_owned())

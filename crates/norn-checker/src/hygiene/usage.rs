@@ -267,9 +267,8 @@ impl Uses {
 
     fn v2_entity(&mut self, types: &Types<'_>, object_name: &str, ext: &JsonValue) {
         let empty = BTreeMap::new();
-        let obj_invariants = get(ext, "object")
-            .map(|obj| items(obj, "invariants"))
-            .unwrap_or_default();
+        let obj = get(ext, "object");
+        let obj_invariants = obj.map_or_default(|o| items(o, "invariants"));
         for rule in obj_invariants
             .iter()
             .chain(items(ext, "invariants"))
