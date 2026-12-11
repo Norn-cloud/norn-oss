@@ -1,9 +1,6 @@
-//! Declared lifecycles of object types.
-//! §2: "A type with a status property declares its allowed transitions as a
-//! list on the type. The checker verifies that every rule that writes that
-//! property only emits declared transitions. This one list renders the
-//! lifecycle diagram, replaces the process graph as the thing a business user
-//! looks at, and is the single owner of the state machine.").
+//! A lifecycle declares the allowed transitions for an object type's status
+//! property. The checker ensures rules write that property only through those
+//! transitions, making the lifecycle the single owner of the state machine.
 //!
 //! A [`Lifecycle`] is the business state machine of one `enum` property of an
 //! object type (its *lifecycle property*, such as `status`). It is unrelated
@@ -21,8 +18,7 @@
 //!   over a different property.
 //! - **A transition is named and may leave several states.** `cancel` from
 //!   `draft` and `submitted` is one transition: its [`TransitionId`] is the
-//!   name actions, classifier label spaces (), and
-//!   transition contracts (§25) refer to. The lifecycle does not
+//!   stable name used by actions and transition events. The lifecycle does not
 //!   name the action that fires it: the action refers to the transition, so
 //!   the lifecycle stays the single owner of the machine.
 //! - **Inheritance only narrows.** A subtype inherits its supertype's
@@ -34,7 +30,8 @@
 //!   Tenants extend through subtypes under the same rule and never widen a
 //!   base lifecycle; an [`super::extension::ObjectTypeExtension`] cannot
 //!   carry a lifecycle at all.
-//! - **Omitted vs `null`** follows.
+//! - Optional lifecycle members may be omitted; explicit `null` values are
+//!   rejected.
 //!
 //! Every consistency rule (the property is a non-nullable, stored, local
 //! `enum`; states are enum values; reachability from an initial state; no

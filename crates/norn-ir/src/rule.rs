@@ -22,8 +22,8 @@
 //! then the `Command` and `Timer` item schemas of this decision. A
 //! [`RuleContractV2::SubDecision`] graph is a helper evaluated only through
 //! another graph's `decisionNode`; its closed
-//! input and output records are free. The ontology selection behind `slice`
-//! (object types, links, bounded depth) is.
+//! input and output records are free. The rule contract declares which object
+//! types and links the `slice` includes and bounds its depth.
 //!
 //! The envelope's [`crate::RulePayload`] stays the lenient wire root (unknown
 //! or malformed members become checker diagnostics); `norn-checker` decodes it
@@ -47,10 +47,10 @@ pub const RULE_IR_V1_VERSION: &str = "0.1";
 pub const RULE_IR_V2_VERSION: &str = "2.0";
 
 /// Members of a decide graph's `inputSchema`: the declared input slice and the
-/// triggering event ().
+/// triggering event.
 pub const DECIDE_INPUT_MEMBERS: [&str; 2] = ["slice", "event"];
 /// Members of a decide graph's `outputSchema`: the fact changes, commands, and
-/// timers the decision emits ().
+/// timers emitted by the decision.
 pub const DECIDE_OUTPUT_MEMBERS: [&str; 3] = ["facts", "commands", "timers"];
 /// Optional members a decide graph's `outputSchema` may additionally declare.
 pub const DECIDE_OPTIONAL_OUTPUT_MEMBERS: [&str; 1] = ["links"];

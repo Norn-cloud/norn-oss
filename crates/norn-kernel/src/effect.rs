@@ -24,7 +24,7 @@ pub struct TimerId(pub String);
 #[serde(transparent)]
 pub struct IdempotencyKey(pub String);
 
-/// Request generation of a command ().
+/// The generation number for a command request.
 ///
 /// A result is accepted only for the generation it was dispatched under; a
 /// re-issued or cancelled request bumps the generation and fences late
@@ -46,7 +46,7 @@ impl Generation {
     }
 }
 
-/// Relevant-state dependency token pinned at dispatch ().
+/// Relevant-state dependency token pinned at dispatch.
 ///
 /// Opaque to this crate: a versioned slice/predicate token or a conservative
 /// relevant-collection epoch that covers membership, order, and absence.
@@ -54,12 +54,11 @@ impl Generation {
 #[serde(transparent)]
 pub struct DependencyToken(pub String);
 
-/// Identity of a command's immutable inputs, pinned at dispatch
-/// ().
+/// Identity of a command's immutable inputs, pinned at dispatch.
 ///
-/// Opaque to this crate: a canonical digest over the input values and
-/// immutable input content digests (the Function invocation's input identity,
-/// ). The result receipt reports the identity it actually consumed.
+/// Opaque to this crate: a canonical digest over the input values and their
+/// immutable content digests. The result receipt reports the identity it
+/// actually consumed.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct InputIdentity(pub String);
@@ -69,8 +68,8 @@ pub struct InputIdentity(pub String);
 #[serde(transparent)]
 pub struct OwnerVersion(pub u64);
 
-/// How the cell decides whether a command's result is still fresh when it
-/// returns (). Reconciliation itself is.
+/// How reconciliation decides whether a command result is still fresh when
+/// it returns to the cell.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum FreshnessPolicy {
@@ -144,9 +143,8 @@ pub struct Timer<T> {
 /// `C` is the outbound command payload; `T` is the timer payload, which is the
 /// decider's input type (see [`Timer`]).
 ///
-/// Compensation, human tasks, and retries are not kernel primitives
-/// (): compensation is a rule on a failure event, a task
-/// is a fact, a retry is a new command or timer.
+/// Compensation is modeled as a rule on a failure event, a human task as a
+/// fact, and a retry as a new command or timer.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Effect<C, T> {

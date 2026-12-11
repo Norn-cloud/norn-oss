@@ -394,8 +394,8 @@ pub(crate) fn check_first_write_lifecycles(
 ///   satisfy a transition guard without writing that value;
 /// - any other property the commit changes without recording it is a write
 ///   after the recorded ones, so it is refused when the replayed row holds an
-///   immutable state ([`LifecycleInitRefusal::ImmutableState`]), as a
-///   decision `set` there is.
+///   immutable state ([`LifecycleInitRefusal::ImmutableState`]), as is a
+///   decision that sets that state.
 ///
 /// A row whose update changes nothing a lifecycle governs is admitted as
 /// before: properties outside lifecycles remain freely writable in a mutable

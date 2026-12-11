@@ -1,5 +1,4 @@
-//! The normalized SQLite-format cell store over a host-provided [`SqlEngine`]
-//! ().
+//! The normalized SQLite-format cell store over a host-provided [`SqlEngine`].
 //!
 //! Objects and links live in the tables the DDL projection derives from the
 //! object model ([`Model`]); events, receipts, the command outbox, timers,

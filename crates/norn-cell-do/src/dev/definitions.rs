@@ -29,7 +29,8 @@
 //! installs each changed one in process, as the manifest's actor, through the
 //! same admission, restatement and sign-off as `POST /v1/definitions:install`
 //! (still no network route installs), and retires each one the sources no
-//! longer declare. One the cell refuses is reported and left as it was.
+//! longer declare. If the cell refuses one, the refusal is reported and the
+//! existing definition stays in place.
 use std::collections::BTreeSet;
 
 use norn_api::cell_definitions::source_approvals;

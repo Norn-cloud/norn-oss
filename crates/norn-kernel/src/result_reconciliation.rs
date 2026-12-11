@@ -1,11 +1,10 @@
-//! Result reconciliation (compute
-//! boundary §4).
+//! Reconciliation of asynchronous compute results.
 //!
-//! A Function or §26 producer result is an asynchronous **proposal**, not a
-//! state transition. At dispatch the committed command pins its generation,
+//! A function or other producer result is an asynchronous **proposal**, not
+//! a state transition. At dispatch the committed command pins its generation,
 //! manifest and execution profile, input identity, and a relevant-state
-//! dependency token ([`DispatchedCommand`], built from the
-//! invocation). When the result returns, [`reconcile`] decides, purely,
+//! dependency token ([`DispatchedCommand`]) built from the invocation. When
+//! the result returns, [`reconcile`] decides, purely,
 //! whether it may drive a commit. Its checks run in the ruling's order, and
 //! the first failure refuses with nothing applied:
 //!
@@ -85,7 +84,7 @@ use crate::effect::{
 };
 use crate::observations::LogicalTime;
 
-/// The only world that performs ().
+/// The only world in which the host performs effects.
 pub const MAIN_WORLD: &str = "main";
 
 /// The pins a cell commits with a Function command at dispatch.

@@ -28,7 +28,7 @@
 //! | `overlaySources` | dropped (engine provenance of applied overlays, not part of the type) |
 //!
 //! **`number` is not a decimal.** `EntityIR` v2 has no binary floating-point
-//! kind (OPEN-DECISIONS ), and a `decimal` needs a declared scale. A v1
+//! kind, and a `decimal` needs a declared scale. A v1
 //! `number` admits any JSON number, so every finite scale would either reject
 //! or round values v1 accepts, and lowering would change which stored objects
 //! are valid. No existing fixture uses `number`, so there is no evidence for a

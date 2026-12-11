@@ -52,7 +52,7 @@ pub(super) struct Scope {
     pub excluded: Vec<String>,
     /// The mirror's world and the frontier read (mirror only).
     pub at: Option<(String, u64)>,
-    /// At a knowledge cutoff, the model every version read must be of.
+    /// The model used to read every version at a knowledge cutoff.
     pub model: Option<String>,
     snapshot: ReadSnapshot,
 }

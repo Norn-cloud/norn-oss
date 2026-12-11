@@ -1,4 +1,4 @@
-//! The four-verb [`CellHost`] trait ().
+//! The four-verb [`CellHost`] trait.
 //!
 //! The impure perimeter of a tenant cell is exactly four verbs, exposed to the
 //! kernel as this one trait and implemented once per host (the native
@@ -879,7 +879,7 @@ pub(crate) use crate::cell_host_stage::Admission;
 pub use crate::cell_host_stage::{Authorized, Checked, CommitSeal, Committed, Proposed};
 pub use crate::commit_check::{CommitModel, CommitView, check_commit, check_commit_owned_rows};
 
-/// How a host orders commits that touch an object ().
+/// How a host orders commits that touch the same object.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SerializationLane {

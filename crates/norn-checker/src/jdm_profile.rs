@@ -1,10 +1,8 @@
 //! The Norn profile of `RuleIR` v2 decision graphs.
 //!
 //! A `RuleIR` v2 rule is a `GoRules` JDM graph ([`norn_ir::JdmGraph`]) evaluated
-//! literally by `zen-engine` under the Norn profile (as
-//! narrowed by the 2026-09-27 compute-boundary ruling and ). This module is
-//! the profile validator: everything a graph must satisfy before
-//! `norn_expr::decision` may load it. Each finding has its own stable
+//! literally by `zen-engine` under the Norn profile. This module validates
+//! everything a graph must satisfy before `norn_expr::decision` may load it. Each finding has its own stable
 //! code ([`codes`]); `fixtures/rule-ir-v2/invalid/` holds one canonical
 //! rejection fixture per T2 code, and `fixtures/ir/artifact-set/` the T3
 //! cases.
@@ -112,11 +110,10 @@ use crate::{Diagnostic, DiagnosticCode, Span};
 
 /// Stable diagnostic codes of the Norn profile.
 pub mod codes {
-    /// A JDM `functionNode`: arbitrary JavaScript is outside the Norn profile
-    /// ().
+    /// A JDM `functionNode`: arbitrary JavaScript is outside the Norn profile.
     pub const JDM_FUNCTION_NODE_REJECTED: &str = "rule.validation.jdm_function_node_rejected";
-    /// A JDM `customNode` (and its template fields): inline custom nodes are
-    /// rejected ( compute boundary; decided v1).
+    /// A JDM `customNode` and its template fields; inline custom nodes are
+    /// rejected in v1.
     pub const JDM_CUSTOM_NODE_REJECTED: &str = "rule.validation.jdm_custom_node_rejected";
     /// A node `type` that is not a JDM node type.
     pub const JDM_UNKNOWN_NODE_TYPE: &str = "rule.validation.jdm_unknown_node_type";

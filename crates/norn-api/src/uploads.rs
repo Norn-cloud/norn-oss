@@ -52,7 +52,7 @@ pub const MAX_ROWS: usize = 200_000;
 pub const MAX_COLUMNS: usize = 200;
 /// How long a signed URL stays valid, in seconds.
 pub const URL_SECONDS: u32 = 900;
-/// The source system uploads are observed as.
+/// Source identifier recorded for uploaded data.
 pub const UPLOAD_SOURCE: &str = "upload";
 
 /// S3-compatible storage the cell signs for. Server configuration.

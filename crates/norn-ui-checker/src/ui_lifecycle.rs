@@ -405,7 +405,7 @@ impl Page<'_> {
         usable.then_some(table)
     }
 
-    /// The action binding whose `accepted` outcome page transition `index` is.
+    /// The action binding fired by page transition `index` on an `accepted` outcome.
     fn fired_action(&self, index: usize) -> Option<&str> {
         let transition = self.machine.transitions.get(index)?;
         let event = self

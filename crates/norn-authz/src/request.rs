@@ -10,7 +10,7 @@ use norn_ir::entitlement::Entitlement;
 #[cfg(feature = "cedar")]
 use crate::scope_core::{ScopeDimension, ScopeDimensions, ScopeNamespace, collect_dimensions};
 
-/// The closed set of actor kinds ().
+/// The closed set of actor kinds accepted by the authorization boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ActorKind {
     /// A human user.

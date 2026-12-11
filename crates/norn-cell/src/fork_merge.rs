@@ -1,4 +1,4 @@
-//! Core 08 (E3,, `FORK-MERGE-1` & `FORK-LIFE-1`): action-command replay
+//! Core 08 (E3, `FORK-MERGE-1` & `FORK-LIFE-1`): action-command replay
 //! promotion from a direct decision fork `D_i` into `main`.
 //!
 //! Facts merge by replay, never by copying fork rows, pages, or receipts into

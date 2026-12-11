@@ -1,4 +1,4 @@
-//! The versioned resource-limit profile (/§4).
+//! The versioned resource-limit profile.
 //!
 //! A [`ResourceLimitProfile`] is declarative data: the synchronous budget a
 //! cell turn is admitted under. It is versioned, content-addressed with
@@ -6,20 +6,17 @@
 //! [`LimitProfileRef`] (id + version + hash) is recorded in receipts so a
 //! receipt names the exact limits it was admitted under.
 //!
-//! **Every number here is a v1 qualification target pending measurement**
-//! ("Tense"), not a benchmark result. Calibrating the
-//! fuel budgets and the per-turn aggregate caps; any
-//! change to a value is a new profile version with a new hash, never an edit of
-//! `norn.limits/1`.
+//! **Every number here is a v1 qualification target pending measurement**,
+//! not a benchmark result. Changes to fuel budgets or per-turn aggregate caps
+//! require a new profile version and hash, never an edit of `norn.limits/1`.
 //!
-//! This module only defines and hashes the data. Enforcement lives in
-//! `norn-kernel` (envelope counts in `step`, slice/byte ingress checks) and, for
-//! CPU/fuel/memory metering,.
+//! This module only defines and hashes the data. `norn-kernel` enforces
+//! envelope counts and slice/byte ingress limits. Expression evaluation
+//! charges fuel; CPU calibration and memory allocation metering remain targets.
 //!
 //! Units: durations are integer microseconds, sizes are bytes (`u64`), counts
 //! are `u32`, and fuel is the Norn ZEN metering unit (`zen_expression::meter`
-//! cost units of the pinned `the ZEN fork` fork, NORN.md "Metering cost
-//! model": one per executed VM opcode, graph node visit, and decision-table
+//! cost units: one per executed VM opcode, graph-node visit, and decision-table
 //! row, plus data-proportional builtin charges).
 
 use std::collections::BTreeMap;
@@ -46,7 +43,7 @@ pub const NORN_LIMITS_V1_SHA256: &str =
 pub const LIMIT_PROFILE_HASH_PROFILE: HashProfile = HashProfile::Norn1;
 
 /// Host storage limit: maximum physical `SQLite` columns per projected object
-/// or link table ().
+/// or link table.
 ///
 /// Projected tables keep their system columns and earliest stored properties
 /// as physical columns within this budget and spill any remaining stored
@@ -170,7 +167,7 @@ pub struct SliceLimits {
     pub qualification_ceiling_bytes: u64,
 }
 
-/// Working-memory targets (§1 row 4). Allocation metering.
+/// Working-memory targets (§1 row 4); allocation metering remains a target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryLimits {
@@ -216,9 +213,9 @@ impl Default for EnvelopeLimits {
     }
 }
 
-/// Limits for an inline custom helper (§1 row 6). admits none in v1, so
-/// these only bind a future admission; the helper's fuel is charged to the
-/// enclosing decision and turn budget.
+/// Limits for an inline custom helper (§1 row 6). Norn admits no inline
+/// custom helper in v1, so these limits apply only to a future admission; the
+/// helper's fuel is charged to the enclosing decision and turn budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HelperLimits {
@@ -410,7 +407,7 @@ impl ResourceLimitProfile {
 }
 
 /// The identity of the limit profile a turn or transition was admitted under,
-/// as recorded in receipts (/§4).
+/// as recorded in receipts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LimitProfileRef {

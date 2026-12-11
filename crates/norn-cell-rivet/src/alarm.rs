@@ -190,8 +190,7 @@ impl Alarm {
     }
 
     /// Set the alarm to `at` inside `tx` (after [`Self::prepare`]): it exists
-    /// only if `tx` commits. The trigger is armed by [`Self::resync`] once it
-    /// has.
+    /// only if `tx` commits. [`Self::resync`] arms the trigger after commit.
     ///
     /// # Errors
     /// Storage errors.

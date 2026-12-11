@@ -14,8 +14,7 @@
 //! - [`Model`]: the object model a store is opened with, projected to
 //!   normalized object/link tables by `norn-projections`
 //!   (`sqlite_ddl`).
-//! - [`CellStore`]: the normalized store (),
-//!   shared by native and host adapters:
+//! - [`CellStore`]: the normalized store shared by native and host adapters:
 //!   object and link tables, and the ledger, receipt, outbox, timer, and run
 //!   system tables ([`system`]). One commit writes the
 //!   consumed delivery, facts, events, the receipt, enqueued commands, and

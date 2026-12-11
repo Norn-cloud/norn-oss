@@ -22,16 +22,11 @@
 use std::collections::BTreeMap;
 use super::support::{env_for, roomy_limits, within_slice_limits};
 use norn_expr::check::codes;
-use norn_expr::{CostEstimate, EnvOptions, EvaluationBudget, ExprError, Expression, Number, RootCostBounds, Type, UnaryTest, Value, ZenTypeEnv, action_expression_root_bounds, check_expression_with, check_expression_with_root_bounds, check_unary_with};
+use norn_expr::{EnvOptions, EvaluationBudget, ExprError, Expression, Number, RootCostBounds, Type, UnaryTest, Value, ZenTypeEnv, action_expression_root_bounds, check_expression_with, check_expression_with_root_bounds, check_unary_with};
 use norn_ir::{ResourceLimitProfile, Rounding};
 
 const SKU: &str = "retail.Sku";
 fn limits() -> ResourceLimitProfile { ResourceLimitProfile::norn_limits_v1() }
-#[allow(dead_code, reason = "helper kept for cost checks")]
-fn estimate(self_type: &str, source: &str) -> Result<CostEstimate, Vec<&'static str>> {
-    let expr = Expression::compile(source).unwrap_or_else(|err| panic!("{source}: {err}"));
-    check_expression_with(&expr, &env_for(self_type), &Type::Json, &limits()).map(|c| c.cost()).map_err(|ds| ds.iter().map(|d| d.code).collect())
-}
 fn independent_roots_environment() -> ZenTypeEnv {
     let recs = BTreeMap::from([("test.Slice".into(), BTreeMap::from([("body".into(), Type::text())])), ("test.Item".into(), BTreeMap::from([("ok".into(), Type::Bool)]))]);
     let inputs = BTreeMap::from([("body".into(), Type::text()), ("items".into(), Type::Record("test.Item".into()).list())]);
