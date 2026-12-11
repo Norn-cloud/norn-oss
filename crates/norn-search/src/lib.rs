@@ -40,13 +40,13 @@ pub enum SearchError {
     /// Segment header magic or format version was unrecognized.
     #[error("invalid segment envelope: {0}")]
     InvalidSegment(String),
-    /// Segment CRC32 checksum did not match its payload.
-    #[error("segment checksum mismatch: expected {expected:#010x}, got {actual:#010x}")]
+    /// Segment SHA-256 checksum did not match its payload.
+    #[error("segment checksum mismatch: expected {expected}, got {actual}")]
     ChecksumMismatch {
-        /// Checksum recorded in the envelope trailer.
-        expected: u32,
-        /// Recomputed CRC32 over the payload bytes.
-        actual: u32,
+        /// SHA-256 hex digest recorded in the envelope trailer.
+        expected: String,
+        /// Recomputed SHA-256 hex digest over the payload bytes.
+        actual: String,
     },
     /// JSON codec failure while encoding or decoding a segment or object.
     #[error("codec error: {0}")]

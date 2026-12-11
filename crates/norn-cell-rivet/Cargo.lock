@@ -3506,6 +3506,7 @@ dependencies = [
  "norn-cell",
  "norn-cell-do",
  "norn-olap-datafusion",
+ "norn-search",
  "reqwest",
  "rivet-envoy-protocol",
  "rivetkit",
@@ -3670,6 +3671,19 @@ dependencies = [
  "statrs",
  "survival",
  "vpsearch",
+]
+
+[[package]]
+name = "norn-search"
+version = "0.1.0"
+dependencies = [
+ "norn-canonical",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.20",
+ "unicode-segmentation",
 ]
 
 [[package]]

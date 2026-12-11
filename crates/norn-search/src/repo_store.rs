@@ -20,6 +20,12 @@ use crate::SearchError;
 pub struct ObjectId(String);
 
 impl ObjectId {
+    /// Wraps a hex SHA-256 digest string as an [`ObjectId`].
+    #[must_use]
+    pub fn from_hex(hex: String) -> Self {
+        Self(hex)
+    }
+
     /// Returns the hex string representation of this digest.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -183,6 +189,47 @@ impl RepoStore {
     #[must_use]
     pub fn resolve_ref(&self, ref_name: &str) -> Option<&ObjectId> {
         self.refs.get(ref_name)
+    }
+
+    /// Returns the stored raw canonical bytes for `id` (for persisting to SQLite
+    /// or object storage).
+    #[must_use]
+    pub fn raw_object(&self, id: &ObjectId) -> Option<&[u8]> {
+        self.objects.get(id).map(Vec::as_slice)
+    }
+
+    /// Hydrates a persisted raw object into the store after verifying its
+    /// SHA-256 digest matches `id`.
+    ///
+    /// # Errors
+    /// Returns [`SearchError::IntegrityMismatch`] if the digest fails verification.
+    pub fn hydrate_raw_object(&mut self, id: ObjectId, raw: Vec<u8>) -> Result<(), SearchError> {
+        let computed = sha256_hex(&raw);
+        if computed != id.0 {
+            return Err(SearchError::IntegrityMismatch {
+                expected: id.0,
+                actual: computed,
+            });
+        }
+        self.objects.insert(id, raw);
+        Ok(())
+    }
+
+    /// Hydrates a persisted ref pointer into the store after verifying its
+    /// target object is present.
+    ///
+    /// # Errors
+    /// Returns [`SearchError::MissingObject`] if `commit_id` is absent.
+    pub fn hydrate_ref(
+        &mut self,
+        ref_name: String,
+        commit_id: ObjectId,
+    ) -> Result<(), SearchError> {
+        if !self.objects.contains_key(&commit_id) {
+            return Err(SearchError::MissingObject(commit_id.0));
+        }
+        self.refs.insert(ref_name, commit_id);
+        Ok(())
     }
 
     /// Materializes a caller-scoped virtual file map (`path -> bytes`) for

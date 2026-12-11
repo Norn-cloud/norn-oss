@@ -193,10 +193,23 @@ fn repo_store_cas_refs_and_caller_scoped_nornfs_projection() -> Result<(), Searc
     assert!(matches!(
         repo.put_tree(vec![TreeEntry {
             path: "../escape.ts".into(),
-            blob_id: public_stub,
+            blob_id: public_stub.clone(),
             executable: false,
         }]),
         Err(SearchError::InvalidPath(_))
+    ));
+
+    let mut rehydrated = RepoStore::new();
+    for id in [&public_stub, &commit_v1] {
+        if let Some(raw) = repo.raw_object(id) {
+            rehydrated.hydrate_raw_object(id.clone(), raw.to_vec())?;
+        }
+    }
+    rehydrated.hydrate_ref("refs/heads/main".into(), commit_v1.clone())?;
+    assert_eq!(rehydrated.resolve_ref("refs/heads/main"), Some(&commit_v1));
+    assert!(matches!(
+        rehydrated.hydrate_raw_object(public_stub, b"tampered".to_vec()),
+        Err(SearchError::IntegrityMismatch { .. })
     ));
     Ok(())
 }

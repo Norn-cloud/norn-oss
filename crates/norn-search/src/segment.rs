@@ -5,13 +5,15 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::bm25::Bm25Index;
 use crate::spfresh::{SpFreshConfig, SpFreshIndex};
 use crate::trigram::{GrepMatch, TrigramIndex};
 use crate::{AllowedSet, DocId, SearchDoc, SearchError, SearchHit};
 
-const SEGMENT_MAGIC: &[u8; 5] = b"NSEG\x01";
+const SEGMENT_MAGIC: &[u8; 5] = b"NSEG\x02";
+const DIGEST_LEN: usize = 32;
 const RRF_K: f64 = 60.0;
 
 /// A self-contained, immutable search segment combining BM25, SPFresh vector
@@ -166,8 +168,8 @@ impl SearchSegment {
         self.vectors.as_ref()
     }
 
-    /// Encodes this segment into a CRC32-verified binary envelope:
-    /// `MAGIC (5B) || payload_len (u32 BE) || payload || crc32 (u32 BE)`.
+    /// Encodes this segment into a SHA-256-verified binary envelope:
+    /// `MAGIC (5B) || payload_len (u32 BE) || payload || sha256 (32B)`.
     ///
     /// # Errors
     /// Returns [`SearchError::Codec`] or [`SearchError::InvalidSegment`] if
@@ -177,30 +179,30 @@ impl SearchSegment {
             .map_err(|err| SearchError::Codec(err.to_string()))?;
         let payload_len = u32::try_from(payload.len())
             .map_err(|_err| SearchError::InvalidSegment("segment payload exceeds u32".into()))?;
-        let checksum = crc32fast::hash(&payload);
+        let digest = Sha256::digest(&payload);
 
         let total = SEGMENT_MAGIC
             .len()
             .saturating_add(4)
             .saturating_add(payload.len())
-            .saturating_add(4);
+            .saturating_add(DIGEST_LEN);
         let mut buf = Vec::with_capacity(total);
         buf.extend_from_slice(SEGMENT_MAGIC);
         buf.extend_from_slice(&payload_len.to_be_bytes());
         buf.extend_from_slice(&payload);
-        buf.extend_from_slice(&checksum.to_be_bytes());
+        buf.extend_from_slice(&digest);
         Ok(buf)
     }
 
     /// Decodes a segment from bytes, failing closed on bad magic, length
-    /// mismatch, or CRC32 corruption.
+    /// mismatch, or SHA-256 corruption.
     ///
     /// # Errors
     /// Returns [`SearchError::InvalidSegment`], [`SearchError::ChecksumMismatch`],
     /// or [`SearchError::Codec`].
     pub fn decode(bytes: &[u8]) -> Result<Self, SearchError> {
         let header_len = SEGMENT_MAGIC.len().saturating_add(4);
-        let min_len = header_len.saturating_add(4);
+        let min_len = header_len.saturating_add(DIGEST_LEN);
         if bytes.len() < min_len {
             return Err(SearchError::InvalidSegment("truncated segment".into()));
         }
@@ -223,7 +225,7 @@ impl SearchSegment {
             .map_err(|_err| SearchError::InvalidSegment("payload length overflow".into()))?;
 
         let payload_end = header_len.saturating_add(payload_len);
-        let expected_total = payload_end.saturating_add(4);
+        let expected_total = payload_end.saturating_add(DIGEST_LEN);
         if bytes.len() != expected_total {
             return Err(SearchError::InvalidSegment(format!(
                 "length mismatch: expected {expected_total}, got {}",
@@ -234,18 +236,14 @@ impl SearchSegment {
         let payload = bytes
             .get(header_len..payload_end)
             .ok_or_else(|| SearchError::InvalidSegment("truncated payload".into()))?;
-        let crc_slice = bytes
+        let expected_digest = bytes
             .get(payload_end..expected_total)
             .ok_or_else(|| SearchError::InvalidSegment("missing checksum".into()))?;
-        let crc_arr: [u8; 4] = crc_slice
-            .try_into()
-            .map_err(|_err| SearchError::InvalidSegment("invalid checksum bytes".into()))?;
-        let expected_crc = u32::from_be_bytes(crc_arr);
-        let actual_crc = crc32fast::hash(payload);
-        if expected_crc != actual_crc {
+        let actual_digest = Sha256::digest(payload);
+        if expected_digest != actual_digest.as_slice() {
             return Err(SearchError::ChecksumMismatch {
-                expected: expected_crc,
-                actual: actual_crc,
+                expected: norn_canonical::hex::encode(expected_digest),
+                actual: norn_canonical::hex::encode(&actual_digest),
             });
         }
 
