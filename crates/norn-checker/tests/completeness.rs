@@ -1,7 +1,8 @@
 //! Synthetic projection controls, keyed by assertion and trigger instance.
 use norn_checker::completeness::compare;
 use norn_ir::completeness::{
-    Analysis, Applicability, Batch, Cardinality, Finding, Grade, Kind, Origin, Probe, Reason, Verdict,
+    Analysis, Applicability, Batch, Cardinality, Finding, Grade, Kind, Origin, Probe, Reason,
+    Verdict,
     Verdict::{Counterexample, MissingEvidence, NotTriggered, ProvenAbsence, Satisfied},
     Window, probe_schema, report_schema,
 };
@@ -27,9 +28,13 @@ fn assert_case(p: &Probe, id: &str, trigger: u8, v: Verdict) -> Finding {
 #[allow(clippy::expect_used, reason = "fixed batch")]
 fn covered() -> Probe {
     let mut p = commerce();
-    let input=include_str!("../../../fixtures/completeness/commerce.windows.json");
+    let input = include_str!("../../../fixtures/completeness/commerce.windows.json");
     for w in serde_json::from_str::<Vec<Window>>(input).expect("windows") {
-        p.evidence.push(Batch {pins:p.pins.clone(),observations:vec![],window:Some(w)});
+        p.evidence.push(Batch {
+            pins: p.pins.clone(),
+            observations: vec![],
+            window: Some(w),
+        });
     }
     p
 }
@@ -57,12 +62,21 @@ fn generated_contract_and_permutation() -> Result<(), Box<dyn std::error::Error>
     assert_eq!(compare(&p)?, r);
 
     let pins = serde_json::to_value(p.pins)?;
-    for (field, value) in [("assertionId","other"),("requirementId","other"),("kind","point"),("causalLinksComplete","false")] {
-        let mut p=covered();
-        let mut w=serde_json::to_value(&p.evidence[1].window)?;
-        w["coverage"][0][field]=if value=="false"{false.into()}else{value.into()};
-        p.evidence[1].window=serde_json::from_value(w)?;
-        assert_case(&p,"reserve",1,MissingEvidence);
+    for (field, value) in [
+        ("assertionId", "other"),
+        ("requirementId", "other"),
+        ("kind", "point"),
+        ("causalLinksComplete", "false"),
+    ] {
+        let mut p = covered();
+        let mut w = serde_json::to_value(&p.evidence[1].window)?;
+        w["coverage"][0][field] = if value == "false" {
+            false.into()
+        } else {
+            value.into()
+        };
+        p.evidence[1].window = serde_json::from_value(w)?;
+        assert_case(&p, "reserve", 1, MissingEvidence);
     }
     for key in pins.as_object().ok_or("pins")?.keys() {
         let mut p = covered();
@@ -195,8 +209,13 @@ fn exact_cardinality_requires_coverage() {
     }
     let mut p = covered();
     assert_case(&p, "settlement", 9, ProvenAbsence);
-    p.evidence[4].window.as_mut().expect("window").coverage.clear();
-    assert_case(&p,"settlement",9,MissingEvidence);
+    p.evidence[4]
+        .window
+        .as_mut()
+        .expect("window")
+        .coverage
+        .clear();
+    assert_case(&p, "settlement", 9, MissingEvidence);
     p.evidence[0].observations[1].commit_seq = 11;
     assert_case(&p, "reserve", 1, ProvenAbsence);
 }
