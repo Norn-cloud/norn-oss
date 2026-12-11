@@ -225,10 +225,13 @@ fn skills(dir: Option<&Path>) -> Result<Vec<Skill>, String> {
         {
             continue;
         }
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|raw| format!("{}: skill name {raw:?} is not UTF-8", dir.display()))?;
+        let name = entry.file_name().into_string().map_err(|raw| {
+            format!(
+                "{}: skill name {} is not UTF-8",
+                dir.display(),
+                raw.display()
+            )
+        })?;
         found.insert(name, read_bounded(&file)?);
     }
     Ok(found
