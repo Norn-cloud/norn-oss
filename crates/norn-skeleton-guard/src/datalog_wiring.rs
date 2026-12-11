@@ -64,6 +64,7 @@ use crate::runtime_reachability::RUNTIMES;
 mod ambient_determinism;
 mod kernel_types;
 
+use ambient_determinism::AmbientDeterminism;
 use kernel_types::{
     DEFINITION_SCOPE_FILE, SYSTEM_TYPES_FILE, collect_kernel_kind_impl, collect_reserved_refs,
     emit_reserved_facts, is_kernel_system_type_literal,
@@ -92,8 +93,7 @@ pub(crate) struct Wiring {
     v2_slot_ref: bool,
     dummy_size_of: bool,
     silent_policy_degrade: bool,
-    ambient_wall_clock: bool,
-    ambient_rng: bool,
+    ambient: AmbientDeterminism,
 }
 
 /// The shape of a `norn.<ident>/<version>` slot literal.
@@ -776,9 +776,7 @@ impl<'ast> Visit<'ast> for Wiring {
 pub(crate) fn summarize(syntax: &syn::File) -> Wiring {
     let mut wiring = Wiring::default();
     wiring.visit_file(syntax);
-    let ambient = ambient_determinism::detect(syntax);
-    wiring.ambient_wall_clock = ambient.wall_clock;
-    wiring.ambient_rng = ambient.rng;
+    wiring.ambient = ambient_determinism::detect(syntax);
     wiring
 }
 
@@ -824,10 +822,10 @@ fn insert_paths<W: Borrow<Wiring>>(
         if *krate == "norn-cell-do" && wiring.silent_policy_degrade && !rel_path.is_empty() {
             facts.insert(("silent_policy_degrade", vec![(*rel_path).to_owned()]));
         }
-        if wiring.ambient_wall_clock && !rel_path.is_empty() {
+        if wiring.ambient.wall_clock && !rel_path.is_empty() {
             facts.insert(("ambient_wall_clock", vec![(*rel_path).to_owned()]));
         }
-        if wiring.ambient_rng && !rel_path.is_empty() {
+        if wiring.ambient.rng && !rel_path.is_empty() {
             facts.insert(("ambient_rng", vec![(*rel_path).to_owned()]));
         }
         if *rel_path == DEFINITION_SCOPE_FILE {

@@ -3,13 +3,15 @@
 
 use std::collections::BTreeSet;
 
+use serde::{Deserialize, Serialize};
 use syn::visit::{self, Visit};
 use syn::{Expr, ExprCall, ExprPath, ItemExternCrate, ItemUse};
 
 use crate::production_ast::{imports, name, production_members, production_node};
 
 /// Ambient determinism findings for one production source file.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub(super) struct AmbientDeterminism {
     pub(super) wall_clock: bool,
     pub(super) rng: bool,
@@ -27,7 +29,10 @@ struct Detector {
 impl Detector {
     fn record_use(&mut self, path: &[String], alias: &str) {
         if matches!(path.first().map(String::as_str), Some("rand" | "getrandom"))
-            || matches!(path.last().map(String::as_str), Some("thread_rng" | "OsRng"))
+            || matches!(
+                path.last().map(String::as_str),
+                Some("thread_rng" | "OsRng")
+            )
         {
             self.rng = true;
         }
@@ -62,7 +67,10 @@ impl Detector {
             .map(|segment| name(&segment.ident))
             .collect();
         if matches!(segs.first().map(String::as_str), Some("rand" | "getrandom"))
-            || matches!(segs.last().map(String::as_str), Some("thread_rng" | "OsRng"))
+            || matches!(
+                segs.last().map(String::as_str),
+                Some("thread_rng" | "OsRng")
+            )
         {
             self.rng = true;
         }

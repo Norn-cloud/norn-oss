@@ -278,11 +278,7 @@ fn parse_binding_entry(
         return Err(to_diagnostic(
             artifact_id,
             base_pointer,
-            refusal(
-                EFFECT_INVALID,
-                "",
-                "tool binding entry must be an object.",
-            ),
+            refusal(EFFECT_INVALID, "", "tool binding entry must be an object."),
         ));
     };
     let binding_id = obj
@@ -388,8 +384,15 @@ pub(crate) fn check_artifact_set(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> Vec<Diagnostic> {
+    let candidate_ids: BTreeMap<&str, ()> = artifacts
+        .iter()
+        .map(|artifact| (artifact.artifact_id.as_str(), ()))
+        .collect();
     let mut admitted: BTreeMap<String, (&str, &ScopeRef, Effect)> = BTreeMap::new();
     for artifact in base {
+        if candidate_ids.contains_key(artifact.artifact_id.as_str()) {
+            continue;
+        }
         for entry in extract_bindings(artifact) {
             if let Ok(binding) = entry
                 && let Ok(effect) = check_effect(
@@ -436,10 +439,7 @@ pub(crate) fn check_artifact_set(
                             target.clone(),
                         ));
                     }
-                    admitted.insert(
-                        binding.binding_id,
-                        (owner, &artifact.scope, effect),
-                    );
+                    admitted.insert(binding.binding_id, (owner, &artifact.scope, effect));
                 }
                 Err(refusals) => {
                     for err in refusals {
