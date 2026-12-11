@@ -68,25 +68,18 @@ fn lifecycle(
 
 #[test]
 fn octagon_catches_contradictory_guards_intervals_and_underflows() {
+    use GuardSatResult::{Satisfiable as Sat, Unsatisfiable as Unsat};
     for guard in [
         "amount > balance && amount <= balance",
         "reserved + spend <= 100 && reserved >= 60 && spend >= 50",
         "start < end && end <= start",
         "limit <= 100 && reserved + spend <= limit && reserved >= 60 && spend >= 50",
     ] {
-        assert_eq!(
-            check_guard_satisfiable(guard).unwrap(),
-            GuardSatResult::Unsatisfiable
-        );
+        assert_eq!(check_guard_satisfiable(guard).unwrap(), Unsat);
     }
-    for (guard, expected) in [
-        ("amount >= 51", GuardSatResult::Unsatisfiable),
-        ("amount >= 50", GuardSatResult::Satisfiable),
-    ] {
-        assert_eq!(
-            check_guards_overlap("amount <= 50", guard).unwrap(),
-            expected
-        );
+    let overlap = |guard: &str| check_guards_overlap("amount <= 50", guard).unwrap();
+    for (guard, expected) in [("amount >= 51", Unsat), ("amount >= 50", Sat)] {
+        assert_eq!(overlap(guard), expected);
     }
     for (expr, sat) in [
         ("x > 0.1 and x < 1/5", true),
@@ -97,13 +90,9 @@ fn octagon_catches_contradictory_guards_intervals_and_underflows() {
     let concat = "input.a + input.b != input.b + input.a";
     let unknown = std::collections::BTreeSet::new();
     assert!(super::law_lock::declared_guard_satisfiable(concat, &unknown, &unknown).is_err());
-    let mut intervals = OctagonDomain::with_vars(&["a_s", "a_e", "b_s", "b_e"]).unwrap();
-    let (a_s, a_e, b_s, b_e) = (
-        intervals.lookup_var("a_s").unwrap(),
-        intervals.lookup_var("a_e").unwrap(),
-        intervals.lookup_var("b_s").unwrap(),
-        intervals.lookup_var("b_e").unwrap(),
-    );
+    let vars = ["a_s", "a_e", "b_s", "b_e"];
+    let mut intervals = OctagonDomain::with_vars(&vars).unwrap();
+    let [a_s, a_e, b_s, b_e] = vars.map(|var| intervals.lookup_var(var).unwrap());
     add_allen_relation(&mut intervals, a_s, a_e, AllenRelation::Before, b_s, b_e).unwrap();
     add_allen_relation(&mut intervals, b_s, b_e, AllenRelation::Before, a_s, a_e).unwrap();
     assert!(!intervals.is_satisfiable());
@@ -111,65 +100,37 @@ fn octagon_catches_contradictory_guards_intervals_and_underflows() {
 
 #[test]
 fn octagon_proves_integer_tightening_entailment_lattice_and_widening() {
+    use GuardEntailment::{Entailed, NotEntailed};
     let mut odd = OctagonDomain::with_vars(&["x", "y"]).unwrap();
-    let x = odd.lookup_var("x").unwrap();
-    let y = odd.lookup_var("y").unwrap();
-    for constraint in [
-        OctagonConstraint::SumLe {
-            lhs: x,
-            rhs: y,
-            bound: 1,
-        },
-        OctagonConstraint::DiffLe {
-            lhs: x,
-            rhs: y,
-            bound: 0,
-        },
-        OctagonConstraint::DiffLe {
-            lhs: y,
-            rhs: x,
-            bound: 0,
-        },
-        OctagonConstraint::NegSumLe {
-            lhs: x,
-            rhs: y,
-            bound: -1,
-        },
-    ] {
+    let [x, y] = ["x", "y"].map(|var| odd.lookup_var(var).unwrap());
+    let sum = |lhs, rhs, bound| OctagonConstraint::SumLe { lhs, rhs, bound };
+    let diff = |lhs, rhs, bound| OctagonConstraint::DiffLe { lhs, rhs, bound };
+    let neg = |lhs, rhs, bound| OctagonConstraint::NegSumLe { lhs, rhs, bound };
+    for constraint in [sum(x, y, 1), diff(x, y, 0), diff(y, x, 0), neg(x, y, -1)] {
         odd.add_constraint(constraint).unwrap();
     }
     assert!(!odd.is_satisfiable());
 
-    assert_eq!(
-        check_guard_entailment(
-            "reserved >= 0 && spend >= 0 && reserved + spend <= 100 && reserved >= 40",
-            "spend <= 60"
-        )
-        .unwrap(),
-        GuardEntailment::Entailed
-    );
-    assert_eq!(
-        check_guard_entailment("amount <= balance && balance <= 100", "amount <= 99").unwrap(),
-        GuardEntailment::NotEntailed
-    );
+    let entails = |premise: &str, claim: &str| check_guard_entailment(premise, claim).unwrap();
+    let budget = "reserved >= 0 && spend >= 0 && reserved + spend <= 100 && reserved >= 40";
+    assert_eq!(entails(budget, "spend <= 60"), Entailed);
+    let balance = "amount <= balance && balance <= 100";
+    assert_eq!(entails(balance, "amount <= 99"), NotEntailed);
 
-    let interval = |lower, upper| {
+    let lower = |var, bound| OctagonConstraint::LowerBound { var, bound };
+    let upper = |var, bound| OctagonConstraint::UpperBound { var, bound };
+    let interval = |low, high| {
         let mut d = OctagonDomain::with_vars(&["x"]).unwrap();
         let var = d.lookup_var("x").unwrap();
-        d.add_constraint(OctagonConstraint::LowerBound { var, bound: lower })
-            .unwrap();
-        d.add_constraint(OctagonConstraint::UpperBound { var, bound: upper })
-            .unwrap();
+        d.add_constraint(lower(var, low)).unwrap();
+        d.add_constraint(upper(var, high)).unwrap();
         d
     };
     let (left, right) = (interval(0, 5), interval(3, 10));
     let vx = left.lookup_var("x").unwrap();
-    let joined = left.join(&right).unwrap();
-    assert_eq!(joined.lower_bound(vx), Some(0));
-    assert_eq!(joined.upper_bound(vx), Some(10));
-    let met = left.meet(&right).unwrap();
-    assert_eq!(met.lower_bound(vx), Some(3));
-    assert_eq!(met.upper_bound(vx), Some(5));
+    let bounds = |d: &OctagonDomain| (d.lower_bound(vx), d.upper_bound(vx));
+    assert_eq!(bounds(&left.join(&right).unwrap()), (Some(0), Some(10)));
+    assert_eq!(bounds(&left.meet(&right).unwrap()), (Some(3), Some(5)));
 
     let fixed = interval(0, 0)
         .widened_fixpoint(8, |d| {
@@ -180,10 +141,7 @@ fn octagon_proves_integer_tightening_entailment_lattice_and_widening() {
         })
         .unwrap()
         .expect("widening stabilizes");
-    assert_eq!(
-        (fixed.lower_bound(vx), fixed.upper_bound(vx)),
-        (Some(0), None)
-    );
+    assert_eq!(bounds(&fixed), (Some(0), None));
 }
 
 #[test]
@@ -230,69 +188,47 @@ fn myhill_nerode_collapses_redundant_review_states_and_preserves_distinct_ones()
 
 #[test]
 fn stuttering_simulation_certifies_silent_refinement_and_rejects_breaking_upgrade() {
-    let v1 = lifecycle(
-        &["draft"],
-        &["approved"],
-        &[("approved", LifecycleOutcome::Completed)],
-        vec![
-            transition("submit", &["draft"], "review", None),
-            transition("approve", &["review"], "approved", None),
-        ],
-    );
-    let v2_safe = lifecycle(
-        &["draft"],
-        &["approved"],
-        &[("approved", LifecycleOutcome::Completed)],
-        vec![
-            transition("pre_validate", &["draft"], "validated", None),
-            transition("submit", &["validated"], "review", None),
-            transition("audit_prep", &["review"], "audit_ready", None),
-            transition("approve", &["audit_ready"], "approved", None),
-        ],
-    );
-    let silent: BTreeSet<String> = ["pre_validate", "audit_prep"]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    match check_lifecycle_upgrade(&v1, &v2_safe, &silent) {
-        UpgradeVerdict::HotUpgradeable {
-            simulation_relation,
-        } => {
-            assert!(simulation_relation["draft"].contains("draft"));
-            assert!(simulation_relation["review"].contains("review"));
-            assert!(simulation_relation["approved"].contains("approved"));
-        }
-        UpgradeVerdict::MigrationRequired { .. } => {
-            panic!("silent refinement v1 -> v2 must be HotUpgradeable");
-        }
+    let approval = |transitions| {
+        let endings = [("approved", LifecycleOutcome::Completed)];
+        lifecycle(&["draft"], &["approved"], &endings, transitions)
+    };
+    let v1 = approval(vec![
+        transition("submit", &["draft"], "review", None),
+        transition("approve", &["review"], "approved", None),
+    ]);
+    let v2_safe = approval(vec![
+        transition("pre_validate", &["draft"], "validated", None),
+        transition("submit", &["validated"], "review", None),
+        transition("audit_prep", &["review"], "audit_ready", None),
+        transition("approve", &["audit_ready"], "approved", None),
+    ]);
+    let silent = BTreeSet::from(["pre_validate".to_owned(), "audit_prep".to_owned()]);
+    let UpgradeVerdict::HotUpgradeable {
+        simulation_relation,
+    } = check_lifecycle_upgrade(&v1, &v2_safe, &silent)
+    else {
+        panic!("silent refinement v1 -> v2 must be HotUpgradeable");
+    };
+    for state in ["draft", "review", "approved"] {
+        assert!(simulation_relation[state].contains(state));
     }
 
-    let v2_breaking = UpgradeLts::from_lifecycle(
-        &lifecycle(
-            &["draft"],
-            &["approved"],
-            &[("approved", LifecycleOutcome::Completed)],
-            vec![transition("approve", &["draft"], "approved", None)],
-        ),
-        &BTreeSet::new(),
-    );
+    let breaking = approval(vec![transition("approve", &["draft"], "approved", None)]);
+    let v2_breaking = UpgradeLts::from_lifecycle(&breaking, &BTreeSet::new());
     let v1_lts = UpgradeLts::from_lifecycle(&v1, &BTreeSet::new());
-    match check_stuttering_simulation(&v1_lts, &v2_breaking) {
-        UpgradeVerdict::MigrationRequired {
-            stranded_states,
-            broken_transitions,
-        } => {
-            assert_eq!(stranded_states.len(), 1);
-            assert_eq!(stranded_states[0].state, "review");
-            assert_eq!(stranded_states[0].reason, StrandedReason::RemovedState);
-            assert_eq!(stranded_states[0].reach_trace.len(), 1);
-            assert_eq!(broken_transitions.len(), 1);
-            assert_eq!(broken_transitions[0].label.as_deref(), Some("submit"));
-        }
-        UpgradeVerdict::HotUpgradeable { .. } => {
-            panic!("removing an in-flight state must require migration");
-        }
-    }
+    let UpgradeVerdict::MigrationRequired {
+        stranded_states,
+        broken_transitions,
+    } = check_stuttering_simulation(&v1_lts, &v2_breaking)
+    else {
+        panic!("removing an in-flight state must require migration");
+    };
+    assert_eq!(stranded_states.len(), 1);
+    assert_eq!(stranded_states[0].state, "review");
+    assert_eq!(stranded_states[0].reason, StrandedReason::RemovedState);
+    assert_eq!(stranded_states[0].reach_trace.len(), 1);
+    assert_eq!(broken_transitions.len(), 1);
+    assert_eq!(broken_transitions[0].label.as_deref(), Some("submit"));
 }
 
 #[test]
@@ -307,28 +243,30 @@ fn size_change_termination_proves_bounded_retry_and_catches_unbounded_cascade() 
         TerminationVerdict::Terminating { .. }
     ));
 
-    let unbounded = vec![
-        SizeChangeGraph::new("rule_a", "rule_b", "fire_b", &[(0, SizeChange::DownEq, 0)]),
-        SizeChangeGraph::new("rule_b", "rule_a", "fire_a", &[(0, SizeChange::DownEq, 0)]),
-    ];
-    match check_size_change_termination(&unbounded) {
-        TerminationVerdict::NonTerminating {
-            node,
-            witness_cycle,
-            ..
-        } => {
-            assert!(node == "rule_a" || node == "rule_b");
-            assert_eq!(witness_cycle.len(), 2);
-        }
-        other @ (TerminationVerdict::Terminating { .. }
-        | TerminationVerdict::BudgetExceeded { .. }) => {
-            panic!("expected NonTerminating, got {other:?}")
-        }
-    }
+    let arcs = [(0, SizeChange::DownEq, 0)];
+    let unbounded = [
+        ("rule_a", "rule_b", "fire_b"),
+        ("rule_b", "rule_a", "fire_a"),
+    ]
+    .map(|(from, to, label)| SizeChangeGraph::new(from, to, label, &arcs));
+    let verdict = check_size_change_termination(&unbounded);
+    let TerminationVerdict::NonTerminating {
+        node,
+        witness_cycle,
+        ..
+    } = &verdict
+    else {
+        panic!("expected NonTerminating, got {verdict:?}");
+    };
+    assert!(node == "rule_a" || node == "rule_b");
+    assert_eq!(witness_cycle.len(), 2);
 }
 
 #[test]
 fn fair_buchi_liveness_distinguishes_fair_exit_retry_from_livelock_scc() {
+    use TransitionTrigger::{Event, Timer};
+    let (millis, event) = ("5000".to_owned(), "ok".to_owned());
+    let (timer, event) = (Some(Timer { millis }), Some(Event { event }));
     let benign_lc = lifecycle(
         &["pending"],
         &["done", "timed_out"],
@@ -338,22 +276,8 @@ fn fair_buchi_liveness_distinguishes_fair_exit_retry_from_livelock_scc() {
         ],
         vec![
             transition("retry", &["pending"], "pending", None),
-            transition(
-                "deadline",
-                &["pending"],
-                "timed_out",
-                Some(TransitionTrigger::Timer {
-                    millis: "5000".to_owned(),
-                }),
-            ),
-            transition(
-                "provider_ok",
-                &["pending"],
-                "done",
-                Some(TransitionTrigger::Event {
-                    event: "ok".to_owned(),
-                }),
-            ),
+            transition("deadline", &["pending"], "timed_out", timer),
+            transition("provider_ok", &["pending"], "done", event),
         ],
     );
     let benign_graph = LivenessGraph::from_lifecycle(&benign_lc);
@@ -364,13 +288,11 @@ fn fair_buchi_liveness_distinguishes_fair_exit_retry_from_livelock_scc() {
         }
     );
 
+    let set = |states: &[&str]| states.iter().map(|s| (*s).to_owned()).collect();
     let livelock_graph = LivenessGraph {
-        states: ["init", "s1", "s2", "done"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
-        initial: ["init"].into_iter().map(str::to_owned).collect(),
-        terminal: ["done"].into_iter().map(str::to_owned).collect(),
+        states: set(&["init", "s1", "s2", "done"]),
+        initial: set(&["init"]),
+        terminal: set(&["done"]),
         edges: [
             ("enter", "init", "s1", false),
             ("spin", "s1", "s1", false),
@@ -386,21 +308,20 @@ fn fair_buchi_liveness_distinguishes_fair_exit_retry_from_livelock_scc() {
         })
         .to_vec(),
     };
-    match check_fair_liveness(&livelock_graph) {
-        LivenessVerdict::Livelock {
-            lassos,
-            fairly_broken_cycles,
-        } => {
-            assert_eq!(fairly_broken_cycles, 1);
-            assert_eq!(lassos.len(), 1);
-            assert_eq!(lassos[0].scc_states, vec!["s1".to_owned()]);
-            assert_eq!(lassos[0].prefix.len(), 1);
-            assert_eq!(lassos[0].prefix[0].edge_id, "enter");
-            assert_eq!(lassos[0].cycle.len(), 1);
-            assert_eq!(lassos[0].cycle[0].edge_id, "spin");
-        }
-        LivenessVerdict::Live { .. } => panic!("expected inescapable fair livelock SCC on s1"),
-    }
+    let LivenessVerdict::Livelock {
+        lassos,
+        fairly_broken_cycles,
+    } = check_fair_liveness(&livelock_graph)
+    else {
+        panic!("expected inescapable fair livelock SCC on s1");
+    };
+    assert_eq!(fairly_broken_cycles, 1);
+    assert_eq!(lassos.len(), 1);
+    assert_eq!(lassos[0].scc_states, vec!["s1".to_owned()]);
+    assert_eq!(lassos[0].prefix.len(), 1);
+    assert_eq!(lassos[0].prefix[0].edge_id, "enter");
+    assert_eq!(lassos[0].cycle.len(), 1);
+    assert_eq!(lassos[0].cycle[0].edge_id, "spin");
 }
 
 fn predicate_law(id: &str, expr: &str, condition: Option<&str>) -> LawIR {
@@ -524,36 +445,19 @@ fn law_set_lock_tracks_all_statuses_and_requires_explicit_approval() {
 
 #[test]
 fn symbolic_agreement_distinguishes_agreed_violated_unconfirmed_and_misread() {
-    let witnesses = vec![
-        SymbolicWitness {
-            witness_id: "w_agreed".to_owned(),
-            assignments: BTreeMap::from([
-                ("self.amount".to_owned(), 400),
-                ("input.limit".to_owned(), 500),
-            ]),
-            symbolic_outcome: true,
-        },
-        SymbolicWitness {
-            witness_id: "w_violated".to_owned(),
-            assignments: BTreeMap::from([
-                ("self.amount".to_owned(), 600),
-                ("input.limit".to_owned(), 500),
-            ]),
-            symbolic_outcome: false,
-        },
-        SymbolicWitness {
-            witness_id: "w_unconfirmed".to_owned(),
-            assignments: BTreeMap::from([("self.other".to_owned(), 600)]),
-            symbolic_outcome: false,
-        },
-        SymbolicWitness {
-            witness_id: "w_misread".to_owned(),
-            assignments: BTreeMap::from([
-                ("self.amount".to_owned(), 600),
-                ("input.limit".to_owned(), 500),
-            ]),
-            symbolic_outcome: true,
-        },
+    use OctagonConstraint::{DiffLe, LowerBound};
+    let witness = |id: &str, vars: &[(&str, i128)], symbolic_outcome| SymbolicWitness {
+        witness_id: id.to_owned(),
+        assignments: vars.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
+        symbolic_outcome,
+    };
+    let within = [("self.amount", 400), ("input.limit", 500)];
+    let over = [("self.amount", 600), ("input.limit", 500)];
+    let witnesses = [
+        witness("w_agreed", &within, true),
+        witness("w_violated", &over, false),
+        witness("w_unconfirmed", &[("self.other", 600)], false),
+        witness("w_misread", &over, true),
     ];
     let report = verify_symbolic_agreement("self.amount <= input.limit", &witnesses);
     assert_eq!(report.compared_paths, 3);
@@ -582,27 +486,14 @@ fn symbolic_agreement_distinguishes_agreed_violated_unconfirmed_and_misread() {
         } if witness_id == "w_misread"
     ));
 
-    let mut dom = OctagonDomain::with_vars(&["amount", "limit"]).unwrap();
-    let amount = dom.lookup_var("amount").unwrap();
-    let limit = dom.lookup_var("limit").unwrap();
-    dom.add_constraint(OctagonConstraint::LowerBound {
-        var: amount,
-        bound: 10,
-    })
-    .unwrap();
-    dom.add_constraint(OctagonConstraint::DiffLe {
-        lhs: amount,
-        rhs: limit,
-        bound: 0,
-    })
-    .unwrap();
-    let oct_report = verify_octagon_witness(
-        "oct_ok",
-        "amount <= limit",
-        &dom,
-        &["amount", "limit"],
-        true,
-    );
+    let vars = ["amount", "limit"];
+    let mut dom = OctagonDomain::with_vars(&vars).unwrap();
+    let [lhs, rhs] = vars.map(|var| dom.lookup_var(var).unwrap());
+    let var = lhs;
+    for constraint in [LowerBound { var, bound: 10 }, DiffLe { lhs, rhs, bound: 0 }] {
+        dom.add_constraint(constraint).unwrap();
+    }
+    let oct_report = verify_octagon_witness("oct_ok", "amount <= limit", &dom, &vars, true);
     assert!(oct_report.is_sound_agreement());
     assert_eq!(oct_report.compared_paths, 1);
     assert_eq!(oct_report.uncompared_paths, 0);
