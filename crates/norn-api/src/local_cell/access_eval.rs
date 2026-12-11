@@ -546,6 +546,17 @@ impl PolicySnapshot {
         object_type: &str,
         scope: &CellScope,
     ) -> bool {
+        self.authorize_full_read(actor, object_type, scope, true)
+    }
+
+    /// Evidence requires an unconditional direct read, excluding slice-only grants.
+    pub(super) fn authorize_full_read(
+        &self,
+        actor: &LocalActor,
+        object_type: &str,
+        scope: &CellScope,
+        allow_slice: bool,
+    ) -> bool {
         if self.fail_closed || !actor.is_valid() {
             return false;
         }
@@ -570,11 +581,12 @@ impl PolicySnapshot {
                     .reads
                     .get(governed)
                     .is_some_and(|rules| rule_unconditional(governed, rules))
-                    || self
-                        .rules
-                        .slice_reads
-                        .get(governed)
-                        .is_some_and(|rules| rule_unconditional(governed, rules))
+                    || allow_slice
+                        && self
+                            .rules
+                            .slice_reads
+                            .get(governed)
+                            .is_some_and(|rules| rule_unconditional(governed, rules))
             })
         })
     }
