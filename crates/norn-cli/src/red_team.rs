@@ -202,50 +202,40 @@ fn attach_scope_checks(
     if let Some(report) = cardinality.get("cardinality") {
         object.insert("cardinality".into(), report.clone());
     }
-    let single_scope_checks = match verification {
-        [only] => only.get("checks").and_then(Value::as_object),
-        _ => None,
-    };
-    if let Some(checks) = single_scope_checks {
+    for scope in verification {
         for name in ["structural", "anchoring", "ontologyLint"] {
-            if let Some(report) = checks.get(name) {
-                object.insert(name.into(), report.clone());
+            let report = scope
+                .get("checks")
+                .and_then(|checks| checks.get(name))
+                .ok_or_else(|| format!("missing scoped {name} analysis"))?;
+            merge_scope_report(object.entry(name).or_insert(Value::Null), report)?;
+        }
+    }
+    Ok(())
+}
+
+/// Scope reports contain result arrays, additive counts, truncation flags and
+/// fixed format tags. Never compare objects from disjoint scopes to each other.
+fn merge_scope_report(total: &mut Value, next: &Value) -> Result<(), String> {
+    match (total, next) {
+        (slot @ Value::Null, value) => slot.clone_from(value),
+        (Value::Array(all), Value::Array(rows)) => all.extend_from_slice(rows),
+        (Value::Object(all), Value::Object(fields)) => {
+            for (key, value) in fields {
+                merge_scope_report(all.entry(key).or_insert(Value::Null), value)?;
             }
         }
-        return Ok(());
-    }
-    let (structural, anchoring, ontology_lint) = std::thread::scope(|scope| {
-        let anchoring = scope.spawn(|| {
-            norn_checker_wasm::analyze_anchoring_json(artifacts_json, context_json)
-                .map_err(|e| e.to_string())
-        });
-        let ontology_lint = scope.spawn(|| {
-            norn_checker_wasm::analyze_ontology_lint_json(artifacts_json, context_json)
-                .map_err(|e| e.to_string())
-        });
-        let structural =
-            norn_checker_wasm::analyze_structural_with_context_json(artifacts_json, context_json)
-                .map_err(|e| e.to_string());
-        (
-            structural,
-            anchoring
-                .join()
-                .unwrap_or_else(|_| Err("anchoring analysis worker panicked".to_owned())),
-            ontology_lint
-                .join()
-                .unwrap_or_else(|_| Err("ontology-lint analysis worker panicked".to_owned())),
-        )
-    });
-    for (name, report) in [
-        ("structural", structural),
-        ("anchoring", anchoring),
-        ("ontologyLint", ontology_lint),
-    ] {
-        let report = report?;
-        object.insert(
-            name.into(),
-            serde_json::from_str(&report).map_err(|e| e.to_string())?,
-        );
+        (Value::Bool(flag), Value::Bool(other)) => *flag |= other,
+        (Value::Number(count), Value::Number(other)) => {
+            let sum = count
+                .as_u64()
+                .zip(other.as_u64())
+                .and_then(|(a, b)| a.checked_add(b))
+                .ok_or("invalid scoped check count")?;
+            *count = sum.into();
+        }
+        (Value::String(tag), Value::String(other)) if tag == other => {}
+        _ => return Err("incompatible scoped check reports".to_owned()),
     }
     Ok(())
 }
@@ -475,56 +465,67 @@ mod tests {
 
     #[test]
     fn strict_composition_refuses_legacy_and_renamed_objects() -> TestResult {
-        let gate = json!({"widgetVersion":"0.1","widgetId":"acme.panel","dataDependencies":[],
-            "viewStates":[{"stateId":"ready","kind":"ready"}],"actionBindings":[],"permissions":[],
-            "ux":{"uxVersion":"0.1","pages":[],"dataBindings":[],"actionBindings":[],"fields":[],
-                "forms":[],"actionPlacements":[],"navigationItems":[],"overrides":[],
-                "semanticAnchors":[{"kind":"approval_gate","objectType":"acme.X","slot":"x"}]}});
-        let envelope = |id: &str, kind: &str, payload: Value| {
-            json!({
-                "irVersion":"0.1","artifactId":id,"kind":kind,"namespace":"acme","name":id,
-                "version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},
-                "dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":payload
-            })
+        let scratch = TempWorkspace::new("strict-composition")?;
+        let mut args = crate::CheckArgs::default();
+        args.output.json = true;
+        args.strict_anchoring = true;
+        args.scope.org = Some("org_demo".into());
+        args.scope.env = Some("dev".into());
+        args.artifact_input.foundation.foundation = true;
+        let env = |id: &str, kind: &str, dep: &str, payload: Value| {
+            json!({"irVersion":"0.1","artifactId":id,"kind":kind,"namespace":"acme","name":id,
+                "version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev","workspaceId":"left"},
+                "dependencies":[{"artifactId":dep,"kind":"entity","version":"0.1.0","required":true}],
+                "provenance":{"source":"authoring_sdk"},"payload":payload})
         };
-        let context = json!({"base":[envelope("acme.panel","widget",gate)]}).to_string();
-        let decision = |name, field, start, end, step| {
-            json!({
-                "name":name,"implements":["core.Agent"],"properties":[{"id":"id","type":{"kind":"text"}},
-                    {"id":field,"type":{"kind":"enum","values":[{"value":start},{"value":end}]}}],
-                "identity":[{"name":"primary","properties":["id"]}],"lifecycles":[{"property":field,
-                    "initial":[start],"terminal":[end],"transitions":[{"id":step,"from":[start],"to":end}]}]
-            })
+        let id = json!({"id":"id","type":{"kind":"text"}});
+        let entity = |name, properties: Value, machines: Value| {
+            let payload = json!({"entityVersion":"2.0","objectType":{"name":name,"implements":["source.Synced"],
+                "properties":properties,"lifecycles":machines,"identity":[{"name":"key","properties":["id"]}]}});
+            env(name, "entity", "source.Synced.interface", payload)
         };
-        let old = json!({"name":"acme.MarginSnapshot","implements":["core.Agent"],"properties":[{"id":"id","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]});
-        let new = json!({"name":"acme.Y","implements":["core.Agent"],"properties":[{"id":"k","type":{"kind":"text"}},{"id":"g","type":{"kind":"text"},"computed":"self.k"}],"identity":[{"name":"key","properties":["k"]}]});
-        let workflow = "anchoring.domain.workflow_wrapper_bloat";
-        let projection = "anchoring.domain.materialized_projection_object";
-        let leave = decision(
-            "acme.LeaveRequest",
-            "status",
-            "pending",
-            "approved",
-            "approve",
-        );
-        let opaque = decision("acme.X", "f", "a", "b", "go");
-        for (object, code) in [
-            (leave, workflow),
-            (opaque, workflow),
-            (old, projection),
-            (new, projection),
+        let state = json!({"id":"f","type":{"kind":"enum","values":[{"value":"pending"},{"value":"b"},{"value":"c"}]}});
+        let choices = json!([{"property":"f","initial":["pending"],"terminal":["b","c"],
+            "transitions":[{"id":"go","from":["pending"],"to":"b"},{"id":"stop","from":["pending"],"to":"c"}]}]);
+        let decision = |name| entity(name, json!([id, state]), choices.clone());
+        let gate = |name, slot: &str| {
+            let widget = json!({"widgetVersion":"0.1","widgetId":"acme.panel","dataDependencies":[],
+                "viewStates":[{"stateId":"ready","kind":"ready"}],"actionBindings":[],"permissions":[],
+                "ux":{"uxVersion":"0.1","pages":[],"dataBindings":[],"actionBindings":[],"fields":[],"forms":[],"actionPlacements":[],"navigationItems":[],"overrides":[],
+                "semanticAnchors":[{"kind":"approval_gate","objectType":name,"slot":"x","enforcesSodInEnabledWhen":true,"exposesApprove":true,"exposesRefuseOrReturn":true},
+                {"kind":"lifecycle_badge","objectType":name,"slot":slot,"lifecycleProperty":"f","coveredStates":["pending","b","c"]}]}});
+            env("acme.panel", "widget", name, widget)
+        };
+        let computed = json!({"id":"g","type":{"kind":"text"},"computed":"self.id"});
+        let w = "anchoring.domain.workflow_wrapper_bloat";
+        let p = "anchoring.domain.materialized_projection_object";
+        let (x, old) = ("acme.X", "acme.LeaveRequest");
+        let projected = |name| entity(name, json!([id, computed]), json!([]));
+        let snapshot = entity("acme.MarginSnapshot", json!([id]), json!([]));
+        let both = json!([decision(x), gate(x, "x"), decision("acme.Z")]);
+        let mut split = both.clone();
+        split[2]["scope"]["workspaceId"] = json!("right");
+        for (items, expected) in [
+            (split, vec![w]),
+            (json!([decision(x)]), vec![]),
+            (json!([decision(x), gate(x, "different")]), vec![]),
+            (json!([decision(old)]), vec![w]),
+            (json!([decision(old), gate(old, "x")]), vec![w]),
+            (json!([decision(x), gate(x, "x")]), vec![w]),
+            (json!([projected("acme.MarginSnapshot")]), vec![p]),
+            (json!([projected("acme.Y")]), vec![p]),
+            (json!([snapshot]), vec![p]),
+            (both, vec![w, "NORN-STRUCTURAL-DUPLICATE"]),
         ] {
-            let payload = json!({"entityVersion":"2.0","objectType":object});
-            let input = json!([envelope("acme.test", "entity", payload)]);
-            let analysis = norn_checker_wasm::analyze_anchoring_json(&input.to_string(), &context)?;
-            let report =
-                json!({"admitted":true,"anchoring":serde_json::from_str::<Value>(&analysis)?});
-            let result =
-                super::enforce_strict_anchoring(super::CommandOutput::ok(report.to_string()));
+            args.artifact_input.artifacts = Some(scratch.write("set.json", &items.to_string())?);
+            let result = crate::run_check_args(&args);
             let output: Value = serde_json::from_str(&result.stdout)?;
-            assert_eq!(result.exit_code, 1, "{output}");
-            assert_eq!(output.get("admitted"), Some(&json!(false)));
-            assert_eq!(output.pointer("/diagnostics/0/code"), Some(&json!(code)));
+            let rows = &output["diagnostics"]["diagnostics"];
+            let rows = rows.as_array().ok_or("no diagnostics")?;
+            let codes: Vec<_> = rows.iter().map(|d| &d["code"]).collect();
+            assert_eq!(codes, expected, "{items}");
+            assert_eq!(output["admitted"], expected.is_empty());
+            assert_eq!(result.exit_code, u8::from(!expected.is_empty()));
         }
         Ok(())
     }
@@ -532,23 +533,19 @@ mod tests {
     #[test]
     fn strict_anchoring_flag_and_manifest_refuse_unanchored_domain_objects() -> TestResult {
         let scratch = TempWorkspace::new("strict-anchoring")?;
-        let ts_root = tools_norn_ts_root();
         let bare = scratch.write(
             "src/item.ts",
             r#"import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
-export const Item = Norn.type({
-  name: "acme.Item", title: "Item", version: "0.1.0",
-  properties: Schema.Struct({ id: Schema.String }),
-  identity: [{ name: "primary", properties: ["id"] }],
-})
+export const Item = Norn.type({ name: "acme.Item", title: "Item", version: "0.1.0",
+  properties: Schema.Struct({ id: Schema.String }), identity: [{ name: "primary", properties: ["id"] }] })
 "#,
         )?;
         let render_txt =
             |s: &str| crate::check_render::render(s, crate::check_render::CheckFormat::Text, None);
         let mut args = crate::CheckArgs::default();
         args.source_input.source = Some(bare);
-        args.source_input.tool_root = Some(ts_root);
+        args.source_input.tool_root = Some(tools_norn_ts_root());
         args.scope.org = Some("org_demo".into());
         args.scope.env = Some("dev".into());
         args.output.format = crate::check_render::CheckFormat::Json;
@@ -570,17 +567,12 @@ export const Item = Norn.type({
             assert_eq!(sj.get(key), Some(&Value::Null));
         }
         let code = "anchoring.domain.unanchored_object";
-        assert_eq!(
-            sj.pointer("/diagnostics/diagnostics/0/code"),
-            Some(&json!(code))
-        );
+        assert_eq!(sj["diagnostics"]["diagnostics"][0]["code"], code);
         let rendered = render_txt(&strict.stdout);
-        assert!(
-            rendered.starts_with("REFUSED: ")
-                && rendered.contains("1 error")
-                && rendered.contains(code)
-                && rendered.contains("  fix: ")
-        );
+        assert!(rendered.starts_with("REFUSED: "));
+        for needle in ["1 error", code, "  fix: "] {
+            assert!(rendered.contains(needle), "{rendered}");
+        }
 
         scratch.write("norn.json", r#"{"sources":["src"],"scope":{"orgId":"org_demo","environmentId":"dev"},"strictAnchoring":true}"#)?;
         args.strict_anchoring = false;

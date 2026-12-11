@@ -30,6 +30,8 @@
 mod composition;
 mod interval;
 
+use crate::entity_scopes::{ScopedView, ScopedViews, scope_key};
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use norn_ir::mapping::MappingIr;
@@ -242,9 +244,27 @@ pub fn analyze_anchoring(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> AnchoringReport {
-    let index = TypeIndex::build(base, artifacts);
+    let views = ScopedViews::new(artifacts, base, &BTreeSet::new());
+    let scopes: BTreeMap<_, _> = artifacts.iter().map(|a| (scope_key(&a.scope), a)).collect();
+    let mut report = AnchoringReport::default();
+    for owner in scopes.into_values() {
+        let local = analyze_scope(views.known(owner), &owner.scope);
+        report.findings.extend(local.findings);
+        report.diagnostics.extend(local.diagnostics);
+    }
+    report
+}
+
+/// Resolve through the consumer's visible pool, but emit only for this scope's owners.
+pub(crate) fn analyze_scope(view: &ScopedView<'_>, scope: &norn_ir::ScopeRef) -> AnchoringReport {
+    let index = TypeIndex::build(view);
     let mut findings = Vec::new();
-    for artifact in artifacts {
+    for artifact in view
+        .candidates()
+        .iter()
+        .copied()
+        .filter(|a| &a.scope == scope)
+    {
         match &artifact.payload {
             ArtifactPayload::Entity(_) => check_entity_artifact(artifact, &index, &mut findings),
             ArtifactPayload::Mapping(_) => check_mapping_ingest(artifact, &index, &mut findings),
@@ -308,7 +328,8 @@ pub(super) struct TypeIndex {
     interfaces: BTreeMap<String, InterfaceDef>,
     object_by_artifact_id: BTreeMap<String, String>,
     interface_by_artifact_id: BTreeMap<String, String>,
-    approval_gates: BTreeSet<String>,
+    approval_gates: BTreeMap<String, String>,
+    projections: BTreeSet<String>,
     mapping_targets: BTreeSet<String>,
     manual_writers: BTreeMap<String, BTreeSet<String>>,
     posting_neighbors: BTreeSet<String>,
@@ -316,19 +337,20 @@ pub(super) struct TypeIndex {
 }
 
 impl TypeIndex {
-    fn build(base: &[ArtifactEnvelope], artifacts: &[ArtifactEnvelope]) -> Self {
+    fn build(view: &ScopedView<'_>) -> Self {
         let mut index = Self {
             objects: BTreeMap::new(),
             interfaces: BTreeMap::new(),
             object_by_artifact_id: BTreeMap::new(),
             interface_by_artifact_id: BTreeMap::new(),
-            approval_gates: BTreeSet::new(),
+            approval_gates: BTreeMap::new(),
+            projections: BTreeSet::new(),
             mapping_targets: BTreeSet::new(),
             manual_writers: BTreeMap::new(),
             posting_neighbors: BTreeSet::new(),
             conserved_fields: BTreeSet::new(),
         };
-        for artifact in base.iter().chain(artifacts) {
+        for artifact in view.pool() {
             if let Decoded::Root(root) = decode_v2(artifact) {
                 match *root {
                     EntityRoot::V2(entity) => {
@@ -361,19 +383,9 @@ impl TypeIndex {
                 }
             }
         }
-        for artifact in base.iter().chain(artifacts) {
+        index.index_composition(view);
+        for artifact in view.pool() {
             index.index_ledger_evidence(artifact);
-            if matches!(artifact.payload, ArtifactPayload::Widget(_))
-                && let Some(ux) = payload_json(artifact)
-                    .and_then(|v| serde_json::from_value::<norn_ir::WidgetRoot>(v).ok())
-                    .and_then(|widget| widget.ux)
-            {
-                for anchor in ux.semantic_anchors {
-                    if let norn_ir::UiSemanticAnchor::ApprovalGate { object_type, .. } = anchor {
-                        index.approval_gates.insert(object_type);
-                    }
-                }
-            }
             if matches!(artifact.payload, ArtifactPayload::Mapping(_))
                 && let Some(mapping) =
                     payload_json(artifact).and_then(|v| serde_json::from_value::<MappingIr>(v).ok())
@@ -962,24 +974,57 @@ mod tests {
                 entity(
                     name,
                     anchor,
-                    json!({"id":field,"type":{"kind":"enum","values":[{"value":start},{"value":end}]}}),
-                    json!([{"property":field,"initial":[start],"terminal":[end],
-                    "transitions":[{"id":step,"from":[start],"to":end}]}]),
+                    json!({"id":field,"type":{"kind":"enum","values":[{"value":start},{"value":end},{"value":"other"}]}}),
+                    json!([{"property":field,"initial":[start],"terminal":[end,"other"],
+                    "transitions":[{"id":step,"from":[start],"to":end},{"id":"alternate","from":[start],"to":"other"}]}]),
                 )
             };
-            let gate = env("acme.panel", "widget", &json!({
+            let gate = |slot: &str| {
+                env("acme.panel", "widget", &json!({
                 "widgetVersion":"0.1","widgetId":"acme.panel","dataDependencies":[],
                 "viewStates":[{"stateId":"ready","kind":"ready"}],"actionBindings":[],"permissions":[],
                 "ux":{"uxVersion":"0.1","pages":[],"dataBindings":[],"actionBindings":[],"fields":[],
                     "forms":[],"actionPlacements":[],"navigationItems":[],"overrides":[],
                     "semanticAnchors":[{"kind":"approval_gate","objectType":name,"slot":field,
-                        "exposesApprove":true,"exposesRefuseOrReturn":true}]}
-            }).to_string())?;
+                        "enforcesSodInEnabledWhen":true,"exposesApprove":true,"exposesRefuseOrReturn":true},
+                        {"kind":"lifecycle_badge","objectType":name,"slot":slot,
+                        "lifecycleProperty":field,"coveredStates":[start,end,"other"]}]}
+            }).to_string())
+            };
+            let agent = env(
+                "core.Agent.interface",
+                "entity",
+                r#"{"entityVersion":"2.0","interface":{"name":"core.Agent"}}"#,
+            )?;
             let workflow = decision("core.Agent")?;
             if name == "acme.X" {
-                assert!(analyze_anchoring(std::slice::from_ref(&workflow), &[]).is_clean());
+                let operational = entity(
+                    name,
+                    "core.Agent",
+                    json!({"id":field,"type":{"kind":"enum","values":[{"value":start},{"value":end}]}}),
+                    json!([{"property":field,"initial":[start],"terminal":[end],
+                        "transitions":[{"id":step,"from":[start],"to":end}]}]),
+                )?;
+                assert!(
+                    analyze_anchoring(&[operational], &[agent.clone(), gate(field)?]).is_clean()
+                );
+                let mut remote = workflow.clone();
+                remote.scope.environment_id = Some("other".into());
+                let mut foreign_gate = gate(field)?;
+                foreign_gate.scope = remote.scope.clone();
+                let mut foreign_agent = agent.clone();
+                foreign_agent.scope = remote.scope.clone();
+                let controls = [
+                    agent.clone(),
+                    gate("operational")?,
+                    foreign_gate,
+                    foreign_agent,
+                ];
+                assert!(analyze_anchoring(std::slice::from_ref(&workflow), &controls).is_clean());
+                let both = analyze_anchoring(&[remote, workflow.clone()], &controls);
+                assert_eq!(both.findings.len(), 1);
             }
-            let base = [gate];
+            let base = [agent, gate(field)?];
             let rejected = |artifact, context: &[ArtifactEnvelope], code: &str| {
                 let report = analyze_anchoring(&[artifact], context);
                 assert!(!report.is_clean());
@@ -1006,9 +1051,41 @@ mod tests {
             pairs.push(projection("core.Agent")?);
             rejected(
                 projection("core.Agent")?,
-                &[],
+                &base,
                 codes::MATERIALIZED_PROJECTION_OBJECT,
             );
+            if snapshot == "acme.Y" {
+                let mut ext = env(
+                    "acme.extra",
+                    "entity",
+                    r#"{"entityVersion":"2.0","objectTypeExtension":{"namespace":"extra","target":"acme.Y","properties":[{"id":"extra__memo","type":{"kind":"text"}}]}}"#,
+                )?;
+                let record = projection("core.Agent")?;
+                assert!(analyze_anchoring(&[record.clone(), ext.clone()], &base).is_clean());
+                ext.scope.environment_id = Some("other".into());
+                assert_eq!(
+                    hits(&[record, ext], &base, codes::MATERIALIZED_PROJECTION_OBJECT),
+                    1
+                );
+                let numbered = env("acme.Y.entity", "entity", &json!({
+                    "entityVersion":"2.0","objectType":{"name":snapshot,"implements":["core.Agent"],
+                        "properties":[{"id":key,"type":{"kind":"text"}},derived],
+                        "identity":[{"name":"main","properties":[key],"namingSeries":{
+                            "pattern":"PO-{YYYY}-{#####}","timezone":"UTC","resetPolicy":"year",
+                            "gapPolicy":"gapless_within_commit"}}]}
+                }).to_string())?;
+                assert!(analyze_anchoring(&[numbered], &base).is_clean());
+                for extra in [r#""consumption":"affine""#, r#""role":"happening""#] {
+                    let operational = env(
+                        "acme.Y.entity",
+                        "entity",
+                        &format!(
+                            r#"{{"entityVersion":"2.0","objectType":{{"name":"acme.Y","implements":["core.Agent"],{extra},"properties":[{{"id":"k","type":{{"kind":"text"}}}},{derived}],"identity":[{{"name":"main","properties":["k"]}}]}}}}"#
+                        ),
+                    )?;
+                    assert!(analyze_anchoring(&[operational], &base).is_clean());
+                }
+            }
             let writable = entity(
                 snapshot,
                 "core.Agent",
