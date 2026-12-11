@@ -13,14 +13,11 @@ use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use norn_cell::mapping_bundle::{MappingBundle, MappingInput};
+use norn_cell::mapping_bundle::MappingInput;
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::{CellError, CellStore, LedgerEntry, MAIN_WORLD, SqliteCell, StoreOptions};
 use norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE;
-use norn_ir::{
-    ArtifactEnvelope, DataQualityFinding, DataQualityRuleRef, FactRef, ResourceLimitProfile,
-    RuntimeObject, RuntimeValue,
-};
+use norn_ir::{ArtifactEnvelope, FactRef, ResourceLimitProfile, RuntimeObject, RuntimeValue};
 use norn_kernel::{LogicalTime, ObservationEvent, ObservationId, Observed, Provenance};
 use serde_json::{Value, json};
 
@@ -33,18 +30,15 @@ use mapped_cell::{Fixture, root};
 type Cell = SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject>;
 type Step = (u8, u8, u8);
 type Edge = (String, String, String, String, String);
-const ORDER_LINE: &str = "demo/order/1/line/1";
 const CUSTODIAN: &str = "demo/party/custodian";
 const CUSTOMER: &str = "demo/party/customer";
 
 const SCOPE: &str = "org_demo/dev";
-const NORTH: &str = "demo/holding/owner/north/gold";
-const SOUTH: &str = "demo/holding/owner/south/gold";
 const OWNER: &str = "demo/party/owner";
-const REFERRED: &str = "demo/party/referred";
 fn setup_store(open: impl FnOnce() -> CellStore) -> Cell {
+    let cell = SqliteCell::new(open(), SCOPE, |_| BTreeMap::new()).expect("cell");
     norn_cell::check_link_plans_against_wide_scope(true);
-    SqliteCell::new(open(), SCOPE, |_| BTreeMap::new()).expect("cell")
+    cell
 }
 
 fn variant_seed(many: bool) -> &'static SeededStore {
@@ -189,27 +183,8 @@ fn capture(cell: &mut Cell, system: &str, row: &Value, event: &str) -> String {
     id
 }
 
-fn raw_in(row: &Value, event: &str, partition: &str) -> (Observed<RuntimeValue>, MappingInput) {
-    observed_row("erpnext", row, event, partition, None)
-}
-
 fn raw_of(row: &Value, event: &str) -> (Observed<RuntimeValue>, MappingInput) {
-    raw_in(row, event, "snapshot")
-}
-
-fn retain(cell: &mut Cell, row: &Value, event: &str, partition: &str) -> String {
-    let (raw, input) = raw_in(row, event, partition);
-    cell.inject_mapping_bundle(&raw, &input).expect("capture").0
-}
-
-fn targets(cell: &Cell, ty: &str, role: &str, source: &str) -> BTreeSet<String> {
-    cell.store()
-        .read()
-        .links(MAIN_WORLD, ty, role, source)
-        .expect("links")
-        .into_iter()
-        .map(|link| link.target)
-        .collect()
+    observed_row("erpnext", row, event, "snapshot", None)
 }
 
 fn claims(cell: &Cell) -> Vec<norn_ir::mapping::ObservedLinkClaim> {
@@ -439,14 +414,6 @@ fn dataset_row<'a>(rows: &'a [Value], dataset: &str) -> &'a Value {
         .expect("dataset row")
 }
 
-fn authoritative(cell: &Cell, ty: &str, key: &str) -> norn_cell::ObjectRecord {
-    cell.store()
-        .read()
-        .authoritative_object(MAIN_WORLD, ty, key)
-        .expect("read")
-        .expect("landed")
-}
-
 fn row_for_step(rows: &[Value], many: bool, (row, party, _): Step) -> Value {
     let mut row = rows[usize::from(row)].clone();
     let record = row["record"].as_object_mut().expect("record");
@@ -469,59 +436,6 @@ fn deliver(single: &mut Cell, by_page: &mut Cell, many: bool, batches: &[Vec<Ste
             .collect();
         deliver_rows(single, by_page, &mapped);
     }
-}
-
-fn party_row(name: &str, label: &str) -> Value {
-    let mut row = fixture("erpnext")["snapshot"][2].clone();
-    let rec = row["record"].as_object_mut().expect("rec");
-    rec.insert("name".into(), json!(format!("SYN-ERPNEXT-{name}")));
-    rec.insert(
-        "custom_norn_ref".into(),
-        json!(format!("demo/party/{name}")),
-    );
-    rec.insert("label".into(), json!(label));
-    row
-}
-
-fn refers(cell: &Cell) -> BTreeSet<(String, String)> {
-    graph(cell)
-        .into_iter()
-        .filter(|(_, _, l, _, _)| l == "refers")
-        .map(|(_, s, _, _, t)| (s, t))
-        .collect()
-}
-
-fn held(cell: &Cell) -> Vec<DataQualityFinding> {
-    cell.store().read().observation_findings(MAIN_WORLD, "canon.Party", REFERRED).expect("f").into_iter()
-        .filter(|f| matches!(&f.rule_ref, DataQualityRuleRef::Builtin { id, .. } if id == norn_cell::LINK_HELD_RULE))
-        .collect()
-}
-
-fn page_row(cell: &mut Cell, members: &[String], prov: Provenance) -> String {
-    let page = format!(
-        "mapping-page:{}",
-        norn_ir::canonical::domain_hash_hex(b"norn.mapping.page.v1\0", members).expect("h")
-    );
-    cell.inject(&Observed {
-        id: ObservationId(page.clone()),
-        provenance: prov,
-        input: RuntimeObject::from([
-            (
-                "contract".to_owned(),
-                RuntimeValue::from("norn.mapping_page/v1".to_owned()),
-            ),
-            (
-                "members".to_owned(),
-                RuntimeValue::Array(members.iter().cloned().map(RuntimeValue::from).collect()),
-            ),
-        ]),
-    })
-    .expect("page");
-    page
-}
-
-fn provider(cell: &Cell) -> BTreeSet<String> {
-    targets(cell, "canon.OrderLine", "provider", ORDER_LINE)
 }
 
 #[tokio::test]
@@ -625,31 +539,6 @@ fn obs_page_members_trace_under_the_default_budget() {
     assert!(format!("{traced:?}").contains("SYN-ERPNEXT-order-00042"));
 }
 
-fn rewrite_inbox(path: &Path, id: &str, input: Value) {
-    let db = rusqlite::Connection::open(path).expect("fixture database");
-    let stored: String = db
-        .query_row(
-            "SELECT observed FROM _norn_inbox WHERE observation_id = ?1",
-            [id],
-            |r| r.get(0),
-        )
-        .expect("stored observation");
-    let mut observation: Value = serde_json::from_str(&stored).expect("observation");
-    observation["input"] = input;
-    db.execute(
-        "UPDATE _norn_inbox SET observed = ?1 WHERE observation_id = ?2",
-        rusqlite::params![observation.to_string(), id],
-    )
-    .expect("rewrite observation");
-}
-
-fn bundles(cell: &Cell, alias: &str) -> Vec<MappingBundle> {
-    cell.store()
-        .read()
-        .source_event_mapping_bundles("demo", "snapshot", "synthetic-erpnext", alias, "snapshot")
-        .expect("retained mapping bundles")
-}
-
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(12))]
     #[test]
@@ -667,27 +556,52 @@ proptest::proptest! {
     }
 }
 
+fn check_link_plans(many: bool, steps: &[Step]) -> usize {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut cell = setup_variant(&dir.path().join("shadow.sqlite"), many);
+    let rows = snapshot_rows();
+    let mut landed = 0_usize;
+    for &step in steps {
+        let row = row_for_step(&rows, many, step);
+        let ev = step.2.to_string();
+        let id = retain_in(&mut cell, "erpnext", &row, &ev, "snapshot");
+        if id.starts_with("mapping-conflict:") {
+            let outcome = cell.process_mapping_outcome(&id).expect("process dispute");
+            let norn_cell::MappingOutcome::Quarantined(reasons) = outcome else {
+                panic!("expected disputed source event, got {outcome:?}");
+            };
+            assert_eq!(reasons.len(), 1);
+            assert_eq!(&reasons[0].code, "core.boundary.import_finding");
+        } else {
+            let before = norn_cell::wide_scope_comparisons();
+            if cell.process_mapping_bundle(&id).expect("process bundle") {
+                assert!(norn_cell::wide_scope_comparisons() > before);
+                landed = landed.saturating_add(1);
+            }
+        }
+    }
+    assert!(norn_cell::wide_scope_comparisons() > 0);
+    landed
+}
+
+#[test]
+fn obs_link_dispute_does_not_end_plan_checks() {
+    let steps = [(6, 1, 3), (6, 2, 3), (0, 0, 4)];
+    assert_eq!(check_link_plans(false, &steps), 2);
+}
+
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(
-        std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(24)
-    ))]
+    #![proptest_config({
+        let cases = std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(24);
+        assert!(cases > 0, "mapped link checks require at least one case");
+        proptest::test_runner::Config::with_cases(cases)
+    })]
     #[test]
     fn obs_link_narrowed_plans_equal_wide_plans(
         many in proptest::bool::ANY,
         steps in proptest::collection::vec((0u8..7, 0u8..4, 1u8..6), 1..18),
     ) {
-        let dir = tempfile::tempdir().expect("dir");
-        let mut cell = setup_variant(&dir.path().join("shadow.sqlite"), many);
-        let rows = snapshot_rows();
-        for step in steps {
-            let row = row_for_step(&rows, many, step);
-            let ev = step.2.to_string();
-            if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| capture(&mut cell, "erpnext", &row, &ev))) {
-                let msg = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned())).unwrap_or_default();
-                proptest::prop_assert!(!msg.contains("narrowed link plan differs"), "{msg}");
-                break;
-            }
-        }
+        check_link_plans(many, &steps);
     }
 
     #[test]
