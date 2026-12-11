@@ -142,13 +142,21 @@ fn account_defs() -> VoprResult<Vec<ObjectTypeDef>> {
 fn base_model() -> VoprResult<Model> {
     ok(Model::from_definitions(&account_defs()?, &[]))
 }
-fn open_native(path: &Path, journal_mode: JournalMode) -> VoprResult<NativeEngine> {
+fn open_native(
+    path: &Path,
+    journal_mode: JournalMode,
+    sync_full: bool,
+) -> VoprResult<NativeEngine> {
     let opts = StoreOptions {
         journal_mode,
         cache_pages: Some(8),
         ..StoreOptions::default()
     };
-    ok(NativeEngine::open_unsynced(path, opts))
+    if sync_full {
+        ok(NativeEngine::open(path, opts))
+    } else {
+        ok(NativeEngine::open_unsynced(path, opts))
+    }
 }
 fn cmd_payload<T: Clone>(c: &Command<T>) -> T {
     c.payload.clone()
@@ -162,8 +170,8 @@ fn open_cell<S: SqlEngine>(engine: S, model: Model) -> VoprResult<Host<S>> {
     let st = CellStore::from_engine_with_identity_source(engine, model, move |_| Ok(id.clone()));
     bind_host(ok(st)?)
 }
-fn open_at(path: &Path, j: JournalMode, model: Model) -> VoprResult<Host> {
-    open_cell(open_native(path, j)?, model)
+fn open_at(path: &Path, j: JournalMode, sync_full: bool, model: Model) -> VoprResult<Host> {
+    open_cell(open_native(path, j, sync_full)?, model)
 }
 fn dump<E, C, I, S: SqlEngine>(cell: &SqliteCell<E, C, I, S>) -> VoprResult<Dump> {
     ok(cell.store().read().dump())
@@ -274,8 +282,8 @@ fn upgrade_bundle(v2: bool, at: u64, pad: bool) -> VoprResult<(Model, DefIn)> {
     let model = ok(Model::from_definitions(&defs, &[]))?;
     Ok((model, install_input(canon(as_)?, rcpt, diff, at)))
 }
-fn open_action_cell(path: &Path, model: Model) -> VoprResult<ActionCell> {
-    let eng = open_native(path, JournalMode::Wal)?;
+fn open_action_cell(path: &Path, sync_full: bool, model: Model) -> VoprResult<ActionCell> {
+    let eng = open_native(path, JournalMode::Wal, sync_full)?;
     let st = ok(CellStore::from_engine(eng, model))?;
     ok(SqliteCell::new(st, SCOPE, cmd_payload))
 }
@@ -426,7 +434,7 @@ fn poison_lock(lock: &RwLock<PathBuf>) -> bool {
 
 impl Run<'_> {
     fn open_faulted(&self, p: &Path, f: &FaultSwitch, m: Model) -> VoprResult<FaultedCell> {
-        let eng = FaultEngine::new(open_native(p, self.j)?, f.clone());
+        let eng = FaultEngine::new(open_native(p, self.j, self.sync_full)?, f.clone());
         open_cell(eng, m)
     }
     fn apply<S: SqlEngine>(&mut self, cell: &mut Host<S>, b: Batch) -> VoprResult<CommitReceipt> {
@@ -595,13 +603,14 @@ impl Run<'_> {
         let dir = ok(tempfile::tempdir())?;
         let (left, right) = (dir.path().join("nat.sqlite"), dir.path().join("do.sqlite"));
         let (model, faults) = (base_model()?, FaultSwitch::default());
+        let sync_full = self.sync_full;
         let open_do = || -> VoprResult<Host<FaultEngine<DoEngine<DoStorageEmulator>>>> {
-            let st = DoStorageEmulator::new(open_native(&right, JournalMode::Delete)?)
+            let st = DoStorageEmulator::new(open_native(&right, JournalMode::Delete, sync_full)?)
                 .with_faults(faults.clone());
             let fe = FaultEngine::new(DoEngine::new(st), faults.clone());
             open_cell(fe, model.clone())
         };
-        let mut reference = open_at(&left, JournalMode::Delete, model.clone())?;
+        let mut reference = open_at(&left, JournalMode::Delete, sync_full, model.clone())?;
         let (mut subject, mut vers) = (open_do()?, [0_u64; 3]);
         let ec = |r: Result<CommitReceipt, HostErr>| r.err().map(|e| e.code());
         for step in 0_u32..8 {
@@ -625,7 +634,7 @@ impl Run<'_> {
             req("stale match", r.is_ok() != stale)?;
             eq("native/DO", &ec(d), &ec(r))?;
             if step == 0 || self.rng.coin() {
-                reference = open_at(&left, JournalMode::Delete, model.clone())?;
+                reference = open_at(&left, JournalMode::Delete, sync_full, model.clone())?;
                 subject = open_do()?;
                 bump(&mut self.c.reopens);
             }
@@ -637,7 +646,12 @@ impl Run<'_> {
         let (_dir, path) = tmp("snapshot.sqlite")?;
         let defs: Vec<ObjectTypeDef> = ok(serde_json::from_str(INHERIT_JSON))?;
         let model = ok(Model::from_definitions(&defs, &[]))?;
-        let writer = RefCell::new(open_at(&path, JournalMode::Wal, model.clone())?);
+        let writer = RefCell::new(open_at(
+            &path,
+            JournalMode::Wal,
+            self.sync_full,
+            model.clone(),
+        )?);
         let write_both = |ver: u64, val: i64| -> VoprResult {
             let row = json!({"base": val, "child": val});
             let b = fact_b("dst.Child", "shared", ver, row)?;
@@ -645,7 +659,7 @@ impl Run<'_> {
         };
         write_both(0, 1)?;
         bump(&mut self.c.commits);
-        let native = open_native(&path, JournalMode::Wal)?;
+        let native = open_native(&path, JournalMode::Wal, self.sync_full)?;
         let raced = Cell::new(false);
         let sibling = || raced.set(write_both(1, 2).is_ok());
         let hook = Cell::new(None::<&dyn Fn()>);
@@ -664,7 +678,7 @@ impl Run<'_> {
         self.refuse_code(&mut r, stale, "commit.conflict")
     }
     fn quantity_idempotency(&mut self, path: &Path, amount: i128) -> VoprResult {
-        let mut cell = open_at(path, JournalMode::Wal, base_model()?)?;
+        let mut cell = open_at(path, JournalMode::Wal, self.sync_full, base_model()?)?;
         ok(cell.commit_quantity(&define(), "define"))?;
         let pin = |cell: &Host, mut r: QuantityRequest| -> VoprResult<QuantityRequest> {
             let rd = cell.store().read();
@@ -704,14 +718,14 @@ impl Run<'_> {
         let catalog = TypeCatalog::new(&defs);
         let action: ActionRoot = ok(serde_json::from_str(LOCK_ACTION_JSON))?;
         let path = dir.path().join("actions.sqlite");
-        let mut cell = open_action_cell(&path, model.clone())?;
+        let mut cell = open_action_cell(&path, self.sync_full, model.clone())?;
         let ab = |writes: Vec<FactWrite>| ActionBatch {
             writes,
             ..ActionBatch::empty()
         };
         let rows = vec![acct("guard", 0, 0, "s")?, acct("target", 0, 10, "s")?];
         ok(cell.commit(ab(rows)))?;
-        let mut racer = open_action_cell(&path, model.clone())?;
+        let mut racer = open_action_cell(&path, self.sync_full, model.clone())?;
         let target = FactKey::new(ACCOUNT, "target");
         let call = action_call(&action, "idem-0", "actor-a")?;
         let (before, seq) = (ok(cell.load(&target))?, head(&cell)?.commits);
@@ -732,7 +746,7 @@ impl Run<'_> {
         let record = act_rec(commit_action(&mut cell, &catalog, &call, &allow), false)?;
         bump(&mut self.c.commits);
         let snap_d = dump(&cell)?;
-        cell = open_action_cell(&path, model)?;
+        cell = open_action_cell(&path, self.sync_full, model)?;
         bump(&mut self.c.reopens);
         let mut replay = act_rec(commit_action(&mut cell, &catalog, &call, &allow), true)?;
         if self.sab == Sabotage::DropCommitReplayCheck {
@@ -944,8 +958,8 @@ impl Run<'_> {
     pub(super) fn check_derived_lineage(&mut self) -> VoprResult {
         let (dir, model) = (ok(tempfile::tempdir())?, base_model()?);
         let (lp, rp) = (dir.path().join("l.sqlite"), dir.path().join("r.sqlite"));
-        let mut left = open_at(&lp, JournalMode::Delete, model.clone())?;
-        let mut right = open_at(&rp, JournalMode::Delete, model.clone())?;
+        let mut left = open_at(&lp, JournalMode::Delete, self.sync_full, model.clone())?;
+        let mut right = open_at(&rp, JournalMode::Delete, self.sync_full, model.clone())?;
         let (sk, nk) = (FactKey::new(ACCOUNT, "source"), FactKey::new(NOTE, "note"));
         let (bal, mut codes) = (i64::from(self.rng.pick(300)), Vec::new());
         for (world, pfx, path) in [(&mut left, "left", &lp), (&mut right, "right", &rp)] {
@@ -960,7 +974,7 @@ impl Run<'_> {
                 expected: FactVersion(1),
             });
             self.apply(world, note)?;
-            *world = open_at(path, JournalMode::Delete, model.clone())?;
+            *world = open_at(path, JournalMode::Delete, self.sync_full, model.clone())?;
             bump(&mut self.c.reopens);
         }
         eq("twin codes", &codes.first(), &codes.get(1))?;
@@ -1005,8 +1019,8 @@ impl Run<'_> {
         let pois = poison_lock(&ha) && ha.read().is_err() && ha.write().is_err();
         req("poisoned", pois)?;
         eq("sibling ok", ok(hb.read())?.as_path(), pb.as_path())?;
-        let mut ca = open_at(&pa, JournalMode::Wal, model.clone())?;
-        let mut cb = open_at(&pb, JournalMode::Wal, model.clone())?;
+        let mut ca = open_at(&pa, JournalMode::Wal, self.sync_full, model.clone())?;
+        let mut cb = open_at(&pb, JournalMode::Wal, self.sync_full, model.clone())?;
         self.apply(&mut ca, acct_b("a", 0, 1, "ok")?)?;
         self.apply(&mut cb, acct_b("b", 0, 1, "ok")?)?;
         let viol = ca.store().enforce_invariant(false, "VOPR-FENCE-1", "x");
@@ -1029,7 +1043,7 @@ impl Run<'_> {
         }
         eq("idle", &cb.store().scrub_status(), &ScrubStatus::Idle)?;
         self.apply(&mut cb, acct_b("b", 1, 2, "ok")?)?;
-        let _reopened_b = open_at(&pb, JournalMode::Wal, model)?;
+        let _reopened_b = open_at(&pb, JournalMode::Wal, self.sync_full, model)?;
         bump(&mut self.c.reopens);
         Ok(())
     }
