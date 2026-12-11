@@ -22,7 +22,6 @@ use std::sync::{Arc, RwLock};
 #[cfg(feature = "scenario-harness")]
 #[path = "evidence_tests.rs"]
 mod evidence_tests;
-
 type TestResult = Result<(), Box<dyn Error>>;
 fn rerr(r: Refusal) -> String {
     let detail = format!("{r:?}");
@@ -39,8 +38,9 @@ fn call_in(
     k: &str,
     inp: serde_json::Value,
 ) -> Result<ActionAnswer, Refusal> {
-    let body = json!({"input":inp,"idempotencyKey":k}).to_string();
-    c.call_action(&action_query(None), Some(a), act, &body)
+    let mut body = json!({"idempotencyKey": k});
+    body["input"] = inp;
+    c.call_action(&action_query(None), Some(a), act, &body.to_string())
 }
 fn installed(cell: &LocalCell) -> Result<u64, String> {
     cell.active_definitions_version()
