@@ -270,6 +270,7 @@ impl Config {
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use super::*;
     use Paradigm::{ExpectTest, Proptest, Stateright, Table};
@@ -278,49 +279,24 @@ mod tests {
     fn missing_config_defaults_and_explicit_path_wins() -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let defaults = Config::load(root.path(), None)?;
-        assert_eq!(defaults.limits.max_file_loc, 1000);
-        assert_eq!(defaults.limits.max_fn_loc, 100);
-        assert_eq!(defaults.limits.max_fn_complexity, 15);
-        assert!((defaults.limits.max_crap - 30.0).abs() < f64::EPSILON);
-        assert!(!defaults.limits.allow_non_doc_comments);
-        assert_eq!(defaults.workspace_shape.min_crate_loc, 500);
-        assert_eq!(defaults.workspace_shape.max_crate_loc, 25_000);
-        assert_eq!(defaults.workspace_shape.loc_per_crate_band, [2000, 20_000]);
-        assert_eq!(defaults.clones.min_tokens, 50);
-        assert_eq!(defaults.clones.min_lines, 5);
-        assert!((defaults.clones.similarity_threshold - 0.85).abs() < f64::EPSILON);
-        assert!(defaults.clones.cross_file);
-        assert_eq!(defaults.clones.mode, CloneMode::Advisory);
-        assert_eq!(defaults.tests.mode, TestMode::Advisory);
-        assert_eq!(defaults.tests.allowed_paradigms, Paradigm::ALL);
+        assert_eq!((defaults.limits.max_file_loc, defaults.limits.max_fn_loc, defaults.limits.max_fn_complexity, defaults.limits.allow_non_doc_comments), (1000, 100, 15, false));
+        assert!((defaults.limits.max_crap - 30.0).abs() < f64::EPSILON && (defaults.clones.similarity_threshold - 0.85).abs() < f64::EPSILON);
+        assert_eq!((defaults.workspace_shape.min_crate_loc, defaults.workspace_shape.max_crate_loc, defaults.workspace_shape.loc_per_crate_band), (500, 25_000, [2000, 20_000]));
+        assert_eq!((defaults.clones.min_tokens, defaults.clones.min_lines, defaults.clones.cross_file, defaults.clones.mode), (50, 5, true, CloneMode::Advisory));
+        assert_eq!((defaults.tests.mode, defaults.tests.allowed_paradigms.as_slice()), (TestMode::Advisory, Paradigm::ALL.as_slice()));
         let other = root.path().join("other.toml");
         assert!(Config::load(root.path(), Some(&other)).is_err());
         std::fs::write(root.path().join(CONFIG_FILE), "[limits]\nmax_file_loc = 2")?;
-        std::fs::write(
-            &other,
-            "[clones]\nmode = 'deny'\n[tests]\nmode = 'ratchet'\nallowed_paradigms = ['table', 'proptest', 'stateright', 'expect_test', 'insta']",
-        )?;
+        std::fs::write(&other, "[clones]\nmode = 'deny'\n[tests]\nmode = 'ratchet'\nallowed_paradigms = ['table', 'proptest', 'stateright', 'expect_test', 'insta']")?;
         assert_eq!(Config::load(root.path(), None)?.limits.max_file_loc, 2);
         let explicit = Config::load(root.path(), Some(&other))?;
-        assert_eq!(explicit.limits.max_file_loc, 1000);
-        assert_eq!(explicit.clones.mode, CloneMode::Deny);
-        assert_eq!(explicit.tests.mode, TestMode::Ratchet);
-        assert_eq!(
-            explicit.tests.allowed_paradigms,
-            [Table, Proptest, Stateright, ExpectTest, ExpectTest]
-        );
+        assert_eq!((explicit.limits.max_file_loc, explicit.clones.mode, explicit.tests.mode, explicit.tests.allowed_paradigms.as_slice()), (1000, CloneMode::Deny, TestMode::Ratchet, [Table, Proptest, Stateright, ExpectTest, ExpectTest].as_slice()));
         Ok(())
     }
 
     #[test]
     fn invalid_config_fails() {
-        for text in [
-            "[limits]\nmax_crap = nan",
-            "[clones]\nsimilarity_threshold = 1.1",
-            "[workspace_shape]\nloc_per_crate_band = [2, 1]",
-            "[limits]\nmax_fn_lines = 20",
-            "[tests]\nallowed_paradigms = ['unknown']",
-        ] {
+        for text in ["[limits]\nmax_crap = nan", "[clones]\nsimilarity_threshold = 1.1", "[workspace_shape]\nloc_per_crate_band = [2, 1]", "[limits]\nmax_fn_lines = 20", "[tests]\nallowed_paradigms = ['unknown']"] {
             assert!(Config::parse(text).is_err(), "{text}");
         }
     }

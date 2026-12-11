@@ -104,6 +104,7 @@ guards! {
     NoPreconditionErrorCoercion, crate::soundness_guards::NO_PRECONDITION_COERCION_GUARD;
     ObligationsSubtypeWriterMatch, crate::soundness_guards::OBLIGATIONS_SUBTYPE_GUARD, WorkspaceFiles;
     VerusManifest, crate::soundness_guards::VERUS_MANIFEST_GUARD, WorkspaceFiles;
+    RustFormat, crate::rust_format::GUARD;
 }
 
 /// Input and scope for a workspace check.
@@ -285,6 +286,7 @@ impl Workspace<'_> {
                 | "no-precondition-error-coercion"
                 | "obligations-subtype-writer-match"
                 | "verus-manifest"
+                | "rust-format"
                 | "spec-links"
                 | "source-baseline-stale"
                 | "inner-level-lowered"
@@ -433,11 +435,16 @@ impl Workspace<'_> {
         Ok(Some(out))
     }
 
-    fn check_scripts(
+    fn check_repo_guard(
         &self,
         id: Guard,
         files: &[workspace_files::Entry],
     ) -> Result<(Vec<Violation>, Option<&'static str>), String> {
+        if id == Guard::RustFormat {
+            return crate::rust_format::check(self.root, self.options.base, |path| {
+                self.selected(path)
+            });
+        }
         let allowlist = &self.config.script_hygiene.allowlist;
         if id == Guard::ScriptHygiene {
             return Ok((
@@ -550,8 +557,8 @@ impl Workspace<'_> {
             out
         } else {
             match spec.id {
-                Guard::ScriptHygiene | Guard::BaselineShrink => {
-                    let (out, skip) = self.check_scripts(spec.id, inputs.files)?;
+                Guard::ScriptHygiene | Guard::BaselineShrink | Guard::RustFormat => {
+                    let (out, skip) = self.check_repo_guard(spec.id, inputs.files)?;
                     skipped = skip;
                     out
                 }
