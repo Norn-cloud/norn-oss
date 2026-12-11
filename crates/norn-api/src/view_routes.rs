@@ -192,6 +192,29 @@ impl ViewIndex {
     }
 }
 
+/// NORNFS-1: the declared views `actor` may query, by the gate [`query_view`]
+/// applies to each: Population on the view's object type.
+///
+/// # Errors
+/// A store failure reading the view index.
+pub(crate) fn readable_views<E: SqlEngine>(
+    host: &DevHost<E>,
+    (scope, actor): (&ScopeQuery, Option<&str>),
+    access: &dyn ObjectAccess,
+) -> Result<Vec<ViewIrV2>, Refusal> {
+    let Some(index) = host.view_index()? else {
+        return Ok(Vec::new());
+    };
+    Ok(index
+        .views
+        .values()
+        .filter(|view| {
+            crate::object_routes::collection(host, scope, actor, &view.from.0, access).is_ok()
+        })
+        .cloned()
+        .collect())
+}
+
 /// Execute view `view_id` for `actor` with at most `limit` rows.
 ///
 /// # Errors
