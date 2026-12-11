@@ -360,7 +360,8 @@ fn gov(s: &CellStore, cs: &[&str]) -> CallerAuthority {
     auth(s, cs, SCOPE, BTreeSet::new())
 }
 fn observe_low(store: &CellStore) -> VoprResult<Vec<Vec<u8>>> {
-    let r = store.governed(&gov(store, &[]));
+    let caller = gov(store, &[]);
+    let r = store.governed(&caller);
     let mut out = vec![
         jvec(&r.export(IFC_OBJECT, None, 3))?,
         jvec(&r.mirror(IFC_OBJECT, None, 3))?,
@@ -554,8 +555,7 @@ impl Run<'_> {
     }
     /// Class 2: Live hot-upgrade & faulted rollback mid-flight.
     pub(super) fn hot_upgrade(&mut self) -> VoprResult {
-        let (_dir, path) = tmp("upgrade.sqlite")?;
-        let faults = FaultSwitch::default();
+        let ((_dir, path), faults) = (tmp("upgrade.sqlite")?, FaultSwitch::default());
         let (v1, in1) = upgrade_bundle(false, 1, false)?;
         let (v2, in2_pad) = upgrade_bundle(true, 2, true)?;
         let t1 = Target(&path, &faults, &v1);
@@ -699,8 +699,7 @@ impl Run<'_> {
     /// Classes 3 & 7: statement-barrier races, replay conflicts, and budget/slice/envelope limits.
     pub(super) fn concurrency_and_budgets(&mut self) -> VoprResult {
         self.wal_snapshot_and_cas_race()?;
-        let dir = ok(tempfile::tempdir())?;
-        let defs = account_defs()?;
+        let (dir, defs) = (ok(tempfile::tempdir())?, account_defs()?);
         let model = ok(Model::from_definitions(&defs, &[]))?;
         let catalog = TypeCatalog::new(&defs);
         let action: ActionRoot = ok(serde_json::from_str(LOCK_ACTION_JSON))?;
@@ -749,8 +748,7 @@ impl Run<'_> {
         self.quantity_idempotency(&dir.path().join("qty.sqlite"), amt)
     }
     fn check_budgets(&mut self, c: &mut ActionCell, cat: &Cat<'_>, act: &ActionRoot) -> VoprResult {
-        let before = snap(c)?;
-        let expr = ok(Expression::compile("a + b + c"))?;
+        let (before, expr) = (snap(c)?, ok(Expression::compile("a + b + c"))?);
         let a = i64::from(self.rng.pick(100).saturating_add(1));
         let ctx = ExprValue::object([("a", a.into()), ("b", 2_i64.into()), ("c", 3_i64.into())]);
         let full = expr.evaluate(&ctx, EvaluationBudget::default()).is_ok();
@@ -791,9 +789,8 @@ impl Run<'_> {
     }
     /// Class 4: Clock 0, backward jumps, same-ms bursts, and `u64::MAX - 10` overflow boundaries.
     pub(super) fn stormy_clocks(&mut self) -> VoprResult {
-        let near = u64::MAX.saturating_sub(10);
         let fl = u64::from(self.rng.pick(500).saturating_add(100));
-        let reg = fl.saturating_sub(50);
+        let (near, reg) = (u64::MAX.saturating_sub(10), fl.saturating_sub(50));
         for (got, want) in [
             (Some(effective_now(0, 0)), Some(0)),
             (deadline(0, 0, 0), Some(0)),
@@ -810,8 +807,7 @@ impl Run<'_> {
         ];
         eq("tie", next_due(&burst, fl, fl).map(|t| t.id), Some("a"))?;
         bump(&mut self.c.clock_jumps);
-        let (_dir, path) = tmp("c.sqlite")?;
-        let faults = FaultSwitch::default();
+        let ((_dir, path), faults) = (tmp("c.sqlite")?, FaultSwitch::default());
         let mut cell = self.open_faulted(&path, &faults, base_model()?)?;
         eq("epoch", cell.now(), LogicalTime::EPOCH)?;
         let sched = fx([alarm("burst-z", fl), alarm("burst-a", fl)]);
@@ -857,10 +853,9 @@ impl Run<'_> {
         let (_dir, path) = tmp("outbox.sqlite")?;
         let (model, faults) = (base_model()?, FaultSwitch::default());
         let mut cell = self.open_faulted(&path, &faults, model.clone())?;
-        let tag = self.rng.pick(1000);
+        let (tag, base_execs) = (self.rng.pick(1000), ok(cell.executions())?);
         let a0 = cmd(&format!("a-{tag}"), 0, "settle-a");
         let b0 = cmd(&format!("b-{tag}"), 0, "settle-b");
-        let base_execs = ok(cell.executions())?;
         for c0 in [&a0, &b0] {
             self.apply(&mut cell, fx([Effect::Perform(c0.clone())]))?;
         }
@@ -913,7 +908,8 @@ impl Run<'_> {
         let full = gov(first.store(), &["restricted", "compartment", "local_only"]);
         let sees = ok(first.store().governed(&full).action_observation(IFC_CALL))?.is_some();
         req("cleared call", sees)?;
-        let view = first.store().governed(&gov(first.store(), &[]));
+        let low = gov(first.store(), &[]);
+        let view = first.store().governed(&low);
         let rows = ok(view.list(IFC_OBJECT, None, 3))?;
         let ids: Vec<&str> = rows.iter().map(DisclosedRow::id).collect();
         eq("revoked list", ids, vec!["visible", "zz-visible"])?;
@@ -937,7 +933,8 @@ impl Run<'_> {
             let ok_f = !f.contains_key("resident") && f.contains_key("secret");
             req("res/sec", ok_f)?;
         }
-        let wv = second.store().governed(&auth(second.store(), &[], "other/dev", Grants::new()));
+        let wrong = auth(second.store(), &[], "other/dev", Grants::new());
+        let wv = second.store().governed(&wrong);
         eq("scope", wv.object(IFC_OBJECT, "visible"), Ok(None))?;
         let cg = first.store().governed(&part);
         eq("cross", cg.object(IFC_OBJECT, "visible"), Err(ERR_U))?;
@@ -945,8 +942,7 @@ impl Run<'_> {
     }
     /// Class 6b: Derived lineage markings across reopen and historical declassification retention.
     pub(super) fn check_derived_lineage(&mut self) -> VoprResult {
-        let dir = ok(tempfile::tempdir())?;
-        let model = base_model()?;
+        let (dir, model) = (ok(tempfile::tempdir())?, base_model()?);
         let (lp, rp) = (dir.path().join("l.sqlite"), dir.path().join("r.sqlite"));
         let mut left = open_at(&lp, JournalMode::Delete, model.clone())?;
         let mut right = open_at(&rp, JournalMode::Delete, model.clone())?;
@@ -1003,9 +999,8 @@ impl Run<'_> {
     }
     /// Class 6c: Poisoned `RwLock` fail-closed probe and cell-scoped `enforce_invariant` isolation.
     pub(super) fn check_poison_and_isolation(&mut self) -> VoprResult {
-        let dir = ok(tempfile::tempdir())?;
+        let (dir, model) = (ok(tempfile::tempdir())?, base_model()?);
         let (pa, pb) = (dir.path().join("a.sqlite"), dir.path().join("b.sqlite"));
-        let model = base_model()?;
         let (ha, hb) = (RwLock::new(pa.clone()), RwLock::new(pb.clone()));
         let pois = poison_lock(&ha) && ha.read().is_err() && ha.write().is_err();
         req("poisoned", pois)?;
@@ -1014,9 +1009,14 @@ impl Run<'_> {
         let mut cb = open_at(&pb, JournalMode::Wal, model.clone())?;
         self.apply(&mut ca, acct_b("a", 0, 1, "ok")?)?;
         self.apply(&mut cb, acct_b("b", 0, 1, "ok")?)?;
-        use CellError::InvariantViolation as InvErr;
         let viol = ca.store().enforce_invariant(false, "VOPR-FENCE-1", "x");
-        let inv = matches!(viol, Err(InvErr { id: "VOPR-FENCE-1", .. }));
+        let inv = matches!(
+            viol,
+            Err(CellError::InvariantViolation {
+                id: "VOPR-FENCE-1",
+                ..
+            })
+        );
         let fenced = matches!(ca.store().scrub_status(), ScrubStatus::Fenced { .. });
         let deny = ca.commit(acct_b("a", 1, 2, "denied")?);
         let f_commit = matches!(deny, Err(CommitError::Host(CellError::Fenced(_))));
