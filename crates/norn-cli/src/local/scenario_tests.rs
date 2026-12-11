@@ -16,6 +16,7 @@ fn args_for(scenarios: Vec<PathBuf>) -> TestArgs {
             scenarios,
             schema: false,
         },
+        explore: super::explore::ExploreArgs::default(),
         pack: super::scenario::TestPack::default(),
         scope: super::scenario::ScenarioScope::default(),
         json: true,
@@ -71,9 +72,9 @@ fn scenario_upload_ingests_verified_csv_through_admitted_mapping() -> TestResult
 
 #[test]
 #[rustfmt::skip]
-fn projection_and_v2_action_scenarios_run_live_through_the_cell() {
+fn fixture_scenarios_run_live_through_the_cell() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    for scenario in ["projection/stock", "v2/stock", "v2/treasury", "v2/vault", "v2/sealed", "v2/till", "v2/rows"] {
+    for scenario in ["projection/stock", "v2/stock", "v2/treasury", "v2/vault", "v2/sealed", "v2/till", "v2/rows", "explore/chaos"] {
         let output = execute_test(&args_for(vec![dir.join(format!("{scenario}.scenario.json"))]));
         assert_eq!(output.exit_code, 0, "{scenario}: {output:?}");
     }
@@ -91,9 +92,11 @@ fn confined_runs_compile_inside_the_workspace_and_refuse_escapes() -> TestResult
     parent.write("outside.ts", TICKET_TS)?;
     parent.write("ws/scenarios/ok.json", r#"{"name":"boots","org":"org_ops","env":"dev","pack":{"source":"../src/model.ts"},"steps":[{"op":"advance_clock","ms":5}]}"#)?;
     let ok = confined(&ws, vec![PathBuf::from("scenarios")]);
-    assert_eq!(ok.exit_code, 0, "{ok:?}");
-    let report: Value = serde_json::from_str(&ok.stdout)?;
-    assert_eq!(report.get("ok"), Some(&json!(true)), "{report}");
+    assert!(
+        ok.exit_code == 0
+            && serde_json::from_str::<Value>(&ok.stdout)?.get("ok") == Some(&json!(true)),
+        "{ok:?}"
+    );
     parent.write("ws/escape.json", r#"{"name":"escape","org":"org_ops","env":"dev","pack":{"source":"../outside.ts"},"steps":[]}"#)?;
     let escaped = confined(&ws, vec![PathBuf::from("escape.json")]);
     assert!(
@@ -149,7 +152,6 @@ fn quarantine_step(id: &str, actor: &Value, quarantined: bool, findings: u64) ->
     json!({"op":"assert_quarantine", "type":"capture.Row", "id":id, "actor":actor, "quarantined":quarantined, "findingCount":findings})
 }
 
-/// `(passed, error)` for every step of the only scenario in a JSON report.
 fn step_results(stdout: &str) -> Result<Vec<(bool, String)>, Box<dyn Error>> {
     let report: Value = serde_json::from_str(stdout)?;
     let steps = report
@@ -203,19 +205,13 @@ fn observation_capture_quarantine_and_replay_use_the_authoritative_cell() -> Tes
     let output = execute_test_confined(&args_for(vec![file]), scratch.path());
     assert_eq!(output.exit_code, 1, "{output:?}");
     let steps = step_results(&output.stdout)?;
-    assert_eq!(steps.len(), 2, "{output:?}");
     assert_eq!(
-        steps[0],
-        (true, String::new()),
-        "capture must succeed: {output:?}"
-    );
-    assert!(
-        !steps[1].0
-            && steps[1].1.contains(
-                "expected quarantined=false, findings=0; got quarantined=true, findings=1"
-            ),
+        (steps.len(), &steps[0]),
+        (2, &(true, String::new())),
         "{output:?}"
     );
+    let want = "expected quarantined=false, findings=0; got quarantined=true, findings=1";
+    assert!(!steps[1].0 && steps[1].1.contains(want), "{output:?}");
     Ok(())
 }
 
@@ -252,6 +248,8 @@ fn exploration_stdio_branches_and_exports_a_replayable_counterexample() -> TestR
         tool("inspect", json!({"sessionId":1,"view":"frontier"})),
         tool("search", json!({"sessionId":1,"worldId":0,"mode":"probe","seed":7,"maxSteps":8,"target":{"kind":"trigger_action","actionId":"leave.submit","role":"member"}})),
         tool("search", json!({"sessionId":1,"worldId":2,"mode":"minimize","preserve":"invariant_violated","objectType":"leave.Request","expr":"self.days <= 30"})),
+        tool("search", json!({"sessionId":1,"worldId":2,"mode":"minimize","exportMode":"regression","preserve":"invariant_violated","objectType":"leave.Request","expr":"self.days <= 30"})),
+        tool("inspect", json!({"sessionId":1,"worldId":2,"view":"export_test","mode":"regression"})),
     ];
     let input = requests.into_iter().enumerate().map(|(id, (m, p))| json!({"jsonrpc":"2.0","id":id,"method":m,"params":p}).to_string()).collect::<Vec<_>>().join("\n");
     let output = crate::mcp::explore_stream(scratch.path(), input.as_bytes())?;
@@ -265,14 +263,39 @@ fn exploration_stdio_branches_and_exports_a_replayable_counterexample() -> TestR
         (6, "/writtenTypesWithoutLaws", json!(["leave.Request"])),
         (8, "/steps/0/op", json!("action")),
         (8, "/steps/1/op", json!("assert_invariant")),
+        (8, "/steps/1/holds", json!(false)),
+        (9, "/steps/1/holds", json!(true)),
+        (9, "/exportMode", json!("regression")),
+        (10, "/steps/1/expect/ok", json!(false)),
     ] {
         assert_eq!(response(i)?.pointer(ptr), Some(&expected), "reply {i}: {ptr}");
     }
     assert!(response(7)?.pointer("/witnesses/0/worldId").is_some());
-    let scenario = response(8)?.get("scenario").ok_or("missing exported scenario")?;
-    let path = scratch.write("regression.json", &scenario.to_string())?;
-    let replayed = execute_test(&args_for(vec![path]));
-    assert_eq!(replayed.exit_code, 0, "{replayed:?}");
+    for (i, name, exit_code) in [(8, "repro.json", 0), (9, "regression.json", 1)] {
+        let path = scratch.write(name, &response(i)?.get("scenario").ok_or("missing exported scenario")?.to_string())?;
+        assert_eq!(execute_test(&args_for(vec![path])).exit_code, exit_code, "{name}");
+    }
+    Ok(())
+}
+
+#[rustfmt::skip]
+#[test]
+fn explore_cli_adversarial_generators_export_replayable_scenarios() -> TestResult {
+    use super::explore::{ExploreArgs, ExploreExportMode as Mode};
+    let (scratch, pack) = (TempWorkspace::new("explore-404")?, Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/explore/adversarial.pack.json"));
+    for (target, mode, export_name, ptr) in [
+        ("sod:adv.create:adv.approve", Mode::Regression, Some("sod-reg.json"), None),
+        ("race:adv.mark_a:adv.mark_b:adv.Order", Mode::Repro, None, Some("/search/witnesses/0/evidence/diverged")),
+        ("sla:adv.Order:1000", Mode::Regression, Some("sla-reg.json"), None),
+    ] {
+        let mut args = args_for(Vec::new());
+        (args.pack.artifacts, args.scope.org, args.scope.env) = (Some(pack.clone()), Some("org_demo".into()), Some("dev".into()));
+        args.explore = ExploreArgs { explore: Some(target.into()), mode, seed: 3, max_steps: 48, export: export_name.map(|name| scratch.path().join(name)) };
+        let out = execute_test(&args);
+        assert_eq!(out.exit_code, 1, "{target}: {out:?}");
+        if let Some(p) = ptr { assert_eq!(serde_json::from_str::<Value>(&out.stdout)?.pointer(p), Some(&json!(true)), "{target}"); }
+        if let Some(path) = args.explore.export { assert_eq!(execute_test(&args_for(vec![path])).exit_code, 1, "exported {target}"); }
+    }
     Ok(())
 }
 

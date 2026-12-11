@@ -106,6 +106,7 @@ fn collect_referenced_questions(steps: &[scenario::ScenarioStep]) -> BTreeSet<St
             | scenario::ScenarioStep::Reveal(_)
             | scenario::ScenarioStep::ListObjects(_)
             | scenario::ScenarioStep::RetainFunctionReceipt(_)
+            | scenario::ScenarioStep::ConnectorFault(_)
             | scenario::ScenarioStep::Upload(_)
             | scenario::ScenarioStep::Observation { .. }
             | scenario::ScenarioStep::AssertQuarantine(_)
