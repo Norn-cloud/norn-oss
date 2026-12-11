@@ -38,7 +38,9 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
     }
     let assertions = reviewed(probe)?;
     let events = observations(probe)?;
-    let windows: Vec<_> = probe.evidence.iter().filter(|batch|batch.pins==*p && batch.window.as_ref().is_some_and(|w|w.gap_free && w.first_commit<=probe.first_commit)).collect();
+    let windows: Vec<_> = probe.evidence.iter().filter(|batch|batch.pins==*p)
+        .filter_map(|batch|batch.window.as_ref())
+        .filter(|w|w.gap_free && w.first_commit<=probe.first_commit).collect();
     let mut findings = Vec::new();
     let applicable_assertions = assertions
         .values()
@@ -66,26 +68,23 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
                 Reason::UnsupportedTransition,
             ));
         }
-        let complete = windows.iter().copied().any(|batch| {
-            batch.window.as_ref().is_some_and(|w| w.through_commit >= a.deadline_commit && w.sources.is_superset(&a.sources))
-        });
+        let complete = windows.iter().copied().any(|w| w.through_commit>=a.deadline_commit && w.sources.is_superset(&a.sources));
         let mut triggered = false;
-        for t in events.values().copied().filter(|e| {
-            e.kind == Kind::Original && e.action == a.trigger && e.commit_seq <= a.deadline_commit
-        }) {
+        let mut candidates=events.by_action.get(a.trigger.as_str()).into_iter().flatten().copied().filter(|e|e.commit_seq<=a.deadline_commit).peekable();
+        let no_candidates=candidates.peek().is_none();
+        for t in candidates.filter(|e|e.kind==Kind::Original) {
             triggered = true;
             let mut f = base.clone();
             f.trigger_ref = Some(t.instance_ref.clone());
             record(&mut f, p, t);
-            findings.push(evaluate(f, p, a, t, events.values().copied(), complete));
+            let effects=events.effects.get(t.instance_ref.as_str()).into_iter().flatten().copied();
+            findings.push(evaluate(f, p, a, t, effects, complete));
         }
         if !triggered {
             let mut f = base;
             if complete
                 && f.capability == Capability::Present
-                && !events
-                    .values()
-                    .any(|e| e.action == a.trigger && e.commit_seq <= a.deadline_commit)
+                && no_candidates
             {
                 f.evidence.insert(cite(p, &p.window_ref, Grade::Structural));
                 f = result(f, Verdict::NotTriggered, Reason::NoTrigger);
@@ -102,7 +101,8 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
         run_ref: p.run_ref.clone(),
         window_ref: p.window_ref.clone(),
         origin: p.origin,
-        applicable_assertions: u64::try_from(applicable_assertions).map_err(|_| "assertion count overflow")?,
+        applicable_assertions: u64::try_from(applicable_assertions)
+            .map_err(|_| "assertion count overflow")?,
         findings,
     })
 }
@@ -142,7 +142,13 @@ fn reviewed(probe: &Probe) -> Result<Assertions<'_>, &'static str> {
     Ok(assertions)
 }
 
-fn observations(probe: &Probe) -> Result<BTreeMap<&String, &Observation>, &'static str> {
+#[derive(Default)]
+struct Observations<'a> {
+    by_action:BTreeMap<&'a str,Vec<&'a Observation>>,
+    effects:BTreeMap<&'a str,Vec<&'a Observation>>,
+}
+
+fn observations(probe: &Probe) -> Result<Observations<'_>, &'static str> {
     let p = &probe.pins;
     let mut events = BTreeMap::new();
     for e in probe
@@ -164,14 +170,25 @@ fn observations(probe: &Probe) -> Result<BTreeMap<&String, &Observation>, &'stat
             return Err("conflicting observation identity");
         }
     }
-    Ok(events)
+    let mut index=Observations::default();
+    for e in events.into_values(){
+        index.by_action.entry(&e.action).or_default().push(e);
+        if let Some(trigger)=&e.trigger_ref {
+            index.effects.entry(trigger).or_default().push(e);
+        }
+    }
+    Ok(index)
 }
 
 fn baseline(a: &Assertion, b: Option<&Binding>) -> Finding {
     let ids = b.map_or_else(BTreeSet::new, |b| b.implementation_ids.clone());
     let mut missing = b.map_or_else(BTreeSet::new, |b| b.missing_bindings.clone());
-    if !ids.contains(&a.trigger) { missing.insert("trigger".to_owned()); }
-    if !ids.contains(&a.effect) { missing.insert("effect".to_owned()); }
+    if !ids.contains(&a.trigger) {
+        missing.insert("trigger".to_owned());
+    }
+    if !ids.contains(&a.effect) {
+        missing.insert("effect".to_owned());
+    }
     let status = if ids.is_empty() {
         BindingStatus::Unresolved
     } else if missing.is_empty() {
@@ -268,12 +285,12 @@ fn evaluate<'a>(
     let mut commits = BTreeSet::new();
     let mut uncertain = false;
     for e in
-        events.filter(|e| e.action == a.effect && e.trigger_ref.as_ref() == Some(&t.instance_ref))
+        events.filter(|e| e.action == a.effect)
     {
         let outstanding = a.analysis == Analysis::Compensation
             && e.kind == Kind::Outstanding
             && e.commit_seq > a.deadline_commit;
-        if e.commit_seq <= a.deadline_commit
+        if (e.commit_seq <= a.deadline_commit || outstanding)
             && (e.kind == Kind::Collector || e.grade == Grade::Unknown)
         {
             uncertain = true;

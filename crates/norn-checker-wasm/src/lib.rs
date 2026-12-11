@@ -31,10 +31,10 @@
 mod analysis;
 #[cfg(feature = "checker")]
 pub use analysis::{
-    analyze_anchoring_json, analyze_cardinality_json, analyze_ontology_lint_json, compare_completeness_json,
+    analyze_anchoring_json, analyze_cardinality_json, analyze_ontology_lint_json,
     analyze_red_team_json, analyze_red_team_with_context_json, analyze_structural_json,
-    analyze_structural_with_context_json, explain_code_json, law_honesty_json,
-    law_honesty_with_context_json, ripple_effects_json,
+    analyze_structural_with_context_json, compare_completeness_json, explain_code_json,
+    law_honesty_json, law_honesty_with_context_json, ripple_effects_json,
 };
 #[cfg(feature = "checker")]
 mod checker;

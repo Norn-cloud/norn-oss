@@ -276,8 +276,8 @@ pub struct Report {
 /// Reviewed semantic roles mapped to opaque identities or exact normalized values.
 pub type Keys = BTreeMap<String, String>;
 
-// Feature unification can enable serde_json/preserve_order. Keep schemars'
-// root keyword order and canonicalize every nested property map.
+/// Feature unification can enable `serde_json/preserve_order`. Keep schemars'
+/// root keyword order and canonicalize every nested property map.
 fn stable_schema(mut schema: Schema) -> Schema {
     if let Some(fields) = schema.as_object_mut() {
         for value in fields.values_mut() {

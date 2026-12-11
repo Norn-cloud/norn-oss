@@ -4,24 +4,30 @@ use norn_ir::completeness::{
     Analysis, Applicability, Kind, Origin, Probe, Verdict, Window, probe_schema, report_schema,
 };
 
-#[allow(clippy::expect_used, reason="invalid fixed fixture fails this control")]
+#[allow(
+    clippy::expect_used,
+    reason = "invalid fixed fixture fails this control"
+)]
 fn commerce() -> Probe {
     serde_json::from_str(include_str!("../../../fixtures/completeness/commerce.json"))
         .expect("probe")
 }
 
-#[allow(clippy::expect_used, reason="single synthetic batch")]
-fn batch(p:&mut Probe)->&mut norn_ir::completeness::Batch {
+#[allow(clippy::expect_used, reason = "single synthetic batch")]
+fn batch(p: &mut Probe) -> &mut norn_ir::completeness::Batch {
     p.evidence.first_mut().expect("batch")
 }
 
-#[allow(clippy::expect_used, reason="fixed synthetic observation positions")]
-fn event(p:&mut Probe,index:usize)->&mut norn_ir::completeness::Observation {
+#[allow(clippy::expect_used, reason = "fixed synthetic observation positions")]
+fn event(p: &mut Probe, index: usize) -> &mut norn_ir::completeness::Observation {
     batch(p).observations.get_mut(index).expect("observation")
 }
 
 #[test]
-#[allow(clippy::expect_used, reason="invalid fixed fixture fails this control")]
+#[allow(
+    clippy::expect_used,
+    reason = "invalid fixed fixture fails this control"
+)]
 fn generated_contract_and_permutation() {
     let mut p = commerce();
     let report = compare(&p).expect("comparison");
@@ -59,7 +65,10 @@ fn generated_contract_and_permutation() {
     assert_eq!(compare(&p).expect("replay"), report);
 }
 
-#[allow(clippy::expect_used, reason="invalid fixed fixture fails this control")]
+#[allow(
+    clippy::expect_used,
+    reason = "invalid fixed fixture fails this control"
+)]
 fn assert_verdict(p: &Probe, id: &str, v: Verdict) {
     let r = compare(p).expect("comparison");
     let f = r
@@ -71,7 +80,10 @@ fn assert_verdict(p: &Probe, id: &str, v: Verdict) {
 }
 
 #[test]
-#[allow(clippy::expect_used, reason="invalid fixed fixture fails this control")]
+#[allow(
+    clippy::expect_used,
+    reason = "invalid fixed fixture fails this control"
+)]
 fn pin_boundaries_do_not_join() {
     let mut p = commerce();
     let effect = batch(&mut p).observations.remove(1);
@@ -87,7 +99,10 @@ fn pin_boundaries_do_not_join() {
         "origin",
     ] {
         let mut batch = serde_json::to_value(&foreign).expect("batch");
-        *batch.get_mut("pins").and_then(|pins| pins.get_mut(key)).expect("pin") = "live".into();
+        *batch
+            .get_mut("pins")
+            .and_then(|pins| pins.get_mut(key))
+            .expect("pin") = "live".into();
         p.evidence
             .push(serde_json::from_value(batch).expect("changed pin"));
         assert_verdict(&p, "reserve", Verdict::MissingEvidence);
@@ -98,9 +113,7 @@ fn pin_boundaries_do_not_join() {
 fn causal_keys_and_original_commits() -> Result<(), &'static str> {
     for k in ["order", "line", "quantity", "unit"] {
         let mut p = commerce();
-        event(&mut p, 1)
-            .keys
-            .insert(k.into(), "other".into());
+        event(&mut p, 1).keys.insert(k.into(), "other".into());
         assert_verdict(&p, "reserve", Verdict::Counterexample);
         event(&mut p, 1).trigger_ref = None;
         assert_verdict(&p, "reserve", Verdict::MissingEvidence);
@@ -114,7 +127,11 @@ fn causal_keys_and_original_commits() -> Result<(), &'static str> {
     e.commit_ref = "new".into();
     batch(&mut p).observations.push(e);
     assert_verdict(&p, "reserve", Verdict::Counterexample);
-    p.bindings.first_mut().ok_or("binding")?.missing_bindings.insert("ownedLine".into());
+    p.bindings
+        .first_mut()
+        .ok_or("binding")?
+        .missing_bindings
+        .insert("ownedLine".into());
     assert_verdict(&p, "reserve", Verdict::MissingEvidence);
     Ok(())
 }
@@ -155,7 +172,10 @@ fn absence_needs_interval_and_compensation_is_independent() -> Result<(), &'stat
 }
 
 #[test]
-#[allow(clippy::expect_used, reason="invalid fixed fixture fails this control")]
+#[allow(
+    clippy::expect_used,
+    reason = "invalid fixed fixture fails this control"
+)]
 fn collector_cannot_settle_or_establish_interval() {
     let mut p = commerce();
     assert_verdict(&p, "measure", Verdict::Satisfied);
