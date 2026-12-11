@@ -594,7 +594,12 @@ fn resolve_one(
         let mut seen_inv: BTreeSet<String> = BTreeSet::new();
         let mut invariants = Vec::new();
         for rule in parent.invariants.into_iter().chain(schema.invariants) {
-            if seen_inv.insert(rule.rule_id.clone()) {
+            let tail = rule
+                .rule_id
+                .rsplit_once('.')
+                .map_or(rule.rule_id.as_str(), |(_, tail)| tail)
+                .to_owned();
+            if seen_inv.insert(tail) {
                 invariants.push(rule);
             }
         }
