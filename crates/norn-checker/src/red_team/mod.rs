@@ -324,8 +324,11 @@ pub(super) fn as_str(val: &Value) -> &str {
     }
 }
 
+pub(super) const V2_EXT_KEY: &str = "norn.v2/1.0.0";
+
 pub(super) struct ExtractedSet {
     pub(super) object_types: BTreeMap<String, ObjectTypeDef>,
+    pub(super) entity_v2_extensions: BTreeMap<String, norn_ir::JsonValue>,
     pub(super) interfaces: BTreeMap<String, InterfaceDef>,
     pub(super) actions: Vec<ActionRoot>,
     pub(super) policies: Vec<AccessIr>,
@@ -335,6 +338,7 @@ pub(super) struct ExtractedSet {
 
 fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
     let mut object_types = BTreeMap::new();
+    let mut entity_v2_extensions = BTreeMap::new();
     let mut interfaces = BTreeMap::new();
     let mut actions = Vec::new();
     let mut policies = Vec::new();
@@ -346,7 +350,13 @@ fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
                 match entity.to_json_value().decode::<EntityRoot>() {
                     Ok(EntityRoot::V2(root)) => {
                         let ty = root.object_type;
-                        object_types.insert(ty.name.as_str().to_owned(), ty);
+                        let name = ty.name.as_str().to_owned();
+                        if let Some(v2_ext) =
+                            root.extensions.as_ref().and_then(|ext| ext.get(V2_EXT_KEY))
+                        {
+                            entity_v2_extensions.insert(name.clone(), v2_ext.clone());
+                        }
+                        object_types.insert(name, ty);
                     }
                     Ok(EntityRoot::V2Interface(iface)) => {
                         interfaces
@@ -401,12 +411,208 @@ fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
     decode_errors.sort();
     ExtractedSet {
         object_types,
+        entity_v2_extensions,
         interfaces,
         actions,
         policies,
         laws,
         decode_errors,
     }
+}
+
+pub(super) fn v2_json_get<'a>(
+    value: &'a norn_ir::JsonValue,
+    key: &str,
+) -> Option<&'a norn_ir::JsonValue> {
+    value.as_object()?.get(key)
+}
+
+pub(super) fn v2_json_str<'a>(value: &'a norn_ir::JsonValue, key: &str) -> Option<&'a str> {
+    v2_json_get(value, key)?.as_string()
+}
+
+pub(super) fn v2_json_array<'a>(
+    value: &'a norn_ir::JsonValue,
+    key: &str,
+) -> &'a [norn_ir::JsonValue] {
+    v2_json_get(value, key)
+        .and_then(norn_ir::JsonValue::as_array)
+        .unwrap_or_default()
+}
+
+pub(super) fn json_usize(value: &norn_ir::JsonValue) -> Option<usize> {
+    let norn_ir::JsonValue::Number(num) = value else {
+        return None;
+    };
+    let text = num.to_string();
+    text.strip_suffix(".0")
+        .unwrap_or(&text)
+        .parse::<usize>()
+        .ok()
+}
+
+pub(super) fn action_v2_ext(action: &ActionRoot) -> Option<&norn_ir::JsonValue> {
+    action.extensions.as_ref()?.get(V2_EXT_KEY)
+}
+
+pub(super) fn action_v2_decl(action: &ActionRoot) -> Option<&norn_ir::JsonValue> {
+    v2_json_get(action_v2_ext(action)?, "action")
+}
+
+pub(super) fn action_v2_commands(action: &ActionRoot) -> &[norn_ir::JsonValue] {
+    let from_decl = action_v2_decl(action)
+        .map(|decl| v2_json_array(decl, "commands"))
+        .unwrap_or_default();
+    if !from_decl.is_empty() {
+        return from_decl;
+    }
+    action_v2_ext(action)
+        .map(|ext| v2_json_array(ext, "commands"))
+        .unwrap_or_default()
+}
+
+pub(super) fn action_v2_accepts_receipt(action: &ActionRoot) -> bool {
+    let non_null = |val: Option<&norn_ir::JsonValue>| {
+        val.is_some_and(|v| !matches!(v, norn_ir::JsonValue::Null))
+    };
+    non_null(action_v2_decl(action).and_then(|decl| v2_json_get(decl, "acceptReceipt")))
+        || non_null(action_v2_ext(action).and_then(|ext| v2_json_get(ext, "acceptReceipt")))
+}
+
+pub(super) fn v2_written_enum_state(rule: &norn_ir::JsonValue) -> Option<&str> {
+    if let Some(body) = v2_json_get(rule, "program").and_then(|p| v2_json_get(p, "body"))
+        && let Some(result) = v2_json_get(body, "result").and_then(json_usize)
+        && let Some(bound) = v2_json_array(body, "lets")
+            .iter()
+            .find(|entry| v2_json_get(entry, "id").and_then(json_usize) == Some(result))
+        && let Some(op) = v2_json_get(bound, "op")
+        && v2_json_str(op, "kind") == Some("const")
+        && let Some(val) = v2_json_get(op, "value")
+        && v2_json_str(val, "kind") == Some("enum")
+        && let Some(state) = v2_json_str(val, "value")
+    {
+        return Some(state);
+    }
+    let body = v2_json_str(rule, "body")?.trim();
+    body.strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .filter(|inner| !inner.is_empty() && !inner.contains('"'))
+}
+
+pub(super) fn v2_action_transitions(
+    set: &ExtractedSet,
+    action: &ActionRoot,
+) -> Vec<(String, String, String)> {
+    let mut out = BTreeSet::new();
+    let action_local = action
+        .action_id
+        .rsplit_once('.')
+        .map_or(action.action_id.as_str(), |(_, local)| local);
+    if let Some(v2_action) = action_v2_decl(action) {
+        let produced: BTreeSet<&str> = v2_json_get(v2_action, "contract")
+            .map(|contract| v2_json_array(contract, "bindings"))
+            .unwrap_or_default()
+            .iter()
+            .filter(|b| v2_json_str(b, "mode") == Some("produce"))
+            .filter_map(|b| v2_json_str(b, "name"))
+            .collect();
+        for write in v2_json_array(v2_action, "writes") {
+            if v2_json_str(write, "binding").is_some_and(|b| BTreeSet::contains(&produced, b)) {
+                continue;
+            }
+            let (Some(object_type), Some(property)) = (
+                v2_json_str(write, "objectType"),
+                v2_json_str(write, "property"),
+            ) else {
+                continue;
+            };
+            let Some(ty) = set.object_types.get(object_type) else {
+                continue;
+            };
+            let target_state = v2_json_get(write, "rule").and_then(v2_written_enum_state);
+            for lc in effective_object_lifecycles(set, ty) {
+                if lc.property.as_str() != property {
+                    continue;
+                }
+                let mut exact = None;
+                let mut fallback = Vec::new();
+                for tr in &lc.transitions {
+                    if target_state.is_none_or(|state| tr.to == state) {
+                        if tr.id.as_str() == action_local && exact.is_none() {
+                            exact = Some(tr.id.as_str());
+                        }
+                        fallback.push(tr.id.as_str());
+                    }
+                }
+                if let Some(tr_id) = exact {
+                    out.insert((
+                        object_type.to_owned(),
+                        property.to_owned(),
+                        tr_id.to_owned(),
+                    ));
+                } else {
+                    for tr_id in fallback {
+                        out.insert((
+                            object_type.to_owned(),
+                            property.to_owned(),
+                            tr_id.to_owned(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let explicit_containers = [action_v2_decl(action), action_v2_ext(action)];
+    for container in explicit_containers.into_iter().flatten() {
+        for tr in v2_json_array(container, "stateTransitions") {
+            let Some(object_type) =
+                v2_json_str(tr, "objectType").or_else(|| v2_json_str(tr, "objectKind"))
+            else {
+                continue;
+            };
+            let property = v2_json_str(tr, "lifecycle")
+                .or_else(|| v2_json_str(tr, "property"))
+                .unwrap_or("status");
+            if let Some(id) = v2_json_str(tr, "transition")
+                .or_else(|| v2_json_str(tr, "transitionId"))
+                .or_else(|| v2_json_str(tr, "id"))
+            {
+                out.insert((object_type.to_owned(), property.to_owned(), id.to_owned()));
+            } else if let Some(to) = v2_json_str(tr, "to")
+                && let Some(ty) = set.object_types.get(object_type)
+            {
+                for lc in effective_object_lifecycles(set, ty) {
+                    if lc.property.as_str() == property {
+                        for lc_tr in lc.transitions.iter().filter(|entry| entry.to == to) {
+                            out.insert((
+                                object_type.to_owned(),
+                                property.to_owned(),
+                                lc_tr.id.as_str().to_owned(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn parent_object_type<'a>(
+    set: &'a ExtractedSet,
+    def: &'a ObjectTypeDef,
+) -> Option<&'a ObjectTypeDef> {
+    let parent_name = def
+        .extends
+        .as_ref()
+        .map(norn_ir::ObjectTypeName::as_str)
+        .or_else(|| {
+        set.entity_v2_extensions
+            .get(def.name.as_str())
+            .and_then(|ext| v2_json_get(ext, "object"))
+            .and_then(|obj| v2_json_str(obj, "extends"))
+    })?;
+    set.object_types.get(parent_name)
 }
 
 pub(super) fn effective_object_properties<'a>(
@@ -426,10 +632,7 @@ pub(super) fn effective_object_properties<'a>(
                 out.push(prop);
             }
         }
-        current = def
-            .extends
-            .as_ref()
-            .and_then(|parent| set.object_types.get(parent.as_str()));
+        current = parent_object_type(set, def);
     }
     out
 }
@@ -451,10 +654,7 @@ pub(super) fn effective_object_lifecycles<'a>(
                 out.push(lc);
             }
         }
-        current = def
-            .extends
-            .as_ref()
-            .and_then(|parent| set.object_types.get(parent.as_str()));
+        current = parent_object_type(set, def);
     }
     out
 }
@@ -476,10 +676,7 @@ pub(super) fn type_governed_subjects(set: &ExtractedSet, ty: &ObjectTypeDef) -> 
                 }
             }
         }
-        current = def
-            .extends
-            .as_ref()
-            .and_then(|parent| set.object_types.get(parent.as_str()));
+        current = parent_object_type(set, def);
     }
     subjects
 }
@@ -500,10 +697,7 @@ pub(super) fn effective_object_key_props<'a>(
                 keys.insert(prop.as_str());
             }
         }
-        current = def
-            .extends
-            .as_ref()
-            .and_then(|parent| set.object_types.get(parent.as_str()));
+        current = parent_object_type(set, def);
     }
     keys
 }
@@ -524,10 +718,7 @@ pub(super) fn effective_protected_props<'a>(
                 protected.insert(prop.id.as_str());
             }
         }
-        current = def
-            .extends
-            .as_ref()
-            .and_then(|parent| set.object_types.get(parent.as_str()));
+        current = parent_object_type(set, def);
     }
     protected
 }
@@ -582,5 +773,36 @@ pub fn analyze_red_team(artifacts: &[ArtifactEnvelope]) -> RedTeamReport {
         read_scope_broader_than_write,
         evaluation_errors,
         decode_errors: set.decode_errors,
+    }
+}
+
+#[cfg(test)] #[rustfmt::skip] mod tests {
+    use super::*;
+    fn env(id: &str, kind: &str, payload: JsonValue) -> Result<ArtifactEnvelope, serde_json::Error> { serde_json::from_value(json!({"irVersion":"0.1","artifactId":id,"kind":kind,"namespace":"acme","name":id,"version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":payload})) }
+    #[test]
+    fn v2_fixtures_and_parity_matrix() -> Result<(), Box<dyn std::error::Error>> {
+        for raw in [include_str!("../../tests/fixtures/v2/stock.json"), include_str!("../../tests/fixtures/v2/treasury.json")] {
+            let r = analyze_red_team(&serde_json::from_str::<Vec<ArtifactEnvelope>>(raw)?);
+            assert!(r.is_complete() && r.unconstrained_writes.is_empty() && r.self_ratifiable_transitions.is_empty() && r.unauthenticated_settlements.is_empty(), "{r:#?}");
+        }
+        assert!(analyze_red_team(&serde_json::from_str::<Vec<ArtifactEnvelope>>(include_str!("../../tests/fixtures/v2/treasury.json"))?).rogue_blast_radius.iter().any(|b| b.role == "cashier" && b.unreviewed_irreversible_actions.iter().any(|a| a == "treasury.reconcile_count")));
+        let pw = json!([{"binding":"item","objectType":"acme.Item","property":"price","rule":{"ruleId":"w","ruleVersion":"3","body":"price","params":{"price":{"kind":"int","lo":0,"hi":100}},"output":{"kind":"int","lo":0,"hi":100},"slice":[],"program":{"params":[{"name":"price","ty":{"kind":"int","lo":0,"hi":100}}],"body":{"result":0,"lets":[{"id":0,"op":{"kind":"param","param":0},"ty":{"kind":"int","lo":0,"hi":100}}]}}}}]);
+        let inv = json!({"ruleId":"acme.item.pos","ruleVersion":"3","body":"(slice.item.price > 0)","params":{},"output":{"kind":"bool"},"slice":[{"key":"triggerObject","name":"item","objectType":"acme.Item"}],"program":{"params":[],"body":{"result":0,"lets":[{"id":0,"op":{"kind":"read","path":{"alias":"item","property":"price"}},"ty":{"kind":"int","lo":0,"hi":100}}]}}});
+        let pre = json!([{"refusal":"acme.bad","rule":{"ruleId":"p","ruleVersion":"3","body":"(price <= 0)","params":{"price":{"kind":"int","lo":0,"hi":100}},"output":{"kind":"bool"},"slice":[],"program":{"params":[{"name":"price","ty":{"kind":"int","lo":0,"hi":100}}],"body":{"result":0,"lets":[{"id":0,"op":{"kind":"param","param":0},"ty":{"kind":"int","lo":0,"hi":100}}]}}}}]);
+        for (invs, ledgers, pres, want) in [(json!([]), json!([]), json!([]), 1), (json!([inv]), json!([]), json!([]), 0), (json!([]), json!([{"id":"acme.p","objectType":"acme.Item","property":"price","negative":false}]), json!([]), 0), (json!([]), json!([]), pre, 0)] {
+            let set = [env("acme.Item.entity", "entity", json!({"entityVersion":"2.0","objectType":{"name":"acme.Item","properties":[{"id":"price","type":{"kind":"integer"}}]},"extensions":{"norn.v2/1.0.0":{"object":{"name":"acme.Item","invariants":invs},"ledgers":ledgers}}}))?, env("acme.set_price.action", "action", json!({"actionId":"acme.set_price","scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"inputSchema":{"type":"object","properties":{"input":{"type":"object","properties":{"price":{"type":"integer"}}}}},"outputSchema":{"type":"object"},"writes":[{"entityKind":"acme.Item","change":"modified"}],"extensions":{"norn.v2/1.0.0":{"action":{"contract":{"actionId":"acme.set_price","actionVersion":"2","bindings":[{"mode":"pin","name":"item","objectType":"acme.Item"}]},"writes":pw,"preconditions":pres}}}}))?];
+            assert_eq!(analyze_red_team(&set).unconstrained_writes.len(), want);
+        }
+        let lc = json!([{"property":"status","initial":["draft"],"terminal":["settled"],"transitions":[{"id":"dispatch","from":["draft"],"to":"pending"},{"id":"settle","from":["pending"],"to":"settled"}]}]);
+        let sr = |st: &str| json!({"ruleId":"st","ruleVersion":"3","body":format!("\"{st}\""),"params":{},"output":{"kind":"enum","values":["draft","pending","settled"]},"slice":[],"program":{"params":[],"body":{"result":0,"lets":[{"id":0,"op":{"kind":"const","value":{"kind":"enum","value":st}},"ty":{"kind":"enum","values":[st]}}]}}});
+        for (sod, rcpt, ws, wset, wu) in [(false, false, 2, 1, 2), (true, true, 0, 0, 1)] {
+            let mut all = vec![json!({"role":{"anyOf":["op"]}})];
+            if sod { all.push(json!({"resource":{"name":"created_by","op":"ne","value":{"principalAttribute":"subject_id"}}})); }
+            let ar = if rcpt { json!({"binding":"ord","referenceField":"r","manifestDigest":"sha256:aa","digestProperty":"digest"}) } else { JsonValue::Null };
+            let set = [env("acme.Ord.entity", "entity", json!({"entityVersion":"2.0","objectType":{"name":"acme.Ord","properties":[{"id":"created_by","type":{"kind":"text"},"protected":true},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"pending"},{"value":"settled"}]}}],"lifecycles":lc},"extensions":{"norn.v2/1.0.0":{"object":{"name":"acme.Ord"}}}}))?, env("acme.create.action", "action", json!({"actionId":"acme.create","scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"inputSchema":{"type":"object"},"outputSchema":{"type":"object"},"writes":[{"entityKind":"acme.Ord","change":"created"}],"extensions":{"norn.v2/1.0.0":{"action":{"contract":{"actionId":"acme.create","actionVersion":"2","bindings":[{"mode":"produce","name":"ord","objectType":"acme.Ord"}]}}}}}))?, env("acme.dispatch.action", "action", json!({"actionId":"acme.dispatch","scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"inputSchema":{"type":"object"},"outputSchema":{"type":"object"},"writes":[{"entityKind":"acme.Ord","change":"modified"}],"extensions":{"norn.v2/1.0.0":{"action":{"contract":{"actionId":"acme.dispatch","actionVersion":"2","bindings":[{"mode":"pin","name":"ord","objectType":"acme.Ord"}]},"writes":[{"binding":"ord","objectType":"acme.Ord","property":"status","rule":sr("pending")}],"commands":[{"connector":"bank","operation":"submit","doctype":"Wire"}]}}}}))?, env("acme.settle.action", "action", json!({"actionId":"acme.settle","scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"inputSchema":{"type":"object"},"outputSchema":{"type":"object"},"writes":[{"entityKind":"acme.Ord","change":"modified"}],"extensions":{"norn.v2/1.0.0":{"action":{"contract":{"actionId":"acme.settle","actionVersion":"2","bindings":[{"mode":"pin","name":"ord","objectType":"acme.Ord"}]},"writes":[{"binding":"ord","objectType":"acme.Ord","property":"status","rule":sr("settled")}],"acceptReceipt":ar}}}}))?, env("acme.pol.policy", "policy", json!({"accessVersion":"0.1","policyId":"acme.pol","rules":[{"ruleId":"c","actions":["acme.create"],"resourceType":"acme.Ord","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["op"]}}]},{"ruleId":"d","actions":["acme.dispatch"],"resourceType":"acme.Ord","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["op"]}}]},{"ruleId":"s","actions":["acme.settle"],"resourceType":"acme.Ord","scope":{"dimensions":["org","environment"]},"allOf":all}]}))?];
+            let r = analyze_red_team(&set);
+            assert_eq!((r.self_ratifiable_transitions.len(), r.unauthenticated_settlements.len(), r.rogue_blast_radius.iter().find(|b| b.role == "op").map_or(0, |b| b.unreviewed_irreversible_actions.len())), (ws, wset, wu), "{r:#?}");
+        }
+        Ok(())
     }
 }

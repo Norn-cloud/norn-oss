@@ -7,10 +7,99 @@ use norn_ir::{ActionEffectProgram, LawResponse, PropertyType};
 use crate::law_honesty::{LawEnforcementStatus, classify_law};
 
 use super::{
-    ExtractedSet, UnconstrainedWriteFinding, effective_object_key_props,
+    ExtractedSet, UnconstrainedWriteFinding, action_v2_decl, effective_object_key_props,
     effective_object_lifecycles, effective_object_properties, effective_protected_props,
-    type_governed_subjects,
+    json_usize, type_governed_subjects, v2_json_array, v2_json_get, v2_json_str,
 };
+
+fn collect_v2_rule_governed_fields(
+    rule: &norn_ir::JsonValue,
+    type_name: &str,
+    out: &mut BTreeSet<String>,
+) {
+    let aliases: BTreeSet<&str> = v2_json_array(rule, "slice")
+        .iter()
+        .filter(|entry| {
+            v2_json_str(entry, "objectType") == Some(type_name)
+                || v2_json_str(entry, "key") == Some("triggerObject")
+        })
+        .filter_map(|entry| v2_json_str(entry, "name"))
+        .collect();
+    if let Some(program) = v2_json_get(rule, "program") {
+        let mut stack = vec![program];
+        while let Some(node) = stack.pop() {
+            match node {
+                norn_ir::JsonValue::Object(map) => {
+                    if matches!(v2_json_str(node, "kind"), Some("read" | "exists"))
+                        && let Some(path) = v2_json_get(node, "path")
+                        && v2_json_array(path, "hops").is_empty()
+                        && let Some(prop) = v2_json_str(path, "property")
+                        && (aliases.is_empty()
+                            || v2_json_str(path, "alias")
+                                .is_some_and(|a| BTreeSet::contains(&aliases, a)))
+                    {
+                        out.insert(prop.to_owned());
+                    }
+                    stack.extend(map.values());
+                }
+                norn_ir::JsonValue::Array(items) => stack.extend(items),
+                norn_ir::JsonValue::Null
+                | norn_ir::JsonValue::Bool(_)
+                | norn_ir::JsonValue::Number(_)
+                | norn_ir::JsonValue::String(_) => {}
+            }
+        }
+    }
+    if let Some(body) = v2_json_str(rule, "body") {
+        if let Ok(reads) = norn_expr::expression_reads(body, "self") {
+            out.extend(reads.fields);
+        }
+        if let Ok(paths) = norn_expr::expression_read_paths(body, "slice") {
+            for path in paths {
+                if let [alias, prop] = path.as_slice()
+                    && (aliases.is_empty() || BTreeSet::contains(&aliases, alias.as_str()))
+                {
+                    out.insert(prop.clone());
+                }
+            }
+        }
+    }
+}
+
+fn v2_rule_used_params(rule: &norn_ir::JsonValue) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if let Some(program) = v2_json_get(rule, "program") {
+        let param_names: Vec<&str> = v2_json_array(program, "params")
+            .iter()
+            .map(|param| v2_json_str(param, "name").unwrap_or_default())
+            .collect();
+        let mut stack = vec![program];
+        while let Some(node) = stack.pop() {
+            match node {
+                norn_ir::JsonValue::Object(map) => {
+                    if v2_json_str(node, "kind") == Some("param")
+                        && let Some(idx) = v2_json_get(node, "param").and_then(json_usize)
+                        && let Some(&name) = param_names.get(idx)
+                        && !name.is_empty()
+                    {
+                        out.insert(name.to_owned());
+                    }
+                    stack.extend(map.values());
+                }
+                norn_ir::JsonValue::Array(items) => stack.extend(items),
+                norn_ir::JsonValue::Null
+                | norn_ir::JsonValue::Bool(_)
+                | norn_ir::JsonValue::Number(_)
+                | norn_ir::JsonValue::String(_) => {}
+            }
+        }
+        return out;
+    }
+    if let Some(params) = v2_json_get(rule, "params").and_then(norn_ir::JsonValue::as_object) {
+        out.extend(params.keys().cloned());
+    }
+    out
+}
 
 fn collect_governed_properties(set: &ExtractedSet) -> BTreeMap<String, BTreeSet<String>> {
     let mut by_subject = BTreeMap::<String, BTreeSet<String>>::new();
@@ -44,6 +133,38 @@ fn collect_governed_properties(set: &ExtractedSet) -> BTreeMap<String, BTreeSet<
             && let Ok(reads) = norn_expr::expression_reads(expression.as_str(), "self")
         {
             entry.extend(reads.fields);
+        }
+    }
+    for (type_name, ext) in &set.entity_v2_extensions {
+        let entry = by_subject.entry(type_name.clone()).or_default();
+        let obj_invariants = v2_json_get(ext, "object")
+            .map(|obj| v2_json_array(obj, "invariants"))
+            .unwrap_or_default();
+        for rule in obj_invariants
+            .iter()
+            .chain(v2_json_array(ext, "invariants"))
+            .chain(v2_json_array(ext, "laws"))
+        {
+            collect_v2_rule_governed_fields(rule, type_name, entry);
+        }
+        for ledger in v2_json_array(ext, "ledgers") {
+            if v2_json_str(ledger, "objectType").is_none_or(|ot| ot == type_name)
+                && let Some(prop) = v2_json_str(ledger, "property")
+            {
+                entry.insert(prop.to_owned());
+            }
+            if let Some(law) = v2_json_get(ledger, "law") {
+                collect_v2_rule_governed_fields(law, type_name, entry);
+            }
+        }
+        for overlap in v2_json_array(ext, "noOverlap") {
+            if v2_json_str(overlap, "objectType").is_none_or(|ot| ot == type_name) {
+                for key in ["start", "end"] {
+                    if let Some(prop) = v2_json_str(overlap, key) {
+                        entry.insert(prop.to_owned());
+                    }
+                }
+            }
         }
     }
     let mut resolved = BTreeMap::new();
@@ -106,10 +227,176 @@ fn is_inherently_bounded(prop_type: &PropertyType, field_schema: &norn_ir::JsonV
     false
 }
 
+fn is_unconstrained_property(
+    set: &ExtractedSet,
+    ty: &norn_ir::ObjectTypeDef,
+    field: &str,
+    field_schema: &norn_ir::JsonValue,
+    governed: Option<&BTreeSet<String>>,
+) -> bool {
+    let effective_props = effective_object_properties(set, ty);
+    let Some(prop) = effective_props.iter().find(|p| p.id.as_str() == field) else {
+        return false;
+    };
+    let key_props = effective_object_key_props(set, ty);
+    let protected_props = effective_protected_props(set, ty);
+    let lc_props: BTreeSet<&str> = effective_object_lifecycles(set, ty)
+        .into_iter()
+        .map(|lc| lc.property.as_str())
+        .collect();
+    !(is_inherently_bounded(&prop.property_type, field_schema)
+        || prop.protected
+        || protected_props.contains(field)
+        || prop.computed.is_some()
+        || key_props.contains(field)
+        || lc_props.contains(field)
+        || governed.is_some_and(|g| g.contains(field)))
+}
+
+fn collect_v2_unconstrained_writes(
+    set: &ExtractedSet,
+    action: &norn_ir::ActionRoot,
+    v2_action: &norn_ir::JsonValue,
+    governed_props: &BTreeMap<String, BTreeSet<String>>,
+    out: &mut Vec<UnconstrainedWriteFinding>,
+) {
+    let mut checked_params = BTreeSet::new();
+    for pre in &action.preconditions {
+        if let Ok(reads) = norn_expr::expression_reads(pre.as_str(), "input") {
+            checked_params.extend(reads.fields);
+        }
+    }
+    for guard in v2_json_array(v2_action, "preconditions") {
+        if let Some(rule) = v2_json_get(guard, "rule") {
+            checked_params.extend(v2_rule_used_params(rule));
+        } else if let Some(expr) = guard.as_string()
+            && let Ok(reads) = norn_expr::expression_reads(expr, "input")
+        {
+            checked_params.extend(reads.fields);
+        }
+    }
+    let top_props = action
+        .input_schema
+        .get("properties")
+        .and_then(norn_ir::JsonValue::as_object);
+    let input_props = top_props
+        .and_then(|props| props.get("input"))
+        .and_then(norn_ir::JsonValue::as_object)
+        .and_then(|input| input.get("properties"))
+        .and_then(norn_ir::JsonValue::as_object)
+        .or(top_props);
+    let null = norn_ir::JsonValue::Null;
+
+    for write in v2_json_array(v2_action, "writes") {
+        let (Some(object_type), Some(property)) = (
+            v2_json_str(write, "objectType"),
+            v2_json_str(write, "property"),
+        ) else {
+            continue;
+        };
+        let Some(ty) = set.object_types.get(object_type) else {
+            continue;
+        };
+        let schema_key = if let Some(rule) = v2_json_get(write, "rule") {
+            let used = v2_rule_used_params(rule);
+            if used.is_empty() || used.iter().all(|p| BTreeSet::contains(&checked_params, p)) {
+                continue;
+            }
+            used.into_iter().next()
+        } else {
+            if BTreeSet::contains(&checked_params, property) {
+                continue;
+            }
+            None
+        };
+        let field_schema = schema_key
+            .as_deref()
+            .and_then(|key| input_props.and_then(|props| props.get(key)))
+            .or_else(|| input_props.and_then(|props| props.get(property)))
+            .unwrap_or(&null);
+        if is_unconstrained_property(
+            set,
+            ty,
+            property,
+            field_schema,
+            governed_props.get(object_type),
+        ) {
+            out.push(UnconstrainedWriteFinding {
+                action_id: action.action_id.clone(),
+                object_type: object_type.to_owned(),
+                property: property.to_owned(),
+            });
+        }
+    }
+
+    collect_v2_owned_row_writes(
+        set,
+        action,
+        v2_action,
+        &checked_params,
+        input_props,
+        governed_props,
+        out,
+    );
+}
+
+fn collect_v2_owned_row_writes(
+    set: &ExtractedSet,
+    action: &norn_ir::ActionRoot,
+    v2_action: &norn_ir::JsonValue,
+    checked_params: &BTreeSet<String>,
+    input_props: Option<&BTreeMap<String, norn_ir::JsonValue>>,
+    governed_props: &BTreeMap<String, BTreeSet<String>>,
+    out: &mut Vec<UnconstrainedWriteFinding>,
+) {
+    for rows in v2_json_array(v2_action, "ownedRows") {
+        let (Some(child_type), Some(input_name)) =
+            (v2_json_str(rows, "childType"), v2_json_str(rows, "input"))
+        else {
+            continue;
+        };
+        if BTreeSet::contains(checked_params, input_name) {
+            continue;
+        }
+        let Some(ty) = set.object_types.get(child_type) else {
+            continue;
+        };
+        let Some(item_props) = input_props
+            .and_then(|props| props.get(input_name))
+            .and_then(|spec| v2_json_get(spec, "items"))
+            .and_then(|items| v2_json_get(items, "properties"))
+            .and_then(norn_ir::JsonValue::as_object)
+        else {
+            continue;
+        };
+        for (field, field_schema) in item_props {
+            if is_unconstrained_property(
+                set,
+                ty,
+                field,
+                field_schema,
+                governed_props.get(child_type),
+            ) {
+                out.push(UnconstrainedWriteFinding {
+                    action_id: action.action_id.clone(),
+                    object_type: child_type.to_owned(),
+                    property: field.clone(),
+                });
+            }
+        }
+    }
+}
+
 pub(super) fn collect_unconstrained_writes(set: &ExtractedSet) -> Vec<UnconstrainedWriteFinding> {
     let governed_props = collect_governed_properties(set);
     let mut out = Vec::new();
     for action in &set.actions {
+        if action.effect_program.is_none()
+            && let Some(v2_action) = action_v2_decl(action)
+        {
+            collect_v2_unconstrained_writes(set, action, v2_action, &governed_props, &mut out);
+            continue;
+        }
         let Some(ActionEffectProgram::UpsertInputObject { object_kind, .. }) =
             &action.effect_program
         else {
@@ -171,5 +458,6 @@ pub(super) fn collect_unconstrained_writes(set: &ExtractedSet) -> Vec<Unconstrai
         }
     }
     out.sort();
+    out.dedup();
     out
 }

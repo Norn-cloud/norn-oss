@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::mapping::MappingDocument;
 use norn_ir::{
     ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactKind, ConnectorMapping,
-    ConnectorRoot, EntityRoot, JsonValue, LawIR, UpsertWriteMode,
+    ConnectorRoot, EntityRoot, JsonValue, LawIR, UpsertWriteMode, WriteChange,
 };
 
 use crate::entity_artifacts::{Decoded, decode_v2};
@@ -539,6 +539,214 @@ fn closed_action_written_fields(action: &ActionRoot) -> Option<BTreeSet<String>>
     Some(fields)
 }
 
+const V2_EXT_KEY: &str = "norn.v2/1.0.0";
+
+fn v2_non_empty_array(container: &BTreeMap<String, JsonValue>, key: &str) -> bool {
+    container
+        .get(key)
+        .and_then(JsonValue::as_array)
+        .is_some_and(|items| !items.is_empty())
+}
+
+fn v2_str<'a>(obj: &'a BTreeMap<String, JsonValue>, key: &str) -> Option<&'a str> {
+    obj.get(key).and_then(JsonValue::as_string)
+}
+
+fn v2_arr<'a>(obj: &'a BTreeMap<String, JsonValue>, key: &str) -> &'a [JsonValue] {
+    obj.get(key)
+        .and_then(JsonValue::as_array)
+        .unwrap_or_default()
+}
+
+enum V2FieldPrecision {
+    Closed(BTreeSet<String>),
+    WholeObject,
+    Open,
+}
+
+impl V2FieldPrecision {
+    fn insert(&mut self, field: String) {
+        if let Self::Closed(fields) = self {
+            fields.insert(field);
+        }
+    }
+
+    fn widen_to_whole_object(&mut self) {
+        if matches!(self, Self::Closed(_)) {
+            *self = Self::WholeObject;
+        }
+    }
+}
+
+struct V2ActionScan {
+    targets: BTreeSet<String>,
+    precision: V2FieldPrecision,
+    saw_existing_write: bool,
+}
+
+fn scan_v2_action_writes(
+    act: &BTreeMap<String, JsonValue>,
+    targets: BTreeSet<String>,
+) -> V2ActionScan {
+    let mut binding_types: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut produced: BTreeSet<&str> = BTreeSet::new();
+    let mut scan = V2ActionScan {
+        targets,
+        precision: V2FieldPrecision::Closed(BTreeSet::new()),
+        saw_existing_write: false,
+    };
+    if let Some(contract) = act.get("contract").and_then(JsonValue::as_object) {
+        for binding in v2_arr(contract, "bindings") {
+            if let Some(obj) = binding.as_object()
+                && let (Some(name), Some(object_type)) =
+                    (v2_str(obj, "name"), v2_str(obj, "objectType"))
+            {
+                binding_types.insert(name, object_type);
+                if v2_str(obj, "mode") == Some("produce") {
+                    produced.insert(name);
+                    scan.targets.insert(object_type.to_owned());
+                }
+            }
+        }
+    }
+    for write in v2_arr(act, "writes") {
+        let Some(obj) = write.as_object() else {
+            scan.precision.widen_to_whole_object();
+            continue;
+        };
+        let Some(object_type) = v2_str(obj, "objectType") else {
+            scan.precision = V2FieldPrecision::Open;
+            return scan;
+        };
+        scan.targets.insert(object_type.to_owned());
+        if v2_str(obj, "binding").is_none_or(|b| !BTreeSet::contains(&produced, b)) {
+            scan.saw_existing_write = true;
+            if let Some(prop) = v2_str(obj, "property") {
+                scan.precision.insert(prop.to_owned());
+            } else {
+                scan.precision.widen_to_whole_object();
+            }
+        }
+    }
+    scan_v2_extra_writes(act, &binding_types, &produced, &mut scan);
+    scan
+}
+
+fn scan_v2_extra_writes(
+    act: &BTreeMap<String, JsonValue>,
+    binding_types: &BTreeMap<&str, &str>,
+    produced: &BTreeSet<&str>,
+    scan: &mut V2ActionScan,
+) {
+    for link in v2_arr(act, "linkWrites") {
+        if let Some(obj) = link.as_object() {
+            if let Some(object_type) = v2_str(obj, "objectType") {
+                scan.targets.insert(object_type.to_owned());
+            }
+            if v2_str(obj, "alias").is_none_or(|a| !BTreeSet::contains(produced, a)) {
+                scan.saw_existing_write = true;
+                if let Some(link_id) = v2_str(obj, "link") {
+                    scan.precision.insert(link_id.to_owned());
+                } else {
+                    scan.precision.widen_to_whole_object();
+                }
+            }
+        }
+    }
+    let rows_list = v2_arr(act, "ownedRows");
+    if !rows_list.is_empty() {
+        scan.precision.widen_to_whole_object();
+        for rows in rows_list {
+            if let Some(obj) = rows.as_object() {
+                if let Some(child_type) = v2_str(obj, "childType") {
+                    scan.targets.insert(child_type.to_owned());
+                }
+                if let Some(parent) =
+                    v2_str(obj, "binding").and_then(|alias| binding_types.get(alias).copied())
+                {
+                    scan.targets.insert(parent.to_owned());
+                }
+            }
+        }
+    }
+    if let Some(receipt) = act.get("acceptReceipt").and_then(JsonValue::as_object) {
+        let binding = v2_str(receipt, "binding");
+        if let Some(object_type) = binding.and_then(|alias| binding_types.get(alias).copied()) {
+            scan.targets.insert(object_type.to_owned());
+        }
+        if binding.is_none_or(|b| !BTreeSet::contains(produced, b)) {
+            scan.saw_existing_write = true;
+            if let Some(digest) = v2_str(receipt, "digestProperty") {
+                scan.precision.insert(digest.to_owned());
+            } else {
+                scan.precision.widen_to_whole_object();
+            }
+            if let Some(bindings) = receipt.get("resultBindings").and_then(JsonValue::as_object) {
+                for key in bindings.keys() {
+                    scan.precision.insert(key.clone());
+                }
+            }
+        }
+    }
+}
+
+fn classify_v2_action(
+    action: &ActionRoot,
+    v2_ext: &BTreeMap<String, JsonValue>,
+    targets: BTreeSet<String>,
+) -> WriterEffect {
+    let v2_action = v2_ext.get("action").and_then(JsonValue::as_object);
+    if v2_non_empty_array(v2_ext, "quantityEffects")
+        || v2_non_empty_array(v2_ext, "commands")
+        || v2_action.is_some_and(|act| {
+            v2_non_empty_array(act, "commands")
+                || v2_non_empty_array(act, "quantityEffects")
+                || v2_non_empty_array(act, "transfers")
+        })
+    {
+        return WriterEffect::Open;
+    }
+    let Some(act) = v2_action else {
+        return if targets.is_empty() {
+            WriterEffect::Open
+        } else {
+            WriterEffect::Closed {
+                targets,
+                preservation_fields: None,
+                respects_immutability: false,
+            }
+        };
+    };
+    let scan = scan_v2_action_writes(act, targets);
+    if matches!(scan.precision, V2FieldPrecision::Open) || scan.targets.is_empty() {
+        return WriterEffect::Open;
+    }
+    let has_delete = action
+        .writes
+        .iter()
+        .any(|w| w.change == WriteChange::Deleted);
+    let has_unexplained_modify = !scan.saw_existing_write
+        && action
+            .writes
+            .iter()
+            .any(|w| w.change == WriteChange::Modified);
+    let preservation_fields = match scan.precision {
+        V2FieldPrecision::Closed(fields)
+            if scan.targets.len() == 1 && !has_delete && !has_unexplained_modify =>
+        {
+            Some(fields)
+        }
+        V2FieldPrecision::Closed(_)
+        | V2FieldPrecision::WholeObject
+        | V2FieldPrecision::Open => None,
+    };
+    WriterEffect::Closed {
+        targets: scan.targets,
+        preservation_fields,
+        respects_immutability: false,
+    }
+}
+
 fn classify_action(artifact: &ArtifactEnvelope, catalog: &EffectiveCatalog) -> WriterEffect {
     let Ok(payload) = serde_json::to_value(artifact.payload.to_json_value()) else {
         return WriterEffect::Open;
@@ -558,6 +766,14 @@ fn classify_action(artifact: &ArtifactEnvelope, catalog: &EffectiveCatalog) -> W
         .map(|write| write.entity_kind.clone())
         .collect();
     let Some(program) = &action.effect_program else {
+        if let Some(v2_ext) = action
+            .extensions
+            .as_ref()
+            .and_then(|ext| ext.get(V2_EXT_KEY))
+            .and_then(JsonValue::as_object)
+        {
+            return classify_v2_action(&action, v2_ext, targets);
+        }
         return if targets.is_empty() {
             WriterEffect::Open
         } else {
@@ -775,5 +991,21 @@ fn classify_connector(artifact: &ArtifactEnvelope) -> WriterEffect {
         targets,
         preservation_fields,
         respects_immutability: false,
+    }
+}
+
+#[cfg(test)] #[rustfmt::skip] mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+    fn env(id: &str, kind: &str, payload: Value) -> Result<ArtifactEnvelope, serde_json::Error> { serde_json::from_value(json!({"irVersion":"0.1","artifactId":id,"kind":kind,"namespace":"acme","name":id,"version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":payload})) }
+    #[test]
+    fn v2_action_writer_classification_table() -> Result<(), Box<dyn std::error::Error>> {
+        let entity = env("acme.Ord.entity", "entity", json!({"entityVersion":"2.0","objectType":{"name":"acme.Ord","properties":[{"id":"amount","type":{"kind":"integer"}},{"id":"status","type":{"kind":"text"}}]}}))?;
+        let reads = BTreeSet::from(["amount".to_owned()]);
+        for (ext, want) in [(json!({"action":{"contract":{"bindings":[{"mode":"pin","name":"o","objectType":"acme.Ord"}]},"writes":[{"binding":"o","objectType":"acme.Ord","property":"status"}]}}), PreservationOutcome::DisjointMutable), (json!({"action":{"contract":{"bindings":[{"mode":"pin","name":"o","objectType":"acme.Ord"}]},"writes":[{"binding":"o","objectType":"acme.Ord","property":"amount"}]}}), PreservationOutcome::Blocked), (json!({"action":{"contract":{"bindings":[{"mode":"pin","name":"o","objectType":"acme.Ord"}]},"writes":[{"binding":"o","objectType":"acme.Ord","property":"status"}],"commands":[{"connector":"bank","operation":"submit","doctype":"Wire"}]}}), PreservationOutcome::Blocked), (json!({"action":{"contract":{"bindings":[{"mode":"pin","name":"o","objectType":"acme.Ord"}]},"writes":[{"binding":"o","objectType":"acme.Ord","property":"status"}]},"quantityEffects":[{"ledger":"acme.l","binding":"o","property":"amount"}]}), PreservationOutcome::Blocked)] {
+            let pool = [entity.clone(), env("acme.act.action", "action", json!({"actionId":"acme.act","scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"inputSchema":{"type":"object"},"outputSchema":{"type":"object"},"writes":[{"entityKind":"acme.Ord","change":"modified"}],"extensions":{"norn.v2/1.0.0":ext}}))?];
+            assert_eq!(WriterInventory::build(&pool, &EffectiveCatalog::from_artifacts(&pool)).law_preservation_summary("acme.Ord", &reads).outcome, want);
+        }
+        Ok(())
     }
 }

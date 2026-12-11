@@ -287,13 +287,28 @@ impl Finding {
     }
 }
 
+const V2_EXT_KEY: &str = "norn.v2/1.0.0";
+
 #[derive(Default)]
 struct Ontology {
     objects: BTreeMap<String, ObjectTypeDef>,
+    v2_extends: BTreeMap<String, String>,
+    v2_ledger_owners: BTreeSet<String>,
     interfaces: BTreeMap<String, InterfaceDef>,
     actions: BTreeMap<String, (String, ActionRoot, bool)>,
     quantity_writers: BTreeMap<String, BTreeSet<String>>,
     creators: BTreeMap<String, BTreeSet<String>>,
+}
+
+fn action_has_v2_quantity_effects(action: &ActionRoot) -> bool {
+    action
+        .extensions
+        .as_ref()
+        .and_then(|ext| ext.get(V2_EXT_KEY))
+        .and_then(norn_ir::JsonValue::as_object)
+        .and_then(|v2| v2.get("quantityEffects"))
+        .and_then(norn_ir::JsonValue::as_array)
+        .is_some_and(|effects| !effects.is_empty())
 }
 
 fn matches_anchor(name: &str, anchors: &str) -> bool {
@@ -318,6 +333,35 @@ impl Ontology {
                     match *root {
                         EntityRoot::V2(entity) => {
                             let name = entity.object_type.name.as_str().to_owned();
+                            if let Some(v2_ext) = entity
+                                .extensions
+                                .as_ref()
+                                .and_then(|ext| ext.get(V2_EXT_KEY))
+                                .and_then(norn_ir::JsonValue::as_object)
+                            {
+                                if v2_ext
+                                    .get("ledgers")
+                                    .and_then(norn_ir::JsonValue::as_array)
+                                    .is_some_and(|ledgers| !ledgers.is_empty())
+                                {
+                                    ontology.v2_ledger_owners.insert(name.clone());
+                                } else {
+                                    ontology.v2_ledger_owners.remove(&name);
+                                }
+                                if let Some(parent) = v2_ext
+                                    .get("object")
+                                    .and_then(norn_ir::JsonValue::as_object)
+                                    .and_then(|obj| obj.get("extends"))
+                                    .and_then(norn_ir::JsonValue::as_string)
+                                {
+                                    ontology.v2_extends.insert(name.clone(), parent.to_owned());
+                                } else {
+                                    ontology.v2_extends.remove(&name);
+                                }
+                            } else {
+                                ontology.v2_ledger_owners.remove(&name);
+                                ontology.v2_extends.remove(&name);
+                            }
                             ontology.objects.insert(name, entity.object_type);
                         }
                         EntityRoot::V2Interface(iface) => {
@@ -342,7 +386,7 @@ impl Ontology {
         }
         for (_, action, _) in ontology.actions.values() {
             let id = &action.action_id;
-            if action.quantity_effect.is_some() {
+            if action.quantity_effect.is_some() || action_has_v2_quantity_effects(action) {
                 for target in ontology.write_targets(action) {
                     let writers = ontology.quantity_writers.entry(target).or_default();
                     writers.insert(id.clone());
@@ -379,7 +423,11 @@ impl Ontology {
                 continue;
             }
             if let Some(def) = self.objects.get(&current) {
-                queue.extend(def.extends.iter().map(|p| p.as_str().to_owned()));
+                if let Some(parent) = &def.extends {
+                    queue.push_back(parent.as_str().to_owned());
+                } else if let Some(parent) = self.v2_extends.get(&current) {
+                    queue.push_back(parent.clone());
+                }
                 queue.extend(def.implements.iter().map(|i| i.as_str().to_owned()));
             }
             if let Some(iface) = self.interfaces.get(&current) {
@@ -403,7 +451,9 @@ impl Ontology {
         let master_lineage = self.lineage(name, true);
         let ledger_leg = self
             .lineage_objects(&lineage)
-            .find(|(_, def)| def.accounting_leg.is_some())
+            .find(|(owner, def)| {
+                def.accounting_leg.is_some() || self.v2_ledger_owners.contains(owner.as_str())
+            })
             .map(|(owner, _)| CardinalityReason::LedgerPosting(owner.clone()));
         let series_key = self.lineage_objects(&lineage).find_map(|(_, def)| {
             def.identity
@@ -447,12 +497,33 @@ impl Ontology {
     }
 
     fn write_targets(&self, action: &ActionRoot) -> BTreeSet<String> {
-        action
+        let mut out: BTreeSet<String> = action
             .effect_program
             .iter()
             .map(|program| self.resolve(program.target().object_kind))
             .chain(action.writes.iter().map(|w| self.resolve(&w.entity_kind)))
-            .collect()
+            .collect();
+        if let Some(writes) = action
+            .extensions
+            .as_ref()
+            .and_then(|ext| ext.get(V2_EXT_KEY))
+            .and_then(norn_ir::JsonValue::as_object)
+            .and_then(|v2| v2.get("action"))
+            .and_then(norn_ir::JsonValue::as_object)
+            .and_then(|act| act.get("writes"))
+            .and_then(norn_ir::JsonValue::as_array)
+        {
+            for write in writes {
+                if let Some(kind) = write
+                    .as_object()
+                    .and_then(|obj| obj.get("objectType"))
+                    .and_then(norn_ir::JsonValue::as_string)
+                {
+                    out.insert(self.resolve(kind));
+                }
+            }
+        }
+        out
     }
 
     fn check_seed(&self, seed: &SeedDeclaration) -> Option<Finding> {
@@ -510,89 +581,49 @@ impl Ontology {
     }
 }
 
-#[cfg(test)]
-#[rustfmt::skip]
-mod tests {
+#[cfg(test)] #[rustfmt::skip] mod tests {
     use super::*;
-
     const SERIES: &str = r#","identity":[{"name":"number","properties":["id"],"namingSeries":{"pattern":"N-{#####}","timezone":"UTC","resetPolicy":"never","gapPolicy":"allow_gaps"}}]"#;
     const KEY: &str = r#","identity":[{"name":"primary","properties":["id"]}]"#;
     const LEG: &str = r#","accountingLeg":{"journalIdProperty":"id","legProperty":"id"}"#;
     const QTY: &str = r#","quantityEffect":{"ledgerId":"m","balanceVersionsField":"b","operation":{"kind":"post_reservation","reservationIdField":"r","postingIdField":"p"}}"#;
-
-    fn env(id: &str, kind: &str, payload: &str) -> ArtifactEnvelope {
-        let raw = format!(r#"{{"irVersion":"0.1","artifactId":"{id}","kind":"{kind}","namespace":"acme","name":"{id}","version":"0.1.0","lifecycle":"draft","scope":{{"orgId":"org_demo","environmentId":"dev"}},"dependencies":[],"provenance":{{"source":"authoring_sdk"}},"payload":{payload}}}"#);
-        serde_json::from_str(&raw).expect("fixture envelope")
-    }
-
+    fn env(id: &str, kind: &str, payload: &str) -> ArtifactEnvelope { serde_json::from_str(&format!(r#"{{"irVersion":"0.1","artifactId":"{id}","kind":"{kind}","namespace":"acme","name":"{id}","version":"0.1.0","lifecycle":"draft","scope":{{"orgId":"org_demo","environmentId":"dev"}},"dependencies":[],"provenance":{{"source":"authoring_sdk"}},"payload":{payload}}}"#)).expect("fixture envelope") }
     fn obj(decl: &str) -> ArtifactEnvelope {
-        let mut words = decl.split_whitespace();
-        let name = words.next().expect("object name");
-        let (mut anchors, mut body) = (Vec::new(), Vec::new());
-        for word in words {
-            match (word, word.strip_prefix('^')) {
-                (_, Some(parent)) => body.push(format!(r#","extends":"{parent}""#)),
-                ("+series", None) => body.push(SERIES.to_owned()),
-                ("+key", None) => body.push(KEY.to_owned()),
-                ("+leg", None) => body.push(LEG.to_owned()),
-                (anchor, None) => anchors.push(format!("\"{anchor}\"")),
-            }
-        }
-        let payload = format!(r#"{{"entityVersion":"2.0","objectType":{{"name":"acme.{name}","implements":[{}],"properties":[{{"id":"id","type":{{"kind":"text"}}}}]{}}}}}"#, anchors.join(","), body.concat());
-        env(&format!("acme.{name}.entity"), "entity", &payload)
+        let mut words = decl.split_whitespace(); let name = words.next().expect("object name"); let (mut anchors, mut body) = (Vec::new(), Vec::new());
+        for word in words { match (word, word.strip_prefix('^')) { (_, Some(parent)) => body.push(format!(r#","extends":"{parent}""#)), ("+series", None) => body.push(SERIES.to_owned()), ("+key", None) => body.push(KEY.to_owned()), ("+leg", None) => body.push(LEG.to_owned()), (anchor, None) => anchors.push(format!("\"{anchor}\"")) } }
+        env(&format!("acme.{name}.entity"), "entity", &format!(r#"{{"entityVersion":"2.0","objectType":{{"name":"acme.{name}","implements":[{}],"properties":[{{"id":"id","type":{{"kind":"text"}}}}]{}}}}}"#, anchors.join(","), body.concat()))
     }
-
-    fn act(id: &str, target: &str, ledgered: bool, body: &str) -> ArtifactEnvelope {
-        let payload = format!(r#"{{"actionId":"acme.{id}","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":{ledgered},"inputSchema":{{"type":"object"}},"outputSchema":{{"type":"object"}},"writes":[{{"entityKind":"acme.{target}","change":"created"}}]{body}}}"#);
-        env(&format!("acme.{id}"), "action", &payload)
-    }
-
+    fn act(id: &str, target: &str, ledgered: bool, body: &str) -> ArtifactEnvelope { env(&format!("acme.{id}"), "action", &format!(r#"{{"actionId":"acme.{id}","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":{ledgered},"inputSchema":{{"type":"object"}},"outputSchema":{{"type":"object"}},"writes":[{{"entityKind":"acme.{target}","change":"created"}}]{body}}}"#)) }
     #[test]
     fn tiers_follow_anchors_writes_and_precedence() {
-        let rows = [
-            "Store location.Site => config anchor location.Site", "TaxSchedule core.Schedule => config anchor core.Schedule",
-            "LegalStatute gov.Norm => config anchor gov.Norm", "BrandKit ui.BrandKit => config anchor ui.BrandKit",
-            "ScreenSpec ui.ScreenSpec => config anchor ui.ScreenSpec", "Employee party.Person => master anchor party.Person",
-            "Customer party.Customer +series => master anchor party.Customer", "SKU core.Item location.Site => master anchor core.Item",
-            "Clerk ^acme.Employee => master anchor party.Person", "Invoice +series => transactional naming_series number",
-            "LedgerEntry core.Item +leg => transactional ledger_posting acme.LedgerEntry", "Order => transactional quantity_effect acme.reserve",
-            "RushOrder ^acme.Order => transactional quantity_effect acme.reserve", "Branch ^org.OrgUnit => config anchor org.OrgUnit",
-            "Observation core.Observation core.Item => transactional anchor core.Observation", "Note => config unanchored -",
-        ];
+        let rows = ["Store location.Site => config anchor location.Site", "TaxSchedule core.Schedule => config anchor core.Schedule", "LegalStatute gov.Norm => config anchor gov.Norm", "BrandKit ui.BrandKit => config anchor ui.BrandKit", "ScreenSpec ui.ScreenSpec => config anchor ui.ScreenSpec", "Employee party.Person => master anchor party.Person", "Customer party.Customer +series => master anchor party.Customer", "SKU core.Item location.Site => master anchor core.Item", "Clerk ^acme.Employee => master anchor party.Person", "Invoice +series => transactional naming_series number", "LedgerEntry core.Item +leg => transactional ledger_posting acme.LedgerEntry", "Order => transactional quantity_effect acme.reserve", "RushOrder ^acme.Order => transactional quantity_effect acme.reserve", "Branch ^org.OrgUnit => config anchor org.OrgUnit", "Observation core.Observation core.Item => transactional anchor core.Observation", "Note => config unanchored -"];
         let split = |row: &'static str| row.split_once(" => ").expect(row);
         let mut set: Vec<_> = rows.into_iter().map(|row| obj(split(row).0)).collect();
         set.push(env("org.OrgUnit.entity", "entity", r#"{"entityVersion":"2.0","objectType":{"name":"org.OrgUnit","implements":["core.Agent"],"properties":[{"id":"id","type":{"kind":"text"}}]}}"#));
         set.push(act("reserve", "Order", true, QTY));
         let report = infer_cardinality(&set);
-        assert_eq!(report.inferences.len(), rows.len().saturating_add(1));
-        assert_eq!(report.get("org.OrgUnit").expect("org").class, CardinalityClass::Config);
-        assert_eq!(report.to_json_value()["format"], CARDINALITY_FORMAT);
-        for row in rows {
-            let (decl, want) = split(row);
-            let got = report.get(&format!("acme.{}", decl.split_whitespace().next().unwrap_or_default())).expect(row);
-            let (class, kind, subject) = (got.class.as_str(), got.reason.kind(), got.reason.subject().unwrap_or("-"));
-            assert_eq!(format!("{class} {kind} {subject}"), want);
-            assert_eq!(CardinalityClass::parse(class), Some(got.class));
-        }
+        assert_eq!(report.inferences.len(), rows.len().saturating_add(1)); assert_eq!(report.get("org.OrgUnit").expect("org").class, CardinalityClass::Config); assert_eq!(report.to_json_value()["format"], CARDINALITY_FORMAT);
+        for row in rows { let (decl, want) = split(row); let got = report.get(&format!("acme.{}", decl.split_whitespace().next().unwrap_or_default())).expect(row); let (c, k, s) = (got.class.as_str(), got.reason.kind(), got.reason.subject().unwrap_or("-")); assert_eq!(format!("{c} {k} {s}"), want); assert_eq!(CardinalityClass::parse(c), Some(got.class)); }
     }
-
     #[test]
     fn seed_and_config_write_diagnostics() {
         let set = [obj("Invoice +series"), obj("Employee party.Person"), obj("Customer party.Customer +key"), obj("Note"), obj("Store location.Site"), act("create_invoice", "Invoice", true, ""), act("edit_note", "Note", true, ""), act("edit_store", "Store", false, "")];
-        for (object_type, code) in [
-            ("acme.Invoice", Some(codes::SEED_TRANSACTIONAL_FORBIDDEN)), ("acme.Invoice.entity", Some(codes::SEED_TRANSACTIONAL_FORBIDDEN)),
-            ("acme.Employee", Some(codes::MASTER_MISSING_IDENTITY_KEY)), ("party.Customer", None), ("acme.Customer", None),
-            ("acme.Note", Some(codes::CONFIG_UNANCHORED_SPEC)), ("acme.Ghost", Some(codes::CONFIG_UNANCHORED_SPEC)), ("acme.Store", None),
-        ] {
-            let seed = SeedDeclaration { source: "seed.json".to_owned(), pointer: "/0".to_owned(), object_type: object_type.to_owned() };
-            let found = check_seed_cardinality(&set, &[seed]);
-            let got: Vec<&str> = found.iter().map(|d| d.code.as_str()).collect();
-            assert_eq!(got, [Some(codes::CONFIG_UNTRACKED_WRITE), code].into_iter().flatten().collect::<Vec<_>>());
-            for d in &found {
-                assert_eq!(d.severity, crate::codes::lookup(d.code.as_str()).expect("registered").severity);
-                assert_eq!(d.message.contains("Invoice"), d.message.contains("create_invoice"));
-            }
+        for (ot, code) in [("acme.Invoice", Some(codes::SEED_TRANSACTIONAL_FORBIDDEN)), ("acme.Invoice.entity", Some(codes::SEED_TRANSACTIONAL_FORBIDDEN)), ("acme.Employee", Some(codes::MASTER_MISSING_IDENTITY_KEY)), ("party.Customer", None), ("acme.Customer", None), ("acme.Note", Some(codes::CONFIG_UNANCHORED_SPEC)), ("acme.Ghost", Some(codes::CONFIG_UNANCHORED_SPEC)), ("acme.Store", None)] {
+            let found = check_seed_cardinality(&set, &[SeedDeclaration { source: "seed.json".to_owned(), pointer: "/0".to_owned(), object_type: ot.to_owned() }]);
+            assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), [Some(codes::CONFIG_UNTRACKED_WRITE), code].into_iter().flatten().collect::<Vec<_>>());
+            for d in &found { assert_eq!(d.severity, crate::codes::lookup(d.code.as_str()).expect("registered").severity); assert_eq!(d.message.contains("Invoice"), d.message.contains("create_invoice")); }
         }
         assert_eq!(analyze_cardinality_with_base(&[act("edit_store", "Store", true, "")], &set, &[]).1, Vec::new());
+    }
+    #[test]
+    fn v2_extensions_infer_ledgers_quantity_effects_and_extends() -> Result<(), Box<dyn std::error::Error>> {
+        let mk = |n: &str, i: &str, v2: &str| env(&format!("acme.{n}.entity"), "entity", &format!(r#"{{"entityVersion":"2.0","objectType":{{"name":"acme.{n}","implements":[{i}],"properties":[{{"id":"id","type":{{"kind":"text"}}}}]}},"extensions":{{"norn.v2/1.0.0":{v2}}}}}"#));
+        let set = [mk("Employee", r#""party.Person""#, r#"{"object":{"name":"acme.Employee"}}"#), mk("Clerk", "", r#"{"object":{"name":"acme.Clerk","extends":"acme.Employee"}}"#), mk("LedgerBin", "", r#"{"object":{"name":"acme.LedgerBin"},"ledgers":[{"id":"acme.on_hand","objectType":"acme.LedgerBin","property":"on_hand"}]}"#), mk("Wallet", "", r#"{"object":{"name":"acme.Wallet"}}"#), act("move", "Wallet", true, r#","extensions":{"norn.v2/1.0.0":{"quantityEffects":[{"ledger":"acme.bal","binding":"a","property":"bal"}]}}"#)];
+        let report = infer_cardinality(&set);
+        for (ty, want) in [("acme.Clerk", "master anchor party.Person"), ("acme.LedgerBin", "transactional ledger_posting acme.LedgerBin"), ("acme.Wallet", "transactional quantity_effect acme.move")] {
+            let got = report.get(ty).ok_or(ty)?;
+            assert_eq!(format!("{} {} {}", got.class.as_str(), got.reason.kind(), got.reason.subject().unwrap_or("-")), want);
+        }
+        Ok(())
     }
 }

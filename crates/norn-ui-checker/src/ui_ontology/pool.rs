@@ -153,12 +153,16 @@ impl OntologyPool {
     }
 
     pub(super) fn action_root_target_object(&self, root: &ActionRoot) -> Option<String> {
-        let program = root.effect_program.as_ref()?;
-        let kind = match program {
-            ActionEffectProgram::UpsertInputObject { object_kind, .. }
-            | ActionEffectProgram::FireTransition { object_kind, .. }
-            | ActionEffectProgram::MutateParentWithRows { object_kind, .. } => object_kind,
-        };
+        if let Some(program) = root.effect_program.as_ref() {
+            let kind = match program {
+                ActionEffectProgram::UpsertInputObject { object_kind, .. }
+                | ActionEffectProgram::FireTransition { object_kind, .. }
+                | ActionEffectProgram::MutateParentWithRows { object_kind, .. } => object_kind,
+            };
+            return Some(self.resolve_object_name(kind));
+        }
+        let kind = v2_action_target_kind(root)
+            .or_else(|| root.writes.first().map(|w| w.entity_kind.as_str()))?;
         Some(self.resolve_object_name(kind))
     }
 
@@ -493,3 +497,50 @@ impl OntologyPool {
         has_starts_ends || has_start_end
     }
 }
+
+fn v2_action_target_kind(root: &ActionRoot) -> Option<&str> {
+    let act = root
+        .extensions
+        .as_ref()?
+        .get("norn.v2/1.0.0")?
+        .as_object()?
+        .get("action")?
+        .as_object()?;
+    if let Some(bindings) = act
+        .get("contract")
+        .and_then(norn_ir::JsonValue::as_object)
+        .and_then(|c| c.get("bindings"))
+        .and_then(norn_ir::JsonValue::as_array)
+    {
+        let (mut consume, mut pin, mut produce) = (None, None, None);
+        for binding in bindings.iter().filter_map(norn_ir::JsonValue::as_object) {
+            let Some(object_type) = binding
+                .get("objectType")
+                .and_then(norn_ir::JsonValue::as_string)
+            else {
+                continue;
+            };
+            match binding.get("mode").and_then(norn_ir::JsonValue::as_string) {
+                Some("consume") if consume.is_none() => consume = Some(object_type),
+                Some("pin") if pin.is_none() => pin = Some(object_type),
+                Some("produce") if produce.is_none() => produce = Some(object_type),
+                _ => {}
+            }
+        }
+        if let Some(found) = consume.or(pin).or(produce) {
+            return Some(found);
+        }
+    }
+    act.get("writes")
+        .and_then(norn_ir::JsonValue::as_array)
+        .and_then(|writes| {
+            writes.iter().find_map(|write| {
+                write
+                    .as_object()
+                    .and_then(|obj| obj.get("objectType"))
+                    .and_then(norn_ir::JsonValue::as_string)
+            })
+        })
+}
+
+#[cfg(test)] #[rustfmt::skip] mod tests { #[test] fn v2_action_root_target_object_table() -> Result<(), Box<dyn std::error::Error>> { let pool = super::OntologyPool::build(std::iter::empty()); for (w, ext, want) in [(serde_json::json!([]), Some(serde_json::json!({"norn.v2/1.0.0":{"action":{"contract":{"bindings":[{"mode":"produce","name":"c","objectType":"acme.Count"},{"mode":"consume","name":"s","objectType":"acme.Shift"}]}}}})), Some("acme.Shift")), (serde_json::json!([]), Some(serde_json::json!({"norn.v2/1.0.0":{"action":{"writes":[{"objectType":"acme.Bin","property":"qty"}]}}})), Some("acme.Bin")), (serde_json::json!([{"entityKind":"acme.Ord.entity","change":"created"}]), None, Some("acme.Ord")), (serde_json::json!([]), None, None)] { let mut p = serde_json::json!({"actionId":"acme.a","scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"inputSchema":{"type":"object"},"outputSchema":{"type":"object"},"writes":w}); if let Some(e) = ext { p["extensions"] = e; } assert_eq!(pool.action_root_target_object(&serde_json::from_value(p)?).as_deref(), want); } Ok(()) } }

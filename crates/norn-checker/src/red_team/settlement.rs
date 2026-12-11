@@ -5,11 +5,12 @@ use std::collections::BTreeSet;
 use norn_datalog::{
     Budget, ExecBudget, Facts, Literal, Mode, Program, RelationKind, Rule, evaluate,
 };
-use norn_ir::ActionEffectProgram;
+use norn_ir::{ActionEffectProgram, LifecycleOutcome};
 
 use super::{
-    ExtractedSet, UnauthenticatedSettlementFinding, as_str, atom, effective_object_lifecycles,
-    pred, push_fact, s,
+    ExtractedSet, UnauthenticatedSettlementFinding, action_v2_accepts_receipt, action_v2_commands,
+    action_v2_decl, as_str, atom, effective_object_lifecycles, pred, push_fact, s,
+    v2_action_transitions, v2_json_array, v2_json_get, v2_json_str,
 };
 
 fn collect_external_settlement_facts(set: &ExtractedSet) -> Facts {
@@ -25,7 +26,8 @@ fn collect_external_settlement_facts(set: &ExtractedSet) -> Facts {
         }
     }
     for action in &set.actions {
-        if !action.commands.is_empty() {
+        let has_v2_commands = !action_v2_commands(action).is_empty();
+        if !action.commands.is_empty() || has_v2_commands {
             if let Some(program) = &action.effect_program {
                 let kind = program.target().object_kind.to_owned();
                 if seen_external.insert(kind.clone()) {
@@ -39,6 +41,18 @@ fn collect_external_settlement_facts(set: &ExtractedSet) -> Facts {
                         "has_external_event",
                         vec![s(&write.entity_kind)],
                     );
+                }
+            }
+            if let Some(v2_action) = action_v2_decl(action) {
+                let bindings = v2_json_get(v2_action, "contract")
+                    .map(|contract| v2_json_array(contract, "bindings"))
+                    .unwrap_or_default();
+                for entry in bindings.iter().chain(v2_json_array(v2_action, "writes")) {
+                    if let Some(object_type) = v2_json_str(entry, "objectType")
+                        && seen_external.insert(object_type.to_owned())
+                    {
+                        push_fact(&mut facts, "has_external_event", vec![s(object_type)]);
+                    }
                 }
             }
         }
@@ -70,9 +84,68 @@ fn collect_external_settlement_facts(set: &ExtractedSet) -> Facts {
                     vec![s(&action.action_id), s(object_kind), s(transition.as_str())],
                 );
             }
+        } else if action.effect_program.is_none() {
+            collect_v2_settlement_facts(set, action, has_v2_commands, &mut facts);
         }
     }
     facts
+}
+
+fn is_v2_settlement_transition(
+    set: &ExtractedSet,
+    object_type: &str,
+    lc_prop: &str,
+    tr_id: &str,
+    has_v2_commands: bool,
+) -> bool {
+    set.object_types
+        .get(object_type)
+        .and_then(|ty| {
+            effective_object_lifecycles(set, ty)
+                .into_iter()
+                .find(|lc| lc.property.as_str() == lc_prop)
+        })
+        .and_then(|lc| {
+            lc.transitions
+                .iter()
+                .find(|tr| tr.id.as_str() == tr_id)
+                .map(|tr| (lc, tr))
+        })
+        .is_some_and(|(lc, tr)| {
+            tr.is_fact()
+                || (!has_v2_commands
+                    && (lc.immutable.contains(&tr.to)
+                        || lc.endings.iter().any(|e| {
+                            e.state == tr.to && matches!(e.outcome, LifecycleOutcome::Completed)
+                        })
+                        || (lc.immutable.is_empty()
+                            && lc.endings.is_empty()
+                            && lc.terminal.contains(&tr.to))))
+        })
+}
+
+fn collect_v2_settlement_facts(
+    set: &ExtractedSet,
+    action: &norn_ir::ActionRoot,
+    has_v2_commands: bool,
+    facts: &mut Facts,
+) {
+    let transitions = v2_action_transitions(set, action);
+    if action_v2_decl(action).is_none() && transitions.is_empty() {
+        return;
+    }
+    if action_v2_accepts_receipt(action) {
+        push_fact(facts, "uses_receipt", vec![s(&action.action_id)]);
+    }
+    for (object_type, lc_prop, tr_id) in transitions {
+        if is_v2_settlement_transition(set, &object_type, &lc_prop, &tr_id, has_v2_commands) {
+            push_fact(
+                facts,
+                "fact_transition",
+                vec![s(&action.action_id), s(&object_type), s(&tr_id)],
+            );
+        }
+    }
 }
 
 pub(super) fn run_external_settlement_check(

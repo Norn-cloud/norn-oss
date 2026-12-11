@@ -57,7 +57,11 @@ impl<'a> Types<'a> {
                     .map(|property| property.id)
                     .collect(),
             );
-            if let Some(parent) = string(object.root, "extends") {
+            if let Some(parent) = string(object.root, "extends").or_else(|| {
+                actions::v2_ext(&document.payload)
+                    .and_then(|ext| get(ext, "object"))
+                    .and_then(|obj| string(obj, "extends"))
+            }) {
                 types.parent.insert(object.name, parent);
             }
             for machine in items(object.root, "lifecycles") {
@@ -256,6 +260,193 @@ impl Uses {
                 }
             }
         }
+        if let Some(ext) = actions::v2_ext(&document.payload) {
+            self.v2_entity(types, object.name, ext);
+        }
+    }
+
+    fn v2_entity(&mut self, types: &Types<'_>, object_name: &str, ext: &JsonValue) {
+        let empty = BTreeMap::new();
+        let obj_invariants = get(ext, "object")
+            .map(|obj| items(obj, "invariants"))
+            .unwrap_or_default();
+        for rule in obj_invariants
+            .iter()
+            .chain(items(ext, "invariants"))
+            .chain(items(ext, "laws"))
+        {
+            self.v2_rule(types, Some(object_name), &empty, rule);
+        }
+        for ledger in items(ext, "ledgers") {
+            let owner = string(ledger, "objectType").unwrap_or(object_name);
+            if let Some(prop) = string(ledger, "property") {
+                types.read(self, owner, &[prop]);
+            }
+            if let Some(law) = get(ledger, "law") {
+                self.v2_rule(types, Some(owner), &empty, law);
+            }
+        }
+        for overlap in items(ext, "noOverlap") {
+            let owner = string(overlap, "objectType").unwrap_or(object_name);
+            for key in ["start", "end"] {
+                if let Some(prop) = string(overlap, key) {
+                    types.read(self, owner, &[prop]);
+                }
+            }
+            for prop in items(overlap, "partitionBy")
+                .iter()
+                .filter_map(JsonValue::as_string)
+            {
+                types.read(self, owner, &[prop]);
+            }
+        }
+        for view in items(ext, "views") {
+            let from = string(view, "from").unwrap_or(object_name);
+            for join in items(view, "joins") {
+                let mut current = from;
+                for hop in items(join, "hops").iter().filter_map(JsonValue::as_string) {
+                    if let Some(next) = types.traverse(self, current, hop) {
+                        current = next;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            for prop in items(view, "groupBy")
+                .iter()
+                .filter_map(JsonValue::as_string)
+            {
+                types.read(self, from, &[prop]);
+            }
+            if let Some(filter) = get(view, "filter") {
+                self.v2_rule(types, Some(from), &empty, filter);
+            }
+            for column in items(view, "select") {
+                let Some(value) = get(column, "value") else {
+                    continue;
+                };
+                if let Some(path) = get(value, "path")
+                    && let Some(prop) = string(path, "property")
+                {
+                    let mut segments: Vec<&str> = items(path, "hops")
+                        .iter()
+                        .filter_map(JsonValue::as_string)
+                        .collect();
+                    segments.push(prop);
+                    types.read(self, from, &segments);
+                }
+                if let Some(rule) = get(value, "rule") {
+                    self.v2_rule(types, Some(from), &empty, rule);
+                }
+            }
+        }
+    }
+
+    fn v2_rule(
+        &mut self,
+        types: &Types<'_>,
+        default_owner: Option<&str>,
+        base_aliases: &BTreeMap<&str, &str>,
+        rule: &JsonValue,
+    ) {
+        let mut aliases = base_aliases.clone();
+        for entry in items(rule, "slice") {
+            if let (Some(name), Some(object_type)) =
+                (string(entry, "name"), string(entry, "objectType"))
+            {
+                aliases.insert(name, object_type);
+            }
+        }
+        if let Some(program) = get(rule, "program") {
+            visit(program, &mut |node| {
+                if matches!(string(node, "kind"), Some("read" | "exists"))
+                    && let Some(path) = get(node, "path")
+                    && let Some(prop) = string(path, "property")
+                {
+                    let owner = string(path, "alias")
+                        .and_then(|alias| aliases.get(alias).copied())
+                        .or(default_owner);
+                    if let Some(owner) = owner {
+                        let mut segments: Vec<&str> = items(path, "hops")
+                            .iter()
+                            .filter_map(JsonValue::as_string)
+                            .collect();
+                        segments.push(prop);
+                        types.read(self, owner, &segments);
+                    }
+                }
+                if let Some(lets) = get(node, "lets").and_then(JsonValue::as_array) {
+                    self.v2_block_literals(types, default_owner, &aliases, lets);
+                }
+            });
+        }
+        if let Some(body) = string(rule, "body") {
+            self.expression(types, default_owner, &aliases, body);
+        }
+    }
+
+    fn v2_block_literals(
+        &mut self,
+        types: &Types<'_>,
+        default_owner: Option<&str>,
+        aliases: &BTreeMap<&str, &str>,
+        lets: &[JsonValue],
+    ) {
+        let mut reads: BTreeMap<usize, (&str, &str)> = BTreeMap::new();
+        let mut enums: BTreeMap<usize, &str> = BTreeMap::new();
+        for entry in lets {
+            let (Some(id), Some(op)) = (
+                get(entry, "id").and_then(actions::json_usize),
+                get(entry, "op"),
+            ) else {
+                continue;
+            };
+            match string(op, "kind") {
+                Some("read") => {
+                    if let Some(path) = get(op, "path")
+                        && items(path, "hops").is_empty()
+                        && let Some(prop) = string(path, "property")
+                        && let Some(owner) = string(path, "alias")
+                            .and_then(|alias| aliases.get(alias).copied())
+                            .or(default_owner)
+                    {
+                        reads.insert(id, (owner, prop));
+                    }
+                }
+                Some("const") => {
+                    if let Some(val) = get(op, "value")
+                        && string(val, "kind") == Some("enum")
+                        && let Some(literal) = string(val, "value")
+                    {
+                        enums.insert(id, literal);
+                    }
+                }
+                Some("bin") if matches!(string(op, "fun"), Some("eq" | "ne")) => {
+                    if let (Some(lhs), Some(rhs)) = (
+                        get(op, "lhs").and_then(actions::json_usize),
+                        get(op, "rhs").and_then(actions::json_usize),
+                    ) {
+                        let pair = reads
+                            .get(&lhs)
+                            .and_then(|&rp| enums.get(&rhs).map(|&lit| (rp, lit)))
+                            .or_else(|| {
+                                enums
+                                    .get(&lhs)
+                                    .and_then(|&lit| reads.get(&rhs).map(|&rp| (rp, lit)))
+                            });
+                        if let Some(((owner, prop), literal)) = pair {
+                            for resolved in types.lineage(owner) {
+                                if types.fields.get(resolved).is_some_and(|f| has(f, prop)) {
+                                    self.literal(resolved, prop, literal);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     fn action(&mut self, document: &Document<'_>, types: &Types<'_>) {
@@ -274,18 +465,21 @@ impl Uses {
             }
             self.values(types, object, get(payload, "mutations"));
             let input = get(payload, "inputSchema").and_then(|schema| get(schema, "properties"));
-            for field in actions::fields(payload) {
-                let source = effect
-                    .and_then(|effect| get(effect, "setFields"))
-                    .and_then(|fields| string(fields, field))
-                    .unwrap_or(field);
-                let spec = input.and_then(|schema| get(schema, source));
-                let literal =
-                    spec.and_then(|spec| string(spec, "default").or_else(|| string(spec, "const")));
-                types.write(self, object, field, literal);
-                if let Some(spec) = spec {
-                    for value in items(spec, "enum").iter().filter_map(JsonValue::as_string) {
-                        types.write(self, object, field, Some(value));
+            if actions::v2_action(payload).is_none() {
+                for field in actions::fields(payload) {
+                    let source = effect
+                        .and_then(|effect| get(effect, "setFields"))
+                        .and_then(|fields| string(fields, field))
+                        .unwrap_or(field);
+                    let spec = input.and_then(|schema| get(schema, source));
+                    let literal = spec.and_then(|spec| {
+                        string(spec, "default").or_else(|| string(spec, "const"))
+                    });
+                    types.write(self, object, field, literal);
+                    if let Some(spec) = spec {
+                        for value in items(spec, "enum").iter().filter_map(JsonValue::as_string) {
+                            types.write(self, object, field, Some(value));
+                        }
                     }
                 }
             }
@@ -315,10 +509,135 @@ impl Uses {
                 types.traverse(self, owner, role);
             }
         }
+        if let Some(v2) = actions::v2_action(payload) {
+            self.v2_action_uses(payload, v2, target, types);
+        }
         if !items(payload, "triggers").is_empty() {
             self.called.extend(document.action_id().map(str::to_owned));
         }
         self.consumer(document, types);
+    }
+
+    fn v2_action_uses(
+        &mut self,
+        payload: &JsonValue,
+        v2: &JsonValue,
+        target: Option<&str>,
+        types: &Types<'_>,
+    ) {
+        let mut bindings: BTreeMap<&str, &str> = BTreeMap::new();
+        if let Some(contract) = get(v2, "contract") {
+            for binding in items(contract, "bindings") {
+                if let (Some(name), Some(object_type)) =
+                    (string(binding, "name"), string(binding, "objectType"))
+                {
+                    bindings.insert(name, object_type);
+                    if string(binding, "mode") == Some("produce") {
+                        self.created.insert(object_type.to_owned());
+                    }
+                }
+            }
+        }
+        for write in items(v2, "writes") {
+            if let (Some(object_type), Some(property)) =
+                (string(write, "objectType"), string(write, "property"))
+            {
+                let literal = get(write, "rule").and_then(actions::v2_rule_enum_literal);
+                types.write(self, object_type, property, literal);
+                if let Some(rule) = get(write, "rule") {
+                    self.v2_rule(types, Some(object_type), &bindings, rule);
+                }
+            }
+        }
+        for guard in items(v2, "preconditions") {
+            if let Some(rule) = get(guard, "rule") {
+                self.v2_rule(types, target, &bindings, rule);
+            }
+            for (_, payload_rule) in get(guard, "payload").into_iter().flat_map(members) {
+                self.v2_rule(types, target, &bindings, payload_rule);
+            }
+        }
+        for link in items(v2, "linkWrites") {
+            let owner = string(link, "objectType")
+                .or_else(|| string(link, "alias").and_then(|alias| bindings.get(alias).copied()));
+            if let (Some(owner), Some(role)) = (owner, string(link, "link")) {
+                types.traverse(self, owner, role);
+            }
+            if let Some(rule) = get(link, "rule") {
+                self.v2_rule(types, owner, &bindings, rule);
+            }
+        }
+        self.v2_owned_row_uses(payload, v2, &bindings, types);
+        for transfer in items(v2, "transfers") {
+            if let Some(prop) = string(transfer, "property") {
+                for alias in [string(transfer, "from"), string(transfer, "to")]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(owner) = bindings.get(alias).copied() {
+                        types.read(self, owner, &[prop]);
+                        types.write(self, owner, prop, None);
+                    }
+                }
+            }
+            if let Some(amount) = get(transfer, "amount") {
+                self.v2_rule(types, target, &bindings, amount);
+            }
+        }
+        if let Some(receipt) = get(v2, "acceptReceipt")
+            && let Some(owner) = string(receipt, "binding")
+                .and_then(|alias| bindings.get(alias).copied())
+                .or(target)
+        {
+            if let Some(digest) = string(receipt, "digestProperty") {
+                types.write(self, owner, digest, None);
+            }
+            for (prop, _) in get(receipt, "resultBindings").into_iter().flat_map(members) {
+                types.write(self, owner, prop, None);
+            }
+        }
+        for timer in items(v2, "timers") {
+            if let Some(action_id) = string(timer, "action") {
+                self.called.insert(action_id.to_owned());
+            }
+        }
+    }
+
+    fn v2_owned_row_uses(
+        &mut self,
+        payload: &JsonValue,
+        v2: &JsonValue,
+        bindings: &BTreeMap<&str, &str>,
+        types: &Types<'_>,
+    ) {
+        let input_props = get(payload, "inputSchema")
+            .and_then(|schema| get(schema, "properties"))
+            .and_then(|props| get(props, "input"))
+            .and_then(|input| get(input, "properties"));
+        for rows in items(v2, "ownedRows") {
+            if let Some(parent) =
+                string(rows, "binding").and_then(|alias| bindings.get(alias).copied())
+                && let Some(collection) = string(rows, "collection")
+            {
+                types.traverse(self, parent, collection);
+            }
+            if let Some(child_type) = string(rows, "childType") {
+                self.created.insert(child_type.to_owned());
+                if let Some(item_props) = string(rows, "input")
+                    .and_then(|name| input_props.and_then(|props| get(props, name)))
+                    .and_then(|spec| get(spec, "items"))
+                    .and_then(|items| get(items, "properties"))
+                {
+                    for (field, spec) in members(item_props) {
+                        let literal = string(spec, "default").or_else(|| string(spec, "const"));
+                        types.write(self, child_type, field, literal);
+                        for value in items(spec, "enum").iter().filter_map(JsonValue::as_string) {
+                            types.write(self, child_type, field, Some(value));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn imports(&mut self, payload: &JsonValue, types: &Types<'_>) {

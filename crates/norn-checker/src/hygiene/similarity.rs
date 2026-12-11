@@ -152,23 +152,32 @@ fn objects(bundle: &Bundle<'_>, config: &HygieneConfig, diagnostics: &mut Vec<Di
     );
 }
 
+fn has_waiver_entries(container: &JsonValue, targets: &[&str]) -> bool {
+    items(container, "distinctFrom").iter().any(|waiver| {
+        string(waiver, "target").is_some_and(|target| targets.contains(&target))
+            && string(waiver, "reason").is_some_and(|reason| !reason.trim().is_empty())
+    })
+}
+
 fn has_hygiene_waiver(container: &JsonValue, targets: &[&str]) -> bool {
-    get(container, "extensions")
-        .and_then(|ext| get(ext, "hygiene/1.0.0"))
-        .is_some_and(|hygiene| {
-            items(hygiene, "distinctFrom").iter().any(|waiver| {
-                string(waiver, "target").is_some_and(|target| targets.contains(&target))
-                    && string(waiver, "reason").is_some_and(|reason| !reason.trim().is_empty())
-            })
+    let Some(extensions) = get(container, "extensions") else {
+        return false;
+    };
+    ["hygiene/1.0.0", "norn.structural/1"]
+        .into_iter()
+        .filter_map(|slot| get(extensions, slot))
+        .any(|slot| has_waiver_entries(slot, targets))
+        || get(extensions, super::actions::V2_EXT).is_some_and(|v2| {
+            has_waiver_entries(v2, targets)
+                || get(v2, "action").is_some_and(|action| has_waiver_entries(action, targets))
+                || get(v2, "object").is_some_and(|object| has_waiver_entries(object, targets))
         })
 }
 
 fn has_distinct_waiver(root: &JsonValue, payload: &JsonValue, targets: &[&str]) -> bool {
-    let direct = items(root, "distinctFrom").iter().any(|waiver| {
-        string(waiver, "target").is_some_and(|target| targets.contains(&target))
-            && string(waiver, "reason").is_some_and(|reason| !reason.trim().is_empty())
-    });
-    direct || has_hygiene_waiver(root, targets) || has_hygiene_waiver(payload, targets)
+    has_waiver_entries(root, targets)
+        || has_hygiene_waiver(root, targets)
+        || has_hygiene_waiver(payload, targets)
 }
 
 fn is_distinct_pair(
@@ -415,4 +424,33 @@ fn report_branch_group(group: &[Branch<'_>], minimum: f64, diagnostics: &mut Vec
 
 fn numeric_size(size: usize) -> f64 {
     f64::from(u32::try_from(size).unwrap_or(u32::MAX))
+}
+
+#[cfg(test)] #[rustfmt::skip] mod tests {
+    use crate::hygiene::{BundleMode, HygieneConfig, analyze_ontology_hygiene};
+    use serde_json::{Value, json};
+    fn env(id: &str, kind: &str, payload: Value) -> Result<norn_ir::ArtifactEnvelope, serde_json::Error> { serde_json::from_value(json!({"irVersion":"0.1","artifactId":id,"kind":kind,"namespace":"acme","name":id,"version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":payload})) }
+    #[test]
+    fn v2_actions_similarity_waivers_and_usage() -> Result<(), Box<dyn std::error::Error>> {
+        let mk = |id: &str, pres: Value, waiver: Option<Value>| {
+            let mut ext = json!({"norn.v2/1.0.0":{"action":{"contract":{"actionId":id,"actionVersion":"2","bindings":[{"mode":"pin","name":"r","objectType":"acme.Refund"}]},"writes":[{"binding":"r","objectType":"acme.Refund","property":"amount"},{"binding":"r","objectType":"acme.Refund","property":"approved"}],"preconditions":pres}}});
+            if let Some(w) = waiver { ext["norn.structural/1"] = json!({"distinctFrom": w}); }
+            env(id, "action", json!({"actionId":id,"scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"inputSchema":{"type":"object"},"outputSchema":{"type":"object"},"writes":[{"entityKind":"acme.Refund","change":"modified"}],"extensions":ext}))
+        };
+        let guard = json!([{"refusal":"acme.limit","rule":{"ruleId":"g","body":"(amount > 100)"}}]);
+        for (waiver, want) in [(None, 1), (Some(json!([{"target":"acme.approve","reason":"emergency path"}])), 0), (Some(json!([{"target":"acme.approve","reason":"   "}])), 1)] {
+            let r = analyze_ontology_hygiene(&[mk("acme.approve", guard.clone(), None)?, mk("acme.urgent", json!([]), waiver)?], &HygieneConfig::default());
+            assert_eq!(r.diagnostics.iter().filter(|d| d.code.as_str() == "NORN-HYGIENE-MISSING-GUARD").count(), want, "{r:?}");
+        }
+        let docs = [
+            env("acme.Ord.entity", "entity", json!({"entityVersion":"2.0","objectType":{"name":"acme.Ord","properties":[{"id":"total","type":{"kind":"integer"}},{"id":"unused","type":{"kind":"integer"}}],"links":[{"id":"lines","target":"acme.Line","cardinality":{"to":"many","from":"one","required":false}}]},"extensions":{"norn.v2/1.0.0":{"object":{"name":"acme.Ord","invariants":[{"ruleId":"inv","slice":[{"key":"triggerObject","name":"o","objectType":"acme.Ord"}],"program":{"params":[],"body":{"result":0,"lets":[{"id":0,"op":{"kind":"read","path":{"alias":"o","property":"total"}},"ty":{"kind":"int","lo":0,"hi":10}}]}}}]},"views":[{"viewId":"acme.v","from":"acme.Ord","groupBy":[],"defaultLimit":10,"maxLimit":100,"select":[{"name":"t","ty":{"kind":"int","lo":0,"hi":10},"value":{"kind":"field","path":{"property":"total"}}}]}]}}}))?,
+            env("acme.Line.entity", "entity", json!({"entityVersion":"2.0","objectType":{"name":"acme.Line","properties":[{"id":"qty","type":{"kind":"integer"}}]},"extensions":{"norn.v2/1.0.0":{"object":{"name":"acme.Line"},"laws":[{"ruleId":"l","slice":[{"key":"triggerObject","name":"l","objectType":"acme.Line"}],"program":{"params":[],"body":{"result":0,"lets":[{"id":0,"op":{"kind":"read","path":{"alias":"l","property":"qty"}},"ty":{"kind":"int","lo":0,"hi":10}}]}}}]}}}))?,
+            env("acme.create.action", "action", json!({"actionId":"acme.create","scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"inputSchema":{"type":"object","properties":{"input":{"type":"object","properties":{"rows":{"type":"array","items":{"type":"object","properties":{"qty":{"type":"integer"}}}}}}}},"outputSchema":{"type":"object"},"writes":[{"entityKind":"acme.Ord","change":"created"}],"extensions":{"norn.v2/1.0.0":{"action":{"contract":{"actionId":"acme.create","actionVersion":"2","bindings":[{"mode":"produce","name":"o","objectType":"acme.Ord"}]},"writes":[{"binding":"o","objectType":"acme.Ord","property":"total"},{"binding":"o","objectType":"acme.Ord","property":"unused"}],"ownedRows":[{"binding":"o","collection":"lines","childType":"acme.Line","input":"rows"}]}}}}))?,
+            env("acme.pol.policy", "policy", json!({"accessVersion":"0.1","policyId":"acme.pol","rules":[{"ruleId":"c","actions":["acme.create"],"resourceType":"acme.Ord","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["op"]}}]}]}))?,
+        ];
+        let r = analyze_ontology_hygiene(&docs, &HygieneConfig { bundle_mode: BundleMode::AssembledCell, ..HygieneConfig::default() });
+        let dp: Vec<&str> = r.diagnostics.iter().filter(|d| d.code.as_str() == "NORN-HYGIENE-DEAD-PROPERTY").map(|d| d.message.as_str()).collect();
+        assert!(dp.iter().any(|m| m.contains("acme.Ord.unused")) && !dp.iter().any(|m| m.contains("acme.Ord.total") || m.contains("acme.Line.qty")) && !r.diagnostics.iter().any(|d| matches!(d.code.as_str(), "NORN-HYGIENE-DEAD-OBJECT" | "NORN-HYGIENE-DEAD-LINK")), "{r:?}");
+        Ok(())
+    }
 }
