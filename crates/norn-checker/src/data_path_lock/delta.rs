@@ -471,9 +471,18 @@ fn compare_pair(old: &DataPathEntry, new: &DataPathEntry, writers: &Writers<'_>)
         delta.review.push(opaque_edge(new, added));
     }
     for removed in old.opaque.difference(&new.opaque) {
-        delta
-            .narrowed
-            .push(format!("Opaque edge on `{}` is gone: {removed}", new.sink));
+        if matches!(new.kind, PathKind::Read | PathKind::View)
+            && removed.starts_with(super::extract::access::GENERIC_POLICY_PREFIX)
+        {
+            delta.review.push(format!(
+                "Removing generic governance from `{}` may restore fallback access: {removed}",
+                new.sink
+            ));
+        } else {
+            delta
+                .narrowed
+                .push(format!("Opaque edge on `{}` is gone: {removed}", new.sink));
+        }
     }
     if old.transform != new.transform {
         if new.is_sensitive() {

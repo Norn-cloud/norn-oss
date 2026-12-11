@@ -1,6 +1,6 @@
 //! Data paths read from the same extracted IR the `RED-TEAM-1` analyses use.
 
-mod access;
+pub(super) mod access;
 mod zen;
 
 use std::collections::{BTreeMap, BTreeSet};

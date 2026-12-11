@@ -134,26 +134,44 @@ fn access_changes_follow_the_read_purpose_and_concrete_lineage() {
             needs_child
         );
     }
+}
 
-    let mut set = base.clone();
-    set[2]["payload"]["genericRules"] = json!([{
-        "ruleId":"template", "target":{"kind":"allAdmittedObjectTypes"},
-        "actions":{"kind":"allAdmittedActions"}, "scope":{"dimensions":["org","environment"]},
-        "allOf":[{"role":{"anyOf":["reader"]}}]
-    }]);
-    let baseline = lock(set.clone());
-    for (roles, expected) in [
-        (json!(["reader"]), "safe"),
-        (json!(["reader", "guest"]), "review_required"),
+#[test]
+fn generic_read_governance_requires_review_even_when_only_removed() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/data_path_lock.json")).unwrap();
+    let templates: Value = serde_json::from_str(include_str!(
+        "../../../norn-authz/tests/fixtures/entitlement_templates.json"
+    ))
+    .unwrap();
+    let derive = |rules| {
+        let mut set = fixture["baseline"].as_array().unwrap().clone();
+        set[2]["payload"]["rules"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(1);
+        set[2]["payload"]["genericRules"] = rules;
+        let result = lock(set);
+        assert!(result.incomplete.is_empty(), "{:?}", result.incomplete);
+        result
+    };
+    let owner = json!([templates["ownerOnly"]]);
+    let baseline = derive(owner.clone());
+    for (rules, expected) in [
+        (owner, "safe"),
+        (json!([templates["none"]]), "review_required"),
+        (json!([]), "review_required"),
     ] {
-        set[2]["payload"]["genericRules"][0]["allOf"][0]["role"]["anyOf"] = roles;
-        let delta = diff_data_path_lockfiles(&baseline, &lock(set.clone())).to_json_value();
-        assert_eq!(delta["verdict"], expected, "{delta}");
+        let delta = diff_data_path_lockfiles(&baseline, &derive(rules));
+        assert_eq!(delta.verdict().as_str(), expected, "{delta:?}");
         if expected == "review_required" {
-            assert!(
-                delta.to_string().contains("generic rules sha256:"),
-                "{delta}"
-            );
+            for sink in ["read:acme.Item", "view:acme.items.p"] {
+                let change = delta.changes.iter().find(|c| c.path_id.ends_with(sink));
+                let change = change.unwrap_or_else(|| panic!("{sink}: {delta:?}"));
+                assert_eq!(change.verdict().as_str(), expected);
+                assert!(change.narrowed.is_empty(), "{change:?}");
+                assert!(change.review.join(" ").contains("generic rules sha256:"));
+            }
         }
     }
 }

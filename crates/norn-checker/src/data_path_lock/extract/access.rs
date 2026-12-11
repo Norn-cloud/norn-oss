@@ -23,6 +23,9 @@ pub(super) struct ReadGrants {
     full: BTreeSet<Grant>,
 }
 
+/// Removing this opaque governance can restore fallback grants on reads and views.
+pub(in crate::data_path_lock) const GENERIC_POLICY_PREFIX: &str = "access policy `";
+
 pub(super) fn generic_edge(policy: &norn_ir::AccessIr, paths: &mut Paths) -> Option<String> {
     if policy.generic_rules.is_empty() {
         return None;
@@ -30,7 +33,7 @@ pub(super) fn generic_edge(policy: &norn_ir::AccessIr, paths: &mut Paths) -> Opt
     let id = &policy.policy_id;
     match canonical_text(norn_canonical::canonical_json_of(&policy.generic_rules)) {
         Ok(text) => Some(format!(
-            "access policy `{id}` expands generic rules sha256:{}",
+            "{GENERIC_POLICY_PREFIX}{id}` expands generic rules sha256:{}",
             sha256_hex(&text)
         )),
         Err(error) => {
