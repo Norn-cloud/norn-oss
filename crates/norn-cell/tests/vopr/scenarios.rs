@@ -201,12 +201,12 @@ fn fact_b(ty: &str, key: &str, ver: u64, row: Value) -> VoprResult<Batch> {
 }
 fn check_active(cell: &FaultedCell, ver: u64, model: &Model) -> VoprResult {
     let active = ok(cell.store().read().active_definitions_version())?;
-    eq("active ver", active, Some(ver))?;
+    eq("active ver", &active, &Some(ver))?;
     let hash = cell.store().model().model_hash();
     eq("active hash", hash, model.model_hash())
 }
 fn refuse_action<X>(res: ActRes<X>, want: &str) -> VoprResult {
-    eq("refusal", res.err().map(|e| e.code()), Some(want))
+    eq("refusal", &res.err().map(|e| e.code()), &Some(want))
 }
 fn act_rec<X: Debug>(res: ActRes<X>, want_replay: bool) -> VoprResult<ActionCallRecord> {
     match ok(res)? {
@@ -269,7 +269,7 @@ fn upgrade_bundle(v2: bool, at: u64, pad: bool) -> VoprResult<(Model, DefIn)> {
         (V1_TYPES, V1_ARTS)
     };
     let defs: Vec<ObjectTypeDef> = ok(serde_json::from_str(ts))?;
-    let p = pad.then(|| "p".repeat(16_384)).unwrap_or_default();
+    let p = "p".repeat(if pad { 16_384 } else { 0 });
     let diff = json!({"added": ["vopr.Memo"], "pad": p});
     let rcpt = format!("rcpt-{at}-{}", u8::from(v2));
     let model = ok(Model::from_definitions(&defs, &[]))?;
@@ -394,9 +394,9 @@ fn check_governed_declassification(mut cell: Host) -> VoprResult {
         (" ", ok_c.clone()),
     ] {
         let got = cell.declassify_governed(&caller, k, r);
-        eq("declass", got, Err(ERR_U))?;
+        eq("declass", &got, &Err(ERR_U))?;
     }
-    eq("head", head(&cell)?, before.clone())?;
+    eq("head", &head(&cell)?, &before)?;
     let event = ok(ok_c.ledger_event())?;
     ok(cell.declassify_governed(&caller, "approved", ok_c))?;
     let entries = ok(cell.store().read().ledger(before.seq))?;
@@ -433,7 +433,7 @@ impl Run<'_> {
     fn apply<S: SqlEngine>(&mut self, cell: &mut Host<S>, b: Batch) -> VoprResult<CommitReceipt> {
         let seq = head(cell)?.commits;
         let rcpt = ok(cell.commit(b))?;
-        eq("commit seq", rcpt.seq.0, seq.saturating_add(1))?;
+        eq("commit seq", &rcpt.seq.0, &seq.saturating_add(1))?;
         bump(&mut self.c.commits);
         Ok(rcpt)
     }
@@ -442,7 +442,7 @@ impl Run<'_> {
         let Err(err) = cell.commit(b) else {
             return Err("expected refusal".to_owned());
         };
-        eq("refusal state", snap(cell)?, before)?;
+        eq("refusal state", &snap(cell)?, &before)?;
         bump(&mut self.c.conflicts);
         Ok(err)
     }
@@ -514,7 +514,7 @@ impl Run<'_> {
         };
         let inj = ok(cell.inject(&obs))? && !ok(cell.inject(&obs))?;
         req("inject", inj && oracle.inject(obs.clone()))?;
-        eq("observe", ok(cell.observe())?, Some(obs.clone()))?;
+        eq("observe", &ok(cell.observe())?, &Some(obs.clone()))?;
         let ob = consume_b(obs.consumed());
         self.both(&mut cell, &mut oracle, ob.clone())?;
         self.refuse_code(&mut cell, ob, "commit.not_pending")?;
@@ -534,10 +534,10 @@ impl Run<'_> {
                 if self.sab == Sabotage::SkipDiskFullRollbackCheck {
                     let _leaked = cell.commit(acct_b("left", 2, 999, "leaked")?);
                 }
-                eq("disk rb", snap(&cell)?, before.clone())?;
+                eq("disk rb", &snap(&cell)?, &before)?;
             }
             self.reopen(&mut cell, &target)?;
-            eq("post-fault", snap(&cell)?, before.clone())?;
+            eq("post-fault", &snap(&cell)?, &before)?;
         }
         self.both(&mut cell, &mut oracle, acct_b("left", 2, 55, "ok")?)?;
         let bad = self.sab == Sabotage::CorruptModelHashOnReopen;
@@ -545,13 +545,13 @@ impl Run<'_> {
         eq("model hash", cell.store().model().model_hash(), want_h)?;
         let (h, vh) = (head(&cell)?, ok(cell.store().read().verify_ledger())?);
         let olen = u64::try_from(oracle.ledger().len()).unwrap_or(u64::MAX);
-        eq("ledger", (h.clone(), h.commits), (vh, olen))?;
+        eq("ledger", &(h.commits, h), &(olen, vh))?;
         for id in ["left", "right"] {
             let k = FactKey::new(ACCOUNT, id);
-            eq("fact", ok(cell.load(&k))?, ok(oracle.load(&k))?)?;
+            eq("fact", &ok(cell.load(&k))?, &ok(oracle.load(&k))?)?;
         }
         let (cl, ol) = (ok(cell.load_link(&link))?, ok(oracle.load_link(&link))?);
-        eq("link", cl, ol)
+        eq("link", &cl, &ol)
     }
     /// Class 2: Live hot-upgrade & faulted rollback mid-flight.
     pub(super) fn hot_upgrade(&mut self) -> VoprResult {
@@ -560,7 +560,7 @@ impl Run<'_> {
         let (v2, in2_pad) = upgrade_bundle(true, 2, true)?;
         let t1 = Target(&path, &faults, &v1);
         let mut cell = self.open_faulted(&path, &faults, v1.clone())?;
-        eq("v1", ok(install(&mut cell, &v1, in1, 0))?, 1)?;
+        eq("v1", &ok(install(&mut cell, &v1, in1, 0))?, &1)?;
         let b1 = fact_b("vopr.Item", "k1", 0, json!({"name": "a"}))?;
         self.apply(&mut cell, b1)?;
         let before = snap(&cell)?;
@@ -578,11 +578,12 @@ impl Run<'_> {
             bump(&mut self.c.upgrade_rollbacks);
             self.reopen(&mut cell, &t1)?;
             check_active(&cell, 1, &v1)?;
-            eq("v1 state", snap(&cell)?, before.clone())?;
+            eq("v1 state", &snap(&cell)?, &before)?;
         }
         let (_, in2) = upgrade_bundle(true, 3, false)?;
         let prev = ok(cell.check_definitions(&v2, &in2, Some(1)))?.version;
-        eq("v2", (prev, ok(install(&mut cell, &v2, in2, 1))?), (2, 2))?;
+        let cur = ok(install(&mut cell, &v2, in2, 1))?;
+        eq("v2", &(prev, cur), &(2, 2))?;
         let b2 = fact_b("vopr.Memo", "m1", 0, json!({"body": "ok"}))?;
         self.apply(&mut cell, b2)?;
         self.reopen(&mut cell, &Target(&path, &faults, &v2))?;
@@ -615,21 +616,21 @@ impl Run<'_> {
                 faults.arm(fault(EngineFaultKind::Commit, 0));
                 let failed = subject.commit(batch.clone()).is_err() && faults.disarm();
                 req("commit fault", failed)?;
-                eq("fault dump", dump(&subject)?, dump(&reference)?)?;
+                eq("fault dump", &dump(&subject)?, &dump(&reference)?)?;
                 if let Some(slot) = vers.get_mut(idx) {
                     *slot = ver.saturating_add(1);
                 }
                 bump(&mut self.c.commits);
             }
             let (d, r) = (subject.commit(batch.clone()), reference.commit(batch));
-            req("stale match", r.is_ok() == !stale)?;
-            eq("native/DO", ec(d), ec(r))?;
+            req("stale match", r.is_ok() != stale)?;
+            eq("native/DO", &ec(d), &ec(r))?;
             if step == 0 || self.rng.coin() {
                 reference = open_at(&left, JournalMode::Delete, model.clone())?;
                 subject = open_do()?;
                 bump(&mut self.c.reopens);
             }
-            eq("DO snap", snap(&subject)?, snap(&reference)?)?;
+            eq("DO snap", &snap(&subject)?, &snap(&reference)?)?;
         }
         Ok(())
     }
@@ -656,10 +657,10 @@ impl Run<'_> {
         let rd = || r.store().read().object(MAIN_WORLD, "dst.Base", "shared");
         let before = ok(rd())?.ok_or_else(|| "before".to_owned())?;
         hook.set(Some(&sibling));
-        eq("WAL snapshot", ok(rd())?, Some(before.clone()))?;
+        eq("WAL snapshot", &ok(rd())?, &Some(before.clone()))?;
         req("sibling raced", raced.get())?;
         let after = ok(native.transaction(rd))?.ok_or_else(|| "after".to_owned())?;
-        eq("vers", (before.version, after.version), (1, 2))?;
+        eq("vers", &(before.version, after.version), &(1, 2))?;
         let stale = fact_b("dst.Child", "shared", 1, json!({"base": 9, "child": 9}))?;
         self.refuse_code(&mut r, stale, "commit.conflict")
     }
@@ -691,8 +692,8 @@ impl Run<'_> {
         let conf_ok = matches!(dr, Err(CellError::IdempotencyConflict(_)));
         req("qty checks", stale_ok && conf_ok)?;
         let rep = ok(cell.commit_quantity(&qreq, "q-1"))?;
-        eq("qty replay", rep, CommitOutcome::Replayed(rcpt))?;
-        eq("qty dump", dump(&cell)?, before)?;
+        eq("qty replay", &rep, &CommitOutcome::Replayed(rcpt))?;
+        eq("qty dump", &dump(&cell)?, &before)?;
         self.c.conflicts = self.c.conflicts.saturating_add(2);
         Ok(())
     }
@@ -724,8 +725,8 @@ impl Run<'_> {
         let auth = RaceAuth("locked", Cell::new(Some(&interleave)));
         let raced = commit_action(&mut cell, &catalog, &call, &auth);
         refuse_action(raced, "action.precondition_stale_read")?;
-        eq("target intact", ok(cell.load(&target))?, before)?;
-        eq("racer won", head(&cell)?.commits, seq.saturating_add(1))?;
+        eq("target intact", &ok(cell.load(&target))?, &before)?;
+        eq("racer", &head(&cell)?.commits, &seq.saturating_add(1))?;
         bump(&mut self.c.conflicts);
         self.check_budgets(&mut cell, &catalog, &action)?;
         let allow = RaceAuth::default();
@@ -738,11 +739,11 @@ impl Run<'_> {
         let bad = self.sab == Sabotage::DropCommitReplayCheck;
         let want_actor = if bad { "bad" } else { record.actor.as_str() };
         eq("replay actor", replay.actor.as_str(), want_actor)?;
-        eq("replay record", replay, record)?;
+        eq("replay record", &replay, &record)?;
         let altered = action_call(&action, "idem-0", "actor-b")?;
         let conflict = commit_action(&mut cell, &catalog, &altered, &allow);
         refuse_action(conflict, "action.idempotency_conflict")?;
-        eq("conflict dump", dump(&cell)?, snap_d)?;
+        eq("conflict dump", &dump(&cell)?, &snap_d)?;
         bump(&mut self.c.conflicts);
         let amt = i128::from(self.rng.pick(250).saturating_add(1));
         self.quantity_idempotency(&dir.path().join("qty.sqlite"), amt)
@@ -779,11 +780,11 @@ impl Run<'_> {
         });
         let m_res = commit_action_with_meter(c, cat, &call, &allow, &mut tm);
         refuse_action(m_res, "decision.turn_envelope_exceeded")?;
-        eq("turn used", tm.used().events, 0)?;
+        eq("turn used", &tm.used().events, &0)?;
         if self.sab == Sabotage::IgnoreFuelExhaustion {
             let _leaked = commit_action(c, cat, &call, &allow);
         }
-        eq("fuel rollback", snap(c)?, before)?;
+        eq("fuel rollback", &snap(c)?, &before)?;
         bump(&mut self.c.fuel_rollbacks);
         Ok(())
     }
@@ -799,17 +800,17 @@ impl Run<'_> {
             (deadline(near, near, 11), None),
             (deadline(0, near, 11), None),
         ] {
-            eq("FLOW-TIME-1", got, want)?;
+            eq("FLOW-TIME-1", &got, &want)?;
         }
         let burst = [
             TimerDeadline { due: fl, id: "z" },
             TimerDeadline { due: fl, id: "a" },
         ];
-        eq("tie", next_due(&burst, fl, fl).map(|t| t.id), Some("a"))?;
+        eq("tie", &next_due(&burst, fl, fl).map(|t| t.id), &Some("a"))?;
         bump(&mut self.c.clock_jumps);
         let ((_dir, path), faults) = (tmp("c.sqlite")?, FaultSwitch::default());
         let mut cell = self.open_faulted(&path, &faults, base_model()?)?;
-        eq("epoch", cell.now(), LogicalTime::EPOCH)?;
+        eq("epoch", &cell.now(), &LogicalTime::EPOCH)?;
         let sched = fx([alarm("burst-z", fl), alarm("burst-a", fl)]);
         let first = self.apply(&mut cell, sched)?;
         req("none at epoch", ok(cell.clock())?.is_none())?;
@@ -818,12 +819,12 @@ impl Run<'_> {
         }
         let bad = self.sab == Sabotage::AllowBackwardsClock;
         let now_ms = if bad { reg } else { cell.now().as_millis() };
-        eq("clock floor", now_ms, fl)?;
+        eq("clock floor", &now_ms, &fl)?;
         bump(&mut self.c.clock_jumps);
         let due = |c: &mut FaultedCell| ok(c.clock())?.ok_or_else(|| "due".to_owned());
         let due_a = due(&mut cell)?;
         let got_a = (due_a.timer.id.0.as_str(), due_a.incarnation);
-        eq("burst-a", got_a, ("burst-a", first.seq))?;
+        eq("burst-a", &got_a, &("burst-a", first.seq))?;
         let next_ms = fl.saturating_add(1);
         let resched = self.apply(&mut cell, fx([alarm("burst-a", next_ms)]))?;
         let stale_a = consume_b(due_a.consumed());
@@ -831,10 +832,10 @@ impl Run<'_> {
         let due_z = due(&mut cell)?;
         eq("burst-z", due_z.timer.id.0.as_str(), "burst-z")?;
         self.apply(&mut cell, consume_b(due_z.consumed()))?;
-        eq("db floor", ok(cell.store().read().clock_floor())?, fl)?;
+        eq("db floor", &ok(cell.store().read().clock_floor())?, &fl)?;
         cell.advance_to(LogicalTime::from_millis(next_ms));
         let due_a2 = due(&mut cell)?;
-        eq("resched inc", due_a2.incarnation, resched.seq)?;
+        eq("resched inc", &due_a2.incarnation, &resched.seq)?;
         let done = consume_b(due_a2.consumed());
         self.apply(&mut cell, done.clone())?;
         self.refuse_code(&mut cell, done, "commit.not_pending")?;
@@ -844,7 +845,7 @@ impl Run<'_> {
         for t in [u64::MAX, near] {
             cell.advance_to(LogicalTime::from_millis(t));
         }
-        eq("max clock", cell.now().as_millis(), u64::MAX)?;
+        eq("max clock", &cell.now().as_millis(), &u64::MAX)?;
         let e2 = self.refuse(&mut cell, acct_b("clock", 0, 1, "x")?)?;
         req("oor", oor(e2) && ok(cell.pending_timers())?.is_empty())
     }
@@ -860,15 +861,15 @@ impl Run<'_> {
             self.apply(&mut cell, fx([Effect::Perform(c0.clone())]))?;
         }
         let q = ok(cell.pending_commands())?;
-        eq("queued", q, vec![a0.clone(), b0.clone()])?;
+        eq("q", q.as_slice(), [a0.clone(), b0.clone()].as_slice())?;
         let c0 = ok(cell.claim_perform())?;
-        eq("claim a0", c0, ClaimOutcome::Fresh(a0.clone()))?;
+        eq("claim a0", &c0, &ClaimOutcome::Fresh(a0.clone()))?;
         let before = dump(&cell)?;
         cell = self.open_faulted(&path, &faults, model)?;
         bump(&mut self.c.reopens);
-        eq("outbox dump", dump(&cell)?, before)?;
+        eq("outbox dump", &dump(&cell)?, &before)?;
         let u0 = ok(cell.claim_perform())?;
-        eq("unknown", u0, ClaimOutcome::OutcomeUnknown(a0.clone()))?;
+        eq("unknown", &u0, &ClaimOutcome::OutcomeUnknown(a0.clone()))?;
         let unk = matches!(cell.perform(), Err(CellError::PerformOutcomeUnknown { .. }));
         let ooo = ok(cell.complete_perform(&b0, "ooo-b".to_owned()))?.is_none();
         req("unk/ooo", unk && ooo)?;
@@ -882,7 +883,7 @@ impl Run<'_> {
         bump(&mut self.c.outbox_stale_acks);
         for (item, step) in [(&a1, 1_u64), (&b0, 2_u64)] {
             let cl = ok(cell.claim_perform())?;
-            eq("claim", cl, ClaimOutcome::Fresh(item.clone()))?;
+            eq("claim", &cl, &ClaimOutcome::Fresh(item.clone()))?;
             let f1 = ok(cell.complete_perform(item, item.payload.clone()))?.is_some();
             let f2 = ok(cell.complete_perform(item, item.payload.clone()))?.is_none();
             req("ack once", f1 && f2)?;
@@ -892,7 +893,7 @@ impl Run<'_> {
             self.apply(&mut cell, settle.clone())?;
             self.refuse_code(&mut cell, settle, "commit.not_pending")?;
             let ex = ok(cell.executions())?;
-            eq("execs", ex, base_execs.saturating_add(step))?;
+            eq("execs", &ex, &base_execs.saturating_add(step))?;
         }
         req("outbox empty", ok(cell.pending_commands())?.is_empty())
     }
@@ -903,7 +904,7 @@ impl Run<'_> {
         if self.sab == Sabotage::LeakMarkedValueToPublic {
             obs_a.push(b"secret/a".to_vec());
         }
-        eq("twin low bytes", obs_a, obs_b)?;
+        eq("twin low bytes", &obs_a, &obs_b)?;
         bump(&mut self.c.twin_world_checks);
         let full = gov(first.store(), &["restricted", "compartment", "local_only"]);
         let sees = ok(first.store().governed(&full).action_observation(IFC_CALL))?.is_some();
@@ -912,10 +913,10 @@ impl Run<'_> {
         let view = first.store().governed(&low);
         let rows = ok(view.list(IFC_OBJECT, None, 3))?;
         let ids: Vec<&str> = rows.iter().map(DisclosedRow::id).collect();
-        eq("revoked list", ids, vec!["visible", "zz-visible"])?;
-        eq("obj", view.object(IFC_OBJECT, "00-withheld"), Ok(None))?;
-        eq("call", view.action_observation(IFC_CALL), Ok(None))?;
-        eq("missing", view.list("ifc.Missing", None, 0), Err(ERR_U))?;
+        eq("ls", ids.as_slice(), ["visible", "zz-visible"].as_slice())?;
+        eq("obj", &view.object(IFC_OBJECT, "00-withheld"), &Ok(None))?;
+        eq("call", &view.action_observation(IFC_CALL), &Ok(None))?;
+        eq("missing", &view.list("ifc.Missing", None, 0), &Err(ERR_U))?;
         bump(&mut self.c.revocations);
         let pcs = ["compartment.alpha", "restricted", "local_only"];
         let part = gov(second.store(), &pcs);
@@ -935,9 +936,9 @@ impl Run<'_> {
         }
         let wrong = auth(second.store(), &[], "other/dev", Grants::new());
         let wv = second.store().governed(&wrong);
-        eq("scope", wv.object(IFC_OBJECT, "visible"), Ok(None))?;
+        eq("scope", &wv.object(IFC_OBJECT, "visible"), &Ok(None))?;
         let cg = first.store().governed(&part);
-        eq("cross", cg.object(IFC_OBJECT, "visible"), Err(ERR_U))?;
+        eq("cross", &cg.object(IFC_OBJECT, "visible"), &Err(ERR_U))?;
         check_governed_declassification(second)
     }
     /// Class 6b: Derived lineage markings across reopen and historical declassification retention.
@@ -963,7 +964,7 @@ impl Run<'_> {
             *world = open_at(path, JournalMode::Delete, model.clone())?;
             bump(&mut self.c.reopens);
         }
-        eq("twin codes", codes.first(), codes.get(1))?;
+        eq("twin codes", &codes.first(), &codes.get(1))?;
         let vis = |c: &Host, k: &FactKey| -> VoprResult<(u64, BTreeMap<String, RuntimeValue>)> {
             let (rd, ty, id) = (c.store().read(), k.object_type.as_str(), k.key.as_str());
             let mut row = ok(rd.object(MAIN_WORLD, ty, id))?.ok_or_else(|| "row".to_owned())?;
@@ -971,7 +972,7 @@ impl Run<'_> {
                 .ok_or_else(|| "occ".to_owned())?;
             let want: Vec<&str> = (ty == NOTE).then_some(SECRET_MARKING).into_iter().collect();
             let got: Vec<&str> = occ.iter().map(String::as_str).collect();
-            eq("occ marks", got, want)?;
+            eq("occ marks", &got, &want)?;
             let props = ok(rd.effective_markings(MAIN_WORLD, ty, id, None))?
                 .ok_or_else(|| "props".to_owned())?;
             row.values
@@ -982,7 +983,7 @@ impl Run<'_> {
             let (vl, vr) = (vis(&left, key)?, vis(&right, key)?);
             let diff = ok(left.load(key))? != ok(right.load(key))?;
             req("marked", !vl.1.contains_key(field) && diff)?;
-            eq("filtered proj", vl, vr)?;
+            eq("filtered proj", &vl, &vr)?;
         }
         let rev = RuntimeValue::String("approved".into());
         for world in [&mut left, &mut right] {
@@ -992,10 +993,10 @@ impl Run<'_> {
             let rd = world.store().read();
             let hist = ok(rd.effective_markings(MAIN_WORLD, ACCOUNT, "source", Some(1)))?;
             let got = hist.and_then(|m| m.get("secret").cloned());
-            eq("hist", got, Some(vec![SECRET_MARKING.to_owned()]))?;
-            eq("revealed", vis(world, &sk)?.1.get("secret"), Some(&rev))?;
+            eq("hist", &got, &Some(vec![SECRET_MARKING.to_owned()]))?;
+            eq("revealed", &vis(world, &sk)?.1.get("secret"), &Some(&rev))?;
         }
-        eq("post-declass", vis(&left, &sk)?, vis(&right, &sk)?)
+        eq("post-declass", &vis(&left, &sk)?, &vis(&right, &sk)?)
     }
     /// Class 6c: Poisoned `RwLock` fail-closed probe and cell-scoped `enforce_invariant` isolation.
     pub(super) fn check_poison_and_isolation(&mut self) -> VoprResult {
@@ -1027,7 +1028,7 @@ impl Run<'_> {
         if self.sab == Sabotage::SkipSiblingCellIsolation {
             let _blast = cb.store().enforce_invariant(false, "VOPR-BLAST", "x");
         }
-        eq("idle", cb.store().scrub_status(), ScrubStatus::Idle)?;
+        eq("idle", &cb.store().scrub_status(), &ScrubStatus::Idle)?;
         self.apply(&mut cb, acct_b("b", 1, 2, "ok")?)?;
         let _reopened_b = open_at(&pb, JournalMode::Wal, model)?;
         bump(&mut self.c.reopens);

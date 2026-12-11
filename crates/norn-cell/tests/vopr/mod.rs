@@ -65,7 +65,7 @@ pub(super) struct Run<'a> {
 pub(super) const fn bump(slot: &mut u64) {
     *slot = slot.saturating_add(1);
 }
-pub(super) fn eq<T: PartialEq + Debug>(tag: &str, got: T, want: T) -> VoprResult {
+pub(super) fn eq<T: PartialEq + Debug + ?Sized>(tag: &str, got: &T, want: &T) -> VoprResult {
     let err = || format!("{tag}: expected {want:?}, got {got:?}");
     (got == want).then_some(()).ok_or_else(err)
 }
@@ -122,8 +122,7 @@ fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
         ("outbox_stale_acks", c.outbox_stale_acks, 8),
         ("upgrade_rollbacks", c.upgrade_rollbacks, 8),
     ] {
-        let msg = format!("floor {name} ({actual} < {min})");
-        req(&msg, actual >= min)?;
+        req(&format!("{name} {actual} < {min}"), actual >= min)?;
     }
     Ok(())
 }
