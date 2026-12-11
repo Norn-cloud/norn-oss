@@ -258,6 +258,10 @@ export const PromotionPolicy = Norn.law({
 export const MlAccess = Norn.access({
   id: "ml.access", title: "Model versions", version: "0.1.0",
   rules: [
+    { ruleId: "read_versions", actions: ["norn.read"], resourceType: ModelVersion,
+      scope: { dimensions: ["org", "environment"] }, allOf: [{ role: { anyOf: ["member", "admin", "owner"] } }] },
+    { ruleId: "read_batches", actions: ["norn.read"], resourceType: PredictionBatch,
+      scope: { dimensions: ["org", "environment"] }, allOf: [{ role: { anyOf: ["member", "admin", "owner"] } }] },
     { ruleId: "register", actions: [RegisterModelVersion], resourceType: ModelVersion,
       scope: { dimensions: ["org", "environment"] }, allOf: [{ role: { anyOf: ["member", "admin", "owner"] } }] },
     { ruleId: "accept_evaluation", actions: [AcceptModelEvaluation], resourceType: ModelVersion,

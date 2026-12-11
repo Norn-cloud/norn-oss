@@ -1495,5 +1495,119 @@
       "orgId": "org_demo"
     },
     "version": "1.0.0"
+  },
+  {
+    "artifactId": "ledger.governed_create.access.policy",
+    "dependencies": [
+      {
+        "artifactId": "ledger.Invoice.entity",
+        "kind": "entity",
+        "required": true,
+        "version": "1.0.0"
+      },
+      {
+        "artifactId": "ledger.Payable.entity",
+        "kind": "entity",
+        "required": true,
+        "version": "1.0.0"
+      },
+      {
+        "artifactId": "supply.Transfer.entity",
+        "kind": "entity",
+        "required": true,
+        "version": "1.0.0"
+      }
+    ],
+    "irVersion": "0.1",
+    "kind": "policy",
+    "lifecycle": "draft",
+    "name": "Governed create access policy",
+    "namespace": "ledger",
+    "payload": {
+      "accessVersion": "0.1",
+      "policyId": "ledger.governed_create.access",
+      "rules": [
+        {
+          "actions": [
+            "norn.read",
+            "ledger.invoice.submit",
+            "ledger.invoice.approve"
+          ],
+          "allOf": [
+            {
+              "role": {
+                "anyOf": [
+                  "finance"
+                ]
+              }
+            }
+          ],
+          "resourceType": "ledger.Invoice",
+          "ruleId": "invoice_ops",
+          "scope": {
+            "dimensions": [
+              "org",
+              "environment"
+            ]
+          }
+        },
+        {
+          "actions": [
+            "norn.read",
+            "ledger.payable.raise"
+          ],
+          "allOf": [
+            {
+              "role": {
+                "anyOf": [
+                  "finance"
+                ]
+              }
+            }
+          ],
+          "resourceType": "ledger.Payable",
+          "ruleId": "payable_ops",
+          "scope": {
+            "dimensions": [
+              "org",
+              "environment"
+            ]
+          }
+        },
+        {
+          "actions": [
+            "norn.read",
+            "supply.transfer.request",
+            "supply.transfer.release"
+          ],
+          "allOf": [
+            {
+              "role": {
+                "anyOf": [
+                  "warehouse"
+                ]
+              }
+            }
+          ],
+          "resourceType": "supply.Transfer",
+          "ruleId": "transfer_ops",
+          "scope": {
+            "dimensions": [
+              "org",
+              "environment"
+            ]
+          }
+        }
+      ]
+    },
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "tools/norn-ts/fixtures/decisions/governed-create.source.ts"
+    },
+    "scope": {
+      "environmentId": "dev",
+      "orgId": "org_demo"
+    },
+    "version": "1.0.0"
   }
 ]

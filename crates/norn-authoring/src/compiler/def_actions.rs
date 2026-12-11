@@ -52,6 +52,7 @@ const ACTION_ALLOWED: &[&str] = &[
     "fromCaller",
     "independentOf",
     "distinctFrom",
+    "acknowledge",
     "interval",
     "label",
     "localizedDescription",
@@ -474,15 +475,25 @@ impl DefinitionCompiler<'_> {
                 self.compile_action_interval(checker, interval)?,
             );
         }
+        let mut extensions = Map::new();
         if let Some(waivers_node) = spec.members.get("distinctFrom") {
             let waivers = self.compile_action_distinct_from_waivers(checker, waivers_node)?;
             if !waivers.is_empty() {
                 let mut structural = Map::new();
                 structural.insert("distinctFrom".to_owned(), Value::Array(waivers));
-                let mut extensions = Map::new();
                 extensions.insert("norn.structural/1".to_owned(), Value::Object(structural));
-                payload.insert("extensions".to_owned(), Value::Object(extensions));
             }
+        }
+        if let Some(ack_node) = spec.members.get("acknowledge") {
+            let waivers = self.compile_acknowledge_waivers(checker, ack_node)?;
+            if !waivers.is_empty() {
+                let mut red_team = Map::new();
+                red_team.insert("acknowledge".to_owned(), Value::Array(waivers));
+                extensions.insert("norn.red_team/1".to_owned(), Value::Object(red_team));
+            }
+        }
+        if !extensions.is_empty() {
+            payload.insert("extensions".to_owned(), Value::Object(extensions));
         }
         Ok(Value::Object(payload))
     }

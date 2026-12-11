@@ -74,7 +74,7 @@ export const RecordBatch = Norn.action({
 export const BatchAccess = Norn.access({
   id: "lab.batch.access", title: "Batch recorders", version: "0.1.0",
   rules: [
-    { ruleId: "recorders", actions: [RecordBatch], resourceType: Batch,
+    { ruleId: "recorders", actions: ["norn.read", RecordBatch], resourceType: Batch,
       scope: { dimensions: ["org", "environment"] }, allOf: [{ role: { anyOf: ["member", "admin", "owner"] } }] },
   ],
 })

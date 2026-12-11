@@ -1,0 +1,7 @@
+{
+  "code": "red_team.admission.self_ratifiable_transition",
+  "message": "Role `{role}` can both create `{objectType}` and fire sensitive transition `{transitionId}` via `{actionId}` without separation of duties",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

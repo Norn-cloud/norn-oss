@@ -265,7 +265,7 @@ export const SheetsAccess = Norn.access({
   rules: [
     {
       ruleId: "sheets_appender",
-      actions: [AppendRange],
+      actions: ["norn.read", AppendRange],
       resourceType: RangeSync,
       scope: { dimensions: ["org", "environment"] },
       allOf: [{ role: { anyOf: ["OpsEditor", "DataSteward", "admin", "owner"] } }],

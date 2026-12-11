@@ -25,6 +25,7 @@
     "rules": [
       {
         "actions": [
+          "norn.read",
           "stripe.refund.request",
           "stripe.refund.approve",
           "stripe.refund.issue",
@@ -53,6 +54,7 @@
       },
       {
         "actions": [
+          "norn.read",
           "stripe.payout.initiate"
         ],
         "allOf": [

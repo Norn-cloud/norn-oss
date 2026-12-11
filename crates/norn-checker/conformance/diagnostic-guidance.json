@@ -2596,6 +2596,34 @@
     "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
   },
   {
+    "code": "red_team.admission.analysis_incomplete",
+    "fix": "Fix any undecodable entity, action, policy, or law envelopes and keep the red-team Datalog domain within admission limits."
+  },
+  {
+    "code": "red_team.admission.invalid_waiver",
+    "fix": "Use `acknowledge: [{ rule, subject, reason }]` inside `norn.red_team/1` with `rule` set to `scope_confinement` or `self_ratifiable_transitions` and non-empty `subject` and `reason` strings."
+  },
+  {
+    "code": "red_team.admission.missing_read_policy",
+    "fix": "Add an explicit AccessIR rule granting `norn.read` for the object type (or a supertype or interface it implements)."
+  },
+  {
+    "code": "red_team.admission.missing_write_policy",
+    "fix": "Bind an explicit AccessIR policy (`access`) or permit rule covering this action on the target object type."
+  },
+  {
+    "code": "red_team.admission.scope_confinement",
+    "fix": "Constrain the AccessIR rule with the role's scope attribute (or self-scope predicate), or add an auditable waiver `acknowledge: [{ rule: \"scope_confinement\", subject: \"<ruleId>\", reason: \"<why>\" }]`."
+  },
+  {
+    "code": "red_team.admission.self_ratifiable_transition",
+    "fix": "Add `independentOf` on the transition action or a per-rule separation-of-duties resource guard, or add an auditable waiver `acknowledge: [{ rule: \"self_ratifiable_transitions\", subject: \"<actionId>\", reason: \"<why>\" }]`."
+  },
+  {
+    "code": "red_team.admission.unauthenticated_settlement",
+    "fix": "Attach an `acceptReceipt` contract to the action firing the external settlement transition so settlement requires authenticated evidence."
+  },
+  {
     "code": "relation.validation.invalid_payload",
     "fix": "Fix the RelationIR payload at the reported path to match the RelationIR v1 schema."
   },

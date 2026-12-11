@@ -1,0 +1,7 @@
+{
+  "code": "red_team.admission.missing_write_policy",
+  "message": "Action `{actionId}` mutates governed or sensitive object type `{objectType}` without access policy coverage ({reasons})",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

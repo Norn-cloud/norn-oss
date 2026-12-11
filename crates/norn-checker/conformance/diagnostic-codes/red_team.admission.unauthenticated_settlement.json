@@ -1,0 +1,7 @@
+{
+  "code": "red_team.admission.unauthenticated_settlement",
+  "message": "External settlement transition `{objectType}.{transitionId}` fired by `{actionId}` lacks an `acceptReceipt` contract",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

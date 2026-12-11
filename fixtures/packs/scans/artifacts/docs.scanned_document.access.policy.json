@@ -25,6 +25,7 @@
     "rules": [
       {
         "actions": [
+          "norn.read",
           "docs.scanned_document.correct"
         ],
         "allOf": [
@@ -50,6 +51,7 @@
       },
       {
         "actions": [
+          "norn.read",
           "docs.document_line.correct"
         ],
         "allOf": [

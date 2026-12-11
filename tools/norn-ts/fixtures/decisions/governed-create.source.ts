@@ -137,3 +137,11 @@ export const ReleaseTransfer = Norn.action({
   effect: { kind: "fire_transition", type: Transfer, objectIdField: "transfer_id", lifecycle: "status", transition: "release" },
   independentOf: ["requested_by"],
 })
+export const GovernedCreateAccess = Norn.access({
+  id: "ledger.governed_create.access", title: "Governed create access policy", version: "1.0.0",
+  rules: [
+    { ruleId: "invoice_ops", actions: ["norn.read", SubmitInvoice, ApprovePayment], resourceType: Invoice, scope: { dimensions: ["org", "environment"] }, allOf: [{ role: { anyOf: ["finance"] } }] },
+    { ruleId: "payable_ops", actions: ["norn.read", RaisePayable], resourceType: Payable, scope: { dimensions: ["org", "environment"] }, allOf: [{ role: { anyOf: ["finance"] } }] },
+    { ruleId: "transfer_ops", actions: ["norn.read", RequestTransfer, ReleaseTransfer], resourceType: Transfer, scope: { dimensions: ["org", "environment"] }, allOf: [{ role: { anyOf: ["warehouse"] } }] },
+  ],
+})

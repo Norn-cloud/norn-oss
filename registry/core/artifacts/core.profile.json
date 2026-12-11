@@ -235,7 +235,7 @@
           {
             "artifactId": "core.analytics.restatement.access.policy",
             "version": "0.1.0",
-            "digest": "71ea050c4274dc44cf2138a8f33d041e7720587dac03456dc75ea6955a6b80cc"
+            "digest": "9cdba6d4362c8663b5fc4c468053a541642ba3cc96620d4b8ee3ed0e2d8c564e"
           },
           {
             "artifactId": "core.analytics.restatement.activate.action",
@@ -311,7 +311,7 @@
         "laws": [
           "core.analytics.restatement_policy"
         ],
-        "digest": "b18f323478072efd740879fa83a24f97bcceea6b1470a56c7d006f458390cad2"
+        "digest": "673313995ec519559fce36567b782ffed0b40ed4b4fb0820712f39c1c4e28253"
       }
     }
   }

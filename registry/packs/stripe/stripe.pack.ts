@@ -534,14 +534,14 @@ export const StripeAccess = Norn.access({
   rules: [
     {
       ruleId: "refund_steward",
-      actions: [RequestRefund, ApproveRefund, IssueRefund, RefuseRefund],
+      actions: ["norn.read", RequestRefund, ApproveRefund, IssueRefund, RefuseRefund],
       resourceType: RefundRequest,
       scope: { dimensions: ["org", "environment"] },
       allOf: [{ role: { anyOf: ["TreasuryApprover", "FinanceAdmin", "admin", "owner"] } }],
     },
     {
       ruleId: "payout_operator",
-      actions: [InitiatePayout],
+      actions: ["norn.read", InitiatePayout],
       resourceType: PayoutEvent,
       scope: { dimensions: ["org", "environment"] },
       allOf: [{ role: { anyOf: ["TreasuryApprover", "admin", "owner"] } }],

@@ -47,6 +47,12 @@ export interface PrincipalCatalogEntry {
     | { readonly kind: "attribute" }
 }
 
+export interface AcknowledgeWaiverDecl {
+  readonly rule: "scope_confinement" | "self_ratifiable_transitions"
+  readonly subject: string
+  readonly reason: string
+}
+
 export interface AccessDef {
   readonly _tag: "Access"
   /** `policyId`; the artifact is `<id>.policy` in the id's first namespace segment. */
@@ -55,13 +61,29 @@ export interface AccessDef {
   readonly version: string
   readonly rules: ReadonlyArray<AccessRuleDecl>
   readonly principalCatalog: ReadonlyArray<PrincipalCatalogEntry>
+  readonly acknowledge?: ReadonlyArray<AcknowledgeWaiverDecl>
   readonly dependencies?: ReadonlyArray<DependencyPin>
   readonly at?: SourceLocation
 }
 
-export function access(meta: Omit<AccessDef, "_tag" | "at" | "principalCatalog"> & { readonly principalCatalog?: ReadonlyArray<PrincipalCatalogEntry>; readonly at?: SourceLocation | undefined }): AccessDef {
-  const { at, rules, principalCatalog = [], ...rest } = meta
-  return located({ _tag: "Access" as const, ...rest, rules: [...rules], principalCatalog: [...principalCatalog] }, at)
+export function access(
+  meta: Omit<AccessDef, "_tag" | "at" | "principalCatalog" | "acknowledge"> & {
+    readonly principalCatalog?: ReadonlyArray<PrincipalCatalogEntry>
+    readonly acknowledge?: ReadonlyArray<AcknowledgeWaiverDecl>
+    readonly at?: SourceLocation | undefined
+  },
+): AccessDef {
+  const { at, rules, principalCatalog = [], acknowledge = [], ...rest } = meta
+  return located(
+    {
+      _tag: "Access" as const,
+      ...rest,
+      rules: [...rules],
+      principalCatalog: [...principalCatalog],
+      ...(acknowledge.length > 0 ? { acknowledge: [...acknowledge] } : {}),
+    },
+    at,
+  )
 }
 
 export type AccessBuildResult =
@@ -86,6 +108,10 @@ export function lowerAccess(def: AccessDef, options: EnvelopeOptions): AccessBui
       allOf: r.allOf === undefined || r.allOf.length === 0 ? undefined : r.allOf,
     })),
     principalCatalog: def.principalCatalog.length === 0 ? undefined : def.principalCatalog,
+    extensions:
+      def.acknowledge && def.acknowledge.length > 0
+        ? { "norn.red_team/1": { acknowledge: def.acknowledge.map((w) => ({ rule: w.rule, subject: w.subject, reason: w.reason })) } }
+        : undefined,
   }
   const artifact = envelope(
     { kind: "policy", artifactId: `${def.id}.policy`, namespace: def.id.slice(0, def.id.indexOf(".")), name: def.title, version: def.version, dependencies: pinnedDependencies(def.dependencies, "entity") },

@@ -5,13 +5,27 @@ use std::collections::BTreeSet;
 use norn_datalog::{
     Budget, ExecBudget, Facts, Literal, Mode, Program, RelationKind, Rule, evaluate,
 };
-use norn_ir::{ActionEffectProgram, LifecycleOutcome};
+use norn_ir::{
+    ActionEffectProgram, LifecycleOutcome, Transition, TransitionMode, TransitionTrigger,
+};
 
 use super::{
     ExtractedSet, UnauthenticatedSettlementFinding, action_v2_accepts_receipt, action_v2_commands,
     action_v2_decl, as_str, atom, effective_object_lifecycles, pred, push_fact, s,
     v2_action_transitions, v2_json_array, v2_json_get, v2_json_str,
 };
+
+/// Returns `true` only when a transition claims an external fact (an explicit
+/// external `Event` trigger, or `mode: "fact"` without a local `Timer` trigger).
+/// Local expiry timers (`TransitionTrigger::Timer`) never claim external
+/// settlement and must not demand an external provider receipt.
+fn is_external_fact_transition(tr: &Transition) -> bool {
+    match &tr.trigger {
+        Some(TransitionTrigger::Timer { .. }) => false,
+        Some(TransitionTrigger::Event { .. }) => true,
+        None => tr.mode == Some(TransitionMode::Fact),
+    }
+}
 
 fn collect_external_settlement_facts(set: &ExtractedSet) -> Facts {
     let mut facts = Facts::new();
@@ -66,7 +80,7 @@ fn collect_external_settlement_facts(set: &ExtractedSet) -> Facts {
             if accept_receipt.is_some() {
                 push_fact(&mut facts, "uses_receipt", vec![s(&action.action_id)]);
             }
-            let is_fact = set
+            let matched = set
                 .object_types
                 .get(object_kind)
                 .and_then(|ty| {
@@ -74,9 +88,15 @@ fn collect_external_settlement_facts(set: &ExtractedSet) -> Facts {
                         .into_iter()
                         .find(|lc| lc.property == *lifecycle)
                 })
-                .and_then(|lc| lc.transitions.iter().find(|tr| tr.id == *transition))
-                .is_some_and(norn_ir::Transition::is_fact);
-            if is_fact {
+                .and_then(|lc| lc.transitions.iter().find(|tr| tr.id == *transition));
+            if let Some(tr) = matched
+                && is_external_fact_transition(tr)
+            {
+                if matches!(tr.trigger, Some(TransitionTrigger::Event { .. }))
+                    && seen_external.insert(object_kind.clone())
+                {
+                    push_fact(&mut facts, "has_external_event", vec![s(object_kind)]);
+                }
                 push_fact(
                     &mut facts,
                     "fact_transition",
@@ -111,7 +131,10 @@ fn is_v2_settlement_transition(
                 .map(|tr| (lc, tr))
         })
         .is_some_and(|(lc, tr)| {
-            tr.is_fact()
+            if matches!(tr.trigger, Some(TransitionTrigger::Timer { .. })) {
+                return false;
+            }
+            is_external_fact_transition(tr)
                 || (!has_v2_commands
                     && (lc.immutable.contains(&tr.to)
                         || lc.endings.iter().any(|e| {

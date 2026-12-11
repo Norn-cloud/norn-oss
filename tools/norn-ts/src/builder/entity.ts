@@ -222,6 +222,7 @@ export interface ObjectTypeDef extends TypeMetaBase {
   readonly extends?: string
   readonly implements: ReadonlyArray<string>
   readonly distinctFrom?: ReadonlyArray<DistinctFromWaiverDecl>
+  readonly acknowledge?: ReadonlyArray<{ readonly rule: "scope_confinement" | "self_ratifiable_transitions"; readonly subject: string; readonly reason: string }>
   readonly links: ReadonlyArray<LinkDecl>
   readonly ownedCollections?: ReadonlyArray<OwnedChildCollectionDecl>
   readonly identity: ReadonlyArray<KeyDecl>
@@ -317,6 +318,7 @@ export type ObjectTypeMeta = TypeMetaBase & {
   readonly extends?: string | ObjectTypeDef
   readonly implements?: ReadonlyArray<string | InterfaceDef>
   readonly distinctFrom?: ReadonlyArray<{ readonly target: string | ObjectTypeDef; readonly reason: string }>
+  readonly acknowledge?: ReadonlyArray<{ readonly rule: "scope_confinement" | "self_ratifiable_transitions"; readonly subject: string; readonly reason: string }>
   readonly links?: ReadonlyArray<LinkDecl>
   readonly ownedCollections?: ReadonlyArray<OwnedChildCollectionDecl>
   readonly identity?: ReadonlyArray<KeyDecl>
@@ -324,7 +326,7 @@ export type ObjectTypeMeta = TypeMetaBase & {
 } & At
 
 export function objectType(meta: ObjectTypeMeta): ObjectTypeDef {
-  const { at, extends: supertype, implements: implemented = [], distinctFrom = [], links = [], ownedCollections = [], identity = [], lifecycles = [], ...rest } = meta
+  const { at, extends: supertype, implements: implemented = [], distinctFrom = [], acknowledge = [], links = [], ownedCollections = [], identity = [], lifecycles = [], ...rest } = meta
   const waivers = distinctFrom.map((w) => ({
     target: typeof w.target === "string" ? w.target : w.target.name,
     reason: w.reason,
@@ -336,6 +338,7 @@ export function objectType(meta: ObjectTypeMeta): ObjectTypeDef {
       ...(supertype === undefined ? {} : { extends: typeof supertype === "string" ? supertype : supertype.name }),
       implements: implemented.map((i) => (typeof i === "string" ? i : i.name)),
       ...(waivers.length > 0 ? { distinctFrom: waivers } : {}),
+      ...(acknowledge.length > 0 ? { acknowledge: [...acknowledge] } : {}),
       links: [...links],
       ...(ownedCollections.length > 0 ? { ownedCollections: [...ownedCollections] } : {}),
       identity: [...identity],
@@ -465,10 +468,13 @@ export function lowerEntity(def: EntityDef, options: EnvelopeOptions): EntityBui
         }
       : {
           entityVersion: "2.0",
-          extensions: def.pathEquations?.length || def.norms?.length
+          extensions: def.pathEquations?.length || def.norms?.length || def.acknowledge?.length
             ? {
                 ...(def.pathEquations?.length ? { "norn.path-equations/1.0.0": def.pathEquations } : {}),
                 ...(def.norms?.length ? { [NORMATIVE_SLOT]: def.norms } : {}),
+                ...(def.acknowledge?.length
+                  ? { "norn.red_team/1": { acknowledge: def.acknowledge.map((w) => ({ rule: w.rule, subject: w.subject, reason: w.reason })) } }
+                  : {}),
               }
             : undefined,
           objectType: {

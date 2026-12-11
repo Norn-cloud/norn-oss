@@ -1,0 +1,7 @@
+{
+  "code": "red_team.admission.invalid_waiver",
+  "message": "Invalid norn.red_team/1 acknowledge waiver: {reason}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

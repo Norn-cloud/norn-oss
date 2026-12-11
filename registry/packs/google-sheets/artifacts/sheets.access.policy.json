@@ -19,6 +19,7 @@
     "rules": [
       {
         "actions": [
+          "norn.read",
           "sheets.range.append"
         ],
         "allOf": [
