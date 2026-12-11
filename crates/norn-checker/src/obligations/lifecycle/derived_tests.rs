@@ -103,7 +103,7 @@ fn malformed_law_keeps_valid_identities_without_exploring() {
     let check = &checks(&source)[0];
     assert_eq!(check.grade, Grade::Unknown);
     assert_eq!(check.reason, "a law payload does not decode");
-    assert!(check.findings.is_empty());
+    assert_eq!(check.findings, Vec::<DerivedFinding>::new());
     let inventory = check.inventory_json();
     assert_eq!(inventory["laws"][0]["id"], renamed["laws"][0]["id"]);
     assert_eq!(inventory["laws"][1]["member"], "demo.second");
@@ -210,7 +210,7 @@ fn transition_inventory_tracks_all_boolean_guards_independently_of_order_and_rev
             assert!(findings.contains(&DEAD_TRANSITION));
             assert_eq!(findings.iter().filter(|&&c| c == DEAD_STATE).count(), 2);
         } else {
-            assert!(findings.is_empty());
+            assert_eq!(findings, Vec::<&str>::new());
         }
         let inventory = check.inventory_json();
         declarations[0]["version"] = json!("0.2.0");
