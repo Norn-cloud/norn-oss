@@ -431,9 +431,7 @@ impl Route {
                 TransformLeaf::Plan => Self::TransformPlan,
             });
         }
-        path.strip_prefix("/v1/actions/")
-            .filter(|id| !id.is_empty() && !id.contains('/'))
-            .map(|_| Self::Action)
+        action_path(path).map(|_| Self::Action)
     }
 }
 
@@ -1078,9 +1076,11 @@ fn governed_action<E: SqlEngine>(
     governed_call(host, questions, actor, call, now).map(|(_, body)| body)
 }
 
-/// The action id of an action call's path, `/v1/actions/{actionId}`.
+/// The action id of an action call's path, `/v1/actions/{actionId}` or
+/// `/v1/actions/{actionId}:call`.
 fn action_path(path: &str) -> Option<&str> {
     path.strip_prefix("/v1/actions/")
+        .map(|id| id.strip_suffix(":call").unwrap_or(id))
         .filter(|id| !id.is_empty() && !id.contains('/'))
 }
 

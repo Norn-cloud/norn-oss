@@ -49,40 +49,18 @@ pub const PRINCIPAL_ID_ATTRIBUTE: &str = "id";
 /// the id of the policy artifact it came from.
 pub const ACTION_POLICY_ID: &str = "tenant.actions";
 
-/// Immutable compiled action policy core, shared across cache hits for the
-/// same definitions revision and scope.
 struct CompiledCore {
-    /// The tenant's rules, compiled, with no grant; each call adds its caller's.
     base: Pdp,
-    /// Pre-storage action rules with row-dependent `Resource(_)` conditions
-    /// stripped so `ActionGoverned` slice reads can verify execution authority
-    /// before loading slice rows.
     pre_storage: Pdp,
-    /// Principal attributes required by stripped `Resource(PrincipalAttribute)`
-    /// conditions, keyed by narrowed `AccessRule::rule_id`.
     pre_storage_principal_attrs: BTreeMap<String, BTreeSet<String>>,
-    /// The actions whose `access` ref names a compiled policy.
     callable: BTreeSet<String>,
-    /// Callable actions whose every governing rule checks only roles and scope.
     role_only_actions: BTreeSet<String>,
-    /// Concrete type -> itself, transitive supertypes, and implemented interfaces.
     ancestry: BTreeMap<String, BTreeSet<String>>,
     key: ScopeKey,
-    /// The projected scalar attributes of each resource type
-    /// (ACTION-RESOURCE-1): the target values the PDP sees.
     resource_attributes: BTreeMap<String, BTreeMap<String, CedarAttribute>>,
-    /// The verified principal attributes the rules read (`id` plus verified JWT claims).
     principal_attributes: BTreeMap<String, CedarPrincipalAttribute>,
-    /// PRINCIPAL-INPUT-1: this revision's principal input resolver.
     principal: crate::principal_inputs::PrincipalResolver,
-    /// Each callable action's target type and title, for
-    /// `GET /v1/access?objectType=` ([`ActionPolicy::role_decisions`]).
     targets: BTreeMap<String, (String, String)>,
-    /// For each callable action, the role lists of every rule that grants it
-    /// under a condition other than a role (a resource value, a relation, a
-    /// context value, the caller's identity): a role every list names (or a
-    /// rule with no role condition) may call it depending on the record or
-    /// the person.
     conditional: BTreeMap<String, Vec<Vec<Vec<String>>>>,
 }
 
@@ -141,10 +119,30 @@ fn payload<T: serde::de::DeserializeOwned>(artifact: &ArtifactEnvelope) -> Resul
         .map_err(|error| SeedError(format!("{}: {error}", artifact.artifact_id)))
 }
 
-/// The object type an action's effect targets; `None` without an effect
-/// program (nothing a caller can run).
+/// The object type an action targets: its v1 effect target, its primary v2
+/// binding (consumed, then pinned, then produced), or its first declared write.
 fn target_kind(action: &ActionRoot) -> Option<&str> {
-    Some(action.effect_program.as_ref()?.target().object_kind)
+    if let Some(program) = &action.effect_program {
+        return Some(program.target().object_kind);
+    }
+    let bindings = action
+        .extensions
+        .as_ref()
+        .and_then(|ext| ext.get(norn_kernel::action_commit::v2_exec::V2_EXTENSION))
+        .and_then(|ext| ext.as_object()?.get("action")?.as_object()?.get("contract"))
+        .and_then(|contract| contract.as_object()?.get("bindings")?.as_array());
+    if let Some(bindings) = bindings {
+        for mode in ["consume", "pin", "produce"] {
+            if let Some(kind) = bindings.iter().find_map(|binding| {
+                let entry = binding.as_object()?;
+                (entry.get("mode")?.as_string()? == mode)
+                    .then(|| entry.get("objectType")?.as_string())?
+            }) {
+                return Some(kind);
+            }
+        }
+    }
+    action.writes.first().map(|write| write.entity_kind.as_str())
 }
 
 /// For each action, the role lists of every rule that grants it under a
@@ -210,7 +208,12 @@ fn narrowed(
         let Some((_, access)) = policies.get(policy_id) else {
             continue;
         };
-        if !access.generic_rules.is_empty() || access.extensions.is_some() {
+        let has_unknown_extension = access.extensions.as_ref().is_some_and(|extensions| {
+            extensions
+                .keys()
+                .any(|key| key != norn_kernel::action_commit::v2_exec::V2_EXTENSION)
+        });
+        if !access.generic_rules.is_empty() || has_unknown_extension {
             return Err(SeedError(format!(
                 "{policy_id}: generic rules and extensions are not served on this host"
             )));

@@ -27,6 +27,7 @@ use std::path::Path;
 
 use norn_api::provision::PROVISION_PATH;
 use norn_cell::engine::NativeEngine;
+use norn_cell::{CellStore, CommitBatch, FactWriteRow, MAIN_WORLD, StoreOptions};
 use norn_cell_do::actions::ActionPolicy;
 use norn_cell_do::base;
 use norn_cell_do::principal::TokenPrincipals;
@@ -389,25 +390,19 @@ fn tile_question() -> Value {
 /// the admin the rule names may melt `m` and nothing else, a member may not
 /// melt it at all, and nothing commits that the rule does not grant.
 #[test]
+#[rustfmt::skip]
 fn a_resource_condition_decides_on_the_target_values() {
     let directory = tempfile::tempdir().unwrap();
     let mut artifacts = melt(Some(&access()));
     let mut gated = policy(POLICY, &[MELT_ACTION], &["admin"]);
-    gated["payload"]["rules"][0]["allOf"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({ "resource": { "name": "id", "op": "eq", "value": "m" } }));
+    gated["payload"]["rules"][0]["allOf"].as_array_mut().unwrap().push(json!({"resource": {"name": "id", "op": "eq", "value": "m"}}));
     artifacts.push(gated);
     let (mut cell, provisioned) = provision(&directory.path().join("a.sqlite"), &artifacts);
-    assert_eq!(provisioned.status, 200, "{}", provisioned.body);
-    assert_eq!(cell.tenant.action_policy_error(), None);
+    assert_eq!((provisioned.status, cell.tenant.action_policy_error()), (200, None), "{}", provisioned.body);
     let denied = denial(&mut cell);
-    assert_eq!(cell.melt(MELT_ACTION, Some(&user("admin")), "x"), denied);
-    assert_eq!(cell.melt(MELT_ACTION, Some(&user("member")), "m"), denied);
-    assert_eq!(cell.melts()["records"].as_array().map(Vec::len), Some(0));
+    assert_eq!((cell.melt(MELT_ACTION, Some(&user("admin")), "x"), cell.melt(MELT_ACTION, Some(&user("member")), "m"), cell.melts()["records"].as_array().map(Vec::len)), (denied.clone(), denied, Some(0)));
     let granted = cell.melt(MELT_ACTION, Some(&user("admin")), "m");
-    assert_eq!(granted.status, 200, "{}", granted.body);
-    assert_eq!(cell.melts()["records"].as_array().map(Vec::len), Some(1));
+    assert_eq!((granted.status, cell.melts()["records"].as_array().map(Vec::len)), (200, Some(1)), "{}", granted.body);
 }
 
 /// ACTION-RESOURCE-1: custom `principalAttribute` rules admit only callers
@@ -466,47 +461,31 @@ fn an_unverified_principal_attribute_never_permits() {
 }
 
 /// A tenant concept that derives metrics: additive amounts at a timestamp.
+#[rustfmt::skip]
 fn sale() -> Value {
-    json!({
-        "irVersion": "0.1", "artifactId": "shop.Sale.entity", "kind": "entity",
-        "namespace": "shop", "name": "Sale", "version": "0.1.0", "lifecycle": "active",
-        "scope": { "orgId": "org_a", "environmentId": "prod" },
-        "dependencies": [], "provenance": { "source": "system", "sourcePath": "tests/tenant_actions.rs" },
-        "payload": { "entityVersion": "2.0", "objectType": { "name": "shop.Sale", "properties": [
-            { "id": "amount", "type": { "kind": "decimal", "scale": 2, "additivity": { "kind": "additive" } } },
-            { "id": "occurred_at", "type": { "kind": "timestamp", "timezone": "utc" } }
-        ] } }
-    })
+    json!({"irVersion": "0.1", "artifactId": "shop.Sale.entity", "kind": "entity", "namespace": "shop", "name": "Sale", "version": "0.1.0", "lifecycle": "active",
+        "scope": {"orgId": "org_a", "environmentId": "prod"}, "dependencies": [], "provenance": {"source": "system", "sourcePath": "tests/tenant_actions.rs"},
+        "payload": {"entityVersion": "2.0", "objectType": {"name": "shop.Sale", "properties": [
+            {"id": "amount", "type": {"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"}}},
+            {"id": "occurred_at", "type": {"kind": "timestamp", "timezone": "utc"}}]}}})
 }
 
 /// A question over `metric` on `shop.Sale`, by week, as Studio saves one.
+#[rustfmt::skip]
 fn sale_question(metric: &str) -> Value {
     let mut question = tile_question();
     let fields = question.as_object_mut().unwrap();
-    fields.remove("compare");
-    fields.remove("filter");
-    fields.insert("name".into(), json!("studio.tile.sales"));
-    fields.insert("objectSet".into(), json!("shop.Sale"));
-    fields.insert("aggregate".into(), json!([{ "metric": metric }]));
-    fields.insert(
-        "groupBy".into(),
-        json!([{ "path": { "property": "occurred_at" }, "grain": "week" }]),
-    );
-    fields.insert(
-        "window".into(),
-        json!({ "start": "2026-01-05T00:00:00Z", "end": "2026-12-28T00:00:00Z" }),
-    );
-    fields.insert(
-        "freshness".into(),
-        json!({ "kind": "live", "maxAgeMs": 5000 }),
-    );
+    fields.remove("compare"); fields.remove("filter");
+    for (k, v) in [("name", json!("studio.tile.sales")), ("objectSet", json!("shop.Sale")), ("aggregate", json!([{"metric": metric}])),
+        ("groupBy", json!([{"path": {"property": "occurred_at"}, "grain": "week"}])),
+        ("window", json!({"start": "2026-01-05T00:00:00Z", "end": "2026-12-28T00:00:00Z"})),
+        ("freshness", json!({"kind": "live", "maxAgeMs": 5000}))] { fields.insert(k.into(), v); }
     question
 }
 
+#[rustfmt::skip]
 fn tile(question: &Value) -> Value {
-    json!({ "kind": "dashboard", "id": "studio.dashboard.sales", "payload": {
-        "title": "Sales", "tiles": [{ "id": "t1", "title": "Sales", "question": question,
-            "view": { "kind": "chart", "chart": "line" }, "layout": { "x": 0, "y": 0, "w": 6, "h": 4 } }] } })
+    json!({"kind": "dashboard", "id": "studio.dashboard.sales", "payload": {"title": "Sales", "tiles": [{"id": "t1", "title": "Sales", "question": question, "view": {"kind": "chart", "chart": "line"}, "layout": {"x": 0, "y": 0, "w": 6, "h": 4}}]}})
 }
 
 /// A caller nobody verified cannot tell a vacant scope from a provisioned
@@ -514,68 +493,29 @@ fn tile(question: &Value) -> Value {
 /// (the alpha's case: a live question runtime): every route answers the same
 /// status and bytes (on the merged tree).
 #[test]
+#[rustfmt::skip]
 fn outsiders_cannot_tell_a_vacant_scope_from_a_tenant_with_live_questions() {
     let directory = tempfile::tempdir().unwrap();
-    let mut served = provisioned(&directory.path().join("served.sqlite"), &[sale()]);
-    let mut vacant = opened(&directory.path().join("vacant.sqlite"));
-    let issuer =
-        || norn_api::olap_credential::Issuer::parse(&format!("k1:{}", "A".repeat(43))).unwrap();
-    served
-        .tenant
-        .enable_analytics(issuer(), norn_cell::analytics::AnalyticalEngineId::DuckDb);
-    vacant
-        .tenant
-        .enable_analytics(issuer(), norn_cell::analytics::AnalyticalEngineId::DuckDb);
+    let (mut served, mut vacant) = (provisioned(&directory.path().join("served.sqlite"), &[sale()]), opened(&directory.path().join("vacant.sqlite")));
+    let issuer = || norn_api::olap_credential::Issuer::parse(&format!("k1:{}", "A".repeat(43))).unwrap();
+    served.tenant.enable_analytics(issuer(), norn_cell::analytics::AnalyticalEngineId::DuckDb);
+    vacant.tenant.enable_analytics(issuer(), norn_cell::analytics::AnalyticalEngineId::DuckDb);
     assert!(served.tenant.is_provisioned() && !vacant.tenant.is_provisioned());
-    let question = json!({ "question": sale_question("shop.amount") }).to_string();
-    let outsiders: [Option<String>; 5] = [
-        None,
-        Some(token("user", "org_b", "owner")),
-        Some(token("service", "org_b", "member")),
-        Some("Bearer nonsense".to_owned()),
-        Some("Basic b3duZXI6b3duZXI=".to_owned()),
-    ];
+    let question = json!({"question": sale_question("shop.amount")}).to_string();
+    let install_body = tile(&sale_question("shop.amount")).to_string();
+    let outsiders: [Option<String>; 5] = [None, Some(token("user", "org_b", "owner")), Some(token("service", "org_b", "member")), Some("Bearer nonsense".to_owned()), Some("Basic b3duZXI6b3duZXI=".to_owned())];
+    let routes = [("GET", "/v1/questions:metrics", ""), ("POST", "/v1/questions:evaluate", question.as_str()), ("POST", "/v1/questions:trace", question.as_str()),
+        ("GET", "/v1/questions/q/answer", ""), ("GET", "/v1/questions/q/trace", ""), ("GET", "/v1/objects/shop.Sale", ""), ("GET", "/v1/objects/shop.Sale:profile", ""),
+        ("POST", "/v1/definitions:install", install_body.as_str()), ("POST", "/v1/definitions:admit", "{}"), ("GET", "/v1/definitions", ""),
+        ("POST", "/v1/actions/shop.anything", "{}"), ("GET", "/v1/access", "")];
     let mut compared = 0;
-    for query in [
-        QUERY,
-        "",
-        "orgId=org_z&environmentId=prod",
-        "orgId=org_a&environmentId=prod&unknown=1",
-    ] {
-        for (method, path, body) in [
-            ("GET", "/v1/questions:metrics", ""),
-            ("POST", "/v1/questions:evaluate", question.as_str()),
-            ("POST", "/v1/questions:trace", question.as_str()),
-            ("GET", "/v1/questions/q/answer", ""),
-            ("GET", "/v1/questions/q/trace", ""),
-            ("GET", "/v1/objects/shop.Sale", ""),
-            ("GET", "/v1/objects/shop.Sale:profile", ""),
-            (
-                "POST",
-                "/v1/definitions:install",
-                &tile(&sale_question("shop.amount")).to_string(),
-            ),
-            ("POST", "/v1/definitions:admit", "{}"),
-            ("GET", "/v1/definitions", ""),
-            ("POST", "/v1/actions/shop.anything", "{}"),
-            ("GET", "/v1/access", ""),
-        ] {
+    for query in [QUERY, "", "orgId=org_z&environmentId=prod", "orgId=org_a&environmentId=prod&unknown=1"] {
+        for (method, path, body) in routes {
             for outsider in &outsiders {
-                let request = |cell: &mut Cell| {
-                    cell.tenant.handle(
-                        &cell.tokens,
-                        &http_request(method, path, query, outsider.as_deref(), NOW, body),
-                    )
-                };
-                let (at_served, at_vacant) = (request(&mut served), request(&mut vacant));
-                assert_eq!(
-                    at_served, at_vacant,
-                    "{method} {path}?{query} as {outsider:?}"
-                );
-                assert_ne!(
-                    at_served.status, 200,
-                    "{method} {path}?{query} as {outsider:?}"
-                );
+                let req = |cell: &mut Cell| cell.tenant.handle(&cell.tokens, &http_request(method, path, query, outsider.as_deref(), NOW, body));
+                let (at_served, at_vacant) = (req(&mut served), req(&mut vacant));
+                assert_eq!(at_served, at_vacant, "{method} {path}?{query} as {outsider:?}");
+                assert_ne!(at_served.status, 200, "{method} {path}?{query} as {outsider:?}");
                 compared += 1;
             }
         }
@@ -589,50 +529,110 @@ fn outsiders_cannot_tell_a_vacant_scope_from_a_tenant_with_live_questions() {
 /// and its verified actor. Neither is sent the call's effective input, which
 /// the kernel stores as a plain value whatever it carries.
 #[test]
+#[rustfmt::skip]
 fn a_member_reads_a_records_history_without_its_sources_or_the_calls_input() {
     let directory = tempfile::tempdir().unwrap();
     let mut cell = provisioned(&directory.path().join("a.sqlite"), &with_policy(&["admin"]));
-    assert_eq!(
-        cell.melt(MELT_ACTION, Some(&user("admin")), "h1").status,
-        200
-    );
+    assert_eq!(cell.melt(MELT_ACTION, Some(&user("admin")), "h1").status, 200);
     let history = format!("/v1/objects/{MELT}/h1/history");
-    let read = |cell: &mut Cell, role: &str| {
-        let response = cell.call("GET", &history, Some(&user(role)), "");
-        assert_eq!(response.status, 200, "{role}: {}", response.body);
-        serde_json::from_str::<Value>(&response.body).unwrap()
-    };
+    let read = |cell: &mut Cell, role: &str| { let r = cell.call("GET", &history, Some(&user(role)), ""); assert_eq!(r.status, 200, "{role}: {}", r.body); serde_json::from_str::<Value>(&r.body).unwrap() };
     let member = read(&mut cell, "member");
     let versions = member["versions"].as_array().unwrap();
-    assert_eq!(versions.len(), 1, "{member}");
-    assert_eq!(versions[0]["values"]["id"], json!("h1"), "{member}");
-    assert_eq!(
-        versions[0]["writer"],
-        json!({ "kind": "other" }),
-        "{member}"
-    );
+    assert_eq!((versions.len(), &versions[0]["values"]["id"], &versions[0]["writer"]), (1, &json!("h1"), &json!({"kind": "other"})), "{member}");
     let admin = read(&mut cell, "admin");
     let writer = &admin["versions"][0]["writer"];
-    assert_eq!(
-        (&writer["kind"], &writer["actionId"]),
-        (&json!("action"), &json!(MELT_ACTION)),
-        "{admin}"
-    );
-    assert!(writer["actor"].is_string(), "{admin}");
-    let mut fields: Vec<&str> = writer
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(String::as_str)
-        .collect();
+    assert_eq!((&writer["kind"], &writer["actionId"], writer["actor"].is_string(), &writer["input"]), (&json!("action"), &json!(MELT_ACTION), true, &json!({})), "{admin}");
+    let mut fields: Vec<&str> = writer.as_object().unwrap().keys().map(String::as_str).collect();
     fields.sort_unstable();
     assert_eq!(fields, ["actionId", "actor", "input", "kind"], "{admin}");
-    assert_eq!(writer["input"], json!({}), "{admin}");
-    let lineage = cell.call(
-        "GET",
-        &format!("/v1/objects/{MELT}/h1/lineage"),
-        Some(&user("member")),
-        "",
-    );
-    assert_ne!(lineage.status, 200, "{}", lineage.body);
+    assert_ne!(cell.call("GET", &format!("/v1/objects/{MELT}/h1/lineage"), Some(&user("member")), "").status, 200);
+}
+
+#[rustfmt::skip]
+fn v2_pack() -> Vec<Value> {
+    let mut docs: Vec<Value> = serde_json::from_str(include_str!("../../norn-api/tests/fixtures/action_timer.json")).unwrap();
+    for doc in &mut docs {
+        doc["scope"] = json!({"orgId": "org_a", "environmentId": "prod"});
+        doc["lifecycle"] = json!("active");
+        let role = match doc["artifactId"].as_str() { Some("till.desk.policy") => Some("admin"), Some("till.clock.policy") => Some(norn_api::timers::TIMER_ROLE), _ => None };
+        if let Some(role) = role {
+            doc["payload"]["extensions"]["norn.v2/1.0.0"]["access"]["roles"] = json!([role]);
+            for rule in doc["payload"]["rules"].as_array_mut().unwrap() { rule["allOf"] = json!([{"role": {"anyOf": [role]}}]); }
+        }
+    }
+    docs
+}
+
+/// Real compiled-v2 pack on a real `Tenant` (no mock `Policy`): actions, `:call`,
+/// catalog/access, `/v2/actions/*` mounting + unsupported-clause refusal, and
+/// `norn.action.timer/v1` delivery through `run_due`.
+#[test]
+#[rustfmt::skip]
+fn compiled_v2_actions_and_timers_run_end_to_end_on_a_real_tenant() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("v2.sqlite");
+    drop(provisioned(&db, &v2_pack()));
+    let engine = NativeEngine::open(&db, StoreOptions::default()).unwrap();
+    let active = CellStore::read_active_definitions(&engine).unwrap().unwrap();
+    let retained = norn_api::kernel_set::retained_artifacts(&active.canonical_set).unwrap();
+    let model = norn_api::kernel_set::serving_model_installed(&retained, &active.model_hash).unwrap();
+    let store = CellStore::from_engine(engine, model).unwrap();
+    let floor = store.read().clock_floor().unwrap();
+    let values: norn_ir::RuntimeObject = serde_json::from_value(json!({"confirmed": false, "status": "open"})).unwrap();
+    let batch = CommitBatch { world: MAIN_WORLD.into(), scope: scope().key(), logical_time: floor.max(1),
+        writes: ["o1", "o2"].map(|id| FactWriteRow::Put { object_type: "till.Order".into(), key: id.into(), values: values.clone() }).to_vec(), ..Default::default() };
+    drop(crate::governed::commit_owned(store, &batch).unwrap().0);
+    let mut cell = opened(&db);
+    let catalog = cell.call("GET", "/v1/actions", Some(&user("admin")), "");
+    assert_eq!((catalog.status, cell.tenant.action_policy_error()), (200, None), "{}", catalog.body);
+    let listed: Vec<String> = serde_json::from_str::<Value>(&catalog.body).unwrap()["items"].as_array().unwrap().iter().filter_map(|i| i["actionId"].as_str().map(str::to_owned)).collect();
+    for id in ["till.confirm", "till.expire", "till.settle"] { assert!(listed.iter().any(|x| x == id), "{id} not in {listed:?}"); }
+    let access = cell.tenant.handle(&cell.tokens, &http_request("GET", "/v1/access", &format!("{QUERY}&objectType=till.Order"), Some(&user("admin")), NOW, ""));
+    assert_eq!(access.status, 200, "{}", access.body);
+    let access_doc: Value = serde_json::from_str(&access.body).unwrap();
+    let decision = |role: &str, id: &str| access_doc["roles"].as_array().unwrap().iter().find(|r| r["role"] == role).and_then(|r| r["actions"].as_array()).and_then(|a| a.iter().find(|x| x["actionId"] == id)).and_then(|x| x["decision"].as_str());
+    for (role, id, want) in [("admin", "till.settle", "permit"), ("admin", "till.confirm", "permit"), ("admin", "till.expire", "deny"), ("member", "till.settle", "deny"), ("member", "till.confirm", "deny")] {
+        assert_eq!(decision(role, id), Some(want), "{role}/{id}");
+    }
+    let v2_ok = cell.call("POST", "/v2/actions/till.confirm/preflight", Some(&user("admin")), r#"{"ids":{"order":"o2"},"input":{},"idempotencyKey":"v2-ok"}"#);
+    assert_eq!((v2_ok.status, serde_json::from_str::<Value>(&v2_ok.body).unwrap()), (200, json!({"ok": true})), "{}", v2_ok.body);
+    let v2_refused = cell.call("POST", "/v2/actions/till.settle/preflight", Some(&user("admin")), r#"{"ids":{"order":"o1","other":"o2"},"input":{},"idempotencyKey":"v2-t"}"#);
+    assert_eq!((v2_refused.status, serde_json::from_str::<Value>(&v2_refused.body).unwrap().pointer("/refusal/code").and_then(Value::as_str)), (400, Some("v2.wasm.unsupported_clause")), "{}", v2_refused.body);
+    let settle = r#"{"idempotencyKey":"k1","input":{"ids":{"order":"o1","other":"o2"}}}"#;
+    let confirm = r#"{"idempotencyKey":"k2","input":{"ids":{"order":"o2"}}}"#;
+    for (role, path, body, want) in [("member", "/v1/actions/till.settle", settle, 403), ("member", "/v1/actions/till.settle:call", settle, 403), ("admin", "/v1/actions/till.settle", settle, 200), ("admin", "/v1/actions/till.confirm:call", confirm, 200)] {
+        let r = cell.call("POST", path, Some(&user(role)), body); assert_eq!(r.status, want, "{role} {path}: {}", r.body);
+    }
+    let due = NOW * 1_000 + 3_600_000;
+    assert_eq!(cell.tenant.next_due().unwrap(), Some(due));
+    let work = cell.tenant.run_due(None, due).unwrap();
+    assert!(work.failed.is_empty(), "{:?}", work.failed);
+    assert_eq!((work.timers, work.next), (1, None));
+    for (id, want) in [("o1", "expired"), ("o2", "settled")] {
+        let r = cell.call("GET", &format!("/v1/objects/till.Order/{id}"), Some(&user("admin")), "");
+        assert_eq!((r.status, serde_json::from_str::<Value>(&r.body).unwrap()["values"]["status"].as_str()), (200, Some(want)), "{id}: {}", r.body);
+    }
+}
+
+#[test]
+#[rustfmt::skip]
+fn action_policy_accepts_v2_owned_rows_and_rejects_unknown_policy_extensions() {
+    let base_docs: Vec<norn_ir::ArtifactEnvelope> = base::SOURCES.iter().map(|t| serde_json::from_str(t).unwrap()).collect();
+    let mut with_owned = v2_pack();
+    with_owned.push(json!({"artifactId": "till.OrderLine.entity", "dependencies": [], "irVersion": "0.1", "kind": "entity", "lifecycle": "active", "name": "OrderLine", "namespace": "till",
+        "payload": {"entityVersion": "2.0", "objectType": {"name": "till.OrderLine", "properties": [{"id": "sku", "type": {"kind": "text"}}]}},
+        "provenance": {"source": "authoring_sdk", "sourcePath": "tests/tenant_actions.rs"}, "scope": {"orgId": "org_a", "environmentId": "prod"}, "version": "1.0.0"}));
+    for doc in &mut with_owned {
+        if doc["artifactId"] == "till.confirm.action" { doc["payload"]["extensions"]["norn.v2/1.0.0"]["action"]["ownedRows"] = json!([{"binding": "order", "collection": "lines", "childType": "till.OrderLine", "input": "lines"}]); }
+        if doc["artifactId"] == "till.desk.policy" { doc["payload"]["rules"].as_array_mut().unwrap().push(json!({"actions": ["till.confirm"], "allOf": [{"role": {"anyOf": ["admin"]}}], "resourceType": "till.OrderLine", "ruleId": "confirm_lines", "scope": {"dimensions": ["org", "environment"]}})); }
+    }
+    let mut unknown_ext = with_owned.clone();
+    for doc in &mut unknown_ext { if doc["artifactId"] == "till.desk.policy" { doc["payload"]["extensions"]["unknown.ext/1"] = json!({}); } }
+    for (case, docs, ok) in [("v2 ownedRows", with_owned, true), ("unknown policy extension", unknown_ext, false)] {
+        let mut all = base_docs.clone();
+        all.extend(serde_json::from_value::<Vec<norn_ir::ArtifactEnvelope>>(Value::Array(docs)).unwrap());
+        let model = norn_api::kernel_set::kernel_model(&all).unwrap();
+        let compiled = ActionPolicy::compile(&model, &all, &scope());
+        assert_eq!(matches!(compiled, Ok(Some(_))), ok, "{case}: {compiled:?}");
+    }
 }

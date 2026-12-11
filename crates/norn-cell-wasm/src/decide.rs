@@ -161,6 +161,17 @@ pub fn decide<H: CellHost + ?Sized>(ctx: &Ctx<'_, H>, msg: &ActionMsg) -> Decide
         ));
         return refused(refusal, Vec::new(), None);
     };
+    if let Some(clause) = action.def.unsupported_wasm_clause() {
+        let refusal = refuse(Refusal::new(
+            "v2.wasm.unsupported_clause",
+            RefusalCategory::Invalid,
+            format!(
+                "{} uses server-only clause `{clause}`, which the local cell does not execute",
+                msg.action_id
+            ),
+        ));
+        return refused(refusal, Vec::new(), None);
+    }
     let (masked, reveal) = masking(ctx.defs, action, ctx.principal);
     match run(ctx, action, msg, &masked) {
         Ok((preview, commit)) => Decided {

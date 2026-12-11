@@ -83,6 +83,45 @@ pub struct ActionDef {
     pub scope: Vec<String>,
     #[serde(default)]
     pub timezone: Option<String>,
+    #[serde(default)]
+    pub owned_rows: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub timers: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub commands: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub transfers: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub accept_receipt: Option<serde_json::Value>,
+    #[serde(default)]
+    pub link_writes: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub system_params: BTreeMap<String, serde_json::Value>,
+}
+
+impl ActionDef {
+    /// The first server-only clause this action declares that the local WASM
+    /// cell does not execute, if any.
+    #[must_use]
+    pub(crate) fn unsupported_wasm_clause(&self) -> Option<&'static str> {
+        if !self.owned_rows.is_empty() {
+            Some("ownedRows")
+        } else if !self.timers.is_empty() {
+            Some("timers")
+        } else if !self.commands.is_empty() {
+            Some("commands")
+        } else if !self.transfers.is_empty() {
+            Some("transfers")
+        } else if self.accept_receipt.is_some() {
+            Some("acceptReceipt")
+        } else if !self.link_writes.is_empty() {
+            Some("linkWrites")
+        } else if !self.system_params.is_empty() {
+            Some("systemParams")
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

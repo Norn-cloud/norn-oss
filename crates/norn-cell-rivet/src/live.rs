@@ -152,22 +152,80 @@ fn dependencies(path: &str, query: &str) -> Vec<Dependency> {
         }
         return dependencies;
     }
+    if path == "/v1/actions" {
+        let mut dependencies = vec![Dependency::Policy];
+        if let Some(dependency) = action_catalog_dependency(query) {
+            dependencies.push(dependency);
+        }
+        return dependencies;
+    }
     if path.starts_with("/v1/scenarios/") && path.ends_with(":diff") {
         return vec![Dependency::Scenarios, Dependency::View];
     }
     vec![match path {
         "/v1/inbox" => Dependency::Inbox,
         "/v1/decisions" | "/v1/decisions:requested" => Dependency::Decisions,
-        "/v1/access"
-        | "/v1/actions"
-        | "/v1/definitions"
-        | "/v1/definitions:list"
-        | "/v1/questions:catalog" => Dependency::Policy,
+        "/v1/access" | "/v1/definitions" | "/v1/definitions:list" | "/v1/questions:catalog" => {
+            Dependency::Policy
+        }
         "/v1/scenarios" => Dependency::Scenarios,
         _ if path.starts_with("/v1/scenarios/") => Dependency::Scenarios,
         _ if path.starts_with("/v1/runs/") => Dependency::Runs,
         _ => Dependency::View,
     }]
+}
+
+fn action_catalog_dependency(query: &str) -> Option<Dependency> {
+    let mut object_kind: Option<String> = None;
+    let mut object_id: Option<String> = None;
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        match decode_query_component(name).as_str() {
+            "objectKind" => object_kind = Some(decode_query_component(value)),
+            "objectId" => object_id = Some(decode_query_component(value)),
+            _ => {}
+        }
+    }
+    let object_type = object_kind.filter(|kind| !kind.is_empty())?;
+    let key = object_id.filter(|id| !id.is_empty());
+    Some(Dependency::Object { object_type, key })
+}
+
+fn decode_query_component(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while let Some(&byte) = bytes.get(index) {
+        if byte == b'+' {
+            out.push(b' ');
+            index = index.saturating_add(1);
+        } else if byte == b'%'
+            && let Some(hi) = bytes
+                .get(index.saturating_add(1))
+                .copied()
+                .and_then(hex_nibble)
+            && let Some(lo) = bytes
+                .get(index.saturating_add(2))
+                .copied()
+                .and_then(hex_nibble)
+        {
+            out.push(hi.wrapping_shl(4) | lo);
+            index = index.saturating_add(3);
+        } else {
+            out.push(byte);
+            index = index.saturating_add(1);
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte.wrapping_sub(b'0')),
+        b'a'..=b'f' => Some(byte.wrapping_sub(b'a').wrapping_add(10)),
+        b'A'..=b'F' => Some(byte.wrapping_sub(b'A').wrapping_add(10)),
+        _ => None,
+    }
 }
 
 /// Accept one socket from the router.
