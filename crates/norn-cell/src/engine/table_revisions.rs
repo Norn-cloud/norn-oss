@@ -19,6 +19,18 @@ struct Revisions {
 pub(super) struct TableRevisions(Arc<Mutex<Revisions>>);
 
 impl TableRevisions {
+    /// Advance the revision epoch after a transaction rollback so proofs or
+    /// caches populated from uncommitted writes cannot outlive the rollback.
+    pub(super) fn invalidate(&self) {
+        let mut revisions = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(epoch) = revisions.epoch.checked_add(1) {
+            revisions.epoch = epoch;
+        } else {
+            revisions.exhausted = true;
+        }
+        revisions.tables.clear();
+    }
+
     /// Disable SQLite's truncate optimization for watched tables. Deleting
     /// rows individually lets the hook see every physical change.
     pub(super) fn watches(&self, table: &str) -> bool {

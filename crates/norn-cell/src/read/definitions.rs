@@ -18,7 +18,7 @@ const MAX_CACHED_MODEL_HASHES: usize = 1_024;
 enum ModelHashRevision {
     InTransaction,
     Table { epoch: u64, table_revision: u64 },
-    External(u64),
+    Read((u64, u64)),
 }
 
 /// Disposable cache of retained `(receipt_sha256, model_hash)` pairs keyed by
@@ -35,12 +35,12 @@ impl ModelHashCache {
         self.entries.clear();
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "native"))]
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "native"))]
     pub(crate) fn contains_version(&self, version: u64) -> bool {
         self.entries.contains_key(&version)
     }
@@ -415,8 +415,8 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         }
         Ok(self
             .conn
-            .external_data_version()?
-            .map(ModelHashRevision::External))
+            .read_cache_revision()?
+            .map(ModelHashRevision::Read))
     }
 
     /// The retained `model_hash` for definition `version`, avoiding reading
@@ -480,7 +480,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         if let Some((cache, revision)) = cache_entry {
             let still_valid = match revision {
                 ModelHashRevision::InTransaction => true,
-                ModelHashRevision::Table { .. } | ModelHashRevision::External(_) => {
+                ModelHashRevision::Table { .. } | ModelHashRevision::Read(_) => {
                     self.model_hash_cache_revision()? == Some(revision)
                 }
             };

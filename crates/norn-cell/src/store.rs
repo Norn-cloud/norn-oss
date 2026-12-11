@@ -3883,12 +3883,21 @@ mod identity_history_tests {
             ("after_write", 1, Some(expected.as_str())),
             ("snapshot_hit", 1, Some(expected.as_str())),
             ("install_v2", 2, Some(expected.as_str())),
+            ("rollback_tx", 2, Some(expected.as_str())),
             ("ext_tamper", 2, Some("tampered-ext")),
             ("local_tamper", 2, Some("tampered-local")),
         ] {
             match step {
                 "after_write" => { store.commit(&batch(vec![put("third", "xyz")])).expect("write"); assert!(store.verified_receipts.borrow().model_hashes.contains_version(1)); }
                 "install_v2" => { let mut inp = definition_input(&current); inp.receipt_sha256 = "b".repeat(64); store.install_definitions(current.clone(), inp, Some(1), "s").expect("v2"); assert!(store.verified_receipts.borrow().model_hashes.is_empty()); }
+                "rollback_tx" => {
+                    let res: Result<(), CellError> = store.conn.transaction(|| {
+                        store.conn.definition_writes(|| store.conn.execute("UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'rolled-back' WHERE \"version\" = 2", &[]))?;
+                        assert_eq!(store.read().installed_definition_model_hash(2)?.as_deref(), Some("rolled-back"));
+                        Err(CellError::Engine("abort".to_owned()))
+                    });
+                    assert!(res.is_err());
+                }
                 "ext_tamper" => { let raw = NativeEngine::open(&path, StoreOptions::default()).expect("ext"); raw.definition_writes(|| raw.execute("UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'tampered-ext' WHERE \"version\" = 2", &[])).expect("ext tamper"); }
                 "local_tamper" => { store.conn.definition_writes(|| store.conn.execute("UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'tampered-local' WHERE \"version\" = 2", &[])).expect("local tamper"); }
                 _ => {}
