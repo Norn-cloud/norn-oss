@@ -27,6 +27,13 @@
 //! A setting read is public, reviewed configuration: its value carries only
 //! the label of the date it is read at, and a non-optional read that may find
 //! no active version is a trap site, so that date's label joins `commit_pc`.
+//!
+//! Integrity joins like every other axis, so a value computed from, or
+//! selected by, an untrusted read is untrusted, and a trusted write, a
+//! refusal or the commit decision it reaches is a finding. An approved
+//! [`Op::Endorse`] on an audited action raises one value back to trusted on
+//! all three labels and is recorded as an [`EndorseSite`]; it never lowers a
+//! confidentiality axis.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,7 +42,8 @@ use norn_ir::entity_v2::object::{ObjectTypeName, PropertyId};
 use norn_ir::v2::core::{Block, CoreProgram, Op, ReadPath, TotalityReport};
 use norn_ir::v2::idx::{TableId, ValueId};
 use norn_ir::v2::label::{
-    DeclassifySite, IfcSummary, ImplicitRead, LabelExpr, LabelSet, WriteSite,
+    DeclassifySite, EndorseSite, EndorsementBoundary, IfcSummary, ImplicitRead, LabelExpr,
+    LabelSet, WriteSite,
 };
 use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3, MatchReport};
 use norn_ir::v2::proof::DiagnosticWitness;
@@ -141,6 +149,27 @@ impl<'a> SummaryInput<'a> {
     }
 }
 
+/// Parse a canonical `"<boundary>/<justification>"` endorsement rule id:
+/// `<boundary>` is `schema`, `signature` or `approval`, and `<justification>`
+/// is a non-empty `snake_case` name.
+#[must_use]
+pub fn canonical_endorse_rule(rule: &str) -> Option<EndorsementBoundary> {
+    let (boundary, justification) = rule.split_once('/')?;
+    let named = !justification.is_empty()
+        && justification
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+    if !named {
+        return None;
+    }
+    match boundary {
+        "schema" => Some(EndorsementBoundary::Schema),
+        "signature" => Some(EndorsementBoundary::Signature),
+        "approval" => Some(EndorsementBoundary::Approval),
+        _ => None,
+    }
+}
+
 /// The summary and every illegal flow found statically.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SummaryReport {
@@ -153,6 +182,9 @@ struct Sym {
     fixed: LabelSet,
     rows: BTreeSet<ReadPath>,
     links: BTreeSet<ReadPath>,
+    /// Rows whose markings bound only confidentiality: an endorsement vouched
+    /// for their integrity.
+    vouched: BTreeSet<ReadPath>,
 }
 
 impl Sym {
@@ -166,6 +198,7 @@ impl Sym {
             fixed: LabelSet::default(),
             rows: BTreeSet::from([path.clone()]),
             links,
+            vouched: BTreeSet::new(),
         }
     }
 
@@ -180,6 +213,16 @@ impl Sym {
         self.fixed = catalog.join(&self.fixed, &other.fixed);
         self.rows.extend(other.rows.iter().cloned());
         self.links.extend(other.links.iter().cloned());
+        self.vouched.extend(other.vouched.iter().cloned());
+    }
+
+    fn endorsed(&self) -> Self {
+        Self {
+            fixed: LabelCatalog::endorse(&self.fixed),
+            rows: BTreeSet::new(),
+            links: self.links.clone(),
+            vouched: self.vouched.union(&self.rows).cloned().collect(),
+        }
     }
 
     fn join_expr(&mut self, expr: &LabelExpr, catalog: &LabelCatalog) {
@@ -195,6 +238,11 @@ impl Sym {
                 for part in parts {
                     self.join_expr(part, catalog);
                 }
+            }
+            LabelExpr::Endorsed { label } => {
+                let mut inner = Self::default();
+                inner.join_expr(label, catalog);
+                self.join_in(&inner.endorsed(), catalog);
             }
         }
     }
@@ -216,6 +264,22 @@ impl Sym {
                 .iter()
                 .map(|path| LabelExpr::LinkMarkings { path: path.clone() }),
         );
+        let mut vouched: Vec<LabelExpr> = self
+            .vouched
+            .iter()
+            .map(|path| LabelExpr::RowMarkings { path: path.clone() })
+            .collect();
+        if let Some(only) = vouched.pop() {
+            let label = if vouched.is_empty() {
+                only
+            } else {
+                vouched.push(only);
+                LabelExpr::Join { parts: vouched }
+            };
+            parts.push(LabelExpr::Endorsed {
+                label: Box::new(label),
+            });
+        }
         match parts.len() {
             0 => LabelExpr::Static {
                 label: LabelSet::default(),
@@ -245,6 +309,14 @@ impl Labels {
         label.join_in(&self.implicit, catalog);
         label
     }
+
+    fn endorsed(&self) -> Self {
+        Self {
+            explicit: self.explicit.endorsed(),
+            implicit: self.implicit.endorsed(),
+            raw: self.raw.endorsed(),
+        }
+    }
 }
 
 struct Walk<'a> {
@@ -254,6 +326,7 @@ struct Walk<'a> {
     deps: BTreeMap<ValueId, Vec<ValueId>>,
     commit: Sym,
     sites: Vec<DeclassifySite>,
+    endorsements: Vec<EndorseSite>,
     findings: Vec<DiagnosticWitness>,
 }
 
@@ -268,6 +341,7 @@ pub fn summarize(catalog: &LabelCatalog, input: &SummaryInput<'_>) -> SummaryRep
         deps: BTreeMap::new(),
         commit: Sym::default(),
         sites: Vec::new(),
+        endorsements: Vec::new(),
         findings: Vec::new(),
     };
     walk.block(&input.program.body, &Sym::default());
@@ -303,6 +377,7 @@ pub fn summarize(catalog: &LabelCatalog, input: &SummaryInput<'_>) -> SummaryRep
             writes,
             implicit_reads: input.governing.to_vec(),
             declassify: walk.sites,
+            endorse: walk.endorsements,
         },
         findings: walk.findings,
     }
@@ -378,6 +453,7 @@ impl Walk<'_> {
                 step,
             } => self.fold([*list, *init, *acc, *elem], step, pc),
             Op::Declassify { value, rule } => self.declassify(id, *value, rule),
+            Op::Endorse { value, rule } => self.endorse(id, *value, rule),
         };
         labels.implicit.join_in(pc, self.catalog);
         labels.raw.join_in(pc, self.catalog);
@@ -457,8 +533,10 @@ impl Walk<'_> {
         step_pc.join_in(&list_labels.raw, self.catalog);
         let mut acc_labels = self.labels(init);
         let (sites_len, findings_len) = (self.sites.len(), self.findings.len());
+        let endorsements_len = self.endorsements.len();
         loop {
             self.sites.truncate(sites_len);
+            self.endorsements.truncate(endorsements_len);
             self.findings.truncate(findings_len);
             let mut elem_labels = list_labels.clone();
             elem_labels.implicit.join_in(&step_pc, self.catalog);
@@ -534,12 +612,47 @@ impl Walk<'_> {
         (labels, Vec::new())
     }
 
+    /// An endorsement raises the value's integrity to trusted on its
+    /// explicit, implicit and raw labels and keeps every confidentiality
+    /// axis, so it launders no marking. It is a leaf of the flow graph like
+    /// an approved declassification, and `bind` still joins the enclosing
+    /// branch `pc`, so an endorsement under an untrusted branch stays
+    /// untrusted. Only a canonical `"<boundary>/<justification>"` rule on an
+    /// audited action is approved; any other is a finding and endorses nothing.
+    fn endorse(&mut self, at: ValueId, value: ValueId, rule: &str) -> (Labels, Vec<ValueId>) {
+        let source = self.labels(value);
+        let observed = source.observed(self.catalog);
+        let approved = canonical_endorse_rule(rule).filter(|_| self.input.declassify.audited());
+        let Some(boundary) = approved else {
+            self.findings.push(DiagnosticWitness::IfcFlowPath {
+                source: observed.expr(),
+                path: vec![value, at],
+                sink: LabelSet::default(),
+            });
+            return (source, vec![value]);
+        };
+        self.endorsements.push(EndorseSite {
+            at,
+            rule: rule.to_owned(),
+            boundary,
+            from: observed.expr(),
+        });
+        (source.endorsed(), Vec::new())
+    }
+
     fn lower_bound(&self, sym: &Sym) -> LabelSet {
-        sym.rows
+        let rows = sym
+            .rows
             .iter()
             .filter_map(|path| self.input.schema.get(path))
             .fold(sym.fixed.clone(), |acc, label| {
                 self.catalog.join(&acc, label)
+            });
+        sym.vouched
+            .iter()
+            .filter_map(|path| self.input.schema.get(path))
+            .fold(rows, |acc, label| {
+                self.catalog.join(&acc, &LabelCatalog::endorse(label))
             })
     }
 
@@ -606,7 +719,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use norn_ir::v2::core::{CoreProgram, ReadPath, TotalityReport};
-    use norn_ir::v2::label::{LabelExpr, LabelSet};
+    use norn_ir::v2::label::{IntegrityLevel, LabelExpr, LabelSet};
     use norn_ir::v2::proof::DiagnosticWitness::IfcFlowPath;
     use serde_json::{Value, from_value, json};
 
@@ -619,9 +732,9 @@ mod tests {
 
     #[test]
     #[rustfmt::skip]
-    fn declassification_lowers_data_never_commit_pc_or_residency_and_flows_carry_paths() {
+    fn declassification_and_endorsement_never_launder_commit_pc_residency_or_taint() {
         let marking = |id: &str| json!({ "id": id, "label": id, "severity": "high", "category": id, "mask": { "kind": "null" } });
-        let catalog = LabelCatalog::new(&[de(marking("pii")), de(marking("local_only"))]);
+        let catalog = LabelCatalog::new(&[de(marking("pii")), de(marking("local_only")), de(marking("untrusted.web"))]);
         let label = |id: &str| catalog.label([&norn_ir::MarkingId(id.into())]).expect("declared");
         let path = |property: &str| json!({ "alias": "emp", "property": property });
         let (pii, ssn): (ReadPath, ReadPath) = (de(path("salary")), de(path("ssn")));
@@ -643,7 +756,7 @@ mod tests {
             value: de(json!(value)), sink: LabelSet::default(),
         };
         let (writes, rules) = ([target(1), target(0)], BTreeMap::from([("band".to_owned(), LabelSet::default())]));
-        let schema = BTreeMap::from([(pii.clone(), label("pii")), (ssn.clone(), label("local_only"))]);
+        let schema = BTreeMap::from([(pii.clone(), label("pii")), (ssn.clone(), label("local_only")), (de(path("note")), label("untrusted.web"))]);
         let scope = ["tenant".to_owned()];
         let audited = DeclassifyGuard { ledger_category: Some("payroll"), access_policy: Some("payroll.access"), scope_required: &scope, rules: &rules };
         let row = |path: &ReadPath| LabelExpr::RowMarkings { path: path.clone() };
@@ -672,6 +785,18 @@ mod tests {
             let (pre, write) = ([de(json!(id))], [target(id)]);
             let rep = summarize(&catalog, &SummaryInput { preconditions: &pre, declassify: audited, schema: &schema, ..SummaryInput::new(&branch_prog, &empty, &write) });
             assert_eq!((rep.summary.commit_pc, rep.findings.len(), &rep.summary.declassify[0].from), (pc, findings, &row(&pii)));
+        }
+         assert_eq!((label("untrusted.web").integrity, label("untrusted.web").bits), (IntegrityLevel::Untrusted, 0));
+        let end = |value: u32, rule: &str| json!({ "kind": "endorse", "value": value, "rule": rule });
+        let iff = |cond: u32, then: Value, [a, b]: [u32; 2]| json!({ "kind": "if", "cond": cond, "then": blk(a, then), "otherwise": blk(b, c_bool(false)) });
+        let (unaudited, tainted) = (DeclassifyGuard::default(), WriteTarget { sink: label("untrusted.web"), ..target(1) });
+        for (extra, write, guard, want) in [(vec![], target(1), audited, (1, 0)), (vec![], tainted, audited, (0, 0)), (vec![bind(2, json!({ "kind": "bin", "fun": "add", "lhs": 0, "rhs": 1 }))], target(2), audited, (1, 0)),
+            (vec![bind(2, end(1, "schema/note_shape"))], target(2), audited, (0, 1)), (vec![bind(2, end(1, "schema/note_shape"))], target(2), unaudited, (2, 0)), (vec![bind(2, end(1, "vibes/ok"))], target(2), audited, (2, 0)),
+            (vec![bind(4, iff(1, end(0, "approval/clerk"), [2, 3]))], target(4), audited, (1, 1)), (vec![bind(2, end(1, "signature/feed")), bind(5, iff(2, c_bool(true), [3, 4]))], target(5), audited, (0, 1))] {
+            let lets: Vec<Value> = [bind(0, json!({ "kind": "read", "path": path("qty") })), bind(1, json!({ "kind": "read", "path": path("note") }))].into_iter().chain(extra).collect();
+            let program: CoreProgram = de(json!({ "params": [], "body": { "lets": lets, "result": write.value } }));
+            let rep = summarize(&catalog, &SummaryInput { declassify: guard, schema: &schema, ..SummaryInput::new(&program, &empty, std::slice::from_ref(&write)) });
+            assert_eq!((rep.findings.len(), rep.summary.endorse.len()), want, "{write:?}");
         }
     }
 }

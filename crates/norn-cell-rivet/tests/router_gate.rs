@@ -8,7 +8,9 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use ed25519_dalek::{Signer as _, SigningKey};
 use http::StatusCode;
 use norn_api::route_table::{self as rt, ScenarioExchange as Ex};
-use norn_cell_rivet::{actor, config, gate, router, session, telemetry};
+use norn_api::web_fetch::{WebFetchPolicy as P, WebFetchReach};
+use norn_cell_rivet::web_fetch::WebFetcher;
+use norn_cell_rivet::{actor, config, egress::pinned_client, gate, router, session, telemetry};
 use reqwest::Response;
 use rivetkit::client::{Client, ClientConfig};
 use serde_json::{Value, json};
@@ -43,7 +45,7 @@ fn ujwt(org: &str, age: u64, secret: u8) -> String {
     jwt(org, "user", "owner", "password", age, secret)
 }
 
-struct Host(String, Eng, reqwest::Client, Iss);
+struct Host(String, Eng, reqwest::Client, Iss, u16);
 
 async fn req(h: &Host, path: &str, auth: Opt<'_>, body: Opt<'_>, ws: Opt<'_>) -> Response {
     let url = format!("{}{path}", h.0);
@@ -96,7 +98,7 @@ async fn host(profile: config::HostProfile, invalid: bool, env: &str) -> Host {
     let r = Arc::new(router::Router::new(client, cfg).unwrap());
     tokio::spawn(async move { axum::serve(pub_l, router::app(r)).await.unwrap() });
     let (url, http) = (format!("http://{pub_a}"), reqwest::Client::new());
-    Host(url, engine, http, issuer)
+    Host(url, engine, http, issuer, eng_a.port())
 }
 
 async fn refusal(r: Response) -> (u16, String) {
@@ -141,6 +143,21 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
     let before = n(&h.1.0);
     let res = req(&h, SCOPED, Some(&valid), Some("{}"), None).await;
     assert!(res.status() == 503 && n(&h.1.0) > before);
+    let url = format!("http://localhost:{}/jwks", h.4);
+    let unlisted = pinned_client(vec![]).unwrap().get(&url).send().await;
+    let stub = P::with_reach(P::new(["localhost"]).unwrap(), WebFetchReach::LocalStub);
+    for (policy, want) in [
+        (stub.clone(), "{\"keys\""),
+        (stub.with_caps(8, 1_000), "TooLarge"),
+        (P::new(["localhost"]).unwrap(), "Scheme"),
+    ] {
+        let outcome = match WebFetcher::new(policy).unwrap().fetch(&url, 9).await {
+            Ok(got) if got.sha256 == norn_api::uploads::sha256_hex(got.text.as_bytes()) => got.text,
+            Ok(got) => got.sha256,
+            Err(refusal) => format!("{refusal:?}"),
+        };
+        assert!(outcome.starts_with(want) && unlisted.is_err(), "{outcome}");
+    }
 }
 
 #[tokio::test]

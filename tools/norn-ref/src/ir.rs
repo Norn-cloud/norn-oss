@@ -160,6 +160,10 @@ pub(crate) enum Op {
         value: u32,
         rule: String,
     },
+    Endorse {
+        value: u32,
+        rule: String,
+    },
     ReadSetting {
         key: String,
         as_of: Option<u32>,

@@ -436,6 +436,7 @@ fn empty_summary() -> IfcSummary {
         writes: Vec::new(),
         implicit_reads: Vec::new(),
         declassify: Vec::new(),
+        endorse: Vec::new(),
     }
 }
 
@@ -448,6 +449,7 @@ fn join(parts: Vec<IfcSummary>) -> IfcSummary {
         out.writes.extend(part.writes);
         out.implicit_reads.extend(part.implicit_reads);
         out.declassify.extend(part.declassify);
+        out.endorse.extend(part.endorse);
     }
     out.commit_pc = LabelExpr::Join { parts: commit };
     out.write_set_pc = LabelExpr::Join { parts: write_set };

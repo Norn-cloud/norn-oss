@@ -1060,31 +1060,16 @@ mod tests {
         let large = gate(Some(
             json!({ "property": "amount", "op": "gt", "value": "1000" }),
         ));
-        let writes = vec![
-            call_of("PR-9"),
-            put_at("purchasing.Line", "A-1", json!({ "amount": "5" })),
-            put_at(
-                "purchasing.PurchaseRequest",
-                "PR-1",
-                json!({ "amount": "3" }),
-            ),
-            put_at(
-                "purchasing.PurchaseRequest",
-                "PR-9",
-                json!({ "amount": "2500.00" }),
-            ),
-        ];
-        assert!(applies(&large, &writes, typed), "the target's 2500 waits");
-        let untouched = vec![
-            call_of("PR-9"),
-            put_at("purchasing.Line", "A-1", json!({ "amount": "5" })),
-        ];
-        assert!(applies(&large, &untouched, typed), "no target values: held");
-        let unnamed = vec![put_at(
-            "purchasing.PurchaseRequest",
-            "PR-9",
-            json!({ "amount": "5" }),
-        )];
-        assert!(applies(&large, &unnamed, typed), "no call record: held");
+        let pr = |key, amount| put_at("purchasing.PurchaseRequest", key, json!({"amount": amount}));
+        let line = || put_at("purchasing.Line", "A-1", json!({ "amount": "5" }));
+        let call = || call_of("PR-9");
+        let target = vec![call(), line(), pr("PR-1", "3"), pr("PR-9", "2500.00")];
+        for (writes, why) in [
+            (target, "the target's 2500 waits"),
+            (vec![call(), line()], "no target values: held"),
+            (vec![pr("PR-9", "5")], "no call record: held"),
+        ] {
+            assert!(applies(&large, &writes, typed), "{why}");
+        }
     }
 }

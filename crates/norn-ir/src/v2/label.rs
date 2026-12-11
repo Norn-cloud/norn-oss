@@ -7,12 +7,18 @@ use serde::{Deserialize, Serialize};
 
 use super::core::ReadPath;
 use super::idx::ValueId;
+pub use super::integrity::IntegrityLevel;
 use crate::entity_v2::object::{ObjectTypeName, PropertyId};
 use crate::marking::MarkingId;
 
-/// A concrete label on three axes: classification level, markings (the first
-/// 64 interned as `bits`, the rest by id in `overflow`), and whether the value
-/// may leave its cell.
+/// The reserved marking id and category: a marking under it stamps
+/// [`IntegrityLevel::Untrusted`] on every value it labels instead of adding a
+/// compartment, as `local_only` stamps residency.
+pub const UNTRUSTED_MARKING: &str = "untrusted";
+
+/// A concrete label on four axes: classification level, markings (the first
+/// 64 interned as `bits`, the rest by id in `overflow`), whether the value
+/// may leave its cell, and its integrity.
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -23,6 +29,16 @@ pub struct LabelSet {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub overflow: BTreeSet<MarkingId>,
     pub local_only: bool,
+    #[serde(default, skip_serializing_if = "trusted")]
+    pub integrity: IntegrityLevel,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes the field by reference"
+)]
+const fn trusted(level: &IntegrityLevel) -> bool {
+    matches!(level, IntegrityLevel::Trusted)
 }
 
 /// A label resolved at commit time, tagged by `kind`.
@@ -49,6 +65,11 @@ pub enum LabelExpr {
     Join {
         parts: Vec<LabelExpr>,
     },
+    /// `label` with its integrity raised to trusted by an approved
+    /// [`super::core::Op::Endorse`]; every other axis is kept.
+    Endorsed {
+        label: Box<LabelExpr>,
+    },
 }
 
 /// A read that steers control flow at `guard`, so it taints every later write.
@@ -69,6 +90,31 @@ pub struct DeclassifySite {
     pub to: LabelSet,
 }
 
+/// What vouches for an endorsed value: the dual of a declassification rule.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum EndorsementBoundary {
+    /// A deterministic schema or law validation the value passed.
+    Schema,
+    /// A cryptographic signature check over the value.
+    Signature,
+    /// A recorded human approval of the value.
+    Approval,
+}
+
+/// A [`super::core::Op::Endorse`], the boundary that vouches for it and the
+/// label it raises to trusted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EndorseSite {
+    pub at: ValueId,
+    pub rule: String,
+    pub boundary: EndorsementBoundary,
+    pub from: LabelExpr,
+}
+
 /// One written property and the label of the value written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -80,8 +126,8 @@ pub struct WriteSite {
 }
 
 /// The IFC summary of one program: the commit's program-counter label, the
-/// label of the write set's shape, and every write, implicit read and
-/// declassification.
+/// label of the write set's shape, and every write, implicit read,
+/// declassification and endorsement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IfcSummary {
@@ -93,6 +139,8 @@ pub struct IfcSummary {
     pub implicit_reads: Vec<ImplicitRead>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declassify: Vec<DeclassifySite>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub endorse: Vec<EndorseSite>,
 }
 
 /// Whether a per-row result depends only on its own row.

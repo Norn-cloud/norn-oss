@@ -8,8 +8,11 @@
 //! action; `Norn.view` (`view`) requires `reveal` grants only.
 
 mod connector_binding;
+mod flow_text;
 pub mod law_flow;
 mod view;
+
+use flow_text::{describe, release};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +23,7 @@ use norn_ir::access::{
 use norn_ir::entity_v2::object::{ObjectTypeName, PropertyId};
 use norn_ir::v2::core::{Block, CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3};
 use norn_ir::v2::idx::{Idx, ValueId};
-use norn_ir::v2::label::{ImplicitRead, LabelExpr, LabelSet};
+use norn_ir::v2::label::{ImplicitRead, IntegrityLevel, LabelExpr, LabelSet};
 use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3};
 use norn_ir::v2::proof::DiagnosticWitness as FlowWitness;
 use norn_ir::{ArtifactEnvelope, DiagnosticSeverity, MarkingId};
@@ -388,6 +391,10 @@ impl World {
                 LabelExpr::Join { parts } => parts
                     .iter()
                     .fold(acc, |acc, part| statics(catalog, part, acc)),
+                LabelExpr::Endorsed { label } => {
+                    let inner = statics(catalog, label, LabelSet::default());
+                    catalog.join(&acc, &LabelCatalog::endorse(&inner))
+                }
             }
         }
         let carried = statics(&self.catalog, expr, LabelSet::default());
@@ -434,6 +441,7 @@ impl World {
         let writes = self.writes(action, &core_env, &audit);
         let (governing, laws) = self.governing(action, &writes);
         let mut deciders = Vec::new();
+        let mut untrusted_decider = false;
         for program in programs(action) {
             let Some((rule, facts)) = site.admit(&program.pointer, program.rule, &core_env) else {
                 continue;
@@ -482,12 +490,14 @@ impl World {
             };
             let report = facts.summarize(&self.catalog, &flows);
             if !self.public(&report.summary.commit_pc, &schema) {
+                untrusted_decider |= self.untrusted(&report.summary.commit_pc, &schema);
                 deciders.push(report.summary.commit_pc);
             }
             for finding in report.findings {
                 let FlowWitness::IfcFlowPath { source, .. } = finding else {
                     continue;
                 };
+                let clears = release(self.untrusted(&source, &schema));
                 let sink = match &program.sink {
                     Sink::Write { .. } => format!("property {object_type}.{property}"),
                     Sink::Refusal { .. } => format!("refusal {object_type} ({property})"),
@@ -496,7 +506,7 @@ impl World {
                     codes::IFC_FLOW,
                     &program.pointer,
                     format!(
-                        "{}: {} flows into {sink} without an approved, audited Norn.declassify",
+                        "{}: {} flows into {sink} without an approved, audited {clears}",
                         rule.rule_id,
                         self.blame(&source, &laws)
                     ),
@@ -505,8 +515,18 @@ impl World {
         }
         if !deciders.is_empty() {
             let decider = LabelExpr::Join { parts: deciders };
-            site.commits(action_id, &self.blame(&decider, &laws));
+            let clears = release(untrusted_decider);
+            site.commits(action_id, &self.blame(&decider, &laws), clears);
         }
+    }
+
+    /// Whether the least label `expr` carries is untrusted, so only an
+    /// endorsement can clear it.
+    fn untrusted(&self, expr: &LabelExpr, schema: &BTreeMap<ReadPath, LabelSet>) -> bool {
+        matches!(
+            self.floor(expr, schema).integrity,
+            IntegrityLevel::Untrusted
+        )
     }
 
     /// Whether the least label `expr` carries is public.
@@ -529,6 +549,7 @@ impl World {
             LabelExpr::Join { parts } => parts.iter().fold(LabelSet::default(), |acc, part| {
                 self.catalog.join(&acc, &self.floor(part, schema))
             }),
+            LabelExpr::Endorsed { label } => LabelCatalog::endorse(&self.floor(label, schema)),
         }
     }
 
@@ -618,12 +639,12 @@ impl Site<'_> {
 
     /// Report an action whose commit or refusal depends on the marked values
     /// `deciders` name: the caller observes which way it went.
-    fn commits(&mut self, action_id: &str, decider: &str) {
+    fn commits(&mut self, action_id: &str, decider: &str, release: &str) {
         self.push(
             codes::IFC_FLOW,
             &format!("{SLOT}/action"),
             format!(
-                "{action_id}: whether it commits or refuses depends on {decider}, which the caller observes; make the operations on it total or Norn.declassify it first"
+                "{action_id}: whether it commits or refuses depends on {decider}, which the caller observes; make the operations on it total or {release} it first"
             ),
         );
     }
@@ -958,6 +979,7 @@ fn each_block_op<'a>(block: &'a Block, visit: &mut impl FnMut(&'a Op)) {
             | Op::Unwrap { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
+            | Op::Endorse { .. }
             | Op::ReadSetting { .. } => {}
         }
     }
@@ -971,28 +993,4 @@ fn declassifications(core: &CoreProgram) -> BTreeSet<String> {
         }
     });
     out
-}
-
-/// The read paths a label names, as `alias.link.property`.
-fn describe(expr: &LabelExpr) -> String {
-    fn paths(expr: &LabelExpr, out: &mut BTreeSet<String>) {
-        match expr {
-            LabelExpr::Static { .. } => {}
-            LabelExpr::RowMarkings { path } | LabelExpr::LinkMarkings { path } => {
-                let mut segments = vec![path.alias.clone()];
-                segments.extend(path.hops.iter().map(|hop| hop.as_str().to_owned()));
-                segments.push(path.property.as_str().to_owned());
-                out.insert(segments.join("."));
-            }
-            LabelExpr::Join { parts } => parts.iter().for_each(|part| paths(part, out)),
-        }
-    }
-    let mut out = BTreeSet::new();
-    paths(expr, &mut out);
-    if out.is_empty() {
-        "a marked value".to_owned()
-    } else {
-        let names: Vec<String> = out.into_iter().collect();
-        format!("marked {}", names.join(", "))
-    }
 }

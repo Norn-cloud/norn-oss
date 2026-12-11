@@ -263,6 +263,12 @@ pub enum Op {
         value: ValueId,
         rule: String,
     },
+    /// Raise `value`'s integrity to trusted under the named
+    /// `"<boundary>/<justification>"` endorsement rule; the value is unchanged.
+    Endorse {
+        value: ValueId,
+        rule: String,
+    },
     /// The reviewed, effective-dated version of setting `key` active on the
     /// date `as_of`, or on the evaluation's own date when `as_of` is absent.
     /// A non-optional binding traps with [`TrapKind::SettingMissing`] when no

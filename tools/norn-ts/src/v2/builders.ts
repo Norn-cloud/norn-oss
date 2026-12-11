@@ -200,6 +200,9 @@ export const Norn = {
   }),
   /** Lower `value`'s label under `marking` for the named `purpose` (`Op::Declassify`). */
   declassify: <V>(value: Expr<V>, marking: string, purpose: string): Expr<V> => expr("declassify", value, marking, purpose),
+  /** Raise `value`'s integrity to trusted behind a `schema`, `signature` or `approval` boundary (`Op::Endorse`). */
+  endorse: <V>(value: Expr<V>, boundary: "schema" | "signature" | "approval", justification: string): Expr<V> =>
+    expr("endorse", value, boundary, justification),
   domain: Define.domain,
   object: Define.object,
   refusal: Define.refusal,

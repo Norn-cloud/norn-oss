@@ -476,6 +476,7 @@ pub(super) fn footprint(
                 declassify.insert(rule.clone());
             }
             Op::Const { .. }
+            | Op::Endorse { .. }
             | Op::Param { .. }
             | Op::Un { .. }
             | Op::Bin { .. }

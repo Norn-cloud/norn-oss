@@ -19,6 +19,7 @@
 //! - [`olap`]: external sidecar and embedded `DataFusion` analytics dispatch.
 //! - [`session`]: universal governed `SessionActor` (CRDT, presence, connector, stream).
 //! - [`telemetry`]: pluggable IFC-safe telemetry sinks (`PostHogSink`, `NornEventSink`).
+//! - [`web_fetch`]: the governed `norn_web_fetch` tool's pinned, capped transport.
 //! - `conformance` (feature): the host conformance seams and probe actor.
 
 pub mod actor;
@@ -38,6 +39,7 @@ pub mod router;
 pub mod session;
 pub mod telemetry;
 pub mod thread;
+pub mod web_fetch;
 
 use norn_api::scope::CellScope;
 

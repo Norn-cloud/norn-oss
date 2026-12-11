@@ -204,8 +204,6 @@ fn checked(
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read as _, Write as _};
-
     use super::*;
 
     fn at(ip: &str) -> SocketAddr {
@@ -228,24 +226,5 @@ mod tests {
         let bad_cfg = r#"{"NORN_SOURCE_ALLOWED_HOSTS":"https://a.example:8443/x"}"#;
         assert!(Outbound::new("{}").is_ok() && Outbound::new(ok_cfg).is_ok());
         assert!(Outbound::new(bad_cfg).is_err());
-    }
-
-    #[tokio::test]
-    async fn the_sync_client_connects_only_to_checked_addresses() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let served = std::thread::spawn(move || {
-            let (mut s, _) = listener.accept().unwrap();
-            let _read = s.read(&mut [0_u8; 1024]).unwrap();
-            let rsp = b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n";
-            s.write_all(rsp).unwrap();
-        });
-        let url = format!("http://localhost:{port}/");
-        let c0 = pinned_client(vec![]).unwrap();
-        assert!(c0.get(&url).send().await.is_err());
-        let c1 = pinned_client(vec!["localhost".into()]).unwrap();
-        let st = c1.get(&url).send().await.unwrap().status().as_u16();
-        assert_eq!(st, 204);
-        served.join().unwrap();
     }
 }

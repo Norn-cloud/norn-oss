@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use norn_ir::MarkingId;
 use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::core::{ReadPath, ReadSource, RulePayloadV3};
-use norn_ir::v2::label::LabelSet;
+use norn_ir::v2::label::{IntegrityLevel, LabelSet};
 use norn_ir::v2::proof::DiagnosticWitness as FlowWitness;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::v2::view::{ViewIrV2, ViewValue};
@@ -299,7 +299,9 @@ impl World {
         }
     }
 
-    /// The join of every declared marking `grants` let some role reveal.
+    /// The join of every declared marking `grants` let some role reveal. A
+    /// view only discloses, so it accepts untrusted rows: integrity bounds
+    /// writes and decisions, never reads.
     fn revealed(&self, grants: &Grants) -> LabelSet {
         let ids: Vec<MarkingId> = self
             .catalog
@@ -307,6 +309,9 @@ impl World {
             .filter(|id| granted(grants, id.as_str()))
             .cloned()
             .collect();
-        self.catalog.label(&ids).unwrap_or_default()
+        LabelSet {
+            integrity: IntegrityLevel::Untrusted,
+            ..self.catalog.label(&ids).unwrap_or_default()
+        }
     }
 }

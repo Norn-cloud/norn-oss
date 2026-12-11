@@ -262,6 +262,19 @@
             "kind": "int",
             "lo": -9223372036854775808
           }
+        },
+        {
+          "id": 17,
+          "op": {
+            "kind": "endorse",
+            "rule": "schema/iban_checksum",
+            "value": 16
+          },
+          "ty": {
+            "hi": 9223372036854775807,
+            "kind": "int",
+            "lo": -9223372036854775808
+          }
         }
       ],
       "result": 4294967295
@@ -464,6 +477,37 @@
           "level": 0,
           "localOnly": false
         }
+      }
+    ],
+    "endorse": [
+      {
+        "at": 17,
+        "boundary": "schema",
+        "from": {
+          "kind": "join",
+          "parts": [
+            {
+              "kind": "static",
+              "label": {
+                "bits": 0,
+                "integrity": "untrusted",
+                "level": 0,
+                "localOnly": false
+              }
+            },
+            {
+              "kind": "endorsed",
+              "label": {
+                "kind": "row-markings",
+                "path": {
+                  "alias": "order",
+                  "property": "iban"
+                }
+              }
+            }
+          ]
+        },
+        "rule": "schema/iban_checksum"
       }
     ],
     "implicitReads": [
