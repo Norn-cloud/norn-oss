@@ -354,11 +354,7 @@ impl SessionActor {
             _ => {
                 send_frame(
                     ws,
-                    &SessionFrame::error(
-                        "session.unauthenticated",
-                        "send auth frame first",
-                        false,
-                    ),
+                    &SessionFrame::error("session.unauthenticated", "send auth frame first", false),
                 );
                 None
             }

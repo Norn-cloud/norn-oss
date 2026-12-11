@@ -265,15 +265,17 @@ impl SessionSigner {
         let payload_bytes = URL_SAFE_NO_PAD
             .decode(payload)
             .map_err(|_err| CapabilityDenied::Malformed)?;
-        let claims: SessionCapability = serde_json::from_slice(&payload_bytes)
-            .map_err(|_err| CapabilityDenied::Malformed)?;
+        let claims: SessionCapability =
+            serde_json::from_slice(&payload_bytes).map_err(|_err| CapabilityDenied::Malformed)?;
         if claims.exp_ms <= now_ms {
             return Err(CapabilityDenied::Expired);
         }
         if claims.exp_ms.saturating_sub(now_ms) > MAX_CAPABILITY_LIFETIME_MS {
             return Err(CapabilityDenied::TooLong);
         }
-        let address = claims.address().map_err(|_err| CapabilityDenied::Malformed)?;
+        let address = claims
+            .address()
+            .map_err(|_err| CapabilityDenied::Malformed)?;
         if address != *expected {
             return Err(CapabilityDenied::WrongSession);
         }

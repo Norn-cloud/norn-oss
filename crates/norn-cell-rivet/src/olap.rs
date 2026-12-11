@@ -617,23 +617,41 @@ mod tests {
     #[tokio::test]
     async fn embedded_datafusion_runs_mirror_queries_and_enforces_the_actors_bound_tenant() {
         let root = std::env::temp_dir().join(format!("norn-rivet-olap-{}", uuid::Uuid::new_v4()));
-        let cfg = Settings { root: root.clone(), memory_limit: "64MB".into(), threads: 1 };
-        let (e, hc, http) = (EmbeddedOlap::new(cfg).expect("embedded"), HostConfig::default(), reqwest::Client::new());
+        let cfg = Settings {
+            root: root.clone(),
+            memory_limit: "64MB".into(),
+            threads: 1,
+        };
+        let e = EmbeddedOlap::new(cfg).expect("embedded");
+        let (hc, http) = (HostConfig::default(), reqwest::Client::new());
         let call = |t: &TenantId, bt: &TenantId, op: &'static str, tpl: &'static str| {
             let stream = (op == "export").then(|| [("x-norn".to_owned(), "1".to_owned())].into());
-            let c = EngineCall { op: op.to_owned(), digest: String::new(), body: tpl.replace("{T}", bt.as_str()), stream, credential: None };
+            let c = EngineCall {
+                op: op.to_owned(),
+                digest: String::new(),
+                body: tpl.replace("{T}", bt.as_str()),
+                stream,
+                credential: None,
+            };
             let (tenant, hc, e, http) = (t.clone(), &hc, &e, &http);
             async move { execute(hc, Some(e), http, tenant, &c).await }
         };
-        let (t1, t2) = (TenantId::of_scope("org_a/prod"), TenantId::of_scope("org_b/prod"));
+        let t1 = TenantId::of_scope("org_a/prod");
+        let t2 = TenantId::of_scope("org_b/prod");
         for (op, body) in [("frontier", FR), ("sync", SY)] {
-            assert!(matches!(call(&t1, &t1, op, body).await, EngineAnswer::Answer(200, _)));
+            let r = call(&t1, &t1, op, body).await;
+            assert!(matches!(r, EngineAnswer::Answer(200, _)));
         }
-        assert!(root.join(format!("t/{}/catalog.redb", t1.as_str())).is_file());
-        let EngineAnswer::Stream(response) = call(&t1, &t1, "export", EX).await else { panic!("expected export") };
+        let cat = root.join(format!("t/{}/catalog.redb", t1.as_str()));
+        assert!(cat.is_file());
+        let EngineAnswer::Stream(response) = call(&t1, &t1, "export", EX).await else {
+            panic!("expected an export")
+        };
         let (status, _, mut chunks) = response.into_parts();
-        let ok = matches!(chunks.recv().await, Some(rivetkit::ResponseChunk::Data { data, .. }) if status == 200 && String::from_utf8_lossy(&data).contains("\"eu\""));
-        assert!(ok && matches!(call(&t2, &t1, "frontier", FR).await, EngineAnswer::Answer(401, _)));
+        let ok = matches!(chunks.recv().await, Some(rivetkit::ResponseChunk::Data { data, .. })
+            if status == 200 && String::from_utf8_lossy(&data).contains("\"eu\""));
+        let bad = call(&t2, &t1, "frontier", FR).await;
+        assert!(ok && matches!(bad, EngineAnswer::Answer(401, _)));
         let _cleaned = std::fs::remove_dir_all(&root);
     }
 }

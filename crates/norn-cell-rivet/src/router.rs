@@ -563,18 +563,18 @@ impl Router {
         };
         let address =
             match SessionAddress::new(kind, scope.org_id, scope.environment_id, resource_key) {
-            Ok(address) => address,
-            Err(reason) => {
-                return refuse(
-                    StatusCode::BAD_REQUEST,
-                    "session.invalid_address",
-                    "invalid",
-                    "invalid session address",
-                    &reason,
-                    false,
-                );
-            }
-        };
+                Ok(address) => address,
+                Err(reason) => {
+                    return refuse(
+                        StatusCode::BAD_REQUEST,
+                        "session.invalid_address",
+                        "invalid",
+                        "invalid session address",
+                        &reason,
+                        false,
+                    );
+                }
+            };
         let authorization = parts
             .headers
             .get("authorization")
@@ -614,10 +614,7 @@ impl Router {
             .max_message_size(MAX_SESSION_FRAME_BYTES)
             .max_frame_size(MAX_SESSION_FRAME_BYTES)
             .on_upgrade(move |socket| async move {
-                if let Err(error) = router
-                    .join_session(socket, address, authorization)
-                    .await
-                {
+                if let Err(error) = router.join_session(socket, address, authorization).await {
                     tracing::warn!(error = %format!("{error:#}"), "session socket ended");
                 }
             })
@@ -630,9 +627,9 @@ impl Router {
         authorization: Option<String>,
     ) -> anyhow::Result<()> {
         let key = address.actor_key();
-        let handle = self
-            .client
-            .get_or_create(SESSION_ACTOR, vec![key], GetOrCreateOptions::default())?;
+        let handle =
+            self.client
+                .get_or_create(SESSION_ACTOR, vec![key], GetOrCreateOptions::default())?;
         let mut upstream = handle.web_socket("/v1/sessions", None).await?;
         let hello = json!({
             "type": SESSION_HELLO,

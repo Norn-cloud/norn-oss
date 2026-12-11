@@ -403,9 +403,7 @@ impl CrdtDriver for LoroWireDriver {
                         let existing_meta = tree
                             .get(node_id)
                             .map_or(Value::Object(Map::new()), |(_, m)| m.clone());
-                        let next_meta = meta
-                            .as_ref()
-                            .map_or(existing_meta, canonicalize_value);
+                        let next_meta = meta.as_ref().map_or(existing_meta, canonicalize_value);
                         tree.insert(node_id.clone(), (parent_id.clone(), next_meta));
                     }
                 }
@@ -451,7 +449,9 @@ fn apply_text_splice(buf: &mut String, index: Option<u32>, delete_len: u32, inse
         return;
     };
     let chars: Vec<char> = buf.chars().collect();
-    let start = usize::try_from(char_idx).unwrap_or(chars.len()).min(chars.len());
+    let start = usize::try_from(char_idx)
+        .unwrap_or(chars.len())
+        .min(chars.len());
     let del = usize::try_from(delete_len).unwrap_or(0);
     let end = start.saturating_add(del).min(chars.len());
     let mut rebuilt = String::with_capacity(buf.len().saturating_add(insert.len()));

@@ -87,7 +87,7 @@ export function createTelemetryEvent(input: {
   readonly mode?: string
 }): TelemetryEvent {
   const sanitizedCode = input.refusalCode
-    ?.replace(/[^A-Za-z0-9._-]/g, "")
+    ?.replace(/[^\w.-]/g, "")
     .slice(0, 96)
   return {
     event: input.event,

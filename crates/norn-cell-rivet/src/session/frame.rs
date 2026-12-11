@@ -339,7 +339,9 @@ impl SessionFrame {
                     ));
                 }
             }
-            Self::Op { op_id, payload_b64, .. } => {
+            Self::Op {
+                op_id, payload_b64, ..
+            } => {
                 if !valid_frame_id(op_id) {
                     return Err(("session.invalid_id", "invalid op_id".to_owned()));
                 }

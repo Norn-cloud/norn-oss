@@ -535,7 +535,7 @@ fn parse_collaborative(
                     node,
                 ));
             }
-            driver = value.to_owned();
+            value.clone_into(&mut driver);
         }
         if let Some(node) = record.get("checkpointAction") {
             let action = scope.string(node)?;

@@ -465,7 +465,11 @@ impl SessionActor {
                         address.kind.as_str(),
                         &address.resource_key,
                     )
-                    .with_metrics(u64::try_from(payload_bytes.len()).unwrap_or(u64::MAX), 0, 0),
+                    .with_metrics(
+                        u64::try_from(payload_bytes.len()).unwrap_or(u64::MAX),
+                        0,
+                        0,
+                    ),
                 );
                 let locked = self.state.lock().await.locked;
                 SessionControlReply {

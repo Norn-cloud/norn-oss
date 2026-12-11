@@ -296,7 +296,8 @@ impl CellActor {
                 .unwrap_or_else(|| "revoked by CellActor".to_owned()),
             ttl_ms: req.ttl_ms.unwrap_or(DEFAULT_CAPABILITY_LIFETIME_MS),
         };
-        self.send_control_command(ctx, &address, &command, now).await
+        self.send_control_command(ctx, &address, &command, now)
+            .await
     }
 
     async fn dispatch_session_control(

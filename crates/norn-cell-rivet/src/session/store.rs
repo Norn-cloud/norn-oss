@@ -351,11 +351,7 @@ pub async fn record_revocation(
 ///
 /// # Errors
 /// Returns a storage error if SQLite fails.
-pub async fn record_connector_dedupe(
-    db: &SqliteDb,
-    event_key: &str,
-    now_ms: u64,
-) -> Result<bool> {
+pub async fn record_connector_dedupe(db: &SqliteDb, event_key: &str, now_ms: u64) -> Result<bool> {
     let existing = db
         .query(
             "SELECT 1 FROM _norn_session_connector_dedupe WHERE event_key = ?1",
