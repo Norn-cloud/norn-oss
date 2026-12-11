@@ -33,7 +33,7 @@ use norn_testkit::Settings;
 use norn_testkit::cell_host::{
     CELL_FAULT_LABELS, CELL_HOST_LABELS, CELL_NETWORK_LABELS, CellOp, Delivery, Dispatching,
     FaultKind, FaultPlan, LawCommand, LawEvent, LawInput, LedgerEntry, Route, SimulatedCell,
-    check_cell_host, law_command, law_key, law_responder, law_values, run_cell_host,
+    check_cell_host, law_command, law_key, law_link_key, law_responder, law_values, run_cell_host,
     run_cell_host_sequence,
 };
 use norn_testkit::hegel::{Hegel, Settings as HegelSettings, TestCase, generators as gs};
@@ -267,6 +267,8 @@ fn assert_laws<H: SimulatedCell>(cases: u32, labels: &[&str], faults: &[&str]) {
     cov.assert_covered(labels);
     cov.assert_covered(faults);
 }
+type FaultHost<S, const NETWORK: bool = false> = LawSqlite<true, FaultEngine<S>, NETWORK>;
+
 fn host_cases(cases: &[fn()]) {
     let config = Settings::new(file!()).config();
     std::thread::scope(|scope| {
@@ -279,7 +281,6 @@ fn host_cases(cases: &[fn()]) {
         }
     });
 }
-#[rustfmt::skip]
 #[test]
 fn sqlite_and_durable_object_hosts_refine_the_cell_model() {
     host_cases(&[
@@ -290,45 +291,89 @@ fn sqlite_and_durable_object_hosts_refine_the_cell_model() {
         || assert_laws::<LawSqlite<false, DoLawEngine>>(64, CELL_HOST_LABELS, &[]),
     ]);
 }
-#[rustfmt::skip]
 #[test]
 fn faulted_hosts_refine_the_cell_model() {
+    type MemoryFault = LawSqlite<false, FaultEngine<NativeEngine>>;
+    const IO: &[&str] = &["cell:fault.io_error"];
+    const NETWORK_CRASH: &[&str] = &["cell:fault.crash"];
+    const NETWORK_DO: &[&str] = &["cell:fault.crash", "cell:fault.commit_failed"];
     const CRASH: &[&str] = &["cell:fault.crash", "cell:fault.io_error"];
-    const DO: &[&str] = &["cell:fault.crash", "cell:fault.io_error", "cell:fault.commit_failed"];
+    const DO: &[&str] = &[
+        "cell:fault.crash",
+        "cell:fault.io_error",
+        "cell:fault.commit_failed",
+    ];
     host_cases(&[
-        || assert_laws::<LawSqlite<true, FaultEngine<NativeEngine>>>(16, CELL_FAULT_LABELS, CRASH),
-        || assert_laws::<LawSqlite<true, FaultEngine<RestrictedEngine>>>(16, CELL_FAULT_LABELS, CRASH),
-        || assert_laws::<LawSqlite<true, FaultEngine<DoLawEngine>>>(16, CELL_FAULT_LABELS, DO),
-        || assert_laws::<LawSqlite<false, FaultEngine<NativeEngine>>>(norn_testkit::DEFAULT_CASES, CELL_FAULT_LABELS, &["cell:fault.io_error"]),
-        || assert_laws::<LawSqlite<true, FaultEngine<NativeEngine>, true>>(12, CELL_NETWORK_LABELS, &["cell:fault.crash"]),
-        || assert_laws::<LawSqlite<true, FaultEngine<DoLawEngine>, true>>(12, CELL_NETWORK_LABELS, &["cell:fault.crash", "cell:fault.commit_failed"]),
+        || assert_laws::<FaultHost<NativeEngine>>(16, CELL_FAULT_LABELS, CRASH),
+        || assert_laws::<FaultHost<RestrictedEngine>>(16, CELL_FAULT_LABELS, CRASH),
+        || assert_laws::<FaultHost<DoLawEngine>>(16, CELL_FAULT_LABELS, DO),
+        || assert_laws::<MemoryFault>(norn_testkit::DEFAULT_CASES, CELL_FAULT_LABELS, IO),
+        || assert_laws::<FaultHost<NativeEngine, true>>(12, CELL_NETWORK_LABELS, NETWORK_CRASH),
+        || assert_laws::<FaultHost<DoLawEngine, true>>(12, CELL_NETWORK_LABELS, NETWORK_DO),
     ]);
 }
 
+fn enqueue(id: u8, generation: u64, payload: u8) -> CellCommit<LawEvent, LawCommand, LawInput> {
+    CellCommit {
+        effects: vec![Effect::Perform(law_command(id, generation, payload))],
+        ..CellCommit::empty()
+    }
+}
+
 /// Seed 7957704884121269101 shrank from unknown lineage to a divergent replay.
-#[rustfmt::skip]
 #[test]
 fn nightly_host_refusals_are_atomic() {
-    type Durable = LawSqlite<true, FaultEngine<NativeEngine>>;
-    let delete = |n| FactWrite { key: law_key(n), expected: FactVersion::ABSENT, mutation: FactMutation::Delete };
-    let read = |version| CellOp::Commit(CellCommit {
-        reads: vec![FactExpectation { key: law_key(2), expected: FactVersion(version) }],
-        links: vec![lk(LinkKey::new(law_key(0), "rel", law_key(0)), 0, false, json!({}))], ..CellCommit::empty()
+    type Durable = FaultHost<NativeEngine>;
+    let delete = |n| FactWrite {
+        key: law_key(n),
+        expected: FactVersion::ABSENT,
+        mutation: FactMutation::Delete,
+    };
+    let read = |version| {
+        CellOp::Commit(CellCommit {
+            reads: vec![FactExpectation {
+                key: law_key(2),
+                expected: FactVersion(version),
+            }],
+            links: vec![lk(law_link_key(0), 0, false, json!({}))],
+            ..CellCommit::empty()
+        })
+    };
+    let tombstone = CellOp::Commit(CellCommit {
+        writes: vec![delete(2)],
+        ..CellCommit::empty()
     });
-    let tombstone = CellOp::Commit(CellCommit { writes: vec![delete(2)], ..CellCommit::empty() });
-    for trace in [vec![read(0)], vec![tombstone.clone(), read(0)], vec![tombstone, read(1)]] {
+    for trace in [
+        vec![read(0)],
+        vec![tombstone.clone(), read(0)],
+        vec![tombstone, read(1)],
+    ] {
         run_cell_host_sequence::<Durable>(trace).expect("absent, stale or unknown lineage");
     }
     let mut host = Durable::sim_new();
-    let replay = |payload| CellCommit { effects: vec![Effect::Perform(law_command(1, 0, payload))], ..CellCommit::empty() };
+    let replay = |payload| enqueue(1, 0, payload);
     host.commit(CellCommit {
-        writes: [0, 2].map(|n| fw_put(law_key(n), FactVersion::ABSENT, law_values(0))).to_vec(),
-        links: vec![lk(LinkKey::new(law_key(0), "owner", law_key(2)), 0, true, json!({}))], ..replay(0)
-    }).expect("enqueue");
+        writes: [0, 2]
+            .map(|n| fw_put(law_key(n), FactVersion::ABSENT, law_values(0)))
+            .to_vec(),
+        links: vec![lk(
+            LinkKey::new(law_key(0), "owner", law_key(2)),
+            0,
+            true,
+            json!({}),
+        )],
+        ..replay(0)
+    })
+    .expect("enqueue");
     let result = host.perform().expect("perform").expect("pending");
     let observation = norn_testkit::cell_host::law_observed(0, 0);
     host.sim_inject(observation.clone());
-    host.commit(CellCommit { consumes: Some(observation.consumed()), writes: vec![delete(1)], ..CellCommit::empty() }).expect("consume observation");
+    host.commit(CellCommit {
+        consumes: Some(observation.consumed()),
+        writes: vec![delete(1)],
+        ..CellCommit::empty()
+    })
+    .expect("consume observation");
     let before = host.cell.store().image().expect("before");
     assert!(matches!(host.commit(replay(240)),
         Err(CommitError::Host(CellError::OutboxReissueRefused { command_id, generation: 0, reason }))
@@ -372,14 +417,10 @@ fn rollback_and_result_mutants_violate_the_model() {
         "host state does not refine the cell model",
         |o| matches!(o, CellOp::Deliver(_) | CellOp::Exchange(_)),
     );
-    let enq = |g, p| CellCommit {
-        effects: vec![Effect::Perform(law_command(0, g, p))],
-        ..CellCommit::empty()
-    };
     let stale = law_command(0, 0, 7);
     let disp = Dispatching {
         prepare: None,
-        reissue: Some(enq(1, 8)),
+        reissue: Some(enqueue(0, 1, 8)),
     };
     let deliv = Delivery {
         input: law_responder(&stale),
@@ -387,7 +428,7 @@ fn rollback_and_result_mutants_violate_the_model() {
         route: Route::InOrder,
     };
     let seq = vec![
-        CellOp::Commit(enq(0, 7)),
+        CellOp::Commit(enqueue(0, 0, 7)),
         CellOp::Dispatch(Box::new(disp)),
         CellOp::Deliver(Box::new(deliv)),
     ];

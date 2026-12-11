@@ -4,9 +4,8 @@
 
 #![cfg(feature = "native")]
 
-use super::query_support;
+use super::query_support::{self, fork_conversion};
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -18,10 +17,10 @@ use norn_cell::compute::{
 };
 use norn_cell::{CellError, CellStore, KnowledgeCutoff, MAIN_WORLD, Model, SqliteCell};
 use norn_checker::metric::compute::{QuestionPlan, admit};
-use norn_ir::{Decimal, RuntimeValue as V};
+use norn_ir::Decimal;
 use norn_kernel::{
-    CellCommit, CellHost, Command, CommandId, Consumed, Effect, FactKey, FactMutation, FactVersion,
-    FactWrite, FreshnessPolicy as EffectFreshness, Generation, IdempotencyKey, World, WorldId,
+    CellCommit, CellHost, Command, CommandId, Consumed, Effect, FactVersion,
+    FreshnessPolicy as EffectFreshness, Generation, IdempotencyKey, World, WorldId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -79,31 +78,6 @@ fn main_context() -> QueryContext {
     )
 }
 
-fn conversion_values(
-    input: i64,
-    recovered: i64,
-    at: &str,
-    metal: &str,
-) -> Result<BTreeMap<String, V>, Box<dyn std::error::Error>> {
-    let loss = input.saturating_sub(recovered);
-    Ok(BTreeMap::from([
-        (
-            "input".to_owned(),
-            V::from(Decimal::parse(&format!("{input}e-3"))?),
-        ),
-        (
-            "recovered".to_owned(),
-            V::from(Decimal::parse(&format!("{recovered}e-3"))?),
-        ),
-        (
-            "loss".to_owned(),
-            V::from(Decimal::parse(&format!("{loss}e-3"))?),
-        ),
-        ("occurred_at".to_owned(), V::from(at)),
-        ("metal".to_owned(), V::from(metal)),
-    ]))
-}
-
 fn open_sim_cell(store: CellStore, dispatches: Arc<AtomicU64>) -> Result<SimCell, CellError> {
     SqliteCell::new(store, SCOPE, move |cmd: &Command<SimCommand>| {
         dispatches.fetch_add(1, Ordering::SeqCst);
@@ -127,13 +101,10 @@ fn commit_conversion(
         query_support::TYPE,
         key,
     )?);
-    let values = conversion_values(input, recovered, at, "gold")?;
+    let mut write = fork_conversion(key, input, recovered, at)?;
+    write.expected = expected;
     cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: FactKey::new(query_support::TYPE, key),
-            expected,
-            mutation: FactMutation::Put { values },
-        }],
+        writes: vec![write],
         events: vec![SimEvent::Seeded {
             key: key.to_owned(),
         }],
@@ -167,13 +138,12 @@ fn assert_deltas(diff: &WorldCompareResult, want: &[(&str, &str)]) -> TestResult
 
 fn seed_main_with_outbox_command(cell: &mut SimCell) -> TestResult {
     cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: FactKey::new(query_support::TYPE, "lot-main"),
-            expected: FactVersion(0),
-            mutation: FactMutation::Put {
-                values: conversion_values(100_000, 80_000, "2026-07-08T00:00:00Z", "gold")?,
-            },
-        }],
+        writes: vec![fork_conversion(
+            "lot-main",
+            100_000,
+            80_000,
+            "2026-07-08T00:00:00Z",
+        )?],
         events: vec![SimEvent::Seeded {
             key: "lot-main".to_owned(),
         }],
@@ -219,18 +189,12 @@ fn simulate_and_consume_fork_outbox(
     d1_cell
         .commit(
             CellCommit {
-                writes: vec![FactWrite {
-                    key: FactKey::new(query_support::TYPE, "lot-simulated"),
-                    expected: FactVersion(0),
-                    mutation: FactMutation::Put {
-                        values: conversion_values(
-                            50_000,
-                            simulated.input.extra_grams,
-                            "2026-07-09T00:00:00Z",
-                            "gold",
-                        )?,
-                    },
-                }],
+                writes: vec![fork_conversion(
+                    "lot-simulated",
+                    50_000,
+                    simulated.input.extra_grams,
+                    "2026-07-09T00:00:00Z",
+                )?],
                 events: vec![SimEvent::SupplierConfirmed {
                     key: simulated.input.key.clone(),
                     extra_grams: simulated.input.extra_grams,
