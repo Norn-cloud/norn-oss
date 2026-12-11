@@ -38,6 +38,7 @@ pub(super) fn has_fold(program: &CoreProgram) -> bool {
             | Op::Unwrap { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
+            | Op::Endorse { .. }
             | Op::ReadSetting { .. } => false,
         })
     }
@@ -124,7 +125,7 @@ fn op(program: &CoreProgram, op: &Op, texts: &mut Texts) -> Result<String, Strin
         }
         Op::Fold { .. } => return Err("folds have no ZEN form".to_owned()),
         Op::ReadSetting { .. } => return Err("setting reads have no ZEN form".to_owned()),
-        Op::Unwrap { value: inner } => value(texts, *inner)?,
+        Op::Unwrap { value: inner } | Op::Endorse { value: inner, .. } => value(texts, *inner)?,
         Op::Field { record, field } => format!("{}.{field}", value(texts, *record)?),
         Op::Declassify { value: inner, rule } => {
             let (marking, purpose) = rule.split_once('/').ok_or("unnamed declassification")?;

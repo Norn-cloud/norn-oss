@@ -217,6 +217,7 @@ impl<'a> Core<'a> {
         match self.scope.builder_call(node) {
             Some((Namespace::Expr, name, call)) => self.expr(name, call, next),
             Some((Namespace::Norn, "declassify", call)) => self.declassify(call, next),
+            Some((Namespace::Norn, "endorse", call)) => self.endorse(call, next),
             Some((Namespace::Norn, "match", call)) => self.matching(call, next),
             Some((Namespace::Norn, "setting", call)) => Err(CompileError::new(
                 "NORN-V2-SETTING",
@@ -234,7 +235,7 @@ impl<'a> Core<'a> {
             )),
             None => Err(CompileError::new(
                 "NORN-V2-LAMBDA",
-                "a pure lambda computes with native operators, E.*, Norn.match, Norn.declassify, exact literals, local consts and ctx paths; this construct does not lower",
+                "a pure lambda computes with native operators, E.*, Norn.match, Norn.declassify, Norn.endorse, exact literals, local consts and ctx paths; this construct does not lower",
                 node,
             )),
         }
@@ -762,6 +763,32 @@ impl<'a> Core<'a> {
         }
         let rule = format!("{marking_id}/{purpose_id}");
         self.bind(ty, Op::Declassify { value, rule }, call)
+    }
+
+    fn endorse(&mut self, call: P<Node>, depth: usize) -> Result<Lowered, CompileError> {
+        let [value, boundary, justification] = call.as_call_expression().arguments().nodes() else {
+            return Err(CompileError::new(
+                "NORN-V2-ENDORSE",
+                "Norn.endorse(value, boundary, justification) takes exactly three arguments",
+                call,
+            ));
+        };
+        let boundary_id = self.scope.string(*boundary)?;
+        let justification_id = self.scope.string(*justification)?;
+        if !matches!(boundary_id, "schema" | "signature" | "approval")
+            || !is_member_id(justification_id)
+        {
+            return Err(CompileError::new(
+                "NORN-V2-ENDORSE",
+                format!(
+                    "{boundary_id:?} must be schema, signature or approval and {justification_id:?} a snake_case justification"
+                ),
+                call,
+            ));
+        }
+        let (value, ty) = self.lower(*value, depth)?;
+        let rule = format!("{boundary_id}/{justification_id}");
+        self.bind(ty, Op::Endorse { value, rule }, call)
     }
 
     fn matching(&mut self, call: P<Node>, depth: usize) -> Result<Lowered, CompileError> {

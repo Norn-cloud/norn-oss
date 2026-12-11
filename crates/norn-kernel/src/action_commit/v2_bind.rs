@@ -13,7 +13,7 @@ use norn_checker::v2_ext::law_flow;
 use norn_core::{Abs, CoreEnv, Date, Value};
 use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
 use norn_ir::v2::core::{ReadPath, ReadSource};
-use norn_ir::v2::label::{LabelExpr, LabelSet};
+use norn_ir::v2::label::{IntegrityLevel, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
     ActionRoot, JsonValue, MarkingId, ObjectTypeName, PropertyId, RuntimeValue, SliceKey,
@@ -316,7 +316,10 @@ pub(super) fn inputs<X>(
         .collect()
 }
 
-/// Resolve the caller's reveal (and optionally declassify) clearance over `policy`.
+/// Resolve the caller's reveal (and optionally declassify) clearance over
+/// `policy`. A clearance bounds disclosure only, so it admits untrusted data:
+/// integrity is enforced where untrusted data reaches a trusted sink, and the
+/// commit's program counter joins every write.
 pub(super) fn resolve_clearance<X>(
     call: &ActionCall<'_>,
     authorizer: &dyn ActionAuthorizer,
@@ -336,6 +339,10 @@ pub(super) fn resolve_clearance<X>(
         .collect();
     catalog
         .label(&allowed)
+        .map(|label| LabelSet {
+            integrity: IntegrityLevel::Untrusted,
+            ..label
+        })
         .map_err(|unknown| unwired(&format!("undeclared marking {}", unknown.0.as_str())))
 }
 

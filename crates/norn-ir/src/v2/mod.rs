@@ -16,6 +16,7 @@
 //! - [`self::core`]: the typed A-normal-form program, read paths and footprints.
 //! - [`matching`]: match tables, patterns and coverage reports.
 //! - [`label`]: symbolic information-flow labels and summaries.
+//! - [`integrity`]: the Verus-checked trusted/untrusted integrity lattice.
 //! - [`claims`]: durable resource claims and the v2 action contract.
 //! - [`closure`]: local closed-world policies and three-valued truth.
 //! - [`proof`]: certificates, outcomes, origins and diagnostic witnesses.
@@ -27,6 +28,7 @@ pub mod connector_function;
 pub mod core;
 pub mod idx;
 pub mod ingress;
+pub mod integrity;
 pub mod label;
 pub mod matching;
 pub mod proof;

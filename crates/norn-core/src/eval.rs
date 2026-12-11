@@ -398,7 +398,7 @@ impl<'a> Machine<'a> {
                 };
                 fields.get(field).cloned().ok_or(Stop::Internal("field"))
             }
-            Op::Declassify { value, .. } => self.get(*value).cloned(),
+            Op::Declassify { value, .. } | Op::Endorse { value, .. } => self.get(*value).cloned(),
             Op::ReadSetting { key, as_of } => self.setting(binding, key, *as_of),
         }
     }

@@ -196,14 +196,15 @@ mod tests {
     /// so values JavaScript reads as 0 or a plain double are read so here.
     #[test]
     fn exponents_are_read_as_doubles_without_expansion() {
-        assert_eq!(canonicalize_text("[1e-1048576]").unwrap(), "[0]");
-        assert_eq!(canonicalize_text("[-1e-1048576]").unwrap(), "[0]");
-        assert_eq!(canonicalize_text("[1E+2,25e-1]").unwrap(), "[100,2.5]");
-        assert!(canonicalize_text("[1e1048576]").is_err(), "not finite");
-        assert!(canonicalize_text("[01]").is_err(), "the token is validated");
-        assert!(
-            canonicalize_text("{\"a\":1e-1048576,\"a\":2}").is_err(),
-            "duplicate names are still refused"
-        );
+        for (input, want) in [
+            ("[1e-1048576]", Some("[0]")),
+            ("[-1e-1048576]", Some("[0]")),
+            ("[1E+2,25e-1]", Some("[100,2.5]")),
+            ("[1e1048576]", None),
+            ("[01]", None),
+            ("{\"a\":1e-1048576,\"a\":2}", None),
+        ] {
+            assert_eq!(canonicalize_text(input).ok().as_deref(), want, "{input}");
+        }
     }
 }

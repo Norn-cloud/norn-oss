@@ -10,18 +10,26 @@
 //! read flowing only into a sink marked as high needs no clearance; a
 //! declassification granted via `norn.declassify` clears against
 //! `declassify_clearance` in [`clear_with_declassify`] without granting read
-//! clearance on `commit_pc` or `write_set_pc`.
+//! clearance on `commit_pc` or `write_set_pc`. Integrity is checked on the
+//! same levels: an untrusted label reaching a trusted bound refuses
+//! [`LabelRefusal::Unendorsed`], and every endorsement site must name a
+//! canonical `<boundary>/<justification>` rule.
 //!
 //! Inert for v1: no v1 commit path calls this module.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
+use norn_checker::ifc::v2::summary::canonical_endorse_rule;
 use norn_ir::MarkingId;
 use norn_ir::entity_v2::object::{ObjectTypeName, PropertyId};
 use norn_ir::v2::core::ReadPath;
-use norn_ir::v2::label::{DeclassifySite, IfcSummary, LabelExpr, LabelSet};
+use norn_ir::v2::integrity::integrity_flows_to;
+use norn_ir::v2::label::{
+    DeclassifySite, EndorseSite, IfcSummary, LabelExpr, LabelSet, grants_endorse,
+};
 
+use super::v2_exec::V2Policy;
 use crate::cell_host::{CellHost, FactKey, FactVersion, LinkKey, LinkMarkingsLookup};
 
 /// The markings of one pinned snapshot, by read path. `Ok(None)` means the
@@ -89,12 +97,14 @@ pub(crate) fn joined(
         implicit_reads,
         Vec::new(),
     );
+    let mut endorse = Vec::new();
     for part in parts {
         commit.push(part.commit_pc);
         write_set.push(part.write_set_pc);
         writes.extend(part.writes);
         implicit.extend(part.implicit_reads);
         declassify.extend(part.declassify);
+        endorse.extend(part.endorse);
     }
     IfcSummary {
         commit_pc: LabelExpr::Join { parts: commit },
@@ -102,6 +112,7 @@ pub(crate) fn joined(
         writes,
         implicit_reads: implicit,
         declassify,
+        endorse,
     }
 }
 
@@ -188,6 +199,13 @@ pub enum LabelRefusal<E> {
         label: LabelSet,
         bound: LabelSet,
     },
+    /// The untrusted `label` reaches the trusted `bound` at `stage` without
+    /// an approved endorsement.
+    Unendorsed {
+        stage: ClearanceStage,
+        label: LabelSet,
+        bound: LabelSet,
+    },
     /// A written property has no declared sink label.
     MissingSink {
         object_type: ObjectTypeName,
@@ -198,6 +216,9 @@ pub enum LabelRefusal<E> {
     /// A declassification lowers a marking its `<marking>/<purpose>` rule
     /// does not cover.
     DeclassifyUncovered { rule: String },
+    /// An endorsement names no canonical `<boundary>/<justification>` rule
+    /// for its recorded boundary.
+    EndorseUnbound { rule: String },
 }
 
 impl<E> LabelRefusal<E> {
@@ -209,9 +230,11 @@ impl<E> LabelRefusal<E> {
             Self::LineageUnavailable { .. } => "ifc.v2.lineage_unavailable",
             Self::UnknownMarking { .. } => "ifc.v2.unknown_marking",
             Self::Uncleared { .. } => "ifc.v2.uncleared",
+            Self::Unendorsed { .. } => "ifc.v2.unendorsed",
             Self::MissingSink { .. } => "ifc.v2.missing_sink",
             Self::LocalOnlyStripped { .. } => "ifc.v2.local_only_stripped",
             Self::DeclassifyUncovered { .. } => "ifc.v2.declassify_uncovered",
+            Self::EndorseUnbound { .. } => "ifc.v2.endorse_unbound",
         }
     }
 }
@@ -257,6 +280,9 @@ pub fn instantiate<S: SnapshotMarkings + ?Sized>(
         LabelExpr::Join { parts } => parts.iter().try_fold(LabelSet::default(), |acc, part| {
             Ok(catalog.join(&acc, &instantiate(part, snapshot, catalog)?))
         }),
+        LabelExpr::Endorsed { label } => Ok(LabelCatalog::endorse(&instantiate(
+            label, snapshot, catalog,
+        )?)),
     }
 }
 
@@ -268,8 +294,14 @@ fn bounded<E>(
 ) -> Result<LabelSet, LabelRefusal<E>> {
     if catalog.flows_to(&label, bound) {
         Ok(label)
-    } else {
+    } else if integrity_flows_to(label.integrity, bound.integrity) {
         Err(LabelRefusal::Uncleared {
+            stage,
+            label,
+            bound: bound.clone(),
+        })
+    } else {
+        Err(LabelRefusal::Unendorsed {
             stage,
             label,
             bound: bound.clone(),
@@ -306,7 +338,7 @@ pub fn clear<S: SnapshotMarkings + ?Sized>(
 /// # Errors
 ///
 /// The first [`LabelRefusal`], in summary order: `commit_pc`, `write_set_pc`,
-/// declassifications, then writes.
+/// declassifications, endorsements, then writes.
 pub fn clear_with_declassify<S: SnapshotMarkings + ?Sized>(
     summary: &IfcSummary,
     snapshot: &S,
@@ -332,6 +364,9 @@ pub fn clear_with_declassify<S: SnapshotMarkings + ?Sized>(
             declassify_clearance,
         )?;
     }
+    for site in &summary.endorse {
+        bound_endorsement(site)?;
+    }
     let mut writes = Vec::with_capacity(summary.writes.len());
     for write in &summary.writes {
         let key = (write.object_type.clone(), write.property.clone());
@@ -348,6 +383,28 @@ pub fn clear_with_declassify<S: SnapshotMarkings + ?Sized>(
         write_set_pc,
         writes,
     })
+}
+
+impl V2Policy {
+    /// Whether `access` grants some role a reveal or declassification of a
+    /// reserved untrusted marking, which authorizes `Norn.endorse`.
+    pub(super) fn endorse_granted(&self, access: Option<&str>) -> bool {
+        access
+            .and_then(|id| self.reveals.get(id))
+            .is_some_and(|granted| granted.iter().any(|marking| grants_endorse(marking)))
+    }
+}
+
+/// `site` names a canonical `<boundary>/<justification>` rule for the
+/// boundary it records.
+fn bound_endorsement<E>(site: &EndorseSite) -> Result<(), LabelRefusal<E>> {
+    if canonical_endorse_rule(&site.rule) == Some(site.boundary) {
+        Ok(())
+    } else {
+        Err(LabelRefusal::EndorseUnbound {
+            rule: site.rule.clone(),
+        })
+    }
 }
 
 /// The label `site` lowers, once it keeps `local_only` residency and lowers
@@ -388,7 +445,7 @@ mod tests {
     use norn_checker::ifc::v2::summary::{SummaryInput, WriteTarget, summarize};
     use norn_ir::entity_v2::{link::LinkId, object::{ObjectTypeName, PropertyId}};
     use norn_ir::v2::{core::{CoreProgram, ReadPath, TotalityReport}, idx::{Idx, ValueId}};
-    use norn_ir::v2::label::{DeclassifySite, IfcSummary, ImplicitRead, LabelExpr, LabelSet, WriteSite};
+    use norn_ir::v2::label::{DeclassifySite, EndorseSite, EndorsementBoundary, IfcSummary, ImplicitRead, LabelExpr, LabelSet, WriteSite};
     use serde_json::{from_value, json};
     use super::super::{stub::Stub, v2_exec::V2Policy};
     use super::{ClearanceStage as S, HostSnapshot, LabelRefusal, SnapshotMarkings, clear, clear_with_declassify, instantiate, visited};
@@ -442,7 +499,7 @@ mod tests {
         let path = |hops: &[&str]| ReadPath { alias: "tag".into(), hops: hops.iter().map(|&h| LinkId(h.into())).collect(), property: PropertyId("cap".into()) };
         let (public, deep) = (LabelExpr::Static { label: LabelSet::default() }, path(&["crate", "shelf"]));
         let write = WriteSite { object_type: ObjectTypeName("hr.E".into()), property: PropertyId("state".into()), value: ValueId::from_raw(0), label: public.clone() };
-        let governed = IfcSummary { commit_pc: public.clone(), write_set_pc: public, writes: vec![write], implicit_reads: vec![ImplicitRead { guard: ValueId::from_raw(0), label: LabelExpr::RowMarkings { path: path(&["crate"]) } }], declassify: vec![] };
+        let governed = IfcSummary { commit_pc: public.clone(), write_set_pc: public, writes: vec![write], implicit_reads: vec![ImplicitRead { guard: ValueId::from_raw(0), label: LabelExpr::RowMarkings { path: path(&["crate"]) } }], declassify: vec![], endorse: vec![] };
         let read = IfcSummary { commit_pc: LabelExpr::RowMarkings { path: deep.clone() }, writes: vec![], implicit_reads: vec![], ..governed.clone() };
         let key = |id: &str| (FactKey::new("hr.E", id), FactVersion(1));
         let (rows, links, host) = (BTreeMap::from([(deep.clone(), key("end")), (visited(&deep, 0), key("src")), (visited(&deep, 1), key("mid"))]), BTreeMap::new(), Stub { v2: true, marked: "mid" });
@@ -456,19 +513,25 @@ mod tests {
     #[test]
     fn declassify_respects_severity_and_role_less_reveals_grant_nothing() {
         let mark = |id: &str, severity: &str| from_value::<norn_ir::MarkingIr>(json!({"id": id, "label": id, "severity": severity, "category": "pii", "mask": {"kind": "null"}})).expect("marking");
-        let cat = LabelCatalog::new([&mark("pii", "low"), &mark("pii.salary", "high")]);
+        let cat = LabelCatalog::new([&mark("pii", "low"), &mark("pii.salary", "high"), &mark("untrusted.web", "low")]);
         let label = |id: &str| cat.label([&norn_ir::MarkingId(id.into())]).expect("label");
-        let site = |from: &str| IfcSummary { commit_pc: LabelExpr::Static { label: LabelSet::default() }, write_set_pc: LabelExpr::Static { label: LabelSet::default() }, writes: vec![], implicit_reads: vec![], declassify: vec![DeclassifySite { at: ValueId::from_raw(0), rule: "pii/review".into(), from: LabelExpr::Static { label: label(from) }, to: LabelSet::default() }] };
+        let site = |from: &str| IfcSummary { commit_pc: LabelExpr::Static { label: LabelSet::default() }, write_set_pc: LabelExpr::Static { label: LabelSet::default() }, writes: vec![], implicit_reads: vec![], declassify: vec![DeclassifySite { at: ValueId::from_raw(0), rule: "pii/review".into(), from: LabelExpr::Static { label: label(from) }, to: LabelSet::default() }], endorse: vec![] };
         let code = |from: &str| clear(&site(from), &Snap(Some(BTreeSet::new())), &cat, &label("pii"), &BTreeMap::new()).err().map(|r| r.code());
         assert_eq!([code("pii.salary"), code("pii")], [Some("ifc.v2.declassify_uncovered"), None]);
         let blind = |from: &str, grant: Option<&str>| clear_with_declassify(&site(from), &Snap(Some(BTreeSet::new())), &cat, &LabelSet::default(), &grant.map_or_else(LabelSet::default, label), &BTreeMap::new()).map(drop).map_err(|r| r.code());
         assert_eq!([blind("pii", Some("pii")), blind("pii", None), blind("pii.salary", Some("pii"))], [Ok(()), Err("ifc.v2.uncleared"), Err("ifc.v2.declassify_uncovered")]);
+        let (web, body) = (Snap(Some(BTreeSet::from(["untrusted.web".to_owned()]))), LabelExpr::RowMarkings { path: ReadPath { alias: "page".into(), hops: vec![], property: PropertyId("body".into()) } });
+        let (note, endorsed) = ((ObjectTypeName("hr.E".into()), PropertyId("note".into())), LabelExpr::Endorsed { label: Box::new(body.clone()) });
+        let at = |label: LabelExpr, rule: &str| IfcSummary { declassify: vec![], writes: vec![WriteSite { object_type: note.0.clone(), property: note.1.clone(), value: ValueId::from_raw(0), label }], endorse: vec![EndorseSite { at: ValueId::from_raw(0), rule: rule.into(), boundary: EndorsementBoundary::Schema, from: body.clone() }], ..site("pii") };
+        let run = |summary: IfcSummary| clear(&summary, &web, &cat, &label("pii"), &BTreeMap::from([(note.clone(), label("pii"))])).map(drop).map_err(|r| r.code());
+        assert_eq!([run(at(body.clone(), "schema/iban")), run(at(endorsed.clone(), "schema/iban")), run(at(endorsed, "approval/iban"))], [Err("ifc.v2.unendorsed"), Ok(()), Err("ifc.v2.endorse_unbound")]);
         let policy = |all_of: serde_json::Value| from_value::<norn_ir::ArtifactEnvelope>(json!({"artifactId": "t.p.policy", "dependencies": [], "irVersion": "0.1", "kind": "policy", "lifecycle": "draft", "name": "p", "namespace": "t", "version": "1.0.0", "provenance": {"source": "authoring_sdk"}, "scope": {"orgId": "o", "environmentId": "dev"}, "payload": {"accessVersion": "0.1", "policyId": "t.p", "rules": [{"ruleId": "r", "actions": ["norn.reveal"], "resourceType": "norn.Marking", "scope": {"dimensions": ["org", "environment"]}, "allOf": all_of}]}})).expect("policy");
         let marking = json!({"marking": {"anyOf": ["pii"]}});
         for (all_of, revealed) in [(json!([{"role": {"anyOf": []}}, marking]), false), (json!([marking]), false), (json!([{"role": {"anyOf": ["auditor"]}}, marking]), true)] {
             let reveals = V2Policy::from_artifacts(&[policy(all_of)]).expect("decoded").reveals;
             assert_eq!(reveals.get("t.p").is_some_and(|granted| granted.contains("pii")), revealed);
         }
+        assert_eq!(["untrusted.web", "untrusted", "pii", "untrustedish"].map(|id| V2Policy::from_artifacts(&[policy(json!([{"role": {"anyOf": ["clerk"]}}, {"marking": {"anyOf": [id]}}]))]).expect("decoded").endorse_granted(Some("t.p"))), [true, true, false, false]);
     }
     /// A subtype inherits its supertype's declared laws (not its compiler-rebound invariants), `noOverlap` (nearest ancestor wins) and timezone; cyclic `extends` terminates.
     #[test]

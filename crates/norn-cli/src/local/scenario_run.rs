@@ -235,7 +235,8 @@ fn run_chunk(scenarios: &[Scenario], plans: &mut [BootPlan], outcomes: &mut [Opt
             Ok(prepared) => prepared
                 .warmed
                 .take()
-                .unwrap_or_else(|| prepared.open(scenario)),
+                .unwrap_or_else(|| prepared.open(scenario))
+                .map(|cell| (cell, prepared.packs.base.clone())),
             Err(failure) => Err(failure.clone()),
         };
         *slot = Some(run_started_scenario(scenario, boot));

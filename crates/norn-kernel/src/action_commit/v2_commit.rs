@@ -338,9 +338,15 @@ fn label_refusal<E>(refusal: &LabelRefusal<E>) -> Refusal {
             RefusalCategory::Permission,
             "the result depends on data above your clearance",
         ),
+        LabelRefusal::Unendorsed { .. } => (
+            "ifc.unendorsed",
+            RefusalCategory::Permission,
+            "untrusted data reaches a trusted sink without an approved endorsement",
+        ),
         LabelRefusal::MissingSink { .. }
         | LabelRefusal::LocalOnlyStripped { .. }
-        | LabelRefusal::DeclassifyUncovered { .. } => (
+        | LabelRefusal::DeclassifyUncovered { .. }
+        | LabelRefusal::EndorseUnbound { .. } => (
             "ifc.invalid",
             RefusalCategory::Invalid,
             "the action's labels are not declared",
@@ -350,18 +356,21 @@ fn label_refusal<E>(refusal: &LabelRefusal<E>) -> Refusal {
         | LabelRefusal::UnknownMarking { .. } => ("ifc.lineage", RefusalCategory::Internal, ""),
     };
     let stage = match refusal {
-        LabelRefusal::Uncleared { stage, .. } => Some(match stage {
-            ClearanceStage::CommitPc => "commit-pc",
-            ClearanceStage::WriteSetPc => "write-set-pc",
-            ClearanceStage::Write => "write",
-            ClearanceStage::Declassify => "declassify",
-        }),
+        LabelRefusal::Uncleared { stage, .. } | LabelRefusal::Unendorsed { stage, .. } => {
+            Some(match stage {
+                ClearanceStage::CommitPc => "commit-pc",
+                ClearanceStage::WriteSetPc => "write-set-pc",
+                ClearanceStage::Write => "write",
+                ClearanceStage::Declassify => "declassify",
+            })
+        }
         LabelRefusal::Host(_)
         | LabelRefusal::LineageUnavailable { .. }
         | LabelRefusal::UnknownMarking { .. }
         | LabelRefusal::MissingSink { .. }
         | LabelRefusal::LocalOnlyStripped { .. }
-        | LabelRefusal::DeclassifyUncovered { .. } => None,
+        | LabelRefusal::DeclassifyUncovered { .. }
+        | LabelRefusal::EndorseUnbound { .. } => None,
     };
     Refusal {
         reason: stage.map(|stage| {
@@ -433,7 +442,7 @@ mod tests {
     fn exact_retries_replay_before_authorization_and_stale_coverage_refuses() {
         let delta = ClaimDelta { produce: [ClaimRef { object_type: norn_ir::entity_v2::object::ObjectTypeName("t.Tok".into()), object_id: "k".into() }].into(), ..ClaimDelta::default() };
         let pc = LabelExpr::Static { label: LabelSet::default() };
-        let summary = IfcSummary { commit_pc: pc.clone(), write_set_pc: pc, writes: vec![], implicit_reads: vec![], declassify: vec![] };
+        let summary = IfcSummary { commit_pc: pc.clone(), write_set_pc: pc, writes: vec![], implicit_reads: vec![], declassify: vec![], endorse: vec![] };
         let (catalog, clearance, sinks, rows, links) = (LabelCatalog::new([]), LabelSet::default(), BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
         let (empty, stale): (&[WriteLaw], _) = (&[], WriteLaw { id: "fresh".into(), observation: O::Exists { witness: false }, coverage: SliceCoverage::Declared { watermark_ms: 0, max_lag_ms: 5, filter_matches: true }, policy: UnknownPolicy::Refuse });
         let (bound, other, unbound) = (record(1, Some(&delta)), record(2, Some(&delta)), record(1, None));
