@@ -31,6 +31,7 @@ pub mod cardinality;
 pub mod classification;
 pub mod codes;
 mod concept_roles;
+pub mod completeness;
 pub mod connector_path;
 pub mod consistency;
 pub mod consumption;
