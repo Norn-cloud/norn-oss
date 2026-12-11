@@ -65,16 +65,14 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
             .copied()
             .any(|w| w.through_commit >= a.deadline_commit && w.sources.is_superset(&a.sources));
         let mut triggered = false;
-        let mut candidates = events
+        let candidates = events
             .by_action
             .get(a.trigger.as_str())
             .into_iter()
             .flatten()
             .copied()
-            .filter(|e| e.commit_seq <= a.deadline_commit)
-            .peekable();
-        let no_candidates = candidates.peek().is_none();
-        for t in candidates.filter(|e| e.kind == Kind::Original) {
+            .filter(|e| e.kind == Kind::Original && e.commit_seq <= a.deadline_commit);
+        for t in candidates {
             triggered = true;
             let mut f = base.clone();
             f.trigger_ref = Some(t.instance_ref.clone());
@@ -89,7 +87,7 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
         }
         if !triggered {
             let mut f = base;
-            if complete && f.capability == Capability::Present && no_candidates {
+            if complete && f.capability == Capability::Present {
                 f.evidence.insert(cite(p, &p.window_ref, Grade::Structural));
                 f = result(f, Verdict::NotTriggered, Reason::NoTrigger);
             }
@@ -309,16 +307,10 @@ fn evaluate<'a>(
         let outstanding = a.analysis == Analysis::Compensation
             && e.kind == Kind::Outstanding
             && e.commit_seq > a.deadline_commit;
-        if (e.commit_seq <= a.deadline_commit || outstanding)
-            && (e.kind == Kind::Collector || e.grade == Grade::Unknown)
-        {
-            uncertain = true;
+        if !outstanding && (e.commit_seq > a.deadline_commit || (e.kind != expected && e.kind != Kind::Collector)) {
             continue;
         }
-        if !outstanding && (e.kind != expected || e.commit_seq > a.deadline_commit) {
-            continue;
-        }
-        if e.commit_seq < t.commit_seq || !linked(a, e) || e.commit_ref == t.commit_ref {
+        if e.kind == Kind::Collector || e.grade == Grade::Unknown || e.commit_seq < t.commit_seq || !linked(a, e) || e.commit_ref == t.commit_ref {
             uncertain = true;
             continue;
         }
@@ -334,13 +326,14 @@ fn evaluate<'a>(
     if commits.len() > 1 && a.cardinality == Cardinality::ExactlyOne {
         return result(f, Verdict::Counterexample, Reason::DuplicateCommit);
     }
-    if uncertain {
-        return result(f, Verdict::MissingEvidence, Reason::UnlinkedEffect);
-    }
-    if a.analysis == Analysis::Interval && !complete {
+    let needs_window = a.analysis == Analysis::Interval || a.cardinality == Cardinality::ExactlyOne;
+    if !commits.is_empty() && needs_window && !complete {
         return result(f, Verdict::MissingEvidence, Reason::IncompleteWindow);
     }
-    if complete && (commits.is_empty() || a.analysis == Analysis::Interval) {
+    if uncertain && (commits.is_empty() || a.cardinality == Cardinality::ExactlyOne) {
+        return result(f, Verdict::MissingEvidence, Reason::UnlinkedEffect);
+    }
+    if complete && (commits.is_empty() || needs_window) {
         f.evidence.insert(cite(p, &p.window_ref, Grade::Structural));
     }
     if !commits.is_empty() {

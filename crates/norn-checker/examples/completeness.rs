@@ -48,9 +48,10 @@
 //!   only when the reviewed source types, including required links, are covered
 //!   under the same pins. `windowRef` names that witness. The sample uses
 //!   synthetic source names. Real adapters must map them to concrete sources.
-//!   A point can satisfy measurement alone. Interval satisfaction also requires
-//!   gap-free coverage from `firstCommit` through the deadline. A matched
-//!   effect without a complete interval describes observed cardinality only.
+//!   A point can satisfy an at-least-one measurement. Intervals and exactly-one
+//!   assertions also require gap-free coverage through the deadline. Without
+//!   that witness, a single match retains its citations and stays incomplete.
+//!   Two distinct original commits already contradict exactly-one.
 //!
 //! The output is ordered by requirement, assertion, then opaque trigger identity.
 //! A structural capability gap is a separate finding. Missing or unknown
