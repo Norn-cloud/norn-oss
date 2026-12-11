@@ -15,6 +15,8 @@ use optimize_compiler::{
     TailRisk, TimeInterval,
 };
 
+mod controls;
+
 const DOMAINS: [(&str, &str, &str, &str, i32); 3] = [
     ("shift-scheduling", "WorkShift", "Worker", "USD", 4),
     ("procurement", "PurchaseOrder", "OrderLine", "EUR", 6),
@@ -27,17 +29,7 @@ pub fn synthetic_domains() -> Result<Vec<Domain>, IntelligenceError> {
     DOMAINS
         .into_iter()
         .map(|(name, primary, linked, currency, effect)| {
-            let mut fixture = domain(name, primary, linked, currency, effect)?;
-            if name != "shift-scheduling" {
-                fixture
-                    .allocation
-                    .goals
-                    .retain(|goal| goal.metric == GoalMetric::MinimizeCost);
-            }
-            if name == "collections" {
-                fixture.allocation.tail_risk = None;
-            }
-            Ok(fixture)
+            domain(name, primary, linked, currency, effect)
         })
         .collect()
 }
@@ -47,8 +39,9 @@ pub fn prove_synthetic() -> Result<BTreeMap<String, Receipt<Compilers>>, Intelli
     let domains = synthetic_domains()?;
     let reports = prove_repeatable(&domains)?;
     verify_empty_allocations(&domains)?;
-    for (name, _, _, _, expected_effect) in DOMAINS {
+    for (domain, (name, _, _, _, expected_effect)) in domains.iter().zip(DOMAINS) {
         let report = reports.get(name).ok_or_else(|| mismatch(name, "report"))?;
+        controls::check(domain, report)?;
         let evidence = &report.evidence;
         verify_optimization(name, &evidence.optimization.evidence)?;
         verify_process_and_graph(name, evidence)?;
@@ -110,15 +103,20 @@ fn verify_optimization(
         .optimization
         .as_ref()
         .ok_or_else(|| mismatch(name, "optimization"))?;
-    let requires_risk = name != "collections";
-    let risk_verified = solve
-        .cvar_certificates
-        .iter()
-        .any(|certificate| certificate.satisfied);
+    let risk_verified = match solve.cvar_certificates.as_slice() {
+        [] => name == "collections",
+        [certificate] => {
+            name != "collections"
+                && certificate.satisfied
+                && certificate.scenario_count == 2
+                && certificate.realized_cvar.to_bits() == 5.0_f64.to_bits()
+        }
+        _ => false,
+    };
     if solve.objective_value.map(f64::to_bits) != Some(7.0_f64.to_bits())
         || solve.optimality_gap.map(f64::to_bits) != Some(0.0_f64.to_bits())
         || planning.selected_assignments.len() != 2
-        || risk_verified != requires_risk
+        || !risk_verified
         || !matches!(
             planning.diagnostics.as_slice(),
             [optimize_compiler::Diagnostic::SafetyOverridesCost { .. }]
@@ -244,7 +242,18 @@ fn domain(
             linked_objects: BTreeSet::from([first.clone(), second.clone()]),
             from_state: from.to_owned(),
             to_state: to.to_owned(),
-            receipt_sha256: source_digest(name, activity)?,
+            receipt_sha256: source_digest(
+                name,
+                &(
+                    ledger_order,
+                    timestamp_ms,
+                    activity,
+                    "operator",
+                    &objects,
+                    from,
+                    to,
+                ),
+            )?,
         })
     })
     .collect::<Result<_, IntelligenceError>>()?;
@@ -269,21 +278,7 @@ fn domain(
         dependent: dependent.clone(),
     })
     .collect();
-    let mut valued_events = Vec::new();
-    let planted = [(0, 60, Some(0.0)), (1, 50, Some(0.0)), (2, 100, Some(30.0))];
-    let skewed = (10..130).map(|timestamp| (timestamp, 1000, None));
-    for (timestamp_ms, amount_minor, residual) in planted.into_iter().chain(skewed) {
-        let id = format!("txn-{timestamp_ms}");
-        valued_events.push(anomaly::ValuedEvent {
-            receipt_sha256: source_digest(name, &id)?,
-            id,
-            subject: "counterparty".to_owned(),
-            timestamp_ms,
-            unit: currency.to_owned(),
-            amount_minor,
-            residual,
-        });
-    }
+    let valued_events = valued_events(name, currency)?;
     let anomaly_policy = anomaly::AnomalyPolicy {
         law_id: "reporting-threshold".to_owned(),
         unit: currency.to_owned(),
@@ -293,13 +288,31 @@ fn domain(
     };
     let (compliance_policy, compliance_events, deadlines) = compliance_fixture(name, root)?;
     let (experiment, observations) = causal_fixture(primary, effect);
+    let allocation = allocation(name, currency)?;
+    let definition_sha256 = digest(
+        b"norn.intelligence.synthetic.policy.v1\0",
+        &(
+            name,
+            primary,
+            linked,
+            currency,
+            &allocation.laws,
+            &allocation.goals,
+            allocation
+                .tail_risk
+                .as_ref()
+                .map(|risk| (&risk.law_id, risk.alpha_bps, risk.max_tail_loss)),
+            &anomaly_policy,
+            &compliance_policy,
+        ),
+    )?;
     Ok(Domain {
         name: name.to_owned(),
         snapshot: Snapshot {
             sequence: 10,
-            definition_sha256: source_digest(name, primary)?,
+            definition_sha256,
         },
-        allocation: allocation(currency),
+        allocation,
         transitions,
         process_window_ms: (0, 400),
         nodes,
@@ -318,6 +331,38 @@ fn domain(
     })
 }
 
+fn valued_events(
+    name: &str,
+    currency: &str,
+) -> Result<Vec<anomaly::ValuedEvent>, IntelligenceError> {
+    let mut valued_events = Vec::new();
+    let planted = [(0, 60, Some(0.0)), (1, 50, Some(0.0)), (2, 100, Some(30.0))];
+    let skewed = (10..130).map(|timestamp| (timestamp, 1000, None));
+    for (timestamp_ms, amount_minor, residual) in planted.into_iter().chain(skewed) {
+        let id = format!("txn-{timestamp_ms}");
+        valued_events.push(anomaly::ValuedEvent {
+            receipt_sha256: source_digest(
+                name,
+                &(
+                    &id,
+                    "counterparty",
+                    timestamp_ms,
+                    currency,
+                    amount_minor,
+                    residual,
+                ),
+            )?,
+            id,
+            subject: "counterparty".to_owned(),
+            timestamp_ms,
+            unit: currency.to_owned(),
+            amount_minor,
+            residual,
+        });
+    }
+    Ok(valued_events)
+}
+
 fn object(object_type: &str, object_id: &str) -> ObjectRef {
     ObjectRef {
         object_type: object_type.to_owned(),
@@ -325,11 +370,11 @@ fn object(object_type: &str, object_id: &str) -> ObjectRef {
     }
 }
 
-fn source_digest(domain: &str, id: &str) -> Result<String, IntelligenceError> {
-    digest(b"norn.intelligence.synthetic.v1\0", &(domain, id))
+fn source_digest(domain: &str, fact: &impl serde::Serialize) -> Result<String, IntelligenceError> {
+    digest(b"norn.intelligence.synthetic.v1\0", &(domain, fact))
 }
 
-fn allocation(currency: &str) -> Allocation {
+fn allocation(name: &str, currency: &str) -> Result<Allocation, IntelligenceError> {
     let window = TimeInterval {
         start_ms: 0,
         end_ms: 100,
@@ -374,7 +419,7 @@ fn allocation(currency: &str) -> Allocation {
             agents: 2,
         },
     }];
-    let goals = vec![
+    let mut goals = vec![
         Goal {
             id: "coverage".to_owned(),
             tier: PriorityTier::SafetyHarmFloor,
@@ -388,29 +433,62 @@ fn allocation(currency: &str) -> Allocation {
             metric: GoalMetric::MinimizeCost,
         },
     ];
-    let tail_risk = Some(TailRisk {
-        law_id: "risk-limit".to_owned(),
-        alpha_bps: 9_000,
-        max_tail_loss: 5.0,
-        scenarios: [("normal", 1.0), ("stress", 4.0)]
-            .into_iter()
-            .map(|(id, loss)| RiskDraw {
-                id: id.to_owned(),
-                probability: 0.5,
-                loss_per_resource: BTreeMap::from([("reserve".to_owned(), loss)]),
-                loss_offset: 0.0,
-            })
-            .collect(),
-    });
-    Allocation {
+    if name != "shift-scheduling" {
+        goals.retain(|goal| goal.metric == GoalMetric::MinimizeCost);
+    }
+    Ok(Allocation {
         currency: currency.to_owned(),
         resources,
         agents,
         commitments,
         laws,
         goals,
-        tail_risk,
+        tail_risk: (name != "collections").then(forecast_risk).transpose()?,
+    })
+}
+
+/// Intermittent reserve losses in minor units. The last observation is 1 instead
+/// of 0, so the four seasonal errors are 0,0,0,1. Rank four gives 4 +/- 1.
+/// Equal scenario weights are a stress assumption, not calibrated probabilities.
+fn forecast_risk() -> Result<TailRisk, IntelligenceError> {
+    use crate::{ColumnarSeriesView, NumericColumn, TournamentConfig, forecast_from_columnar};
+    let times = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let loss = NumericColumn::Decimal {
+        values: &[4, 0, 4, 0, 4, 0, 4, 0, 4, 1],
+        scale: 0,
+    };
+    let config = TournamentConfig {
+        season_length: 2,
+        knowledge_cutoff: Some(9),
+        ..TournamentConfig::default()
+    };
+    let forecast = ColumnarSeriesView::new(&times, &times, loss, &[false; 10], BTreeSet::new())
+        .and_then(|series| forecast_from_columnar(&series, &config, 0.2))
+        .map_err(|error| invalid(error.to_string()))?;
+    let [interval] = forecast.intervals.as_slice() else {
+        return Err(mismatch("reserve", "horizon"));
+    };
+    if [interval.lower, interval.point_forecast, interval.upper].map(f64::to_bits)
+        != [3.0, 4.0, 5.0].map(f64::to_bits)
+    {
+        return Err(invalid(format!(
+            "unexpected reserve forecast: {interval:?}"
+        )));
     }
+    Ok(TailRisk {
+        law_id: "risk-limit".to_owned(),
+        alpha_bps: 9_000,
+        max_tail_loss: 5.0,
+        scenarios: [("lower", interval.lower), ("upper", interval.upper)]
+            .into_iter()
+            .map(|(side, loss)| RiskDraw {
+                id: format!("{side}-{}", forecast.input_sha256),
+                probability: 0.5,
+                loss_per_resource: BTreeMap::from([("reserve".to_owned(), loss)]),
+                loss_offset: 0.0,
+            })
+            .collect(),
+    })
 }
 
 fn compliance_fixture(
@@ -449,8 +527,11 @@ fn compliance_fixture(
             object: object.clone(),
             actor: actor.to_owned(),
             action: action.to_owned(),
+            receipt_sha256: source_digest(
+                name,
+                &(sequence, timestamp_ms, action, actor, object, &kind),
+            )?,
             kind,
-            receipt_sha256: source_digest(name, action)?,
         })
     })
     .collect::<Result<_, IntelligenceError>>()?;

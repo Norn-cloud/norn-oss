@@ -1,68 +1,60 @@
 use std::collections::BTreeSet;
 
 use norn_projections::{self as np, ColumnarError::MarkingNotCleared, SolverConfig};
-use np::intelligence::{IntelligenceError, bench, compliance, ocel_trace as ot, optimize_compiler};
+use np::intelligence::{bench, ocel_trace as ot, optimize_compiler as opt};
 use np::{ColumnarOptimizationInput as Supply, plan_from_forecast_and_constraints as plan};
 use np::{ColumnarSeriesView as Series, NumericColumn as Col, TournamentConfig};
 use serde_json::json;
 
 #[test]
-fn seven_compilers_prove_repeatable_governed_results() -> Result<(), IntelligenceError> {
-    assert_eq!(bench::prove_synthetic()?.len(), 3);
+fn seven_compilers_prove_repeatable_governed_results() -> Result<(), Box<dyn std::error::Error>> {
+    let reports = bench::prove_synthetic()?;
+    assert_eq!(reports.len(), 3);
+    for domain in bench::synthetic_domains()? {
+        let first = domain.transitions.first().ok_or("transition")?;
+        let root = &first.object.object_type;
+        let model = serde_json::from_value(
+            json!({"lifecycles": {(root): {"property": "status", "initial": ["new"], "terminal": ["done"],
+            "transitions": [{"id":"start","from":["new"],"to":"active"},{"id":"finish","from":["active"],"to":"done"}]}}}),
+        )?;
+        let calls = domain.transitions.iter().map(|t| serde_json::from_value(json!({
+            "action_id": t.activity, "call_id": t.event_id, "committed_at_ms": t.timestamp_ms,
+            "actor_id": t.actor, "outcome": {"kind":"committed"}, "latency_us": 0, "pinned_objects": t.linked_objects,
+            "transitions": [{"object": t.object, "from_state": t.from_state, "to_state": t.to_state}]
+        }))).collect::<Result<Vec<_>, _>>()?;
+        let source = &reports.get(&domain.name).ok_or("report")?.snapshot;
+        let receipt = ot::discover(source, &calls, &model, &BTreeSet::new())?;
+        let conformance = receipt.evidence.conformance;
+        assert_eq!(conformance.checked_transitions, 3);
+        assert!(
+            matches!(conformance.violations.as_slice(), [v] if v.witness_call_ids == ["a-reopen"])
+        );
+    }
     Ok(())
 }
 #[test]
-fn unsupported_infeasible_and_unauthorized_paths_refuse() -> Result<(), IntelligenceError> {
-    let cases = bench::synthetic_domains()?;
-    let Some(mut domain) = cases.into_iter().next() else {
-        return Err(IntelligenceError::Arithmetic);
-    };
+fn unsupported_and_infeasible_allocations_refuse() -> Result<(), Box<dyn std::error::Error>> {
+    let mut domain = bench::synthetic_domains()?.pop().ok_or("domain")?;
     let snapshot = &domain.snapshot;
     for rule in [
-        optimize_compiler::LawRule::MinimumCoverage {
+        opt::LawRule::MinimumCoverage {
             commitment_id: "cover".to_owned(),
             agents: 3,
         },
-        optimize_compiler::LawRule::Unsupported {
+        opt::LawRule::Unsupported {
             predicate: "nonlinear constraint".to_owned(),
         },
     ] {
-        let law = domain
-            .allocation
-            .laws
-            .first_mut()
-            .ok_or(IntelligenceError::Arithmetic)?;
-        law.rule = rule;
-        let result = optimize_compiler::project(snapshot, &domain.allocation)?.evidence;
+        domain.allocation.laws.first_mut().ok_or("law")?.rule = rule;
+        let result = opt::project(snapshot, &domain.allocation)?.evidence;
         assert_eq!(result.selected_assignments, Vec::new());
         assert!(matches!(
             result.diagnostics.as_slice(),
-            [optimize_compiler::Diagnostic::SolveRefused {
+            [opt::Diagnostic::SolveRefused {
                 status: "infeasible"
-            } | optimize_compiler::Diagnostic::UnsupportedHardLaw { .. }]
+            } | opt::Diagnostic::UnsupportedHardLaw { .. }]
         ));
     }
-    if let Some(execution) = domain.compliance_events.last_mut() {
-        execution.actor = "reviewer".to_owned();
-    }
-    let audit = compliance::project(
-        snapshot,
-        &domain.compliance_policy,
-        &domain.compliance_events,
-        &domain.deadlines,
-        400,
-    )?;
-    assert!(matches!(
-        audit.evidence.findings.as_slice(),
-        [
-            compliance::Finding::SegregationOfDuties { .. },
-            compliance::Finding::UnapprovedAction { .. },
-            compliance::Finding::DeadlineBreach {
-                completion_event_id: None,
-                ..
-            }
-        ]
-    ));
     Ok(())
 }
 const MODEL: &str = r#"{"consumption": {"order": "linear"}, "lifecycles": {"order": {"property": "status", "initial": ["open"], "terminal": ["shipped"], "transitions": [{"id": "approve", "from": ["open"], "to": "approved"}, {"id": "ship", "from": ["approved"], "to": "shipped"}]}}}"#;

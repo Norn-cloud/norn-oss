@@ -136,6 +136,16 @@ fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> Tes
     let e2 = np::run_bitemporal_tournament(&leaked, &cfg);
     assert!(matches!(e1, Err(ForecastError::TemporalLeakage { .. })));
     assert!(matches!(e2, Err(ForecastError::TemporalLeakage { .. })));
+    leaked.get_mut(5).ok_or("training row")?.knowledge_time = 27;
+    let explicit = TCfg {
+        knowledge_cutoff: Some(27),
+        ..cfg.clone()
+    };
+    let early = np::run_bitemporal_tournament(&leaked, &explicit);
+    assert!(matches!(
+        early,
+        Err(ForecastError::TemporalLeakage { cutoff: 20, .. })
+    ));
     let res = np::run_bitemporal_tournament(&seasonal, &cfg)?;
     assert_eq!(res.winner, M::DampedHoltWinters);
     assert!(res.beats_seasonal_naive() && !res.intermittent_series);

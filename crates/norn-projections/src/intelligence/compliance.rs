@@ -131,7 +131,7 @@ pub fn project(
         identifier(&event.action)?;
         sha256(&event.receipt_sha256)?;
 
-        audit_segregation(event, &incompatible, &mut first_actions, &mut findings);
+        let segregated = audit_segregation(event, &incompatible, &mut first_actions, &mut findings);
 
         match &event.kind {
             EventKind::Approval { approved_action } => {
@@ -142,7 +142,9 @@ pub fn project(
                         event.id
                     )));
                 }
-                approvals.insert(event.id.as_str(), (event, approved_action));
+                if segregated {
+                    approvals.insert(event.id.as_str(), (event, approved_action));
+                }
             }
             EventKind::Action {
                 approval_event_id,
@@ -167,7 +169,7 @@ pub fn project(
                     });
                     continue;
                 }
-                if let Some(id) = commitment_id {
+                if segregated && let Some(id) = commitment_id {
                     actions
                         .entry((id.as_str(), &event.object, event.action.as_str()))
                         .or_default()
@@ -227,13 +229,15 @@ fn audit_segregation<'a>(
     incompatible: &BTreeMap<&str, BTreeSet<&'a str>>,
     first_actions: &mut ActorActions<'a>,
     findings: &mut Vec<Finding>,
-) {
+) -> bool {
+    let mut compliant = true;
     for &peer in incompatible
         .get(event.action.as_str())
         .into_iter()
         .flatten()
     {
         if let Some(&first) = first_actions.get(&(&event.object, event.actor.as_str(), peer)) {
+            compliant = false;
             findings.push(Finding::SegregationOfDuties {
                 object: event.object.clone(),
                 actor: event.actor.clone(),
@@ -245,6 +249,7 @@ fn audit_segregation<'a>(
     first_actions
         .entry((&event.object, event.actor.as_str(), event.action.as_str()))
         .or_insert(event);
+    compliant
 }
 
 fn normalize_policy(policy: &Policy) -> Result<BTreeMap<&str, BTreeSet<&str>>, IntelligenceError> {
