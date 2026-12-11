@@ -1,6 +1,7 @@
 {
   "editable": {
     "AGENTS.md": 2048,
+    "NORN_STYLE.md": 8192,
     "README.md": 4096,
     "crates/norn-api/README.md": 4096,
     "crates/norn-authoring/README.md": 4096,

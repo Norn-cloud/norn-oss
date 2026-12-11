@@ -255,10 +255,7 @@ unreachable_engine_crate(C) :- norn_crate(C), !runtime_entry(C), !non_runtime_su
 id = "v2-consumer-matrix"
 rule = "datalog-v2-consumer-matrix"
 predicate = "missing_v2_consumer"
-statement = "Every critical V2 consumer subsystem must consume the \"norn.v2/1.0.0\" extension slot in production code; shrink-only v2_consumer_waived facts name the known gaps."
-# Shrink-only waivers for gaps tracked by parallel tracks (must shrink to 0 as each track lands):
-# - Track 1 (checker/UI V2 wiring): norn-checker/src/{structural,red_team,hygiene,cardinality,obligations}, norn-ui-checker/src
-# - Track 4 (projections/DO V2 wiring): norn-projections/src/cedar, norn-cell-do/src
+statement = "Every critical V2 consumer subsystem must consume the \"norn.v2/1.0.0\" extension slot in production code; shrink-only v2_consumer_waived facts name any known gaps."
 program = """
 required_v2_consumer("norn-checker/src/v2_ext").
 required_v2_consumer("norn-checker/src/structural").
@@ -270,14 +267,6 @@ required_v2_consumer("norn-ui-checker/src").
 required_v2_consumer("norn-projections/src/cedar").
 required_v2_consumer("norn-cell-do/src").
 required_v2_consumer("norn-kernel/src/action_commit").
-v2_consumer_waived("norn-checker/src/structural").
-v2_consumer_waived("norn-checker/src/red_team").
-v2_consumer_waived("norn-checker/src/hygiene").
-v2_consumer_waived("norn-checker/src/cardinality").
-v2_consumer_waived("norn-checker/src/obligations").
-v2_consumer_waived("norn-ui-checker/src").
-v2_consumer_waived("norn-projections/src/cedar").
-v2_consumer_waived("norn-cell-do/src").
 v2_slot_consumed(Subsystem) :- ext_slot_in_path(Subsystem, "norn.v2/1.0.0").
 missing_v2_consumer(Subsystem) :- required_v2_consumer(Subsystem), !v2_slot_consumed(Subsystem), !v2_consumer_waived(Subsystem).
 """
@@ -291,4 +280,29 @@ statement = "Production Rust code must not use unused `let _... = std::mem::size
 program = """
 dummy_size_of_waived("crates/norn-cli/src/worker_cmd.rs").
 shelfware_bypass(File) :- dummy_size_of_marker(File), !dummy_size_of_waived(File).
+"""
+
+[[datalog_law]]
+id = "kernel-record-registry-sync"
+rule = "datalog-kernel-record-registry-sync"
+predicate = "unreserved_kernel_system_type"
+statement = "Every pub const *_TYPE = \"norn.<Type>\" kernel system record type in norn-kernel or norn-cell must be reserved in norn-cell's is_reserved_kernel_name; shrink-only kernel_system_type_waived facts name existing gaps."
+# Shrink-only waivers (retire once PR #395 and unified KernelRecordKind land):
+# - norn.NamingSeriesCounter (reserved in PR #395)
+# - norn.ObservedSource (unified under KernelRecordKind)
+program = """
+kernel_system_type_waived("norn.NamingSeriesCounter").
+kernel_system_type_waived("norn.ObservedSource").
+unreserved_kernel_system_type(TypeName) :- kernel_system_type(TypeName), !reserved_kernel_type(TypeName), !kernel_system_type_waived(TypeName).
+"""
+
+[[datalog_law]]
+id = "no-silent-policy-degrade"
+rule = "datalog-silent-policy-degrade"
+predicate = "unwaived_silent_policy_degrade"
+statement = "Production norn-cell-do modules must not silently degrade policy via `install_actions(None, ...)` or `if let Ok(...) = ...write()` lock-poison swallowing; shrink-only silent_policy_degrade_waived facts name existing debt."
+# Shrink-only waiver (retire to zero once tenant.rs uses atomic fail-closed policy state):
+program = """
+silent_policy_degrade_waived("crates/norn-cell-do/src/tenant.rs").
+unwaived_silent_policy_degrade(File) :- silent_policy_degrade(File), !silent_policy_degrade_waived(File).
 """

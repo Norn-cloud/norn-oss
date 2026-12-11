@@ -689,6 +689,8 @@ fn leak_rule_name(rule: &str) -> &'static str {
         "datalog-unreachable-engine-crate" => "datalog-unreachable-engine-crate",
         "datalog-v2-consumer-matrix" => "datalog-v2-consumer-matrix",
         "datalog-shelfware-bypass" => "datalog-shelfware-bypass",
+        "datalog-kernel-record-registry-sync" => "datalog-kernel-record-registry-sync",
+        "datalog-silent-policy-degrade" => "datalog-silent-policy-degrade",
         _ => "datalog-law-violation",
     }
 }

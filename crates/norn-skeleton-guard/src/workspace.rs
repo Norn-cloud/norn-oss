@@ -90,6 +90,8 @@ guards! {
     DeadVariants, crate::dead_enum_variants::GUARD, FullScan;
     ProductionConstructedVariants, crate::constructed_variants::GUARD, FullScan;
     NoStubBoundaryArgs, crate::stub_boundary_args::GUARD, FullScan;
+    NoWireUsize, crate::no_wire_usize::GUARD, FullScan;
+    FixtureByteBudget, crate::ci::size_budget::FIXTURE_GUARD;
     ProofHygiene, "proof-hygiene", FullScan, WorkspaceFiles;
     AlchemyOnlyIac, "alchemy-only-iac", WorkspaceFiles;
     DisclosureBoundary, crate::disclosure_boundary::GUARD, FullScan;
@@ -277,6 +279,8 @@ impl Workspace<'_> {
                 | "no-float-money"
                 | "disclosure-boundary"
                 | "no-stub-boundary-args"
+                | "no-wire-usize"
+                | "fixture-byte-budget"
                 | "actor-link-read-boundary"
                 | "no-precondition-error-coercion"
                 | "obligations-subtype-writer-match"
@@ -300,6 +304,8 @@ impl Workspace<'_> {
                 | "datalog-sm-deadlock"
                 | "datalog-v2-consumer-matrix"
                 | "datalog-shelfware-bypass"
+                | "datalog-kernel-record-registry-sync"
+                | "datalog-silent-policy-degrade"
                 | "datalog-law-violation"
                 | "tzdb-bundle-missing"
                 | "tzdb-bundle-digest"
@@ -496,7 +502,8 @@ impl Workspace<'_> {
             | Guard::Money
             | Guard::DeadVariants
             | Guard::DisclosureBoundary
-            | Guard::NoStubBoundaryArgs => Ok(source_guards::check(
+            | Guard::NoStubBoundaryArgs
+            | Guard::NoWireUsize => Ok(source_guards::check(
                 self.root,
                 &self.config.production_ast,
                 &[guard.name],
@@ -592,6 +599,7 @@ impl Workspace<'_> {
                 | Guard::NoPreconditionErrorCoercion
                 | Guard::ObligationsSubtypeWriterMatch
                 | Guard::VerusManifest => check_soundness_guard(spec.id, root, inputs.files)?,
+                Guard::FixtureByteBudget => crate::ci::size_budget::check_directories(root)?,
                 Guard::Laws
                 | Guard::IrValidators
                 | Guard::Quality
@@ -603,6 +611,7 @@ impl Workspace<'_> {
                 | Guard::DeadVariants
                 | Guard::ProductionConstructedVariants
                 | Guard::NoStubBoundaryArgs
+                | Guard::NoWireUsize
                 | Guard::DisclosureBoundary
                 | Guard::SpecLinks
                 | Guard::RouteAuthz

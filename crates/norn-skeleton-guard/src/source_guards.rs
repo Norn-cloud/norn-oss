@@ -13,8 +13,8 @@ use crate::production_ast::{ModuleGraph, source_crate};
 use crate::runtime_reachability::read_baseline;
 use crate::workspace_policy::read;
 use crate::{
-    Violation, disclosure_boundary, no_float_money, perf_antipatterns, stub_boundary_args,
-    violation,
+    Violation, disclosure_boundary, no_float_money, no_wire_usize, perf_antipatterns,
+    stub_boundary_args, violation,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -135,6 +135,7 @@ pub(crate) enum Rule {
     Float,
     Disclosure,
     StubBoundary,
+    WireUsize,
 }
 
 impl Rule {
@@ -146,6 +147,7 @@ impl Rule {
             Self::Float => no_float_money::GUARD,
             Self::Disclosure => disclosure_boundary::GUARD,
             Self::StubBoundary => stub_boundary_args::GUARD,
+            Self::WireUsize => no_wire_usize::GUARD,
         }
     }
 }
@@ -168,6 +170,8 @@ pub(crate) struct FileOccurrences {
     pub(crate) disclosure: Occurrences,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) stub_boundary: Occurrences,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) wire_usize: Occurrences,
 }
 
 pub(crate) fn summarize(
@@ -201,6 +205,12 @@ pub(crate) fn summarize(
         stub_boundary_args::Scan {
             findings: &mut facts.stub_boundary,
             allowances: &allowances,
+        }
+        .visit_file(syntax);
+    }
+    if no_wire_usize::scans(krate) && (text.contains("usize") || text.contains("isize")) {
+        no_wire_usize::Scan {
+            findings: &mut facts.wire_usize,
         }
         .visit_file(syntax);
     }
@@ -240,6 +250,7 @@ struct Scans {
     variants: Option<Variants>,
     disclosure: Option<Counted>,
     stub_boundary: Option<Vec<Violation>>,
+    wire_usize: Option<Vec<Violation>>,
 }
 
 impl Scans {
@@ -283,6 +294,9 @@ impl Scans {
         if let Some(stub_boundary) = self.stub_boundary {
             checks.insert(stub_boundary_args::GUARD, stub_boundary);
         }
+        if let Some(wire_usize) = self.wire_usize {
+            checks.insert(no_wire_usize::GUARD, wire_usize);
+        }
         Ok(checks)
     }
 }
@@ -307,12 +321,14 @@ pub(crate) fn check(
             .contains(&dead_enum_variants::GUARD)
             .then(Variants::default),
         stub_boundary: chosen.contains(&stub_boundary_args::GUARD).then(Vec::new),
+        wire_usize: chosen.contains(&no_wire_usize::GUARD).then(Vec::new),
     };
     if scans.perf.is_none()
         && scans.money.is_none()
         && scans.variants.is_none()
         && scans.disclosure.is_none()
         && scans.stub_boundary.is_none()
+        && scans.wire_usize.is_none()
     {
         return Ok(BTreeMap::new());
     }
@@ -349,6 +365,15 @@ pub(crate) fn check(
             let path = file.display();
             for Occurrence(rule, line, column, detail) in &facts.stub_boundary {
                 stub_boundary.push(violation(
+                    rule.label(),
+                    format!("{path}:{line}:{column}: {detail}"),
+                ));
+            }
+        }
+        if let Some(wire_usize) = &mut scans.wire_usize {
+            let path = file.display();
+            for Occurrence(rule, line, column, detail) in &facts.wire_usize {
+                wire_usize.push(violation(
                     rule.label(),
                     format!("{path}:{line}:{column}: {detail}"),
                 ));

@@ -35,3 +35,9 @@ paths = [
 name = "norn-guard"
 max_bytes = 20_000_000
 paths = ["crates/norn-skeleton-guard/target/release/norn-guard"]
+
+# Shrink-only test fixture directory total byte budget (measured 3,416,506 bytes on main + ~10% headroom).
+[[directory]]
+name = "crate-test-fixtures"
+max_bytes = 3_760_000
+paths = ["crates/*/tests/fixtures"]

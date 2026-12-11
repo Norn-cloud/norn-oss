@@ -314,6 +314,26 @@ impl<'a> ModuleGraph<'a> {
             .get_or_init(|| self.reachable(self.roots(), crate::no_float_money::monetary))
     }
 
+    pub(crate) fn module_parents(&self) -> BTreeMap<&'a Path, Vec<&'a Path>> {
+        let mut parents: BTreeMap<&'a Path, Vec<&'a Path>> = BTreeMap::new();
+        for (&parent, edges) in &self.nodes {
+            if is_crate_root(parent) || self.file(parent).is_none() {
+                continue;
+            }
+            let krate = source_crate(parent);
+            for edge in edges.iter().filter(|edge| !edge.test_only) {
+                for child in &edge.candidates {
+                    if source_crate(child) == krate
+                        && let Some((&key, _)) = self.nodes.get_key_value(child.as_path())
+                    {
+                        parents.entry(key).or_default().push(parent);
+                    }
+                }
+            }
+        }
+        parents
+    }
+
     pub(crate) fn reachable<P: AsRef<Path>>(
         &self,
         paths: impl IntoIterator<Item = P>,
