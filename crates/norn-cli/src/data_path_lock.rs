@@ -132,7 +132,7 @@ fn same_file(left: &Path, right: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::DataPathGate;
-    use crate::authoring::CommandOutput;
+    use crate::authoring::CommandOutput as Out;
 
     #[test]
     fn gate_writes_once_then_refuses_widening_and_self_approval() {
@@ -141,20 +141,16 @@ mod tests {
         let work = crate::test_support::TempWorkspace::new("data-path-lock").unwrap();
         let lock = Some(work.path().join("lock.json"));
         let alias = Some(work.path().join(".").join("lock.json"));
-        let self_approval = DataPathGate {
-            baseline: lock.clone(),
-            write: alias,
-        };
-        assert!(self_approval.validate().is_err());
         let (base, widened) = (&fixture["baseline"], &fixture["cases"][5]["set"]);
         for (baseline, write, set, exit) in [
-            (None, lock.clone(), base, 0),
-            (lock.clone(), None, base, 0),
-            (lock, None, widened, 1),
+            (lock.clone(), alias, base.to_string(), 2),
+            (None, lock.clone(), base.to_string(), 0),
+            (lock.clone(), None, base.to_string(), 0),
+            (lock, None, widened.to_string(), 1),
         ] {
-            let output = CommandOutput::ok("{}".to_owned());
             let gate = DataPathGate { baseline, write };
-            assert_eq!(gate.apply(output, &set.to_string(), "{}").exit_code, exit);
+            let run = |()| gate.apply(Out::ok("{}".into()), &set, "{}").exit_code;
+            assert_eq!(gate.validate().map_or(2, run), exit);
         }
     }
 }
