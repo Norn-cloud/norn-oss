@@ -283,7 +283,8 @@ export class SessionClient {
     if (this.#state === "revoked" || this.#socket !== null) return
     this.#setState("connecting")
     const capability = await this.#options.capability()
-    if (this.#state === "closed" || this.#state === "revoked" || this.#socket !== null) return
+    const currentState = this.state
+    if (currentState === "closed" || currentState === "revoked" || this.#socket !== null) return
     const opener = this.#options.connect ?? ((target: string) => new WebSocket(target, SESSION_PROTOCOL) as unknown as SocketLike)
     const socket = opener(this.#options.url)
     this.#socket = socket

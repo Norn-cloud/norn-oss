@@ -213,28 +213,12 @@ fn parse_v2_extension_object(v2: &Value) -> Option<BaseObjectSchema> {
                 .into_iter()
                 .map(MarkingId)
                 .collect();
-            let collaborative = prop.get("collaborative").and_then(|spec| {
-                let driver = spec.get("driver")?.as_str()?.to_owned();
-                let checkpoint_action = spec
-                    .get("checkpointAction")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let presence = spec
-                    .get("presence")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                Some(CollaborativeDecl {
-                    driver,
-                    checkpoint_action,
-                    presence,
-                })
-            });
             properties.insert(
                 id.clone(),
                 PropertyDecl {
                     ty,
                     markings: prop_markings,
-                    collaborative,
+                    collaborative: parse_v2_collaborative(prop),
                 },
             );
         }
@@ -298,6 +282,24 @@ fn parse_v2_extension_object(v2: &Value) -> Option<BaseObjectSchema> {
         naming_series,
         owned_rows,
         invariants,
+    })
+}
+
+fn parse_v2_collaborative(prop: &Value) -> Option<CollaborativeDecl> {
+    let spec = prop.get("collaborative")?;
+    let driver = spec.get("driver")?.as_str()?.to_owned();
+    let checkpoint_action = spec
+        .get("checkpointAction")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let presence = spec
+        .get("presence")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    Some(CollaborativeDecl {
+        driver,
+        checkpoint_action,
+        presence,
     })
 }
 

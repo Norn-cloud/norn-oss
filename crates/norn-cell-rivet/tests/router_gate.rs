@@ -33,8 +33,7 @@ fn jwt(org: &str, kind: &str, role: &str, amr: &str, age: u64, secret: u8) -> St
     let claims = format!(
         r#"{{"iss":"{ISSUER}","aud":"norn-host","sub":"u1","iat":{iat},"exp":{exp},"norn":{{"kind":"{kind}","org":"{org}","role":"{role}","amr":"{amr}"}}}}"#
     );
-    let head = B64.encode(r#"{"alg":"EdDSA","kid":"k1"}"#);
-    let body = B64.encode(claims);
+    let (head, body) = (B64.encode(r#"{"alg":"EdDSA","kid":"k1"}"#), B64.encode(claims));
     let key = SigningKey::from_bytes(&[secret; 32]);
     let sig = B64.encode(key.sign(format!("{head}.{body}").as_bytes()).to_bytes());
     format!("Bearer {head}.{body}.{sig}")
@@ -46,9 +45,9 @@ fn ujwt(org: &str, age: u64, secret: u8) -> String {
 
 struct Host(String, Eng, reqwest::Client, Iss);
 
-async fn req(srv: &Host, path: &str, auth: Opt<'_>, body: Opt<'_>, ws: Opt<'_>) -> Response {
-    let url = format!("{}{path}", srv.0);
-    let mut b = body.map_or_else(|| srv.2.get(&url), |raw| srv.2.post(&url).body(raw.to_owned()));
+async fn req(h: &Host, path: &str, auth: Opt<'_>, body: Opt<'_>, ws: Opt<'_>) -> Response {
+    let url = format!("{}{path}", h.0);
+    let mut b = body.map_or_else(|| h.2.get(&url), |v| h.2.post(&url).body(v.to_owned()));
     if let Some(header) = auth {
         b = b.header("authorization", header);
     }
@@ -96,7 +95,8 @@ async fn host(profile: config::HostProfile, invalid: bool, env: &str) -> Host {
     let client = Client::new(ClientConfig::new(format!("http://default:t@{eng_a}")));
     let r = Arc::new(router::Router::new(client, cfg).unwrap());
     tokio::spawn(async move { axum::serve(pub_l, router::app(r)).await.unwrap() });
-    Host(format!("http://{pub_a}"), engine, reqwest::Client::new(), issuer)
+    let (url, http) = (format!("http://{pub_a}"), reqwest::Client::new());
+    Host(url, engine, http, issuer)
 }
 
 async fn refusal(r: Response) -> (u16, String) {
@@ -150,7 +150,8 @@ async fn jwks_backoff_and_cell_zero_profile_enforce_isolation() {
     let tok = ujwt("org_a", 10, 3);
     let send = || req(&srv, SCOPED, Some(&tok), Some("{}"), None);
     let (r1, r2, r3, r4, r5) = tokio::join!(send(), send(), send(), send(), send());
-    assert!([r1, r2, r3, r4, r5].iter().all(|resp| resp.status().as_u16() == 503));
+    let rs = [r1, r2, r3, r4, r5];
+    assert!(rs.iter().all(|resp| resp.status().as_u16() == 503));
     assert_eq!((n(&srv.3.0), n(&srv.1.0)), (1, 0));
     srv.3.1.store(true, Ordering::SeqCst);
     assert_eq!((send().await.status().as_u16(), n(&srv.3.0)), (503, 1));
@@ -160,14 +161,14 @@ async fn jwks_backoff_and_cell_zero_profile_enforce_isolation() {
     assert_eq!((send().await.status().as_u16(), n(&srv.3.0)), (503, 2));
     assert!(n(&srv.1.0) > 0);
     let cz_h = host(config::HostProfile::CellZero, false, "prod").await;
-    let cz_org = config::CELL_ZERO_ORG;
-    let cz = format!("/v1/me?orgId={cz_org}&environmentId=prod");
-    let rec = Some((cz_org, "service", "cloud.reconciler", "api_key"));
+    let c = config::CELL_ZERO_ORG;
+    let cz = format!("/v1/me?orgId={c}&environmentId=prod");
+    let rec = Some((c, "service", "cloud.reconciler", "api_key"));
     let bad_org = Some(("org_a", "service", "cloud.reconciler", "api_key"));
     for (path, claims) in [
         (cz.as_str(), None),
-        (cz.as_str(), Some((cz_org, "user", "owner", "password"))),
-        (cz.as_str(), Some((cz_org, "service", "cloud.admin", "api_key"))),
+        (cz.as_str(), Some((c, "user", "owner", "password"))),
+        (cz.as_str(), Some((c, "service", "cloud.admin", "api_key"))),
         (cz.as_str(), bad_org),
         ("/v1/me?orgId=org_a&environmentId=prod", rec),
         ("/v1/me", rec),
@@ -181,18 +182,20 @@ async fn jwks_backoff_and_cell_zero_profile_enforce_isolation() {
         ("service", "cloud.reconciler", "api_key"),
         ("user", "cloud.viewer", "password"),
     ] {
-        let (before, auth) = (n(&cz_h.1.0), jwt(cz_org, kind, role, amr, 10, 3));
+        let (before, auth) = (n(&cz_h.1.0), jwt(c, kind, role, amr, 10, 3));
         let res = req(&cz_h, &cz, Some(&auth), None, None).await;
         assert!(res.status() == 503 && n(&cz_h.1.0) > before);
     }
     let bad = host(config::HostProfile::Standard, true, "dev").await;
     let got = refusal(req(&bad, ME_DEV, Some(&tok), None, None).await).await;
     assert_eq!(got, (503, "host.unavailable".into()));
-    assert_eq!(n(&bad.1.0) + n(&bad.3.0), 0);
-    assert_eq!(rt::max_body_bytes("POST", "/v1/optimize"), rt::LARGE_COMPUTE_MAX_BODY_BYTES);
-    assert_eq!(rt::max_body_bytes("POST", "/v1/uploads/u:ingest-batch"), actor::MAX_PROVISION_BODY);
-    assert_eq!(rt::scenario_exchange("POST", "/v1/mcp"), Ex::McpBody);
-    assert_eq!(rt::scenario_exchange("POST", "/v1/scenarios:fork"), Ex::Always);
+    assert_eq!((n(&bad.1.0), n(&bad.3.0)), (0, 0));
+    let mb = |path| rt::max_body_bytes("POST", path);
+    assert_eq!(mb("/v1/optimize"), rt::LARGE_COMPUTE_MAX_BODY_BYTES);
+    assert_eq!(mb("/v1/uploads/u:ingest-batch"), actor::MAX_PROVISION_BODY);
+    let mcp = rt::scenario_exchange("POST", "/v1/mcp");
+    let fork = rt::scenario_exchange("POST", "/v1/scenarios:fork");
+    assert_eq!((mcp, fork), (Ex::McpBody, Ex::Always));
 }
 
 #[test]
@@ -205,15 +208,16 @@ fn session_capabilities_crdt_presence_and_ifc_telemetry_invariants() {
     assert!(Addr::parse_actor_key("session/crdt/o/e/../x").is_err());
     let s1 = sc::SessionSigner::from_secret("0123456789abcdef0123456789abcdef").unwrap();
     let s2 = sc::SessionSigner::from_secret("fedcba9876543210fedcba9876543210").unwrap();
-    let now = 1_700_000_000_000_u64;
+    let (now, mut pres) = (1_700_000_000_000_u64, session::presence::PresenceMap::default());
     let raw = r#"{"orgId":"org_a","environmentId":"prod","principal":"u1","kind":"crdt","resource":"doc:1","mode":"write","markingClearance":["pii","fin","pii"],"expMs":1700000300000,"jti":"j1"}"#;
     let cap: sc::SessionCapability = serde_json::from_str(raw).unwrap();
     let tok = s1.mint(cap.clone(), now).unwrap();
-    assert_eq!(s1.verify(&tok, &addr, now).unwrap().marking_clearance, vec!["fin", "pii"]);
+    let ok = s1.verify(&tok, &addr, now).unwrap();
+    assert_eq!(ok.marking_clearance, vec!["fin", "pii"]);
     let wrong = Addr::new(SessionKind::Crdt, "org_b", "prod", "doc:1").unwrap();
-    let mut long = cap.clone();
-    long.exp_ms = now.saturating_add(sc::MAX_CAPABILITY_LIFETIME_MS).saturating_add(1);
-    let sig = s1.sign_control(&key, now, b"cmd");
+    let (mut long, ttl) = (cap.clone(), sc::MAX_CAPABILITY_LIFETIME_MS);
+    long.exp_ms = now.saturating_add(ttl).saturating_add(1);
+    let (sig, mut hyd) = (s1.sign_control(&key, now, b"cmd"), LoroWireDriver::new());
     let vc = |bytes| s1.verify_control(&sig, &key, bytes, now).err();
     for (got, exp) in [
         (s1.verify(&tok, &wrong, now).err(), Some(Den::WrongSession)),
@@ -232,27 +236,24 @@ fn session_capabilities_crdt_presence_and_ifc_telemetry_invariants() {
     let da = d2.diff_since(&d1.encode_state_vector()).unwrap();
     let db = d1.diff_since(&d2.encode_state_vector()).unwrap();
     assert!(d1.apply_update(&da).is_ok() && d2.apply_update(&db).is_ok());
-    let digest = d1.canonical_digest();
+    let (digest, snap) = (d1.canonical_digest(), d1.export_snapshot().unwrap());
     assert!(digest == d2.canonical_digest() && digest.len() == 64);
-    let mut hyd = LoroWireDriver::new();
-    assert!(hyd.apply_snapshot(&d1.export_snapshot().unwrap()).is_ok());
-    assert_eq!(hyd.canonical_digest(), digest);
+    assert!(hyd.apply_snapshot(&snap).is_ok() && hyd.canonical_digest() == digest);
     let bad = br#"NLR1{"version":1,"ops":[{"peerId":9,"counter":1,"lamport":9,"kind":{"container":"map_set","name":"m","key":"k","value":"x"}},{"peerId":9,"counter":0,"lamport":10,"kind":{"container":"map_set","name":"m","key":"k","value":"x"}}]}"#;
     assert!(d1.apply_update(bad).is_err() && d1.canonical_digest() == digest);
-    assert_eq!(d1.project_canonical_json(), json!({"m": {"k": "v2"}, "t": "Hi!"}));
-    assert!(session::frame::valid_action_id("doc.checkpoint"));
-    assert!(!session::frame::valid_action_id("../x") && !session::frame::valid_action_id("a/b"));
-    let mut pres = session::presence::PresenceMap::default();
-    let cur: PresenceCursor = serde_json::from_str(r#"{"field":"t","anchor":0,"head":2}"#).unwrap();
-    let up = pres.upsert("p1".into(), "u1".into(), Some(cur), true, None, (5000, 1000));
-    assert_eq!((up.unwrap().1, pres.remove_principal("u1")), (Some(1), vec!["p1"]));
+    let (proj, vai) = (d1.project_canonical_json(), session::frame::valid_action_id);
+    assert_eq!(proj, json!({"m": {"k": "v2"}, "t": "Hi!"}));
+    assert!(vai("doc.checkpoint") && !vai("../x") && !vai("a/b"));
+    let c: PresenceCursor = serde_json::from_str(r#"{"field":"t","anchor":0,"head":2}"#).unwrap();
+    let up = pres.upsert("p1".into(), "u1".into(), Some(c), true, None, (5000, 1000));
+    assert!(up.unwrap().1 == Some(1) && pres.remove_principal("u1") == vec!["p1"]);
     let big = "a".repeat(session::frame::MAX_OP_PAYLOAD_BYTES.saturating_mul(2));
     let wire = format!(r#"{{"type":"op","op_id":"x","payload_b64":"{big}","seq":0}}"#);
     assert!(SessionFrame::from_wire_text(&wire).is_err());
     let norn = Arc::new(telemetry::NornEventSink::in_memory());
     let ev = Ev::structural(Kind::CrdtCheckpoint, now, "org_s/prod", "crdt", "doc:sal");
     let ev = ev.with_principal("alice@acme.io").with_metrics(128, 3, 2);
-    let sink: Arc<dyn TelemetrySink> = Arc::clone(&norn) as Arc<dyn TelemetrySink>;
+    let sink: Arc<dyn TelemetrySink> = Arc::<telemetry::NornEventSink>::clone(&norn);
     telemetry::CompositeTelemetrySink::new(vec![sink]).emit(ev);
     let ph = telemetry::format_posthog_batch("phc_k", &norn.snapshot()).unwrap();
     let nb = telemetry::format_norn_batch(&norn.snapshot()).unwrap();

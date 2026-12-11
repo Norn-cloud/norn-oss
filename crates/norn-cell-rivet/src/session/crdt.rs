@@ -227,24 +227,6 @@ impl LoroWireDriver {
         Ok(out)
     }
 
-    /// Compute the deterministic lowercase hex SHA-256 digest of the canonical JSON projection.
-    #[must_use]
-    pub fn canonical_digest(&self) -> String {
-        let projected = self.project_canonical_json();
-        let text = serde_json::to_string(&projected).unwrap_or_default();
-        let mut hasher = Sha256::new();
-        hasher.update(b"norn.crdt.canonical/v1\n");
-        hasher.update(text.as_bytes());
-        let digest = hasher.finalize();
-        let mut out = String::with_capacity(64);
-        for byte in digest {
-            for nibble in [byte >> 4, byte & 0x0f] {
-                out.push(char::from_digit(u32::from(nibble), 16).unwrap_or('0'));
-            }
-        }
-        out
-    }
-
     fn decode_envelope_with_limit(
         bytes: &[u8],
         max_bytes: usize,
@@ -392,7 +374,19 @@ impl CrdtDriver for LoroWireDriver {
     }
 
     fn canonical_digest(&self) -> String {
-        Self::canonical_digest(self)
+        let projected = self.project_canonical_json();
+        let text = serde_json::to_string(&projected).unwrap_or_default();
+        let mut hasher = Sha256::new();
+        hasher.update(b"norn.crdt.canonical/v1\n");
+        hasher.update(text.as_bytes());
+        let digest = hasher.finalize();
+        let mut out = String::with_capacity(64);
+        for byte in digest {
+            for nibble in [byte >> 4, byte & 0x0f] {
+                out.push(char::from_digit(u32::from(nibble), 16).unwrap_or('0'));
+            }
+        }
+        out
     }
 
     fn project_canonical_json(&self) -> Value {

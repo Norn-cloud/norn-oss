@@ -114,6 +114,7 @@ pub struct SessionActor {
     pub(super) config: Arc<HostConfig>,
     pub(super) telemetry: Arc<dyn TelemetrySink>,
     pub(super) state: Mutex<SessionState>,
+    pub(super) control_lock: Mutex<()>,
     pub(super) checkpoint_lock: Mutex<()>,
     pub(super) next_peer: AtomicU64,
 }
@@ -144,6 +145,7 @@ impl Actor for SessionActor {
             config,
             telemetry,
             state: Mutex::new(SessionState::default()),
+            control_lock: Mutex::new(()),
             checkpoint_lock: Mutex::new(()),
             next_peer: AtomicU64::new(1),
         })
@@ -314,6 +316,7 @@ impl SessionActor {
             Ok(command) => command,
             Err(response) => return *response,
         };
+        let _control_guard = self.control_lock.lock().await;
         let idem_key = command.idempotency_key().to_owned();
         let kind_label = command.kind_label();
         let seen = match store::has_outbound_command(ctx.sql(), &idem_key).await {
