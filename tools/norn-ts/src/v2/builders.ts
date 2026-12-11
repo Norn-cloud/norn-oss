@@ -16,7 +16,7 @@ import {
   type Rounding,
   mint,
 } from "./brand.ts"
-import { Define, link, marking } from "./define.ts"
+import { Define, collaborative, link, marking } from "./define.ts"
 import type { DomainDef, DomainLaw, ObjectDef, ObjectView } from "./define.ts"
 import { view } from "./view.ts"
 
@@ -77,6 +77,8 @@ export const T = {
   link,
   /** A property protected by `marking`: `marking(id, spec)` spelled on `T`. */
   protected: marking,
+  /** A property backed by a governed `SessionActor` CRDT room (`collaborative(spec, options?)`). */
+  collaborative,
 } as const
 
 /** Core expressions. Division and month shifts always state their rounding or overflow mode. */

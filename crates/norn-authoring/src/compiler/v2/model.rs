@@ -40,6 +40,19 @@ pub struct DomainDecl {
     pub timezone: Option<String>,
 }
 
+/// Declarative `SessionActor` CRDT metadata on a collaborative property.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollaborativeDecl {
+    /// CRDT engine driver (`loro` default, or `yrs`).
+    pub driver: String,
+    /// Optional semantic checkpoint action id (e.g. `docs.checkpoint`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_action: Option<String>,
+    /// Whether ephemeral RAM presence/cursors are enabled on the session room.
+    pub presence: bool,
+}
+
 /// One stored property of an object type.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +63,9 @@ pub struct PropertyDecl {
     /// Markings declared inline with `marking(...)`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markings: Vec<MarkingId>,
+    /// Optional `SessionActor` CRDT binding declared with `T.collaborative(...)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collaborative: Option<CollaborativeDecl>,
 }
 
 /// One link of an object type, declared with `T.link(target, cardinality)`.
@@ -354,6 +370,9 @@ pub struct CommandDecl {
     /// Source fields and the call members they carry.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fields: BTreeMap<String, String>,
+    /// Optional `SessionActor` plane (`connector` or `stream`) for long-lived socket delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_kind: Option<String>,
 }
 
 /// One follow-up action scheduled `after` an ISO 8601 duration.

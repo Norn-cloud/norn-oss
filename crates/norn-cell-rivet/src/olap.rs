@@ -625,31 +625,25 @@ mod tests {
         let e = EmbeddedOlap::new(cfg).expect("embedded");
         let (hc, http) = (HostConfig::default(), reqwest::Client::new());
         let call = |t: &TenantId, bt: &TenantId, op: &'static str, tpl: &'static str| {
-            let b = tpl.replace("{T}", bt.as_str());
             let stream = (op == "export").then(|| [("x-norn".to_owned(), "1".to_owned())].into());
             let c = EngineCall {
                 op: op.to_owned(),
                 digest: String::new(),
-                body: b,
+                body: tpl.replace("{T}", bt.as_str()),
                 stream,
                 credential: None,
             };
-            let tenant = t.clone();
-            let (hc, e, http) = (&hc, &e, &http);
+            let (tenant, hc, e, http) = (t.clone(), &hc, &e, &http);
             async move { execute(hc, Some(e), http, tenant, &c).await }
         };
         let t1 = TenantId::of_scope("org_a/prod");
         let t2 = TenantId::of_scope("org_b/prod");
         for (op, body) in [("frontier", FR), ("sync", SY)] {
-            assert!(matches!(
-                call(&t1, &t1, op, body).await,
-                EngineAnswer::Answer(200, _)
-            ));
+            let r = call(&t1, &t1, op, body).await;
+            assert!(matches!(r, EngineAnswer::Answer(200, _)));
         }
-        assert!(
-            root.join(format!("t/{}/catalog.redb", t1.as_str()))
-                .is_file()
-        );
+        let cat = root.join(format!("t/{}/catalog.redb", t1.as_str()));
+        assert!(cat.is_file());
         let EngineAnswer::Stream(response) = call(&t1, &t1, "export", EX).await else {
             panic!("expected an export")
         };

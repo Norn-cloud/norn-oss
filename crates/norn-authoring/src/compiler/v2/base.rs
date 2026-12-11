@@ -15,8 +15,8 @@ use serde_json::Value;
 
 use super::envelope::EXTENSION_KEY;
 use super::model::{
-    InheritedMembers, LifecycleDecl, LinkDecl, NamingSeriesDecl, ObjectDecl, OwnedRowsDecl,
-    PropertyDecl,
+    CollaborativeDecl, InheritedMembers, LifecycleDecl, LinkDecl, NamingSeriesDecl, ObjectDecl,
+    OwnedRowsDecl, PropertyDecl,
 };
 
 const DEFAULT_INT_LO: i64 = -9_007_199_254_740_991;
@@ -218,6 +218,7 @@ fn parse_v2_extension_object(v2: &Value) -> Option<BaseObjectSchema> {
                 PropertyDecl {
                     ty,
                     markings: prop_markings,
+                    collaborative: parse_v2_collaborative(prop),
                 },
             );
         }
@@ -284,6 +285,24 @@ fn parse_v2_extension_object(v2: &Value) -> Option<BaseObjectSchema> {
     })
 }
 
+fn parse_v2_collaborative(prop: &Value) -> Option<CollaborativeDecl> {
+    let spec = prop.get("collaborative")?;
+    let driver = spec.get("driver")?.as_str()?.to_owned();
+    let checkpoint_action = spec
+        .get("checkpointAction")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let presence = spec
+        .get("presence")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    Some(CollaborativeDecl {
+        driver,
+        checkpoint_action,
+        presence,
+    })
+}
+
 fn parse_entity_properties(
     raw: Option<&Value>,
     catalog: &BTreeMap<String, Value>,
@@ -304,7 +323,14 @@ fn parse_entity_properties(
             .map(MarkingId)
             .collect();
         let ty = entity_type_to_core(ty_val, prop.get("constraints"), catalog, &mut markings, 0);
-        out.insert(id.to_owned(), PropertyDecl { ty, markings });
+        out.insert(
+            id.to_owned(),
+            PropertyDecl {
+                ty,
+                markings,
+                collaborative: None,
+            },
+        );
     }
     out
 }

@@ -7,6 +7,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./live": "./src/live.ts",
+    "./session": "./src/session.ts",
+    "./telemetry": "./src/telemetry.ts",
     "./performer": "./src/perform.ts",
     "./effect": "./src/effect.ts",
     "./schema": "./src/schema.ts"

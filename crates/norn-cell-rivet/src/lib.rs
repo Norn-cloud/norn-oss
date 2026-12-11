@@ -17,6 +17,8 @@
 //! - `jwks`: the issuer's key document, fetched once for the actors and the gate.
 //! - [`config`]: the pinned configuration.
 //! - [`olap`]: external sidecar and embedded `DataFusion` analytics dispatch.
+//! - [`session`]: universal governed `SessionActor` (CRDT, presence, connector, stream).
+//! - [`telemetry`]: pluggable IFC-safe telemetry sinks (`PostHogSink`, `NornEventSink`).
 //! - `conformance` (feature): the host conformance seams and probe actor.
 
 pub mod actor;
@@ -33,6 +35,8 @@ mod jwks;
 pub mod live;
 pub mod olap;
 pub mod router;
+pub mod session;
+pub mod telemetry;
 pub mod thread;
 
 use norn_api::scope::CellScope;
@@ -58,12 +62,13 @@ pub const fn conformance_probe_actor() -> &'static str {
     "probe"
 }
 
-/// The registry this host serves: the cell actor, and the probe actor in
-/// conformance builds.
+/// The registry this host serves: the cell actor, the universal session actor,
+/// and the probe actor in conformance builds.
 #[must_use]
 pub fn registry() -> rivetkit::Registry {
     let mut registry = rivetkit::Registry::new();
     registry.register_actor::<actor::CellActor>(actor::CELL_ACTOR);
+    registry.register_actor::<session::SessionActor>(session::SESSION_ACTOR);
     #[cfg(feature = "conformance")]
     registry.register_actor::<conformance::ProbeActor>(conformance::PROBE_ACTOR);
     registry

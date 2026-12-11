@@ -580,6 +580,34 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     },
     RouteMeta {
         method: "GET",
+        template: "/v1/sessions/{kind}/{resourceKey}",
+        effect: RouteEffect::Reads,
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/sessions/capabilities",
+        effect: RouteEffect::Reads,
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/sessions/revoke",
+        effect: RouteEffect::Commits,
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/sessions/control",
+        effect: RouteEffect::Commits,
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
         template: "/v1/transforms/{transform}/plan",
         effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,

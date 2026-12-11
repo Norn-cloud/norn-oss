@@ -140,6 +140,7 @@ fn naming_series(
                         max_bytes: SERIES_BYTES,
                     },
                     markings: Vec::new(),
+                    collaborative: None,
                 },
             );
         }

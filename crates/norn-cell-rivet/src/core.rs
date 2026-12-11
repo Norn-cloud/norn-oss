@@ -144,6 +144,17 @@ impl Call {
 
 pub(crate) type PlannedScenario = (Reply, Option<(Operation, Arc<RivetWorlds>)>, Answers);
 
+/// Verified caller identity and IFC marking clearance resolved by the Cell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionCaller {
+    /// Authenticated principal subject identifier.
+    pub subject_id: String,
+    /// Verified role set within this cell scope.
+    pub roles: Vec<String>,
+    /// Markings this principal is permitted to reveal under active policy.
+    pub markings: Vec<String>,
+}
+
 /// One opened tenant cell over a [`RivetEngine`].
 pub struct CellCore {
     tenant: Tenant<RivetEngine>,
@@ -347,6 +358,32 @@ impl CellCore {
             .caller()?
             .current()
             .filter(|caller| caller.subject_id == subject)
+    }
+
+    /// Resolve a verified caller and their active IFC marking clearance for minting
+    /// a `SessionActor` capability.
+    pub(crate) fn session_caller(
+        &self,
+        authorization: Option<&str>,
+        now_ms: u64,
+    ) -> Option<SessionCaller> {
+        let principals = self.principals.resolver();
+        let _scope = RequestScope::new(principals);
+        let subject = principals.resolve(authorization, now_ms / 1000)?;
+        let caller = principals
+            .caller()?
+            .current()
+            .filter(|caller| caller.subject_id == subject)?;
+        let markings = self
+            .tenant
+            .serving_host()
+            .and_then(|host| host.live_markings(&subject).ok())
+            .unwrap_or_default();
+        Some(SessionCaller {
+            subject_id: caller.subject_id,
+            roles: caller.roles,
+            markings,
+        })
     }
 
     pub(crate) fn expand_changes(&self, changes: &mut Changes) {

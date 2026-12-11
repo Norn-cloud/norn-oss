@@ -53,6 +53,7 @@ mod live;
 #[cfg(feature = "datafusion")]
 mod mirror;
 mod scenarios;
+pub mod sessions;
 
 /// The cell actor's name in the registry.
 pub const CELL_ACTOR: &str = "cell";
@@ -566,6 +567,9 @@ impl CellActor {
         if let Err(error) = self.ready(ctx, &scope).await {
             tracing::error!(error = %error, "cell open refused");
             return unavailable_response("host.unavailable").into();
+        }
+        if let Some(session_reply) = self.handle_session_route(ctx, &scope, &call).await {
+            return session_reply;
         }
         if call.method == "GET" {
             return self.respond(ctx, call).await;

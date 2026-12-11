@@ -22,10 +22,26 @@ export type Cardinality = "one" | "optional" | "many" | "oneOrMore"
 export type Consumption = "unrestricted" | "affine" | "linear"
 
 /** A property type carrying an inline data marking. */
-export interface Marked<S extends TypeSpec<unknown>> {
+export interface Marked<S extends TypeSpec<unknown> | Collaborative<TypeSpec<unknown>>> {
   readonly kind: "marked"
   readonly marking: string
   readonly spec: S
+}
+
+/** Options configuring a collaborative CRDT property backed by `SessionActor`. */
+export interface CollaborativeOptions {
+  readonly driver?: "loro" | "yrs"
+  readonly checkpointAction?: QualifiedId
+  readonly presence?: boolean
+}
+
+/** A property type backed by a governed `SessionActor` CRDT room (`session/crdt/...`). */
+export interface Collaborative<S extends TypeSpec<unknown> | Marked<TypeSpec<unknown>>> {
+  readonly kind: "collaborative"
+  readonly spec: S
+  readonly driver: "loro" | "yrs"
+  readonly checkpointAction: QualifiedId | null
+  readonly presence: boolean
 }
 
 /** A link to `Target` (an object definition or a qualified type name). */
@@ -36,8 +52,16 @@ export interface LinkSpec<Target, C extends Cardinality = Cardinality> {
 }
 
 type ValueOf<S> = S extends TypeSpec<infer V> ? V : never
-type Unmarked<S> = S extends Marked<infer Inner> ? ValueOf<Inner> : ValueOf<S>
-type ValueSpec = TypeSpec<unknown> | Marked<TypeSpec<unknown>>
+type Unwrapped<S> = S extends Marked<infer Inner>
+  ? Unwrapped<Inner>
+  : S extends Collaborative<infer Inner>
+    ? Unwrapped<Inner>
+    : ValueOf<S>
+type Unmarked<S> = Unwrapped<S>
+type ValueSpec =
+  | TypeSpec<unknown>
+  | Marked<TypeSpec<unknown> | Collaborative<TypeSpec<unknown>>>
+  | Collaborative<TypeSpec<unknown> | Marked<TypeSpec<unknown>>>
 type PropertySpecs = Readonly<Record<string, ValueSpec | LinkSpec<unknown>>>
 type LinkSpecs = Readonly<Record<string, LinkSpec<unknown>>>
 type ValueSpecs = Readonly<Record<string, ValueSpec>>
@@ -107,7 +131,7 @@ type BaseState<B> = B extends ObjectDef<string, PropertySpecs, LinkSpecs, infer 
 type Merged<Base, Own> = Omit<Base, keyof Own> & Own
 
 type FieldView<S> =
-  S extends LinkSpec<infer Target> ? ObjectView<Target> : S extends Marked<infer Inner> ? Native<ValueOf<Inner>> : Native<ValueOf<S>>
+  S extends LinkSpec<infer Target> ? ObjectView<Target> : Native<Unwrapped<S>>
 
 /** What a lambda sees of one object: every property and lifecycle `status` as an expression, every link as a view. */
 export type ObjectView<D> =
@@ -187,13 +211,15 @@ export interface Decision<B> {
 type ActionRef = Pick<ActionDef, "kind" | "actionId"> | QualifiedId
 type Reference<In, B> = `input.${keyof In & string}` | `ids.${BindingName<B>}`
 
-/** One outbox command the commit emits to a connector. */
+/** One outbox command the commit emits to a connector or long-lived `SessionActor`. */
 export interface Command<In = unknown, B = unknown> {
   readonly connector: string
   readonly operation: "create" | "submit" | "update" | "cancel"
   readonly doctype: string
   readonly name?: Reference<In, B>
   readonly fields?: Readonly<Record<string, Reference<In, B>>>
+  /** Optional `SessionActor` plane (`connector` or `stream`) for long-lived socket delivery. */
+  readonly sessionKind?: "connector" | "stream"
 }
 
 /** A follow-up action scheduled an ISO 8601 duration after commit. */
@@ -322,7 +348,23 @@ export const P = {
 } as const
 
 /** Mark one property type inline (`marking("treasury.blind_count", T.decimal(...))`). */
-export const marking = <S extends TypeSpec<unknown>>(id: string, spec: S): Marked<S> => ({ kind: "marked", marking: id, spec })
+export const marking = <S extends TypeSpec<unknown> | Collaborative<TypeSpec<unknown>>>(id: string, spec: S): Marked<S> => ({
+  kind: "marked",
+  marking: id,
+  spec,
+})
+
+/** Declare a property as collaborative (`SessionActor` CRDT room + optional presence & checkpoint action). */
+export const collaborative = <S extends TypeSpec<unknown> | Marked<TypeSpec<unknown>>>(
+  spec: S,
+  options?: CollaborativeOptions,
+): Collaborative<S> => ({
+  kind: "collaborative",
+  spec,
+  driver: options?.driver ?? "loro",
+  checkpointAction: options?.checkpointAction ?? null,
+  presence: options?.presence ?? true,
+})
 
 /** `T.link(target, cardinality)`. */
 export const link = <const Target extends ObjectRef, const C extends Cardinality>(target: Target, cardinality: C): LinkSpec<Target, C> => ({

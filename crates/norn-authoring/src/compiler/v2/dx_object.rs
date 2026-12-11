@@ -341,6 +341,7 @@ fn keeps(own: &PropertyDecl, inherited: &PropertyDecl) -> bool {
         .markings
         .iter()
         .all(|marking| own.markings.contains(marking))
+        && (inherited.collaborative.is_none() || own.collaborative.is_some())
 }
 
 /// A stored scalar with canonical equality: never optional, a collection or JSON.
