@@ -3,7 +3,7 @@
 
 use norn_ir::completeness::{
     Analysis, Applicability, Assertion, Binding, BindingStatus, Capability, Cardinality, Citation,
-    Finding, Grade, Kind, Observation, Pins, Probe, Reason, Report, SchemaVersion, Verdict,
+    Finding, Grade, Kind, Observation, Pins, Probe, Reason, Report, SchemaVersion, Verdict, Window,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -60,10 +60,7 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
                 Reason::UnsupportedTransition,
             ));
         }
-        let complete = windows
-            .iter()
-            .copied()
-            .any(|w| w.through_commit >= a.deadline_commit && w.sources.is_superset(&a.sources));
+        let complete = windows.iter().copied().any(|w| covers(w, a));
         let mut triggered = false;
         let candidates = events
             .by_action
@@ -83,7 +80,9 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
                 .into_iter()
                 .flatten()
                 .copied();
-            findings.push(evaluate(f, p, a, t, effects, complete));
+            let unlinked = events.unlinked.get(a.effect.as_str()).into_iter().flatten().any(|e|
+                Some(e.kind)==effect_kind(a.analysis) && e.commit_seq>=t.commit_seq && e.commit_seq<=a.deadline_commit);
+            findings.push(evaluate(f, p, a, t, effects, complete && !unlinked));
         }
         if !triggered {
             let mut f = base;
@@ -107,6 +106,20 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
             .map_err(|_overflow| "assertion count overflow")?,
         findings,
     })
+}
+
+fn effect_kind(analysis: Analysis) -> Option<Kind> {
+    match analysis {
+        Analysis::Measurement | Analysis::Interval => Some(Kind::Point),
+        Analysis::Decision => Some(Kind::Decision),
+        Analysis::Attribution | Analysis::TransactionEffect | Analysis::Compensation => Some(Kind::Original),
+        Analysis::CapabilityGap => None,
+    }
+}
+
+fn covers(w:&Window, a:&Assertion)->bool {
+    w.through_commit >= a.deadline_commit && w.sources == a.sources && w.coverage.iter().any(|c|
+        c.requirement_id==a.requirement_id && c.assertion_id==a.assertion_id && c.causal_links_complete && Some(c.kind)==effect_kind(a.analysis))
 }
 
 fn validate_pins(p: &Pins) -> Result<(), &'static str> {
@@ -165,6 +178,7 @@ fn reviewed(probe: &Probe) -> Result<Assertions<'_>, &'static str> {
 struct Observations<'a> {
     by_action: BTreeMap<&'a str, Vec<&'a Observation>>,
     effects: BTreeMap<&'a str, Vec<&'a Observation>>,
+    unlinked: BTreeMap<&'a str, Vec<&'a Observation>>,
 }
 
 fn observations(probe: &Probe) -> Result<Observations<'_>, &'static str> {
@@ -192,8 +206,10 @@ fn observations(probe: &Probe) -> Result<Observations<'_>, &'static str> {
     let mut index = Observations::default();
     for e in events.into_values() {
         index.by_action.entry(&e.action).or_default().push(e);
-        if let Some(trigger) = &e.trigger_ref {
+        if let Some(trigger) = e.trigger_ref.as_ref().filter(|r|!r.trim().is_empty()) {
             index.effects.entry(trigger).or_default().push(e);
+        } else {
+            index.unlinked.entry(&e.action).or_default().push(e);
         }
     }
     Ok(index)
@@ -291,15 +307,8 @@ fn evaluate<'a>(
     if f.binding_status != BindingStatus::Complete || !linked(a, t) || t.grade == Grade::Unknown {
         return result(f, Verdict::MissingEvidence, Reason::UnlinkedEffect);
     }
-    let expected = match a.analysis {
-        Analysis::Measurement | Analysis::Interval => Kind::Point,
-        Analysis::Decision => Kind::Decision,
-        Analysis::Attribution | Analysis::TransactionEffect | Analysis::Compensation => {
-            Kind::Original
-        }
-        Analysis::CapabilityGap => {
-            return result(f, Verdict::MissingEvidence, Reason::UnknownCapability);
-        }
+    let Some(expected) = effect_kind(a.analysis) else {
+        return result(f, Verdict::MissingEvidence, Reason::UnknownCapability);
     };
     let mut commits = BTreeSet::new();
     let mut uncertain = false;

@@ -48,6 +48,10 @@
 //!   only when the reviewed source types, including required links, are covered
 //!   under the same pins. `windowRef` names that witness. The sample uses
 //!   synthetic source names. Real adapters must map them to concrete sources.
+//!   Each coverage entry must bind the requirement, assertion, effect kind,
+//!   exact source set and complete causal links. Use an empty coverage array
+//!   for a mutation-only window. Leave ambiguous candidates unlinked. Preserve
+//!   their true trigger for unrelated observations with known causality.
 //!   A point can satisfy an at-least-one measurement. Intervals and exactly-one
 //!   assertions also require gap-free coverage through the deadline. Without
 //!   that witness, a single match retains its citations and stays incomplete.

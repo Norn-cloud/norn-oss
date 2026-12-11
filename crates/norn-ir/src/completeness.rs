@@ -205,7 +205,17 @@ pub struct Observation {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Coverage {
+    pub requirement_id: String,
+    pub assertion_id: String,
+    pub kind: Kind,
+    pub causal_links_complete: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Window {
+    pub coverage: Vec<Coverage>,
     pub first_commit: u64,
     pub through_commit: u64,
     pub sources: BTreeSet<String>,
