@@ -102,7 +102,7 @@ struct V2AttemptContext<'a> {
     clearance: &'a LabelSet,
     declassify_clearance: &'a LabelSet,
     record_key: &'a FactKey,
-    today: Option<Date>,
+    today: Date,
 }
 
 /// Commit one v2 action call, or, given `capture`, record the commit it

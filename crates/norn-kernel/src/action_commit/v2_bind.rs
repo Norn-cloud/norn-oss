@@ -272,7 +272,7 @@ pub(super) fn bind_attempt<H: CellHost + ?Sized>(
         &BTreeMap<String, String>,
         &BTreeMap<String, Value>,
     ),
-    (record_key, today): (&FactKey, Option<Date>),
+    (record_key, today): (&FactKey, Date),
     (log, clearance): (&LinkLog, Clearance<'_>),
 ) -> Result<SeriesBind<H::Error>, Refused<H::Error>> {
     if has_series {
@@ -462,7 +462,7 @@ fn bind_with_series<H: CellHost + ?Sized>(
         &BTreeMap<String, String>,
         &BTreeMap<String, Value>,
     ),
-    (record_key, today): (&FactKey, Option<Date>),
+    (record_key, today): (&FactKey, Date),
     (log, clearance): (&LinkLog, Clearance<'_>),
 ) -> Result<SeriesBind<H::Error>, Refused<H::Error>> {
     if let Some(extra) = ids
@@ -542,7 +542,7 @@ fn allocate_series_slots<H: CellHost + ?Sized>(
         &BTreeMap<String, Value>,
     ),
     slots: &mut [Option<Bound>],
-    (policy, log, today): (&V2Policy, &LinkLog, Option<Date>),
+    (policy, log, today): (&V2Policy, &LinkLog, Date),
 ) -> Result<Vec<V2SeriesAllocation>, Refused<H::Error>> {
     let mut seen_counters = BTreeSet::new();
     let mut allocations = Vec::with_capacity(series_indices.len());
@@ -665,7 +665,7 @@ fn series_scope_values<H: CellHost + ?Sized>(
     host: &H,
     (decl, binding_name, scope_fields): (&ActionDecl, &str, &[PropertyId]),
     (slots, inputs): (&[Option<Bound>], &BTreeMap<String, Value>),
-    (policy, log, today): (&V2Policy, &LinkLog, Option<Date>),
+    (policy, log, today): (&V2Policy, &LinkLog, Date),
 ) -> Result<JsonObject, Refused<H::Error>> {
     let existing: Vec<&Bound> = slots
         .iter()
