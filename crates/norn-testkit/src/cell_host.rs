@@ -1467,20 +1467,20 @@ enum HeadOutcome {
 }
 
 impl CellModel {
-    fn with_model<R>(&self, f: impl FnOnce(&CommitModel<'_, '_>) -> R) -> R {
+    fn with_model<R>(f: impl FnOnce(&CommitModel<'_, '_>) -> R) -> R {
         let catalog = TypeCatalog::new(&*LAW_TYPES);
         f(&CommitModel::new(&catalog))
     }
 
     fn version(&self, key: &FactKey) -> FactVersion {
-        let canonical = self.with_model(|model| model.canonical(key));
+        let canonical = Self::with_model(|model| model.canonical(key));
         self.facts
             .get(&canonical)
             .map_or(FactVersion::ABSENT, |state| state.version)
     }
 
     fn link_version(&self, key: &LinkKey) -> FactVersion {
-        let canonical = self.with_model(|model| model.canonical_link(key));
+        let canonical = Self::with_model(|model| model.canonical_link(key));
         self.links
             .get(&canonical)
             .map_or(FactVersion::ABSENT, |state| state.version)
@@ -1520,7 +1520,7 @@ impl CellModel {
     }
 
     fn admit(&self, commit: &LawCommit) -> Result<CommitVersions, CommitError<Infallible>> {
-        self.with_model(|model| {
+        Self::with_model(|model| {
             Self::admit_shape(commit, *model)?;
             if let Some(consumed) = &commit.consumes
                 && !self.pending(consumed)
@@ -2576,7 +2576,7 @@ impl CellModel {
     }
 
     fn snapshot(&self) -> Snapshot {
-        let (facts, links) = self.with_model(|model| {
+        let (facts, links) = Self::with_model(|model| {
             let facts = law_fact_keys()
                 .iter()
                 .map(|key| Ok(self.load_with(*model, key)))
