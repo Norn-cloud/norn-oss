@@ -16,10 +16,10 @@ use norn_kernel::LogicalTime;
 
 /// [`query_support::load_batch`], committed raw (this suite is compiled in
 /// the crate).
-fn load(store: &mut norn_cell::CellStore) {
+fn load(store: &mut norn_cell::HostStore) {
     store.commit(&load_batch()).expect("native fixture commit");
 }
-fn coordinate(store: &norn_cell::CellStore, context: &QueryContext) -> KnowledgeCutoff {
+fn coordinate(store: &norn_cell::HostStore, context: &QueryContext) -> KnowledgeCutoff {
     KnowledgeCutoff {
         recorded_at: LogicalTime::from_millis(context.now_ms),
         frontier: store.verified_head().expect("frontier").commits,
@@ -50,7 +50,7 @@ proptest::proptest! {
     ) {
         let (base,plan,original)=fixture();let model=base.model().clone();drop(base);
         let directory=tempfile::tempdir().expect("restart fixture");let path=directory.path().join("cell.sqlite");
-        let mut store=norn_cell::CellStore::open(&path,model.clone(),norn_cell::StoreOptions::default()).expect("store");load(&mut store);
+        let mut store=norn_cell::HostStore::open(&path,model.clone(),norn_cell::StoreOptions::default()).expect("store");load(&mut store);
         let first=coordinate(&store,&original);
         let old=store.evaluate_question_known_at(&plan,original.clone(),first,|_|Ok(true)).expect("old slice");
         let old_bytes=serde_json::to_vec(&old).expect("old answer");
@@ -70,7 +70,7 @@ proptest::proptest! {
             proptest::prop_assert_eq!(serde_json::to_vec(&again).expect("old answer"),old_bytes.clone());
             if restart {
                 drop(view);drop(store);
-                store=norn_cell::CellStore::open(&path,model.clone(),norn_cell::StoreOptions::default()).expect("reopen");
+                store=norn_cell::HostStore::open(&path,model.clone(),norn_cell::StoreOptions::default()).expect("reopen");
                 view=IncrementalQuestion::rebuild_known_at(&store,&plan,context.clone(),cutoff,|_|Ok(true)).expect("restart at the same slice");
                 proptest::prop_assert!(view.was_rebuilt());proptest::prop_assert_eq!(view.result(),&rebuilt);
             }
@@ -81,9 +81,9 @@ proptest::proptest! {
 fn quarantined_restatement_rebuilds_from_result_context_and_rederives_finding_pins() {
     let (mut host, plan, context) = quality_fixture();
     capture_quality(&mut host, 80_000, "bad-source");
-    let prior = coordinate(host.store(), &context);
+    let prior = coordinate(host.owner(), &context);
     let old = host
-        .store()
+        .owner()
         .evaluate_question_known_at(&plan, context.clone(), prior, |_| Ok(true))
         .expect("quarantined historical answer");
     let wire = serde_json::to_value(&old.result).expect("answer wire");
@@ -94,7 +94,7 @@ fn quarantined_restatement_rebuilds_from_result_context_and_rederives_finding_pi
     let pins = old.result.exclusions.clone();
     assert_eq!(pins.len(), 1);
     let mut restated = IncrementalQuestion::rebuild_known_at(
-        host.store(),
+        host.owner(),
         &plan,
         old.result.context.clone(),
         prior,
@@ -103,12 +103,12 @@ fn quarantined_restatement_rebuilds_from_result_context_and_rederives_finding_pi
     .expect("rebuild prior quarantined generation");
     assert_eq!(restated.result().exclusions, pins);
     capture_quality(&mut host, 73_500, "corrected-source");
-    let next = coordinate(host.store(), &context);
+    let next = coordinate(host.owner(), &context);
     let delta = restated
-        .advance_known_at(host.store(), context.clone(), next, |_| Ok(true))
+        .advance_known_at(host.owner(), context.clone(), next, |_| Ok(true))
         .expect("restate correction");
     let mut exact = host
-        .store()
+        .owner()
         .evaluate_question_known_at(&plan, context, next, |_| Ok(true))
         .expect("recompute restatement")
         .result;
@@ -116,7 +116,7 @@ fn quarantined_restatement_rebuilds_from_result_context_and_rederives_finding_pi
     assert_eq!(delta, &exact);
     assert_eq!(delta.exclusions.len(), 0);
     let historical = IncrementalQuestion::rebuild_known_at(
-        host.store(),
+        host.owner(),
         &plan,
         old.result.context,
         prior,

@@ -10,8 +10,8 @@
 //!
 //! ```compile_fail
 //! // There is no operation that takes caller-chosen rows.
-//! use norn_cell::{CellStore, CommitBatch};
-//! fn bypass(store: &mut CellStore) {
+//! use norn_cell::{HostStore, CommitBatch};
+//! fn bypass(store: &mut HostStore) {
 //!     let _ = norn_cell::provision::demo_rows(store, "scope", &CommitBatch::default());
 //! }
 //! ```
@@ -33,7 +33,7 @@ use norn_ir::{Decimal, RuntimeValue};
 
 use crate::engine::SqlEngine;
 use crate::error::CellError;
-use crate::store::{At, CellStore, CommitOutcome, FactWriteRow, MAIN_WORLD, SystemWrite};
+use crate::store::{At, CommitOutcome, FactWriteRow, HostStore, MAIN_WORLD, SystemWrite};
 
 /// The idempotency key of the demo rows' one commit: a restarted host
 /// replays it without writing, and nothing is ever wiped.
@@ -77,7 +77,7 @@ const K1_CSV: &str = include_str!("../../../fixtures/demo/scrap-yield-k1.csv");
 /// # Errors
 ///
 /// Any [`CellError`]; on error nothing was written.
-pub fn demo_rows<E: SqlEngine>(store: &mut CellStore<E>, scope: &str) -> Result<(), CellError> {
+pub fn demo_rows<E: SqlEngine>(store: &mut HostStore<E>, scope: &str) -> Result<(), CellError> {
     let floor = {
         let reader = store.read();
         if reader
@@ -131,7 +131,7 @@ pub fn demo_rows<E: SqlEngine>(store: &mut CellStore<E>, scope: &str) -> Result<
 /// A malformed fixture row, or any [`CellError`]; on error nothing was
 /// written.
 pub fn k1_conversions<E: SqlEngine>(
-    store: &mut CellStore<E>,
+    store: &mut HostStore<E>,
     scope: &str,
 ) -> Result<CommitOutcome, CellError> {
     let at = At {

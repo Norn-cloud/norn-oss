@@ -137,7 +137,7 @@ fn key_readable<E: SqlEngine>(
     key: &FactKey,
 ) -> bool {
     let row = cell
-        .store()
+        .owner()
         .read()
         .object(MAIN_WORLD, key.object_type.as_str(), &key.key);
     row.ok()
@@ -360,7 +360,7 @@ impl HostedCell {
                 }
             })?;
         let stored = cell
-            .store()
+            .owner()
             .read()
             .receipt_at(receipt.seq.0)
             .ok()
@@ -383,7 +383,7 @@ impl HostedCell {
         msg: &ActionMsg,
     ) -> Result<Committed, Box<RefusalV2>> {
         let receipt =
-            crate::actions::original_receipt(cell.store(), &msg.action_id, &msg.idempotency_key)
+            crate::actions::original_receipt(cell.owner(), &msg.action_id, &msg.idempotency_key)
                 .map_err(|_refusal| internal())?;
         let mut output: BTreeMap<String, RuntimeObject> = BTreeMap::new();
         for derived in &recorded.derived_values {

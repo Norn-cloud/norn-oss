@@ -7,7 +7,7 @@
 //! conflict/rejection behavior, ring-0/ring-1 parity, and linearizability.
 
 use super::common;
-use norn_cell::{CellStore, SqliteCell};
+use norn_cell::{HostStore, SqliteCell};
 use norn_ir::ObjectTypeDef;
 use norn_kernel::cell_host::{JsonObject, JsonValue};
 use norn_kernel::{
@@ -188,7 +188,7 @@ impl Suite {
     fn hosts(&self) -> (MemHost, SqlHost) {
         let mem =
             MemoryCell::new(|c: &Command<JsonObject>| c.payload.clone()).with_types(self.0.clone());
-        let store = ok(CellStore::open_in_memory(common::model_of(&self.0)));
+        let store = ok(HostStore::open_in_memory(common::model_of(&self.0)));
         let sql = ok(SqliteCell::new(
             store,
             "org_dpor/test",

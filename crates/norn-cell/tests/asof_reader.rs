@@ -24,7 +24,7 @@ mod tests {
     use norn_cell::compute::QueryContext;
     use norn_cell::mapping_bundle::MappingInput;
     use norn_cell::{
-        CellError, CellStore, KnowledgeCutoff, MAIN_WORLD, Model, SqliteCell, StoreOptions,
+        CellError, HostStore, KnowledgeCutoff, MAIN_WORLD, Model, SqliteCell, StoreOptions,
     };
     use norn_checker::entity_scopes::ScopedView;
     use norn_checker::metric::compute::QuestionPlan;
@@ -79,7 +79,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join(format!("{tag}.sqlite"));
         let model = build_model(artifacts);
-        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("db");
+        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).expect("db");
         store.bind("scope", SCOPE).expect("bind scope");
         store
             .install_definitions(
@@ -115,7 +115,7 @@ mod tests {
         let digest = norn_ir::canonical::HashProfile::Norn1
             .hash_json(serde_json::to_string(&payload).expect("json"))
             .expect("digest");
-        let commits = cell.store().export_commit_count().expect("commits");
+        let commits = cell.owner().export_commit_count().expect("commits");
         let ts = CLOCK
             .checked_add(commits.saturating_mul(10))
             .expect("clock");
@@ -153,7 +153,7 @@ mod tests {
 
     fn last_cutoff(cell: &ObsCell) -> KnowledgeCutoff {
         let receipt = cell
-            .store()
+            .owner()
             .read()
             .receipts()
             .expect("receipts")
@@ -289,7 +289,7 @@ mod tests {
 
     fn assert_cutoff_refused_unsupported(cell: &ObsCell, plan: &QuestionPlan, k1: KnowledgeCutoff) {
         let err = cell
-            .store()
+            .owner()
             .evaluate_question_known_at(plan, query_context(k1.recorded_at.as_millis()), k1, |_| {
                 Ok(true)
             })
@@ -326,7 +326,7 @@ mod tests {
         plan: &QuestionPlan,
         k: KnowledgeCutoff,
     ) -> norn_cell::compute::QueryResult {
-        cell.store()
+        cell.owner()
             .evaluate_question_known_at(plan, query_context(k.recorded_at.as_millis()), k, |_| {
                 Ok(true)
             })
@@ -346,7 +346,7 @@ mod tests {
         assert_cutoff_refused_unsupported(cell, plan, k1);
 
         let link_ver = cell
-            .store()
+            .owner()
             .read()
             .link_version(
                 MAIN_WORLD,
@@ -374,7 +374,7 @@ mod tests {
         assert_cutoff_refused_unsupported(cell, plan, k1);
 
         let subj_ver = cell
-            .store()
+            .owner()
             .read()
             .version(MAIN_WORLD, "demo.Inspection", "I1")
             .expect("subject version");
@@ -409,7 +409,7 @@ mod tests {
         put_linked(&mut cell, "Inspection", "I1", "1", &i1);
         let k1 = last_cutoff(&cell);
         let live_k1 = cell
-            .store()
+            .owner()
             .evaluate_question(&plan, query_context(k1.recorded_at.as_millis()), |_| {
                 Ok(true)
             })
@@ -420,7 +420,7 @@ mod tests {
         let r1_2 = json!({"id": "R1", "received_qty": "20.00"});
         put_linked(&mut cell, "Receipt", "R1", "2", &r1_2);
         let live_k2 = cell
-            .store()
+            .owner()
             .evaluate_question(&plan, query_context(CLOCK + 50_000), |_| Ok(true))
             .expect("live after K2");
         assert_eq!(live_k2.exclusions, BTreeMap::new());
@@ -496,7 +496,7 @@ mod tests {
             "100"
         );
         let bad_ver = cell
-            .store()
+            .owner()
             .read()
             .version(MAIN_WORLD, "demo.Invoice", "INV-BAD")
             .expect("v");
@@ -514,7 +514,7 @@ mod tests {
             json!({"id": "INV-BAD", "amount": "40.00", "occurred_at": "2026-07-07T10:00:00Z"});
         put_inv(&mut cell, "INV-BAD", "2", &bad2);
         let live_after = cell
-            .store()
+            .owner()
             .evaluate_question(&plan, query_context(CLOCK + 90_000), |_| Ok(true))
             .expect("live after recreation");
         assert_eq!(live_after.exclusions.len(), 0);
@@ -615,7 +615,7 @@ mod tests {
         .expect("question");
         let plan = space.admit(&question, 100).expect("plan");
         let model = Model::from_definitions(&types, &[]).expect("model");
-        let store = CellStore::open_in_memory(model).expect("store");
+        let store = HostStore::open_in_memory(model).expect("store");
         let cutoff = KnowledgeCutoff {
             recorded_at: LogicalTime::from_millis(CLOCK),
             frontier: 0,

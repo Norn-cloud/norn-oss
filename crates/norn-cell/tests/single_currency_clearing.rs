@@ -314,7 +314,7 @@ impl Pack {
             parameters: amount("1000000"),
         });
         fund.balance_versions = cell
-            .store()
+            .owner()
             .read()
             .quantity_balance_versions(MAIN_WORLD, &fund)
             .expect("fund fences");
@@ -521,7 +521,7 @@ fn quantity(operation: QuantityOperation) -> QuantityRequest {
 
 fn versions(cell: &Cell, operation: QuantityOperation) -> Json {
     serde_json::to_value(
-        cell.store()
+        cell.owner()
             .read()
             .quantity_balance_versions(MAIN_WORLD, &quantity(operation))
             .expect("balance fences"),
@@ -531,7 +531,7 @@ fn versions(cell: &Cell, operation: QuantityOperation) -> Json {
 
 fn balances(cell: &Cell) -> [i128; 2] {
     ["debtor_usd", "creditor_usd"].map(|account| {
-        cell.store()
+        cell.owner()
             .read()
             .quantity_balance(
                 MAIN_WORLD,
@@ -557,9 +557,9 @@ fn values(cell: &Cell, kind: &str, id: &str) -> JsonObject {
 }
 
 fn refused(cell: &mut Cell, run: impl FnOnce(&mut Cell) -> Outcome) -> ActionRefusal<CellError> {
-    let before = cell.store().read().dump().expect("before");
+    let before = cell.owner().read().dump().expect("before");
     let err = run(cell).expect_err("refusal");
-    assert_eq!(cell.store().read().dump().expect("after"), before);
+    assert_eq!(cell.owner().read().dump().expect("after"), before);
     *err
 }
 
@@ -718,7 +718,7 @@ fn record_entry_and_refuse_expiry(
         reservation_id: payment.hold.into(),
     });
     let err = cell
-        .store()
+        .owner()
         .read()
         .quantity_balance_versions(MAIN_WORLD, &expire)
         .expect_err("terminal hold");
@@ -812,7 +812,7 @@ fn settlement_binds_the_payment_and_quantity_ledger_across_reopen() {
     drop(cell);
 
     let mut cell = pack.open(&path, None);
-    cell.store()
+    cell.owner()
         .read()
         .verify_ledger()
         .expect("reopened ledger");
@@ -995,7 +995,7 @@ fn settlement_refusals_leave_payment_and_balances_untouched() {
                 reservation_id: payment.hold.into(),
             });
             expire.balance_versions = cell
-                .store()
+                .owner()
                 .read()
                 .quantity_balance_versions(MAIN_WORLD, &expire)
                 .expect("expiry fences");
@@ -1021,7 +1021,7 @@ fn failed_outcomes_and_wrong_delivery_generations_cannot_be_retained() {
         let mut cell = pack.funded(&dir.path().join("cell.sqlite"), &evidence.receipt);
         payment.prepare(&pack, &mut cell);
         perform(&mut cell, &evidence.dispatch);
-        let before = cell.store().read().dump().expect("before");
+        let before = cell.owner().read().dump().expect("before");
         let err = evidence
             .retain(&mut cell, generation)
             .expect_err("refuse intake");
@@ -1047,6 +1047,6 @@ fn failed_outcomes_and_wrong_delivery_generations_cannot_be_retained() {
                 .expect_err("no retained receipt");
             assert_eq!(err.code(), "action.receipt_unknown", "{err}");
         }
-        assert_eq!(cell.store().read().dump().expect("after"), before);
+        assert_eq!(cell.owner().read().dump().expect("after"), before);
     }
 }

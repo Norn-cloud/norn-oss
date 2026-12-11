@@ -115,7 +115,7 @@ mod tests {
     use norn_api::host::DevHost;
     use norn_api::scope::CellScope;
     use norn_cell::engine::{NativeEngine, SqlEngine};
-    use norn_cell::{CellStore, Model, StoreOptions};
+    use norn_cell::{HostStore, Model, StoreOptions};
 
     use super::{POLL, tick};
 
@@ -134,7 +134,7 @@ mod tests {
     fn the_dev_loop_respects_a_failed_items_backoff() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("cell.sqlite");
-        let store = CellStore::open(&path, model(), StoreOptions::default()).unwrap();
+        let store = HostStore::open(&path, model(), StoreOptions::default()).unwrap();
         NativeEngine::open(&path, StoreOptions::default())
             .unwrap()
             .execute(

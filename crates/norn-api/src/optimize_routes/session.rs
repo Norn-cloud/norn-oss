@@ -36,7 +36,7 @@ struct Key {
 impl Revision {
     fn current<E: SqlEngine>(host: &DevHost<E>) -> Result<Self, Refusal> {
         let cell = host.cell()?;
-        let read = cell.store().read();
+        let read = cell.owner().read();
         Ok(Self {
             definitions: read.active_definitions_version().map_err(Refusal::host)?,
             snapshot: read.snapshot_version().map_err(Refusal::host)?,
@@ -194,7 +194,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use norn_cell::engine::NativeEngine;
-    use norn_cell::{CellStore, Model};
+    use norn_cell::{HostStore, Model};
 
     use super::*;
     use crate::authz::{AccessRequest, Operation, read_denied};
@@ -218,7 +218,7 @@ mod tests {
             org_id: "org_demo".into(),
             environment_id: "dev".into(),
         };
-        let store = CellStore::open_in_memory(Model::from_definitions(&[], &[])?)?;
+        let store = HostStore::open_in_memory(Model::from_definitions(&[], &[])?)?;
         let host =
             DevHost::from_store(store, scope, |_| BTreeMap::new()).map_err(|e| format!("{e:?}"))?;
         Ok(host.with_authorizer(Readers))

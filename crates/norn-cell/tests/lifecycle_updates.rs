@@ -15,7 +15,7 @@ use super::builders::install_input;
 use super::common;
 
 use norn_cell::export::Exporter;
-use norn_cell::{CellStore, InstalledDefinitionInput, Model, SqliteCell, StoreOptions};
+use norn_cell::{HostStore, InstalledDefinitionInput, Model, SqliteCell, StoreOptions};
 use norn_ir::mapping::ObservedLifecycleSnapshot;
 use norn_ir::{
     DecisionOutput, FactChange, ObjectTypeDef, ObjectTypeName, PropertyId, TransitionId,
@@ -252,7 +252,7 @@ fn frozen<E: serde::Serialize + 'static>(
     norn_cell::LedgerHead,
     std::collections::BTreeMap<String, Vec<String>>,
 ) {
-    let store = cell.store();
+    let store = cell.owner();
     (
         store.verified_head().expect("verified head"),
         store.read().dump().expect("dump"),
@@ -411,7 +411,7 @@ fn a_legal_transition_with_its_recorded_event_is_admitted() {
     .expect("both recorded transitions");
     assert_status(&cell, &both, "published");
 
-    let model = cell.store().model().clone();
+    let model = cell.owner().model().clone();
     let catalog = model.type_catalog();
     for (id, decision, prepare) in [("D-3", "decide", false), ("D-4", "prepare", true)] {
         let key = document(id);
@@ -601,7 +601,7 @@ fn observe(
     CellCommit<ObservationEvent, JsonObject, JsonObject>,
     ObservationAuthorization,
 ) {
-    let model = cell.store().model().clone();
+    let model = cell.owner().model().clone();
     let catalog = model.type_catalog();
     let slice = load_slice(cell, [key.clone()]).expect("slice");
     let provenance = source_provenance();
@@ -873,10 +873,10 @@ async fn a_history_restore_rebuilds_lifecycle_states_and_the_rule_still_governs_
     submitted(&mut cell, &held, 2);
 
     let mut exporter = Exporter::local(&directory.path().join("export")).expect("exporter");
-    let store = cell.store();
+    let store = cell.owner();
     common::export_all(store, &mut exporter).await;
     let manifest = exporter.verify().await.expect("verified export");
-    CellStore::restore_from(
+    HostStore::restore_from(
         &mut exporter,
         &target,
         model.clone(),
@@ -890,7 +890,7 @@ async fn a_history_restore_rebuilds_lifecycle_states_and_the_rule_still_governs_
     drop(cell);
 
     let mut restored = open_at(&target, model);
-    assert_eq!(restored.store().read().dump().expect("dump"), dump);
+    assert_eq!(restored.owner().read().dump().expect("dump"), dump);
     assert_status(&restored, &key, "published");
     assert_status(&restored, &held, "submitted");
     let version = restored.load(&held).expect("loads").version;

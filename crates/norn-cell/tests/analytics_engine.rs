@@ -18,7 +18,7 @@ use norn_cell::analytics::{
 use norn_cell::compute::{Engine as Answered, QueryContext, QueryResult};
 use norn_cell::dataset_manifest::ManifestPins;
 use norn_cell::{
-    CellError, CellStore, CommitBatch, FactWriteRow, KnowledgeCutoff, LinkChange, Model,
+    CellError, CommitBatch, FactWriteRow, HostStore, KnowledgeCutoff, LinkChange, Model,
 };
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::metric::compute::{QuestionPlan, admit};
@@ -111,8 +111,8 @@ fn plan(
     admit(template.definitions(), &question, &view, bound).expect("plan")
 }
 
-fn cell(objects: &[ObjectTypeDef]) -> CellStore {
-    CellStore::open_in_memory(Model::from_definitions(objects, &[]).expect("model")).expect("cell")
+fn cell(objects: &[ObjectTypeDef]) -> HostStore {
+    HostStore::open_in_memory(Model::from_definitions(objects, &[]).expect("model")).expect("cell")
 }
 
 fn metal_plan(bound: u32) -> QuestionPlan {
@@ -153,7 +153,7 @@ fn row(
     )
 }
 
-fn apply(store: &mut CellStore, tick: u64, writes: Vec<FactWriteRow>, links: Vec<LinkChange>) {
+fn apply(store: &mut HostStore, tick: u64, writes: Vec<FactWriteRow>, links: Vec<LinkChange>) {
     #[rustfmt::skip]
     let batch = CommitBatch {
         world: WORLD.into(), scope: SCOPE.into(), logical_time: CLOCK.saturating_add(tick),
@@ -162,7 +162,7 @@ fn apply(store: &mut CellStore, tick: u64, writes: Vec<FactWriteRow>, links: Vec
     store.commit(&batch).expect("commit");
 }
 
-fn sync(store: &CellStore, engine: &Engine, world: &str) {
+fn sync(store: &HostStore, engine: &Engine, world: &str) {
     let tables = store.analytics_frontier(&tenant(), world).expect("schemas");
     let mut after = engine.frontier(&tables).expect("frontier").frontier;
     loop {
@@ -198,7 +198,7 @@ fn response(engine: &Engine, request: &EvaluateRequest) -> Result<EvaluateRespon
 }
 
 fn parity(
-    store: &CellStore,
+    store: &HostStore,
     engine: &Engine,
     plan: &QuestionPlan,
     ctx: &QueryContext,
@@ -223,7 +223,7 @@ fn parity(
 }
 
 fn known_at(
-    store: &CellStore,
+    store: &HostStore,
     engine: &Engine,
     plan: &QuestionPlan,
     ctx: &QueryContext,
@@ -348,7 +348,7 @@ fn mirror_refusals_preserve_the_last_visible_generation() {
     let fact = |key| row(key, (1000, Some(400)), TIMES[0], "gold", [3, 3]);
     apply(&mut store, 0, vec![fact("a")], Vec::new());
     sync(&store, &engine, WORLD);
-    let prepare = |store: &CellStore| {
+    let prepare = |store: &HostStore| {
         let prepared = store
             .analytics_prepare(&plan, ctx.clone(), &tenant())
             .expect("prepared");

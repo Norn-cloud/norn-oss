@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use norn_cell::{CellStore, ObjectRecord};
+use norn_cell::{HostStore, ObjectRecord};
 use norn_checker::metric::compute::QuestionPlan;
 use norn_kernel::authz::{ActorKind, ResourceInput, ScopeKey};
 
@@ -17,7 +17,7 @@ impl<E: norn_cell::engine::SqlEngine> QuestionRuntime<E> for Disclosure {
     }
     fn snapshot(
         &self,
-        _store: &CellStore<E>,
+        _store: &HostStore<E>,
         _plan: &QuestionPlan,
         _actor: &str,
     ) -> Result<QuestionSnapshot, Refusal> {

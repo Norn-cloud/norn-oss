@@ -1,7 +1,7 @@
 //! Metric derivation, admission and source frontiers for an installed revision.
 use super::{AdHocQuestions, QuestionSnapshot};
 use crate::{authz::ReadCapability, host::DevHost, refusal::Refusal, scope::CellScope};
-use norn_cell::{CellStore, InstalledDefinitionSet, compute::QueryContext, engine::SqlEngine};
+use norn_cell::{HostStore, InstalledDefinitionSet, compute::QueryContext, engine::SqlEngine};
 use norn_checker::{
     EffectiveCatalog,
     entity_scopes::ScopedView,
@@ -185,7 +185,7 @@ impl<A: RevisionAccess> DerivedQuestions<A> {
         let mut cache = self.cache.0.lock().map_err(Refusal::host)?;
         let epoch = host.definition_read()?;
         let cell = host.cell()?;
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         let identity = reader
             .active_definitions_identity()
             .map_err(Refusal::host)?;
@@ -370,7 +370,7 @@ impl<A> DerivedRuntime<'_, A> {
     /// feeding the question's types (QUERY-FRESH-1).
     pub(super) fn live_frontier<E: SqlEngine>(
         &self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         plan: &QuestionPlan,
         actor: &str,
     ) -> Result<QuestionSnapshot, Refusal> {
@@ -402,7 +402,7 @@ impl<A> DerivedRuntime<'_, A> {
     }
     pub(super) fn pinned_frontier<E: SqlEngine>(
         &self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         plan: &QuestionPlan,
         actor: &str,
         answered: Option<(u64, u64)>,

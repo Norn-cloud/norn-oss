@@ -8,7 +8,7 @@ use norn_cell::combined_view::{
 use norn_cell::compute::QueryContext;
 use norn_cell::engine::SqlEngine;
 use norn_cell::reactive::{DecodeBudget, SliceItem, VisibleItem};
-use norn_cell::{CellError, CellStore};
+use norn_cell::{CellError, HostStore};
 use norn_checker::classification::Classifier;
 use norn_checker::metric::compute::QuestionPlan;
 
@@ -18,7 +18,7 @@ use norn_checker::metric::compute::QuestionPlan;
 /// # Errors
 /// Propagates any [`ClassificationError`] from [`norn_cell::classification::evaluate`].
 pub fn evaluate_classification<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     classifier: &Classifier,
     world: &str,
     visible: &mut dyn FnMut(&SliceItem, &mut DecodeBudget) -> VisibleItem,

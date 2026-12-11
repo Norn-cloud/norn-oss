@@ -2,7 +2,7 @@
 //! grid pages, and live v2 views.
 
 use norn_cell::{
-    CellStore, StoreReader,
+    HostReader, HostStore,
     engine::{ReadIsolation, SqlEngine},
 };
 
@@ -13,7 +13,7 @@ use super::{ObjectAccess, snapshot_moved, snapshot_unavailable};
 
 /// The cell's version: the receipt head and, when revisioned, the database revision.
 pub(crate) fn version_of<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
 ) -> Result<(u64, Option<(u64, u64)>), Refusal> {
     let revision = match reader.read_isolation() {
         ReadIsolation::Revisioned => Some(
@@ -33,7 +33,7 @@ pub(crate) fn locked<E: SqlEngine, T>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
     start: &mut Option<(u64, Option<(u64, u64)>)>,
-    read: impl FnOnce(&StoreReader<'_, E>) -> Result<T, Refusal>,
+    read: impl FnOnce(&HostReader<'_, E>) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
     locked_store(host, access, start, |_store, reader| read(reader))
 }
@@ -43,10 +43,10 @@ pub(crate) fn locked_store<E: SqlEngine, T>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
     start: &mut Option<(u64, Option<(u64, u64)>)>,
-    read: impl FnOnce(&CellStore<E>, &StoreReader<'_, E>) -> Result<T, Refusal>,
+    read: impl FnOnce(&HostStore<E>, &HostReader<'_, E>) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
     let cell = host.cell()?;
-    let store = cell.store();
+    let store = cell.owner();
     let reader = store.read();
     let version = version_of(&reader)?;
     if access

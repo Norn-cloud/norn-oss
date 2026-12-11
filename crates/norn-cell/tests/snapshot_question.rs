@@ -16,7 +16,7 @@ use norn_cell::test_door::TestCommit as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::compute::{QueryContext, QueryResult};
-use norn_cell::{CellError, CellStore, CommitBatch, KnowledgeCutoff, Model, StoreOptions};
+use norn_cell::{CellError, CommitBatch, HostStore, KnowledgeCutoff, Model, StoreOptions};
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::metric::derive::derive_metric_space;
 use norn_ir::{ArtifactEnvelope, Decimal, LawRoot, ObjectTypeDef, QuestionIR, RuntimeValue as V};
@@ -61,7 +61,7 @@ fn context() -> QueryContext {
 fn grouped(
     north_only: bool,
     group_by: &serde_json::Value,
-) -> (CellStore, norn_checker::metric::compute::QuestionPlan) {
+) -> (HostStore, norn_checker::metric::compute::QuestionPlan) {
     let object = object_type();
     let artifact: ArtifactEnvelope = serde_json::from_value(json!({
         "irVersion": "0.1", "artifactId": "demo.Stock.entity", "kind": "entity", "namespace": "demo",
@@ -103,11 +103,11 @@ fn grouped(
         .expect("admitted snapshot question");
     assert!(plan.as_of());
     let model = Model::from_definitions(&[object_type()], &[]).expect("model");
-    (CellStore::open_in_memory(model).expect("cell"), plan)
+    (HostStore::open_in_memory(model).expect("cell"), plan)
 }
 
 /// The weekly snapshot question, optionally only `north`.
-fn question(north_only: bool) -> (CellStore, norn_checker::metric::compute::QuestionPlan) {
+fn question(north_only: bool) -> (HostStore, norn_checker::metric::compute::QuestionPlan) {
     grouped(
         north_only,
         &json!([{"path": {"property": "observed_at"}, "grain": "week"}]),
@@ -115,7 +115,7 @@ fn question(north_only: bool) -> (CellStore, norn_checker::metric::compute::Ques
 }
 
 fn commit(
-    store: &mut CellStore,
+    store: &mut HostStore,
     tick: u64,
     key: &str,
     quantity: Option<i64>,
@@ -146,7 +146,7 @@ fn commit(
 
 /// Week key → (total, nulls) of the cell's answer.
 fn answer(
-    store: &CellStore,
+    store: &HostStore,
     plan: &norn_checker::metric::compute::QuestionPlan,
 ) -> BTreeMap<String, (String, u64)> {
     let mut context = context();
@@ -191,7 +191,7 @@ const HISTORY: [(&str, Option<i64>, &str, &str); 9] = [
     ("s4", None, "2026-07-08T00:00:00Z", "north"),
 ];
 
-fn load(store: &mut CellStore) {
+fn load(store: &mut HostStore) {
     for (tick, (key, quantity, at, location)) in (1u64..).zip(HISTORY) {
         commit(store, tick, key, quantity, at, location);
     }
@@ -391,7 +391,7 @@ fn week_map(vals: [i64; 5]) -> BTreeMap<String, (String, u64)> {
 }
 
 fn eval_known_at(
-    store: &CellStore,
+    store: &HostStore,
     plan: &norn_checker::metric::compute::QuestionPlan,
     (ms, frontier): (u64, u64),
 ) -> BTreeMap<String, (String, u64)> {
@@ -462,14 +462,14 @@ fn indexed_as_of_preserves_tie_breaks_tombstones_backfill_and_tamper_refusal() {
     let db_path = dir.path().join("asof.sqlite");
     let (_, plan) = question(false);
     let model = Model::from_definitions(&[object_type()], &[]).expect("model");
-    let mut store = CellStore::open(&db_path, model.clone(), StoreOptions::default()).expect("db");
+    let mut store = HostStore::open(&db_path, model.clone(), StoreOptions::default()).expect("db");
     for (t, q, at) in [
         (1, 10, "2026-07-07T10:00:00Z"),
         (2, 15, "2026-07-07T12:00:00+02:00"),
     ] {
         commit(&mut store, t, "s1", Some(q), at, "north");
     }
-    let head = |s: &CellStore, dt| {
+    let head = |s: &HostStore, dt| {
         (
             CLOCK.checked_add(dt).expect("c"),
             s.verified_head().expect("h").commits,
@@ -506,7 +506,7 @@ fn indexed_as_of_preserves_tie_breaks_tombstones_backfill_and_tamper_refusal() {
         .expect("drop");
     drop(raw);
     let open_db =
-        || CellStore::open(&db_path, model.clone(), StoreOptions::default()).expect("open");
+        || HostStore::open(&db_path, model.clone(), StoreOptions::default()).expect("open");
     let mut reopened = open_db();
     crate::history::reset_proven_snapshot_count();
     assert_eq!(answer(&reopened, &plan), recreated);

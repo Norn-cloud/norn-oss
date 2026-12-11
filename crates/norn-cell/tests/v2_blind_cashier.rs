@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::classification::ClassificationLabel;
 use norn_cell::disclosure::{AuthorityGrants, DisclosureRole};
-use norn_cell::{CellError, CellStore, Model, SqliteCell};
+use norn_cell::{CellError, HostStore, Model, SqliteCell};
 use norn_checker::ifc::v2::admission::{ActionFlows, ProgramFacts};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
@@ -68,7 +68,7 @@ fn cell() -> Result<Cell, Box<dyn std::error::Error>> {
     ]);
     let canonical = String::from_utf8(RuntimeValue::from_json(set)?.canonical_json()?)?;
     let model = Model::from_definitions(&defs, &[])?;
-    let mut store = CellStore::open_in_memory(model.clone())?;
+    let mut store = HostStore::open_in_memory(model.clone())?;
     store.install_definitions(model, install_input(canonical, "blind-cashier".into(), json!({}), 1), Some(0), SCOPE)?;
     let opened = json!({"status": "open", "counted": null, "expected_balance": 1000, "variance": null});
     store.commit(&writes_batch(SCOPE, 2, vec![put_row(SHIFT, "s1", from_value(opened)?)]))?;
@@ -164,9 +164,9 @@ fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() -> Resul
 
     let roles = BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([SCOPE.to_owned()]))]);
     let grants = AuthorityGrants { principal: "cashier".into(), clearance: ClassificationLabel::default(), roles, declassifications: BTreeSet::new() };
-    let cashier = cell.store().issue_caller_authority(grants);
+    let cashier = cell.owner().issue_caller_authority(grants);
     let seen = |cell: &Cell| -> Result<Vec<String>, Box<dyn std::error::Error>> {
-        let shown = cell.store().governed(&cashier).object(SHIFT, "s1")?.ok_or("shift")?;
+        let shown = cell.store().read(&cashier).object(SHIFT, "s1")?.ok_or("shift")?;
         Ok(shown.row().fields().keys().cloned().collect())
     };
     let before = seen(&cell)?;

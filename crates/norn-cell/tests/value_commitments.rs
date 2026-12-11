@@ -14,7 +14,7 @@ use norn_cell::export::ExportRecord;
 use norn_cell::reactive::{BudgetedRead, DecodeBudget, ReactiveLimits};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    CellError, CellStore, CommitBatch, Consumption, EffectRow, FactWriteRow, HistoricalEvidence,
+    CellError, CommitBatch, Consumption, EffectRow, FactWriteRow, HistoricalEvidence, HostStore,
     KnowledgeCutoff, LedgerHead, MAIN_WORLD, Model, OutboxCommand, StoreOptions,
 };
 use norn_ir::{
@@ -28,7 +28,7 @@ use serde_json::{Value as Json, json};
 
 use super::builders::{delete_row, put_row};
 
-type Store = CellStore<NativeEngine>;
+type Store = HostStore<NativeEngine>;
 type Commit = norn_cell::CommitOutcome;
 type Labels = Option<BTreeSet<String>>;
 type HistoricalRead = Result<BudgetedRead, CellError>;
@@ -59,10 +59,10 @@ fn model() -> Model {
     Model::from_definitions(&defs, &[]).expect("m")
 }
 fn mem() -> Store {
-    CellStore::open_in_memory(model()).expect("s")
+    HostStore::open_in_memory(model()).expect("s")
 }
 fn disk(p: &Path) -> Store {
-    CellStore::open(p, model(), StoreOptions::default()).expect("s")
+    HostStore::open(p, model(), StoreOptions::default()).expect("s")
 }
 fn disk_fixture() -> (tempfile::TempDir, std::path::PathBuf, Store) {
     let dir = tempfile::tempdir().expect("directory");
@@ -176,7 +176,7 @@ fn execute_sql(p: &Path, q: &str, ps: impl rusqlite::Params) {
         .expect("sql");
 }
 fn try_replay(rs: &[ExportRecord], h: &str) -> Result<Store, CellError> {
-    CellStore::rebuild_export_history(NativeEngine::open_in_memory()?, rs, h)
+    HostStore::rebuild_export_history(NativeEngine::open_in_memory()?, rs, h)
 }
 fn export_records(store: &Store, count: u64) -> Vec<ExportRecord> {
     (1..=count)
@@ -797,6 +797,6 @@ proptest! {
         prop_assert!(unproven(&evidence(&store)));
         prop_assert_eq!(store.read().receipt_at(version).expect("receipt"), Some(proof.receipt().clone()));
         drop(store);
-        prop_assert!(unproven(&CellStore::open(&path, model(), StoreOptions::default())));
+        prop_assert!(unproven(&HostStore::open(&path, model(), StoreOptions::default())));
     }
 }

@@ -334,7 +334,7 @@ pub(crate) use crate::step_pin::foreign_step_record;
 /// S5a: `attempt`, when the trusted invocation names one, still waits on
 /// exactly the call keyed `idempotency_key`.
 fn require_making<E: SqlEngine>(
-    store: &norn_cell::CellStore<E>,
+    store: &norn_cell::HostStore<E>,
     attempt: Option<&crate::approvals::StepAttempt>,
     idempotency_key: &str,
 ) -> Result<(), Refusal> {
@@ -369,7 +369,7 @@ fn fence_step_key<E: SqlEngine>(
     }
     let refused = match attempt {
         None => step_key_reserved(),
-        Some(_making) => match require_making(cell.store(), attempt, idempotency_key) {
+        Some(_making) => match require_making(cell.owner(), attempt, idempotency_key) {
             Ok(()) => return Ok(()),
             Err(refusal) => refusal,
         },
@@ -425,7 +425,7 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         .transpose()?;
     let mut cell = host.cell()?;
     let ((installed_version, installed_receipt), admitted) = host
-        .retained(&cell.store().read())?
+        .retained(&cell.owner().read())?
         .ok_or_else(action_denied)?;
     let authority_moved = host
         .authorizer
@@ -453,7 +453,7 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
     if query.version.is_some_and(|pin| pin != installed_version) {
         return Err(stale_pin(&mut cell, approved, principal, attempt)?);
     }
-    let model = cell.store().model().clone();
+    let model = cell.owner().model().clone();
     let (catalog, action_digest) = crate::step_pin::prepare_verified_catalog(
         host,
         &cell,
@@ -494,8 +494,8 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         Ok(outcome) => outcome,
         Err(pending) => return Ok(ActionAnswer::Pending(pending)),
     };
-    crate::step_pin::require_owned(cell.store(), action_id, &request.idempotency_key, attempt)?;
-    let store = cell.store();
+    crate::step_pin::require_owned(cell.owner(), action_id, &request.idempotency_key, attempt)?;
+    let store = cell.owner();
     let raw_hash = world_values(host, disclosure, store, actor);
     caller_receipt(store, action_id, request, outcome, raw_hash, key).map(ActionAnswer::Receipt)
 }
@@ -721,7 +721,7 @@ fn through_gate<E: SqlEngine>(
         .as_ref()
         .map(|observer| catalog.clone().with_decision_observer(observer.as_ref()));
     let catalog = observed_catalog.as_ref().unwrap_or(catalog);
-    let retained = host.retained(&cell.store().read())?;
+    let retained = host.retained(&cell.owner().read())?;
     let v2 = retained.as_ref().map(|(_, actions)| &actions.v2);
     let prepared = norn_kernel::prepare_action_intent(
         &*cell,
@@ -733,7 +733,7 @@ fn through_gate<E: SqlEngine>(
         Ok(Prepared::Replayed(replayed)) => Ok(Gated::Replayed(replayed)),
         Ok(Prepared::Commit(intent))
             if !crate::approvals::applies(&gate, &intent.writes, |object_type, property| {
-                crate::approvals::semantics_in(cell.store().model(), object_type, property)
+                crate::approvals::semantics_in(cell.owner().model(), object_type, property)
             }) =>
         {
             if propose {
@@ -830,7 +830,7 @@ fn parked_call<E: SqlEngine>(
         .filter(|requester| requester.verified_accountable_person().is_some())
         .ok_or_else(action_denied)?;
     require_making(
-        cell.store(),
+        cell.owner(),
         admitted.authority.step.attempt(),
         &kernel_call.idempotency_key,
     )?;
@@ -891,7 +891,7 @@ pub(crate) fn turn_clock<E: SqlEngine>(
     cell: &mut crate::host::ActionCell<E>,
     now: LogicalTime,
 ) -> Result<LogicalTime, Refusal> {
-    let floor = cell.store().read().clock_floor().map_err(Refusal::host)?;
+    let floor = cell.owner().read().clock_floor().map_err(Refusal::host)?;
     cell.advance_to(now.max(LogicalTime::from_millis(floor)));
     Ok(cell.now())
 }
@@ -899,7 +899,7 @@ pub(crate) fn turn_clock<E: SqlEngine>(
 /// The caller's view of `outcome`: the receipt it committed or replayed,
 /// its hash raw only when `raw_hash` (whole-world Values), else keyed.
 fn caller_receipt<E: SqlEngine>(
-    store: &norn_cell::CellStore<E>,
+    store: &norn_cell::HostStore<E>,
     action_id: &str,
     request: &ActionRequest,
     outcome: ActionOutcome,
@@ -955,7 +955,7 @@ fn caller_receipt<E: SqlEngine>(
 /// # Errors
 /// A host failure: the record or its receipt is missing.
 pub(crate) fn record_commit_seq<E: SqlEngine>(
-    store: &norn_cell::CellStore<E>,
+    store: &norn_cell::HostStore<E>,
     action_id: &str,
     idempotency_key: &str,
 ) -> Result<u64, Refusal> {
@@ -968,7 +968,7 @@ pub(crate) fn record_commit_seq<E: SqlEngine>(
 /// # Errors
 /// A host failure.
 pub(crate) fn recorded_target<E: SqlEngine>(
-    store: &norn_cell::CellStore<E>,
+    store: &norn_cell::HostStore<E>,
     record: &ActionCallRecord,
     idempotency_key: &str,
 ) -> Result<(String, String, u64), Refusal> {
@@ -982,7 +982,7 @@ pub(crate) fn recorded_target<E: SqlEngine>(
 }
 
 pub(crate) fn original_receipt<E: SqlEngine>(
-    store: &norn_cell::CellStore<E>,
+    store: &norn_cell::HostStore<E>,
     action_id: &str,
     idempotency_key: &str,
 ) -> Result<Receipt, Refusal> {

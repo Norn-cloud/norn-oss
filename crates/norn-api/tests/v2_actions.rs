@@ -8,7 +8,7 @@ use norn_api::question_routes::{QuestionRuntime, QuestionSnapshot};
 use norn_api::{refusal::Refusal, scope::CellScope};
 use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::flow_run::RunStarter;
-use norn_cell::{CellStore, CommitBatch, FactWriteRow, MAIN_WORLD, ObjectRecord, SqliteCell};
+use norn_cell::{CommitBatch, FactWriteRow, HostStore, MAIN_WORLD, ObjectRecord, SqliteCell};
 use norn_checker::metric::compute::QuestionPlan;
 use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject as JsonObject};
 use norn_kernel::action_commit::v2_exec::V2Policy;
@@ -45,7 +45,7 @@ impl Authorizer for Floor {
 #[rustfmt::skip]
 impl<E: SqlEngine> QuestionRuntime<E> for Floor {
     fn plan(&self, _: &str) -> Result<QuestionPlan, Refusal> { Err(read_denied()) }
-    fn snapshot(&self, _: &CellStore<E>, _: &QuestionPlan, _: &str) -> Result<QuestionSnapshot, Refusal> { Err(read_denied()) }
+    fn snapshot(&self, _: &HostStore<E>, _: &QuestionPlan, _: &str) -> Result<QuestionSnapshot, Refusal> { Err(read_denied()) }
     fn access(&self, _: &CellScope, _: &str, _: &str, _: ReadCapability, _: Option<&ObjectRecord>) -> Result<norn_kernel::authz::AccessRequest, Refusal> { Err(read_denied()) }
     fn min_disclosed_bucket(&self) -> usize { 3 }
     fn handle_key(&self) -> &[u8] { &[7; 32] }
@@ -53,7 +53,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for Floor {
 
 /// The checker's stock fixture, admitted, with bin `b1` holding 10 (2 reserved).
 #[rustfmt::skip]
-fn stock() -> Result<(Vec<Value>, CellStore<NativeEngine>), Box<dyn std::error::Error>> {
+fn stock() -> Result<(Vec<Value>, HostStore<NativeEngine>), Box<dyn std::error::Error>> {
     let documents: Vec<Value> = serde_json::from_str(include_str!("../../norn-checker/tests/fixtures/v2/stock.json"))?;
     let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(documents.clone().into())?;
     let mut store = admitted_store(&documents, |model| norn_api::action_admission::prepare_action_model_for(model, &artifacts));
@@ -148,7 +148,7 @@ fn v2_naming_series_allocates_monotonically_and_rolls_back_on_refusal() -> Check
     let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.clone().into())?;
     let base_model = norn_api::kernel_set::kernel_model(&artifacts).map_err(|e| format!("{e:?}"))?;
     let model = norn_api::action_admission::prepare_action_model_for(&base_model, &artifacts).map_err(|e| format!("{e:?}"))?;
-    let store = CellStore::provision_definitions(NativeEngine::open_in_memory()?, model.clone(), &super::cell_fixture::retained(serde_json::to_string(&docs)?, "ns-v2-fixture", 1), SCOPE)?;
+    let store = HostStore::provision_definitions(NativeEngine::open_in_memory()?, model.clone(), &super::cell_fixture::retained(serde_json::to_string(&docs)?, "ns-v2-fixture", 1), SCOPE)?;
     let policy = V2Policy::from_artifacts(&artifacts)?;
     let action: ActionRoot = serde_json::from_value(action_payload)?;
     let types = TypeCatalog::new(model.object_types());
@@ -216,7 +216,7 @@ fn view_declassify_clearance_enforces_ifc_and_cache_isolation() -> Checked {
     let docs = vec![markings, entity];
     let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.clone().into())?;
     let model = norn_api::kernel_set::kernel_model(&artifacts).map_err(|e| format!("{e:?}"))?;
-    let mut store = CellStore::provision_definitions(NativeEngine::open_in_memory()?, model, &super::cell_fixture::retained(serde_json::to_string(&docs)?, "view-declassify-v1", 1), SCOPE)?;
+    let mut store = HostStore::provision_definitions(NativeEngine::open_in_memory()?, model, &super::cell_fixture::retained(serde_json::to_string(&docs)?, "view-declassify-v1", 1), SCOPE)?;
     let writes = vec![FactWriteRow::Put { object_type: "hr.Employee".into(), key: "e1".into(), values: serde_json::from_value(json!({"dept": "eng", "salary": 150_000}))? }, FactWriteRow::Put { object_type: "hr.Employee".into(), key: "e2".into(), values: serde_json::from_value(json!({"dept": "sales", "salary": 80_000}))? }];
     store.commit(&CommitBatch { world: MAIN_WORLD.into(), scope: SCOPE.into(), logical_time: 2, writes, ..CommitBatch::default() })?;
     let host = norn_api::host::DevHost::from_store(store, demo_scope(), |c| c.payload.clone()).map_err(refused)?.with_authorizer(ViewPolicy);

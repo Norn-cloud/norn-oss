@@ -18,7 +18,7 @@ use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::flow_run::RunStarter;
-use norn_cell::{CellStore, ObjectRecord};
+use norn_cell::{HostStore, ObjectRecord};
 use norn_cell_do::policy::CallerSlot;
 use norn_cell_do::principal::FixturePrincipals;
 use norn_cell_do::server;
@@ -81,7 +81,7 @@ pub(crate) fn key() -> ScopeKey {
 }
 
 pub(crate) fn melt_pdp<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     policy_id: &str,
     subjects: &[&str],
 ) -> Pdp {
@@ -141,7 +141,7 @@ struct StepPolicy {
 }
 
 impl StepPolicy {
-    fn compile<E: SqlEngine>(store: &CellStore<E>, caller: Arc<CallerSlot>) -> Self {
+    fn compile<E: SqlEngine>(store: &HostStore<E>, caller: Arc<CallerSlot>) -> Self {
         Self {
             deny_approver_definition_reads: false,
             pdp: melt_pdp(store, "test.melt.steps", &CONVERTERS),
@@ -306,7 +306,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for Handles {
     }
     fn snapshot(
         &self,
-        _store: &CellStore<E>,
+        _store: &HostStore<E>,
         _plan: &QuestionPlan,
         _actor: &str,
     ) -> Result<QuestionSnapshot, Refusal> {
@@ -402,7 +402,7 @@ pub(crate) fn cell_with_definition_blind_approver() -> Cell {
     )
 }
 
-fn serve<E: SqlEngine>(store: CellStore<E>, deny_approver_definition_reads: bool) -> Cell<E> {
+fn serve<E: SqlEngine>(store: HostStore<E>, deny_approver_definition_reads: bool) -> Cell<E> {
     let caller = Arc::new(CallerSlot::default());
     let mut policy = StepPolicy::compile(&store, Arc::clone(&caller));
     policy.deny_approver_definition_reads = deny_approver_definition_reads;

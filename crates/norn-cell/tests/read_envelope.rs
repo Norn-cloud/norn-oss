@@ -6,7 +6,7 @@
 )]
 
 use norn_cell::export::Exporter;
-use norn_cell::{CellStore, Model, SqliteCell, StoreOptions, engine::NativeEngine};
+use norn_cell::{HostStore, Model, SqliteCell, StoreOptions, engine::NativeEngine};
 use norn_ir::{RuntimeValue, cell_id::CellId};
 use norn_kernel::read_envelope::{Completeness, ReadRequirement, ReadSemantics};
 use norn_kernel::{CellHost as _, FactKey, authz::CommitBinding};
@@ -38,7 +38,7 @@ fn model() -> Model {
 }
 fn host() -> SqliteCell<(), (), RuntimeValue> {
     let cell = CellId::try_from("00000000000000000000000000000001".to_owned()).expect("id");
-    let store = CellStore::from_engine_bound(
+    let store = HostStore::from_engine_bound(
         NativeEngine::open_in_memory().expect("engine"),
         model(),
         &cell,
@@ -46,13 +46,13 @@ fn host() -> SqliteCell<(), (), RuntimeValue> {
     .expect("store");
     SqliteCell::new(store, "demo/dev", |_| RuntimeValue::Null).expect("host")
 }
-fn host_over(store: CellStore) -> SqliteCell<(), (), RuntimeValue> {
+fn host_over(store: HostStore) -> SqliteCell<(), (), RuntimeValue> {
     SqliteCell::new(store, "demo/dev", |_| RuntimeValue::Null).expect("host")
 }
 fn dump(
     host: &SqliteCell<(), (), RuntimeValue>,
 ) -> std::collections::BTreeMap<String, Vec<String>> {
-    host.store().read().dump().expect("dump")
+    host.owner().read().dump().expect("dump")
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn cell_local_read_envelope_refusals_leave_complete_state_unchanged() {
 
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("legacy.sqlite");
-    drop(CellStore::open(&path, model(), StoreOptions::default()).expect("empty store"));
+    drop(HostStore::open(&path, model(), StoreOptions::default()).expect("empty store"));
     let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
     engine
         .execute(
@@ -180,7 +180,7 @@ fn cell_local_read_envelope_refusals_leave_complete_state_unchanged() {
             &[],
         )
         .expect("legacy fixture");
-    let legacy = host_over(CellStore::from_engine(engine, model()).expect("legacy local open"));
+    let legacy = host_over(HostStore::from_engine(engine, model()).expect("legacy local open"));
     let before = dump(&legacy);
     assert!(legacy.read_envelope(&key, &binding_for(&key)).is_err());
     assert_eq!(dump(&legacy), before);
@@ -195,10 +195,10 @@ async fn cell_local_read_envelope_tokens_do_not_cross_cells_and_survive_restore(
     let source_path = dir.path().join("source.sqlite");
     let source_id = CellId::try_from("00000000000000000000000000000001".to_owned()).expect("id");
     let mut source = host_over(
-        CellStore::open_bound(&source_path, model(), StoreOptions::default(), &source_id)
+        HostStore::open_bound(&source_path, model(), StoreOptions::default(), &source_id)
             .expect("source"),
     );
-    let mut sibling = host_over(CellStore::open_in_memory(model()).expect("sibling"));
+    let mut sibling = host_over(HostStore::open_in_memory(model()).expect("sibling"));
     let key = norn_testkit::cell_host::law_key(1);
     let authority = binding_for(&key);
     source
@@ -228,7 +228,7 @@ async fn cell_local_read_envelope_tokens_do_not_cross_cells_and_survive_restore(
 
     let mut exporter = Exporter::local(&dir.path().join("export")).expect("exporter");
     let record = source
-        .store()
+        .owner()
         .export_record(1)
         .expect("read")
         .expect("record");
@@ -243,7 +243,7 @@ async fn cell_local_read_envelope_tokens_do_not_cross_cells_and_survive_restore(
             norn_cell::cell_identity::FORMAT.to_owned(),
         ),
     ]);
-    CellStore::restore_from(
+    HostStore::restore_from(
         &mut exporter,
         &target,
         model(),
@@ -254,7 +254,7 @@ async fn cell_local_read_envelope_tokens_do_not_cross_cells_and_survive_restore(
     .await
     .expect("restore");
     let restored =
-        host_over(CellStore::open(&target, model(), StoreOptions::default()).expect("restored"));
+        host_over(HostStore::open(&target, model(), StoreOptions::default()).expect("restored"));
     let restored_token = restored
         .read_envelope(&key, &authority)
         .expect("read")
@@ -281,8 +281,8 @@ async fn cell_local_read_envelope_tokens_do_not_cross_cells_and_survive_restore(
 #[test]
 fn a_fork_never_issues_a_main_read_token() {
     let host = host();
-    let base = host.store().verified_head().expect("head");
-    let fork = host_over(host.store().fork("what-if", &base).expect("fork"));
+    let base = host.owner().verified_head().expect("head");
+    let fork = host_over(host.owner().fork("what-if", &base).expect("fork"));
     let key = norn_testkit::cell_host::law_key(1);
     let refused = fork
         .read_envelope(&key, &binding_for(&key))

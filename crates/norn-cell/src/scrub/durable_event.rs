@@ -11,7 +11,7 @@ use super::RowBudget;
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::history::{FactSnapshot, IndexedReceipt, materialize_historical_values, unproven_event};
 use crate::payload_storage::ExportDecodeCursor;
-use crate::read::{StoreReader, to_i64, to_u64};
+use crate::read::{HostReader, to_i64, to_u64};
 use crate::store::InstalledDefinitionSet;
 use crate::system::FACT_VALUES;
 use crate::{CellError, Model};
@@ -53,7 +53,7 @@ impl EmissionScan {
 
     fn next_snapshot<E: SqlEngine>(
         &mut self,
-        reader: &StoreReader<'_, E>,
+        reader: &HostReader<'_, E>,
         budget: &mut RowBudget,
     ) -> Result<EmissionStep, CellError> {
         if self.pending_versions.is_empty() && !self.pages_done {
@@ -107,7 +107,7 @@ impl EmissionScan {
 
     fn prove_snapshot<E: SqlEngine>(
         &self,
-        reader: &StoreReader<'_, E>,
+        reader: &HostReader<'_, E>,
         version: u64,
     ) -> Result<FactSnapshot, CellError> {
         reader.proven_snapshot_with_receipt(
@@ -315,7 +315,7 @@ impl DurableEventCursor {
     /// once proven, or `Ok(false)` to resume on the next wake.
     pub(super) fn step<E: SqlEngine>(
         &mut self,
-        reader: &StoreReader<'_, E>,
+        reader: &HostReader<'_, E>,
         versions: &[InstalledDefinitionSet],
         budget: &mut RowBudget,
     ) -> Result<bool, CellError> {
@@ -328,7 +328,7 @@ impl DurableEventCursor {
 }
 
 fn step_modified<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     versions: &[InstalledDefinitionSet],
     state: &mut ModifiedState,
     budget: &mut RowBudget,
@@ -386,7 +386,7 @@ fn step_modified<E: SqlEngine>(
 }
 
 fn init_modified_before<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     versions: &[InstalledDefinitionSet],
     state: &ModifiedState,
     budget: &mut RowBudget,
@@ -454,7 +454,7 @@ fn init_modified_before<E: SqlEngine>(
 }
 
 fn step_modified_evolution<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     versions: &[InstalledDefinitionSet],
     evo: &mut SchemaEvolutionState,
     expected_before: &Arc<BTreeMap<String, Value>>,
@@ -508,7 +508,7 @@ fn step_modified_evolution<E: SqlEngine>(
 }
 
 fn step_created<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     versions: &[InstalledDefinitionSet],
     state: &mut CreatedState,
     budget: &mut RowBudget,
@@ -554,7 +554,7 @@ fn step_created<E: SqlEngine>(
 }
 
 fn check_created_snapshot<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     versions: &[InstalledDefinitionSet],
     state: &mut CreatedState,
     snapshot: &FactSnapshot,
@@ -608,7 +608,7 @@ fn check_created_snapshot<E: SqlEngine>(
             {
                 return Err(unproven_event());
             }
-            let retained = Arc::new(StoreReader::<E>::retained_model_from(
+            let retained = Arc::new(HostReader::<E>::retained_model_from(
                 installed,
                 installation,
             )?);
@@ -666,7 +666,7 @@ fn created_values_match(
 }
 
 fn step_set<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     state: &mut SetState,
     budget: &mut RowBudget,
 ) -> Result<bool, CellError> {

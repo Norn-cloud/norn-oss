@@ -297,7 +297,7 @@ impl<E: SqlEngine> DevHost<E> {
     ) -> Result<BTreeSet<(String, String)>, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
-        let model = cell.store().model();
+        let model = cell.owner().model();
         let mut expanded = changed.clone();
         let mut types = BTreeMap::new();
         for (concrete, key) in changed {
@@ -366,7 +366,7 @@ impl<E: SqlEngine> DevHost<E> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
         Ok(self
-            .marking_catalog(&cell.store().read())?
+            .marking_catalog(&cell.owner().read())?
             .keys()
             .filter(|marking| self.reveals(actor, marking))
             .cloned()

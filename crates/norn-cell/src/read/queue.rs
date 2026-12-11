@@ -5,7 +5,7 @@ use norn_kernel::world::outbox::Queue;
 use norn_kernel::world::outbox_ledger::{DispatchProof, OperationLedger, OutboxRecord};
 use serde::{Deserialize, Serialize};
 
-use super::{StoreReader, to_i64, to_u64};
+use super::{HostReader, to_i64, to_u64};
 use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 use crate::store::{Consumption, OutboxCommand, TimerEntry};
@@ -35,7 +35,7 @@ const fn fifo() -> Queue {
     Queue::Fifo
 }
 
-/// One page of parked commands ([`StoreReader::parked_commands_page`]).
+/// One page of parked commands ([`HostReader::parked_commands_page`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParkedPage {
     /// The page's parked commands, in enqueue order.
@@ -101,7 +101,7 @@ pub struct PendingObservation {
     pub observed: Value,
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Pending outbox commands, in enqueue order.
     ///
     /// # Errors

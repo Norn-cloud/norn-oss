@@ -21,7 +21,7 @@ use norn_cell::export::Exporter;
 use norn_cell::outbox_ledger as ol;
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    CellError, CellStore, CommitOutcome, JournalMode, Model, Receipt, RestoreError, ScrubStatus,
+    CellError, CommitOutcome, HostStore, JournalMode, Model, Receipt, RestoreError, ScrubStatus,
     StoreOptions,
 };
 use norn_ir::canonical::canonical_json_of;
@@ -49,8 +49,8 @@ mod h {
     pub fn arr(v: &Value) -> &[Value] { v.as_array().expect("a") }
     pub fn txt(v: &Value) -> &str { v.as_str().expect("s") }
     pub fn raw(p: &Path) -> NativeEngine { NativeEngine::open(p, StoreOptions::default()).expect("e") }
-    pub fn open(p: &Path) -> Result<CellStore<NativeEngine>, CellError> { CellStore::open(p, ef::model(), opts(false)) }
-    pub fn open_cp(p: &Path, m: &Model) -> CellStore<NativeEngine> { CellStore::open(p, m.clone(), ef::checkpoint_fixture_options()).expect("cp") }
+    pub fn open(p: &Path) -> Result<HostStore<NativeEngine>, CellError> { HostStore::open(p, ef::model(), opts(false)) }
+    pub fn open_cp(p: &Path, m: &Model) -> HostStore<NativeEngine> { HostStore::open(p, m.clone(), ef::checkpoint_fixture_options()).expect("cp") }
     pub fn opts(wal: bool) -> StoreOptions { StoreOptions { checkpoint_key: Some(norn_cell::CheckpointKey::from_bytes([7; 32])), journal_mode: if wal { JournalMode::Wal } else { JournalMode::Delete }, ..StoreOptions::default() } }
     pub fn exec_sql(p: &Path, sql: &str, params: impl rusqlite::Params) { rusqlite::Connection::open(p).expect("s").execute(sql, params).expect("m"); }
     pub fn set_stamp(p: &Path, s: &str) { exec_sql(p, "INSERT INTO \"_norn_meta\" (\"key\",\"value\") VALUES (?2,?1) ON CONFLICT (\"key\") DO UPDATE SET \"value\"=excluded.\"value\"", rusqlite::params![s, STAMP_KEY]); }
@@ -233,7 +233,7 @@ fn verify_upgraded(
     }
 }
 
-fn post_commit(st: &mut CellStore<NativeEngine>, key: &str, seq: u64, time: u64) {
+fn post_commit(st: &mut HostStore<NativeEngine>, key: &str, seq: u64, time: u64) {
     assert_eq!(st.scrub_to_end(), ScrubStatus::Idle);
     let mut b = ef::batches()[1].clone();
     (b.idempotency_key, b.logical_time) = (Some(key.into()), time);
@@ -331,11 +331,11 @@ fn storage_v1_through_v5_cells_upgrade_with_identical_receipts() {
 }
 
 async fn exp_restore(
-    st: &CellStore<NativeEngine>,
+    st: &HostStore<NativeEngine>,
     d: &Path,
     tag: &str,
     m: &Model,
-) -> (u64, PathBuf, CellStore<NativeEngine>) {
+) -> (u64, PathBuf, HostStore<NativeEngine>) {
     let mut exp = Exporter::local(&d.join(format!("e-{tag}"))).expect("e");
     let end = st.export_commit_count().expect("c");
     for seq in 1..=end {
@@ -346,13 +346,13 @@ async fn exp_restore(
     let man = exp.verify().await.expect("v");
     let rp = d.join(format!("r-{tag}.sqlite"));
     let opt = StoreOptions::default();
-    CellStore::restore_from(&mut exp, &rp, m.clone(), ef::SCOPE, &man.bindings, opt)
+    HostStore::restore_from(&mut exp, &rp, m.clone(), ef::SCOPE, &man.bindings, opt)
         .await
         .expect("r");
     (
         man.head_commit_seq,
         rp.clone(),
-        CellStore::open(&rp, m.clone(), opt).expect("o"),
+        HostStore::open(&rp, m.clone(), opt).expect("o"),
     )
 }
 
@@ -363,7 +363,7 @@ fn upgrade_cp(
     fresh: &Value,
     v7m: bool,
     target_n: Option<u64>,
-) -> (CellStore<NativeEngine>, Vec<Receipt>) {
+) -> (HostStore<NativeEngine>, Vec<Receipt>) {
     let img: Value = from_str(FIX[usize::try_from(ver - 1).expect("i")]).expect("f");
     ef::load(&img, path);
     assert_eq!(
@@ -466,7 +466,7 @@ async fn storage_v6_v7_v8_and_export_version_contracts() -> Result<(), Box<dyn s
     let stg = d.join("target");
     std::fs::create_dir_all(&stg)?;
     let opt = StoreOptions::default();
-    let err = CellStore::restore_from(
+    let err = HostStore::restore_from(
         &mut nexp,
         &stg.join("r.sqlite"),
         ef::model(),
@@ -494,7 +494,7 @@ async fn storage_v7_and_v8_upgrade_contracts() -> Result<(), Box<dyn std::error:
     drop(upgrade_cp(&p7, 7, &m7, &fresh7, true, Some(5)));
     raw(&p7).execute("DELETE FROM _norn_marking_current WHERE world='main' AND object_type='fixture.MarkedItem' AND property='secret' AND subject=(SELECT subject FROM _norn_marking_subject WHERE world='main' AND object_type='fixture.MarkedItem' AND id='m2')", &[])?;
     assert_eq!(
-        CellStore::open(&p7, m7.clone(), StoreOptions::default())?
+        HostStore::open(&p7, m7.clone(), StoreOptions::default())?
             .read()
             .effective_markings("main", "fixture.MarkedItem", "m2", None)?,
         None
@@ -592,8 +592,8 @@ impl SqlEngine for Racing {
         self.inner.transaction(f)
     }
 }
-fn prov<E: SqlEngine>(e: E) -> Result<CellStore<E>, CellError> {
-    CellStore::provision_definitions(
+fn prov<E: SqlEngine>(e: E) -> Result<HostStore<E>, CellError> {
+    HostStore::provision_definitions(
         e,
         Model::from_definitions(&[], &[])?,
         &install_input("[]".into(), "synthetic".into(), json!({}), 1),
@@ -619,9 +619,9 @@ fn admission_stamps_rollbacks_races_and_verification_refusals() {
         #[rustfmt::skip]
         let rs = [
             NativeEngine::open(path, StoreOptions::default()).err(), NativeEngine::open(path, opts(true)).err(),
-            open(path).err(), CellStore::<NativeEngine>::read_binding(&ro(), "scope").err(),
-            CellStore::<NativeEngine>::read_active_definitions(&ro()).err(),
-            CellStore::from_engine(ro(), ef::model()).err(), CellStore::diagnose_history(path).err(),
+            open(path).err(), HostStore::<NativeEngine>::read_binding(&ro(), "scope").err(),
+            HostStore::<NativeEngine>::read_active_definitions(&ro()).err(),
+            HostStore::from_engine(ro(), ef::model()).err(), HostStore::diagnose_history(path).err(),
         ];
         for r in rs {
             assert!(r.expect("refuse").to_string().starts_with(pfx));
@@ -641,7 +641,7 @@ fn admission_stamps_rollbacks_races_and_verification_refusals() {
 
     let prb = v1_at("rb");
     let bef = ef::image_of(&prb);
-    let rb = CellStore::open(
+    let rb = HostStore::open(
         &prb,
         Model::from_definitions(&[], &[]).expect("m"),
         StoreOptions::default(),
@@ -719,7 +719,7 @@ fn verification_refusals_races_and_fork_guard() {
             let path = tmp.path().join("cell.sqlite");
             ef::load(&img, &path);
             let bytes = std::fs::read(&path).expect("r");
-            let err = CellStore::open(&path, ef::model(), opt).expect_err("r");
+            let err = HostStore::open(&path, ef::model(), opt).expect_err("r");
             assert!(if is_l {
                 matches!(err, CellError::LedgerCorrupt { .. })
             } else {

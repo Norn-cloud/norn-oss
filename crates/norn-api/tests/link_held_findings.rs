@@ -108,7 +108,7 @@ fn rows() -> Vec<Value> {
     doc["snapshot"].as_array().expect("rows").clone()
 }
 
-fn wrap(store: norn_cell::CellStore<NativeEngine>) -> DevHost<NativeEngine> {
+fn wrap(store: norn_cell::HostStore<NativeEngine>) -> DevHost<NativeEngine> {
     DevHost::from_store(store, demo_scope(), |cmd| cmd.payload.clone())
         .expect("host")
         .with_authorizer(Policy)
@@ -139,7 +139,7 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
     deliver(&mut cell, &resent, "1");
     deliver(&mut cell, owner, "1");
     let findings = cell
-        .store()
+        .owner()
         .read()
         .observation_findings(norn_cell::MAIN_WORLD, HOLDING, SOUTH)
         .expect("findings");

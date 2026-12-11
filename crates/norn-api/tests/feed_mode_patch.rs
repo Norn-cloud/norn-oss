@@ -26,7 +26,7 @@ mod tests {
     use norn_api::sources::{Sources, Step, Trigger};
     use norn_cell::engine::NativeEngine;
     use norn_cell::mapping_bundle::MappingInput;
-    use norn_cell::{CellStore, InstalledDefinitionInput, MappingOutcome, Model};
+    use norn_cell::{HostStore, InstalledDefinitionInput, MappingOutcome, Model};
     use norn_checker::mapping::{SourceDocument, compile_mapping_artifact};
     use norn_ir::feed::{
         FeedDeclaration, FeedMode, FieldPatch, VersionKind, compose_object_patches, reduce_object,
@@ -598,7 +598,7 @@ mod tests {
             installed_at: 1,
             layout: None,
         };
-        let mut store = CellStore::open_in_memory(admitted.model.clone()).expect("store");
+        let mut store = HostStore::open_in_memory(admitted.model.clone()).expect("store");
         store
             .install_definitions(admitted.model, input, Some(0), &scope.key())
             .expect("install");

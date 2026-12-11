@@ -9,7 +9,7 @@
 )]
 use super::query_support::*;
 use norn_cell::compute::QueryContext;
-use norn_cell::{CellStore, InstalledDefinitionInput, MAIN_WORLD, Model, SqliteCell};
+use norn_cell::{HostStore, InstalledDefinitionInput, MAIN_WORLD, Model, SqliteCell};
 use norn_ir::{ArtifactEnvelope, RuntimeValue as V};
 use norn_kernel::{LogicalTime, ObservationId, Observed, Provenance};
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,7 +42,7 @@ pub(crate) fn artifacts() -> Vec<ArtifactEnvelope> {
     );
     artifacts
 }
-pub(crate) fn store(path: &std::path::Path) -> CellStore {
+pub(crate) fn store(path: &std::path::Path) -> HostStore {
     let artifacts = artifacts();
     let context = norn_checker::EntityArtifactSetContext {
         registry: &BTreeSet::default(),
@@ -64,7 +64,7 @@ pub(crate) fn store(path: &std::path::Path) -> CellStore {
     }
     let model = Model::from_definitions_with_interfaces(&objects, &[], &interfaces).expect("model");
     let mut store =
-        CellStore::open(path, model.clone(), norn_cell::StoreOptions::default()).expect("store");
+        HostStore::open(path, model.clone(), norn_cell::StoreOptions::default()).expect("store");
     let bytes = norn_ir::canonical::canonical_json_of(&artifacts).expect("canonical definitions");
     store
         .install_definitions(
@@ -191,14 +191,14 @@ pub(crate) fn loaded_with_extra_source_bytes(
                 .expect("mapping processing")
         );
     }
-    let head = cell.store().verified_head().expect("processed head");
+    let head = cell.owner().verified_head().expect("processed head");
     assert!(
         !cell
             .process_mapping_bundle(replayed.as_deref().expect("contributing source row"))
             .expect("processed redelivery")
     );
     assert_eq!(
-        cell.store().verified_head().expect("no duplicate commit"),
+        cell.owner().verified_head().expect("no duplicate commit"),
         head
     );
     let (_, plan, mut context) = fixture();

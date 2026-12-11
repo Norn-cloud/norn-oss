@@ -189,7 +189,7 @@ fn preflight_model<E: SqlEngine>(
     active: &InstalledDefinitionSet,
 ) -> Result<(Model, bool, Vec<String>, u64, u64), Refusal> {
     let cell = host.cell()?;
-    let store = cell.store();
+    let store = cell.owner();
     let serving = serves_actions(store.model());
     let model = reopen_model(&admitted.canonical_set, serving)
         .map_err(|refusal| defs_unservable(refusal.explanation))?;
@@ -420,7 +420,7 @@ pub(super) fn apply_staged_bundle<E: SqlEngine>(
         });
     }
     let installed = host.install_definitions_riding(model, input, Some(expected), &changes)?;
-    plan.checked_objects = host.cell()?.store().live_law_checked();
+    plan.checked_objects = host.cell()?.owner().live_law_checked();
     Ok(DefinitionsApplied {
         outcome: ApplyOutcome::Installed,
         definitions_version: installed.version,

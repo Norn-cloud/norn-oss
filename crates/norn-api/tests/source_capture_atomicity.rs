@@ -20,7 +20,7 @@ mod tests {
     use norn_cell::engine::{NativeEngine, SqlEngine};
     use norn_cell::mapping_bundle::MappingInput;
     use norn_cell::source_cursor::{CursorAdvanceSpec, SourceCursorRecord, SourceLease};
-    use norn_cell::{CellStore, MappingOutcome, StoreOptions};
+    use norn_cell::{HostStore, MappingOutcome, StoreOptions};
     use norn_ir::{ArtifactEnvelope, RuntimeValue};
     use norn_testkit::insta;
     use serde_json::{Value, json};
@@ -52,7 +52,7 @@ mod tests {
         let Some((path, install)) = file else {
             return rest::installed_host(model, input, cell_scope()).unwrap();
         };
-        let mut store = CellStore::open(path, model.clone(), StoreOptions::default()).unwrap();
+        let mut store = HostStore::open(path, model.clone(), StoreOptions::default()).unwrap();
         if install {
             store
                 .install_definitions(model, input, Some(0), &cell_scope().key())

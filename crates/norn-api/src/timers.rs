@@ -139,7 +139,7 @@ fn fence_state<E: SqlEngine>(host: &DevHost<E>) -> FenceState {
     let Some(cell) = guard.as_ref() else {
         return FenceState::None;
     };
-    let store = cell.store();
+    let store = cell.owner();
     if matches!(store.scrub_status(), norn_cell::ScrubStatus::Fenced { .. }) {
         if store.fence_persist_pending() {
             FenceState::Pending
@@ -184,7 +184,7 @@ fn fenced_due_work(finding: &str, next: Option<u64>) -> DueWork {
 fn retry_pending_fence<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Option<DueWork> {
     let guard = host.cell.lock().ok()?;
     let cell = guard.as_ref()?;
-    let store = cell.store();
+    let store = cell.owner();
     if !matches!(store.scrub_status(), norn_cell::ScrubStatus::Fenced { .. }) {
         return None;
     }
@@ -223,7 +223,7 @@ pub fn next_due<E: SqlEngine>(host: &DevHost<E>) -> Result<Option<u64>, Refusal>
         }
         Err(err) => return Err(err),
     };
-    if cell.store().scrub_pending() {
+    if cell.owner().scrub_pending() {
         return Ok(Some(0));
     }
     next_wake(&cell)
@@ -352,10 +352,10 @@ fn run_due_in_cell<E: SqlEngine>(
         }
         Err(err) => return Err(err),
     };
-    let scrub = cell.store().scrub_step();
+    let scrub = cell.owner().scrub_step();
     if let norn_cell::ScrubStatus::Fenced { finding } = &scrub {
         let next = cell
-            .store()
+            .owner()
             .fence_persist_pending()
             .then(|| now.as_millis().saturating_add(FENCE_RETRY_MS));
         *work = fenced_due_work(finding, next);
@@ -364,7 +364,7 @@ fn run_due_in_cell<E: SqlEngine>(
     let scrubbing = matches!(scrub, norn_cell::ScrubStatus::Verifying { .. });
     let now = crate::actions::turn_clock(&mut cell, now)?;
     let at = now.as_millis();
-    cell.store().prune_timer_retries().map_err(Refusal::host)?;
+    cell.owner().prune_timer_retries().map_err(Refusal::host)?;
     let mut items = eligible(&cell, at, has_wake)?;
     let more = items.len() > MAX_DUE_STEPS;
     items.truncate(MAX_DUE_STEPS);
@@ -387,10 +387,10 @@ fn run_due_in_cell<E: SqlEngine>(
         match handled {
             Ok(count) => {
                 *count = count.saturating_add(1);
-                cell.store().clear_due_retry(&key).map_err(Refusal::host)?;
+                cell.owner().clear_due_retry(&key).map_err(Refusal::host)?;
             }
             Err(why) => {
-                cell.store()
+                cell.owner()
                     .record_due_failure(&key, incarnation, at, (STUCK_RETRY_MS, MAX_RETRY_MS))
                     .map_err(Refusal::host)?;
                 work.failed.push(why);
@@ -493,11 +493,11 @@ fn drive_wake_questions<E: SqlEngine>(
             Ok(()) => {
                 work.steps = work.steps.saturating_add(1);
                 let cell = host.cell()?;
-                cell.store().clear_due_retry(&key).map_err(Refusal::host)?;
+                cell.owner().clear_due_retry(&key).map_err(Refusal::host)?;
             }
             Err(refusal) => {
                 let cell = host.cell()?;
-                cell.store()
+                cell.owner()
                     .record_due_failure(&key, step.generation, at, (STUCK_RETRY_MS, MAX_RETRY_MS))
                     .map_err(Refusal::host)?;
                 work.failed.push(format!(
@@ -520,7 +520,7 @@ fn eligible<E: SqlEngine>(
     include_questions: bool,
 ) -> Result<Vec<Item>, Refusal> {
     let bound = MAX_DUE_STEPS.saturating_add(1);
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     let mut items: Vec<Item> = reader
         .eligible_due_timers(at, bound, true)
         .map_err(Refusal::host)?
@@ -588,8 +588,8 @@ fn eligible<E: SqlEngine>(
 /// Every decision a wake may resolve: the open ones, and the expiries
 /// recorded whose resolving commit never landed.
 fn decisions<E: SqlEngine>(cell: &ActionCell<E>) -> Result<Vec<OpenDecision>, Refusal> {
-    let mut all = crate::decisions::open_decisions(cell.store())?;
-    all.extend(crate::decisions::stalled_expiries(cell.store())?);
+    let mut all = crate::decisions::open_decisions(cell.owner())?;
+    all.extend(crate::decisions::stalled_expiries(cell.owner())?);
     Ok(all)
 }
 
@@ -601,7 +601,7 @@ fn expire_decision<E: SqlEngine>(
 ) -> Result<(), String> {
     crate::decisions::expire(cell, decision, now).map_err(|refusal| why(&refusal).to_owned())?;
     let resolved = cell
-        .store()
+        .owner()
         .read()
         .decision_resolution(MAIN_WORLD, &decision.id)
         .map_err(|error| error.to_string())?
@@ -617,7 +617,7 @@ fn expire_decision<E: SqlEngine>(
 /// deadline, or approved step outcome to deliver, each no earlier than its
 /// retry eligibility (TIMER-RETRY-1).
 fn next_wake<E: SqlEngine>(cell: &ActionCell<E>) -> Result<Option<u64>, Refusal> {
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     let timer = reader.next_eligible_timer().map_err(Refusal::host)?;
     let retries = reader
         .due_retries(&decision_item(""))
@@ -700,7 +700,7 @@ fn fire_timer<E: SqlEngine>(
     };
     let row = match &run_id {
         Some(run_id) => cell
-            .store()
+            .owner()
             .read()
             .flow_run(MAIN_WORLD, run_id)
             .map_err(Refusal::host)?,
@@ -708,7 +708,7 @@ fn fire_timer<E: SqlEngine>(
     };
     let (commit, woken_run) = match (run_id, row) {
         (Some(run_id), Some(row)) => {
-            let flow = crate::run_routes::pinned_flow(cell.store(), &row)?;
+            let flow = crate::run_routes::pinned_flow(cell.owner(), &row)?;
             let key = FactKey::new(flow.object_type.clone(), run_id.clone());
             let slice = norn_kernel::load_slice(&*cell, [key.clone()]).map_err(Refusal::host)?;
             match slice.get(&key).and_then(|state| state.values.clone()) {
@@ -720,7 +720,7 @@ fn fire_timer<E: SqlEngine>(
                         record.clone(),
                     )
                     .map_err(|error| Refusal::host(error.to_string()))?;
-                    let model = cell.store().model().clone();
+                    let model = cell.owner().model().clone();
                     let catalog = model
                         .type_catalog()
                         .with_governing_laws(model.law_artifacts());

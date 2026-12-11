@@ -12,14 +12,14 @@ use norn_cell::cell_identity::CellId;
 use norn_cell::classification::{ClassificationLabel, ClassificationLevel};
 use norn_cell::disclosure::{
     AuthorityGrants, CallerAuthority, DeclassificationGrant, DisclosedField, DisclosedRow,
-    DisclosureError, DisclosureRole,
+    DisclosureError, DisclosureRole, GovernedReadView,
 };
 use norn_cell::engine::{
     DoEngine, DoStorageEmulator, EngineFault, EngineFaultKind, FaultEngine, FaultSwitch,
     NativeEngine, SqlEngine, SqlValue,
 };
 use norn_cell::{
-    CellError, CellStore, ClaimOutcome, CommitOutcome, InstalledDefinitionInput, JournalMode,
+    CellError, ClaimOutcome, CommitOutcome, HostStore, InstalledDefinitionInput, JournalMode,
     LedgerHead, MAIN_WORLD, MarkingDeclassification, Model, ScrubStatus, SqliteCell, StoreOptions,
 };
 use norn_ir::{ActionRoot, ObjectTypeDef, RuntimeValue, quantity_ledger::QuantityRequest};
@@ -161,23 +161,23 @@ fn open_native(
 fn cmd_payload<T: Clone>(c: &Command<T>) -> T {
     c.payload.clone()
 }
-fn bind_host<S: SqlEngine>(store: CellStore<S>) -> VoprResult<Host<S>> {
+fn bind_host<S: SqlEngine>(store: HostStore<S>) -> VoprResult<Host<S>> {
     ok(SqliteCell::new(store, SCOPE, cmd_payload))
 }
 fn open_cell<S: SqlEngine>(engine: S, model: Model) -> VoprResult<Host<S>> {
     let raw = "00000000000000000000000000000001".to_owned();
     let id = ok(CellId::try_from(raw))?;
-    let st = CellStore::from_engine_with_identity_source(engine, model, move |_| Ok(id.clone()));
+    let st = HostStore::from_engine_with_identity_source(engine, model, move |_| Ok(id.clone()));
     bind_host(ok(st)?)
 }
 fn open_at(path: &Path, j: JournalMode, sync_full: bool, model: Model) -> VoprResult<Host> {
     open_cell(open_native(path, j, sync_full)?, model)
 }
 fn dump<E, C, I, S: SqlEngine>(cell: &SqliteCell<E, C, I, S>) -> VoprResult<Dump> {
-    ok(cell.store().read().dump())
+    ok(cell.owner().read().dump())
 }
 fn head<E, C, I, S: SqlEngine>(cell: &SqliteCell<E, C, I, S>) -> VoprResult<LedgerHead> {
-    ok(cell.store().verified_head())
+    ok(cell.owner().verified_head())
 }
 fn snap<E, C, I, S: SqlEngine>(cell: &SqliteCell<E, C, I, S>) -> VoprResult<(Dump, LedgerHead)> {
     Ok((dump(cell)?, head(cell)?))
@@ -208,9 +208,9 @@ fn fact_b(ty: &str, key: &str, ver: u64, row: Value) -> VoprResult<Batch> {
     Ok(writes_b([put_fact(ty, key, ver, row)?]))
 }
 fn check_active(cell: &FaultedCell, ver: u64, model: &Model) -> VoprResult {
-    let active = ok(cell.store().read().active_definitions_version())?;
+    let active = ok(cell.owner().read().active_definitions_version())?;
     eq("active ver", &active, &Some(ver))?;
-    eq("ah", cell.store().model().model_hash(), model.model_hash())
+    eq("ah", cell.owner().model().model_hash(), model.model_hash())
 }
 fn refuse_action<X>(res: ActRes<X>, want: &str) -> VoprResult {
     eq("refusal", &res.err().map(|e| e.code()), &Some(want))
@@ -284,7 +284,7 @@ fn upgrade_bundle(v2: bool, at: u64, pad: bool) -> VoprResult<(Model, DefIn)> {
 }
 fn open_action_cell(path: &Path, sync_full: bool, model: Model) -> VoprResult<ActionCell> {
     let eng = open_native(path, JournalMode::Wal, sync_full)?;
-    let st = ok(CellStore::from_engine(eng, model))?;
+    let st = ok(HostStore::from_engine(eng, model))?;
     ok(SqliteCell::new(st, SCOPE, cmd_payload))
 }
 fn action_call<'a>(action: &'a ActionRoot, key: &str, actor: &str) -> VoprResult<ActionCall<'a>> {
@@ -318,7 +318,7 @@ fn ifc_world(suffix: &str, hidden: bool) -> VoprResult<Host> {
     defs.extend(extra);
     let input = install_input(canon(IFC_ARTS_JSON)?, "ifc".into(), json!({}), 1);
     let model = ok(Model::from_definitions(&defs, &[]))?;
-    let mut cell = bind_host(ok(CellStore::open_in_memory(model.clone()))?)?;
+    let mut cell = bind_host(ok(HostStore::open_in_memory(model.clone()))?)?;
     ok(cell.install_definitions(model, input, Some(0)))?;
     let mut mixed = serde_json::Map::from_iter([("name".to_owned(), json!("visible"))]);
     for f in ["high", "secret", "alpha", "beta", "resident"] {
@@ -344,7 +344,7 @@ fn ifc_world(suffix: &str, hidden: bool) -> VoprResult<Host> {
     }
     Ok(cell)
 }
-fn auth(s: &CellStore, cs: &[&str], sc: &str, dc: Grants) -> CallerAuthority {
+fn auth(s: &HostStore, cs: &[&str], sc: &str, dc: Grants) -> CallerAuthority {
     use DisclosureRole::{Declassify, Export, Mirror, Read};
     let clearance = if cs.is_empty() {
         ClassificationLabel::default()
@@ -363,12 +363,10 @@ fn auth(s: &CellStore, cs: &[&str], sc: &str, dc: Grants) -> CallerAuthority {
         declassifications: dc,
     })
 }
-fn gov(s: &CellStore, cs: &[&str]) -> CallerAuthority {
+fn gov(s: &HostStore, cs: &[&str]) -> CallerAuthority {
     auth(s, cs, SCOPE, BTreeSet::new())
 }
-fn observe_low(store: &CellStore) -> VoprResult<Vec<Vec<u8>>> {
-    let caller = gov(store, &[]);
-    let r = store.governed(&caller);
+fn observe_low(r: &GovernedReadView<'_>) -> VoprResult<Vec<Vec<u8>>> {
     let mut out = vec![
         jvec(&r.export(IFC_OBJECT, None, 3))?,
         jvec(&r.mirror(IFC_OBJECT, None, 3))?,
@@ -392,7 +390,7 @@ fn check_governed_declassification(mut cell: Host) -> VoprResult {
     let stale = dc("high", 2, "restricted.high");
     let res_c = dc("resident", 1, "local_only.device");
     let grants = [&ok_c, &stale, &res_c].map(DeclassificationGrant::from);
-    let caller = auth(cell.store(), &[], SCOPE, grants.into());
+    let caller = auth(cell.owner(), &[], SCOPE, grants.into());
     let before = head(&cell)?;
     for (k, r) in [
         ("stale", stale),
@@ -406,9 +404,9 @@ fn check_governed_declassification(mut cell: Host) -> VoprResult {
     eq("head", &head(&cell)?, &before)?;
     let event = ok(ok_c.ledger_event())?;
     ok(cell.declassify_governed(&caller, "approved", ok_c))?;
-    let entries = ok(cell.store().read().ledger(before.seq))?;
+    let entries = ok(cell.owner().read().ledger(before.seq))?;
     req("audited", entries.iter().any(|e| e.event == event))?;
-    let view = cell.store().governed(&caller);
+    let view = cell.store().read(&caller);
     let row = ok(view.object(IFC_OBJECT, "visible"))?.ok_or_else(|| "visible".to_owned())?;
     let f = row.row().fields();
     let want = RuntimeValue::String("high/b".into());
@@ -549,8 +547,8 @@ impl Run<'_> {
         self.both(&mut cell, &mut oracle, acct_b("left", 2, 55, "ok")?)?;
         let bad = self.sab == Sabotage::CorruptModelHashOnReopen;
         let want_h = if bad { "corrupt" } else { model.model_hash() };
-        eq("model hash", cell.store().model().model_hash(), want_h)?;
-        let (h, vh) = (head(&cell)?, ok(cell.store().read().verify_ledger())?);
+        eq("model hash", cell.owner().model().model_hash(), want_h)?;
+        let (h, vh) = (head(&cell)?, ok(cell.owner().read().verify_ledger())?);
         let olen = u64::try_from(oracle.ledger().len()).unwrap_or(u64::MAX);
         eq("ledger", &(h.commits, h), &(olen, vh))?;
         for id in ["left", "right"] {
@@ -664,8 +662,8 @@ impl Run<'_> {
         let sibling = || raced.set(write_both(1, 2).is_ok());
         let hook = Cell::new(None::<&dyn Fn()>);
         let eng = HookEngine(&native, SQL_PFX, &hook);
-        let mut r = bind_host(ok(CellStore::from_engine(eng, model))?)?;
-        let rd = || r.store().read().object(MAIN_WORLD, "dst.Base", "shared");
+        let mut r = bind_host(ok(HostStore::from_engine(eng, model))?)?;
+        let rd = || r.owner().read().object(MAIN_WORLD, "dst.Base", "shared");
         let before = ok(rd())?.ok_or_else(|| "before".to_owned())?;
         hook.set(Some(&sibling));
         eq("WAL snapshot", &ok(rd())?, &Some(before.clone()))?;
@@ -681,7 +679,7 @@ impl Run<'_> {
         let mut cell = open_at(path, JournalMode::Wal, self.sync_full, base_model()?)?;
         ok(cell.commit_quantity(&define(), "define"))?;
         let pin = |cell: &Host, mut r: QuantityRequest| -> VoprResult<QuantityRequest> {
-            let rd = cell.store().read();
+            let rd = cell.owner().read();
             r.balance_versions = ok(rd.quantity_balance_versions(MAIN_WORLD, &r))?;
             Ok(r)
         };
@@ -845,7 +843,7 @@ impl Run<'_> {
         let due_z = due(&mut cell)?;
         eq("burst-z", due_z.timer.id.0.as_str(), "burst-z")?;
         self.apply(&mut cell, consume_b(due_z.consumed()))?;
-        eq("db floor", &ok(cell.store().read().clock_floor())?, &fl)?;
+        eq("db floor", &ok(cell.owner().read().clock_floor())?, &fl)?;
         cell.advance_to(LogicalTime::from_millis(next_ms));
         let due_a2 = due(&mut cell)?;
         eq("resched inc", &due_a2.incarnation, &resched.seq)?;
@@ -913,17 +911,18 @@ impl Run<'_> {
     /// Class 6a: Twin-world `DualLabel` IFC noninterference, revocation, and governed disclosure.
     pub(super) fn check_governed_disclosure(&mut self) -> VoprResult {
         let (first, second) = (ifc_world("a", true)?, ifc_world("b", false)?);
-        let (mut obs_a, obs_b) = (observe_low(first.store())?, observe_low(second.store())?);
+        let observe = |cell: &Host| observe_low(&cell.store().read(&gov(cell.owner(), &[])));
+        let (mut obs_a, obs_b) = (observe(&first)?, observe(&second)?);
         if self.sab == Sabotage::LeakMarkedValueToPublic {
             obs_a.push(b"secret/a".to_vec());
         }
         eq("twin low bytes", &obs_a, &obs_b)?;
         bump(&mut self.c.twin_world_checks);
-        let full = gov(first.store(), &["restricted", "compartment", "local_only"]);
-        let sees = ok(first.store().governed(&full).action_observation(IFC_CALL))?.is_some();
+        let full = gov(first.owner(), &["restricted", "compartment", "local_only"]);
+        let sees = ok(first.store().read(&full).action_observation(IFC_CALL))?.is_some();
         req("cleared call", sees)?;
-        let low = gov(first.store(), &[]);
-        let view = first.store().governed(&low);
+        let low = gov(first.owner(), &[]);
+        let view = first.store().read(&low);
         let rows = ok(view.list(IFC_OBJECT, None, 3))?;
         let ids: Vec<&str> = rows.iter().map(DisclosedRow::id).collect();
         eq("ls", ids.as_slice(), ["visible", "zz-visible"].as_slice())?;
@@ -932,8 +931,8 @@ impl Run<'_> {
         eq("missing", &view.list("ifc.Missing", None, 0), &Err(ERR_U))?;
         bump(&mut self.c.disclosure_refusals);
         let pcs = ["compartment.alpha", "restricted", "local_only"];
-        let part = gov(second.store(), &pcs);
-        let pv = second.store().governed(&part);
+        let part = gov(second.owner(), &pcs);
+        let pv = second.store().read(&part);
         let local = ok(pv.object(IFC_OBJECT, "visible"))?.ok_or_else(|| "vis".to_owned())?;
         let lf = local.row().fields();
         for f in ["name", "alpha", "secret", "high", "resident"] {
@@ -947,10 +946,10 @@ impl Run<'_> {
             let ok_f = !f.contains_key("resident") && f.contains_key("secret");
             req("res/sec", ok_f)?;
         }
-        let wrong = auth(second.store(), &[], "other/dev", Grants::new());
-        let wv = second.store().governed(&wrong);
+        let wrong = auth(second.owner(), &[], "other/dev", Grants::new());
+        let wv = second.store().read(&wrong);
         eq("scope", &wv.object(IFC_OBJECT, "visible"), &Ok(None))?;
-        let cg = first.store().governed(&part);
+        let cg = first.store().read(&part);
         eq("cross", &cg.object(IFC_OBJECT, "visible"), &Err(ERR_U))?;
         check_governed_declassification(second)
     }
@@ -979,7 +978,7 @@ impl Run<'_> {
         }
         eq("twin codes", &codes.first(), &codes.get(1))?;
         let vis = |c: &Host, k: &FactKey| -> VoprResult<(u64, BTreeMap<String, RuntimeValue>)> {
-            let (rd, ty, id) = (c.store().read(), k.object_type.as_str(), k.key.as_str());
+            let (rd, ty, id) = (c.owner().read(), k.object_type.as_str(), k.key.as_str());
             let mut row = ok(rd.object(MAIN_WORLD, ty, id))?.ok_or_else(|| "row".to_owned())?;
             let occ = ok(rd.fact_occurrence_markings(MAIN_WORLD, ty, id, None))?
                 .ok_or_else(|| "occ".to_owned())?;
@@ -1003,7 +1002,7 @@ impl Run<'_> {
             self.apply(world, acct_b("source", 1, 42, "approved")?)?;
             let dc = declass_req(ACCOUNT, "source", "secret", 2, SECRET_MARKING);
             ok(world.declassify_markings("release", dc))?;
-            let rd = world.store().read();
+            let rd = world.owner().read();
             let hist = ok(rd.effective_markings(MAIN_WORLD, ACCOUNT, "source", Some(1)))?;
             let got = hist.and_then(|m| m.get("secret").cloned());
             eq("hist", &got, &Some(vec![SECRET_MARKING.to_owned()]))?;
@@ -1023,7 +1022,7 @@ impl Run<'_> {
         let mut cb = open_at(&pb, JournalMode::Wal, self.sync_full, model.clone())?;
         self.apply(&mut ca, acct_b("a", 0, 1, "ok")?)?;
         self.apply(&mut cb, acct_b("b", 0, 1, "ok")?)?;
-        let viol = ca.store().enforce_invariant(false, "VOPR-FENCE-1", "x");
+        let viol = ca.owner().enforce_invariant(false, "VOPR-FENCE-1", "x");
         let inv = matches!(
             viol,
             Err(CellError::InvariantViolation {
@@ -1031,17 +1030,17 @@ impl Run<'_> {
                 ..
             })
         );
-        let fenced = matches!(ca.store().scrub_status(), ScrubStatus::Fenced { .. });
+        let fenced = matches!(ca.owner().scrub_status(), ScrubStatus::Fenced { .. });
         let deny = ca.commit(acct_b("a", 1, 2, "denied")?);
         let f_commit = matches!(deny, Err(CommitError::Host(CellError::Fenced(_))));
         drop(ca);
-        let reopen_a = CellStore::open(&pa, model.clone(), StoreOptions::default());
+        let reopen_a = HostStore::open(&pa, model.clone(), StoreOptions::default());
         let f_reopen = matches!(reopen_a, Err(CellError::Fenced(_)));
         req("fenced", inv && fenced && f_commit && f_reopen)?;
         if self.sab == Sabotage::SkipSiblingCellIsolation {
-            let _blast = cb.store().enforce_invariant(false, "VOPR-BLAST", "x");
+            let _blast = cb.owner().enforce_invariant(false, "VOPR-BLAST", "x");
         }
-        eq("idle", &cb.store().scrub_status(), &ScrubStatus::Idle)?;
+        eq("idle", &cb.owner().scrub_status(), &ScrubStatus::Idle)?;
         self.apply(&mut cb, acct_b("b", 1, 2, "ok")?)?;
         let _reopened_b = open_at(&pb, JournalMode::Wal, self.sync_full, model)?;
         bump(&mut self.c.reopens);

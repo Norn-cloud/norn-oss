@@ -192,12 +192,12 @@ fn per_row(
             .inject_mapping_bundle(&observed, &input)
             .expect("captured");
         let _processed = cell.process_mapping_bundle(&bundle);
-        let model = cell.store().model().clone();
+        let model = cell.owner().model().clone();
         let catalog = norn_kernel::TypeCatalog::new(model.object_types())
             .with_interfaces(model.interfaces())
             .with_property_types(model.property_types())
             .with_governing_laws(model.law_artifacts());
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         let Some(record) = reader.object("main", TYPE, &id).expect("read") else {
             held.insert(row);
             continue;
@@ -286,7 +286,7 @@ fn files(root: &Path, attempt: &str) -> (PathBuf, PathBuf) {
 }
 
 fn land_request(cell: &Cell, bytes: &[u8], format: FileFormat) -> LandRequest {
-    let store = cell.store();
+    let store = cell.owner();
     let table = store.analytics_table(TYPE).expect("table");
     let checks = store.dataset_checks(TYPE, &table).expect("checks");
     LandRequest {
@@ -318,7 +318,7 @@ fn settle_all(
     request: &LandRequest,
     mut landed: LandResponse,
 ) -> (LandResponse, u64, Vec<ResidueRow>) {
-    let store = cell.store();
+    let store = cell.owner();
     let mut residue_rows = 0;
     let mut seen = Vec::new();
     while landed.residue_total > 0 {
@@ -578,7 +578,7 @@ fn lowered_and_residual_laws_match_per_row_evaluation() {
                 .count();
             assert_eq!(set.residue, u64::try_from(remaining).expect("count"));
             if !extra.is_empty() {
-                let store = cell.store();
+                let store = cell.owner();
                 let table = store.analytics_table(TYPE).expect("table");
                 let rule = store
                     .dataset_checks(TYPE, &table)
@@ -732,7 +732,7 @@ fn settled_pages_are_bound_to_the_attempt_and_publication_waits_for_store() {
     let mut file = request.clone();
     file.load.file.uri = "s3://synthetic/uploads/other".into();
     let findings = cell
-        .store()
+        .owner()
         .residue_findings(TYPE, &request.load.table, &pending.residue)
         .expect("findings");
     for (forged, end, findings) in [
@@ -791,7 +791,7 @@ fn settled_pages_are_bound_to_the_attempt_and_publication_waits_for_store() {
         let (request, pending) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv, 7);
         let pending = pending.expect("stage");
         let mut findings = cell
-            .store()
+            .owner()
             .residue_findings(TYPE, &request.load.table, &pending.residue)
             .expect("findings");
         assert_eq!(findings.len(), 1);
@@ -950,7 +950,7 @@ fn a_row_past_the_fuel_budget_is_left_to_the_per_row_path() {
     assert_eq!(landed.residue_total, 1);
     assert_eq!(landed.residue[0].row, 1);
     assert!(
-        cell.store()
+        cell.owner()
             .residue_findings(TYPE, &request.load.table, &landed.residue)
             .is_err()
     );
@@ -965,7 +965,7 @@ fn the_fuel_bound_pays_the_typed_property_charge() {
     );
     let (_dir, typed_cell) =
         support::cell_with(TYPE, &fields, &[], &[("a_is_b", "self.a == self.b")]);
-    let store = typed_cell.store();
+    let store = typed_cell.owner();
     let table = store.analytics_table(TYPE).expect("table");
     let checks = store.dataset_checks(TYPE, &table).expect("checks");
     assert_eq!(checks.len(), 1);
@@ -1114,7 +1114,7 @@ fn excepted_predicate_laws_match_per_row_evaluation_across_nested_overrides() {
         *artifact = serde_json::from_value(wire).expect("law");
     }
     let (_dir, mut cell) = support::cell_from_artifacts(&artifacts, &base);
-    let store = cell.store();
+    let store = cell.owner();
     let checks = store
         .dataset_checks(TYPE, &store.analytics_table(TYPE).expect("table"))
         .expect("checks");

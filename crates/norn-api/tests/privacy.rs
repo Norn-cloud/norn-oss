@@ -31,7 +31,7 @@ use norn_api::privacy_guard::{
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery as Sq};
 use norn_cell::engine::{NativeEngine, SqlEngine as _, SqlValue};
-use norn_cell::{CellError, CellStore, CommitBatch, FactWriteRow, Model};
+use norn_cell::{CellError, CommitBatch, FactWriteRow, HostStore, Model};
 use norn_checker::entity_scopes::ScopedView;
 use norn_ir::{ArtifactEnvelope as Env, RuntimeValue as V};
 use norn_testkit::{hegel, insta};
@@ -77,12 +77,12 @@ fn scope(org: &str) -> Sq {
     scope_in(org, "dev")
 }
 
-fn open_store(dir: &tempfile::TempDir, model: Model) -> CellStore {
+fn open_store(dir: &tempfile::TempDir, model: Model) -> HostStore {
     let opts = norn_cell::StoreOptions::default();
-    CellStore::open(&dir.path().join("cell.sqlite"), model, opts).unwrap()
+    HostStore::open(&dir.path().join("cell.sqlite"), model, opts).unwrap()
 }
 
-fn open_host(store: CellStore, at: CellScope, secret: Opt<'_>) -> Host {
+fn open_host(store: HostStore, at: CellScope, secret: Opt<'_>) -> Host {
     let h = DevHost::from_store(store, at, |c| c.payload.clone()).unwrap();
     h.with_authorizer(Policy).with_pseudonym_secret(secret)
 }
@@ -896,7 +896,7 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision() {
         let wm = model.clone();
         let write = move || {
             let opts = norn_cell::StoreOptions::default();
-            let mut s = CellStore::open(&path, wm, opts).unwrap();
+            let mut s = HostStore::open(&path, wm, opts).unwrap();
             let row = put_one(RUN, "r1", "detail", "secret rule detail");
             s.commit(&writes(physical(ORG).key(), 3, vec![row]))
                 .unwrap();
@@ -906,7 +906,7 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision() {
             inner: raw_store(&dir),
             hook: std::sync::Mutex::new(hook),
         };
-        let store = CellStore::from_engine(engine, model.clone()).unwrap();
+        let store = HostStore::from_engine(engine, model.clone()).unwrap();
         let host = DevHost::from_store(store, physical(ORG), |c| c.payload.clone()).unwrap();
         let host = host.with_authorizer(Policy);
         let transport = Recording::default();

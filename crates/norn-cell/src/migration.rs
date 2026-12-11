@@ -38,7 +38,7 @@ use crate::error::{
     CellError, DefinitionInvariantBudget, DefinitionInvariantFinding, DefinitionInvariantObject,
 };
 use crate::model::Model;
-use crate::read::StoreReader;
+use crate::read::HostReader;
 use crate::system::{LINK_VERSIONS, META};
 
 use candidate_links::CandidateLinks;
@@ -446,7 +446,7 @@ pub(crate) fn validate_candidate_laws<E: SqlEngine>(
         }
     }
     let active_model = if post_backfill { candidate } else { previous };
-    let reader = StoreReader::new(engine, active_model);
+    let reader = HostReader::new(engine, active_model);
     let mut checked: u64 = 0;
     let mut findings = Vec::new();
     for name in subjects {
@@ -801,7 +801,7 @@ fn validate_candidate_invariants<E: SqlEngine>(
         return Ok(());
     }
 
-    let reader = StoreReader::new(engine, previous);
+    let reader = HostReader::new(engine, previous);
     let mut scanned = 0usize;
     let mut remaining_fuel = TurnFuel::new(invariant_evaluation_budget());
     let mut violations = Vec::new();

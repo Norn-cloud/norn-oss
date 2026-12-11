@@ -6,7 +6,7 @@ use super::{
 };
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::read::{to_i64, to_u64};
-use crate::{CellError, StoreReader};
+use crate::{CellError, HostReader};
 
 const EVENT: &str = "core.cell.actor/v1";
 
@@ -76,7 +76,7 @@ impl Decision {
     }
 }
 
-pub(super) fn initialize<E: SqlEngine>(reader: &StoreReader<'_, E>) -> Result<(), FederationError> {
+pub(super) fn initialize<E: SqlEngine>(reader: &HostReader<'_, E>) -> Result<(), FederationError> {
     let sql = reader.conn;
     sql.execute_batch(
         "CREATE TABLE IF NOT EXISTS _norn_actor_meta (

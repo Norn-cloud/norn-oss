@@ -25,7 +25,7 @@ use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
 use norn_api::source_acl::SourceAclMirror;
 use norn_cell::engine::{NativeEngine, SqlValue};
-use norn_cell::{CellError, CellStore, Model, ObjectRecord, StoreOptions};
+use norn_cell::{CellError, HostStore, Model, ObjectRecord, StoreOptions};
 use norn_kernel::authz::AccessRequest as PdpRequest;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -79,7 +79,7 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
     let artifact = crate::cell_fixture::conversion_entity(&object);
     let key = physical().key();
     {
-        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
+        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
         crate::cell_fixture::install_fixture(
             &mut store,
             &model,
@@ -95,7 +95,7 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
         let mut cell = norn_cell::SqliteCell::new(store, &key, |_| BTreeMap::new()).unwrap();
         capture_quality(&mut cell, 80_000, "bad-source");
     }
-    let store = CellStore::open(&path, model, StoreOptions::default()).unwrap();
+    let store = HostStore::open(&path, model, StoreOptions::default()).unwrap();
     let host = DevHost::from_store(store, physical(), |command| command.payload.clone())
         .unwrap()
         .with_authorizer(Policy);
@@ -278,7 +278,7 @@ impl ObjectAccess for SnapshotWrite {
 
 impl SnapshotWrite {
     fn inject(&self) {
-        let mut store = CellStore::open(&self.path, self.model.clone(), StoreOptions::default())
+        let mut store = HostStore::open(&self.path, self.model.clone(), StoreOptions::default())
             .expect("second connection");
         let before = store.read().head_commit_seq().expect("head");
         match self.effect {
@@ -363,7 +363,7 @@ fn a_revisioned_engine_without_a_revision_refuses_the_page() {
     let (_native, dir) = host();
     let opts = norn_cell::StoreOptions::default();
     let engine = NoRevision(NativeEngine::open(&dir.path().join("cell.sqlite"), opts).unwrap());
-    let store = CellStore::from_engine(engine, quality_model().0).unwrap();
+    let store = HostStore::from_engine(engine, quality_model().0).unwrap();
     let host = DevHost::from_store(store, physical(), |cmd| cmd.payload.clone())
         .unwrap()
         .with_authorizer(Policy);

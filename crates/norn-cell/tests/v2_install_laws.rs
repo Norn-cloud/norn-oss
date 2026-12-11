@@ -2,7 +2,7 @@
 //! live row breaks is refused, naming the row and the law, and installs
 //! nothing; once the row conforms the same install is admitted.
 
-use norn_cell::{CellError, CellStore, Model};
+use norn_cell::{CellError, HostStore, Model};
 use norn_ir::RuntimeValue;
 use serde_json::{Value, from_value, json};
 
@@ -18,7 +18,7 @@ fn an_install_adding_a_v2_invariant_a_live_row_breaks_is_refused()
     let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
     defs.push(from_value(bin["payload"]["objectType"].clone())?);
     let model = Model::from_definitions(&defs, &[])?;
-    let mut store = CellStore::open_in_memory(model.clone())?;
+    let mut store = HostStore::open_in_memory(model.clone())?;
     let invariants = bin["payload"]["extensions"]["norn.v2/1.0.0"]["object"]["invariants"].take();
     let mut set = |invariants: &Value, at: u64| {
         bin["payload"]["extensions"]["norn.v2/1.0.0"]["object"]["invariants"] = invariants.clone();

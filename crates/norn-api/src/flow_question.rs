@@ -19,7 +19,7 @@ use http::StatusCode;
 use norn_cell::compute::{ALL_MEMBERS, QueryResult};
 use norn_cell::engine::SqlEngine;
 use norn_cell::flow_run::{QuestionStep, RunQuestionRead, RunQuestionSource, RunStarter};
-use norn_cell::{ObjectRecord, StoreReader};
+use norn_cell::{HostReader, ObjectRecord};
 use norn_checker::metric::compute::QuestionPlan;
 use norn_ir::{QuestionIR, RuntimeValue, UtcTimestamp};
 use norn_kernel::flow_turn::StepOutcome;
@@ -355,7 +355,7 @@ pub(crate) fn maybe_step_evidence<E: SqlEngine>(
     cell: (
         &DevHost<E>,
         &dyn QuestionRuntime<E>,
-        &norn_cell::CellStore<E>,
+        &norn_cell::HostStore<E>,
     ),
     ctx: (&str, &str, &str, &QuestionPlan),
     time: (Option<norn_cell::KnowledgeCutoff>, u64),
@@ -376,7 +376,7 @@ pub(crate) fn collect_step_evidence<E: SqlEngine>(
     (host, runtime, store): (
         &DevHost<E>,
         &dyn QuestionRuntime<E>,
-        &norn_cell::CellStore<E>,
+        &norn_cell::HostStore<E>,
     ),
     (actor, question, world, plan): (&str, &str, &str, &QuestionPlan),
     (cutoff, now_ms): (Option<norn_cell::KnowledgeCutoff>, u64),
@@ -441,7 +441,7 @@ pub(crate) fn collect_step_evidence<E: SqlEngine>(
 /// marking fails closed (`true` -> `Denied`).
 fn has_step_marked_evidence<E: SqlEngine>(
     host: &DevHost<E>,
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     plan: &QuestionPlan,
     result: &QueryResult,
@@ -521,7 +521,7 @@ fn has_step_marked_evidence<E: SqlEngine>(
 }
 
 fn fact_has_restricted_or_unproven_markings<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     object_type: &str,
     id: &str,
@@ -556,7 +556,7 @@ pub(crate) struct PendingQuestionStep {
 pub(crate) fn pending_question_steps<E: SqlEngine>(
     cell: &crate::host::ActionCell<E>,
 ) -> Result<Vec<PendingQuestionStep>, Refusal> {
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     let mut found = Vec::new();
     for pending in reader.parked_commands().map_err(Refusal::host)? {
         if pending.result.is_some() {
@@ -607,7 +607,7 @@ fn evaluate_as_starter<E: SqlEngine>(
     let has_retained_question = {
         let _epoch = host.definition_read()?;
         let cell = host.cell()?;
-        cell.store()
+        cell.owner()
             .read()
             .retained_definition(&step.question, None)
             .map_err(Refusal::host)?
@@ -676,7 +676,7 @@ fn has_restricted_or_unproven_bucket<E: SqlEngine>(
     cell: (
         &DevHost<E>,
         &dyn QuestionRuntime<E>,
-        &norn_cell::CellStore<E>,
+        &norn_cell::HostStore<E>,
     ),
     ctx: (&str, &str, &str),
     plan: &QuestionPlan,
@@ -733,7 +733,7 @@ fn evaluate_retained_question<E: SqlEngine>(
     let (initial_record, initial_version) = {
         let _epoch = host.definition_read()?;
         let cell = host.cell()?;
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         let record = reader
             .retained_definition(&step.question, None)
             .map_err(Refusal::host)?
@@ -777,7 +777,7 @@ fn evaluate_retained_question<E: SqlEngine>(
 
     let _epoch = host.definition_read()?;
     let verify_pin =
-        |reader: &StoreReader<'_, E>| verify_retained_pin_on(host.scope(), reader, &pin_target);
+        |reader: &HostReader<'_, E>| verify_retained_pin_on(host.scope(), reader, &pin_target);
     let eval = answer_plan_inner(
         host,
         disclosure,
@@ -879,7 +879,7 @@ fn evaluate_named_question<E: SqlEngine>(
         max_rows,
     };
     let verify_pin =
-        |reader: &StoreReader<'_, E>| verify_named_pin_on(host.scope(), reader, &pin_target);
+        |reader: &HostReader<'_, E>| verify_named_pin_on(host.scope(), reader, &pin_target);
     let eval = answer_plan_inner(
         host,
         disclosure,

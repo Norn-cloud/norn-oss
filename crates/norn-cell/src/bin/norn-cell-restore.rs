@@ -20,7 +20,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
 
-use norn_cell::{CellStore, HistoryDiagnosis, StoreOptions};
+use norn_cell::{HistoryDiagnosis, HostStore, StoreOptions};
 use serde_json::{Value, json};
 
 const USAGE: &str = "usage: norn-cell-restore diagnose <cell.sqlite>\n       norn-cell-restore restore <cell.sqlite> <target.sqlite> <staging-dir> [--through N]";
@@ -40,7 +40,7 @@ fn run(args: &[String]) -> Result<Value, String> {
     let options = StoreOptions::default();
     match args {
         [command, source] if command == "diagnose" => {
-            CellStore::diagnose_history(Path::new(source))
+            HostStore::diagnose_history(Path::new(source))
                 .map(|found| diagnosis(&found))
                 .map_err(|error| error.to_string())
         }
@@ -58,7 +58,7 @@ fn run(args: &[String]) -> Result<Value, String> {
                 .build()
                 .map_err(|error| error.to_string())?;
             let restored = runtime
-                .block_on(CellStore::restore_proven_prefix(
+                .block_on(HostStore::restore_proven_prefix(
                     Path::new(source),
                     Path::new(target),
                     Path::new(staging),

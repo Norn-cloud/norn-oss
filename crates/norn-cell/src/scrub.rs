@@ -1,4 +1,4 @@
-//! OPEN-CHECKPOINT-1: bounded post-open history scrub (`CellStore::scrub_step`).
+//! OPEN-CHECKPOINT-1: bounded post-open history scrub (`HostStore::scrub_step`).
 //!
 //! 1. **Receipts**: verifies receipt bodies, lookup columns, loaded digests, RFC 6962
 //!    root, and quantity receipt digest; once done, idempotency misses are proven again.
@@ -14,7 +14,7 @@
 use crate::engine::SqlEngine;
 use crate::open_checkpoint::{self, ExportPin, OpenCheckpoint};
 use crate::quantity::FormatBoundary;
-use crate::{CellError, CellStore, LedgerHead};
+use crate::{CellError, HostStore, LedgerHead};
 
 mod anchor;
 mod durable_event;
@@ -308,7 +308,7 @@ enum StepProgress {
     Done(Option<Box<OpenCheckpoint>>),
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// Where the history scrub stands (OPEN-CHECKPOINT-1).
     #[must_use]
     pub fn scrub_status(&self) -> ScrubStatus {
@@ -1071,7 +1071,7 @@ mod wake_fault_tests {
     };
     use crate::test_door::TestCommit as _;
     use crate::{
-        CellStore, CheckpointKey, CommitBatch, FactWriteRow, MAIN_WORLD, Model, StoreOptions,
+        CheckpointKey, CommitBatch, FactWriteRow, HostStore, MAIN_WORLD, Model, StoreOptions,
     };
 
     fn model() -> Model {
@@ -1086,7 +1086,7 @@ mod wake_fault_tests {
     }
 
     fn populate(path: &Path) {
-        let mut store = CellStore::open(path, model(), options()).expect("create cell");
+        let mut store = HostStore::open(path, model(), options()).expect("create cell");
         store.bind("scope", "tenant/dev").expect("scope");
         for (logical_time, mut request) in [
             (1, quantity_support::define()),
@@ -1114,7 +1114,7 @@ mod wake_fault_tests {
         }
     }
 
-    fn start_full_scrub(store: &CellStore<impl SqlEngine>) {
+    fn start_full_scrub(store: &HostStore<impl SqlEngine>) {
         let (target, boundary) = store.restart_scrub_target(0).expect("live tail");
         let dv = store.conn.external_data_version().expect("data version");
         store.scrub.borrow_mut().install_test_run(Run::new(
@@ -1135,7 +1135,7 @@ mod wake_fault_tests {
         ));
     }
 
-    fn wake_state(store: &CellStore<impl SqlEngine>) -> String {
+    fn wake_state(store: &HostStore<impl SqlEngine>) -> String {
         let scrub = store.scrub.borrow();
         let run = scrub.active_run().expect("active scrub");
         match &run.phase {
@@ -1164,7 +1164,7 @@ mod wake_fault_tests {
         std::fs::copy(&retry_path, &clean_path).expect("copy closed cell");
 
         let switch = FaultSwitch::default();
-        let retry = CellStore::from_engine(
+        let retry = HostStore::from_engine(
             FaultEngine::new(
                 NativeEngine::open(&retry_path, options()).expect("engine"),
                 switch.clone(),
@@ -1172,7 +1172,7 @@ mod wake_fault_tests {
             model(),
         )
         .expect("open cell");
-        let clean = CellStore::open(&clean_path, model(), options()).expect("open clean cell");
+        let clean = HostStore::open(&clean_path, model(), options()).expect("open clean cell");
         start_full_scrub(&clean);
 
         let anchor = retry
@@ -1299,7 +1299,7 @@ mod wake_fault_tests {
     fn a_receipt_buffered_by_an_earlier_wake_is_reauthenticated_by_a_later_one() {
         let dir = tempfile::tempdir().expect("directory");
         let path = dir.path().join("cell.sqlite");
-        let mut store = CellStore::open(&path, item_model(), options()).expect("create cell");
+        let mut store = HostStore::open(&path, item_model(), options()).expect("create cell");
         store.bind("scope", "tenant/dev").expect("scope");
         for commit in 1..=20_u64 {
             store.commit(&fact_commit(commit)).expect("fact commit");

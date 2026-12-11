@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use norn_cell::export::{ExportError, ExportRecord, Exporter, MANIFEST_PATH, object_path};
 use norn_cell::{
-    CellStore, CommitBatch, Consumption, EffectRow, JournalMode, Model, OutboxCommand,
+    CommitBatch, Consumption, EffectRow, HostStore, JournalMode, Model, OutboxCommand,
     RestoreError, StoreOptions, TimerEntry,
 };
 use norn_ir::RuntimeValue as Value;
@@ -68,7 +68,7 @@ async fn restore_with(
     scope: &str,
     bindings: &BTreeMap<String, String>,
 ) -> Result<norn_cell::RestoreReport, RestoreError> {
-    CellStore::restore_from(
+    HostStore::restore_from(
         exporter,
         target,
         model,
@@ -93,7 +93,7 @@ async fn refuse_semantic_change(changed: Model, transition: bool) {
     assert_ne!(original.model_hash(), changed.model_hash());
     let dir = tempfile::tempdir().expect("directory");
     let target = dir.path().join("restored.sqlite");
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store");
+    let mut store = HostStore::open_in_memory(original.clone()).expect("store");
     store.bind("scope", "org_demo/dev").expect("bind");
     let mut inputs = vec![CommitBatch {
         writes: vec![put_row("restore.Item", "a", BTreeMap::new())],
@@ -110,7 +110,7 @@ async fn refuse_semantic_change(changed: Model, transition: bool) {
         });
     }
     {
-        let mut altered = CellStore::open_in_memory(changed.clone()).expect("changed store");
+        let mut altered = HostStore::open_in_memory(changed.clone()).expect("changed store");
         for input in &inputs {
             let expected = store.commit(input).expect("original commit");
             let actual = altered.commit(input).expect("changed commit");
@@ -156,7 +156,7 @@ async fn refuse_semantic_change(changed: Model, transition: bool) {
     )
     .await
     .expect("matching definitions restore");
-    let rebuilt = CellStore::open(&target, original, StoreOptions::default()).expect("reopen");
+    let rebuilt = HostStore::open(&target, original, StoreOptions::default()).expect("reopen");
     assert_eq!(
         rebuilt.read().dump().expect("d"),
         store.read().dump().expect("d")
@@ -297,7 +297,7 @@ async fn wipe_restore_preserves_all_tables_receipts_links_and_export_continuatio
             cache_pages: Some(10),
             checkpoint_key: None,
         };
-        let mut store = CellStore::open(&path, model(), options).expect("store");
+        let mut store = HostStore::open(&path, model(), options).expect("store");
         store.bind("scope", "org_demo/dev").expect("binding");
         let first = initial_batch();
         store.commit(&first).expect("first");
@@ -352,7 +352,7 @@ async fn wipe_restore_preserves_all_tables_receipts_links_and_export_continuatio
         let manifest = exporter.verify().await.expect("verify");
         drop(store);
         std::fs::remove_file(&path).expect("wipe");
-        let report = CellStore::restore_from(
+        let report = HostStore::restore_from(
             &mut exporter,
             &path,
             model(),
@@ -365,7 +365,7 @@ async fn wipe_restore_preserves_all_tables_receipts_links_and_export_continuatio
         assert_eq!(report.manifest, manifest);
         assert_eq!(report.ledger_head, head);
         assert_eq!(report.fenced_commands, 0);
-        let mut restored = CellStore::open(&path, model(), options).expect("reopen");
+        let mut restored = HostStore::open(&path, model(), options).expect("reopen");
         assert_eq!(
             restored.read().dump().expect("all restored tables"),
             expected
@@ -389,7 +389,7 @@ async fn wipe_restore_preserves_all_tables_receipts_links_and_export_continuatio
 }
 
 async fn fixture(dir: &std::path::Path) -> ExportRecord {
-    let mut store = CellStore::open_in_memory(model()).expect("store");
+    let mut store = HostStore::open_in_memory(model()).expect("store");
     store.bind("scope", "org_demo/dev").expect("bind");
     store
         .commit(&CommitBatch {
@@ -416,7 +416,7 @@ async fn restore(
 ) -> Result<norn_cell::RestoreReport, RestoreError> {
     let mut expected = bindings();
     expected.insert("cell_id".to_owned(), cell_id.to_owned());
-    CellStore::restore_from(
+    HostStore::restore_from(
         &mut Exporter::local(dir).expect("exporter"),
         target,
         model(),
@@ -564,7 +564,7 @@ async fn missing_intermediate_commit_reordered_head_and_changed_manifest_are_ref
     let dir = tempfile::tempdir().expect("directory");
     let export = dir.path().join("export");
     let target = dir.path().join("restored.sqlite");
-    let mut store = CellStore::open_in_memory(model()).expect("store");
+    let mut store = HostStore::open_in_memory(model()).expect("store");
     store.bind("scope", "org_demo/dev").expect("bind");
     let cell_id = String::from(store.cell_id().expect("id").expect("qualified"));
     for seq in 1..=3 {
@@ -618,7 +618,7 @@ async fn self_consistent_export_with_wrong_timer_preimage_fails_replay_and_clean
     let dir = tempfile::tempdir().expect("directory");
     let export = dir.path().join("export");
     let target = dir.path().join("restored.sqlite");
-    let mut store = CellStore::open_in_memory(model()).expect("store");
+    let mut store = HostStore::open_in_memory(model()).expect("store");
     store.bind("scope", "org_demo/dev").expect("bind");
     let cell_id = String::from(store.cell_id().expect("id").expect("qualified"));
     let sched = CommitBatch {
@@ -660,7 +660,7 @@ async fn spooled_restore_reproduces_many_commits_and_rejects_mid_chain_tamper() 
         dir.path().join("export"),
         dir.path().join("restored.sqlite"),
     );
-    let mut store = CellStore::open_in_memory(model()).expect("store");
+    let mut store = HostStore::open_in_memory(model()).expect("store");
     store.bind("scope", "org_demo/dev").expect("bind");
     let mut exporter = Exporter::local(&export).expect("exporter");
     for seq in 1..=60_u64 {
@@ -689,7 +689,7 @@ async fn spooled_restore_reproduces_many_commits_and_rejects_mid_chain_tamper() 
     .await
     .expect("restore");
     assert_eq!(report.manifest, manifest);
-    let rebuilt = CellStore::open(&target, model(), StoreOptions::default()).expect("reopen");
+    let rebuilt = HostStore::open(&target, model(), StoreOptions::default()).expect("reopen");
     assert_eq!(
         rebuilt.read().dump().expect("r"),
         store.read().dump().expect("s")

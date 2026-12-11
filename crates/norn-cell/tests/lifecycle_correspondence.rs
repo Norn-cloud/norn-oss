@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{CellStore, CommitBatch, Model, SqliteCell};
+use norn_cell::{CommitBatch, HostStore, Model, SqliteCell};
 use norn_checker::obligations::lifecycle::{
     finite::{Bounds, Row},
     graph::Graph,
@@ -44,7 +44,7 @@ fn native_for(
     before: Option<&Row>,
     change: FactChange,
 ) -> (bool, Option<Row>) {
-    let mut store = CellStore::open_in_memory(model.clone()).expect("native model");
+    let mut store = HostStore::open_in_memory(model.clone()).expect("native model");
     if let Some(row) = before {
         let batch = CommitBatch {
             world: "main".into(),
@@ -60,7 +60,7 @@ fn native_for(
         |c: &norn_kernel::Command<JsonObject>| c.payload.clone(),
     )
     .expect("native cell");
-    let prior = cell.store().read().dump().expect("before");
+    let prior = cell.owner().read().dump().expect("before");
     let key = FactKey::new(object_type, "synthetic");
     let slice = load_slice(&cell, [key.clone()]).expect("read");
     let turn = DecisionTurn {
@@ -91,7 +91,7 @@ fn native_for(
         Err(error) => panic!("unexpected native error: {error:?}"),
     };
     if !accepted {
-        let after_dump = cell.store().read().dump().expect("atomic refusal");
+        let after_dump = cell.owner().read().dump().expect("atomic refusal");
         if invariant_refused {
             assert_invariant_refusal_atomic(&prior, &after_dump);
         } else {

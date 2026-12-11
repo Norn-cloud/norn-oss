@@ -1,6 +1,6 @@
 //! P5: pinned, world-typed snapshot reads.
 //!
-//! [`CellStore::snapshot`] opens one transaction, pins it ([`SnapshotPin`]:
+//! [`HostStore::snapshot`] opens one transaction, pins it ([`SnapshotPin`]:
 //! cell, typed [`WorldId`], revision, definitions), and hands the reader a
 //! [`Snapshot`] typed by its world: [`Main`] or [`Fork`]. The world is
 //! checked against the store's own fork pin, never a caller's string, so a
@@ -34,7 +34,7 @@ use crate::engine::SqlEngine;
 use crate::error::CellError;
 use crate::model::Model;
 use crate::read::{LedgerHead, ObjectRecord, PendingCommand};
-use crate::store::{CellStore, MAIN_WORLD};
+use crate::store::{HostStore, MAIN_WORLD};
 
 /// World marker: the tenant's authoritative world. Uninhabited.
 #[derive(Debug)]
@@ -67,7 +67,7 @@ impl WorldKind for Fork {
 /// One pinned read of a store, typed by its world.
 #[derive(Debug)]
 pub struct Snapshot<'tx, W: WorldKind, E: SqlEngine> {
-    store: &'tx CellStore<E>,
+    store: &'tx HostStore<E>,
     pin: SnapshotPin,
     head: LedgerHead,
     world: PhantomData<fn() -> W>,
@@ -119,7 +119,7 @@ impl<E: SqlEngine> Snapshot<'_, Fork, E> {
     }
 }
 
-/// Never returned: [`CellStore::snapshot`] builds a `Fork` snapshot only
+/// Never returned: [`HostStore::snapshot`] builds a `Fork` snapshot only
 /// over a fork world. It keeps [`Snapshot::horizon`] total without a panic.
 static FORK_HORIZON_UNSET: LedgerAnchor = LedgerAnchor {
     seq: 0,
@@ -140,7 +140,7 @@ impl<E: SqlEngine> Snapshot<'_, Main, E> {
     /// minted rows are never evidence (FORK-EVIDENCE-1).
     ///
     /// # Errors
-    /// As [`CellStore::export_record`].
+    /// As [`HostStore::export_record`].
     pub fn export_record(
         &self,
         commit_seq: u64,
@@ -149,7 +149,7 @@ impl<E: SqlEngine> Snapshot<'_, Main, E> {
     }
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// The typed world this store serves, from its own fork pin: `Main`, or
     /// the fork's name bound to the parent ledger entry it was taken at.
     ///
@@ -242,16 +242,16 @@ mod tests {
         Model::from_definitions(&norn_testkit::cell_host::law_object_types(), &[]).unwrap()
     }
 
-    fn store() -> CellStore<NativeEngine> {
+    fn store() -> HostStore<NativeEngine> {
         let cell = CellId::try_from("000000000000000000000000000000aa".to_owned()).unwrap();
         let mut store =
-            CellStore::from_engine_bound(NativeEngine::open_in_memory().unwrap(), model(), &cell)
+            HostStore::from_engine_bound(NativeEngine::open_in_memory().unwrap(), model(), &cell)
                 .unwrap();
         store.bind("scope", SCOPE).unwrap();
         store
     }
 
-    fn put(store: &mut CellStore<NativeEngine>, id: &str, time: u64) {
+    fn put(store: &mut HostStore<NativeEngine>, id: &str, time: u64) {
         store
             .commit(&CommitBatch {
                 world: MAIN_WORLD.to_owned(),
@@ -340,7 +340,7 @@ mod tests {
 
     #[test]
     fn an_unqualified_cell_cannot_pin_a_snapshot() {
-        let legacy = CellStore::open_in_memory(model()).unwrap();
+        let legacy = HostStore::open_in_memory(model()).unwrap();
         if legacy.cell_id().unwrap().is_none() {
             assert!(matches!(
                 legacy.snapshot::<Main, _>(|_| Ok(())),

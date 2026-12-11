@@ -252,7 +252,7 @@ fn owned_row_finalization_quantity_reorder_and_cas_race() {
         let mut f = qs::post(1, "fund", "fund", 100);
         f.balance_versions = x
             .cell
-            .store()
+            .owner()
             .read()
             .quantity_balance_versions("main", &f)
             .expect("v");
@@ -260,7 +260,7 @@ fn owned_row_finalization_quantity_reorder_and_cas_race() {
         let rsv = qs::reserve(2, "hold", amt, 11000);
         let vers = x
             .cell
-            .store()
+            .owner()
             .read()
             .quantity_balance_versions("main", &rsv)
             .expect("v");
@@ -269,7 +269,7 @@ fn owned_row_finalization_quantity_reorder_and_cas_race() {
         i["reservation"] = json!("hold");
         i["amount"] = json!(amt.to_string());
         let out = x.go("hold", i.clone());
-        let rd = x.cell.store().read();
+        let rd = x.cell.owner().read();
         let qv = rd.quantity_version("main", "stock").expect("v");
         let hold = rd
             .quantity_reservation("main", "stock", "hold")

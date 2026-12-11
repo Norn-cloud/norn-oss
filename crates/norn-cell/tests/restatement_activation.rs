@@ -14,7 +14,7 @@ use norn_cell::compute::restatement::{PreparedRestatement, RestatementBuild};
 use norn_cell::engine::SqlEngine as _;
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    CellStore, CommitBatch, KnowledgeCutoff, MAIN_WORLD, Model, SqliteCell, StoreOptions,
+    CommitBatch, HostStore, KnowledgeCutoff, MAIN_WORLD, Model, SqliteCell, StoreOptions,
     compute::{
         QueryContext,
         restatement::{RESTATEMENT_TYPE, RestatementSlice, RestatementView},
@@ -57,7 +57,7 @@ fn action(transition: &str) -> ActionRoot {
     };
     serde_json::from_value(artifact(bytes)["payload"].clone()).expect("typed action")
 }
-fn setup(path: &Path) -> (CellStore, QuestionPlan, QueryContext, Model) {
+fn setup(path: &Path) -> (HostStore, QuestionPlan, QueryContext, Model) {
     let (base, plan, mut context) = fixture_model();
     let mut types: Vec<_> = base.object_types().cloned().collect();
     types.push(
@@ -74,7 +74,7 @@ fn setup(path: &Path) -> (CellStore, QuestionPlan, QueryContext, Model) {
     let model =
         Model::from_definitions_with_interfaces(&types, &[], &[interface]).expect("native model");
     let mut store =
-        CellStore::open(path, model.clone(), StoreOptions::default()).expect("durable store");
+        HostStore::open(path, model.clone(), StoreOptions::default()).expect("durable store");
     let writes = include_str!("../../../fixtures/demo/scrap-yield-k1.csv")
         .lines()
         .skip(1)
@@ -103,7 +103,7 @@ fn setup(path: &Path) -> (CellStore, QuestionPlan, QueryContext, Model) {
     context.scope = SCOPE.into();
     (store, plan, context, model)
 }
-fn cutoff(store: &CellStore, context: &QueryContext) -> KnowledgeCutoff {
+fn cutoff(store: &HostStore, context: &QueryContext) -> KnowledgeCutoff {
     KnowledgeCutoff {
         recorded_at: LogicalTime::from_millis(context.now_ms),
         frontier: store.verified_head().expect("frontier").commits,
@@ -145,7 +145,7 @@ fn requests<'a>(
         })
         .collect()
 }
-fn slot(store: &CellStore) -> norn_cell::ObjectRecord {
+fn slot(store: &HostStore) -> norn_cell::ObjectRecord {
     store
         .read()
         .object(MAIN_WORLD, RESTATEMENT_TYPE, ID)
@@ -153,7 +153,7 @@ fn slot(store: &CellStore) -> norn_cell::ObjectRecord {
         .expect("present slot")
 }
 
-fn slot_version(store: &CellStore) -> u64 {
+fn slot_version(store: &HostStore) -> u64 {
     store
         .read()
         .version(MAIN_WORLD, RESTATEMENT_TYPE, ID)
@@ -165,7 +165,7 @@ fn slice_ids() -> BTreeSet<String> {
 }
 
 fn begin(
-    store: &mut CellStore,
+    store: &mut HostStore,
     context: &QueryContext,
     version: u64,
     reason: &str,
@@ -174,7 +174,7 @@ fn begin(
 }
 
 fn prepare(
-    store: &CellStore,
+    store: &HostStore,
     build: RestatementBuild,
     plan: &QuestionPlan,
     context: &QueryContext,
@@ -183,14 +183,14 @@ fn prepare(
     store.prepare_restatement(build, requests(plan, context, point), |_| Ok(true))
 }
 
-fn resume(store: &CellStore, context: &QueryContext) -> RestatementBuild {
+fn resume(store: &HostStore, context: &QueryContext) -> RestatementBuild {
     store
         .resume_restatement(ID, context.clone())
         .expect("resume restatement")
 }
 
 fn stage(
-    store: &mut CellStore,
+    store: &mut HostStore,
     plan: &QuestionPlan,
     context: &QueryContext,
     point: KnowledgeCutoff,
@@ -198,7 +198,7 @@ fn stage(
     stage_at(store, plan, context, context, point);
 }
 fn stage_at(
-    store: &mut CellStore,
+    store: &mut HostStore,
     plan: &QuestionPlan,
     build_context: &QueryContext,
     query_context: &QueryContext,
@@ -213,7 +213,7 @@ fn stage_at(
         .expect("complete candidate");
 }
 
-fn commit_correction(store: &mut CellStore, at: u64, recovered: i64) {
+fn commit_correction(store: &mut HostStore, at: u64, recovered: i64) {
     store
         .commit(&CommitBatch {
             world: MAIN_WORLD.into(),
@@ -238,7 +238,7 @@ fn finish_resumed_clock_build(
     build_context: &QueryContext,
     query_context: &QueryContext,
     point: KnowledgeCutoff,
-) -> CellStore {
+) -> HostStore {
     let mut store = open(path, model);
     let build = resume(&store, build_context);
     let head = store.verified_head().expect("before preparation");
@@ -346,7 +346,7 @@ fn clock_ahead_restatement_sequence(receipt_offset: u64, query_lead: u64) {
 }
 
 fn assert_clock_slice(
-    store: &CellStore,
+    store: &HostStore,
     plan: &QuestionPlan,
     context: &QueryContext,
     query: &QueryContext,
@@ -401,11 +401,11 @@ fn governed(path: &Path, model: &Model, transition: &str, key: &str, allow: bool
 }
 type RestatementCell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 
-fn host(store: CellStore) -> RestatementCell {
+fn host(store: HostStore) -> RestatementCell {
     RestatementCell::new(store, SCOPE, |command| command.payload.clone()).expect("restatement host")
 }
 
-fn governed_on(store: CellStore, model: &Model, transition: &str, key: &str, allow: bool) -> bool {
+fn governed_on(store: HostStore, model: &Model, transition: &str, key: &str, allow: bool) -> bool {
     let mut cell = host(store);
     let action = action(transition);
     let defs: Vec<_> = model.object_types().collect();
@@ -425,7 +425,7 @@ fn governed_on(store: CellStore, model: &Model, transition: &str, key: &str, all
         object_type: None,
         turn: DecisionTurn {
             id: format!("turn/{key}"),
-            now: LogicalTime::from_millis(cell.store().read().clock_floor().expect("clock")),
+            now: LogicalTime::from_millis(cell.owner().read().clock_floor().expect("clock")),
             world: World::Main,
             consumes: None,
         },
@@ -444,10 +444,10 @@ fn activate(path: &Path, model: &Model, key: &str) {
         ));
     }
 }
-fn open(path: &Path, model: &Model) -> CellStore {
+fn open(path: &Path, model: &Model) -> HostStore {
     open_unsynced_store(path, model.clone())
 }
-fn view(store: &CellStore, context: &QueryContext) -> RestatementView {
+fn view(store: &HostStore, context: &QueryContext) -> RestatementView {
     store
         .read_restatement(ID, context)
         .expect("complete generation")
@@ -540,7 +540,7 @@ fn assert_generated_restatement_sequence(changes: Vec<(i64, u8, bool, bool, bool
     }
 }
 fn assert_same_slice(
-    store: &CellStore,
+    store: &HostStore,
     plan: &QuestionPlan,
     context: &QueryContext,
     point: KnowledgeCutoff,
@@ -582,17 +582,17 @@ fn prepared_candidates_stay_bound_to_their_native_host() {
     let _right_build = right
         .begin_restatement(ID, context.clone(), 0, "native candidate", &ids)
         .expect("right build");
-    let point = cutoff(left.store(), &context);
+    let point = cutoff(left.owner(), &context);
     assert!(
         right
-            .store()
+            .owner()
             .prepare_restatement(build, requests(&plan, &context, point), |_| panic!(
                 "foreign build must refuse before reading"
             ))
             .is_err()
     );
     let prepare_at_origin = |origin: &RestatementCell| {
-        let store = origin.store();
+        let store = origin.owner();
         let build = resume(store, &context);
         prepare(store, build, &plan, &context, point).expect("complete origin")
     };
@@ -672,7 +672,7 @@ fn restatement_catalog_artifacts() -> Value {
     ])
 }
 
-fn install_restatement_marking_catalog(store: &mut CellStore, model: Model) {
+fn install_restatement_marking_catalog(store: &mut HostStore, model: Model) {
     let artifacts = restatement_catalog_artifacts();
     store
         .install_definitions(
@@ -699,7 +699,7 @@ fn metal_marking(key: &str) -> norn_ir::RuntimeValue {
 }
 
 fn commit_and_delete_row(
-    store: &mut CellStore,
+    store: &mut HostStore,
     path: &Path,
     secret_metal: &str,
     labelled_row: bool,
@@ -865,7 +865,7 @@ fn stage_restatement_refuses_if_a_slice_becomes_marked_after_preparation() {
 
 #[track_caller]
 fn assert_marked_history_refusal(
-    store: &CellStore,
+    store: &HostStore,
     error: &norn_cell::CellError,
 ) -> norn_cell::ObjectRecord {
     assert!(

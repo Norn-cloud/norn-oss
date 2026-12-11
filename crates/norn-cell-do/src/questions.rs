@@ -10,7 +10,7 @@ use norn_api::{
     refusal::Refusal,
     scope::CellScope,
 };
-use norn_cell::{CellStore, engine::SqlEngine};
+use norn_cell::{HostStore, engine::SqlEngine};
 use norn_checker::metric::compute::QuestionPlan;
 use norn_kernel::authz::{ActorKind, Binding, ResourceInput, UnboundProfile, VerifiedPrincipal};
 #[cfg(test)]
@@ -132,7 +132,7 @@ pub(crate) fn with_evaluation_cutoff<E: SqlEngine>(
     };
     match prepare() {
         Ok(Some((query, body, pinned))) => {
-            let snapshot = |store: &CellStore<E>, plan: &QuestionPlan, actor: &str| {
+            let snapshot = |store: &HostStore<E>, plan: &QuestionPlan, actor: &str| {
                 pinned.snapshot(runtime, store, plan, actor)
             };
             let runtime =
@@ -161,7 +161,7 @@ impl PinnedEvaluation {
     fn snapshot<E: SqlEngine>(
         &self,
         runtime: &dyn AdHocQuestions<E>,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         plan: &QuestionPlan,
         actor: &str,
     ) -> Result<QuestionSnapshot, Refusal> {

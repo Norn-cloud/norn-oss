@@ -12,9 +12,9 @@ use crate::error::CellError;
 use crate::export::ExportRecord;
 use crate::export_journal::ConsumedInput;
 use crate::reactive::BudgetedRead;
-use crate::read::{LedgerEntry, LedgerHead, ObjectRecord, StoreReader, to_i64, to_u64};
+use crate::read::{HostReader, LedgerEntry, LedgerHead, ObjectRecord, to_i64, to_u64};
 use crate::system::{FACT_VALUES, GENESIS_HASH, RECEIPT, RUN, STORE_FORMAT};
-use crate::{CellStore, CommitOutcome, Model, Receipt};
+use crate::{CommitOutcome, HostStore, Model, Receipt};
 
 mod as_of_index;
 mod indexed_receipt;
@@ -119,7 +119,7 @@ pub enum HistoricalEvidence {
 }
 
 pub(crate) struct HistoryRead<'r, 'c, S: SqlEngine> {
-    reader: &'r StoreReader<'c, S>,
+    reader: &'r HostReader<'c, S>,
     receipts: BTreeMap<u64, Receipt>,
 }
 /// Most receipts [`VerifiedReceipts`] keeps for one read revision.
@@ -266,7 +266,7 @@ pub(crate) fn materialize_historical_values(
         .map_err(|_invalid| unproven_event())
 }
 
-impl<'c, E: SqlEngine> StoreReader<'c, E> {
+impl<'c, E: SqlEngine> HostReader<'c, E> {
     /// OBS-EVIDENCE-1: resolve governing laws from the exact retained definition version.
     /// Never falls back to current definitions or accepts caller-provided laws.
     ///
@@ -2104,7 +2104,7 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
     }
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// Rebuild into an empty host engine by replaying a complete verified export prefix.
     /// Accepts only the current format; pre-alpha stores must be recreated. The caller supplies the trusted final export
     /// hash and publishes the engine only after success. Definitions are replayed at
@@ -2228,7 +2228,7 @@ impl<E: SqlEngine> CellStore<E> {
 }
 
 pub(crate) fn restore_input<E: SqlEngine>(
-    store: &mut CellStore<E>,
+    store: &mut HostStore<E>,
     record: &ExportRecord,
 ) -> Result<(), CellError> {
     let Some(input) = &record.consumed_input else {
@@ -2297,7 +2297,7 @@ pub(crate) fn restore_input<E: SqlEngine>(
 /// PARKED-1: the pending command a retained result consumption names: a
 /// parked command at its own position, any other only as the FIFO head.
 pub(crate) fn replayed_result<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     position: u64,
 ) -> Result<Option<crate::read::PendingCommand>, CellError> {
     let reader = store.read();
@@ -2312,7 +2312,7 @@ pub(crate) fn replayed_result<E: SqlEngine>(
 }
 
 pub(crate) fn restore_run_history<E: SqlEngine>(
-    store: &mut CellStore<E>,
+    store: &mut HostStore<E>,
     record: &ExportRecord,
     command: &crate::OutboxCommand,
     runs: &[crate::RunRecord],
@@ -2375,7 +2375,7 @@ fn decode_input(input: &norn_ir::RuntimeValue) -> Result<ConsumedInput, String> 
     }
 }
 
-/// Whether [`StoreReader::verify_durable_event`] proves `value` against its
+/// Whether [`HostReader::verify_durable_event`] proves `value` against its
 /// commit's receipt: a `created` or `modified` event, bare or observed.
 pub(crate) fn durable_event_is_proven(value: &Value) -> bool {
     let event = if value.get("op").and_then(Value::as_str) == Some("observed_fact") {

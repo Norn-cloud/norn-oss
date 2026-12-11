@@ -95,7 +95,7 @@ pub(crate) fn result_turn<E: SqlEngine>(
         },
     )
     .map_err(|error| refused(error.code(), "the flow refused the result"))?;
-    let model = cell.store().model().clone();
+    let model = cell.owner().model().clone();
     let catalog = model
         .type_catalog()
         .with_governing_laws(model.law_artifacts());
@@ -173,7 +173,7 @@ pub(crate) fn is_step_call_key(key: &str) -> bool {
 /// # Errors
 /// A host failure.
 pub(crate) fn run_waiting_on<E: SqlEngine>(
-    store: &norn_cell::CellStore<E>,
+    store: &norn_cell::HostStore<E>,
     idempotency_key: &str,
 ) -> Result<Option<String>, Refusal> {
     Ok(waiting_attempts(store, idempotency_key, None)?
@@ -188,7 +188,7 @@ pub(crate) fn run_waiting_on<E: SqlEngine>(
 /// # Errors
 /// A host failure.
 pub(crate) fn attempt_of_run<E: SqlEngine>(
-    store: &norn_cell::CellStore<E>,
+    store: &norn_cell::HostStore<E>,
     run_id: &str,
     idempotency_key: &str,
 ) -> Result<Option<crate::approvals::StepAttempt>, Refusal> {
@@ -252,7 +252,7 @@ fn parse_action_command(command: &RuntimeValue) -> Option<ParkedCellCommand<'_>>
 /// # Errors
 /// A host failure.
 fn waiting_attempts<E: SqlEngine>(
-    store: &norn_cell::CellStore<E>,
+    store: &norn_cell::HostStore<E>,
     idempotency_key: &str,
     run_id: Option<&str>,
 ) -> Result<Vec<crate::approvals::StepAttempt>, Refusal> {
@@ -288,7 +288,7 @@ fn waiting_attempts<E: SqlEngine>(
 /// # Errors
 /// A host failure: the record or its receipt is missing.
 pub(crate) fn owns<E: SqlEngine>(
-    store: &norn_cell::CellStore<E>,
+    store: &norn_cell::HostStore<E>,
     action_id: &str,
     idempotency_key: &str,
     attempt: &crate::approvals::StepAttempt,
@@ -313,7 +313,7 @@ pub(crate) fn owns<E: SqlEngine>(
 /// # Errors
 /// A host failure.
 pub(crate) fn attempt_makes<E: SqlEngine>(
-    store: &norn_cell::CellStore<E>,
+    store: &norn_cell::HostStore<E>,
     attempt: &crate::approvals::StepAttempt,
     idempotency_key: &str,
 ) -> Result<bool, Refusal> {
@@ -357,7 +357,7 @@ fn cell_steps<E: SqlEngine>(
     run_id: Option<&str>,
     only_actions: bool,
 ) -> Result<Vec<(StepCall, Option<RuntimeValue>)>, Refusal> {
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     let mut found = Vec::new();
     for pending in reader.parked_commands().map_err(Refusal::host)? {
         let Some(parsed) = parse_cell_command(&pending.command.command) else {
@@ -534,7 +534,7 @@ fn step_approval<E: SqlEngine>(
         return Ok(None);
     };
     let rows = cell
-        .store()
+        .owner()
         .read()
         .approved_calls_of_run(MAIN_WORLD, &step.run_id)
         .map_err(Refusal::host)?;
@@ -576,7 +576,7 @@ fn step_approval<E: SqlEngine>(
         CallState::Refused(code) => StepApproval::Outcome(failure("Refused", Some(&code))),
         CallState::Committed(_record)
             if !owns(
-                cell.store(),
+                cell.owner(),
                 &held.call.action,
                 &held.call.idempotency_key,
                 &attempt,
@@ -589,7 +589,7 @@ fn step_approval<E: SqlEngine>(
         }
         CallState::Committed(record) => {
             let (object_type, object_id, version) =
-                crate::actions::recorded_target(cell.store(), &record, &held.call.idempotency_key)?;
+                crate::actions::recorded_target(cell.owner(), &record, &held.call.idempotency_key)?;
             StepApproval::Outcome(output(object_type, object_id, version)?)
         }
     };
@@ -941,12 +941,12 @@ fn deliver_in<E: SqlEngine>(
     now: LogicalTime,
 ) -> Result<(), Refusal> {
     let row = cell
-        .store()
+        .owner()
         .read()
         .flow_run(MAIN_WORLD, delivery.run_id)
         .map_err(Refusal::host)?
         .ok_or_else(|| Refusal::host("a run lost its ledger row"))?;
-    let flow = crate::run_routes::installed_flow(cell.store(), &row.flow.id)?;
+    let flow = crate::run_routes::installed_flow(cell.owner(), &row.flow.id)?;
     let now = crate::actions::turn_clock(cell, now)?;
     let result = match &delivery.outcome {
         StepOutcome::Output(object) | StepOutcome::Failure(object) => object.clone(),

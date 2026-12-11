@@ -12,7 +12,7 @@
 use std::fmt;
 
 use norn_api::scope::CellScope;
-use norn_cell::{CellStore, InstalledDefinitionInput, Model, engine::SqlEngine};
+use norn_cell::{HostStore, InstalledDefinitionInput, Model, engine::SqlEngine};
 use norn_ir::ArtifactEnvelope;
 
 const DEFINITIONS: &str =
@@ -51,7 +51,7 @@ pub fn demo_scope() -> CellScope {
 ///
 /// # Errors
 /// The retained set no longer admits, or the engine holds a different cell.
-pub fn provision<E: SqlEngine>(engine: E, scope: &CellScope) -> Result<CellStore<E>, SeedError> {
+pub fn provision<E: SqlEngine>(engine: E, scope: &CellScope) -> Result<HostStore<E>, SeedError> {
     let artifacts: Vec<ArtifactEnvelope> =
         serde_json::from_str(DEFINITIONS).map_err(|e| fail("definitions")(&e))?;
     let mut store = open_governed(engine, scope, &artifacts, INSTALLED_AT)?;
@@ -79,13 +79,13 @@ pub(crate) fn open_governed<E: SqlEngine>(
     scope: &CellScope,
     seed: &[ArtifactEnvelope],
     installed_at: u64,
-) -> Result<CellStore<E>, SeedError> {
+) -> Result<HostStore<E>, SeedError> {
     let active =
-        CellStore::read_active_definitions(&engine).map_err(|e| fail("definitions")(&e))?;
+        HostStore::read_active_definitions(&engine).map_err(|e| fail("definitions")(&e))?;
     let (seed_model, seed_input) = admit_set(seed)?;
     let Some(active) = active else {
         let mut store =
-            CellStore::from_engine(engine, seed_model.clone()).map_err(|e| fail("open")(&e))?;
+            HostStore::from_engine(engine, seed_model.clone()).map_err(|e| fail("open")(&e))?;
         store
             .bind("scope", &scope.key())
             .map_err(|e| fail("scope")(&e))?;
@@ -107,7 +107,7 @@ pub(crate) fn open_governed<E: SqlEngine>(
             }
             norn_api::kernel_set::KernelRefusal::Invalid(detail) => SeedError(detail),
         })?;
-    let mut store = CellStore::from_engine(engine, active_model).map_err(|e| fail("open")(&e))?;
+    let mut store = HostStore::from_engine(engine, active_model).map_err(|e| fail("open")(&e))?;
     store
         .bind("scope", &scope.key())
         .map_err(|e| fail("scope")(&e))?;
@@ -136,7 +136,7 @@ pub(crate) fn open_governed<E: SqlEngine>(
 }
 
 /// The logical time of the cell's last commit (0 when it has none).
-fn clock<E: SqlEngine>(store: &CellStore<E>) -> Result<u64, SeedError> {
+fn clock<E: SqlEngine>(store: &HostStore<E>) -> Result<u64, SeedError> {
     let commits = store
         .verified_head()
         .map_err(|e| fail("ledger")(&e))?
@@ -192,7 +192,7 @@ pub const SEED_ITEMS: [(&str, &str, &str); 6] = norn_cell::provision::DEMO_ITEMS
 pub const SEED_PARTIES: [(&str, &str, &str); 4] = norn_cell::provision::DEMO_PARTIES;
 
 /// Commit the demo rows once; a restarted cell replays nothing.
-fn seed_rows<E: SqlEngine>(store: &mut CellStore<E>, scope: &CellScope) -> Result<(), SeedError> {
+fn seed_rows<E: SqlEngine>(store: &mut HostStore<E>, scope: &CellScope) -> Result<(), SeedError> {
     norn_cell::provision::demo_rows(store, &scope.key()).map_err(|e| fail("demo rows")(&e))
 }
 
@@ -209,7 +209,7 @@ mod tests {
         open_governed, seed_rows,
     };
     use norn_cell::engine::NativeEngine;
-    use norn_cell::{CellStore, CommitBatch, FactWriteRow, MAIN_WORLD, Model};
+    use norn_cell::{CommitBatch, FactWriteRow, HostStore, MAIN_WORLD, Model};
     use norn_ir::{ArtifactEnvelope, ArtifactKind};
     use std::collections::BTreeMap;
 
@@ -296,7 +296,7 @@ mod tests {
     /// rows at its clock floor; a seeded cell sends nothing again.
     #[test]
     fn a_cell_past_the_seed_time_is_seeded_at_its_clock_floor() {
-        let mut store = CellStore::open_in_memory(model()).unwrap();
+        let mut store = HostStore::open_in_memory(model()).unwrap();
         store
             .commit(&CommitBatch {
                 world: MAIN_WORLD.into(),

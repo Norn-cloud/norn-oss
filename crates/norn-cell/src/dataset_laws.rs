@@ -11,7 +11,7 @@
 //! evaluator compares by), and the predicate is in the typed subset
 //! ([`RowPredicate::kind`]). Every other row is residue. A rule outside the
 //! subset makes every row residue. The cell decides residue rows with the
-//! per-row path's own evaluator ([`CellStore::residue_findings`]), so the held-back set
+//! per-row path's own evaluator ([`HostStore::residue_findings`]), so the held-back set
 //! and the findings are the per-row path's by construction.
 //!
 //! The held-back rule is the per-row one (DATA-QUARANTINE,
@@ -33,7 +33,7 @@ use crate::analytics::{
 };
 use crate::engine::SqlEngine;
 use crate::model::Model;
-use crate::{CellError, CellStore};
+use crate::{CellError, HostStore};
 
 fn refused(detail: impl Into<String>) -> CellError {
     CellError::DatasetRefused {
@@ -211,7 +211,7 @@ fn lower_law_response(
     ))
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// MANIFEST-LAWS-1: every invariant and governing law of `object_type`,
     /// as the engine checks it over a dataset of `table`. The first check's
     /// fuel also carries the row's typed-property charge

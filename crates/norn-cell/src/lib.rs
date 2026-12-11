@@ -6,7 +6,7 @@
 //! support; a host without `native` supplies its own engine. Hosts own
 //! durability guarantees.
 //!
-//! `CellStore<E: SqlEngine = DefaultEngine>` and
+//! `HostStore<E: SqlEngine = DefaultEngine>` and
 //! `SqliteCell<Event, C, I, S: SqlEngine = DefaultEngine>`
 //! are generic over the same engine boundary. The default engine is available
 //! with the `native` feature; each host's engine determines its durability.
@@ -14,13 +14,14 @@
 //! - [`Model`]: the object model a store is opened with, projected to
 //!   normalized object/link tables by `norn-projections`
 //!   (`sqlite_ddl`).
-//! - [`CellStore`]: the normalized store (),
+//! - [`CellStore`]: the caller-facing borrow. Reads require caller authority.
+//! - [`HostStore`]: the normalized store,
 //!   shared by native and host adapters:
 //!   object and link tables, and the ledger, receipt, outbox, timer, and run
 //!   system tables ([`system`]). One commit writes the
 //!   consumed delivery, facts, events, the receipt, enqueued commands, and
 //!   timers in one SQLite transaction; reopening verifies the ledger hash
-//!   chain ([`StoreReader::verify_ledger`]).
+//!   chain ([`HostReader::verify_ledger`]).
 //! - [`reactive`]: reactive queries over declared read slices:
 //!   coalesced, commit-invalidated, fan-out-capped, profile-bounded.
 //! - [`SqliteCell`]: the shared `CellHost` driver over
@@ -48,6 +49,7 @@ pub mod dataset_manifest;
 pub mod decision_ledger;
 mod definition_scope;
 pub mod disclosure;
+pub use disclosure::CellStore;
 pub mod due_retry;
 pub mod engine;
 pub mod engine_release;
@@ -190,10 +192,9 @@ pub use model::{BindingIndexMode, BindingIndexSpec, Model, ModelDefinitionSnapsh
 /// Pure Ring-0 optimization solver, `CVaR` lowering, decision economics, and receipts.
 pub use norn_projections::optimization;
 pub use read::{
-    BindingSortValue, BindingSortedCandidate, BindingSortedPosition, FindingLedgerPage,
+    BindingSortValue, BindingSortedCandidate, BindingSortedPosition, FindingLedgerPage, HostReader,
     LedgerEntry, LedgerHead, LinkRecord, MarkedQuestionPath, MarkingCatalogHint, ObjectRecord,
     ParkedPage, PendingCommand, PendingObservation, PendingTimer, QuestionMarkingScope, RunRecord,
-    StoreReader,
 };
 #[cfg(feature = "native")]
 pub use restore::{HistoryDiagnosis, PrefixRestore, RestoreError, RestoreReport, UnprovenEntry};
@@ -202,10 +203,10 @@ pub use sealed_fields::{
     SubjectKeyStore, SubjectKeyVault, seal_field, unseal_field,
 };
 pub use store::{
-    AtomicBackfillSpan, CellStore, CommitBatch, CommitOutcome, CommitPoint, Consumption,
+    AtomicBackfillSpan, CommitBatch, CommitOutcome, CommitPoint, Consumption,
     DefinitionInstallRecord, DefinitionReadmission, EffectRow, FactWriteRow, GuardedError,
-    InstalledDefinitionInput, InstalledDefinitionSet, JournalMode, LinkChange, MAIN_WORLD,
-    MarkingDeclassification, MarkingReveal, OccurrenceReadOverrides, OutboxCommand,
+    HostStore, InstalledDefinitionInput, InstalledDefinitionSet, JournalMode, LinkChange,
+    MAIN_WORLD, MarkingDeclassification, MarkingReveal, OccurrenceReadOverrides, OutboxCommand,
     QuantityIntentPin, Receipt, ReceiptBody, ReceiptQuantityRequests, ReceiptQuantityResults,
     StoreOptions, TimerEntry, WrittenRow,
 };

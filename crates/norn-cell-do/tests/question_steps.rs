@@ -21,7 +21,7 @@ use norn_cell::compute::{ALL_MEMBERS, Freshness};
 use norn_cell::engine::NativeEngine;
 use norn_cell::flow_run::RunStarter;
 use norn_cell::{
-    CellStore, CommitBatch, FactWriteRow, InstalledDefinitionInput, LinkChange, MAIN_WORLD, Model,
+    CommitBatch, FactWriteRow, HostStore, InstalledDefinitionInput, LinkChange, MAIN_WORLD, Model,
     ObjectRecord, StoreOptions,
 };
 use norn_cell_do::connect::Connect;
@@ -162,16 +162,16 @@ impl Authorizer for Policy {
     clippy::expect_used,
     reason = "reopen SQLite under its active installed model"
 )]
-fn reopen_store(db: &std::path::Path) -> CellStore<NativeEngine> {
+fn reopen_store(db: &std::path::Path) -> HostStore<NativeEngine> {
     let eng = NativeEngine::open(db, StoreOptions::default()).expect("open fixture database");
-    let act = CellStore::read_active_definitions(&eng)
+    let act = HostStore::read_active_definitions(&eng)
         .expect("read active definitions")
         .expect("fixture has active definitions");
     let arts = norn_api::kernel_set::retained_artifacts(&act.canonical_set)
         .expect("read retained artifacts");
     let m = norn_api::kernel_set::serving_model_installed(&arts, &act.model_hash)
         .expect("build serving model");
-    CellStore::from_engine(eng, m).expect("reopen fixture store")
+    HostStore::from_engine(eng, m).expect("reopen fixture store")
 }
 
 #[expect(
@@ -205,7 +205,7 @@ fn make_meas(arts: &mut [Value], rt: &str) {
     row["o_facts"] = json!("[{op: 'create', objectType: 'ops.QuestionGuardRun', key: event.runId, values: {run_id: event.runId, status: 'started', occurred_at: '2026-08-06T12:00:00Z', weight: 1}}, {op: 'transition', objectType: 'ops.QuestionGuardRun', key: event.runId, lifecycle: 'status', transition: 'to_awaiting_perform_check_question'}]".replace(GRUN, rt));
 }
 
-type Hook<'a> = &'a dyn Fn(&mut CellStore<NativeEngine>, &CellScope);
+type Hook<'a> = &'a dyn Fn(&mut HostStore<NativeEngine>, &CellScope);
 
 struct Cell {
     host: DevHost<NativeEngine>,
@@ -232,8 +232,8 @@ impl Cell {
         let (model, input) = if erp && !marked && extra.is_empty() { ERPNEXT.get_or_init(build).clone() } else { build() };
         let scope = demo_scope("org_demo", "dev");
         let mut store = match db {
-            Some(p) => CellStore::open(p, model.clone(), StoreOptions::default()).unwrap(),
-            None => CellStore::open_in_memory(model.clone()).unwrap(),
+            Some(p) => HostStore::open(p, model.clone(), StoreOptions::default()).unwrap(),
+            None => HostStore::open_in_memory(model.clone()).unwrap(),
         };
         store.install_definitions(model, input, Some(0), &scope.key()).unwrap();
         if marked {
@@ -243,7 +243,7 @@ impl Cell {
         if let Some(h) = hook { h(&mut store, &scope); }
         Self::from_store(store, scope)
     }
-    fn from_store(store: CellStore<NativeEngine>, scope: CellScope) -> Self {
+    fn from_store(store: HostStore<NativeEngine>, scope: CellScope) -> Self {
         let reads = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
         let caller = reads.caller();
         let principals = FixturePrincipals::new(FIXTURES, Arc::clone(&caller));
@@ -522,7 +522,7 @@ fn alt_conn() -> ArtifactEnvelope {
     c
 }
 fn seed(
-    st: &mut CellStore<NativeEngine>,
+    st: &mut HostStore<NativeEngine>,
     sc: &CellScope,
     w: Vec<FactWriteRow>,
     l: Vec<LinkChange>,

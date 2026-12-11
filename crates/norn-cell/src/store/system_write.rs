@@ -1,7 +1,7 @@
 //! P3 (one write door): the engine's own writes, as a closed set.
 //!
 //! A business write reaches storage only through the governed door
-//! ([`CellStore::commit_guarded_submitted`]), whose guard must hand back the
+//! ([`HostStore::commit_guarded_submitted`]), whose guard must hand back the
 //! [`norn_kernel::CommitSeal`] that the kernel's shared admission check mints.
 //! Everything else the engine writes is one of the [`SystemWrite`] variants
 //! below: each takes a fixed, typed input and builds its batch here, so no
@@ -14,24 +14,24 @@
 //!
 //! ```compile_fail,E0599
 //! // The raw, unchecked commit is gone.
-//! use norn_cell::{CellStore, CommitBatch};
-//! fn bypass(store: &mut CellStore) {
+//! use norn_cell::{HostStore, CommitBatch};
+//! fn bypass(store: &mut HostStore) {
 //!     let _ = store.commit_unchecked(&CommitBatch::default());
 //! }
 //! ```
 //!
 //! ```compile_fail,E0599
 //! // So is its probed variant, outside this crate's own test build.
-//! use norn_cell::{CellStore, CommitBatch};
-//! fn bypass(store: &mut CellStore) {
+//! use norn_cell::{HostStore, CommitBatch};
+//! fn bypass(store: &mut HostStore) {
 //!     let _ = store.commit_probed_unchecked(&CommitBatch::default(), &mut |_| Ok(()));
 //! }
 //! ```
 //!
 //! ```compile_fail,E0599
 //! // And a guarded commit whose guard admits anything.
-//! use norn_cell::{CellStore, CommitBatch};
-//! fn bypass(store: &mut CellStore) {
+//! use norn_cell::{HostStore, CommitBatch};
+//! fn bypass(store: &mut HostStore) {
 //!     let _ = store.commit_guarded_unchecked(
 //!         &CommitBatch::default(),
 //!         |_reader| Ok::<(), ()>(()),
@@ -42,16 +42,16 @@
 //!
 //! ```compile_fail,E0624
 //! // The system writes are private to the engine.
-//! use norn_cell::CellStore;
-//! fn bypass(store: &mut CellStore) {
+//! use norn_cell::HostStore;
+//! fn bypass(store: &mut HostStore) {
 //!     let _ = store.apply_system_guarded(todo!(), |_| Ok(()), &mut |_| Ok(()));
 //! }
 //! ```
 //!
 //! ```compile_fail,E0624
 //! // The governed door is private to the engine too.
-//! use norn_cell::{CellStore, CommitBatch};
-//! fn bypass(store: &mut CellStore) {
+//! use norn_cell::{HostStore, CommitBatch};
+//! fn bypass(store: &mut HostStore) {
 //!     let _ = store.commit_guarded_submitted(
 //!         &CommitBatch::default(),
 //!         None,
@@ -65,12 +65,12 @@
 use norn_ir::RuntimeValue as Value;
 
 use super::{
-    CellStore, CommitBatch, CommitOrigin, CommitOutcome, CommitPoint, Consumption, EffectRow,
-    FactWriteRow, GuardedError, MarkingDeclassification,
+    CommitBatch, CommitOrigin, CommitOutcome, CommitPoint, Consumption, EffectRow, FactWriteRow,
+    GuardedError, HostStore, MarkingDeclassification,
 };
 use crate::engine::SqlEngine;
 use crate::error::CellError;
-use crate::read::StoreReader;
+use crate::read::HostReader;
 
 /// Where and when a system write lands.
 pub(crate) struct At<'a> {
@@ -302,7 +302,7 @@ impl SystemWrite {
     }
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// Commit one [`SystemWrite`] at `at`, atomically.
     ///
     /// # Errors
@@ -326,7 +326,7 @@ impl<E: SqlEngine> CellStore<E> {
         &mut self,
         at: &At<'_>,
         write: SystemWrite,
-        guard: impl FnOnce(&StoreReader<'_, E>) -> Result<(), CellError>,
+        guard: impl FnOnce(&HostReader<'_, E>) -> Result<(), CellError>,
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<CommitOutcome, CellError> {
         let batch = write.batch(at)?;

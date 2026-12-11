@@ -182,7 +182,7 @@ pub(super) fn record_event<E: SqlEngine, T: Serialize>(
 }
 
 fn read_event_by_key<E: SqlEngine, T: serde::de::DeserializeOwned>(
-    reader: &norn_cell::StoreReader<'_, E>,
+    reader: &norn_cell::HostReader<'_, E>,
     key: &str,
     expected_type: &str,
 ) -> Result<Option<T>, Refusal> {
@@ -215,7 +215,7 @@ pub(super) fn count_open_stages<E: SqlEngine>(
     now_ms: u64,
 ) -> Result<(usize, u64), Refusal> {
     let cell = host.cell()?;
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     let mut begun: BTreeMap<String, u64> = BTreeMap::new();
     let mut closed_ids: BTreeSet<String> = BTreeSet::new();
     let mut after = 0_u64;
@@ -272,7 +272,7 @@ pub(super) fn load_owned_stage<E: SqlEngine>(
         return Err(not_found());
     }
     let cell = host.cell()?;
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     let Some(begin) =
         read_event_by_key::<E, StageBeginEvent>(&reader, &begin_key(stage_id), EV_BEGUN)?
     else {
@@ -360,7 +360,7 @@ pub(super) fn sum_uploaded_bytes<E: SqlEngine>(
     indices: &[u32],
 ) -> Result<usize, Refusal> {
     let cell = host.cell()?;
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     let mut total = 0_usize;
     for &index in indices {
         let Some(part) =
@@ -391,7 +391,7 @@ pub(super) fn reassemble_verified<E: SqlEngine>(
         ));
     }
     let cell = host.cell()?;
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     let mut assembled = Vec::new();
     for index in 0..begin.total_parts {
         let Some(part) = read_event_by_key::<E, StagePartEvent>(

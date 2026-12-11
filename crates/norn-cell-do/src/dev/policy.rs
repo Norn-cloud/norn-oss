@@ -796,7 +796,7 @@ pub(super) mod tests {
     use norn_api::host::DevHost;
     use norn_api::question_routes::AdHocQuestions;
     use norn_api::scope::CellScope;
-    use norn_cell::CellStore;
+    use norn_cell::HostStore;
     use norn_cell::engine::NativeEngine;
     use norn_cell::{CommitBatch, FactWriteRow, StoreOptions};
     use norn_ir::{Decimal, RuntimeValue};
@@ -868,7 +868,7 @@ pub(super) mod tests {
         .ok()
         .expect("admitted");
         let engine = NativeEngine::open(&dir.join("cell.sqlite"), StoreOptions::default()).unwrap();
-        let mut store = CellStore::provision_definitions(
+        let mut store = HostStore::provision_definitions(
             engine,
             admitted.model,
             &admitted.input,

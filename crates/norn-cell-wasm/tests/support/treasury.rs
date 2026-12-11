@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use ed25519_dalek::SigningKey;
-use norn_cell::{CellStore, InstalledDefinitionInput, Model, SqliteCell};
+use norn_cell::{HostStore, InstalledDefinitionInput, Model, SqliteCell};
 use norn_cell_wasm::{ActionMsg, Policies, Principal, hex};
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 use norn_kernel::{CellCommit, CellHost, FactKey, FactMutation, FactWrite};
@@ -65,7 +65,7 @@ pub(crate) fn seeded() -> Result<Cell, Box<dyn std::error::Error>> {
         set.push(env(&format!("{}.entity", ty.get("name").and_then(Value::as_str).ok_or("name")?), json!({"entityVersion": "2.0", "objectType": ty})));
     }
     let canonical = String::from_utf8(RuntimeValue::from_json(Value::Array(set))?.canonical_json()?)?;
-    let (model, mut store) = (Model::from_definitions(&defs, &[])?, CellStore::open_in_memory(Model::from_definitions(&defs, &[])?)?);
+    let (model, mut store) = (Model::from_definitions(&defs, &[])?, HostStore::open_in_memory(Model::from_definitions(&defs, &[])?)?);
     let input: InstalledDefinitionInput = from_value(json!({"canonicalSet": canonical, "receiptSha256": "treasury", "diff": {}, "installedAt": 1}))?;
     store.install_definitions(model, input, Some(0), SCOPE)?;
     let mut cell = SqliteCell::new(store, SCOPE, |_| ())?;

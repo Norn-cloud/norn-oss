@@ -99,7 +99,7 @@ impl LocalCell {
     ) -> Result<Self, Refusal> {
         let snapshot = {
             let child = host.cell()?;
-            let reader = child.store().read();
+            let reader = child.owner().read();
             let identity = reader
                 .active_definitions_identity()
                 .map_err(Refusal::host)?;
@@ -212,7 +212,7 @@ impl ScenarioCell {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let (_, snapshot) = self.prepare_read()?;
         let parent = self.host.cell()?;
-        let store = parent.store();
+        let store = parent.owner();
         let base = store.verified_head().map_err(Refusal::from_compute)?;
         if at_commit.is_some_and(|pin| pin != base.commits) {
             return Err(Refusal::new(
@@ -253,7 +253,7 @@ impl ScenarioCell {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let (_, snapshot) = self.prepare_read()?;
         let parent = self.host.cell()?;
-        let store = parent.store();
+        let store = parent.owner();
         let reader = store.read();
         self.host.retained(&reader)?;
         self.host.marking_catalog(&reader)?;
@@ -267,7 +267,7 @@ impl ScenarioCell {
                 let engine =
                     norn_cell::engine::NativeEngine::open_in_memory_from_file(backup.path())
                         .map_err(Refusal::host)?;
-                norn_cell::CellStore::from_engine(engine, store.model().clone())
+                norn_cell::HostStore::from_engine(engine, store.model().clone())
                     .map_err(Refusal::host)
             },
             move |command| responder.respond(command),
@@ -307,7 +307,7 @@ impl ScenarioCell {
     /// Returns a [`Refusal`] when the cell lock or SQLite backup fails.
     pub fn save_snapshot(&self, dest: &std::path::Path) -> Result<(), Refusal> {
         let cell = self.host.cell()?;
-        cell.store().backup_to_file(dest).map_err(Refusal::host)
+        cell.owner().backup_to_file(dest).map_err(Refusal::host)
     }
 
     /// Boot an isolated in-memory scenario cell from a pre-provisioned SQLite snapshot.
@@ -583,7 +583,7 @@ impl ScenarioCell {
         let host = &self.cell.host;
         let _reading = host.reading();
         let guard = host.cell()?;
-        let reader = guard.store().read();
+        let reader = guard.owner().read();
         let Some(row) = reader
             .object(MAIN_WORLD, object_type, id)
             .map_err(Refusal::host)?
@@ -620,8 +620,8 @@ impl ScenarioCell {
         let host = &self.cell.host;
         let _reading = host.reading();
         let guard = host.cell()?;
-        let reader = guard.store().read();
-        let head = guard.store().verified_head().map_err(Refusal::host)?;
+        let reader = guard.owner().read();
+        let head = guard.owner().verified_head().map_err(Refusal::host)?;
         if head.commits > MAX_COMMITS {
             return Err(Refusal::invalid("exploration commit limit exceeded"));
         }

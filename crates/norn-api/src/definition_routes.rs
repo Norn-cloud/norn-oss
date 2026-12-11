@@ -538,7 +538,7 @@ fn check_new_id<E: SqlEngine>(host: &DevHost<E>, id: &str) -> Result<(), Refusal
     if crate::kernel_set::is_reserved(id) {
         let existing = {
             let cell = host.cell()?;
-            let reader = cell.store().read();
+            let reader = cell.owner().read();
             reader
                 .retained_definition(id, None)
                 .map_err(Refusal::host)?
@@ -782,12 +782,12 @@ fn active_binding_versions<E: SqlEngine>(
     host: &DevHost<E>,
 ) -> Result<std::collections::BTreeMap<String, u64>, Refusal> {
     let cell = host.cell()?;
-    binding_versions(&cell.store().read())
+    binding_versions(&cell.owner().read())
 }
 
 /// As [`active_binding_versions`], from a reader the caller already holds.
 fn binding_versions<E: SqlEngine>(
-    reader: &norn_cell::StoreReader<'_, E>,
+    reader: &norn_cell::HostReader<'_, E>,
 ) -> Result<std::collections::BTreeMap<String, u64>, Refusal> {
     let mut versions = std::collections::BTreeMap::new();
     let mut after: Option<String> = None;
@@ -817,7 +817,7 @@ fn retained_binding_anchor<E: SqlEngine>(
         return Ok(None);
     };
     let cell = host.cell()?;
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     Ok(reader
         .retained_definition(id, Some(replaces))
         .map_err(Refusal::host)?
@@ -836,7 +836,7 @@ fn retained_view_columns<E: SqlEngine>(
         return Ok(None);
     };
     let cell = host.cell()?;
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     Ok(reader
         .retained_definition(id, Some(replaces))
         .map_err(Refusal::host)?
@@ -847,7 +847,7 @@ fn retained_view_columns<E: SqlEngine>(
 /// The id's current retained revision, if any: what an install would replace.
 fn current_revision<E: SqlEngine>(host: &DevHost<E>, id: &str) -> Result<Option<u64>, Refusal> {
     let cell = host.cell()?;
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     Ok(reader
         .retained_definition(id, None)
         .map_err(Refusal::host)?
@@ -858,7 +858,7 @@ fn current_revision<E: SqlEngine>(host: &DevHost<E>, id: &str) -> Result<Option<
 /// bindings.
 fn installed_bindings<E: SqlEngine>(host: &DevHost<E>) -> Result<Vec<AgentToolBinding>, Refusal> {
     let cell = host.cell()?;
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     let mut bindings = Vec::new();
     let mut after: Option<String> = None;
     loop {
@@ -1275,12 +1275,12 @@ fn receipt<E: SqlEngine>(
 ) -> Result<DefinitionReceipt, Refusal> {
     let cell = host.cell()?;
     let raw = cell
-        .store()
+        .owner()
         .read()
         .receipt_hash_at(record.commit_seq)
         .map_err(Refusal::host)?
         .ok_or_else(|| Refusal::host("retained definition commit has no receipt"))?;
-    let receipt_hash = disclosed_receipt(host, questions, cell.store(), actor, &raw)?;
+    let receipt_hash = disclosed_receipt(host, questions, cell.owner(), actor, &raw)?;
     Ok(DefinitionReceipt {
         receipt_hash,
         commit_seq: record.commit_seq,
@@ -1291,7 +1291,7 @@ fn receipt<E: SqlEngine>(
 /// The cell's active definitions version.
 fn definitions_version<E: SqlEngine>(host: &DevHost<E>) -> Result<u64, Refusal> {
     let cell = host.cell()?;
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     reader
         .installed_definitions(None)
         .map_err(Refusal::host)?
@@ -1323,7 +1323,7 @@ fn append<E: SqlEngine>(
     let record = {
         let mut cell = host.cell()?;
         let (active, current, bindings) = {
-            let reader = cell.store().read();
+            let reader = cell.owner().read();
             let active = reader
                 .installed_definitions(None)
                 .map_err(Refusal::host)?
@@ -1387,7 +1387,7 @@ fn append<E: SqlEngine>(
                     flow,
                     &previously_owned,
                 )?;
-                let serving = crate::host::serves_actions(cell.store().model());
+                let serving = crate::host::serves_actions(cell.owner().model());
                 let model = crate::host::reopen_model(&admitted.canonical_set, serving)?;
                 crate::host::check_reopens(&model, &admitted.canonical_set, serving)?;
                 let candidate: Vec<norn_ir::ObjectTypeDef> =
@@ -1401,7 +1401,7 @@ fn append<E: SqlEngine>(
                 )
             }
             None => (
-                cell.store().model().clone(),
+                cell.owner().model().clone(),
                 active.canonical_set,
                 active.receipt_sha256,
                 active.admission_receipt,
@@ -1660,7 +1660,7 @@ pub(crate) fn riding_approval<E: SqlEngine>(
     let restatement_sha256 = payload_sha256(&restatement);
     let current = {
         let cell = host.cell()?;
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         reader
             .retained_definition(&request.id, None)
             .map_err(Refusal::host)?
@@ -1823,7 +1823,7 @@ pub fn retire_definition<E: SqlEngine>(
     check_id(id)?;
     let current = {
         let cell = host.cell()?;
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         reader
             .retained_definition(id, None)
             .map_err(Refusal::host)?
@@ -1949,7 +1949,7 @@ pub fn list_definitions<E: SqlEngine>(
     let mut rows: Vec<(RetainedDefinitionRecord, Option<String>)> = Vec::new();
     {
         let cell = host.cell()?;
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         let mut after = after;
         loop {
             let page = reader
@@ -2043,7 +2043,7 @@ pub fn get_definition<E: SqlEngine>(
     let _epoch = host.definition_read()?;
     let record = {
         let cell = host.cell()?;
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         reader
             .retained_definition(id, query.version)
             .map_err(Refusal::host)?

@@ -29,7 +29,7 @@ use norn_api::provision::{self, PROVISION_PATH, TrustedBase};
 use norn_api::question_routes::AdHocQuestions;
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
-use norn_cell::CellStore;
+use norn_cell::HostStore;
 use norn_cell::engine::SqlEngine;
 use norn_checker::EffectiveCatalog;
 
@@ -90,7 +90,7 @@ struct Serving<E: SqlEngine> {
 impl<E: SqlEngine> Serving<E> {
     /// Serve `store` under the read policy compiled against its own model.
     fn from_store(
-        store: CellStore<E>,
+        store: HostStore<E>,
         scope: &CellScope,
         table: &'static GrantTable,
         caller: &Arc<CallerSlot>,
@@ -477,7 +477,7 @@ impl<E: SqlEngine> Tenant<E> {
     pub fn seeded(
         scope: CellScope,
         table: &'static GrantTable,
-        store: CellStore<E>,
+        store: HostStore<E>,
         questions: Option<DemoQuestions>,
     ) -> Result<Self, SeedError> {
         let caller = Arc::<CallerSlot>::default();
@@ -1042,7 +1042,7 @@ impl<E: SqlEngine> Tenant<E> {
                 admitted => admitted,
             };
             let engine = (self.open)().map_err(Refusal::host)?;
-            if CellStore::read_active_definitions(&engine)
+            if HostStore::read_active_definitions(&engine)
                 .map_err(Refusal::host)?
                 .is_some()
             {
@@ -1132,11 +1132,11 @@ fn reopen<E: SqlEngine>(
     let fail =
         |context: &str, error: &dyn std::fmt::Display| SeedError(format!("{context}: {error}"));
     let Some(active) =
-        CellStore::read_active_definitions(&engine).map_err(|e| fail("definitions", &e))?
+        HostStore::read_active_definitions(&engine).map_err(|e| fail("definitions", &e))?
     else {
         return Ok(Ok(State::Vacant));
     };
-    match CellStore::read_binding(&engine, "scope").map_err(|e| fail("scope", &e))? {
+    match HostStore::read_binding(&engine, "scope").map_err(|e| fail("scope", &e))? {
         Some(bound) if bound != scope.key() => {
             return Err(SeedError(format!("scope: the store is bound to {bound}")));
         }
@@ -1147,7 +1147,7 @@ fn reopen<E: SqlEngine>(
             .map_err(|e| format!("active definitions: {e}"))?;
         let model = norn_api::kernel_set::serving_model_installed(&artifacts, &active.model_hash)
             .map_err(|e| format!("active definitions: {e}"))?;
-        CellStore::from_engine(engine, model).map_err(|e| format!("open: {e}"))
+        HostStore::from_engine(engine, model).map_err(|e| format!("open: {e}"))
     })();
     let mut store = match opened {
         Ok(store) => store,

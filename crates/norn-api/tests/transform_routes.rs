@@ -23,7 +23,7 @@ use norn_api::transform_routes::{
 use norn_cell::engine::NativeEngine;
 
 use super::governed::GovernedCommit as _;
-use norn_cell::{CellStore, CommitBatch, FactWriteRow, LinkChange, StoreOptions};
+use norn_cell::{CommitBatch, FactWriteRow, HostStore, LinkChange, StoreOptions};
 use norn_ir::{Decimal, ObjectTypeDef, RuntimeValue as V};
 use norn_kernel::LogicalTime;
 use serde_json::{Value, json};
@@ -145,7 +145,7 @@ fn transform_host(
     let path = directory.path().join("cell.sqlite");
     let model = model();
     {
-        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
+        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
         crate::cell_fixture::install_fixture(
             &mut store,
             &model,
@@ -157,7 +157,7 @@ fn transform_host(
         .unwrap();
         store.commit(batch).unwrap();
     }
-    let store = CellStore::open(&path, model, StoreOptions::default()).unwrap();
+    let store = HostStore::open(&path, model, StoreOptions::default()).unwrap();
     let host = DevHost::from_store(store, physical(), |command| command.payload.clone())
         .unwrap()
         .with_authorizer(Policy);
@@ -198,7 +198,7 @@ fn lineage_at_a_recreated_sibling_is_the_uniform_404() {
     let (host, directory) = host();
     drop(host);
     let path = directory.path().join("cell.sqlite");
-    let mut store = CellStore::open(&path, model(), StoreOptions::default()).unwrap();
+    let mut store = HostStore::open(&path, model(), StoreOptions::default()).unwrap();
     let five = amount("5.00");
     let rows = [
         put("shop.RushOrder", "o9", &[("amount", five.clone())]),
@@ -498,7 +498,7 @@ fn dynamic_row_markings_are_projected_in_transform_rows_and_refuse_filters() {
     );
 }
 
-fn remove_north_customer(writer: &mut CellStore<NativeEngine>) {
+fn remove_north_customer(writer: &mut HostStore<NativeEngine>) {
     writer
         .commit(&CommitBatch {
             links: vec![LinkChange::Remove {
@@ -524,14 +524,14 @@ fn stale_materialization_fixture(
     events: &[&str],
 ) -> (
     DevHost<NativeEngine>,
-    CellStore<NativeEngine>,
+    HostStore<NativeEngine>,
     tempfile::TempDir,
 ) {
     const FILTERED: &str = "shop.filtered_by_region";
     let secret = [9_u8; 32];
     let (host, directory) = host_with_dynamic_region_marking(FILTERED, &secret);
     let path = directory.path().join("cell.sqlite");
-    let mut writer = CellStore::open(&path, model(), StoreOptions::default()).unwrap();
+    let mut writer = HostStore::open(&path, model(), StoreOptions::default()).unwrap();
     writer
         .commit(&CommitBatch {
             writes: vec![

@@ -30,7 +30,7 @@ use norn_cell::engine::{
     EngineFault, EngineFaultKind, FaultEngine, FaultSwitch, NativeEngine, SqlEngine,
 };
 use norn_cell::export::Exporter;
-use norn_cell::{CellStore, MAIN_WORLD, StoreOptions};
+use norn_cell::{HostStore, MAIN_WORLD, StoreOptions};
 use norn_cell_do::principal::FixturePrincipals;
 use norn_kernel::LogicalTime;
 use norn_testkit::hegel;
@@ -41,7 +41,7 @@ fn file(path: &Path) -> NativeEngine {
 }
 
 /// The melt cell's store on `path`, opened alone.
-fn store(path: &Path) -> CellStore<NativeEngine> {
+fn store(path: &Path) -> HostStore<NativeEngine> {
     melt_store_on(
         file(path),
         DERIVES_LOSS,
@@ -298,7 +298,7 @@ fn restore(path: &Path, target: &Path, directory: &Path) {
                 .unwrap();
         }
         let manifest = exporter.verify().await.unwrap();
-        CellStore::restore_from(
+        HostStore::restore_from(
             &mut exporter,
             target,
             model,

@@ -14,7 +14,7 @@ use crate::system::{
     MARKING_SNAPSHOT, MARKING_SUBJECT, MARKING_VERSION, META, RECEIPT, VERSIONS,
 };
 use crate::{
-    CellError, CellStore, InstalledDefinitionSet, LedgerHead, MAIN_WORLD, Model, ObjectRecord,
+    CellError, HostStore, InstalledDefinitionSet, LedgerHead, MAIN_WORLD, Model, ObjectRecord,
     PendingCommand, PendingTimer,
 };
 
@@ -88,7 +88,7 @@ pub(super) struct Image {
 }
 
 impl Image {
-    pub(super) fn read(store: &CellStore<NativeEngine>) -> Result<Self, CellError> {
+    pub(super) fn read(store: &HostStore<NativeEngine>) -> Result<Self, CellError> {
         if store.fork_pin().is_some() {
             return Err(refuse("mitosis.fork_world"));
         }
@@ -216,7 +216,7 @@ impl Image {
 
 /// Marking rows keyed by stable fact id rather than the cell-local subject.
 fn marking_rows(
-    store: &CellStore<NativeEngine>,
+    store: &HostStore<NativeEngine>,
     table: &str,
 ) -> Result<BTreeSet<String>, CellError> {
     let values = store.conn.query(
@@ -245,7 +245,7 @@ fn marking_rows(
 
 /// Kernel records (action calls, owned rows, function commands, observed
 /// tombstones) fence retries across the whole cell, so no child may own them.
-fn reject_kernel_records(store: &CellStore<NativeEngine>) -> Result<(), CellError> {
+fn reject_kernel_records(store: &HostStore<NativeEngine>) -> Result<(), CellError> {
     for table in &store.model().schema().object_tables {
         if crate::is_reserved_kernel_name(table.object_type.as_str())
             && has_rows(store, &table.table)?
@@ -256,18 +256,18 @@ fn reject_kernel_records(store: &CellStore<NativeEngine>) -> Result<(), CellErro
     Ok(())
 }
 
-fn exists(store: &CellStore<NativeEngine>, sql: &str) -> Result<bool, CellError> {
+fn exists(store: &HostStore<NativeEngine>, sql: &str) -> Result<bool, CellError> {
     Ok(store
         .conn
         .query_optional(&format!("{sql} LIMIT 1"), &[], |_| Ok(()))?
         .is_some())
 }
 
-fn has_rows(store: &CellStore<NativeEngine>, table: &str) -> Result<bool, CellError> {
+fn has_rows(store: &HostStore<NativeEngine>, table: &str) -> Result<bool, CellError> {
     exists(store, &format!("SELECT 1 FROM {}", quote_identifier(table)))
 }
 
-fn strings(store: &CellStore<NativeEngine>, sql: &str) -> Result<BTreeSet<String>, CellError> {
+fn strings(store: &HostStore<NativeEngine>, sql: &str) -> Result<BTreeSet<String>, CellError> {
     store
         .conn
         .query(sql, &[])?
@@ -278,7 +278,7 @@ fn strings(store: &CellStore<NativeEngine>, sql: &str) -> Result<BTreeSet<String
 
 /// Every table outside the partitioned and rebuilt sets must be empty.
 fn reject_unpartitioned_state(
-    store: &CellStore<NativeEngine>,
+    store: &HostStore<NativeEngine>,
     names: &BTreeSet<String>,
     known: &BTreeSet<&str>,
 ) -> Result<(), CellError> {
@@ -294,7 +294,7 @@ fn reject_unpartitioned_state(
 /// Meta keys a child must also carry, and whether a provisioning request
 /// bound this cell. Bindings other than identity, scope and provisioning
 /// have no partition owner and fail closed.
-fn meta_keys(store: &CellStore<NativeEngine>) -> Result<(BTreeSet<String>, bool), CellError> {
+fn meta_keys(store: &HostStore<NativeEngine>) -> Result<(BTreeSet<String>, bool), CellError> {
     let mut keys = strings(store, &format!("SELECT key FROM \"{META}\""))?;
     let provisioned = keys.contains(PROVISION);
     if keys
@@ -309,7 +309,7 @@ fn meta_keys(store: &CellStore<NativeEngine>) -> Result<(BTreeSet<String>, bool)
 
 /// Commit the verified journal, every receipt and the as-of index, so an
 /// eventless commit's logical time or receipt cannot change unnoticed.
-fn commit_history(store: &CellStore<NativeEngine>, head: &LedgerHead) -> Result<String, CellError> {
+fn commit_history(store: &HostStore<NativeEngine>, head: &LedgerHead) -> Result<String, CellError> {
     let stored = store.conn.query(
         &format!("SELECT commit_seq, receipt_hash FROM \"{RECEIPT}\" ORDER BY commit_seq"),
         &[],
@@ -374,7 +374,7 @@ fn commit_history(store: &CellStore<NativeEngine>, head: &LedgerHead) -> Result<
 
 /// Versioned facts by root, and the root-resolved endpoints of every
 /// retained link version. Link rows without a version have no owner.
-fn link_endpoints(store: &CellStore<NativeEngine>) -> Result<(Ends, Ends), CellError> {
+fn link_endpoints(store: &HostStore<NativeEngine>) -> Result<(Ends, Ends), CellError> {
     let reader = store.read();
     let pairs = |sql: &str| -> Result<Vec<(String, String)>, CellError> {
         store
@@ -431,7 +431,7 @@ fn link_endpoints(store: &CellStore<NativeEngine>) -> Result<(Ends, Ends), CellE
 /// Identity keys, governing laws, path equations, accounting legs and v2
 /// write laws relate rows across the cell. No child can check them alone.
 fn reject_cross_partition_invariants(
-    store: &CellStore<NativeEngine>,
+    store: &HostStore<NativeEngine>,
     definitions: Option<&InstalledDefinitionSet>,
 ) -> Result<(), CellError> {
     let model = store.model();
@@ -453,7 +453,7 @@ fn reject_cross_partition_invariants(
 }
 
 fn check_pending_commands(
-    store: &CellStore<NativeEngine>,
+    store: &HostStore<NativeEngine>,
     names: &BTreeSet<String>,
     cell_id: &crate::cell_identity::CellId,
     rows: &[PendingCommand],

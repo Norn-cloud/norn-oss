@@ -140,7 +140,7 @@ impl QuantityWake<'_> {
     pub(crate) fn step_pending<S: SqlEngine>(
         &mut self,
         engine: &S,
-        reader: &crate::read::StoreReader<'_, S>,
+        reader: &crate::read::HostReader<'_, S>,
     ) -> Result<(), CellError> {
         if self.staged.seed.is_some() {
             return self.step_seed(engine, reader);
@@ -196,7 +196,7 @@ impl QuantityWake<'_> {
     pub(crate) fn step_tail<S: SqlEngine>(
         &mut self,
         engine: &S,
-        reader: &crate::read::StoreReader<'_, S>,
+        reader: &crate::read::HostReader<'_, S>,
         target_commits: u64,
         target_boundary: Option<FormatBoundary>,
     ) -> Result<bool, CellError> {
@@ -232,7 +232,7 @@ impl QuantityWake<'_> {
     fn step_seed<S: SqlEngine>(
         &mut self,
         engine: &S,
-        reader: &crate::read::StoreReader<'_, S>,
+        reader: &crate::read::HostReader<'_, S>,
     ) -> Result<(), CellError> {
         let mut state = self.staged.seed.take().ok_or(QuantityError::Corrupt)?;
         if state.digest.is_empty() {
@@ -326,7 +326,7 @@ impl QuantityWake<'_> {
     fn step_suffix_receipts<S: SqlEngine>(
         &mut self,
         engine: &S,
-        reader: &crate::read::StoreReader<'_, S>,
+        reader: &crate::read::HostReader<'_, S>,
         mut suffix: SuffixTail,
         target_boundary: Option<FormatBoundary>,
     ) -> Result<bool, CellError> {
@@ -413,7 +413,7 @@ impl QuantityWake<'_> {
     fn step_live_stage<S: SqlEngine>(
         &mut self,
         engine: &S,
-        reader: &crate::read::StoreReader<'_, S>,
+        reader: &crate::read::HostReader<'_, S>,
         live: &LiveTail,
     ) -> Result<bool, CellError> {
         let live_db = reader.next_commit_seq()?.saturating_sub(1);
@@ -521,7 +521,7 @@ fn check_beyond_tail<S: SqlEngine>(engine: &S, db_commits: u64) -> Result<(), Ce
 }
 
 fn load_quantity_receipt<S: SqlEngine>(
-    reader: &crate::read::StoreReader<'_, S>,
+    reader: &crate::read::HostReader<'_, S>,
     commit: u64,
 ) -> Result<Receipt, CellError> {
     reader

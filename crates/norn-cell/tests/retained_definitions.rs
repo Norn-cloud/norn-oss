@@ -18,7 +18,7 @@ use norn_cell::retained::{
     RetainedDefinition, RetainedDefinitionChange, RetainedLifecycle, RetainedSignoff,
     payload_sha256,
 };
-use norn_cell::{CellError, CellStore, InstalledDefinitionInput, Model, StoreOptions};
+use norn_cell::{CellError, HostStore, InstalledDefinitionInput, Model, StoreOptions};
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 use serde_json::json;
 
@@ -78,7 +78,7 @@ fn change(
 async fn revisions_install_atomically_compare_and_set_and_survive_restore() {
     let directory = tempfile::tempdir().expect("directory");
     let (model, canonical) = definitions();
-    let mut store = CellStore::open_in_memory(model.clone()).expect("store");
+    let mut store = HostStore::open_in_memory(model.clone()).expect("store");
     store.bind("scope", SCOPE).expect("bind");
     store
         .install_definitions(model.clone(), input(&canonical, 10), Some(0), SCOPE)
@@ -293,7 +293,7 @@ async fn revisions_install_atomically_compare_and_set_and_survive_restore() {
 #[test]
 fn a_retained_revision_cannot_change_the_kernel_set_or_receipt() {
     let (model, canonical) = definitions();
-    let mut store = CellStore::open_in_memory(model.clone()).expect("store");
+    let mut store = HostStore::open_in_memory(model.clone()).expect("store");
     store.bind("scope", SCOPE).expect("bind");
     store
         .install_definitions(model, input(&canonical, 10), Some(0), SCOPE)
@@ -351,7 +351,7 @@ fn provisioning_reopen_adds_the_retained_table_to_an_older_file() {
     let kernel = input(&canonical, 10);
     let open = || NativeEngine::open(&path, StoreOptions::default()).expect("engine");
     drop(
-        CellStore::provision_definitions(open(), model.clone(), &kernel, SCOPE)
+        HostStore::provision_definitions(open(), model.clone(), &kernel, SCOPE)
             .expect("fresh provisioning"),
     );
 
@@ -361,7 +361,7 @@ fn provisioning_reopen_adds_the_retained_table_to_an_older_file() {
         .expect("drop retained table");
     drop(engine);
 
-    let mut store = CellStore::provision_definitions(open(), model, &kernel, SCOPE)
+    let mut store = HostStore::provision_definitions(open(), model, &kernel, SCOPE)
         .expect("provisioning reopen of an older file");
     let dashboard = change(
         "studio.dashboard.old",
@@ -395,7 +395,7 @@ fn provisioning_reopen_adds_the_retained_table_to_an_older_file() {
 async fn riding_revisions_publish_with_their_set_or_not_at_all() {
     let directory = tempfile::tempdir().expect("directory");
     let (model, canonical) = definitions();
-    let mut store = CellStore::open_in_memory(model.clone()).expect("store");
+    let mut store = HostStore::open_in_memory(model.clone()).expect("store");
     store.bind("scope", SCOPE).expect("bind");
     store
         .install_definitions(model.clone(), input(&canonical, 10), Some(0), SCOPE)
@@ -475,7 +475,7 @@ async fn restore_retained_records(
     directory: &std::path::Path,
     model: Model,
     records: &[norn_cell::export::ExportRecord],
-) -> CellStore {
+) -> HostStore {
     let mut exporter = Exporter::local(&directory.join("export")).expect("exporter");
     for record in records {
         exporter.append(record).await.expect("append");
@@ -499,7 +499,7 @@ async fn restore_retained_records(
             norn_cell::cell_identity::FORMAT.to_owned(),
         ),
     ]);
-    CellStore::restore_from(
+    HostStore::restore_from(
         &mut exporter,
         &restored_path,
         model.clone(),
@@ -509,7 +509,7 @@ async fn restore_retained_records(
     )
     .await
     .expect("restore");
-    CellStore::open(&restored_path, model, StoreOptions::default()).expect("reopen")
+    HostStore::open(&restored_path, model, StoreOptions::default()).expect("reopen")
 }
 
 /// An engine whose first read after an armed transaction commits fails,
@@ -556,7 +556,7 @@ fn an_install_answers_the_revision_its_transaction_committed() {
         armed: std::rc::Rc::clone(&armed),
         tripped: std::rc::Rc::clone(&tripped),
     };
-    let mut store = CellStore::from_engine(engine, model.clone()).expect("store");
+    let mut store = HostStore::from_engine(engine, model.clone()).expect("store");
     store.bind("scope", SCOPE).expect("bind");
     store
         .install_definitions(model.clone(), input(&canonical, 10), Some(0), SCOPE)

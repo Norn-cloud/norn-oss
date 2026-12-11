@@ -24,7 +24,7 @@ mod tests {
     use norn_api::scope::{CellScope, ScopeQuery};
     use norn_cell::engine::NativeEngine;
     use norn_cell::{
-        CellError, CellStore, InstalledDefinitionInput, MAIN_WORLD, Model, ObjectRecord,
+        CellError, HostStore, InstalledDefinitionInput, MAIN_WORLD, Model, ObjectRecord,
         SqliteCell, StoreOptions,
     };
     use norn_checker::{EntityArtifactSetContext, ReceiptSources, check_artifact_set_with_receipt};
@@ -471,7 +471,7 @@ mod tests {
             String::from_utf8(canonical_json_of(&fixture.envelopes).expect("canonical set"))
                 .expect("utf8");
         let mut store =
-            CellStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
+            HostStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
         let input = InstalledDefinitionInput {
             canonical_set,
             registry: vec![],
@@ -488,7 +488,7 @@ mod tests {
         (dir, path, model)
     }
     fn open_pack_actions(path: &Path, model: &Model) -> ActionCell {
-        let store = CellStore::open(path, model.clone(), StoreOptions::default()).expect("store");
+        let store = HostStore::open(path, model.clone(), StoreOptions::default()).expect("store");
         SqliteCell::new(store, &physical(ORG).key(), |cmd: &Command<JsonObject>| {
             cmd.payload.clone()
         })
@@ -499,7 +499,7 @@ mod tests {
         model: &Model,
         policy: CompartmentedPolicy,
     ) -> DevHost<NativeEngine> {
-        let store = CellStore::open(path, model.clone(), StoreOptions::default()).expect("reopen");
+        let store = HostStore::open(path, model.clone(), StoreOptions::default()).expect("reopen");
         DevHost::from_store(store, physical(ORG), |cmd: &Command<JsonObject>| {
             cmd.payload.clone()
         })
@@ -610,7 +610,7 @@ mod tests {
     }
     fn read_reveal_ledger_events(path: &Path, model: &Model) -> Vec<(String, String, String)> {
         let store =
-            CellStore::open(path, model.clone(), StoreOptions::default()).expect("open store");
+            HostStore::open(path, model.clone(), StoreOptions::default()).expect("open store");
         store
             .read()
             .ledger_page(0, 500)
@@ -824,7 +824,7 @@ mod tests {
     }
 
     fn assert_action_ref_refusals(cell: &mut ActionCell, env: &ActionEnv<'_>) {
-        let before = cell.store().read().dump().expect("dump before");
+        let before = cell.owner().read().dump().expect("dump before");
         let absent_err = run_action(
             cell,
             env,
@@ -889,7 +889,7 @@ mod tests {
             ),
             "got {err:?}"
         );
-        assert_eq!(cell.store().read().dump().expect("dump after"), before);
+        assert_eq!(cell.owner().read().dump().expect("dump after"), before);
     }
 
     #[test]
@@ -921,7 +921,7 @@ mod tests {
                 )
                 .expect("unmarked ACTION-REF-IFC-1 createLinks must commit cleanly");
                 let links = cell
-                    .store()
+                    .owner()
                     .read()
                     .links(MAIN_WORLD, DISPATCH, "dossier", &disp_id)
                     .expect("read committed dossier link");

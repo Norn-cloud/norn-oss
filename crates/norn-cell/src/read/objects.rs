@@ -10,7 +10,7 @@ use norn_projections::sqlite_ddl::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{StoreReader, decode_row, query_projected, to_i64, to_u64};
+use super::{HostReader, decode_row, query_projected, to_i64, to_u64};
 use crate::codec::{DecodeContext, ValueOwner};
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
@@ -91,7 +91,7 @@ pub(super) fn marking_snapshot_rows_sql(root_table: &str) -> String {
     )
 }
 
-impl<'a, E: SqlEngine> StoreReader<'a, E> {
+impl<'a, E: SqlEngine> HostReader<'a, E> {
     /// Read one exact current quantity head from this trusted store boundary.
     ///
     /// # Errors
