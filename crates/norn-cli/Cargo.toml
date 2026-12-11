@@ -31,6 +31,8 @@ subtle = "2.6.1"
 # for reading pack files.
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.4", features = ["fs"] }
+# `norn serve`: block SIGINT/SIGTERM/SIGHUP and take them on one thread (sigwait).
+nix = { version = "0.31.3", default-features = false, features = ["signal"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

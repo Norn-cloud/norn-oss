@@ -21,7 +21,7 @@ use super::{DefinitionKind, Payload};
 use crate::compiler::types::CompileError;
 
 const RULE_MEMBERS: [&str; 6] = ["id", "params", "output", "slice", "body", "bound"];
-const LAW_MEMBERS: [&str; 4] = ["id", "params", "slice", "holds"];
+const LAW_MEMBERS: [&str; 5] = ["id", "params", "slice", "holds", "onUnknown"];
 const SLICE_MEMBERS: [&str; 6] = ["objectType", "key", "from", "property", "link", "optional"];
 const BINDING_MODES: [(&str, BindingMode); 3] = [
     ("consumes", BindingMode::Consume),
@@ -78,6 +78,26 @@ pub(super) fn lower(
             call,
         )),
     }
+}
+
+pub(super) fn unknown_policy(
+    scope: &Scope,
+    record: &Record,
+) -> Result<norn_ir::v2::closure::LawPolicy, CompileError> {
+    use norn_ir::v2::closure::{LawPolicy, UnknownPolicy};
+    let Some(node) = record.get("onUnknown") else {
+        return Ok(LawPolicy::ImplicitRefusal);
+    };
+    match scope.string(node)? {
+        "refuse" => Ok(UnknownPolicy::Refuse),
+        "require_approval" => Ok(UnknownPolicy::RequireApproval),
+        _ => Err(CompileError::new(
+            "NORN-V2-LAW",
+            "onUnknown must be refuse or require_approval",
+            node,
+        )),
+    }
+    .map(LawPolicy::Explicit)
 }
 
 fn rule(
@@ -140,6 +160,7 @@ fn rule(
         program: None,
         body: Some(ZenExpression(body)),
         bound,
+        on_unknown: unknown_policy(scope, &record)?,
     };
     Ok((rule_id, payload))
 }

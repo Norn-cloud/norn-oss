@@ -190,6 +190,10 @@ pub(crate) enum Command {
     /// Run a loopback-only local HTTP/1.1 development cell.
     Dev(local::DevArgs),
     #[command(
+        about = "Run a durable self-hosted cell with stable token or host-JWT auth, health probes and graceful shutdown."
+    )]
+    Serve(local::ServeArgs),
+    #[command(
         about = "Perform one governed action against a local dev cell (SQLite file or in memory)."
     )]
     Perform(local::PerformArgs),
@@ -475,6 +479,7 @@ fn command_wants_json(command: &Command) -> bool {
         | Command::Add(_)
         | Command::Pack(_)
         | Command::Dev(_)
+        | Command::Serve(_)
         | Command::Capabilities { .. }
         | Command::Eval { .. }
         | Command::Openapi
@@ -502,6 +507,7 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
         Command::Pack(args) => pack_lock::execute(&args),
         Command::Test(args) => local::execute_test(&args),
         Command::Dev(args) => local::execute_dev(&args),
+        Command::Serve(args) => local::execute_serve(&args),
         Command::Perform(args) => local::execute_perform(&args),
         Command::Mount(args) => local::execute_mount(&args),
         Command::Openapi => legacy_to_output(

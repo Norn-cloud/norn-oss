@@ -13,6 +13,7 @@ export const floor = Norn.setting(bank, { key: "floor", type: T.int({ lo: 0, hi:
 
 export const Account = Norn.object(bank, {
   name: "Account",
+  invariants: { nonnegative: { onUnknown: "refuse", invariant: (account) => account.balance >= 0 } },
   implements: ["finance.CashContainer"],
   properties: { balance: T.decimal({ scale: 2, lo: "0", hi: "1000000.00" }) },
 })
@@ -23,6 +24,6 @@ export const chargeFee = Norn.action(bank, {
   decide: (ctx) => ({ write: { account: { balance: E.round(ctx.account.balance - ctx.account.balance * feeRate, 2, "half_even") } } }),
 })
 
-export const minimumBalance = Norn.law(bank, { id: "minimum_balance", on: Account, invariant: (account) => account.balance >= floor })
+export const minimumBalance = Norn.law(bank, { id: "minimum_balance", on: Account, onUnknown: "require_approval", invariant: (account) => account.balance >= floor })
 
 export const teller = Norn.access(bank, { id: "teller", roles: ["teller"] })

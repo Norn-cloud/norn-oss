@@ -8,6 +8,7 @@ use norn_checker::ifc::v2::{
     lattice::LabelCatalog,
     summary::{DeclassifyGuard, WriteTarget},
 };
+use norn_checker::v2_ext::coverage::{Sources, sources};
 use norn_checker::v2_ext::law_flow::{self, Bindings, Writes};
 use norn_core::{Abs, CoreEnv, Date, EvalExit, ValidatedInputs, Value, eval};
 use norn_ir::access::{
@@ -33,13 +34,15 @@ use crate::refusal::RefusalCategory;
 use super::super::{
     types::ActionCall,
     v2_claims::claim_commit_pc,
-    v2_commit::{LawObservation, WriteLaw},
     v2_labels::{joined, occurrences, visited},
     v2_lcwa::{SliceCoverage, UnknownPolicy},
 };
 use super::bind::read_target;
 use super::values::{core, decode, present};
 use super::{Bound, FUEL_BUDGET, Refused, V2_EXTENSION, invalid, rule_refusal, typed, unwired};
+
+#[path = "v2_write_laws.rs"]
+mod write_laws;
 
 /// Every complete link target set the turn read from the host, by source and link.
 pub(super) type LinkLog = RefCell<BTreeMap<(FactKey, String), Vec<LinkReadTarget>>>;
@@ -53,6 +56,7 @@ pub struct V2Policy {
     pub properties: BTreeMap<(ObjectTypeName, String), Vec<MarkingId>>,
     pub reveals: BTreeMap<String, BTreeSet<String>>,
     pub links: BTreeMap<(ObjectTypeName, String), ObjectTypeName>,
+    pub sources: Sources,
     pub laws: BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>,
     pub lifecycles: BTreeMap<ObjectTypeName, Vec<V2Lifecycle>>,
     pub settings: BTreeMap<String, Vec<V2Setting>>,
@@ -195,7 +199,11 @@ impl V2Policy {
     /// or a norm the definitions do not ground.
     pub fn from_artifacts(artifacts: &[ArtifactEnvelope]) -> Result<Self, String> {
         crate::normative::bind_norms(artifacts)?;
-        let mut policy = Self::default();
+        let mut policy = Self {
+            sources: sources(artifacts)
+                .map_err(|(id, path, code)| format!("{id}{path}: {code}"))?,
+            ..Self::default()
+        };
         for artifact in artifacts {
             if artifact.kind() == ArtifactKind::Policy {
                 policy.reveal_rules(artifact)?;
@@ -396,6 +404,7 @@ pub(super) type Guard<'a> = (&'a str, Rule, Vec<(String, Rule)>);
 pub(super) type Framed = BTreeSet<(FactKey, String)>;
 
 pub(super) struct Rule {
+    on_unknown: UnknownPolicy,
     pub(super) id: String,
     pub(super) output: CoreType,
     pub(super) facts: ProgramFacts,
@@ -430,6 +439,7 @@ pub(super) fn admit<X>(payload: &RulePayloadV3, env: &CoreEnv) -> Result<Rule, R
     let facts = ProgramFacts::admit_output(program, &payload.output, env)
         .map_err(|e| unwired(&format!("{}: {e}", payload.rule_id)))?;
     Ok(Rule {
+        on_unknown: payload.on_unknown.effective(),
         id: payload.rule_id.clone(),
         output: payload.output.clone(),
         facts,
@@ -512,6 +522,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         let pending: BTreeMap<(&FactKey, &String), &FactKey> = self
             .links
             .iter()
+            .filter(|write| matches!(write.mutation, crate::cell_host::LinkMutation::Add { .. }))
             .map(|write| ((&write.key.source, &write.key.link), &write.key.target))
             .collect();
         for hop in &path.hops {
@@ -669,7 +680,8 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         rule: &Rule,
         inputs: &BTreeMap<String, Value>,
     ) -> Result<Value, Refused<H::Error>> {
-        self.evaluate_at(rule, inputs, &self.aliases, self.today)
+        self.evaluate_at(rule, inputs, &self.aliases, self.today, None)?
+            .ok_or_else(|| rule_refusal(rule, "core.contract"))
     }
 
     fn evaluate_at(
@@ -678,7 +690,8 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         inputs: &BTreeMap<String, Value>,
         aliases: &BTreeMap<&str, &FactKey>,
         today: Date,
-    ) -> Result<Value, Refused<H::Error>> {
+        law_coverage: Option<SliceCoverage>,
+    ) -> Result<Option<Value>, Refused<H::Error>> {
         let admitted = rule.facts.admitted();
         let params = admitted
             .program()
@@ -692,10 +705,19 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             let Some(start) = aliases.get(path.alias.as_str()) else {
                 continue;
             };
-            let Some((key, _, _)) = self.walk(start, path)? else {
-                continue;
+            let raw = match self.walk(start, path)? {
+                Some((key, _, _)) => self.value(&key, path.property.as_str())?,
+                None => None,
             };
-            let Some(raw) = self.value(&key, path.property.as_str())? else {
+            let Some(raw) = raw else {
+                if let Some(coverage) = law_coverage
+                    && (coverage != SliceCoverage::Native
+                        || ty
+                            .as_ref()
+                            .is_some_and(|t| !matches!(t, CoreType::Option { .. })))
+                {
+                    return Ok(None);
+                }
                 continue;
             };
             let value = match ty {
@@ -717,91 +739,12 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             EvalExit::Value(value)
                 if Abs::of(&rule.output).is_ok_and(|abs| abs.contains(&value)) =>
             {
-                Ok(value)
+                Ok(Some(value))
             }
             EvalExit::Value(_) => Err(rule_refusal(rule, "core.out_of_range")),
             EvalExit::Trap(_) => Err(rule_refusal(rule, "core.trap")),
             EvalExit::OutOfFuel => Err(rule_refusal(rule, "core.fuel")),
         }
-    }
-
-    /// Unframed post-state write laws of written rows, refusing link-mutated reads.
-    ///
-    /// # Errors
-    /// An alias-less/unadmitted law, bad timezone, or a law reading a mutated link property.
-    pub(super) fn laws(
-        &self,
-        bound: &[Bound],
-        framed: &Framed,
-        now_ms: u64,
-    ) -> Result<Vec<WriteLaw>, Refused<H::Error>> {
-        let written = bound
-            .iter()
-            .filter(|row| self.pending.contains_key(&row.key));
-        for row in written.clone().filter(|row| row.state.exists()) {
-            let Some(after) = self.pending.get(&row.key) else {
-                continue;
-            };
-            let before = row.state.values.clone().unwrap_or_default();
-            for (owner, payloads) in &self.policy.laws {
-                for payload in payloads {
-                    let program = payload.program.as_ref().ok_or_else(|| {
-                        unwired(&format!("{} carries no compiled program", payload.rule_id))
-                    })?;
-                    let (mut paths, mut ignored) = (BTreeMap::new(), BTreeSet::new());
-                    footprint(&program.body, program, &mut paths, &mut ignored);
-                    let mut reached = false;
-                    for path in paths.keys().filter(|path| !path.hops.is_empty()) {
-                        let ty = self.hop_type(owner, path).ok_or_else(|| {
-                            unwired(&format!("law {} reads an undeclared link", payload.rule_id))
-                        })?;
-                        reached |= *ty == row.key.object_type
-                            && after.get(path.property.as_str())
-                                != before.get(path.property.as_str());
-                    }
-                    if reached {
-                        return Err(unwired(&format!(
-                            "law {} reads a changed {} property through a link",
-                            payload.rule_id,
-                            row.key.object_type.as_str()
-                        )));
-                    }
-                }
-            }
-        }
-        let mut laws = Vec::new();
-        let mut observed = self.written_laws(written)?;
-        observed.retain(|(row, _, rule)| !framed.contains(&(row.key.clone(), rule.id.clone())));
-        for (row, alias, rule) in observed {
-            let aliases = BTreeMap::from([(alias.as_str(), &row.key)]);
-            let tz = self.policy.timezones.get(&row.key.object_type);
-            let day = super::effects::today_in(now_ms, tz.map(String::as_str))?;
-            let holds = matches!(
-                self.evaluate_at(&rule, &BTreeMap::new(), &aliases, day),
-                Ok(Value::Bool(true))
-            );
-            laws.push(WriteLaw {
-                id: rule.id,
-                observation: LawObservation::Forall {
-                    counterexample: !holds,
-                },
-                coverage: SliceCoverage::Native,
-                policy: UnknownPolicy::Refuse,
-            });
-        }
-        Ok(laws)
-    }
-
-    fn hop_type<'p>(
-        &'p self,
-        owner: &'p ObjectTypeName,
-        path: &ReadPath,
-    ) -> Option<&'p ObjectTypeName> {
-        let mut at = owner;
-        for hop in &path.hops {
-            at = self.policy.links.get(&(at.clone(), hop.0.clone()))?;
-        }
-        Some(at)
     }
 }
 

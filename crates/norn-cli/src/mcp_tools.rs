@@ -820,6 +820,7 @@ pub(crate) fn call_tool(
         | Command::SourceDigest { .. }
         | Command::Version { .. }
         | Command::Dev(_)
+        | Command::Serve(_)
         | Command::Perform(_)
         | Command::Mount(_)
         | Command::Add(_)
