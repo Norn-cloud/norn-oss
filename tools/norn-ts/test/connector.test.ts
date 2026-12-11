@@ -49,7 +49,7 @@ test("all auth declarations are admitted by the Rust checker", () => {
   expect(admitted.admitted).toBe(true)
 })
 
-for (const [fixture, code] of [["connector-secret", "NORN-FLOW-TYPE"], ["connector-write", "NORN-FLOW-TYPE"], ["connector-aliased-secret", "NORN-FLOW-LITERAL"]]) test(`${fixture} is rejected at the typed authoring boundary`, () => {
+for (const [fixture, code] of [["connector-secret", "NORN-FLOW-TYPE"], ["connector-write", "NORN-FLOW-TYPE"], ["connector-aliased-secret", "NORN-FLOW-LITERAL"]] as const) test(`${fixture} is rejected at the typed authoring boundary`, () => {
   const result = compileDefinitions(join(TOOL_ROOT, `fixtures/definitions/invalid/${fixture}.ts`), options)
   expect(result.ok ? [] : result.diagnostics.map((d) => d.code)).toContain(code)
 })
