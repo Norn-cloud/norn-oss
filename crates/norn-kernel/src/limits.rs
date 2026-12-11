@@ -28,7 +28,7 @@ use crate::limits_core::{SliceLimitKind, SliceMeterCore, SliceRefusal};
 pub use norn_ir::limit_profile::{
     DecideBudget, EnvelopeLimits, HelperLimits, LIMIT_PROFILE_HASH_PROFILE, LimitProfileRef,
     MemoryLimits, NORN_LIMITS_PROFILE_ID, NORN_LIMITS_V1_SHA256, NORN_LIMITS_V1_VERSION,
-    ResourceLimitProfile, SliceLimits, TurnBudget,
+    ResourceLimitProfile, SliceLimits, TurnBudget, ValueBoundViolation, ValueLimits,
 };
 
 /// Which ingress limit was exceeded.

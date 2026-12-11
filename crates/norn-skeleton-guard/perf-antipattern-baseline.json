@@ -90,8 +90,6 @@
   "crates/norn-cell-do/src/dev/policy.rs:loop-heavy-work": 1,
   "crates/norn-cell-do/src/mcp.rs:loop-linear-scan": 1,
   "crates/norn-cell-do/src/policy.rs:loop-linear-scan": 2,
-  "crates/norn-cell-do/src/reads.rs:loop-heavy-work": 1,
-  "crates/norn-cell-do/src/reads.rs:loop-linear-scan": 6,
   "crates/norn-cell-do/src/seed.rs:loop-linear-scan": 1,
   "crates/norn-cell-do/src/server.rs:loop-linear-scan": 3,
   "crates/norn-cell-rivet/src/conformance.rs:loop-sql": 3,

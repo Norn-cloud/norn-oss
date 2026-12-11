@@ -21,7 +21,6 @@ use super::model::{
 
 const DEFAULT_INT_LO: i64 = -9_007_199_254_740_991;
 const DEFAULT_INT_HI: i64 = 9_007_199_254_740_991;
-const DEFAULT_TEXT_MAX_BYTES: u32 = 65_536;
 const MAX_REF_DEPTH: usize = 16;
 
 /// External base object schema from `--base` / `--foundation` entity artifacts.
@@ -360,12 +359,13 @@ fn entity_type_to_core(
             }
             "decimal" => parse_decimal_core(ty, constraints),
             "text" => {
-                let max_bytes = constraints
+                let limits = norn_ir::ResourceLimitProfile::norn_limits_v1().value_limits();
+                let explicit = constraints
                     .and_then(|c| c.get("maxLength"))
                     .and_then(Value::as_u64)
-                    .and_then(|n| u32::try_from(n).ok())
-                    .filter(|n| *n > 0)
-                    .map_or(DEFAULT_TEXT_MAX_BYTES, |chars| chars.saturating_mul(4));
+                    .filter(|n| *n > 0);
+                let max_bytes =
+                    u32::try_from(limits.effective_string_max_bytes(explicit)).unwrap_or(u32::MAX);
                 CoreType::Text { max_bytes }
             }
             "enum" => {

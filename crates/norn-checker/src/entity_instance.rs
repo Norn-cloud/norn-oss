@@ -665,7 +665,7 @@ impl EffectiveProperty {
                     _ => (!value.is_null(), "json-ext"),
                 };
                 if matches {
-                    Ok(())
+                    types::check_json_value_bounds(value, &norn_ir::ValueLimits::DEFAULT)
                 } else {
                     Err(InstanceError::TypeMismatch(label))
                 }
@@ -921,7 +921,9 @@ impl EffectiveProperty {
             _ => true,
         };
         if matches {
-            Ok(())
+            norn_ir::ValueLimits::DEFAULT
+                .check_runtime_value(value)
+                .map_err(|error| InstanceError::ConstraintViolation(error.to_string()))
         } else {
             Err(InstanceError::TypeMismatch("json-ext"))
         }
@@ -1154,15 +1156,10 @@ impl EffectiveProperty {
                     min.0
                 )));
             }
-            if let Some(max) = constraints.max_length
-                && length > max.0
-            {
-                return Err(InstanceError::ConstraintViolation(format!(
-                    "has {length} characters, more than maxLength {}",
-                    max.0
-                )));
-            }
         }
+        norn_ir::ValueLimits::DEFAULT
+            .check_text(text, self.explicit_max_length())
+            .map_err(|error| InstanceError::ConstraintViolation(error.to_string()))?;
         for (pattern, regex) in &self.patterns {
             if !regex.as_ref().is_some_and(|regex| regex.is_match(text)) {
                 return Err(InstanceError::ConstraintViolation(format!(

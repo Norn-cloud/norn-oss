@@ -129,22 +129,53 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec {
         op: "explain",
         subcommand: None,
-        description: "Explain an action, law, concept or diagnostic code.",
+        description: "Explain an action, law, concept, outline, object, role or diagnostic code.",
         params: &[
             param(
                 "kind",
                 ParamKind::Text,
-                "action, law, concept, diagnostic, or a diagnostic code.",
+                "action, law, concept, outline, object, role, diagnostic, or a diagnostic code.",
             ),
             param("id", ParamKind::Text, "Subject id or diagnostic code."),
-            param(
-                "defs",
-                ParamKind::Text,
-                "Artifact JSON or dir (action/law/concept).",
-            ),
+            param("defs", ParamKind::Text, "Artifact JSON or dir."),
             BASE,
             param("context", ParamKind::Text, "Checker context JSON."),
             param("format", ParamKind::Choice(&["text", "json"]), ""),
+            param(
+                "who_can_read",
+                ParamKind::Flag,
+                "Query read policy and markings for kind=object.",
+            ),
+            param(
+                "principal",
+                ParamKind::Text,
+                "Concrete principal subject id for runtime read evaluation.",
+            ),
+            param(
+                "role",
+                ParamKind::TextList,
+                "Concrete principal role(s) for runtime read evaluation.",
+            ),
+            param(
+                "resource",
+                ParamKind::Text,
+                "Concrete resource id (or Type/id for kind=role) for runtime read evaluation.",
+            ),
+            param(
+                "resource_values",
+                ParamKind::Text,
+                "JSON object of resource row attributes for runtime read evaluation.",
+            ),
+            param(
+                "revision",
+                ParamKind::Text,
+                "Optional revision identifier for concrete read evaluation.",
+            ),
+            param(
+                "scope",
+                ParamKind::Text,
+                "Optional JSON scope object for concrete read evaluation.",
+            ),
         ],
         required: &["kind"],
         detail: true,

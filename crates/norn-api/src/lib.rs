@@ -25,6 +25,8 @@ pub mod compose_routes;
 pub mod contracts;
 pub(crate) mod decision_refusal;
 pub mod decisions;
+/// Shared declared entity read-policy compiler and evaluator.
+pub mod declared_reads;
 /// Governed Ring-0 Fellegi-Sunter entity resolution (`POST /v1/entities:resolve`).
 pub mod entity_routes;
 /// Deterministic ontology intelligence compilers (`POST /v1/intelligence/{compiler}`).

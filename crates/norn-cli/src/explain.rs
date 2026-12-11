@@ -4,11 +4,14 @@ use norn_ir::explain::{ExplainOptions, ExplainReport};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+#[path = "explain_semantic.rs"]
+mod semantic;
+
 #[derive(Debug, Args)]
 pub(crate) struct ExplainArgs {
-    /// Subject kind (`action`, `law`, `concept`, `diagnostic`) or a dotted diagnostic code.
+    /// Subject kind (`action`, `law`, `concept`, `outline`, `object`, `role`, `diagnostic`) or a dotted diagnostic code.
     pub(crate) kind: String,
-    /// Subject identifier or diagnostic code (optional when `kind` is a dotted diagnostic code).
+    /// Subject identifier or diagnostic code (optional for `outline` or when `kind` is a dotted diagnostic code).
     pub(crate) id: Option<String>,
     /// A JSON artifact array or directory of artifact envelopes.
     #[arg(long)]
@@ -25,9 +28,42 @@ pub(crate) struct ExplainArgs {
     pub(crate) format: String,
     #[command(flatten)]
     pub(crate) translation: ExplainTranslation,
+    #[command(flatten)]
+    pub(crate) principal: ExplainPrincipalArgs,
+    #[command(flatten)]
+    pub(crate) resource: ExplainResourceArgs,
     /// Show the full `SHA-256` closure inventory, raw writer/read JSON, and uncapped details.
     #[arg(long)]
     pub(crate) verbose: bool,
+}
+
+#[derive(Debug, Args, Default)]
+pub(crate) struct ExplainPrincipalArgs {
+    /// Query read policy conditions, IFC markings, and declassification paths for `explain object <Type>`.
+    #[arg(long)]
+    pub(crate) who_can_read: bool,
+    /// Concrete principal subject id for runtime read evaluation.
+    #[arg(long)]
+    pub(crate) principal: Option<String>,
+    /// Concrete principal role (repeatable) for runtime read evaluation.
+    #[arg(long)]
+    pub(crate) role: Vec<String>,
+    /// Optional JSON object of scope dimensions (`org`, `environment`, etc.) for concrete read evaluation.
+    #[arg(long)]
+    pub(crate) scope: Option<String>,
+}
+
+#[derive(Debug, Args, Default)]
+pub(crate) struct ExplainResourceArgs {
+    /// Concrete resource id (or `<Type>/<id>` for `explain role`) for runtime read evaluation.
+    #[arg(long)]
+    pub(crate) resource: Option<String>,
+    /// Optional JSON object of resource row attributes for runtime read evaluation.
+    #[arg(long)]
+    pub(crate) resource_values: Option<String>,
+    /// Optional revision identifier recorded in concrete read decisions.
+    #[arg(long)]
+    pub(crate) revision: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -61,18 +97,15 @@ pub(crate) fn execute(args: &ExplainArgs) -> Result<(String, bool), String> {
     if args.id.is_none() && crate::explain_support::looks_like_diagnostic_code(&args.kind) {
         return crate::explain_support::execute_diagnostic(&args.kind, &args.format);
     }
-    if !matches!(args.kind.as_str(), "action" | "law" | "concept") {
+    if !matches!(
+        args.kind.as_str(),
+        "action" | "law" | "concept" | "outline" | "object" | "role"
+    ) {
         return Err(format!(
-            "invalid explain kind `{}`: expected action, law, concept, diagnostic, or a dotted diagnostic code",
+            "invalid explain kind `{}`: expected action, law, concept, outline, object, role, diagnostic, or a dotted diagnostic code",
             args.kind
         ));
     }
-    let id = args.id.as_deref().ok_or_else(|| {
-        format!(
-            "missing target id: usage `norn explain {} <ID> --defs <PATH>`",
-            args.kind
-        )
-    })?;
     let defs_path = args
         .defs
         .as_deref()
@@ -88,6 +121,15 @@ pub(crate) fn execute(args: &ExplainArgs) -> Result<(String, bool), String> {
         read,
         definitions,
     )?;
+    if let Some(result) = semantic::try_execute(args, &artifacts, &context)? {
+        return Ok(result);
+    }
+    let id = args.id.as_deref().ok_or_else(|| {
+        format!(
+            "missing target id: usage `norn explain {} <ID> --defs <PATH>`",
+            args.kind
+        )
+    })?;
     let options = ExplainOptions {
         locale: args.translation.locale.clone(),
         requirements: args
@@ -276,80 +318,72 @@ mod tests {
     use super::*;
     use clap::Parser;
 
+    #[rustfmt::skip]
     #[test]
     fn real_command_parses_and_projects_the_shared_abi_in_both_formats() {
         let dir = tempfile::tempdir().unwrap();
-        let ent = include_str!("../../../fixtures/law-ir/entities.json");
-        let law = include_str!("../../../fixtures/law-ir/laws.json");
+        let (ent, law) = (include_str!("../../../fixtures/law-ir/entities.json"), include_str!("../../../fixtures/law-ir/laws.json"));
         let mut pool: Vec<serde_json::Value> = serde_json::from_str(ent).unwrap();
         pool.extend(serde_json::from_str::<Vec<serde_json::Value>>(law).unwrap());
-        let write = |name: &str, body: &str| {
-            let p = dir.path().join(name);
-            std::fs::write(&p, body).unwrap();
-            p
-        };
-        let all_p = write("all.json", &serde_json::to_string(&pool).unwrap());
-        let base_p = write("b.json", ent);
-        let defs_p = write("d.json", law);
-        let ctx_p = dir.path().join("c.json");
-        let (all, b, d, c) = (
-            all_p.to_str().unwrap(),
-            base_p.to_str().unwrap(),
-            defs_p.to_str().unwrap(),
-            ctx_p.to_str().unwrap(),
-        );
-        let parse = |extra: &[&str]| {
-            let argv = [
-                &["norn", "explain", "law", "erpnext.no_unpaid_ship"][..],
-                extra,
-            ]
-            .concat();
-            match crate::Cli::try_parse_from(argv).unwrap().command {
-                crate::Command::Explain(args) => args,
-                _ => panic!("wrong command"),
-            }
-        };
+        let write = |name: &str, body: &str| { let p = dir.path().join(name); std::fs::write(&p, body).unwrap(); p };
+        let (all_p, base_p, defs_p, ctx_p) = (write("all.json", &serde_json::to_string(&pool).unwrap()), write("b.json", ent), write("d.json", law), dir.path().join("c.json"));
+        let (all, b, d, c) = (all_p.to_str().unwrap(), base_p.to_str().unwrap(), defs_p.to_str().unwrap(), ctx_p.to_str().unwrap());
+        let parse = |extra: &[&str]| match crate::Cli::try_parse_from([&["norn", "explain", "law", "erpnext.no_unpaid_ship"][..], extra].concat()).unwrap().command { crate::Command::Explain(args) => args, _ => panic!("wrong command") };
         for fmt in ["json", "text"] {
-            let args = parse(&["--defs", all, "--format", fmt]);
-            let (text, admitted) = execute(&args).unwrap();
+            let (text, admitted) = execute(&parse(&["--defs", all, "--format", fmt])).unwrap();
             assert!(admitted);
             if fmt == "json" {
                 let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-                assert_eq!(v["format"], "norn/explain@2");
-                assert_eq!(
-                    text.as_bytes(),
-                    norn_ir::canonical::canonical_json_of(&v).unwrap()
-                );
-                assert_eq!(v["report"]["laws"][0]["proof"], "unknown");
+                assert_eq!((&v["format"], text.as_bytes(), &v["report"]["laws"][0]["proof"]), (&serde_json::json!("norn/explain@2"), norn_ir::canonical::canonical_json_of(&v).unwrap().as_slice(), &serde_json::json!("unknown")));
             } else {
-                assert!(text.contains("proof structural") && text.contains("preservation"));
-                assert!(text.contains("fixtures/law-ir/laws.source.ts"));
+                assert!(text.contains("proof structural") && text.contains("preservation") && text.contains("fixtures/law-ir/laws.source.ts"));
             }
         }
-        for (raw_ctx, frag) in [
-            (None, None),
-            (Some("null"), Some("JSON object")),
-            (Some(""), Some("JSON object")),
-            (Some(r#"{"base": null}"#), Some("JSON array")),
-        ] {
+        for (raw_ctx, frag) in [(None, None), (Some("null"), Some("JSON object")), (Some(""), Some("JSON object")), (Some(r#"{"base": null}"#), Some("JSON array"))] {
             let mut argv = vec!["--defs", d, "--base", b, "--format", "json"];
-            if let Some(raw) = raw_ctx {
-                std::fs::write(&ctx_p, raw).unwrap();
-                argv.extend(["--context", c]);
-            }
+            if let Some(raw) = raw_ctx { std::fs::write(&ctx_p, raw).unwrap(); argv.extend(["--context", c]); }
             let args = parse(&argv);
-            if let Some(frag) = frag {
-                assert!(execute(&args).unwrap_err().contains(frag));
-            } else {
+            if let Some(frag) = frag { assert!(execute(&args).unwrap_err().contains(frag)); } else {
                 let (out, admitted) = execute(&args).unwrap();
-                assert!(admitted, "{out}");
                 let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-                assert_eq!(v["admitted"], true);
-                assert_eq!(
-                    v["report"]["laws"][0]["law"]["id"],
-                    "erpnext.no_unpaid_ship"
-                );
+                assert!(admitted && v["admitted"] == true && v["report"]["laws"][0]["law"]["id"] == "erpnext.no_unpaid_ship", "{out}");
             }
         }
+    }
+
+    #[rustfmt::skip]
+    #[test]
+    fn semantic_outline_role_and_who_can_read_match_runtime_decisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let sc = serde_json::json!({"orgId":"org_demo","environmentId":"dev"});
+        let pool = serde_json::json!([
+            {"artifactId":"hr.markings.entity","dependencies":[],"irVersion":"0.1","kind":"entity","lifecycle":"active","name":"Markings","namespace":"hr","payload":{"entityVersion":"2.0","markings":[{"id":"pii.staff","label":"Staff PII","severity":"high","category":"pii","mask":{"kind":"redacted"}}]},"provenance":{"source":"system","sourcePath":"test"},"scope":sc,"version":"1.0.0"},
+            {"artifactId":"hr.CashTillShift.entity","dependencies":[],"irVersion":"0.1","kind":"entity","lifecycle":"active","name":"Shift","namespace":"hr","payload":{"entityVersion":"2.0","objectType":{"name":"hr.CashTillShift","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"cashier_id","type":{"kind":"text"},"markings":["pii.staff"]},{"id":"status","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]},"default":"open"}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"transitions":[{"id":"close","from":["open"],"to":"closed"}]}]}},"provenance":{"source":"system","sourcePath":"test"},"scope":sc,"version":"1.0.0"},
+            {"artifactId":"hr.till.access.policy","dependencies":[],"irVersion":"0.1","kind":"policy","lifecycle":"active","name":"Access","namespace":"hr","payload":{"accessVersion":"0.1","policyId":"hr.till.access","rules":[{"ruleId":"mgr_read","actions":["norn.read"],"resourceType":"hr.CashTillShift","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["store_manager"]}}]},{"ruleId":"own_read","actions":["norn.read"],"resourceType":"hr.CashTillShift","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cashier"]}},{"resource":{"name":"cashier_id","op":"eq","value":{"principalAttribute":"id"}}}]},{"ruleId":"reveal_staff","actions":["norn.reveal"],"resourceType":"norn.Marking","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["store_manager"]}},{"marking":{"anyOf":["pii.staff"]}}]}]},"provenance":{"source":"system","sourcePath":"test"},"scope":sc,"version":"1.0.0"}
+        ]);
+        let defs_p = dir.path().join("defs.json");
+        std::fs::write(&defs_p, pool.to_string()).unwrap();
+        let defs = defs_p.to_str().unwrap();
+        let run = |argv: &[&str]| { let crate::Command::Explain(args) = crate::Cli::try_parse_from(argv).unwrap().command else { panic!("wrong") }; execute(&args).unwrap() };
+        let (out_json, ok) = run(&["norn", "explain", "outline", "--defs", defs, "--format", "json"]);
+        let ov: serde_json::Value = serde_json::from_str(&out_json).unwrap();
+        assert!(ok && ov["format"] == "norn/explain-outline@1" && ov["objects"][0]["name"] == "hr.CashTillShift" && ov["lifecycles"][0]["property"] == "status" && ov["markings"][0]["id"] == "pii.staff");
+        let (out_txt, ok_txt) = run(&["norn", "explain", "outline", "--defs", defs, "--format", "text"]);
+        assert!(ok_txt && out_txt.contains("hr.CashTillShift") && out_txt.contains("pii.staff"));
+        let arts: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_value(pool).unwrap();
+        let (reads, _) = norn_api::declared_reads::compile_and_lineage(&arts).unwrap();
+        let smap = BTreeMap::from([("org".into(), "org_demo".into()), ("environment".into(), "dev".into())]);
+        for (p, r, rj, want) in [("user:alice", "cashier", r#"{"cashier_id":"user:alice"}"#, true), ("user:alice", "cashier", r#"{"cashier_id":"user:bob"}"#, false), ("user:mgr", "store_manager", r#"{"cashier_id":"user:bob"}"#, true)] {
+            let (raw, ok) = run(&["norn", "explain", "object", "hr.CashTillShift", "--who-can-read", "--defs", defs, "--format", "json", "--principal", p, "--role", r, "--resource", "shift-1", "--resource-values", rj, "--revision", "rev-1"]);
+            let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            let rv = norn_ir::RuntimeValue::from_json_text(rj).unwrap();
+            let rt = reads.evaluate_query(&norn_api::declared_reads::ConcreteReadQuery { principal: p, roles: &[r.to_owned()], object_type: "hr.CashTillShift", resource_id: Some("shift-1"), resource_values: rv.as_object(), scope: Some(&smap) });
+            assert!(ok && v["declassificationPaths"][0]["action"] == "norn.reveal" && v["decision"]["directReadAllowed"] == want && v["decision"]["directReadAllowed"] == rt.direct_read.is_allowed());
+        }
+        let (rr, ok) = run(&["norn", "explain", "role", "store_manager", "--defs", defs, "--format", "json", "--resource", "hr.CashTillShift/shift-1"]);
+        let rv: serde_json::Value = serde_json::from_str(&rr).unwrap();
+        assert!(ok && rv["readableTypes"][0]["resourceType"] == "hr.CashTillShift" && rv["decision"]["directReadAllowed"] == true);
+        let (rt, ok_rt) = run(&["norn", "explain", "role", "cashier", "--defs", defs, "--format", "text"]);
+        assert!(ok_rt && rt.contains("Role cashier") && rt.contains("hr.CashTillShift"));
     }
 }
