@@ -133,6 +133,9 @@ type Bindings = Readonly<Record<string, ObjectTypeName>>
 type NoBindings = Readonly<Record<never, ObjectTypeName>>
 type Handles<B extends Bindings, M extends BindingMode> = { readonly [K in keyof B]: ClaimHandle<M, B[K]> }
 
+/** A range every integer result of a rule lies in (`norn_ir::v2::core::DerivationBound`); `norn check` must prove it. */
+export type DerivationBound = { readonly kind: "bounded"; readonly lo: number; readonly hi: number } | { readonly kind: "non_negative" }
+
 /** A RuleIR v3 rule definition. */
 export interface RuleDefinition<Id extends QualifiedId, P extends Params, O> {
   readonly kind: "rule"
@@ -141,6 +144,8 @@ export interface RuleDefinition<Id extends QualifiedId, P extends Params, O> {
   readonly output: TypeSpec<O>
   readonly slice?: Readonly<Record<string, SliceEntry>>
   readonly body: Expr<O>
+  /** `Norn.bounded(lo, hi)` or `Norn.nonNegative()`: proved by `norn check`, else refused with a counterexample or as unknown. */
+  readonly bound?: O extends number ? DerivationBound : never
 }
 
 /** A boolean RuleIR v3 rule that must hold. */
@@ -186,6 +191,10 @@ export const Norn = {
     ...spec,
   }),
   law,
+  /** Every integer result of the rule lies in `lo..=hi`. */
+  bounded: (lo: number, hi: number): DerivationBound => ({ kind: "bounded", lo, hi }),
+  /** Every integer result of the rule is at least zero. */
+  nonNegative: (): DerivationBound => ({ kind: "non_negative" }),
   affine: <const Id extends QualifiedId, const C extends Bindings = NoBindings, const Pr extends Bindings = NoBindings, const Pi extends Bindings = NoBindings>(spec: {
     readonly id: Id
     readonly consumes?: C
@@ -200,6 +209,9 @@ export const Norn = {
   }),
   /** Lower `value`'s label under `marking` for the named `purpose` (`Op::Declassify`). */
   declassify: <V>(value: Expr<V>, marking: string, purpose: string): Expr<V> => expr("declassify", value, marking, purpose),
+  /** Raise `value`'s integrity to trusted behind a `schema`, `signature` or `approval` boundary (`Op::Endorse`). */
+  endorse: <V>(value: Expr<V>, boundary: "schema" | "signature" | "approval", justification: string): Expr<V> =>
+    expr("endorse", value, boundary, justification),
   domain: Define.domain,
   object: Define.object,
   refusal: Define.refusal,

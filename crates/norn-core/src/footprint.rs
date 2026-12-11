@@ -124,6 +124,7 @@ pub(crate) fn infer(
                 | Op::Unwrap { .. }
                 | Op::Field { .. }
                 | Op::Declassify { .. }
+                | Op::Endorse { .. }
                 | Op::ReadSetting { .. } => {}
             }
         }
@@ -202,7 +203,8 @@ impl Deps<'_> {
             Op::Un { arg: value, .. }
             | Op::Unwrap { value }
             | Op::Field { record: value, .. }
-            | Op::Declassify { value, .. } => (self.get(*value), None),
+            | Op::Declassify { value, .. }
+            | Op::Endorse { value, .. } => (self.get(*value), None),
             Op::Bin { lhs, rhs, .. } => (self.all(&[*lhs, *rhs]), None),
             Op::Div { num, den, .. } => (self.all(&[*num, *den]), None),
             Op::DateAddMonths { date, months, .. } => (self.all(&[*date, *months]), None),

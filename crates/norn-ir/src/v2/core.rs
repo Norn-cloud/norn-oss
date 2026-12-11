@@ -48,6 +48,74 @@ pub struct RulePayloadV3 {
     /// ZEN source of the body, when no structured `program` is carried.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<crate::ZenExpression>,
+    /// The range every integer result must lie in; `norn check` proves it,
+    /// refutes it with a replayed counterexample, or refuses it as unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound: Option<DerivationBound>,
+}
+
+/// An author-declared range of a pure integer derivation's result, tagged by `kind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DerivationBound {
+    /// Every result lies in `lo..=hi`.
+    Bounded { lo: i64, hi: i64 },
+    /// Every result is at least zero.
+    NonNegative,
+}
+
+impl DerivationBound {
+    /// The inclusive interval the bound admits.
+    #[must_use]
+    pub const fn interval(self) -> (i64, i64) {
+        match self {
+            Self::Bounded { lo, hi } => (lo, hi),
+            Self::NonNegative => (0, i64::MAX),
+        }
+    }
+}
+
+/// The domain separator of an [`ElisionCertificate`] seal.
+const ELISION_DOMAIN: &[u8] = b"norn.elision-certificate.v1\0";
+
+/// The integer binding sites of one admitted core program whose declared
+/// range check admission proved can never fail, sealed to the program's
+/// digest. Runtime checks stay on by default: an evaluator may skip a site
+/// only when the certificate verifies against the very program it runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ElisionCertificate {
+    /// Lowercase hex Norn1 digest of the admitted program.
+    pub program_digest: String,
+    /// The check sites proven elidable.
+    pub proven_elidable: BTreeSet<ValueId>,
+    /// Lowercase hex seal over `programDigest` and `provenElidable`.
+    pub digest: String,
+}
+
+impl ElisionCertificate {
+    /// Seal `proven_elidable` to the program with Norn1 digest `program`.
+    #[must_use]
+    pub fn seal(program: &[u8; 32], proven_elidable: BTreeSet<ValueId>) -> Self {
+        let program_digest = norn_canonical::hex::encode(program);
+        let digest = Self::seal_of(&program_digest, &proven_elidable).unwrap_or_default();
+        Self {
+            program_digest,
+            proven_elidable,
+            digest,
+        }
+    }
+
+    /// Whether the seal matches the program digest and sites it carries.
+    #[must_use]
+    pub fn sealed(&self) -> bool {
+        Self::seal_of(&self.program_digest, &self.proven_elidable)
+            .is_some_and(|digest| digest == self.digest)
+    }
+
+    fn seal_of(program_digest: &str, sites: &BTreeSet<ValueId>) -> Option<String> {
+        norn_canonical::domain_hash_hex(ELISION_DOMAIN, &(program_digest, sites)).ok()
+    }
 }
 
 /// Why a JSON value is not a RuleIR v3 payload.
@@ -260,6 +328,12 @@ pub enum Op {
     },
     /// Lower `value`'s label under the named declassification rule.
     Declassify {
+        value: ValueId,
+        rule: String,
+    },
+    /// Raise `value`'s integrity to trusted under the named
+    /// `"<boundary>/<justification>"` endorsement rule; the value is unchanged.
+    Endorse {
         value: ValueId,
         rule: String,
     },

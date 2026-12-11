@@ -1364,6 +1364,9 @@
     "mapping.model.unknown_object_type": {
       "message": "{$entity} is not an entity artifact defining an available object type"
     },
+    "mapping.model.unknown_source_acl_field": {
+      "message": "source ACL mirror references a field its dataset does not declare"
+    },
     "mapping.model.unresolved_source": {
       "message": "source schema {$schemaId} version {$version} is not a source_schema artifact of the set or the base"
     },
@@ -1414,6 +1417,9 @@
     },
     "mapping.validation.invalid_required_link": {
       "message": "required relationship {$link} has no exact target key"
+    },
+    "mapping.validation.invalid_source_acl": {
+      "message": "source ACL mirror is not fail-closed: TTL out of bounds, a public or invalid id, a duplicated binding, or no owner, reader, or writer field"
     },
     "mapping.validation.lifecycle_rule_shape": {
       "message": "map {$id} lifecycle {$property} must specify exactly one of state or transition"
@@ -2155,6 +2161,12 @@
     },
     "ui.tier.custom_contract": {
       "message": "a custom catalog entry renders data without a declared contract: {$detail}"
+    },
+    "v2.bound.refuted": {
+      "message": "{$rule}: returns {$result}, outside {$lo}..={$hi}, on {$inputs}"
+    },
+    "v2.bound.unknown": {
+      "message": "{$rule}: bound {$lo}..={$hi} is not proved ({$reason}); declare a narrower output or simplify the body"
     },
     "v2.core.admit": {
       "message": "{$rule}: core admission refused the v2 program: {$reason}"

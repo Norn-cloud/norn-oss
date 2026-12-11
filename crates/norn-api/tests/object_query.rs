@@ -313,10 +313,19 @@ fn a_withheld_record_shows_no_values() {
 }
 
 /// Missing and withheld values sort last in both directions, as one tail in
-/// id order; decimals compare exactly and `id` breaks ties.
+/// id order; decimals compare exactly and `id` breaks ties. Unsorted pages
+/// stream every row once, with the exact total on the first page only.
 #[test]
-fn a_sort_puts_missing_and_withheld_values_last_in_id_order() {
+fn a_sort_puts_missing_and_withheld_values_last_in_id_order_and_plain_pages_stream_once() {
     let (host, _dir) = host_of(&writes([(Some("512"), Some("gold")), (Some("8"), None)]));
+    for limit in ["1", "3", "8", "50"] {
+        let all = pages(&host, "pop", &params(Some(limit), None, None));
+        let expected = (1..=8).map(|id| format!("R-{id:02}")).collect::<Vec<_>>();
+        assert_eq!(ids(&all), expected, "{limit}");
+        let total = all[0].total.as_ref().unwrap();
+        assert_eq!((total.count, total.approximate), (8, false), "{limit}");
+        assert!(all.iter().skip(1).all(|p| p.total.is_none()), "{limit}");
+    }
     for (actor, sort, limit, expected) in [
         ("pop", "desc", "3", "08 01 05 02 07 03 04 06"),
         ("pop", "asc", "2", "07 02 01 05 08 03 04 06"),
@@ -424,19 +433,6 @@ fn a_cursor_binds_its_query_caller_and_snapshot() {
         );
     }
     assert_eq!(ids(&pages(&host, "full", &sorted)).len(), 9);
-}
-
-#[test]
-fn plain_pages_stream_every_row_once() {
-    let (host, _dir) = host_of(&writes([(Some("512"), Some("gold")), (Some("8"), None)]));
-    for limit in ["1", "3", "8", "50"] {
-        let all = pages(&host, "pop", &params(Some(limit), None, None));
-        let expected = (1..=8).map(|id| format!("R-{id:02}")).collect::<Vec<_>>();
-        assert_eq!(ids(&all), expected, "{limit}");
-        let total = all[0].total.as_ref().unwrap();
-        assert_eq!((total.count, total.approximate), (8, false), "{limit}");
-        assert!(all.iter().skip(1).all(|p| p.total.is_none()), "{limit}");
-    }
 }
 
 #[test]

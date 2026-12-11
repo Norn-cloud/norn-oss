@@ -103,6 +103,7 @@ impl CongruenceClosure {
             | Op::Unwrap { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
+            | Op::Endorse { .. }
             | Op::ReadSetting { .. } => {}
         }
     }
@@ -141,6 +142,7 @@ impl CongruenceClosure {
             | Op::Unwrap { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
+            | Op::Endorse { .. }
             | Op::ReadSetting { .. } => opaque,
         }
     }

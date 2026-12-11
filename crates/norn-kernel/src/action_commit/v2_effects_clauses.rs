@@ -341,6 +341,7 @@ impl Planned<'_> {
             writes,
             implicit_reads: main.implicit_reads.clone(),
             declassify: Vec::new(),
+            endorse: Vec::new(),
         };
         clear_with_declassify(
             &summary,

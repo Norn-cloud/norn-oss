@@ -136,6 +136,13 @@ fn independently_open_handles_refresh_newly_governed_action() -> TestResult {
         )
     };
     let (orig, repl) = ("demo.item.upsert", "demo.item.replace");
+    let tree = |a: &LocalActor| -> Result<crate::nornfs::Tree, String> {
+        let sq = scope_query();
+        let g = second.nornfs_grants(&sq, Some(a)).map_err(rerr)?;
+        let catalog = crate::nornfs::Catalog::of("org_demo", a.roles.clone(), g);
+        crate::nornfs::project(&catalog).map_err(rerr)
+    };
+    let before = tree(&mem)?;
     inv(&mem, orig, "before").map_err(rerr)?;
     let mut act = sample_action_json(Some("demo.item.access.policy"));
     *act.pointer_mut("/payload/actionId").ok_or("action id")? = json!(repl);
@@ -175,6 +182,10 @@ fn independently_open_handles_refresh_newly_governed_action() -> TestResult {
         return Err("an ungated call commits".into());
     };
     assert_eq!(rc.outcome, ActionCallOutcome::Committed);
+    let (admin, member) = (tree(&adm)?, tree(&mem)?);
+    assert!(admin.files.contains_key("actions/demo/item.replace.ts"));
+    assert!(member.files.values().all(|text| !text.contains(repl)));
+    assert_ne!(before.files["manifest.json"], member.files["manifest.json"]);
     Ok(())
 }
 #[test]

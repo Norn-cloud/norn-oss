@@ -1,0 +1,7 @@
+{
+  "code": "mapping.model.unknown_source_acl_field",
+  "message": "source ACL mirror references a field its dataset does not declare",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

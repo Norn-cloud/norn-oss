@@ -1377,7 +1377,8 @@ define_payload_root!(
             members => "members" as Vec<mapping::MemberInterpretation>,
             entitlements => "entitlements" as Vec<mapping::EntitlementMap>,
             identity_bindings => "identityBindings" as Vec<mapping::IdentityBinding>,
-            path_mappings => "pathMappings" as Vec<mapping::PathMappingBinding>
+            path_mappings => "pathMappings" as Vec<mapping::PathMappingBinding>,
+            source_acl => "sourceAcl" as mapping::source_acl::SourceAclMapping
         }
     }
 );

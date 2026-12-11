@@ -184,7 +184,7 @@ impl Machine<'_> {
                 };
                 r.get(field).cloned().ok_or(Fault::Code("field"))
             }
-            Op::Declassify { value, rule } => {
+            Op::Declassify { value, rule } | Op::Endorse { value, rule } => {
                 if rule.is_empty() {
                     return Err(Fault::Code("rule"));
                 }

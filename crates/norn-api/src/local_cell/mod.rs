@@ -785,6 +785,30 @@ impl LocalCell {
         })
     }
 
+    /// NORNFS-1: what the caller may invoke, for a [`crate::nornfs`] tree,
+    /// decided by the gates the calls themselves apply.
+    ///
+    /// # Errors
+    /// Scope, authorization or host refusal.
+    pub fn nornfs_grants(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+    ) -> Result<crate::nornfs::Grants, Refusal> {
+        self.admit_read(scope, actor)?;
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let (version, snapshot) = self.prepare_read()?;
+        let actor_id = actor.map(|caller| caller.user_id.as_str());
+        let access = LocalObjectAccess {
+            snapshot: Arc::clone(&snapshot),
+            host: &self.host,
+            version,
+        };
+        with_authority(actor, &self.policies, &snapshot, || {
+            crate::nornfs::grants(&self.host, scope, actor_id, &access)
+        })
+    }
+
     /// Read one visible object (`GET /v1/objects/{type}/{id}`).
     ///
     /// # Errors

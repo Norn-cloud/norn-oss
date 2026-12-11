@@ -5,7 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use norn_ir::v2::core::{Block, Footprint, Let, Op, ReadPath, TrapKind, TrapSite};
+use norn_ir::v2::core::{
+    Block, ElisionCertificate, Footprint, Let, Op, ReadPath, TrapKind, TrapSite,
+};
 use norn_ir::v2::idx::{Idx, TableId, ValueId};
 use norn_ir::v2::matching::HitPolicyV3;
 use norn_ir::v2::ty::CoreType;
@@ -38,6 +40,9 @@ pub enum ContractError {
     /// Two versions of this setting are active on one date, or one is
     /// active on none.
     SettingOverlap(String),
+    /// An elision certificate not sealed for the admitted program, or one
+    /// naming a site admission did not prove; nothing is evaluated.
+    ElisionCertificate,
     /// An invariant admission established did not hold.
     Internal(&'static str),
 }
@@ -206,12 +211,40 @@ pub struct EvalReport {
 /// another program, or [`ContractError::Internal`] when an admission
 /// invariant fails.
 pub fn eval(core: &AdmittedCore, inputs: &ValidatedInputs) -> Result<EvalReport, ContractError> {
+    run(core, inputs, &BTreeSet::new())
+}
+
+/// Evaluate `core` on `inputs`, skipping the declared-range check of each
+/// site `certificate` proves elidable. Every other check stays enforced, and
+/// the report equals [`eval`]'s on every input.
+///
+/// # Errors
+///
+/// [`ContractError::ElisionCertificate`] unless [`AdmittedCore::certifies`]
+/// the certificate, else as [`eval`].
+pub fn eval_elided(
+    core: &AdmittedCore,
+    inputs: &ValidatedInputs,
+    certificate: &ElisionCertificate,
+) -> Result<EvalReport, ContractError> {
+    if !core.certifies(certificate) {
+        return Err(ContractError::ElisionCertificate);
+    }
+    run(core, inputs, &certificate.proven_elidable)
+}
+
+fn run(
+    core: &AdmittedCore,
+    inputs: &ValidatedInputs,
+    elided: &BTreeSet<ValueId>,
+) -> Result<EvalReport, ContractError> {
     if inputs.core_digest != *core.digest() {
         return Err(ContractError::ProgramMismatch);
     }
     let mut machine = Machine {
         core,
         inputs,
+        elided,
         values: BTreeMap::new(),
         fuel: 0,
         executed: Footprint::default(),
@@ -245,6 +278,7 @@ const fn fault(at: ValueId, fault: Fault) -> Stop {
 struct Machine<'a> {
     core: &'a AdmittedCore,
     inputs: &'a ValidatedInputs,
+    elided: &'a BTreeSet<ValueId>,
     values: BTreeMap<ValueId, Value>,
     fuel: u64,
     executed: Footprint,
@@ -268,7 +302,12 @@ impl<'a> Machine<'a> {
         for binding in &block.lets {
             self.charge(self.core.cost_of(binding.id))?;
             let raw = self.op(binding)?;
-            let value = conform(raw, &binding.ty).map_err(|error| fault(binding.id, error))?;
+            let elided = BTreeSet::contains(self.elided, &binding.id);
+            let value = if elided && matches!(raw, Value::Int(_)) {
+                raw
+            } else {
+                conform(raw, &binding.ty).map_err(|error| fault(binding.id, error))?
+            };
             self.values.insert(binding.id, value);
         }
         self.get(block.result).cloned()
@@ -359,7 +398,7 @@ impl<'a> Machine<'a> {
                 };
                 fields.get(field).cloned().ok_or(Stop::Internal("field"))
             }
-            Op::Declassify { value, .. } => self.get(*value).cloned(),
+            Op::Declassify { value, .. } | Op::Endorse { value, .. } => self.get(*value).cloned(),
             Op::ReadSetting { key, as_of } => self.setting(binding, key, *as_of),
         }
     }

@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, posix, resolve } from "node:path"
+import { traitFiles } from "./agent-traits.ts"
 import { buildInfo, type BuildInfo } from "./build-info.ts"
 import { TOOL_ROOT } from "./profile.ts"
 import { ProjectError, parseProject, type DevPrincipal, type Project } from "./project.ts"
@@ -187,6 +188,7 @@ async function initProject(args: readonly string[]): Promise<void> {
     "tsconfig.json": json({ extends: "@norn/cli/tsconfig.authoring.json", include: ["src/**/*.ts"] }),
     "AGENTS.md": readFileSync(join(TOOL_ROOT, "templates/starter/AGENTS.md"), "utf8"),
     ".gitignore": ".norn/\nnode_modules/\n",
+    ...traitFiles(),
   }
   Object.assign(files, packs?.files)
   if (template === "starter") files["src/product.ts"] = readFileSync(join(TOOL_ROOT, "templates/starter/src/product.ts"), "utf8").replaceAll("__NAMESPACE__", namespace)

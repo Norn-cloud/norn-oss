@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use norn_ir::v2::core::{
-    BinOp, Block, CoreProgram, Let, Op, ReadPath, ReadSource, TotalityReport, TrapKind, TrapSite,
-    UnOp,
+    BinOp, Block, CoreProgram, ElisionCertificate, Let, Op, ReadPath, ReadSource, TotalityReport,
+    TrapKind, TrapSite, UnOp,
 };
 use norn_ir::v2::idx::{TableId, ValueId};
 use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3, MatchReport};
@@ -105,6 +105,7 @@ pub struct AdmittedCore {
     settings: BTreeMap<String, CoreType>,
     costs: BTreeMap<ValueId, u64>,
     matches: BTreeMap<TableId, MatchReport>,
+    elidable: BTreeSet<ValueId>,
 }
 
 impl AdmittedCore {
@@ -177,6 +178,29 @@ impl AdmittedCore {
         &self.settings
     }
 
+    /// The integer bindings whose declared-range check admission proved can
+    /// never fail: no operation, branch or conformance at the binding traps.
+    #[must_use]
+    pub const fn proven_elidable(&self) -> &BTreeSet<ValueId> {
+        &self.elidable
+    }
+
+    /// The [`ElisionCertificate`] sealing [`Self::proven_elidable`] to this
+    /// program's digest.
+    #[must_use]
+    pub fn elision_certificate(&self) -> ElisionCertificate {
+        ElisionCertificate::seal(&self.digest, self.elidable.clone())
+    }
+
+    /// Whether `certificate` is sealed for this program and names only sites
+    /// admission proved; any other certificate keeps every check enforced.
+    #[must_use]
+    pub fn certifies(&self, certificate: &ElisionCertificate) -> bool {
+        certificate.sealed()
+            && certificate.program_digest == norn_canonical::hex::encode(&self.digest)
+            && certificate.proven_elidable.is_subset(&self.elidable)
+    }
+
     pub(crate) fn cost_of(&self, id: ValueId) -> u64 {
         self.costs.get(&id).copied().unwrap_or(u64::MAX)
     }
@@ -214,6 +238,7 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
         reads: BTreeMap::new(),
         settings: BTreeMap::new(),
         matches: BTreeMap::new(),
+        elidable: BTreeSet::new(),
     };
     let (range, cost_bound) = analyzer.block(&program.body, &Env::new())?;
     let Analyzer {
@@ -222,6 +247,7 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
         reads,
         settings,
         matches,
+        elidable,
         ..
     } = analyzer;
     let report = TotalityReport {
@@ -245,6 +271,7 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
         settings,
         costs,
         matches,
+        elidable,
     })
 }
 
@@ -261,6 +288,7 @@ struct Analyzer<'p> {
     reads: BTreeMap<ReadPath, CoreType>,
     settings: BTreeMap<String, CoreType>,
     matches: BTreeMap<TableId, MatchReport>,
+    elidable: BTreeSet<ValueId>,
 }
 
 /// An operation's inferred abstraction, its fuel beyond the binding's own,
@@ -301,6 +329,9 @@ impl<'p> Analyzer<'p> {
         let (inferred, extra, nested) = self.op(binding, env, &mut kinds)?;
         let abs = fit(&inferred, &binding.ty, &mut kinds)
             .map_err(|detail| err(at, ErrorCode::Type, detail))?;
+        if kinds.is_empty() && matches!(binding.ty, CoreType::Int(_)) {
+            self.elidable.insert(binding.id);
+        }
         if self.dead == 0 {
             self.traps
                 .extend(kinds.into_iter().map(|kind| (binding.id, kind)));
@@ -407,7 +438,7 @@ impl<'p> Analyzer<'p> {
                     member.ok_or_else(|| typed(format!("{record:?} has no member {field}")))?;
                 plain(member.clone())
             }
-            Op::Declassify { value, .. } => plain(get(*value)?.clone()),
+            Op::Declassify { value, .. } | Op::Endorse { value, .. } => plain(get(*value)?.clone()),
             Op::ReadSetting { key, as_of } => {
                 let date = (*as_of).map(get).transpose()?;
                 plain(self.setting(binding, key, date, kinds)?)
@@ -499,6 +530,7 @@ impl<'p> Analyzer<'p> {
             | Op::Unwrap { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
+            | Op::Endorse { .. }
             | Op::ReadSetting { .. } => true,
         }
     }

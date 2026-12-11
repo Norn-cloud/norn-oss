@@ -16,3 +16,11 @@ tasks:
       - "~:install"
     options:
       runFromWorkspaceRoot: true
+  anti-slop-corpus:
+    command: "tools/lint/node_modules/.bin/oxlint --config tools/lint/norn-v2-preset.js --deny-warnings --report-unused-disable-directives-severity=error tools/lint/corpus"
+    inputs:
+      - "/tools/lint/**/*"
+    deps:
+      - "~:install"
+    options:
+      runFromWorkspaceRoot: true

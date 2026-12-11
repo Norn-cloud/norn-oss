@@ -44,13 +44,8 @@ mod suite {
             entity("demo.B", "objectType", &json!([prop("item", "text")])),
         ];
         let mut index = StructuralIndex::with_entity_shapes(entity::shapes(&artifacts));
-        adapters::index_artifacts(
-            &artifacts,
-            &[],
-            &mut index,
-            &mut Vec::new(),
-            &mut Vec::new(),
-        );
+        let (mut preds, mut errors) = (Vec::new(), Vec::new());
+        adapters::index_artifacts(&artifacts, &[], &mut index, &mut preds, &mut errors);
         let matches = index.near_duplicates(1);
         assert!(matches.first().expect("shared property").similarity_bps < 10_000);
         assert_eq!(index.exact_clusters(), []);
@@ -68,15 +63,8 @@ mod suite {
         let matches = index.near_duplicates(1);
         let found = matches.first().expect("shared nodes");
         assert_eq!(found.similarity_bps, 6_000);
-        assert_eq!(
-            found
-                .diff
-                .missing_features
-                .first()
-                .expect("missing edge")
-                .feature,
-            "first -[writes]-> target"
-        );
+        let first = found.diff.missing_features.first().expect("missing edge");
+        assert_eq!(first.feature, "first -[writes]-> target");
     }
 
     #[test]
@@ -123,15 +111,8 @@ mod suite {
         );
         assert_eq!(matched.diff.missing_features, []);
         assert_eq!(matched.diff.extra_features.len(), 1);
-        assert!(
-            matched
-                .diff
-                .extra_features
-                .first()
-                .expect("extra property")
-                .feature
-                .contains("amount")
-        );
+        let extra = matched.diff.extra_features.first().expect("extra property");
+        assert!(extra.feature.contains("amount"));
         assert!(matched.suggestion.contains("`implements`"));
         assert_eq!(
             report
@@ -193,23 +174,12 @@ mod suite {
         ]);
         let matched = report.near_duplicates.first().expect("similar entities");
         let weights = |features: &[FeatureCount]| features.iter().map(|f| f.count).sum::<usize>();
+        let (extra, missing) = (&matched.diff.extra_features, &matched.diff.missing_features);
         assert_eq!(weights(&matched.diff.shared_features), 13);
-        assert_eq!(weights(&matched.diff.extra_features), 2);
-        assert_eq!(weights(&matched.diff.missing_features), 2);
-        assert!(
-            matched
-                .diff
-                .extra_features
-                .iter()
-                .all(|f| f.feature.contains("boolean"))
-        );
-        assert!(
-            matched
-                .diff
-                .missing_features
-                .iter()
-                .all(|f| f.feature.contains("text"))
-        );
+        assert_eq!(weights(extra), 2);
+        assert_eq!(weights(missing), 2);
+        assert!(extra.iter().all(|f| f.feature.contains("boolean")));
+        assert!(missing.iter().all(|f| f.feature.contains("text")));
     }
 
     #[test]
