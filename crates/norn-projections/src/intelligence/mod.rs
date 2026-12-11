@@ -16,6 +16,7 @@ pub mod ocel;
 pub mod ocel_trace;
 pub mod optimize_compiler;
 pub mod reconcile;
+pub mod scoped;
 pub mod stochastic;
 pub mod survival;
 pub mod variance;

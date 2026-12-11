@@ -1,68 +1,96 @@
 use std::collections::BTreeSet;
 
 use norn_projections::{self as np, ColumnarError::MarkingNotCleared, SolverConfig};
-use np::intelligence::{IntelligenceError, bench, compliance, ocel_trace as ot, optimize_compiler};
+use np::intelligence::{bench, ocel_trace as ot, scoped};
 use np::{ColumnarOptimizationInput as Supply, plan_from_forecast_and_constraints as plan};
 use np::{ColumnarSeriesView as Series, NumericColumn as Col, TournamentConfig};
 use serde_json::json;
 
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+const SCOPE: &str = r#"{"world":"w","tenant":"t","sequence":9,"clearance":[]}"#;
 #[test]
-fn seven_compilers_prove_repeatable_governed_results() -> Result<(), IntelligenceError> {
+#[rustfmt::skip]
+fn scoped_goal_records_drive_graph_and_integer_solve() -> TestResult {
+    use norn_ir::JsonValue::String as Text;
     assert_eq!(bench::prove_synthetic()?.len(), 3);
+    let mut defs = [
+        include_str!("../../../registry/packs/analytics/artifacts/bi.CertifiedMetric.entity.json"),
+        include_str!("../../../registry/packs/goals/artifacts/goals.Goal.entity.json"),
+        include_str!("../../../registry/packs/goals/artifacts/goals.Objective.entity.json"),
+        include_str!("../../../registry/packs/goals/artifacts/goals.Constraint.entity.json"),
+    ].map(serde_json::from_str).into_iter().collect::<Result<Vec<_>, _>>()?;
+    let scope = serde_json::from_str(SCOPE)?;
+    let [mut goal, mut obj, mut limit]: [scoped::Fact; 3] = serde_json::from_str(include_str!("fixtures/goals.json"))?;
+    let metric = "bi.CertifiedMetric.freshness_sla_ms";
+    let text = "bi.CertifiedMetric.id";
+    for (target, field, predicate, expected) in [
+        ("missing.metric", metric, "== 1", None), (metric, text, "== 1", None),
+        (text, metric, "== 1", None), (metric, metric, "== 9007199254740993", None),
+        (metric, metric, "== 7", Some(7.0)),
+    ] {
+        obj.values.insert("metric_expr".into(), Text(target.into()));
+        limit.values.insert("predicate_expr".into(), Text(format!("{field} {predicate}")));
+        let facts = [goal.clone(), obj.clone(), limit.clone()];
+        let query = scoped::Projection::new(&defs, &scope, &facts)?;
+        let result = query.optimize();
+        if let Some(n) = expected {
+            assert_eq!(serde_json::to_value(result?.evidence)?["solution"], json!({(metric):n}));
+        } else {
+            let reason = if field == target { "no exact f64" } else { "declared integer" };
+            assert!(result.is_err_and(|e| e.to_string().contains(reason)), "{target} {field} {predicate}");
+        }
+    }
+    defs.push(serde_json::from_str(include_str!("../../../registry/packs/analytics/artifacts/bi.CertifiedMetric.freshness_sla_positive.law.json"))?);
+    limit.values.insert("predicate_expr".into(), Text(format!("{metric} <= 10")));
+    for seq in [4, 2, 1] {
+        goal.sequence = seq;
+        goal.recorded_ms = i64::try_from(seq)?;
+        goal.receipt_sha256 = format!("{seq:064x}");
+        let facts = [limit.clone(), obj.clone(), goal.clone()];
+        let query = scoped::Projection::new(&defs, &scope, &facts);
+        if seq == 4 { assert!(query.is_err()); continue; }
+        let query = query?;
+        let graph = query.blast_radius(&goal.object, 1)?;
+        assert_eq!(graph.evidence.downstream.len(), 2);
+        let solve = query.optimize()?;
+        assert_eq!(solve.snapshot, graph.snapshot);
+        assert_eq!(serde_json::to_value(solve.evidence)?["solution"], json!({(metric):1.0}));
+        assert_eq!(query.discover()?.evidence.directly_follows.edges.iter().map(|e| e.count).sum::<usize>(), if seq == 2 { 1 } else { 2 });
+    }
+    "fork".clone_into(&mut goal.world);
+    assert!(scoped::Projection::new(&defs, &scope, &[goal]).is_err());
     Ok(())
 }
 #[test]
-fn unsupported_infeasible_and_unauthorized_paths_refuse() -> Result<(), IntelligenceError> {
-    let cases = bench::synthetic_domains()?;
-    let Some(mut domain) = cases.into_iter().next() else {
-        return Err(IntelligenceError::Arithmetic);
-    };
-    let snapshot = &domain.snapshot;
-    for rule in [
-        optimize_compiler::LawRule::MinimumCoverage {
-            commitment_id: "cover".to_owned(),
-            agents: 3,
-        },
-        optimize_compiler::LawRule::Unsupported {
-            predicate: "nonlinear constraint".to_owned(),
-        },
-    ] {
-        let law = domain
-            .allocation
-            .laws
-            .first_mut()
-            .ok_or(IntelligenceError::Arithmetic)?;
-        law.rule = rule;
-        let result = optimize_compiler::project(snapshot, &domain.allocation)?.evidence;
-        assert_eq!(result.selected_assignments, Vec::new());
-        assert!(matches!(
-            result.diagnostics.as_slice(),
-            [optimize_compiler::Diagnostic::SolveRefused {
-                status: "infeasible"
-            } | optimize_compiler::Diagnostic::UnsupportedHardLaw { .. }]
-        ));
+#[rustfmt::skip]
+fn scoped_measure_and_plan_controls() -> TestResult {
+    let defs = [
+        serde_json::from_str(include_str!("../../../registry/packs/cloud/artifacts/cloud.Organization.entity.json"))?,
+        serde_json::from_str(include_str!("../../../registry/packs/compute-units/artifacts/units.compute.UnitDefinition.entity.json"))?,
+    ];
+    let scope = serde_json::from_str(SCOPE)?;
+    let history: Vec<_> = serde_json::from_str(include_str!("fixtures/history.json"))?;
+    let query = scoped::Projection::new(&defs, &scope, &history)?;
+    let discovery = query.discover()?.evidence;
+    assert_eq!((discovery.conformance.checked_transitions, discovery.conformance.violations.len()), (2, 0));
+    let policy = serde_json::from_value(json!({"id":"control","segregation_of_duties":[],"privileged_actions":{"close":"approve"}}))?;
+    assert_eq!(query.compliance(&policy, "approval", 9)?.evidence.findings.len(), 1);
+    let comparison = serde_json::from_value(json!({"kind":"cloud.Organization","price":"max_cells","quantity":"active_cells","currency":"display_name","unit":"plan","baseline_ms":1,"actual_ms":2}))?;
+    let v = query.variance(&comparison)?.evidence;
+    assert_eq!((v.denominator, v.total.total_delta, v.total.price, v.total.volume), (2, 32, 12, 20));
+    let rows: Vec<_> = serde_json::from_str(include_str!("fixtures/planning.json"))?;
+    let plan = scoped::Projection::new(&defs, &scope, &rows)?;
+    let kind = "cloud.Organization";
+    let supply = serde_json::from_value(json!({"kind":"units.compute.UnitDefinition","cost":"denominator","capacity":"numerator","unit":"code"}))?;
+    for (cutoff, threshold, clusters) in [(8, 80, 0), (9, 79, 1)] {
+        let series = serde_json::from_value(json!({"kind":kind,"value":"active_cells","unit":"display_name","expected_unit":"ms","observed_through_ms":9,"as_of_ms":cutoff}))?;
+        let policy = serde_json::from_value(json!({"law_id":"limit","unit":"ms","threshold_minor":threshold,"window_ms":9,"residual_z_threshold":3.0}))?;
+        assert_eq!(plan.anomaly(kind, "plan", "active_cells", "display_name", &policy)?.evidence.structuring.len(), clusters);
+        let result = plan.plan(&series, &supply);
+        if cutoff == 8 { assert!(result.is_err()); } else {
+            assert!(matches!(result?.evidence.plan.decisions.as_slice(), [d] if (d.quantity - 10.0).abs() < 1e-6));
+        }
     }
-    if let Some(execution) = domain.compliance_events.last_mut() {
-        execution.actor = "reviewer".to_owned();
-    }
-    let audit = compliance::project(
-        snapshot,
-        &domain.compliance_policy,
-        &domain.compliance_events,
-        &domain.deadlines,
-        400,
-    )?;
-    assert!(matches!(
-        audit.evidence.findings.as_slice(),
-        [
-            compliance::Finding::SegregationOfDuties { .. },
-            compliance::Finding::UnapprovedAction { .. },
-            compliance::Finding::DeadlineBreach {
-                completion_event_id: None,
-                ..
-            }
-        ]
-    ));
     Ok(())
 }
 const MODEL: &str = r#"{"consumption": {"order": "linear"}, "lifecycles": {"order": {"property": "status", "initial": ["open"], "terminal": ["shipped"], "transitions": [{"id": "approve", "from": ["open"], "to": "approved"}, {"id": "ship", "from": ["approved"], "to": "shipped"}]}}}"#;
