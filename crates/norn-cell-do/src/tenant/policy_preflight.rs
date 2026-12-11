@@ -98,7 +98,12 @@ pub(super) fn preflight_definitions_change<E: SqlEngine>(
     scope: &CellScope,
     request: &Request<'_>,
 ) -> Option<Response> {
-    if request.method != "POST" || !matches!(request.path, PLAN_PATH | APPLY_PATH) {
+    if request.method != "POST"
+        || !matches!(request.path, PLAN_PATH | APPLY_PATH)
+        || request.body.len() > norn_api::provision::MAX_PROVISION_BYTES
+        || server::parse(request.query, &["orgId", "environmentId"]).is_err()
+        || norn_api::kernel_set::reject_lossy_ir_numbers(request.body).is_err()
+    {
         return None;
     }
     let change: DefinitionsChangeRequest = serde_json::from_str(request.body).ok()?;
@@ -121,7 +126,7 @@ pub(super) fn preflight_definitions_change<E: SqlEngine>(
     }
     let mut merged: Vec<ArtifactEnvelope> = retained
         .into_iter()
-        .filter(|artifact| replaced.get(&artifact.artifact_id).is_none())
+        .filter(|artifact| !BTreeSet::contains(&replaced, &artifact.artifact_id))
         .collect();
     merged.extend(added);
     let model = norn_api::kernel_set::kernel_model(&merged).ok()?;

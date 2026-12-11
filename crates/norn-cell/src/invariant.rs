@@ -8,7 +8,7 @@
 
 use crate::engine::{SqlEngine, params};
 use crate::read::to_u64;
-use crate::system::RECEIPT;
+use crate::system::{DEFINITION_ACTIVE, DEFINITION_VERSION, RECEIPT};
 use crate::{CellError, CellStore, GuardedError, Model, Receipt};
 
 /// Always-on cell invariant check evaluated in both debug and release builds.
@@ -181,16 +181,23 @@ pub(crate) fn check_commit<E: SqlEngine>(
         "persisted receipt head {persisted_commits} disagrees with receipt commit_seq {}",
         receipt.body.commit_seq
     );
-    if let Some(active) = CellStore::<E>::read_active_definitions(&store.conn)? {
+    let active_hashes: Option<(String, String)> = store.conn.query_optional(
+        &format!(
+            "SELECT v.\"model_hash\", v.\"ddl_hash\" \
+             FROM \"{DEFINITION_ACTIVE}\" a \
+             JOIN \"{DEFINITION_VERSION}\" v ON v.\"version\" = a.\"version\" \
+             WHERE a.\"id\" = 1"
+        ),
+        params![],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if let Some((model_hash, ddl_hash)) = active_hashes {
         crate::norn_cell_invariant!(
             store,
-            active.model_hash == commit_model.model_hash()
-                && active.ddl_hash == commit_model.ddl_hash(),
+            model_hash == commit_model.model_hash() && ddl_hash == commit_model.ddl_hash(),
             "CELL-COMMIT-MODEL-1",
-            "active definitions model/ddl mismatch on commit {}: active=({}/{}) commit=({}/{})",
+            "active definitions model/ddl mismatch on commit {}: active=({model_hash}/{ddl_hash}) commit=({}/{})",
             receipt.body.commit_seq,
-            active.model_hash,
-            active.ddl_hash,
             commit_model.model_hash(),
             commit_model.ddl_hash()
         );

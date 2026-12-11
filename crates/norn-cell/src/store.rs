@@ -3526,8 +3526,8 @@ impl<E: SqlEngine> CellStore<E> {
             crate::invariant::check_commit(self, commit_model, old_commits, &receipt)?;
             probe(CommitPoint::ReceiptWritten)?;
             Ok((admitted, CommitOutcome::Committed(receipt)))
-        })
-        .map_err(|error| self.fence_on_guarded_invariant(error))?;
+        });
+        let result = result.map_err(|error| self.fence_on_guarded_invariant(error))?;
         if let Some(proof) = identity_proof.into_inner() {
             self.model
                 .identity_cache()
