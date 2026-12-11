@@ -161,7 +161,7 @@ impl ProgramIfc<'_> {
                 as_of.map_or_else(|| Ok(DualLabel::default()), |id| self.label_of(id))
             }
             Op::Un { arg, .. } => self.label_of(*arg),
-            Op::Unwrap { value } => self.label_of(*value),
+            Op::Unwrap { value } | Op::Endorse { value, .. } => self.label_of(*value),
             Op::Field { record, .. } => self.label_of(*record),
             Op::Read { path } | Op::Exists { path } => self
                 .col_labels

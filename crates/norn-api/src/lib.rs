@@ -126,6 +126,8 @@ pub mod routes;
 /// Start, read and list runs of installed flows (RUN-ROUTES-1).
 pub mod run_routes;
 pub mod scenarios;
+/// Runtime `MappedSourceACL ∩ NornOntologyAuthz` read enforcement (#413).
+pub mod source_acl;
 /// In-cell source sync over the pull engine: claims, steps and run reports.
 pub mod sources;
 /// STEP-PIN-1 (D2): target-definition pinning for parked `norn.action@1` flow steps.
@@ -144,6 +146,9 @@ pub mod uploads;
 pub mod view_definitions;
 /// `GET /v1/views/{viewId}`: a `Norn.view` executed live under the caller's clearance.
 pub mod view_routes;
+/// The preinstalled, optional governed `norn_web_fetch` tool: allowlist, SSRF and cap
+/// policy, text extraction and the untrusted SHA-256 evidence receipt.
+pub mod web_fetch;
 
 /// The trusted transport's identity seam: verified host tokens to Norn principals.
 pub mod principal;

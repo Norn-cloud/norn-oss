@@ -588,6 +588,7 @@ fn scan_block(block: &Block, reads: &mut BTreeSet<String>, reveals: &mut BTreeSe
             | Op::Match { .. }
             | Op::Unwrap { .. }
             | Op::Field { .. }
+            | Op::Endorse { .. }
             | Op::ReadSetting { .. } => {}
         }
     }
@@ -620,6 +621,7 @@ fn collect_declassify_rules(view: &ViewIrV2) -> BTreeSet<String> {
                 | Op::Match { .. }
                 | Op::Unwrap { .. }
                 | Op::Field { .. }
+                | Op::Endorse { .. }
                 | Op::ReadSetting { .. } => {}
             }
         }
@@ -677,6 +679,7 @@ fn execute(
         bits: 0,
         overflow: BTreeSet::new(),
         local_only: true,
+        integrity: norn_ir::v2::label::IntegrityLevel::Trusted,
     };
     let marked = |value: Option<&Value>| -> LabelSet {
         value

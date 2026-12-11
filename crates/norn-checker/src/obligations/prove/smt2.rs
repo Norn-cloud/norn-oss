@@ -240,6 +240,7 @@ fn collect_block_enums(block: &Block, out: &mut BTreeSet<String>) {
             | Op::Match { .. }
             | Op::Unwrap { .. }
             | Op::Declassify { .. }
+            | Op::Endorse { .. }
             | Op::Div { .. }
             | Op::Read { .. }
             | Op::Exists { .. }
@@ -415,7 +416,7 @@ impl Encoder<'_> {
                     .push(format!("(and {path} (not ((_ is some) {value})))"));
                 Ok(format!("(val {value})"))
             }
-            Op::Declassify { value, .. } => self.operand(*value, sort),
+            Op::Declassify { value, .. } | Op::Endorse { value, .. } => self.operand(*value, sort),
             Op::Div { .. } => Err(unsupported(at, "rounded division")),
             Op::Read { .. } | Op::Exists { .. } => Err(unsupported(at, "snapshot read")),
             Op::DateAddMonths { .. } => Err(unsupported(at, "date arithmetic")),

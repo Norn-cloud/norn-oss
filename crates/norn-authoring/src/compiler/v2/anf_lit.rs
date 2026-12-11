@@ -234,6 +234,7 @@ fn retype_in(lets: &mut [Let], id: ValueId, hint: &CoreType) -> Option<CoreType>
         | Op::Unwrap { .. }
         | Op::Field { .. }
         | Op::Declassify { .. }
+        | Op::Endorse { .. }
         | Op::ReadSetting { .. } => return None,
     };
     binding.ty = ty.clone();

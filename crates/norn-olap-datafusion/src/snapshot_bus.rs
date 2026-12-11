@@ -403,6 +403,7 @@ pub fn label_join(left: &LabelSet, right: &LabelSet) -> LabelSet {
         bits: left.bits | right.bits,
         overflow: left.overflow.union(&right.overflow).cloned().collect(),
         local_only: left.local_only || right.local_only,
+        integrity: norn_ir::v2::integrity::integrity_join(left.integrity, right.integrity),
     }
 }
 
