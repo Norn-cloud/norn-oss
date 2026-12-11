@@ -35,60 +35,33 @@ norn_testkit::proptest::proptest! {
 }
 
 #[test]
+#[rustfmt::skip]
 fn reference_proof_rejects_changed_outputs_and_keeps_added_guards_full() {
-    let reference = FactExpectation {
-        key: FactKey::new("example.Customer", "customer"),
-        expected: FactVersion(1),
-    };
+    let reference = FactExpectation { key: FactKey::new("example.Customer", "customer"), expected: FactVersion(1) };
     let commit = CellCommit::<(), (), ()> {
         reads: vec![reference.clone()],
-        writes: vec![FactWrite {
-            key: FactKey::new("example.Order", "order"),
-            expected: FactVersion(0),
-            mutation: FactMutation::Put {
-                values: JsonObject::new(),
-            },
-        }],
+        writes: vec![FactWrite { key: FactKey::new("example.Order", "order"), expected: FactVersion(0), mutation: FactMutation::Put { values: JsonObject::new() } }],
         ..CellCommit::empty()
     };
     let proof = || ActionReferenceReads {
-        reads: commit.reads.clone(),
-        references: commit.reads.clone(),
+        reads: commit.reads.clone(), references: commit.reads.clone(),
         property_reads: vec![(reference.clone(), vec!["contact".to_owned()])],
-        lineage: None,
-        writes: commit.writes.clone(),
-        links: Vec::new(),
-        link_reads: Vec::new(),
-        predicate_reads: Vec::new(),
-        event_count: 0,
-        effect_count: 0,
+        lineage: None, writes: commit.writes.clone(), links: Vec::new(), link_reads: Vec::new(),
+        predicate_reads: Vec::new(), event_count: 0, effect_count: 0,
         laws_digest: ActionReferenceReads::governing_laws_digest(&[]).expect("digest"),
         cleared_link_markings: BTreeSet::new(),
     };
     let mut changed = commit.clone();
-    changed.writes[0].mutation = FactMutation::Put {
-        values: BTreeMap::from([(
-            "copiedContact".to_owned(),
-            RuntimeValue::String("private".to_owned()),
-        )]),
-    };
+    changed.writes[0].mutation = FactMutation::Put { values: BTreeMap::from([("copiedContact".to_owned(), RuntimeValue::String("private".to_owned()))]) };
     assert!(!proof().validates(&changed));
     changed = commit.clone();
     changed.reads[0].expected = FactVersion(2);
     assert!(!proof().validates(&changed));
     let mut guarded = commit.clone();
-    let guarded_proof = proof()
-        .with_read_guards(&mut guarded, std::slice::from_ref(&reference))
-        .expect("additional full guard");
-    assert_eq!(guarded_proof.reference_reads(), []);
-    assert_eq!(guarded_proof.property_reads(), []);
-    assert!(guarded_proof.validates(&guarded));
-    let mismatch = FactExpectation {
-        key: commit.reads[0].key.clone(),
-        expected: FactVersion(3),
-    };
-    let refused = proof().with_read_guards(&mut commit.clone(), &[mismatch]);
-    assert!(refused.is_none());
+    let guarded_proof = proof().with_read_guards(&mut guarded, std::slice::from_ref(&reference)).expect("additional full guard");
+    assert!((guarded_proof.reference_reads().is_empty(), guarded_proof.property_reads().is_empty(), guarded_proof.validates(&guarded)) == (true, true, true));
+    let mismatch = FactExpectation { key: commit.reads[0].key.clone(), expected: FactVersion(3) };
+    assert!(proof().with_read_guards(&mut commit.clone(), &[mismatch]).is_none());
 }
 
 #[test]

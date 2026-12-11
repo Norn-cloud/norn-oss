@@ -40,22 +40,6 @@ pub struct AdmittedDefinitions {
     guards: Vec<norn_kernel::TransitionGuard>,
 }
 
-/// Whether a v2 action's `norn.v2/1.0.0` declaration accepts a receipt.
-fn v2_accepts_receipt(action: &ActionRoot) -> bool {
-    if action.effect_program.is_some() || action.synchronous_rule.is_some() {
-        return false;
-    }
-    action
-        .extensions
-        .as_ref()
-        .and_then(|ext| ext.get("norn.v2/1.0.0"))
-        .and_then(norn_ir::JsonValue::as_object)
-        .and_then(|ext| ext.get("action"))
-        .and_then(norn_ir::JsonValue::as_object)
-        .and_then(|decl| decl.get("acceptReceipt"))
-        .is_some_and(|accept| accept.as_object().is_some())
-}
-
 impl AdmittedDefinitions {
     /// Project `artifacts` (an admitted set, with the base artifacts its
     /// references resolve against): the model holds every `EntityIR` v2 object
@@ -117,14 +101,10 @@ impl AdmittedDefinitions {
         Model::apply_extensions(&mut types, extensions)?;
         types.extend(crate::kernel_record_types());
         let needs_function_receipts = actions.iter().any(|action| {
-            v2_accepts_receipt(&action.root)
-                || matches!(
-                    &action.root.effect_program,
-                    Some(norn_ir::ActionEffectProgram::FireTransition {
-                        accept_receipt: Some(_),
-                        ..
-                    })
-                )
+            action
+                .root
+                .decode_spec()
+                .is_ok_and(|spec| spec.accepts_function_receipt())
         });
         if needs_function_receipts {
             types.push(crate::function_command_record_type());

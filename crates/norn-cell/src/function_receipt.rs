@@ -56,7 +56,7 @@ use crate::system::OUTBOX;
 
 /// The object type whose `state` property holds a Function command's
 /// reconciliation state ([`CommandState`]), written with its enqueue.
-pub const FUNCTION_COMMAND_TYPE: &str = "norn.FunctionCommand";
+pub const FUNCTION_COMMAND_TYPE: &str = norn_kernel::FUNCTION_COMMAND_TYPE;
 
 /// The `payload.type` of an enqueued Function invocation command.
 pub const FUNCTION_PAYLOAD_TYPE: &str = "norn.function/v1";

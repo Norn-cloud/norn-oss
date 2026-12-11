@@ -2,7 +2,7 @@
 //! register the kernel's own action types in a cell model before provisioning.
 use crate::{refusal::Refusal, scope::CellScope};
 use norn_cell::InstalledDefinitionSet;
-use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, JsonValue, RuleRoot, RuntimeValue};
+use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, RuleRoot, RuntimeValue};
 use norn_kernel::{ActionSliceExtensions, DecisionBinding, SynchronousRule};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -271,25 +271,19 @@ pub fn gains_function_commands(stored: Serving, candidate: &norn_cell::Model) ->
 #[must_use]
 pub fn accepts_function_receipts(artifacts: &[ArtifactEnvelope]) -> bool {
     artifacts.iter().any(|artifact| {
-        let payload = artifact.payload.to_json_value();
-        let program = member(Some(&payload), "effectProgram");
-        let sync = member(Some(&payload), "synchronousRule");
-        let fires = member(program, "kind").and_then(JsonValue::as_string);
-        let v1 = fires == Some("fire_transition") && accepts(program);
-        let is_v2 = program.is_none_or(|v| matches!(v, JsonValue::Null))
-            && sync.is_none_or(|v| matches!(v, JsonValue::Null));
-        let v2 = member(member(Some(&payload), "extensions"), "norn.v2/1.0.0");
-        let v2_accepts = is_v2 && accepts(member(v2, "action"));
-        artifact.kind() == ArtifactKind::Action && (v1 || v2_accepts)
+        decode_action_root(artifact).is_some_and(|action| {
+            action
+                .decode_spec()
+                .is_ok_and(|spec| spec.accepts_function_receipt())
+        })
     })
 }
 
-fn member<'v>(value: Option<&'v JsonValue>, key: &str) -> Option<&'v JsonValue> {
-    value.and_then(JsonValue::as_object)?.get(key)
-}
-
-fn accepts(declaration: Option<&JsonValue>) -> bool {
-    member(declaration, "acceptReceipt").is_some_and(|accept| accept.as_object().is_some())
+fn decode_action_root(artifact: &ArtifactEnvelope) -> Option<ActionRoot> {
+    if artifact.kind() != ArtifactKind::Action {
+        return None;
+    }
+    artifact.payload.to_json_value().decode::<ActionRoot>().ok()
 }
 
 fn declares_mappings(artifacts: &[ArtifactEnvelope]) -> bool {
@@ -306,15 +300,8 @@ fn declares_naming_series(model: &norn_cell::Model) -> bool {
 
 fn declares_v2_actions(artifacts: &[ArtifactEnvelope]) -> bool {
     artifacts.iter().any(|artifact| {
-        artifact.kind() == ArtifactKind::Action
-            && artifact
-                .payload
-                .to_json_value()
-                .as_object()
-                .and_then(|payload| payload.get("extensions")?.as_object())
-                .and_then(|ext| ext.get(norn_kernel::action_commit::v2_exec::V2_EXTENSION))
-                .and_then(norn_ir::JsonValue::as_object)
-                .is_some_and(|ext| ext.contains_key("action"))
+        decode_action_root(artifact)
+            .is_some_and(|action| action.decode_spec().is_ok_and(|spec| spec.is_v2()))
     })
 }
 

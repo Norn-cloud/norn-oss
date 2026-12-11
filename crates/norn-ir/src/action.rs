@@ -20,6 +20,8 @@ use crate::members::{IrVersion01, present_non_null};
 use crate::rule::JsonObject;
 use crate::{ActionAggregateInput, ActionEffectProgram, SliceDeclaration, ZenExpression};
 
+pub use crate::v2::ingress::{ActionSpec, ActionSpecError, V2_EXTENSION_SLOT, V2ActionEnvelope};
+
 /// Typed payload of an `action` artifact.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

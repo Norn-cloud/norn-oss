@@ -230,19 +230,11 @@ pub(crate) fn bind_cell_scope<E: SqlEngine>(engine: &E, scope: &str) -> Result<(
     Ok(())
 }
 
-/// Whether `name` is reserved for a kernel record type, compared as SQLite
+/// Whether `name` is reserved for a kernel record type, compared as `SQLite`
 /// compares table names: no tenant object type or interface may use it.
 #[must_use]
 pub fn is_reserved_kernel_name(name: &str) -> bool {
-    [
-        norn_kernel::ACTION_CALL_TYPE,
-        norn_kernel::OWNED_ROWS_TYPE,
-        crate::function_receipt::FUNCTION_COMMAND_TYPE,
-        norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE,
-        norn_kernel::NAMING_SERIES_COUNTER_TYPE,
-    ]
-    .iter()
-    .any(|reserved| reserved.eq_ignore_ascii_case(name))
+    norn_kernel::KernelRecordKind::from_name_ignore_ascii_case(name).is_some()
 }
 
 /// The kernel's own record types a host adds beside a tenant's definitions:
@@ -427,6 +419,31 @@ fn nullable(id: &str, property_type: PropertyType) -> Property {
     }
 }
 
+fn kernel_system_record_schemas(kind: norn_kernel::KernelRecordKind) -> Vec<ObjectTypeDef> {
+    match kind {
+        norn_kernel::KernelRecordKind::ActionCall => [
+            kernel_record_types(),
+            kernel_record_types_recording_principal_inputs(),
+            kernel_record_types_recording_claim_deltas(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|def| def.name.as_str() == norn_kernel::ACTION_CALL_TYPE)
+        .collect(),
+        norn_kernel::KernelRecordKind::OwnedRows => kernel_record_types()
+            .into_iter()
+            .filter(|def| def.name.as_str() == norn_kernel::OWNED_ROWS_TYPE)
+            .collect(),
+        norn_kernel::KernelRecordKind::FunctionCommand => vec![function_command_record_type()],
+        norn_kernel::KernelRecordKind::ObservedTombstone => vec![observed_tombstone_record_type()],
+        norn_kernel::KernelRecordKind::NamingSeriesCounter => {
+            vec![naming_series_counter_record_type()]
+        }
+        norn_kernel::KernelRecordKind::ObservedSource
+        | norn_kernel::KernelRecordKind::PendingLinks => Vec::new(),
+    }
+}
+
 /// Refuse a `model` whose definitions are not those `artifacts` declare: the
 /// same object types and interfaces, besides only the exact
 /// [`kernel_record_types`] a host adds (or, for a cell that records principal
@@ -477,15 +494,10 @@ fn bind_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Result<(), CellE
         }
     }
     Model::apply_extensions(objects.values_mut(), extensions)?;
-    let system: Vec<ObjectTypeDef> = kernel_record_types()
-        .into_iter()
-        .chain(kernel_record_types_recording_principal_inputs())
-        .chain(kernel_record_types_recording_claim_deltas())
-        .chain([
-            function_command_record_type(),
-            observed_tombstone_record_type(),
-            naming_series_counter_record_type(),
-        ])
+    let system: Vec<ObjectTypeDef> = norn_kernel::KernelRecordKind::ALL
+        .iter()
+        .copied()
+        .flat_map(kernel_system_record_schemas)
         .collect();
     let modelled: BTreeMap<_, _> = model
         .object_types()

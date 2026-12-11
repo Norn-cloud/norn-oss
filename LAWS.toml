@@ -287,12 +287,7 @@ id = "kernel-record-registry-sync"
 rule = "datalog-kernel-record-registry-sync"
 predicate = "unreserved_kernel_system_type"
 statement = "Every pub const *_TYPE = \"norn.<Type>\" kernel system record type in norn-kernel or norn-cell must be reserved in norn-cell's is_reserved_kernel_name; shrink-only kernel_system_type_waived facts name existing gaps."
-# Shrink-only waivers (retire once PR #395 and unified KernelRecordKind land):
-# - norn.NamingSeriesCounter (reserved in PR #395)
-# - norn.ObservedSource (unified under KernelRecordKind)
 program = """
-kernel_system_type_waived("norn.NamingSeriesCounter").
-kernel_system_type_waived("norn.ObservedSource").
 unreserved_kernel_system_type(TypeName) :- kernel_system_type(TypeName), !reserved_kernel_type(TypeName), !kernel_system_type_waived(TypeName).
 """
 

@@ -25,8 +25,11 @@ pub mod claims;
 pub mod closure;
 pub mod core;
 pub mod idx;
+pub mod ingress;
 pub mod label;
 pub mod matching;
 pub mod proof;
 pub mod ty;
 pub mod view;
+
+pub use ingress::{ActionSpec, ActionSpecError, V2_EXTENSION_SLOT, V2ActionEnvelope};
