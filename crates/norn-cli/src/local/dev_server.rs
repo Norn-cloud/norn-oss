@@ -208,12 +208,6 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
     CommandOutput::ok(String::new())
 }
 
-/// Serve incoming HTTP/1.1 connections on `listener` until it closes.
-#[cfg(test)]
-pub(super) fn serve_listener(listener: &TcpListener, cell: &LocalCell, auth: &DevAuth) {
-    serve_listener_with_clock(listener, cell, auth, false);
-}
-
 fn serve_listener_with_clock(
     listener: &TcpListener,
     cell: &LocalCell,
