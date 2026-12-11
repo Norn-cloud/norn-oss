@@ -51,6 +51,7 @@ mod principal_inputs;
 mod request;
 #[cfg(feature = "cedar")]
 mod scope_core;
+mod source_acl;
 
 /// The `AccessIR` input types of [`compile`], re-exported from `norn-ir`.
 pub use norn_ir::access;
@@ -95,6 +96,10 @@ pub use request::{
     AccessRequest, ActorKind, AttrValue, Binding, CapabilityGrant, CommitBinding, Delegation,
     EntitlementCatalog, EntitlementInput, EntityRef, PrincipalInput, ResourceInput, ScopeKey,
     UnboundProfile, VerifiedPrincipal,
+};
+pub use source_acl::{
+    EffectiveAccess, NornAuthz, SourceAclAccess, SourceAclDecision, SourceAclDenyReason,
+    SourceAclDirectory, effective_access,
 };
 
 #[cfg(feature = "cedar")]

@@ -8,6 +8,7 @@ mod dev_auth;
 mod dev_server;
 pub(crate) mod explore;
 mod http_wire;
+mod mount;
 mod pack;
 mod perform;
 mod scenario;
@@ -32,6 +33,7 @@ use norn_api::scope::CellScope;
 use crate::authoring::CommandOutput;
 
 pub(crate) use dev_server::{DevArgs, execute_dev};
+pub(crate) use mount::{MountArgs, execute_mount};
 pub(crate) use perform::{PerformArgs, execute_perform};
 pub(crate) use scenario::{TestArgs, execute_test, execute_test_confined};
 

@@ -21,11 +21,11 @@
 //! - within a map, a target member has at most one rule (property, link,
 //!   lifecycle, or gap), except evidence-bound disjoint nullable link chunks;
 //!   every link joins to a map of the mapping;
-//! - every rule compiles as a ZEN Expression.
+//! - every rule compiles as a ZEN Expression;
+//! - a declared `sourceAcl` is fail-closed ([`source_acl`]).
 //!
-//! [`check_mapping`] adds the bindings, against a
-//! `SourceSchemaIR` document and a [`MappingModel`] (the `EntityIR` v2
-//! definitions the targets live in):
+//! [`check_mapping`] adds the bindings, against a `SourceSchemaIR` document
+//! and a [`MappingModel`] (the `EntityIR` v2 definitions the targets live in):
 //!
 //! - every logical source is a declared dataset, a nested source is the
 //!   child collection a `parent_child` constraint declares on its parent
@@ -45,14 +45,12 @@
 //!   lifecycle rule yields either a lifecycle state or a declared transition
 //!   id, nullable in either form.
 //!
-//! The `input` record has one field per source field: a field with a
-//! declared code set is that `enum`; otherwise its candidate type
-//! (`decimal` reads as a number; `datetime` and `time` as text, since the
-//! source may omit the offset; before writing a timestamp target, convert
-//! with an explicit `timestamp(text)`, which refuses text without a known
-//! offset, so supply the offset upstream or keep the value as text; `json`,
-//! `binary`, and `unknown` are opaque),
-//! nullable unless the source declares it required.
+//! The `input` record has one field per source field: a field with a declared code set is
+//! that `enum`; otherwise its candidate type (`decimal` reads as a number; `datetime` and
+//! `time` as text, since the source may omit the offset; before writing a timestamp target,
+//! convert with an explicit `timestamp(text)`, which refuses text without a known offset, so
+//! supply the offset upstream or keep the value as text; `json`, `binary`, and `unknown` are
+//! opaque), nullable unless the source declares it required.
 
 mod compile;
 pub mod evidence;
@@ -60,6 +58,7 @@ pub mod lens;
 mod patch;
 mod set;
 mod snapshot_lint;
+pub mod source_acl;
 pub mod vendor;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -236,6 +235,7 @@ fn check_mapping_with_source(
         ));
     }
     out.extend(patch::validate_feed_declaration(mapping, source));
+    out.extend(source_acl::check(mapping, source));
     for (empty, member) in [
         (mapping.interfaces.is_empty(), "interfaces"),
         (mapping.maps.is_empty(), "maps"),

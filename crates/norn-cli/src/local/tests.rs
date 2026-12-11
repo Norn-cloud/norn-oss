@@ -352,3 +352,39 @@ fn local_cell_honors_manifest_foundation_strips_stubs_and_fires_v2_timer() -> Te
     assert_eq!(dispatch_http_request(&cell, &auth, &make_http_request("POST", "/v1/actions/till.expire:call", q, &spoof, r#"{"idempotencyKey":"k3","input":{"ids":{"ticket":"t1"}}}"#)).status, 403);
     Ok(())
 }
+
+#[test]
+fn mount_projects_only_readable_views_and_prunes_what_a_narrower_caller_loses() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let (out, sales) = (
+        dir.path().join("nornfs"),
+        repo_root().join("fixtures/authoring_v2/sales"),
+    );
+    let mount = |roles: &str, out: &std::path::Path| {
+        let (src, at) = (sales.join("sales.ts"), out.display());
+        let argv =
+            format!("norn mount --json --org org_demo --env dev --out {at} --actor-roles {roles}");
+        let cli = <crate::Cli as clap::Parser>::try_parse_from(
+            argv.split(' ')
+                .chain(["--source", src.to_string_lossy().as_ref()]),
+        );
+        cli.map(|cli| crate::run(cli.command))
+    };
+    let view = out.join("views/sales/open_orders_summary.ts");
+    for (roles, readable) in [("clerk", true), ("viewer,auditor", false), ("clerk", true)] {
+        let output = mount(roles, &out)?;
+        assert!(
+            output.exit_code == 0 && view.is_file() == readable,
+            "{roles}: {}",
+            output.stderr
+        );
+    }
+    assert!(out.join("manifest.json").is_file() && mount("clerk", dir.path())?.exit_code != 0);
+    let foreign = dir.path().join("foreign");
+    std::fs::create_dir(&foreign)?;
+    let listing = r#"{"files":{"main.js":"abc"}}"#;
+    std::fs::write(foreign.join("manifest.json"), listing)?;
+    std::fs::write(foreign.join("main.js"), "keep")?;
+    assert!(mount("clerk", &foreign)?.exit_code != 0 && foreign.join("main.js").is_file());
+    Ok(())
+}
