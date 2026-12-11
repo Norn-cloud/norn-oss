@@ -617,14 +617,7 @@ impl Transport for ThreeAndOne {
         let ans = match call.op.as_str() {
             "land" => {
                 let req: LandRequest = serde_json::from_str(&call.body).unwrap();
-                let a = serde_json::from_value(json!({
-                    "landing": req.landing, "attempt": "aMinted",
-                    "load": {"load": req.load.load, "rows": 3, "rejected": 1,
-                        "reasons": {"bulk.type": 1}, "bytes": 64, "millis": 5},
-                    "data": {"sha256": "cd".repeat(32), "rows": 3, "bytes": 128},
-                    "held": {"sha256": "ef".repeat(32), "rows": 1, "bytes": 128},
-                    "validTime": [], "findings": {}, "heldByRules": 0, "residueTotal": 0, "residue": []
-                })).unwrap();
+                let a = serde_json::from_value(json!({"landing": req.landing, "attempt": "aMinted", "load": {"load": req.load.load, "rows": 3, "rejected": 1, "reasons": {"bulk.type": 1}, "bytes": 64, "millis": 5}, "data": {"sha256": "cd".repeat(32), "rows": 3, "bytes": 128}, "held": {"sha256": "ef".repeat(32), "rows": 1, "bytes": 128}, "validTime": [], "findings": {}, "heldByRules": 0, "residueTotal": 0, "residue": []})).unwrap();
                 self.landed.lock().unwrap().push(req);
                 if let Some(f) = &self.between {
                     f();
@@ -851,12 +844,7 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
             (409, "dataset.stale_pins")
         );
     }
-    let fr = json!({
-        "landing":"other", "attempt":"a0", "stored":"l-other",
-        "validTime":[], "findings":{}, "heldByRules":0, "residueTotal":0, "residue":[],
-        "load":{"load":"l-other","rows":99,"rejected":0,"reasons":{},"bytes":1,"millis":1},
-        "data":{"sha256":"00".repeat(32),"rows":99,"bytes":1}, "held":{"sha256":"11".repeat(32),"rows":0,"bytes":1}
-    });
+    let fr = json!({"landing":"other", "attempt":"a0", "stored":"l-other", "validTime":[], "findings":{}, "heldByRules":0, "residueTotal":0, "residue":[], "load":{"load":"l-other","rows":99,"rejected":0,"reasons":{},"bytes":1,"millis":1}, "data":{"sha256":"00".repeat(32),"rows":99,"bytes":1}, "held":{"sha256":"11".repeat(32),"rows":0,"bytes":1}});
     let feng = ThreeAndOne {
         resumed: Mutex::new(Some(EngineAnswer {
             op: "store".into(),
@@ -911,11 +899,7 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
                 == "https://objects.example/uploads/demo/u1.csv"
     );
     let conn = record(&ah, "source.Connection", "upload.items");
-    let fields = json!({
-        "system": "upload", "label": "items.csv", "target": "s3://uploads/demo/u1.csv",
-        "auth": "presigned_upload", "status": "partial", "last_trigger": "upload",
-        "quarantine_reasons": "bulk.type=1", "mapping_id": "upload.items.mapping"
-    });
+    let fields = json!({"system": "upload", "label": "items.csv", "target": "s3://uploads/demo/u1.csv", "auth": "presigned_upload", "status": "partial", "last_trigger": "upload", "quarantine_reasons": "bulk.type=1", "mapping_id": "upload.items.mapping"});
     for (field, value) in fields.as_object().unwrap() {
         assert_eq!(txt(&conn, field), value.as_str());
     }

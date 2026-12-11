@@ -53,6 +53,8 @@ use utoipa::{IntoParams, ToSchema};
 pub struct CallableActions {
     /// The active definitions version the list was read from; a call may pin it.
     pub version: u64,
+    /// The admission receipt of that version: the model the list was read from.
+    pub receipt: String,
     /// Each callable action with its retained artifact identity, in retained order.
     pub actions: Vec<(ArtifactEnvelope, ActionRoot)>,
 }
@@ -113,7 +115,11 @@ pub fn callable_actions<E: SqlEngine>(
         })
         .cloned()
         .collect();
-    Ok(CallableActions { version, actions })
+    Ok(CallableActions {
+        version,
+        receipt,
+        actions,
+    })
 }
 
 /// `GET /v1/actions` query: the scope, and optionally one target object type.
@@ -300,7 +306,7 @@ fn input_schema_schema() -> Object {
 
 /// The admitted input schema without the fields derived from the verified
 /// actor: the kernel refuses a caller value for them, so a form never offers one.
-fn caller_input_schema(action: &ActionRoot) -> Result<serde_json::Value, Refusal> {
+pub(crate) fn caller_input_schema(action: &ActionRoot) -> Result<serde_json::Value, Refusal> {
     let mut schema = serde_json::to_value(&action.input_schema).map_err(Refusal::host)?;
     let mut derived = norn_kernel::actor_derived_fields(action);
     derived.extend(norn_kernel::clock_derived_fields(action));
@@ -443,7 +449,7 @@ fn v2_target(action: &ActionRoot) -> Option<(ResourceBinding, Vec<NornActionInpu
 const V2_EXTENSION: &str = norn_kernel::action_commit::v2_exec::V2_EXTENSION;
 
 /// The object type an action's effect targets, v1 or v2.
-fn target_kind(action: &ActionRoot) -> Option<String> {
+pub(crate) fn target_kind(action: &ActionRoot) -> Option<String> {
     match &action.effect_program {
         Some(program) => Some(program.target().object_kind.to_owned()),
         None => v2_target(action).map(|(trigger, _)| trigger.object_type.as_str().to_owned()),

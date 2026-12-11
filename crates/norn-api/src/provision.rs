@@ -671,10 +671,7 @@ mod tests {
     fn a_reserved_id_in_a_submission_refuses_before_admission() {
         let base = TrustedBase::from_sources(&[UNITS]).unwrap();
         for id in ["core.units", "core.forged", "std.forged"] {
-            let body = serde_json::json!({
-                "baseSha256": base.sha256(),
-                "artifacts": [{ "artifactId": "tenant.ok" }, { "artifactId": id, "forged": true }],
-            })
+            let body = serde_json::json!({"baseSha256": base.sha256(), "artifacts": [{"artifactId": "tenant.ok"}, {"artifactId": id, "forged": true}]})
             .to_string();
             let refusal = admit_submission(&base, &cell(), &body).expect_err("reserved");
             assert_eq!(refusal.code, codes::RESERVED_ARTIFACT, "{id}");
@@ -727,7 +724,7 @@ mod tests {
         let scoped_units = serde_json::to_string(&unit)?;
         let base = TrustedBase::from_sources(&[&scoped_units])
             .map_err(|refusal| format!("{refusal:?}"))?;
-        let body = serde_json::json!({ "baseSha256": base.sha256(), "artifacts": [] }).to_string();
+        let body = serde_json::json!({"baseSha256": base.sha256(), "artifacts": []}).to_string();
         let refusal = admit_submission(&base, &cell(), &body)
             .err()
             .ok_or("base scope conflict")?;
@@ -744,24 +741,11 @@ mod tests {
 
     #[test]
     fn kernel_model_refuses_cross_scope_supertype() -> Result<(), Box<dyn std::error::Error>> {
-        let entity = |name: &str, scope: serde_json::Value, object: serde_json::Value| {
-            serde_json::from_value::<ArtifactEnvelope>(serde_json::json!({
-                "irVersion": "0.1", "artifactId": format!("shop.{name}.entity"), "kind": "entity",
-                "namespace": "shop", "name": name, "version": "1.0.0", "lifecycle": "draft", "scope": scope,
-                "dependencies": [], "provenance": { "source": "authoring_sdk" },
-                "payload": { "entityVersion": "2.0", "objectType": object }
-            }))
-        };
-        let super_narrow = entity(
-            "SuperNarrow",
-            serde_json::json!({ "orgId": "org_a", "environmentId": "prod", "tenantId": "tenant_alpha" }),
-            serde_json::json!({ "name": "shop.SuperNarrow", "properties": [{ "id": "code", "type": { "kind": "text" } }],
-                "identity": [{ "name": "primary", "properties": ["code"] }] }),
+        let super_narrow: ArtifactEnvelope = serde_json::from_value(
+            serde_json::json!({"irVersion": "0.1", "artifactId": "shop.SuperNarrow.entity", "kind": "entity", "namespace": "shop", "name": "SuperNarrow", "version": "1.0.0", "lifecycle": "draft", "scope": {"orgId": "org_a", "environmentId": "prod", "tenantId": "tenant_alpha"}, "dependencies": [], "provenance": {"source": "authoring_sdk"}, "payload": {"entityVersion": "2.0", "objectType": {"name": "shop.SuperNarrow", "properties": [{"id": "code", "type": {"kind": "text"}}], "identity": [{"name": "primary", "properties": ["code"]}]}}}),
         )?;
-        let sub_broad = entity(
-            "SubBroad",
-            serde_json::json!({ "orgId": "org_a", "environmentId": "prod" }),
-            serde_json::json!({ "name": "shop.SubBroad", "extends": "shop.SuperNarrow", "properties": [] }),
+        let sub_broad: ArtifactEnvelope = serde_json::from_value(
+            serde_json::json!({"irVersion": "0.1", "artifactId": "shop.SubBroad.entity", "kind": "entity", "namespace": "shop", "name": "SubBroad", "version": "1.0.0", "lifecycle": "draft", "scope": {"orgId": "org_a", "environmentId": "prod"}, "dependencies": [], "provenance": {"source": "authoring_sdk"}, "payload": {"entityVersion": "2.0", "objectType": {"name": "shop.SubBroad", "extends": "shop.SuperNarrow", "properties": []}}}),
         )?;
         let err = kernel_set::kernel_model(&[super_narrow, sub_broad])
             .err()

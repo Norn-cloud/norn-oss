@@ -2873,6 +2873,14 @@
       "message": "مدخل فهرس مخصص يعرض البيانات دون عقد معلن: {$detail}",
       "review": "needs_review"
     },
+    "v2.bound.refuted": {
+      "message": "{$rule}: تُرجع {$result} خارج {$lo}..={$hi} عند {$inputs}",
+      "review": "needs_review"
+    },
+    "v2.bound.unknown": {
+      "message": "{$rule}: الحد {$lo}..={$hi} غير مُثبت ({$reason})؛ صرّح بمخرج أضيق أو بسّط جسم القاعدة",
+      "review": "needs_review"
+    },
     "v2.core.admit": {
       "message": "{$rule}: رفض قبول النواة برنامج v2: {$reason}",
       "review": "needs_review"

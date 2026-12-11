@@ -24,6 +24,11 @@
 //!   [`ValidatedInputs::with_settings`] answer `ReadSetting`: the one version
 //!   active on the read date, else `None` for an optional binding and a
 //!   `SettingMissing` trap otherwise.
+//! - [`eval_elided`] runs the same evaluation but skips the declared-range
+//!   check of each integer binding an [`ElisionCertificate`](norn_ir::v2::core::ElisionCertificate)
+//!   names. Checks stay on by default: the certificate must be sealed to the
+//!   admitted program's digest and name only sites admission proved
+//!   ([`AdmittedCore::proven_elidable`]), else nothing runs.
 //!
 //! Match tables are typed, covered and proven `unique` by `norn-match`, the
 //! single match authority, over the scrutinee ranges admission infers.
@@ -57,7 +62,7 @@ mod value;
 
 pub use abs::Abs;
 pub use check::{AdmittedCore, CheckError, CoreEnv, ErrorCode, Totality, admit_core};
-pub use eval::{ContractError, EvalExit, EvalReport, ValidatedInputs, eval};
+pub use eval::{ContractError, EvalExit, EvalReport, ValidatedInputs, eval, eval_elided};
 pub use footprint::{Footprints, ReadSet};
 pub use num::{MAX_MANTISSA, MAX_SCALE};
 pub use settings::{SettingVersion, Settings};

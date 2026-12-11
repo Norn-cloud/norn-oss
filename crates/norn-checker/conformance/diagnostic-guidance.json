@@ -2908,6 +2908,14 @@
     "fix": "Declare the entry's density with its renderer, and never let an opaque island render or handle field values."
   },
   {
+    "code": "v2.bound.refuted",
+    "fix": "Correct the body so it stays within the bound on the reported inputs, narrow the parameter types that admit them, or widen the declared bound."
+  },
+  {
+    "code": "v2.bound.unknown",
+    "fix": "Narrow the parameter and binding ranges so the result interval fits the bound, keep the body total with no trap site, or declare an output type within the bound; an unproved bound is never treated as proved and its runtime checks stay enforced."
+  },
+  {
     "code": "v2.core.admit",
     "fix": "Fix the v2 lambda so it type-checks within its declared ranges, or recompile the module with the current @norn/authoring/v2 compiler."
   },

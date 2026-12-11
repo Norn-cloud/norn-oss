@@ -773,6 +773,27 @@ mod cert_tests {
     }
 
     #[test]
+    fn derivation_bounds_prove_or_refute_by_replay_else_stay_unknown_and_elision_matches_checked_runs() {
+        use crate::derivation_bounds::{BoundVerdict as V, check_bound, replay}; use norn_ir::v2::core::DerivationBound::{Bounded, NonNegative};
+        let int = |lo: i64, hi: i64| json!({ "kind": "int", "lo": lo, "hi": hi }); let x = |ty: &Json| json!({ "id": 0, "ty": ty, "op": { "kind": "param", "param": 0 } });
+        let (small, wide, k) = (int(-50, 50), int(-1_000_000_000, 1_000_000_000), |id: u32, v: i64| json!({ "id": id, "ty": int(v, v), "op": { "kind": "const", "value": { "kind": "int", "value": v } } }));
+        let bin = |id: u32, ty: Json, fun: &str, lhs: u32, rhs: u32| json!({ "id": id, "ty": ty, "op": { "kind": "bin", "fun": fun, "lhs": lhs, "rhs": rhs } });
+        let cases = [(&small, json!([x(&small), k(1, 0), bin(2, int(0, 50), "max", 0, 1)]), 2, NonNegative, "Interval 0..=50"),
+            (&small, json!([x(&small), k(1, 1), bin(2, int(-51, 49), "sub", 0, 1), bin(3, int(-200, 200), "sub", 0, 2)]), 3, Bounded { lo: 1, hi: 1 }, "Octagon 1..=1"),
+            (&small, json!([x(&small), k(1, 10), bin(2, int(-60, 40), "sub", 0, 1)]), 2, NonNegative, "refuted [Int(-50)] -60"),
+            (&small, json!([x(&small), bin(1, int(-2500, 2500), "mul", 0, 0)]), 1, NonNegative, "ExhaustiveFinite { cases: 101 } 0..=2500"),
+            (&wide, json!([x(&wide), bin(1, int(-1_000_000_000_000_000_000, 1_000_000_000_000_000_000), "mul", 0, 0)]), 1, NonNegative, "unknown")];
+        for (param, lets, result, bound, expected) in cases {
+            let core = admit_core(program(param, &lets, result), &CoreEnv { budget: 1_000, ..CoreEnv::default() }).expect("admits");
+            let shown = match check_bound(&core, bound) { V::Proved { lo, hi, method, certificate } => { assert_eq!(certificate, core.elision_certificate()); format!("{method:?} {lo}..={hi}") }
+                V::Refuted { params, reads, result } => { assert_eq!(replay(&core, &params, &reads), Some(Value::Int(result))); format!("refuted {params:?} {result}") } V::Unknown { .. } => "unknown".to_owned() };
+            assert_eq!(shown, expected);
+            for value in -50..=50 { let inputs = norn_core::ValidatedInputs::new(&core, vec![Value::Int(value)], std::collections::BTreeMap::new()).expect("in domain");
+                assert_eq!(norn_core::eval_elided(&core, &inputs, &core.elision_certificate()), norn_core::eval(&core, &inputs), "{expected}: {value}"); }
+        }
+    }
+
+    #[test]
     fn residual_slicer_and_commit_admission_fail_closed_on_stale_or_unknown_certificates() {
         let (a, b, c) = (site("a", 1, 1), site("b", 2, 2), site("c", 3, 3));
         let certify = |at: &LawSite| LawCertificate::seal(at.clone(), vec![certify_infeasible(&ctx(at), 1, &infeasible(), &CertBudget::default()).expect("proved")]).expect("sealed");

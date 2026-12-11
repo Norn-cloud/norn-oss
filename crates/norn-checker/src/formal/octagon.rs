@@ -419,6 +419,37 @@ impl OctagonDomain {
         cell.half_floor().as_finite()
     }
 
+    /// Exact inclusive upper bound on `lhs - rhs`, if finite.
+    #[must_use]
+    pub fn difference_upper_bound(&self, lhs: VarId, rhs: VarId) -> Option<i128> {
+        self.pair_bound((lhs, rhs), pos_idx(rhs), pos_idx(lhs))
+    }
+
+    /// Exact inclusive upper bound on `lhs + rhs`, if finite.
+    #[must_use]
+    pub fn sum_upper_bound(&self, lhs: VarId, rhs: VarId) -> Option<i128> {
+        self.pair_bound((lhs, rhs), neg_idx(lhs), pos_idx(rhs))
+    }
+
+    /// Exact inclusive upper bound on `-lhs - rhs`, if finite.
+    #[must_use]
+    pub fn neg_sum_upper_bound(&self, lhs: VarId, rhs: VarId) -> Option<i128> {
+        self.pair_bound((lhs, rhs), pos_idx(lhs), neg_idx(rhs))
+    }
+
+    /// The closed matrix cell at `row, col` over two declared variables.
+    fn pair_bound(&self, (lhs, rhs): (VarId, VarId), row: usize, col: usize) -> Option<i128> {
+        let n = self.var_names.len();
+        if lhs.0 >= n || rhs.0 >= n {
+            return None;
+        }
+        let closed = self.closed();
+        if closed.state == ClosureState::Bottom {
+            return None;
+        }
+        closed.raw_get(closed.dim(), row, col)?.as_finite()
+    }
+
     /// Convex-hull join (`self ⊔ other`) over matching variable layouts.
     pub fn join(&self, other: &Self) -> Result<Self, OctagonError> {
         self.check_compatible(other)?;
