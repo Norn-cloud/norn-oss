@@ -977,9 +977,8 @@ pub fn get_queried_object<E: SqlEngine>(
                 .map_err(Refusal::host)?;
             let markings = privacy::row_markings(reader, &catalog, &row)?;
             let key = (row.object_type.as_str(), row.id.as_str());
-            let ok = held
-                || markings.is_none()
-                || object_disclosed(host, store, &actor, &catalog, key);
+            let ok =
+                held || markings.is_none() || object_disclosed(host, store, &actor, &catalog, key);
             Ok((held, Some(catalog), markings, ok))
         })?;
     if quarantined || !disclosed {

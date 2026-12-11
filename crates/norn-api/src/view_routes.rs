@@ -253,7 +253,14 @@ pub fn query_view<E: SqlEngine>(
     }
     let effective = limit.unwrap_or(view.default_limit);
     let cache_key = scan.revision.map(|revision| {
-        view_result_cache_key(&view.view_id, index.identity(), revision, limit, &clearance, &scan)
+        view_result_cache_key(
+            &view.view_id,
+            index.identity(),
+            revision,
+            limit,
+            &clearance,
+            &scan,
+        )
     });
     let rows = if let Some(key) = cache_key
         && let Some(cached) = host.cached_view_rows(&key)?
