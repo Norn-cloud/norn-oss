@@ -139,7 +139,7 @@ fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> Tes
     leaked.get_mut(5).ok_or("training row")?.knowledge_time = 27;
     let explicit = TCfg {
         knowledge_cutoff: Some(27),
-        ..cfg.clone()
+        ..cfg
     };
     let early = np::run_bitemporal_tournament(&leaked, &explicit);
     assert!(matches!(

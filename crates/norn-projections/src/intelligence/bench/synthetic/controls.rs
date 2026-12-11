@@ -54,13 +54,10 @@ pub(super) fn check(domain: &Domain, report: &Receipt<Compilers>) -> Result<(), 
     if !screen.evidence.structuring.is_empty() {
         return Err(fail("threshold equality"));
     }
-    let [mut left, right]: [variance::Slice; 2] = domain
-        .slices
-        .clone()
-        .try_into()
-        .map_err(|_| fail("slices"))?;
-    left.scope.currency = "other".to_owned();
-    if variance::project(snapshot, &[left, right]).is_ok() {
+    let mut mixed = domain.slices.clone();
+    let left = mixed.first_mut().ok_or_else(|| fail("slices"))?;
+    "other".clone_into(&mut left.scope.currency);
+    if variance::project(snapshot, &mixed).is_ok() {
         return Err(fail("currency boundary"));
     }
     check_compliance(domain, &e.compliance.evidence)?;
@@ -124,7 +121,7 @@ fn check_compliance(domain: &Domain, audit: &compliance::Audit) -> Result<(), In
     };
     let conflict = project(&policy, &[prior.clone(), execution.clone()])?;
     prior.sequence = 0;
-    prior.id = "prepare".to_owned();
+    "prepare".clone_into(&mut prior.id);
     prior.action.clone_from(&prior.id);
     prior.actor.clone_from(&approval.actor);
     let mut policy = domain.compliance_policy.clone();

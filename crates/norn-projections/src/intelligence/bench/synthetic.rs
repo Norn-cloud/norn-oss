@@ -212,20 +212,12 @@ fn verify_statistics(
     Ok(())
 }
 
-fn domain(
+fn transitions(
     name: &str,
-    primary: &str,
-    linked: &str,
-    currency: &str,
-    effect: i32,
-) -> Result<Domain, IntelligenceError> {
-    let objects = [
-        object(primary, "root"),
-        object(linked, "first"),
-        object(linked, "second"),
-    ];
-    let [root, first, second] = &objects;
-    let transitions = [
+    objects: &[ObjectRef; 3],
+) -> Result<Vec<ocel::Transition>, IntelligenceError> {
+    let [root, first, second] = objects;
+    [
         (1, 100, "start", "new", "active"),
         (2, 200, "z-finish", "active", "done"),
         (3, 200, "a-reopen", "done", "active"),
@@ -249,15 +241,30 @@ fn domain(
                     timestamp_ms,
                     activity,
                     "operator",
-                    &objects,
+                    objects,
                     from,
                     to,
                 ),
             )?,
         })
     })
-    .collect::<Result<_, IntelligenceError>>()?;
+    .collect()
+}
 
+fn domain(
+    name: &str,
+    primary: &str,
+    linked: &str,
+    currency: &str,
+    effect: i32,
+) -> Result<Domain, IntelligenceError> {
+    let objects = [
+        object(primary, "root"),
+        object(linked, "first"),
+        object(linked, "second"),
+    ];
+    let [root, first, second] = &objects;
+    let transitions = transitions(name, &objects)?;
     let nodes = objects
         .iter()
         .map(|object| blast_radius::Node {
