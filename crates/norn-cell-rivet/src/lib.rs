@@ -35,6 +35,7 @@ mod jwks;
 pub mod live;
 pub mod olap;
 pub mod router;
+pub mod search_repo;
 pub mod session;
 pub mod telemetry;
 pub mod thread;
@@ -68,6 +69,7 @@ pub const fn conformance_probe_actor() -> &'static str {
 pub fn registry() -> rivetkit::Registry {
     let mut registry = rivetkit::Registry::new();
     registry.register_actor::<actor::CellActor>(actor::CELL_ACTOR);
+    registry.register_actor::<search_repo::SearchRepoActor>(search_repo::SEARCH_REPO_ACTOR);
     registry.register_actor::<session::SessionActor>(session::SESSION_ACTOR);
     #[cfg(feature = "conformance")]
     registry.register_actor::<conformance::ProbeActor>(conformance::PROBE_ACTOR);
