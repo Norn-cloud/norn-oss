@@ -1,7 +1,8 @@
 # Typed authoring
 
-Norn definitions are written in Effect's vocabulary (Effect Schema for shapes, `Effect.gen` for flows) and type-checked against the pinned `effect` package, but Norn never runs them: the compiler reads the syntax and lowers it to Norn IR, and the Rust checker decides what is admitted.
-This frontend is that compiler; the checker runs through its WASM ABI.
+Norn type-checks Effect Schema shapes and `Effect.gen` flows against pinned
+declarations. The native compiler lowers syntax to IR without running the
+definitions. The Rust checker decides admission.
 
 Install the exact dependencies with `bun install --frozen-lockfile`.
 
@@ -17,13 +18,8 @@ Once cached, `norn check`, `norn explain`, and `norn dev` auto-discover `$XDG_CA
 
 ## Which CLI (`norn` vs `norn-ts`)
 
-This package's `bin` is `norn-ts` (`src/cli.ts`), so it never collides on `PATH` with
-the native Rust CLI `norn` (`crates/norn-cli`, cached at `$XDG_CACHE_HOME/norn/runtime/bin/norn`,
-). From this directory, run
-`norn-ts` as `bun src/cli.ts`; in a project made by `norn-ts init`, run `bunx norn-ts`.
-Native Rust `norn` also provides `check --source`, `check --artifacts`, `compile`, `fmt`,
-`test`, `dev`, `explain`, `eval`, `mcp`, and `cell`. See the
-[checked TypeScript recipes](../../docs/authoring/agent-handbook.md) for authoring examples.
+Run `bun src/cli.ts` here or `bunx norn-ts` in a scaffolded project.
+The native Rust CLI is `norn`. See the [checked recipes](../../docs/authoring/agent-handbook.md).
 
 ## Commands
 
@@ -57,6 +53,15 @@ Native Rust `norn` also provides `check --source`, `check --artifacts`, `compile
 The [quickstart](../../QUICK_START.md) walks through setup and local development.
 `bun run typecheck` and `bun test` exercise the profile, compiler,
 builders and native/WASM checker contracts.
+
+### Typed catalog workflows
+
+Run `bun test test/domain-examples.test.ts` with the matching native CLI.
+The [examples](../../fixtures/authoring_v2/domain_examples) infer inputs from
+direct writes. Manuscript acceptance explicitly references the revision used
+in its guard. The test measures remaining copies and exercises both workflows
+through an additive schema change. Actors supply synthetic roles and subject IDs.
+Publication changes catalog state. External document delivery is out of scope.
 
 ### Standalone typed questions
 

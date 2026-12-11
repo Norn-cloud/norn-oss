@@ -32,7 +32,7 @@ use crate::authoring::CommandOutput;
 
 use super::pack::{
     MAX_VISITED_ENTRIES, PackInput, PackLoadError, encode_definitions_change_body, list_confined,
-    load_pack_input, read_confined_text,
+    load_packs_bounded, read_confined_text,
 };
 use super::scenario_assert::{
     StepExpect, check_action_result, check_apply_result, check_defs_result,
@@ -866,12 +866,14 @@ pub(super) fn load_step_pack(
     pack: &PackInput,
     scenario: &Scenario,
 ) -> Result<Vec<Box<serde_json::value::RawValue>>, String> {
-    load_pack_input(
-        pack,
+    load_packs_bounded(
+        &scenario.base_packs,
+        Some(pack),
         &scenario.org,
         &scenario.env,
         scenario.boundary_root.as_deref(),
     )
+    .map(|loaded| loaded.app_artifacts)
     .map_err(|err| match err {
         PackLoadError::Diagnostics(doc) => format!("pack compilation diagnostics: {doc}"),
         PackLoadError::Io(msg) => msg,

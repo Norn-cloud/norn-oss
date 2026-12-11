@@ -204,132 +204,19 @@ export const Shift = Norn.interfaceType({
 }, 60_000)
 
 test("two unrelated domains (HR shifts + equipment maintenance booking) share core.TimeInterval without unsafeZen", () => {
-  withTempDir((dir) => {
-    const hrFile = join(dir, "hr_shifts.ts")
-    const maintFile = join(dir, "equipment_booking.ts")
+  const dir = join(TOOL_ROOT, "fixtures/intervals")
+  const compiled = compilePack(dir, { scope: { orgId: "o1", environmentId: "dev" }, root: dir, forbidUnsafeZen: true })
+  if (!compiled.ok) throw new Error(JSON.stringify(compiled.failures, null, 2))
+  expect(compiled.warnings).toEqual([])
+  expect(compiled.artifacts.length).toBe(4)
 
-    writeFileSync(
-      hrFile,
-      `import { Schema } from "effect"
-import { Norn } from "@norn/authoring"
-
-const ShiftProps = Schema.Struct({
-  shift_id: Schema.String,
-  worker_id: Schema.String,
-  starts_at: Norn.ref("core.time.instant"),
-  ends_at: Norn.ref("core.time.instant"),
-  timezone: Schema.NullOr(Norn.ref("core.time.iana_timezone")),
-})
-
-export const ShiftAssignment = Norn.type({
-  name: "workforce.ShiftAssignment",
-  role: "happening",
-  title: "Shift assignment",
-  version: "0.1.0",
-  implements: ["core.TimeInterval"],
-  properties: ShiftProps,
-  identity: [{ name: "primary", properties: ["shift_id"] }],
-})
-
-export const CheckShiftRest = Norn.decision({
-  id: "workforce.check_shift_rest",
-  title: "Check shift overlap and rest gap",
-  version: "0.1.0",
-  contract: "sub_decision",
-  scopeRequired: ["orgId", "environmentId"],
-  input: Schema.Struct({
-    first_start: Schema.String,
-    first_end: Schema.String,
-    second_start: Schema.String,
-    second_end: Schema.String,
-    min_rest_seconds: Schema.Finite,
-  }),
-  output: Schema.Struct({
-    overlaps: Schema.Boolean,
-    rest_gap_seconds: Schema.Finite,
-    compliant: Schema.Boolean,
-  }),
-}, (input) => ({
-  overlaps: Norn.intervalsOverlap(input.first_start, input.first_end, input.second_start, input.second_end),
-  rest_gap_seconds: Norn.intervalGapSeconds(input.first_start, input.first_end, input.second_start, input.second_end),
-  compliant:
-    !Norn.intervalsOverlap(input.first_start, input.first_end, input.second_start, input.second_end) &&
-    Norn.intervalGapSeconds(input.first_start, input.first_end, input.second_start, input.second_end) >= input.min_rest_seconds,
-}))
-`,
+  if (checker) {
+    const coreDir = join(REPO, "registry/core/artifacts")
+    const base = ["core.time.json", "core.TimeInterval.interface.json"].map((name) =>
+      JSON.parse(readFileSync(join(coreDir, name), "utf8")),
     )
-
-    writeFileSync(
-      maintFile,
-      `import { Schema } from "effect"
-import { Norn } from "@norn/authoring"
-
-const BookingProps = Schema.Struct({
-  booking_id: Schema.String,
-  machine_id: Schema.String,
-  starts_at: Norn.ref("core.time.instant"),
-  ends_at: Norn.ref("core.time.instant"),
-  timezone: Schema.NullOr(Norn.ref("core.time.iana_timezone")),
-})
-
-export const MaintenanceWindow = Norn.type({
-  name: "plant.MaintenanceWindow",
-  role: "happening",
-  title: "Equipment maintenance window",
-  version: "0.1.0",
-  implements: ["core.TimeInterval"],
-  properties: BookingProps,
-  identity: [{ name: "primary", properties: ["booking_id"] }],
-})
-
-export const CheckEquipmentConflict = Norn.decision({
-  id: "plant.check_equipment_conflict",
-  title: "Check equipment booking conflict and downtime overlap",
-  version: "0.1.0",
-  contract: "sub_decision",
-  scopeRequired: ["orgId", "environmentId"],
-  input: Schema.Struct({
-    maint_local_start: Schema.String,
-    maint_local_end: Schema.String,
-    tz: Schema.String,
-    dst_policy: Schema.String,
-    job_start: Schema.String,
-    job_end: Schema.String,
-  }),
-  output: Schema.Struct({
-    conflicts: Schema.Boolean,
-    downtime_overlap_seconds: Schema.Finite,
-  }),
-}, (input) => ({
-  conflicts: Norn.intervalsOverlap(
-    Norn.resolveLocalTimestamp(input.maint_local_start, input.tz, input.dst_policy),
-    Norn.resolveLocalTimestamp(input.maint_local_end, input.tz, input.dst_policy),
-    input.job_start,
-    input.job_end,
-  ),
-  downtime_overlap_seconds: Norn.intervalIntersectionSeconds(
-    Norn.resolveLocalTimestamp(input.maint_local_start, input.tz, input.dst_policy),
-    Norn.resolveLocalTimestamp(input.maint_local_end, input.tz, input.dst_policy),
-    input.job_start,
-    input.job_end,
-  ),
-}))
-`,
-    )
-
-    const compiled = compilePack(dir, { scope: { orgId: "o1", environmentId: "dev" }, root: dir, forbidUnsafeZen: true })
-    if (!compiled.ok) throw new Error(JSON.stringify(compiled.failures, null, 2))
-    expect(compiled.warnings).toEqual([])
-    expect(compiled.artifacts.length).toBe(4)
-
-    if (checker) {
-      const coreDir = join(REPO, "registry/core/artifacts")
-      const base = ["core.time.json", "core.TimeInterval.interface.json"].map((name) =>
-        JSON.parse(readFileSync(join(coreDir, name), "utf8")),
-      )
-      const report = checkPack(checker, JSON.parse(JSON.stringify(compiled.artifacts)), base)
-      expect(report.diagnostics.diagnostics).toEqual([])
-      expect(report.admitted).toBe(true)
-    }
-  })
+    const report = checkPack(checker, JSON.parse(JSON.stringify(compiled.artifacts)), base)
+    expect(report.diagnostics.diagnostics).toEqual([])
+    expect(report.admitted).toBe(true)
+  }
 })

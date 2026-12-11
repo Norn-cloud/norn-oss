@@ -175,7 +175,11 @@ type PayloadArgs<P> = [keyof P] extends [never] ? [] : [payload: { readonly [K i
 type ObjectRef = ObjectDef | ObjectTypeName
 type Bindings = Readonly<Record<string, ObjectRef>>
 type NoBindings = Readonly<Record<never, ObjectRef>>
-type InputView<In> = [keyof In] extends [never] ? Readonly<Record<string, Expr<never>>> : { readonly [K in keyof In]: Native<Unmarked<In[K]>> }
+type InputFields<In> = { readonly [K in keyof In]: Native<Unmarked<In[K]>> }
+/** A direct write infers its input from the destination. Only the native compiler sees which fields are actually copied. */
+type InputView<In, Pr> = [keyof In] extends [never]
+  ? Readonly<Record<string, Expr<never>>> & ([keyof Pr] extends [never] ? unknown : InputFields<BaseProps<Pr[keyof Pr]>>)
+  : InputFields<In>
 
 /** The runtime-injected caller: never part of an action's input schema. */
 export interface Actor {
@@ -184,8 +188,8 @@ export interface Actor {
 }
 
 /** The `decide` context: `ctx.input.<name>`, the actor and clock, and a view of every consumed or pinned binding. */
-export type ActionCtx<In, C, Pi> = {
-  readonly input: InputView<In>
+export type ActionCtx<In, C, Pi, Pr = NoBindings> = {
+  readonly input: InputView<In, Pr>
   readonly actor: Actor
   readonly now: Native<string>
   readonly today: Native<CalendarDate>
@@ -248,7 +252,7 @@ export interface ActionDef<Id extends string = string, In = unknown, C = unknown
   readonly input: In
   readonly refusal: ReadonlyArray<RefusalDef>
   readonly access: QualifiedId | null
-  readonly decide: (ctx: ActionCtx<In, C, Pi>) => Decision<C & Pi & Pr>
+  readonly decide: (ctx: ActionCtx<In, C, Pi, Pr>) => Decision<C & Pi & Pr>
   readonly commands: ReadonlyArray<Command<In, C & Pi & Pr>>
   readonly timers: ReadonlyArray<Timer>
   readonly acceptReceipt: ReceiptSpec<C & Pi & Pr> | null
@@ -448,7 +452,7 @@ export const Define = {
       readonly input?: In
       readonly refusal?: ReadonlyArray<RefusalDef>
       readonly access?: QualifiedId
-      readonly decide: (ctx: ActionCtx<In, C, Pi>) => Decision<C & Pi & Pr>
+      readonly decide: (ctx: ActionCtx<In, C, Pi, Pr>) => Decision<C & Pi & Pr>
       readonly commands?: ReadonlyArray<Command<In, C & Pi & Pr>>
       readonly timers?: ReadonlyArray<Timer>
       readonly acceptReceipt?: ReceiptSpec<C & Pi & Pr>

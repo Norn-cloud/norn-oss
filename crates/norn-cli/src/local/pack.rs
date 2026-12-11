@@ -449,30 +449,6 @@ fn load_layers(
     load_app_layer_with_base(&base, app_pack, scope)
 }
 
-/// Load one step/request pack from either a `source` or `artifacts` path.
-pub(crate) fn load_pack_input(
-    input: &PackInput,
-    org: &str,
-    env: &str,
-    boundary_root: Option<&Path>,
-) -> Result<Vec<Box<RawValue>>, PackLoadError> {
-    let mut budget = MAX_PACK_BYTES;
-    let scope = PackScope {
-        org,
-        env,
-        boundary_root,
-    };
-    let mut questions = CollectedQuestions::default();
-    match input {
-        PackInput::Source(path) => {
-            load_source_artifacts_budgeted(&mut questions, path, &scope, &mut budget)
-        }
-        PackInput::Artifacts(path) => {
-            load_json_artifacts_budgeted(&mut questions, path, &scope, &mut budget)
-        }
-    }
-}
-
 /// Compile `.ts` sources through the real `norn compile` handler confined inside
 /// `boundary_root`: TypeScript imports, `tools/norn-ts` discovery and the zero-CI walk never
 /// look outside it.
