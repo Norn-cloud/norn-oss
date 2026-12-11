@@ -29,45 +29,6 @@ fn count(source: &str, test_file: bool, rule: &str) -> usize {
 }
 
 #[test]
-fn ignore_needs_an_issue_link() {
-    let source = r##"
-        #[test] #[ignore] fn a() { assert!(f()); }
-        #[test] #[ignore = "slow"] fn b() { assert!(f()); }
-        #[test] #[ignore = "#77: needs a cell"] fn c() { assert!(f()); }
-        #[test] #[ignore = "https://github.com/example/repo/issues/1418"] fn d() { assert!(f()); }
-        #[test] #[cfg_attr(miri, ignore)] fn e() { assert!(f()); }
-        #[test] #[cfg_attr(miri, ignore = "see #77")] fn g() { assert!(f()); }
-        proptest! { #[test] #[ignore] fn h(x in 0..1u8) { prop_assert!(x < 1); } }
-    "##;
-    assert_eq!(count(source, true, IGNORE_WITHOUT_ISSUE), 4);
-    assert!(links_issue("#1"));
-    assert!(!links_issue("# not an issue"));
-}
-
-#[test]
-fn sleeps_count_only_in_test_code_through_aliased_clock_modules() {
-    let source = r"
-        use std::thread::sleep as nap;
-        fn production() { std::thread::sleep(D); tokio::time::sleep(D); }
-        #[test] fn a() { std::thread::sleep(D); assert!(f()); }
-        #[tokio::test] async fn b() { tokio::time::sleep(D).await; nap(D); assert!(f()); }
-        #[cfg(test)] mod tests {
-            fn helper() { thread::sleep(D); }
-            #[test] fn c() { tokio::select! { _ = time::sleep(D) => {} } assert!(f()); }
-        }
-        use std::thread as t;
-        use tokio::time::{self as tm};
-        #[test]
-        fn d() { t::sleep(D); tm::sleep(D); tokio::select! { _ = t::sleep(D) => {} } assert!(f()); }
-    ";
-    assert_eq!(count(source, false, TEST_SLEEP), 8);
-    assert_eq!(
-        count("fn f() { std::thread::sleep(D); }", true, TEST_SLEEP),
-        1
-    );
-}
-
-#[test]
 fn tests_must_check_something() {
     let none = [
         "#[test] fn a() { let _ = f(); }",
@@ -177,7 +138,30 @@ fn malformed_baselines_are_refused() {
 }
 
 #[test]
-fn cfg_attr_boolean_predicates_do_not_bypass_ratchets() {
+fn ratchet_rules_count_what_they_document() {
+    let ignores = r##"
+        #[test] #[ignore] fn a() { assert!(f()); }
+        #[test] #[ignore = "slow"] fn b() { assert!(f()); }
+        #[test] #[ignore = "#77: needs a cell"] fn c() { assert!(f()); }
+        #[test] #[ignore = "https://github.com/example/repo/issues/1418"] fn d() { assert!(f()); }
+        #[test] #[cfg_attr(miri, ignore)] fn e() { assert!(f()); }
+        #[test] #[cfg_attr(miri, ignore = "see #77")] fn g() { assert!(f()); }
+        proptest! { #[test] #[ignore] fn h(x in 0..1u8) { prop_assert!(x < 1); } }
+    "##;
+    let sleeps = r"
+        use std::thread::sleep as nap;
+        fn production() { std::thread::sleep(D); tokio::time::sleep(D); }
+        #[test] fn a() { std::thread::sleep(D); assert!(f()); }
+        #[tokio::test] async fn b() { tokio::time::sleep(D).await; nap(D); assert!(f()); }
+        #[cfg(test)] mod tests {
+            fn helper() { thread::sleep(D); }
+            #[test] fn c() { tokio::select! { _ = time::sleep(D) => {} } assert!(f()); }
+        }
+        use std::thread as t;
+        use tokio::time::{self as tm};
+        #[test]
+        fn d() { t::sleep(D); tm::sleep(D); tokio::select! { _ = t::sleep(D) => {} } assert!(f()); }
+    ";
     let too_many = r#"
         #![allow(clippy::too_many_lines, reason = "x")]
         #[allow(clippy::too_many_lines, clippy::unwrap_used, reason = "x")] fn a() {}
@@ -189,14 +173,8 @@ fn cfg_attr_boolean_predicates_do_not_bypass_ratchets() {
         #[cfg_attr(all(true, not(false)), expect(clippy::too_many_lines, reason = "x"))]
         fn g() {}
     "#;
-    assert_eq!(count(too_many, false, TOO_MANY_LINES_ALLOW), 6);
-
-    let inner = r#"
-        #![cfg_attr(true, allow(clippy::unwrap_used, reason = "x"))]
-    "#;
-    assert_eq!(count(inner, false, INNER_ALLOW), 1);
-
-    let ignored = r"
+    let inner = "#![cfg_attr(true, allow(clippy::unwrap_used, reason = \"x\"))]";
+    let unlinked = r"
         #[test]
         #[cfg_attr(true, ignore)]
         fn a() { assert!(f()); }
@@ -204,13 +182,6 @@ fn cfg_attr_boolean_predicates_do_not_bypass_ratchets() {
         #[cfg_attr(all(true, test), ignore)]
         fn b() { assert!(f()); }
     ";
-    assert_eq!(count(ignored, true, IGNORE_WITHOUT_ISSUE), 2);
-
-    assert!(count_source("#[cfg_attr(true)]\nfn a() {}\n", false).is_err());
-}
-
-#[test]
-fn item_level_blanket_allows_are_caught() {
     let item_blankets = r#"
         #[allow(clippy::pedantic, reason = "x")]
         fn a() {}
@@ -225,10 +196,23 @@ fn item_level_blanket_allows_are_caught() {
         #[cfg_attr(true, allow(warnings, reason = "x"))]
         fn f() {}
     "#;
-    assert_eq!(count(item_blankets, false, TOO_MANY_LINES_ALLOW), 6);
-
     let inner_pedantic =
         "#![allow(clippy::pedantic, reason = \"x\")]\n#![allow(warnings, reason = \"x\")]\n";
-    assert_eq!(count(inner_pedantic, false, INNER_ALLOW), 2);
-    assert_eq!(count(inner_pedantic, false, TOO_MANY_LINES_ALLOW), 0);
+    let one_sleep = "fn f() { std::thread::sleep(D); }";
+    for (source, test_file, rule, expected) in [
+        (ignores, true, IGNORE_WITHOUT_ISSUE, 4),
+        (sleeps, false, TEST_SLEEP, 8),
+        (one_sleep, true, TEST_SLEEP, 1),
+        (too_many, false, TOO_MANY_LINES_ALLOW, 6),
+        (inner, false, INNER_ALLOW, 1),
+        (unlinked, true, IGNORE_WITHOUT_ISSUE, 2),
+        (item_blankets, false, TOO_MANY_LINES_ALLOW, 6),
+        (inner_pedantic, false, INNER_ALLOW, 2),
+        (inner_pedantic, false, TOO_MANY_LINES_ALLOW, 0),
+    ] {
+        assert_eq!(count(source, test_file, rule), expected, "{rule}: {source}");
+    }
+    assert!(links_issue("#1"));
+    assert!(!links_issue("# not an issue"));
+    assert!(count_source("#[cfg_attr(true)]\nfn a() {}\n", false).is_err());
 }

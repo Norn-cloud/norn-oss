@@ -182,6 +182,9 @@ pub(super) fn lower(
         Builder::NoOverlap => super::dx_object::no_overlap(scope, registry, &domain, spec),
         Builder::Access => super::dx_policy::access_decl(scope, registry, &domain, spec),
         Builder::View => super::dx_view::view(scope, registry, &domain, binding, spec, origins),
+        Builder::Lexicon => {
+            super::dx_lexicon::lexicon(scope, Some(&domain), binding, spec, origins)
+        }
         Builder::Rule | Builder::Affine | Builder::Domain => Err(CompileError::new(
             "NORN-V2-DOMAIN",
             "this builder does not take a Norn.domain(...) binding",
@@ -930,7 +933,7 @@ pub(super) fn rule_payload(
     })
 }
 
-fn is_version(text: &str) -> bool {
+pub(super) fn is_version(text: &str) -> bool {
     let parts: Vec<&str> = text.split('.').collect();
     parts.len() == 3
         && parts

@@ -51,6 +51,7 @@ pub(super) enum Builder {
     Access,
     NoOverlap,
     View,
+    Lexicon,
 }
 
 /// The members of one closed object literal, in source order.
@@ -324,6 +325,7 @@ impl Scope {
             "access" => Some(Builder::Access),
             "noOverlap" => Some(Builder::NoOverlap),
             "view" => Some(Builder::View),
+            "lexicon" => Some(Builder::Lexicon),
             _ => None,
         }
     }

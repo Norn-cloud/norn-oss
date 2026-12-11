@@ -900,37 +900,26 @@ mod tests {
     fn linked_or_oversized_packs_are_refused_not_followed() -> TestResult {
         let root = scratch("refused")?;
         let (pack, budget, outside) = (root.join("pack"), root.join("budget"), root.join("outside.json"));
+        let (outside_dir, linked) = (root.join("outside"), root.join("linked"));
         std::fs::create_dir(&pack)?;
         std::fs::create_dir(&budget)?;
+        std::fs::create_dir(&outside_dir)?;
         std::fs::write(&outside, r#"{"secret":true}"#)?;
+        std::fs::write(outside_dir.join("a.json"), r#"{"secret":true}"#)?;
         std::fs::write(pack.join("a.json"), "{}")?;
         std::os::unix::fs::symlink(&outside, pack.join("b.json"))?;
+        std::os::unix::fs::symlink(&outside_dir, &linked)?;
         for name in ["a.json", "b.json"] { std::fs::write(budget.join(name), format!("{}{{}}", " ".repeat(600_000)))?; }
-        for (path, needles) in [(&pack, &["b.json"][..]), (&budget, &["b.json", "exceeds"][..])] {
-            let refused = artifacts(std::slice::from_ref(path)).err().ok_or("a linked or oversized pack was read")?;
+        let file = outside_dir.join("a.json");
+        for (path, needles) in [
+            (pack.clone(), &["b.json"][..]), (budget, &["b.json", "exceeds"][..]),
+            (linked.clone(), &["links are refused"][..]), (PathBuf::from(format!("{}/", linked.display())), &["links are refused"][..]), (linked.join("."), &["links are refused"][..]),
+            (PathBuf::from(format!("{}/", file.display())), &["not a directory"][..]), (file.join("."), &["not a directory"][..]),
+        ] {
+            let refused = artifacts(std::slice::from_ref(&path)).err().ok_or_else(|| format!("read {}", path.display()))?;
             assert!(needles.iter().all(|needle| refused.contains(needle)), "{refused}");
         }
         assert!(artifacts(&[pack.join("b.json")]).is_err());
-        std::fs::remove_dir_all(&root)?;
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_linked_pack_directory_is_refused_not_followed() -> TestResult {
-        let root = scratch("linked-dir")?;
-        let (outside, pack) = (root.join("outside"), root.join("pack"));
-        std::fs::create_dir(&outside)?;
-        std::fs::write(outside.join("a.json"), r#"{"secret":true}"#)?;
-        std::os::unix::fs::symlink(&outside, &pack)?;
-        let file = outside.join("a.json");
-        for (candidate, needle) in [
-            (pack.clone(), "links are refused"), (PathBuf::from(format!("{}/", pack.display())), "links are refused"), (pack.join("."), "links are refused"),
-            (PathBuf::from(format!("{}/", file.display())), "not a directory"), (file.join("."), "not a directory"),
-        ] {
-            let refused = artifacts(std::slice::from_ref(&candidate)).err().ok_or_else(|| format!("read {}", candidate.display()))?;
-            assert!(refused.contains(needle), "{refused}");
-        }
         std::fs::remove_dir_all(&root)?;
         Ok(())
     }

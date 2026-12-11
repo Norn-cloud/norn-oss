@@ -77,21 +77,21 @@ fn a_signed_session_token_maps_through_the_declared_role_table() {
 }
 
 #[test]
-fn an_assistant_grant_acts_as_its_person_and_never_as_a_service() {
-    let granted = resolve(&token(&claims("user", "member", "oauth"))).unwrap();
-    assert_eq!(granted.subject_id, "user:u1");
-    assert_eq!(granted.actor_kind, ActorKind::User);
-    assert_eq!(granted.roles, ["member"]);
-    assert_eq!(granted.auth_method, "oauth");
-    assert!(resolve(&token(&claims("service", "viewer", "oauth"))).is_err());
-}
-
-#[test]
-fn an_api_key_is_a_service_that_never_approves() {
-    let service = resolve(&token(&claims("service", "viewer", "api_key"))).unwrap();
-    assert_eq!(service.subject_id, "service:u1");
-    assert_eq!(service.actor_kind, ActorKind::Service);
+fn an_assistant_grant_is_its_person_and_an_api_key_a_service_that_never_approves() {
+    for (kind, role, amr, actor_kind) in [
+        ("user", "member", "oauth", ActorKind::User),
+        ("service", "viewer", "api_key", ActorKind::Service),
+    ] {
+        let principal = resolve(&token(&claims(kind, role, amr))).unwrap();
+        assert_eq!(principal.subject_id, format!("{kind}:u1"));
+        assert_eq!(principal.actor_kind, actor_kind);
+        if kind == "user" {
+            assert_eq!(principal.roles, [role]);
+            assert_eq!(principal.auth_method, amr);
+        }
+    }
     for (kind, role, amr) in [
+        ("service", "viewer", "oauth"),
         ("service", "admin", "api_key"),
         ("service", "owner", "api_key"),
         ("service", "viewer", "password"),

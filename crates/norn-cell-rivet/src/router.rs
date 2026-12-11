@@ -340,6 +340,7 @@ impl Router {
             let name_text = name.as_str();
             if name_text == "authorization"
                 || name_text == "content-type"
+                || name_text == "if-none-match"
                 || (self.config.conformance && name_text.starts_with("x-norn-conformance-"))
             {
                 headers.insert(name.clone(), value.clone());
@@ -375,6 +376,7 @@ impl Router {
             if text == "content-type"
                 || text == "cache-control"
                 || text == "content-disposition"
+                || text == "etag"
                 || text == "norn-snapshot"
                 || text == "norn-withheld-rows"
                 || text.starts_with("x-norn-")

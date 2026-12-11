@@ -59,6 +59,10 @@ pub(super) fn lower(
             let (id, payload) = affine(scope, binding, *spec, origins)?;
             Ok((DefinitionKind::Affine, id, Payload::Action(payload)))
         }
+        Builder::Lexicon => {
+            let declared = super::dx_lexicon::lexicon(scope, None, binding, *spec, origins)?;
+            Ok((declared.kind, declared.id, declared.payload))
+        }
         Builder::Domain
         | Builder::Object
         | Builder::Refusal

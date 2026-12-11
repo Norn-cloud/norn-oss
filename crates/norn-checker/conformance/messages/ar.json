@@ -2861,6 +2861,10 @@
       "message": "خاصية موسومة يعرضها مكوّن فهرس لا يصرّح بأنه يعالج القيم المحجوبة: {$detail}",
       "review": "needs_review"
     },
+    "ui.lint.hardcoded_locale_map": {
+      "message": "حمولة عنصر واجهة تثبّت نصًا لكل لغة بدل حلّه من فهرس التسميات: {$detail}",
+      "review": "needs_review"
+    },
     "ui.tier.custom_contract": {
       "message": "مدخل فهرس مخصص يعرض البيانات دون عقد معلن: {$detail}",
       "review": "needs_review"

@@ -479,14 +479,13 @@ mod tests {
         Ok(())
     }
 
-    fn strict_check_args(
+    fn strict_check(
         source: PathBuf,
-        org: Option<&str>,
-        env: Option<&str>,
+        scoped: bool,
         strict_anchoring: bool,
         tool_root: PathBuf,
-    ) -> crate::CheckArgs {
-        crate::CheckArgs {
+    ) -> crate::authoring::CommandOutput {
+        crate::run_check_args(&crate::CheckArgs {
             artifact_input: crate::CheckArtifactArgs::default(),
             source_input: crate::CheckSourceArgs {
                 source: Some(source),
@@ -494,8 +493,8 @@ mod tests {
                 tool_root: Some(tool_root),
             },
             scope: crate::CheckScopeArgs {
-                org: org.map(str::to_owned),
-                env: env.map(str::to_owned),
+                org: scoped.then(|| "org_demo".to_owned()),
+                env: scoped.then(|| "dev".to_owned()),
                 forbid_unscoped_reads: false,
             },
             strict_anchoring,
@@ -504,7 +503,7 @@ mod tests {
                 format: crate::check_render::CheckFormat::Json,
                 json: false,
             },
-        }
+        })
     }
 
     #[test]
@@ -524,13 +523,7 @@ export const Item = Norn.type({
         )?;
         let render_txt =
             |s: &str| crate::check_render::render(s, crate::check_render::CheckFormat::Text, None);
-        let advisory = crate::run_check_args(&strict_check_args(
-            bare.clone(),
-            Some("org_demo"),
-            Some("dev"),
-            false,
-            ts_root.clone(),
-        ));
+        let advisory = strict_check(bare.clone(), true, false, ts_root.clone());
         assert_eq!(advisory.exit_code, 0, "{}", advisory.stderr);
         let adv_json: Value = serde_json::from_str(&advisory.stdout)?;
         assert_eq!(
@@ -542,13 +535,7 @@ export const Item = Norn.type({
                 .contains("anchoring: 1 finding (anchoring.domain.unanchored_object 1)")
         );
 
-        let strict = crate::run_check_args(&strict_check_args(
-            bare,
-            Some("org_demo"),
-            Some("dev"),
-            true,
-            ts_root.clone(),
-        ));
+        let strict = strict_check(bare, true, true, ts_root.clone());
         assert_eq!(strict.exit_code, 1, "{}", strict.stdout);
         let sj: Value = serde_json::from_str(&strict.stdout)?;
         assert_eq!(
@@ -572,13 +559,7 @@ export const Item = Norn.type({
         );
 
         scratch.write("norn.json", r#"{"sources":["src"],"scope":{"orgId":"org_demo","environmentId":"dev"},"strictAnchoring":true}"#)?;
-        let from_manifest = crate::run_check_args(&strict_check_args(
-            scratch.path().to_path_buf(),
-            None,
-            None,
-            false,
-            ts_root,
-        ));
+        let from_manifest = strict_check(scratch.path().to_path_buf(), false, false, ts_root);
         assert_eq!(from_manifest.exit_code, 1, "{}", from_manifest.stdout);
         Ok(())
     }

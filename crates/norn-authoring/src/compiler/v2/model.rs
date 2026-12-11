@@ -532,6 +532,53 @@ pub struct NoOverlapDecl {
     pub version: String,
 }
 
+/// Layer precedence of a V2 lexicon catalog (`base < industry < tenant`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LexiconLayer {
+    /// Core or foundation pack labels (lowest precedence).
+    #[default]
+    Base,
+    /// Industry vertical overlay labels.
+    Industry,
+    /// Tenant or workspace overlay labels (highest precedence).
+    Tenant,
+}
+
+impl LexiconLayer {
+    /// Wire name of this lexicon layer.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Base => "base",
+            Self::Industry => "industry",
+            Self::Tenant => "tenant",
+        }
+    }
+}
+
+/// `Norn.lexicon`: a layered localized label catalog (`LEXICON-1`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LexiconDecl {
+    /// Qualified catalog id (`namespace.id`, without trailing `.labels`).
+    pub id: String,
+    /// Human-readable title for the envelope name.
+    pub title: String,
+    /// Semantic version (`MAJOR.MINOR.PATCH`).
+    pub version: String,
+    /// Layer precedence (`base`, `industry`, or `tenant`).
+    pub layer: LexiconLayer,
+    /// Localized label entries (`LabelTarget` -> `LabelEntry`).
+    pub entries: Vec<norn_ir::LabelEntry>,
+    /// Required BCP 47 locale tags checked for coverage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_locales: Vec<String>,
+    /// Locked glossary terms enforced across translations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub glossary: Vec<norn_ir::GlossaryLock>,
+}
+
 impl ObjectDecl {
     /// The link or link-typed property `member`, if any.
     pub(super) fn link(&self, member: &str) -> Option<&LinkDecl> {

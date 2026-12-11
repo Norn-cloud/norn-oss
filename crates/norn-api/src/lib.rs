@@ -81,6 +81,8 @@ pub mod inbox;
 pub mod jcs;
 /// Admission of a cell's full kernel artifact set.
 pub mod kernel_set;
+/// Resolved layered label catalog read route (`GET /v1/labels?locale=<bcp47>`, `LEXICON-1`).
+pub mod label_routes;
 /// Governed Lake & Apache Iceberg v2 federation routes.
 pub mod lake_routes;
 /// UI-LIVE-1: the typed frames of the live-read protocol (`norn.live.v1`).

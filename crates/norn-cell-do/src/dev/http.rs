@@ -206,11 +206,27 @@ fn connection(stream: &TcpStream, handler: &Handler<'_>, persistent: bool) -> st
                 return Ok(());
             }
         }
-        let (response, open) = match read_request(&mut reader) {
-            Ok(parsed) => (handler.answer(&parsed), persistent && parsed.keep_alive),
-            Err(refused) => (refusal(&refused), false),
+        let (response, open, etag) = match read_request(&mut reader) {
+            Ok(parsed) => {
+                let answered = handler.answer(&parsed);
+                let validator = server::labels_validator(
+                    &parsed.path,
+                    parsed.if_none_match.as_deref(),
+                    &answered,
+                );
+                let response = match validator {
+                    Some((_, true)) => Response {
+                        status: 304,
+                        body: String::new(),
+                    },
+                    Some((_, false)) | None => answered,
+                };
+                let etag = validator.map(|(etag, _)| etag);
+                (response, persistent && parsed.keep_alive, etag)
+            }
+            Err(refused) => (refusal(&refused), false, None),
         };
-        write_response(stream, &response, open)?;
+        write_response(stream, &response, open, etag.as_deref())?;
         if !open {
             break;
         }
@@ -218,11 +234,17 @@ fn connection(stream: &TcpStream, handler: &Handler<'_>, persistent: bool) -> st
     Ok(())
 }
 
-fn write_response(mut stream: &TcpStream, response: &Response, open: bool) -> std::io::Result<()> {
+fn write_response(
+    mut stream: &TcpStream,
+    response: &Response,
+    open: bool,
+    etag: Option<&str>,
+) -> std::io::Result<()> {
     let reason = match response.status {
         200 => "OK",
         201 => "Created",
         202 => "Accepted",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -242,6 +264,7 @@ fn write_response(mut stream: &TcpStream, response: &Response, open: bool) -> st
         reason,
         &response.body,
         open,
+        etag,
     ))?;
     stream.flush()
 }
@@ -250,9 +273,21 @@ fn write_response(mut stream: &TcpStream, response: &Response, open: bool) -> st
 /// Written in pieces onto a Nagle socket, each answer waited for the client's
 /// delayed ACK, an 88 ms floor per call; one `write_all` (and
 /// `TCP_NODELAY`, set per connection) sends it at once.
-fn encode_response(status: u16, reason: &str, body: &str, open: bool) -> Vec<u8> {
+/// A labels answer carries its `ETag` and is revalidated (`no-cache`) rather
+/// than never stored.
+fn encode_response(
+    status: u16,
+    reason: &str,
+    body: &str,
+    open: bool,
+    etag: Option<&str>,
+) -> Vec<u8> {
+    let caching = etag.map_or_else(
+        || "cache-control: no-store\r\n".to_owned(),
+        |etag| format!("cache-control: no-cache\r\netag: {etag}\r\n"),
+    );
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncache-control: no-store\r\ncontent-length: {}\r\nconnection: {}\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\n{caching}content-length: {}\r\nconnection: {}\r\n\r\n",
         body.len(),
         if open { "keep-alive" } else { "close" },
     );
@@ -267,6 +302,7 @@ struct Parsed {
     path: String,
     query: String,
     authorization: Option<String>,
+    if_none_match: Option<String>,
     body: String,
     /// The client keeps the connection for another request: HTTP/1.1
     /// without `connection: close`, or HTTP/1.0 with `connection: keep-alive`.
@@ -345,6 +381,7 @@ fn read_request(reader: &mut BufReader<&TcpStream>) -> Result<Parsed, Refusal> {
         query: query.to_owned(),
         method: head.method,
         authorization: head.authorization,
+        if_none_match: head.if_none_match,
         body,
         keep_alive: head.keep_alive,
     })

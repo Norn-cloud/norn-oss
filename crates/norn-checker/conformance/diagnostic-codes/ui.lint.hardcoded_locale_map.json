@@ -1,0 +1,7 @@
+{
+  "code": "ui.lint.hardcoded_locale_map",
+  "message": "a widget payload hardcodes per-locale text instead of resolving it from the label catalog: {detail}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T2"
+}

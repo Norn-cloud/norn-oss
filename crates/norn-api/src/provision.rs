@@ -687,47 +687,28 @@ mod tests {
     }
 
     #[test]
-    fn another_base_digest_refuses_and_states_the_hosts() {
+    fn another_base_digest_an_oversized_body_or_a_non_submission_refuses() {
         let base = TrustedBase::from_sources(&[UNITS]).unwrap();
-        let body = serde_json::json!({ "baseSha256": "0".repeat(64), "artifacts": [] }).to_string();
-        let refusal = admit_submission(&base, &cell(), &body).expect_err("mismatch");
-        assert_eq!(refusal.code, codes::BASE_MISMATCH);
-        assert_eq!(refusal.status, 409);
-        assert!(refusal.explanation.contains(base.sha256()));
-    }
-
-    #[test]
-    fn a_body_over_the_bound_or_not_a_submission_refuses() {
-        let base = TrustedBase::from_sources(&[UNITS]).unwrap();
+        let other = serde_json::json!({ "baseSha256": "0".repeat(64), "artifacts": [] });
+        let other = other.to_string();
         let large = " ".repeat(MAX_PROVISION_BYTES + 1);
-        assert_eq!(
-            admit_submission(&base, &cell(), &large)
-                .expect_err("large")
-                .status,
-            413
-        );
-        for body in [
-            "",
-            "[]",
-            r#"{"artifacts":[]}"#,
-            r#"{"baseSha256":"x","artifacts":[],"more":1}"#,
+        let nameless = serde_json::json!({ "baseSha256": base.sha256(), "artifacts": [{}] });
+        let nameless = nameless.to_string();
+        for (body, status) in [
+            (other.as_str(), 409),
+            (large.as_str(), 413),
+            ("", 400),
+            ("[]", 400),
+            (r#"{"artifacts":[]}"#, 400),
+            (r#"{"baseSha256":"x","artifacts":[],"more":1}"#, 400),
+            (nameless.as_str(), 400),
         ] {
-            assert_eq!(
-                admit_submission(&base, &cell(), body)
-                    .expect_err("shape")
-                    .status,
-                400,
-                "{body}"
-            );
+            let refusal = admit_submission(&base, &cell(), body).expect_err("refused");
+            assert_eq!(refusal.status, status, "{body}");
         }
-        let nameless =
-            serde_json::json!({ "baseSha256": base.sha256(), "artifacts": [{}] }).to_string();
-        assert_eq!(
-            admit_submission(&base, &cell(), &nameless)
-                .expect_err("nameless")
-                .status,
-            400
-        );
+        let refusal = admit_submission(&base, &cell(), &other).expect_err("mismatch");
+        assert_eq!(refusal.code, codes::BASE_MISMATCH);
+        assert!(refusal.explanation.contains(base.sha256()));
     }
 
     #[test]

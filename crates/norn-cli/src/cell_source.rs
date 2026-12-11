@@ -473,21 +473,16 @@ mod tests {
             })
             .to_string(),
         )?;
-        let mut req = base_target();
-        req.source_input.source = Some(scratch.path().to_path_buf());
-        let err = resolve_target(&req)
-            .err()
-            .ok_or("raw secret in norn.json target must refuse")?;
-        assert!(err.contains("tokenEnv"), "{err}");
-
         let lonely = TempWorkspace::new("no-manifest")?;
-        let mut bare = base_target();
-        bare.source_input.source = Some(lonely.path().to_path_buf());
-        let missing = resolve_target(&bare)
-            .err()
-            .ok_or("missing --url must fail closed")?;
-        assert!(missing.contains("--url"), "{missing}");
-        assert!(missing.contains("Example norn.json"), "{missing}");
+        for (source, needles) in [
+            (scratch.path(), &["tokenEnv"][..]),
+            (lonely.path(), &["--url", "Example norn.json"][..]),
+        ] {
+            let mut req = base_target();
+            req.source_input.source = Some(source.to_path_buf());
+            let err = resolve_target(&req).err().ok_or("must refuse")?;
+            assert!(needles.iter().all(|needle| err.contains(needle)), "{err}");
+        }
         Ok(())
     }
 }

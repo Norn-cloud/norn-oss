@@ -206,16 +206,13 @@ mod tests {
 
     #[test]
     fn manifest_parser_rejects_duplicate_keys() {
-        assert!(parse_module_specs(r#"[{"path":"a.ts","path":"b.ts"}]"#).is_err());
-        assert!(
-            parse_module_specs(r#"[{"path":"a.ts","scope":{"orgId":"a","orgId":"b"}}]"#).is_err()
-        );
-        assert!(
-            parse_module_specs(
-                r#"[{"path":"a.ts","registryPackagePath":"p1","registryPackagePath":"p2"}]"#
-            )
-            .is_err()
-        );
+        for duplicated in [
+            r#"[{"path":"a.ts","path":"b.ts"}]"#,
+            r#"[{"path":"a.ts","scope":{"orgId":"a","orgId":"b"}}]"#,
+            r#"[{"path":"a.ts","registryPackagePath":"p1","registryPackagePath":"p2"}]"#,
+        ] {
+            assert!(parse_module_specs(duplicated).is_err(), "{duplicated}");
+        }
         assert!(parse_module_specs(r#"[{"path":"a.ts","scope":{"orgId":"a"}}]"#).is_ok());
     }
 

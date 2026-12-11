@@ -360,6 +360,12 @@ pub(super) fn dispatch_http_request(
         }
         return route_defs(cell, req);
     }
+    if req.path == norn_api::label_routes::LABELS_PATH {
+        if req.method != "GET" {
+            return method_not_allowed("GET");
+        }
+        return route_labels(cell, req);
+    }
     if req.path == PLAN_PATH {
         if req.method != "POST" {
             return method_not_allowed("POST");
@@ -407,6 +413,7 @@ fn dev_routes_catalog(org: &str, env: &str) -> Value {
         { "method": "GET", "path": "/openapi.json", "description": "OpenAPI schema for Norn core contracts and local dev routes" },
         { "method": "GET", "path": "/v1/capabilities", "description": "Discoverable local cell capabilities and routes" },
         { "method": "GET", "path": format!("/v1/definitions?orgId={org}&environmentId={env}"), "description": "Read active definitions (alias: /v1/defs)" },
+        { "method": "GET", "path": format!("/v1/labels?orgId={org}&environmentId={env}&locale={{bcp47}}"), "description": "Resolve layered localized labels with deterministic ETag and RTL metadata" },
         { "method": "GET", "path": format!("/v1/objects/{{type}}?orgId={org}&environmentId={env}"), "description": "Query objects of a type" },
         { "method": "GET", "path": format!("/v1/objects/{{type}}/{{id}}?orgId={org}&environmentId={env}"), "description": "Fetch one object by id" },
         { "method": "POST", "path": format!("/v1/objects/{{type}}/{{id}}/reveal?orgId={org}&environmentId={env}"), "description": "Reveal one marked property with an audited ledger receipt" },
@@ -449,10 +456,7 @@ fn index_response(cell: &LocalCell) -> HttpResponse {
             "objects": format!("curl -H \"X-Norn-Dev-Token: $NORN_DEV_TOKEN\" -H 'X-Norn-Actor: dev' -H 'X-Norn-Roles: owner' 'http://127.0.0.1:4040/v1/objects/<Type>?orgId={org}&environmentId={env}'"),
         },
     });
-    HttpResponse {
-        status: 200,
-        body: body.to_string(),
-    }
+    HttpResponse::json(200, body.to_string())
 }
 
 fn health_response(cell: &LocalCell) -> HttpResponse {
@@ -467,10 +471,7 @@ fn health_response(cell: &LocalCell) -> HttpResponse {
         "scope".to_owned(),
         json!({ "orgId": org, "environmentId": env }),
     );
-    HttpResponse {
-        status: 200,
-        body: Value::Object(obj).to_string(),
-    }
+    HttpResponse::json(200, Value::Object(obj).to_string())
 }
 
 fn openapi_response(cell: &LocalCell) -> HttpResponse {
@@ -488,15 +489,9 @@ fn openapi_response(cell: &LocalCell) -> HttpResponse {
                         }),
                     );
                 }
-                HttpResponse {
-                    status: 200,
-                    body: doc.to_string(),
-                }
+                HttpResponse::json(200, doc.to_string())
             }
-            Err(_) => HttpResponse {
-                status: 200,
-                body: raw,
-            },
+            Err(_) => HttpResponse::json(200, raw),
         },
         Err(err) => refusal_response(&Refusal::host(err)),
     }
@@ -514,10 +509,7 @@ fn capabilities_response(cell: &LocalCell) -> HttpResponse {
         "auth": dev_auth_metadata(),
         "routes": dev_routes_catalog(org, env),
     });
-    HttpResponse {
-        status: 200,
-        body: body.to_string(),
-    }
+    HttpResponse::json(200, body.to_string())
 }
 
 fn scope_hint(cell: &LocalCell) -> String {
@@ -554,6 +546,50 @@ fn route_defs(cell: &LocalCell, req: &HttpRequest) -> HttpResponse {
     };
     match cell.get_defs(&defs_query, actor.as_ref()) {
         Ok(defs) => encoded_json_response(200, serde_json::to_string(&defs)),
+        Err(refusal) => attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell)),
+    }
+}
+
+fn route_labels(cell: &LocalCell, req: &HttpRequest) -> HttpResponse {
+    let (scope, query_map) = match extract_scope_and_query(cell, req) {
+        Ok(pair) => pair,
+        Err(err_response) => return err_response,
+    };
+    let version = match query_map.get("version") {
+        None => None,
+        Some(raw) => match raw.parse::<u64>() {
+            Ok(ver) => Some(ver),
+            Err(_err) => {
+                return bad_request_with_hint(
+                    "request.invalid",
+                    "version must be a u64",
+                    "Pass an unsigned integer ?version=<u64> or omit version to read active labels.",
+                );
+            }
+        },
+    };
+    let actor = extract_actor(&req.headers);
+    let query = norn_api::label_routes::LabelsQuery {
+        org_id: scope.org_id,
+        environment_id: scope.environment_id,
+        locale: query_map.get("locale").cloned().unwrap_or_default(),
+        version,
+    };
+    let if_none_match = req
+        .headers
+        .get("if-none-match")
+        .and_then(|vals| vals.first())
+        .map(String::as_str);
+    match cell.get_labels(&query, actor.as_ref()) {
+        Ok(catalog) => {
+            if norn_api::label_routes::etag_matches(if_none_match, &catalog.etag) {
+                return HttpResponse::with_etag(304, String::new(), catalog.etag);
+            }
+            match serde_json::to_string(&catalog) {
+                Ok(body) => HttpResponse::with_etag(200, body, catalog.etag),
+                Err(err) => refusal_response(&Refusal::host(err)),
+            }
+        }
         Err(refusal) => attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell)),
     }
 }

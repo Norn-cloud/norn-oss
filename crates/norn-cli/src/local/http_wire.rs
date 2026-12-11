@@ -35,6 +35,25 @@ pub(super) struct HttpRequest {
 pub(super) struct HttpResponse {
     pub(super) status: u16,
     pub(super) body: String,
+    pub(super) etag: Option<String>,
+}
+
+impl HttpResponse {
+    pub(super) const fn json(status: u16, body: String) -> Self {
+        Self {
+            status,
+            body,
+            etag: None,
+        }
+    }
+
+    pub(super) const fn with_etag(status: u16, body: String, etag: String) -> Self {
+        Self {
+            status,
+            body,
+            etag: Some(etag),
+        }
+    }
 }
 
 /// Parse URL query string (`k=v&...`) with query percent-decoding (`+` -> space);
@@ -389,14 +408,23 @@ pub(super) fn write_http_response(
     response: &HttpResponse,
 ) -> std::io::Result<()> {
     let reason = status_reason(response.status);
+    let etag_line = response
+        .etag
+        .as_deref()
+        .map_or_else(String::new, |tag| format!("etag: {tag}\r\n"));
+    let body_bytes = if response.status == 304 {
+        ""
+    } else {
+        response.body.as_str()
+    };
     let head = format!(
-        "HTTP/1.1 {} {reason}\r\ncontent-type: application/json\r\ncache-control: no-store\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        "HTTP/1.1 {} {reason}\r\ncontent-type: application/json\r\ncache-control: no-store\r\n{etag_line}content-length: {}\r\nconnection: close\r\n\r\n",
         response.status,
-        response.body.len()
+        body_bytes.len()
     );
-    let mut wire = Vec::with_capacity(head.len().saturating_add(response.body.len()));
+    let mut wire = Vec::with_capacity(head.len().saturating_add(body_bytes.len()));
     wire.extend_from_slice(head.as_bytes());
-    wire.extend_from_slice(response.body.as_bytes());
+    wire.extend_from_slice(body_bytes.as_bytes());
     stream.write_all(&wire)?;
     stream.flush()
 }
@@ -406,6 +434,7 @@ const fn status_reason(status: u16) -> &'static str {
         200 => "OK",
         201 => "Created",
         202 => "Accepted",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -439,7 +468,7 @@ pub(super) fn encoded_json_response(
     encoded: Result<String, serde_json::Error>,
 ) -> HttpResponse {
     match encoded {
-        Ok(body) => HttpResponse { status, body },
+        Ok(body) => HttpResponse::json(status, body),
         Err(err) => refusal_response(&Refusal::host(err)),
     }
 }
@@ -447,17 +476,17 @@ pub(super) fn encoded_json_response(
 /// Serialize a sealed [`DisclosedDocument`] into a `200 OK` JSON response.
 pub(super) fn disclosed_ok(doc: &impl DisclosedDocument) -> HttpResponse {
     match serialize_disclosed(doc) {
-        Ok(body) => HttpResponse { status: 200, body },
+        Ok(body) => HttpResponse::json(200, body),
         Err(refusal) => refusal_response(&refusal),
     }
 }
 
 /// Serialize a [`Refusal`] using its exact HTTP status code and wire JSON.
 pub(super) fn refusal_response(refusal: &Refusal) -> HttpResponse {
-    HttpResponse {
-        status: refusal.status,
-        body: serde_json::to_string(refusal).unwrap_or_else(|_err| "{}".to_owned()),
-    }
+    HttpResponse::json(
+        refusal.status,
+        serde_json::to_string(refusal).unwrap_or_else(|_err| "{}".to_owned()),
+    )
 }
 
 /// Return a `405 Method Not Allowed` refusal document.
@@ -502,10 +531,7 @@ pub(super) fn synthetic_refusal_with_hint(
     if let Some(hint) = hint {
         obj.insert("hint".to_owned(), Value::from(hint));
     }
-    HttpResponse {
-        status,
-        body: Value::Object(obj).to_string(),
-    }
+    HttpResponse::json(status, Value::Object(obj).to_string())
 }
 
 /// Return a `400 Bad Request` refusal carrying an actionable `hint`.

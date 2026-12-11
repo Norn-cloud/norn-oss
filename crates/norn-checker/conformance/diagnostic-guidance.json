@@ -2896,6 +2896,10 @@
     "fix": "Declare handles: [\"masked\"] on the catalog entry that renders the field type, once it shows a masked or withheld value as such, or render the property natively."
   },
   {
+    "code": "ui.lint.hardcoded_locale_map",
+    "fix": "Remove the per-locale keys and resolve the text from GET /v1/labels?locale=... (LEXICON-1) or a <T> UI string."
+  },
+  {
     "code": "ui.tier.custom_contract",
     "fix": "Declare the entry's density with its renderer, and never let an opaque island render or handle field values."
   },

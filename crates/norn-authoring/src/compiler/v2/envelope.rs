@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 
 use super::envelope_ext as ext;
 use super::model::{
-    AccessDecl, ActionDecl, DomainDecl, InheritedSingleton, LedgerDecl, LifecycleDecl,
+    AccessDecl, ActionDecl, DomainDecl, InheritedSingleton, LedgerDecl, LexiconDecl, LifecycleDecl,
     NoOverlapDecl, ObjectDecl, RefusalDecl, SettingDecl,
 };
 use super::{DefinitionKind, Output, Payload};
@@ -48,6 +48,7 @@ struct Module<'a> {
     laws: Vec<&'a RulePayloadV3>,
     overlaps: Vec<&'a NoOverlapDecl>,
     views: Vec<&'a norn_ir::v2::view::ViewIrV2>,
+    lexicons: Vec<&'a LexiconDecl>,
     carried: Vec<(&'a str, Value)>,
     modules: Option<&'a BTreeMap<String, String>>,
 }
@@ -138,6 +139,20 @@ pub fn envelopes_with_base(
         let version = module.version(namespace_of(interface));
         envelope("entity", interface.to_owned(), version, payload)?;
     }
+    for lexicon in &module.lexicons {
+        let payload = super::dx_lexicon::lexicon_payload(lexicon)?;
+        let meta = EnvelopeMeta {
+            kind: "labels".to_owned(),
+            artifact_id: format!("{}.labels", lexicon.id),
+            namespace: namespace_of(&lexicon.id).to_owned(),
+            name: lexicon.title.clone(),
+            version: lexicon.version.clone(),
+            dependencies: module.dependencies(&lexicon.id),
+        };
+        build_envelope(meta, payload, options)
+            .map(|env| out.push(env))
+            .map_err(|err| err.to_string())?;
+    }
     Ok(out)
 }
 
@@ -165,6 +180,7 @@ impl<'a> Module<'a> {
                 (Payload::Rule(rule), DefinitionKind::Law) => module.laws.push(rule),
                 (Payload::NoOverlap(law), _) => module.overlaps.push(law),
                 (Payload::View(view), _) => module.views.push(view),
+                (Payload::Lexicon(lexicon), _) => module.lexicons.push(lexicon),
                 (Payload::Rule(rule), _) => module
                     .carried
                     .push((namespace_of(&rule.rule_id), json!({ "rule": rule }))),

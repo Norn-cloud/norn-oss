@@ -791,34 +791,31 @@ mod tests {
     }
 
     #[test]
-    fn a_retained_candidate_the_scoped_checks_refuse_supplies_no_actions() -> TestResult {
+    fn a_retained_candidate_or_base_action_the_scoped_checks_refuse_supplies_no_actions()
+    -> TestResult {
         let artifacts = legacy_set();
-        let (candidates, base) = (
-            [artifacts[1].clone(), artifacts[2].clone()],
-            [artifacts[0].clone()],
-        );
-        let checked = check_split(&candidates, &base)?;
-        assert!(!checked.receipt.admitted, "{:#?}", checked.diagnostics);
-        let mut legacy = checked.receipt;
-        legacy.admitted = true;
-        legacy.diagnostics.count = 0;
-        legacy.diagnostics.errors = 0;
-        let whole_set = ScopedView::of(&artifacts[1], &candidates, &base, &BTreeSet::new())
-            .receipt_env(&ResourceLimitProfile::norn_limits_v1())
-            .map_err(|errors| format!("{errors:?}"))?;
-        legacy.type_env = Some(whole_set.reference()?);
-        assert_no_actions(&legacy, &artifacts)
-    }
-
-    #[test]
-    fn a_retained_base_action_the_scoped_checks_refuse_supplies_no_actions() -> TestResult {
-        let artifacts = legacy_set();
-        let checked = check_split(
-            &[artifacts[1].clone()],
-            &[artifacts[0].clone(), artifacts[2].clone()],
-        )?;
-        assert!(checked.receipt.admitted, "{:#?}", checked.diagnostics);
-        assert_no_actions(&checked.receipt, &artifacts)
+        let [first, second, third] = [0, 1, 2].map(|i| artifacts[i].clone());
+        for (candidates, base) in [
+            (vec![second.clone(), third.clone()], vec![first.clone()]),
+            (vec![second.clone()], vec![first, third]),
+        ] {
+            let checked = check_split(&candidates, &base)?;
+            let refused_candidate = candidates.len() == 2;
+            let admitted = checked.receipt.admitted;
+            assert_eq!(admitted, !refused_candidate, "{:#?}", checked.diagnostics);
+            let mut receipt = checked.receipt;
+            if refused_candidate {
+                receipt.admitted = true;
+                receipt.diagnostics.count = 0;
+                receipt.diagnostics.errors = 0;
+                let whole_set = ScopedView::of(&second, &candidates, &base, &BTreeSet::new())
+                    .receipt_env(&ResourceLimitProfile::norn_limits_v1())
+                    .map_err(|errors| format!("{errors:?}"))?;
+                receipt.type_env = Some(whole_set.reference()?);
+            }
+            assert_no_actions(&receipt, &artifacts)?;
+        }
+        Ok(())
     }
 
     fn call_record_properties(model: &norn_cell::Model) -> Vec<String> {
