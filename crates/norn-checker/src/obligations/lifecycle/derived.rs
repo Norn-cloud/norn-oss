@@ -127,13 +127,17 @@ pub const WORK: u64 = 4_000_000;
 
 #[derive(Debug)]
 pub struct Work {
+    limit: u64,
     left: u64,
 }
 
 impl Work {
     #[must_use]
     pub const fn new(units: u64) -> Self {
-        Self { left: units }
+        Self {
+            limit: units,
+            left: units,
+        }
     }
 
     fn charge(&mut self, units: usize, phase: &str) -> Result<(), String> {
@@ -249,14 +253,30 @@ fn check_one(context: &Context<'_>, work: &mut Work) -> LifecycleCheck {
         Ok(Err(reason)) => Err(reason),
         Err(error) => Err(format!("{error:?}")),
     };
+    let graph = match graph {
+        Ok(graph) => graph,
+        Err(reason) => return unknown(reason),
+    };
+    if let Err(reason) = work.charge(
+        graph.edges.len().saturating_add(graph.initial.len()),
+        "graph construction",
+    ) {
+        return unknown(reason);
+    }
     let patched = patched_transitions(context.pool, name);
-    let mut check =
-        match graph.and_then(|graph| explore_graph(&graph, name, property, &patched, work)) {
-            Ok(check) => check,
-            Err(reason) => return unknown(reason),
-        };
+    let budget = Budget {
+        max_steps: BUDGET.max_steps.min(work.left),
+        ..BUDGET
+    };
+    let mut check = match explore_graph(&graph, name, property, &patched, work, &budget) {
+        Ok(mut check) => {
+            grade(&mut check, derived.finite, &derived.mutable);
+            check
+        }
+        Err(reason) => LifecycleCheck::unknown(name, property, reason),
+    };
+    check.inventory.exploration = Some(budget);
     check.domains = derived.domains;
-    grade(&mut check, derived.finite, &derived.mutable);
     check
 }
 
@@ -637,14 +657,16 @@ struct Reached<'g> {
 
 impl Reached<'_> {
     fn run(&self, row: usize) -> Value {
-        let path: Vec<String> = self.rows.get(&row).map_or_else(Vec::new, |index| {
-            self.explored
-                .trace(*index)
-                .into_iter()
-                .filter_map(|(label, _)| label)
-                .collect()
-        });
+        let trace = self
+            .rows
+            .get(&row)
+            .map_or_else(Vec::new, |index| self.explored.trace(*index));
+        let initial = trace
+            .first()
+            .and_then(|(_, root)| self.graph.inputs.nodes.get(*root));
+        let path: Vec<_> = trace.into_iter().filter_map(|(label, _)| label).collect();
         json!({
+            "initialRow": initial.map(row_json),
             "run": path,
             "row": self.graph.inputs.nodes.get(row).map_or(Value::Null, row_json),
         })
@@ -867,11 +889,8 @@ fn explore_graph(
     property: &str,
     patched: &Patched,
     work: &mut Work,
+    budget: &Budget,
 ) -> Result<LifecycleCheck, String> {
-    work.charge(
-        graph.edges.len().saturating_add(graph.initial.len()),
-        "graph construction",
-    )?;
     let mut adjacency: BTreeMap<usize, Vec<(String, usize)>> = BTreeMap::new();
     for edge in &graph.edges {
         adjacency
@@ -883,12 +902,8 @@ fn explore_graph(
         initial: graph.initial.clone(),
         adjacency,
     };
-    let budget = Budget {
-        max_steps: BUDGET.max_steps.min(work.left),
-        ..BUDGET
-    };
     let explored =
-        explore(&system, &budget).map_err(|(Halt::Budget(reason) | Halt::Error(reason))| reason)?;
+        explore(&system, budget).map_err(|(Halt::Budget(reason) | Halt::Error(reason))| reason)?;
     if let Some(reason) = &explored.halted {
         return Err(reason.clone());
     }

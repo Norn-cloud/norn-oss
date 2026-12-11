@@ -1,7 +1,7 @@
 //! Observations about direct, frozen-row transitions. These never discharge a
 //! challenge. In particular a law can hold vacuously or an action can patch fields.
 use super::{
-    BUDGET, Context, LifecycleCheck, MAX_DOMAIN, MAX_ROWS, Reached, WORK, Work, check_one,
+    BUDGET, Budget, Context, LifecycleCheck, MAX_DOMAIN, MAX_ROWS, Reached, WORK, Work, check_one,
 };
 use crate::EffectiveCatalog;
 use crate::grades::Grade;
@@ -11,6 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Inventory {
+    pub(super) exploration: Option<Budget>,
+    shared_work: u64,
+    available_work: u64,
     origin: String,
     revision: String,
     /// None means exploration did not finish, distinct from zero observed edges.
@@ -126,7 +129,10 @@ impl LifecycleCheck {
             "artifactId": inventory.origin, "revision": inventory.revision,
             "method": if self.fragment.is_some() { "exhaustive-finite" } else if self.rows > 0 { "sampled" } else { "unknown" },
             "scope": "one object, frozen fields, direct transitions only",
-            "limits": {"exploration": BUDGET.to_json(), "maxRows": MAX_ROWS,
+            "limits": {"defaultExploration": BUDGET.to_json(),
+                       "exploration": inventory.exploration.map(Budget::to_json),
+                       "sharedWork": inventory.shared_work, "availableWork": inventory.available_work,
+                       "maxRows": MAX_ROWS,
                        "maxDomain": MAX_DOMAIN, "defaultSharedWork": WORK},
             "transitions": transitions, "laws": laws,
         })
@@ -155,9 +161,16 @@ pub fn check_lifecycles_within(
         })
         .filter(|(_, (_, object))| !object.lifecycles.is_empty())
         .collect();
-    let bindings = super::super::law_bindings(pool);
+    let mut bindings = Vec::new();
+    let mut malformed = false;
+    for decoded in super::super::decode_laws(pool) {
+        match decoded {
+            Ok(binding) => bindings.push(binding),
+            Err(_) => malformed = true,
+        }
+    }
     let mut by_subject = BTreeMap::<_, Vec<_>>::new();
-    for (artifact, law) in bindings.iter().flatten() {
+    for (artifact, law) in &bindings {
         by_subject
             .entry(law.subject.as_str())
             .or_default()
@@ -168,19 +181,22 @@ pub fn check_lifecycles_within(
         let applicable = object
             .lineage
             .iter()
-            .map(|ty| ty.as_str())
-            .chain(object.interfaces.iter().map(|ty| ty.as_str()))
+            .map(norn_ir::ObjectTypeName::as_str)
+            .chain(object.interfaces.iter().map(norn_ir::InterfaceName::as_str))
             .filter_map(|subject| by_subject.get(subject))
             .flatten();
         for machine in &object.lifecycles {
             let property = machine.lifecycle.property.as_str();
+            let available_work = work.left;
             let mut check = if object.lifecycles.len() != 1 {
                 LifecycleCheck::unknown(
                     name,
                     property,
                     "more than one lifecycle on the type is outside the derived profile".into(),
                 )
-            } else if let Ok(laws) = &bindings {
+            } else if malformed {
+                LifecycleCheck::unknown(name, property, "a law payload does not decode".into())
+            } else {
                 check_one(
                     &Context {
                         pool,
@@ -188,14 +204,14 @@ pub fn check_lifecycles_within(
                         catalog: &catalog,
                         object,
                         property,
-                        laws,
+                        laws: &bindings,
                     },
                     work,
                 )
-            } else {
-                LifecycleCheck::unknown(name, property, "a law payload does not decode".into())
             };
             let inventory = &mut check.inventory;
+            inventory.shared_work = work.limit;
+            inventory.available_work = available_work;
             inventory.origin.clone_from(id);
             inventory.revision = revisions
                 .get(id.as_str())

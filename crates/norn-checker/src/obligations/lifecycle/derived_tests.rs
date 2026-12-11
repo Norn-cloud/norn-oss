@@ -85,6 +85,36 @@ fn a_sampled_domain_publishes_only_replayed_existential_findings() {
 }
 
 #[test]
+fn malformed_law_keeps_valid_identities_without_exploring() {
+    let mut source = jewelry();
+    let original = checks(&source)[0].inventory_json();
+    source[1]["payload"]["id"] = json!("demo.renamed");
+    let renamed = checks(&source)[0].inventory_json();
+    assert_ne!(original["laws"][0]["id"], renamed["laws"][0]["id"]);
+    assert_eq!(original["transitions"], renamed["transitions"]);
+    let mut second = source[1].clone();
+    second["artifactId"] = json!("second.law");
+    second["payload"]["id"] = json!("demo.second");
+    let mut malformed = source[1].clone();
+    malformed["artifactId"] = json!("broken.law");
+    malformed["payload"]["response"] = json!({"kind":"predicate"});
+    let declarations = source.as_array_mut().expect("artifacts");
+    declarations.extend([malformed, second]);
+    let check = &checks(&source)[0];
+    assert_eq!(check.grade, Grade::Unknown);
+    assert_eq!(check.reason, "a law payload does not decode");
+    assert!(check.findings.is_empty());
+    let inventory = check.inventory_json();
+    assert_eq!(inventory["laws"][0]["id"], renamed["laws"][0]["id"]);
+    assert_eq!(inventory["laws"][1]["member"], "demo.second");
+    let laws = inventory["laws"].as_array().expect("laws");
+    assert_eq!(laws.len(), 2);
+    assert!(laws.iter().all(|law| law["refused"].is_null()));
+    assert_eq!(inventory["transitions"][2]["result"], "unknown");
+    assert!(inventory["limits"]["exploration"].is_null());
+}
+
+#[test]
 fn a_bounded_finite_domain_is_proved_and_a_seeded_dead_guard_is_found() {
     let clean = &checks(&bounded_jewelry())[0];
     assert_eq!(clean.grade, Grade::Proved, "{}", clean.reason);
@@ -271,6 +301,10 @@ fn one_meter_bounds_every_phase_and_exhaustion_is_unknown() {
     let mut phases = BTreeSet::new();
     for units in [0, 1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 64_000] {
         let found = check_lifecycles_within(&pool, &registry, &mut Work::new(units));
+        let limits = &found[0].inventory_json()["limits"];
+        assert_eq!(limits["defaultSharedWork"], WORK);
+        assert_eq!(limits["sharedWork"], units);
+        assert_eq!(limits["availableWork"], units);
         if found[0].grade == Grade::Unknown {
             let reason = &found[0].reason;
             let phase = reason
@@ -289,6 +323,16 @@ fn one_meter_bounds_every_phase_and_exhaustion_is_unknown() {
             phases.insert(phase);
         }
     }
+    let small = self::pool(&ticket("self.urgent == true"));
+    let custom = check_lifecycles_within(&small, &registry, &mut Work::new(10_000));
+    let limits = &custom[0].inventory_json()["limits"];
+    assert_eq!(limits["defaultExploration"]["maxSteps"], BUDGET.max_steps);
+    assert!(
+        limits["exploration"]["maxSteps"]
+            .as_u64()
+            .expect("actual cap")
+            < 10_000
+    );
     assert!(phases.contains("domain expansion"), "{phases:?}");
     assert!(phases.len() >= 2, "{phases:?}");
     let found = check_lifecycles_within(&pool, &registry, &mut Work::new(WORK));
@@ -320,6 +364,9 @@ fn every_chart_draws_on_the_one_allowance() {
     let mut tight = Work::new(spent.saturating_add(spent.checked_div(2).unwrap_or(0)));
     let cut = check_lifecycles_within(&both, &BTreeSet::new(), &mut tight);
     assert_eq!(cut.len(), 2);
+    let second = &cut[1].inventory_json()["limits"];
+    assert_eq!(second["sharedWork"], tight.limit);
+    assert_eq!(second["availableWork"], tight.limit.saturating_sub(spent));
     assert_eq!(cut[0].grade, Grade::Proved, "{}", cut[0].reason);
     assert_eq!(cut[1].grade, Grade::Unknown);
     let mut ample = Work::new(WORK);

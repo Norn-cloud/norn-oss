@@ -150,6 +150,12 @@ fn unsupported_binding(
 fn law_bindings(
     pool: &[ArtifactEnvelope],
 ) -> Result<Vec<(&ArtifactEnvelope, LawIR)>, ChallengeError> {
+    decode_laws(pool).collect()
+}
+
+fn decode_laws(
+    pool: &[ArtifactEnvelope],
+) -> impl Iterator<Item = Result<(&ArtifactEnvelope, LawIR), ChallengeError>> {
     pool.iter()
         .filter(|artifact| artifact.kind() == ArtifactKind::Law)
         .map(|artifact| {
@@ -160,5 +166,4 @@ fn law_bindings(
                 .map_err(|_error| ChallengeError::Closure)?;
             Ok((artifact, law))
         })
-        .collect()
 }
