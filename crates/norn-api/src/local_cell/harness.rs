@@ -15,7 +15,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use http::StatusCode;
 use norn_cell::MAIN_WORLD;
 
-use super::function_fixture::{Answers, Fixture, FixtureAuthorities, FixtureDispatch};
+use super::function_fixture::{
+    Answers, ConnectorChaosReport, ConnectorFaultSpec, Fixture, FixtureAuthorities,
+    FixtureDispatch, run_connector_chaos,
+};
 use super::policy::{LocalObjectAccess, with_actor, with_authority};
 use super::{LocalActor, LocalCell, LocalCellPacks};
 use crate::authz::{Operation, read_denied};
@@ -354,6 +357,21 @@ impl ScenarioCell {
             answers: &self.answers,
         }
         .retain(dispatch)
+    }
+
+    /// Run one deterministic connector chaos fault over the cell's real outbox ledger,
+    /// proving single remote effect and matching durable local reconciliation.
+    ///
+    /// # Errors
+    /// Returns [`Refusal`] if another command is pending or outbox reconciliation fails.
+    pub fn run_connector_fault(
+        &self,
+        spec: &ConnectorFaultSpec,
+    ) -> Result<ConnectorChaosReport, Refusal> {
+        let cell = &self.cell;
+        let _epoch = cell.definitions_epoch.read().map_err(Refusal::host)?;
+        let mut guard = cell.host.cell()?;
+        run_connector_chaos(&mut guard, cell.clock.now(), spec)
     }
 
     /// Upload fixture bytes to this scenario's in-memory store, then complete

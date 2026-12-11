@@ -106,6 +106,7 @@ fn step_variants_schema() -> Vec<Value> {
         "properties":{"op":{"const":"assert_invariant"},"type":{"type":"string"},
             "expr":{"type":"string"},"holds":{"type":"boolean"}}
     }));
+    variants.push(connector_fault_step_schema());
     let question = step_schema(
         "question",
         &[(
@@ -467,6 +468,42 @@ fn upload_step_schema() -> Value {
                 "idColumn": ["mapping"],
             }),
         );
+    }
+    step
+}
+
+fn connector_fault_step_schema() -> Value {
+    let mut step = step_schema(
+        "connector_fault",
+        &[
+            ("commandId", json!({ "type": "string" })),
+            (
+                "fault",
+                json!({ "enum": ["commitThenTimeout", "timeout_unknown", "duplicateDelivery", "reorder", "staleGenerationAck"] }),
+            ),
+            ("payload", json!({ "type": "object" })),
+            ("result", json!({ "type": "object" })),
+        ],
+        &["op", "commandId", "fault"],
+        &[
+            ("remoteEffects", json!({ "type": "integer", "minimum": 0 })),
+            (
+                "localSettlements",
+                json!({ "type": "integer", "minimum": 0 }),
+            ),
+        ],
+    );
+    if let Some(props) = step.get_mut("properties").and_then(Value::as_object_mut) {
+        props.remove("actor");
+        props.remove("org");
+        props.remove("env");
+        if let Some(exp) = props
+            .get_mut("expect")
+            .and_then(|v| v.get_mut("properties"))
+            .and_then(Value::as_object_mut)
+        {
+            exp.remove("diagnosticCode");
+        }
     }
     step
 }
