@@ -25,7 +25,7 @@ pub(crate) struct CheckPolicy(BTreeSet<CheckRule>);
 
 impl From<&crate::CheckArgs> for CheckPolicy {
     fn from(args: &crate::CheckArgs) -> Self {
-        let _deprecated_forbid_unscoped_reads = args.scope.forbid_unscoped_reads;
+        let _ = args.scope.forbid_unscoped_reads;
         let rules = [
             (CheckRule::StrictAnchoring, args.strict_anchoring),
             (
@@ -470,10 +470,12 @@ mod tests {
         let entity = json!({"irVersion":"0.1","artifactId":"acme.Secret.entity","kind":"entity","namespace":"acme","name":"Secret","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"acme.Secret","properties":[{"id":"id","type":{"kind":"text"}},{"id":"owner_id","type":{"kind":"text"},"protected":true}],"identity":[{"name":"primary","properties":["id"]}]}}});
         let base_read = json!({"irVersion":"0.1","artifactId":"acme.secret.read.policy","kind":"policy","namespace":"acme","name":"Read","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"acme.secret.read","rules":[{"ruleId":"read_secret","actions":["norn.read"],"resourceType":"acme.Secret","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}}]}]}});
         let cands = json!([entity]).to_string();
-        let (refused, ok0) = check_with_red_team(&cands, "{}")?;
-        assert!(!ok0 && refused.contains("red_team.admission.missing_read_policy"), "{refused}");
-        let (admitted, ok1) = check_with_red_team(&cands, &json!({"base":[base_read]}).to_string())?;
-        assert!(ok1 && serde_json::from_str::<Value>(&admitted)?.pointer("/redTeam/missingReadPolicies").and_then(Value::as_array).map(Vec::len) == Some(0), "{admitted}");
+        for (ctx_json, expect_ok) in [("{}".to_owned(), false), (json!({"base":[base_read]}).to_string(), true)] {
+            let (out, ok) = check_with_red_team(&cands, &ctx_json)?;
+            assert_eq!(ok, expect_ok, "{out}");
+            if expect_ok { assert_eq!(serde_json::from_str::<Value>(&out)?.pointer("/redTeam/missingReadPolicies").and_then(Value::as_array).map(Vec::len), Some(0), "{out}"); }
+            else { assert!(out.contains("red_team.admission.missing_read_policy"), "{out}"); }
+        }
         Ok(())
     }
 

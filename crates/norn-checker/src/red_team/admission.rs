@@ -310,12 +310,10 @@ fn self_ratifiable_waived(finding: &SelfRatifiableFinding, waivers: &BTreeSet<St
 }
 
 fn is_compulsory_missing_write(finding: &MissingWritePolicyFinding) -> bool {
-    finding.reasons.iter().any(|reason| {
-        matches!(
-            reason.as_str(),
-            "governed_entity" | "protected_entity" | "marked_entity"
-        )
-    })
+    finding
+        .reasons
+        .iter()
+        .any(|reason| matches!(reason.as_str(), "protected_entity" | "marked_entity"))
 }
 
 fn emit_settlement(
@@ -485,27 +483,27 @@ pub(crate) fn check_admission(
     use super::*;
     use crate::{EntityArtifactSetContext, check_artifact_set, codes};
     use serde_json::{Value as Json, json};
-    fn env(id: &str, kind: &str, deps: Json, payload: Json) -> Result<ArtifactEnvelope, serde_json::Error> { serde_json::from_value(json!({"irVersion":"0.1","artifactId":id,"kind":kind,"namespace":"acme","name":id,"version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":deps,"provenance":{"source":"authoring_sdk"},"payload":payload})) }
+    fn env(id: &str, kind: &str, deps: &Json, payload: &Json) -> Result<ArtifactEnvelope, serde_json::Error> { serde_json::from_value(json!({"irVersion":"0.1","artifactId":id,"kind":kind,"namespace":"acme","name":id,"version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":deps,"provenance":{"source":"authoring_sdk"},"payload":payload})) }
     fn errors(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<String> { let r = BTreeSet::new(); check_artifact_set(candidates, &EntityArtifactSetContext { registry: &r, base, tenant: None }).into_iter().filter(Diagnostic::is_error).map(|d| d.code.as_str().to_owned()).collect() }
     #[test]
     fn compulsory_red_team_admission_matrix() -> Result<(), Box<dyn std::error::Error>> {
         for code in [RED_TEAM_ANALYSIS_INCOMPLETE, RED_TEAM_INVALID_WAIVER, RED_TEAM_MISSING_READ_POLICY, RED_TEAM_MISSING_WRITE_POLICY, RED_TEAM_SCOPE_CONFINEMENT, RED_TEAM_SELF_RATIFIABLE_TRANSITION, RED_TEAM_UNAUTHENTICATED_SETTLEMENT] { assert!(codes::lookup(code).is_some(), "{code}"); }
         let dep = |id: &str, kind: &str| json!({"artifactId":id,"kind":kind,"version":"1.0.0","required":true});
-        let order = |props: Json, lcs: Json| env("acme.Order.entity", "entity", json!([]), json!({"entityVersion":"2.0","objectType":{"name":"acme.Order","properties":props,"identity":[{"name":"primary","properties":["id"]}],"lifecycles":lcs}}));
+        let order = |props: Json, lcs: Json| env("acme.Order.entity", "entity", &json!([]), &json!({"entityVersion":"2.0","objectType":{"name":"acme.Order","properties":props,"identity":[{"name":"primary","properties":["id"]}],"lifecycles":lcs}}));
         let fire = |id: &str, tr: &str, rcpt: Option<Json>| {
             let (props, req, eff) = rcpt.map_or_else(
                 || (json!({"id":{"type":"string"}}), json!(["id"]), json!({"kind":"fire_transition","objectKind":"acme.Order","entityArtifactId":"acme.Order.entity","entityArtifactVersion":"1.0.0","objectIdField":"id","lifecycle":"status","transition":tr})),
                 |r| (json!({"id":{"type":"string"},"receipt":{"type":"string"}}), json!(["id","receipt"]), json!({"kind":"fire_transition","objectKind":"acme.Order","entityArtifactId":"acme.Order.entity","entityArtifactVersion":"1.0.0","objectIdField":"id","lifecycle":"status","transition":tr,"acceptReceipt":r})),
             );
-            env(&format!("{id}.action"), "action", json!([dep("acme.Order.entity", "entity")]), json!({"actionId":id,"title":id,"scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"required":req,"properties":props},"outputSchema":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"}}},"writes":[{"entityKind":"acme.Order","change":"modified"}],"effectProgram":eff}))
+            env(&format!("{id}.action"), "action", &json!([dep("acme.Order.entity", "entity")]), &json!({"actionId":id,"title":id,"scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"required":req,"properties":props},"outputSchema":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"}}},"writes":[{"entityKind":"acme.Order","change":"modified"}],"effectProgram":eff}))
         };
-        let pol = |rules: Json, ext: Option<Json>| { let mut p = json!({"accessVersion":"0.1","policyId":"acme.access","rules":rules}); if let Some(e) = ext { p["extensions"] = e; } env("acme.access.policy", "policy", json!([dep("acme.Order.entity", "entity")]), p) };
+        let pol = |rules: Json, ext: Option<Json>| { let mut p = json!({"accessVersion":"0.1","policyId":"acme.access","rules":rules}); if let Some(e) = ext { p["extensions"] = e; } env("acme.access.policy", "policy", &json!([dep("acme.Order.entity", "entity")]), &p) };
         let set_ent = order(json!([{"id":"id","type":{"kind":"text"}},{"id":"receipt","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"settlement_ref","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"status","type":{"kind":"enum","values":[{"value":"pending"},{"value":"settled"},{"value":"expired"}]},"default":"pending"}]), json!([{"property":"status","initial":["pending"],"terminal":["settled","expired"],"immutable":["settled"],"endings":[{"state":"settled","outcome":"completed"},{"state":"expired","outcome":"cancelled"}],"events":[{"id":"bank_settled"}],"transitions":[{"id":"settle","from":["pending"],"to":"settled","trigger":{"kind":"event","event":"bank_settled"}},{"id":"expire","from":["pending"],"to":"expired","trigger":{"kind":"timer","millis":"60000"}}]}]))?;
         let rcpt = json!({"referenceField":"receipt","manifestDigest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","digestProperty":"receipt","resultBindings":{"settlement_ref":"settlement_ref"}});
         for (lbl, act, want) in [("timer", fire("acme.order.expire", "expire", None)?, &[][..]), ("event_no_rcpt", fire("acme.order.settle", "settle", None)?, &[RED_TEAM_UNAUTHENTICATED_SETTLEMENT][..]), ("event_rcpt", fire("acme.order.settle", "settle", Some(rcpt))?, &[][..])] { assert_eq!(errors(&[set_ent.clone(), act], &[]), want, "{lbl}"); }
         let lcs = json!([{"property":"status","initial":["draft"],"terminal":["approved"],"immutable":["approved"],"endings":[{"state":"approved","outcome":"completed"}],"transitions":[{"id":"approve","from":["draft"],"to":"approved"}]}]);
         let prot_ent = order(json!([{"id":"id","type":{"kind":"text"}},{"id":"branch_id","type":{"kind":"text"}},{"id":"created_by","type":{"kind":"text"},"protected":true},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"approved"}]},"default":"draft"}]), lcs.clone())?;
-        let create = env("acme.order.create.action", "action", json!([dep("acme.Order.entity", "entity")]), json!({"actionId":"acme.order.create","title":"Create","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"required":["id","branch_id","created_by"],"properties":{"id":{"type":"string"},"branch_id":{"type":"string"},"created_by":{"type":"string"}}},"outputSchema":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"}}},"derive":[{"field":"created_by","expression":"actor.subjectId","inputRequired":false}],"writes":[{"entityKind":"acme.Order","change":"created"}],"effectProgram":{"kind":"upsert_input_object","objectKind":"acme.Order","entityArtifactId":"acme.Order.entity","entityArtifactVersion":"1.0.0","objectIdField":"id","writeMode":{"kind":"create_only"}}}))?;
+        let create = env("acme.order.create.action", "action", &json!([dep("acme.Order.entity", "entity")]), &json!({"actionId":"acme.order.create","title":"Create","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"required":["id","branch_id","created_by"],"properties":{"id":{"type":"string"},"branch_id":{"type":"string"},"created_by":{"type":"string"}}},"outputSchema":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"}}},"derive":[{"field":"created_by","expression":"actor.subjectId","inputRequired":false}],"writes":[{"entityKind":"acme.Order","change":"created"}],"effectProgram":{"kind":"upsert_input_object","objectKind":"acme.Order","entityArtifactId":"acme.Order.entity","entityArtifactVersion":"1.0.0","objectIdField":"id","writeMode":{"kind":"create_only"}}}))?;
         let approve = fire("acme.order.approve", "approve", None)?;
         let unpol = errors(&[prot_ent.clone(), create.clone(), approve.clone()], &[]);
         assert!(unpol.contains(&RED_TEAM_MISSING_READ_POLICY.to_owned()) && unpol.contains(&RED_TEAM_MISSING_WRITE_POLICY.to_owned()), "{unpol:?}");

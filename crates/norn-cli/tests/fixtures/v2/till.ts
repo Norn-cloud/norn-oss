@@ -22,7 +22,7 @@ export const Order = Norn.object(till, {
     confirmed: T.bool(),
     receipt_digest: T.text({ maxBytes: 128 }),
   },
-  lifecycle: { states: ["open", "settled"], initial: "open" },
+  lifecycle: { states: ["open", "settled", "archived"], initial: "open" },
 })
 
 export const cash = Norn.ledger(till, { id: "cash", on: Wallet, quantity: "balance", unit: "minor_unit" })

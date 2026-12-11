@@ -86,7 +86,10 @@ fn policy(id: &str, actions: &[&str], roles: &[&str]) -> Value {
         "payload": { "accessVersion": "0.1", "policyId": policy_id, "rules": [{
             "ruleId": "callers", "actions": actions, "resourceType": MELT,
             "scope": { "dimensions": ["org", "environment"] },
-            "allOf": [{ "role": { "anyOf": roles } }] }] },
+            "allOf": [{ "role": { "anyOf": roles } }] }, {
+            "ruleId": "read_melts", "actions": ["norn.read"], "resourceType": MELT,
+            "scope": { "dimensions": ["org", "environment"] },
+            "allOf": [{ "role": { "anyOf": ["admin", "owner", "member"] } }] }] },
         "provenance": { "source": "authoring_sdk", "sourcePath": "tests/tenant_actions.rs" },
         "scope": { "orgId": "org_a", "environmentId": "prod" },
         "version": "1.0.0"

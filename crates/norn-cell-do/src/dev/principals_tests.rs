@@ -75,6 +75,7 @@ fn pack() -> Vec<Value> {
     policy["payload"]["rules"] = json!([
         rule("clerks", RECORD, "warehouse_clerk"),
         rule("buyers", APPROVE, "buyer"),
+        rule("readers", "norn.read", "warehouse_clerk"),
     ]);
     pack.push(approve_action("0.1.0", None));
     pack.push(ungoverned(&pack));

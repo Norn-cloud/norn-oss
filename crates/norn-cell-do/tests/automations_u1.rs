@@ -84,19 +84,24 @@ mod cases {
             "payload": {
                 "accessVersion": "0.1",
                 "policyId": "constitution.melt.access",
-                "rules": [{
-                    "ruleId": "callers",
-                    "actions": [MELT_ACTION],
-                    "resourceType": MELT,
-                    "scope": { "dimensions": ["org", "environment"] },
-                    "allOf": [{ "role": { "anyOf": roles } }]
-                }]
+                "rules": [
+                    policy_rule("callers", MELT_ACTION, MELT, roles),
+                    policy_rule("read_melts", "norn.read", MELT, roles),
+                ]
             },
             "provenance": { "source": "authoring_sdk", "sourcePath": "tests/automations_u1.rs" },
             "scope": { "orgId": "org_a", "environmentId": "prod" },
             "version": "1.0.0"
         }));
         Ok(artifacts)
+    }
+
+    fn policy_rule(id: &str, action: &str, resource: &str, roles: &[&str]) -> Value {
+        json!({
+            "ruleId": id, "actions": [action], "resourceType": resource,
+            "scope": { "dimensions": ["org", "environment"] },
+            "allOf": [{ "role": { "anyOf": roles } }]
+        })
     }
 
     struct TenantCell {
@@ -689,20 +694,10 @@ mod cases {
             .find(|artifact| artifact["kind"] == "policy")
             .ok_or("missing fixture policy")?;
         policy["payload"]["rules"] = json!([
-            {
-                "ruleId": "melt_parent",
-                "actions": [MELT_ACTION],
-                "resourceType": MELT,
-                "scope": { "dimensions": ["org", "environment"] },
-                "allOf": [{ "role": { "anyOf": ["owner"] } }]
-            },
-            {
-                "ruleId": "melt_special",
-                "actions": [MELT_ACTION],
-                "resourceType": SPECIAL_MELT,
-                "scope": { "dimensions": ["org", "environment"] },
-                "allOf": [{ "role": { "anyOf": ["owner"] } }]
-            }
+            policy_rule("melt_parent", MELT_ACTION, MELT, &["owner"]),
+            policy_rule("melt_special", MELT_ACTION, SPECIAL_MELT, &["owner"]),
+            policy_rule("read_parent", "norn.read", MELT, &["owner"]),
+            policy_rule("read_special", "norn.read", SPECIAL_MELT, &["owner"]),
         ]);
         let mut both =
             provisioned_tenant_with_artifacts(&dir.path().join("both.sqlite"), &both_artifacts)?;

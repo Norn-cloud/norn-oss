@@ -142,9 +142,15 @@ fn independently_open_handles_refresh_newly_governed_action() -> TestResult {
     let rc = AccessCondition::Role(RoleCondition {
         any_of: vec!["admin".into()],
     });
-    let mut rule = base_rule(vec![rc]);
+    let mut rule = base_rule(vec![rc.clone()]);
     rule.actions = vec![repl.into()];
-    let pol = policy_artifact_json(&AccessIr::with_rules("demo.item.access", vec![rule]))?;
+    let mut read_rule = base_rule(vec![rc]);
+    read_rule.rule_id = "r_read".into();
+    read_rule.actions = vec!["norn.read".into()];
+    let pol = policy_artifact_json(&AccessIr::with_rules(
+        "demo.item.access",
+        vec![rule, read_rule],
+    ))?;
     let ver = first
         .active_definitions_version()
         .map_err(rerr)?

@@ -102,6 +102,11 @@
       "retail.reorder.action",
       "artifact_set.action.target_not_writable",
       "/payload/inputSchema/properties/quantity"
+    ],
+    [
+      "retail.PurchaseRequest.entity",
+      "red_team.admission.missing_read_policy",
+      "/payload/objectType"
     ]
   ]
 }

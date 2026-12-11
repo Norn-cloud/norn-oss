@@ -805,11 +805,16 @@ fn compile_program(
     compile_mapping(artifact, mapping, source, model)
 }
 
-/// Only entities enter generated action admission, which cannot recurse into mapping compilation.
+/// Only entities and policies enter generated action admission, which cannot recurse into mapping compilation.
 fn generated_action_base(view: &ScopedView<'_>) -> Vec<ArtifactEnvelope> {
     view.pool()
         .iter()
-        .filter(|artifact| matches!(artifact.payload, ArtifactPayload::Entity(_)))
+        .filter(|artifact| {
+            matches!(
+                artifact.payload,
+                ArtifactPayload::Entity(_) | ArtifactPayload::Policy(_)
+            )
+        })
         .map(|artifact| (**artifact).clone())
         .collect()
 }
