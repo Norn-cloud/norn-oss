@@ -33,6 +33,9 @@ use crate::snapshot_bus::{
     ArrowSnapshotBus, BusError, ColumnValues, SnapshotColumn, SnapshotTable,
 };
 
+#[path = "v2_view_ifc.rs"]
+mod ifc;
+
 /// The fuel one row's program may spend.
 const BUDGET: u64 = 1_000_000;
 /// The precision of every decimal output column.
@@ -271,6 +274,32 @@ impl ArrowSnapshotBus {
         self.query_view_scoped(self.scope_key(), view, clearance, limit)
     }
 
+    /// Execute `view` over the current snapshot for a caller holding raw
+    /// `clearance` and authorized `declassify_rules` (mapping canonical
+    /// `"<marking>/<purpose>"` rules to the down-closed [`LabelSet`] of
+    /// `<marking>`), returning at most `limit` rows.
+    ///
+    /// # Errors
+    ///
+    /// [`ViewError`] when the limit is out of range, a program does not
+    /// admit or traps, a column it reads is withheld or crosses a link, or
+    /// a value does not fit its column.
+    pub fn query_view_with_declassify(
+        &self,
+        view: &ViewIrV2,
+        clearance: &LabelSet,
+        declassify_rules: &BTreeMap<String, LabelSet>,
+        limit: Option<u32>,
+    ) -> Result<ViewRows, ViewError> {
+        self.query_view_scoped_with_declassify(
+            self.scope_key(),
+            view,
+            clearance,
+            declassify_rules,
+            limit,
+        )
+    }
+
     /// Execute `view` for `scope_key`, refusing any request whose scope differs
     /// from the bus's bound scope before touching cached slices or row counts.
     ///
@@ -283,6 +312,27 @@ impl ArrowSnapshotBus {
         scope_key: &str,
         view: &ViewIrV2,
         clearance: &LabelSet,
+        limit: Option<u32>,
+    ) -> Result<ViewRows, ViewError> {
+        self.query_view_scoped_with_declassify(scope_key, view, clearance, &BTreeMap::new(), limit)
+    }
+
+    /// Execute `view` for `scope_key` with explicit `declassify_rules`. A
+    /// marked column above raw `clearance` is admitted only when every
+    /// reference to it in the view's projections, filter, group-bys, and traps
+    /// flows strictly through an authorized `Op::Declassify` rule covering its
+    /// markings.
+    ///
+    /// # Errors
+    ///
+    /// [`ViewError`] for scope mismatch, invalid limits, withheld columns, or
+    /// evaluation traps.
+    pub fn query_view_scoped_with_declassify(
+        &self,
+        scope_key: &str,
+        view: &ViewIrV2,
+        clearance: &LabelSet,
+        declassify_rules: &BTreeMap<String, LabelSet>,
         limit: Option<u32>,
     ) -> Result<ViewRows, ViewError> {
         let limit = limit.unwrap_or(view.default_limit);
@@ -341,10 +391,17 @@ impl ArrowSnapshotBus {
                 exists: BTreeSet::new(),
             };
             let slice = self.read_scoped(scope_key, clearance, &footprint)?;
-            if let Some(path) = slice.withheld_columns.first() {
-                return Err(ViewError::Withheld(path.property.clone()));
-            }
-            let batch = slice.table(table).ok_or(ViewError::NoColumns)?;
+            let (version, label, batch) = if slice.withheld_columns.is_empty() {
+                let batch = slice.table(table).ok_or(ViewError::NoColumns)?;
+                (slice.version, slice.label.clone(), batch.clone())
+            } else {
+                ifc::resolve_declassified_slice(
+                    self,
+                    (scope_key, table, view, &footprint),
+                    (&slice, clearance, declassify_rules),
+                    (filter.as_ref(), &computed),
+                )?
+            };
             let mut kept = Vec::new();
             for index in 0..batch.num_rows() {
                 let mut row = Row::new();
@@ -368,7 +425,7 @@ impl ArrowSnapshotBus {
                     kept.push(row);
                 }
             }
-            (slice.version, slice.label.clone(), kept)
+            (version, label, kept)
         };
         let mut rows = grouped(view, &computed, &kept)?;
         order(view, &mut rows);

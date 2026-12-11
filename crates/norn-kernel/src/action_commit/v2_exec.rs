@@ -10,26 +10,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
-use norn_core::{Abs, CoreEnv, Value};
-use norn_ir::v2::claims::{BindingMode, ClaimDelta};
+use norn_core::{CoreEnv, Date, Value};
+use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::core::ReadSource;
 use norn_ir::v2::label::LabelSet;
-use norn_ir::v2::ty::CoreType;
-use norn_ir::{JsonValue, MarkingId, PropertyId, RefusalReason, RuntimeValue, TransitionId};
+use norn_ir::{JsonValue, PropertyId, RefusalReason, RuntimeValue, TransitionId};
 
 use crate::cell_host::{
-    CellCommit, CellHost, CommitError, FactExpectation, FactKey, FactMutation, FactState,
-    FactWrite, JsonObject,
+    CellCommit, CellHost, FactExpectation, FactKey, FactMutation, FactState, FactWrite, JsonObject,
 };
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
 use crate::refusal::{Refusal, RefusalCategory};
 
 use super::approval::{PreparedCommit, PreparedIntent, bind_approved_intent};
 use super::types::{
-    ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallAttribution,
-    ActionCallRecord, ActionDenial, ActionOutcome, ActionRefusal, ClaimBinding,
+    ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallRecord,
+    ActionDenial, ActionOutcome, ActionRefusal,
 };
-use super::v2_claims::claim_delta_digest;
 use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, WriteLaw};
 use super::v2_labels::HostSnapshot;
 
@@ -54,13 +51,14 @@ mod owned;
 pub(crate) mod values;
 
 pub use bind::claim_key;
-use bind::{Gate, bind, claims, produced_links, shape, state};
+use bind::{
+    Gate, claims, inputs, produced_links, record, resolve_clearance, shape, split_input, state,
+};
 use rules::{
-    ActionDecl, ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, evaluate_pure,
-    liveness_path, summarize,
+    ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, liveness_path, summarize,
 };
 pub use rules::{V2Lifecycle, V2NoOverlap, V2Policy, V2Setting, V2Transition};
-use values::{core, decode, runtime};
+use values::{decode, runtime};
 
 /// The extension slot a v2 declaration lives in.
 pub const V2_EXTENSION: &str = "norn.v2/1.0.0";
@@ -90,6 +88,23 @@ struct Bound {
 
 type Refused<X> = ActionRefusal<X>;
 
+struct V2AttemptContext<'a> {
+    raw: &'a JsonValue,
+    ext: &'a ActionExt,
+    clauses: &'a effects::Clauses,
+    policy: &'a V2Policy,
+    ids: &'a BTreeMap<String, String>,
+    input: &'a JsonObject,
+    inputs: &'a BTreeMap<String, Value>,
+    has_series: bool,
+    gate: &'a Gate<'a>,
+    labels: &'a LabelCatalog,
+    clearance: &'a LabelSet,
+    declassify_clearance: &'a LabelSet,
+    record_key: &'a FactKey,
+    today: Option<Date>,
+}
+
 /// Commit one v2 action call, or, given `capture`, record the commit it
 /// would make there instead of making it.
 ///
@@ -101,7 +116,7 @@ pub(super) fn commit_v2_action<H>(
     catalog: &TypeCatalog<'_>,
     call: &ActionCall<'_>,
     authorizer: &dyn ActionAuthorizer,
-    capture: Option<&mut Option<PreparedIntent>>,
+    mut capture: Option<&mut Option<PreparedIntent>>,
 ) -> Result<ActionOutcome, Refused<H::Error>>
 where
     H: CellHost + ?Sized,
@@ -125,17 +140,100 @@ where
     effects::Clauses::refuse_spoofed(&input)?;
     let mut inputs = inputs(decl, &input)?;
     clauses.bind_system(call, &decl.input_schema, &mut inputs)?;
-    let log = LinkLog::default();
+    let has_series = bind::validate_series_bindings(catalog, decl, &ids)?;
     let gate = Gate::new(call, authorizer, decl);
     let labels = LabelCatalog::new(&policy.markings);
     let clearance = resolve_clearance(call, authorizer, &labels, policy, false)?;
     let declassify_clearance = resolve_clearance(call, authorizer, &labels, policy, true)?;
-    let (bound, contradicted) = bind(
+    let record_key = FactKey::new(
+        ACTION_CALL_TYPE,
+        format!("{}/{}", call.action.action_id, call.idempotency_key),
+    );
+    let today = clauses.today(call.turn.now.as_millis())?;
+    let ctx = V2AttemptContext {
+        raw,
+        ext: &ext,
+        clauses: &clauses,
+        policy,
+        ids: &ids,
+        input: &input,
+        inputs: &inputs,
+        has_series,
+        gate: &gate,
+        labels: &labels,
+        clearance: &clearance,
+        declassify_clearance: &declassify_clearance,
+        record_key: &record_key,
+        today,
+    };
+    let max_attempts = if has_series {
+        super::series::MAX_NAMING_SERIES_RETRIES
+    } else {
+        1
+    };
+    for _attempt in 0..max_attempts {
+        if let Some(outcome) =
+            commit_v2_attempt(host, catalog, call, authorizer, &ctx, capture.as_deref_mut())?
+        {
+            return Ok(outcome);
+        }
+    }
+    Err(ActionRefusal::Decision(DecisionRefusal::InvalidOutput {
+        reason: "naming-series allocation exceeded its 128 compare-and-swap retries".to_owned(),
+    }))
+}
+
+fn commit_v2_attempt<H>(
+    host: &mut H,
+    catalog: &TypeCatalog<'_>,
+    call: &ActionCall<'_>,
+    authorizer: &dyn ActionAuthorizer,
+    ctx: &V2AttemptContext<'_>,
+    capture: Option<&mut Option<PreparedIntent>>,
+) -> Result<Option<ActionOutcome>, Refused<H::Error>>
+where
+    H: CellHost + ?Sized,
+    H::Event: From<FactEvent>,
+    H::Command: From<JsonObject>,
+    H::Input: From<JsonObject>,
+{
+    let V2AttemptContext {
+        raw,
+        ext,
+        clauses,
+        policy,
+        ids,
+        input,
+        inputs,
+        has_series,
+        gate,
+        labels,
+        clearance,
+        declassify_clearance,
+        record_key,
+        today,
+    } = *ctx;
+    let decl = &ext.action;
+    let log = LinkLog::default();
+    let (bound, contradicted, allocations, preloaded_record) = match bind::bind_attempt(
         &*host,
-        &gate,
-        (decl, &ids),
-        (&log, (policy, &labels, &clearance)),
-    )?;
+        catalog,
+        has_series,
+        (call, authorizer, gate),
+        (decl, ids, inputs),
+        (record_key, today),
+        (&log, (policy, labels, clearance)),
+    )? {
+        bind::SeriesBind::Replayed(record) => {
+            return Ok(Some(ActionOutcome::Replayed { record: *record }));
+        }
+        bind::SeriesBind::Bound {
+            bound,
+            deferred,
+            allocations,
+            recorded,
+        } => (bound, deferred, allocations, recorded),
+    };
     let aliases = bound
         .iter()
         .filter(|row| row.mode != BindingMode::Produce)
@@ -168,13 +266,12 @@ where
         .find_map(|mode| bound.iter().position(|row| row.mode == mode))
         .ok_or_else(|| invalid("$ids"))?;
     let (delta, claim_reads) = claims(&*host, &bound)?;
-    let record = record(call, &bound, trigger, decl, &writes, &inputs, &delta)?;
-    let record_key = FactKey::new(
-        ACTION_CALL_TYPE,
-        format!("{}/{}", call.action.action_id, call.idempotency_key),
-    );
-    let recorded = host.load(&record_key).map_err(super::host_failure)?;
+    let record = record(call, &bound, trigger, decl, &writes, inputs, &delta)?;
     let trigger_row = bound.get(trigger).ok_or_else(|| invalid("$ids"))?;
+    let trigger_generated = allocations
+        .iter()
+        .any(|alloc| alloc.binding == trigger_row.name);
+    let fixed_trigger = (!trigger_generated).then(|| trigger_row.key.clone());
     let authorize = |record: &ActionCallRecord| {
         authorizer
             .authorize(&ActionAuthzRequest {
@@ -190,10 +287,17 @@ where
                 ActionDenial::Forbidden { reason } => reason,
             })
     };
-    if let Some(outcome) = super::replay(&recorded, &record, &call.idempotency_key)? {
-        authorize(&record).map_err(denied)?;
-        return Ok(outcome);
-    }
+    let recorded = match preloaded_record {
+        Some(recorded) => recorded,
+        None => {
+            let recorded = host.load(record_key).map_err(super::host_failure)?;
+            if let Some(outcome) = super::replay(&recorded, &record, &call.idempotency_key)? {
+                authorize(&record).map_err(denied)?;
+                return Ok(Some(outcome));
+            }
+            recorded
+        }
+    };
     let named: BTreeMap<&str, &Bound> = bound.iter().map(|row| (row.name.as_str(), row)).collect();
     let writers: BTreeMap<&str, usize> = decl
         .writes
@@ -211,7 +315,6 @@ where
         })
         .collect();
     let mut link_writes = produced_links(&*host, policy, &bound)?;
-    let today = clauses.today(call.turn.now.as_millis())?;
     let view = View {
         host: &*host,
         policy,
@@ -252,7 +355,7 @@ where
                 slot.output = None;
             })
             .or_insert_with(|| norn_checker::v2_ext::law_flow::Written {
-                label: norn_ir::v2::label::LabelSet::default(),
+                label: LabelSet::default(),
                 program: Some(rule.facts.admitted().program().clone()),
                 output: Some(rule.output.clone()),
             });
@@ -285,15 +388,21 @@ where
     let (mut owned, deferred) = owned::Owned::load(
         raw,
         (catalog, call),
-        (&view, &gate, (policy, &labels, &clearance)),
-        (&bound, &inputs),
+        (&view, gate, (policy, labels, clearance)),
+        (&bound, inputs),
         &mut snapshot,
     )?;
+    if owned.rows.iter().any(|row| {
+        !row.state.exists()
+            && crate::naming_series::type_series(catalog, &row.key.object_type).is_some()
+    }) {
+        return Err(invalid("$owned_rows"));
+    }
     let contradicted = contradicted.or(deferred);
     let mut summaries = summarize(
         call,
         decl,
-        &labels,
+        labels,
         &view,
         &writes,
         &guards,
@@ -304,19 +413,26 @@ where
         .iter()
         .filter_map(|write| {
             let object_type = view.types.get(write.binding.as_str())?;
-            let label = policy.label(&labels, object_type, write.property.as_str());
+            let label = policy.label(labels, object_type, write.property.as_str());
             Some((((*object_type).clone(), write.property.clone()), label))
         })
         .collect();
+    bind::summarize_series(
+        &allocations,
+        policy,
+        labels,
+        &mut sinks,
+        &mut summaries.main.writes,
+    );
     let constrained: Vec<&Bound> = written.iter().copied().chain(&owned.rows).collect();
     admitted_clauses.summarize_into(
         &mut summaries.main,
         &mut sinks,
-        &labels,
+        labels,
         (&view, &snapshot),
         &constrained,
     )?;
-    owned.summarize(policy, &mut summaries.main, &mut sinks, &labels);
+    owned.summarize(policy, &mut summaries.main, &mut sinks, labels);
     let at = HostSnapshot {
         host: &*host,
         rows: &snapshot.0,
@@ -331,8 +447,8 @@ where
                 record: &record,
                 authorize: &authorize,
                 summary: &summaries.main,
-                catalog: &labels,
-                clearance: &clearance,
+                catalog: labels,
+                clearance,
                 sinks: &sinks,
                 rows: &snapshot.0,
                 links: &snapshot.1,
@@ -341,7 +457,7 @@ where
                 laws,
                 now_ms,
             },
-            &declassify_clearance,
+            declassify_clearance,
         )
         .map_err(stopped)
     };
@@ -349,9 +465,9 @@ where
     super::v2_labels::clear_with_declassify(
         &summaries.refusals,
         &at,
-        &labels,
-        &clearance,
-        &declassify_clearance,
+        labels,
+        clearance,
+        declassify_clearance,
         &summaries.refusal_sinks,
     )
     .map_err(|refused| stopped(V2Stop::Labels(Box::new(refused))))?;
@@ -359,7 +475,7 @@ where
         (&decl.slice, &bound),
         &summaries.main,
         (&view, &at, &snapshot),
-        (&labels, &clearance, &declassify_clearance),
+        (labels, clearance, declassify_clearance),
     )?;
     if let Some(refusal) = contradicted {
         return Err(refusal);
@@ -371,19 +487,19 @@ where
         trigger_row.key.key
     );
     for (code, rule, payload) in &guards {
-        if view.evaluate(rule, &inputs)? == Value::Bool(true) {
+        if view.evaluate(rule, inputs)? == Value::Bool(true) {
             let mut values = BTreeMap::new();
             for (name, rule) in payload {
-                let value = view.evaluate(rule, &inputs)?;
+                let value = view.evaluate(rule, inputs)?;
                 values.insert(name.clone(), runtime(&value, &rule.output)?);
             }
             return Err(domain(&ext.refusals, code, &rule.id, subject, values));
         }
     }
-    let accepted = admitted_clauses.accept(&*host, &input, &bound)?;
+    let accepted = admitted_clauses.accept(&*host, input, &bound)?;
     let mut changed: BTreeMap<String, JsonObject> = BTreeMap::new();
     for (write, rule) in decl.writes.iter().zip(&writes) {
-        let value = runtime(&view.evaluate(rule, &inputs)?, &rule.output)?;
+        let value = runtime(&view.evaluate(rule, inputs)?, &rule.output)?;
         changed
             .entry(write.binding.clone())
             .or_default()
@@ -400,6 +516,7 @@ where
         }
         row.extend(receipt.values.clone());
     }
+    super::series::apply_v2_series_writes(&allocations, &mut changed)?;
     let mut fact_writes: Vec<FactWrite> = Vec::new();
     let mut events = Vec::new();
     let mut pending: BTreeMap<FactKey, JsonObject> = BTreeMap::new();
@@ -448,10 +565,10 @@ where
         });
     }
     let access = effects::TargetGate {
-        gate: &gate,
-        clearance: (policy, &labels, &clearance),
+        gate,
+        clearance: (policy, labels, clearance),
     };
-    let staged = admitted_clauses.stage(call, (&view, &access), (&bound, &pending), &inputs)?;
+    let staged = admitted_clauses.stage(call, (&view, &access), (&bound, &pending), inputs)?;
     let replaced: BTreeSet<(&FactKey, &str)> = staged
         .links
         .iter()
@@ -461,7 +578,7 @@ where
         .retain(|implicit| !replaced.contains(&(&implicit.key.source, implicit.key.link.as_str())));
     link_writes.extend(staged.links);
     owned.stage(
-        (policy, call, &gate),
+        (policy, call, gate),
         &mut pending,
         (&mut fact_writes, &mut events, &mut link_writes),
     )?;
@@ -501,6 +618,8 @@ where
                 fence.claim.object_id.clone(),
             ))
     });
+    let (skipped_reads, series_conflict_keys, series_targets) =
+        super::series::stage_v2_series_commit(allocations, &mut events, &mut fact_writes);
     fact_writes.push(FactWrite {
         key: record_key.clone(),
         expected: recorded.version,
@@ -519,7 +638,7 @@ where
         .map(|write| write.key.clone())
         .collect();
     held.extend(commit.reads.iter().map(|read| read.key.clone()));
-    for read in staged.reads {
+    for read in staged.reads.into_iter().chain(skipped_reads) {
         if held.insert(read.key.clone()) {
             commit.reads.push(read);
         }
@@ -549,7 +668,7 @@ where
         &PreparedCommit {
             target: &trigger_row.key,
             effective_input: &call.input,
-            record: &record_key,
+            record: record_key,
             parameter_pins: &[],
             consumes: commit.consumes.as_ref(),
             reads: &intent_reads,
@@ -571,12 +690,13 @@ where
         .quantity
         .as_ref()
         .map(|(request, key)| (request, key.as_str(), crate::QuantityFenceMode::AutoResolve));
-    let targets: Vec<FactKey> = decl
+    let mut targets: Vec<FactKey> = decl
         .writes
         .iter()
         .filter_map(|write| named.get(write.binding.as_str()))
         .map(|row| row.key.clone())
         .collect();
+    targets.extend(series_targets);
     let proof = if commit.consumes.is_some() {
         None
     } else {
@@ -590,24 +710,33 @@ where
                 .iter()
                 .find(|written| written.key == target)
                 .map_or(trigger_row.state.version, |written| written.version);
-            Ok(ActionOutcome::Committed {
+            Ok(Some(ActionOutcome::Committed {
                 receipt,
                 record,
                 target_version,
-            })
+            }))
         }
-        Err(error) => {
-            if matches!(
-                error,
-                CommitError::Conflict { .. } | CommitError::NotPending { .. }
-            ) {
-                let raced = host.load(&record_key).map_err(super::host_failure)?;
-                if let Some(outcome) = super::replay(&raced, &record, &call.idempotency_key)? {
-                    return Ok(outcome);
-                }
+        Err(error) => match super::series::classify_v2_commit_error(
+            &*host,
+            call,
+            authorizer,
+            (record_key, &record),
+            (
+                has_series,
+                &trigger_row.key.object_type,
+                fixed_trigger.as_ref(),
+                &series_conflict_keys,
+            ),
+            &error,
+        )? {
+            super::series::V2CommitRetry::Replayed(record) => {
+                Ok(Some(ActionOutcome::Replayed { record: *record }))
             }
-            Err(ActionRefusal::Decision(DecisionRefusal::from_commit(error)))
-        }
+            super::series::V2CommitRetry::Retry => Ok(None),
+            super::series::V2CommitRetry::Refuse => {
+                Err(ActionRefusal::Decision(DecisionRefusal::from_commit(error)))
+            }
+        },
     }
 }
 
@@ -715,133 +844,6 @@ fn declared_transition<'t>(
         .filter(legal)
         .find(|transition| transition.id == local)
         .or_else(|| first.filter(|_| candidates.next().is_none()))
-}
-
-fn admits(ty: &CoreType, value: &Value) -> bool {
-    Abs::of(ty).is_ok_and(|abs| abs.contains(value))
-}
-
-fn split_input<X>(
-    call: &ActionCall<'_>,
-) -> Result<(BTreeMap<String, String>, JsonObject), Refused<X>> {
-    let mut input = call.input.clone();
-    let ids = match input.remove("ids") {
-        Some(RuntimeValue::Object(ids)) => ids
-            .into_iter()
-            .map(|(name, id)| match id {
-                RuntimeValue::String(id) => Ok((name, id)),
-                RuntimeValue::Null
-                | RuntimeValue::Bool(_)
-                | RuntimeValue::Number(_)
-                | RuntimeValue::Array(_)
-                | RuntimeValue::Object(_) => Err(invalid(&format!("ids.{name}"))),
-            })
-            .collect::<Result<_, _>>()?,
-        None => BTreeMap::new(),
-        Some(_) => return Err(invalid("ids")),
-    };
-    let fields = match input.remove("input") {
-        Some(RuntimeValue::Object(fields)) if input.is_empty() => fields,
-        Some(_) => return Err(invalid("input")),
-        None => input,
-    };
-    Ok((ids, fields))
-}
-
-fn inputs<X>(decl: &ActionDecl, input: &JsonObject) -> Result<BTreeMap<String, Value>, Refused<X>> {
-    if let Some(extra) = input
-        .keys()
-        .find(|name| !decl.input_schema.contains_key(*name))
-    {
-        return Err(invalid(extra));
-    }
-    decl.input_schema
-        .iter()
-        .map(|(name, ty)| {
-            core(ty, input.get(name).unwrap_or(&RuntimeValue::Null))
-                .filter(|value| admits(ty, value))
-                .map(|value| (name.clone(), value))
-                .ok_or_else(|| invalid(name))
-        })
-        .collect()
-}
-
-fn record<X>(
-    call: &ActionCall<'_>,
-    bound: &[Bound],
-    trigger: usize,
-    decl: &ActionDecl,
-    writes: &[Rule],
-    inputs: &BTreeMap<String, Value>,
-    delta: &ClaimDelta,
-) -> Result<ActionCallRecord, Refused<X>> {
-    let row = bound.get(trigger).ok_or_else(|| invalid("$ids"))?;
-    let status = |values: Option<&JsonObject>| match values.and_then(|v| v.get("status")) {
-        Some(RuntimeValue::String(text)) => text.clone(),
-        Some(_) | None => String::new(),
-    };
-    let from = status(row.state.values.as_ref());
-    let to = decl
-        .writes
-        .iter()
-        .zip(writes)
-        .find(|(write, rule)| {
-            write.binding == row.name
-                && write.property.as_str() == "status"
-                && rule.reads.is_empty()
-        })
-        .and_then(|(_, rule)| match evaluate_pure(rule, inputs) {
-            Some(Value::Text(text)) => Some(text),
-            Some(_) | None => None,
-        })
-        .unwrap_or_else(|| from.clone());
-    let claim_binding = if *delta == ClaimDelta::default() {
-        ClaimBinding::Unclaimed
-    } else {
-        ClaimBinding::Delta(claim_delta_digest(delta).map_err(|e| unwired(&e.to_string()))?)
-    };
-    let record = ActionCallRecord {
-        action_id: call.action.action_id.clone(),
-        attribution: ActionCallAttribution::for_call(call, "v2", None),
-        object: row.key.clone(),
-        input: call.input.clone(),
-        effective_input: None,
-        derived_values: Vec::new(),
-        precondition_outcomes: Vec::new(),
-        parameter_pins: Vec::new(),
-        actor: call.actor.clone(),
-        turn: call.turn.id.clone(),
-        transition: call.action.action_id.clone(),
-        from,
-        to,
-        row_operations: Vec::new(),
-        trace: call.trace.clone(),
-        principal_inputs: None,
-        claim_binding,
-    };
-    Ok(record)
-}
-
-fn resolve_clearance<X>(
-    call: &ActionCall<'_>,
-    authorizer: &dyn ActionAuthorizer,
-    catalog: &LabelCatalog,
-    policy: &V2Policy,
-    include_declassify: bool,
-) -> Result<LabelSet, Refused<X>> {
-    let allowed: Vec<MarkingId> = policy
-        .markings
-        .iter()
-        .filter(|marking| {
-            let id = marking.id.as_str();
-            authorizer.reveals_marking(&call.actor, id)
-                || (include_declassify && authorizer.declassifies_marking(&call.actor, id))
-        })
-        .map(|marking| marking.id.clone())
-        .collect();
-    catalog
-        .label(&allowed)
-        .map_err(|unknown| unwired(&format!("undeclared marking {}", unknown.0.as_str())))
 }
 
 fn domain<X>(

@@ -24,165 +24,68 @@ use super::query_support::governed::GovernedCommit as _;
 type Checked = Result<(), Box<dyn std::error::Error>>;
 const SCOPE: &str = "org_demo/dev";
 
-pub(super) fn demo_scope() -> CellScope {
-    CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    }
-}
-
-pub(super) fn refused(Refusal { code, message, .. }: Refusal) -> Box<dyn std::error::Error> {
-    format!("{code}: {message}").into()
-}
+#[rustfmt::skip]
+pub(super) fn demo_scope() -> CellScope { CellScope { org_id: "org_demo".into(), environment_id: "dev".into() } }
+#[rustfmt::skip]
+pub(super) fn refused(Refusal { code, message, .. }: Refusal) -> Box<dyn std::error::Error> { format!("{code}: {message}").into() }
 
 /// Every caller is a verified, accountable picker; no question is disclosed.
 pub(super) struct Floor;
+#[rustfmt::skip]
 impl Authorizer for Floor {
-    fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
-        request.actor.map(|_| ()).ok_or_else(read_denied)
-    }
-    fn action(&self, _: &Act<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-    fn action_read(&self, _: &Read<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-    fn action_read_type(&self, _: &ReadType<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
+    fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> { request.actor.map(|_| ()).ok_or_else(read_denied) }
+    fn action(&self, _: &Act<'_>) -> Result<(), ActionDenial> { Ok(()) }
+    fn action_read(&self, _: &Read<'_>) -> Result<(), ActionDenial> { Ok(()) }
+    fn action_read_type(&self, _: &ReadType<'_>) -> Result<(), ActionDenial> { Ok(()) }
     fn verified_principal(&self, actor: &str) -> Option<RunStarter> {
         let (subject, kind, table) = (actor.to_owned(), "user".into(), "stock.floor".into());
-        Some(RunStarter {
-            accountable_person: Some(subject.clone()),
-            subject,
-            actor_kind: kind,
-            roles: vec!["picker".to_owned()],
-            role_table: table,
-        })
+        Some(RunStarter { accountable_person: Some(subject.clone()), subject, actor_kind: kind, roles: vec!["picker".to_owned()], role_table: table })
     }
 }
+#[rustfmt::skip]
 impl<E: SqlEngine> QuestionRuntime<E> for Floor {
-    fn plan(&self, _: &str) -> Result<QuestionPlan, Refusal> {
-        Err(read_denied())
-    }
-    fn snapshot(
-        &self,
-        _: &CellStore<E>,
-        _: &QuestionPlan,
-        _: &str,
-    ) -> Result<QuestionSnapshot, Refusal> {
-        Err(read_denied())
-    }
-    fn access(
-        &self,
-        _: &CellScope,
-        _: &str,
-        _: &str,
-        _: ReadCapability,
-        _: Option<&ObjectRecord>,
-    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
-        Err(read_denied())
-    }
-    fn min_disclosed_bucket(&self) -> usize {
-        3
-    }
-    fn handle_key(&self) -> &[u8] {
-        &[7; 32]
-    }
+    fn plan(&self, _: &str) -> Result<QuestionPlan, Refusal> { Err(read_denied()) }
+    fn snapshot(&self, _: &CellStore<E>, _: &QuestionPlan, _: &str) -> Result<QuestionSnapshot, Refusal> { Err(read_denied()) }
+    fn access(&self, _: &CellScope, _: &str, _: &str, _: ReadCapability, _: Option<&ObjectRecord>) -> Result<norn_kernel::authz::AccessRequest, Refusal> { Err(read_denied()) }
+    fn min_disclosed_bucket(&self) -> usize { 3 }
+    fn handle_key(&self) -> &[u8] { &[7; 32] }
 }
 
 /// The checker's stock fixture, admitted, with bin `b1` holding 10 (2 reserved).
+#[rustfmt::skip]
 fn stock() -> Result<(Vec<Value>, CellStore<NativeEngine>), Box<dyn std::error::Error>> {
-    let path = include_str!("../../norn-checker/tests/fixtures/v2/stock.json");
-    let documents: Vec<Value> = serde_json::from_str(path)?;
+    let documents: Vec<Value> = serde_json::from_str(include_str!("../../norn-checker/tests/fixtures/v2/stock.json"))?;
     let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(documents.clone().into())?;
-    let mut store = admitted_store(&documents, |model| {
-        norn_api::action_admission::prepare_action_model_for(model, &artifacts)
-    });
+    let mut store = admitted_store(&documents, |model| norn_api::action_admission::prepare_action_model_for(model, &artifacts));
     let values = serde_json::from_value(json!({"on_hand": 10, "reserved": 2, "blocked": false}))?;
-    let (object_type, key) = ("stock.Bin".into(), "b1".into());
-    let writes = vec![FactWriteRow::Put {
-        object_type,
-        key,
-        values,
-    }];
-    let (world, scope) = (MAIN_WORLD.to_owned(), SCOPE.to_owned());
-    let batch = CommitBatch {
-        world,
-        scope,
-        logical_time: 2,
-        writes,
-        ..CommitBatch::default()
-    };
-    store.commit(&batch)?;
+    store.commit(&CommitBatch { world: MAIN_WORLD.to_owned(), scope: SCOPE.to_owned(), logical_time: 2, writes: vec![FactWriteRow::Put { object_type: "stock.Bin".into(), key: "b1".into(), values }], ..CommitBatch::default() })?;
     Ok((documents, store))
 }
 
 #[test]
+#[rustfmt::skip]
 fn an_approval_binds_the_exact_v2_commit_and_commits_it_once() -> Checked {
     let (documents, store) = stock()?;
     let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(documents.clone().into())?;
     let policy = V2Policy::from_artifacts(&artifacts)?;
-    let action = documents.get(1).and_then(|d| d.get("payload")).cloned();
-    let action: ActionRoot = serde_json::from_value(action.ok_or("action")?)?;
+    let action: ActionRoot = serde_json::from_value(documents.get(1).and_then(|d| d.get("payload")).cloned().ok_or("action")?)?;
     let model = store.model().clone();
     let types = TypeCatalog::new(model.object_types());
-    let mut cell =
-        SqliteCell::<FactEvent, JsonObject, JsonObject>::new(store, SCOPE, |_| JsonObject::new())?;
+    let mut cell = SqliteCell::<FactEvent, JsonObject, JsonObject>::new(store, SCOPE, |_| JsonObject::new())?;
     let authorizer = KernelAuthorizer(&Floor, &demo_scope(), Some(&policy));
-    let now = LogicalTime::from_millis(1_800_000_000_000);
-    let turn = DecisionTurn {
-        id: "turn-k1".into(),
-        now,
-        world: World::Main,
-        consumes: None,
-    };
-    let mut call = ActionCall {
-        action: &action,
-        action_artifact_id: "stock.pick.action",
-        action_version: "1.0.0",
-        scope: [
-            ("orgId".into(), "org_demo".into()),
-            ("environmentId".into(), "dev".into()),
-        ]
-        .into(),
-        actor: "p1".into(),
-        approved_intent: None,
-        input: serde_json::from_value(json!({"ids": {"bin": "b1"}, "input": {"qty": 3}}))?,
-        idempotency_key: "k1".into(),
-        object_type: None,
-        trace: None,
-        turn,
-    };
+    let turn = DecisionTurn { id: "turn-k1".into(), now: LogicalTime::from_millis(1_800_000_000_000), world: World::Main, consumes: None };
+    let mut call = ActionCall { action: &action, action_artifact_id: "stock.pick.action", action_version: "1.0.0", scope: [("orgId".into(), "org_demo".into()), ("environmentId".into(), "dev".into())].into(), actor: "p1".into(), approved_intent: None, input: serde_json::from_value(json!({"ids": {"bin": "b1"}, "input": {"qty": 3}}))?, idempotency_key: "k1".into(), object_type: None, trace: None, turn };
     let bin = FactKey::new("stock.Bin", "b1");
     let before = cell.load(&bin)?;
-    let prepared = norn_kernel::prepare_action_intent(&cell, &types, &call, &authorizer)?;
-    let Prepared::Commit(intent) = prepared else {
-        return Err("a v2 call reaches its commit point".into());
-    };
+    let Prepared::Commit(intent) = norn_kernel::prepare_action_intent(&cell, &types, &call, &authorizer)? else { return Err("a v2 call reaches its commit point".into()); };
     assert_eq!(cell.load(&bin)?, before, "preparing commits nothing");
-    assert!(
-        intent.writes.iter().any(|write| write.key == bin),
-        "{:?}",
-        intent.writes
-    );
+    assert!(intent.writes.iter().any(|write| write.key == bin), "{:?}", intent.writes);
     let digest = intent.digest.as_str();
-    for (approved, want, on_hand) in [
-        ("sha256:another", "ApprovedIntentChanged", 10),
-        (digest, "Committed", 7),
-        (digest, "Replayed", 7),
-    ] {
+    for (approved, want, on_hand) in [("sha256:another", "ApprovedIntentChanged", 10), (digest, "Committed", 7), (digest, "Replayed", 7)] {
         call.approved_intent = Some(approved.to_owned());
         let outcome = norn_kernel::commit_action(&mut cell, &types, &call, &authorizer);
-        assert!(
-            format!("{outcome:?}").contains(want),
-            "{approved}: {outcome:?}"
-        );
-        let row = cell.load(&bin)?.values.ok_or("bin")?;
-        assert_eq!(
-            row.get("on_hand"),
-            Some(&serde_json::from_value(json!(on_hand))?)
-        );
+        assert!(format!("{outcome:?}").contains(want), "{approved}: {outcome:?}");
+        assert_eq!(cell.load(&bin)?.values.ok_or("bin")?.get("on_hand"), Some(&serde_json::from_value(json!(on_hand))?));
     }
     Ok(())
 }
@@ -225,6 +128,109 @@ fn blind_write_escaping_declared_output_refuses_ifc_before_out_of_range_oracle()
         let call = ActionCall { action: &action, action_artifact_id: "stock.pick.action", action_version: "1.0.0", scope: [("orgId".into(), "org_demo".into()), ("environmentId".into(), "dev".into())].into(), actor: "p1".into(), approved_intent: None, input: serde_json::from_value(json!({"ids": {"bin": "b1"}, "input": {"qty": qty}}))?, idempotency_key: key.into(), object_type: None, trace: None, turn };
         let outcome = norn_kernel::commit_action(&mut cell, &types, &call, &authorizer);
         assert!(format!("{outcome:?}").contains(want), "{key}: {outcome:?}");
+    }
+    Ok(())
+}
+
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::indexing_slicing, reason = "table-driven v2 naming-series assertions")]
+fn v2_naming_series_allocates_monotonically_and_rolls_back_on_refusal() -> Checked {
+    let ext = "norn.v2/1.0.0";
+    let (amt_ty, num_ty) = (json!({"kind": "int", "lo": 0, "hi": 1_000_000}), json!({"kind": "text", "maxBytes": 64}));
+    let inv_law = json!({"ruleId": "billing.invoice.number_nonempty", "ruleVersion": "3", "body": "(len(slice.inv.number) > 0)", "params": {}, "output": {"kind": "bool"}, "slice": [{"key": "triggerObject", "name": "inv", "objectType": "billing.Invoice"}], "program": {"params": [], "body": {"result": 3, "lets": [{"id": 0, "ty": num_ty, "op": {"kind": "read", "path": {"alias": "inv", "property": "number"}}}, {"id": 1, "ty": {"kind": "int", "lo": 0, "hi": 64}, "op": {"kind": "un", "fun": "len", "arg": 0}}, {"id": 2, "ty": {"kind": "int", "lo": 0, "hi": 0}, "op": {"kind": "const", "value": {"kind": "int", "value": 0}}}, {"id": 3, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "gt", "lhs": 1, "rhs": 2}}]}}});
+    let entity = json!({"artifactId": "billing.Invoice.entity", "dependencies": [], "irVersion": "0.1", "kind": "entity", "lifecycle": "draft", "name": "Invoice", "namespace": "billing", "payload": {"entityVersion": "2.0", "objectType": {"name": "billing.Invoice", "properties": [{"id": "number", "type": {"kind": "text"}}, {"id": "amount", "type": {"kind": "integer"}}], "identity": [{"name": "naming_series", "properties": ["number"], "namingSeries": {"pattern": "INV-{YYYY}-{####}", "timezone": "America/New_York", "resetPolicy": "year", "gapPolicy": "gapless_within_commit"}}]}, "extensions": {ext: {"object": {"name": "billing.Invoice", "version": "1.0.0", "timezone": "America/New_York", "properties": {"number": {"type": num_ty}, "amount": {"type": amt_ty}}, "invariants": [inv_law]}}}}, "provenance": {"source": "authoring_sdk"}, "scope": {"environmentId": "dev", "orgId": "org_demo"}, "version": "1.0.0"});
+    let guard_rule = json!({"ruleId": "billing.create_invoice.refuse.non_positive", "ruleVersion": "3", "body": "(amount <= 0)", "params": {"amount": amt_ty}, "output": {"kind": "bool"}, "slice": [], "program": {"params": [{"name": "amount", "ty": amt_ty}], "body": {"result": 2, "lets": [{"id": 0, "ty": amt_ty, "op": {"kind": "param", "param": 0}}, {"id": 1, "ty": {"kind": "int", "lo": 0, "hi": 0}, "op": {"kind": "const", "value": {"kind": "int", "value": 0}}}, {"id": 2, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "le", "lhs": 0, "rhs": 1}}]}}});
+    let write_rule = json!({"ruleId": "billing.create_invoice.write.inv.amount", "ruleVersion": "3", "body": "amount", "params": {"amount": amt_ty}, "output": amt_ty, "slice": [], "program": {"params": [{"name": "amount", "ty": amt_ty}], "body": {"result": 0, "lets": [{"id": 0, "ty": amt_ty, "op": {"kind": "param", "param": 0}}]}}});
+    let action_payload = json!({"actionId": "billing.create_invoice", "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": true}, "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "writes": [{"entityKind": "billing.Invoice", "change": "created"}], "extensions": {ext: {"action": {"access": "billing.policy", "contract": {"actionId": "billing.create_invoice", "actionVersion": "2", "bindings": [{"mode": "produce", "name": "inv", "objectType": "billing.Invoice"}]}, "inputSchema": {"amount": amt_ty}, "slice": [], "preconditions": [{"refusal": "billing.non_positive", "rule": guard_rule}], "refusals": ["billing.non_positive"], "scope": [], "writes": [{"binding": "inv", "objectType": "billing.Invoice", "property": "amount", "rule": write_rule}]}, "refusals": [{"category": "precondition", "code": "billing.non_positive"}]}}});
+    let action_doc = json!({"artifactId": "billing.create_invoice.action", "dependencies": [], "irVersion": "0.1", "kind": "action", "lifecycle": "draft", "name": "create_invoice", "namespace": "billing", "payload": action_payload, "provenance": {"source": "authoring_sdk"}, "scope": {"environmentId": "dev", "orgId": "org_demo"}, "version": "1.0.0"});
+    let docs = vec![entity, action_doc];
+    let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.clone().into())?;
+    let base_model = norn_api::kernel_set::kernel_model(&artifacts).map_err(|e| format!("{e:?}"))?;
+    let model = norn_api::action_admission::prepare_action_model_for(&base_model, &artifacts).map_err(|e| format!("{e:?}"))?;
+    let store = CellStore::provision_definitions(NativeEngine::open_in_memory()?, model.clone(), &super::cell_fixture::retained(serde_json::to_string(&docs)?, "ns-v2-fixture", 1), SCOPE)?;
+    let policy = V2Policy::from_artifacts(&artifacts)?;
+    let action: ActionRoot = serde_json::from_value(action_payload)?;
+    let types = TypeCatalog::new(model.object_types());
+    let mut cell = SqliteCell::<FactEvent, JsonObject, JsonObject>::new(store, SCOPE, |_| JsonObject::new())?;
+    let authorizer = KernelAuthorizer(&Floor, &demo_scope(), Some(&policy));
+    let (ny_2026, ny_2025) = (1_767_243_600_000_u64, 1_767_243_599_000_u64);
+    for (key, now_ms, body, expect) in [
+        ("k1", ny_2026, json!({"input": {"amount": 100}}), Ok(("Committed", "INV-2026-0001"))),
+        ("k1", ny_2026, json!({"input": {"amount": 100}}), Ok(("Replayed", "INV-2026-0001"))),
+        ("k-bad", ny_2026, json!({"input": {"amount": 0}}), Err("billing.non_positive")),
+        ("k-forge", ny_2026, json!({"ids": {"inv": "INV-9999"}, "input": {"amount": 50}}), Err("action.invalid_input")),
+        ("k2", ny_2026, json!({"input": {"amount": 200}}), Ok(("Committed", "INV-2026-0002"))),
+        ("k-tz", ny_2025, json!({"input": {"amount": 50}}), Ok(("Committed", "INV-2025-0001"))),
+    ] {
+        let turn = DecisionTurn { id: format!("turn-{key}-{now_ms}"), now: LogicalTime::from_millis(now_ms), world: World::Main, consumes: None };
+        let call = ActionCall { action: &action, action_artifact_id: "billing.create_invoice.action", action_version: "1.0.0", scope: [("orgId".into(), "org_demo".into()), ("environmentId".into(), "dev".into())].into(), actor: "p1".into(), approved_intent: None, input: serde_json::from_value(body)?, idempotency_key: key.into(), object_type: None, trace: None, turn };
+        let res = norn_kernel::commit_action(&mut cell, &types, &call, &authorizer);
+        match (expect, res) {
+            (Ok((kind, id)), Ok(outcome)) => {
+                assert!(format!("{outcome:?}").starts_with(kind), "{key}: {outcome:?}");
+                let rec = match outcome { norn_kernel::ActionOutcome::Committed { record, .. } | norn_kernel::ActionOutcome::Replayed { record } => record };
+                assert_eq!(rec.object.key, id, "{key}");
+                let stored = cell.load(&FactKey::new("billing.Invoice", id))?.values.ok_or("stored invoice")?;
+                assert_eq!(stored.get("number"), Some(&serde_json::from_value(json!(id))?));
+            }
+            (Err(code), Err(refusal)) => {
+                let actual = match &refusal { norn_kernel::ActionRefusal::V2Domain { refusal, .. } => refusal.code.as_str(), other => other.code() };
+                assert_eq!(actual, code, "{key}: {refusal:?}");
+            }
+            (want, got) => return Err(format!("{key}: expected {want:?}, got {got:?}").into()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "datafusion")]
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::indexing_slicing, reason = "table-driven view declassify assertions")]
+fn view_declassify_clearance_enforces_ifc_and_cache_isolation() -> Checked {
+    struct ViewPolicy;
+    impl Authorizer for ViewPolicy {
+        fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> { Ok(()) }
+        fn read(&self, _: &norn_api::authz::ReadRequest<'_>) -> Result<(), Refusal> { Ok(()) }
+        fn reveal(&self, actor: &str, marking: &str) -> bool { actor == "auditor" && marking == "pii.salary" }
+        fn declassify(&self, actor: &str, marking: &str) -> bool { (actor == "analyst" && marking == "pii.salary/band") || (actor == "auditor" && marking == "pii.salary") }
+    }
+    let ext = "norn.v2/1.0.0";
+    let (txt, int_ty) = (json!({"kind": "text", "maxBytes": 64}), json!({"kind": "int", "lo": 0, "hi": 1_000_000}));
+    let ge_lets = json!([{"id": 0, "ty": int_ty, "op": {"kind": "read", "path": {"alias": "emp", "property": "salary"}}}, {"id": 1, "ty": {"kind": "int", "lo": 100_000, "hi": 100_000}, "op": {"kind": "const", "value": {"kind": "int", "value": 100_000}}}, {"id": 2, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "ge", "lhs": 0, "rhs": 1}}]);
+    let mk_band = |purpose: &str| {
+        let mut lets = ge_lets.as_array().cloned().unwrap_or_default();
+        lets.push(json!({"id": 3, "ty": {"kind": "bool"}, "op": {"kind": "declassify", "value": 2, "rule": format!("pii.salary/{purpose}")}}));
+        json!({"ruleId": format!("hr.{purpose}"), "ruleVersion": "3", "body": "declassify(salary >= 100000)", "params": {}, "output": {"kind": "bool"}, "slice": [{"key": "triggerObject", "name": "emp", "objectType": "hr.Employee"}], "program": {"params": [], "body": {"lets": lets, "result": 3}}})
+    };
+    let raw_filter = json!({"ruleId": "hr.raw_filter", "ruleVersion": "3", "body": "salary >= 100000", "params": {}, "output": {"kind": "bool"}, "slice": [{"key": "triggerObject", "name": "emp", "objectType": "hr.Employee"}], "program": {"params": [], "body": {"lets": ge_lets, "result": 2}}});
+    let mk_view = |id: &str, purpose: &str, filter: Value, extra_raw: bool, group_by: Value| {
+        let mut select = vec![json!({"name": "dept", "ty": txt, "value": {"kind": "field", "path": {"property": "dept"}}}), json!({"name": "high", "ty": {"kind": "bool"}, "value": {"kind": "computed", "rule": mk_band(purpose)}})];
+        if extra_raw { select.push(json!({"name": "salary", "ty": int_ty, "value": {"kind": "field", "path": {"property": "salary"}}})); }
+        json!({"viewId": id, "from": "hr.Employee", "filter": filter, "groupBy": group_by, "select": select, "orderBy": [{"column": "dept", "direction": "asc"}], "defaultLimit": 10, "maxLimit": 100})
+    };
+    let views = json!([mk_view("hr.bands", "band", json!(null), false, json!([])), mk_view("hr.wrong_purpose", "export", json!(null), false, json!([])), mk_view("hr.leak_field", "band", json!(null), true, json!([])), mk_view("hr.leak_filter", "band", raw_filter, false, json!([])), mk_view("hr.leak_group", "band", json!(null), false, json!(["salary"]))]);
+    let entity = json!({"artifactId": "hr.Employee.entity", "dependencies": [], "irVersion": "0.1", "kind": "entity", "lifecycle": "draft", "name": "Employee", "namespace": "hr", "payload": {"entityVersion": "2.0", "markings": [{"id": "pii.salary", "label": "Salary", "severity": "high", "category": "pii", "mask": {"kind": "null"}}], "objectType": {"name": "hr.Employee", "properties": [{"id": "dept", "type": {"kind": "text"}}, {"id": "salary", "type": {"kind": "integer"}, "markings": ["pii.salary"]}]}, "extensions": {ext: {"object": {"name": "hr.Employee", "version": "1.0.0", "properties": {"dept": {"type": txt}, "salary": {"type": int_ty, "markings": ["pii.salary"]}}}, "views": views}}}, "provenance": {"source": "authoring_sdk"}, "scope": {"environmentId": "dev", "orgId": "org_demo"}, "version": "1.0.0"});
+    let docs = vec![entity];
+    let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.clone().into())?;
+    let model = norn_api::kernel_set::kernel_model(&artifacts).map_err(|e| format!("{e:?}"))?;
+    let mut store = CellStore::provision_definitions(NativeEngine::open_in_memory()?, model, &super::cell_fixture::retained(serde_json::to_string(&docs)?, "view-declassify-v1", 1), SCOPE)?;
+    let writes = vec![FactWriteRow::Put { object_type: "hr.Employee".into(), key: "e1".into(), values: serde_json::from_value(json!({"dept": "eng", "salary": 150_000}))? }, FactWriteRow::Put { object_type: "hr.Employee".into(), key: "e2".into(), values: serde_json::from_value(json!({"dept": "sales", "salary": 80_000}))? }];
+    store.commit(&CommitBatch { world: MAIN_WORLD.into(), scope: SCOPE.into(), logical_time: 2, writes, ..CommitBatch::default() })?;
+    let host = norn_api::host::DevHost::from_store(store, demo_scope(), |c| c.payload.clone())?.with_authorizer(ViewPolicy);
+    let query = super::cell_fixture::demo_query();
+    for (actor, view_id, expect_ok) in [("analyst", "hr.bands", true), ("viewer", "hr.bands", false), ("analyst", "hr.wrong_purpose", false), ("analyst", "hr.leak_field", false), ("analyst", "hr.leak_filter", false), ("analyst", "hr.leak_group", false), ("auditor", "hr.leak_field", true)] {
+        let res = norn_api::view_routes::query_view(&host, (&query, Some(actor)), view_id, None, &super::hosted_read::Mapping);
+        if expect_ok {
+            let answered = res.map_err(refused)?;
+            assert_eq!(answered.rows.len(), 2, "{actor}/{view_id}");
+            assert_eq!((answered.rows[0]["dept"].as_str(), answered.rows[0]["high"].as_bool()), (Some("eng"), Some(true)));
+            assert_eq!((answered.rows[1]["dept"].as_str(), answered.rows[1]["high"].as_bool()), (Some("sales"), Some(false)));
+        } else {
+            let err = res.err().ok_or("expected 403 view.withheld")?;
+            assert_eq!((err.status, err.code.as_str()), (http::StatusCode::FORBIDDEN, "view.withheld"), "{actor}/{view_id}: {err:?}");
+        }
     }
     Ok(())
 }
