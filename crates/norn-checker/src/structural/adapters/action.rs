@@ -344,12 +344,7 @@ fn attach_v2_action_semantics(g: &mut StructuralGraph, root: usize, json_val: &J
         .collect();
     refusals.sort_unstable();
     for refusal in refusals {
-        attach_child(
-            g,
-            root,
-            format!("v2_refusal:{refusal}"),
-            "v2_refusal",
-        );
+        attach_child(g, root, format!("v2_refusal:{refusal}"), "v2_refusal");
     }
     for key in ["linkWrites", "transfers", "commands", "timers", "ownedRows"] {
         for item in json_arr(v2_action, key) {
