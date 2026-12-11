@@ -14,7 +14,6 @@
   "crates/norn-api/src/definition_staging/storage.rs:loop-linear-scan": 1,
   "crates/norn-api/src/explore/diff.rs:loop-linear-scan": 1,
   "crates/norn-api/src/explore/frontier.rs:loop-linear-scan": 4,
-  "crates/norn-api/src/explore/search.rs:loop-linear-scan": 1,
   "crates/norn-api/src/flow_definitions.rs:loop-linear-scan": 6,
   "crates/norn-api/src/flow_question.rs:loop-linear-scan": 2,
   "crates/norn-api/src/flow_question/freshness.rs:loop-linear-scan": 1,

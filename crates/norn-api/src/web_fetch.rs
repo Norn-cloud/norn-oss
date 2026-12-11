@@ -554,6 +554,7 @@ mod tests {
         let page = b"<head><title>A &amp; B</title></head><script>x()</script><h1>T</h1><p>a&nbsp;<b>5</b></p><ul><li>x</li><li>y</li></ul><!-- z -->";
         let got = receipt(&policy, &url, (200, "text/html; charset=utf-8"), page, 7).expect("ok");
         assert_eq!(got.text, "# T\n\na 5\n\n- x\n- y");
+        assert_eq!(got.sha256, crate::uploads::sha256_hex(page));
         assert_eq!(
             (got.title.as_deref(), got.label.integrity),
             (Some("A & B"), Untrusted)
