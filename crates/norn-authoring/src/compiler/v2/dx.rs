@@ -521,11 +521,7 @@ fn parse_collaborative(
     let mut checkpoint_action = None;
     let mut presence = true;
     if let Some(opts_node) = opts {
-        let record = scope.record(
-            opts_node,
-            &["driver", "checkpointAction", "presence"],
-            &[],
-        )?;
+        let record = scope.record(opts_node, &["driver", "checkpointAction", "presence"], &[])?;
         if let Some(node) = record.get("driver") {
             let value = scope.string(node)?;
             if !matches!(value, "loro" | "yrs") {

@@ -201,7 +201,14 @@ pub(super) fn commands(
     for item in scope.list(node)? {
         let command = scope.record(
             item,
-            &["connector", "operation", "doctype", "name", "fields", "sessionKind"],
+            &[
+                "connector",
+                "operation",
+                "doctype",
+                "name",
+                "fields",
+                "sessionKind",
+            ],
             &["connector", "operation", "doctype"],
         )?;
         let operation_node = command.require("operation")?;
