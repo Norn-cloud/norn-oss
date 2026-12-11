@@ -313,35 +313,90 @@ fn law_types_and_absent_bindings_fail_closed() {
         assert_law_code(mutate(&definitions[0], pointer, value), &base, code);
     }
     let own = "self.amount != self.approved_amount";
-    for (target, to, read, warns) in [
-        (
-            "erpnext.Request",
-            "one",
-            "self.request.status == 'requested'",
-            true,
-        ),
-        ("erpnext.Request", "one", own, false),
+    let (status, response) = (
+        "self.request.status == 'requested'",
+        "/payload/response/expression",
+    );
+    let stop = "/payload/modality/predicate";
+    for (target, to, read, until, warns) in [
+        ("erpnext.Request", "one", status, false, Some(response)),
+        ("erpnext.Request", "one", status, true, Some(stop)),
+        ("erpnext.Request", "one", own, false, None),
         (
             "erpnext.SalesOrder",
             "one",
             "self.request.paid == true",
             false,
+            None,
         ),
-        (
-            "erpnext.Request",
-            "many",
-            "self.request.status == 'requested'",
-            false,
-        ),
+        ("erpnext.Request", "many", status, false, None),
     ] {
         let mut linked = base.clone();
         let link = json!([{"id": "request", "target": target,
             "cardinality": {"to": to, "from": "many", "required": true}}]);
         linked[1] = decode(mutate(&json!(linked[1]), "/payload/objectType/links", link));
-        let law = mutate(&definitions[1], "/payload/response/expression", read);
+        let law = if until {
+            let modality = json!({"kind": "until", "predicate": read});
+            let law = mutate(&definitions[1], "/payload/modality", modality);
+            mutate(&law, "/payload/response/expression", own)
+        } else {
+            mutate(&definitions[1], "/payload/response/expression", read)
+        };
         let found = diagnostics(vec![law], &linked);
-        let deadlock = found.iter().any(|d| d.code == codes::CROSS_ENTITY_DEADLOCK);
-        assert_eq!(deadlock, warns, "{target} {to} {read}: {found:#?}");
+        let deadlock = found
+            .iter()
+            .find(|d| d.code == codes::CROSS_ENTITY_DEADLOCK)
+            .and_then(|d| d.span.as_ref().map(|span| format!("{span:?}")));
+        let at = warns.map(|pointer| deadlock.as_deref().is_some_and(|s| s.contains(pointer)));
+        assert!(
+            at.unwrap_or(deadlock.is_none()),
+            "{target} {to} {read}: {found:#?}"
+        );
+    }
+}
+
+/// An interface law's own warnings keep its inherited per-subject checks; its
+/// errors still refuse it.
+#[test]
+fn interface_law_deadlock_warnings_keep_errors() {
+    let (law, mut base) = membership_case();
+    let state = json!({"id": "status", "type": {"kind": "enum", "values": [{"value": "draft"}, {"value": "active"}]}});
+    let lifecycle = json!([{"property": "status", "initial": ["draft"], "terminal": ["active"],
+        "transitions": [{"id": "activate", "from": ["draft"], "to": "active"}]}]);
+    for (index, at) in [(1, "/payload/interface"), (4, "/payload/objectType")] {
+        let mut value = json!(base[index]);
+        let properties = value.pointer_mut(&format!("{at}/properties"));
+        properties
+            .and_then(Value::as_array_mut)
+            .expect("properties")
+            .push(state.clone());
+        if index == 4 {
+            value.pointer_mut(at).expect("object type")["lifecycles"] = lifecycle.clone();
+        }
+        base[index] = decode(value);
+    }
+    let definition: LawIR = root(&law);
+    for (read, refused) in [
+        ("self.counterparty.status == 'active'", false),
+        ("self.counterparty.status == 1", true),
+    ] {
+        let mut changed = definition.clone();
+        changed.response = norn_ir::LawResponse::Predicate {
+            expression: norn_ir::ZenExpression(read.into()),
+        };
+        let mut artifact = law.clone();
+        artifact.payload = payload(&ArtifactKind::Law, &changed);
+        let found = check_set(&[artifact], &base);
+        let error = |d: &&Diagnostic| d.severity == norn_ir::DiagnosticSeverity::Error;
+        assert!(
+            found.iter().any(|d| d.code == codes::CROSS_ENTITY_DEADLOCK),
+            "{found:#?}"
+        );
+        assert_eq!(
+            found.iter().any(|d| error(&d)),
+            refused,
+            "{read}: {found:#?}"
+        );
     }
 }
 

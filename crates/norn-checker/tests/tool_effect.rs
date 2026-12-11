@@ -273,7 +273,7 @@ fn connector_admission_matches_the_pull_host_on_paging_and_extra_headers() {
             auth,
             None,
             json!({"kind": "api_key", "authId": "a", "placement": "query",
-            "name": "key", "secretRef": "s", "extraHeaders": extra.clone()}),
+            "name": "key", "secretRef": "s", "extraHeaders": extra}),
             false,
         ),
     ] {

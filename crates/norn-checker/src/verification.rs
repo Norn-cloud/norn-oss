@@ -866,7 +866,8 @@ impl LawContext<'_> {
         let is_interface_law = interface.is_some_and(|interface| {
             let before = out.len();
             self.check_interface(law, artifact, interface, out);
-            out.len() == before
+            out.get(before..)
+                .is_none_or(|new| new.iter().all(|d| d.severity != DiagnosticSeverity::Error))
         });
         for name in targets {
             let Some(Ok(subject)) = self.catalog.object_type_named(&name) else {
@@ -1453,6 +1454,12 @@ fn link_reads(
             )
         }))
         .chain(response.map(|(p, s)| (Cow::Borrowed(p), s)));
+    let stop = if let LawModality::Until { predicate } = &law.modality {
+        Some((STOP_POINTER, predicate.as_str()))
+    } else {
+        None
+    };
+    let sources = sources.chain(stop.map(|(p, s)| (Cow::Borrowed(p), s)));
     let mut deadlocks = BTreeSet::new();
     for (pointer, source) in sources {
         let Ok(paths) = norn_expr::expression_read_paths(source, "self") else {
@@ -1460,6 +1467,7 @@ fn link_reads(
         };
         let elements = norn_expr::expression_element_paths(source, "self").unwrap_or_default();
         let mut said = BTreeSet::new();
+        let refused = pointer != STOP_POINTER;
         for message in paths
             .iter()
             .filter_map(|path| link_read_refusal(path, record, env))
@@ -1473,6 +1481,7 @@ fn link_reads(
                         element_read_refusal(collection, read, record, env)
                     }),
             )
+            .filter(|_| refused)
         {
             if said.insert(message.clone()) {
                 out.push(finding(codes::UNKNOWN_BINDING, artifact, &pointer, message));
@@ -1499,6 +1508,9 @@ fn link_reads(
         }
     }
 }
+
+/// The `until` stop predicate: scanned for cross-entity deadlocks only.
+const STOP_POINTER: &str = "/payload/modality/predicate";
 
 /// Whether `self.{name}.{member}` reads, through a forward to-one link, a
 /// lifecycle property of the target that has transitions. Aggregates over

@@ -31,37 +31,31 @@ const MAX_SOURCE_BODY: usize = 20 * 1024 * 1024;
 /// One outbound source or storage request may take this long.
 const SOURCE_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Perform exactly the request the cell planned, on `http`; the status,
-/// `Link` header and bytes go back to the cell, unread here. A network
-/// failure is status 0.
+/// Perform exactly the request the cell planned (a serialized
+/// [`norn_api::sources::HttpRequest`], decoded by that same type), on `http`,
+/// with every planned header; the status, `Link` header and bytes go back to
+/// the cell, unread here. A network failure, or a plan of any other shape,
+/// is status 0 and nothing is sent.
 pub(crate) async fn perform(
     http: &reqwest::Client,
     planned: &str,
 ) -> (u16, Option<String>, Vec<u8>) {
-    let Ok(planned) = serde_json::from_str::<serde_json::Value>(planned) else {
+    let Ok(planned) = serde_json::from_str::<norn_api::sources::HttpRequest>(planned) else {
         return (0, None, Vec::new());
     };
-    let Some(url) = planned.get("url").and_then(serde_json::Value::as_str) else {
-        return (0, None, Vec::new());
+    let method = if planned.method == "POST" {
+        reqwest::Method::POST
+    } else {
+        reqwest::Method::GET
     };
-    let method = planned
-        .get("method")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|method| reqwest::Method::from_bytes(method.as_bytes()).ok())
-        .unwrap_or(reqwest::Method::GET);
-    let mut request = http.request(method, url).timeout(SOURCE_FETCH_TIMEOUT);
-    if let Some(headers) = planned
-        .get("headers")
-        .and_then(serde_json::Value::as_object)
-    {
-        for (name, value) in headers {
-            if let Some(value) = value.as_str() {
-                request = request.header(name.as_str(), value);
-            }
-        }
+    let mut request = http
+        .request(method, &planned.url)
+        .timeout(SOURCE_FETCH_TIMEOUT);
+    for (name, value) in planned.headers {
+        request = request.header(name, value);
     }
-    if let Some(body) = planned.get("body").and_then(serde_json::Value::as_str) {
-        request = request.body(body.to_owned());
+    if let Some(body) = planned.body {
+        request = request.body(body);
     }
     match request.send().await {
         Ok(response) => {

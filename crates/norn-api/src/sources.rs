@@ -141,7 +141,10 @@ impl Trigger {
     }
 }
 
-/// A request the host sends as is.
+/// A request the host sends as is. Its JSON is the wire a host reads back
+/// with this same type, so every header (credentials and extra API-key
+/// headers included) crosses as a `[name, value]` pair; any other shape fails
+/// to decode and nothing is sent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpRequest {
@@ -727,6 +730,37 @@ impl Sources {
 }
 
 type Failure = (String, String);
+
+/// [`HttpRequest`]'s exact wire fields, read back owned.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WireRequest {
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for HttpRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        let wire = WireRequest::deserialize(reader)?;
+        let method = match wire.method.as_str() {
+            "GET" => "GET",
+            "POST" => "POST",
+            other => {
+                return Err(serde::de::Error::custom(format!(
+                    "{other} is not GET or POST"
+                )));
+            }
+        };
+        Ok(Self {
+            method,
+            url: wire.url,
+            headers: wire.headers,
+            body: wire.body,
+        })
+    }
+}
 
 fn fail(code: &str, message: impl Into<String>) -> Failure {
     (code.to_owned(), message.into())
@@ -1322,14 +1356,14 @@ mod tests {
                 "name": "Authorization", "prefix": "Bearer ", "secretRef": reference,
                 "extraHeaders": [{"name": "X-Key", "secretRef": reference}]}})
         };
-        let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
-        assert_eq!(
-            auth::auth_headers(&header("shop_token"), &secrets, &config()),
-            Ok(vec![
-                pair("Authorization", "Bearer mine"),
-                pair("X-Key", "mine")
-            ])
-        );
+        let wire = r#"{"method":"GET","url":"u","headers":[["Authorization","Bearer mine"],["X-Key","mine"]],"body":null}"#;
+        let read: HttpRequest = serde_json::from_str(wire).map_err(|e| e.to_string())?;
+        let json = serde_json::to_string(&read).ok();
+        let headers = auth::auth_headers(&header("shop_token"), &secrets, &config());
+        assert_eq!((json.as_deref(), headers), (Some(wire), Ok(read.headers)));
+        let object = r#"{"method":"GET","url":"u","headers":{"X-Key":"mine"},"body":null}"#;
+        let bad = |text: &str| serde_json::from_str::<HttpRequest>(text).is_err();
+        assert!(bad(object) && bad(&wire.replace("GET", "BREW")));
         let unbound = auth::auth_headers(&header("other_cell"), &secrets, &config())
             .err()
             .ok_or("an unbound secret was resolved")?;
