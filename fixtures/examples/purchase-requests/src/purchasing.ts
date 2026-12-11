@@ -115,6 +115,13 @@ export const RequestsPolicy = Norn.access({
       scope: { dimensions: ["org", "environment"] },
       allOf: [{ role: { anyOf: ["admin", "owner"] } }, { resource: { name: "requester", op: "ne", value: { principalAttribute: "id" } } }],
     },
+    {
+      ruleId: "read_requests",
+      actions: ["norn.read"],
+      resourceType: PurchaseRequest,
+      scope: { dimensions: ["org", "environment"] },
+      allOf: [{ role: { anyOf: ["member", "admin", "owner"] } }],
+    },
   ],
 })
 

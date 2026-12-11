@@ -114,7 +114,7 @@ export const BillAccess = Norn.access({
   rules: [
     {
       ruleId: "finance_manage_bills",
-      actions: [SubmitBill, ApproveBill],
+      actions: [SubmitBill, ApproveBill, "norn.read"],
       resourceType: Bill,
       scope: { dimensions: ["org", "environment"] },
       allOf: [{ role: { anyOf: ["Finance"] } }],
