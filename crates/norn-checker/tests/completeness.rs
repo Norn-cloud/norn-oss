@@ -156,7 +156,7 @@ fn absence_needs_interval_and_compensation_is_independent() -> Result<(), &'stat
             sources: if all {
                 sources.clone()
             } else {
-                Default::default()
+                std::collections::BTreeSet::new()
             },
         });
         assert_verdict(&p, "release", expected);
@@ -184,7 +184,24 @@ fn collector_cannot_settle_or_establish_interval() {
     event(&mut p, 6).kind = Kind::Collector;
     assert_verdict(&p, "settlement", Verdict::MissingEvidence);
     assert_verdict(&p, "hold", Verdict::Satisfied);
-    p.assertions.get_mut(0).expect("assertion").applicability = Applicability::Excluded;
+    p.assertions.first_mut().expect("assertion").applicability = Applicability::Excluded;
     p.assertions.get_mut(1).expect("assertion").applicability = Applicability::Unknown;
     assert_eq!(compare(&p).expect("denominator").applicable_assertions, 3);
+}
+
+#[test]
+fn only_closed_transitions_support_a_model_gap() -> Result<(), &'static str> {
+    let mut p = commerce();
+    batch(&mut p).observations.remove(1);
+    let b = p.bindings.first_mut().ok_or("binding")?;
+    b.path_refs.clear();
+    b.closed_transition_ref = Some("transition-set".into());
+    let report = compare(&p)?;
+    let gap = report.findings.iter().find(|f| f.analysis == Analysis::CapabilityGap).ok_or("gap")?;
+    assert_eq!(gap.verdict, Verdict::ProvenAbsence);
+    assert!(report.findings.iter().any(|f| f.assertion_id == "reserve"
+        && f.analysis == Analysis::TransactionEffect && f.verdict == Verdict::MissingEvidence));
+    p.bindings.first_mut().ok_or("binding")?.opaque_edges.insert("opaque".into());
+    assert!(!compare(&p)?.findings.iter().any(|f| f.analysis == Analysis::CapabilityGap));
+    Ok(())
 }

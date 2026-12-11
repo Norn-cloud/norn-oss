@@ -14,19 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// of selecting whichever record arrived first.
 pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
     let p = &probe.pins;
-    if [
-        &p.profile_revision,
-        &p.definition_revision,
-        &p.binding_revision,
-        &p.run_ref,
-        &p.scope_ref,
-        &p.window_ref,
-    ]
-    .iter()
-    .any(|s| s.trim().is_empty())
-    {
-        return Err("empty projection pin");
-    }
+    validate_pins(p)?;
     let mut bindings = BTreeMap::new();
     for b in &probe.bindings {
         if bindings
@@ -38,9 +26,13 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
     }
     let assertions = reviewed(probe)?;
     let events = observations(probe)?;
-    let windows: Vec<_> = probe.evidence.iter().filter(|batch|batch.pins==*p)
-        .filter_map(|batch|batch.window.as_ref())
-        .filter(|w|w.gap_free && w.first_commit<=probe.first_commit).collect();
+    let windows: Vec<_> = probe
+        .evidence
+        .iter()
+        .filter(|batch| batch.pins == *p)
+        .filter_map(|batch| batch.window.as_ref())
+        .filter(|w| w.gap_free && w.first_commit <= probe.first_commit)
+        .collect();
     let mut findings = Vec::new();
     let applicable_assertions = assertions
         .values()
@@ -68,24 +60,36 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
                 Reason::UnsupportedTransition,
             ));
         }
-        let complete = windows.iter().copied().any(|w| w.through_commit>=a.deadline_commit && w.sources.is_superset(&a.sources));
+        let complete = windows
+            .iter()
+            .copied()
+            .any(|w| w.through_commit >= a.deadline_commit && w.sources.is_superset(&a.sources));
         let mut triggered = false;
-        let mut candidates=events.by_action.get(a.trigger.as_str()).into_iter().flatten().copied().filter(|e|e.commit_seq<=a.deadline_commit).peekable();
-        let no_candidates=candidates.peek().is_none();
-        for t in candidates.filter(|e|e.kind==Kind::Original) {
+        let mut candidates = events
+            .by_action
+            .get(a.trigger.as_str())
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|e| e.commit_seq <= a.deadline_commit)
+            .peekable();
+        let no_candidates = candidates.peek().is_none();
+        for t in candidates.filter(|e| e.kind == Kind::Original) {
             triggered = true;
             let mut f = base.clone();
             f.trigger_ref = Some(t.instance_ref.clone());
             record(&mut f, p, t);
-            let effects=events.effects.get(t.instance_ref.as_str()).into_iter().flatten().copied();
+            let effects = events
+                .effects
+                .get(t.instance_ref.as_str())
+                .into_iter()
+                .flatten()
+                .copied();
             findings.push(evaluate(f, p, a, t, effects, complete));
         }
         if !triggered {
             let mut f = base;
-            if complete
-                && f.capability == Capability::Present
-                && no_candidates
-            {
+            if complete && f.capability == Capability::Present && no_candidates {
                 f.evidence.insert(cite(p, &p.window_ref, Grade::Structural));
                 f = result(f, Verdict::NotTriggered, Reason::NoTrigger);
             }
@@ -105,6 +109,23 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
             .map_err(|_| "assertion count overflow")?,
         findings,
     })
+}
+
+fn validate_pins(p: &Pins) -> Result<(), &'static str> {
+    if [
+        &p.profile_revision,
+        &p.definition_revision,
+        &p.binding_revision,
+        &p.run_ref,
+        &p.scope_ref,
+        &p.window_ref,
+    ]
+    .iter()
+    .any(|s| s.trim().is_empty())
+    {
+        return Err("empty projection pin");
+    }
+    Ok(())
 }
 
 type Assertions<'a> = BTreeMap<(&'a String, &'a String), &'a Assertion>;
@@ -144,8 +165,8 @@ fn reviewed(probe: &Probe) -> Result<Assertions<'_>, &'static str> {
 
 #[derive(Default)]
 struct Observations<'a> {
-    by_action:BTreeMap<&'a str,Vec<&'a Observation>>,
-    effects:BTreeMap<&'a str,Vec<&'a Observation>>,
+    by_action: BTreeMap<&'a str, Vec<&'a Observation>>,
+    effects: BTreeMap<&'a str, Vec<&'a Observation>>,
 }
 
 fn observations(probe: &Probe) -> Result<Observations<'_>, &'static str> {
@@ -170,10 +191,10 @@ fn observations(probe: &Probe) -> Result<Observations<'_>, &'static str> {
             return Err("conflicting observation identity");
         }
     }
-    let mut index=Observations::default();
-    for e in events.into_values(){
+    let mut index = Observations::default();
+    for e in events.into_values() {
         index.by_action.entry(&e.action).or_default().push(e);
-        if let Some(trigger)=&e.trigger_ref {
+        if let Some(trigger) = &e.trigger_ref {
             index.effects.entry(trigger).or_default().push(e);
         }
     }
@@ -284,9 +305,7 @@ fn evaluate<'a>(
     };
     let mut commits = BTreeSet::new();
     let mut uncertain = false;
-    for e in
-        events.filter(|e| e.action == a.effect)
-    {
+    for e in events.filter(|e| e.action == a.effect) {
         let outstanding = a.analysis == Analysis::Compensation
             && e.kind == Kind::Outstanding
             && e.commit_seq > a.deadline_commit;
