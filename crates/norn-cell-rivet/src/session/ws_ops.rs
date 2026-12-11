@@ -7,9 +7,7 @@ use serde_json::{Value, json};
 use crate::actor::now_ms;
 use crate::telemetry::{TelemetryEvent, TelemetryEventKind};
 
-use super::bridge::{
-    CellActionOutcome, DEFAULT_CONNECTOR_RECEIVE_ACTION, dispatch_cell_action,
-};
+use super::bridge::{CellActionOutcome, DEFAULT_CONNECTOR_RECEIVE_ACTION, dispatch_cell_action};
 use super::capability::SessionCapability;
 use super::frame::{
     MAX_OP_PAYLOAD_BYTES, MAX_UNCOMPACTED_OPS, SessionAddress, SessionFrame, SessionKind,
