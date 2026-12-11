@@ -66,7 +66,7 @@ impl Projection<'_> {
 
     /// Apply dual control and segregation to all commits. A privileged write
     /// must explicitly name its approval receipt in the selected property.
-    /// No evidence of deadline coverage is inferred from this slice.
+    /// This audit covers action controls only. It makes no deadline claims.
     pub fn compliance(
         &self,
         policy: &compliance::Policy,
