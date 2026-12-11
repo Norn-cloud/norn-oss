@@ -23,6 +23,15 @@ pub enum ObservedTombstone {
     Served,
 }
 
+/// Whether a cell's stored model serves `norn.NamingSeriesCounter` records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamingSeriesCounters {
+    /// No naming-series counter record type is registered in the stored model.
+    Absent,
+    /// `norn.NamingSeriesCounter` is registered for declared naming series.
+    Served,
+}
+
 /// What a cell's stored model serves, which the model of every later
 /// revision keeps (DEFS-REOPEN-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +40,8 @@ pub struct Serving {
     pub function_commands: bool,
     /// The kernel's `norn.ObservedTombstone` record type for mapping deletes.
     pub observed_tombstone: ObservedTombstone,
+    /// The kernel's `norn.NamingSeriesCounter` record type for naming series.
+    pub naming_series_counters: NamingSeriesCounters,
 }
 
 /// The action receipt and owned-row types registered in the stored model.
@@ -66,6 +77,7 @@ impl Serving {
         action_records: ActionRecords::Standard,
         function_commands: false,
         observed_tombstone: ObservedTombstone::Absent,
+        naming_series_counters: NamingSeriesCounters::Absent,
     };
 
     /// Whether this model serves the kernel's action receipt and owned-row types.
@@ -96,6 +108,12 @@ impl Serving {
         matches!(self.observed_tombstone, ObservedTombstone::Served)
     }
 
+    /// Whether this model serves `norn.NamingSeriesCounter`.
+    #[must_use]
+    pub const fn serves_naming_series_counters(self) -> bool {
+        matches!(self.naming_series_counters, NamingSeriesCounters::Served)
+    }
+
     /// What `model` serves.
     #[must_use]
     pub fn of(model: &norn_cell::Model) -> Self {
@@ -105,6 +123,9 @@ impl Serving {
         let has_tombstone = model.object_types().any(|declared| {
             declared.name.as_str() == norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE
         });
+        let has_naming_series = model
+            .object_types()
+            .any(|declared| declared.name.as_str() == norn_kernel::NAMING_SERIES_COUNTER_TYPE);
         Self {
             action_records: call_record.map_or(ActionRecords::Absent, |record| {
                 let has = |id: &str| record.properties.iter().any(|p| p.id.as_str() == id);
@@ -118,6 +139,11 @@ impl Serving {
                 ObservedTombstone::Served
             } else {
                 ObservedTombstone::Absent
+            },
+            naming_series_counters: if has_naming_series {
+                NamingSeriesCounters::Served
+            } else {
+                NamingSeriesCounters::Absent
             },
         }
     }
@@ -166,12 +192,18 @@ pub fn prepare_action_model_keeping(
     } else {
         kept.observed_tombstone
     };
+    let naming_series_counters = if declares_naming_series(model) {
+        NamingSeriesCounters::Served
+    } else {
+        kept.naming_series_counters
+    };
     prepare(
         model,
         Serving {
             action_records,
             function_commands: accepts_function_receipts(artifacts) || kept.function_commands,
             observed_tombstone,
+            naming_series_counters,
         },
     )
 }
@@ -185,34 +217,42 @@ pub fn prepare_action_model_installed(
     let function = accepts_function_receipts(artifacts);
     let tombstone = declares_mappings(artifacts);
     let v2 = declares_v2_actions(artifacts);
+    let series = declares_naming_series(model);
     for (observed_tombstone, claims) in [
         (tombstone, v2),
         (!tombstone, v2),
         (tombstone, !v2),
         (!tombstone, !v2),
     ] {
-        for (principal, function) in [
-            (principal, function),
-            (true, function),
-            (principal, true),
-            (true, true),
-            (principal, false),
-            (true, false),
-        ] {
-            let candidate = prepare(
-                model,
-                Serving {
-                    action_records: ActionRecords::served(principal).claiming(claims),
-                    function_commands: function,
-                    observed_tombstone: if observed_tombstone {
-                        ObservedTombstone::Served
-                    } else {
-                        ObservedTombstone::Absent
+        for naming_series in [series, !series] {
+            for (principal, function) in [
+                (principal, function),
+                (true, function),
+                (principal, true),
+                (true, true),
+                (principal, false),
+                (true, false),
+            ] {
+                let candidate = prepare(
+                    model,
+                    Serving {
+                        action_records: ActionRecords::served(principal).claiming(claims),
+                        function_commands: function,
+                        observed_tombstone: if observed_tombstone {
+                            ObservedTombstone::Served
+                        } else {
+                            ObservedTombstone::Absent
+                        },
+                        naming_series_counters: if naming_series {
+                            NamingSeriesCounters::Served
+                        } else {
+                            NamingSeriesCounters::Absent
+                        },
                     },
-                },
-            )?;
-            if candidate.model_hash() == model_hash {
-                return Ok(candidate);
+                )?;
+                if candidate.model_hash() == model_hash {
+                    return Ok(candidate);
+                }
             }
         }
     }
@@ -256,6 +296,12 @@ fn declares_mappings(artifacts: &[ArtifactEnvelope]) -> bool {
     artifacts
         .iter()
         .any(|artifact| artifact.kind() == ArtifactKind::Mapping)
+}
+
+fn declares_naming_series(model: &norn_cell::Model) -> bool {
+    model
+        .object_types()
+        .any(|ty| ty.identity.iter().any(|key| key.naming_series.is_some()))
 }
 
 fn declares_v2_actions(artifacts: &[ArtifactEnvelope]) -> bool {
@@ -309,6 +355,11 @@ fn prepare(model: &norn_cell::Model, serving: Serving) -> Result<norn_cell::Mode
         snapshot
             .object_types
             .push(norn_cell::observed_tombstone_record_type());
+    }
+    if serving.serves_naming_series_counters() {
+        snapshot
+            .object_types
+            .push(norn_cell::naming_series_counter_record_type());
     }
     norn_cell::Model::from_snapshot(&snapshot).map_err(Refusal::host)
 }
@@ -821,6 +872,7 @@ mod tests {
             action_records: ActionRecords::PrincipalInputs,
             function_commands: false,
             observed_tombstone: ObservedTombstone::Absent,
+            naming_series_counters: NamingSeriesCounters::Absent,
         };
         assert_eq!(Serving::of(&recorded), want);
         let props = call_record_properties(&recorded);
