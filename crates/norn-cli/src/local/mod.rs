@@ -1,4 +1,4 @@
-//! Local embedded cell runtime subcommands (`norn test` and `norn dev`).
+//! Local embedded cell runtime subcommands (`norn test`, `norn dev` and `norn serve`).
 //!
 //! Both commands boot the real `norn-api` [`LocalCell`] over `DevHost<NativeEngine>`
 //! with deterministic [`ManualClock`](norn_api::clock::ManualClock), fail-closed scope and
@@ -18,6 +18,9 @@ mod scenario_run;
 mod scenario_schema;
 #[cfg(test)]
 mod scenario_tests;
+mod serve;
+mod serve_auth;
+mod serve_units;
 pub(crate) mod suggest;
 #[cfg(test)]
 mod tests;
@@ -36,6 +39,7 @@ pub(crate) use dev_server::{DevArgs, execute_dev};
 pub(crate) use mount::{MountArgs, execute_mount};
 pub(crate) use perform::{PerformArgs, execute_perform};
 pub(crate) use scenario::{TestArgs, execute_test, execute_test_confined};
+pub(crate) use serve::{ServeArgs, execute_serve};
 
 use self::pack::{
     LoadedBaseLayers, LoadedPacks, PackInput, PackLoadError, load_app_layer_bounded,
@@ -71,6 +75,25 @@ pub(crate) fn boot_local_cell(
 ) -> Result<LocalCell, BootFailure> {
     let packs = load_boot_packs(org, env, base_paths, app_pack, None)?;
     open_local_cell(org, env, clock_ms, db_path, &packs)
+}
+
+/// Boot or reopen the durable WAL-mode cell `norn serve` hosts at `db_path`,
+/// installing any `--base` and app packs through the same admission gates.
+fn boot_durable_cell(
+    (org, env): (&str, &str),
+    clock_ms: Option<u64>,
+    db_path: &Path,
+    base_paths: &[PathBuf],
+    app_pack: Option<&PackInput>,
+) -> Result<LocalCell, BootFailure> {
+    let loaded = load_boot_packs(org, env, base_paths, app_pack, None)?;
+    let packs = LocalCellPacks {
+        base_artifacts: &loaded.base.artifacts,
+        app_artifacts: &loaded.app_artifacts,
+    };
+    let start_ms = clock_ms.unwrap_or(DEFAULT_LOCAL_CLOCK_MS);
+    LocalCell::open_wal_file(db_path, local_scope(org, env), start_ms, &packs)
+        .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))
 }
 
 /// Collect question ids referenced by top-level or forked `question` steps.
