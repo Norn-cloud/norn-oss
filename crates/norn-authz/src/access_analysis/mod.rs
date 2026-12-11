@@ -40,6 +40,9 @@ pub enum RequestStage {
     /// An action slice or aggregate read: a `norn.read` request also honors
     /// `norn.read.slice` rules.
     Slice,
+    /// Local reference lineage requires role-only grants. Each alternative
+    /// of one role clause must be covered without combining role clauses.
+    ReferenceSlice,
 }
 
 /// The policy set one analysis is pinned to.
@@ -97,7 +100,9 @@ const fn severity(class: RuleClass) -> u8 {
 }
 
 /// The most severe class of `conditions`; the first condition wins a tie.
-fn classify(conditions: &[AccessCondition]) -> RuleClass {
+/// A reference read cannot rely on context or discard a mixed rule
+/// merely because one of its predicates is statically dead.
+fn classify(stage: RequestStage, conditions: &[AccessCondition]) -> RuleClass {
     let mut class = RuleClass::Independent;
     for (index, condition) in conditions.iter().enumerate() {
         let next = match condition {
@@ -126,6 +131,14 @@ fn classify(conditions: &[AccessCondition]) -> RuleClass {
         if severity(next) > severity(class) {
             class = next;
         }
+    }
+    if stage == RequestStage::ReferenceSlice
+        && matches!(class, RuleClass::Independent | RuleClass::Dead)
+        && let Some(index) = conditions
+            .iter()
+            .position(|c| !matches!(c, AccessCondition::Role(_)))
+    {
+        return RuleClass::Unknown(index);
     }
     class
 }
@@ -159,7 +172,11 @@ fn governs(rule: &AccessRule, actions: &[&str], lineage: &BTreeSet<String>) -> b
 
 fn governing<'a>(policies: &'a [AccessIr], query: &AnalysisQuery<'_>) -> Vec<Governing<'a>> {
     let mut actions = vec![query.capability];
-    if query.stage == RequestStage::Slice && query.capability == READ_ACTION {
+    if matches!(
+        query.stage,
+        RequestStage::Slice | RequestStage::ReferenceSlice
+    ) && query.capability == READ_ACTION
+    {
         actions.push(SLICE_READ_ACTION);
     }
     let mut rules = Vec::new();
@@ -191,14 +208,20 @@ fn governing<'a>(policies: &'a [AccessIr], query: &AnalysisQuery<'_>) -> Vec<Gov
 
 /// Whether `grant`, a row-independent rule, permits whenever `role` and every
 /// other condition of `rule` hold.
-fn grant_covers(grant: &Governing<'_>, rule: &Governing<'_>, role: &str) -> bool {
+fn grant_covers(
+    stage: RequestStage,
+    grant: &Governing<'_>,
+    rule: &Governing<'_>,
+    role: &str,
+) -> bool {
     let implied_role = |granted: &[String]| {
         granted.iter().any(|name| name == role)
-            || rule.conditions.iter().any(|condition| {
-                matches!(condition, AccessCondition::Role(other)
+            || stage != RequestStage::ReferenceSlice
+                && rule.conditions.iter().any(|condition| {
+                    matches!(condition, AccessCondition::Role(other)
                     if !other.any_of.is_empty()
                         && other.any_of.iter().all(|name| granted.contains(name)))
-            })
+                })
     };
     grant.resource_type.is_some()
         && grant.resource_type == rule.resource_type
@@ -216,16 +239,17 @@ fn grant_covers(grant: &Governing<'_>, rule: &Governing<'_>, role: &str) -> bool
         })
 }
 
-fn subsumed(rule: &Governing<'_>, grants: &[&Governing<'_>]) -> bool {
+fn subsumed(stage: RequestStage, rule: &Governing<'_>, grants: &[&Governing<'_>]) -> bool {
     rule.conditions.iter().any(|condition| {
         let AccessCondition::Role(roles) = condition else {
             return false;
         };
         !roles.any_of.is_empty()
-            && roles
-                .any_of
-                .iter()
-                .all(|role| grants.iter().any(|grant| grant_covers(grant, rule, role)))
+            && roles.any_of.iter().all(|role| {
+                grants
+                    .iter()
+                    .any(|grant| grant_covers(stage, grant, rule, role))
+            })
     })
 }
 
@@ -240,7 +264,10 @@ pub fn analyze(pinned: &PolicyPin<'_>, query: &AnalysisQuery<'_>) -> AccessAnaly
         return unknown(None);
     }
     let rules = governing(pinned.policies, query);
-    let classes: Vec<RuleClass> = rules.iter().map(|rule| classify(rule.conditions)).collect();
+    let classes: Vec<RuleClass> = rules
+        .iter()
+        .map(|rule| classify(query.stage, rule.conditions))
+        .collect();
     let grants: Vec<&Governing<'_>> = rules
         .iter()
         .zip(&classes)
@@ -252,7 +279,7 @@ pub fn analyze(pinned: &PolicyPin<'_>, query: &AnalysisQuery<'_>) -> AccessAnaly
         let (RuleClass::Dependent(index) | RuleClass::Unknown(index)) = *class else {
             continue;
         };
-        if subsumed(rule, &grants) {
+        if subsumed(query.stage, rule, &grants) {
             continue;
         }
         let witness = rule.witness(Some(index));

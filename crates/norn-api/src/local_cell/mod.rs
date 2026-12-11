@@ -13,7 +13,7 @@ mod function_fixture;
 #[cfg(feature = "scenario-harness")]
 mod harness;
 mod policy;
-mod reference_eval;
+mod policy_index;
 #[cfg(test)]
 mod tests;
 
