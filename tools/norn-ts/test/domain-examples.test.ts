@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Agg, Norn, T } from "../src/v2/index.ts"
@@ -27,6 +27,42 @@ test("grouping by status requires a stored property or a lifecycle", () => {
   Norn.view(d, { id: "counts", from, groupBy: ["status"], select: { count: Agg.count() } })
 })
 
+function inputs(client: string) {
+  const calls = client.matchAll(/export interface (\w+)Call \{[^]*?readonly input: \{([^]*?)\n  \}\n\}/g)
+  return Object.fromEntries(Array.from(calls, ([, name, fields]) => [
+    name, Object.fromEntries(Array.from(fields!.matchAll(/readonly (\w+): (\w+)/g), ([, k, v]) => [k, v])),
+  ]))
+}
+
+function typecheck(dir: string, ...files: string[]) {
+  writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ extends: join(root, "tsconfig.json"), files }))
+  const checked = Bun.spawnSync([join(import.meta.dir, "../node_modules/.bin/tsrs"), "-p", dir])
+  if (checked.exitCode !== 0) throw new Error(checked.stdout.toString() + checked.stderr.toString())
+}
+
+test("direct writes infer from their destinations even with crossed names and an explicit input", () => {
+  const dir = mkdtempSync(join(tmpdir(), "renamed-"))
+  try {
+    const source = join(dir, "review.ts"), client = join(dir, "client.ts")
+    const crossed = readFileSync(join(root, "review.ts"), "utf8")
+      .replace("label: ctx.input.label", "label: ctx.input.revision")
+      .replace("revision: ctx.input.revision", "revision: ctx.input.label")
+      .replace("code: ctx.input.code", "code: ctx.input.reference")
+    const declare = (field: string) => crossed.replace("produces:", `input: { id: Manuscript.properties.${field} }, produces:`)
+    for (const body of [crossed, declare("id")]) {
+      writeFileSync(source, body)
+      run("compile", source, ...scope, "--client-out", client)
+      expect(inputs(readFileSync(client, "utf8")).Submit).toEqual({ id: "string", reference: "string", label: "number", revision: "string" })
+      typecheck(dir, source, client)
+    }
+    writeFileSync(source, declare("revision"))
+    expect(() => typecheck(dir, source)).toThrow(/not assignable/)
+    expect(() => run("compile", source, ...scope)).toThrow("NORN-V2-TYPE")
+    writeFileSync(source, crossed.replace("ctx.input.revision, StaleRevision", "ctx.input.missing, StaleRevision"))
+    expect(() => run("compile", source, ...scope)).toThrow("NORN-V2-INPUT")
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+}, 60_000)
+
 const actor = (userId: string, ...roles: string[]) => ({ userId, roles, attributes: { subject_id: userId } })
 
 test.each(cases)("$ns enforces independent approval and preserves its typed client", (domain) => {
@@ -52,12 +88,12 @@ test.each(cases)("$ns enforces independent approval and preserves its typed clie
     expect(generated).toContain(`"${ns}.already_decided"`)
     expect(generated).toContain(`"${ns}.by_status"`)
     expect(generated).toContain(`ObjectId<"${ns}.${object}">`)
-    const calls = generated.match(/export interface \w+Call \{[^]*?\n\}/g) ?? []
-    expect(calls).toHaveLength(ns === "review" ? 3 : 2)
-    expect(calls.join("")).not.toContain("submitted_by")
-    expect(calls.join("")).toContain(ns === "review" ? "readonly revision: number" : "readonly price_cents: number")
-    expect(calls.join("")).toContain("readonly label: string")
-    console.info(ns, { projections: projections.length, copies: copies.length, generatedCalls: calls.length })
+    const calls = inputs(generated)
+    const common = { id: "string", code: "string", label: "string" }
+    expect(calls).toEqual(ns === "review"
+      ? { Submit: { ...common, revision: "number" }, Accept: { revision: "number" }, Publish: {} }
+      : { Request: { ...common, price_cents: "number" }, Approve: {} })
+    console.info(ns, { projections: projections.length, copies: copies.length, generatedCalls: Object.keys(calls).length })
 
     const author = actor("a", maker)
     const reviewer = actor("b", checker)
@@ -77,10 +113,19 @@ test.each(cases)("$ns enforces independent approval and preserves its typed clie
     const next = join(dir, "next.ts")
     writeFileSync(next, authored.replace('version: "1.0.0"', 'version: "1.1.0"')
       .replace("properties: {", "properties: { note: T.option(T.text({ maxBytes: 120 })),"))
-    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ extends: join(root, "tsconfig.json"), files: [client, next] }))
-    const checked = Bun.spawnSync([join(import.meta.dir, "../node_modules/.bin/tsrs"), "-p", dir])
-    expect(checked.exitCode, checked.stdout.toString() + checked.stderr.toString()).toBe(0)
-    const upgrade = { source: "next.ts", actor: actor("owner", "owner") }
+    typecheck(dir, client, next)
+    run("compile", next, ...scope, "--out", join(dir, "next.json"))
+    const boot = join(dir, "boot")
+    mkdirSync(boot)
+    const basePacks = ["catalog.json"]
+    copyFileSync(catalog, join(boot, "catalog.json"))
+    if (ns === "review") {
+      copyFileSync(join(root, "submission.ts"), join(boot, "submission.ts"))
+      basePacks.push("submission.ts")
+    }
+    copyFileSync(source, join(boot, "app.ts"))
+    copyFileSync(artifacts, join(boot, "app.json"))
+    writeFileSync(join(boot, "norn.json"), JSON.stringify({ format: "norn-project/1", name: ns, sources: ["app.ts"], basePacks }))
     const steps = [
       action(create, author, { id: item, code: "CAT-1", label: "Atlas", ...(ns === "review" ? revision : { price_cents: 500 }) }),
       read("pending"),
@@ -100,15 +145,16 @@ test.each(cases)("$ns enforces independent approval and preserves its typed clie
         read("published"),
         action("publish", editor, {}, "review.not_accepted"),
       ] : []),
-      { op: "plan", ...upgrade, expect: { unchanged: false } },
-      { op: "apply", ...upgrade, expect: { unchanged: false } },
-      read(ns === "review" ? "published" : outcome),
-      action(decide, revoked, revision, "authz.denied"),
     ]
     const scenario = join(dir, "journey.json")
-    writeFileSync(scenario, JSON.stringify({ name: ns, org: "org_demo", env: "dev", steps }))
-    for (const [flag, path] of [["--source", source], ["--artifacts", artifacts]] as const) {
-      run("test", ...base, flag, path, scenario)
+    for (const pack of [{ source: "next.ts" }, { artifacts: "next.json" }]) {
+      const upgrade = { ...pack, actor: actor("owner", "owner"), expect: { unchanged: false } }
+      const journey = [...steps, { op: "plan", ...upgrade }, { op: "apply", ...upgrade },
+        read(ns === "review" ? "published" : outcome), action(decide, revoked, revision, "authz.denied")]
+      writeFileSync(scenario, JSON.stringify({ name: ns, org: "org_demo", env: "dev", steps: journey }))
+      for (const [flag, file] of [["--source", "app.ts"], ["--artifacts", "app.json"]] as const) {
+        run("test", flag, join(boot, file), scenario)
+      }
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })
