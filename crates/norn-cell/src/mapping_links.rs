@@ -21,13 +21,22 @@ type MappingCommit = CellCommit<ObservationEvent, RuntimeObject, RuntimeObject>;
 mod draft_index;
 use draft_index::{ClaimOrigin, DisputeState, DraftIndex};
 
-static WIDE_SCOPE_CHECK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    static WIDE_SCOPE_CHECK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
 
-/// Also plan every mapping bundle's links over the wide frontier scope (every
-/// record and claim key at both ends) and refuse if the narrowed plan differs.
+/// Successful comparisons on this thread since the check was enabled.
+#[doc(hidden)]
+#[must_use]
+pub fn wide_scope_comparisons() -> usize {
+    WIDE_SCOPE_CHECK.get().unwrap_or_default()
+}
+
+/// Enable or disable wide plan comparisons on this thread, resetting the count.
+/// A mismatch with the narrowed plan refuses the bundle.
 #[doc(hidden)]
 pub fn check_link_plans_against_wide_scope(on: bool) {
-    WIDE_SCOPE_CHECK.store(on, std::sync::atomic::Ordering::Relaxed);
+    WIDE_SCOPE_CHECK.set(on.then_some(0));
 }
 
 /// OBS-LINK-DISPUTE-1: the rule of the finding a held edge raises.
@@ -597,7 +606,7 @@ impl<S: SqlEngine> StoreReader<'_, S> {
         let fresh_claims = self.derive_bundle_fresh_claims(bundles)?;
         let scope = self.plan_scope(bundles, &fresh_claims, model)?;
         let plan = self.plan_observed_links(&scope, fresh_claims.clone(), commit, model, None)?;
-        if WIDE_SCOPE_CHECK.load(std::sync::atomic::Ordering::Relaxed) {
+        if let Some(count) = WIDE_SCOPE_CHECK.get() {
             let mut keys = BTreeSet::new();
             for bundle in bundles {
                 for record in &bundle.records {
@@ -623,6 +632,7 @@ impl<S: SqlEngine> StoreReader<'_, S> {
                     "the narrowed link plan differs from the wide one: {plan:?} != {wide:?}"
                 )));
             }
+            WIDE_SCOPE_CHECK.set(Some(count.saturating_add(1)));
         }
         Ok(plan)
     }
