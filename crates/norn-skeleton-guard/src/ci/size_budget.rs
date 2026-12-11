@@ -187,8 +187,11 @@ pub fn run(root: &Path, manifest: Option<&Path>, check: Option<&Path>) -> Result
     let (passed, failed) = check_manifest(root, manifest_path, check)?;
     let mut stdout = io::stdout().lock();
     if passed.is_empty() && failed.is_empty() {
-        writeln!(stdout, "size-budget: no budgeted artifacts built in this job")
-            .map_err(|err| format!("output error: {err}"))?;
+        writeln!(
+            stdout,
+            "size-budget: no budgeted artifacts built in this job"
+        )
+        .map_err(|err| format!("output error: {err}"))?;
     } else {
         for line in &passed {
             writeln!(stdout, "{line}").map_err(|err| format!("output error: {err}"))?;

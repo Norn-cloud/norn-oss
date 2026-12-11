@@ -714,9 +714,7 @@ fn run(cli: Cli) -> Result<bool, String> {
         | CliCommand::RivetkitChannel(_)
         | CliCommand::ZenDependencyTree(_)
         | CliCommand::PublicApiBoundary(_)
-        | CliCommand::SizeBudget(_) => {
-            Err("standalone command was already dispatched".to_owned())
-        }
+        | CliCommand::SizeBudget(_) => Err("standalone command was already dispatched".to_owned()),
         CliCommand::Quality(args) => {
             let report = QualityReport::run(
                 &root,

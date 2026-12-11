@@ -131,7 +131,10 @@ fn check_evidence(root: &Path, summaries: &Summaries, evidence: &Evidence) -> Re
     let scanned;
     let relative = file.strip_prefix(root).map_err(|err| err.to_string())?;
     let (evidence_names, mocks_policy) = if let Some(summary) = summaries.get(relative) {
-        (&summary.facts.laws.evidence, summary.facts.laws.mocks_policy)
+        (
+            &summary.facts.laws.evidence,
+            summary.facts.laws.mocks_policy,
+        )
     } else {
         let tree = syn::parse_file(&read(&file)?).map_err(|err| err.to_string())?;
         scanned = scan_evidence(&tree);
