@@ -159,12 +159,12 @@ fn an_unlabeled_type_profiles_on_the_engine_and_a_marked_one_natively() {
     }
 }
 
-/// A failed reveal-policy compile discards the previous revision's grants; a
-/// transform read in the same revision needs read on every input type and
-/// keeps its marked input column masked, even for its owner.
+/// An uncompilable reveal policy is refused atomically at apply time, keeping
+/// the previous revision's grants intact; a valid revision with a transform
+/// read needs read on every input type and keeps its marked column masked.
 #[test]
 #[rustfmt::skip]
-fn a_reveal_policy_that_does_not_compile_revokes_the_previous_grants() {
+fn an_uncompilable_reveal_policy_is_refused_and_keeps_previous_grants() {
     use norn_api::cell_definitions::APPLY_PATH;
     let directory = tempfile::tempdir().unwrap();
     let mut cell = loaded(&directory.path().join("a.sqlite"));
@@ -184,18 +184,18 @@ fn a_reveal_policy_that_does_not_compile_revokes_the_previous_grants() {
     let reads = json!({"artifactId": "ops.roles.policy", "dependencies": [], "irVersion": "0.1", "kind": "policy", "lifecycle": "active", "name": "roles", "namespace": "ops",
         "payload": {"accessVersion": "0.1", "policyId": "ops.roles", "rules": [rule]}, "provenance": {"source": "authoring_sdk"}, "scope": {}, "version": "0.1.0"});
     let version = json_of(&cell.call("GET", "/v1/definitions", &admin, ""))["version"].as_u64().unwrap();
-    let mut artifacts = privacy_set();
-    let policy = artifacts.iter_mut().find(|artifact| artifact["artifactId"] == "privacy.reveal.policy").unwrap();
+    let mut broken = privacy_set();
+    let policy = broken.iter_mut().find(|artifact| artifact["artifactId"] == "privacy.reveal.policy").unwrap();
     policy["payload"]["rules"][0]["allOf"][1] = json!({ "marking": { "anyOf": [] } });
     policy["version"] = json!("0.2.0");
-    artifacts.extend([compiled["artifact"].clone(), reads]);
-    let applied = cell.call("POST", APPLY_PATH, &owner, &json!({ "artifacts": artifacts, "expectedVersion": version }).to_string());
+    broken.extend([compiled["artifact"].clone(), reads.clone()]);
+    let refused = cell.call("POST", APPLY_PATH, &owner, &json!({ "artifacts": broken, "expectedVersion": version }).to_string());
+    assert_eq!((refused.status, json_of(&refused)["code"].as_str()), (422, Some("defs.refused")), "{}", refused.body);
+    assert_eq!(reveal(&mut cell, &admin, "v2").status, 200);
+    let mut valid = privacy_set();
+    valid.extend([compiled["artifact"].clone(), reads]);
+    let applied = cell.call("POST", APPLY_PATH, &owner, &json!({ "artifacts": valid, "expectedVersion": version }).to_string());
     assert_eq!(applied.status, 200, "{}", applied.body);
-    for key in ["v2", "v2-retry"] {
-        let refused = reveal(&mut cell, &admin, key);
-        assert_eq!(refused.status, 403, "{key}: {}", refused.body);
-        assert_eq!(json_of(&refused)["code"], json_of(&denied)["code"], "{key}");
-    }
     for (auth, leaf, status) in [(&owner, "rows", 200), (&owner, "plan", 200), (&member, "rows", 403), (&member, "plan", 403), (&bearer("user", "other_org", "owner", "outsider", false), "rows", 403)] {
         let read = cell.call("GET", &format!("/v1/transforms/ops.party_roles/{leaf}"), auth, "");
         assert_eq!(read.status, status, "{leaf}: {}", read.body);

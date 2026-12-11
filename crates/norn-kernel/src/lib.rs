@@ -82,6 +82,7 @@ pub mod flow_turn;
 pub mod governing_laws;
 mod guard_diagnostic;
 mod independence;
+pub mod invariant;
 mod lifecycle_init;
 pub mod limits;
 mod limits_core;
@@ -224,6 +225,7 @@ pub use effect::{
 };
 pub use envelope::{TurnEnvelopeLimits, TurnEnvelopeMeter, TurnEnvelopeUsage};
 pub use independence::{TransitionGuard, transition_guards};
+pub use invariant::InvariantViolation;
 pub use lifecycle_init::LifecycleInitRefusal;
 pub use limits::{
     EnvelopeLimits, IngressLimit, IngressLimitExceeded, LimitProfileRef, ResourceLimitProfile,

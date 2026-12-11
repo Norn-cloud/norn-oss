@@ -891,13 +891,10 @@ fn cell_definitions<E: SqlEngine>(
             "a definitions change is planned and applied with POST",
         ));
     }
-    let mut fields = parse(request.query, &["orgId", "environmentId"])?;
-    let scope = ScopeQuery {
-        org_id: fields.remove("orgId"),
-        environment_id: fields.remove("environmentId"),
-    };
+    let scope = scope_of(request.query)?;
     let host = cell(host)?;
     definition_routes::authorize(host, &scope, actor, Operation::WriteDefinitions)?;
+    crate::tenant::preflight_definitions(host, route == Route::DefinitionsApply, request.body)?;
     let metrics = questions.map_or(&[][..], |runtime| runtime.definitions());
     if route == Route::DefinitionsPlan {
         document_json(&norn_api::cell_definitions::plan_definitions_with_metrics(
