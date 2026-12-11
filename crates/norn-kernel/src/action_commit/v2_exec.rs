@@ -292,16 +292,15 @@ where
                 ActionDenial::Forbidden { reason } => reason,
             })
     };
-    let recorded = match preloaded_record {
-        Some(recorded) => recorded,
-        None => {
-            let recorded = host.load(record_key).map_err(super::host_failure)?;
-            if let Some(outcome) = super::replay(&recorded, &record, &call.idempotency_key)? {
-                authorize(&record).map_err(denied)?;
-                return Ok(Some(outcome));
-            }
-            recorded
+    let recorded = if let Some(recorded) = preloaded_record {
+        recorded
+    } else {
+        let recorded = host.load(record_key).map_err(super::host_failure)?;
+        if let Some(outcome) = super::replay(&recorded, &record, &call.idempotency_key)? {
+            authorize(&record).map_err(denied)?;
+            return Ok(Some(outcome));
         }
+        recorded
     };
     let named: BTreeMap<&str, &Bound> = bound.iter().map(|row| (row.name.as_str(), row)).collect();
     let writers: BTreeMap<&str, usize> = decl

@@ -574,6 +574,12 @@ fn allocate_series_slots<H: CellHost + ?Sized>(
     Ok(allocations)
 }
 
+type BindSlots<'a, E> = (
+    &'a [Option<Bound>],
+    &'a BTreeMap<&'a str, usize>,
+    &'a mut Option<Refused<E>>,
+);
+
 fn bind_one<H: CellHost + ?Sized>(
     host: &H,
     gate: &Gate<'_>,
@@ -582,11 +588,7 @@ fn bind_one<H: CellHost + ?Sized>(
         &norn_ir::v2::claims::ResourceBinding,
         &BTreeMap<String, String>,
     ),
-    (slots, by_name, deferred): (
-        &[Option<Bound>],
-        &BTreeMap<&str, usize>,
-        &mut Option<Refused<H::Error>>,
-    ),
+    (slots, by_name, deferred): BindSlots<'_, H::Error>,
     (log, clearance): (&LinkLog, Clearance<'_>),
 ) -> Result<Bound, Refused<H::Error>> {
     let linked = decl.slice.iter().find_map(|entry| match &entry.key {
