@@ -27,7 +27,9 @@ export const Agg = {
 } as const
 
 type Stored<S> = S extends Marked<infer Inner> ? Stored<Inner> : S extends TypeSpec<infer V> ? V : never
-type PropsOf<D> = D extends ObjectDef<string, infer Props> ? Props : never
+type PropsOf<D> = D extends ObjectDef<string, infer Props, infer _Links, infer State>
+  ? Props & ([State] extends [never] ? unknown : { readonly status: TypeSpec<State> })
+  : never
 /** The stored properties of `D` whose values are `V`. */
 type KeysOf<D, V> = {
   [K in keyof PropsOf<D>]: [Stored<PropsOf<D>[K]>] extends [never] ? never : Stored<PropsOf<D>[K]> extends V ? K : never

@@ -42,3 +42,5 @@ export const inputForgery = Norn.action(mart, {
 export const countPurse = Norn.action(mart, { id: "count_purse", pins: { purse: Purse }, decide: (ctx) => ({ write: { purse: { label: ctx.actor.id } } }) })
 
 export const desk = Norn.access(mart, { id: "desk", roles: ["clerk"], abac: { makerChecker: [{ action: countPurse, requesterField: "cash" }] } })
+
+export const invalidPolicy = Norn.law({ id: "mart.unsafe", params: {}, holds: E.bool(true), onUnknown: "allow" })
