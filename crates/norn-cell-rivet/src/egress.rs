@@ -70,21 +70,29 @@ pub(crate) async fn perform(http: &reqwest::Client, planned: &str) -> (u16, Vec<
     }
 }
 
-/// A response body counted as it arrives; `None` once it passes `limit`.
-pub(crate) async fn read_bounded(mut response: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
+/// A response body counted as it arrives; `None` once it passes `limit` or
+/// the transport fails.
+pub(crate) async fn read_bounded(response: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
+    read_capped(response, limit).await.ok().flatten()
+}
+
+/// A response body counted as it arrives: `Ok(None)` once it passes `limit`,
+/// `Err` when the transport fails mid-body.
+///
+/// # Errors
+/// The transport failed before the body ended.
+pub(crate) async fn read_capped(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Option<Vec<u8>>, reqwest::Error> {
     let mut bytes = Vec::new();
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) => {
-                if bytes.len().saturating_add(chunk.len()) > limit {
-                    return None;
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            Ok(None) => return Some(bytes),
-            Err(_error) => return None,
+    while let Some(chunk) = response.chunk().await? {
+        if bytes.len().saturating_add(chunk.len()) > limit {
+            return Ok(None);
         }
+        bytes.extend_from_slice(&chunk);
     }
+    Ok(Some(bytes))
 }
 
 /// The host's outbound clients.

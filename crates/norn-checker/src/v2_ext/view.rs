@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use norn_ir::MarkingId;
 use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::core::{ReadPath, ReadSource, RulePayloadV3};
-use norn_ir::v2::label::{IntegrityLevel, LabelSet};
+use norn_ir::v2::label::{IntegrityLevel, LabelSet, grants_endorse};
 use norn_ir::v2::proof::DiagnosticWitness as FlowWitness;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::v2::view::{ViewIrV2, ViewValue};
@@ -226,6 +226,7 @@ impl World {
                 access_policy: ctx.access,
                 scope_required: &[],
                 rules: &rules,
+                endorse_granted: ctx.grants.keys().any(|marking| grants_endorse(marking)),
             },
             schema: &schema,
         };

@@ -23,7 +23,7 @@ use norn_ir::access::{
 use norn_ir::entity_v2::object::{ObjectTypeName, PropertyId};
 use norn_ir::v2::core::{Block, CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3};
 use norn_ir::v2::idx::{Idx, ValueId};
-use norn_ir::v2::label::{ImplicitRead, IntegrityLevel, LabelExpr, LabelSet};
+use norn_ir::v2::label::{ImplicitRead, IntegrityLevel, LabelExpr, LabelSet, grants_endorse};
 use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3};
 use norn_ir::v2::proof::DiagnosticWitness as FlowWitness;
 use norn_ir::{ArtifactEnvelope, DiagnosticSeverity, MarkingId};
@@ -203,6 +203,7 @@ impl Audit<'_> {
             access_policy: self.access,
             scope_required: self.scope,
             rules,
+            endorse_granted: self.grants.keys().any(|marking| grants_endorse(marking)),
         }
     }
 }

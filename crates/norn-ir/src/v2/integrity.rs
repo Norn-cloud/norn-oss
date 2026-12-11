@@ -5,10 +5,10 @@
 //! Untrusted taint joins through every computation and reaches a trusted sink
 //! only through an explicit, audited endorsement.
 //!
-//! Verus verifies the two-point lattice directly on this file (`nightly
-//! (verus-proofs)`): the join is the least upper bound of the order
-//! [`integrity_flows_to`] decides, it is monotone in each operand, and no join
-//! with an untrusted operand flows to a trusted sink.
+//! Verus verifies the two-point lattice directly on this file in the PR
+//! `verus` job and `nightly (verus-proofs)`: the join is the least upper
+//! bound of the order [`integrity_flows_to`] decides, it is monotone in each
+//! operand, and no join with an untrusted operand flows to a trusted sink.
 
 #![deny(clippy::default_numeric_fallback)]
 

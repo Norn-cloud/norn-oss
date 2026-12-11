@@ -63,6 +63,8 @@ struct DeclassifyWire {
     ledger_category: Option<String>,
     #[serde(default)]
     rules: BTreeMap<String, Vec<MarkingId>>,
+    #[serde(default)]
+    endorse_granted: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -221,6 +223,7 @@ pub struct Definitions {
     pub types: BTreeMap<(ObjectTypeName, String), CoreType>,
     pub catalog: LabelCatalog,
     pub declassify: BTreeMap<String, LabelSet>,
+    pub endorse_granted: bool,
     pub authz: AuthzKeys,
     pub scope: BTreeMap<String, String>,
     pub checker_receipt: String,
@@ -274,6 +277,7 @@ impl Definitions {
             types,
             catalog,
             declassify,
+            endorse_granted: wire.declassify.endorse_granted,
             authz: wire.authz,
             scope: wire.scope,
             checker_receipt: wire.checker_receipt,
@@ -363,6 +367,7 @@ impl Definitions {
             access_policy: Some(action.def.access.as_str()),
             scope_required: &action.def.scope,
             rules: &self.declassify,
+            endorse_granted: self.endorse_granted,
         };
         let mut parts = Vec::new();
         for (index, rule) in &action.writes {

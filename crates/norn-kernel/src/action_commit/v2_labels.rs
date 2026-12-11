@@ -25,8 +25,11 @@ use norn_ir::MarkingId;
 use norn_ir::entity_v2::object::{ObjectTypeName, PropertyId};
 use norn_ir::v2::core::ReadPath;
 use norn_ir::v2::integrity::integrity_flows_to;
-use norn_ir::v2::label::{DeclassifySite, EndorseSite, IfcSummary, LabelExpr, LabelSet};
+use norn_ir::v2::label::{
+    DeclassifySite, EndorseSite, IfcSummary, LabelExpr, LabelSet, grants_endorse,
+};
 
+use super::v2_exec::V2Policy;
 use crate::cell_host::{CellHost, FactKey, FactVersion, LinkKey, LinkMarkingsLookup};
 
 /// The markings of one pinned snapshot, by read path. `Ok(None)` means the
@@ -382,6 +385,16 @@ pub fn clear_with_declassify<S: SnapshotMarkings + ?Sized>(
     })
 }
 
+impl V2Policy {
+    /// Whether `access` grants some role a reveal or declassification of a
+    /// reserved untrusted marking, which authorizes `Norn.endorse`.
+    pub(super) fn endorse_granted(&self, access: Option<&str>) -> bool {
+        access
+            .and_then(|id| self.reveals.get(id))
+            .is_some_and(|granted| granted.iter().any(|marking| grants_endorse(marking)))
+    }
+}
+
 /// `site` names a canonical `<boundary>/<justification>` rule for the
 /// boundary it records.
 fn bound_endorsement<E>(site: &EndorseSite) -> Result<(), LabelRefusal<E>> {
@@ -510,7 +523,7 @@ mod tests {
         let (web, body) = (Snap(Some(BTreeSet::from(["untrusted.web".to_owned()]))), LabelExpr::RowMarkings { path: ReadPath { alias: "page".into(), hops: vec![], property: PropertyId("body".into()) } });
         let (note, endorsed) = ((ObjectTypeName("hr.E".into()), PropertyId("note".into())), LabelExpr::Endorsed { label: Box::new(body.clone()) });
         let at = |label: LabelExpr, rule: &str| IfcSummary { declassify: vec![], writes: vec![WriteSite { object_type: note.0.clone(), property: note.1.clone(), value: ValueId::from_raw(0), label }], endorse: vec![EndorseSite { at: ValueId::from_raw(0), rule: rule.into(), boundary: EndorsementBoundary::Schema, from: body.clone() }], ..site("pii") };
-        let run = |summary: IfcSummary| clear(&summary, &web, &cat, &label("pii"), &BTreeMap::from([(note.clone(), LabelSet::default())])).map(drop).map_err(|r| r.code());
+        let run = |summary: IfcSummary| clear(&summary, &web, &cat, &label("pii"), &BTreeMap::from([(note.clone(), label("pii"))])).map(drop).map_err(|r| r.code());
         assert_eq!([run(at(body.clone(), "schema/iban")), run(at(endorsed.clone(), "schema/iban")), run(at(endorsed, "approval/iban"))], [Err("ifc.v2.unendorsed"), Ok(()), Err("ifc.v2.endorse_unbound")]);
         let policy = |all_of: serde_json::Value| from_value::<norn_ir::ArtifactEnvelope>(json!({"artifactId": "t.p.policy", "dependencies": [], "irVersion": "0.1", "kind": "policy", "lifecycle": "draft", "name": "p", "namespace": "t", "version": "1.0.0", "provenance": {"source": "authoring_sdk"}, "scope": {"orgId": "o", "environmentId": "dev"}, "payload": {"accessVersion": "0.1", "policyId": "t.p", "rules": [{"ruleId": "r", "actions": ["norn.reveal"], "resourceType": "norn.Marking", "scope": {"dimensions": ["org", "environment"]}, "allOf": all_of}]}})).expect("policy");
         let marking = json!({"marking": {"anyOf": ["pii"]}});
@@ -518,6 +531,7 @@ mod tests {
             let reveals = V2Policy::from_artifacts(&[policy(all_of)]).expect("decoded").reveals;
             assert_eq!(reveals.get("t.p").is_some_and(|granted| granted.contains("pii")), revealed);
         }
+        assert_eq!(["untrusted.web", "untrusted", "pii", "untrustedish"].map(|id| V2Policy::from_artifacts(&[policy(json!([{"role": {"anyOf": ["clerk"]}}, {"marking": {"anyOf": [id]}}]))]).expect("decoded").endorse_granted(Some("t.p"))), [true, true, false, false]);
     }
     /// A subtype inherits its supertype's declared laws (not its compiler-rebound invariants), `noOverlap` (nearest ancestor wins) and timezone; cyclic `extends` terminates.
     #[test]

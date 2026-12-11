@@ -4,7 +4,8 @@
 //!
 //! A [`LabelCatalog`] compiles the admitted marking catalog once. A marking
 //! under the reserved [`UNTRUSTED_MARKING`] id or category stamps
-//! [`IntegrityLevel::Untrusted`] and is no compartment. The first 64 other
+//! [`IntegrityLevel::Untrusted`] and is no compartment, but still raises the
+//! label's level and `local_only` residency. The first 64 other
 //! marking ids in id order own a bit; the rest live in the label's `overflow`
 //! set. An ancestor id sorts before its descendants, so the bitted ids are
 //! closed under ancestors and a bitted marking is only ever covered by a
@@ -133,15 +134,12 @@ impl LabelCatalog {
                 .entries
                 .get(id)
                 .ok_or_else(|| UnknownMarking(id.clone()))?;
-            if matches!(entry.integrity, IntegrityLevel::Untrusted) {
-                label.integrity = IntegrityLevel::Untrusted;
-                continue;
-            }
             label.level = label.level.max(entry.level);
             label.local_only |= entry.local_only;
-            match entry.bit {
-                Some(bit) => label.bits |= bit_mask(bit),
-                None => {
+            match (entry.integrity, entry.bit) {
+                (IntegrityLevel::Untrusted, _) => label.integrity = IntegrityLevel::Untrusted,
+                (IntegrityLevel::Trusted, Some(bit)) => label.bits |= bit_mask(bit),
+                (IntegrityLevel::Trusted, None) => {
                     label.overflow.insert(id.clone());
                 }
             }

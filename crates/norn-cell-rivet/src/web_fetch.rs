@@ -12,7 +12,7 @@ use norn_api::web_fetch::{
     WebFetchPolicy, WebFetchReach, WebFetchReceipt, WebFetchRefusal, receipt,
 };
 
-use crate::egress::{pinned_client, read_bounded};
+use crate::egress::{pinned_client, read_capped};
 
 /// One governed fetcher: a policy and the pinned client it runs on.
 #[derive(Debug, Clone)]
@@ -63,8 +63,9 @@ impl WebFetcher {
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default()
             .to_owned();
-        let body = read_bounded(response, max_bytes)
+        let body = read_capped(response, max_bytes)
             .await
+            .map_err(|_error| WebFetchRefusal::Transport)?
             .ok_or(WebFetchRefusal::TooLarge { max_bytes })?;
         receipt(
             &self.policy,

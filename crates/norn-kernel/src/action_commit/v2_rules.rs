@@ -850,8 +850,6 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
     (governing, (rows, links), delta, bound): Facts<'_>,
 ) -> Result<Summaries, Refused<H::Error>> {
     let policy = view.policy;
-    let ledger = (call.action.ledgered == ActionLedgerEffect::AppendEvent)
-        .then_some(call.action.action_id.as_str());
     let declared: BTreeMap<&str, &MarkingIr> = policy
         .markings
         .iter()
@@ -872,10 +870,12 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         .map(|rule| (rule.clone(), LabelSet::default()))
         .collect();
     let audit = DeclassifyGuard {
-        ledger_category: ledger,
+        ledger_category: (call.action.ledgered == ActionLedgerEffect::AppendEvent)
+            .then_some(call.action.action_id.as_str()),
         access_policy: decl.access.as_deref(),
         scope_required: &decl.scope,
         rules: &declassify,
+        endorse_granted: policy.endorse_granted(decl.access.as_deref()),
     };
     let mut flagged = None;
     let mut part = |rule: &Rule, targets: &[WriteTarget], precondition: bool| {

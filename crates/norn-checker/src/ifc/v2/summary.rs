@@ -31,7 +31,8 @@
 //! Integrity joins like every other axis, so a value computed from, or
 //! selected by, an untrusted read is untrusted, and a trusted write, a
 //! refusal or the commit decision it reaches is a finding. An approved
-//! [`Op::Endorse`] on an audited action raises one value back to trusted on
+//! [`Op::Endorse`] on an audited action whose access policy grants endorsement
+//! ([`DeclassifyGuard::endorse_granted`]) raises one value back to trusted on
 //! all three labels and is recorded as an [`EndorseSite`]; it never lowers a
 //! confidentiality axis.
 
@@ -71,6 +72,10 @@ pub struct DeclassifyGuard<'a> {
     pub scope_required: &'a [String],
     /// Approved rule name to the label it lowers to.
     pub rules: &'a BTreeMap<String, LabelSet>,
+    /// The access policy grants some role `norn.reveal` or `norn.declassify`
+    /// on a reserved untrusted marking ([`norn_ir::v2::label::grants_endorse`]),
+    /// which authorizes [`Op::Endorse`].
+    pub endorse_granted: bool,
 }
 
 impl DeclassifyGuard<'_> {
@@ -121,6 +126,7 @@ impl Default for DeclassifyGuard<'_> {
             access_policy: None,
             scope_required: &[],
             rules: &NO_RULES,
+            endorse_granted: false,
         }
     }
 }
@@ -618,11 +624,14 @@ impl Walk<'_> {
     /// an approved declassification, and `bind` still joins the enclosing
     /// branch `pc`, so an endorsement under an untrusted branch stays
     /// untrusted. Only a canonical `"<boundary>/<justification>"` rule on an
-    /// audited action is approved; any other is a finding and endorses nothing.
+    /// audited action whose access policy grants endorsement is approved; any
+    /// other is a finding and endorses nothing.
     fn endorse(&mut self, at: ValueId, value: ValueId, rule: &str) -> (Labels, Vec<ValueId>) {
         let source = self.labels(value);
         let observed = source.observed(self.catalog);
-        let approved = canonical_endorse_rule(rule).filter(|_| self.input.declassify.audited());
+        let guard = self.input.declassify;
+        let approved =
+            canonical_endorse_rule(rule).filter(|_| guard.audited() && guard.endorse_granted);
         let Some(boundary) = approved else {
             self.findings.push(DiagnosticWitness::IfcFlowPath {
                 source: observed.expr(),
@@ -734,7 +743,8 @@ mod tests {
     #[rustfmt::skip]
     fn declassification_and_endorsement_never_launder_commit_pc_residency_or_taint() {
         let marking = |id: &str| json!({ "id": id, "label": id, "severity": "high", "category": id, "mask": { "kind": "null" } });
-        let catalog = LabelCatalog::new(&[de(marking("pii")), de(marking("local_only")), de(marking("untrusted.web"))]);
+        let vault = json!({ "id": "untrusted.vault", "label": "vault", "severity": "low", "category": "local_only", "mask": { "kind": "null" } });
+        let catalog = LabelCatalog::new(&[de(marking("pii")), de(marking("local_only")), de(marking("untrusted.web")), de(vault)]);
         let label = |id: &str| catalog.label([&norn_ir::MarkingId(id.into())]).expect("declared");
         let path = |property: &str| json!({ "alias": "emp", "property": property });
         let (pii, ssn): (ReadPath, ReadPath) = (de(path("salary")), de(path("ssn")));
@@ -758,7 +768,7 @@ mod tests {
         let (writes, rules) = ([target(1), target(0)], BTreeMap::from([("band".to_owned(), LabelSet::default())]));
         let schema = BTreeMap::from([(pii.clone(), label("pii")), (ssn.clone(), label("local_only")), (de(path("note")), label("untrusted.web"))]);
         let scope = ["tenant".to_owned()];
-        let audited = DeclassifyGuard { ledger_category: Some("payroll"), access_policy: Some("payroll.access"), scope_required: &scope, rules: &rules };
+        let audited = DeclassifyGuard { ledger_category: Some("payroll"), access_policy: Some("payroll.access"), scope_required: &scope, rules: &rules, endorse_granted: true };
         let row = |path: &ReadPath| LabelExpr::RowMarkings { path: path.clone() };
         let flow = |source, path: &[u32]| IfcFlowPath { source, path: path.iter().map(|id| de(json!(id))).collect(), sink: LabelSet::default() };
         for guard in [audited, DeclassifyGuard { ledger_category: None, ..audited }] {
@@ -786,13 +796,17 @@ mod tests {
             let rep = summarize(&catalog, &SummaryInput { preconditions: &pre, declassify: audited, schema: &schema, ..SummaryInput::new(&branch_prog, &empty, &write) });
             assert_eq!((rep.summary.commit_pc, rep.findings.len(), &rep.summary.declassify[0].from), (pc, findings, &row(&pii)));
         }
-         assert_eq!((label("untrusted.web").integrity, label("untrusted.web").bits), (IntegrityLevel::Untrusted, 0));
+        for (id, level, local_only) in [("untrusted.web", 3, false), ("untrusted.vault", 1, true)] {
+            let raw = label(id);
+            assert_eq!((raw.integrity, raw.level, raw.local_only, raw.bits, catalog.flows_to(&LabelCatalog::endorse(&raw), &LabelSet::default())), (IntegrityLevel::Untrusted, level, local_only, 0, false));
+        }
         let end = |value: u32, rule: &str| json!({ "kind": "endorse", "value": value, "rule": rule });
         let iff = |cond: u32, then: Value, [a, b]: [u32; 2]| json!({ "kind": "if", "cond": cond, "then": blk(a, then), "otherwise": blk(b, c_bool(false)) });
-        let (unaudited, tainted) = (DeclassifyGuard::default(), WriteTarget { sink: label("untrusted.web"), ..target(1) });
+        let (unaudited, ungranted, tainted) = (DeclassifyGuard::default(), DeclassifyGuard { endorse_granted: false, ..audited }, WriteTarget { sink: label("untrusted.web"), ..target(1) });
+        let vetted = |value: u32| WriteTarget { sink: label("pii"), ..target(value) };
         for (extra, write, guard, want) in [(vec![], target(1), audited, (1, 0)), (vec![], tainted, audited, (0, 0)), (vec![bind(2, json!({ "kind": "bin", "fun": "add", "lhs": 0, "rhs": 1 }))], target(2), audited, (1, 0)),
-            (vec![bind(2, end(1, "schema/note_shape"))], target(2), audited, (0, 1)), (vec![bind(2, end(1, "schema/note_shape"))], target(2), unaudited, (2, 0)), (vec![bind(2, end(1, "vibes/ok"))], target(2), audited, (2, 0)),
-            (vec![bind(4, iff(1, end(0, "approval/clerk"), [2, 3]))], target(4), audited, (1, 1)), (vec![bind(2, end(1, "signature/feed")), bind(5, iff(2, c_bool(true), [3, 4]))], target(5), audited, (0, 1))] {
+            (vec![bind(2, end(1, "schema/note_shape"))], vetted(2), audited, (0, 1)), (vec![bind(2, end(1, "schema/note_shape"))], vetted(2), unaudited, (2, 0)), (vec![bind(2, end(1, "schema/note_shape"))], vetted(2), ungranted, (2, 0)),
+            (vec![bind(2, end(1, "vibes/ok"))], vetted(2), audited, (2, 0)), (vec![bind(4, iff(1, end(0, "approval/clerk"), [2, 3]))], vetted(4), audited, (1, 1)), (vec![bind(2, end(1, "signature/feed")), bind(5, iff(2, c_bool(true), [3, 4]))], vetted(5), audited, (0, 1))] {
             let lets: Vec<Value> = [bind(0, json!({ "kind": "read", "path": path("qty") })), bind(1, json!({ "kind": "read", "path": path("note") }))].into_iter().chain(extra).collect();
             let program: CoreProgram = de(json!({ "params": [], "body": { "lets": lets, "result": write.value } }));
             let rep = summarize(&catalog, &SummaryInput { declassify: guard, schema: &schema, ..SummaryInput::new(&program, &empty, std::slice::from_ref(&write)) });

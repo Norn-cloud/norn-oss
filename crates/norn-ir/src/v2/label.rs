@@ -16,6 +16,15 @@ use crate::marking::MarkingId;
 /// compartment, as `local_only` stamps residency.
 pub const UNTRUSTED_MARKING: &str = "untrusted";
 
+/// Whether a `norn.reveal` or `norn.declassify` grant on `marking` authorizes
+/// a `Norn.endorse`: `marking` is [`UNTRUSTED_MARKING`] or a descendant.
+#[must_use]
+pub fn grants_endorse(marking: &str) -> bool {
+    marking
+        .strip_prefix(UNTRUSTED_MARKING)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
 /// A concrete label on four axes: classification level, markings (the first
 /// 64 interned as `bits`, the rest by id in `overflow`), whether the value
 /// may leave its cell, and its integrity.
@@ -90,17 +99,20 @@ pub struct DeclassifySite {
     pub to: LabelSet,
 }
 
-/// What vouches for an endorsed value: the dual of a declassification rule.
+/// The boundary an endorsement rule names: the dual of a declassification
+/// rule. The checker and kernel verify the rule's canonical name and the
+/// action's endorse grant, not the boundary's evidence itself.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum EndorsementBoundary {
-    /// A deterministic schema or law validation the value passed.
+    /// The author vouches that a schema or law validation ran on the value.
     Schema,
-    /// A cryptographic signature check over the value.
+    /// The author vouches that a signature check ran over the value.
     Signature,
-    /// A recorded human approval of the value.
+    /// The author vouches that a human approved the value; no approval record
+    /// is read or checked.
     Approval,
 }
 

@@ -134,9 +134,9 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
     let res = req(&h, SCOPED, Some(&tok), Some("{}"), None).await;
     assert!(up.status() == 101 && hit.is_ok() && res.status() == 503 && n(&h.1.0) > before);
     let url = format!("http://localhost:{}/jwks", h.4);
-    let stub = P::with_reach(P::new(["localhost"]).unwrap(), WebFetchReach::LocalStub);
+    let local_policy = P::with_reach(P::new(["localhost"]).unwrap(), WebFetchReach::LocalStub);
     for (cap, want) in [(65_536, "{\"keys\""), (8, "TooLarge")] {
-        let fetcher = WebFetcher::new(stub.clone().with_caps(cap, 1_000)).unwrap();
+        let fetcher = WebFetcher::new(local_policy.clone().with_caps(cap, 1_000)).unwrap();
         let got = fetcher.fetch(&url, 9).await;
         let text = got.map_or_else(|refusal| format!("{refusal:?}"), |page| page.text);
         assert!(text.starts_with(want), "{text}");

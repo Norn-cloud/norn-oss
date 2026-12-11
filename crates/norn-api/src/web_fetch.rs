@@ -463,15 +463,12 @@ fn decode_entities(text: &str) -> String {
             .split_once(';')
             .filter(|(name, _)| name.len() <= 10)
             .and_then(|(name, tail)| entity(name).map(|ch| (ch, tail)));
-        match decoded {
-            Some((ch, tail)) => {
-                out.push(ch);
-                rest = tail;
-            }
-            None => {
-                out.push('&');
-                rest = after;
-            }
+        if let Some((ch, tail)) = decoded {
+            out.push(ch);
+            rest = tail;
+        } else {
+            out.push('&');
+            rest = after;
         }
     }
     out.push_str(rest);
