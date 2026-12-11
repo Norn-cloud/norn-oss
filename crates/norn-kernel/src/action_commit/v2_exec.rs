@@ -422,12 +422,11 @@ where
             Some((((*object_type).clone(), write.property.clone()), label))
         })
         .collect();
-    bind::summarize_series(
+    super::series::summarize_v2_series(
         &allocations,
-        policy,
-        labels,
+        |object_type, prop| policy.label(labels, object_type, prop),
         &mut sinks,
-        &mut summaries.main.writes,
+        &mut summaries.main,
     );
     let constrained: Vec<&Bound> = written.iter().copied().chain(&owned.rows).collect();
     admitted_clauses.summarize_into(

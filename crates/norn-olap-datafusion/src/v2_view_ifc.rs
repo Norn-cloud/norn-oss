@@ -58,7 +58,10 @@ pub(super) fn resolve_declassified_slice(
         .get(ROWS_LABEL_METADATA_KEY)
         .and_then(|json| serde_json::from_str(json).ok())
         .ok_or_else(|| ViewError::Withheld(first_withheld.clone()))?;
-    if batch.num_rows() != raw_batch.num_rows() || !label_flows_to(&rows_label, clearance) {
+    if declass.version != raw_slice.version
+        || batch.num_rows() != raw_batch.num_rows()
+        || !label_flows_to(&rows_label, clearance)
+    {
         return Err(ViewError::Withheld(first_withheld));
     }
     let mut col_labels = BTreeMap::new();
@@ -93,67 +96,91 @@ pub(super) fn resolve_declassified_slice(
     Ok((declass.version, out_label, batch.clone()))
 }
 
+#[derive(Clone, Default, PartialEq, Eq)]
+struct DualLabel {
+    obs: LabelSet,
+    raw: LabelSet,
+}
+
+impl DualLabel {
+    fn from_same(label: LabelSet) -> Self {
+        Self {
+            raw: label.clone(),
+            obs: label,
+        }
+    }
+
+    fn join(&self, other: &Self) -> Self {
+        Self {
+            obs: label_join(&self.obs, &other.obs),
+            raw: label_join(&self.raw, &other.raw),
+        }
+    }
+}
+
 struct ProgramIfc<'a> {
     program: &'a CoreProgram,
     col_labels: &'a BTreeMap<PropertyId, LabelSet>,
     clearance: &'a LabelSet,
     declassify_rules: &'a BTreeMap<String, LabelSet>,
+    fallback: &'a PropertyId,
     traps: BTreeSet<ValueId>,
     matches: &'a BTreeMap<TableId, MatchReport>,
     over_budget: bool,
-    values: BTreeMap<ValueId, LabelSet>,
+    values: BTreeMap<ValueId, DualLabel>,
     side_channel: LabelSet,
 }
 
 impl ProgramIfc<'_> {
-    fn label_of(&self, id: ValueId) -> LabelSet {
-        self.values.get(&id).cloned().unwrap_or_default()
+    fn label_of(&self, id: ValueId) -> Result<DualLabel, ViewError> {
+        self.values
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| ViewError::Withheld(self.fallback.clone()))
     }
 
-    fn join2(&self, lhs: ValueId, rhs: ValueId) -> LabelSet {
-        label_join(&self.label_of(lhs), &self.label_of(rhs))
+    fn join2(&self, lhs: ValueId, rhs: ValueId) -> Result<DualLabel, ViewError> {
+        Ok(self.label_of(lhs)?.join(&self.label_of(rhs)?))
     }
 
-    fn eval_block(&mut self, block: &Block, pc: &LabelSet) -> Result<LabelSet, ViewError> {
+    fn eval_block(&mut self, block: &Block, pc: &DualLabel) -> Result<DualLabel, ViewError> {
         for binding in &block.lets {
-            let label = label_join(&self.eval_op(&binding.op, pc)?, pc);
+            let label = self.eval_op(&binding.op, pc)?.join(pc);
             if BTreeSet::contains(&self.traps, &binding.id) || self.over_budget {
-                self.side_channel = label_join(&self.side_channel, &label);
+                self.side_channel = label_join(&self.side_channel, &label.raw);
             }
             self.values.insert(binding.id, label);
         }
-        Ok(self.label_of(block.result))
+        self.label_of(block.result)
     }
 
-    fn eval_op(&mut self, op: &Op, pc: &LabelSet) -> Result<LabelSet, ViewError> {
+    fn eval_op(&mut self, op: &Op, pc: &DualLabel) -> Result<DualLabel, ViewError> {
         match op {
-            Op::Const { .. } | Op::Param { .. } => Ok(LabelSet::default()),
+            Op::Const { .. } | Op::Param { .. } => Ok(DualLabel::default()),
             Op::ReadSetting { as_of, .. } => {
-                Ok(as_of.map_or_else(LabelSet::default, |id| self.label_of(id)))
+                as_of.map_or_else(|| Ok(DualLabel::default()), |id| self.label_of(id))
             }
-            Op::Un { arg, .. } => Ok(self.label_of(*arg)),
-            Op::Unwrap { value } => Ok(self.label_of(*value)),
-            Op::Field { record, .. } => Ok(self.label_of(*record)),
+            Op::Un { arg, .. } => self.label_of(*arg),
+            Op::Unwrap { value } => self.label_of(*value),
+            Op::Field { record, .. } => self.label_of(*record),
             Op::Read { path } | Op::Exists { path } => self
                 .col_labels
                 .get(&path.property)
                 .cloned()
+                .map(DualLabel::from_same)
                 .ok_or_else(|| ViewError::Withheld(path.property.clone())),
-            Op::Bin { lhs, rhs, .. } => Ok(self.join2(*lhs, *rhs)),
-            Op::Div { num, den, .. } => Ok(self.join2(*num, *den)),
-            Op::DateAddMonths { date, months, .. } => Ok(self.join2(*date, *months)),
+            Op::Bin { lhs, rhs, .. } => self.join2(*lhs, *rhs),
+            Op::Div { num, den, .. } => self.join2(*num, *den),
+            Op::DateAddMonths { date, months, .. } => self.join2(*date, *months),
             Op::If {
                 cond,
                 then,
                 otherwise,
             } => {
-                let branch_pc = label_join(pc, &self.label_of(*cond));
+                let branch_pc = pc.join(&self.label_of(*cond)?);
                 let then_label = self.eval_block(then, &branch_pc)?;
                 let else_label = self.eval_block(otherwise, &branch_pc)?;
-                Ok(label_join(
-                    &branch_pc,
-                    &label_join(&then_label, &else_label),
-                ))
+                Ok(branch_pc.join(&then_label.join(&else_label)))
             }
             Op::Match { table, scrutinees } => self.eval_match(*table, scrutinees, pc),
             Op::Fold {
@@ -164,17 +191,21 @@ impl ProgramIfc<'_> {
                 step,
             } => self.eval_fold([*list, *init, *acc, *elem], step, pc),
             Op::Declassify { value, rule } => {
-                let source = self.label_of(*value);
+                let source = self.label_of(*value)?;
                 if let Some(rule_label) = self.declassify_rules.get(rule)
-                    && (!source.local_only || self.clearance.local_only)
-                    && label_flows_to(&source, &label_join(rule_label, self.clearance))
+                    && (!source.obs.local_only || self.clearance.local_only)
+                    && label_flows_to(&source.obs, &label_join(rule_label, self.clearance))
                 {
-                    let lowered = if label_flows_to(&source, rule_label) {
+                    let mut lowered = if label_flows_to(&source.obs, rule_label) {
                         LabelSet::default()
                     } else {
                         self.clearance.clone()
                     };
-                    Ok(lowered)
+                    lowered.local_only = source.obs.local_only || lowered.local_only;
+                    Ok(DualLabel {
+                        obs: lowered,
+                        raw: source.raw,
+                    })
                 } else {
                     Ok(source)
                 }
@@ -186,11 +217,12 @@ impl ProgramIfc<'_> {
         &mut self,
         table: TableId,
         scrutinees: &[ValueId],
-        pc: &LabelSet,
-    ) -> Result<LabelSet, ViewError> {
-        let mut running = scrutinees
-            .iter()
-            .fold(pc.clone(), |acc, id| label_join(&acc, &self.label_of(*id)));
+        pc: &DualLabel,
+    ) -> Result<DualLabel, ViewError> {
+        let mut running = pc.clone();
+        for id in scrutinees {
+            running = running.join(&self.label_of(*id)?);
+        }
         let program = self.program;
         let Some(spec) = program.tables.get(table) else {
             return Err(ViewError::Withheld(PropertyId("match".to_owned())));
@@ -199,17 +231,17 @@ impl ProgramIfc<'_> {
         for arm in spec.arms.iter() {
             if let Some(guard) = &arm.guard {
                 let guard_label = self.eval_block(guard, &running)?;
-                running = label_join(&running, &guard_label);
+                running = running.join(&guard_label);
             }
             let arm_label = self.eval_block(&arm.body, &running)?;
-            result = label_join(&result, &label_join(&running, &arm_label));
+            result = result.join(&running.join(&arm_label));
         }
         let may_miss = self.matches.get(&table).is_none_or(|report| {
             !matches!(report.exhaustiveness, Exhaustiveness::Exhaustive)
                 || (spec.hit_policy == HitPolicyV3::Unique && !report.overlaps.is_empty())
         });
         if may_miss && spec.hit_policy != HitPolicyV3::Collect {
-            self.side_channel = label_join(&self.side_channel, &running);
+            self.side_channel = label_join(&self.side_channel, &running.raw);
         }
         Ok(result)
     }
@@ -218,23 +250,23 @@ impl ProgramIfc<'_> {
         &mut self,
         ids: [ValueId; 4],
         step: &Block,
-        pc: &LabelSet,
-    ) -> Result<LabelSet, ViewError> {
+        pc: &DualLabel,
+    ) -> Result<DualLabel, ViewError> {
         let [list, init, acc, elem] = ids;
-        let list_label = self.label_of(list);
-        let step_pc = label_join(pc, &list_label);
-        let mut acc_label = self.label_of(init);
+        let list_label = self.label_of(list)?;
+        let step_pc = pc.join(&list_label);
+        let mut acc_label = self.label_of(init)?;
         loop {
-            self.values.insert(elem, label_join(&list_label, &step_pc));
+            self.values.insert(elem, list_label.join(&step_pc));
             self.values.insert(acc, acc_label.clone());
             let stepped = self.eval_block(step, &step_pc)?;
-            let next = label_join(&acc_label, &stepped);
+            let next = acc_label.join(&stepped);
             if next == acc_label {
                 break;
             }
             acc_label = next;
         }
-        Ok(label_join(&step_pc, &acc_label))
+        Ok(step_pc.join(&acc_label))
     }
 }
 
@@ -252,14 +284,15 @@ fn check_program_ifc(
         col_labels,
         clearance,
         declassify_rules,
+        fallback,
         traps: report.traps.iter().map(|site| site.at).collect(),
         matches: program.core.match_reports(),
         over_budget: report.cost_bound > program.core.budget(),
         values: BTreeMap::new(),
         side_channel: LabelSet::default(),
     };
-    let body_label = ifc.eval_block(&core_program.body, &LabelSet::default())?;
-    let final_label = label_join(&body_label, &ifc.side_channel);
+    let body_label = ifc.eval_block(&core_program.body, &DualLabel::default())?;
+    let final_label = label_join(&body_label.obs, &ifc.side_channel);
     if !label_flows_to(&final_label, clearance) {
         let withheld = program
             .paths

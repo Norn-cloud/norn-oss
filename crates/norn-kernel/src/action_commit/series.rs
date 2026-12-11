@@ -333,6 +333,7 @@ pub(super) struct V2SeriesAllocation {
     pub(super) binding: String,
     pub(super) property: PropertyId,
     pub(super) candidate: SeriesCandidate,
+    pub(super) scope_label: norn_ir::v2::label::LabelSet,
 }
 
 /// Allocate the next naming-series identifier for one v2 `produces` binding
@@ -385,6 +386,7 @@ pub(super) fn allocate_v2_candidate<H: CellHost + ?Sized>(
         binding: binding.to_owned(),
         property: property.clone(),
         candidate,
+        scope_label: norn_ir::v2::label::LabelSet::default(),
     })
 }
 
@@ -437,6 +439,45 @@ pub(super) fn authorize_v2_generated_replay<H: CellHost + ?Sized>(
             ActionDenial::Invisible => ActionRefusal::TargetNotFound,
             ActionDenial::Forbidden { reason } => ActionRefusal::PermissionDenied { reason },
         })
+}
+
+/// Register each allocated naming-series property's sink, write site, and
+/// scope-derived `commit_pc` / `write_set_pc` labels.
+pub(super) fn summarize_v2_series(
+    allocations: &[V2SeriesAllocation],
+    sink_label: impl Fn(&ObjectTypeName, &str) -> norn_ir::v2::label::LabelSet,
+    sinks: &mut BTreeMap<(ObjectTypeName, PropertyId), norn_ir::v2::label::LabelSet>,
+    summary: &mut norn_ir::v2::label::IfcSummary,
+) {
+    use norn_ir::v2::idx::{Idx as _, ValueId};
+    use norn_ir::v2::label::{LabelExpr, LabelSet, WriteSite};
+
+    let mut extra_pc = Vec::new();
+    for alloc in allocations {
+        let object_type = &alloc.candidate.target.object_type;
+        let label = sink_label(object_type, alloc.property.as_str());
+        sinks.insert((object_type.clone(), alloc.property.clone()), label);
+        let scope_expr = LabelExpr::Static {
+            label: alloc.scope_label.clone(),
+        };
+        if alloc.scope_label != LabelSet::default() {
+            extra_pc.push(scope_expr.clone());
+        }
+        summary.writes.push(WriteSite {
+            object_type: object_type.clone(),
+            property: alloc.property.clone(),
+            value: ValueId::from_raw(0),
+            label: scope_expr,
+        });
+    }
+    if !extra_pc.is_empty() {
+        let mut commit = vec![summary.commit_pc.clone()];
+        commit.extend(extra_pc.iter().cloned());
+        summary.commit_pc = LabelExpr::Join { parts: commit };
+        let mut write_set = vec![summary.write_set_pc.clone()];
+        write_set.extend(extra_pc);
+        summary.write_set_pc = LabelExpr::Join { parts: write_set };
+    }
 }
 
 /// Insert each allocated naming-series property into `changed`, refusing if a

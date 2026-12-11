@@ -13,8 +13,7 @@ use norn_checker::v2_ext::law_flow;
 use norn_core::{Abs, CoreEnv, Date, Value};
 use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
 use norn_ir::v2::core::ReadSource;
-use norn_ir::v2::idx::{Idx as _, ValueId};
-use norn_ir::v2::label::{LabelExpr, LabelSet, WriteSite};
+use norn_ir::v2::label::{LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
     ActionRoot, JsonValue, MarkingId, ObjectTypeName, PropertyId, RuntimeValue, SliceKey,
@@ -295,29 +294,6 @@ pub(super) fn bind_attempt<H: CellHost + ?Sized>(
     }
 }
 
-/// Register each allocated naming-series property's sink and public write site.
-pub(super) fn summarize_series(
-    allocations: &[V2SeriesAllocation],
-    policy: &V2Policy,
-    labels: &LabelCatalog,
-    sinks: &mut BTreeMap<(ObjectTypeName, PropertyId), LabelSet>,
-    writes: &mut Vec<WriteSite>,
-) {
-    for alloc in allocations {
-        let object_type = &alloc.candidate.target.object_type;
-        let label = policy.label(labels, object_type, alloc.property.as_str());
-        sinks.insert((object_type.clone(), alloc.property.clone()), label);
-        writes.push(WriteSite {
-            object_type: object_type.clone(),
-            property: alloc.property.clone(),
-            value: ValueId::from_raw(0),
-            label: LabelExpr::Static {
-                label: LabelSet::default(),
-            },
-        });
-    }
-}
-
 /// Split `call.input` into declared object `ids` and action input fields.
 pub(super) fn split_input<X>(
     call: &ActionCall<'_>,
@@ -521,7 +497,7 @@ fn bind_with_series<H: CellHost + ?Sized>(
         catalog,
         (call, decl, &series_indices, inputs),
         &mut slots,
-        (clearance.0, log, today),
+        (clearance, log, today),
     )?;
     let bound = slots.into_iter().flatten().collect();
     Ok(SeriesBind::Bound {
@@ -542,7 +518,7 @@ fn allocate_series_slots<H: CellHost + ?Sized>(
         &BTreeMap<String, Value>,
     ),
     slots: &mut [Option<Bound>],
-    (policy, log, today): (&V2Policy, &LinkLog, Date),
+    (clearance, log, today): (Clearance<'_>, &LinkLog, Date),
 ) -> Result<Vec<V2SeriesAllocation>, Refused<H::Error>> {
     let mut seen_counters = BTreeSet::new();
     let mut allocations = Vec::with_capacity(series_indices.len());
@@ -555,17 +531,22 @@ fn allocate_series_slots<H: CellHost + ?Sized>(
         let Some(series) = type_series(catalog, &binding.object_type) else {
             return Err(invalid(&format!("ids.{}", binding.name)));
         };
-        let proposed = if series.declaration.scope_fields.is_empty() {
-            JsonObject::new()
+        let (proposed, scope_label) = if series.declaration.scope_fields.is_empty() {
+            (JsonObject::new(), LabelSet::default())
         } else {
             series_scope_values(
                 host,
-                (decl, &binding.name, &series.declaration.scope_fields),
+                (
+                    decl,
+                    &binding.name,
+                    &binding.object_type,
+                    &series.declaration.scope_fields,
+                ),
                 (slots, inputs),
-                (policy, log, today),
+                (clearance, log, today),
             )?
         };
-        let alloc = allocate_v2_candidate(
+        let mut alloc = allocate_v2_candidate(
             host,
             catalog,
             &binding.name,
@@ -573,6 +554,7 @@ fn allocate_series_slots<H: CellHost + ?Sized>(
             &proposed,
             call.turn.now.as_millis(),
         )?;
+        alloc.scope_label = scope_label;
         if !seen_counters.insert(alloc.candidate.counter_write.key.clone()) {
             return Err(unwired(
                 "an action cannot allocate two rows from the same naming series counter",
@@ -663,14 +645,23 @@ fn bind_one<H: CellHost + ?Sized>(
 
 fn series_scope_values<H: CellHost + ?Sized>(
     host: &H,
-    (decl, binding_name, scope_fields): (&ActionDecl, &str, &[PropertyId]),
+    (decl, binding_name, object_type, scope_fields): (
+        &ActionDecl,
+        &str,
+        &ObjectTypeName,
+        &[PropertyId],
+    ),
     (slots, inputs): (&[Option<Bound>], &BTreeMap<String, Value>),
-    (policy, log, today): (&V2Policy, &LinkLog, Date),
-) -> Result<JsonObject, Refused<H::Error>> {
+    ((policy, labels, raw_clearance), log, today): (Clearance<'_>, &LinkLog, Date),
+) -> Result<(JsonObject, LabelSet), Refused<H::Error>> {
     let existing: Vec<&Bound> = slots
         .iter()
         .flatten()
         .filter(|row| row.mode != BindingMode::Produce)
+        .collect();
+    let existing_by_name: BTreeMap<&str, &Bound> = existing
+        .iter()
+        .map(|row| (row.name.as_str(), *row))
         .collect();
     let env = CoreEnv {
         aliases: existing
@@ -697,14 +688,48 @@ fn series_scope_values<H: CellHost + ?Sized>(
     };
     let needed: BTreeSet<&PropertyId> = scope_fields.iter().collect();
     let mut proposed = JsonObject::new();
+    let mut scope_label = LabelSet::default();
+    let refused = |r: LabelRefusal<H::Error>| stopped(V2Stop::Labels(Box::new(r)));
     for write in &decl.writes {
         if write.binding == binding_name && BTreeSet::contains(&needed, &write.property) {
             let rule = admit(&write.rule, &env)?;
+            scope_label = labels.join(
+                &scope_label,
+                &policy.label(labels, object_type, write.property.as_str()),
+            );
+            for path in rule.reads.keys() {
+                if let Some(lbl) = view.path_label(labels, path) {
+                    scope_label = labels.join(&scope_label, &lbl);
+                }
+                if let Some(row) = existing_by_name.get(path.alias.as_str())
+                    && row.state.exists()
+                {
+                    let lpath = liveness_path(&row.name);
+                    let entry = (row.key.clone(), row.state.version);
+                    let rows = BTreeMap::from([(lpath.clone(), entry)]);
+                    let links = BTreeMap::new();
+                    let snap = HostSnapshot {
+                        host,
+                        rows: &rows,
+                        links: &links,
+                    };
+                    let occ = instantiate(&LabelExpr::RowMarkings { path: lpath }, &snap, labels)
+                        .map_err(refused)?;
+                    scope_label = labels.join(&scope_label, &occ);
+                }
+            }
+            if !labels.flows_to(&scope_label, raw_clearance) {
+                return Err(refused(LabelRefusal::Uncleared {
+                    stage: ClearanceStage::CommitPc,
+                    label: scope_label,
+                    bound: raw_clearance.clone(),
+                }));
+            }
             let value = runtime(&view.evaluate(&rule, inputs)?, &rule.output)?;
             proposed.insert(write.property.as_str().to_owned(), value);
         }
     }
-    Ok(proposed)
+    Ok((proposed, scope_label))
 }
 
 /// Refuse a caller uncleared for the occurrence of `source` and the object
