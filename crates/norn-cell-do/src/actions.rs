@@ -32,6 +32,7 @@ use norn_api::scope::CellScope;
 use norn_cell::Model;
 use norn_ir::access::{AccessCondition, AccessIr, AccessRule, PolicyRoot};
 use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, IrVersion01, RuleRoot, RuntimeValue};
+use norn_kernel::action_commit::v2_exec::V2_EXTENSION;
 use norn_kernel::authz::{
     self, AccessRequest, ActorKind, AttrValue, AuthzSchema, Binding, CapabilityGrant, Pdp,
     PdpActionAuthorizer, PdpDecision, ResourceInput, ScopeKey, UnboundProfile, VerifiedPrincipal,
@@ -119,8 +120,7 @@ fn payload<T: serde::de::DeserializeOwned>(artifact: &ArtifactEnvelope) -> Resul
         .map_err(|error| SeedError(format!("{}: {error}", artifact.artifact_id)))
 }
 
-/// The object type an action targets: its v1 effect target, its primary v2
-/// binding (consumed, then pinned, then produced), or its first declared write.
+/// The object type an action targets: v1 effect target, primary v2 binding, or first write.
 fn target_kind(action: &ActionRoot) -> Option<&str> {
     if let Some(program) = &action.effect_program {
         return Some(program.target().object_kind);
@@ -128,24 +128,18 @@ fn target_kind(action: &ActionRoot) -> Option<&str> {
     let bindings = action
         .extensions
         .as_ref()
-        .and_then(|ext| ext.get(norn_kernel::action_commit::v2_exec::V2_EXTENSION))
-        .and_then(|ext| ext.as_object()?.get("action")?.as_object()?.get("contract"))
-        .and_then(|contract| contract.as_object()?.get("bindings")?.as_array());
-    if let Some(bindings) = bindings {
-        for mode in ["consume", "pin", "produce"] {
-            if let Some(kind) = bindings.iter().find_map(|binding| {
-                let entry = binding.as_object()?;
-                (entry.get("mode")?.as_string()? == mode)
-                    .then(|| entry.get("objectType")?.as_string())?
-            }) {
-                return Some(kind);
-            }
+        .and_then(|e| e.get(V2_EXTENSION)?.as_object()?.get("action")?.as_object())
+        .and_then(|a| a.get("contract")?.as_object()?.get("bindings")?.as_array());
+    for mode in ["consume", "pin", "produce"] {
+        if let Some(kind) = bindings.into_iter().flatten().find_map(|b| {
+            let entry = b.as_object()?;
+            (entry.get("mode")?.as_string()? == mode)
+                .then(|| entry.get("objectType")?.as_string())?
+        }) {
+            return Some(kind);
         }
     }
-    action
-        .writes
-        .first()
-        .map(|write| write.entity_kind.as_str())
+    action.writes.first().map(|w| w.entity_kind.as_str())
 }
 
 /// For each action, the role lists of every rule that grants it under a
@@ -211,12 +205,11 @@ fn narrowed(
         let Some((_, access)) = policies.get(policy_id) else {
             continue;
         };
-        let has_unknown_extension = access.extensions.as_ref().is_some_and(|extensions| {
-            extensions
-                .keys()
-                .any(|key| key != norn_kernel::action_commit::v2_exec::V2_EXTENSION)
-        });
-        if !access.generic_rules.is_empty() || has_unknown_extension {
+        let unknown_ext = access
+            .extensions
+            .as_ref()
+            .is_some_and(|e| e.keys().any(|k| k != V2_EXTENSION));
+        if !access.generic_rules.is_empty() || unknown_ext {
             return Err(SeedError(format!(
                 "{policy_id}: generic rules and extensions are not served on this host"
             )));
