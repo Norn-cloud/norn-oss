@@ -80,8 +80,16 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
                 .into_iter()
                 .flatten()
                 .copied();
-            let unlinked = events.unlinked.get(a.effect.as_str()).into_iter().flatten().any(|e|
-                Some(e.kind)==effect_kind(a.analysis) && e.commit_seq>=t.commit_seq && e.commit_seq<=a.deadline_commit);
+            let unlinked = events
+                .unlinked
+                .get(a.effect.as_str())
+                .into_iter()
+                .flatten()
+                .any(|e| {
+                    Some(e.kind) == effect_kind(a.analysis)
+                        && e.commit_seq >= t.commit_seq
+                        && e.commit_seq <= a.deadline_commit
+                });
             findings.push(evaluate(f, p, a, t, effects, complete && !unlinked));
         }
         if !triggered {
@@ -112,14 +120,22 @@ fn effect_kind(analysis: Analysis) -> Option<Kind> {
     match analysis {
         Analysis::Measurement | Analysis::Interval => Some(Kind::Point),
         Analysis::Decision => Some(Kind::Decision),
-        Analysis::Attribution | Analysis::TransactionEffect | Analysis::Compensation => Some(Kind::Original),
+        Analysis::Attribution | Analysis::TransactionEffect | Analysis::Compensation => {
+            Some(Kind::Original)
+        }
         Analysis::CapabilityGap => None,
     }
 }
 
-fn covers(w:&Window, a:&Assertion)->bool {
-    w.through_commit >= a.deadline_commit && w.sources == a.sources && w.coverage.iter().any(|c|
-        c.requirement_id==a.requirement_id && c.assertion_id==a.assertion_id && c.causal_links_complete && Some(c.kind)==effect_kind(a.analysis))
+fn covers(w: &Window, a: &Assertion) -> bool {
+    w.through_commit >= a.deadline_commit
+        && w.sources == a.sources
+        && w.coverage.iter().any(|c| {
+            c.requirement_id == a.requirement_id
+                && c.assertion_id == a.assertion_id
+                && c.causal_links_complete
+                && Some(c.kind) == effect_kind(a.analysis)
+        })
 }
 
 fn validate_pins(p: &Pins) -> Result<(), &'static str> {
@@ -206,7 +222,7 @@ fn observations(probe: &Probe) -> Result<Observations<'_>, &'static str> {
     let mut index = Observations::default();
     for e in events.into_values() {
         index.by_action.entry(&e.action).or_default().push(e);
-        if let Some(trigger) = e.trigger_ref.as_ref().filter(|r|!r.trim().is_empty()) {
+        if let Some(trigger) = e.trigger_ref.as_ref().filter(|r| !r.trim().is_empty()) {
             index.effects.entry(trigger).or_default().push(e);
         } else {
             index.unlinked.entry(&e.action).or_default().push(e);
