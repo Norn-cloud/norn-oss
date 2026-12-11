@@ -105,9 +105,9 @@ impl HttpProvider {
 impl Drop for HttpProvider {
     fn drop(&mut self) {
         if let Ok(mut s) = TcpStream::connect(self.addr) && s.write_all(b"POST /shutdown HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").is_ok() {
-            let _ = s.flush();
+            drop(s.flush());
         }
-        if let Some(h) = self.handle.take() { let _ = h.join(); }
+        if let Some(h) = self.handle.take() { drop(h.join()); }
     }
 }
 
