@@ -109,13 +109,17 @@ fn removed_changed_nullable_identity_and_wrong_source_are_refused() {
 }
 
 #[test]
-fn opaque_reads_and_expressive_schema_metadata_cannot_hide_in_sparse_packs() {
+fn opaque_reads_schema_metadata_and_extension_dumps_cannot_hide_in_sparse_packs() {
     let mut opaque = mapping();
     opaque.maps[0].subject = norn_ir::ZenExpression("input".into());
     assert_ne!(check_vendor_mapping(&opaque, &schema()), []);
     let mut expected = schema();
     expected.fields[0].description = Some("vendor prose".into());
     assert_ne!(check_vendor_mapping(&mapping(), &expected), []);
+    let mut wire = serde_json::to_value(mapping()).expect("wire");
+    wire["extensions"]["hidden.schema/1.0.0"] = json!({"fullSchema":schema()});
+    let hidden = serde_json::from_value(wire).expect("mapping");
+    assert_ne!(check_vendor_mapping(&hidden, &schema()), []);
 }
 
 #[test]
@@ -126,14 +130,6 @@ fn generic_authored_mappings_do_not_assert_vendor_version_parity() {
     schema.source.version = None;
     assert_eq!(check_vendor_mapping(&mapping, &schema), []);
     validate_discovered_schema(&mapping, &schema, &schema).expect("generic mapping unchanged");
-}
-
-#[test]
-fn arbitrary_extensions_cannot_carry_a_hidden_schema_dump() {
-    let mut wire = serde_json::to_value(mapping()).expect("wire");
-    wire["extensions"]["hidden.schema/1.0.0"] = json!({"fullSchema":schema()});
-    let mapping = serde_json::from_value(wire).expect("mapping");
-    assert_ne!(check_vendor_mapping(&mapping, &schema()), []);
 }
 
 #[test]

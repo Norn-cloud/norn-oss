@@ -1,5 +1,7 @@
-use super::{DataPathLockfile as Lock, derive_data_path_lockfile, diff_data_path_lockfiles};
 use serde_json::Value;
+
+use super::{DataPathLockfile as Lock, derive_data_path_lockfile, diff_data_path_lockfiles};
+
 fn lock(set: Vec<Value>) -> Lock {
     derive_data_path_lockfile(&serde_json::from_value::<Vec<_>>(Value::Array(set)).unwrap())
 }
@@ -13,19 +15,15 @@ fn deltas_are_monotone_and_lockfiles_canonical() {
     assert_eq!(back, Ok(base.clone()));
     for case in fixture["cases"].as_array().unwrap() {
         let set = case["set"].as_array().unwrap();
-        let (fwd, rev) = (lock(set.clone()), lock(set.iter().rev().cloned().collect()));
-        assert_eq!(fwd.digest(), rev.digest());
-        let report = format!(
-            "{}: {}",
-            case["name"],
-            diff_data_path_lockfiles(&base, &fwd).to_json_value()
-        );
-        for needle in case["contains"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(Value::as_str)
-        {
+        let candidate = lock(set.clone());
+        let reversed: Vec<_> = set.iter().rev().cloned().collect();
+        for order in [reversed, [&set[1..], &set[..1]].concat()] {
+            assert_eq!(lock(order).digest(), candidate.digest());
+        }
+        let delta = diff_data_path_lockfiles(&base, &candidate).to_json_value();
+        let report = format!("{}: {delta}", case["name"]);
+        let needles = case["contains"].as_array().unwrap();
+        for needle in needles.iter().filter_map(Value::as_str) {
             assert!(report.contains(needle), "{needle} in {report}");
         }
     }

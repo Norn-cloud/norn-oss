@@ -131,31 +131,30 @@ fn same_file(left: &Path, right: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{DataPathGate, PathBuf};
+    use super::DataPathGate;
     use crate::authoring::CommandOutput;
-
-    fn run(baseline: Option<&PathBuf>, write: Option<&PathBuf>, set: &serde_json::Value) -> u8 {
-        let (baseline, write) = (baseline.cloned(), write.cloned());
-        let output = CommandOutput::ok("{}".to_owned());
-        DataPathGate { baseline, write }
-            .apply(output, &set.to_string(), "{}")
-            .exit_code
-    }
 
     #[test]
     fn gate_writes_once_then_refuses_widening_and_self_approval() {
         let text = include_str!("../../norn-checker/tests/fixtures/data_path_lock.json");
         let fixture: serde_json::Value = serde_json::from_str(text).unwrap();
         let work = crate::test_support::TempWorkspace::new("data-path-lock").unwrap();
-        let lock = work.path().join("lock.json");
-        let alias = work.path().join(".").join("lock.json");
-        let gate = DataPathGate {
-            baseline: Some(lock.clone()),
-            write: Some(alias),
+        let lock = Some(work.path().join("lock.json"));
+        let alias = Some(work.path().join(".").join("lock.json"));
+        let self_approval = DataPathGate {
+            baseline: lock.clone(),
+            write: alias,
         };
-        assert!(gate.validate().is_err());
-        assert_eq!(run(None, Some(&lock), &fixture["baseline"]), 0);
-        assert_eq!(run(Some(&lock), None, &fixture["baseline"]), 0);
-        assert_ne!(run(Some(&lock), None, &fixture["cases"][5]["set"]), 0);
+        assert!(self_approval.validate().is_err());
+        let (base, widened) = (&fixture["baseline"], &fixture["cases"][5]["set"]);
+        for (baseline, write, set, exit) in [
+            (None, lock.clone(), base, 0),
+            (lock.clone(), None, base, 0),
+            (lock.clone(), None, widened, 1),
+        ] {
+            let output = CommandOutput::ok("{}".to_owned());
+            let gate = DataPathGate { baseline, write };
+            assert_eq!(gate.apply(output, &set.to_string(), "{}").exit_code, exit);
+        }
     }
 }
