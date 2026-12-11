@@ -208,7 +208,7 @@ pub struct PresenceCursor {
     pub head: u32,
 }
 
-/// Unified wire frame exchanged on `SessionActor` WebSockets (`norn.session.v1`).
+/// Unified wire frame exchanged on `SessionActor` `WebSockets` (`norn.session.v1`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionFrame {

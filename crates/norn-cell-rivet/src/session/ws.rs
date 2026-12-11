@@ -43,7 +43,7 @@ impl SessionActor {
                     id,
                     Peer {
                         id,
-                        peer_id,
+                        label: peer_id,
                         ws: ws.clone(),
                         capability: None,
                         bridge_authorization: None,
@@ -105,7 +105,7 @@ impl SessionActor {
             let mut state = self.state.lock().await;
             let peer = state.peers.remove(&id);
             if let Some(peer) = &peer {
-                state.presence.remove_peer(&peer.peer_id);
+                state.presence.remove_peer(&peer.label);
             }
             let remaining = u32::try_from(state.peers.len()).unwrap_or(u32::MAX);
             peer.map(|p| (p, remaining))
@@ -331,7 +331,7 @@ impl SessionActor {
                 .is_some_and(|(_, _, exp)| *exp > now);
             Some((
                 cap,
-                peer.peer_id.clone(),
+                peer.label.clone(),
                 peer.bridge_authorization.clone(),
                 revoked,
             ))
@@ -476,8 +476,7 @@ impl SessionActor {
                 cursor,
                 typing,
                 presence_state,
-                ttl_ms,
-                now,
+                (ttl_ms, now),
             );
             match result {
                 Ok((entry, new_peak)) => {

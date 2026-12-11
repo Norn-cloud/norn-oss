@@ -242,7 +242,7 @@ fn session_capabilities_crdt_presence_and_ifc_telemetry_invariants() {
     assert_eq!(proj, json!({"m": {"k": "v2"}, "t": "Hi!"}));
     let mut pres = session::presence::PresenceMap::default();
     let c: PresenceCursor = serde_json::from_str(r#"{"field":"t","anchor":0,"head":2}"#).unwrap();
-    let added = pres.upsert("p1".into(), "u1".into(), Some(c), true, None, 5000, 1000);
+    let added = pres.upsert("p1".into(), "u1".into(), Some(c), true, None, (5000, 1000));
     assert_eq!(added.unwrap().1, Some(1));
     assert_eq!(pres.remove_principal("u1"), vec!["p1"]);
     let big = "a".repeat(session::frame::MAX_OP_PAYLOAD_BYTES.saturating_mul(2));

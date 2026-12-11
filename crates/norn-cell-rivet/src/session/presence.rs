@@ -66,9 +66,9 @@ impl PresenceMap {
         cursor: Option<PresenceCursor>,
         typing: bool,
         state: Option<Value>,
-        ttl_ms: u32,
-        now_ms: u64,
+        timing: (u32, u64),
     ) -> Result<(PeerPresence, Option<u32>), &'static str> {
+        let (ttl_ms, now_ms) = timing;
         self.prune_expired(now_ms);
         if !self.entries.contains_key(&peer_id) && self.entries.len() >= MAX_PEERS_PER_SESSION {
             return Err("session.too_many_peers");

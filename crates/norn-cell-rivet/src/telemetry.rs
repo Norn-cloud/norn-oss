@@ -252,7 +252,7 @@ pub struct PostHogSink {
 }
 
 impl PostHogSink {
-    /// Spawn a non-blocking PostHog `/batch` sink worker posting to `host`.
+    /// Spawn a non-blocking `PostHog` `/batch` sink worker posting to `host`.
     #[must_use]
     pub fn spawn(api_key: String, host: Option<&str>, http: reqwest::Client) -> Self {
         let base = host
@@ -369,7 +369,7 @@ struct PostHogProperties<'a> {
     mode: Option<&'a str>,
 }
 
-/// Format a slice of canonical [`TelemetryEvent`] items into a PostHog `/batch` JSON body.
+/// Format a slice of canonical [`TelemetryEvent`] items into a `PostHog` `/batch` JSON body.
 ///
 /// # Errors
 /// Returns a JSON serialization error if encoding fails.

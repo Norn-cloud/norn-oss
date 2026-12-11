@@ -71,7 +71,7 @@ impl RateBucket {
 
 pub(super) struct Peer {
     pub(super) id: u64,
-    pub(super) peer_id: String,
+    pub(super) label: String,
     pub(super) ws: WebSocket,
     pub(super) capability: Option<SessionCapability>,
     pub(super) bridge_authorization: Option<String>,
@@ -388,7 +388,20 @@ impl SessionActor {
                 .unwrap_or_default(),
             );
         }
-        let reply = match command {
+        match self.apply_control_command(ctx, address, command, now).await {
+            Ok(reply) => json_response(200, serde_json::to_string(&reply).unwrap_or_default()),
+            Err(response) => response,
+        }
+    }
+
+    async fn apply_control_command(
+        &self,
+        ctx: &Ctx<Self>,
+        address: &SessionAddress,
+        command: SessionControlCommand,
+        now: u64,
+    ) -> Result<SessionControlReply, Response> {
+        match command {
             SessionControlCommand::SessionKick {
                 principal,
                 reason,
@@ -399,22 +412,22 @@ impl SessionActor {
                     .revoke_principal(ctx, address, &principal, &reason, ttl_ms, now)
                     .await;
                 let locked = self.state.lock().await.locked;
-                SessionControlReply {
+                Ok(SessionControlReply {
                     disposition: ControlDisposition::Applied,
                     kicked_peers: kicked,
                     locked,
-                }
+                })
             }
             SessionControlCommand::CrdtLock { locked, reason, .. } => {
                 if let Err(error) = store::set_locked(ctx.sql(), locked).await {
-                    return refusal(
+                    return Err(refusal(
                         503,
                         "host.unavailable",
                         "host",
                         "could not persist lock state",
                         &format!("{error:#}"),
                         true,
-                    );
+                    ));
                 }
                 let sockets: Vec<WebSocket> = {
                     let mut state = self.state.lock().await;
@@ -427,59 +440,72 @@ impl SessionActor {
                         send_frame(&ws, &notice);
                     }
                 }
-                SessionControlReply {
+                Ok(SessionControlReply {
                     disposition: ControlDisposition::Applied,
                     kicked_peers: 0,
                     locked,
-                }
+                })
             }
             SessionControlCommand::ConnectorSend {
                 idempotency_key,
                 channel,
                 payload,
             } => {
-                let encoded = json!({ "channel": channel, "payload": payload }).to_string();
-                let payload_bytes = encoded.as_bytes();
-                let seq = {
-                    let mut state = self.state.lock().await;
-                    state.seq = state.seq.saturating_add(1);
-                    state.seq
-                };
-                let frame = SessionFrame::Op {
-                    op_id: idempotency_key,
-                    payload_b64: URL_SAFE_NO_PAD.encode(payload_bytes),
-                    seq,
-                };
-                let sockets: Vec<WebSocket> = {
-                    let state = self.state.lock().await;
-                    state.peers.values().map(|peer| peer.ws.clone()).collect()
-                };
-                for ws in sockets {
-                    send_frame(&ws, &frame);
-                }
-                self.telemetry.emit(
-                    TelemetryEvent::structural(
-                        TelemetryEventKind::ConnectorEvent,
-                        now,
-                        &address.scope_key(),
-                        address.kind.as_str(),
-                        &address.resource_key,
-                    )
-                    .with_metrics(
-                        u64::try_from(payload_bytes.len()).unwrap_or(u64::MAX),
-                        0,
-                        0,
-                    ),
-                );
-                let locked = self.state.lock().await.locked;
-                SessionControlReply {
-                    disposition: ControlDisposition::Applied,
-                    kicked_peers: 0,
-                    locked,
-                }
+                let reply = self
+                    .apply_connector_send(address, idempotency_key, channel, payload, now)
+                    .await;
+                Ok(reply)
             }
+        }
+    }
+
+    async fn apply_connector_send(
+        &self,
+        address: &SessionAddress,
+        idempotency_key: String,
+        channel: String,
+        payload: serde_json::Value,
+        now: u64,
+    ) -> SessionControlReply {
+        let encoded = json!({ "channel": channel, "payload": payload }).to_string();
+        let payload_bytes = encoded.as_bytes();
+        let seq = {
+            let mut state = self.state.lock().await;
+            state.seq = state.seq.saturating_add(1);
+            state.seq
         };
-        json_response(200, serde_json::to_string(&reply).unwrap_or_default())
+        let frame = SessionFrame::Op {
+            op_id: idempotency_key,
+            payload_b64: URL_SAFE_NO_PAD.encode(payload_bytes),
+            seq,
+        };
+        let sockets: Vec<WebSocket> = {
+            let state = self.state.lock().await;
+            state.peers.values().map(|peer| peer.ws.clone()).collect()
+        };
+        for ws in sockets {
+            send_frame(&ws, &frame);
+        }
+        self.telemetry.emit(
+            TelemetryEvent::structural(
+                TelemetryEventKind::ConnectorEvent,
+                now,
+                &address.scope_key(),
+                address.kind.as_str(),
+                &address.resource_key,
+            )
+            .with_metrics(
+                u64::try_from(payload_bytes.len()).unwrap_or(u64::MAX),
+                0,
+                0,
+            ),
+        );
+        let locked = self.state.lock().await.locked;
+        SessionControlReply {
+            disposition: ControlDisposition::Applied,
+            kicked_peers: 0,
+            locked,
+        }
     }
 
     pub(super) async fn revoke_principal(

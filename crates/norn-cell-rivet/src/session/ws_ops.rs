@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 use crate::actor::now_ms;
 use crate::telemetry::{TelemetryEvent, TelemetryEventKind};
 
-use super::bridge::{DEFAULT_CONNECTOR_RECEIVE_ACTION, dispatch_cell_action};
+use super::bridge::{
+    CellActionOutcome, DEFAULT_CONNECTOR_RECEIVE_ACTION, dispatch_cell_action,
+};
 use super::capability::SessionCapability;
 use super::frame::{
     MAX_OP_PAYLOAD_BYTES, MAX_UNCOMPACTED_OPS, SessionAddress, SessionFrame, SessionKind,
@@ -329,6 +331,24 @@ impl SessionActor {
             .with_principal(&cap.principal)
             .with_metrics(bytes, latency, 0),
         );
+        self.finish_connector_op(
+            address,
+            ws,
+            &cap.principal,
+            (op_id, seq, bytes, latency),
+            outcome,
+        );
+    }
+
+    fn finish_connector_op(
+        &self,
+        address: &SessionAddress,
+        ws: &WebSocket,
+        principal: &str,
+        meta: (&str, u64, u64, u64),
+        outcome: anyhow::Result<CellActionOutcome>,
+    ) {
+        let (op_id, seq, bytes, latency) = meta;
         match outcome {
             Ok(answer) if answer.committed() => {
                 self.telemetry.emit(
@@ -339,7 +359,7 @@ impl SessionActor {
                         address.kind.as_str(),
                         &address.resource_key,
                     )
-                    .with_principal(&cap.principal)
+                    .with_principal(principal)
                     .with_metrics(bytes, latency, 0),
                 );
                 send_frame(
@@ -361,7 +381,7 @@ impl SessionActor {
                         address.kind.as_str(),
                         &address.resource_key,
                     )
-                    .with_principal(&cap.principal)
+                    .with_principal(principal)
                     .with_refusal_code(code)
                     .with_metrics(bytes, latency, 0),
                 );
@@ -454,53 +474,15 @@ impl SessionActor {
         let latency = now_ms().saturating_sub(started);
         match outcome {
             Ok(answer) if answer.committed() => {
-                let _recorded = store::record_checkpoint(ctx.sql(), next_rev, &digest).await;
-                let _compacted = store::compact_crdt_snapshot(ctx.sql(), &snapshot, seq).await;
-                {
-                    let mut state = self.state.lock().await;
-                    state.checkpoint_rev = next_rev;
-                    state.checkpoint_digest.clone_from(&digest);
-                    state.uncompacted_ops = 0;
-                }
-                let confirmed = SessionFrame::Checkpoint {
-                    action_id: action_id.to_owned(),
-                    idempotency_key: idempotency_key.to_owned(),
-                    revision: next_rev,
-                    digest,
-                };
-                for target in peers {
-                    send_frame(&target, &confirmed);
-                }
-                send_frame(
+                self.commit_checkpoint_success(
+                    ctx,
+                    address,
                     ws,
-                    &SessionFrame::Ack {
-                        ref_id: idempotency_key.to_owned(),
-                        seq,
-                        accepted: true,
-                    },
-                );
-                self.telemetry.emit(
-                    TelemetryEvent::structural(
-                        TelemetryEventKind::CrdtCheckpoint,
-                        now_ms(),
-                        &address.scope_key(),
-                        address.kind.as_str(),
-                        &address.resource_key,
-                    )
-                    .with_principal(&cap.principal)
-                    .with_metrics(bytes, latency, 0),
-                );
-                self.telemetry.emit(
-                    TelemetryEvent::structural(
-                        TelemetryEventKind::ActionCommitted,
-                        now_ms(),
-                        &address.scope_key(),
-                        address.kind.as_str(),
-                        &address.resource_key,
-                    )
-                    .with_principal(&cap.principal)
-                    .with_metrics(bytes, latency, 0),
-                );
+                    (&cap.principal, action_id, idempotency_key, digest),
+                    (next_rev, seq, bytes, latency),
+                    (snapshot, peers),
+                )
+                .await;
             }
             Ok(answer) => {
                 let code = answer.refusal_code.as_deref().unwrap_or("action.refused");
@@ -533,5 +515,60 @@ impl SessionActor {
             }
         }
         true
+    }
+
+    async fn commit_checkpoint_success(
+        &self,
+        ctx: &Ctx<Self>,
+        address: &SessionAddress,
+        ws: &WebSocket,
+        ids: (&str, &str, &str, String),
+        metrics: (u64, u64, u64, u64),
+        delivery: (Vec<u8>, Vec<WebSocket>),
+    ) {
+        let (principal, action_id, idempotency_key, digest) = ids;
+        let (next_rev, seq, bytes, latency) = metrics;
+        let (snapshot, peers) = delivery;
+        let _recorded = store::record_checkpoint(ctx.sql(), next_rev, &digest).await;
+        let _compacted = store::compact_crdt_snapshot(ctx.sql(), &snapshot, seq).await;
+        {
+            let mut state = self.state.lock().await;
+            state.checkpoint_rev = next_rev;
+            state.checkpoint_digest.clone_from(&digest);
+            state.uncompacted_ops = 0;
+        }
+        let confirmed = SessionFrame::Checkpoint {
+            action_id: action_id.to_owned(),
+            idempotency_key: idempotency_key.to_owned(),
+            revision: next_rev,
+            digest,
+        };
+        for target in peers {
+            send_frame(&target, &confirmed);
+        }
+        send_frame(
+            ws,
+            &SessionFrame::Ack {
+                ref_id: idempotency_key.to_owned(),
+                seq,
+                accepted: true,
+            },
+        );
+        for kind in [
+            TelemetryEventKind::CrdtCheckpoint,
+            TelemetryEventKind::ActionCommitted,
+        ] {
+            self.telemetry.emit(
+                TelemetryEvent::structural(
+                    kind,
+                    now_ms(),
+                    &address.scope_key(),
+                    address.kind.as_str(),
+                    &address.resource_key,
+                )
+                .with_principal(principal)
+                .with_metrics(bytes, latency, 0),
+            );
+        }
     }
 }

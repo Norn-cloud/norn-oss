@@ -410,36 +410,47 @@ impl CrdtDriver for LoroWireDriver {
             }
         }
 
-        let mut root = Map::new();
-        for (name, entries) in maps {
-            let mut obj = Map::new();
-            for (k, v) in entries {
-                obj.insert(k, v);
-            }
-            root.insert(name, Value::Object(obj));
-        }
-        for (name, text) in texts {
-            root.insert(name, Value::String(text));
-        }
-        for (name, entries) in lists {
-            let items: Vec<Value> = entries.into_values().collect();
-            root.insert(name, Value::Array(items));
-        }
-        for (name, nodes) in trees {
-            let mut tree_obj = Map::new();
-            for (node_id, (parent_id, meta)) in nodes {
-                let mut node_obj = Map::new();
-                node_obj.insert("meta".to_owned(), meta);
-                node_obj.insert(
-                    "parent".to_owned(),
-                    parent_id.map_or(Value::Null, Value::String),
-                );
-                tree_obj.insert(node_id, Value::Object(node_obj));
-            }
-            root.insert(name, Value::Object(tree_obj));
-        }
-        Value::Object(root)
+        build_projected_json(maps, texts, lists, trees)
     }
+}
+
+type TreeNodes = BTreeMap<String, (Option<String>, Value)>;
+
+fn build_projected_json(
+    maps: BTreeMap<String, BTreeMap<String, Value>>,
+    texts: BTreeMap<String, String>,
+    lists: BTreeMap<String, BTreeMap<String, Value>>,
+    trees: BTreeMap<String, TreeNodes>,
+) -> Value {
+    let mut root = Map::new();
+    for (name, entries) in maps {
+        let mut obj = Map::new();
+        for (k, v) in entries {
+            obj.insert(k, v);
+        }
+        root.insert(name, Value::Object(obj));
+    }
+    for (name, text) in texts {
+        root.insert(name, Value::String(text));
+    }
+    for (name, entries) in lists {
+        let items: Vec<Value> = entries.into_values().collect();
+        root.insert(name, Value::Array(items));
+    }
+    for (name, nodes) in trees {
+        let mut tree_obj = Map::new();
+        for (node_id, (parent_id, meta)) in nodes {
+            let mut node_obj = Map::new();
+            node_obj.insert("meta".to_owned(), meta);
+            node_obj.insert(
+                "parent".to_owned(),
+                parent_id.map_or(Value::Null, Value::String),
+            );
+            tree_obj.insert(node_id, Value::Object(node_obj));
+        }
+        root.insert(name, Value::Object(tree_obj));
+    }
+    Value::Object(root)
 }
 
 fn apply_text_splice(buf: &mut String, index: Option<u32>, delete_len: u32, insert: &str) {

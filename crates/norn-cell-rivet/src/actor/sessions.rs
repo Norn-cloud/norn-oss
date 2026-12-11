@@ -14,7 +14,7 @@ use rivetkit::{ActorHttpResponse, Ctx};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::core::Call;
+use crate::core::{Call, SessionCaller};
 use crate::session::bridge::{SessionControlCommand, dispatch_control_to_session};
 use crate::session::capability::{
     DEFAULT_CAPABILITY_LIFETIME_MS, MAX_CAPABILITY_LIFETIME_MS, SessionCapability, SessionMode,
@@ -173,6 +173,16 @@ impl CellActor {
                 false,
             );
         }
+        self.sign_capability_response(&address, caller, &req, now)
+    }
+
+    fn sign_capability_response(
+        &self,
+        address: &SessionAddress,
+        caller: SessionCaller,
+        req: &MintRequest,
+        now: u64,
+    ) -> rivetkit::Response {
         let signer = match SessionSigner::from_config(&self.config) {
             Ok(signer) => signer,
             Err(denied) => {
