@@ -40,7 +40,7 @@ use norn_ir::{
     UpsertWriteMode, WriteChange,
 };
 
-use super::{ConsumptionIndex, reachable_states};
+use super::{ConsumptionIndex, reachable_states, reverse_reachable_states as reverse_reachable};
 use crate::{Diagnostic, DiagnosticCode};
 
 pub use norn_ir::v2::claims::{
@@ -139,6 +139,176 @@ pub fn check_claim_contracts(input: &ClaimContracts<'_>) -> Vec<ClaimFinding> {
     findings
 }
 
+/// Structural progress of one linear object along maximal action sequences.
+/// No scheduling, authorization, elapsed-time or commit guarantee is implied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaimProgress {
+    /// Every maximal path consumes the claim.
+    AlwaysDischarged,
+    /// A shortest trace ends at a dead end or repeats a live state.
+    CanRemainLive {
+        /// Some initial state also has a path to consumption.
+        exit_possible: bool,
+        /// Starting state, including for a zero-step dead end.
+        initial: String,
+        /// Action id and lifecycle transition identity in execution order.
+        steps: Vec<(String, String)>,
+    },
+    /// A missing or opaque edge prevents classification.
+    Unknown(String),
+}
+
+/// Analyze one linear lifecycle. The caller supplies the complete admitted
+/// action set. Every binding, target, write or link referencing the object
+/// or its ancestors must be accounted for by a modeled transition.
+/// Each step targets the same object, pins it while live and consumes it on
+/// entry to a terminal state. All declared choices are treated as available.
+/// Check access and timer coverage separately with [`check_claim_contracts`].
+#[must_use]
+pub fn claim_progress(input: &ClaimContracts<'_>, kind: &str, property: &str) -> ClaimProgress {
+    let checks = Checks::new(input);
+    let lifecycles = input.index.effective_lifecycles(kind, input.scope);
+    let Some(lc) = lifecycles.get(&norn_ir::PropertyId(property.to_owned())) else {
+        return ClaimProgress::Unknown(format!("missing lifecycle {kind}.{property}"));
+    };
+    if checks.mode(kind) != ConsumptionMode::Linear
+        || lc.initial.is_empty()
+        || checks.actions.len() != input.actions.len()
+        || checks.contracts.len() != input.contracts.len()
+    {
+        return ClaimProgress::Unknown("expected a linear lifecycle and unique action ids".into());
+    }
+    let terminals: BTreeSet<_> = lc.terminal.iter().map(String::as_str).collect();
+    let is_terminal = |state: &str| terminals.contains(state);
+    if lc.initial.iter().any(|state| is_terminal(state)) {
+        return ClaimProgress::Unknown("initial state already terminal".into());
+    }
+    let mut remaining = checks.claim_actions(kind);
+    let mut edges = Edges::new();
+    for tr in &lc.transitions {
+        let id = tr.id.as_str();
+        let opaque = || {
+            ClaimProgress::Unknown(format!(
+                "unresolved claim effect for {kind}.{property}.{id}"
+            ))
+        };
+        let Some(actions) = checks.fired_by.get(&(kind, property, id)) else {
+            return opaque();
+        };
+        if !tr.guards.is_empty() || tr.trigger.is_some() {
+            return opaque();
+        }
+        let expected = if is_terminal(&tr.to) {
+            BindingMode::Consume
+        } else {
+            BindingMode::Pin
+        };
+        for action in actions {
+            if !remaining.remove(action) || !checks.direct_step(action, kind, expected) {
+                return opaque();
+            }
+            for from in &tr.from {
+                if is_terminal(from) {
+                    return opaque();
+                }
+                edges.entry(from).or_default().insert(action, tr);
+            }
+        }
+    }
+    if let Some(action) = remaining.first() {
+        return ClaimProgress::Unknown(format!(
+            "unmodeled action {action:?} for {kind}.{property}"
+        ));
+    }
+    progress(lc, &edges, &terminals)
+}
+
+type Edges<'a> = BTreeMap<&'a str, BTreeMap<&'a str, &'a Transition>>;
+type Step<'a> = (&'a str, &'a Transition);
+
+/// Multi-source BFS. Retain one predecessor per state and reconstruct
+/// only the shortest path to the target. An edge must be taken even if
+/// the target itself is a start, so this also finds shortest cycles.
+fn shortest_path<'a>(
+    starts: impl IntoIterator<Item = &'a str>,
+    target: &str,
+    edges: &Edges<'a>,
+) -> Option<(&'a str, Vec<Step<'a>>)> {
+    let mut queue: VecDeque<_> = starts.into_iter().collect();
+    let mut parents: BTreeMap<_, Option<(&str, Step<'_>)>> =
+        queue.iter().map(|&s| (s, None)).collect();
+    while let Some(state) = queue.pop_front() {
+        for (&action, &tr) in edges.get(state).into_iter().flatten() {
+            let to = tr.to.as_str();
+            if to == target {
+                let mut path = vec![(action, tr)];
+                let mut start = state;
+                while let Some(&Some((parent, step))) = parents.get(start) {
+                    path.push(step);
+                    start = parent;
+                }
+                path.reverse();
+                return Some((start, path));
+            }
+            if let std::collections::btree_map::Entry::Vacant(entry) = parents.entry(to) {
+                entry.insert(Some((state, (action, tr))));
+                queue.push_back(to);
+            }
+        }
+    }
+    None
+}
+
+fn progress<'a>(
+    lc: &'a Lifecycle,
+    edges: &Edges<'a>,
+    terminals: &BTreeSet<&'a str>,
+) -> ClaimProgress {
+    let exits = reverse_reachable(lc, terminals, |_| true);
+    let starts: BTreeSet<_> = lc.initial.iter().map(String::as_str).collect();
+    let mut shortest = None;
+    for state in reachable_states(lc).difference(terminals).copied() {
+        let cycle = if edges.contains_key(state) {
+            let Some((_, cycle)) = shortest_path([state], state, edges) else {
+                continue;
+            };
+            cycle
+        } else {
+            Vec::new()
+        };
+        let (initial, mut prefix) = if let Some(&start) = starts.get(state) {
+            (start, Vec::new())
+        } else {
+            let Some(path) = shortest_path(starts.iter().copied(), state, edges) else {
+                return ClaimProgress::Unknown(format!("unresolved path to {state}"));
+            };
+            path
+        };
+        prefix.extend(cycle);
+        let steps: Vec<_> = prefix
+            .into_iter()
+            .map(|(action, tr)| {
+                (
+                    action.to_owned(),
+                    format!("{}:{}->{}", tr.id.as_str(), tr.from.join("|"), tr.to),
+                )
+            })
+            .collect();
+        let candidate = (steps.len(), initial, steps);
+        if shortest.as_ref().is_none_or(|old| &candidate < old) {
+            shortest = Some(candidate);
+        }
+    }
+    match shortest {
+        None => ClaimProgress::AlwaysDischarged,
+        Some((_, initial, steps)) => ClaimProgress::CanRemainLive {
+            exit_possible: lc.initial.iter().any(|s| exits.contains(s.as_str())),
+            initial: initial.to_owned(),
+            steps,
+        },
+    }
+}
+
 /// The actions firing each `(objectKind, lifecycle, transition)`.
 type FiredBy<'a> = BTreeMap<(&'a str, &'a str, &'a str), BTreeSet<&'a str>>;
 
@@ -185,6 +355,81 @@ impl<'a> Checks<'a> {
                 .collect(),
             fired_by,
         }
+    }
+
+    /// Inventory independently of transition wiring. A binding can pin a claim
+    /// even when the action targets another object or has no effect program.
+    fn claim_actions(&self, kind: &str) -> BTreeSet<&'a str> {
+        let lineage: BTreeSet<_> = self
+            .input
+            .index
+            .object_lineage_names(kind)
+            .into_iter()
+            .collect();
+        let mut ids = BTreeSet::new();
+        let mut record = |id: &'a str, ty: &str| {
+            if lineage.contains(ty) {
+                ids.insert(id);
+            }
+        };
+        for contract in self.input.contracts {
+            for binding in &contract.bindings {
+                record(&contract.action_id, binding.object_type.as_str());
+            }
+        }
+        for action in self.input.actions {
+            let id = action.action_id.as_str();
+            if let Some(program) = &action.effect_program {
+                record(id, program.target().object_kind);
+            }
+            for write in &action.writes {
+                record(id, &write.entity_kind);
+            }
+            for link in &action.create_links {
+                record(id, &link.target_type);
+                if let Some(source) = &link.source {
+                    record(id, &source.object_type);
+                }
+            }
+        }
+        ids
+    }
+
+    /// The graph models only one unconditional transition on the bound target.
+    fn direct_step(&self, action: &str, kind: &str, expected: BindingMode) -> bool {
+        let (Some(root), Some(contract)) = (self.actions.get(action), self.contracts.get(action))
+        else {
+            return false;
+        };
+        let Some(ActionEffectProgram::FireTransition {
+            object_id_field,
+            accept_receipt: None,
+            set_fields,
+            ..
+        }) = &root.effect_program
+        else {
+            return false;
+        };
+        let [binding] = contract.bindings.as_slice() else {
+            return false;
+        };
+        binding.object_type.as_str() == kind
+            && binding.mode == expected
+            && binding
+                .object_id_field
+                .as_ref()
+                .is_none_or(|field| field == object_id_field)
+            && set_fields.is_empty()
+            && root.preconditions.is_empty()
+            && root.synchronous_rule.is_none()
+            && root.quantity_effect.is_none()
+            && root.create_links.is_empty()
+            && root.commands.is_empty()
+            && root.compensation.is_none()
+            && root
+                .writes
+                .iter()
+                .all(|w| w.entity_kind == kind && w.change == WriteChange::Modified)
     }
 
     fn mode(&self, type_name: &str) -> ConsumptionMode {
@@ -468,16 +713,35 @@ impl<'a> Checks<'a> {
                     "has no event or role-invocable path to a terminal state",
                     discharged.difference(&invocable).copied().collect(),
                 ),
-                (
-                    codes::LINEAR_NO_ESCALATION,
-                    DischargeProofKind::BoundedLiveness,
-                    "has no timer path to a terminal state",
-                    pending.difference(&timed).copied().collect(),
-                ),
             ];
             for (code, proof, why, states) in gaps {
                 for state in states {
                     report(code, proof, why, state);
+                }
+            }
+            if !pending.is_subset(&timed) {
+                let outcome = match claim_progress(self.input, type_name, property.as_str()) {
+                    ClaimProgress::AlwaysDischarged => "every path consumes the claim".to_owned(),
+                    ClaimProgress::Unknown(reason) => format!("unknown ({reason})"),
+                    ClaimProgress::CanRemainLive {
+                        exit_possible,
+                        initial,
+                        steps,
+                    } => format!(
+                        "claim can remain live from {initial:?} via {steps:?} (exit possible: {exit_possible}). Break the cycle or wire a consuming exit at the dead end"
+                    ),
+                };
+                let gap = "has no timer path to a terminal state";
+                let message = format!(
+                    "{gap}. Structural analysis of maximal action paths for this lifecycle: {outcome}"
+                );
+                for (index, state) in pending.difference(&timed).enumerate() {
+                    report(
+                        codes::LINEAR_NO_ESCALATION,
+                        DischargeProofKind::BoundedLiveness,
+                        if index == 0 { &message } else { gap },
+                        state,
+                    );
                 }
             }
         }
@@ -621,27 +885,6 @@ fn event_triggered(transition: &Transition) -> bool {
     }
 }
 
-fn reverse_reachable<'l>(
-    lc: &'l Lifecycle,
-    terminals: &BTreeSet<&'l str>,
-    allow: impl Fn(&'l Transition) -> bool,
-) -> BTreeSet<&'l str> {
-    let mut seen = terminals.clone();
-    let mut queue: VecDeque<&str> = terminals.iter().copied().collect();
-    while let Some(target) = queue.pop_front() {
-        for transition in &lc.transitions {
-            if transition.to == target && allow(transition) {
-                for from in &transition.from {
-                    if seen.insert(from.as_str()) {
-                        queue.push_back(from.as_str());
-                    }
-                }
-            }
-        }
-    }
-    seen
-}
-
 fn finding(
     code: &'static str,
     action_id: &str,
@@ -664,6 +907,7 @@ mod tests {
     use serde_json::{Value, from_str, from_value, json};
 
     use super::*;
+    use crate::action_set::codes::UNDECLARED_EFFECT_WRITE;
 
     fn ent(name: &str, mode: &str, ext: Option<&str>, lc: &Value) -> ArtifactEnvelope {
         let mut o = json!({"name": name, "consumption": mode, "properties": [{"id": "state", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "wait"}, {"value": "done"}]}}], "lifecycles": lc});
@@ -671,6 +915,244 @@ mod tests {
             o["extends"] = json!(p);
         }
         from_value(json!({"irVersion":"0.1","artifactId":format!("{name}.entity"),"kind":"entity","namespace":"acme","name":name,"version":"0.1.0","lifecycle":"draft","scope":{"orgId":"o","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"t.ts"},"payload":{"entityVersion":"2.0","objectType":o}})).expect("e")
+    }
+
+    /// Graph-only oracle, including graphs that lifecycle admission would reject.
+    /// Enumerate simple traces until the first repeat, dead end or consumption.
+    /// With three live states every trace stops within three steps.
+    fn trace_oracle(lc: &Lifecycle) -> ClaimProgress {
+        let mut work: Vec<_> = lc
+            .initial
+            .iter()
+            .map(|s| (vec![s.as_str()], Vec::new()))
+            .collect();
+        let mut failures = Vec::new();
+        let mut exit_possible = false;
+        while let Some((states, steps)) = work.pop() {
+            let (&state, prior) = states.split_last().expect("initial");
+            if state == "done" {
+                exit_possible = true;
+                continue;
+            }
+            let mut stuck = true;
+            if !prior.contains(&state) {
+                for tr in &lc.transitions {
+                    if tr.from[0] == state {
+                        stuck = false;
+                        let mut next = states.clone();
+                        next.push(tr.to.as_str());
+                        let mut trace = steps.clone();
+                        trace.push((
+                            tr.id.as_str().to_owned(),
+                            format!("{}:{state}->{}", tr.id.as_str(), tr.to),
+                        ));
+                        work.push((next, trace));
+                    }
+                }
+            }
+            if stuck {
+                failures.push((steps.len(), states[0].to_owned(), steps));
+            }
+        }
+        match failures.into_iter().min() {
+            Some((_, initial, steps)) => ClaimProgress::CanRemainLive {
+                exit_possible,
+                initial,
+                steps,
+            },
+            None => ClaimProgress::AlwaysDischarged,
+        }
+    }
+
+    /// All 512 directed graphs without self edges and all seven nonempty
+    /// initial sets include competing traces and cycles behind a prefix.
+    #[test]
+    fn three_state_progress_table() {
+        let live = ["a", "b", "c"];
+        let mut candidates = Vec::new();
+        for from in live {
+            for to in ["a", "b", "c", "done"] {
+                if from != to {
+                    candidates.push(json!({"id":format!("{from}_{to}"),"from":[from],"to":to}));
+                }
+            }
+        }
+        fn subset<T>(values: &[T], mask: usize) -> Vec<&T> {
+            values
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .map(|(_, value)| value)
+                .collect()
+        }
+        for mask in 0..512 {
+            let transitions = subset(&candidates, mask);
+            for starts in 1..8 {
+                let initial = subset(&live, starts);
+                let lc: Lifecycle = from_value(json!({"property":"state","initial":initial,"terminal":["done"],"transitions":transitions})).expect("graph");
+                let mut edges = Edges::new();
+                for tr in &lc.transitions {
+                    edges
+                        .entry(&tr.from[0])
+                        .or_default()
+                        .insert(tr.id.as_str(), tr);
+                }
+                assert_eq!(
+                    progress(&lc, &edges, &BTreeSet::from(["done"])),
+                    trace_oracle(&lc),
+                    "{mask}/{starts}"
+                );
+            }
+        }
+    }
+
+    /// Independent truth table over all four edges on two live states and one terminal.
+    #[test]
+    fn linear_progress_table() {
+        let fx: Value =
+            from_str(include_str!("../../../fixtures/consumption/v2_claims.json")).expect("fx");
+        let scope = from_value(json!({"orgId":"o","environmentId":"dev"})).expect("scope");
+        let kind = "acme.Lease";
+        let action_for = |id: &str, kind: &str| {
+            let schema = json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false});
+            from_value::<ActionRoot>(json!({
+                "actionId":format!("{kind}.{id}"),"scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"ledgerCategory":"lease",
+                "inputSchema":schema,"outputSchema":schema,"writes":[{"entityKind":kind,"change":"modified"}],
+                "effectProgram":{"kind":"fire_transition","objectIdField":"id","objectKind":kind,"entityArtifactId":format!("{kind}.entity"),"entityArtifactVersion":"0.1.0","lifecycle":"state","transition":id}
+            })).expect("action")
+        };
+        for mask in 0..16 {
+            let has = |bit| mask & bit != 0;
+            let (mut transitions, mut actions, mut contracts) =
+                (Vec::new(), Vec::new(), Vec::new());
+            for (bit, id, from, to) in [
+                (1, "pause", "open", "wait"),
+                (2, "resume", "wait", "open"),
+                (4, "close", "open", "done"),
+                (8, "release", "wait", "done"),
+            ] {
+                if !has(bit) {
+                    continue;
+                }
+                transitions.push(json!({"id":id,"from":[from],"to":to}));
+                let action = action_for(id, kind);
+                let mode = if to == "done" { "consume" } else { "pin" };
+                contracts.push(from_value(json!({"actionId":action.action_id,"actionVersion":"2","bindings":[{"name":"lease","objectType":kind,"mode":mode}]})).expect("contract"));
+                actions.push(action);
+            }
+            let lc = json!([{"property":"state","initial":["open"],"terminal":["done"],"transitions":transitions}]);
+            let entities = [ent(kind, "linear", None, &lc)];
+            if matches!(mask, 9 | 15) {
+                let context = crate::entity_artifacts::EntityArtifactSetContext {
+                    registry: &BTreeSet::new(),
+                    base: &[],
+                    tenant: None,
+                };
+                let admit = |actions: &[ActionRoot]| {
+                    let mut pool = entities.to_vec();
+                    pool.extend(actions.iter().map(|action| from_value::<ArtifactEnvelope>(json!({
+                        "irVersion":"0.1","artifactId":format!("{}.action",action.action_id),"kind":"action","namespace":"acme","name":action.action_id,
+                        "version":"0.1.0","lifecycle":"draft","scope":scope,"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"t.ts"},"payload":action
+                    })).expect("action envelope")));
+                    crate::check_artifact_set(&pool, &context)
+                };
+                let findings = admit(&actions);
+                assert!(!findings.iter().any(Diagnostic::is_error), "{findings:?}");
+                let mut missing = actions.clone();
+                missing[0].writes.clear();
+                let errors = admit(&missing);
+                assert!(errors.iter().any(|f| f.code == UNDECLARED_EFFECT_WRITE));
+            }
+            let index = ConsumptionIndex::from_artifacts(&entities);
+            let analyze = |actions: &[ActionRoot], contracts: &[ActionContractV2]| {
+                let input = ClaimContracts {
+                    index: &index,
+                    scope: &scope,
+                    contracts,
+                    actions,
+                    access: &[],
+                };
+                if mask == 15 && contracts[0].bindings[0].object_id_field.is_none() {
+                    let findings = check_claim_contracts(&input);
+                    for code in [codes::LINEAR_NO_ESCALATION, codes::LINEAR_NO_ROLE_DISCHARGE] {
+                        assert_eq!(findings.iter().filter(|f| f.code == code).count(), 2);
+                    }
+                    let messages: Vec<_> =
+                        findings.iter().map(|f| f.diagnostic().message).collect();
+                    for text in [
+                        "maximal action paths",
+                        "pause:open->wait",
+                        "resume:wait->open",
+                    ] {
+                        assert_eq!(messages.iter().filter(|m| m.contains(text)).count(), 1);
+                    }
+                }
+                claim_progress(&input, kind, "state")
+            };
+            let expected = if !has(1) && has(4) || has(1) && !has(2) && has(8) {
+                ClaimProgress::AlwaysDischarged
+            } else {
+                let mut steps = Vec::new();
+                if has(1) {
+                    steps.push(("acme.Lease.pause".into(), "pause:open->wait".into()));
+                    if has(2) {
+                        steps.push(("acme.Lease.resume".into(), "resume:wait->open".into()));
+                    }
+                }
+                ClaimProgress::CanRemainLive {
+                    exit_possible: has(4) || has(1) && has(8),
+                    initial: "open".into(),
+                    steps,
+                }
+            };
+            assert_eq!(analyze(&actions, &contracts), expected, "mask {mask}");
+            actions.push(action_for("pause", "acme.Coupon"));
+            assert_eq!(analyze(&actions, &contracts), expected, "unrelated {mask}");
+            if mask == 9 {
+                for (target, pin, write, unknown) in [
+                    (kind, true, false, true),
+                    (kind, false, false, true),
+                    ("acme.Coupon", true, false, true),
+                    ("acme.Coupon", false, true, true),
+                    ("acme.Coupon", false, false, false),
+                ] {
+                    let mut extra = fx["actions"][1].clone();
+                    extra["effectProgram"] = json!({"kind":"upsert_input_object","objectKind":target,"objectIdField":"id","entityArtifactId":format!("{target}.entity"),"entityArtifactVersion":"0.1.0"});
+                    if write {
+                        extra["writes"] = json!([{"entityKind":kind,"change":"modified"}]);
+                    }
+                    let mut roots = actions.clone();
+                    roots.push(from_value(extra).expect("upsert"));
+                    let mut bindings = contracts.clone();
+                    if pin {
+                        bindings.push(from_value(json!({"actionId":"comp_ok","actionVersion":"2","bindings":[{"name":"lease","objectType":kind,"mode":"pin"}]})).expect("pin"));
+                    }
+                    let input = ClaimContracts {
+                        index: &index,
+                        scope: &scope,
+                        contracts: &bindings,
+                        actions: &roots,
+                        access: &[],
+                    };
+                    let result = claim_progress(&input, kind, "state");
+                    if unknown {
+                        assert!(matches!(result, ClaimProgress::Unknown(_)));
+                        assert!(
+                            check_claim_contracts(&input)
+                                .iter()
+                                .any(|f| f.message.contains("unknown (unmodeled action"))
+                        );
+                    } else {
+                        assert_eq!(result, ClaimProgress::AlwaysDischarged);
+                    }
+                }
+            }
+            if let Some(first) = contracts.first_mut() {
+                first.bindings[0].object_id_field = Some("other".into());
+                let mismatch = analyze(&actions, &contracts);
+                assert!(matches!(mismatch, ClaimProgress::Unknown(_)));
+            }
+        }
     }
 
     #[test]
@@ -692,13 +1174,6 @@ mod tests {
             envs.push(ent(n, m, e, lc));
         }
         let index = ConsumptionIndex::from_artifacts(&envs);
-        let scope = ScopeRef {
-            org_id: Some("o".into()),
-            tenant_id: None,
-            workspace_id: None,
-            environment_id: Some("dev".into()),
-            business_unit_id: None,
-        };
         let access: Vec<AccessIr> = from_value(fx["access"].clone()).expect("acc");
         let actions: Vec<ActionRoot> = from_value(fx["actions"].clone()).expect("act");
         for row in fx["cases"].as_array().expect("cases") {
@@ -711,7 +1186,7 @@ mod tests {
                 .collect();
             let input = ClaimContracts {
                 index: &index,
-                scope: &scope,
+                scope: &envs[0].scope,
                 contracts: &contracts,
                 actions: &case_actions,
                 access: &access,
@@ -720,14 +1195,10 @@ mod tests {
                 .into_iter()
                 .map(|f| f.code)
                 .collect();
-            for code in &want {
+            assert_eq!(want.is_empty(), got.is_empty(), "{}", row["name"]);
+            for code in want {
                 assert!(got.contains(code.as_str()), "{}: {got:?}", row["name"]);
             }
-            assert!(
-                !want.is_empty() || got.is_empty(),
-                "{}: {got:?}",
-                row["name"]
-            );
         }
     }
 }
