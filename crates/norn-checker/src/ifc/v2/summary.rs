@@ -741,7 +741,7 @@ mod tests {
 
     #[test]
     #[rustfmt::skip]
-    fn declassification_and_endorsement_never_launder_commit_pc_residency_or_taint() {
+    fn declassification_lowers_data_never_commit_pc_or_residency_and_flows_carry_paths() {
         let marking = |id: &str| json!({ "id": id, "label": id, "severity": "high", "category": id, "mask": { "kind": "null" } });
         let vault = json!({ "id": "untrusted.vault", "label": "vault", "severity": "low", "category": "local_only", "mask": { "kind": "null" } });
         let catalog = LabelCatalog::new(&[de(marking("pii")), de(marking("local_only")), de(marking("untrusted.web")), de(vault)]);

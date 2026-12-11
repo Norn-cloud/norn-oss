@@ -12,7 +12,7 @@ mod flow_text;
 pub mod law_flow;
 mod view;
 
-use flow_text::{describe, release};
+use flow_text::{blame, describe, release};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -382,39 +382,6 @@ impl World {
         out
     }
 
-    /// [`describe`] of `expr`, naming each governing law whose marked reads
-    /// its static part carries.
-    fn blame(&self, expr: &LabelExpr, laws: &[(String, LabelSet)]) -> String {
-        fn statics(catalog: &LabelCatalog, expr: &LabelExpr, acc: LabelSet) -> LabelSet {
-            match expr {
-                LabelExpr::Static { label } => catalog.join(&acc, label),
-                LabelExpr::RowMarkings { .. } | LabelExpr::LinkMarkings { .. } => acc,
-                LabelExpr::Join { parts } => parts
-                    .iter()
-                    .fold(acc, |acc, part| statics(catalog, part, acc)),
-                LabelExpr::Endorsed { label } => {
-                    let inner = statics(catalog, label, LabelSet::default());
-                    catalog.join(&acc, &LabelCatalog::endorse(&inner))
-                }
-            }
-        }
-        let carried = statics(&self.catalog, expr, LabelSet::default());
-        let named: Vec<&str> = laws
-            .iter()
-            .filter(|(_, label)| self.catalog.flows_to(label, &carried))
-            .map(|(id, _)| id.as_str())
-            .collect();
-        if named.is_empty() {
-            describe(expr)
-        } else {
-            format!(
-                "{} read by governing Norn.law {}",
-                describe(expr),
-                named.join(", ")
-            )
-        }
-    }
-
     fn action(&self, site: &mut Site<'_>, payload: &Value, action: &Value) {
         let action_id = at(action, "/contract/actionId")
             .as_str()
@@ -453,25 +420,10 @@ impl World {
             let approved = approved(core, audit.grants);
             let guard = audit.guard(&approved);
             let result = core.body.result;
-            let (object_type, property, sink) = match &program.sink {
-                Sink::Write {
-                    object_type,
-                    property,
-                    ..
-                } => match self.sink(object_type, property) {
-                    Ok(label) => (object_type.clone(), property.clone(), label),
-                    Err(reason) => {
-                        site.push(
-                            codes::IFC_FLOW,
-                            &program.pointer,
-                            format!("{} writes {object_type}.{property}, {reason}", rule.rule_id),
-                        );
-                        continue;
-                    }
-                },
-                Sink::Refusal { code, member } => {
-                    (code.clone(), member.clone(), LabelSet::default())
-                }
+            let Some((object_type, property, sink)) =
+                self.resolve_sink(site, &program.pointer, &rule.rule_id, &program.sink)
+            else {
+                continue;
             };
             let target = WriteTarget {
                 object_type: ObjectTypeName(object_type.clone()),
@@ -509,7 +461,7 @@ impl World {
                     format!(
                         "{}: {} flows into {sink} without an approved, audited {clears}",
                         rule.rule_id,
-                        self.blame(&source, &laws)
+                        blame(&self.catalog, &source, &laws)
                     ),
                 );
             }
@@ -517,7 +469,36 @@ impl World {
         if !deciders.is_empty() {
             let decider = LabelExpr::Join { parts: deciders };
             let clears = release(untrusted_decider);
-            site.commits(action_id, &self.blame(&decider, &laws), clears);
+            site.commits(action_id, &blame(&self.catalog, &decider, &laws), clears);
+        }
+    }
+
+    fn resolve_sink(
+        &self,
+        site: &mut Site<'_>,
+        pointer: &str,
+        rule_id: &str,
+        sink: &Sink,
+    ) -> Option<(String, String, LabelSet)> {
+        match sink {
+            Sink::Write {
+                object_type,
+                property,
+                ..
+            } => match self.sink(object_type, property) {
+                Ok(label) => Some((object_type.clone(), property.clone(), label)),
+                Err(reason) => {
+                    site.push(
+                        codes::IFC_FLOW,
+                        pointer,
+                        format!("{rule_id} writes {object_type}.{property}, {reason}"),
+                    );
+                    None
+                }
+            },
+            Sink::Refusal { code, member } => {
+                Some((code.clone(), member.clone(), LabelSet::default()))
+            }
         }
     }
 
