@@ -250,3 +250,45 @@ prod_reachable(C) :- runtime_entry(C).
 prod_reachable(To) :- prod_reachable(From), prod_code_uses_crate(From, To).
 unreachable_engine_crate(C) :- norn_crate(C), !runtime_entry(C), !non_runtime_support_crate(C), !prod_reachable(C), !shelfware_crate_waived(C).
 """
+
+[[datalog_law]]
+id = "v2-consumer-matrix"
+rule = "datalog-v2-consumer-matrix"
+predicate = "missing_v2_consumer"
+statement = "Every critical V2 consumer subsystem must consume the \"norn.v2/1.0.0\" extension slot in production code; shrink-only v2_consumer_waived facts name the known gaps."
+# Shrink-only waivers for gaps tracked by parallel tracks (must shrink to 0 as each track lands):
+# - Track 1 (checker/UI V2 wiring): norn-checker/src/{structural,red_team,hygiene,cardinality,obligations}, norn-ui-checker/src
+# - Track 4 (projections/DO V2 wiring): norn-projections/src/cedar, norn-cell-do/src
+program = """
+required_v2_consumer("norn-checker/src/v2_ext").
+required_v2_consumer("norn-checker/src/structural").
+required_v2_consumer("norn-checker/src/red_team").
+required_v2_consumer("norn-checker/src/hygiene").
+required_v2_consumer("norn-checker/src/cardinality").
+required_v2_consumer("norn-checker/src/obligations").
+required_v2_consumer("norn-ui-checker/src").
+required_v2_consumer("norn-projections/src/cedar").
+required_v2_consumer("norn-cell-do/src").
+required_v2_consumer("norn-kernel/src/action_commit").
+v2_consumer_waived("norn-checker/src/structural").
+v2_consumer_waived("norn-checker/src/red_team").
+v2_consumer_waived("norn-checker/src/hygiene").
+v2_consumer_waived("norn-checker/src/cardinality").
+v2_consumer_waived("norn-checker/src/obligations").
+v2_consumer_waived("norn-ui-checker/src").
+v2_consumer_waived("norn-projections/src/cedar").
+v2_consumer_waived("norn-cell-do/src").
+v2_slot_consumed(Subsystem) :- ext_slot_in_path(Subsystem, "norn.v2/1.0.0").
+missing_v2_consumer(Subsystem) :- required_v2_consumer(Subsystem), !v2_slot_consumed(Subsystem), !v2_consumer_waived(Subsystem).
+"""
+
+[[datalog_law]]
+id = "no-shelfware-bypass"
+rule = "datalog-shelfware-bypass"
+predicate = "shelfware_bypass"
+statement = "Production Rust code must not use unused `let _... = std::mem::size_of::<...>()` reachability markers to bypass crate-reachability guards; shrink-only dummy_size_of_waived facts name existing debt."
+# Track 3 owns crates/norn-cli/src/worker_cmd.rs and will replace the marker with live usage.
+program = """
+dummy_size_of_waived("crates/norn-cli/src/worker_cmd.rs").
+shelfware_bypass(File) :- dummy_size_of_marker(File), !dummy_size_of_waived(File).
+"""

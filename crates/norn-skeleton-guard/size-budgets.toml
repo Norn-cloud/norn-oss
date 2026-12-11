@@ -1,0 +1,37 @@
+# Shrink-only binary and WebAssembly artifact size ceilings (in bytes).
+# Verified by `norn-guard size-budget` when artifacts are built;
+# ceilings may only shrink relative to the comparison base.
+
+[[artifact]]
+name = "norn"
+max_bytes = 220_000_000
+paths = ["target/release/norn"]
+
+[[artifact]]
+name = "norn-cell-rivet"
+max_bytes = 120_000_000
+paths = [
+  "crates/norn-cell-rivet/target/release/norn-cell-rivet",
+  "target/rivet/release/norn-cell-rivet",
+]
+
+[[artifact]]
+name = "norn_checker_wasm_bg.wasm"
+max_bytes = 20_000_000
+paths = [
+  "target/moon/wasm/checker/norn_checker_wasm_bg.wasm",
+  "target/norn-checker-wasm/pkg/norn_checker_wasm_bg.wasm",
+]
+
+[[artifact]]
+name = "norn_cell_wasm_bg.wasm"
+max_bytes = 12_000_000
+paths = [
+  "target/moon/wasm/cell/norn_cell_wasm_bg.wasm",
+  "target/norn-cell-wasm/pkg/norn_cell_wasm_bg.wasm",
+]
+
+[[artifact]]
+name = "norn-guard"
+max_bytes = 20_000_000
+paths = ["crates/norn-skeleton-guard/target/release/norn-guard"]

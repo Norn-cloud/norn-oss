@@ -298,6 +298,8 @@ impl Workspace<'_> {
                 | "datalog-undeclared-dep"
                 | "datalog-sm-unreachable"
                 | "datalog-sm-deadlock"
+                | "datalog-v2-consumer-matrix"
+                | "datalog-shelfware-bypass"
                 | "datalog-law-violation"
                 | "tzdb-bundle-missing"
                 | "tzdb-bundle-digest"

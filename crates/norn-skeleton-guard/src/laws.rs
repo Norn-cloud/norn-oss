@@ -53,7 +53,10 @@ struct Evidence {
 }
 
 #[derive(Default)]
-struct EvidenceSearch(Vec<String>);
+struct EvidenceSearch {
+    names: Vec<String>,
+    mocks_policy: bool,
+}
 
 fn disabled(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
@@ -79,13 +82,31 @@ impl<'ast> Visit<'ast> for EvidenceSearch {
             })
         }) && !disabled(&item.attrs)
         {
-            self.0.push(item.sig.ident.to_string());
+            self.names.push(item.sig.ident.to_string());
         }
     }
 
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
         if !disabled(&item.attrs) {
             visit::visit_item_mod(self, item);
+        }
+    }
+
+    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        if !disabled(&item.attrs) && item.ident == "Policy" {
+            self.mocks_policy = true;
+        }
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        if !disabled(&item.attrs)
+            && let Some((_, path, _)) = &item.trait_
+            && path
+                .segments
+                .last()
+                .is_some_and(|segment| segment.ident == "Authorizer")
+        {
+            self.mocks_policy = true;
         }
     }
 }
@@ -109,18 +130,20 @@ fn check_evidence(root: &Path, summaries: &Summaries, evidence: &Evidence) -> Re
     }
     let scanned;
     let relative = file.strip_prefix(root).map_err(|err| err.to_string())?;
-    let evidence_names = if let Some(summary) = summaries.get(relative) {
-        &summary.facts.laws.evidence
+    let (evidence_names, mocks_policy) = if let Some(summary) = summaries.get(relative) {
+        (&summary.facts.laws.evidence, summary.facts.laws.mocks_policy)
     } else {
         let tree = syn::parse_file(&read(&file)?).map_err(|err| err.to_string())?;
-        scanned = enabled_evidence(&tree);
-        &scanned
+        scanned = scan_evidence(&tree);
+        (&scanned.0, scanned.1)
     };
-    if evidence_names.binary_search(&evidence.symbol).is_ok() {
-        Ok(())
-    } else {
-        Err("enabled test or proof function not found".to_owned())
+    if evidence_names.binary_search(&evidence.symbol).is_err() {
+        return Err("enabled test or proof function not found".to_owned());
     }
+    if evidence.path.starts_with("crates/norn-cell-do/") && mocks_policy {
+        return Err("norn-cell-do law witness must not mock Policy/Authorizer".to_owned());
+    }
+    Ok(())
 }
 
 fn tokens(source: &str) -> Vec<&str> {
@@ -151,16 +174,18 @@ pub(crate) struct LawFacts {
     pub(crate) assume: usize,
     pub(crate) admit: usize,
     pub(crate) external: usize,
+    #[serde(default)]
+    pub(crate) mocks_policy: bool,
 }
 
-fn enabled_evidence(syntax: &syn::File) -> Vec<String> {
+fn scan_evidence(syntax: &syn::File) -> (Vec<String>, bool) {
     let mut tests = EvidenceSearch::default();
     if !disabled(&syntax.attrs) {
         tests.visit_file(syntax);
     }
-    tests.0.sort_unstable();
-    tests.0.dedup();
-    tests.0
+    tests.names.sort_unstable();
+    tests.names.dedup();
+    (tests.names, tests.mocks_policy)
 }
 
 fn is_non_escape_prefix(prev: Option<&&str>) -> bool {
@@ -168,8 +193,10 @@ fn is_non_escape_prefix(prev: Option<&&str>) -> bool {
 }
 
 pub(crate) fn summarize(source: &str, syntax: &syn::File) -> LawFacts {
+    let (evidence, mocks_policy) = scan_evidence(syntax);
     let mut facts = LawFacts {
-        evidence: enabled_evidence(syntax),
+        evidence,
+        mocks_policy,
         ..LawFacts::default()
     };
     if source.contains("assume") || source.contains("admit") || source.contains("external_body") {
@@ -355,4 +382,12 @@ pub(crate) fn monotonic(old: &str, current: &str) -> Findings {
         }
     }
     Ok(findings)
+}
+
+#[cfg(test)]
+#[rustfmt::skip]
+mod tests {
+    #[test] fn cell_do_law_witness_rejects_mock_policy_or_authorizer() -> Result<(), Box<dyn std::error::Error>> {
+        for (src, want) in [("#[test] fn real() { let _ = ActionPolicy::compile(); }", false), ("struct Policy; #[test] fn f() {}", true), ("struct M; impl Authorizer for M {} #[test] fn f() {}", true), ("struct M; impl norn_api::authz::Authorizer for M {} #[test] fn f() {}", true)] { assert_eq!(super::summarize(src, &syn::parse_file(src)?).mocks_policy, want, "{src}"); }
+        Ok(()) }
 }

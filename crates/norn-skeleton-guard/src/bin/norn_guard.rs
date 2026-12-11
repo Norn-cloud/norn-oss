@@ -28,6 +28,7 @@ const HELP: &str = "norn-guard [COMMAND] [OPTIONS]
   rivetkit-channel       Verify RivetKit lockfile and storage-version channel rules
   zen-dependency-tree    Verify vendored zen dependency tree and feature profile
   public-api-boundary    Verify norn-expr exposes only Norn-owned APIs
+  size-budget            Check built binary and WebAssembly sizes against size-budgets.toml
 
   --root PATH            Use the specified workspace root
   --config PATH          Override the workspace configuration for check, lint, local and report
@@ -43,6 +44,7 @@ const HELP: &str = "norn-guard [COMMAND] [OPTIONS]
   rivetkit-channel: --base REF --require-lock
   zen-dependency-tree: --pin PATH --fixture PATH
   public-api-boundary: --toolchain NAME
+  size-budget: --manifest PATH --check PATH
   0=ok 1=violations 2=usage or execution error";
 
 struct Cli {
@@ -61,6 +63,7 @@ enum CliCommand {
     RivetkitChannel(RivetkitChannelArgs),
     ZenDependencyTree(ZenTreeArgs),
     PublicApiBoundary(PublicApiArgs),
+    SizeBudget(SizeBudgetArgs),
 }
 
 impl CliCommand {
@@ -76,6 +79,7 @@ impl CliCommand {
             Self::RivetkitChannel(_) => "rivetkit-channel",
             Self::ZenDependencyTree(_) => "zen-dependency-tree",
             Self::PublicApiBoundary(_) => "public-api-boundary",
+            Self::SizeBudget(_) => "size-budget",
         }
     }
 
@@ -111,6 +115,13 @@ struct ZenTreeArgs {
 struct PublicApiArgs {
     root: Option<PathBuf>,
     toolchain: Option<String>,
+}
+
+#[derive(Default)]
+struct SizeBudgetArgs {
+    root: Option<PathBuf>,
+    manifest: Option<PathBuf>,
+    check: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -160,6 +171,7 @@ fn named_command(name: &str) -> Option<CliCommand> {
         "rivetkit-channel" => CliCommand::RivetkitChannel(RivetkitChannelArgs::default()),
         "zen-dependency-tree" => CliCommand::ZenDependencyTree(ZenTreeArgs::default()),
         "public-api-boundary" => CliCommand::PublicApiBoundary(PublicApiArgs::default()),
+        "size-budget" => CliCommand::SizeBudget(SizeBudgetArgs::default()),
         _ => return None,
     })
 }
@@ -236,7 +248,8 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
             | CliCommand::MoonCrates(_)
             | CliCommand::RivetkitChannel(_)
             | CliCommand::ZenDependencyTree(_)
-            | CliCommand::PublicApiBoundary(_) => continue,
+            | CliCommand::PublicApiBoundary(_)
+            | CliCommand::SizeBudget(_) => continue,
         };
         match flag {
             "--root" => workspace.root = Some(value()?.into()),
@@ -293,6 +306,12 @@ fn parse_standalone_flag(
         CliCommand::PublicApiBoundary(args) => match flag {
             "--root" => args.root = Some(value()?.into()),
             "--toolchain" => args.toolchain = Some(value()?),
+            _ => return Err(format!("{name} does not support {arg}")),
+        },
+        CliCommand::SizeBudget(args) => match flag {
+            "--root" => args.root = Some(value()?.into()),
+            "--manifest" => args.manifest = Some(value()?.into()),
+            "--check" => args.check = Some(value()?.into()),
             _ => return Err(format!("{name} does not support {arg}")),
         },
         CliCommand::Check(_)
@@ -606,6 +625,13 @@ fn run_standalone(command: &CliCommand) -> Option<Result<bool, String>> {
                 norn_skeleton_guard::ci::public_api_boundary::run(&root, args.toolchain.as_deref())
             })
         }
+        CliCommand::SizeBudget(args) => resolve_root(args.root.as_deref()).and_then(|root| {
+            norn_skeleton_guard::ci::size_budget::run(
+                &root,
+                args.manifest.as_deref(),
+                args.check.as_deref(),
+            )
+        }),
         CliCommand::Check(_)
         | CliCommand::Report(_)
         | CliCommand::Quality(_)
@@ -627,7 +653,8 @@ fn run(cli: Cli) -> Result<bool, String> {
         | CliCommand::MoonCrates(_)
         | CliCommand::RivetkitChannel(_)
         | CliCommand::ZenDependencyTree(_)
-        | CliCommand::PublicApiBoundary(_) => {
+        | CliCommand::PublicApiBoundary(_)
+        | CliCommand::SizeBudget(_) => {
             return Err("standalone command was already dispatched".to_owned());
         }
     };
@@ -686,7 +713,8 @@ fn run(cli: Cli) -> Result<bool, String> {
         | CliCommand::MoonCrates(_)
         | CliCommand::RivetkitChannel(_)
         | CliCommand::ZenDependencyTree(_)
-        | CliCommand::PublicApiBoundary(_) => {
+        | CliCommand::PublicApiBoundary(_)
+        | CliCommand::SizeBudget(_) => {
             Err("standalone command was already dispatched".to_owned())
         }
         CliCommand::Quality(args) => {
