@@ -266,7 +266,7 @@ async fn actor_jobs_keep_fifo_and_use_only_the_shared_workers() -> anyhow::Resul
     let mut replies = Vec::new();
     for _ in 0..128 {
         let mailbox = pool.register(|| Rc::new(0_u32))?;
-        for expected in 0_u32..3 {
+        for expected in [0_u32, 1, 2] {
             let work = move |seq: &mut Rc<u32>| {
                 assert_eq!(**seq, expected);
                 *seq = Rc::new(expected.saturating_add(1));

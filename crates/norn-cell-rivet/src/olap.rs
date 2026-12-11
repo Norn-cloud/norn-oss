@@ -636,14 +636,12 @@ mod tests {
         };
         let t1 = TenantId::of_scope("org_a/prod");
         let t2 = TenantId::of_scope("org_b/prod");
-        assert!(matches!(
-            call(&t1, &t1, "frontier", FR).await,
-            EngineAnswer::Answer(200, _)
-        ));
-        assert!(matches!(
-            call(&t1, &t1, "sync", SY).await,
-            EngineAnswer::Answer(200, _)
-        ));
+        for (op, body) in [("frontier", FR), ("sync", SY)] {
+            assert!(matches!(
+                call(&t1, &t1, op, body).await,
+                EngineAnswer::Answer(200, _)
+            ));
+        }
         let cat = root.join(format!("t/{}/catalog.redb", t1.as_str()));
         let EngineAnswer::Stream(response) = call(&t1, &t1, "export", EX).await else {
             panic!("expected an export")

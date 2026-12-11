@@ -295,7 +295,22 @@ fn sla_candidate(
         let writer = actions
             .iter()
             .copied()
-            .find(|action| action_targets_type(action, object_type))
+            .find(|action| {
+                action_targets_type(action, object_type)
+                    && (action
+                        .pointer("/effectProgram/kind")
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| kind.contains("create") || kind.contains("upsert"))
+                        || array(action.get("writes")).any(|write| {
+                            write.get("change").and_then(Value::as_str) == Some("created")
+                        }))
+            })
+            .or_else(|| {
+                actions
+                    .iter()
+                    .copied()
+                    .find(|action| action_targets_type(action, object_type))
+            })
             .or_else(|| random.choose(actions).copied());
         if let Some(action) = writer {
             let actor = pick_actor(actors, None, random);
@@ -442,10 +457,10 @@ fn dual_actors(snapshot: &Snapshot, principals: &[Value]) -> Vec<Value> {
     if !principals.is_empty() {
         return principals.to_vec();
     }
-    let declared_roles: BTreeSet<_> = roles(snapshot)
-        .into_iter()
-        .chain(["member", "viewer", "owner"])
-        .collect();
+    let mut declared_roles: BTreeSet<_> = roles(snapshot).into_iter().collect();
+    if declared_roles.is_empty() {
+        declared_roles.extend(["member", "viewer", "owner"]);
+    }
     let mut actors = Vec::with_capacity(declared_roles.len().saturating_mul(2));
     for role in declared_roles {
         actors.push(json!({"userId": format!("explore-{role}-a"), "roles": [role]}));

@@ -351,7 +351,7 @@ impl ExploreSession {
             let (cell, _) = self.replay(steps)?;
             let snapshot = cell.explore_snapshot()?;
             if let Some((_, prop, state)) = stuck_non_terminal(&snapshot, object_type) {
-                let expr = format!("self.{prop} != \"{state}\"");
+                let expr = format!("self.{prop} != '{state}'");
                 let assertion = wire(&json!({
                     "op": "assert_invariant",
                     "type": object_type,

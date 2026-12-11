@@ -81,7 +81,7 @@ impl StepOutcome {
 
 pub(super) struct Step {
     pub document: RuntimeValue,
-    pack: Vec<Box<serde_json::value::RawValue>>,
+    pub(super) pack: Vec<Box<serde_json::value::RawValue>>,
 }
 
 pub(super) struct World {

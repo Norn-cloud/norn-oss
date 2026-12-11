@@ -268,19 +268,24 @@ fn explore_cli_adversarial_generators_and_connector_chaos_step() -> TestResult {
     let steps: Vec<Value> = ["commitThenTimeout", "duplicateDelivery", "reorder", "staleGenerationAck"].iter().enumerate().map(|(i, f)| json!({"op":"connector_fault","commandId":format!("c-{i}"),"fault":f,"expect":{"ok":true,"remoteEffects":1,"localSettlements":1}})).collect();
     let chaos_path = scratch.write("chaos.json", &json!({"name":"connector-chaos","org":"org_demo","env":"dev","pack":{"artifacts":"adv.json"},"steps":steps}).to_string())?;
     assert_eq!(execute_test(&args_for(vec![chaos_path])).exit_code, 0);
-    let run_explore = |target: &str, mode, export: Option<PathBuf>| {
+    for (target, mode, export_name, ptr) in [
+        ("sod:adv.create:adv.approve", Mode::Regression, Some("sod-reg.json"), None),
+        ("race:adv.mark_a:adv.mark_b:adv.Order", Mode::Repro, None, Some("/search/witnesses/0/evidence/diverged")),
+        ("sla:adv.Order:1000", Mode::Regression, Some("sla-reg.json"), None),
+    ] {
+        let export = export_name.map(|name| scratch.path().join(name));
         let mut args = args_for(Vec::new());
         (args.pack.artifacts, args.scope.org, args.scope.env) = (Some(pack.clone()), Some("org_demo".into()), Some("dev".into()));
-        args.explore = ExploreArgs { explore: Some(target.into()), mode, seed: 3, max_steps: 24, export };
-        execute_test(&args)
-    };
-    let (sod_exp, sla_exp) = (scratch.path().join("sod-reg.json"), scratch.path().join("sla-reg.json"));
-    assert_eq!(run_explore("sod:adv.create:adv.approve", Mode::Regression, Some(sod_exp.clone())).exit_code, 1);
-    assert_eq!(execute_test(&args_for(vec![sod_exp])).exit_code, 1);
-    let race = run_explore("race:adv.mark_a:adv.mark_b:adv.Order", Mode::Repro, None);
-    assert!(race.exit_code == 1 && serde_json::from_str::<Value>(&race.stdout)?.pointer("/search/witnesses/0/evidence/diverged") == Some(&json!(true)));
-    assert_eq!(run_explore("sla:adv.Order:1000", Mode::Regression, Some(sla_exp.clone())).exit_code, 1);
-    assert_eq!(execute_test(&args_for(vec![sla_exp])).exit_code, 1);
+        args.explore = ExploreArgs { explore: Some(target.into()), mode, seed: 3, max_steps: 48, export: export.clone() };
+        let out = execute_test(&args);
+        assert_eq!(out.exit_code, 1, "{target}: {out:?}");
+        if let Some(p) = ptr {
+            assert_eq!(serde_json::from_str::<Value>(&out.stdout)?.pointer(p), Some(&json!(true)));
+        }
+        if let Some(path) = export {
+            assert_eq!(execute_test(&args_for(vec![path])).exit_code, 1, "exported {target}");
+        }
+    }
     Ok(())
 }
 

@@ -166,25 +166,19 @@ fn ddmin_steps<T: Copy>(trace: &[T], fails: impl Fn(&[T]) -> bool) -> Vec<T> {
     while current.len() >= 2 {
         let width = current.len().div_ceil(partitions);
         let mut reduced = false;
-        for keep_inside in [true, false] {
+        'pass: for keep_inside in [true, false] {
             let mut start = 0_usize;
             while start < current.len() {
                 let end = start.saturating_add(width).min(current.len());
                 let cand = slice_window(&current, start, end, keep_inside);
                 if !cand.is_empty() && cand.len() < current.len() && fails(&cand) {
                     current = cand;
-                    partitions = if keep_inside {
-                        2
-                    } else {
-                        partitions.saturating_sub(1).max(2)
-                    };
+                    let dec = partitions.saturating_sub(1).max(2);
+                    partitions = if keep_inside { 2 } else { dec };
                     reduced = true;
-                    break;
+                    break 'pass;
                 }
                 start = end;
-            }
-            if reduced {
-                break;
             }
         }
         if !reduced {
@@ -219,20 +213,13 @@ fn check_floors(c: &CoverageCounters, scale: u64) -> VoprResult {
 #[test]
 fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
     let mut c = CoverageCounters::default();
-    for idx in 0_u64..16 {
-        let seed = idx.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        run_steps(
-            seed,
-            if idx < 8 {
-                ALL_STEPS.as_slice()
-            } else {
-                base_steps()
-            },
-            &mut c,
-            Sabotage::None,
-            false,
-        )
-        .map_err(|e| format!("seed={seed:#x}: {e}"))?;
+    for (base, steps) in [(0_u64, ALL_STEPS.as_slice()), (8_u64, base_steps())] {
+        for offset in 0_u64..8 {
+            let idx = base.saturating_add(offset);
+            let seed = idx.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            run_steps(seed, steps, &mut c, Sabotage::None, false)
+                .map_err(|e| format!("seed={seed:#x}: {e}"))?;
+        }
     }
     check_floors(&c, 1)
 }
@@ -261,22 +248,31 @@ fn vopr_sabotage_self_test_kills_every_mutant() -> VoprResult {
 #[test]
 fn vopr_ddmin_shrinker_produces_deterministic_1_minimal_trace() -> VoprResult {
     let synth = [0_u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
-    let pair_fails = |seq: &[u8]| {
-        matches!(
-            (seq.iter().position(|&v| v == 2), seq.iter().position(|&v| v == 7)),
-            (Some(a), Some(b)) if a < b
-        )
-    };
-    let shrunk = ddmin_steps(&synth, pair_fails);
-    eq("synthetic ddmin", shrunk.as_slice(), [2_u8, 7].as_slice())?;
-    eq(
-        "deterministic repeat",
-        &ddmin_steps(&synth, pair_fails),
-        &shrunk,
-    )?;
-    for drop_idx in 0..shrunk.len() {
-        let smaller = slice_window(&shrunk, drop_idx, drop_idx.saturating_add(1), false);
-        req("1-minimal synthetic", !pair_fails(&smaller))?;
+    for (first, second) in [(2_u8, 7_u8), (1_u8, 10_u8)] {
+        let pair_fails = |seq: &[u8]| {
+            matches!(
+                (
+                    seq.iter().position(|&v| v == first),
+                    seq.iter().position(|&v| v == second)
+                ),
+                (Some(a), Some(b)) if a < b
+            )
+        };
+        let shrunk = ddmin_steps(&synth, pair_fails);
+        eq(
+            "synthetic ddmin",
+            shrunk.as_slice(),
+            [first, second].as_slice(),
+        )?;
+        eq(
+            "deterministic repeat",
+            &ddmin_steps(&synth, pair_fails),
+            &shrunk,
+        )?;
+        for drop_idx in 0..shrunk.len() {
+            let smaller = slice_window(&shrunk, drop_idx, drop_idx.saturating_add(1), false);
+            req("1-minimal synthetic", !pair_fails(&smaller))?;
+        }
     }
     let vopr_fails = |steps: &[VoprStep]| {
         let mut c = CoverageCounters::default();
@@ -307,23 +303,26 @@ fn vopr_ddmin_shrinker_produces_deterministic_1_minimal_trace() -> VoprResult {
 #[ignore = "#401: nightly 2,000-seed VOPR sweep with PRAGMA synchronous = FULL"]
 fn vopr_nightly_2000_seed_sweep() -> VoprResult {
     let mut c = CoverageCounters::default();
-    for idx in 0_u64..2_000 {
-        let seed = idx.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        let steps = if idx.checked_rem(8) == Some(0) {
-            ALL_STEPS.as_slice()
-        } else {
-            base_steps()
-        };
-        if let Err(err) = run_steps(seed, steps, &mut c, Sabotage::None, true) {
-            let minimal = ddmin_steps(steps, |cand| {
-                let mut probe = CoverageCounters::default();
-                run_steps(seed, cand, &mut probe, Sabotage::None, true).is_err()
-            });
-            let mode = if seed & 1 == 0 { "WAL" } else { "DELETE" };
-            return Err(format!(
-                "nightly VOPR failure seed={seed:#x} idx={idx} journal={mode} sync_full=true \
-                 steps={steps:?} minimal_1_ddmin={minimal:?} error={err}"
-            ));
+    for base in [0_u64, 500, 1_000, 1_500] {
+        for offset in 0_u64..500 {
+            let idx = base.saturating_add(offset);
+            let seed = idx.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let steps = if idx.checked_rem(8) == Some(0) {
+                ALL_STEPS.as_slice()
+            } else {
+                base_steps()
+            };
+            if let Err(err) = run_steps(seed, steps, &mut c, Sabotage::None, true) {
+                let minimal = ddmin_steps(steps, |cand| {
+                    let mut probe = CoverageCounters::default();
+                    run_steps(seed, cand, &mut probe, Sabotage::None, true).is_err()
+                });
+                let mode = if seed & 1 == 0 { "WAL" } else { "DELETE" };
+                return Err(format!(
+                    "nightly VOPR failure seed={seed:#x} idx={idx} journal={mode} sync_full=true \
+                     steps={steps:?} minimal_1_ddmin={minimal:?} error={err}"
+                ));
+            }
         }
     }
     check_floors(&c, 125)?;

@@ -177,8 +177,8 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
     let mb = |path| rt::max_body_bytes("POST", path);
     let sx = |path| rt::scenario_exchange("POST", path);
     assert!(got == (503, "host.unavailable".into()) && (n(&bad.1.0), n(&bad.3.0)) == (0, 0));
-    assert!(mb("/v1/optimize") == rt::LARGE_COMPUTE_MAX_BODY_BYTES);
-    assert!(mb("/v1/uploads/u:ingest-batch") == actor::MAX_PROVISION_BODY);
+    assert_eq!(mb("/v1/optimize"), rt::LARGE_COMPUTE_MAX_BODY_BYTES);
+    assert_eq!(mb("/v1/uploads/u:ingest-batch"), actor::MAX_PROVISION_BODY);
     assert!(sx("/v1/mcp") == Ex::McpBody && sx("/v1/scenarios:fork") == Ex::Always);
 }
 #[test]
@@ -187,7 +187,7 @@ fn session_capabilities_crdt_presence_and_ifc_telemetry_invariants() {
     use session::frame::{PresenceCursor, SessionAddress as Addr, SessionFrame, SessionKind};
     let addr = Addr::new(SessionKind::Crdt, "org_a", "prod", "doc:1").unwrap();
     let (now, key) = (1_700_000_000_000_u64, addr.actor_key());
-    assert!(Addr::parse_actor_key(&key) == Ok(addr.clone()));
+    assert_eq!(Addr::parse_actor_key(&key), Ok(addr.clone()));
     assert!(Addr::parse_actor_key("session/crdt/o/e/../x").is_err());
     let s1 = sc::SessionSigner::from_secret("0123456789abcdef0123456789abcdef").unwrap();
     let s2 = sc::SessionSigner::from_secret("fedcba9876543210fedcba9876543210").unwrap();
@@ -201,15 +201,17 @@ fn session_capabilities_crdt_presence_and_ifc_telemetry_invariants() {
     long.exp_ms = now.saturating_add(ttl).saturating_add(1);
     let (sig, mut hyd) = (s1.sign_control(&key, now, b"cmd"), LoroWireDriver::new());
     let vc = |bytes| s1.verify_control(&sig, &key, bytes, now).err();
-    let checks = [
+    for (got, exp) in [
         (s1.verify(&tok, &wrong, now).err(), Some(Den::WrongSession)),
         (s2.verify(&tok, &addr, now).err(), Some(Den::BadSignature)),
         (s1.verify(&tok, &addr, cap.exp_ms).err(), Some(Den::Expired)),
         (s1.mint(long, now).err(), Some(Den::TooLong)),
         (vc(b"cmd"), None),
         (vc(b"bad"), Some(Den::BadSignature)),
-    ];
-    assert!(clr == vec!["fin", "pii"] && checks.into_iter().all(|(g, e)| g == e));
+    ] {
+        assert_eq!(got, exp);
+    }
+    assert_eq!(clr, vec!["fin", "pii"]);
     let ua = br#"NLR1{"version":1,"ops":[{"peerId":1,"counter":1,"lamport":1,"kind":{"container":"map_set","name":"m","key":"k","value":"v1"}},{"peerId":1,"counter":2,"lamport":2,"kind":{"container":"text_write","name":"t","delete_len":0,"insert":"Hi"}}]}"#;
     let ub = br#"NLR1{"version":1,"ops":[{"peerId":2,"counter":1,"lamport":2,"kind":{"container":"map_set","name":"m","key":"k","value":"v2"}},{"peerId":2,"counter":2,"lamport":3,"kind":{"container":"text_write","name":"t","index":2,"delete_len":0,"insert":"!"}}]}"#;
     let (mut d1, mut d2) = (LoroWireDriver::new(), LoroWireDriver::new());
