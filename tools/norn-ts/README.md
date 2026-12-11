@@ -56,12 +56,13 @@ builders and native/WASM checker contracts.
 
 ### Typed catalog workflows
 
-Run `bun test test/domain-examples.test.ts` with the matching native CLI.
+Set `NORN_BIN` to the `norn` path printed by setup, then run
+`bun test test/domain-examples.test.ts`.
+
 The [examples](../../fixtures/authoring_v2/domain_examples) infer inputs from
-direct writes. Manuscript acceptance explicitly references the revision used
-in its guard. The test measures remaining copies and exercises both workflows
-through an additive schema change. Actors supply synthetic roles and subject IDs.
-Publication changes catalog state. External document delivery is out of scope.
+writes. Manuscript acceptance declares its guard revision. Tests count copies
+and upgrade both schemas with synthetic roles and IDs. Publication updates
+catalog state only.
 
 ### Standalone typed questions
 
