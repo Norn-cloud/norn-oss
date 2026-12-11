@@ -90,6 +90,8 @@ guards! {
     DeadVariants, crate::dead_enum_variants::GUARD, FullScan;
     ProductionConstructedVariants, crate::constructed_variants::GUARD, FullScan;
     NoStubBoundaryArgs, crate::stub_boundary_args::GUARD, FullScan;
+    NoWireUsize, crate::no_wire_usize::GUARD, FullScan;
+    FixtureByteBudget, crate::ci::size_budget::FIXTURE_GUARD;
     ProofHygiene, "proof-hygiene", FullScan, WorkspaceFiles;
     AlchemyOnlyIac, "alchemy-only-iac", WorkspaceFiles;
     DisclosureBoundary, crate::disclosure_boundary::GUARD, FullScan;
@@ -277,6 +279,8 @@ impl Workspace<'_> {
                 | "no-float-money"
                 | "disclosure-boundary"
                 | "no-stub-boundary-args"
+                | "no-wire-usize"
+                | "fixture-byte-budget"
                 | "actor-link-read-boundary"
                 | "no-precondition-error-coercion"
                 | "obligations-subtype-writer-match"
@@ -300,6 +304,8 @@ impl Workspace<'_> {
                 | "datalog-sm-deadlock"
                 | "datalog-v2-consumer-matrix"
                 | "datalog-shelfware-bypass"
+                | "datalog-kernel-record-registry-sync"
+                | "datalog-silent-policy-degrade"
                 | "datalog-law-violation"
                 | "tzdb-bundle-missing"
                 | "tzdb-bundle-digest"
@@ -496,7 +502,8 @@ impl Workspace<'_> {
             | Guard::Money
             | Guard::DeadVariants
             | Guard::DisclosureBoundary
-            | Guard::NoStubBoundaryArgs => Ok(source_guards::check(
+            | Guard::NoStubBoundaryArgs
+            | Guard::NoWireUsize => Ok(source_guards::check(
                 self.root,
                 &self.config.production_ast,
                 &[guard.name],
@@ -554,13 +561,7 @@ impl Workspace<'_> {
                     out
                 }
                 Guard::BoundaryFiles => policy::check_member_layout(root, inputs.members, selected),
-                Guard::MarkdownBudget => markdown::check_files(
-                    root,
-                    &read(&root.join(MARKDOWN_BASELINE))?,
-                    self.options.base.is_some(),
-                    inputs.files,
-                )
-                .map_err(|err| err.to_string())?,
+                Guard::MarkdownBudget => self.check_markdown_budget(inputs.files)?,
                 Guard::Ring0WasmTargets if global("crates/norn-checker-wasm/moon.yml") => {
                     policy::wasm_targets(root)?
                 }
@@ -592,6 +593,7 @@ impl Workspace<'_> {
                 | Guard::NoPreconditionErrorCoercion
                 | Guard::ObligationsSubtypeWriterMatch
                 | Guard::VerusManifest => check_soundness_guard(spec.id, root, inputs.files)?,
+                Guard::FixtureByteBudget => crate::ci::size_budget::check_directories(root)?,
                 Guard::Laws
                 | Guard::IrValidators
                 | Guard::Quality
@@ -603,6 +605,7 @@ impl Workspace<'_> {
                 | Guard::DeadVariants
                 | Guard::ProductionConstructedVariants
                 | Guard::NoStubBoundaryArgs
+                | Guard::NoWireUsize
                 | Guard::DisclosureBoundary
                 | Guard::SpecLinks
                 | Guard::RouteAuthz
@@ -627,6 +630,19 @@ impl Workspace<'_> {
         };
         let violations = self.filter(findings);
         Ok(CheckResult::new(spec.name, skipped, started, violations))
+    }
+
+    fn check_markdown_budget(
+        &self,
+        files: &[crate::workspace_files::Entry],
+    ) -> Result<Vec<Violation>, String> {
+        markdown::check_files(
+            self.root,
+            &read(&self.root.join(MARKDOWN_BASELINE))?,
+            self.options.base.is_some(),
+            files,
+        )
+        .map_err(|err| err.to_string())
     }
 }
 

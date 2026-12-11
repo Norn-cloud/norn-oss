@@ -537,7 +537,7 @@ impl Comparison<'_> {
                     }
                 } else if !self.new_crate_readme(&file, bytes)?
                     && !self.new_registry_readme(&file, bytes)?
-                    && !self.new_root_agents_md(&file, bytes)?
+                    && !self.new_root_doc(&file, bytes)?
                 {
                     added(findings, &key);
                 }
@@ -595,8 +595,13 @@ impl Comparison<'_> {
         .is_empty())
     }
 
-    fn new_root_agents_md(&self, file: &str, bytes: u64) -> Result<bool, String> {
-        if file != "AGENTS.md" || bytes > 2048 || !self.root.join(file).is_file() {
+    fn new_root_doc(&self, file: &str, bytes: u64) -> Result<bool, String> {
+        let max_bytes = match file {
+            "AGENTS.md" => 2048,
+            "NORN_STYLE.md" => 8192,
+            _ => return Ok(false),
+        };
+        if bytes > max_bytes || !self.root.join(file).is_file() {
             return Ok(false);
         }
         Ok(git(
@@ -760,51 +765,18 @@ mod tests {
     }
 
     #[test]
+    #[rustfmt::skip]
     fn exempts_new_registry_readmes_and_root_agents_md() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
-        for args in [
-            &["init", "-q"][..],
-            &["config", "user.email", "t@e.com"],
-            &["config", "user.name", "T"],
-        ] {
-            git(root, args)?;
-        }
-        std::fs::create_dir_all(root.join("registry/packs/existing"))?;
-        std::fs::write(root.join("registry/packs/existing/README.md"), "old\n")?;
-        git(root, &["add", "."])?;
-        git(root, &["commit", "-q", "-m", "base"])?;
+        for args in [&["init", "-q"][..], &["config", "user.email", "t@e.com"], &["config", "user.name", "T"]] { git(root, args)?; }
+        std::fs::create_dir_all(root.join("registry/packs/existing"))?; std::fs::write(root.join("registry/packs/existing/README.md"), "old\n")?;
+        git(root, &["add", "."])?; git(root, &["commit", "-q", "-m", "base"])?;
         std::fs::create_dir_all(root.join("registry/packs/crm/nested"))?;
-        for path in [
-            "AGENTS.md",
-            "registry/README.md",
-            "registry/packs/crm/README.md",
-            "registry/packs/crm/nested/README.md",
-        ] {
-            std::fs::write(root.join(path), "doc\n")?;
-        }
-        let check = Comparison {
-            root,
-            commit: "HEAD",
-            blobs: &BTreeMap::new(),
-        };
-        for (agents, path, bytes, want) in [
-            (false, "registry/README.md", 4096, true),
-            (false, "registry/packs/crm/README.md", 128, true),
-            (false, "registry/packs/crm/README.md", 4097, false),
-            (false, "registry/packs/crm/nested/README.md", 16, false),
-            (false, "registry/packs/existing/README.md", 16, false),
-            (false, "registry/packs/missing/README.md", 16, false),
-            (true, "AGENTS.md", 2048, true),
-            (true, "AGENTS.md", 2049, false),
-            (true, "registry/README.md", 64, false),
-        ] {
-            let got = if agents {
-                check.new_root_agents_md(path, bytes)?
-            } else {
-                check.new_registry_readme(path, bytes)?
-            };
-            assert_eq!(got, want, "{path}:{bytes}");
+        for path in ["AGENTS.md", "NORN_STYLE.md", "registry/README.md", "registry/packs/crm/README.md", "registry/packs/crm/nested/README.md"] { std::fs::write(root.join(path), "doc\n")?; }
+        let check = Comparison { root, commit: "HEAD", blobs: &BTreeMap::new() };
+        for (root_doc, path, bytes, want) in [(false, "registry/README.md", 4096, true), (false, "registry/packs/crm/README.md", 128, true), (false, "registry/packs/crm/README.md", 4097, false), (false, "registry/packs/crm/nested/README.md", 16, false), (false, "registry/packs/existing/README.md", 16, false), (false, "registry/packs/missing/README.md", 16, false), (true, "AGENTS.md", 2048, true), (true, "AGENTS.md", 2049, false), (true, "NORN_STYLE.md", 8192, true), (true, "NORN_STYLE.md", 8193, false), (true, "registry/README.md", 64, false)] {
+            assert_eq!(if root_doc { check.new_root_doc(path, bytes)? } else { check.new_registry_readme(path, bytes)? }, want, "{path}:{bytes}");
         }
         Ok(())
     }

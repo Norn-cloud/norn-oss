@@ -75,15 +75,18 @@ fn disabled(attrs: &[syn::Attribute]) -> bool {
 
 impl<'ast> Visit<'ast> for EvidenceSearch {
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        if disabled(&item.attrs) {
+            return;
+        }
         if item.attrs.iter().any(|attr| {
             attr.path().segments.last().is_some_and(|segment| {
                 let ident = &segment.ident;
                 ident == "test" || ident == "proof"
             })
-        }) && !disabled(&item.attrs)
-        {
+        }) {
             self.names.push(item.sig.ident.to_string());
         }
+        visit::visit_item_fn(self, item);
     }
 
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
@@ -99,8 +102,10 @@ impl<'ast> Visit<'ast> for EvidenceSearch {
     }
 
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
-        if !disabled(&item.attrs)
-            && let Some((_, path, _)) = &item.trait_
+        if disabled(&item.attrs) {
+            return;
+        }
+        if let Some((_, path, _)) = &item.trait_
             && path
                 .segments
                 .last()
@@ -108,6 +113,7 @@ impl<'ast> Visit<'ast> for EvidenceSearch {
         {
             self.mocks_policy = true;
         }
+        visit::visit_item_impl(self, item);
     }
 }
 
@@ -391,6 +397,6 @@ pub(crate) fn monotonic(old: &str, current: &str) -> Findings {
 #[rustfmt::skip]
 mod tests {
     #[test] fn cell_do_law_witness_rejects_mock_policy_or_authorizer() -> Result<(), Box<dyn std::error::Error>> {
-        for (src, want) in [("#[test] fn real() { let _ = ActionPolicy::compile(); }", false), ("struct Policy; #[test] fn f() {}", true), ("struct M; impl Authorizer for M {} #[test] fn f() {}", true), ("struct M; impl norn_api::authz::Authorizer for M {} #[test] fn f() {}", true)] { assert_eq!(super::summarize(src, &syn::parse_file(src)?).mocks_policy, want, "{src}"); }
+        for (src, want) in [("#[test] fn real() { let _ = ActionPolicy::compile(); }", false), ("struct Policy; #[test] fn f() {}", true), ("struct M; impl Authorizer for M {} #[test] fn f() {}", true), ("struct M; impl norn_api::authz::Authorizer for M {} #[test] fn f() {}", true), ("#[test] fn f() { struct Policy; }", true), ("#[test] fn f() { struct M; impl Authorizer for M {} }", true), ("#[ignore] #[test] fn f() { struct Policy; }", false)] { assert_eq!(super::summarize(src, &syn::parse_file(src)?).mocks_policy, want, "{src}"); }
         Ok(()) }
 }

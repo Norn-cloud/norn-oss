@@ -46,6 +46,7 @@ pub mod lint_pin;
 pub mod loc_cap;
 pub mod markdown;
 mod no_float_money;
+mod no_wire_usize;
 mod perf_antipatterns;
 mod production_ast;
 pub mod quality;
