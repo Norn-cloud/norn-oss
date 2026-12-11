@@ -297,64 +297,10 @@ impl SessionActor {
         address: &SessionAddress,
         req: &Request,
     ) -> Response {
-        if req.body().len() > MAX_CONTROL_BODY {
-            return refusal(
-                413,
-                "request.too_large",
-                "limit",
-                "control body too large",
-                "keep session control commands within 64 KiB",
-                false,
-            );
-        }
-        let signer = match SessionSigner::from_config(&self.config) {
-            Ok(signer) => signer,
-            Err(denied) => {
-                return refusal(
-                    503,
-                    denied.code(),
-                    "host",
-                    denied.message(),
-                    "configure NORN_SESSION_KEY",
-                    false,
-                );
-            }
-        };
-        let sig = req
-            .headers()
-            .get(SESSION_CONTROL_SIG_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default();
         let now = now_ms();
-        if let Err(denied) = signer.verify_control(sig, &address.actor_key(), req.body(), now) {
-            self.telemetry.emit(
-                TelemetryEvent::structural(
-                    TelemetryEventKind::ActionRefused,
-                    now,
-                    &address.scope_key(),
-                    address.kind.as_str(),
-                    &address.resource_key,
-                )
-                .with_refusal_code(denied.code()),
-            );
-            return refusal(
-                403,
-                denied.code(),
-                "permission",
-                denied.message(),
-                "control envelope signature required",
-                false,
-            );
-        }
-        let Ok(command) = serde_json::from_slice::<SessionControlCommand>(req.body()) else {
-            return refusal(
-                400,
-                "session.invalid_control",
-                "invalid",
-                "malformed session control command",
-                "send valid SessionControlCommand JSON",
-                false,
-            );
+        let command = match self.parse_control_request(address, req, now) {
+            Ok(command) => command,
+            Err(response) => return *response,
         };
         let fresh = match store::record_outbound_command(
             ctx.sql(),
@@ -388,10 +334,70 @@ impl SessionActor {
                 .unwrap_or_default(),
             );
         }
-        match self.apply_control_command(ctx, address, command, now).await {
-            Ok(reply) => json_response(200, serde_json::to_string(&reply).unwrap_or_default()),
-            Err(response) => response,
+        self.apply_control_command(ctx, address, command, now).await
+    }
+
+    fn parse_control_request(
+        &self,
+        address: &SessionAddress,
+        req: &Request,
+        now: u64,
+    ) -> Result<SessionControlCommand, Box<Response>> {
+        if req.body().len() > MAX_CONTROL_BODY {
+            return Err(Box::new(refusal(
+                413,
+                "request.too_large",
+                "limit",
+                "control body too large",
+                "keep session control commands within 64 KiB",
+                false,
+            )));
         }
+        let signer = SessionSigner::from_config(&self.config).map_err(|denied| {
+            Box::new(refusal(
+                503,
+                denied.code(),
+                "host",
+                denied.message(),
+                "configure NORN_SESSION_KEY",
+                false,
+            ))
+        })?;
+        let sig = req
+            .headers()
+            .get(SESSION_CONTROL_SIG_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        if let Err(denied) = signer.verify_control(sig, &address.actor_key(), req.body(), now) {
+            self.telemetry.emit(
+                TelemetryEvent::structural(
+                    TelemetryEventKind::ActionRefused,
+                    now,
+                    &address.scope_key(),
+                    address.kind.as_str(),
+                    &address.resource_key,
+                )
+                .with_refusal_code(denied.code()),
+            );
+            return Err(Box::new(refusal(
+                403,
+                denied.code(),
+                "permission",
+                denied.message(),
+                "control envelope signature required",
+                false,
+            )));
+        }
+        serde_json::from_slice::<SessionControlCommand>(req.body()).map_err(|_| {
+            Box::new(refusal(
+                400,
+                "session.invalid_control",
+                "invalid",
+                "malformed session control command",
+                "send valid SessionControlCommand JSON",
+                false,
+            ))
+        })
     }
 
     async fn apply_control_command(
@@ -400,8 +406,8 @@ impl SessionActor {
         address: &SessionAddress,
         command: SessionControlCommand,
         now: u64,
-    ) -> Result<SessionControlReply, Response> {
-        match command {
+    ) -> Response {
+        let reply = match command {
             SessionControlCommand::SessionKick {
                 principal,
                 reason,
@@ -412,22 +418,22 @@ impl SessionActor {
                     .revoke_principal(ctx, address, &principal, &reason, ttl_ms, now)
                     .await;
                 let locked = self.state.lock().await.locked;
-                Ok(SessionControlReply {
+                SessionControlReply {
                     disposition: ControlDisposition::Applied,
                     kicked_peers: kicked,
                     locked,
-                })
+                }
             }
             SessionControlCommand::CrdtLock { locked, reason, .. } => {
                 if let Err(error) = store::set_locked(ctx.sql(), locked).await {
-                    return Err(refusal(
+                    return refusal(
                         503,
                         "host.unavailable",
                         "host",
                         "could not persist lock state",
                         &format!("{error:#}"),
                         true,
-                    ));
+                    );
                 }
                 let sockets: Vec<WebSocket> = {
                     let mut state = self.state.lock().await;
@@ -440,23 +446,22 @@ impl SessionActor {
                         send_frame(&ws, &notice);
                     }
                 }
-                Ok(SessionControlReply {
+                SessionControlReply {
                     disposition: ControlDisposition::Applied,
                     kicked_peers: 0,
                     locked,
-                })
+                }
             }
             SessionControlCommand::ConnectorSend {
                 idempotency_key,
                 channel,
                 payload,
             } => {
-                let reply = self
-                    .apply_connector_send(address, idempotency_key, channel, payload, now)
-                    .await;
-                Ok(reply)
+                self.apply_connector_send(address, idempotency_key, channel, payload, now)
+                    .await
             }
-        }
+        };
+        json_response(200, serde_json::to_string(&reply).unwrap_or_default())
     }
 
     async fn apply_connector_send(
