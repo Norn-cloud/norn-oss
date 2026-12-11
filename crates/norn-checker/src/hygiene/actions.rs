@@ -128,11 +128,7 @@ fn v2_fields<'a>(action: &'a JsonValue, v2: &'a JsonValue, fields: &mut BTreeSet
     }
 }
 
-fn v2_gates<'a>(
-    action: &'a JsonValue,
-    v2: &'a JsonValue,
-    gates: &mut BTreeMap<String, &'a str>,
-) {
+fn v2_gates<'a>(action: &'a JsonValue, v2: &'a JsonValue, gates: &mut BTreeMap<String, &'a str>) {
     let preconditions = items(v2, "preconditions");
     for guard in preconditions {
         let name = string(guard, "refusal")
