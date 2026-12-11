@@ -8,7 +8,10 @@
 //!   `--jwks-url` + `--issuer`; the server refuses to start with neither.
 //! - Loopback by default: a non-loopback `--bind` needs `--allow-non-loopback`.
 //! - Probes: unauthenticated `GET /healthz` (liveness) and `GET /readyz`
-//!   (store reachable and not draining).
+//!   (store reachable, app definitions installed past the `--base`
+//!   provisioning, not draining). An empty cell
+//!   still serves every governed route, so an operator can bootstrap it
+//!   through `/v1/definitions:stage*` or `definitions:apply`.
 //! - Lifecycle: `SIGHUP` reloads the token file; `SIGINT`/`SIGTERM` flip
 //!   readiness, stop accepting, drain in-flight requests, checkpoint and
 //!   truncate the WAL, and exit `0`.
@@ -275,10 +278,14 @@ fn readiness(cell: &LocalCell, ready: &AtomicBool) -> HttpResponse {
             &json!({ "ok": false, "ready": false, "reason": "draining" }),
         );
     }
-    match cell.active_definitions_version() {
-        Ok(version) => probe(
+    match cell.installed_app_definitions_version() {
+        Ok(Some(version)) => probe(
             200,
             &json!({ "ok": true, "ready": true, "definitionsVersion": version }),
+        ),
+        Ok(None) => probe(
+            503,
+            &json!({ "ok": false, "ready": false, "reason": "no app definitions installed" }),
         ),
         Err(_refusal) => probe(
             503,

@@ -263,34 +263,34 @@ pub(super) struct ServeAuth {
 }
 
 impl ServeAuth {
-    /// The caller a request authenticates as: `X-Norn-Dev-Token` or a bearer
-    /// equal to the static token is the operator (simulated actor headers
-    /// apply); any other bearer must be a host JWT for the cell's scope.
+    /// The caller a request authenticates as. The operator token, sent as
+    /// `X-Norn-Dev-Token` or as a bearer, takes the actor `norn dev` takes
+    /// for its session token ([`extract_actor`]): none unless the simulated
+    /// actor headers name one, which header validation already refuses next
+    /// to `Authorization`. Any other bearer must be a host JWT for this cell,
+    /// and its actor comes only from the verified claims.
     pub(super) fn authenticate(
         &self,
         headers: &BTreeMap<String, Vec<String>>,
         scope: &CellScope,
         now: u64,
     ) -> Result<Option<LocalActor>, HttpResponse> {
-        let token_ok = |candidate: &str| self.token.as_ref().is_some_and(|t| t.verify(candidate));
-        if let Some(candidate) = single_header(headers, "x-norn-dev-token") {
-            return if token_ok(candidate) {
-                Ok(extract_actor(headers))
-            } else {
-                Err(unauthorized())
-            };
-        }
-        let bearer = single_header(headers, "authorization")
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .map(str::trim)
-            .ok_or_else(unauthorized)?;
-        if token_ok(bearer) {
-            return Ok(None);
+        let (candidate, host_token_allowed) = match single_header(headers, "x-norn-dev-token") {
+            Some(token) => (token, false),
+            None => (bearer(headers).ok_or_else(unauthorized)?, true),
+        };
+        if self
+            .token
+            .as_ref()
+            .is_some_and(|token| token.verify(candidate))
+        {
+            return Ok(extract_actor(headers));
         }
         let principal = self
             .host
             .as_ref()
-            .and_then(|host| host.principal(bearer, scope, now))
+            .filter(|_| host_token_allowed)
+            .and_then(|host| host.principal(candidate, scope, now))
             .ok_or_else(unauthorized)?;
         let mut actor = LocalActor::new(principal.subject_id, principal.roles);
         actor.attributes = principal.attributes;
@@ -301,6 +301,12 @@ impl ServeAuth {
     pub(super) fn reload(&self) -> Result<(), String> {
         self.token.as_ref().map_or(Ok(()), StaticToken::reload)
     }
+}
+
+fn bearer(headers: &BTreeMap<String, Vec<String>>) -> Option<&str> {
+    single_header(headers, "authorization")
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::trim)
 }
 
 fn unauthorized() -> HttpResponse {

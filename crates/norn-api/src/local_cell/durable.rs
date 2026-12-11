@@ -13,6 +13,9 @@ use crate::definition_staging::{StageRoute, dispatch, parse_stage_route};
 use crate::refusal::Refusal;
 use crate::scope::{CellScope, ScopeQuery};
 
+/// The definitions version a fresh cell's boot provisioning installs.
+const PROVISIONED_DEFINITIONS_VERSION: u64 = 1;
+
 impl LocalCell {
     /// Boot or reopen a file-backed local cell at `db_path` in `SQLite` WAL
     /// mode with `synchronous = FULL`, so a committed write survives a crash.
@@ -73,6 +76,19 @@ impl LocalCell {
             self.refresh_policies()?;
         }
         Ok(staged)
+    }
+
+    /// The active definitions version once anything beyond boot provisioning
+    /// is installed: provisioning writes version 1 (the
+    /// `--base` layer, possibly empty), and every app pack, apply or
+    /// staged install after it moves past that version.
+    ///
+    /// # Errors
+    /// Store or synchronization failure.
+    pub fn installed_app_definitions_version(&self) -> Result<Option<u64>, Refusal> {
+        Ok(self
+            .active_definitions_version()?
+            .filter(|version| *version > PROVISIONED_DEFINITIONS_VERSION))
     }
 
     /// Fold the write-ahead log into `cell.db` and truncate it, for a clean

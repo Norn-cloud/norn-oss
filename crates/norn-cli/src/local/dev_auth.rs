@@ -34,13 +34,15 @@ const SINGLE_VALUED_HEADERS: [&str; 18] = [
     "transfer-encoding",
 ];
 
-const ACTOR_HEADERS: [&str; 6] = [
+const ACTOR_HEADERS: [&str; 8] = [
     "x-norn-actor",
     "x-norn-actor-id",
     "x-norn-user",
     "x-norn-user-id",
     "x-norn-roles",
     "x-norn-role",
+    "x-norn-represents-type",
+    "x-norn-represents-key",
 ];
 
 /// Local session authentication secret required on every `norn dev` HTTP request.
@@ -102,7 +104,7 @@ impl DevAuth {
 }
 
 #[cfg(unix)]
-fn generate_random_hex_token() -> Result<String, String> {
+pub(super) fn generate_random_hex_token() -> Result<String, String> {
     use std::io::Read as _;
     let mut bytes = [0_u8; 32];
     let mut urandom = std::fs::File::open("/dev/urandom")
@@ -213,7 +215,7 @@ pub(super) fn validate_request_headers(
     if has_auth && ACTOR_HEADERS.iter().any(|h| headers.contains_key(*h)) {
         return Err(bad_request_with_hint(
             "request.invalid",
-            "conflicting authority headers: do not combine Authorization with X-Norn-Actor/X-Norn-Roles.",
+            "conflicting authority headers: do not combine Authorization with X-Norn-Actor/X-Norn-Roles/X-Norn-Represents-*.",
             &format!(
                 "Use X-Norn-Dev-Token when passing X-Norn-Actor/X-Norn-Roles. {DEV_AUTH_EXAMPLE}"
             ),
