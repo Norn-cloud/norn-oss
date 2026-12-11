@@ -136,6 +136,11 @@ impl<S: SqlEngine> SqliteCell<FactEvent, JsonObject, JsonObject, S> {
 
         self.store.model = candidate_model;
         *self.store.disclosure_catalog.borrow_mut() = None;
+        self.store
+            .verified_receipts
+            .borrow_mut()
+            .model_hashes
+            .clear();
         for receipt in &receipts {
             if self.store.transparency.borrow().len().checked_add(1)
                 == Some(receipt.body.commit_seq)

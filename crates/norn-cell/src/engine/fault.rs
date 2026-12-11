@@ -244,6 +244,11 @@ impl<S: SqlEngine> SqlEngine for FaultEngine<S> {
         self.inner.read_cache_revision()
     }
 
+    fn table_write_revisions(&self, tables: &[&str]) -> Result<Option<(u64, Vec<u64>)>, CellError> {
+        self.live()?;
+        self.inner.table_write_revisions(tables)
+    }
+
     fn external_data_version(&self) -> Result<Option<u64>, CellError> {
         self.live()?;
         self.inner.external_data_version()

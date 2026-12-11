@@ -781,6 +781,36 @@ impl Drop for StatementCount<'_> {
 }
 
 #[cfg(feature = "native")]
+struct SnapshotRollbackGuard<'a> {
+    engine: &'a NativeEngine,
+    changes_before: u64,
+}
+
+#[cfg(feature = "native")]
+impl Drop for SnapshotRollbackGuard<'_> {
+    fn drop(&mut self) {
+        if self.engine.conn.total_changes() != self.changes_before {
+            self.engine.table_revisions.invalidate();
+        }
+    }
+}
+
+#[cfg(feature = "native")]
+struct WriteRollbackGuard<'a> {
+    revisions: &'a table_revisions::TableRevisions,
+    committed: bool,
+}
+
+#[cfg(feature = "native")]
+impl Drop for WriteRollbackGuard<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.revisions.invalidate();
+        }
+    }
+}
+
+#[cfg(feature = "native")]
 impl SqlEngine for NativeEngine {
     fn read_isolation(&self) -> ReadIsolation {
         ReadIsolation::Revisioned
@@ -790,6 +820,10 @@ impl SqlEngine for NativeEngine {
         if !self.conn.is_autocommit() {
             return f();
         }
+        let _guard = SnapshotRollbackGuard {
+            engine: self,
+            changes_before: self.conn.total_changes(),
+        };
         let tx = rusqlite::Transaction::new_unchecked(
             &self.conn,
             rusqlite::TransactionBehavior::Deferred,
@@ -932,6 +966,10 @@ impl SqlEngine for NativeEngine {
         if !self.conn.is_autocommit() {
             return Err(CellError::Engine("nested transaction refused".to_owned()).into());
         }
+        let mut guard = WriteRollbackGuard {
+            revisions: &self.table_revisions,
+            committed: false,
+        };
         let tx = rusqlite::Transaction::new_unchecked(
             &self.conn,
             rusqlite::TransactionBehavior::Immediate,
@@ -940,6 +978,7 @@ impl SqlEngine for NativeEngine {
         match f() {
             Ok(value) => {
                 tx.commit().map_err(CellError::from)?;
+                guard.committed = true;
                 Ok(value)
             }
             Err(error) => {
