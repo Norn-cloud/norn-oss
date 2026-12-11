@@ -18,7 +18,9 @@ use norn_ir::{ActionEffectProgram, LifecycleOutcome, UpsertWriteMode};
 use serde_json::{Map, Value as JsonValue, json};
 
 use super::{
-    ExtractedSet, as_str, atom, collect_rule_roles, effective_object_lifecycles, pred, push_fact, s,
+    ExtractedSet, action_v2_accepts_receipt, action_v2_commands, action_v2_decl, as_str, atom,
+    collect_rule_roles, effective_object_lifecycles, pred, push_fact, s, v2_action_transitions,
+    v2_json_array, v2_json_get, v2_json_str,
 };
 
 /// Generic typed relation facts for declarative governance / `CoI` / goal-cascade
@@ -432,6 +434,14 @@ fn push_blast_entity_and_action_facts(set: &ExtractedSet, facts: &mut Facts) {
                     );
                 }
             }
+            if set.entity_v2_extensions.contains_key(type_name)
+                && lc.immutable.is_empty()
+                && lc.endings.is_empty()
+            {
+                for state in &lc.terminal {
+                    push_fact(facts, "irreversible_state", vec![s(type_name), s(state)]);
+                }
+            }
             for tr in &lc.transitions {
                 push_fact(
                     facts,
@@ -444,6 +454,10 @@ fn push_blast_entity_and_action_facts(set: &ExtractedSet, facts: &mut Facts) {
     for action in &set.actions {
         if !action.independent_of.is_empty() {
             push_fact(facts, "action_guarded", vec![s(&action.action_id)]);
+        }
+        let has_v2_commands = !action_v2_commands(action).is_empty();
+        if !action.commands.is_empty() || has_v2_commands {
+            push_fact(facts, "action_emits_command", vec![s(&action.action_id)]);
         }
         for write in &action.writes {
             push_fact(
@@ -491,8 +505,66 @@ fn push_blast_entity_and_action_facts(set: &ExtractedSet, facts: &mut Facts) {
                     vec![s(&action.action_id), s(object_kind), s(transition.as_str())],
                 );
             }
-            None => {}
+            None => {
+                push_v2_blast_action_facts(set, action, has_v2_commands, facts);
+            }
         }
+    }
+}
+
+fn push_v2_blast_action_facts(
+    set: &ExtractedSet,
+    action: &norn_ir::ActionRoot,
+    has_v2_commands: bool,
+    facts: &mut Facts,
+) {
+    if action_v2_accepts_receipt(action) {
+        push_fact(facts, "action_guarded", vec![s(&action.action_id)]);
+    }
+    if let Some(v2_action) = action_v2_decl(action) {
+        let mut written = BTreeSet::new();
+        for entry in v2_json_array(v2_action, "writes")
+            .iter()
+            .chain(v2_json_array(v2_action, "linkWrites"))
+        {
+            if let Some(object_type) = v2_json_str(entry, "objectType") {
+                written.insert(object_type);
+            }
+        }
+        for rows in v2_json_array(v2_action, "ownedRows") {
+            if let Some(child_type) = v2_json_str(rows, "childType") {
+                written.insert(child_type);
+            }
+        }
+        if let Some(contract) = v2_json_get(v2_action, "contract") {
+            for binding in v2_json_array(contract, "bindings") {
+                if (has_v2_commands
+                    || matches!(v2_json_str(binding, "mode"), Some("produce" | "consume")))
+                    && let Some(object_type) = v2_json_str(binding, "objectType")
+                {
+                    written.insert(object_type);
+                }
+            }
+        }
+        for object_type in written {
+            push_fact(
+                facts,
+                "action_writes_type",
+                vec![s(&action.action_id), s(object_type)],
+            );
+        }
+    }
+    for (object_type, _lc_prop, tr_id) in v2_action_transitions(set, action) {
+        push_fact(
+            facts,
+            "action_writes_type",
+            vec![s(&action.action_id), s(&object_type)],
+        );
+        push_fact(
+            facts,
+            "action_fires_transition",
+            vec![s(&action.action_id), s(&object_type), s(&tr_id)],
+        );
     }
 }
 
@@ -595,6 +667,7 @@ fn rogue_blast_radius_program() -> Program {
             pred("role_reads_type", 2, RelationKind::Input),
             pred("action_writes_type", 2, RelationKind::Input),
             pred("action_fires_transition", 3, RelationKind::Input),
+            pred("action_emits_command", 1, RelationKind::Input),
             pred("action_guarded", 1, RelationKind::Input),
             pred("transition_dest", 3, RelationKind::Input),
             pred("irreversible_state", 2, RelationKind::Input),
@@ -622,6 +695,16 @@ fn rogue_blast_radius_program() -> Program {
                     Literal::Positive(atom("action_fires_transition", &["A", "T", "Tr"])),
                     Literal::Positive(atom("transition_dest", &["T", "Tr", "S"])),
                     Literal::Positive(atom("irreversible_state", &["T", "S"])),
+                    Literal::Negative(atom("action_guarded", &["A"])),
+                ],
+            },
+            Rule {
+                id: "rogue_unreviewed_command_rule".to_owned(),
+                mode: Mode::Entailment,
+                head: atom("rogue_unreviewed_irreversible", &["R", "A"]),
+                body: vec![
+                    Literal::Positive(atom("role_grants_action", &["R", "A"])),
+                    Literal::Positive(atom("action_emits_command", &["A"])),
                     Literal::Negative(atom("action_guarded", &["A"])),
                 ],
             },

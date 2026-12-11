@@ -6,22 +6,82 @@ use norn_datalog::{
     Budget, ExecBudget, Facts, Literal, Mode, Program, RelationKind, Rule, evaluate,
 };
 use norn_ir::access::{AccessCondition, AccessRule, ResourceCompareOp, ResourceOperand};
-use norn_ir::{ActionEffectProgram, LifecycleOutcome, UpsertWriteMode};
+use norn_ir::{ActionEffectProgram, LifecycleOutcome, UpsertWriteMode, WriteChange};
 
 use super::{
-    ExtractedSet, SelfRatifiableFinding, as_str, atom, collect_rule_roles,
-    effective_object_lifecycles, effective_protected_props, is_principal_identity_attr, pred,
-    push_fact, s,
+    ExtractedSet, SelfRatifiableFinding, action_v2_accepts_receipt, action_v2_decl, as_str, atom,
+    collect_rule_roles, effective_object_lifecycles, effective_protected_props,
+    is_principal_identity_attr, pred, push_fact, s, v2_action_transitions, v2_json_array,
+    v2_json_get, v2_json_str,
 };
 
+/// Properties written exclusively from `__norn_actor_id` in v2 actions are
+/// host-populated creator/requester fields equivalent to v1 `protected` props.
+fn v2_host_actor_props(set: &ExtractedSet) -> BTreeMap<String, BTreeSet<String>> {
+    let mut actor_only: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut caller_written: BTreeSet<(String, String)> = BTreeSet::new();
+    for action in &set.actions {
+        let Some(v2_action) = action_v2_decl(action) else {
+            continue;
+        };
+        for write in v2_json_array(v2_action, "writes") {
+            let (Some(obj), Some(prop)) = (
+                v2_json_str(write, "objectType"),
+                v2_json_str(write, "property"),
+            ) else {
+                continue;
+            };
+            let rule = v2_json_get(write, "rule");
+            let used = rule.map_or_default(super::writes::v2_rule_used_params);
+            if used.len() == 1 && BTreeSet::contains(&used, "__norn_actor_id") {
+                actor_only
+                    .entry(obj.to_owned())
+                    .or_default()
+                    .insert(prop.to_owned());
+            } else if !used.is_empty() || rule.is_none() {
+                caller_written.insert((obj.to_owned(), prop.to_owned()));
+            }
+        }
+    }
+    for (obj, prop) in caller_written {
+        if let Some(props) = actor_only.get_mut(&obj) {
+            props.remove(&prop);
+        }
+    }
+    actor_only
+}
+
+fn sod_protected_props<'a>(
+    set: &'a ExtractedSet,
+    ty: &'a norn_ir::ObjectTypeDef,
+    v2_actor_props: &'a BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<&'a str> {
+    let mut props = effective_protected_props(set, ty);
+    let mut current = Some(ty);
+    for _ in 0..=set.object_types.len() {
+        let Some(cur) = current else {
+            break;
+        };
+        if let Some(host_props) = v2_actor_props.get(cur.name.as_str()) {
+            props.extend(host_props.iter().map(String::as_str));
+        }
+        current = super::parent_object_type(set, cur);
+    }
+    props
+}
+
 /// Only credit a policy `ne principal.<identity>` check as `SoD` when the
-/// compared resource field is a declared `protected` property on the rule's
-/// resource type (so callers cannot forge it to self-approve).
-fn rule_has_sod(set: &ExtractedSet, rule: &AccessRule) -> bool {
+/// compared resource field is a declared `protected` property or a v2
+/// host-populated actor property on the rule's resource type.
+fn rule_has_sod(
+    set: &ExtractedSet,
+    rule: &AccessRule,
+    v2_actor_props: &BTreeMap<String, BTreeSet<String>>,
+) -> bool {
     let Some(ty) = set.object_types.get(rule.resource_type.as_str()) else {
         return false;
     };
-    let protected_props = effective_protected_props(set, ty);
+    let protected_props = sod_protected_props(set, ty, v2_actor_props);
     if protected_props.is_empty() {
         return false;
     }
@@ -40,9 +100,13 @@ fn rule_has_sod(set: &ExtractedSet, rule: &AccessRule) -> bool {
     })
 }
 
-fn collect_sod_entity_facts(set: &ExtractedSet, facts: &mut Facts) {
+fn collect_sod_entity_facts(
+    set: &ExtractedSet,
+    v2_actor_props: &BTreeMap<String, BTreeSet<String>>,
+    facts: &mut Facts,
+) {
     for (type_name, ty) in &set.object_types {
-        if !effective_protected_props(set, ty).is_empty() {
+        if !sod_protected_props(set, ty, v2_actor_props).is_empty() {
             push_fact(facts, "protected_creator", vec![s(type_name)]);
         }
         for lc in effective_object_lifecycles(set, ty) {
@@ -60,6 +124,18 @@ fn collect_sod_entity_facts(set: &ExtractedSet, facts: &mut Facts) {
                         facts,
                         "sensitive_state",
                         vec![s(type_name), s(lc_prop), s(&ending.state)],
+                    );
+                }
+            }
+            if set.entity_v2_extensions.contains_key(type_name)
+                && lc.immutable.is_empty()
+                && lc.endings.is_empty()
+            {
+                for state in &lc.terminal {
+                    push_fact(
+                        facts,
+                        "sensitive_state",
+                        vec![s(type_name), s(lc_prop), s(state)],
                     );
                 }
             }
@@ -88,15 +164,16 @@ fn collect_sod_entity_facts(set: &ExtractedSet, facts: &mut Facts) {
 }
 
 fn collect_sod_facts(set: &ExtractedSet) -> Facts {
+    let v2_actor_props = v2_host_actor_props(set);
     let mut facts = Facts::new();
-    collect_sod_entity_facts(set, &mut facts);
+    collect_sod_entity_facts(set, &v2_actor_props, &mut facts);
     let mut action_policy_grants = BTreeMap::<&str, (usize, usize)>::new();
     let mut all_policy_roles = BTreeSet::<String>::new();
     all_policy_roles.insert("*".to_owned());
     for policy in &set.policies {
         for rule in &policy.rules {
             all_policy_roles.extend(collect_rule_roles(rule));
-            let sod = rule_has_sod(set, rule);
+            let sod = rule_has_sod(set, rule, &v2_actor_props);
             for action_id in &rule.actions {
                 let entry = action_policy_grants.entry(action_id.as_str()).or_default();
                 entry.0 = entry.0.saturating_add(1);
@@ -106,8 +183,8 @@ fn collect_sod_facts(set: &ExtractedSet) -> Facts {
             }
         }
     }
-    let mut create_actions = BTreeMap::<String, String>::new();
-    let mut transition_actions = BTreeMap::<String, (String, String, String)>::new();
+    let mut create_actions = BTreeMap::<String, Vec<String>>::new();
+    let mut transition_actions = BTreeMap::<String, Vec<(String, String, String)>>::new();
     for action in &set.actions {
         let universal_policy_sod = action_policy_grants
             .get(action.action_id.as_str())
@@ -124,7 +201,10 @@ fn collect_sod_facts(set: &ExtractedSet) -> Facts {
                 write_mode: UpsertWriteMode::CreateOnly | UpsertWriteMode::Upsert,
                 ..
             }) => {
-                create_actions.insert(action.action_id.clone(), object_kind.clone());
+                create_actions
+                    .entry(action.action_id.clone())
+                    .or_default()
+                    .push(object_kind.clone());
             }
             Some(ActionEffectProgram::FireTransition {
                 object_kind,
@@ -146,14 +226,14 @@ fn collect_sod_facts(set: &ExtractedSet) -> Facts {
                         s(transition.as_str()),
                     ],
                 );
-                transition_actions.insert(
-                    action.action_id.clone(),
-                    (
+                transition_actions
+                    .entry(action.action_id.clone())
+                    .or_default()
+                    .push((
                         object_kind.clone(),
                         lifecycle.as_str().to_owned(),
                         transition.as_str().to_owned(),
-                    ),
-                );
+                    ));
             }
             Some(
                 ActionEffectProgram::UpsertInputObject {
@@ -161,12 +241,19 @@ fn collect_sod_facts(set: &ExtractedSet) -> Facts {
                     ..
                 }
                 | ActionEffectProgram::MutateParentWithRows { .. },
-            )
-            | None => {}
+            ) => {}
+            None => collect_v2_sod_action_facts(
+                set,
+                action,
+                &mut create_actions,
+                &mut transition_actions,
+                &mut facts,
+            ),
         }
     }
     collect_sod_policy_facts(
         set,
+        &v2_actor_props,
         &all_policy_roles,
         &create_actions,
         &transition_actions,
@@ -175,11 +262,68 @@ fn collect_sod_facts(set: &ExtractedSet) -> Facts {
     facts
 }
 
+fn collect_v2_sod_action_facts(
+    set: &ExtractedSet,
+    action: &norn_ir::ActionRoot,
+    create_actions: &mut BTreeMap<String, Vec<String>>,
+    transition_actions: &mut BTreeMap<String, Vec<(String, String, String)>>,
+    facts: &mut Facts,
+) {
+    let transitions = v2_action_transitions(set, action);
+    let v2_action = action_v2_decl(action);
+    if v2_action.is_none() && transitions.is_empty() {
+        return;
+    }
+    if action_v2_accepts_receipt(action) {
+        push_fact(facts, "uses_receipt", vec![s(&action.action_id)]);
+    }
+    let mut created = BTreeSet::new();
+    if let Some(decl) = v2_action
+        && let Some(contract) = v2_json_get(decl, "contract")
+    {
+        for binding in v2_json_array(contract, "bindings") {
+            if v2_json_str(binding, "mode") == Some("produce")
+                && let Some(object_type) = v2_json_str(binding, "objectType")
+            {
+                created.insert(object_type.to_owned());
+            }
+        }
+    }
+    for write in &action.writes {
+        if write.change == WriteChange::Created {
+            created.insert(write.entity_kind.clone());
+        }
+    }
+    if !created.is_empty() {
+        create_actions
+            .entry(action.action_id.clone())
+            .or_default()
+            .extend(created);
+    }
+    for (object_type, lc_prop, tr_id) in transitions {
+        push_fact(
+            facts,
+            "transition_action",
+            vec![
+                s(&action.action_id),
+                s(&object_type),
+                s(&lc_prop),
+                s(&tr_id),
+            ],
+        );
+        transition_actions
+            .entry(action.action_id.clone())
+            .or_default()
+            .push((object_type, lc_prop, tr_id));
+    }
+}
+
 fn collect_sod_policy_facts(
     set: &ExtractedSet,
+    v2_actor_props: &BTreeMap<String, BTreeSet<String>>,
     all_policy_roles: &BTreeSet<String>,
-    create_actions: &BTreeMap<String, String>,
-    transition_actions: &BTreeMap<String, (String, String, String)>,
+    create_actions: &BTreeMap<String, Vec<String>>,
+    transition_actions: &BTreeMap<String, Vec<(String, String, String)>>,
     facts: &mut Facts,
 ) {
     let mut seen_create_grant = BTreeSet::<(String, String)>::new();
@@ -192,24 +336,28 @@ fn collect_sod_policy_facts(
             } else {
                 explicit_roles.iter().map(String::as_str).collect()
             };
-            let sod = rule_has_sod(set, rule);
+            let sod = rule_has_sod(set, rule, v2_actor_props);
             let mut rule_has_transition = false;
             for action_id in &rule.actions {
-                if let Some(ty) = create_actions.get(action_id) {
-                    for role in &effective_roles {
-                        if seen_create_grant.insert(((*role).to_owned(), ty.clone())) {
-                            push_fact(facts, "create_grant", vec![s(role), s(ty)]);
+                if let Some(types) = create_actions.get(action_id) {
+                    for ty in types {
+                        for role in &effective_roles {
+                            if seen_create_grant.insert(((*role).to_owned(), ty.clone())) {
+                                push_fact(facts, "create_grant", vec![s(role), s(ty)]);
+                            }
                         }
                     }
                 }
-                if let Some((ty, lc, tr)) = transition_actions.get(action_id) {
+                if let Some(transitions) = transition_actions.get(action_id) {
                     rule_has_transition = true;
-                    for role in &effective_roles {
-                        push_fact(
-                            facts,
-                            "transition_grant",
-                            vec![s(&rule_key), s(role), s(action_id), s(ty), s(lc), s(tr)],
-                        );
+                    for (ty, lc, tr) in transitions {
+                        for role in &effective_roles {
+                            push_fact(
+                                facts,
+                                "transition_grant",
+                                vec![s(&rule_key), s(role), s(action_id), s(ty), s(lc), s(tr)],
+                            );
+                        }
                     }
                 }
             }
@@ -340,43 +488,18 @@ pub(super) fn run_sod_reachability(
     out
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(test)] #[rustfmt::skip] mod tests {
     use super::*;
-
     #[test]
-    fn joining_actions_to_transitions_scales_with_matching_edges()
-    -> Result<(), norn_datalog::Diagnostic> {
+    fn joining_actions_to_transitions_scales_with_matching_edges() -> Result<(), norn_datalog::Diagnostic> {
         let mut facts = Facts::new();
-        for pack in 0..32 {
-            for object in 0..64 {
-                let owner = s(&format!("pack{pack}.object{object}"));
-                let lifecycle = s("status");
-                let transition = s("settle");
-                let action = s(&format!("settle{pack}_{object}"));
-                push_fact(
-                    &mut facts,
-                    "transition_action",
-                    vec![action, owner.clone(), lifecycle.clone(), transition.clone()],
-                );
-                push_fact(
-                    &mut facts,
-                    "transition_edge",
-                    vec![owner, lifecycle, transition, s("open"), s("closed")],
-                );
-            }
-        }
-        let budget = ExecBudget {
-            max_work: 2048 * 64,
-            ..ExecBudget::default()
-        };
-        let result = evaluate(
-            &sod_reachability_program(),
-            &facts,
-            Budget::default(),
-            budget,
-        )?;
-        assert_eq!(result.tuples("edge_without_sod").len(), 2048);
+        for pack in 0..32 { for object in 0..64 {
+            let (owner, lc, tr, act) = (s(&format!("pack{pack}.object{object}")), s("status"), s("settle"), s(&format!("settle{pack}_{object}")));
+            push_fact(&mut facts, "transition_action", vec![act, owner.clone(), lc.clone(), tr.clone()]);
+            push_fact(&mut facts, "transition_edge", vec![owner, lc, tr, s("open"), s("closed")]);
+        } }
+        let res = evaluate(&sod_reachability_program(), &facts, Budget::default(), ExecBudget { max_work: 2048 * 64, ..ExecBudget::default() })?;
+        assert_eq!(res.tuples("edge_without_sod").len(), 2048);
         Ok(())
     }
 }

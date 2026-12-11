@@ -202,7 +202,7 @@ impl UxChecker<'_, '_, '_, '_> {
         self.actions
             .iter()
             .map(|(binding, parsed)| {
-                let codes: BTreeSet<String> = parsed
+                let mut codes: BTreeSet<String> = parsed
                     .root
                     .effective_ui_effects()
                     .into_iter()
@@ -217,8 +217,62 @@ impl UxChecker<'_, '_, '_, '_> {
                         | ActionUiEffect::Result { .. } => None,
                     })
                     .collect();
+                codes.extend(v2_declared_refusal_codes(&parsed.root));
                 (binding.clone(), codes)
             })
             .collect()
     }
 }
+
+fn v2_declared_refusal_codes(root: &norn_ir::ActionRoot) -> BTreeSet<String> {
+    let mut codes = BTreeSet::new();
+    let Some(v2) = root
+        .extensions
+        .as_ref()
+        .and_then(|ext| ext.get("norn.v2/1.0.0"))
+        .and_then(norn_ir::JsonValue::as_object)
+    else {
+        return codes;
+    };
+    if let Some(refusals) = v2.get("refusals").and_then(norn_ir::JsonValue::as_array) {
+        for entry in refusals {
+            if let Some(code) = entry.as_string().or_else(|| {
+                entry
+                    .as_object()
+                    .and_then(|obj| obj.get("code"))
+                    .and_then(norn_ir::JsonValue::as_string)
+            }) {
+                codes.insert(code.to_owned());
+            }
+        }
+    }
+    if let Some(action) = v2.get("action").and_then(norn_ir::JsonValue::as_object) {
+        if let Some(refusals) = action
+            .get("refusals")
+            .and_then(norn_ir::JsonValue::as_array)
+        {
+            for entry in refusals {
+                if let Some(code) = entry.as_string() {
+                    codes.insert(code.to_owned());
+                }
+            }
+        }
+        if let Some(preconditions) = action
+            .get("preconditions")
+            .and_then(norn_ir::JsonValue::as_array)
+        {
+            for guard in preconditions {
+                if let Some(code) = guard
+                    .as_object()
+                    .and_then(|obj| obj.get("refusal"))
+                    .and_then(norn_ir::JsonValue::as_string)
+                {
+                    codes.insert(code.to_owned());
+                }
+            }
+        }
+    }
+    codes
+}
+
+#[cfg(test)] #[rustfmt::skip] mod tests { #[test] fn v2_declared_refusal_codes_table() -> Result<(), Box<dyn std::error::Error>> { for (ext, want) in [(None, &[][..]), (Some(serde_json::json!({"norn.v2/1.0.0":{"refusals":[{"code":"acme.top"}],"action":{"refusals":["acme.act"],"preconditions":[{"refusal":"acme.pre"}]}}})), &["acme.act","acme.pre","acme.top"])] { let mut p = serde_json::json!({"actionId":"acme.a","scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"inputSchema":{"type":"object"},"outputSchema":{"type":"object"}}); if let Some(e) = ext { p["extensions"] = e; } assert_eq!(super::v2_declared_refusal_codes(&serde_json::from_value(p)?).into_iter().collect::<Vec<_>>(), want); } Ok(()) } }
