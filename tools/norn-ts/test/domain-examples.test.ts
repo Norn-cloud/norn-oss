@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import ts from "typescript"
 import { Agg, Norn, T } from "../src/v2/index.ts"
 import { resolveNornBin } from "../src/native-compiler.ts"
 
@@ -28,10 +29,17 @@ test("grouping by status requires a stored property or a lifecycle", () => {
 })
 
 function inputs(client: string) {
-  const calls = client.matchAll(/export interface (\w+)Call \{[^]*?readonly input: \{([^]*?)\n  \}\n\}/g)
-  return Object.fromEntries(Array.from(calls, ([, name, fields]) => [
-    name, Object.fromEntries(Array.from(fields!.matchAll(/readonly (\w+): (\w+)/g), ([, k, v]) => [k, v])),
-  ]))
+  const file = ts.createSourceFile("client.ts", client, ts.ScriptTarget.Latest, true)
+  const calls = file.statements.filter(ts.isInterfaceDeclaration).filter((decl) => decl.name.text.endsWith("Call"))
+  return Object.fromEntries(calls.map((decl) => {
+    const input = decl.members.find((member) => member.name?.getText() === "input")
+    if (!input || !ts.isPropertySignature(input) || !input.type || !ts.isTypeLiteralNode(input.type)) throw new Error(decl.getText())
+    const fields = input.type.members.map((field) => {
+      if (!ts.isPropertySignature(field) || field.questionToken || !field.type) throw new Error(field.getText())
+      return [field.name.getText(), field.type.getText()]
+    })
+    return [decl.name.text.slice(0, -4), Object.fromEntries(fields)]
+  }))
 }
 
 function typecheck(dir: string, ...files: string[]) {
@@ -60,6 +68,8 @@ test("direct writes infer from their destinations even with crossed names and an
     expect(() => run("compile", source, ...scope)).toThrow("NORN-V2-TYPE")
     writeFileSync(source, crossed.replace("ctx.input.revision, StaleRevision", "ctx.input.missing, StaleRevision"))
     expect(() => run("compile", source, ...scope)).toThrow("NORN-V2-INPUT")
+    writeFileSync(source, crossed.replace("label: ctx.input.revision", "label: undefined"))
+    expect(() => run("compile", source, ...scope)).toThrow()
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }, 60_000)
 
