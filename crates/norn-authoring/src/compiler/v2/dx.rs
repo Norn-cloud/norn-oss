@@ -448,7 +448,21 @@ fn invariants(
                 return Err(name_error(prop, invariant));
             }
             let rule_id = format!("{}.{}.{invariant}", domain.namespace, snake(name));
-            let (payload, core) = row_rule(scope, registry, &rule_id, object_type, value)?;
+            let (payload, core) = if scope.deref(value).kind() == Kind::ObjectLiteralExpression {
+                let keys = ["invariant", "onUnknown"];
+                let spec = scope.record(value, &keys, &keys)?;
+                let (mut rule, core) = row_rule(
+                    scope,
+                    registry,
+                    &rule_id,
+                    object_type,
+                    spec.require("invariant")?,
+                )?;
+                rule.on_unknown = super::defs::unknown_policy(scope, &spec)?;
+                (rule, core)
+            } else {
+                row_rule(scope, registry, &rule_id, object_type, value)?
+            };
             invariants.push(payload);
             cores.push((rule_id, core));
         }

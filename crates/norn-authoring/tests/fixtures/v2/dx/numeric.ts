@@ -13,6 +13,7 @@ export const floor = Norn.setting(bank, { key: "floor", type: T.int({ lo: 0, hi:
 
 export const Account = Norn.object(bank, {
   name: "Account",
+  invariants: { nonnegative: { onUnknown: "refuse", invariant: (account) => account.balance >= 0 } },
   implements: ["finance.CashContainer"],
   properties: { balance: T.decimal({ scale: 2, lo: "0", hi: "1000000.00" }) },
 })

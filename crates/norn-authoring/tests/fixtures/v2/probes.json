@@ -97,6 +97,7 @@
       "/definitions/4/payload/writes/0/rule/program/body/lets/5/op/value/value": 1,
       "/definitions/4/payload/writes/0/rule/program/body/lets/6/op/kind": "div",
       "/definitions/4/payload/writes/0/rule/program/body/lets/6/op/scale": 2,
+      "/envelopes/0/payload/extensions/norn.v2~11.0.0/object/invariants/0/onUnknown": "refuse",
       "/definitions/5/payload/onUnknown": "require_approval",
       "/envelopes/0/payload/extensions/norn.v2~11.0.0/laws/0/onUnknown": "require_approval",
       "/definitions/5/payload/program/body/lets/1/op/value/value": 10,

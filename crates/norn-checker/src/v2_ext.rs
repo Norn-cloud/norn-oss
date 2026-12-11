@@ -473,6 +473,15 @@ impl World {
                 );
             }
         }
+        if writes.is_empty() && !array(at(action, "/linkWrites")).is_empty() {
+            for (_, label) in &laws {
+                let source = LabelExpr::Static {
+                    label: label.clone(),
+                };
+                untrusted_decider |= self.untrusted(&source, &BTreeMap::new());
+                deciders.push(source);
+            }
+        }
         if !deciders.is_empty() {
             let decider = LabelExpr::Join { parts: deciders };
             let clears = release(untrusted_decider);

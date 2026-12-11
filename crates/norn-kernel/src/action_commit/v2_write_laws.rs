@@ -13,6 +13,51 @@ fn is_framed(framed: &Framed, row: &Bound, rule: &Rule) -> bool {
 }
 
 impl<H: CellHost + ?Sized> View<'_, H> {
+    /// Explicit link targets are resolved after initial clearance. Record
+    /// post-state occurrences under distinct aliases so pre-state reads of
+    /// the same path remain fenced and labelled independently.
+    pub(in crate::action_commit::v2_exec) fn post_link_reads(
+        &self,
+        bound: &[Bound],
+        governing: &[ReadPath],
+        snapshot: &mut super::Snapshot,
+        summary: &mut norn_ir::v2::label::IfcSummary,
+    ) -> Result<(), Refused<H::Error>> {
+        use norn_ir::v2::{
+            idx::{Idx, ValueId},
+            label::ImplicitRead,
+        };
+        let aliases: BTreeMap<_, _> = bound
+            .iter()
+            .map(|row| (format!("$post.{}", row.name), &row.key))
+            .collect();
+        let post = View {
+            aliases: aliases
+                .iter()
+                .map(|(alias, key)| (alias.as_str(), *key))
+                .collect(),
+            pending: BTreeMap::new(),
+            types: BTreeMap::new(),
+            ..*self
+        };
+        let paths: Vec<_> = governing
+            .iter()
+            .filter(|path| !path.hops.is_empty())
+            .map(|path| ReadPath {
+                alias: format!("$post.{}", path.alias),
+                ..path.clone()
+            })
+            .collect();
+        post.snapshot(paths.iter(), snapshot)?;
+        summary
+            .implicit_reads
+            .extend(paths.iter().map(|path| ImplicitRead {
+                guard: ValueId::from_raw(0),
+                label: super::occurrences(path, Vec::new(), &snapshot.0, &snapshot.1),
+            }));
+        Ok(())
+    }
+
     /// Unframed post-state write laws of written rows, refusing link-mutated reads.
     ///
     /// # Errors
@@ -23,9 +68,10 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         framed: &Framed,
         now_ms: u64,
     ) -> Result<Vec<WriteLaw>, Refused<H::Error>> {
-        let written = bound
-            .iter()
-            .filter(|row| self.pending.contains_key(&row.key));
+        let sources: BTreeSet<_> = self.links.iter().map(|link| &link.key.source).collect();
+        let written = bound.iter().filter(|row| {
+            self.pending.contains_key(&row.key) || BTreeSet::contains(&sources, &row.key)
+        });
         for row in written.clone().filter(|row| row.state.exists()) {
             let Some(after) = self.pending.get(&row.key) else {
                 continue;

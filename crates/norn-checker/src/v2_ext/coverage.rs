@@ -45,7 +45,7 @@ pub fn sources<'a>(
                 (Some(Value::String(mode)), None) if mode == "partial" => None,
                 (None, Some(raw)) => {
                     let envelope: Watermark = serde_json::from_value(raw.clone())
-                        .map_err(|_| invalid(MISSING_ENVELOPE))?;
+                        .map_err(|_error| invalid(MISSING_ENVELOPE))?;
                     if envelope.max_lag_ms == 0 {
                         return Err(invalid(ZERO_MAX_LAG));
                     }

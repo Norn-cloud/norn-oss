@@ -320,14 +320,12 @@ where
         .map(|(at, write)| (write.binding.as_str(), at))
         .collect();
     let receipt_binding = admitted_clauses.receipt_binding();
-    let written: Vec<&Bound> = bound
-        .iter()
-        .filter(|row| {
-            row.mode != BindingMode::Pin
-                || writers.contains_key(row.name.as_str())
-                || receipt_binding == Some(row.name.as_str())
-        })
-        .collect();
+    let writes_fact = |row: &Bound| {
+        row.mode != BindingMode::Pin
+            || writers.contains_key(row.name.as_str())
+            || receipt_binding == Some(row.name.as_str())
+    };
+    let written: Vec<_> = bound.iter().filter(|row| writes_fact(row)).collect();
     let mut link_writes = produced_links(&*host, policy, &bound)?;
     let view = View {
         host: &*host,
@@ -377,7 +375,12 @@ where
     admitted_clauses.register_receipt_writes(&mut action_writes);
     let links = shape(raw, &bound, policy)?;
     let flow = (&action_writes, &links);
-    let (governing, framed) = produced.governing_paths(&written, flow)?;
+    let link_sources = admitted_clauses.link_sources();
+    let governed: Vec<_> = bound
+        .iter()
+        .filter(|row| writes_fact(row) || BTreeSet::contains(&link_sources, row.name.as_str()))
+        .collect();
+    let (governing, framed) = produced.governing_paths(&governed, flow)?;
     let mut snapshot = Snapshot::default();
     let rules = writes
         .iter()
@@ -393,7 +396,12 @@ where
             .chain(allocations.iter().flat_map(|a| a.scope_paths.iter())),
         &mut snapshot,
     )?;
-    produced.snapshot(governing.iter(), &mut snapshot)?;
+    produced.snapshot(
+        governing
+            .iter()
+            .filter(|p| p.hops.is_empty() || link_sources.is_empty()),
+        &mut snapshot,
+    )?;
     for row in bound.iter().filter(|row| row.state.exists()) {
         snapshot.0.insert(
             liveness_path(&row.name),
@@ -455,14 +463,17 @@ where
         links: &snapshot.1,
     };
     let now_ms = call.turn.now.as_millis();
-    let plan = |laws: &[WriteLaw]| -> Result<V2Admitted, Refused<H::Error>> {
+    let plan = |laws: &[WriteLaw],
+                snapshot: &Snapshot,
+                summary: &norn_ir::v2::label::IfcSummary|
+     -> Result<V2Admitted, Refused<H::Error>> {
         super::v2_commit::check_v2_commit_with_declassify(
             &V2CommitPlan {
                 host: &*host,
                 recorded: None,
                 record: &record,
                 authorize: &authorize,
-                summary: &summaries.main,
+                summary,
                 catalog: labels,
                 clearance,
                 sinks: &sinks,
@@ -477,7 +488,7 @@ where
         )
         .map_err(stopped)
     };
-    plan(&[])?;
+    plan(&[], &snapshot, &summaries.main)?;
     super::v2_labels::clear_with_declassify(
         &summaries.refusals,
         &at,
@@ -623,9 +634,13 @@ where
         links: &link_writes,
         ..view
     };
+    if !link_sources.is_empty() {
+        after.post_link_reads(&bound, &governing, &mut snapshot, &mut summaries.main)?;
+        plan(&[], &snapshot, &summaries.main)?;
+    }
     let mut laws = after.laws(&bound, &framed, now_ms)?;
     laws.extend(after.laws(&owned.rows, &rules::Framed::new(), now_ms)?);
-    let mut admitted = plan(&laws)?;
+    let mut admitted = plan(&laws, &snapshot, &summaries.main)?;
     let written_keys: BTreeSet<&FactKey> = fact_writes.iter().map(|write| &write.key).collect();
     admitted.drop_written_pin_fences(&written_keys);
     let (skipped_reads, series_conflict_keys, series_targets) =
@@ -968,10 +983,12 @@ fn unwired<X>(reason: &str) -> Refused<X> {
 
 #[cfg(test)]
 #[rustfmt::skip]
-pub(super) fn observed_laws(policy: &V2Policy, band: Option<&str>) -> Result<Vec<WriteLaw>, Refused<std::fmt::Error>> {
-    let key = FactKey::new("treasury.CashCount", "one");
-    let row = Bound { key: key.clone(), name: "count".into(), mode: BindingMode::Pin, state: FactState::default() };
-    let values = band.map(|v| ("band".to_owned(), RuntimeValue::String(v.into()))).into_iter().collect();
-    let view = View { host: &super::stub::NULL, policy, aliases: BTreeMap::new(), types: BTreeMap::new(), pending: BTreeMap::from([(key, values)]), links: &[], log: &LinkLog::default(), today: effects::today(100)? };
-    view.laws(&[row], &rules::Framed::new(), 100)
+pub(super) fn observed_laws(policy: &V2Policy, bands: &[Option<&str>]) -> Result<Vec<WriteLaw>, Box<Refused<std::fmt::Error>>> {
+    let rows: Vec<_> = (0..bands.len()).map(|i| Bound { key: FactKey::new("treasury.CashCount", i.to_string()), name: "count".into(), mode: BindingMode::Pin, state: FactState::default() }).collect();
+    let pending = rows.iter().zip(bands).map(|(row,band)| {
+        let values = band.map(|v| ("band".to_owned(), RuntimeValue::String(v.into()))).into_iter().chain([("counted".into(), RuntimeValue::from(1_i64))]).collect();
+        (row.key.clone(), values)
+    }).collect();
+    let view = View { host: &super::stub::NULL, policy, aliases: BTreeMap::new(), types: BTreeMap::new(), pending, links: &[], log: &LinkLog::default(), today: effects::today(100)? };
+    view.laws(&rows, &rules::Framed::new(), 100).map_err(Box::new)
 }

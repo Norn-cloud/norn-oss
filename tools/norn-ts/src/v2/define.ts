@@ -258,6 +258,9 @@ export interface ActionDef<Id extends string = string, In = unknown, C = unknown
 /** `ownedRows` of an action: per binding, each owned collection replaced by the row list in the named input. */
 export type RowWrites<B> = { readonly [K in BindingName<B>]?: Readonly<Record<string, string>> }
 
+/** A row predicate, optionally paired with its policy for incomplete evidence. */
+type Invariant<Row> = ((row: Row) => Operand<boolean>) | { readonly onUnknown: UnknownPolicy; readonly invariant: (row: Row) => Operand<boolean> }
+
 /** `Norn.law(domain, ...)`: a universal law over every row of one object type. */
 export interface DomainLaw<Id extends string = string, D = unknown> {
   readonly kind: "domainLaw"
@@ -405,7 +408,7 @@ export const Define = {
       readonly invariants?: Readonly<
         Record<
           string,
-          (row: ObjectView<ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State>>) => Operand<boolean>
+          Invariant<ObjectView<ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State>>>
         >
       >
     },

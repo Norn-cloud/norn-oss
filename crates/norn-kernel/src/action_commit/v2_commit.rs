@@ -26,8 +26,8 @@ use super::v2_labels::{
     ClearanceStage, ClearedLabels, HostSnapshot, LabelRefusal, clear_with_declassify,
 };
 use super::v2_lcwa::{
-    KleeneVal, LawAdmission, SliceCoverage, UnknownPolicy, admit_write_law, eval_exists_slice,
-    eval_forall_slice, evaluate_slice_closure,
+    Kleene, KleeneVal, LawAdmission, SliceCoverage, UnknownPolicy, admit_write_law,
+    eval_exists_slice, eval_forall_slice, evaluate_slice_closure,
 };
 use super::v2_witness::{
     AuthzProof, CertifiedParts, ClaimsVerified, CommitChecks, IfcCleared, ReplayChecked, Snap,
@@ -195,6 +195,7 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
         let plan = self.plan;
         self.fences =
             verify_claim_delta(&replay, plan.delta, plan.claim_reads).map_err(V2Stop::Claims)?;
+        let mut verdicts = BTreeMap::new();
         for law in plan.laws {
             let closure = evaluate_slice_closure(law.coverage, plan.now_ms);
             let verdict: KleeneVal = match law.observation {
@@ -203,15 +204,43 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
                     eval_forall_slice(counterexample, closure)
                 }
             };
-            let admission = admit_write_law(verdict, law.policy);
-            if admission != LawAdmission::Admit {
-                return Err(V2Stop::Law {
-                    law: law.id.clone(),
-                    admission,
-                });
+            let exists = matches!(law.observation, LawObservation::Exists { .. });
+            let identity = if exists {
+                KleeneVal::KnownFalse
+            } else {
+                KleeneVal::KnownTrue
+            };
+            let (prior, policy) = verdicts
+                .entry((law.id.as_str(), exists))
+                .or_insert((identity, law.policy));
+            *prior = match (*prior, verdict) {
+                (KleeneVal::Unknown(a), KleeneVal::Unknown(b)) => KleeneVal::Unknown(a.min(b)),
+                (a, b) if exists => a.kleene_or(b),
+                (a, b) => a.kleene_and(b),
+            };
+            if law.policy == UnknownPolicy::Refuse {
+                *policy = UnknownPolicy::Refuse;
             }
         }
-        Ok(())
+        let (mut missing, mut approval) = (None, None);
+        for ((id, _), (verdict, policy)) in verdicts {
+            let admission = admit_write_law(verdict, policy);
+            let stop = || V2Stop::Law {
+                law: id.to_owned(),
+                admission,
+            };
+            match admission {
+                LawAdmission::Admit => {}
+                LawAdmission::Violated => return Err(stop()),
+                LawAdmission::EvidenceMissing(_) => {
+                    missing.get_or_insert_with(stop);
+                }
+                LawAdmission::NeedsApproval(_) => {
+                    approval.get_or_insert_with(stop);
+                }
+            }
+        }
+        missing.or(approval).map_or(Ok(()), Err)
     }
 
     fn check_versions(&mut self, _claims: ClaimsVerified<'id>) -> Result<(), Self::Refusal> {
@@ -456,8 +485,7 @@ mod tests {
         for (wired, recorded, rec, laws, ok, want) in cases { assert_eq!(run(wired, recorded, rec, laws, if ok { &allow } else { &deny }), Err(want)); }
         use super::super::v2_exec::{V2Policy, observed_laws};
         use serde_json::{Value, json};
-        use LawAdmission::{EvidenceMissing, NeedsApproval, Violated};
-        use UnknownReason::{IncompleteScope, StaleWatermark};
+        use super::super::v2_lcwa::{LawAdmission::{EvidenceMissing, NeedsApproval, Violated}, UnknownReason::{IncompleteScope, StaleWatermark}};
         let docs: Vec<Value> = serde_json::from_str(include_str!("../../../norn-checker/tests/fixtures/v2/treasury.json")).expect("domain");
         let mut entity = docs.into_iter().nth(3).expect("count");
         let mut connector: Value = serde_json::from_str(include_str!("../../../../fixtures/ir/retail-inventory.connector.json")).expect("connector");
@@ -465,13 +493,18 @@ mod tests {
         let (approve, refuse, pass, fail) = ("require_approval", "refuse", Some("minor"), Some("major"));
         for (source, policy, band, expected) in [(&fresh, approve, pass, None), (&fresh, approve, fail, Some(Violated)), (&partial, approve, fail, Some(Violated)), (&partial, approve, pass, Some(NeedsApproval(IncompleteScope))), (&partial, refuse, pass, Some(EvidenceMissing(IncompleteScope))), (&missing, approve, pass, Some(NeedsApproval(IncompleteScope))), (&fresh, refuse, None, Some(EvidenceMissing(IncompleteScope))), (&old, refuse, pass, Some(EvidenceMissing(StaleWatermark)))] {
             let ext = &mut entity["payload"]["extensions"]["norn.v2/1.0.0"];
-            ext["object"]["invariants"] = json!([]); ext["laws"][0]["onUnknown"] = json!(policy);
+            ext["object"]["invariants"][0]["onUnknown"] = json!(policy); ext["laws"][0]["onUnknown"] = json!(policy);
             let mut mapping = json!({"kind":"field","resourceId":"inventory_csv","sourcePath":"$.sku","targetObjectKind":"treasury.CashCount","targetField":"band"});
             mapping.as_object_mut().expect("mapping").extend(source.as_object().expect("coverage").clone()); connector["payload"]["mappings"] = json!([mapping]);
             let artifacts = [entity.clone(), connector.clone()].map(|doc| serde_json::from_value(doc).expect("envelope"));
-            let laws = observed_laws(&V2Policy::from_artifacts(&artifacts).expect("policy"), band).expect("observations");
-            assert_eq!(laws.len(), 1);
-            assert_eq!(run(true, None, &bound, &laws, &allow).err(), expected.map(|admission| V2Stop::Law { law: "treasury.no_major_variance".into(), admission }), "{source} {policy} {band:?}");
+            let installed = V2Policy::from_artifacts(&artifacts).expect("policy");
+            let laws = observed_laws(&installed, &[band]).expect("observations");
+            assert_eq!(laws.len(), 2);
+            let law = if *source == fresh || expected == Some(Violated) { "treasury.no_major_variance" } else { "treasury.cash_count.counted_non_negative" };
+            assert_eq!(run(true, None, &bound, &laws, &allow).err(), expected.map(|admission| V2Stop::Law { law: law.into(), admission }), "{source} {policy} {band:?}");
+            for rows in [[None, fail], [fail, None], [pass, fail], [fail, pass]] {
+                assert_eq!(run(true, None, &bound, &observed_laws(&installed, &rows).expect("two rows"), &allow).err(), Some(V2Stop::Law { law: "treasury.no_major_variance".into(), admission: Violated }), "{source} {policy} {rows:?}");
+            }
             assert_eq!(run(true, None, &bound, &laws, &deny), Err(V2Stop::Unauthorized("denied".into())));
         }
         let admitted = run(true, None, &bound, &[], &allow).expect("admitted");

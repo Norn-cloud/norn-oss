@@ -58,8 +58,9 @@ fn prepare<'a>(
     act: &'a ActionRoot,
     raw: &'a JsonObject,
     actor: &str,
-) -> Result<ActionInputPreparation<'a>, norn_kernel::ActionRefusal<Infallible>> {
+) -> Result<ActionInputPreparation<'a>, Box<norn_kernel::ActionRefusal<Infallible>>> {
     prepare_action_input_for_call(act, raw, "test.target.create.action", "1.0.0", actor)
+        .map_err(Box::new)
 }
 
 fn assert_rejected_preparation(
@@ -95,7 +96,7 @@ fn actor_preparation_binding_and_null_derivation_refuse() {
     let null_in: JsonObject = serde_json::from_value(json!({ "code": null })).unwrap();
     let err = prepare(&derived, &null_in, "person:authenticated").unwrap_err();
     assert!(
-        matches!(err, norn_kernel::ActionRefusal::InvalidInput { ref field } if field == "code"),
+        matches!(*err, norn_kernel::ActionRefusal::InvalidInput { ref field } if field == "code"),
         "{err:?}"
     );
 }
@@ -139,7 +140,7 @@ proptest::proptest! {
         for _ in 0..depth { payload = json!({"nested":[payload]}); }
         let raw: JsonObject = serde_json::from_value(payload).unwrap();
         let error = prepare(&action, &raw, "person:authenticated").unwrap_err();
-        proptest::prop_assert!(matches!(error,norn_kernel::ActionRefusal::InvalidInput {field: ref rejected} if rejected == field), "caller authority field must refuse");
+        proptest::prop_assert!(matches!(*error,norn_kernel::ActionRefusal::InvalidInput {field: ref rejected} if rejected == field), "caller authority field must refuse");
         let mut invocation = call(&action,raw,"1.0.0"); invocation.actor = "person:authenticated".into();
         let definitions = types(); let catalog = TypeCatalog::new(&definitions); let mut storage = cell();
         let error = commit_action(&mut storage,&catalog,&invocation,&Allow).unwrap_err();
@@ -159,12 +160,8 @@ fn prepared_input_token_binding_unbound_and_size_bounds_refuse() {
     let mut wrong_art = call(&act, raw.clone(), "1.0.0");
     wrong_art.action_artifact_id = "test.other.action";
     let base_call = call(&act, raw.clone(), "1.0.0");
-    assert_rejected_preparation(
-        "unbound",
-        prepare_action_input::<Infallible>(&act, &raw).unwrap(),
-        &base_call,
-        &catalog,
-    );
+    let unbound = prepare_action_input::<Infallible>(&act, &raw).unwrap();
+    assert_rejected_preparation("unbound", unbound, &base_call, &catalog);
     for (label, wrong) in [
         ("raw input", call(&act, input("different"), "1.0.0")),
         ("action version", call(&act, raw.clone(), "2.0.0")),

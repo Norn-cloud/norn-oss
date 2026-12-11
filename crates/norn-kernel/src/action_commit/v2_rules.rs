@@ -522,6 +522,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         let pending: BTreeMap<(&FactKey, &String), &FactKey> = self
             .links
             .iter()
+            .filter(|write| matches!(write.mutation, crate::cell_host::LinkMutation::Add { .. }))
             .map(|write| ((&write.key.source, &write.key.link), &write.key.target))
             .collect();
         for hop in &path.hops {
