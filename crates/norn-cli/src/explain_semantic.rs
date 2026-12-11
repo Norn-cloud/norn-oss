@@ -286,12 +286,6 @@ fn has_read_action(rule: &AccessRule) -> bool {
         .any(|act| act == READ_ACTION || act == SLICE_READ_ACTION)
 }
 
-fn has_marking_action(rule: &AccessRule) -> bool {
-    rule.actions
-        .iter()
-        .any(|act| act == REVEAL_ACTION || act == DECLASSIFY_ACTION)
-}
-
 fn rule_roles(rule: &AccessRule) -> Vec<String> {
     let mut roles = BTreeSet::new();
     for cond in &rule.all_of {
@@ -708,6 +702,76 @@ fn execute_object_who_can_read(
     Ok((render_who_can_read_text(&doc), true))
 }
 
+fn has_callable_action(rule: &norn_ir::AccessRule) -> bool {
+    rule.actions.iter().any(|action| {
+        !matches!(
+            action.as_str(),
+            "norn.read" | "norn.read.slice" | "norn.reveal" | "norn.declassify"
+        )
+    })
+}
+
+fn build_descendants_index<'a>(
+    catalog: &'a SemanticCatalog,
+    lineage_map: &'a BTreeMap<String, Vec<String>>,
+) -> BTreeMap<&'a str, Vec<&'a str>> {
+    let mut by_ancestor: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
+    for obj in catalog.objects.keys() {
+        let Some(chain) = lineage_map.get(obj.as_str()) else {
+            continue;
+        };
+        for ancestor in chain {
+            by_ancestor
+                .entry(ancestor.as_str())
+                .or_default()
+                .push(obj.as_str());
+        }
+    }
+    by_ancestor
+}
+
+fn evaluate_role_read_target(
+    role_name: &str,
+    role_vec: &[String],
+    target: &str,
+    catalog: &SemanticCatalog,
+    reads: &norn_api::declared_reads::DeclaredReads,
+    descendants_index: &BTreeMap<&str, Vec<&str>>,
+    scope: &BTreeMap<String, String>,
+) -> (bool, bool) {
+    let probe_one = |object_type: &str| {
+        let probe = reads.evaluate_query(&ConcreteReadQuery {
+            principal: &format!("role:{role_name}"),
+            roles: role_vec,
+            object_type,
+            resource_id: None,
+            resource_values: None,
+            scope: Some(scope),
+        });
+        (
+            probe.direct_read.is_allowed(),
+            probe.slice_read.is_allowed(),
+        )
+    };
+    if catalog.objects.contains_key(target) {
+        return probe_one(target);
+    }
+    let Some(descendants) = descendants_index.get(target) else {
+        return (false, false);
+    };
+    if descendants.is_empty() {
+        return (false, false);
+    }
+    let mut collection_ok = true;
+    let mut slice_ok = true;
+    for desc in descendants {
+        let (direct, slice) = probe_one(desc);
+        collection_ok &= direct;
+        slice_ok &= slice;
+    }
+    (collection_ok, slice_ok)
+}
+
 fn collect_role_rules(
     role_name: &str,
     catalog: &SemanticCatalog,
@@ -718,6 +782,7 @@ fn collect_role_rules(
     let mut readable_types = Vec::new();
     let mut callable_actions = Vec::new();
     let role_vec = vec![role_name.to_owned()];
+    let descendants_index = build_descendants_index(catalog, lineage_map);
     for (artifact_id, access) in &catalog.policies {
         for rule in &access.rules {
             if !rule_mentions_role(rule, role_name) {
@@ -730,14 +795,15 @@ fn collect_role_rules(
                     .cloned()
                     .unwrap_or_else(|| vec![target.to_owned()]);
                 let (obj_markings, prop_markings, _) = collect_object_markings(catalog, &lineage);
-                let probe = reads.evaluate_query(&ConcreteReadQuery {
-                    principal: &format!("role:{role_name}"),
-                    roles: &role_vec,
-                    object_type: target,
-                    resource_id: None,
-                    resource_values: None,
-                    scope: Some(scope),
-                });
+                let (collection_allowed, slice_allowed) = evaluate_role_read_target(
+                    role_name,
+                    &role_vec,
+                    target,
+                    catalog,
+                    reads,
+                    &descendants_index,
+                    scope,
+                );
                 let mut entry = rule_json(&access.policy_id, artifact_id, rule);
                 if let Some(map) = entry.as_object_mut() {
                     map.insert(
@@ -746,15 +812,13 @@ fn collect_role_rules(
                     );
                     map.insert(
                         "runtimeCollectionAllowed".to_owned(),
-                        Value::Bool(probe.direct_read.is_allowed()),
+                        Value::Bool(collection_allowed),
                     );
-                    map.insert(
-                        "runtimeSliceAllowed".to_owned(),
-                        Value::Bool(probe.slice_read.is_allowed()),
-                    );
+                    map.insert("runtimeSliceAllowed".to_owned(), Value::Bool(slice_allowed));
                 }
                 readable_types.push(entry);
-            } else if !has_marking_action(rule) {
+            }
+            if has_callable_action(rule) {
                 callable_actions.push(rule_json(&access.policy_id, artifact_id, rule));
             }
         }
@@ -782,11 +846,24 @@ fn execute_role(
         .filter(|entry| rule_mentions_role(&entry.rule, role_name))
         .map(marking_rule_json)
         .collect();
-    let decision = concrete.resource.resource.take().and_then(|res| {
+    let decision = if let Some(res) = concrete.resource.resource.take() {
         let (target_type, res_id) = match res.split_once('/') {
             Some((ty, id)) => (ty.to_owned(), Some(id.to_owned())),
             None => (res, None),
         };
+        if !catalog.objects.contains_key(&target_type) {
+            let doc = json!({
+                "format": "norn/explain-role@1",
+                "admitted": false,
+                "role": role_name,
+                "objectType": target_type,
+                "error": format!("object type `{target_type}` is not declared"),
+            });
+            if args.format == "json" {
+                return Ok((canonical_json_string(&doc)?, false));
+            }
+            return Ok((format!("Unknown object type: {target_type}"), false));
+        }
         if concrete.principal.principal.is_none() {
             concrete.principal.principal = Some(format!("role:{role_name}"));
         }
@@ -798,7 +875,9 @@ fn execute_role(
             &role_vec,
             &catalog.artifacts,
         )
-    });
+    } else {
+        None
+    };
     let doc = json!({
         "format": "norn/explain-role@1",
         "admitted": true,

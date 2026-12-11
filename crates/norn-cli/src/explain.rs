@@ -383,6 +383,9 @@ mod tests {
         let (rr, ok) = run(&["norn", "explain", "role", "store_manager", "--defs", defs, "--format", "json", "--resource", "hr.CashTillShift/shift-1"]);
         let rv: serde_json::Value = serde_json::from_str(&rr).unwrap();
         assert!(ok && rv["readableTypes"][0]["resourceType"] == "hr.CashTillShift" && rv["decision"]["directReadAllowed"] == true);
+        let (bad_rr, ok_bad) = run(&["norn", "explain", "role", "store_manager", "--defs", defs, "--format", "json", "--resource", "hr.Typo/1"]);
+        let bad_v: serde_json::Value = serde_json::from_str(&bad_rr).unwrap();
+        assert!(!ok_bad && bad_v["admitted"] == false);
         let (rt, ok_rt) = run(&["norn", "explain", "role", "cashier", "--defs", defs, "--format", "text"]);
         assert!(ok_rt && rt.contains("Role cashier") && rt.contains("hr.CashTillShift"));
     }

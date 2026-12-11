@@ -414,49 +414,15 @@ fn is_some_guards_narrow_options() {
     }
 }
 
+#[rustfmt::skip]
 #[test]
 fn fold_fuel_is_bounded_by_list_length_and_budget() {
-    let list = |max_len| CoreType::List {
-        elem: Box::new(int(0, 1)),
-        max_len,
-    };
-    let fold = |max_len| {
-        program(
-            &[list(max_len)],
-            vec![
-                param(0, 0, list(max_len)),
-                konst(1, int(0, 0), Literal::Int(0)),
-                bind(
-                    4,
-                    int(0, 1_000_000),
-                    Op::Fold {
-                        list: v(0),
-                        init: v(1),
-                        acc: v(2),
-                        elem: v(3),
-                        step: Block {
-                            lets: vec![bind(
-                                5,
-                                int(0, 1_000_000),
-                                Op::Bin {
-                                    fun: BinOp::Max,
-                                    lhs: v(2),
-                                    rhs: v(3),
-                                },
-                            )],
-                            result: v(5),
-                        },
-                    },
-                ),
-            ],
-            4,
-        )
-    };
-    for (max_len, len, expect_total, expect_valid) in [
-        (10_u32, 10_usize, true, true),
-        (10, 11, true, false),
-        (100_000, 1000, false, true),
-    ] {
+    let list = |max_len| CoreType::List { elem: Box::new(int(0, 1)), max_len };
+    let fold = |max_len| program(&[list(max_len)], vec![
+        param(0, 0, list(max_len)), konst(1, int(0, 0), Literal::Int(0)),
+        bind(4, int(0, 1_000_000), Op::Fold { list: v(0), init: v(1), acc: v(2), elem: v(3), step: Block { lets: vec![bind(5, int(0, 1_000_000), Op::Bin { fun: BinOp::Max, lhs: v(2), rhs: v(3) })], result: v(5) } }),
+    ], 4);
+    for (max_len, len, expect_total, expect_valid) in [(10_u32, 10_usize, true, true), (10, 11, true, false), (100_000, 1000, false, true)] {
         let core = admit_core(fold(max_len), &env(1000)).unwrap();
         if expect_total {
             assert_eq!(core.totality(), Totality::Total);
@@ -682,6 +648,25 @@ fn footprints_fail_closed_on_undeclared_aliases_and_track_hops() {
             );
             assert_eq!(report.executed_reads.reads, BTreeSet::from([owner.clone()]));
             assert!(footprints.prefetch.covers(&report.executed_reads));
+        }
+    }
+}
+
+#[rustfmt::skip]
+#[test]
+fn value_bound_hard_ceilings_never_admit_trapping_total_programs() {
+    let list_ty = |max_len, elem_bytes| CoreType::List { elem: Box::new(CoreType::Text { max_bytes: elem_bytes }), max_len };
+    for (prog, expect_trap) in [
+        (program(&[], vec![konst(0, CoreType::Text { max_bytes: 2_000_000 }, Literal::Text("x".repeat(1_100_000)))], 0), Some(TrapKind::TextTooLong)),
+        (program(&[], vec![konst(0, CoreType::Text { max_bytes: 64 }, Literal::Text("ok".into()))], 0), None),
+        (program(&[list_ty(20, 65_536)], vec![param(0, 0, list_ty(20, 65_536))], 0), Some(TrapKind::ListTooLong)),
+        (program(&[list_ty(12_000, 20)], vec![param(0, 0, list_ty(12_000, 20))], 0), Some(TrapKind::ListTooLong)),
+        (program(&[list_ty(2, 16)], vec![param(0, 0, list_ty(2, 16))], 0), None),
+    ] {
+        let core = admit_core(prog, &env(1000)).unwrap();
+        match expect_trap {
+            None => assert_eq!(core.totality(), Totality::Total),
+            Some(kind) => assert!(matches!(core.totality(), Totality::Fallible { ref traps, .. } if traps.contains(&kind)), "got {:?}", core.totality()),
         }
     }
 }
