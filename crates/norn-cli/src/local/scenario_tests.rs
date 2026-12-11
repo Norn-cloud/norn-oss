@@ -84,7 +84,6 @@ fn confined(root: &Path, scenarios: Vec<PathBuf>) -> crate::authoring::CommandOu
     execute_test_confined(&args_for(scenarios), root)
 }
 
-#[rustfmt::skip]
 #[test]
 fn confined_runs_compile_inside_the_workspace_and_refuse_escapes() -> TestResult {
     let parent = TempWorkspace::new("confined")?;
@@ -93,17 +92,33 @@ fn confined_runs_compile_inside_the_workspace_and_refuse_escapes() -> TestResult
     parent.write("outside.ts", TICKET_TS)?;
     parent.write("ws/scenarios/ok.json", r#"{"name":"boots","org":"org_ops","env":"dev","pack":{"source":"../src/model.ts"},"steps":[{"op":"advance_clock","ms":5}]}"#)?;
     let ok = confined(&ws, vec![PathBuf::from("scenarios")]);
-    assert!(ok.exit_code == 0 && serde_json::from_str::<Value>(&ok.stdout)?.get("ok") == Some(&json!(true)), "{ok:?}");
+    assert!(
+        ok.exit_code == 0
+            && serde_json::from_str::<Value>(&ok.stdout)?.get("ok") == Some(&json!(true)),
+        "{ok:?}"
+    );
     parent.write("ws/escape.json", r#"{"name":"escape","org":"org_ops","env":"dev","pack":{"source":"../outside.ts"},"steps":[]}"#)?;
     let escaped = confined(&ws, vec![PathBuf::from("escape.json")]);
-    assert!(escaped.exit_code == 2 && escaped.stderr.contains("working directory"), "{escaped:?}");
-    assert_eq!(confined(&ws, vec![PathBuf::from("../outside.ts")]).exit_code, 2);
+    assert!(
+        escaped.exit_code == 2 && escaped.stderr.contains("working directory"),
+        "{escaped:?}"
+    );
+    assert_eq!(
+        confined(&ws, vec![PathBuf::from("../outside.ts")]).exit_code,
+        2
+    );
     #[cfg(unix)]
     {
-        let outside = parent.write("outside.json", r#"{"name":"o","org":"o","env":"e","steps":[]}"#)?;
+        let outside = parent.write(
+            "outside.json",
+            r#"{"name":"o","org":"o","env":"e","steps":[]}"#,
+        )?;
         std::os::unix::fs::symlink(&outside, ws.join("link.json"))?;
         let linked = confined(&ws, vec![PathBuf::from("link.json")]);
-        assert!(linked.exit_code == 2 && linked.stderr.contains("symlink"), "{linked:?}");
+        assert!(
+            linked.exit_code == 2 && linked.stderr.contains("symlink"),
+            "{linked:?}"
+        );
     }
     Ok(())
 }
@@ -137,11 +152,24 @@ fn quarantine_step(id: &str, actor: &Value, quarantined: bool, findings: u64) ->
     json!({"op":"assert_quarantine", "type":"capture.Row", "id":id, "actor":actor, "quarantined":quarantined, "findingCount":findings})
 }
 
-#[rustfmt::skip]
 fn step_results(stdout: &str) -> Result<Vec<(bool, String)>, Box<dyn Error>> {
     let report: Value = serde_json::from_str(stdout)?;
-    let steps = report.pointer("/scenarios/0/steps").and_then(Value::as_array).ok_or("report has no steps")?;
-    Ok(steps.iter().map(|s| (s.get("passed") == Some(&json!(true)), s.get("error").and_then(Value::as_str).unwrap_or_default().to_owned())).collect())
+    let steps = report
+        .pointer("/scenarios/0/steps")
+        .and_then(Value::as_array)
+        .ok_or("report has no steps")?;
+    Ok(steps
+        .iter()
+        .map(|s| {
+            (
+                s.get("passed") == Some(&json!(true)),
+                s.get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
+        })
+        .collect())
 }
 
 #[test]
