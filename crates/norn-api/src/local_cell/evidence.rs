@@ -25,6 +25,14 @@ pub struct RunPolicy {
     pub binding_revision: String,
     /// Exact concrete object types and their outgoing link mutations.
     pub sources: BTreeSet<String>,
+    /// Reviewed requirement and assertion for original mutations only.
+    pub requirement_id: String,
+    /// Assertion within this requirement.
+    pub assertion_id: String,
+    /// Installed trigger action.
+    pub trigger_action: String,
+    /// Installed effect action requiring an explicit causal link.
+    pub effect_action: String,
     /// Required final ledger position.
     pub deadline_commit: u64,
 }
@@ -73,21 +81,6 @@ impl OriginalReceipt {
     }
 }
 
-/// Complete only for the pinned concrete sources and inclusive commit interval.
-/// No inference about uncommitted attempts, external systems or elapsed time.
-pub struct WindowWitness {
-    /// Binds the run, reviewed sources, bounds and ordered receipt hashes.
-    pub window_ref: String,
-    /// First position after opening the run.
-    pub first_commit: u64,
-    /// Last position actually checked.
-    pub through_commit: u64,
-    /// All reviewed written versions in commit order.
-    pub facts: Vec<VersionRef>,
-    /// All reviewed link mutations in commit order.
-    pub links: Vec<VersionRef>,
-}
-
 /// A borrowed cell and a frozen read context. No retained side log.
 pub struct Evidence<'a> {
     cell: &'a LocalCell,
@@ -112,10 +105,15 @@ impl LocalCell {
     ) -> Option<Evidence<'_>> {
         self.admit_read(scope, Some(actor)).ok()?;
         if policy.sources.is_empty()
+            || policy.trigger_action == policy.effect_action
             || [
                 &policy.run_ref,
                 &policy.binding_revision,
                 &policy.profile_revision,
+                &policy.requirement_id,
+                &policy.assertion_id,
+                &policy.trigger_action,
+                &policy.effect_action,
             ]
             .iter()
             .any(|pin| pin.trim().is_empty())
@@ -343,41 +341,33 @@ impl Evidence<'_> {
         })
     }
 
-    /// Walk every position through the fixed deadline. Missing receipts or
-    /// unobserved versions leave the window unknown. Replays count once.
-    #[must_use]
-    pub fn window(&self, observed: &[&OriginalReceipt]) -> Option<WindowWitness> {
+    /// Set equality alone establishes mutation coverage only. The caller must
+    /// first validate every projected instance and its reviewed causal binding.
+    fn mutation_window(
+        &self,
+        observed: &[(&OriginalBinding<'_>, OriginalReceipt)],
+    ) -> Option<String> {
         self.inspect(|cell, head| {
-            let through_commit = self.policy.deadline_commit;
-            if head < through_commit {
+            if head < self.policy.deadline_commit {
                 return None;
             }
-            let mut facts = Vec::new();
-            let mut links = Vec::new();
+            let mut retained = BTreeSet::new();
             let mut chain = self.run_ref.clone();
-            for seq in self.first..=through_commit {
+            for seq in self.first..=self.policy.deadline_commit {
                 let receipt = cell.store().read().receipt_at(seq).ok()??;
                 let (written, linked) = self.versions(cell, &receipt)?;
-                facts.extend(written);
-                links.extend(linked);
+                retained.extend(written.into_iter().chain(linked).map(|v| v.evidence_ref));
                 chain = self.reference(&("window", chain, seq, receipt.hash))?;
             }
-            let supplied: BTreeSet<_> = observed.iter().flat_map(|r| r.version_refs()).collect();
-            let retained: BTreeSet<_> = facts
+            let supplied: BTreeSet<_> = observed
                 .iter()
-                .chain(&links)
-                .map(|v| v.evidence_ref.as_str())
+                .flat_map(|(_, r)| r.version_refs())
                 .collect();
-            if supplied != retained {
-                return None;
-            }
-            Some(WindowWitness {
-                window_ref: chain,
-                first_commit: self.first,
-                through_commit,
-                facts,
-                links,
-            })
+            retained
+                .iter()
+                .map(String::as_str)
+                .eq(supplied)
+                .then_some(chain)
         })
     }
 
@@ -402,11 +392,13 @@ impl Evidence<'_> {
     }
 
     /// Execute once, returning a separate refusal citation only for a disclosed
-    /// semantic refusal with an unchanged ledger. No receipt is inferred.
+    /// failed precondition at the reviewed zero-based index with an unchanged
+    /// ledger. An arbitrary 422 or a failure of another guard earns no citation.
     pub fn observe_action(
         &self,
         action: &str,
         body: &str,
+        expected_precondition: usize,
     ) -> (Result<ActionAnswer, Refusal>, Option<String>) {
         let query = ActionQuery {
             org_id: self.scope.org_id.clone(),
@@ -414,13 +406,24 @@ impl Evidence<'_> {
             version: Some(self.revision.0),
         };
         let before = self.inspect(|_, head| Some(head));
-        let result = self
-            .cell
-            .call_action(&query, Some(&self.actor), action, body);
+        let (result, trace) = super::explore_trace::capture(|| {
+            self.cell
+                .call_action(&query, Some(&self.actor), action, body)
+        });
+        let matched = trace
+            .pointer("/decision/preconditions")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|checks| {
+                checks
+                    .iter()
+                    .any(|c| c["index"] == expected_precondition && c["satisfied"] == false)
+            });
         let citation = result
             .as_ref()
             .err()
-            .filter(|error| error.status == 422)
+            .filter(|error| {
+                matched && error.status == 422 && error.code == "action.precondition_failed"
+            })
             .and_then(|error| {
                 self.inspect(|_, head| {
                     if Some(head) != before || head > self.policy.deadline_commit {
@@ -432,6 +435,7 @@ impl Evidence<'_> {
                         head,
                         action,
                         body,
+                        expected_precondition,
                         &error.code,
                         &error.reason,
                     ))
@@ -449,8 +453,30 @@ pub struct OriginalBinding<'a> {
     pub action: &'a str,
     /// Lookup key, never projected.
     pub key: &'a str,
+    /// The one reviewed fact for this call. Multi-fact calls require a
+    /// separate adapter that can identify the intended rows and their links.
+    pub fact: &'a VersionRef,
     /// Explicit causal binding, never inferred from subject identity or timing.
     pub trigger: Option<&'a VersionRef>,
+}
+
+impl<'a> OriginalBinding<'a> {
+    /// Select a single reviewed version. It is checked against the original
+    /// receipt again at projection time.
+    #[must_use]
+    pub const fn new(
+        action: &'a str,
+        key: &'a str,
+        fact: &'a VersionRef,
+        trigger: Option<&'a VersionRef>,
+    ) -> Self {
+        Self {
+            action,
+            key,
+            fact,
+            trigger,
+        }
+    }
 }
 
 impl Evidence<'_> {
@@ -473,54 +499,47 @@ impl Evidence<'_> {
             })
             .collect();
         let mut complete = resolved.len() == bindings.len();
-        let positions: BTreeMap<_, _> = resolved
+        let triggers: BTreeMap<_, _> = resolved
             .iter()
-            .flat_map(|(_, receipt)| {
-                receipt
-                    .facts
-                    .iter()
-                    .map(|fact| (fact.evidence_ref.as_str(), receipt.commit_seq))
-            })
+            .filter(|(candidate, _)| candidate.action == self.policy.trigger_action)
+            .map(|(candidate, r)| (&candidate.fact.evidence_ref, (candidate.fact, r.commit_seq)))
             .collect();
         let mut observations = BTreeMap::new();
         for (binding, receipt) in &resolved {
+            let fact = binding.fact;
+            if receipt.facts.as_slice() != std::slice::from_ref(fact) {
+                return None;
+            }
+            let effect = binding.action == self.policy.effect_action;
+            if !effect && binding.trigger.is_some() {
+                return None;
+            }
             let trigger = binding.trigger.filter(|t| {
-                positions
-                    .get(t.evidence_ref.as_str())
-                    .is_some_and(|seq| *seq < receipt.commit_seq)
+                triggers
+                    .get(&t.evidence_ref)
+                    .is_some_and(|(fact, seq)| fact == t && *seq < receipt.commit_seq)
             });
-            complete &= !receipt.facts.is_empty() && trigger == binding.trigger;
-            let versions = receipt.version_refs();
-            for fact in &receipt.facts {
-                let mut observation = json!({
-                    "action":binding.action, "instanceRef":fact.evidence_ref, "kind":"original",
-                    "commitRef":receipt.commit_ref, "commitSeq":receipt.commit_seq,
-                    "versionRefs":versions, "keys":{"subject":fact.subject_ref}, "grade":"sampled"
-                });
-                if let Some(trigger) = trigger {
-                    observation
-                        .as_object_mut()?
-                        .insert("triggerRef".into(), json!(trigger.evidence_ref));
-                }
-                let entry = observations
-                    .entry(&fact.evidence_ref)
-                    .or_insert_with(|| observation.clone());
-                if entry != &observation {
-                    return None;
-                }
+            complete &= !effect || trigger.is_some();
+            let mut observation = json!({
+                "action":binding.action, "instanceRef":fact.evidence_ref, "kind":"original",
+                "commitRef":receipt.commit_ref, "commitSeq":receipt.commit_seq,
+                "versionRefs":receipt.version_refs(), "keys":{"subject":fact.subject_ref}, "grade":"sampled"
+            });
+            if let Some(trigger) = trigger {
+                observation
+                    .as_object_mut()?
+                    .insert("triggerRef".into(), json!(trigger.evidence_ref));
+            }
+            if let Some(previous) =
+                observations.insert(&fact.evidence_ref, (binding.trigger, observation.clone()))
+                && previous != (binding.trigger, observation)
+            {
+                return None;
             }
         }
-        let witness = if complete {
-            let receipts = resolved
-                .iter()
-                .map(|(_, receipt)| receipt)
-                .collect::<Vec<_>>();
-            self.window(&receipts)
-        } else {
-            None
-        };
+        let witness = complete.then(|| self.mutation_window(&resolved)).flatten();
         let window_ref = match &witness {
-            Some(w) => w.window_ref.clone(),
+            Some(w) => w.clone(),
             None => self.reference(&("partial", self.first, self.policy.deadline_commit))?,
         };
         let mut batch = json!({"pins":{
@@ -528,11 +547,13 @@ impl Evidence<'_> {
             "bindingRevision":self.policy.binding_revision, "scopeRef":self.scope_ref(),
             "runRef":self.run_ref(), "definitionRevision":self.definition_revision(),
             "windowRef":window_ref
-        }, "observations":observations.into_values().collect::<Vec<_>>()});
-        if let Some(w) = witness {
+        }, "observations":observations.into_values().map(|(_, v)| v).collect::<Vec<_>>()});
+        if witness.is_some() {
             batch.as_object_mut()?.insert(
                 "window".into(),
-                json!({"firstCommit":w.first_commit,"throughCommit":w.through_commit,
+                json!({"firstCommit":self.first,"throughCommit":self.policy.deadline_commit,
+                "coverage":[{"requirementId":self.policy.requirement_id, "assertionId":self.policy.assertion_id,
+                    "kind":"original","causalLinksComplete":true}],
                 "sources":self.policy.sources,"gapFree":true}),
             );
         }

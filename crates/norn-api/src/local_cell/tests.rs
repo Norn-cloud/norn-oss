@@ -39,8 +39,7 @@ fn call_in(
     k: &str,
     inp: serde_json::Value,
 ) -> Result<ActionAnswer, Refusal> {
-    let fields = [("input".into(), inp), ("idempotencyKey".into(), k.into())];
-    let body = serde_json::Value::Object(serde_json::Map::from_iter(fields)).to_string();
+    let body = json!({"input":inp,"idempotencyKey":k}).to_string();
     c.call_action(&action_query(None), Some(a), act, &body)
 }
 fn installed(cell: &LocalCell) -> Result<u64, String> {
@@ -116,13 +115,8 @@ fn independently_open_handles_refresh_newly_governed_action() -> TestResult {
     let second = open_scoped_file(&path, &[])?;
     let (mem, adm) = (actor("member", &["member"]), actor("admin", &["admin"]));
     let inv = |a: &LocalActor, op: &str, k: &str| {
-        call_in(
-            &second,
-            a,
-            op,
-            k,
-            json!({"item_id":k,"tier":"gold","priority":5}),
-        )
+        let input = json!({"item_id":k,"tier":"gold","priority":5});
+        call_in(&second, a, op, k, input)
     };
     let (orig, repl) = ("demo.item.upsert", "demo.item.replace");
     let tree = |a: &LocalActor| -> Result<crate::nornfs::Tree, String> {
@@ -271,13 +265,8 @@ fn action_slice_and_aggregate_reads_require_the_declared_read_grant() -> TestRes
     for agg in [false, true] {
         let cell = open_cell(&inspect_documents(agg)?)?;
         let inv = |a: &LocalActor, op: &str, id: &str, src: &str, p: i64, k: &str| {
-            call_in(
-                &cell,
-                a,
-                op,
-                k,
-                json!({"item_id":id,"source_id":src,"tier":"gold","priority":p}),
-            )
+            let input = json!({"item_id":id,"source_id":src,"tier":"gold","priority":p});
+            call_in(&cell, a, op, k, input)
         };
         let (mem, mgr) = (
             actor("cashier", &["member"]),
@@ -496,6 +485,10 @@ fn action_query(version: Option<u64>) -> ActionQuery {
         version,
     }
 }
+fn flagged_read(id: &str) -> AccessRule {
+    let flag = ("flag", AccessLiteral::Bool(true));
+    read_rule(id, &["member"], Some(flag))
+}
 /// `demo.Item` with a boolean `flag`, and its upsert action taking `flag`.
 fn flagged_item_documents() -> Result<(serde_json::Value, serde_json::Value), Box<dyn Error>> {
     let (mut e, mut u) = (sample_entity_json(), sample_action_json(None));
@@ -710,11 +703,7 @@ fn subtype_rows_obey_every_declared_read_policy_in_their_lineage() -> TestResult
     sp_up["payload"]["effectProgram"]["objectKind"] = json!("demo.SpecialItem");
     sp_up["payload"]["effectProgram"]["entityArtifactId"] = json!("demo.SpecialItem.entity");
     sp_up["payload"]["writes"] = json!([{"change":"created","entityKind":"demo.SpecialItem"},{"change":"modified","entityKind":"demo.SpecialItem"}]);
-    let base = read_rule(
-        "visible",
-        &["member"],
-        Some(("flag", AccessLiteral::Bool(true))),
-    );
+    let base = flagged_read("visible");
     let mut child = read_rule("child", &["member", "reviewer"], None);
     child.resource_type = ObjectTypeName("demo.SpecialItem".into());
     let pol = policy_artifact_json(&AccessIr::with_rules("demo.item.access", vec![base, child]))?;
@@ -773,11 +762,7 @@ fn aggregate_outcome_never_depends_on_rows_the_caller_cannot_read() -> TestResul
     cnt["payload"]["sliceReadPolicy"] = json!("explicit_grant");
     cnt["payload"]["aggregates"] = json!([{"name":"rows","objectType":"demo.Item","filter":{"tier":"tier"},"aggregate":{"kind":"count"},"maxItems":10}]);
     cnt["payload"]["preconditions"] = json!(["aggregates.rows == 2"]);
-    let r1 = read_rule(
-        "published",
-        &["member"],
-        Some(("flag", AccessLiteral::Bool(true))),
-    );
+    let r1 = flagged_read("published");
     let pol = policy_artifact_json(&AccessIr::with_rules(
         "demo.item.access",
         vec![r1, read_rule("auditor", &["auditor"], None)],
@@ -1452,25 +1437,13 @@ fn reveal_survives_integer_literal_policy_and_cleared_update_link_gates_reads() 
         };
         let out = super::policy::with_authority(Some(who), &cell.policies, &snap, || {
             let pg = ol::get_object_links(h, &sq, Some(uid), "demo.Item", "child", &lp, &acc)?;
-            let f = crate::object_review::get_object_findings(
-                h,
-                &sq,
-                Some(uid),
-                "demo.Item",
-                "parent",
-                &acc,
-            )?;
+            use crate::object_review::get_object_findings;
+            let f = get_object_findings(h, &sq, Some(uid), "demo.Item", "parent", &acc)?;
             let (mut s1, mut s2) = (None, None);
             let nb = crate::inbox::neighbors((h, &acc, uid), &prow, &mut s1)?;
             let flt = ol::VisibleLinkFilter::default();
-            let vis = ol::visible_links_touching(
-                (h, &acc, uid),
-                ("demo.Item", "parent"),
-                dir,
-                64,
-                &mut s2,
-                flt,
-            )?;
+            let target = ("demo.Item", "parent");
+            let vis = ol::visible_links_touching((h, &acc, uid), target, dir, 64, &mut s2, flt)?;
             Ok::<_, Refusal>((pg, f, nb, vis))
         });
         let (pg, f, (nb, ev, _), vis) = out.map_err(rerr)?;

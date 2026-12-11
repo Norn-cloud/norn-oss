@@ -1,5 +1,5 @@
 use super::*;
-use crate::local_cell::evidence::{OriginalBinding, RunPolicy};
+use crate::local_cell::evidence::{OriginalBinding as Binding, RunPolicy};
 use norn_cell::engine::{NativeEngine, SqlEngine as _};
 
 #[test]
@@ -14,12 +14,21 @@ fn original_versions_and_independent_decisions() -> TestResult {
         profile_revision: "p1".into(),
         binding_revision: "b1".into(),
         sources: BTreeSet::from(["demo.Item".into()]),
+        requirement_id: "sample".into(),
+        assertion_id: "patch".into(),
+        trigger_action: "demo.seed".into(),
+        effect_action: "demo.patch".into(),
         deadline_commit: head.checked_add(3).ok_or("deadline")?,
     };
+    for role in ["member", "admin"] {
+        let single = actor("reader", &[role]);
+        assert!(cell.evidence(&scope_query(), &single, &pins).is_none());
+    }
     check_run(&cell, &database, &who, &pins)?;
     let orders = open_cell(&crate::actions::tests::rows_docs())?;
     let mut order_pins = pins;
     order_pins.sources = ["test.Order", "test.OrderLine"].map(String::from).into();
+    order_pins.trigger_action = "test.order.edit".into();
     let order = orders
         .evidence(&scope_query(), &who, &order_pins)
         .ok_or("order")?;
@@ -30,19 +39,26 @@ fn original_versions_and_independent_decisions() -> TestResult {
     call_in(&orders, &who, action, "new", input).map_err(rerr)?;
     let multi = order.original(action, "new").ok_or("multi")?;
     assert_eq!((multi.facts.len(), multi.links.len()), (2, 1));
+    for fact in &multi.facts {
+        let b = Binding::new(action, "new", fact, None);
+        assert!(order.original_batch(&[b]).is_none());
+    }
+    seed_approval_gate(&orders, "gate.edit", action)?;
+    assert!(order.original(action, "new").is_none());
     Ok(())
 }
 fn fixture(path: &std::path::Path) -> Result<LocalCell, Box<dyn Error>> {
     let mut docs = lineage_documents("public", true)?;
-    let entity = docs.first_mut().ok_or("entity")?;
-    let prop = "/payload/objectType/properties/2";
-    let email = entity.pointer_mut(prop).ok_or("email")?;
+    let [entity, catalog, ..] = docs.as_mut_slice() else {
+        return Err("fixtures".into());
+    };
+    let email = &mut entity["payload"]["objectType"]["properties"][2];
     email.as_object_mut().ok_or("property")?.remove("markings");
     let mut other = sample_entity_json();
     other["artifactId"] = json!("demo.Other.entity");
     other["name"] = json!("Other");
     other["payload"]["objectType"]["name"] = json!("demo.Other");
-    *docs.get_mut(1).ok_or("catalog")? = other;
+    *catalog = other;
     open_scoped_file(path, &raw_docs(&docs)?)
 }
 fn check_run(
@@ -54,14 +70,10 @@ fn check_run(
     let sq = scope_query();
     let start = |a: &LocalActor| cell.evidence(&sq, a, pins);
     let run = start(who).ok_or("run")?;
-    let another = actor("other", &["admin", "member"]);
-    let wrong = start(&another).ok_or("other")?;
+    let wrong = start(&actor("other", &["admin", "member"])).ok_or("other")?;
     let mut empty = pins.clone();
     empty.sources = BTreeSet::from(["demo.Other".into()]);
     let unobserved = cell.evidence(&sq, who, &empty).ok_or("empty")?;
-    for role in ["member", "admin"] {
-        assert!(start(&actor("reader", &[role])).is_none());
-    }
     assert!(cell.evidence(&ScopeQuery::default(), who, pins).is_none());
     for field in 0..3 {
         let mut changed = pins.clone();
@@ -87,7 +99,8 @@ fn check_run(
     let read = run.read_ref("demo.Item", "person").ok_or("read")?;
     assert!(run.read_ref("demo.Item", "missing").is_none());
     assert_ne!(original.commit_ref, read);
-    assert!(unobserved.window(&[]).is_none());
+    let empty_batch = || unobserved.original_batch(&[]).ok_or("empty");
+    assert!(empty_batch()?.get("window").is_none());
     let child = json!({"item_id":"child","active":true,"parent_id":"person"});
     invoke("link", child)?;
     let linked = run.original("demo.link", "link").ok_or("link")?;
@@ -96,38 +109,55 @@ fn check_run(
     seed()?;
     assert_eq!(run.original("demo.seed", "seed").as_ref(), Some(&original));
     let body = r#"{"input":{"item_id":"person","active":false},"idempotencyKey":"again"}"#;
-    let (result, refusal) = run.observe_action("demo.patch", body);
-    assert!(result.is_err());
-    assert_ne!(refusal.ok_or("refusal")?, read);
+    for index in [0, 1] {
+        let (result, refusal) = run.observe_action("demo.patch", body, index);
+        assert_eq!(result.err().ok_or("refused")?.status, 422);
+        assert_eq!(refusal.is_some(), index == 0);
+        assert_ne!(refusal.as_ref(), Some(&read));
+    }
     assert!(run.original("demo.patch", "again").is_none());
     let update = run.original("demo.patch", "patch").ok_or("patch")?;
-    assert!(run.window(&[&original, &linked]).is_none());
-    let binding = |action, key, trigger| OriginalBinding {
-        action,
-        key,
-        trigger,
-    };
-    let seed = binding("demo.seed", "seed", None);
-    let link = binding("demo.link", "link", None);
-    let edit = binding("demo.patch", "patch", original.facts.first());
-    let partial = run.original_batch(&[seed, edit]).ok_or("partial")?;
-    assert!(partial.get("window").is_none());
-    let batch = run.original_batch(&[seed, link, edit]).ok_or("batch")?;
+    let a = original.facts.first().ok_or("seed")?;
+    let b = linked.facts.first().ok_or("link")?;
+    let c = update.facts.first().ok_or("patch")?;
+    let seed = Binding::new("demo.seed", "seed", a, None);
+    let link = Binding::new("demo.link", "link", b, None);
+    let patch = |fact, trigger| Binding::new("demo.patch", "patch", fact, trigger);
+    let (edit, unbound) = (patch(c, Some(a)), patch(c, None));
+    assert!(run.original_batch(&[seed, link, edit, unbound]).is_none());
+    assert!(run.original_batch(&[patch(b, Some(a))]).is_none());
+    let wrong = patch(c, Some(b));
+    for inputs in [
+        vec![seed, edit],
+        vec![seed, link, unbound],
+        vec![seed, link, wrong],
+    ] {
+        let partial = run.original_batch(&inputs).ok_or("partial")?;
+        assert!(partial.get("window").is_none());
+    }
+    let all = [seed, link, edit, seed];
+    let batch = run.original_batch(&all).ok_or("batch")?;
     assert_eq!(batch["window"]["gapFree"], true);
     let events = batch["observations"].as_array().ok_or("observations")?;
     assert_eq!(events.len(), 3);
-    let observed = [&update, &original, &linked, &original];
-    let window = run.window(&observed).ok_or("complete")?;
-    assert_eq!(window.links, linked.links);
-    assert_eq!(window.facts.len(), 3);
-    assert_eq!(window.facts.first(), original.facts.first());
-    assert_eq!(window.facts.last().ok_or("patch")?.version, 2);
+    assert_eq!(
+        batch["window"]["coverage"],
+        json!([{"requirementId":"sample","assertionId":"patch","kind":"original","causalLinksComplete":true}])
+    );
+    assert_eq!(edit.fact.version, 2);
     assert!(start(who).is_none());
-    let complete = unobserved.window(&[]).ok_or("empty interval")?;
-    assert!(complete.facts.is_empty() && complete.links.is_empty());
-    let gap = linked.commit_seq;
-    let sql = format!("DELETE FROM _norn_receipt WHERE commit_seq = {gap}");
-    NativeEngine::open(path, norn_cell::StoreOptions::default())?.execute(&sql, &[])?;
-    assert!(unobserved.window(&[]).is_none());
+    assert!(empty_batch()?.get("window").is_some());
+    let db = NativeEngine::open(path, norn_cell::StoreOptions::default())?;
+    db.execute(
+        "DELETE FROM _norn_fact_values WHERE object_type='demo.Item' AND version=1",
+        &[],
+    )?;
+    assert!(run.original("demo.seed", "seed").is_none());
+    let sql = format!(
+        "DELETE FROM _norn_receipt WHERE commit_seq = {}",
+        linked.commit_seq
+    );
+    db.execute(&sql, &[])?;
+    assert!(empty_batch()?.get("window").is_none());
     Ok(())
 }
