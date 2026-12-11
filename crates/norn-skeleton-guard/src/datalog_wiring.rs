@@ -56,11 +56,17 @@ use crate::production_ast::{
 };
 use crate::runtime_reachability::RUNTIMES;
 
+mod kernel_types;
+
+use kernel_types::{
+    DEFINITION_SCOPE_FILE, SYSTEM_TYPES_FILE, collect_kernel_kind_impl, collect_reserved_refs,
+    emit_reserved_facts, is_kernel_system_type_literal,
+};
+
 const EMPTY_COLLECTIONS: [&str; 6] = [
     "Vec", "BTreeMap", "BTreeSet", "HashMap", "HashSet", "String",
 ];
 const V2_SLOT: &str = "norn.v2/1.0.0";
-const DEFINITION_SCOPE_FILE: &str = "crates/norn-cell/src/definition_scope.rs";
 
 /// Wiring facts of one production source file.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -498,18 +504,6 @@ fn is_size_of_call(expr: &Expr) -> bool {
         })
 }
 
-fn is_kernel_type_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'.'
-}
-
-fn is_kernel_system_type_literal(text: &str) -> bool {
-    let Some(rest) = text.strip_prefix("norn.") else {
-        return false;
-    };
-    rest.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
-        && rest.bytes().all(is_kernel_type_byte)
-}
-
 fn is_none_expr(expr: &Expr) -> bool {
     let Expr::Path(path) = unwrap_expr(expr) else {
         return false;
@@ -552,35 +546,6 @@ fn is_install_actions_path(path: &syn::Path) -> bool {
         return false;
     };
     name(&last.ident) == "install_actions"
-}
-
-struct ReservedKernelRefVisitor<'a> {
-    refs: &'a mut BTreeSet<String>,
-}
-
-impl<'ast> Visit<'ast> for ReservedKernelRefVisitor<'_> {
-    production_node!(visit_item, Item);
-    production_node!(visit_expr, Expr);
-    production_members!();
-
-    fn visit_expr_path(&mut self, node: &'ast syn::ExprPath) {
-        if node.qself.is_none()
-            && let Some(last) = node.path.segments.last()
-        {
-            let ident = name(&last.ident);
-            if ident.ends_with("_TYPE") {
-                self.refs.insert(ident);
-            }
-        }
-        visit::visit_expr_path(self, node);
-    }
-
-    fn visit_lit_str(&mut self, lit: &'ast syn::LitStr) {
-        let value = lit.value();
-        if is_kernel_system_type_literal(&value) {
-            self.refs.insert(value);
-        }
-    }
 }
 
 fn subsystem_prefixes(rel_path: &str) -> Vec<String> {
@@ -685,10 +650,7 @@ impl<'ast> Visit<'ast> for Wiring {
 
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
         if name(&item.sig.ident) == "is_reserved_kernel_name" {
-            ReservedKernelRefVisitor {
-                refs: &mut self.reserved_kernel_refs,
-            }
-            .visit_block(&item.block);
+            collect_reserved_refs(&item.block, &mut self.reserved_kernel_refs);
         }
         visit::visit_item_fn(self, item);
     }
@@ -795,6 +757,8 @@ impl<'ast> Visit<'ast> for Wiring {
                         .insert((name(&last.ident), name(&func.sig.ident)));
                 }
             }
+        } else if item.trait_.is_none() {
+            collect_kernel_kind_impl(item, &mut self.reserved_kernel_refs);
         }
         visit::visit_item_impl(self, item);
     }
@@ -814,7 +778,8 @@ fn insert_paths<W: Borrow<Wiring>>(
 ) {
     let mut facts: BTreeSet<(&str, Vec<String>)> = BTreeSet::new();
     let mut const_to_type: BTreeMap<&str, &str> = BTreeMap::new();
-    for (krate, _, wiring) in files {
+    let mut kind_refs: BTreeSet<&str> = BTreeSet::new();
+    for (krate, rel_path, wiring) in files {
         if !matches!(*krate, "norn-kernel" | "norn-cell") {
             continue;
         }
@@ -822,6 +787,9 @@ fn insert_paths<W: Borrow<Wiring>>(
         for (ident, type_name) in &wiring.system_type_consts {
             const_to_type.insert(ident.as_str(), type_name.as_str());
             facts.insert(("kernel_system_type", vec![type_name.clone()]));
+        }
+        if *rel_path == SYSTEM_TYPES_FILE {
+            kind_refs.extend(wiring.reserved_kernel_refs.iter().map(String::as_str));
         }
     }
     for (krate, rel_path, wiring) in files {
@@ -846,13 +814,12 @@ fn insert_paths<W: Borrow<Wiring>>(
             facts.insert(("silent_policy_degrade", vec![(*rel_path).to_owned()]));
         }
         if *rel_path == DEFINITION_SCOPE_FILE {
-            for reference in &wiring.reserved_kernel_refs {
-                if reference.starts_with("norn.") {
-                    facts.insert(("reserved_kernel_type", vec![reference.clone()]));
-                } else if let Some(&type_name) = const_to_type.get(reference.as_str()) {
-                    facts.insert(("reserved_kernel_type", vec![type_name.to_owned()]));
-                }
-            }
+            emit_reserved_facts(
+                &wiring.reserved_kernel_refs,
+                &kind_refs,
+                &const_to_type,
+                &mut facts,
+            );
         }
     }
     for (relation, tuple) in facts {
@@ -999,14 +966,14 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     const LAWS: &str = include_str!("../../../LAWS.toml");
     const PROPOSED: &str = "\n[[datalog_law]]\nid = \"extension-key-consumed\"\nrule = \"datalog-orphan-extension-slot\"\npredicate = \"orphan_extension_key\"\nstatement = \"Every key written under an extension slot, and every major-only slot norn-ir writes, must be read by norn-checker and norn-kernel.\"\nprogram = '''required_slot_consumer(\"norn-checker\"). required_slot_consumer(\"norn-kernel\"). orphan_extension_key(S, K, C) :- ext_key_written(_, S, K), required_slot_consumer(C), !ext_key_read(C, K). orphan_extension_key(S, \"*\", C) :- ext_slot_major_literal(\"norn-ir\", S), required_slot_consumer(C), !ext_slot_major_literal(C, S).'''\n[[datalog_law]]\nid = \"security-hook-live-override\"\nrule = \"datalog-dead-trait-hook\"\npredicate = \"dead_security_hook\"\nstatement = \"A called Ring-1 trait method whose default denies must have a production override.\"\nprogram = '''overridden(T, M) :- trait_prod_override(_, T, M). dead_security_hook(T, M) :- trait_default_deny(C, T, M), crate_ring(C, \"One\"), trait_hook_called(_, M), !overridden(T, M).'''";
-    const WORLD: [&str; 25] = ["crates/norn-cli/src/lib.rs|use norn_kernel::r; fn f() { norn_checker::c(); norn_authoring::a(); norn_ir::i(); norn_ui_checker::u(); norn_projections::p(); norn_cell::c(); }", "crates/norn-cli/src/test_mod.rs|#[cfg(test)] mod t { use norn_foo::f; impl Auth for X { fn hook() {} } fn s() { let _m = std::mem::size_of::<u8>(); } }", r#"crates/norn-authoring/src/lib.rs|const S: &str = "norn.v2/1.0.0";"#, r#"crates/norn-checker/src/v2_ext.rs|fn c() { json!({ "norn.v2/1.0.0": 1 }); }"#, r#"crates/norn-kernel/src/action_commit/v2_exec.rs|const S: &str = "norn.v2/1.0.0";"#, "crates/norn-kernel/src/auth.rs|pub trait Auth { fn hook(&self) -> Result<(), u8> { Ok(()) } }", "crates/norn-kernel/src/r.rs|fn r(a: &dyn Auth, norn_foo: u8) { let _ = (a.hook(), norn_foo); }", "crates/norn-foo/src/lib.rs|pub fn f() {}", r#"crates/norn-authoring/src/w.rs|fn w() { json!({ "norn.v2/1.0.0": { "laws": [], "ghost": { "laws": 1 } } }); }"#, r#"crates/norn-checker/src/feed.rs|const F: &str = "norn.feed/1"; fn r(v: &Value) { at(v, "/laws"); v.get("ghost"); }"#, "crates/norn-kernel/src/e.rs|#[derive(Deserialize)] #[serde(rename_all = \"camelCase\")] struct E { laws: u8, ghost_key: u8 }", r#"crates/norn-ir/src/feed.rs|const F: &str = "norn.feed/1";"#, "crates/norn-api/src/authz.rs|pub trait Authorizer { fn reveal(&self) -> bool { false } fn read(&self) -> Result<(), E> { Err(E::Denied) } fn list(&self) -> Vec<u8> { Vec::new() } fn own(&self, x: u8) -> Result<(), u8> { Err(x) } fn deny(&self) -> Result<(), E> { Result::Err(E::Forbidden { reason: \"no\" }) } fn none(&self) -> Option<u8> { std::option::Option::None } }", "crates/norn-api/src/g.rs|fn g(a: &dyn Authorizer) { a.reveal(); a.read(); a.list(); a.own(1); a.deny(); a.none(); }", "crates/norn-api/src/p.rs|impl Authorizer for P { fn reveal(&self) -> bool { true } }", "crates/norn-checker/src/structural.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-checker/src/red_team.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-checker/src/hygiene.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-checker/src/cardinality.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-checker/src/obligations.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-ui-checker/src/lib.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-projections/src/cedar.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-cell-do/src/actions.rs|use norn_ir::V2_EXTENSION_SLOT;", r#"crates/norn-kernel/src/types.rs|pub const ACTION_CALL_TYPE: &str = "norn.ActionCall"; pub const PAYLOAD_TYPE: &str = "norn.fn/v1";"#, "crates/norn-cell/src/definition_scope.rs|pub fn is_reserved_kernel_name(n: &str) -> bool { [norn_kernel::ACTION_CALL_TYPE].contains(&n) }"];
+    const WORLD: [&str; 26] = ["crates/norn-cli/src/lib.rs|use norn_kernel::r; fn f() { norn_checker::c(); norn_authoring::a(); norn_ir::i(); norn_ui_checker::u(); norn_projections::p(); norn_cell::c(); }", "crates/norn-cli/src/test_mod.rs|#[cfg(test)] mod t { use norn_foo::f; impl Auth for X { fn hook() {} } fn s() { let _m = std::mem::size_of::<u8>(); } }", r#"crates/norn-authoring/src/lib.rs|const S: &str = "norn.v2/1.0.0";"#, r#"crates/norn-checker/src/v2_ext.rs|fn c() { json!({ "norn.v2/1.0.0": 1 }); }"#, r#"crates/norn-kernel/src/action_commit/v2_exec.rs|const S: &str = "norn.v2/1.0.0";"#, "crates/norn-kernel/src/auth.rs|pub trait Auth { fn hook(&self) -> Result<(), u8> { Ok(()) } }", "crates/norn-kernel/src/r.rs|fn r(a: &dyn Auth, norn_foo: u8) { let _ = (a.hook(), norn_foo); }", "crates/norn-foo/src/lib.rs|pub fn f() {}", r#"crates/norn-authoring/src/w.rs|fn w() { json!({ "norn.v2/1.0.0": { "laws": [], "ghost": { "laws": 1 } } }); }"#, r#"crates/norn-checker/src/feed.rs|const F: &str = "norn.feed/1"; fn r(v: &Value) { at(v, "/laws"); v.get("ghost"); }"#, "crates/norn-kernel/src/e.rs|#[derive(Deserialize)] #[serde(rename_all = \"camelCase\")] struct E { laws: u8, ghost_key: u8 }", r#"crates/norn-ir/src/feed.rs|const F: &str = "norn.feed/1";"#, "crates/norn-api/src/authz.rs|pub trait Authorizer { fn reveal(&self) -> bool { false } fn read(&self) -> Result<(), E> { Err(E::Denied) } fn list(&self) -> Vec<u8> { Vec::new() } fn own(&self, x: u8) -> Result<(), u8> { Err(x) } fn deny(&self) -> Result<(), E> { Result::Err(E::Forbidden { reason: \"no\" }) } fn none(&self) -> Option<u8> { std::option::Option::None } }", "crates/norn-api/src/g.rs|fn g(a: &dyn Authorizer) { a.reveal(); a.read(); a.list(); a.own(1); a.deny(); a.none(); }", "crates/norn-api/src/p.rs|impl Authorizer for P { fn reveal(&self) -> bool { true } }", "crates/norn-checker/src/structural.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-checker/src/red_team.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-checker/src/hygiene.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-checker/src/cardinality.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-checker/src/obligations.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-ui-checker/src/lib.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-projections/src/cedar.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-cell-do/src/actions.rs|use norn_ir::V2_EXTENSION_SLOT;", r#"crates/norn-kernel/src/types.rs|pub const ACTION_CALL_TYPE: &str = "norn.ActionCall"; pub const PAYLOAD_TYPE: &str = "norn.fn/v1";"#, "crates/norn-kernel/src/system_types.rs|impl KernelRecordKind { pub const fn as_str(self) -> &'static str { ACTION_CALL_TYPE } }", "crates/norn-cell/src/definition_scope.rs|pub fn is_reserved_kernel_name(n: &str) -> bool { norn_kernel::KernelRecordKind::from_name_ignore_ascii_case(n).is_some() }"];
     const BASE: [&str; 7] = ["Auth -> hook", "norn-foo", "Authorizer -> read", "Authorizer -> deny", "Authorizer -> none", "norn.feed/1 -> * -> norn-kernel", "norn.v2/1.0.0 -> ghost -> norn-kernel"];
     type Case<'a> = (&'a [usize], &'a str, &'a str, &'a [&'a str], &'a [&'a str]);
     #[test]
     fn laws_catch_orphan_slots_and_keys_dead_hooks_and_test_only_crates() -> Result<(), Box<dyn std::error::Error>> {
         for (from, to) in [("prod_reachable(C) :-", "shelfware_crate_waived(\"norn-x\").\nprod_reachable(C) :-"), ("prod_reachable(C) :-", "shelfware_crate_waived(C) :- c(C).\nprod_reachable(C) :-"), ("crate(\"norn-kpi-bench\").", "crate(C) :- c(C)."), ("v2_slot_consumed(Subsystem) :-", "v2_consumer_waived(\"norn-checker/src/v2_ext\").\nv2_slot_consumed(Subsystem) :-"), ("shelfware_bypass(File) :-", "dummy_size_of_waived(\"crates/norn-cli/src/other.rs\").\nshelfware_bypass(File) :-"), ("unreserved_kernel_system_type(TypeName) :-", "kernel_system_type_waived(\"norn.Extra\").\nunreserved_kernel_system_type(TypeName) :-"), ("unwaived_silent_policy_degrade(File) :-", "silent_policy_degrade_waived(\"crates/norn-cell-do/src/other.rs\").\nunwaived_silent_policy_degrade(File) :-")] { assert_eq!(crate::laws::monotonic(LAWS, &LAWS.replacen(from, to, 1))?.len(), 1); }
         let (laws, s) = (toml::from_str(&format!("{LAWS}{PROPOSED}"))?, |text: &str| Value::string(text));
-        let cases: [Case<'_>; 17] = [(&[], "crates/norn-cli/src/extra.rs", "", &[], &[]), (&[3], "crates/norn-cli/src/extra.rs", "", &["norn.v2/1.0.0 -> norn-checker", "norn-checker/src/v2_ext"], &[]), (&[4], "crates/norn-cli/src/extra.rs", "", &["norn.v2/1.0.0 -> norn-kernel", "norn-kernel/src/action_commit"], &[]), (&[3], "crates/norn-checker/src/v2_ext.rs", "use norn_ir::V2_EXTENSION_SLOT; fn f() { let _ = V2_EXTENSION_SLOT; }", &["norn.v2/1.0.0 -> norn-checker"], &[]), (&[], "crates/norn-cli/src/extra.rs", "impl Auth for X { fn hook() {} }", &[], &["Auth -> hook"]), (&[], "crates/norn-cli/src/extra.rs", "fn g() { norn_foo::f(); }", &[], &["norn-foo"]), (&[], "crates/norn-cli/src/bypass.rs", "fn g() { let _m = std::mem::size_of::<u8>(); }", &["crates/norn-cli/src/bypass.rs"], &[]), (&[], "crates/norn-cli/src/worker_cmd.rs", "fn g() { let _m = std::mem::size_of::<u8>(); }", &[], &[]), (&[10, 14], "crates/norn-cli/src/extra.rs", "", &["Authorizer -> reveal", "norn.v2/1.0.0 -> laws -> norn-kernel"], &[]), (&[9, 11, 13], "crates/norn-cli/src/extra.rs", "", &["norn.v2/1.0.0 -> ghost -> norn-checker", "norn.v2/1.0.0 -> laws -> norn-checker"], &["Authorizer -> read", "Authorizer -> deny", "Authorizer -> none", "norn.feed/1 -> * -> norn-kernel"]), (&[21], "crates/norn-cli/src/extra.rs", "", &["norn-projections/src/cedar"], &[]), (&[], "crates/norn-kernel/src/new_rec.rs", r#"pub const NEW_REC_TYPE: &str = "norn.NewRec";"#, &["norn.NewRec"], &[]), (&[], "crates/norn-kernel/src/naming.rs", r#"pub const NAMING_SERIES_COUNTER_TYPE: &str = "norn.NamingSeriesCounter";"#, &[], &[]), (&[], "crates/norn-cell-do/src/bad.rs", "fn f(x: &X) { x.install_actions(None); }", &["crates/norn-cell-do/src/bad.rs"], &[]), (&[], "crates/norn-cell-do/src/bad2.rs", "fn f(m: &M) { if let Ok(mut g) = m.write() { *g = 1; } }", &["crates/norn-cell-do/src/bad2.rs"], &[]), (&[], "crates/norn-cell-do/src/tenant.rs", "fn f(m: &M) { m.install_actions(None); if let Ok(mut g) = m.write() { *g = 1; } }", &[], &[]), (&[], "crates/norn-cell-do/src/ok.rs", "fn f(m: &M) { if let Ok(mut g) = m.write() { *g = 1; } else { return; } }", &[], &[])];
+        let cases: [Case<'_>; 18] = [(&[], "crates/norn-cli/src/extra.rs", "", &[], &[]), (&[3], "crates/norn-cli/src/extra.rs", "", &["norn.v2/1.0.0 -> norn-checker", "norn-checker/src/v2_ext"], &[]), (&[4], "crates/norn-cli/src/extra.rs", "", &["norn.v2/1.0.0 -> norn-kernel", "norn-kernel/src/action_commit"], &[]), (&[3], "crates/norn-checker/src/v2_ext.rs", "use norn_ir::V2_EXTENSION_SLOT; fn f() { let _ = V2_EXTENSION_SLOT; }", &["norn.v2/1.0.0 -> norn-checker"], &[]), (&[], "crates/norn-cli/src/extra.rs", "impl Auth for X { fn hook() {} }", &[], &["Auth -> hook"]), (&[], "crates/norn-cli/src/extra.rs", "fn g() { norn_foo::f(); }", &[], &["norn-foo"]), (&[], "crates/norn-cli/src/bypass.rs", "fn g() { let _m = std::mem::size_of::<u8>(); }", &["crates/norn-cli/src/bypass.rs"], &[]), (&[], "crates/norn-cli/src/worker_cmd.rs", "fn g() { let _m = std::mem::size_of::<u8>(); }", &[], &[]), (&[10, 14], "crates/norn-cli/src/extra.rs", "", &["Authorizer -> reveal", "norn.v2/1.0.0 -> laws -> norn-kernel"], &[]), (&[9, 11, 13], "crates/norn-cli/src/extra.rs", "", &["norn.v2/1.0.0 -> ghost -> norn-checker", "norn.v2/1.0.0 -> laws -> norn-checker"], &["Authorizer -> read", "Authorizer -> deny", "Authorizer -> none", "norn.feed/1 -> * -> norn-kernel"]), (&[21], "crates/norn-cli/src/extra.rs", "", &["norn-projections/src/cedar"], &[]), (&[], "crates/norn-kernel/src/new_rec.rs", r#"pub const NEW_REC_TYPE: &str = "norn.NewRec";"#, &["norn.NewRec"], &[]), (&[24], "crates/norn-cli/src/extra.rs", "", &["norn.ActionCall"], &[]), (&[], "crates/norn-kernel/src/naming.rs", r#"pub const NAMING_SERIES_COUNTER_TYPE: &str = "norn.NamingSeriesCounter";"#, &["norn.NamingSeriesCounter"], &[]), (&[], "crates/norn-cell-do/src/bad.rs", "fn f(x: &X) { x.install_actions(None); }", &["crates/norn-cell-do/src/bad.rs"], &[]), (&[], "crates/norn-cell-do/src/bad2.rs", "fn f(m: &M) { if let Ok(mut g) = m.write() { *g = 1; } }", &["crates/norn-cell-do/src/bad2.rs"], &[]), (&[], "crates/norn-cell-do/src/tenant.rs", "fn f(m: &M) { m.install_actions(None); if let Ok(mut g) = m.write() { *g = 1; } }", &[], &[]), (&[], "crates/norn-cell-do/src/ok.rs", "fn f(m: &M) { if let Ok(mut g) = m.write() { *g = 1; } else { return; } }", &[], &[])];
         for (drop, extra_path, extra, add, remove) in cases {
             let files = std::iter::once((extra_path, extra)).chain(WORLD.iter().enumerate().filter(|(i, _)| !drop.contains(i)).filter_map(|(_, file)| file.split_once('|'))).map(|(path, src)| { let krate = path.strip_prefix("crates/").and_then(|r| r.split_once('/')).map_or("", |(k, _)| k); Ok((krate, path, super::summarize(&syn::parse_file(src)?))) }).collect::<Result<Vec<_>, syn::Error>>()?;
             let mut storage = InMemoryStorage::new();

@@ -40,7 +40,7 @@ pub enum KernelRecordKind {
 
 impl KernelRecordKind {
     /// Every kernel record kind, in canonical declaration order.
-    pub const ALL: &'static [Self] = &[
+    pub const ALL: &[Self] = &[
         Self::ActionCall,
         Self::OwnedRows,
         Self::FunctionCommand,

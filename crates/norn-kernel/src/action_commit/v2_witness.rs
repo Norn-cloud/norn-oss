@@ -137,7 +137,8 @@ pub trait CommitChecks<'id>: sealed::Sealed {
     /// Check every read version.
     fn check_versions(&mut self, claims: ClaimsVerified<'id>) -> Result<(), Self::Refusal>;
     /// Extract the certified admission payload after all checks have passed.
-    fn finalize(&mut self, versions: VersionsChecked<'id>) -> Result<CertifiedParts, Self::Refusal>;
+    fn finalize(&mut self, versions: VersionsChecked<'id>)
+    -> Result<CertifiedParts, Self::Refusal>;
 }
 
 /// Run `checks` in order against `snap`, stopping at the first refusal, and

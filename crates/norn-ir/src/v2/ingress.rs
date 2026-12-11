@@ -174,10 +174,7 @@ fn decode_v2_envelope(
         None | Some(JsonValue::Null) => false,
         Some(JsonValue::Object(_)) => true,
         Some(
-            JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::String(_)
-            | JsonValue::Array(_),
+            JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) | JsonValue::Array(_),
         ) => {
             return Err(ActionSpecError::MalformedV2Slot {
                 detail: "norn.v2/1.0.0.action.acceptReceipt must be an object",
@@ -227,7 +224,11 @@ impl ActionRoot {
             .map(decode_v2_envelope)
             .transpose()?
             .flatten();
-        match (self.synchronous_rule.as_ref(), self.effect_program.as_ref(), v2) {
+        match (
+            self.synchronous_rule.as_ref(),
+            self.effect_program.as_ref(),
+            v2,
+        ) {
             (Some(_), Some(_), _) => Err(ActionSpecError::MixedExecutionModes {
                 detail: "action declares both synchronousRule and effectProgram",
             }),
@@ -252,7 +253,7 @@ mod tests {
     use crate::ActionRoot;
     use super::{ActionSpec, ActionSpecError, V2_EXTENSION_SLOT};
 
-    fn action(extra: Value) -> Result<ActionRoot, Box<dyn std::error::Error>> {
+    fn action(extra: &Value) -> Result<ActionRoot, Box<dyn std::error::Error>> {
         let mut p = json!({"actionId": "acme.a", "scopeRequired": ["orgId", "environmentId"], "idempotent": false, "ledgered": true, "inputSchema": {"type": "object"}, "outputSchema": {"type": "object"}});
         if let (Some(dst), Some(src)) = (p.as_object_mut(), extra.as_object()) { for (k, v) in src { dst.insert(k.clone(), v.clone()); } }
         Ok(serde_json::from_value(p)?)
@@ -277,7 +278,7 @@ mod tests {
             ("unknown_ver", json!({"extensions": {V2_EXTENSION_SLOT: {"action": {"contract": {"actionVersion": "99"}}}}}), "unknown", false),
         ];
         for (name, extra, want, want_receipt) in cases {
-            let root = action(extra)?; let got = root.decode_spec();
+            let root = action(&extra)?; let got = root.decode_spec();
             let tag = match &got { Ok(ActionSpec::Declarative) => "declarative", Ok(ActionSpec::V1Synchronous(_)) => "v1_sync", Ok(ActionSpec::V1Effect(_)) => "v1_effect", Ok(ActionSpec::V2(_)) => "v2", Err(ActionSpecError::MixedExecutionModes { .. }) => "mixed", Err(ActionSpecError::MalformedV2Slot { .. }) => "malformed", Err(ActionSpecError::UnknownExecutableVersion { .. }) => "unknown" };
             assert_eq!((tag, got.as_ref().is_ok_and(ActionSpec::accepts_function_receipt)), (want, want_receipt), "{name}: {got:?}");
         }

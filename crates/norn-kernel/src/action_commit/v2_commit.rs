@@ -59,6 +59,8 @@ pub fn v2_contract_digest(
             record.turn.as_str(),
             record.object.object_type.as_str(),
             record.object.key.as_str(),
+            &record.input,
+            &record.effective_input,
             record.claim_binding.digest(),
             summary,
             delta,
