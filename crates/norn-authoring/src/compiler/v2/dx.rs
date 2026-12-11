@@ -20,7 +20,8 @@ use super::anf::{Core, Env, SettingConst, flatten};
 use super::core_zen;
 use super::lambda::lambda;
 use super::model::{
-    DomainDecl, LifecycleDecl, LinkDecl, ObjectDecl, PropertyDecl, RefusalDecl, cardinality,
+    CollaborativeDecl, DomainDecl, LifecycleDecl, LinkDecl, ObjectDecl, PropertyDecl, RefusalDecl,
+    cardinality,
 };
 use super::syntax::{
     Builder, Namespace, Record, Scope, is_dotted_id, is_member_id, is_object_type_name,
@@ -405,6 +406,7 @@ fn members(
         let status = PropertyDecl {
             ty,
             markings: Vec::new(),
+            collaborative: None,
         };
         decl.properties.insert(STATUS.to_owned(), status);
         decl.lifecycle = Some(lifecycle);
@@ -456,8 +458,11 @@ fn property(
         decl.links.insert(member.to_owned(), link);
         return Ok(());
     }
-    let (ty_node, markings) = match scope.marking_call(value) {
-        Some(call) => {
+    let mut ty_node = value;
+    let mut markings = Vec::new();
+    let mut collaborative = None;
+    loop {
+        if let Some(call) = scope.marking_call(ty_node) {
             let [id, inner] = call.as_call_expression().arguments().nodes() else {
                 return Err(CompileError::new(
                     "NORN-V2-LITERAL",
@@ -465,14 +470,96 @@ fn property(
                     call,
                 ));
             };
-            (*inner, vec![marking_id(scope, *id)?])
+            markings.push(marking_id(scope, *id)?);
+            ty_node = *inner;
+            continue;
         }
-        None => (value, Vec::new()),
-    };
+        if let Some(call) = scope.collaborative_call(ty_node) {
+            if collaborative.is_some() {
+                return Err(CompileError::new(
+                    "NORN-V2-LITERAL",
+                    "a property may declare collaborative(...) at most once",
+                    call,
+                ));
+            }
+            let (inner, decl_meta) = parse_collaborative(scope, call)?;
+            collaborative = Some(decl_meta);
+            ty_node = inner;
+            continue;
+        }
+        break;
+    }
     let ty = core_type(scope, ty_node)?;
-    decl.properties
-        .insert(member.to_owned(), PropertyDecl { ty, markings });
+    decl.properties.insert(
+        member.to_owned(),
+        PropertyDecl {
+            ty,
+            markings,
+            collaborative,
+        },
+    );
     Ok(())
+}
+
+fn parse_collaborative(
+    scope: &Scope,
+    call: P<Node>,
+) -> Result<(P<Node>, CollaborativeDecl), CompileError> {
+    let args = call.as_call_expression().arguments().nodes();
+    let (inner, opts) = match args {
+        [inner] => (*inner, None),
+        [inner, opts] => (*inner, Some(*opts)),
+        _ => {
+            return Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                "collaborative(type, options?) takes a T.* type and optional options object",
+                call,
+            ));
+        }
+    };
+    let mut driver = "loro".to_owned();
+    let mut checkpoint_action = None;
+    let mut presence = true;
+    if let Some(opts_node) = opts {
+        let record = scope.record(
+            opts_node,
+            &["driver", "checkpointAction", "presence"],
+            &[],
+        )?;
+        if let Some(node) = record.get("driver") {
+            let value = scope.string(node)?;
+            if !matches!(value, "loro" | "yrs") {
+                return Err(CompileError::new(
+                    "NORN-V2-LITERAL",
+                    "collaborative driver must be \"loro\" or \"yrs\"",
+                    node,
+                ));
+            }
+            driver = value.to_owned();
+        }
+        if let Some(node) = record.get("checkpointAction") {
+            let action = scope.string(node)?;
+            if !is_dotted_id(action, 2) {
+                return Err(CompileError::new(
+                    "NORN-V2-NAME",
+                    "checkpointAction must be a dotted action id",
+                    node,
+                ));
+            }
+            checkpoint_action = Some(action.to_owned());
+        }
+        if let Some(node) = record.get("presence") {
+            presence = scope.boolean(node)?;
+        }
+    }
+    Ok((
+        inner,
+        CollaborativeDecl {
+            driver,
+            checkpoint_action,
+            presence,
+        },
+    ))
 }
 
 fn link_spec(

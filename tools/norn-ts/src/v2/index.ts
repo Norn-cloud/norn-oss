@@ -17,7 +17,7 @@ export type {
   Rounding,
 } from "./brand.ts"
 export { E, Norn, T } from "./builders.ts"
-export { P, marking } from "./define.ts"
+export { P, collaborative, marking } from "./define.ts"
 export type {
   Abac,
   AccessDef,
@@ -25,6 +25,8 @@ export type {
   Actor,
   ActionDef,
   Cardinality,
+  Collaborative,
+  CollaborativeOptions,
   Command,
   Consumption,
   Decision,

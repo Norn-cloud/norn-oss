@@ -60,10 +60,11 @@ use crate::{AuthoringError, AuthoringProgram, BoundedVfs, Profile, ProfileDiagno
 pub use self::client::render_client;
 pub use self::envelope::{EXTENSION_KEY, envelopes, envelopes_with_base};
 pub use self::model::{
-    AbacDecl, AbacRuleDecl, AccessDecl, ActionDecl, CommandDecl, CompiledV2Rule, DistinctFromDecl,
-    DomainDecl, GuardDecl, LedgerDecl, LifecycleDecl, LinkDecl, LinkWriteDecl, MakerCheckerDecl,
-    NamingSeriesDecl, NoOverlapDecl, ObjectDecl, OwnedRowsDecl, OwnedRowsWriteDecl, PropertyDecl,
-    ReceiptDecl, RefusalDecl, SettingDecl, TimerDecl, TransferDecl, WriteDecl,
+    AbacDecl, AbacRuleDecl, AccessDecl, ActionDecl, CollaborativeDecl, CommandDecl, CompiledV2Rule,
+    DistinctFromDecl, DomainDecl, GuardDecl, LedgerDecl, LifecycleDecl, LinkDecl, LinkWriteDecl,
+    MakerCheckerDecl, NamingSeriesDecl, NoOverlapDecl, ObjectDecl, OwnedRowsDecl,
+    OwnedRowsWriteDecl, PropertyDecl, ReceiptDecl, RefusalDecl, SettingDecl, TimerDecl,
+    TransferDecl, WriteDecl,
 };
 use self::syntax::{Builder, Exports, Scope};
 

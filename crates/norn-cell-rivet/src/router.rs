@@ -22,9 +22,14 @@ use rivetkit::client::{Client, GetOrCreateOptions};
 use serde_json::json;
 use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
 
-use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key};
+use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key, now_ms};
 use crate::config::{HostConfig, HostProfile};
 use crate::gate::{Admission, Gate};
+use crate::session::SESSION_ACTOR;
+use crate::session::capability::SessionSigner;
+use crate::session::frame::{
+    MAX_SESSION_FRAME_BYTES, SESSION_HELLO, SESSION_PROTOCOL, SessionAddress, SessionKind,
+};
 use norn_api::scope::CellScope;
 
 /// The demo cell: where a request naming no well-formed scope lands.
@@ -305,6 +310,9 @@ impl Router {
         if path == "/v1/subscribe" {
             return self.subscribe(request, target).await;
         }
+        if let Some((kind, resource_key)) = parse_session_ws_path(&path) {
+            return self.session_ws(request, target, kind, resource_key).await;
+        }
         if let Err(refused) = self.admitted(request.headers(), &target).await {
             return *refused;
         }
@@ -514,6 +522,180 @@ impl Router {
         }
         Ok(())
     }
+
+    /// `/v1/sessions/{kind}/{resourceKey}`: verify either a valid host token or a signed
+    /// `SessionCapability`, then bridge the client WebSocket (`norn.session.v1`) to the
+    /// target `SessionActor` addressed as `session/{kind}/{orgId}/{envId}/{resourceKey}`.
+    async fn session_ws(
+        self: &Arc<Self>,
+        request: Request,
+        target: Target,
+        kind: SessionKind,
+        resource_key: String,
+    ) -> Response {
+        let (mut parts, _body) = request.into_parts();
+        let upgrade_required = || {
+            refuse(
+                StatusCode::UPGRADE_REQUIRED,
+                "session.upgrade_required",
+                "invalid",
+                "session streams require a WebSocket",
+                &format!("open a WebSocket with the {SESSION_PROTOCOL} protocol"),
+                false,
+            )
+        };
+        let asked = parts
+            .headers
+            .get("upgrade")
+            .and_then(|value| value.to_str().ok());
+        if !asked.is_some_and(|value| value.eq_ignore_ascii_case("websocket")) {
+            return upgrade_required();
+        }
+        let Some(scope) = target.scope.clone() else {
+            return refuse(
+                StatusCode::NOT_FOUND,
+                "session.invalid_scope",
+                "invalid",
+                "session requires a cell scope",
+                "supply orgId and environmentId query parameters",
+                false,
+            );
+        };
+        let address =
+            match SessionAddress::new(kind, scope.org_id, scope.environment_id, resource_key) {
+            Ok(address) => address,
+            Err(reason) => {
+                return refuse(
+                    StatusCode::BAD_REQUEST,
+                    "session.invalid_address",
+                    "invalid",
+                    "invalid session address",
+                    &reason,
+                    false,
+                );
+            }
+        };
+        let authorization = parts
+            .headers
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let cap_header = parts
+            .headers
+            .get("x-norn-session-capability")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let cap_verified = cap_header.as_deref().is_some_and(|token| {
+            SessionSigner::from_config(&self.config)
+                .and_then(|signer| signer.verify(token, &address, now_ms()))
+                .is_ok()
+        });
+        if !cap_verified {
+            if authorization.is_none() {
+                return refuse(
+                    StatusCode::UNAUTHORIZED,
+                    "authn.required",
+                    "permission",
+                    "sign in or present a signed session capability",
+                    "supply Authorization or x-norn-session-capability before upgrading",
+                    false,
+                );
+            }
+            if let Err(refused) = self.admitted(&parts.headers, &target).await {
+                return *refused;
+            }
+        }
+        let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &()).await else {
+            return upgrade_required();
+        };
+        let router = Arc::clone(self);
+        upgrade
+            .protocols([SESSION_PROTOCOL])
+            .max_message_size(MAX_SESSION_FRAME_BYTES)
+            .max_frame_size(MAX_SESSION_FRAME_BYTES)
+            .on_upgrade(move |socket| async move {
+                if let Err(error) = router
+                    .join_session(socket, address, authorization)
+                    .await
+                {
+                    tracing::warn!(error = %format!("{error:#}"), "session socket ended");
+                }
+            })
+    }
+
+    async fn join_session(
+        &self,
+        client: ClientSocket,
+        address: SessionAddress,
+        authorization: Option<String>,
+    ) -> anyhow::Result<()> {
+        let key = address.actor_key();
+        let handle = self
+            .client
+            .get_or_create(SESSION_ACTOR, vec![key], GetOrCreateOptions::default())?;
+        let mut upstream = handle.web_socket("/v1/sessions", None).await?;
+        let hello = json!({
+            "type": SESSION_HELLO,
+            "address": address.actor_key(),
+            "authorization": authorization,
+        });
+        upstream
+            .send(UpstreamMessage::text(hello.to_string()))
+            .await?;
+        let (mut to_session, mut from_session) = upstream.split();
+        let (mut to_client, mut from_client) = client.split();
+        let inbound = async {
+            while let Some(Ok(message)) = from_client.next().await {
+                let forwarded = match message {
+                    Message::Text(text) => UpstreamMessage::text(text.as_str()),
+                    Message::Binary(bytes) => UpstreamMessage::binary(bytes),
+                    Message::Close(_) => break,
+                    Message::Ping(_) | Message::Pong(_) => continue,
+                };
+                if to_session.send(forwarded).await.is_err() {
+                    break;
+                }
+            }
+            let _closed = to_session.close().await;
+        };
+        let outbound = async {
+            while let Some(Ok(message)) = from_session.next().await {
+                let forwarded = match message {
+                    UpstreamMessage::Text(text) => Message::text(text.as_str()),
+                    UpstreamMessage::Binary(bytes) => Message::binary(bytes),
+                    UpstreamMessage::Close(frame) => {
+                        let frame = frame.map(|frame| axum::extract::ws::CloseFrame {
+                            code: frame.code.into(),
+                            reason: frame.reason.as_str().into(),
+                        });
+                        let _closed = to_client.send(Message::Close(frame)).await;
+                        break;
+                    }
+                    UpstreamMessage::Ping(_)
+                    | UpstreamMessage::Pong(_)
+                    | UpstreamMessage::Frame(_) => continue,
+                };
+                if to_client.send(forwarded).await.is_err() {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            () = inbound => {}
+            () = outbound => {}
+        }
+        Ok(())
+    }
+}
+
+fn parse_session_ws_path(path: &str) -> Option<(SessionKind, String)> {
+    let rest = path.strip_prefix("/v1/sessions/")?;
+    let (kind_raw, resource_key) = rest.split_once('/')?;
+    if resource_key.is_empty() || resource_key.contains('/') {
+        return None;
+    }
+    let kind = SessionKind::parse(kind_raw)?;
+    Some((kind, decode(resource_key)))
 }
 
 /// The gate's denial: the cell's own `authz.denied`, indistinguishable for

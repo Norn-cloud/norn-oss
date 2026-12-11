@@ -1,0 +1,537 @@
+//! Mutation, CRDT, stream, connector, and semantic checkpoint handlers for [`SessionActor`].
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use rivetkit::{Ctx, WebSocket};
+use serde_json::{Value, json};
+
+use crate::actor::now_ms;
+use crate::telemetry::{TelemetryEvent, TelemetryEventKind};
+
+use super::bridge::{DEFAULT_CONNECTOR_RECEIVE_ACTION, dispatch_cell_action};
+use super::capability::SessionCapability;
+use super::frame::{
+    MAX_OP_PAYLOAD_BYTES, MAX_UNCOMPACTED_OPS, SessionAddress, SessionFrame, SessionKind,
+};
+use super::{SessionActor, send_frame, store};
+
+impl SessionActor {
+    pub(super) async fn handle_op(
+        &self,
+        ctx: &Ctx<Self>,
+        address: &SessionAddress,
+        id: u64,
+        ws: &WebSocket,
+        op_id: &str,
+        payload_b64: &str,
+    ) -> bool {
+        let Some((cap, _peer_id, bridge_auth)) = self.require_authenticated(id, ws).await else {
+            return true;
+        };
+        if !cap.mode.can_write() {
+            send_frame(
+                ws,
+                &SessionFrame::error("authz.read_only", "write mode required for op", false),
+            );
+            return true;
+        }
+        let now = now_ms();
+        let Ok(payload) = URL_SAFE_NO_PAD.decode(payload_b64) else {
+            send_frame(
+                ws,
+                &SessionFrame::error(
+                    "session.invalid_payload",
+                    "payload_b64 must be base64url",
+                    false,
+                ),
+            );
+            return true;
+        };
+        if payload.len() > MAX_OP_PAYLOAD_BYTES {
+            send_frame(
+                ws,
+                &SessionFrame::error(
+                    "session.payload_too_large",
+                    "op payload exceeds limit",
+                    false,
+                ),
+            );
+            return true;
+        }
+        let (locked, allowed) = {
+            let mut state = self.state.lock().await;
+            let allowed = state
+                .peers
+                .get_mut(&id)
+                .is_some_and(|peer| peer.rate.allow(now));
+            (state.locked, allowed)
+        };
+        if locked {
+            send_frame(
+                ws,
+                &SessionFrame::error("session.locked", "session is locked for writes", false),
+            );
+            return true;
+        }
+        if !allowed {
+            send_frame(
+                ws,
+                &SessionFrame::error("session.rate_limited", "op rate limit exceeded", true),
+            );
+            return true;
+        }
+        match address.kind {
+            SessionKind::Crdt => {
+                self.apply_crdt_op(ctx, id, ws, op_id, payload_b64, &payload, now)
+                    .await;
+            }
+            SessionKind::Stream => {
+                self.apply_stream_op(ctx, id, ws, op_id, payload_b64, &payload, now)
+                    .await;
+            }
+            SessionKind::Connector => {
+                self.apply_connector_op(
+                    ctx,
+                    address,
+                    ws,
+                    op_id,
+                    &payload,
+                    &cap,
+                    bridge_auth.as_deref(),
+                    now,
+                )
+                .await;
+            }
+            SessionKind::Presence => {
+                send_frame(
+                    ws,
+                    &SessionFrame::error(
+                        "session.invalid_op",
+                        "presence sessions accept presence frames only",
+                        false,
+                    ),
+                );
+            }
+        }
+        true
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "CRDT op application binds context, sender, socket, op identity, encoded and raw payload, and host clock"
+    )]
+    async fn apply_crdt_op(
+        &self,
+        ctx: &Ctx<Self>,
+        sender_id: u64,
+        ws: &WebSocket,
+        op_id: &str,
+        payload_b64: &str,
+        payload: &[u8],
+        now: u64,
+    ) {
+        let (seq, should_compact, snapshot_for_compact, fanout) = {
+            let mut state = self.state.lock().await;
+            if let Err(error) = state.driver.apply_update(payload) {
+                send_frame(
+                    ws,
+                    &SessionFrame::error("crdt.apply_failed", error.to_string(), false),
+                );
+                return;
+            }
+            state.seq = state.seq.saturating_add(1);
+            state.uncompacted_ops = state.uncompacted_ops.saturating_add(1);
+            let compact = state.uncompacted_ops >= MAX_UNCOMPACTED_OPS;
+            let snap = if compact {
+                state.uncompacted_ops = 0;
+                Some(state.driver.export_snapshot())
+            } else {
+                None
+            };
+            let targets: Vec<WebSocket> = state
+                .peers
+                .values()
+                .filter(|peer| peer.id != sender_id && peer.capability.is_some())
+                .map(|peer| peer.ws.clone())
+                .collect();
+            (state.seq, compact, snap, targets)
+        };
+        if let Err(_error) = store::append_crdt_op(ctx.sql(), seq, op_id, payload, now).await {
+            send_frame(
+                ws,
+                &SessionFrame::error("session.storage_error", "failed to persist CRDT op", true),
+            );
+            return;
+        }
+        if should_compact && let Some(snapshot) = snapshot_for_compact {
+            let _compacted = store::compact_crdt_snapshot(ctx.sql(), &snapshot, seq).await;
+        }
+        let broadcast = SessionFrame::Op {
+            op_id: op_id.to_owned(),
+            payload_b64: payload_b64.to_owned(),
+            seq,
+        };
+        for target in fanout {
+            send_frame(&target, &broadcast);
+        }
+        send_frame(
+            ws,
+            &SessionFrame::Ack {
+                ref_id: op_id.to_owned(),
+                seq,
+                accepted: true,
+            },
+        );
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "stream op application binds context, sender, socket, op identity, encoded and raw payload, and host clock"
+    )]
+    async fn apply_stream_op(
+        &self,
+        ctx: &Ctx<Self>,
+        sender_id: u64,
+        ws: &WebSocket,
+        op_id: &str,
+        payload_b64: &str,
+        payload: &[u8],
+        now: u64,
+    ) {
+        let (seq, fanout) = {
+            let mut state = self.state.lock().await;
+            state.seq = state.seq.saturating_add(1);
+            let targets: Vec<WebSocket> = state
+                .peers
+                .values()
+                .filter(|peer| peer.id != sender_id && peer.capability.is_some())
+                .map(|peer| peer.ws.clone())
+                .collect();
+            (state.seq, targets)
+        };
+        match store::append_stream_entry(ctx.sql(), seq, op_id, payload, now).await {
+            Ok(true) => {
+                let frame = SessionFrame::Op {
+                    op_id: op_id.to_owned(),
+                    payload_b64: payload_b64.to_owned(),
+                    seq,
+                };
+                for target in fanout {
+                    send_frame(&target, &frame);
+                }
+                send_frame(
+                    ws,
+                    &SessionFrame::Ack {
+                        ref_id: op_id.to_owned(),
+                        seq,
+                        accepted: true,
+                    },
+                );
+            }
+            Ok(false) => {
+                send_frame(
+                    ws,
+                    &SessionFrame::Ack {
+                        ref_id: op_id.to_owned(),
+                        seq,
+                        accepted: true,
+                    },
+                );
+            }
+            Err(_error) => {
+                send_frame(
+                    ws,
+                    &SessionFrame::error(
+                        "session.storage_error",
+                        "failed to persist stream entry",
+                        true,
+                    ),
+                );
+            }
+        }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "connector bridge dispatch binds context, address, socket, op payload, capability, auth and host clock"
+    )]
+    async fn apply_connector_op(
+        &self,
+        ctx: &Ctx<Self>,
+        address: &SessionAddress,
+        ws: &WebSocket,
+        op_id: &str,
+        payload: &[u8],
+        cap: &SessionCapability,
+        bridge_auth: Option<&str>,
+        now: u64,
+    ) {
+        let fresh = match store::record_connector_dedupe(ctx.sql(), op_id, now).await {
+            Ok(fresh) => fresh,
+            Err(_error) => {
+                send_frame(
+                    ws,
+                    &SessionFrame::error("session.storage_error", "connector dedupe failed", true),
+                );
+                return;
+            }
+        };
+        let seq = {
+            let mut state = self.state.lock().await;
+            if fresh {
+                state.seq = state.seq.saturating_add(1);
+            }
+            state.seq
+        };
+        if !fresh {
+            send_frame(
+                ws,
+                &SessionFrame::Ack {
+                    ref_id: op_id.to_owned(),
+                    seq,
+                    accepted: true,
+                },
+            );
+            return;
+        }
+        let parsed_event: Value = serde_json::from_slice(payload)
+            .unwrap_or_else(|_| json!({ "rawB64": URL_SAFE_NO_PAD.encode(payload) }));
+        let action_input = json!({
+            "resourceKey": address.resource_key,
+            "sessionKind": address.kind.as_str(),
+            "eventId": op_id,
+            "event": parsed_event,
+        });
+        let started = now_ms();
+        let outcome = match ctx.client() {
+            Ok(client) => {
+                dispatch_cell_action(
+                    &client,
+                    address,
+                    DEFAULT_CONNECTOR_RECEIVE_ACTION,
+                    op_id,
+                    bridge_auth,
+                    action_input,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        let latency = now_ms().saturating_sub(started);
+        let bytes = u64::try_from(payload.len()).unwrap_or(u64::MAX);
+        self.telemetry.emit(
+            TelemetryEvent::structural(
+                TelemetryEventKind::ConnectorEvent,
+                now_ms(),
+                &address.scope_key(),
+                address.kind.as_str(),
+                &address.resource_key,
+            )
+            .with_principal(&cap.principal)
+            .with_metrics(bytes, latency, 0),
+        );
+        match outcome {
+            Ok(answer) if answer.committed() => {
+                self.telemetry.emit(
+                    TelemetryEvent::structural(
+                        TelemetryEventKind::ActionCommitted,
+                        now_ms(),
+                        &address.scope_key(),
+                        address.kind.as_str(),
+                        &address.resource_key,
+                    )
+                    .with_principal(&cap.principal)
+                    .with_metrics(bytes, latency, 0),
+                );
+                send_frame(
+                    ws,
+                    &SessionFrame::Ack {
+                        ref_id: op_id.to_owned(),
+                        seq,
+                        accepted: true,
+                    },
+                );
+            }
+            Ok(answer) => {
+                let code = answer.refusal_code.as_deref().unwrap_or("action.refused");
+                self.telemetry.emit(
+                    TelemetryEvent::structural(
+                        TelemetryEventKind::ActionRefused,
+                        now_ms(),
+                        &address.scope_key(),
+                        address.kind.as_str(),
+                        &address.resource_key,
+                    )
+                    .with_principal(&cap.principal)
+                    .with_refusal_code(code)
+                    .with_metrics(bytes, latency, 0),
+                );
+                send_frame(
+                    ws,
+                    &SessionFrame::error(code, "CellActor refused connector event", false),
+                );
+            }
+            Err(_error) => {
+                send_frame(
+                    ws,
+                    &SessionFrame::error(
+                        "session.cell_bridge_unavailable",
+                        "CellActor unreachable",
+                        true,
+                    ),
+                );
+            }
+        }
+    }
+
+    pub(super) async fn handle_checkpoint(
+        &self,
+        ctx: &Ctx<Self>,
+        address: &SessionAddress,
+        id: u64,
+        ws: &WebSocket,
+        action_id: &str,
+        idempotency_key: &str,
+    ) -> bool {
+        let Some((cap, _peer_id, bridge_auth)) = self.require_authenticated(id, ws).await else {
+            return true;
+        };
+        if !cap.mode.can_write() {
+            send_frame(
+                ws,
+                &SessionFrame::error(
+                    "authz.read_only",
+                    "write mode required for checkpoint",
+                    false,
+                ),
+            );
+            return true;
+        }
+        let (projected, digest, next_rev, seq, snapshot, peers) = {
+            let state = self.state.lock().await;
+            if state.locked {
+                send_frame(
+                    ws,
+                    &SessionFrame::error("session.locked", "session is locked", false),
+                );
+                return true;
+            }
+            let projected = state.driver.project_canonical_json();
+            let text = serde_json::to_string(&projected).unwrap_or_default();
+            let digest = crate::telemetry::hash_identifier("checkpoint", &text);
+            let next_rev = state.checkpoint_rev.saturating_add(1);
+            let snap = state.driver.export_snapshot();
+            let targets: Vec<WebSocket> = state
+                .peers
+                .values()
+                .filter(|peer| peer.capability.is_some())
+                .map(|peer| peer.ws.clone())
+                .collect();
+            (projected, digest, next_rev, state.seq, snap, targets)
+        };
+        let started = now_ms();
+        let input = json!({
+            "resourceKey": address.resource_key,
+            "sessionKind": address.kind.as_str(),
+            "revision": next_rev,
+            "digest": digest,
+            "state": projected,
+        });
+        let bytes = u64::try_from(snapshot.len()).unwrap_or(u64::MAX);
+        let outcome = match ctx.client() {
+            Ok(client) => {
+                dispatch_cell_action(
+                    &client,
+                    address,
+                    action_id,
+                    idempotency_key,
+                    bridge_auth.as_deref(),
+                    input,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        let latency = now_ms().saturating_sub(started);
+        match outcome {
+            Ok(answer) if answer.committed() => {
+                let _recorded = store::record_checkpoint(ctx.sql(), next_rev, &digest).await;
+                let _compacted = store::compact_crdt_snapshot(ctx.sql(), &snapshot, seq).await;
+                {
+                    let mut state = self.state.lock().await;
+                    state.checkpoint_rev = next_rev;
+                    state.checkpoint_digest.clone_from(&digest);
+                    state.uncompacted_ops = 0;
+                }
+                let confirmed = SessionFrame::Checkpoint {
+                    action_id: action_id.to_owned(),
+                    idempotency_key: idempotency_key.to_owned(),
+                    revision: next_rev,
+                    digest,
+                };
+                for target in peers {
+                    send_frame(&target, &confirmed);
+                }
+                send_frame(
+                    ws,
+                    &SessionFrame::Ack {
+                        ref_id: idempotency_key.to_owned(),
+                        seq,
+                        accepted: true,
+                    },
+                );
+                self.telemetry.emit(
+                    TelemetryEvent::structural(
+                        TelemetryEventKind::CrdtCheckpoint,
+                        now_ms(),
+                        &address.scope_key(),
+                        address.kind.as_str(),
+                        &address.resource_key,
+                    )
+                    .with_principal(&cap.principal)
+                    .with_metrics(bytes, latency, 0),
+                );
+                self.telemetry.emit(
+                    TelemetryEvent::structural(
+                        TelemetryEventKind::ActionCommitted,
+                        now_ms(),
+                        &address.scope_key(),
+                        address.kind.as_str(),
+                        &address.resource_key,
+                    )
+                    .with_principal(&cap.principal)
+                    .with_metrics(bytes, latency, 0),
+                );
+            }
+            Ok(answer) => {
+                let code = answer.refusal_code.as_deref().unwrap_or("action.refused");
+                self.telemetry.emit(
+                    TelemetryEvent::structural(
+                        TelemetryEventKind::ActionRefused,
+                        now_ms(),
+                        &address.scope_key(),
+                        address.kind.as_str(),
+                        &address.resource_key,
+                    )
+                    .with_principal(&cap.principal)
+                    .with_refusal_code(code)
+                    .with_metrics(bytes, latency, 0),
+                );
+                send_frame(
+                    ws,
+                    &SessionFrame::error(code, "CellActor refused checkpoint", false),
+                );
+            }
+            Err(_error) => {
+                send_frame(
+                    ws,
+                    &SessionFrame::error(
+                        "session.cell_bridge_unavailable",
+                        "CellActor unreachable",
+                        true,
+                    ),
+                );
+            }
+        }
+        true
+    }
+}

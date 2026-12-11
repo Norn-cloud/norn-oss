@@ -9,28 +9,16 @@ class FakeSocket implements SocketLike {
   readonly listeners = new Map<string, Listener[]>()
   closed: number | null = null
   readonly url: string
-  constructor(url: string) {
-    this.url = url
-  }
-  send(data: string) {
-    this.sent.push(JSON.parse(data))
-  }
-  close(code = 1000) {
-    this.closed = code
-  }
-  addEventListener(type: string, listener: Listener) {
-    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener])
-  }
+  constructor(url: string) { this.url = url }
+  send(data: string) { this.sent.push(JSON.parse(data)) }
+  close(code = 1000) { this.closed = code }
+  addEventListener(type: string, listener: Listener) { this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]) }
   emit(type: string, event: { code?: number; data?: unknown } = {}) {
     if (type === "open") this.readyState = 1
     for (const listener of this.listeners.get(type) ?? []) listener(event)
   }
-  snapshot(id: string, digest: string, body: unknown) {
-    this.emit("message", { data: JSON.stringify({ type: "snapshot", id, status: 200, digest, body }) })
-  }
-  refused(id: string | null, code: string, message: string) {
-    this.emit("message", { data: JSON.stringify({ type: "refused", id, code, message }) })
-  }
+  snapshot(id: string, digest: string, body: unknown) { this.emit("message", { data: JSON.stringify({ type: "snapshot", id, status: 200, digest, body }) }) }
+  refused(id: string | null, code: string, message: string) { this.emit("message", { data: JSON.stringify({ type: "refused", id, code, message }) }) }
 }
 
 function harness() {
@@ -40,11 +28,7 @@ function harness() {
   const refusals: LiveClientRefusal[] = []
   const client = new LiveClient({
     url: () => "wss://studio/api/host/v1/subscribe",
-    connect: (url) => {
-      const socket = new FakeSocket(url)
-      sockets.push(socket)
-      return socket
-    },
+    connect: (url) => { const s = new FakeSocket(url); sockets.push(s); return s },
     schedule: (callback) => timers.push(callback),
     maxFailures: 3,
     onState: (state) => states.push(state),
@@ -75,53 +59,32 @@ test("one wire subscription per path; every listener gets the cell's answers, a 
 test("an expired token reconnects at once and subscribes again; other losses back off, then report unavailable", async () => {
   const { client, sockets, timers, states, flush } = harness()
   const unsubscribe = client.subscribe("/v1/runs/run_1", () => {})
-  await flush()
-  sockets[0]!.emit("open")
-  sockets[0]!.emit("close", { code: 4401 })
-  await flush()
+  await flush(); sockets[0]!.emit("open"); sockets[0]!.emit("close", { code: 4401 }); await flush()
   expect(sockets).toHaveLength(2)
   sockets[1]!.emit("open")
   expect(sockets[1]!.sent).toEqual([{ type: "subscribe", id: "s1", path: "/v1/runs/run_1" }])
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    sockets.at(-1)!.emit("close", { code: 1006 })
-    timers.shift()?.()
-    await flush()
-  }
-  expect(client.state).toBe("unavailable")
-  expect(states).toContain("unavailable")
-  unsubscribe()
-  expect(client.state).toBe("idle")
+  for (let attempt = 0; attempt < 3; attempt += 1) { sockets.at(-1)!.emit("close", { code: 1006 }); timers.shift()?.(); await flush() }
+  expect(client.state).toBe("unavailable"); expect(states).toContain("unavailable")
+  unsubscribe(); expect(client.state).toBe("idle")
 })
 
 test("the last listener leaving unsubscribes on the wire and closes the socket", async () => {
   const { client, sockets, flush } = harness()
-  const first = client.subscribe("/v1/a", () => {})
-  const second = client.subscribe("/v1/b", () => {})
-  await flush()
-  const socket = sockets[0]!
-  socket.emit("open")
-  first()
-  expect(socket.sent.at(-1)).toEqual({ type: "unsubscribe", id: "s1" })
-  second()
-  expect(socket.closed).toBe(1000)
+  const first = client.subscribe("/v1/a", () => {}); const second = client.subscribe("/v1/b", () => {})
+  await flush(); const socket = sockets[0]!; socket.emit("open")
+  first(); expect(socket.sent.at(-1)).toEqual({ type: "unsubscribe", id: "s1" })
+  second(); expect(socket.closed).toBe(1000)
 })
 
 test("a resubscribed path is unsubscribed before its recovery snapshot arrives", async () => {
   const { client, sockets, flush } = harness()
-  const stop = client.subscribe("/v1/a", () => {})
-  const keep = client.subscribe("/v1/b", () => {})
-  await flush()
-  const socket = sockets[0]!
-  socket.emit("open")
+  const stop = client.subscribe("/v1/a", () => {}); const keep = client.subscribe("/v1/b", () => {})
+  await flush(); const socket = sockets[0]!; socket.emit("open")
   socket.refused("s1", "live.too_many_subscriptions", "this socket's subscriptions are full")
-  socket.emit("close", { code: 4401 })
-  await flush()
-  const reconnected = sockets[1]!
-  reconnected.emit("open")
+  socket.emit("close", { code: 4401 }); await flush()
+  const reconnected = sockets[1]!; reconnected.emit("open")
   expect(reconnected.sent).toContainEqual({ type: "subscribe", id: "s1", path: "/v1/a" })
-  stop()
-  expect(reconnected.sent.at(-1)).toEqual({ type: "unsubscribe", id: "s1" })
-  expect(reconnected.closed).toBeNull()
+  stop(); expect(reconnected.sent.at(-1)).toEqual({ type: "unsubscribe", id: "s1" }); expect(reconnected.closed).toBeNull()
   keep()
 })
 
@@ -142,22 +105,15 @@ test("refused frames notify per-subscription and client-level listeners, late su
   // A late subscriber to an already-refused path learns of the refusal immediately.
   const unsubLate = client.subscribe("/v1/objects/bad", () => {}, { onRefused: (r) => subLate.push(r) })
   expect(subLate).toEqual(subA)
-
-  // Protocol refusals with id: null still reach the client-level onRefused callback.
   socket.refused(null, "live.invalid_id", "a subscription id is 1 to 64 letters, digits or _.:-")
   expect(refusals.at(-1)).toEqual({ id: null, path: null, code: "live.invalid_id", message: "a subscription id is 1 to 64 letters, digits or _.:-" })
-
-  // On reconnect (4401), permanently unsubscribable paths are not re-sent while valid paths re-subscribe.
   socket.emit("close", { code: 4401 })
   await flush()
   const reconnected = sockets[1]!
   reconnected.emit("open")
   expect(reconnected.sent).toEqual([{ type: "subscribe", id: "s2", path: "/v1/objects/good" }])
-
-  // Unsubscribing a refused entry does not send a spurious wire unsubscribe.
   const sentBefore = reconnected.sent.length
-  unsubA()
-  unsubLate()
+  unsubA(); unsubLate()
   expect(reconnected.sent).toHaveLength(sentBefore)
   unsubGood()
 })
@@ -229,21 +185,13 @@ test("losing the live connection for good tells each subscriber, so a view can o
   const { client, sockets, timers, flush } = harness()
   const told: LiveRefusal[] = []
   const stop = client.subscribe("/v1/objects/a:facets", () => {}, { onRefused: (refusal) => told.push(refusal) })
-  await flush()
-  sockets[0]!.emit("open")
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    sockets.at(-1)!.emit("close", { code: 1006 })
-    timers.shift()?.()
-    await flush()
-  }
-  expect(client.state).toBe("unavailable")
-  expect(told).toEqual([LIVE_UNAVAILABLE])
+  await flush(); sockets[0]!.emit("open")
+  for (let attempt = 0; attempt < 3; attempt += 1) { sockets.at(-1)!.emit("close", { code: 1006 }); timers.shift()?.(); await flush() }
+  expect([client.state, told]).toEqual(["unavailable", [LIVE_UNAVAILABLE]])
   const later: LiveRefusal[] = []
   const stopLater = client.subscribe("/v1/objects/b:facets", () => {}, { onRefused: (refusal) => later.push(refusal) })
-  await flush()
-  expect(later).toEqual([LIVE_UNAVAILABLE])
-  stopLater()
-  stop()
+  await flush(); expect(later).toEqual([LIVE_UNAVAILABLE])
+  stopLater(); stop()
 })
 
 test("repeated opens closed with 1013 before the first answer exhaust the retry budget", async () => {
@@ -252,39 +200,21 @@ test("repeated opens closed with 1013 before the first answer exhaust the retry 
   const stop = client.subscribe("/v1/objects/a:facets", () => {}, { onRefused: (refusal) => told.push(refusal) })
   await flush()
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const socket = sockets.at(-1)!
-    socket.emit("open")
+    const socket = sockets.at(-1)!; socket.emit("open")
     expect(socket.sent).toEqual([{ type: "subscribe", id: "s1", path: "/v1/objects/a:facets" }])
-    socket.emit("close", { code: 1013 })
-    timers.shift()?.()
-    await flush()
+    socket.emit("close", { code: 1013 }); timers.shift()?.(); await flush()
   }
-  expect(client.state).toBe("unavailable")
-  expect(told).toEqual([LIVE_UNAVAILABLE])
-  stop()
+  expect([client.state, told]).toEqual(["unavailable", [LIVE_UNAVAILABLE]]); stop()
 })
 
 test("an answer on a connection restores the full retry budget", async () => {
   const { client, sockets, timers, flush } = harness()
   const stop = client.subscribe("/v1/objects/a:facets", () => {})
   await flush()
-  // Two shed accepts use two of three attempts...
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    sockets.at(-1)!.emit("open")
-    sockets.at(-1)!.emit("close", { code: 1013 })
-    timers.shift()?.()
-    await flush()
-  }
-  // ...then the cell answers: the connection was usable, so the next losses start a fresh budget.
-  sockets.at(-1)!.emit("open")
-  sockets.at(-1)!.snapshot("s1", "d1", { rows: 1 })
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    sockets.at(-1)!.emit("close", { code: 1013 })
-    timers.shift()?.()
-    await flush()
-  }
-  expect(client.state).toBe("connecting")
-  stop()
+  for (let attempt = 0; attempt < 2; attempt += 1) { sockets.at(-1)!.emit("open"); sockets.at(-1)!.emit("close", { code: 1013 }); timers.shift()?.(); await flush() }
+  sockets.at(-1)!.emit("open"); sockets.at(-1)!.snapshot("s1", "d1", { rows: 1 })
+  for (let attempt = 0; attempt < 2; attempt += 1) { sockets.at(-1)!.emit("close", { code: 1013 }); timers.shift()?.(); await flush() }
+  expect(client.state).toBe("connecting"); stop()
 })
 
 test("a snapshot's body is also read exactly, and a failing one carries its refusal only when it is the route's Refusal@2", async () => {
@@ -348,21 +278,12 @@ test("close cancels pending reconnect timers and ignores in-flight async url res
   let resolveUrl!: (url: string) => void
   let urlCalls = 0
   const client = new LiveClient({
-    url: () => {
-      urlCalls += 1
-      return new Promise<string>((resolve) => { resolveUrl = resolve })
-    },
-    connect: (url) => {
-      const socket = new FakeSocket(url)
-      sockets.push(socket)
-      return socket
-    },
+    url: () => { urlCalls += 1; return new Promise<string>((resolve) => { resolveUrl = resolve }) },
+    connect: (url) => { const s = new FakeSocket(url); sockets.push(s); return s },
     schedule: (callback) => timers.push(callback),
     maxFailures: 3,
   })
   const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
-
-  // 1. close() while url() is in flight ignores the late resolution and opens no socket.
   const unsub1 = client.subscribe("/v1/a", () => {})
   expect(urlCalls).toBe(1)
   client.close()
@@ -371,8 +292,6 @@ test("close cancels pending reconnect timers and ignores in-flight async url res
   expect(sockets).toHaveLength(0)
   expect(client.state).toBe("idle")
   unsub1()
-
-  // 2. close() while a reconnect timer is queued makes firing that stale timer a no-op.
   const unsub2 = client.subscribe("/v1/b", () => {})
   resolveUrl("wss://studio/api/host/v1/subscribe")
   await flush()
@@ -390,9 +309,7 @@ test("close cancels pending reconnect timers and ignores in-flight async url res
 test("breaking out of a live iterator unsubscribes", async () => {
   const { client, sockets, flush } = harness()
   const items = liveSubscriptionIterable(client, "/v1/decisions")
-  const reading = (async () => {
-    for await (const item of items) return item
-  })()
+  const reading = (async () => { for await (const item of items) return item })()
   await flush()
   const socket = sockets[0]!
   socket.emit("open")

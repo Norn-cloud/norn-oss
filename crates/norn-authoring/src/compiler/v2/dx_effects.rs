@@ -201,7 +201,7 @@ pub(super) fn commands(
     for item in scope.list(node)? {
         let command = scope.record(
             item,
-            &["connector", "operation", "doctype", "name", "fields"],
+            &["connector", "operation", "doctype", "name", "fields", "sessionKind"],
             &["connector", "operation", "doctype"],
         )?;
         let operation_node = command.require("operation")?;
@@ -220,12 +220,26 @@ pub(super) fn commands(
                 fields.insert(field.to_owned(), reference(value)?);
             }
         }
+        let session_kind = match command.get("sessionKind") {
+            Some(node) => {
+                let kind = scope.string(node)?;
+                if !matches!(kind, "connector" | "stream") {
+                    return Err(effect_error(
+                        node,
+                        "sessionKind must be \"connector\" or \"stream\"",
+                    ));
+                }
+                Some(kind.to_owned())
+            }
+            None => None,
+        };
         out.push(CommandDecl {
             connector: non_empty(scope, command.require("connector")?)?,
             operation: operation.to_owned(),
             doctype: non_empty(scope, command.require("doctype")?)?,
             name,
             fields,
+            session_kind,
         });
     }
     Ok(out)

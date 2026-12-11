@@ -230,8 +230,10 @@ pub struct HostConfig {
     pub profile_admission: ProfileAdmission,
     /// Token issuer and its pinned keys.
     pub authentication: HostAuthentication,
-    /// Secrets used for lineage and checkpoint authentication.
+    /// Secrets used for lineage, checkpoint, and session capability authentication.
     pub storage_secrets: StorageSecrets,
+    /// Pluggable telemetry sink configuration (PostHog-compatible and/or Norn analytics).
+    pub telemetry: TelemetryConfig,
     /// `NORN_SOURCES`: the cell's source connections (JSON array).
     pub sources: String,
     /// The variables the connections read (`NORN_SECRET_*`, `NORN_S3_*`,
@@ -283,13 +285,40 @@ pub struct ExternalOlap {
     pub engine: Option<String>,
 }
 
-/// Secrets used for lineage and checkpoint authentication.
+/// Secrets used for lineage, checkpoint, and session capability authentication.
 #[derive(Clone, Default)]
 pub struct StorageSecrets {
     /// `NORN_LINEAGE_KEY`: the stage secret for lineage handles.
     pub lineage_key: Option<String>,
     /// `NORN_CHECKPOINT_KEY`: the stage secret (64 hex chars) authenticating open checkpoints.
     pub checkpoint_key: Option<String>,
+    /// `NORN_SESSION_KEY`: the stage secret (at least 32 UTF-8 bytes) signing `SessionActor`
+    /// capabilities and control frames.
+    pub session_key: Option<String>,
+}
+
+/// Optional vendor-neutral telemetry sink configuration, read once from the environment.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct TelemetryConfig {
+    /// `NORN_TELEMETRY_POSTHOG_KEY` (fallback `POSTHOG_API_KEY`): project API key for the
+    /// PostHog-compatible `/batch` adapter.
+    pub posthog_api_key: Option<String>,
+    /// `NORN_TELEMETRY_POSTHOG_HOST` (fallback `POSTHOG_HOST`): ingest host for the
+    /// PostHog-compatible `/batch` adapter.
+    pub posthog_host: Option<String>,
+    /// `NORN_TELEMETRY_NORN_URL`: optional Norn analytics ingest endpoint receiving canonical
+    /// `TelemetryEvent` batches.
+    pub norn_ingest_url: Option<String>,
+}
+
+impl std::fmt::Debug for TelemetryConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TelemetryConfig")
+            .field("posthog_configured", &self.posthog_api_key.is_some())
+            .field("posthog_host", &self.posthog_host)
+            .field("norn_ingest_url", &self.norn_ingest_url)
+            .finish()
+    }
 }
 
 /// Token issuer and its pinned keys.
@@ -394,6 +423,7 @@ impl std::fmt::Debug for HostConfig {
             .field("stage", &self.stage)
             .field("environments", &self.environments)
             .field("conformance", &self.conformance)
+            .field("telemetry", &self.telemetry)
             .finish_non_exhaustive()
     }
 }
@@ -463,6 +493,13 @@ impl HostConfig {
             storage_secrets: StorageSecrets {
                 lineage_key: var("NORN_LINEAGE_KEY"),
                 checkpoint_key: var("NORN_CHECKPOINT_KEY"),
+                session_key: var("NORN_SESSION_KEY"),
+            },
+            telemetry: TelemetryConfig {
+                posthog_api_key: var("NORN_TELEMETRY_POSTHOG_KEY")
+                    .or_else(|| var("POSTHOG_API_KEY")),
+                posthog_host: var("NORN_TELEMETRY_POSTHOG_HOST").or_else(|| var("POSTHOG_HOST")),
+                norn_ingest_url: var("NORN_TELEMETRY_NORN_URL"),
             },
             sources: var("NORN_SOURCES").unwrap_or_else(|| "[]".to_owned()),
             connect_vars: connect_vars.to_string(),
