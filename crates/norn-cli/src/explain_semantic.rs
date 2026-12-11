@@ -702,11 +702,11 @@ fn execute_object_who_can_read(
     Ok((render_who_can_read_text(&doc), true))
 }
 
-fn has_callable_action(rule: &norn_ir::AccessRule) -> bool {
+fn has_callable_action(rule: &AccessRule) -> bool {
     rule.actions.iter().any(|action| {
         !matches!(
             action.as_str(),
-            "norn.read" | "norn.read.slice" | "norn.reveal" | "norn.declassify"
+            READ_ACTION | SLICE_READ_ACTION | REVEAL_ACTION | DECLASSIFY_ACTION
         )
     })
 }
