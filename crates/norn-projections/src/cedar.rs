@@ -228,7 +228,7 @@ fn project_resource_actions(
         if kinds.is_empty() {
             continue;
         }
-        for (object_type, _) in types.projected_subtypes(|name| kinds.contains(name)) {
+        for (object_type, _) in types.projected_subtypes(|name| BTreeSet::contains(&kinds, name)) {
             pairs
                 .entry(ObjectTypeName(object_type.to_owned()))
                 .or_default()
