@@ -288,7 +288,7 @@ fn parse_bound_atom(atom: &str) -> Option<(String, Option<i128>, Option<i128>)> 
 /// Extract `(metric_expr, lower_bound, upper_bound)` from standard linear
 /// comparison predicates such as `cashflow.reserve >= 100` or
 /// `cashflow.reserve >= 100 and cashflow.reserve <= 500`.
-pub(super) fn parse_predicate_bounds(
+pub(crate) fn parse_predicate_bounds(
     predicate: &str,
 ) -> (Option<String>, Option<i128>, Option<i128>) {
     let trimmed = predicate.trim();

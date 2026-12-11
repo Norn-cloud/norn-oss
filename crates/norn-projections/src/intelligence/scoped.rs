@@ -12,6 +12,11 @@ use norn_ir::{
 };
 use serde::{Deserialize, Serialize};
 
+mod measures;
+mod planning;
+pub use measures::Comparison;
+pub use planning::{Series, Supply};
+
 use super::{
     IntelligenceError, ObjectRef, Receipt, Snapshot, anomaly, blast_radius, digest, identifier,
     invalid, ocel_trace, receipt, sha256,
