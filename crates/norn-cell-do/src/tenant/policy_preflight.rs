@@ -17,7 +17,33 @@ use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use crate::actions::ActionPolicy;
 use crate::policy::{ActionSlot, AuthoritySlot, RevealSlot};
 use crate::reveal::RevealPolicy;
-use crate::server::{self, Request, Response};
+use crate::server::Request;
+
+/// Failure kind returned when refreshing compiled tenant policies.
+pub(super) enum RefreshError {
+    /// Active definitions failed to compile into reveal/action policies; slots
+    /// have been cleared fail-closed, so definitions repair routes may still
+    /// inspect or replace the active set.
+    PolicyCompile(Refusal),
+    /// Storage or lock-poisoning failure; every route must fail closed.
+    Fatal(Refusal),
+}
+
+impl RefreshError {
+    pub(super) fn allows_repair(&self, request: &Request<'_>) -> bool {
+        matches!(self, Self::PolicyCompile(_))
+            && matches!(
+                (request.method, request.path),
+                ("GET", "/v1/definitions") | ("POST", PLAN_PATH | APPLY_PATH)
+            )
+    }
+
+    pub(super) fn into_refusal(self) -> Refusal {
+        match self {
+            Self::PolicyCompile(refusal) | Self::Fatal(refusal) => refusal,
+        }
+    }
+}
 
 /// Compiled active-definition policy state ready to install atomically.
 pub(super) struct CompiledPolicies {
@@ -25,6 +51,33 @@ pub(super) struct CompiledPolicies {
     pub(super) reveal: Option<RevealPolicy>,
     pub(super) actions: Option<ActionPolicy>,
     pub(super) identity: (u64, String),
+}
+
+/// Outcome of checking and compiling the active definitions for a tenant refresh.
+pub(super) enum PolicyRefresh {
+    Unchanged,
+    Empty(Option<u64>),
+    Compiled(Option<u64>, Box<CompiledPolicies>),
+    CompileFailed(String),
+}
+
+/// Check whether active definitions changed since `compiled` and compile their
+/// reveal and action policies without mutating any tenant slot.
+pub(super) fn fetch_policy_refresh<E: SqlEngine>(
+    host: &DevHost<E>,
+    compiled: Option<u64>,
+) -> Result<PolicyRefresh, Refusal> {
+    let version = host.active_definitions_version()?;
+    if version == compiled && version.is_some() {
+        return Ok(PolicyRefresh::Unchanged);
+    }
+    let Some(set) = host.active_definitions()? else {
+        return Ok(PolicyRefresh::Empty(version));
+    };
+    Ok(match compile_active_policies(host, &set) {
+        Ok(policies) => PolicyRefresh::Compiled(version, Box::new(policies)),
+        Err(reason) => PolicyRefresh::CompileFailed(reason),
+    })
 }
 
 /// Fail-closed refusal when a tenant state synchronization lock is poisoned.
@@ -90,37 +143,44 @@ pub(super) fn dry_run_policies(canonical_set: &str, scope: &CellScope) -> Result
 }
 
 /// Dry-run reveal and action policy compilation before `POST
-/// /v1/cell/definitions:plan` or `:apply` commits. Returns `Some(response)`
-/// only when a syntactically valid candidate fails policy compilation; syntax,
-/// scope, version, and checker errors continue to the normal route handler.
-pub(super) fn preflight_definitions_change<E: SqlEngine>(
+/// /v1/cell/definitions:plan` or `:apply` commits, covering both HTTP and
+/// `/v1/mcp` loopback callers. Syntax, version, and checker errors continue to
+/// the normal definitions route handler.
+pub(crate) fn preflight_definitions<E: SqlEngine>(
     host: &DevHost<E>,
-    scope: &CellScope,
-    request: &Request<'_>,
-) -> Option<Response> {
-    if request.method != "POST"
-        || !matches!(request.path, PLAN_PATH | APPLY_PATH)
-        || request.body.len() > norn_api::provision::MAX_PROVISION_BYTES
-        || server::parse(request.query, &["orgId", "environmentId"]).is_err()
-        || norn_api::kernel_set::reject_lossy_ir_numbers(request.body).is_err()
+    is_apply: bool,
+    body: &str,
+) -> Result<(), Refusal> {
+    if body.len() > norn_api::provision::MAX_PROVISION_BYTES
+        || norn_api::kernel_set::reject_lossy_ir_numbers(body).is_err()
     {
-        return None;
+        return Ok(());
     }
-    let change: DefinitionsChangeRequest = serde_json::from_str(request.body).ok()?;
-    let active = host.active_definitions().ok()??;
-    if request.path == APPLY_PATH && change.expected_version != Some(active.version) {
-        return None;
+    let Ok(change) = serde_json::from_str::<DefinitionsChangeRequest>(body) else {
+        return Ok(());
+    };
+    let Ok(Some(active)) = host.active_definitions() else {
+        return Ok(());
+    };
+    if is_apply && change.expected_version != Some(active.version) {
+        return Ok(());
     }
-    let retained = norn_api::kernel_set::retained_artifacts(&active.canonical_set).ok()?;
+    let Ok(retained) = norn_api::kernel_set::retained_artifacts(&active.canonical_set) else {
+        return Ok(());
+    };
     let mut added = Vec::with_capacity(change.artifacts.len());
     let mut replaced = BTreeSet::new();
     for raw in &change.artifacts {
-        let value = RuntimeValue::from_json_text(raw.get()).ok()?;
-        let artifact: ArtifactEnvelope = norn_ir::runtime::decode(&value).ok()?;
+        let Ok(value) = RuntimeValue::from_json_text(raw.get()) else {
+            return Ok(());
+        };
+        let Ok(artifact) = norn_ir::runtime::decode::<ArtifactEnvelope>(&value) else {
+            return Ok(());
+        };
         if norn_api::kernel_set::is_reserved(&artifact.artifact_id)
             || !replaced.insert(artifact.artifact_id.clone())
         {
-            return None;
+            return Ok(());
         }
         added.push(artifact);
     }
@@ -129,14 +189,10 @@ pub(super) fn preflight_definitions_change<E: SqlEngine>(
         .filter(|artifact| !BTreeSet::contains(&replaced, &artifact.artifact_id))
         .collect();
     merged.extend(added);
-    let model = norn_api::kernel_set::kernel_model(&merged).ok()?;
-    match compile_policies(&model, &merged, scope) {
-        Ok(()) => None,
-        Err(detail) => {
-            let refusal = unservable_definition(detail);
-            Some(server::respond_at(Err(refusal), request.now))
-        }
-    }
+    let Ok(model) = norn_api::kernel_set::kernel_model(&merged) else {
+        return Ok(());
+    };
+    compile_policies(&model, &merged, host.scope()).map_err(unservable_definition)
 }
 
 /// The cell's own collections, for `GET /v1/access`: every model type but the

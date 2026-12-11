@@ -76,23 +76,36 @@ impl<E: SqlEngine> CellStore<E> {
 
     #[cold]
     #[inline(never)]
-    fn quarantine_invariant_violation(&self, id: &'static str, detail: String) -> CellError {
+    fn record_fence(&self, id: &'static str, detail: &str, context: &str) {
         let finding = format!("invariant violation [{id}]: {detail}");
+        match crate::open_checkpoint::fence_durably(&self.conn, &finding) {
+            Ok(()) => {
+                if let Ok(mut scrub) = self.scrub.try_borrow_mut() {
+                    scrub.record_durable_fence(finding);
+                }
+            }
+            Err(fence_error) => {
+                tracing::warn!(invariant_id = id, %fence_error, "{context}");
+                if let Ok(mut scrub) = self.scrub.try_borrow_mut() {
+                    scrub.fence_pending(finding);
+                }
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn quarantine_invariant_violation(&self, id: &'static str, detail: String) -> CellError {
         tracing::error!(
             invariant_id = id,
             %detail,
             "cell invariant violated; fencing cell"
         );
-        if let Err(fence_error) = crate::open_checkpoint::fence_durably(&self.conn, &finding) {
-            tracing::warn!(
-                invariant_id = id,
-                %fence_error,
-                "cell invariant: immediate durable fence write deferred"
-            );
-        }
-        if let Ok(mut scrub) = self.scrub.try_borrow_mut() {
-            scrub.record_durable_fence(finding);
-        }
+        self.record_fence(
+            id,
+            &detail,
+            "cell invariant: immediate durable fence write deferred",
+        );
         CellError::InvariantViolation { id, detail }
     }
 
@@ -101,17 +114,20 @@ impl<E: SqlEngine> CellStore<E> {
     #[cold]
     #[inline(never)]
     pub(crate) fn persist_invariant_fence(&self, id: &'static str, detail: &str) {
-        let finding = format!("invariant violation [{id}]: {detail}");
-        if let Err(fence_error) = crate::open_checkpoint::fence_durably(&self.conn, &finding) {
-            tracing::warn!(
-                invariant_id = id,
-                %fence_error,
-                "cell invariant: durable fence persistence failed after rollback"
-            );
+        self.record_fence(
+            id,
+            detail,
+            "cell invariant: durable fence persistence failed after rollback",
+        );
+    }
+
+    /// Persist the durable fence outside a rolled-back transaction when a cell
+    /// operation aborts with [`CellError::InvariantViolation`].
+    pub(crate) fn fence_on_invariant(&self, error: CellError) -> CellError {
+        if let CellError::InvariantViolation { id, ref detail } = error {
+            self.persist_invariant_fence(id, detail);
         }
-        if let Ok(mut scrub) = self.scrub.try_borrow_mut() {
-            scrub.record_durable_fence(finding);
-        }
+        error
     }
 
     /// Persist the durable fence outside the rolled-back transaction when a

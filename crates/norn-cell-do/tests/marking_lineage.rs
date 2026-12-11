@@ -164,7 +164,7 @@ fn an_unlabeled_type_profiles_on_the_engine_and_a_marked_one_natively() {
 /// read needs read on every input type and keeps its marked column masked.
 #[test]
 #[rustfmt::skip]
-fn a_reveal_policy_that_does_not_compile_revokes_the_previous_grants() {
+fn an_uncompilable_reveal_policy_is_refused_and_keeps_previous_grants() {
     use norn_api::cell_definitions::APPLY_PATH;
     let directory = tempfile::tempdir().unwrap();
     let mut cell = loaded(&directory.path().join("a.sqlite"));

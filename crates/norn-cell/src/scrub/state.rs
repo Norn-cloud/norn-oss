@@ -376,7 +376,7 @@ impl Scrub {
         };
     }
 
-    pub(super) fn fence_pending(&mut self, finding: String) {
+    pub(crate) fn fence_pending(&mut self, finding: String) {
         if matches!(
             self.state,
             ScrubState::Fenced {

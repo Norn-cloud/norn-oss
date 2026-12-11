@@ -2467,7 +2467,7 @@ impl<E: SqlEngine> CellStore<E> {
         let pass = RefCell::default();
         let admission = crate::engine_release::admission(&store.conn)?;
         let upgrading = matches!(admission, crate::engine_release::Admission::Upgrade { .. });
-        let (verified, fork) = store.conn.transaction(|| {
+        let opened = store.conn.transaction(|| {
             Self::init_schema(&store.conn, &store.model, source)?;
             if let Some(expected) = expected {
                 store.require_cell_id(expected)?;
@@ -2484,9 +2484,10 @@ impl<E: SqlEngine> CellStore<E> {
             let fork =
                 crate::open_checkpoint::load_checked_fork_pin(&store.conn, verified.head.commits)?;
             store.finish_open_scrub(upgrading, &verified)?;
+            crate::invariant::check_open(&store, verified.head.commits)?;
             Ok::<_, CellError>((verified, fork))
-        })?;
-        let verified_commits = verified.head.commits;
+        });
+        let (verified, fork) = opened.map_err(|error| store.fence_on_invariant(error))?;
         store.verified.replace(verified.head);
         store.quantity_boundary.set(verified.boundary);
         store.transparency.replace(verified.transparency);
@@ -2495,7 +2496,6 @@ impl<E: SqlEngine> CellStore<E> {
             .set(fork.as_ref().map(|_| crate::fork::ForkState::Open));
         store.fork = fork;
         store.conn.admitted()?;
-        crate::invariant::check_open(&store, verified_commits)?;
         Ok(store)
     }
 

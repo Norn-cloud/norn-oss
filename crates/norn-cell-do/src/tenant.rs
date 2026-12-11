@@ -43,7 +43,10 @@ use crate::server::{self, Request, Response};
 
 mod analytics_exchange;
 mod policy_preflight;
-use policy_preflight::{collections, compile_active_policies, poisoned_state, write_policy_slots};
+pub(crate) use policy_preflight::preflight_definitions;
+use policy_preflight::{
+    PolicyRefresh, RefreshError, collections, poisoned_state, write_policy_slots,
+};
 
 pub type OpenEngine<E> = Box<dyn Fn() -> Result<E, String>>;
 
@@ -130,30 +133,23 @@ impl<E: SqlEngine> Serving<E> {
     /// the last compile. Fails closed if already-admitted definitions cannot
     /// compile or if any tenant state lock is poisoned rather than silently
     /// degrading to serving zero actions.
-    fn refresh_definitions(&mut self) -> Result<(), Refusal> {
+    fn refresh_definitions(&mut self) -> Result<(), RefreshError> {
         crate::reads::refresh(&self.reads, &self.host);
-        let version = match self.host.active_definitions_version() {
-            Ok(version) => version,
+        let refresh = match policy_preflight::fetch_policy_refresh(&self.host, self.compiled) {
+            Ok(refresh) => refresh,
             Err(refusal) => {
-                self.clear_policies(refusal.explanation.clone())?;
-                return Err(refusal);
+                self.clear_policies(refusal.explanation.clone())
+                    .map_err(RefreshError::Fatal)?;
+                return Err(RefreshError::Fatal(refusal));
             }
         };
-        if version == self.compiled && version.is_some() {
-            return Ok(());
-        }
-        let active = match self.host.active_definitions() {
-            Ok(active) => active,
-            Err(refusal) => {
-                self.clear_policies(refusal.explanation.clone())?;
-                return Err(refusal);
-            }
-        };
-        let Some(set) = active else {
-            return self.set_policies(None, None, version, None, None);
-        };
-        match compile_active_policies(&self.host, &set) {
-            Ok(compiled) => {
+        match refresh {
+            PolicyRefresh::Unchanged => Ok(()),
+            PolicyRefresh::Empty(version) => self
+                .set_policies(None, None, version, None, None)
+                .map_err(RefreshError::Fatal),
+            PolicyRefresh::Compiled(version, compiled) => {
+                let compiled = *compiled;
                 self.object_types = compiled.object_types;
                 self.policy_compiles = self.policy_compiles.saturating_add(1);
                 self.set_policies(
@@ -163,10 +159,14 @@ impl<E: SqlEngine> Serving<E> {
                     Some(compiled.identity),
                     None,
                 )
+                .map_err(RefreshError::Fatal)
             }
-            Err(reason) => {
-                self.clear_policies(reason.clone())?;
-                Err(policy_preflight::refresh_invariant_refusal(reason))
+            PolicyRefresh::CompileFailed(reason) => {
+                self.clear_policies(reason.clone())
+                    .map_err(RefreshError::Fatal)?;
+                Err(RefreshError::PolicyCompile(
+                    policy_preflight::refresh_invariant_refusal(reason),
+                ))
             }
         }
     }
@@ -558,7 +558,9 @@ impl<E: SqlEngine> Tenant<E> {
         now_ms: u64,
     ) -> Result<norn_api::timers::DueWork, Refusal> {
         if let State::Serving(serving) = &mut self.state {
-            serving.refresh_definitions()?;
+            serving
+                .refresh_definitions()
+                .map_err(RefreshError::into_refusal)?;
         }
         let State::Serving(serving) = &self.state else {
             return Ok(norn_api::timers::DueWork::default());
@@ -779,8 +781,10 @@ impl<E: SqlEngine> Tenant<E> {
             return server::respond_at(Err(norn_api::authz::read_denied()), request.now);
         };
         if let State::Serving(serving) = &mut self.state {
-            if let Err(refusal) = serving.refresh_definitions() {
-                return server::respond_at(Err(refusal), request.now);
+            if let Err(error) = serving.refresh_definitions()
+                && !error.allows_repair(request)
+            {
+                return server::respond_at(Err(error.into_refusal()), request.now);
             }
             if !serving.host.has_pseudonym_key() {
                 serving
@@ -822,16 +826,6 @@ impl<E: SqlEngine> Tenant<E> {
                         server::analytics(&serving.host, principals, engine, None, request)
                 {
                     return response;
-                }
-                if self.names_this_scope(request.query)
-                    && self.table.writes_definitions(&caller.roles)
-                    && let Some(refused) = policy_preflight::preflight_definitions_change(
-                        &serving.host,
-                        &self.scope,
-                        request,
-                    )
-                {
-                    return refused;
                 }
                 self.with_questions(serving, clock_ms, configured, |questions| {
                     crate::questions::with_evaluation_cutoff(
