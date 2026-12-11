@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use super::analytics_backend::{Engine, Settings};
+use super::analytics_backend::{Engine, Settings, lineage_keys};
 use super::dataset_cell::{Cell, Field};
 use norn_cell::analytics::{
     FileFormat, FileSource, LandRequest, LandResponse, LoadRequest, ResidueRow, SettleRequest,
@@ -474,22 +474,11 @@ fn set_based(cell: &Cell, bytes: &[u8], format: FileFormat, lines: &[Line<'_>]) 
         .filter(|(_, _, holds)| *holds)
         .map(|(row, _, _)| *row)
         .collect::<BTreeSet<_>>();
-    assert_eq!(
-        landed.held_by_rules,
-        u64::try_from(held_by_rules.len()).expect("count")
-    );
-    assert_eq!(
-        landed.data.as_ref().expect("data").rows,
-        u64::try_from(data.len()).expect("count")
-    );
-    assert_eq!(
-        landed.load.rows,
-        u64::try_from(data.len() + held_by_rules.len()).expect("count")
-    );
-    assert!(
-        data.is_disjoint(&held),
-        "a held row is not in the data file"
-    );
+    let count = |n: usize| u64::try_from(n).expect("row count");
+    assert_eq!(landed.held_by_rules, count(held_by_rules.len()));
+    assert_eq!(landed.data.as_ref().expect("data").rows, count(data.len()));
+    assert_eq!(landed.load.rows, count(data.len() + held_by_rules.len()));
+    assert!(data.is_disjoint(&held), "held row in data file");
     SetBased {
         findings,
         held,
@@ -525,11 +514,6 @@ fn parity(cell: &mut Cell, lines: &[Line<'_>], format: FileFormat) -> SetBased {
 
 #[test]
 fn lowered_and_residual_laws_match_per_row_evaluation() {
-    assert_law_parity(&[]);
-    assert_law_parity(&[FUNCTION]);
-}
-
-fn assert_law_parity(extra: &[Law]) {
     const PRICES: [&str; 6] = [
         "79228162514264337593543950.335",
         "-79228162514264337593543950.335",
@@ -538,73 +522,75 @@ fn assert_law_parity(extra: &[Law]) {
         "80000000000000000000000000000",
         "-79228162514264337593543950.336",
     ];
-    Hegel::new(|tc| {
-        let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(23));
-        let ordinary = (0..n).map(|_| Line {
-            invoice: tc.draw(gs::sampled_from(&["A1", "A2", "C1", "C9"])),
-            quantity: tc.draw(gs::integers::<i64>().min_value(-3).max_value(5)),
-            price: norn_ir::Decimal::parse(&format!(
-                "{}e-3",
-                tc.draw(gs::integers::<i64>().min_value(-2_000).max_value(4_999))
-            ))
-            .expect("price")
-            .canonical(),
-            customer: tc.draw(gs::sampled_from(&[
-                None,
-                Some("ann"),
-                Some("void"),
-                Some("bob"),
-                Some("é"),
-                Some("e\u{301}"),
-            ])),
-            country: tc.draw(gs::sampled_from(&["GB", "FR", "XX"])),
-            occurred_at: tc.draw(gs::sampled_from(&INSTANTS)),
-        });
-        let edges = PRICES.into_iter().map(|price| Line {
-            invoice: tc.draw(gs::sampled_from(&["A1", "C1"])),
-            quantity: tc.draw(gs::integers::<i64>().min_value(-1).max_value(1)),
-            price: price.into(),
-            customer: tc.draw(gs::sampled_from(&[None, Some("ann"), Some("é")])),
-            country: tc.draw(gs::sampled_from(&["GB", "XX"])),
-            occurred_at: tc.draw(gs::sampled_from(&INSTANTS)),
-        });
-        let lines = ordinary.chain(edges).collect::<Vec<_>>();
-        let decided =
-            |line: &Line<'_>| line.customer.is_some_and(|customer| customer != "e\u{301}");
-        let (_dir, mut cell) = cell(&laws(extra));
-        let set = parity(&mut cell, &lines, FileFormat::Csv);
-        let remaining = lines
-            .iter()
-            .filter(|line| {
-                norn_ir::Decimal::parse(&line.price).is_ok()
-                    && (!extra.is_empty() || !decided(line))
-            })
-            .count();
-        assert_eq!(set.residue, u64::try_from(remaining).expect("count"));
-        if !extra.is_empty() {
-            let store = cell.store();
-            let table = store.analytics_table(TYPE).expect("table");
-            let rule = store
-                .dataset_checks(TYPE, &table)
-                .expect("checks")
-                .into_iter()
-                .find(|check| check.label == "law:retail_sign")
-                .expect("function law")
-                .rule;
-            for row in &set.rows {
-                if decided(&lines[usize::try_from(row.row - 1).expect("row")]) {
-                    assert_eq!(row.rules.as_slice(), std::slice::from_ref(&rule));
+    for extra in [&[][..], &[FUNCTION][..]] {
+        Hegel::new(|tc| {
+            let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(23));
+            let ordinary = (0..n).map(|_| Line {
+                invoice: tc.draw(gs::sampled_from(&["A1", "A2", "C1", "C9"])),
+                quantity: tc.draw(gs::integers::<i64>().min_value(-3).max_value(5)),
+                price: norn_ir::Decimal::parse(&format!(
+                    "{}e-3",
+                    tc.draw(gs::integers::<i64>().min_value(-2_000).max_value(4_999))
+                ))
+                .expect("price")
+                .canonical(),
+                customer: tc.draw(gs::sampled_from(&[
+                    None,
+                    Some("ann"),
+                    Some("void"),
+                    Some("bob"),
+                    Some("é"),
+                    Some("e\u{301}"),
+                ])),
+                country: tc.draw(gs::sampled_from(&["GB", "FR", "XX"])),
+                occurred_at: tc.draw(gs::sampled_from(&INSTANTS)),
+            });
+            let edges = PRICES.into_iter().map(|price| Line {
+                invoice: tc.draw(gs::sampled_from(&["A1", "C1"])),
+                quantity: tc.draw(gs::integers::<i64>().min_value(-1).max_value(1)),
+                price: price.into(),
+                customer: tc.draw(gs::sampled_from(&[None, Some("ann"), Some("é")])),
+                country: tc.draw(gs::sampled_from(&["GB", "XX"])),
+                occurred_at: tc.draw(gs::sampled_from(&INSTANTS)),
+            });
+            let lines = ordinary.chain(edges).collect::<Vec<_>>();
+            let decided =
+                |line: &Line<'_>| line.customer.is_some_and(|customer| customer != "e\u{301}");
+            let (_dir, mut cell) = cell(&laws(extra));
+            let set = parity(&mut cell, &lines, FileFormat::Csv);
+            let remaining = lines
+                .iter()
+                .filter(|line| {
+                    norn_ir::Decimal::parse(&line.price).is_ok()
+                        && (!extra.is_empty() || !decided(line))
+                })
+                .count();
+            assert_eq!(set.residue, u64::try_from(remaining).expect("count"));
+            if !extra.is_empty() {
+                let store = cell.store();
+                let table = store.analytics_table(TYPE).expect("table");
+                let rule = store
+                    .dataset_checks(TYPE, &table)
+                    .expect("checks")
+                    .into_iter()
+                    .find(|check| check.label == "law:retail_sign")
+                    .expect("function law")
+                    .rule;
+                for row in &set.rows {
+                    if decided(&lines[usize::try_from(row.row - 1).expect("row")]) {
+                        assert_eq!(row.rules.as_slice(), std::slice::from_ref(&rule));
+                    }
                 }
             }
-        }
-    })
-    .settings(
-        HegelSettings::new()
-            .test_cases(16)
-            .derandomize(true)
-            .database(None),
-    )
-    .run();
+        })
+        .settings(
+            HegelSettings::new()
+                .test_cases(16)
+                .derandomize(true)
+                .database(None),
+        )
+        .run();
+    }
 }
 
 #[test]
@@ -870,10 +856,7 @@ fn residue_page_count_and_byte_ceiling_refuse_cleanly() {
         );
     }
     drop(engine);
-    assert_eq!(
-        super::analytics_backend::lineage_keys(root.path(), &tenant()),
-        Vec::<String>::new()
-    );
+    assert!(lineage_keys(root.path(), &tenant()).is_empty());
 
     let (root, engine) = engine_with("256MB");
     let bytes = csv(&over[..pages]);
@@ -888,10 +871,7 @@ fn residue_page_count_and_byte_ceiling_refuse_cleanly() {
     assert!(landed.data.is_some());
     store(&engine, request, landed);
     drop(engine);
-    assert_eq!(
-        super::analytics_backend::lineage_keys(root.path(), &tenant()),
-        ["lineage:land-1"]
-    );
+    assert_eq!(lineage_keys(root.path(), &tenant()), ["lineage:land-1"]);
 
     let (_root, engine) = engine_with("256MB");
     let page_bytes = |width| {
@@ -973,13 +953,15 @@ fn a_row_past_the_fuel_budget_is_left_to_the_per_row_path() {
     let landed = landed.expect("land");
     assert_eq!(landed.residue_total, 1);
     assert_eq!(landed.residue[0].row, 1);
-    assert!(
-        cell.store()
-            .residue_findings(TYPE, &request.load.table, &landed.residue)
-            .expect_err("law fuel exhausted")
-            .to_string()
-            .contains("budget")
-    );
+    assert_fuel_refusal(&cell, &request, &landed);
+}
+
+fn assert_fuel_refusal(cell: &Cell, request: &LandRequest, landed: &LandResponse) {
+    let refusal = cell
+        .store()
+        .residue_findings(TYPE, &request.load.table, &landed.residue)
+        .expect_err("fuel exhausted");
+    assert!(refusal.to_string().contains("budget"), "{refusal}");
 }
 
 #[test]
@@ -1021,13 +1003,8 @@ fn the_fuel_bound_pays_the_typed_property_charge() {
     };
     for (widths, row, valid) in [(&[over][..], 1, false), (&[at, at + 1][..], 2, true)] {
         let (root, engine) = engine_with("2GB");
-        let (request, landed) = land(
-            &engine,
-            &typed_cell,
-            csv(widths).as_bytes(),
-            FileFormat::Csv,
-            7,
-        );
+        let bytes = csv(widths);
+        let (request, landed) = land(&engine, &typed_cell, bytes.as_bytes(), FileFormat::Csv, 7);
         let landed = landed.expect("land");
         assert_eq!(landed.residue_total, 1);
         assert_eq!(landed.residue[0].row, row);
@@ -1047,18 +1024,9 @@ fn the_fuel_bound_pays_the_typed_property_charge() {
                 Vec::new()
             );
         } else {
-            assert!(
-                store
-                    .residue_findings(TYPE, &request.load.table, &landed.residue)
-                    .expect_err("invariant fuel exhausted")
-                    .to_string()
-                    .contains("budget")
-            );
+            assert_fuel_refusal(&typed_cell, &request, &landed);
             drop(engine);
-            assert_eq!(
-                super::analytics_backend::lineage_keys(root.path(), &tenant()),
-                Vec::<String>::new()
-            );
+            assert!(lineage_keys(root.path(), &tenant()).is_empty());
         }
     }
 }
