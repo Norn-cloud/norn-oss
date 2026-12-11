@@ -92,6 +92,8 @@ pub mod local_cell;
 pub mod mcp;
 /// NET-ADDR-1: the shared internal-address rules for every outbound call.
 pub mod net;
+/// NORNFS-1: a caller-scoped tree of typed tool stubs and skills for codemode agents.
+pub mod nornfs;
 /// HOST-READ-7: exact value counts of a concept's categorical properties.
 pub mod object_facets;
 /// HOST-READ-4: an object's link neighbourhood and its source lineage.

@@ -137,6 +137,7 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
                 site.matches(&pointer, &payload.rule_id, &facts);
             }
         }
+        out.extend(crate::derivation_bounds::check(&artifact.artifact_id, ext));
     }
     let declared: Vec<_> = pool.iter().map(|a| (*a, payload_json(a))).collect();
     let named: BTreeSet<_> = candidates
@@ -854,7 +855,7 @@ pub(crate) fn decode(rule: &Value) -> Result<RulePayloadV3, String> {
         .map_err(|error| format!("v2 rule does not decode: {error}"))
 }
 
-fn env_of(rule: &Value) -> CoreEnv {
+pub(crate) fn env_of(rule: &Value) -> CoreEnv {
     decode(rule).map_or_else(|_| env(&[]), |payload| env(&payload.slice))
 }
 

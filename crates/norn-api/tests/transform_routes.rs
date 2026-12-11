@@ -436,31 +436,13 @@ fn dynamic_marking_definitions(filtered_id: &str) -> Vec<Value> {
         "shop.markings",
         "entity",
         json!([]),
-        json!({
-            "entityVersion": "2.0",
-            "markings": [{
-                "id": "pii.region", "label": "Region", "severity": "high",
-                "category": "pii.contact", "mask": {"kind": "redacted"}
-            }]
-        }),
+        json!({"entityVersion": "2.0", "markings": [{"id": "pii.region", "label": "Region", "severity": "high", "category": "pii.contact", "mask": {"kind": "redacted"}}]}),
     ));
     defs.push(artifact(
         filtered_id,
         "derived",
         json!([{"artifactId": "shop.Customer", "kind": "entity", "version": "0.1.0", "required": true}]),
-        json!({
-            "viewVersion": "0.1", "viewId": filtered_id,
-            "inputs": [{"artifactId": "shop.Customer", "kind": "entity", "version": "0.1.0", "alias": "customer"}],
-            "calc": {
-                "kind": "relational",
-                "nodes": {
-                    "c": {"op": "scan", "input": "customer"},
-                    "f": {"op": "filter", "input": "c", "predicate": "input.region == 'north'"}
-                },
-                "output": "f"
-            },
-            "outputSchema": {}, "maintenance": "recompute_on_read"
-        }),
+        json!({"viewVersion": "0.1", "viewId": filtered_id, "inputs": [{"artifactId": "shop.Customer", "kind": "entity", "version": "0.1.0", "alias": "customer"}], "calc": {"kind": "relational", "nodes": {"c": {"op": "scan", "input": "customer"}, "f": {"op": "filter", "input": "c", "predicate": "input.region == 'north'"}}, "output": "f"}, "outputSchema": {}, "maintenance": "recompute_on_read"}),
     ));
     defs
 }
@@ -477,14 +459,7 @@ fn host_with_dynamic_region_marking(
         ],
         links: vec![link("o1", "c-north")],
         events: vec![
-            V::from_json(json!({
-                "type": "observation.recorded",
-                "mapped": [{
-                    "objectType": "shop.Customer",
-                    "key": "c-north",
-                    "propertyProvenance": {"region": {"markings": ["pii.region"]}}
-                }]
-            }))
+            V::from_json(json!({"type": "observation.recorded", "mapped": [{"objectType": "shop.Customer", "key": "c-north", "propertyProvenance": {"region": {"markings": ["pii.region"]}}}]}))
             .unwrap(),
         ],
         ..crate::cell_fixture::main_batch(physical().key(), CLOCK)

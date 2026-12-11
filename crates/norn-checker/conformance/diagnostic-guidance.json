@@ -1816,6 +1816,10 @@
     "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
   },
   {
+    "code": "mapping.model.unknown_source_acl_field",
+    "fix": "Name only fields the bound source schema declares on the source ACL dataset, or declare the missing field in the source schema."
+  },
+  {
     "code": "mapping.model.unresolved_source",
     "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
   },
@@ -1882,6 +1886,10 @@
   {
     "code": "mapping.validation.invalid_required_link",
     "fix": "Map the required relationship from a source value that every record has: a record whose key for it evaluates to null cannot satisfy a required link."
+  },
+  {
+    "code": "mapping.validation.invalid_source_acl",
+    "fix": "Keep freshnessTtlMs between 1 and 604800000, use exact non-public connector, source system, binding and label ids, give every binding a unique external id and review evidence, and declare at least one owner, reader or writer field."
   },
   {
     "code": "mapping.validation.lifecycle_rule_shape",
@@ -2898,6 +2906,14 @@
   {
     "code": "ui.tier.custom_contract",
     "fix": "Declare the entry's density with its renderer, and never let an opaque island render or handle field values."
+  },
+  {
+    "code": "v2.bound.refuted",
+    "fix": "Correct the body so it stays within the bound on the reported inputs, narrow the parameter types that admit them, or widen the declared bound."
+  },
+  {
+    "code": "v2.bound.unknown",
+    "fix": "Narrow the parameter and binding ranges so the result interval fits the bound, keep the body total with no trap site, or declare an output type within the bound; an unproved bound is never treated as proved and its runtime checks stay enforced."
   },
   {
     "code": "v2.core.admit",
