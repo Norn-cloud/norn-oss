@@ -1,7 +1,7 @@
 //! Synthetic projection controls, keyed by assertion and trigger instance.
 use norn_checker::completeness::compare;
 use norn_ir::completeness::{
-    Analysis, Applicability, Cardinality, Finding, Grade, Kind, Origin, Probe, Reason, Verdict,
+    Analysis, Applicability, Batch, Cardinality, Finding, Grade, Kind, Origin, Probe, Reason, Verdict,
     Verdict::{Counterexample, MissingEvidence, NotTriggered, ProvenAbsence, Satisfied},
     Window, probe_schema, report_schema,
 };
@@ -27,13 +27,10 @@ fn assert_case(p: &Probe, id: &str, trigger: u8, v: Verdict) -> Finding {
 #[allow(clippy::expect_used, reason = "fixed batch")]
 fn covered() -> Probe {
     let mut p = commerce();
-    let sources = p.assertions.iter().flat_map(|a| &a.sources);
-    p.evidence.first_mut().expect("batch").window = Some(Window {
-        first_commit: 1,
-        through_commit: 10,
-        gap_free: true,
-        sources: sources.cloned().collect(),
-    });
+    let input=include_str!("../../../fixtures/completeness/commerce.windows.json");
+    for w in serde_json::from_str::<Vec<Window>>(input).expect("windows") {
+        p.evidence.push(Batch {pins:p.pins.clone(),observations:vec![],window:Some(w)});
+    }
     p
 }
 
@@ -60,6 +57,13 @@ fn generated_contract_and_permutation() -> Result<(), Box<dyn std::error::Error>
     assert_eq!(compare(&p)?, r);
 
     let pins = serde_json::to_value(p.pins)?;
+    for (field, value) in [("assertionId","other"),("requirementId","other"),("kind","point"),("causalLinksComplete","false")] {
+        let mut p=covered();
+        let mut w=serde_json::to_value(&p.evidence[1].window)?;
+        w["coverage"][0][field]=if value=="false"{false.into()}else{value.into()};
+        p.evidence[1].window=serde_json::from_value(w)?;
+        assert_case(&p,"reserve",1,MissingEvidence);
+    }
     for key in pins.as_object().ok_or("pins")?.keys() {
         let mut p = covered();
         let effect = p.evidence[0].observations.remove(1);
@@ -75,7 +79,7 @@ fn generated_contract_and_permutation() -> Result<(), Box<dyn std::error::Error>
 #[test]
 fn causal_keys_and_original_commits() {
     for k in ["order", "line", "quantity", "unit"] {
-        let mut p = commerce();
+        let mut p = covered();
         let effect = &mut p.evidence[0].observations[1];
         effect.keys.insert(k.into(), "other".into());
         assert_case(&p, "reserve", 1, Counterexample);
@@ -87,7 +91,7 @@ fn causal_keys_and_original_commits() {
     e.instance_ref = "retry".into();
     p.evidence[0].observations.push(e.clone());
     assert_case(&p, "reserve", 1, Satisfied);
-    p.evidence[0].window = None;
+    p.evidence.truncate(1);
     e.instance_ref = "distinct".into();
     e.commit_ref = "new".into();
     p.evidence[0].observations.push(e);
@@ -99,7 +103,7 @@ fn causal_keys_and_original_commits() {
 #[test]
 fn compensation_and_coverage() {
     let mut p = covered();
-    let full = p.evidence[0].window.take().expect("window");
+    let full = p.evidence[2].window.take().expect("window");
     let mut release = p.evidence[0].observations.remove(3);
     assert_case(&p, "release", 3, MissingEvidence);
     for (first, through, gap_free, all, v) in [
@@ -109,7 +113,7 @@ fn compensation_and_coverage() {
         (1, 10, true, false, MissingEvidence),
         (1, 10, true, true, ProvenAbsence),
     ] {
-        let w = p.evidence[0].window.insert(full.clone());
+        let w = p.evidence[2].window.insert(full.clone());
         w.first_commit = first;
         w.through_commit = through;
         w.gap_free = gap_free;
@@ -191,6 +195,8 @@ fn exact_cardinality_requires_coverage() {
     }
     let mut p = covered();
     assert_case(&p, "settlement", 9, ProvenAbsence);
+    p.evidence[4].window.as_mut().expect("window").coverage.clear();
+    assert_case(&p,"settlement",9,MissingEvidence);
     p.evidence[0].observations[1].commit_seq = 11;
     assert_case(&p, "reserve", 1, ProvenAbsence);
 }
