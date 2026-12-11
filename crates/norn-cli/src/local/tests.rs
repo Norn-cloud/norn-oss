@@ -201,17 +201,13 @@ fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding() -> TestResult 
 
 #[test]
 fn scenario_assert_preserves_exact_decimals_and_distinguishes_numeric_strings() -> TestResult {
+    let padded = RuntimeValue::String("01".to_owned());
+    let decimal = RuntimeValue::String("1.0".to_owned());
+    assert!(!values_match(&padded, &decimal));
+    assert!(values_match(&padded, &padded));
     assert!(!values_match(
-        &RuntimeValue::String("01".to_owned()),
-        &RuntimeValue::String("1.0".to_owned()),
-    ));
-    assert!(values_match(
-        &RuntimeValue::String("01".to_owned()),
-        &RuntimeValue::String("01".to_owned()),
-    ));
-    assert!(!values_match(
-        &RuntimeValue::String("1.0".to_owned()),
-        &RuntimeValue::from_json_text("1.0")?,
+        &decimal,
+        &RuntimeValue::from_json_text("1.0")?
     ));
 
     let high_a = RuntimeValue::from_json_text(r#"{"amount":12345678901234567890.0001}"#)?;
@@ -235,9 +231,13 @@ fn load_packs_preserves_layers_refuses_duplicate_base_and_shares_budget() -> Tes
     let base_b = scratch.write("base-b.json", &json!([{ "artifactId": "core.b.entity" }]).to_string())?;
     let app_spoof = scratch.write("app-spoof.json", &json!([{ "artifactId": "core.a.entity" }]).to_string())?;
     let loaded = load_packs(std::slice::from_ref(&base_a), Some(&PackInput::Artifacts(app_spoof)), "org_demo", "dev").map_err(|err| match err { super::pack::PackLoadError::Diagnostics(doc) => format!("load_packs diagnostics: {doc}"), super::pack::PackLoadError::Io(msg) => format!("load_packs io error: {msg}") })?;
-    assert_eq!((loaded.base_artifacts.len(), loaded.app_artifacts.len()), (1, 1));
+    assert_eq!((loaded.base.artifacts.len(), loaded.app_artifacts.len()), (1, 1));
     assert!(load_packs(&[base_a.clone(), base_a.clone()], None, "org_demo", "dev").is_err(), "duplicate base artifactId must fail closed");
     let combined_cap = std::fs::metadata(&base_a)?.len().saturating_add(10);
+    let limited = load_packs_with_budget(std::slice::from_ref(&base_a), None, "org_demo", "dev", combined_cap).map_err(|_| "base fits")?;
+    let candidate = PackInput::Artifacts(base_b.clone());
+    assert!(limited.base.replacement(&candidate, "org_demo", "dev", None).is_err());
+    assert!(loaded.base.replacement(&candidate, "org_demo", "dev", None).is_ok());
     assert!(load_packs_with_budget(&[base_a, base_b], None, "org_demo", "dev", combined_cap).is_err(), "combined packs exceeding aggregate budget must fail closed");
     Ok(())
 }
@@ -297,7 +297,7 @@ fn norn_dev_object_reveal_route_matrix() -> TestResult {
 #[rustfmt::skip]
 fn norn_dev_serves_v2_views_live_and_withholds_uncleared_columns() -> TestResult {
     let (pack, auth, q) = (PackInput::Source(repo_root().join("fixtures/authoring_v2/sales/sales.ts")), test_auth(), "orgId=org_demo&environmentId=dev");
-    let cell = super::boot_local_cell_with_seeds(("org_demo", "dev"), None, &[], Some(&pack), None, &[], &std::collections::BTreeSet::new()).map_err(boot_err)?;
+    let (cell, _) = super::boot_local_cell_with_seeds(("org_demo", "dev"), None, &[], Some(&pack), None, &[], &std::collections::BTreeSet::new()).map_err(boot_err)?;
     for (id, row) in [("o1", r#"{"region":"north","stage":"open","amount":120.50,"margin":30.25}"#), ("o2", r#"{"region":"north","stage":"open","amount":79.50,"margin":-5.00}"#), ("o3", r#"{"region":"south","stage":"open","amount":10.00,"margin":1.00}"#), ("o4", r#"{"region":"south","stage":"shipped","amount":500.00,"margin":90.00}"#)] {
         cell.seed_object(("sales.SalesOrder", id), RuntimeValue::from_json_text(row)?.as_object().cloned().ok_or("seed row")?, Vec::new()).map_err(|refusal| format_refusal(&refusal))?;
     }

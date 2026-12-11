@@ -31,8 +31,8 @@ use upload::run_upload_step;
 use crate::authoring::CommandOutput;
 
 use super::pack::{
-    MAX_VISITED_ENTRIES, PackInput, PackLoadError, encode_definitions_change_body, list_confined,
-    load_packs_bounded, read_confined_text,
+    InstalledBase, MAX_VISITED_ENTRIES, PackInput, PackLoadError, encode_definitions_change_body,
+    list_confined, read_confined_text,
 };
 use super::scenario_assert::{
     StepExpect, check_action_result, check_apply_result, check_defs_result,
@@ -572,9 +572,9 @@ fn run_scenario(scenario: &Scenario) -> Result<ScenarioOutcome, String> {
 
 pub(super) fn run_started_scenario(
     scenario: &Scenario,
-    boot: Result<ScenarioCell, BootFailure>,
+    boot: Result<(ScenarioCell, InstalledBase), BootFailure>,
 ) -> Result<ScenarioOutcome, String> {
-    let cell = match boot {
+    let (cell, base) = match boot {
         Ok(cell) => cell,
         Err(BootFailure::Refused(msg)) => {
             return Ok(ScenarioOutcome {
@@ -597,7 +597,7 @@ pub(super) fn run_started_scenario(
     let mut all_ok = true;
     for (idx, step) in scenario.steps.iter().enumerate() {
         let op = step_op_name(step);
-        match execute_step(&cell, scenario, step, idx, &mut bindings) {
+        match execute_step(&cell, &base, scenario, step, idx, &mut bindings) {
             Ok(Ok(())) => reports.push(step_report_entry(idx, op, true, None)),
             Ok(Err(assertion_err)) => {
                 all_ok = false;
@@ -657,6 +657,7 @@ pub(super) fn step_scope_query(scenario: &Scenario, override_scope: &StepScope) 
 /// Outer `Result` is IO/usage error (exit 2); inner `Result` is assertion failure (exit 1).
 fn execute_step(
     cell: &ScenarioCell,
+    base: &InstalledBase,
     scenario: &Scenario,
     step: &ScenarioStep,
     step_idx: usize,
@@ -710,8 +711,8 @@ fn execute_step(
             Ok(Ok(()))
         }
         ScenarioStep::Defs(s) => Ok(run_defs_step(cell, scenario, s)),
-        ScenarioStep::Plan(s) => run_plan_step(cell, scenario, s),
-        ScenarioStep::Apply(s) => run_apply_step(cell, scenario, s),
+        ScenarioStep::Plan(s) => run_plan_step(cell, base, scenario, s),
+        ScenarioStep::Apply(s) => run_apply_step(cell, base, scenario, s),
         ScenarioStep::Action(s) => run_action_step(cell, scenario, s, bindings),
         ScenarioStep::Seed(s) => run_seed_step(cell, scenario, s, step_idx),
         ScenarioStep::GetObject(s) => Ok(run_get_object_step(cell, scenario, s)),
@@ -786,10 +787,11 @@ fn run_defs_step(cell: &LocalCell, scenario: &Scenario, step: &DefsStep) -> Resu
 
 fn run_plan_step(
     cell: &LocalCell,
+    base: &InstalledBase,
     scenario: &Scenario,
     step: &PlanStep,
 ) -> Result<Result<(), String>, String> {
-    let artifacts = load_step_pack(&step.pack, scenario)?;
+    let artifacts = load_step_pack(&step.pack, scenario, base)?;
     let body = encode_definitions_change_body(&artifacts, None);
     let sq = step_scope_query(scenario, &step.scope);
     Ok(check_plan_result(
@@ -800,10 +802,11 @@ fn run_plan_step(
 
 fn run_apply_step(
     cell: &LocalCell,
+    base: &InstalledBase,
     scenario: &Scenario,
     step: &ApplyStep,
 ) -> Result<Result<(), String>, String> {
-    let artifacts = load_step_pack(&step.pack, scenario)?;
+    let artifacts = load_step_pack(&step.pack, scenario, base)?;
     let expected = step
         .expected_version
         .or_else(|| cell.active_definitions_version().ok().flatten());
@@ -865,15 +868,14 @@ fn run_list_objects_step(
 pub(super) fn load_step_pack(
     pack: &PackInput,
     scenario: &Scenario,
+    base: &InstalledBase,
 ) -> Result<Vec<Box<serde_json::value::RawValue>>, String> {
-    load_packs_bounded(
-        &scenario.base_packs,
-        Some(pack),
+    base.replacement(
+        pack,
         &scenario.org,
         &scenario.env,
         scenario.boundary_root.as_deref(),
     )
-    .map(|loaded| loaded.app_artifacts)
     .map_err(|err| match err {
         PackLoadError::Diagnostics(doc) => format!("pack compilation diagnostics: {doc}"),
         PackLoadError::Io(msg) => msg,

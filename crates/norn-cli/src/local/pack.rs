@@ -51,8 +51,16 @@ pub(crate) enum PackInput {
 pub(crate) struct LoadedPacks {
     pub(crate) questions: Vec<norn_authoring::RetainedDefinitionDoc>,
     pub(crate) standalone_questions: Vec<norn_authoring::RetainedDefinitionDoc>,
-    pub(crate) base_artifacts: Arc<[Box<RawValue>]>,
+    pub(super) base: InstalledBase,
     pub(crate) app_artifacts: Vec<Box<RawValue>>,
+}
+
+/// The base actually installed at boot, including manifest entries. Each replacement
+/// gets the original space left after charging those entries, without re-reading them.
+#[derive(Clone, Debug, Default)]
+pub(super) struct InstalledBase {
+    pub(super) artifacts: Arc<[Box<RawValue>]>,
+    remaining_budget: u64,
 }
 
 /// Loaded `--base` layers plus their remaining aggregate byte budget, reusable
@@ -243,28 +251,60 @@ fn load_app_layer_with_base(
         retained: base.questions.clone(),
         standalone: base.standalone_questions.clone(),
     };
-    let mut budget = base.remaining_budget;
-    let app_artifacts = match app_pack {
-        None => Vec::new(),
-        Some(PackInput::Source(path)) => {
-            crate::authoring::ts::v2::with_base_raw_artifacts(&base.base_artifacts, || {
-                load_source_artifacts_budgeted(&mut questions, path, scope, &mut budget)
-            })?
-        }
-        Some(PackInput::Artifacts(path)) => {
-            load_json_artifacts_budgeted(&mut questions, path, scope, &mut budget)?
-        }
+    let installed = InstalledBase {
+        artifacts: Arc::clone(&base.base_artifacts),
+        remaining_budget: base.remaining_budget,
     };
-    let app_artifacts = crate::authoring::base_packs::strip_shadowed_v2_stubs_raw(
-        app_artifacts,
-        &base.base_artifacts,
-    );
+    let app_artifacts = match app_pack {
+        Some(pack) => installed.load(pack, scope, &mut questions)?,
+        None => Vec::new(),
+    };
     Ok(LoadedPacks {
         questions: questions.retained,
         standalone_questions: questions.standalone,
-        base_artifacts: Arc::clone(&base.base_artifacts),
+        base: installed,
         app_artifacts,
     })
+}
+
+impl InstalledBase {
+    pub(super) fn replacement(
+        &self,
+        pack: &PackInput,
+        org: &str,
+        env: &str,
+        boundary_root: Option<&Path>,
+    ) -> Result<Vec<Box<RawValue>>, PackLoadError> {
+        let scope = PackScope {
+            org,
+            env,
+            boundary_root,
+        };
+        self.load(pack, &scope, &mut CollectedQuestions::default())
+    }
+
+    fn load(
+        &self,
+        pack: &PackInput,
+        scope: &PackScope<'_>,
+        questions: &mut CollectedQuestions,
+    ) -> Result<Vec<Box<RawValue>>, PackLoadError> {
+        let mut budget = self.remaining_budget;
+        let artifacts = match pack {
+            PackInput::Source(path) => {
+                crate::authoring::ts::v2::with_base_raw_artifacts(&self.artifacts, || {
+                    load_source_artifacts_budgeted(questions, path, scope, &mut budget)
+                })?
+            }
+            PackInput::Artifacts(path) => {
+                load_json_artifacts_budgeted(questions, path, scope, &mut budget)?
+            }
+        };
+        Ok(crate::authoring::base_packs::strip_shadowed_v2_stubs_raw(
+            artifacts,
+            &self.artifacts,
+        ))
+    }
 }
 
 fn manifest_base_paths(
