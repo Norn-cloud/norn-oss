@@ -42,7 +42,7 @@ pub mod codes {
     pub const WEAKENS_INHERITED: &str = "law.model.weakens_inherited";
     /// Closure cannot be computed completely within the supplied budget.
     pub const CLOSURE_REFUSED: &str = "law.model.closure_refused";
-    /// A law constrains a linked object's lifecycle, which only that object's transitions move.
+    /// A law constrains a linked object's lifecycle, so it can refuse that object's own transitions.
     pub const CROSS_ENTITY_DEADLOCK: &str = "domain.law.cross_entity_transition_deadlock";
 }
 
@@ -1480,15 +1480,7 @@ fn link_reads(
         }
         let pairs = paths
             .iter()
-            .filter_map(|path| Some((path.first()?, path.get(1)?)))
-            .chain(elements.iter().flat_map(|(collection, reads)| {
-                reads.iter().filter_map(move |read| {
-                    Some((
-                        collection.first().filter(|_| collection.len() == 1)?,
-                        read.first()?,
-                    ))
-                })
-            }));
+            .filter_map(|path| Some((path.first()?, path.get(1)?)));
         for (name, member) in pairs {
             if linked_lifecycle_moves(record, catalog, name, member)
                 && deadlocks.insert((name.clone(), member.clone()))
@@ -1498,7 +1490,7 @@ fn link_reads(
                     artifact,
                     &pointer,
                     format!(
-                        "a law on `{subject}` constrains `self.{name}.{member}`, a lifecycle the linked object's own transitions move without re-checking this law; guard the actions on `{subject}` with a precondition instead"
+                        "a law on `{subject}` constrains `self.{name}.{member}`, so it can refuse the linked object's own lifecycle transitions while a `{subject}` references it; guard the actions on `{subject}` with a precondition instead"
                     ),
                 );
                 warning.severity = DiagnosticSeverity::Warning;
@@ -1508,8 +1500,9 @@ fn link_reads(
     }
 }
 
-/// Whether `self.{name}.{member}` reads, through a forward link, a lifecycle
-/// property of the target that has transitions.
+/// Whether `self.{name}.{member}` reads, through a forward to-one link, a
+/// lifecycle property of the target that has transitions. Aggregates over
+/// to-many links are capacity constraints the children's actions must meet.
 fn linked_lifecycle_moves(
     record: &RecordType,
     catalog: &EffectiveCatalog,
@@ -1519,7 +1512,7 @@ fn linked_lifecycle_moves(
     let Some(field) = record.fields.get(name) else {
         return false;
     };
-    let target = to_one_target(&field.ty).or_else(|| to_many_element(&field.ty));
+    let target = to_one_target(&field.ty);
     let Some(target) = target.filter(|_| matches!(field.source, FieldSource::Link { .. })) else {
         return false;
     };

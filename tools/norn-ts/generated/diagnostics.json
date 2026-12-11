@@ -1604,7 +1604,7 @@
       "code": "domain.law.cross_entity_transition_deadlock",
       "tier": "T3",
       "severity": "warning",
-      "message": "a law constrains the lifecycle of a linked object whose own transitions never re-check it, so those transitions can deadlock: {detail}",
+      "message": "a law constrains the lifecycle of a linked object, so it can refuse that object's own transitions: {detail}",
       "fix": "Move the constraint into a precondition on the actions of the law's entity, or declare the law on the linked entity itself.",
       "no_fix": null
     },

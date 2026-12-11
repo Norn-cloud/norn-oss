@@ -794,7 +794,7 @@
       "review": "needs_review"
     },
     "domain.law.cross_entity_transition_deadlock": {
-      "message": "قانون يقيّد دورة حياة كائن مرتبط لا تعيد انتقالاته التحقق منه، فقد تتعطل تلك الانتقالات: {$detail}",
+      "message": "قانون يقيّد دورة حياة كائن مرتبط، فقد يرفض انتقالات ذلك الكائن نفسه: {$detail}",
       "review": "needs_review"
     },
     "domain.lifecycle.dead_state": {
