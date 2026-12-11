@@ -403,37 +403,20 @@ impl SqlEngine for RivetEngine {
 
 #[cfg(test)]
 mod tests {
-    use super::{SqlValue, first_keyword, refuse_transaction_control, statements};
-
+    use super::{SqlValue, first_keyword, refuse_transaction_control as refuse, statements};
     #[test]
-    fn unrelated_type_and_key_schedule_no_reads() -> anyhow::Result<()> {
-        let mut changes = crate::live::changes::Changes::default();
-        let sql = "SELECT ';'; -- a;b
- INSERT INTO _norn_fact_values VALUES (?)";
-        let parts = statements(sql);
-        assert_eq!(parts.len(), 2);
-        let (verb, table) = parts
-            .last()
-            .and_then(|part| super::mutated_table(part))
-            .ok_or_else(|| anyhow::anyhow!("missing fact mutation"))?;
-        let bindings = ["main", "Sensor", "Sensor", "s1"].map(SqlValue::from);
-        changes.note(&verb, table, &bindings);
-        let affected = |path| {
-            norn_api::live::object_dependency(path).is_some_and(|dep| changes.intersects(&dep))
-        };
-        assert!(affected("/v1/objects/Sensor/s1"));
-        assert!(!affected("/v1/objects/Sensor/s2"));
-        assert!(!affected("/v1/objects/Turbine"));
-        Ok(())
-    }
-
-    #[test]
-    fn refuses_transaction_control_anywhere_in_a_batch() {
-        assert!(refuse_transaction_control("COMMIT").is_err());
-        assert!(refuse_transaction_control("  /* c */ rollback to x").is_err());
-        assert!(refuse_transaction_control("CREATE TABLE t (a); SAVEPOINT s").is_err());
-        assert!(refuse_transaction_control("SELECT CASE WHEN 1 THEN 2 END").is_ok());
-        assert!(refuse_transaction_control("INSERT INTO t VALUES ('BEGIN;')").is_ok());
-        assert_eq!(first_keyword("-- x\n  END"), "END");
+    fn engine_change_dependencies_and_transaction_control() {
+        let mut ch = crate::live::changes::Changes::default();
+        let parts = statements("SELECT ';'; -- a;b\n INSERT INTO _norn_fact_values VALUES (?)");
+        let (verb, table) = parts.last().and_then(|p| super::mutated_table(p)).unwrap();
+        let row = ["main", "Sensor", "Sensor", "s1"].map(SqlValue::from);
+        ch.note(&verb, table, &row);
+        let hit = |p| norn_api::live::object_dependency(p).is_some_and(|d| ch.intersects(&d));
+        assert!(parts.len() == 2 && hit("/v1/objects/Sensor/s1") && !hit("/v1/objects/Sensor/s2"));
+        assert!(!hit("/v1/objects/Turbine") && first_keyword("-- x\n  END") == "END");
+        assert!(refuse("COMMIT").is_err() && refuse("  /* c */ rollback to x").is_err());
+        assert!(refuse("CREATE TABLE t (a); SAVEPOINT s").is_err());
+        assert!(refuse("SELECT CASE WHEN 1 THEN 2 END").is_ok());
+        assert!(refuse("INSERT INTO t VALUES ('BEGIN;')").is_ok());
     }
 }

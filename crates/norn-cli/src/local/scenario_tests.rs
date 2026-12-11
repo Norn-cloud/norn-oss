@@ -16,6 +16,7 @@ fn args_for(scenarios: Vec<PathBuf>) -> TestArgs {
             scenarios,
             schema: false,
         },
+        explore: super::explore::ExploreArgs::default(),
         pack: super::scenario::TestPack::default(),
         scope: super::scenario::ScenarioScope::default(),
         json: true,
@@ -83,6 +84,7 @@ fn confined(root: &Path, scenarios: Vec<PathBuf>) -> crate::authoring::CommandOu
     execute_test_confined(&args_for(scenarios), root)
 }
 
+#[rustfmt::skip]
 #[test]
 fn confined_runs_compile_inside_the_workspace_and_refuse_escapes() -> TestResult {
     let parent = TempWorkspace::new("confined")?;
@@ -91,31 +93,17 @@ fn confined_runs_compile_inside_the_workspace_and_refuse_escapes() -> TestResult
     parent.write("outside.ts", TICKET_TS)?;
     parent.write("ws/scenarios/ok.json", r#"{"name":"boots","org":"org_ops","env":"dev","pack":{"source":"../src/model.ts"},"steps":[{"op":"advance_clock","ms":5}]}"#)?;
     let ok = confined(&ws, vec![PathBuf::from("scenarios")]);
-    assert_eq!(ok.exit_code, 0, "{ok:?}");
-    let report: Value = serde_json::from_str(&ok.stdout)?;
-    assert_eq!(report.get("ok"), Some(&json!(true)), "{report}");
+    assert!(ok.exit_code == 0 && serde_json::from_str::<Value>(&ok.stdout)?.get("ok") == Some(&json!(true)), "{ok:?}");
     parent.write("ws/escape.json", r#"{"name":"escape","org":"org_ops","env":"dev","pack":{"source":"../outside.ts"},"steps":[]}"#)?;
     let escaped = confined(&ws, vec![PathBuf::from("escape.json")]);
-    assert!(
-        escaped.exit_code == 2 && escaped.stderr.contains("working directory"),
-        "{escaped:?}"
-    );
-    assert_eq!(
-        confined(&ws, vec![PathBuf::from("../outside.ts")]).exit_code,
-        2
-    );
+    assert!(escaped.exit_code == 2 && escaped.stderr.contains("working directory"), "{escaped:?}");
+    assert_eq!(confined(&ws, vec![PathBuf::from("../outside.ts")]).exit_code, 2);
     #[cfg(unix)]
     {
-        let outside = parent.write(
-            "outside.json",
-            r#"{"name":"o","org":"o","env":"e","steps":[]}"#,
-        )?;
+        let outside = parent.write("outside.json", r#"{"name":"o","org":"o","env":"e","steps":[]}"#)?;
         std::os::unix::fs::symlink(&outside, ws.join("link.json"))?;
         let linked = confined(&ws, vec![PathBuf::from("link.json")]);
-        assert!(
-            linked.exit_code == 2 && linked.stderr.contains("symlink"),
-            "{linked:?}"
-        );
+        assert!(linked.exit_code == 2 && linked.stderr.contains("symlink"), "{linked:?}");
     }
     Ok(())
 }
@@ -149,25 +137,11 @@ fn quarantine_step(id: &str, actor: &Value, quarantined: bool, findings: u64) ->
     json!({"op":"assert_quarantine", "type":"capture.Row", "id":id, "actor":actor, "quarantined":quarantined, "findingCount":findings})
 }
 
-/// `(passed, error)` for every step of the only scenario in a JSON report.
+#[rustfmt::skip]
 fn step_results(stdout: &str) -> Result<Vec<(bool, String)>, Box<dyn Error>> {
     let report: Value = serde_json::from_str(stdout)?;
-    let steps = report
-        .pointer("/scenarios/0/steps")
-        .and_then(Value::as_array)
-        .ok_or("report has no steps")?;
-    Ok(steps
-        .iter()
-        .map(|s| {
-            (
-                s.get("passed") == Some(&json!(true)),
-                s.get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            )
-        })
-        .collect())
+    let steps = report.pointer("/scenarios/0/steps").and_then(Value::as_array).ok_or("report has no steps")?;
+    Ok(steps.iter().map(|s| (s.get("passed") == Some(&json!(true)), s.get("error").and_then(Value::as_str).unwrap_or_default().to_owned())).collect())
 }
 
 #[test]
@@ -203,19 +177,13 @@ fn observation_capture_quarantine_and_replay_use_the_authoritative_cell() -> Tes
     let output = execute_test_confined(&args_for(vec![file]), scratch.path());
     assert_eq!(output.exit_code, 1, "{output:?}");
     let steps = step_results(&output.stdout)?;
-    assert_eq!(steps.len(), 2, "{output:?}");
     assert_eq!(
-        steps[0],
-        (true, String::new()),
-        "capture must succeed: {output:?}"
-    );
-    assert!(
-        !steps[1].0
-            && steps[1].1.contains(
-                "expected quarantined=false, findings=0; got quarantined=true, findings=1"
-            ),
+        (steps.len(), &steps[0]),
+        (2, &(true, String::new())),
         "{output:?}"
     );
+    let want = "expected quarantined=false, findings=0; got quarantined=true, findings=1";
+    assert!(!steps[1].0 && steps[1].1.contains(want), "{output:?}");
     Ok(())
 }
 
@@ -252,6 +220,8 @@ fn exploration_stdio_branches_and_exports_a_replayable_counterexample() -> TestR
         tool("inspect", json!({"sessionId":1,"view":"frontier"})),
         tool("search", json!({"sessionId":1,"worldId":0,"mode":"probe","seed":7,"maxSteps":8,"target":{"kind":"trigger_action","actionId":"leave.submit","role":"member"}})),
         tool("search", json!({"sessionId":1,"worldId":2,"mode":"minimize","preserve":"invariant_violated","objectType":"leave.Request","expr":"self.days <= 30"})),
+        tool("search", json!({"sessionId":1,"worldId":2,"mode":"minimize","exportMode":"regression","preserve":"invariant_violated","objectType":"leave.Request","expr":"self.days <= 30"})),
+        tool("inspect", json!({"sessionId":1,"worldId":2,"view":"export_test","mode":"regression"})),
     ];
     let input = requests.into_iter().enumerate().map(|(id, (m, p))| json!({"jsonrpc":"2.0","id":id,"method":m,"params":p}).to_string()).collect::<Vec<_>>().join("\n");
     let output = crate::mcp::explore_stream(scratch.path(), input.as_bytes())?;
@@ -265,14 +235,52 @@ fn exploration_stdio_branches_and_exports_a_replayable_counterexample() -> TestR
         (6, "/writtenTypesWithoutLaws", json!(["leave.Request"])),
         (8, "/steps/0/op", json!("action")),
         (8, "/steps/1/op", json!("assert_invariant")),
+        (8, "/steps/1/holds", json!(false)),
+        (9, "/steps/1/holds", json!(true)),
+        (9, "/exportMode", json!("regression")),
+        (10, "/steps/1/expect/ok", json!(false)),
     ] {
         assert_eq!(response(i)?.pointer(ptr), Some(&expected), "reply {i}: {ptr}");
     }
     assert!(response(7)?.pointer("/witnesses/0/worldId").is_some());
-    let scenario = response(8)?.get("scenario").ok_or("missing exported scenario")?;
-    let path = scratch.write("regression.json", &scenario.to_string())?;
-    let replayed = execute_test(&args_for(vec![path]));
-    assert_eq!(replayed.exit_code, 0, "{replayed:?}");
+    let repro_path = scratch.write("repro.json", &response(8)?.get("scenario").ok_or("missing repro")?.to_string())?;
+    assert_eq!(execute_test(&args_for(vec![repro_path])).exit_code, 0);
+    let reg_path = scratch.write("regression.json", &response(9)?.get("scenario").ok_or("missing reg")?.to_string())?;
+    assert_eq!(execute_test(&args_for(vec![reg_path])).exit_code, 1);
+    Ok(())
+}
+
+const ADVERSARIAL_EXPLORE_PACK: &str = concat!(
+    r#"[{"irVersion":"0.1","artifactId":"adv.Order.entity","kind":"entity","namespace":"adv","name":"Order","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"adv.Order","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"status","type":{"kind":"enum","values":[{"value":"pending"},{"value":"a"},{"value":"b"},{"value":"closed"}]},"default":"pending"}],"lifecycles":[{"property":"status","initial":["pending"],"terminal":["closed"],"transitions":[{"id":"approve","from":["pending"],"to":"a"},{"id":"mark_a","from":["pending","b"],"to":"a"},{"id":"mark_b","from":["pending","a"],"to":"b"},{"id":"close","from":["a","b"],"to":"closed"}]}]}}},"#,
+    r#"{"irVersion":"0.1","artifactId":"adv.access.policy","kind":"policy","namespace":"adv","name":"Access","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"adv.access","rules":[{"ruleId":"allow_all","actions":["norn.read","adv.create","adv.approve","adv.mark_a","adv.mark_b"],"resourceType":"adv.Order","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member","owner"]}}]}]}},"#,
+    r#"{"irVersion":"0.1","artifactId":"adv.create.action","kind":"action","namespace":"adv","name":"Create","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"adv.Order.entity","version":"1.0.0","kind":"entity","required":true},{"artifactId":"adv.access.policy","version":"1.0.0","kind":"policy","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"actionId":"adv.create","scopeRequired":["orgId","environmentId"],"access":{"artifactId":"adv.access.policy","version":"1.0.0"},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]},"outputSchema":{"type":"object","properties":{}},"writes":[{"entityKind":"adv.Order","change":"created"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"id","objectKind":"adv.Order","entityArtifactId":"adv.Order.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}},"idempotent":true,"ledgered":true}},"#,
+    r#"{"irVersion":"0.1","artifactId":"adv.approve.action","kind":"action","namespace":"adv","name":"Approve","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"adv.Order.entity","version":"1.0.0","kind":"entity","required":true},{"artifactId":"adv.access.policy","version":"1.0.0","kind":"policy","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"actionId":"adv.approve","scopeRequired":["orgId","environmentId"],"access":{"artifactId":"adv.access.policy","version":"1.0.0"},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]},"outputSchema":{"type":"object","properties":{}},"writes":[{"entityKind":"adv.Order","change":"modified"}],"effectProgram":{"kind":"fire_transition","objectIdField":"id","objectKind":"adv.Order","entityArtifactId":"adv.Order.entity","entityArtifactVersion":"1.0.0","lifecycle":"status","transition":"approve"},"idempotent":true,"ledgered":true}},"#,
+    r#"{"irVersion":"0.1","artifactId":"adv.mark_a.action","kind":"action","namespace":"adv","name":"MarkA","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"adv.Order.entity","version":"1.0.0","kind":"entity","required":true},{"artifactId":"adv.access.policy","version":"1.0.0","kind":"policy","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"actionId":"adv.mark_a","scopeRequired":["orgId","environmentId"],"access":{"artifactId":"adv.access.policy","version":"1.0.0"},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]},"outputSchema":{"type":"object","properties":{}},"writes":[{"entityKind":"adv.Order","change":"modified"}],"effectProgram":{"kind":"fire_transition","objectIdField":"id","objectKind":"adv.Order","entityArtifactId":"adv.Order.entity","entityArtifactVersion":"1.0.0","lifecycle":"status","transition":"mark_a"},"idempotent":true,"ledgered":true}},"#,
+    r#"{"irVersion":"0.1","artifactId":"adv.mark_b.action","kind":"action","namespace":"adv","name":"MarkB","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"adv.Order.entity","version":"1.0.0","kind":"entity","required":true},{"artifactId":"adv.access.policy","version":"1.0.0","kind":"policy","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"actionId":"adv.mark_b","scopeRequired":["orgId","environmentId"],"access":{"artifactId":"adv.access.policy","version":"1.0.0"},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]},"outputSchema":{"type":"object","properties":{}},"writes":[{"entityKind":"adv.Order","change":"modified"}],"effectProgram":{"kind":"fire_transition","objectIdField":"id","objectKind":"adv.Order","entityArtifactId":"adv.Order.entity","entityArtifactVersion":"1.0.0","lifecycle":"status","transition":"mark_b"},"idempotent":true,"ledgered":true}}]"#,
+);
+
+#[rustfmt::skip]
+#[test]
+fn explore_cli_adversarial_generators_and_connector_chaos_step() -> TestResult {
+    use super::explore::{ExploreArgs, ExploreExportMode as Mode};
+    let scratch = TempWorkspace::new("explore-404")?;
+    let pack = scratch.write("adv.json", ADVERSARIAL_EXPLORE_PACK)?;
+    let steps: Vec<Value> = ["commitThenTimeout", "duplicateDelivery", "reorder", "staleGenerationAck"].iter().enumerate().map(|(i, f)| json!({"op":"connector_fault","commandId":format!("c-{i}"),"fault":f,"expect":{"ok":true,"remoteEffects":1,"localSettlements":1}})).collect();
+    let chaos_path = scratch.write("chaos.json", &json!({"name":"connector-chaos","org":"org_demo","env":"dev","pack":{"artifacts":"adv.json"},"steps":steps}).to_string())?;
+    assert_eq!(execute_test(&args_for(vec![chaos_path])).exit_code, 0);
+    let run_explore = |target: &str, mode, export: Option<PathBuf>| {
+        let mut args = args_for(Vec::new());
+        (args.pack.artifacts, args.scope.org, args.scope.env) = (Some(pack.clone()), Some("org_demo".into()), Some("dev".into()));
+        args.explore = ExploreArgs { explore: Some(target.into()), mode, seed: 3, max_steps: 24, export };
+        execute_test(&args)
+    };
+    let (sod_exp, sla_exp) = (scratch.path().join("sod-reg.json"), scratch.path().join("sla-reg.json"));
+    assert_eq!(run_explore("sod:adv.create:adv.approve", Mode::Regression, Some(sod_exp.clone())).exit_code, 1);
+    assert_eq!(execute_test(&args_for(vec![sod_exp])).exit_code, 1);
+    let race = run_explore("race:adv.mark_a:adv.mark_b:adv.Order", Mode::Repro, None);
+    assert!(race.exit_code == 1 && serde_json::from_str::<Value>(&race.stdout)?.pointer("/search/witnesses/0/evidence/diverged") == Some(&json!(true)));
+    assert_eq!(run_explore("sla:adv.Order:1000", Mode::Regression, Some(sla_exp.clone())).exit_code, 1);
+    assert_eq!(execute_test(&args_for(vec![sla_exp])).exit_code, 1);
     Ok(())
 }
 

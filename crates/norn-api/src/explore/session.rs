@@ -13,6 +13,30 @@ use crate::refusal::Refusal;
 #[serde(transparent)]
 pub struct WorldId(pub u64);
 
+/// Whether exported `norn test` scenarios reproduce the defect or assert post-fix behavior.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ExportMode {
+    /// Lock in the observed failing behavior (e.g. `holds: false` or allowed defect).
+    #[default]
+    Repro,
+    /// Assert intended post-fix behavior so `norn test` fails on the defect and passes once fixed.
+    Regression,
+}
+
+impl ExportMode {
+    /// Parse an export mode name (`repro` or `regression`).
+    ///
+    /// # Errors
+    /// Returns [`Refusal`] when `value` is not `repro` or `regression`.
+    pub fn parse(value: &str) -> Result<Self, Refusal> {
+        match value {
+            "repro" => Ok(Self::Repro),
+            "regression" => Ok(Self::Regression),
+            _ => Err(Refusal::invalid("export mode must be repro or regression")),
+        }
+    }
+}
+
 const ROOT: WorldId = WorldId(0);
 
 /// Source adapters resolve confined files once, then replay pinned inputs.
@@ -64,7 +88,7 @@ pub(super) struct World {
     pub parent: Option<WorldId>,
     pub step: Option<Step>,
     pub outcome: Option<StepOutcome>,
-    clock_ms: u64,
+    pub clock_ms: u64,
     state_diff: RuntimeValue,
 }
 
@@ -114,7 +138,7 @@ impl ExploreSession {
             .ok_or_else(|| Refusal::invalid("unknown exploration world"))
     }
 
-    fn lineage(&self, id: WorldId) -> Result<Vec<&World>, Refusal> {
+    pub(super) fn lineage(&self, id: WorldId) -> Result<Vec<&World>, Refusal> {
         let mut path = Vec::new();
         let mut current = self.world(id)?;
         path.push(current);
@@ -255,6 +279,20 @@ impl ExploreSession {
         view: &str,
         compare: Option<WorldId>,
     ) -> Result<RuntimeValue, Refusal> {
+        self.inspect_with_mode(id, view, compare, ExportMode::Repro)
+    }
+
+    /// Inspect an exploration world, selecting `repro` or `regression` mode for `export_test`.
+    ///
+    /// # Errors
+    /// Returns [`Refusal`] on an unknown world, view, or replay failure.
+    pub fn inspect_with_mode(
+        &self,
+        id: Option<WorldId>,
+        view: &str,
+        compare: Option<WorldId>,
+        export_mode: ExportMode,
+    ) -> Result<RuntimeValue, Refusal> {
         let id = id.unwrap_or(self.tip);
         let world = self.world(id)?;
         match view {
@@ -268,7 +306,12 @@ impl ExploreSession {
             "export_test" => {
                 let steps = self.history(id)?;
                 let outcomes = self.path_outcomes(id)?;
-                self.export(&steps, outcomes)
+                self.export_with_mode(
+                    &steps,
+                    outcomes,
+                    export_mode,
+                    export_mode == ExportMode::Regression,
+                )
             }
             _ => Err(Refusal::invalid("unknown exploration view")),
         }
@@ -285,23 +328,40 @@ impl ExploreSession {
         Ok(codes)
     }
 
-    pub(super) fn export(
+    pub(super) fn export_with_mode(
         &self,
         steps: &[&Step],
         expectations: Vec<Value>,
+        mode: ExportMode,
+        invert_last: bool,
     ) -> Result<RuntimeValue, Refusal> {
         let mut scenario = wire(&self.fixture)?;
         let root = scenario
             .as_object_mut()
             .ok_or_else(|| Refusal::invalid("invalid exploration fixture"))?;
+        let name = match mode {
+            ExportMode::Repro => "Exploration repro",
+            ExportMode::Regression => "Exploration regression",
+        };
+        root.insert("name".to_owned(), RuntimeValue::String(name.to_owned()));
+        let last_expectable = steps.iter().rposition(|step| {
+            !matches!(
+                step.document.get("op").and_then(RuntimeValue::as_str),
+                Some("advance_clock" | "fork")
+            )
+        });
         let mut documents = Vec::with_capacity(steps.len());
-        for (step, expect) in steps.iter().zip(expectations) {
+        for (index, (step, mut expect)) in steps.iter().zip(expectations).enumerate() {
             let mut document = step.document.clone();
             let fields = document
                 .as_object_mut()
                 .ok_or_else(|| Refusal::invalid("invalid exploration step"))?;
             fields.remove("rawDebug");
-            if fields.get("op").and_then(RuntimeValue::as_str) != Some("advance_clock") {
+            let op = fields.get("op").and_then(RuntimeValue::as_str);
+            if !matches!(op, Some("advance_clock" | "fork")) {
+                if mode == ExportMode::Regression && invert_last && last_expectable == Some(index) {
+                    expect = invert_expectation(&expect);
+                }
                 fields.insert("expect".to_owned(), wire(&expect)?);
             }
             documents.push(document);
@@ -320,5 +380,13 @@ impl ExploreSession {
                     .map(|outcome| outcome.expectation())
             })
             .collect()
+    }
+}
+
+fn invert_expectation(expect: &Value) -> Value {
+    if expect.get("ok").and_then(Value::as_bool) == Some(false) {
+        json!({"ok": true})
+    } else {
+        json!({"ok": false})
     }
 }

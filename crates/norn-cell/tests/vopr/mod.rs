@@ -54,10 +54,41 @@ pub(super) enum Sabotage {
     IgnoreFuelExhaustion,
     SkipSiblingCellIsolation,
 }
+/// Individual VOPR simulation phases for traceable execution and delta-debugging.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum VoprStep {
+    StorageAndDiskFull,
+    HotUpgrade,
+    ConcurrencyAndBudgets,
+    StormyClocks,
+    HostileOutbox,
+    GovernedDisclosure,
+    DerivedLineage,
+    PoisonAndIsolation,
+    NativeDoRefinement,
+}
+
+const ALL_STEPS: [VoprStep; 9] = [
+    VoprStep::StorageAndDiskFull,
+    VoprStep::HotUpgrade,
+    VoprStep::ConcurrencyAndBudgets,
+    VoprStep::StormyClocks,
+    VoprStep::HostileOutbox,
+    VoprStep::GovernedDisclosure,
+    VoprStep::DerivedLineage,
+    VoprStep::PoisonAndIsolation,
+    VoprStep::NativeDoRefinement,
+];
+
+fn base_steps() -> &'static [VoprStep] {
+    ALL_STEPS.split_last().map_or(&ALL_STEPS, |(_, head)| head)
+}
+
 /// Per-seed simulation context shared across all VOPR torture classes.
 pub(super) struct Run<'a> {
     pub(super) rng: VoprRng,
     pub(super) j: JournalMode,
+    pub(super) sync_full: bool,
     pub(super) c: &'a mut CoverageCounters,
     pub(super) sab: Sabotage,
 }
@@ -76,7 +107,27 @@ pub(super) fn ok<T, E: Debug>(res: Result<T, E>) -> VoprResult<T> {
     res.map_err(|err| format!("{err:?}"))
 }
 
-fn run_seed(seed: u64, c: &mut CoverageCounters, sab: Sabotage, with_do: bool) -> VoprResult {
+fn run_step(run: &mut Run<'_>, step: VoprStep) -> VoprResult {
+    match step {
+        VoprStep::StorageAndDiskFull => run.storage_and_disk_full(),
+        VoprStep::HotUpgrade => run.hot_upgrade(),
+        VoprStep::ConcurrencyAndBudgets => run.concurrency_and_budgets(),
+        VoprStep::StormyClocks => run.stormy_clocks(),
+        VoprStep::HostileOutbox => run.hostile_outbox(),
+        VoprStep::GovernedDisclosure => run.check_governed_disclosure(),
+        VoprStep::DerivedLineage => run.check_derived_lineage(),
+        VoprStep::PoisonAndIsolation => run.check_poison_and_isolation(),
+        VoprStep::NativeDoRefinement => run.native_do_refinement(),
+    }
+}
+
+fn run_steps(
+    seed: u64,
+    steps: &[VoprStep],
+    c: &mut CoverageCounters,
+    sab: Sabotage,
+    sync_full: bool,
+) -> VoprResult {
     let j = if seed & 1 == 0 {
         JournalMode::Wal
     } else {
@@ -85,33 +136,70 @@ fn run_seed(seed: u64, c: &mut CoverageCounters, sab: Sabotage, with_do: bool) -
     let mut run = Run {
         rng: VoprRng(seed),
         j,
+        sync_full,
         c,
         sab,
     };
-    run.storage_and_disk_full()?;
-    run.hot_upgrade()?;
-    run.concurrency_and_budgets()?;
-    run.stormy_clocks()?;
-    run.hostile_outbox()?;
-    run.check_governed_disclosure()?;
-    run.check_derived_lineage()?;
-    run.check_poison_and_isolation()?;
-    if with_do {
-        run.native_do_refinement()?;
+    for &step in steps {
+        run_step(&mut run, step).map_err(|err| format!("step={step:?}: {err}"))?;
     }
     Ok(())
 }
 
-#[test]
-fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
-    let mut c = CoverageCounters::default();
-    for idx in 0_u64..16 {
-        let seed = idx.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        run_seed(seed, &mut c, Sabotage::None, idx < 8)
-            .map_err(|e| format!("seed={seed:#x}: {e}"))?;
+fn slice_window<T: Copy>(items: &[T], start: usize, end: usize, keep_inside: bool) -> Vec<T> {
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &item)| ((start..end).contains(&idx) == keep_inside).then_some(item))
+        .collect()
+}
+
+/// Deterministic 1-minimal Zeller delta-debugging shrinker over step sequences.
+fn ddmin_steps<T: Copy>(trace: &[T], fails: impl Fn(&[T]) -> bool) -> Vec<T> {
+    if trace.is_empty() || !fails(trace) {
+        return trace.to_vec();
     }
-    for (name, actual, min) in [
-        ("commits", c.commits, 16),
+    if fails(&[]) {
+        return Vec::new();
+    }
+    let (mut current, mut partitions) = (trace.to_vec(), 2_usize);
+    while current.len() >= 2 {
+        let width = current.len().div_ceil(partitions);
+        let mut reduced = false;
+        for keep_inside in [true, false] {
+            let mut start = 0_usize;
+            while start < current.len() {
+                let end = start.saturating_add(width).min(current.len());
+                let cand = slice_window(&current, start, end, keep_inside);
+                if !cand.is_empty() && cand.len() < current.len() && fails(&cand) {
+                    current = cand;
+                    partitions = if keep_inside {
+                        2
+                    } else {
+                        partitions.saturating_sub(1).max(2)
+                    };
+                    reduced = true;
+                    break;
+                }
+                start = end;
+            }
+            if reduced {
+                break;
+            }
+        }
+        if !reduced {
+            if partitions >= current.len() {
+                break;
+            }
+            partitions = partitions.saturating_mul(2).min(current.len());
+        }
+    }
+    current
+}
+
+fn check_floors(c: &CoverageCounters, scale: u64) -> VoprResult {
+    for (name, actual, base) in [
+        ("commits", c.commits, 16_u64),
         ("reopens", c.reopens, 16),
         ("disk_full_refusals", c.disk_full_refusals, 8),
         ("conflicts", c.conflicts, 16),
@@ -122,15 +210,37 @@ fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
         ("outbox_stale_acks", c.outbox_stale_acks, 8),
         ("upgrade_rollbacks", c.upgrade_rollbacks, 8),
     ] {
+        let min = base.saturating_mul(scale);
         req(&format!("{name} {actual} < {min}"), actual >= min)?;
     }
     Ok(())
 }
 
 #[test]
+fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
+    let mut c = CoverageCounters::default();
+    for idx in 0_u64..16 {
+        let seed = idx.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        run_steps(
+            seed,
+            if idx < 8 {
+                ALL_STEPS.as_slice()
+            } else {
+                base_steps()
+            },
+            &mut c,
+            Sabotage::None,
+            false,
+        )
+        .map_err(|e| format!("seed={seed:#x}: {e}"))?;
+    }
+    check_floors(&c, 1)
+}
+
+#[test]
 fn vopr_sabotage_self_test_kills_every_mutant() -> VoprResult {
     let mut base = CoverageCounters::default();
-    run_seed(0x42, &mut base, Sabotage::None, false)?;
+    run_steps(0x42, base_steps(), &mut base, Sabotage::None, false)?;
     for (mutant, want) in [
         (Sabotage::DropCommitReplayCheck, "replay record"),
         (Sabotage::AllowBackwardsClock, "clock floor"),
@@ -142,8 +252,80 @@ fn vopr_sabotage_self_test_kills_every_mutant() -> VoprResult {
         (Sabotage::SkipSiblingCellIsolation, "idle"),
     ] {
         let mut c = CoverageCounters::default();
-        let e = run_seed(0x42, &mut c, mutant, false).err();
+        let e = run_steps(0x42, base_steps(), &mut c, mutant, false).err();
         req(want, e.is_some_and(|m| m.contains(want)))?;
     }
+    Ok(())
+}
+
+#[test]
+fn vopr_ddmin_shrinker_produces_deterministic_1_minimal_trace() -> VoprResult {
+    let synth = [0_u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+    let pair_fails = |seq: &[u8]| {
+        matches!(
+            (seq.iter().position(|&v| v == 2), seq.iter().position(|&v| v == 7)),
+            (Some(a), Some(b)) if a < b
+        )
+    };
+    let shrunk = ddmin_steps(&synth, pair_fails);
+    eq("synthetic ddmin", shrunk.as_slice(), [2_u8, 7].as_slice())?;
+    eq(
+        "deterministic repeat",
+        &ddmin_steps(&synth, pair_fails),
+        &shrunk,
+    )?;
+    for drop_idx in 0..shrunk.len() {
+        let smaller = slice_window(&shrunk, drop_idx, drop_idx.saturating_add(1), false);
+        req("1-minimal synthetic", !pair_fails(&smaller))?;
+    }
+    let vopr_fails = |steps: &[VoprStep]| {
+        let mut c = CoverageCounters::default();
+        run_steps(
+            0x42,
+            steps,
+            &mut c,
+            Sabotage::AcceptStaleGenerationAck,
+            false,
+        )
+        .is_err()
+    };
+    let min_vopr = ddmin_steps(base_steps(), vopr_fails);
+    eq(
+        "vopr ddmin",
+        min_vopr.as_slice(),
+        [VoprStep::HostileOutbox].as_slice(),
+    )?;
+    eq(
+        "vopr repeat",
+        &ddmin_steps(base_steps(), vopr_fails),
+        &min_vopr,
+    )?;
+    req("1-minimal vopr", !vopr_fails(&[]))
+}
+
+#[test]
+#[ignore = "#401: nightly 2,000-seed VOPR sweep with PRAGMA synchronous = FULL"]
+fn vopr_nightly_2000_seed_sweep() -> VoprResult {
+    let mut c = CoverageCounters::default();
+    for idx in 0_u64..2_000 {
+        let seed = idx.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let steps = if idx.checked_rem(8) == Some(0) {
+            ALL_STEPS.as_slice()
+        } else {
+            base_steps()
+        };
+        if let Err(err) = run_steps(seed, steps, &mut c, Sabotage::None, true) {
+            let minimal = ddmin_steps(steps, |cand| {
+                let mut probe = CoverageCounters::default();
+                run_steps(seed, cand, &mut probe, Sabotage::None, true).is_err()
+            });
+            let mode = if seed & 1 == 0 { "WAL" } else { "DELETE" };
+            return Err(format!(
+                "nightly VOPR failure seed={seed:#x} idx={idx} journal={mode} sync_full=true \
+                 steps={steps:?} minimal_1_ddmin={minimal:?} error={err}"
+            ));
+        }
+    }
+    check_floors(&c, 125)?;
     Ok(())
 }

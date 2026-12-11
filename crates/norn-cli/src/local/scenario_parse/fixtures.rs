@@ -1,10 +1,11 @@
 //! Parsing of upload and signed receipt fixture declarations.
 use super::{
-    DEFAULT_RECEIPT_DEADLINE_MS, PathBuf, RetainReceiptStep, RuntimeObject, SCENARIO_HINT,
-    ScenarioStep, UploadFixture, UploadStep, opt_object, opt_string, opt_u64, parse_expect,
-    parse_opt_actor, parse_step_scope, reject_unknown_keys, req_string,
+    ConnectorFaultExpect, ConnectorFaultStep, DEFAULT_RECEIPT_DEADLINE_MS, PathBuf,
+    RetainReceiptStep, RuntimeObject, SCENARIO_HINT, ScenarioStep, UploadFixture, UploadStep,
+    opt_bool, opt_object, opt_string, opt_u64, parse_expect, parse_opt_actor, parse_step_scope,
+    reject_unknown_keys, req_string,
 };
-use norn_api::local_cell::{FixtureDispatch, FixtureFault};
+use norn_api::local_cell::{ConnectorFault, ConnectorFaultSpec, FixtureDispatch, FixtureFault};
 use norn_api::uploads::PinnedIngestRequest;
 use norn_ir::RuntimeValue;
 pub(super) fn parse_upload_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
@@ -175,6 +176,81 @@ pub(super) fn parse_retain_step(obj: &RuntimeObject, ctx: &str) -> Result<Scenar
             expect: parse_expect(obj, &["ok", "refusalCode", "diagnosticCode"], ctx)?,
         },
     )))
+}
+
+pub(super) fn parse_connector_fault_step(
+    obj: &RuntimeObject,
+    ctx: &str,
+) -> Result<ScenarioStep, String> {
+    reject_unknown_keys(
+        obj,
+        &["op", "commandId", "fault", "payload", "result", "expect"],
+        ctx,
+    )?;
+    let command_id = req_string(obj, "commandId", ctx)?;
+    let fault_name = req_string(obj, "fault", ctx)?;
+    let fault = ConnectorFault::parse(&fault_name).ok_or_else(|| {
+        format!(
+            "{ctx}: unknown connector `fault` `{fault_name}`. Valid faults: {}",
+            ConnectorFault::NAMES.join(", ")
+        )
+    })?;
+    let payload = opt_object(obj, "payload", ctx)?.unwrap_or_default();
+    let result = opt_object(obj, "result", ctx)?
+        .unwrap_or_else(|| RuntimeObject::from([("ok".to_owned(), RuntimeValue::Bool(true))]));
+    let expect = if let Some(exp) = opt_object(obj, "expect", ctx)? {
+        let exp_ctx = format!("{ctx}.expect");
+        reject_unknown_keys(
+            &exp,
+            &["ok", "refusalCode", "remoteEffects", "localSettlements"],
+            &exp_ctx,
+        )?;
+        let refusal_code = opt_string(&exp, "refusalCode", &exp_ctx)?;
+        let ok = opt_bool(&exp, "ok", &exp_ctx)?.unwrap_or_else(|| refusal_code.is_none());
+        ConnectorFaultExpect {
+            ok,
+            refusal_code,
+            remote_effects: opt_u64(&exp, "remoteEffects", &exp_ctx)?.unwrap_or(1),
+            local_settlements: opt_u64(&exp, "localSettlements", &exp_ctx)?.unwrap_or(1),
+        }
+    } else {
+        ConnectorFaultExpect::default()
+    };
+    Ok(ScenarioStep::ConnectorFault(Box::new(ConnectorFaultStep {
+        spec: ConnectorFaultSpec {
+            command_id,
+            fault,
+            payload,
+            result,
+        },
+        expect,
+    })))
+}
+
+pub(super) fn parse_question_step(
+    obj: &RuntimeObject,
+    ctx: &str,
+) -> Result<Box<crate::local::scenario::QuestionStep>, String> {
+    reject_unknown_keys(
+        obj,
+        &["op", "actor", "org", "env", "question", "expect"],
+        ctx,
+    )?;
+    let question = obj
+        .get("question")
+        .filter(|q| q.as_str().is_some() || q.as_object().is_some())
+        .ok_or_else(|| format!("{ctx}: question requires a retained name or QuestionIR"))?
+        .clone();
+    Ok(Box::new(crate::local::scenario::QuestionStep {
+        question,
+        actor: parse_opt_actor(obj, ctx)?,
+        scope: parse_step_scope(obj, ctx)?,
+        expect: parse_expect(
+            obj,
+            &["ok", "refusalCode", "diagnosticCode", "outputContains"],
+            ctx,
+        )?,
+    }))
 }
 
 fn parse_pins(obj: &RuntimeObject, ctx: &str) -> Result<Vec<(String, String)>, String> {

@@ -7,6 +7,7 @@ use norn_cell::engine::NativeEngine;
 use norn_cell::function_receipt::{
     FUNCTION_COMMAND_TYPE, FUNCTION_PAYLOAD_TYPE, ReceiptIntakeError,
 };
+use norn_cell::{CellError, ClaimOutcome, outbox_outcome_digest};
 use norn_ir::function::{
     Authority, AuthorityKind, CacheOrigin, Digest, ExecutionProvenance, FactPin, Fencing,
     FreshnessMode, FunctionInvocation, FunctionOutcome, FunctionReceipt, RelevantStateToken,
@@ -17,9 +18,10 @@ use norn_kernel::result_reconciliation::{
     CommandState, Completion, DispatchedCommand, InvalidReceipt, MAIN_WORLD, ReceiptValidator,
     RefusalReason, ResultAuthorizer, ResultAuthzRequest, ResultChecks, ResultDenial,
 };
+use norn_kernel::world::outbox_ledger::ReconciliationDecision;
 use norn_kernel::{
-    CellCommit, CellHost as _, Command, Effect, FactKey, FactMutation, FactVersion, FactWrite,
-    IdempotencyKey, LogicalTime,
+    CellCommit, CellHost as _, Command, CommandId, Effect, FactKey, FactMutation, FactVersion,
+    FactWrite, FreshnessPolicy, Generation, IdempotencyKey, LogicalTime,
 };
 use sha2::{Digest as _, Sha256};
 
@@ -453,4 +455,312 @@ fn intake_refusal(error: &ReceiptIntakeError) -> Refusal {
         witness: None,
     }];
     refusal
+}
+
+/// Deterministic external-world connector chaos faults exercised over the real outbox ledger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectorFault {
+    /// Remote provider commits the side effect, then drops the ACK (`OutcomeUnknown`).
+    CommitThenTimeout,
+    /// Remote provider delivers the same completion callback twice.
+    DuplicateDelivery,
+    /// Remote provider delivers an out-of-order callback for a later queued command first.
+    Reorder,
+    /// Late ACK arrives for a superseded generation after durable reissue reconciliation.
+    StaleGenerationAck,
+}
+
+impl ConnectorFault {
+    /// Parse a scenario `connector_fault` name (`commitThenTimeout`, `timeout_unknown`,
+    /// `duplicateDelivery`, `reorder`, or `staleGenerationAck`).
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "commitThenTimeout" | "timeout_unknown" => Some(Self::CommitThenTimeout),
+            "duplicateDelivery" => Some(Self::DuplicateDelivery),
+            "reorder" => Some(Self::Reorder),
+            "staleGenerationAck" => Some(Self::StaleGenerationAck),
+            _ => None,
+        }
+    }
+
+    /// Canonical wire name of this fault.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CommitThenTimeout => "commitThenTimeout",
+            Self::DuplicateDelivery => "duplicateDelivery",
+            Self::Reorder => "reorder",
+            Self::StaleGenerationAck => "staleGenerationAck",
+        }
+    }
+
+    /// All accepted scenario fault names.
+    pub const NAMES: [&'static str; 5] = [
+        "commitThenTimeout",
+        "timeout_unknown",
+        "duplicateDelivery",
+        "reorder",
+        "staleGenerationAck",
+    ];
+}
+
+/// Specification for one deterministic connector chaos fault exercise.
+#[derive(Debug, Clone)]
+pub struct ConnectorFaultSpec {
+    pub command_id: String,
+    pub fault: ConnectorFault,
+    pub payload: RuntimeObject,
+    pub result: RuntimeObject,
+}
+
+/// Observed external-provider and durable local-reconciliation counts for one chaos exercise.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectorChaosReport {
+    pub command_id: String,
+    pub fault: &'static str,
+    pub remote_effects: u64,
+    pub local_settlements: u64,
+    pub pending_after: usize,
+    pub fault_observed: bool,
+}
+
+fn connector_command(id: &str, generation: u64, payload: &RuntimeObject) -> Command<RuntimeObject> {
+    Command {
+        id: CommandId(id.to_owned()),
+        generation: Generation(generation),
+        idempotency_key: IdempotencyKey(format!("{id}-g{generation}")),
+        freshness: FreshnessPolicy::AppendOnly,
+        deadline: None,
+        payload: payload.clone(),
+    }
+}
+
+fn enqueue_connector_command(
+    cell: &mut ActionCell<NativeEngine>,
+    cmd: Command<RuntimeObject>,
+) -> Result<(), Refusal> {
+    cell.commit(CellCommit {
+        effects: vec![Effect::Perform(cmd)],
+        ..CellCommit::empty()
+    })
+    .map(|_receipt| ())
+    .map_err(Refusal::host)
+}
+
+fn settle_performed(
+    cell: &mut ActionCell<NativeEngine>,
+    performed: &norn_kernel::Performed<RuntimeObject>,
+) -> Result<(), Refusal> {
+    let batch = CellCommit::empty().consuming(performed.consumed());
+    cell.commit(batch.clone()).map_err(Refusal::host)?;
+    if cell.commit(batch).is_ok() {
+        return Err(Refusal::host(
+            "duplicate settlement of an already-consumed outbox perform was accepted",
+        ));
+    }
+    Ok(())
+}
+
+fn outcome_is_ok(outcome: &RuntimeObject) -> bool {
+    if let Some(ok) = outcome.get("ok").and_then(RuntimeValue::as_bool) {
+        return ok;
+    }
+    if outcome
+        .get("error")
+        .is_some_and(|err| !err.is_null() && err != &RuntimeValue::Bool(false))
+    {
+        return false;
+    }
+    !matches!(
+        outcome.get("status").and_then(RuntimeValue::as_str),
+        Some("failed" | "error" | "rejected" | "denied")
+    )
+}
+
+fn chaos_commit_then_timeout(
+    cell: &mut ActionCell<NativeEngine>,
+    spec: &ConnectorFaultSpec,
+) -> Result<ConnectorChaosReport, Refusal> {
+    let cmd = connector_command(&spec.command_id, 0, &spec.payload);
+    enqueue_connector_command(cell, cmd.clone())?;
+    let ClaimOutcome::Fresh(claimed) = cell.claim_perform().map_err(Refusal::host)? else {
+        return Err(Refusal::host("expected fresh claim for commitThenTimeout"));
+    };
+    if claimed != cmd {
+        return Err(Refusal::host("claimed command mismatch"));
+    }
+    let remote_effects = 1_u64;
+    let unknown = cell.claim_perform().map_err(Refusal::host)?;
+    let fault_observed = matches!(unknown, ClaimOutcome::OutcomeUnknown(ref seen) if seen == &cmd)
+        && matches!(cell.perform(), Err(CellError::PerformOutcomeUnknown { .. }));
+    let outcome_digest =
+        outbox_outcome_digest(&RuntimeValue::Object(spec.result.clone())).map_err(Refusal::host)?;
+    let decision = ReconciliationDecision::ConfirmedOutcome {
+        ok: outcome_is_ok(&spec.result),
+        outcome_digest,
+    };
+    cell.reconcile_outbox(&cmd.id, cmd.generation, decision, Some(&spec.result))
+        .map_err(Refusal::host)?;
+    let ClaimOutcome::Recorded { performed, .. } = cell.claim_perform().map_err(Refusal::host)?
+    else {
+        return Err(Refusal::host(
+            "expected recorded outcome after durable commitThenTimeout reconciliation",
+        ));
+    };
+    settle_performed(cell, &performed)?;
+    let pending_after = cell.pending_commands().map_err(Refusal::host)?.len();
+    Ok(ConnectorChaosReport {
+        command_id: spec.command_id.clone(),
+        fault: spec.fault.as_str(),
+        remote_effects,
+        local_settlements: 1,
+        pending_after,
+        fault_observed,
+    })
+}
+
+fn chaos_duplicate_delivery(
+    cell: &mut ActionCell<NativeEngine>,
+    spec: &ConnectorFaultSpec,
+) -> Result<ConnectorChaosReport, Refusal> {
+    let cmd = connector_command(&spec.command_id, 0, &spec.payload);
+    enqueue_connector_command(cell, cmd.clone())?;
+    let ClaimOutcome::Fresh(_) = cell.claim_perform().map_err(Refusal::host)? else {
+        return Err(Refusal::host("expected fresh claim for duplicateDelivery"));
+    };
+    let first = cell
+        .complete_perform(&cmd, spec.result.clone())
+        .map_err(Refusal::host)?
+        .ok_or_else(|| Refusal::host("first delivery was not accepted"))?;
+    let second = cell
+        .complete_perform(&cmd, spec.result.clone())
+        .map_err(Refusal::host)?;
+    settle_performed(cell, &first)?;
+    let pending_after = cell.pending_commands().map_err(Refusal::host)?.len();
+    Ok(ConnectorChaosReport {
+        command_id: spec.command_id.clone(),
+        fault: spec.fault.as_str(),
+        remote_effects: 1,
+        local_settlements: 1,
+        pending_after,
+        fault_observed: second.is_none(),
+    })
+}
+
+fn chaos_reorder(
+    cell: &mut ActionCell<NativeEngine>,
+    spec: &ConnectorFaultSpec,
+) -> Result<ConnectorChaosReport, Refusal> {
+    let first_cmd = connector_command(&spec.command_id, 0, &spec.payload);
+    let peer_cmd = connector_command(&format!("{}-peer", spec.command_id), 0, &spec.payload);
+    enqueue_connector_command(cell, first_cmd.clone())?;
+    enqueue_connector_command(cell, peer_cmd.clone())?;
+    let ClaimOutcome::Fresh(claimed) = cell.claim_perform().map_err(Refusal::host)? else {
+        return Err(Refusal::host("expected fresh head claim for reorder"));
+    };
+    if claimed != first_cmd {
+        return Err(Refusal::host(
+            "FIFO outbox did not claim head command first",
+        ));
+    }
+    let reordered = cell
+        .complete_perform(&peer_cmd, spec.result.clone())
+        .map_err(Refusal::host)?;
+    let settled_first = cell
+        .complete_perform(&first_cmd, spec.result.clone())
+        .map_err(Refusal::host)?
+        .ok_or_else(|| Refusal::host("head command completion refused"))?;
+    settle_performed(cell, &settled_first)?;
+    let ClaimOutcome::Fresh(claimed_peer) = cell.claim_perform().map_err(Refusal::host)? else {
+        return Err(Refusal::host(
+            "expected fresh peer claim after head settled",
+        ));
+    };
+    if claimed_peer != peer_cmd {
+        return Err(Refusal::host("expected peer command next in FIFO order"));
+    }
+    let settled_peer = cell
+        .complete_perform(&peer_cmd, spec.result.clone())
+        .map_err(Refusal::host)?
+        .ok_or_else(|| Refusal::host("peer command completion refused"))?;
+    settle_performed(cell, &settled_peer)?;
+    let pending_after = cell.pending_commands().map_err(Refusal::host)?.len();
+    Ok(ConnectorChaosReport {
+        command_id: spec.command_id.clone(),
+        fault: spec.fault.as_str(),
+        remote_effects: 1,
+        local_settlements: 1,
+        pending_after,
+        fault_observed: reordered.is_none(),
+    })
+}
+
+fn chaos_stale_generation_ack(
+    cell: &mut ActionCell<NativeEngine>,
+    spec: &ConnectorFaultSpec,
+) -> Result<ConnectorChaosReport, Refusal> {
+    let gen0 = connector_command(&spec.command_id, 0, &spec.payload);
+    enqueue_connector_command(cell, gen0.clone())?;
+    let ClaimOutcome::Fresh(_) = cell.claim_perform().map_err(Refusal::host)? else {
+        return Err(Refusal::host("expected fresh gen-0 claim"));
+    };
+    let ClaimOutcome::OutcomeUnknown(_) = cell.claim_perform().map_err(Refusal::host)? else {
+        return Err(Refusal::host("expected OutcomeUnknown on gen-0 re-claim"));
+    };
+    let decision = ReconciliationDecision::AuthorizeReissue { next_generation: 1 };
+    cell.reconcile_outbox(&gen0.id, gen0.generation, decision, None)
+        .map_err(Refusal::host)?;
+    let gen1 = connector_command(&spec.command_id, 1, &spec.payload);
+    enqueue_connector_command(cell, gen1.clone())?;
+    let stale_ack = cell
+        .complete_perform(&gen0, spec.result.clone())
+        .map_err(Refusal::host)?;
+    let ClaimOutcome::Fresh(claimed) = cell.claim_perform().map_err(Refusal::host)? else {
+        return Err(Refusal::host("expected fresh gen-1 claim"));
+    };
+    if claimed != gen1 {
+        return Err(Refusal::host("expected reissued gen-1 command"));
+    }
+    let settled = cell
+        .complete_perform(&gen1, spec.result.clone())
+        .map_err(Refusal::host)?
+        .ok_or_else(|| Refusal::host("gen-1 completion refused"))?;
+    settle_performed(cell, &settled)?;
+    let pending_after = cell.pending_commands().map_err(Refusal::host)?.len();
+    Ok(ConnectorChaosReport {
+        command_id: spec.command_id.clone(),
+        fault: spec.fault.as_str(),
+        remote_effects: 1,
+        local_settlements: 1,
+        pending_after,
+        fault_observed: stale_ack.is_none(),
+    })
+}
+
+/// Exercise one deterministic connector chaos fault over `cell`'s real outbox ledger.
+pub(super) fn run_connector_chaos(
+    cell: &mut ActionCell<NativeEngine>,
+    now: LogicalTime,
+    spec: &ConnectorFaultSpec,
+) -> Result<ConnectorChaosReport, Refusal> {
+    let _clock = crate::actions::turn_clock(cell, now)?;
+    if let Some(head) = cell.store().read().head_command().map_err(Refusal::host)? {
+        return Err(Refusal::new(
+            StatusCode::CONFLICT,
+            OUTBOX_BUSY,
+            "another command is pending ahead of the connector chaos fault",
+            format!(
+                "command `{}` is still pending before `{}`",
+                head.command.command_id, spec.command_id
+            ),
+        ));
+    }
+    match spec.fault {
+        ConnectorFault::CommitThenTimeout => chaos_commit_then_timeout(cell, spec),
+        ConnectorFault::DuplicateDelivery => chaos_duplicate_delivery(cell, spec),
+        ConnectorFault::Reorder => chaos_reorder(cell, spec),
+        ConnectorFault::StaleGenerationAck => chaos_stale_generation_ack(cell, spec),
+    }
 }

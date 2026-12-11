@@ -1,19 +1,64 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use clap::{Args, ValueEnum};
 use norn_api::actions::{ActionAnswer, ActionQuery};
-use norn_api::explore::{ExploreRunner, ExploreSession, StepOutcome};
-use norn_api::local_cell::{DEFAULT_LOCAL_CLOCK_MS, LocalCellPacks, ScenarioCell};
+use norn_api::explore::{ExploreRunner, ExploreSession, StepOutcome, WorldId};
+use norn_api::local_cell::{DEFAULT_LOCAL_CLOCK_MS, LocalCell, LocalCellPacks, ScenarioCell};
 use norn_api::privacy::serialize_disclosed;
 use norn_api::refusal::Refusal;
 use norn_ir::RuntimeValue;
 use serde_json::{Value, json, value::RawValue};
 
+use crate::authoring::CommandOutput;
+
 use super::pack::{LoadedPacks, encode_definitions_change_body};
 use super::scenario::{
-    Scenario, ScenarioStep, TestArgs, encode_action_body, load_step_pack, step_scope_query,
+    ActionStep, ForkStep, QuestionStep, Scenario, ScenarioStep, TestArgs, encode_action_body,
+    load_step_pack, step_scope_query,
 };
 use super::scenario_parse::{parse_scenario, parse_step};
 use super::{BootFailure, load_boot_packs, local_scope};
+
+/// Export polarity for `norn test --explore`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub(crate) enum ExploreExportMode {
+    /// Assert post-fix behavior so exported scenarios fail on defects and pass once fixed.
+    #[default]
+    Regression,
+    /// Preserve the observed failing behavior for defect reproduction.
+    Repro,
+}
+
+impl ExploreExportMode {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Regression => "regression",
+            Self::Repro => "repro",
+        }
+    }
+}
+
+/// CLI options for `norn test --explore <target>`.
+#[derive(Debug, Args, Default)]
+pub(crate) struct ExploreArgs {
+    /// Run bounded deterministic exploration (`coverage`, `sod:<create>:<approve>`,
+    /// `race:<actA>:<actB>[:<type>]`, `sla:<type>[:<ms>]`, `invariant:<expr>[:<type>]`,
+    /// `state:<type>:<state>`, `action:<id>[:<role>]`, or a JSON target object).
+    #[arg(long, value_name = "TARGET")]
+    pub(crate) explore: Option<String>,
+    /// Export mode for discovered witnesses (`regression` asserts post-fix behavior; `repro` reproduces).
+    #[arg(long = "mode", value_enum, default_value_t = ExploreExportMode::Regression)]
+    pub(crate) mode: ExploreExportMode,
+    /// Deterministic PRNG seed for `--explore`.
+    #[arg(long, default_value_t = 0)]
+    pub(crate) seed: u64,
+    /// Maximum search steps for `--explore` (1..=200).
+    #[arg(long = "max-steps", default_value_t = 64)]
+    pub(crate) max_steps: usize,
+    /// Write the minimized exported `norn test` scenario JSON to this file.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) export: Option<PathBuf>,
+}
 
 struct Runner {
     scenario: Scenario,
@@ -44,6 +89,7 @@ pub(crate) fn open(root: &Path, args: &Value) -> Result<ExploreSession, Refusal>
             scenarios: Vec::new(),
             schema: false,
         },
+        explore: ExploreArgs::default(),
         scope: super::scenario::ScenarioScope {
             org: None,
             env: None,
@@ -88,6 +134,263 @@ pub(crate) fn open(root: &Path, args: &Value) -> Result<ExploreSession, Refusal>
         )?;
     }
     ExploreSession::new(Box::new(Runner { scenario, packs }), fixture, principals)
+}
+
+/// Execute `norn test --explore <target>` over an isolated in-memory cell.
+pub(super) fn execute_explore_test(args: &TestArgs, boundary_root: Option<&Path>) -> CommandOutput {
+    if boundary_root.is_some() && args.explore.export.is_some() {
+        return CommandOutput::usage_or_io_error(
+            "`--export` is not permitted in confined read-only mode",
+        );
+    }
+    let Some(target_raw) = args.explore.explore.as_deref() else {
+        return CommandOutput::usage_or_io_error("missing `--explore <target>` value");
+    };
+    let (target, preserve_meta, defect_target) = match parse_explore_target(target_raw) {
+        Ok(parsed) => parsed,
+        Err(err) => return CommandOutput::usage_or_io_error(&err),
+    };
+    let root = boundary_root.map_or_else(
+        || {
+            args.pack
+                .source
+                .as_deref()
+                .or(args.pack.artifacts.as_deref())
+                .and_then(Path::parent)
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .map_or_else(
+                    || std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                    Path::to_path_buf,
+                )
+        },
+        Path::to_path_buf,
+    );
+    let mut open_args = json!({
+        "org": args.scope.org.as_deref().unwrap_or("explore"),
+        "env": args.scope.env.as_deref().unwrap_or("local"),
+        "basePacks": crate::authoring::base_packs::expand_foundation_base(
+            args.pack.foundation.foundation,
+            &args.pack.base,
+        )
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect::<Vec<_>>(),
+    });
+    if let Some(obj) = open_args.as_object_mut() {
+        if let Some(source) = &args.pack.source {
+            obj.insert("source".to_owned(), json!(source.to_string_lossy()));
+        }
+        if let Some(artifacts) = &args.pack.artifacts {
+            obj.insert("artifacts".to_owned(), json!(artifacts.to_string_lossy()));
+        }
+    }
+    let mut session = match open(&root, &open_args) {
+        Ok(session) => session,
+        Err(err) => return CommandOutput::usage_or_io_error(&super::format_refusal(&err)),
+    };
+    let probe_req = json!({
+        "mode": "probe",
+        "seed": args.explore.seed,
+        "maxSteps": args.explore.max_steps,
+        "target": target,
+    });
+    let search_rv = match session.search(None, &probe_req) {
+        Ok(result) => result,
+        Err(err) => return CommandOutput::usage_or_io_error(&super::format_refusal(&err)),
+    };
+    let search_json = serde_json::to_value(&search_rv).unwrap_or_default();
+    let witness_world = search_json
+        .pointer("/witnesses/0/worldId")
+        .and_then(Value::as_u64)
+        .map(WorldId);
+    let minimized = match minimize_witness(
+        &mut session,
+        witness_world,
+        preserve_meta,
+        args.explore.mode,
+    ) {
+        Ok(min) => min,
+        Err(err) => return CommandOutput::usage_or_io_error(&super::format_refusal(&err)),
+    };
+    if let (Some(export_path), Some(min_doc)) = (&args.explore.export, &minimized)
+        && let Some(scenario) = min_doc.get("scenario")
+    {
+        let text = serde_json::to_string_pretty(scenario).unwrap_or_else(|_| "{}".to_owned());
+        if let Err(err) = std::fs::write(export_path, text) {
+            return CommandOutput::usage_or_io_error(&format!(
+                "failed to write exported scenario `{}`: {err}",
+                export_path.display()
+            ));
+        }
+    }
+    let passed = !defect_target || witness_world.is_none();
+    render_explore_output(target_raw, args, &search_json, minimized.as_ref(), passed)
+}
+
+fn minimize_witness(
+    session: &mut ExploreSession,
+    witness_world: Option<WorldId>,
+    mut min_req: Value,
+    mode: ExploreExportMode,
+) -> Result<Option<Value>, Refusal> {
+    let Some(world_id) = witness_world else {
+        return Ok(None);
+    };
+    if let Some(obj) = min_req.as_object_mut() {
+        obj.insert("mode".to_owned(), json!("minimize"));
+        obj.insert("exportMode".to_owned(), json!(mode.as_str()));
+    }
+    let rv = session.search(Some(world_id), &min_req)?;
+    Ok(Some(serde_json::to_value(&rv).unwrap_or_default()))
+}
+
+fn render_explore_output(
+    target_raw: &str,
+    args: &TestArgs,
+    search_json: &Value,
+    minimized: Option<&Value>,
+    passed: bool,
+) -> CommandOutput {
+    let payload = json!({
+        "passed": passed,
+        "mode": args.explore.mode.as_str(),
+        "search": search_json,
+        "minimized": minimized,
+    });
+    let rendered = if args.json {
+        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned())
+    } else {
+        format!(
+            "norn test --explore: target={target_raw} mode={} stepsTried={} witnesses={} passed={passed}",
+            args.explore.mode.as_str(),
+            payload
+                .pointer("/search/stepsTried")
+                .and_then(Value::as_u64)
+                .unwrap_or_default(),
+            payload
+                .pointer("/search/witnesses")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len),
+        )
+    };
+    if passed {
+        CommandOutput::ok(rendered)
+    } else {
+        CommandOutput::refused(rendered)
+    }
+}
+
+fn parse_explore_target(raw: &str) -> Result<(Value, Value, bool), String> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') {
+        let target: Value = serde_json::from_str(trimmed)
+            .map_err(|err| format!("invalid --explore JSON: {err}"))?;
+        let (preserve, defect) = preserve_for_target(&target);
+        return Ok((target, preserve, defect));
+    }
+    if trimmed == "coverage" || trimmed == "maximize_coverage" {
+        return Ok((
+            json!({"kind": "maximize_coverage"}),
+            json!({"preserve": "same_outcome"}),
+            false,
+        ));
+    }
+    let Some((prefix, rest)) = trimmed.split_once(':') else {
+        return Err(format!(
+            "invalid --explore target `{raw}`; use coverage, sod:<create>:<approve>, \
+             race:<actA>:<actB>[:<type>], sla:<type>[:<ms>], invariant:<expr>[:<type>], \
+             state:<type>:<state>, action:<id>[:<role>], or a JSON target object"
+        ));
+    };
+    let target = match prefix {
+        "sod" => {
+            let (creator, approver) = rest.split_once(':').ok_or_else(|| {
+                "sod target requires `sod:<creatorActionId>:<approverActionId>`".to_owned()
+            })?;
+            json!({"kind": "sod_loophole", "creatorActionId": creator, "approverActionId": approver})
+        }
+        "race" => {
+            let parts: Vec<&str> = rest.split(':').collect();
+            match parts.as_slice() {
+                [a, b] => json!({"kind": "serial_race", "actionA": a, "actionB": b}),
+                [a, b, kind] => {
+                    json!({"kind": "serial_race", "actionA": a, "actionB": b, "objectType": kind})
+                }
+                _ => {
+                    return Err(
+                        "race target requires `race:<actionA>:<actionB>[:<objectType>]`".to_owned(),
+                    );
+                }
+            }
+        }
+        "sla" => match rest.split_once(':') {
+            Some((kind, ms)) => {
+                let parsed: u64 = ms
+                    .parse()
+                    .map_err(|err| format!("invalid SLA deadlineMs `{ms}`: {err}"))?;
+                json!({"kind": "sla_dead_end", "objectType": kind, "deadlineMs": parsed})
+            }
+            None => json!({"kind": "sla_dead_end", "objectType": rest}),
+        },
+        "invariant" => match rest.rsplit_once("::") {
+            Some((kind, expr)) => {
+                json!({"kind": "check_invariant", "objectType": kind, "expr": expr})
+            }
+            None => json!({"kind": "check_invariant", "expr": rest}),
+        },
+        "state" => {
+            let (kind, state) = rest
+                .split_once(':')
+                .ok_or_else(|| "state target requires `state:<objectType>:<state>`".to_owned())?;
+            json!({"kind": "reach_state", "objectType": kind, "state": state})
+        }
+        "action" => match rest.split_once(':') {
+            Some((id, role)) => json!({"kind": "trigger_action", "actionId": id, "role": role}),
+            None => json!({"kind": "trigger_action", "actionId": rest}),
+        },
+        other => return Err(format!("unknown --explore target kind `{other}`")),
+    };
+    let (preserve, defect) = preserve_for_target(&target);
+    Ok((target, preserve, defect))
+}
+
+fn preserve_for_target(target: &Value) -> (Value, bool) {
+    match target
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+    {
+        "sod_loophole" => (
+            json!({
+                "preserve": "sod_loophole",
+                "creatorActionId": target.get("creatorActionId"),
+                "approverActionId": target.get("approverActionId"),
+            }),
+            true,
+        ),
+        "sla_dead_end" => (
+            json!({
+                "preserve": "sla_dead_end",
+                "objectType": target.get("objectType"),
+                "deadlineMs": target.get("deadlineMs"),
+            }),
+            true,
+        ),
+        "check_invariant" => (
+            json!({
+                "preserve": "invariant_violated",
+                "expr": target.get("expr"),
+                "objectType": target.get("objectType"),
+            }),
+            true,
+        ),
+        "serial_race" => (json!({"preserve": "same_outcome"}), true),
+        "trigger_action" => (
+            json!({"preserve": "action_allowed", "actionId": target.get("actionId")}),
+            false,
+        ),
+        _ => (json!({"preserve": "same_outcome"}), false),
+    }
 }
 
 fn absolutize_paths(value: &mut Value, root: &Path) -> Result<(), Refusal> {
@@ -159,8 +462,8 @@ impl ExploreRunner for Runner {
             Some("get") => "get_object",
             Some("list") => "list_objects",
             Some(
-                op
-                @ ("action" | "get_object" | "list_objects" | "plan" | "apply" | "advance_clock"),
+                op @ ("action" | "get_object" | "list_objects" | "plan" | "apply" | "advance_clock"
+                | "fork"),
             ) => op,
             _ => return Err(Refusal::invalid("unknown explore step")),
         }
@@ -194,6 +497,7 @@ impl ExploreRunner for Runner {
             | ScenarioStep::Question(_)
             | ScenarioStep::Defs(_)
             | ScenarioStep::RetainFunctionReceipt(_)
+            | ScenarioStep::ConnectorFault(_)
             | ScenarioStep::Upload(_)
             | ScenarioStep::Observation { .. }
             | ScenarioStep::AssertQuarantine(_)
@@ -251,6 +555,34 @@ impl ExploreRunner for Runner {
     }
 }
 
+fn run_action_on_cell(
+    cell: &LocalCell,
+    scenario: &Scenario,
+    action: &ActionStep,
+) -> Result<RuntimeValue, Refusal> {
+    let scope = step_scope_query(scenario, &action.scope);
+    let query = ActionQuery {
+        org_id: scope.org_id,
+        environment_id: scope.environment_id,
+        version: action.version,
+    };
+    let body =
+        encode_action_body(&action.input, &action.idempotency_key).map_err(Refusal::invalid)?;
+    match cell.call_action(&query, action.actor.as_ref(), &action.action_id, &body)? {
+        ActionAnswer::Receipt(receipt) => norn_ir::runtime::encode(&receipt).map_err(Refusal::host),
+        ActionAnswer::Pending(pending) => runtime(&json!({"outcome":"pending","pending":pending})),
+    }
+}
+
+fn run_question_on_cell(
+    cell: &LocalCell,
+    scenario: &Scenario,
+    question: &QuestionStep,
+) -> Result<RuntimeValue, Refusal> {
+    let scope = step_scope_query(scenario, &question.scope);
+    cell.scenario_question(&scope, question.actor.as_ref(), &question.question)
+}
+
 fn run_step(
     cell: &ScenarioCell,
     scenario: &Scenario,
@@ -259,23 +591,27 @@ fn run_step(
 ) -> Result<RuntimeValue, Refusal> {
     match step {
         ScenarioStep::AdvanceClock { ms } => runtime(&json!({"clockMs":cell.advance_clock(ms)})),
-        ScenarioStep::Action(action) => {
-            let scope = step_scope_query(scenario, &action.scope);
-            let query = ActionQuery {
-                org_id: scope.org_id,
-                environment_id: scope.environment_id,
-                version: action.version,
-            };
-            let body = encode_action_body(&action.input, &action.idempotency_key)
-                .map_err(Refusal::invalid)?;
-            match cell.call_action(&query, action.actor.as_ref(), &action.action_id, &body)? {
-                ActionAnswer::Receipt(receipt) => {
-                    norn_ir::runtime::encode(&receipt).map_err(Refusal::host)
-                }
-                ActionAnswer::Pending(pending) => {
-                    runtime(&json!({"outcome":"pending","pending":pending}))
+        ScenarioStep::Action(action) => run_action_on_cell(cell, scenario, &action),
+        ScenarioStep::Fork {
+            world,
+            at_commit,
+            steps,
+        } => {
+            let fork = cell.fork_at(&world, at_commit)?;
+            let mut outcomes = Vec::with_capacity(steps.len());
+            for nested in &steps {
+                let answer = match nested {
+                    ForkStep::Action(action) => run_action_on_cell(&fork, scenario, action),
+                    ForkStep::Question(question) => run_question_on_cell(&fork, scenario, question),
+                };
+                match answer {
+                    Ok(value) => outcomes.push(json!({"ok": true, "value": value})),
+                    Err(refusal) => {
+                        outcomes.push(json!({"ok": false, "refusalCode": refusal.code}))
+                    }
                 }
             }
+            runtime(&json!({"world": world, "outcomes": outcomes}))
         }
         ScenarioStep::GetObject(get) => {
             let scope = step_scope_query(scenario, &get.scope);
@@ -307,12 +643,12 @@ fn run_step(
             )?)
             .map_err(Refusal::host)
         }
-        ScenarioStep::Fork { .. }
-        | ScenarioStep::Seed(_)
+        ScenarioStep::Seed(_)
         | ScenarioStep::Reveal(_)
         | ScenarioStep::Question(_)
         | ScenarioStep::Defs(_)
         | ScenarioStep::RetainFunctionReceipt(_)
+        | ScenarioStep::ConnectorFault(_)
         | ScenarioStep::Upload(_)
         | ScenarioStep::Observation { .. }
         | ScenarioStep::AssertQuarantine(_)

@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 use crate::refusal::Refusal;
 
 pub(crate) use diff::{ObjectRow, Snapshot};
-pub use session::{ExploreRunner, ExploreSession, StepOutcome, WorldId};
+pub use session::{ExploreRunner, ExploreSession, ExportMode, StepOutcome, WorldId};
 
 pub const MAX_SESSIONS: usize = 8;
 pub const MAX_WORLDS_PER_SESSION: usize = 256;

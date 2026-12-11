@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use norn_api::explore::{ExploreManager, WorldId};
+use norn_api::explore::{ExploreManager, ExportMode, WorldId};
 use norn_api::mcp::CallOutput;
 use norn_api::refusal::Refusal;
 use norn_ir::{McpTool, RuntimeObject, RuntimeValue};
@@ -121,6 +121,18 @@ fn step_schema() -> Value {
                     "ms": { "type": "integer", "minimum": 0, "description": "Milliseconds to advance the deterministic clock." }
                 }
             },
+            {
+                "title": "fork",
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["op", "world", "steps"],
+                "properties": {
+                    "op": { "const": "fork" },
+                    "world": { "type": "string", "description": "Isolated fork world identifier." },
+                    "atCommit": non_neg,
+                    "steps": { "type": "array", "minItems": 1, "items": { "type": "object" } }
+                }
+            },
             pack_step_schema("plan", false, &actor),
             pack_step_schema("apply", true, &actor)
         ]
@@ -171,6 +183,40 @@ fn target_schema() -> Value {
                     "expr": { "type": "string", "description": "Candidate invariant expression evaluated against committed rows." },
                     "objectType": { "type": "string", "description": "Optional qualified object type filter." }
                 }
+            },
+            {
+                "title": "sod_loophole",
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "creatorActionId", "approverActionId"],
+                "properties": {
+                    "kind": { "const": "sod_loophole" },
+                    "creatorActionId": { "type": "string", "description": "Action creating or submitting the object." },
+                    "approverActionId": { "type": "string", "description": "Action approving the object that must reject self-approval." }
+                }
+            },
+            {
+                "title": "serial_race",
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "actionA", "actionB"],
+                "properties": {
+                    "kind": { "const": "serial_race" },
+                    "actionA": { "type": "string", "description": "First competing action ID." },
+                    "actionB": { "type": "string", "description": "Second competing action ID." },
+                    "objectType": { "type": "string", "description": "Optional object type filter for divergence check." }
+                }
+            },
+            {
+                "title": "sla_dead_end",
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "objectType"],
+                "properties": {
+                    "kind": { "const": "sla_dead_end" },
+                    "objectType": { "type": "string", "description": "Object type checked for stuck non-terminal lifecycle states." },
+                    "deadlineMs": { "type": "integer", "minimum": 1, "description": "Optional SLA deadline override in milliseconds." }
+                }
             }
         ]
     })
@@ -191,14 +237,19 @@ pub(crate) fn tools() -> Result<Vec<McpTool>, String> {
         }), &["sessionId","step"][..], false, Some(json!({ "actor": actor_schema() }))),
         ("explore_inspect", "Inspect an exploration world's schema, evidence, diff, or test scenario.", json!({
             "sessionId":session,"worldId":identity,"compareWorldId":identity,
-            "view":{"enum":["schema","frontier","diff","explain_allow","export_test"]}
+            "view":{"enum":["schema","frontier","diff","explain_allow","export_test"]},
+            "mode":{"enum":["repro","regression"]}
         }), &["sessionId","view"][..], true, None),
         ("explore_search", "Probe for bounded witnesses or minimize a scenario trace.", json!({
             "sessionId":session,"worldId":identity,"mode":{"enum":["probe","search","explore","minimize"]},
+            "exportMode":{"enum":["repro","regression"]},
             "seed":identity,"maxSteps":{"type":"integer","minimum":1,"maximum":200},
             "maxBranches":{"type":"integer","minimum":1,"maximum":32},
-            "target":target_schema(),"preserve":{"enum":["same_outcome","action_allowed","refusal_code","invariant_violated"]},
+            "target":target_schema(),
+            "preserve":{"enum":["same_outcome","action_allowed","refusal_code","invariant_violated","sod_loophole","sla_dead_end"]},
             "refusalCode":{"type":"string"},"actionId":{"type":"string"},
+            "creatorActionId":{"type":"string"},"approverActionId":{"type":"string"},
+            "deadlineMs":{"type":"integer","minimum":1},
             "expr":{"type":"string"},"objectType":{"type":"string"}
         }), &["sessionId","mode"][..], false, None),
     ].into_iter().map(|(name,description,properties,required,read_only,defs)| {
@@ -252,7 +303,13 @@ pub(crate) fn call(
                     .and_then(RuntimeValue::as_str)
                     .ok_or_else(|| Refusal::invalid("view is required"))?;
                 let compare = integer(&args, "compareWorldId")?.map(WorldId);
-                session.inspect(world_id, view, compare)?
+                let export_mode = args
+                    .get("mode")
+                    .and_then(RuntimeValue::as_str)
+                    .map(ExportMode::parse)
+                    .transpose()?
+                    .unwrap_or(ExportMode::Repro);
+                session.inspect_with_mode(world_id, view, compare, export_mode)?
             }
             "norn.explore_search" => {
                 let request = serde_json::to_value(&args).map_err(Refusal::host)?;

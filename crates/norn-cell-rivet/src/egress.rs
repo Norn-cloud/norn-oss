@@ -204,16 +204,13 @@ fn checked(
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read as _, Write as _};
-
     use super::*;
-
+    use std::io::{Read as _, Write as _};
     fn at(ip: &str) -> SocketAddr {
         SocketAddr::new(ip.parse().unwrap(), 0)
     }
-
-    #[test]
-    fn a_name_resolving_to_an_internal_address_is_refused_unless_listed() {
+    #[tokio::test]
+    async fn egress_refuses_internal_ips_and_pins_checked_addresses() {
         let (listed, api) = (vec!["metrics.internal.example".into()], "api.example.com");
         for ip in ["127.0.0.1", "10.0.0.7", "169.254.169.254", "::1", "fd00::1"] {
             let res = vec![at("93.184.216.34"), at(ip)];
@@ -228,24 +225,18 @@ mod tests {
         let bad_cfg = r#"{"NORN_SOURCE_ALLOWED_HOSTS":"https://a.example:8443/x"}"#;
         assert!(Outbound::new("{}").is_ok() && Outbound::new(ok_cfg).is_ok());
         assert!(Outbound::new(bad_cfg).is_err());
-    }
-
-    #[tokio::test]
-    async fn the_sync_client_connects_only_to_checked_addresses() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let served = std::thread::spawn(move || {
-            let (mut s, _) = listener.accept().unwrap();
+        let ln = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://localhost:{}/", ln.local_addr().unwrap().port());
+        let srv = std::thread::spawn(move || {
+            let (mut s, _) = ln.accept().unwrap();
             let _read = s.read(&mut [0_u8; 1024]).unwrap();
             let rsp = b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n";
             s.write_all(rsp).unwrap();
         });
-        let url = format!("http://localhost:{port}/");
         let c0 = pinned_client(vec![]).unwrap();
         assert!(c0.get(&url).send().await.is_err());
         let c1 = pinned_client(vec!["localhost".into()]).unwrap();
-        let st = c1.get(&url).send().await.unwrap().status().as_u16();
-        assert_eq!(st, 204);
-        served.join().unwrap();
+        assert_eq!(c1.get(&url).send().await.unwrap().status().as_u16(), 204);
+        srv.join().unwrap();
     }
 }

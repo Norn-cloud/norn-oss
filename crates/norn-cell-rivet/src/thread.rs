@@ -258,35 +258,32 @@ impl CellThread {
 
 #[tokio::test]
 async fn actor_jobs_keep_fifo_and_use_only_the_shared_workers() -> anyhow::Result<()> {
-    use std::collections::HashSet;
-
-    let pool = Pool::new()?;
-    let (release, blocked_rpc) = oneshot::channel::<()>();
-    let deadline = tokio::time::Instant::now()
+    let (pool, (release, blocked)) = (Pool::new()?, oneshot::channel::<()>());
+    let limit = tokio::time::Instant::now()
         .checked_add(crate::fork::RPC_LIMIT)
         .ok_or_else(|| anyhow::anyhow!("deadline overflow"))?;
-    let blocked_rpc = tokio::spawn(crate::fork::rpc(deadline, async { Ok(blocked_rpc.await?) }));
+    let rpc = tokio::spawn(crate::fork::rpc(limit, async { Ok(blocked.await?) }));
     let mut replies = Vec::new();
     for _ in 0..128 {
         let mailbox = pool.register(|| Rc::new(0_u32))?;
-        for expected in [0_u32, 1, 2] {
-            let work = move |sequence: &mut Rc<u32>| {
-                assert_eq!(**sequence, expected);
-                *sequence = Rc::new(expected.saturating_add(1));
+        for expected in 0_u32..3 {
+            let work = move |seq: &mut Rc<u32>| {
+                assert_eq!(**seq, expected);
+                *seq = Rc::new(expected.saturating_add(1));
                 std::thread::current().id()
             };
             replies.push(mailbox.submit(work, |_| {}).await?);
         }
     }
-    let mut workers = HashSet::new();
-    for response in replies {
-        workers.insert(tokio::time::timeout(std::time::Duration::from_secs(5), response).await???);
+    let mut workers = std::collections::HashSet::new();
+    for reply in replies {
+        let timeout = std::time::Duration::from_secs(5);
+        workers.insert(tokio::time::timeout(timeout, reply).await???);
     }
-    assert_eq!(workers.len(), WORKERS);
-    assert!(!blocked_rpc.is_finished());
+    assert!(workers.len() == WORKERS && !rpc.is_finished());
     release
         .send(())
-        .map_err(|()| anyhow::anyhow!("the RPC was cancelled"))?;
-    blocked_rpc.await??;
+        .map_err(|()| anyhow::anyhow!("cancelled"))?;
+    rpc.await??;
     Ok(())
 }
