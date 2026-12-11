@@ -142,7 +142,10 @@ fn target_kind(action: &ActionRoot) -> Option<&str> {
             }
         }
     }
-    action.writes.first().map(|write| write.entity_kind.as_str())
+    action
+        .writes
+        .first()
+        .map(|write| write.entity_kind.as_str())
 }
 
 /// For each action, the role lists of every rule that grants it under a
