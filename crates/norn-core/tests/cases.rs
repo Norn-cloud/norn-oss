@@ -666,7 +666,7 @@ fn value_bound_hard_ceilings_never_admit_trapping_total_programs() {
         let core = admit_core(prog, &env(1000)).unwrap();
         match expect_trap {
             None => assert_eq!(core.totality(), Totality::Total),
-            Some(kind) => assert!(matches!(core.totality(), Totality::Fallible { ref traps, .. } if traps.contains(&kind)), "got {:?}", core.totality()),
+            Some(kind) => assert!(matches!(core.totality(), Totality::Fallible { ref kinds, .. } if kinds.contains(&kind)), "got {:?}", core.totality()),
         }
     }
 }
