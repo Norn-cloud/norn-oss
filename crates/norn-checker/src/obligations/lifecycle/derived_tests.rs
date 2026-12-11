@@ -98,20 +98,24 @@ fn malformed_law_keeps_valid_identities_without_exploring() {
     let mut malformed = source[1].clone();
     malformed["artifactId"] = json!("broken.law");
     malformed["payload"]["response"] = json!({"kind":"predicate"});
-    let declarations = source.as_array_mut().expect("artifacts");
-    declarations.extend([malformed, second]);
-    let check = &checks(&source)[0];
-    assert_eq!(check.grade, Grade::Unknown);
-    assert_eq!(check.reason, "a law payload does not decode");
-    assert_eq!(check.findings, Vec::<DerivedFinding>::new());
-    let inventory = check.inventory_json();
-    assert_eq!(inventory["laws"][0]["id"], renamed["laws"][0]["id"]);
-    assert_eq!(inventory["laws"][1]["member"], "demo.second");
-    let laws = inventory["laws"].as_array().expect("laws");
-    assert_eq!(laws.len(), 2);
-    assert!(laws.iter().all(|law| law["refused"].is_null()));
-    assert_eq!(inventory["transitions"][2]["result"], "unknown");
-    assert!(inventory["limits"]["exploration"].is_null());
+    source.as_array_mut().expect("artifacts").push(second);
+    for position in [1, 2, 3] {
+        let mut cases = source.clone();
+        let artifacts = cases.as_array_mut().expect("artifacts");
+        artifacts.insert(position, malformed.clone());
+        let check = &checks(&cases)[0];
+        assert_eq!(check.grade, Grade::Unknown);
+        assert_eq!(check.reason, "a law payload does not decode");
+        assert_eq!(check.findings, Vec::<DerivedFinding>::new());
+        let inventory = check.inventory_json();
+        assert_eq!(inventory["laws"][0]["id"], renamed["laws"][0]["id"]);
+        assert_eq!(inventory["laws"][1]["member"], "demo.second");
+        let laws = inventory["laws"].as_array().expect("laws");
+        assert_eq!(laws.len(), 2);
+        assert!(laws.iter().all(|law| law["refused"].is_null()));
+        assert_eq!(inventory["transitions"][2]["result"], "unknown");
+        assert!(inventory["limits"]["exploration"].is_null());
+    }
 }
 
 #[test]
@@ -243,15 +247,21 @@ fn shortest_refusal_ignores_row_order() {
         .as_array_mut()
         .expect("states")
         .reverse();
-    object["lifecycles"][0]["transitions"][3]["from"] = json!(["approved", "draft"]);
-    let check = &checks(&declarations)[0];
-    let post = check
-        .findings
-        .iter()
-        .find(|f| f.code == LAW_REFUSED_TRANSITION)
-        .expect("post");
-    assert_eq!(post.witness["trace"], "demo.Melt.status — post");
-    assert_eq!(post.witness["row"]["status"], "draft");
+    for (state, trace) in [
+        ("draft", "demo.Melt.status — post"),
+        ("measured", "demo.Melt.status — measure → post"),
+    ] {
+        declarations[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][3]["from"] =
+            json!(["approved", state]);
+        let check = &checks(&declarations)[0];
+        let post = check
+            .findings
+            .iter()
+            .find(|f| f.code == LAW_REFUSED_TRANSITION)
+            .expect("post");
+        assert_eq!(post.witness["trace"], trace);
+        assert_eq!(post.witness["row"]["status"], state);
+    }
 }
 
 #[test]
