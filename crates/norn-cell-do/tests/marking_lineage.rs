@@ -39,6 +39,16 @@ fn privacy_set() -> Vec<Value> {
         read("registry/privacy/overlays/canon.Party.entity.json"),
         read("registry/privacy/artifacts/privacy.markings.entity.json"),
         read("registry/privacy/artifacts/privacy.reveal.policy.json"),
+        json!({
+            "irVersion": "0.1", "artifactId": "canon.party.read.policy", "kind": "policy",
+            "namespace": "canon", "name": "Party read", "version": "0.1.0", "lifecycle": "active",
+            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
+            "payload": {"accessVersion": "0.1", "policyId": "canon.party.read", "rules": [{
+                "ruleId": "party_read", "actions": ["norn.read"], "resourceType": "canon.Party",
+                "scope": {"dimensions": ["org", "environment"]},
+                "allOf": [{"role": {"anyOf": ["member", "admin", "owner"]}}]
+            }]}
+        }),
     ]);
     set
 }

@@ -77,9 +77,35 @@ pub fn law_honesty_with_context_json(
 ///
 /// Invalid JSON or undecodable artifact envelopes.
 pub fn analyze_red_team_json(artifacts_json: &str) -> Result<String, AbiError> {
+    analyze_red_team_with_context_json(artifacts_json, "null")
+}
+
+/// RED-TEAM-1: execute terminating `norn-datalog` red-team analysis over the
+/// effective pool (`context.base` + `artifacts_json`, with candidates shadowing
+/// installed base artifacts of the same `artifactId`).
+///
+/// # Errors
+///
+/// Invalid JSON or undecodable artifact envelopes.
+pub fn analyze_red_team_with_context_json(
+    artifacts_json: &str,
+    context_json: &str,
+) -> Result<String, AbiError> {
     let artifacts = parse_array("artifacts", artifacts_json)?;
     let envelopes = envelopes_or_invalid("artifacts", &artifacts)?;
-    let report = norn_checker::red_team::analyze_red_team(&envelopes).to_json_value();
+    let base_envelopes = parse_context_base(context_json)?;
+    let mut pool: Vec<_> = {
+        let candidate_ids: BTreeSet<&str> = envelopes
+            .iter()
+            .map(|artifact| artifact.artifact_id.as_str())
+            .collect();
+        base_envelopes
+            .into_iter()
+            .filter(|artifact| !BTreeSet::contains(&candidate_ids, artifact.artifact_id.as_str()))
+            .collect()
+    };
+    pool.extend(envelopes);
+    let report = norn_checker::red_team::analyze_red_team(&pool).to_json_value();
     serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
 }
 

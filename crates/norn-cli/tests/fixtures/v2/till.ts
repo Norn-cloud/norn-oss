@@ -22,7 +22,7 @@ export const Order = Norn.object(till, {
     confirmed: T.bool(),
     receipt_digest: T.text({ maxBytes: 128 }),
   },
-  lifecycle: { states: ["open", "settled"], initial: "open" },
+  lifecycle: { states: ["open", "settled", "confirmed"], initial: "open" },
 })
 
 export const cash = Norn.ledger(till, { id: "cash", on: Wallet, quantity: "balance", unit: "minor_unit" })
@@ -33,13 +33,16 @@ export const expire = Norn.action(till, {
   decide: (_ctx) => ({ refuse: [], write: { order: { confirmed: false } } }),
 })
 
+export const NotOpen = Norn.refusal(till, { code: "not_open", status: "precondition" })
+
 export const settle = Norn.action(till, {
   id: "settle",
   consumes: { order: Order },
   pins: { buyer: Wallet, seller: Wallet },
+  refusal: [NotOpen],
   timers: [{ id: "auto_expire", after: "PT1H", action: expire }],
   decide: (ctx) => ({
-    refuse: [],
+    refuse: [Norn.refuseIf(ctx.order.status !== "open", NotOpen)],
     write: { order: { status: "settled" } },
     transfers: [{ ledger: cash, from: "buyer", to: "seller", amount: ctx.order.total }],
   }),
@@ -54,7 +57,7 @@ export const confirm = Norn.action(till, {
     digestProperty: "receipt_digest",
   },
   commands: [{ connector: "erp", operation: "create", doctype: "Payment", fields: { order: "ids.order" } }],
-  decide: (_ctx) => ({ refuse: [], write: { order: { confirmed: true } } }),
+  decide: (_ctx) => ({ refuse: [], write: { order: { confirmed: true, status: "confirmed" } } }),
 })
 
 export const desk = Norn.access(till, { id: "desk", roles: ["clerk"] })

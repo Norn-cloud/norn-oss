@@ -1,6 +1,6 @@
 # Checked TypeScript recipes
 
-See the [authoring declarations](../../tools/norn-ts/profile/norn-authoring.d.ts) for the supported API.
+See [authoring declarations](../../tools/norn-ts/profile/norn-authoring.d.ts) for the API.
 
 ## Typed actions and access
 
@@ -109,12 +109,12 @@ export const ApproveBill = Norn.action({
 
 export const BillAccess = Norn.access({
   id: "ap.bill.access",
-  title: "Bill access policy",
+  title: "Bill access",
   version: "1.0.0",
   rules: [
     {
       ruleId: "finance_manage_bills",
-      actions: [SubmitBill, ApproveBill],
+      actions: [SubmitBill, ApproveBill, "norn.read"],
       resourceType: Bill,
       scope: { dimensions: ["org", "environment"] },
       allOf: [{ role: { anyOf: ["Finance"] } }],

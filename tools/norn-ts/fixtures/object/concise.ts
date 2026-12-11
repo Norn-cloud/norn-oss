@@ -27,7 +27,7 @@ export const Item = Norn.object("demo.Item", {
     register: Norn.create({ input: Norn.pick(Org, ["id"]) }),
     rename: Norn.update({ input: Norn.pick(Org, ["id"]) }),
   },
-  security: { allow: [{ ruleId: "approve", actions: ["demo.item.approve"], scope: { dimensions: ["org", "environment"] } }] },
+  security: { allow: [{ ruleId: "approve", actions: ["demo.item.approve", "norn.read"], scope: { dimensions: ["org", "environment"] } }] },
 })
 const Pack = Norn.pack({ id: "demo.bundle", title: "Bundle", version: "3.0.0", artifacts: [Org, Item] })
 const Approvals = Norn.pack({ id: "demo.approvals", title: "Approvals", version: "1.0.0", artifacts: [Item.actions.approve] })

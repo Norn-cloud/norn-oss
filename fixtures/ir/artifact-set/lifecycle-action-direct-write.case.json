@@ -85,6 +85,11 @@
       "commerce.purchase_order.upsert.action",
       "artifact_set.lifecycle.direct_write",
       "/payload/inputSchema/properties/status"
+    ],
+    [
+      "commerce.PurchaseOrder.entity",
+      "red_team.admission.missing_read_policy",
+      "/payload/objectType"
     ]
   ]
 }

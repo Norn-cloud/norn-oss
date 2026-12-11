@@ -92,7 +92,7 @@ pub(crate) struct CheckScopeArgs {
     /// Explicit environment scope (`scope.environmentId`; pair with `--org`, or omit both to use `norn.json` scope).
     #[arg(long, requires = "org")]
     pub(crate) env: Option<String>,
-    /// Refuse governed or protected entity types that omit an explicit `norn.read` policy rule.
+    /// Deprecated no-op: governed or sensitive entity types without an explicit `norn.read` policy are now always refused during shared admission.
     #[arg(long)]
     pub(crate) forbid_unscoped_reads: bool,
 }

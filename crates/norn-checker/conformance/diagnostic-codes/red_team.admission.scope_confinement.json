@@ -1,0 +1,7 @@
+{
+  "code": "red_team.admission.scope_confinement",
+  "message": "Scoped role `{role}` holds unscoped grant `{ruleId}` for `{actionId}` on `{resourceType}` without `{missingAttribute}`",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

@@ -49,6 +49,7 @@ impl DefinitionCompiler<'_> {
                 "implements",
                 "traits",
                 "distinctFrom",
+                "acknowledge",
                 "links",
                 "ownedCollections",
                 "accountingLeg",

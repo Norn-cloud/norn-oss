@@ -33,6 +33,7 @@
 //! [`RedTeamReport::evaluation_errors`] / [`RedTeamReport::decode_errors`] rather
 //! than silently returning empty findings.
 
+mod admission;
 pub mod governance;
 mod read_scope;
 mod reads;
@@ -41,6 +42,13 @@ mod settlement;
 mod sod;
 mod write_policies;
 mod writes;
+
+pub(crate) use admission::check_admission;
+pub use admission::{
+    RED_TEAM_ANALYSIS_INCOMPLETE, RED_TEAM_EXTENSION, RED_TEAM_INVALID_WAIVER,
+    RED_TEAM_MISSING_READ_POLICY, RED_TEAM_MISSING_WRITE_POLICY, RED_TEAM_SCOPE_CONFINEMENT,
+    RED_TEAM_SELF_RATIFIABLE_TRANSITION, RED_TEAM_UNAUTHENTICATED_SETTLEMENT,
+};
 
 pub use governance::{
     DelegationSelfRatifyFinding, GoalCascadeInversionFinding, GovernanceAuditReport,

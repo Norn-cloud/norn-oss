@@ -385,9 +385,9 @@ export const CorrectDocumentLine = Norn.action({
 export const CorrectionAccess = Norn.access({
   id: "docs.scanned_document.access", title: "Scanned document steward", version: "0.2.0",
   rules: [
-    { ruleId: "steward", actions: [CorrectScannedDocument], resourceType: ScannedDocument,
+    { ruleId: "steward", actions: ["norn.read", CorrectScannedDocument], resourceType: ScannedDocument,
       scope: { dimensions: ["org", "environment"] }, allOf: [{ role: { anyOf: ["DataSteward", "member", "admin", "owner"] } }] },
-    { ruleId: "steward_lines", actions: [CorrectDocumentLine], resourceType: DocumentLine,
+    { ruleId: "steward_lines", actions: ["norn.read", CorrectDocumentLine], resourceType: DocumentLine,
       scope: { dimensions: ["org", "environment"] }, allOf: [{ role: { anyOf: ["DataSteward", "member", "admin", "owner"] } }] },
     { ruleId: "steward_line_documents", actions: [CorrectDocumentLine], resourceType: ScannedDocument,
       scope: { dimensions: ["org", "environment"] }, allOf: [{ role: { anyOf: ["DataSteward", "member", "admin", "owner"] } }] },

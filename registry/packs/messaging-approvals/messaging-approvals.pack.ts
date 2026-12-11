@@ -311,7 +311,7 @@ export const MessagingAccess = Norn.access({
   rules: [
     {
       ruleId: "approval_channel_steward",
-      actions: [PostApprovalPrompt, RecordApprovalReply],
+      actions: ["norn.read", PostApprovalPrompt, RecordApprovalReply],
       resourceType: ApprovalReply,
       scope: { dimensions: ["org", "environment"] },
       allOf: [{ role: { anyOf: ["Approver", "OpsReviewer", "admin", "owner"] } }],

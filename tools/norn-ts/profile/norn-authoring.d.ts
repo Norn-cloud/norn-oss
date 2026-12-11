@@ -544,6 +544,16 @@ declare module "@norn/authoring" {
       readonly reason: string
     }
 
+    /** Auditable `RED-TEAM-1` admission waiver (`norn.red_team/1`). */
+    interface AcknowledgeWaiverSpec {
+      /** Waivable `RED-TEAM-1` rule id (`scope_confinement` or `self_ratifiable_transitions`). */
+      readonly rule: "scope_confinement" | "self_ratifiable_transitions"
+      /** Rule id, action id, or scoped subject explicitly acknowledged. */
+      readonly subject: string
+      /** Non-empty, human-reviewable rationale explaining why this exception is intentional. */
+      readonly reason: string
+    }
+
     interface TypeMeta<
       S extends Schema.Top,
       E extends TypeDefinition<unknown, any> | string | undefined = undefined,
@@ -554,6 +564,8 @@ declare module "@norn/authoring" {
       readonly extends?: E
       readonly implements?: I
       readonly distinctFrom?: ReadonlyArray<DistinctFromWaiverSpec>
+      /** Auditable `RED-TEAM-1` admission waivers (`scope_confinement`, `self_ratifiable_transitions`). */
+      readonly acknowledge?: ReadonlyArray<AcknowledgeWaiverSpec>
       readonly pathEquations?: ReadonlyArray<import("../src/builder/entity.ts").PathEquation>
       readonly links?: L
       readonly accountingLeg?: { readonly journalIdProperty: string; readonly legProperty: string }
@@ -972,6 +984,8 @@ declare module "@norn/authoring" {
       readonly independentOf?: ReadonlyArray<string>
       /** Auditable waivers declaring why this action is intentionally distinct from another action (`NORN-STRUCTURAL-DUPLICATE`). */
       readonly distinctFrom?: ReadonlyArray<{ readonly target: ActionDefinition<unknown> | string; readonly reason: string }>
+      /** Auditable `RED-TEAM-1` admission waivers (`scope_confinement`, `self_ratifiable_transitions`). */
+      readonly acknowledge?: ReadonlyArray<AcknowledgeWaiverSpec>
       readonly interval?: {
         readonly start: { readonly input: keyof I["Type"] & string; readonly property: string }
         readonly end: { readonly input: keyof I["Type"] & string; readonly property: string }
@@ -1143,6 +1157,8 @@ declare module "@norn/authoring" {
       readonly rules: ReadonlyArray<AccessRuleSpec>
       readonly principalCatalog?: ReadonlyArray<import("../src/builder/access.ts").PrincipalCatalogEntry>
       readonly scopedRoles?: ReadonlyArray<{ readonly role: string; readonly attribute: string; readonly property: string }>
+      /** Auditable `RED-TEAM-1` admission waivers (`scope_confinement`, `self_ratifiable_transitions`). */
+      readonly acknowledge?: ReadonlyArray<AcknowledgeWaiverSpec>
     }): AccessDefinition
 
     /** One type's labels in a standalone catalog. */

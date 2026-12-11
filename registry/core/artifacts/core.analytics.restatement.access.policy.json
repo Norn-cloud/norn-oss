@@ -19,6 +19,7 @@
     "rules": [
       {
         "actions": [
+          "norn.read",
           "core.analytics.restatement.approve",
           "core.analytics.restatement.activate"
         ],

@@ -35,7 +35,7 @@ const Rename = Norn.action({
 })
 const Policy = Norn.access({
   id: "demo.item.access", title: "demo.Item access", version: "2.1.0",
-  rules: [{ ruleId: "approve", resourceType: Item, actions: [Approve], scope: { dimensions: ["org", "environment"] } }],
+  rules: [{ ruleId: "approve", resourceType: Item, actions: [Approve, "norn.read"], scope: { dimensions: ["org", "environment"] } }],
 })
 const Pack = Norn.pack({ id: "demo.bundle", title: "Bundle", version: "3.0.0", artifacts: [Org, Item, Named, Approve, Register, Rename, Policy] })
 const Approvals = Norn.pack({ id: "demo.approvals", title: "Approvals", version: "1.0.0", artifacts: [Approve] })

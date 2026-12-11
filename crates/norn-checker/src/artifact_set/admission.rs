@@ -73,6 +73,18 @@ pub(super) fn check_phases<T: Default>(
     post_ux_set.extend(observe.when(concepts, CheckPhase::Concepts, || {
         crate::defined_concepts::check_admission(&norm, &ctx)
     }));
+    let red_team_eligible = resolved_ok
+        && !per_artifact.iter().flatten().any(Diagnostic::is_error)
+        && [
+            ArtifactKind::Entity,
+            ArtifactKind::Action,
+            ArtifactKind::Policy,
+        ]
+        .iter()
+        .any(|kind| kinds.contains(kind));
+    post_ux_set.extend(observe.when(red_team_eligible, CheckPhase::RedTeam, || {
+        crate::red_team::check_admission(&norm, views.registered())
+    }));
     let after = if resolved_ok {
         let clean = !per_artifact
             .iter()

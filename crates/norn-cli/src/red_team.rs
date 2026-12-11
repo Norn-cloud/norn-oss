@@ -15,7 +15,6 @@ use crate::cache;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 enum CheckRule {
-    ScopedReads,
     StrictAnchoring,
     StructuralDuplicates,
     Prove,
@@ -26,8 +25,8 @@ pub(crate) struct CheckPolicy(BTreeSet<CheckRule>);
 
 impl From<&crate::CheckArgs> for CheckPolicy {
     fn from(args: &crate::CheckArgs) -> Self {
+        let _ = args.scope.forbid_unscoped_reads;
         let rules = [
-            (CheckRule::ScopedReads, args.scope.forbid_unscoped_reads),
             (CheckRule::StrictAnchoring, args.strict_anchoring),
             (
                 CheckRule::StructuralDuplicates,
@@ -85,7 +84,6 @@ impl CheckPolicy {
                 };
                 for rule in &self.0 {
                     output = match rule {
-                        CheckRule::ScopedReads => enforce_scoped_reads(output),
                         CheckRule::StrictAnchoring => enforce_strict_anchoring(output),
                         CheckRule::StructuralDuplicates => enforce_structural_duplicates(output),
                         CheckRule::Prove => output,
@@ -154,7 +152,7 @@ fn run_advisory_analyses(
         .transpose()
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
-    let (verification, obligations, red_team) = std::thread::scope(|scope| {
+    let (verification, obligations) = std::thread::scope(|scope| {
         let obligations_task = scope.spawn(|| {
             match norn_checker_wasm::analyze_obligations_json(artifacts_json, context_json)
                 .and_then(|json| {
@@ -172,21 +170,24 @@ fn run_advisory_analyses(
                 }),
             }
         });
-        let red_team_task = scope.spawn(|| {
-            norn_checker_wasm::analyze_red_team_json(artifacts_json)
-                .map_err(|error| error.to_string())
-                .and_then(|json| {
-                    serde_json::from_str::<Value>(&json).map_err(|error| error.to_string())
-                })
-        });
         let verification = norn_api::kernel_set::scope_reports(&artifacts, &base, &registry);
         let obligations = obligations_task.join().unwrap_or(Value::Null);
-        let red_team = red_team_task
-            .join()
-            .unwrap_or_else(|_| Err("red-team analysis worker panicked".to_owned()));
-        (verification, obligations, red_team)
+        (verification, obligations)
     });
-    Ok((verification, obligations, red_team?))
+    let red_team = match verification.as_slice() {
+        [only] => only.pointer("/checks/redTeam").cloned(),
+        _ => None,
+    };
+    let red_team = if let Some(report) = red_team {
+        report
+    } else {
+        norn_checker_wasm::analyze_red_team_with_context_json(artifacts_json, context_json)
+            .map_err(|error| error.to_string())
+            .and_then(|json| {
+                serde_json::from_str::<Value>(&json).map_err(|error| error.to_string())
+            })?
+    };
+    Ok((verification, obligations, red_team))
 }
 
 fn attach_scope_checks(
@@ -247,79 +248,6 @@ fn attach_scope_checks(
         );
     }
     Ok(())
-}
-
-/// Promote `redTeam.missingReadPolicies` to hard check refusals when
-/// `--forbid-unscoped-reads` is active.
-fn enforce_scoped_reads(mut output: CommandOutput) -> CommandOutput {
-    if output.exit_code != 0 || output.stdout.is_empty() {
-        return output;
-    }
-    let Ok(mut report) = serde_json::from_str::<Value>(&output.stdout) else {
-        return output;
-    };
-    let findings = report
-        .pointer("/redTeam/missingReadPolicies")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    if findings.is_empty() {
-        return output;
-    }
-    let mut added = Vec::with_capacity(findings.len());
-    for item in &findings {
-        let object_type = item
-            .get("objectType")
-            .and_then(Value::as_str)
-            .unwrap_or("<unknown>");
-        let reasons: Vec<&str> = item
-            .get("reasons")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        let reason_text = if reasons.is_empty() {
-            "governed or protected entity".to_owned()
-        } else {
-            reasons.join(", ")
-        };
-        let remediation = format!(
-            "Add an explicit AccessIR rule with actions: [\"norn.read\"] for `{object_type}` (or a supertype/interface it implements)"
-        );
-        added.push(serde_json::json!({
-            "severity": "error",
-            "code": "NORN-ACCESS-UNSCOPED-READ",
-            "artifactId": object_type,
-            "message": format!(
-                "entity type `{object_type}` omits an explicit `norn.read` policy ({reason_text})"
-            ),
-            "fix": remediation,
-            "remediation": remediation,
-        }));
-    }
-    if let Some(object) = report.as_object_mut() {
-        object.insert("admitted".to_owned(), Value::Bool(false));
-        object.insert("receipt".to_owned(), Value::Null);
-        object.insert("receiptSha256".to_owned(), Value::Null);
-        let diagnostics = object
-            .entry("diagnostics".to_owned())
-            .or_insert_with(|| Value::Array(Vec::new()));
-        if let Some(list) = diagnostics.as_array_mut() {
-            list.extend(added);
-        } else if let Some(list) = diagnostics
-            .as_object_mut()
-            .and_then(|map| map.get_mut("diagnostics"))
-            .and_then(Value::as_array_mut)
-        {
-            list.extend(added);
-        }
-    }
-    if let Ok(encoded) = serde_json::to_string(&report) {
-        output.stdout = encoded;
-        output.exit_code = 1;
-    }
-    output
 }
 
 /// Promote `anchoring` capability and domain-anchoring findings to hard check
@@ -533,6 +461,21 @@ mod tests {
             report.get("obligations").is_none(),
             "refused check must not attach obligations: {report}"
         );
+        Ok(())
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn check_with_red_team_enforces_read_policy_over_effective_base_pool() -> TestResult {
+        let entity = json!({"irVersion":"0.1","artifactId":"acme.Secret.entity","kind":"entity","namespace":"acme","name":"Secret","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"acme.Secret","properties":[{"id":"id","type":{"kind":"text"}},{"id":"owner_id","type":{"kind":"text"},"protected":true}],"identity":[{"name":"primary","properties":["id"]}]}}});
+        let base_read = json!({"irVersion":"0.1","artifactId":"acme.secret.read.policy","kind":"policy","namespace":"acme","name":"Read","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"acme.secret.read","rules":[{"ruleId":"read_secret","actions":["norn.read"],"resourceType":"acme.Secret","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}}]}]}});
+        let cands = json!([entity]).to_string();
+        for (ctx_json, expect_ok) in [("{}".to_owned(), false), (json!({"base":[base_read]}).to_string(), true)] {
+            let (out, ok) = check_with_red_team(&cands, &ctx_json)?;
+            assert_eq!(ok, expect_ok, "{out}");
+            if expect_ok { assert_eq!(serde_json::from_str::<Value>(&out)?.pointer("/redTeam/missingReadPolicies").and_then(Value::as_array).map(Vec::len), Some(0), "{out}"); }
+            else { assert!(out.contains("red_team.admission.missing_read_policy"), "{out}"); }
+        }
         Ok(())
     }
 

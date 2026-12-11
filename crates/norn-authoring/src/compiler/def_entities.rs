@@ -37,6 +37,7 @@ const OBJECT_TYPE_ALLOWED: &[&str] = &[
     "extends",
     "implements",
     "distinctFrom",
+    "acknowledge",
     "links",
     "ownedCollections",
     "accountingLeg",
@@ -467,6 +468,14 @@ impl DefinitionCompiler<'_> {
         let norms = self.compile_norms(checker, expansion, call, members)?;
         if !norms.is_empty() {
             extensions.insert(NORMATIVE_SLOT.to_owned(), Value::Array(norms));
+        }
+        if let Some(ack_node) = members.get("acknowledge") {
+            let waivers = self.compile_acknowledge_waivers(checker, ack_node)?;
+            if !waivers.is_empty() {
+                let mut red_team = Map::new();
+                red_team.insert("acknowledge".to_owned(), Value::Array(waivers));
+                extensions.insert("norn.red_team/1".to_owned(), Value::Object(red_team));
+            }
         }
         Ok(extensions)
     }

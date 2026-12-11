@@ -805,15 +805,22 @@ fn compile_program(
     compile_mapping(artifact, mapping, source, model)
 }
 
-/// Only entities enter generated action admission, which cannot recurse into mapping compilation.
+/// Only entities and policies enter generated action admission, which cannot recurse into mapping compilation.
 fn generated_action_base(view: &ScopedView<'_>) -> Vec<ArtifactEnvelope> {
     view.pool()
         .iter()
-        .filter(|artifact| matches!(artifact.payload, ArtifactPayload::Entity(_)))
+        .filter(|artifact| {
+            matches!(
+                artifact.payload,
+                ArtifactPayload::Entity(_) | ArtifactPayload::Policy(_)
+            )
+        })
         .map(|artifact| (**artifact).clone())
         .collect()
 }
 
+/// Outer artifact-set admission runs `RED-TEAM-1` over the complete entity+policy+action pool;
+/// synthetic mapping-generated observe actions carry no user HTTP access policy of their own.
 fn generated_action_findings(
     compiled: &CompiledMapping,
     entities: &[ArtifactEnvelope],
@@ -827,7 +834,9 @@ fn generated_action_findings(
         },
     )
     .into_iter()
-    .filter(Diagnostic::is_error)
+    .filter(|finding| {
+        finding.is_error() && !finding.code.as_str().starts_with("red_team.admission.")
+    })
     .map(|finding| {
         error(
             codes::UNENCODABLE_MEMBER,

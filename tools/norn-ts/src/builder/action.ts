@@ -157,6 +157,7 @@ export interface ActionDef extends Localized {
   readonly sliceReadPolicy?: "action_governed" | "explicit_grant"
   readonly independentOf?: ReadonlyArray<string>
   readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
+  readonly acknowledge?: ReadonlyArray<{ readonly rule: "scope_confinement" | "self_ratifiable_transitions"; readonly subject: string; readonly reason: string }>
   readonly interval?: ActionInterval
   /** The compensating action's id. */
   readonly compensation?: string
@@ -169,16 +170,17 @@ export interface ActionInterval { readonly start: ActionIntervalBound; readonly 
 type At = { readonly at?: SourceLocation | undefined }
 
 export function action(
-  meta: Omit<ActionDef, "_tag" | "at" | "slice" | "derive" | "preconditions" | "commands" | "writes" | "distinctFrom"> & {
+  meta: Omit<ActionDef, "_tag" | "at" | "slice" | "derive" | "preconditions" | "commands" | "writes" | "distinctFrom" | "acknowledge"> & {
     readonly slice?: ReadonlyArray<SliceDecl>
     readonly derive?: ReadonlyArray<ActionInputDerivation>
     readonly preconditions?: ReadonlyArray<string>
     readonly commands?: ReadonlyArray<ActionCommand>
     readonly writes?: ReadonlyArray<{ readonly entityKind: string; readonly change: WriteChange }>
     readonly distinctFrom?: ReadonlyArray<{ readonly target: string | Pick<ActionDef, "id">; readonly reason: string }>
+    readonly acknowledge?: ReadonlyArray<{ readonly rule: "scope_confinement" | "self_ratifiable_transitions"; readonly subject: string; readonly reason: string }>
   } & At,
 ): ActionDef {
-  const { at, slice = [], derive = [], preconditions = [], commands = [], writes = [], distinctFrom = [], ...rest } = meta
+  const { at, slice = [], derive = [], preconditions = [], commands = [], writes = [], distinctFrom = [], acknowledge = [], ...rest } = meta
   const waivers = distinctFrom.map((w) => ({
     target: typeof w.target === "string" ? w.target : w.target.id,
     reason: w.reason,
@@ -193,6 +195,7 @@ export function action(
       commands: [...commands],
       writes: [...writes],
       ...(waivers.length > 0 ? { distinctFrom: waivers } : {}),
+      ...(acknowledge.length > 0 ? { acknowledge: [...acknowledge] } : {}),
     },
     at,
   )
@@ -318,8 +321,15 @@ export function lowerAction(def: ActionDef, options: EnvelopeOptions): ActionBui
     independentOf: omitEmpty(def.independentOf ?? []),
     interval: def.interval === undefined ? undefined : { start: { ...def.interval.start }, end: { ...def.interval.end } },
     extensions:
-      def.distinctFrom && def.distinctFrom.length > 0
-        ? { "norn.structural/1": { distinctFrom: def.distinctFrom.map((w) => ({ target: w.target, reason: w.reason })) } }
+      (def.distinctFrom && def.distinctFrom.length > 0) || (def.acknowledge && def.acknowledge.length > 0)
+        ? {
+            ...(def.distinctFrom && def.distinctFrom.length > 0
+              ? { "norn.structural/1": { distinctFrom: def.distinctFrom.map((w) => ({ target: w.target, reason: w.reason })) } }
+              : {}),
+            ...(def.acknowledge && def.acknowledge.length > 0
+              ? { "norn.red_team/1": { acknowledge: def.acknowledge.map((w) => ({ rule: w.rule, subject: w.subject, reason: w.reason })) } }
+              : {}),
+          }
         : undefined,
   }
   const artifact = envelope(

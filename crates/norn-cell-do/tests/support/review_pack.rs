@@ -35,7 +35,7 @@ pub(crate) fn review_base(catalog: &Value) -> Vec<Value> {
         "lifecycles": [{ "property": "status", "initial": ["draft"], "terminal": ["approved"],
             "transitions": [{ "id": "approve", "from": ["draft"], "to": "approved" }] }] } });
     let policy = json!({ "accessVersion": "0.1", "policyId": "review.access",
-        "rules": [{ "ruleId": "staff", "actions": ["review.document.record", APPROVE],
+        "rules": [{ "ruleId": "staff", "actions": ["review.document.record", APPROVE, "norn.read"],
             "resourceType": DOCUMENT, "scope": { "dimensions": ["org", "environment"] },
             "allOf": [{ "role": { "anyOf": ["member", "admin", "owner"] } }] }],
         "principalCatalog": catalog });

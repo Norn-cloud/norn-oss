@@ -62,7 +62,7 @@ export const RestatementPolicy = Norn.law({
 
 export const RestatementAccess = Norn.access({
   id: "core.analytics.restatement.access", title: "Analytical restatement reviewer", version: "0.1.0",
-  rules: [{ ruleId: "reviewer", actions: [ApproveRestatement, ActivateRestatement], resourceType: Restatement,
+  rules: [{ ruleId: "reviewer", actions: ["norn.read", ApproveRestatement, ActivateRestatement], resourceType: Restatement,
     scope: { dimensions: ["org", "environment"] }, allOf: [{ role: { anyOf: ["AnalyticsReviewer"] } }],
   }],
 })

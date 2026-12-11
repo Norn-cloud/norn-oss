@@ -52,6 +52,7 @@ impl DefinitionCompiler<'_> {
                 "rules",
                 "principalCatalog",
                 "scopedRoles",
+                "acknowledge",
             ],
         )?;
         let id = self.string(checker, Self::member(&members, "id", call)?)?;
@@ -146,6 +147,16 @@ impl DefinitionCompiler<'_> {
                 payload.insert("principalCatalog".to_owned(), Value::Array(pc));
             }
         }
+        if let Some(ack_node) = members.get("acknowledge") {
+            let waivers = self.compile_acknowledge_waivers(checker, ack_node)?;
+            if !waivers.is_empty() {
+                let mut red_team = Map::new();
+                red_team.insert("acknowledge".to_owned(), Value::Array(waivers));
+                let mut extensions = Map::new();
+                extensions.insert("norn.red_team/1".to_owned(), Value::Object(red_team));
+                payload.insert("extensions".to_owned(), Value::Object(extensions));
+            }
+        }
         let namespace = id.split('.').next().unwrap_or("").to_owned();
         let artifact = build_envelope_checked(
             EnvelopeMeta {
@@ -166,6 +177,60 @@ impl DefinitionCompiler<'_> {
             labels: None,
             at: Some(self.at(call)),
         })
+    }
+
+    pub(super) fn compile_acknowledge_waivers(
+        &self,
+        checker: &mut Checker,
+        waivers_node: P<Node>,
+    ) -> Result<Vec<Value>, CompileError> {
+        let mut waivers = Vec::new();
+        for item in self.list(checker, waivers_node)? {
+            let m = self.closed_record(
+                checker,
+                item,
+                &["rule", "subject", "reason"],
+                &["rule", "subject", "reason"],
+            )?;
+            let rule_node = Self::member(&m, "rule", item)?;
+            let rule = self.string(checker, rule_node)?;
+            if !matches!(
+                rule.as_str(),
+                "scope_confinement" | "self_ratifiable_transitions"
+            ) {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    format!(
+                        "acknowledge rule {rule:?} is not waivable; expected \"scope_confinement\" or \"self_ratifiable_transitions\""
+                    ),
+                    rule_node,
+                ));
+            }
+            let subject_node = Self::member(&m, "subject", item)?;
+            let subject = self.string(checker, subject_node)?;
+            if subject.trim().is_empty() {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    "acknowledge waiver subject must be non-empty",
+                    subject_node,
+                ));
+            }
+            let reason_node = Self::member(&m, "reason", item)?;
+            let reason = self.string(checker, reason_node)?;
+            if reason.trim().is_empty() {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    "acknowledge waiver reason must be non-empty",
+                    reason_node,
+                ));
+            }
+            let mut obj = Map::new();
+            obj.insert("rule".to_owned(), Value::String(rule));
+            obj.insert("subject".to_owned(), Value::String(subject));
+            obj.insert("reason".to_owned(), Value::String(reason));
+            waivers.push(Value::Object(obj));
+        }
+        Ok(waivers)
     }
 
     fn read_scoped_roles(

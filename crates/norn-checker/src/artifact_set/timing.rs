@@ -62,6 +62,8 @@ pub enum CheckPhase {
     V2Programs,
     /// Check declared connector tool effect and reconcile contracts.
     ToolEffects,
+    /// Run compulsory `RED-TEAM-1` security checks over effective scoped pools.
+    RedTeam,
     /// Merge findings in admission order and deduplicate them.
     Deduplicate,
 }

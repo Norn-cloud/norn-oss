@@ -101,14 +101,26 @@ pub fn grades_sidecar(
 }
 
 #[cfg(feature = "checker")]
-/// `analyzeRedTeam(artifactsJson)`: see [`crate::analyze_red_team_json`].
+/// `analyzeRedTeam(artifactsJson, contextJson?)`: see
+/// [`crate::analyze_red_team_with_context_json`].
 ///
 /// # Errors
 ///
 /// Throws on invalid input.
 #[wasm_bindgen(js_name = analyzeRedTeam)]
-pub fn analyze_red_team(artifacts_json: &str) -> Result<String, JsError> {
-    crate::analyze_red_team_json(artifacts_json).map_err(JsError::from)
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen passes an optional string argument by value"
+)]
+pub fn analyze_red_team(
+    artifacts_json: &str,
+    context_json: Option<String>,
+) -> Result<String, JsError> {
+    crate::analyze_red_team_with_context_json(
+        artifacts_json,
+        context_json.as_deref().unwrap_or("null"),
+    )
+    .map_err(JsError::from)
 }
 
 #[cfg(feature = "checker")]
