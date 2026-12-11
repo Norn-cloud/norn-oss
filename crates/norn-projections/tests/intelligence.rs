@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use norn_projections::{self as np, ColumnarError::MarkingNotCleared, SolverConfig};
-use np::intelligence::{bench, ocel_trace as ot, optimize_compiler as opt};
+use np::intelligence::{bench, ocel_trace as ot, scoped};
 use np::{ColumnarOptimizationInput as Supply, plan_from_forecast_and_constraints as plan};
 use np::{ColumnarSeriesView as Series, NumericColumn as Col, TournamentConfig};
 use serde_json::json;
@@ -26,35 +26,51 @@ fn seven_compilers_prove_repeatable_governed_results() -> Result<(), Box<dyn std
         let receipt = ot::discover(source, &calls, &model, &BTreeSet::new())?;
         let conformance = receipt.evidence.conformance;
         assert_eq!(conformance.checked_transitions, 3);
-        assert!(
-            matches!(conformance.violations.as_slice(), [v] if v.witness_call_ids == ["a-reopen"])
-        );
+        let [v] = conformance.violations.as_slice() else {
+            return Err("reopen".into());
+        };
+        assert_eq!(v.witness_call_ids, ["a-reopen"]);
     }
     Ok(())
 }
 #[test]
-fn unsupported_and_infeasible_allocations_refuse() -> Result<(), Box<dyn std::error::Error>> {
-    let mut domain = bench::synthetic_domains()?.pop().ok_or("domain")?;
-    let snapshot = &domain.snapshot;
-    for rule in [
-        opt::LawRule::MinimumCoverage {
-            commitment_id: "cover".to_owned(),
-            agents: 3,
-        },
-        opt::LawRule::Unsupported {
-            predicate: "nonlinear constraint".to_owned(),
-        },
-    ] {
-        domain.allocation.laws.first_mut().ok_or("law")?.rule = rule;
-        let result = opt::project(snapshot, &domain.allocation)?.evidence;
-        assert_eq!(result.selected_assignments, Vec::new());
-        assert!(matches!(
-            result.diagnostics.as_slice(),
-            [opt::Diagnostic::SolveRefused {
-                status: "infeasible"
-            } | opt::Diagnostic::UnsupportedHardLaw { .. }]
-        ));
-    }
+fn scoped_goal_records_drive_graph_and_integer_solve() -> Result<(), Box<dyn std::error::Error>> {
+    let definitions = [
+        include_str!("../../../registry/packs/analytics/artifacts/bi.CertifiedMetric.entity.json"),
+        include_str!("../../../registry/packs/analytics/artifacts/bi.CertifiedMetric.freshness_sla_positive.law.json"),
+        include_str!("../../../registry/packs/goals/artifacts/goals.Goal.entity.json"),
+        include_str!("../../../registry/packs/goals/artifacts/goals.Objective.entity.json"),
+        include_str!("../../../registry/packs/goals/artifacts/goals.Constraint.entity.json"),
+    ]
+    .map(serde_json::from_str)
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()?;
+    let scope: scoped::Scope =
+        serde_json::from_value(json!({"world":"w","tenant":"t","sequence":3,"clearance":[]}))?;
+    let goal = json!({"object_type":"goals.Goal","object_id":"g"});
+    let metric = "bi.CertifiedMetric.freshness_sla_ms";
+    let facts = [
+        (1,"Goal","g",json!({"status":"active","scope_owner":"ops"})),
+        (2,"Objective","o",json!({"metric_expr":metric,"direction":"minimize","unit_code":"ms","weight":1})),
+        (3,"Constraint","c",json!({"predicate_expr":format!("{metric} <= 10"),"non_compensatory":true,"unit_code":"ms","rationale":"upper bound"})),
+    ].into_iter().map(|(sequence,kind,id,mut values)| {
+        values["id"] = json!(id);
+        values["name"] = json!(kind);
+        values["priority_tier"] = json!("operational_target");
+        serde_json::from_value::<scoped::Fact>(json!({"object":{"object_type":format!("goals.{kind}"),"object_id":id},"values":values,
+            "world":"w","tenant":"t","sequence":sequence,"observed_ms":sequence,"recorded_ms":sequence,"action":"create","actor":"writer",
+            "receipt_sha256":format!("{sequence:064x}"),"links":if sequence == 1 { json!({}) } else { json!({"goal":[goal]}) }}))
+    }).collect::<Result<Vec<_>, _>>()?;
+    let projection = scoped::Projection::new(&definitions, &scope, &facts)?;
+    let graph = projection.blast_radius(&serde_json::from_value(goal)?, 1)?;
+    assert_eq!(graph.evidence.downstream.len(), 2);
+    let solve = projection.optimize()?;
+    assert_eq!(solve.snapshot, graph.snapshot);
+    let values = serde_json::to_value(solve.evidence)?;
+    assert_eq!(values["solution"], json!({(metric):1.0}));
+    let mut foreign = scope;
+    "fork".clone_into(&mut foreign.world);
+    assert!(scoped::Projection::new(&definitions, &foreign, &facts).is_err());
     Ok(())
 }
 const MODEL: &str = r#"{"consumption": {"order": "linear"}, "lifecycles": {"order": {"property": "status", "initial": ["open"], "terminal": ["shipped"], "transitions": [{"id": "approve", "from": ["open"], "to": "approved"}, {"id": "ship", "from": ["approved"], "to": "shipped"}]}}}"#;

@@ -25,6 +25,8 @@ impl Projection<'_> {
         comparison: &Comparison,
     ) -> Result<Receipt<variance::Variance>, IntelligenceError> {
         let c = comparison;
+        self.integer_property(&c.kind, &c.price)?;
+        self.integer_property(&c.kind, &c.quantity)?;
         let mut groups = BTreeMap::<_, Vec<_>>::new();
         for &fact in &self.history {
             if fact.object.object_type == c.kind {
@@ -59,7 +61,7 @@ impl Projection<'_> {
                     .map_err(|e| invalid(e.to_string()))?,
             });
         }
-        self.bind(variance::project(&self.snapshot, &slices)?)
+        self.bind(comparison, variance::project(&self.snapshot, &slices)?)
     }
 
     /// Apply dual control and segregation to all commits. A privileged write
@@ -104,12 +106,9 @@ impl Projection<'_> {
                 receipt_sha256: fact.receipt_sha256.clone(),
             });
         }
-        self.bind(compliance::project(
-            &self.snapshot,
-            policy,
-            &events,
-            &[],
-            cutoff_ms,
-        )?)
+        self.bind(
+            &approval_field,
+            compliance::project(&self.snapshot, policy, &events, &[], cutoff_ms)?,
+        )
     }
 }

@@ -34,6 +34,7 @@ pub struct Scope {
 
 /// One authorized object incarnation. Integer measures use canonical decimal
 /// strings so that large minor units never round through a binary float.
+/// Goal records retain the goal compiler's exact JSON integer convention.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fact {
@@ -80,7 +81,7 @@ pub struct Projection<'a> {
     history: Vec<&'a Fact>,
     latest: BTreeMap<&'a ObjectRef, &'a Fact>,
     markings: BTreeSet<String>,
-    laws: Vec<String>,
+    laws: BTreeMap<String, norn_ir::LawIR>,
 }
 
 impl<'a> Projection<'a> {
@@ -94,7 +95,7 @@ impl<'a> Projection<'a> {
         identifier(&scope.tenant)?;
         let mut artifacts = BTreeMap::new();
         let mut types = BTreeMap::new();
-        let mut laws = Vec::new();
+        let mut laws = BTreeMap::new();
         for artifact in definitions {
             if artifact.lifecycle != ArtifactLifecycle::Active
                 || artifact
@@ -106,8 +107,11 @@ impl<'a> Projection<'a> {
             {
                 return Err(invalid("inactive, foreign or duplicate artifact"));
             }
-            if matches!(artifact.payload, ArtifactPayload::Law(_)) {
-                laws.push(artifact.artifact_id.clone());
+            if let ArtifactPayload::Law(law) = &artifact.payload {
+                laws.insert(
+                    artifact.artifact_id.clone(),
+                    law.to_json_value().decode().map_err(invalid)?,
+                );
             }
             if let ArtifactPayload::Entity(entity) = &artifact.payload {
                 let EntityRoot::V2(root) = entity.to_json_value().decode().map_err(invalid)? else {
@@ -184,18 +188,15 @@ impl<'a> Projection<'a> {
         })
     }
 
-    /// Standalone Law artifacts require external evaluation. Solves refuse
-    /// these until a lowering for their predicate is available.
-    #[must_use]
-    pub fn unsupported_laws(&self) -> &[String] {
-        &self.laws
-    }
-
-    fn bind<T: Serialize>(&self, result: Receipt<T>) -> Result<Receipt<T>, IntelligenceError> {
+    fn bind<T: Serialize>(
+        &self,
+        selectors: &impl Serialize,
+        result: Receipt<T>,
+    ) -> Result<Receipt<T>, IntelligenceError> {
         receipt(
             b"norn.intelligence.scoped.v1\0",
             &self.snapshot,
-            &(&self.source, result.input_sha256),
+            &(&self.source, selectors, result.input_sha256),
             result.evidence,
         )
     }
@@ -227,13 +228,16 @@ impl<'a> Projection<'a> {
                 }
             }
         }
-        self.bind(blast_radius::project(
-            &self.snapshot,
-            &nodes,
-            &links,
-            &blast_radius::Origin::Object(origin.clone()),
-            hops,
-        )?)
+        self.bind(
+            &(),
+            blast_radius::project(
+                &self.snapshot,
+                &nodes,
+                &links,
+                &blast_radius::Origin::Object(origin.clone()),
+                hops,
+            )?,
+        )
     }
 
     /// Discover lifecycle changes and linked-object traces in commit order.
@@ -282,12 +286,10 @@ impl<'a> Projection<'a> {
                 markings: self.markings.clone(),
             });
         }
-        self.bind(ocel_trace::discover(
-            &self.snapshot,
-            &calls,
-            &model,
-            &self.scope.clearance,
-        )?)
+        self.bind(
+            &(),
+            ocel_trace::discover(&self.snapshot, &calls, &model, &self.scope.clearance)?,
+        )
     }
 
     /// Screen one latest amount per object within one declared type.
@@ -299,6 +301,7 @@ impl<'a> Projection<'a> {
         unit: &str,
         policy: &anomaly::AnomalyPolicy,
     ) -> Result<Receipt<anomaly::Anomalies>, IntelligenceError> {
+        self.integer_property(kind, amount)?;
         let mut events = Vec::new();
         for &fact in self
             .latest
@@ -318,7 +321,10 @@ impl<'a> Projection<'a> {
         if events.is_empty() {
             return Err(invalid("empty amount population"));
         }
-        self.bind(anomaly::project(&self.snapshot, policy, &events)?)
+        self.bind(
+            &(kind, subject, amount, unit),
+            anomaly::project(&self.snapshot, policy, &events)?,
+        )
     }
 }
 

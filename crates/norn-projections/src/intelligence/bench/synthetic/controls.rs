@@ -61,6 +61,41 @@ pub(super) fn check(domain: &Domain, report: &Receipt<Compilers>) -> Result<(), 
         return Err(fail("currency boundary"));
     }
     check_compliance(domain, &e.compliance.evidence)?;
+    check_allocation(domain)
+}
+
+fn check_allocation(domain: &Domain) -> Result<(), IntelligenceError> {
+    use optimize_compiler::{Diagnostic, LawRule};
+    let fail = |engine| mismatch(&domain.name, engine);
+    let snapshot = &domain.snapshot;
+    for rule in [
+        LawRule::MinimumCoverage {
+            commitment_id: "cover".to_owned(),
+            agents: 3,
+        },
+        LawRule::Unsupported {
+            predicate: "nonlinear constraint".to_owned(),
+        },
+    ] {
+        let unsupported = matches!(rule, LawRule::Unsupported { .. });
+        let mut allocation = domain.allocation.clone();
+        allocation.laws.first_mut().ok_or_else(|| fail("law"))?.rule = rule;
+        let result = optimize_compiler::project(snapshot, &allocation)?.evidence;
+        if !result.selected_assignments.is_empty()
+            || !matches!(
+                (unsupported, result.diagnostics.as_slice()),
+                (true, [Diagnostic::UnsupportedHardLaw { .. }])
+                    | (
+                        false,
+                        [Diagnostic::SolveRefused {
+                            status: "infeasible"
+                        }]
+                    )
+            )
+        {
+            return Err(fail("allocation refusal"));
+        }
+    }
     let mut allocation = domain.allocation.clone();
     if let Some(risk) = &mut allocation.tail_risk {
         risk.max_tail_loss = 4.0;

@@ -119,33 +119,22 @@ fn kaplan_meier_and_weibull_survival_match_analytic_lifecycles() -> TestResult {
 #[test]
 fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> TestResult {
     let season = [10.0, -6.0, 14.0, -18.0];
-    let seasonal: Vec<Pt> = (0_i64..28)
-        .map(|t| {
-            let idx = usize::try_from(t.rem_euclid(4)).unwrap_or(0);
-            let s = season.get(idx).copied().unwrap_or(0.0);
-            let y = 100.0 + 3.0 * f64::from(i32::try_from(t).unwrap_or(0)) + s;
-            pt(t, y)
-        })
+    let seasonal: Vec<_> = (0..28)
+        .zip(season.into_iter().cycle())
+        .map(|(t, s)| pt(i64::from(t), 100.0 + 3.0 * f64::from(t) + s))
         .collect();
-    let mut leaked = seasonal.clone();
-    if let Some(p) = leaked.get_mut(5) {
-        p.knowledge_time = 999;
-    }
     let cfg = tcfg(4, 12);
-    let e1 = np::validate_asof_knowledge(&leaked, 27);
-    let e2 = np::run_bitemporal_tournament(&leaked, &cfg);
-    assert!(matches!(e1, Err(ForecastError::TemporalLeakage { .. })));
-    assert!(matches!(e2, Err(ForecastError::TemporalLeakage { .. })));
-    leaked.get_mut(5).ok_or("training row")?.knowledge_time = 27;
-    let explicit = TCfg {
-        knowledge_cutoff: Some(27),
-        ..cfg
-    };
-    let early = np::run_bitemporal_tournament(&leaked, &explicit);
-    assert!(matches!(
-        early,
-        Err(ForecastError::TemporalLeakage { cutoff: 20, .. })
-    ));
+    let mut leaked = seasonal.clone();
+    for (time, knowledge_cutoff, expected) in [(999, None, 27), (27, Some(27), 20)] {
+        leaked.get_mut(5).ok_or("training row")?.knowledge_time = time;
+        assert_eq!(np::validate_asof_knowledge(&leaked, 27).is_ok(), time <= 27);
+        let mut backtest = tcfg(4, 12);
+        backtest.knowledge_cutoff = knowledge_cutoff;
+        let result = np::run_bitemporal_tournament(&leaked, &backtest);
+        assert!(
+            matches!(result, Err(ForecastError::TemporalLeakage { cutoff, .. }) if cutoff == expected)
+        );
+    }
     let res = np::run_bitemporal_tournament(&seasonal, &cfg)?;
     assert_eq!(res.winner, M::DampedHoltWinters);
     assert!(res.beats_seasonal_naive() && !res.intermittent_series);
@@ -157,11 +146,7 @@ fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> Tes
         0.0, 9.0, 0.0, 0.0, 11.0, 0.0, 8.0, 0.0, 0.0, 10.0, 0.0, 0.0, 9.0, 0.0, 12.0, 0.0, 0.0,
         8.0, 0.0, 10.0, 0.0, 0.0, 9.0, 0.0, 11.0, 0.0, 0.0, 10.0,
     ];
-    let is: Vec<Pt> = sparse
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| pt(i64::try_from(i).unwrap_or(0), v))
-        .collect();
+    let is: Vec<_> = (0..).zip(sparse).map(|(t, v)| pt(t, v)).collect();
     let ires = np::run_bitemporal_tournament(&is, &tcfg(7, 14))?;
     assert_eq!(ires.winner, M::CrostonSba);
     assert!(ires.intermittent_series && ires.beats_seasonal_naive());

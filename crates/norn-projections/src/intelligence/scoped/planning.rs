@@ -4,12 +4,14 @@
 use super::{
     Fact, IntelligenceError, JsonValue, Projection, Receipt, identifier, invalid, receipt,
 };
+use crate::optimization::{GoalConstraintDecl, MetricBounds, PriorityTier};
 use crate::{
     ColumnarOptimizationInput, ColumnarSeriesView, CooperativePlanReceipt, GoalProgramInput,
     NumericColumn, OptimizationReceipt, SolverConfig, TournamentConfig, VariableKind,
     compile_optimization_problem, forecast_from_columnar, lower_spec_to_lexicographic,
     plan_from_forecast_and_constraints, solve_lexicographic,
 };
+use norn_ir::{LawModality, LawResponse, LawRoot, LawSeverity, PropertyType};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -40,21 +42,79 @@ fn error(e: impl std::fmt::Display) -> IntelligenceError {
 }
 
 impl Projection<'_> {
-    fn check_laws(&self) -> Result<(), IntelligenceError> {
-        if self.laws.is_empty() {
+    pub(super) fn integer_property(
+        &self,
+        kind: &str,
+        field: &str,
+    ) -> Result<(), IntelligenceError> {
+        if self.types.get(kind).is_some_and(|def| {
+            def.properties.iter().any(|p| {
+                p.id.as_str() == field && matches!(p.property_type, PropertyType::Integer { .. })
+            })
+        }) {
             Ok(())
         } else {
-            Err(invalid(format!(
-                "unsupported standalone laws: {:?}",
-                self.laws
-            )))
+            Err(invalid("expected a declared integer measure"))
         }
+    }
+
+    /// One scalar decision per fully qualified integer property. An
+    /// unconditional pointwise law applies to that value for every instance.
+    fn lower_laws(&self, program: &mut GoalProgramInput) -> Result<(), IntelligenceError> {
+        let objectives: BTreeMap<_, _> = program
+            .objectives
+            .iter()
+            .map(|o| (o.metric_expr.as_str(), o))
+            .collect();
+        for (artifact_id, law) in &self.laws {
+            let refuse = || invalid(format!("unsupported or unbound law {artifact_id}"));
+            if law.condition.is_some()
+                || law.timing.is_some()
+                || !law.settings.is_empty()
+                || !law.exceptions.is_empty()
+                || law.severity != LawSeverity::Error
+                || !matches!(law.modality, LawModality::Always {})
+                || !matches!(&law.scope.root, LawRoot::Entity(name) if name == &law.subject)
+                || !matches!(law.scope.object_types.as_slice(), [name] if name == &law.subject)
+                || !law.scope.lifecycle_states.is_empty()
+                || !law.scope.commitments.is_empty()
+            {
+                return Err(refuse());
+            }
+            let LawResponse::Predicate { expression } = &law.response else {
+                return Err(refuse());
+            };
+            let (metric, lower_bound, upper_bound) =
+                crate::optimization::json::parse_predicate_bounds(&expression.0);
+            let field = metric
+                .as_deref()
+                .and_then(|m| m.strip_prefix("self."))
+                .ok_or_else(refuse)?;
+            self.integer_property(&law.subject, field)?;
+            let key = format!("{}.{field}", law.subject);
+            let objective = objectives.get(key.as_str()).ok_or_else(refuse)?;
+            program.constraints.push(GoalConstraintDecl {
+                id: law.id.clone(),
+                goal_id: objective.goal_id.clone(),
+                scope_owner: objective.scope_owner.clone(),
+                metric_expr: Some(key),
+                predicate_expr: expression.0.clone(),
+                priority_tier: PriorityTier::ConstitutionalHard,
+                non_compensatory: true,
+                bounds: MetricBounds {
+                    lower_bound,
+                    upper_bound,
+                    unit_code: objective.bounds.unit_code.clone(),
+                },
+                source_artifact_id: artifact_id.clone(),
+            });
+        }
+        Ok(())
     }
 
     /// Integer metric decisions from active goal records and exact bound
     /// predicates. Reject unsupported predicates before invoking the solver.
     pub fn optimize(&self) -> Result<Receipt<JsonValue>, IntelligenceError> {
-        self.check_laws()?;
         let mut rows = Vec::new();
         for &fact in self.latest.values() {
             let kind = fact.object.object_type.as_str();
@@ -84,12 +144,13 @@ impl Projection<'_> {
             rows.push((kind, JsonValue::Object(fields)));
         }
         let records: Vec<_> = rows.iter().map(|(kind, row)| (*kind, row)).collect();
-        let program = GoalProgramInput::from_goal_records(&records).map_err(error)?;
+        let mut program = GoalProgramInput::from_goal_records(&records).map_err(error)?;
         if program.objectives.is_empty()
-            || program
-                .objectives
-                .iter()
-                .any(|obj| obj.weight == 0 || !program.goal_tiers.contains_key(&obj.goal_id))
+            || program.objectives.iter().any(|obj| {
+                obj.weight == 0
+                    || !crate::optimization::json::is_metric_ident(&obj.metric_expr)
+                    || !program.goal_tiers.contains_key(&obj.goal_id)
+            })
         {
             return Err(invalid("expected active objectives with positive weights"));
         }
@@ -107,6 +168,7 @@ impl Projection<'_> {
                 )));
             }
         }
+        self.lower_laws(&mut program)?;
         let spec = compile_optimization_problem(&program).map_err(error)?;
         if !spec.conflicts.is_empty() {
             return Err(invalid("conflicting goal program"));
@@ -129,14 +191,19 @@ impl Projection<'_> {
         )
     }
 
-    /// Forecast one period and plan against available resources. Revisions,
+    /// Forecast one period and plan against available resources. Later revisions,
     /// duplicate observation times and future rows require a new reader slice.
     pub fn plan(
         &self,
         series: &Series,
         supply: &Supply,
     ) -> Result<Receipt<CooperativePlanReceipt>, IntelligenceError> {
-        self.check_laws()?;
+        if let Some(law) = self.laws.keys().next() {
+            return Err(invalid(format!("unsupported supply law {law}")));
+        }
+        self.integer_property(&series.kind, &series.value)?;
+        self.integer_property(&supply.kind, &supply.capacity)?;
+        self.integer_property(&supply.kind, &supply.cost)?;
         identifier(&series.expected_unit)?;
         if series.kind == supply.kind {
             return Err(invalid("ambiguous resource and observation types"));
@@ -145,10 +212,16 @@ impl Projection<'_> {
         let mut ids = Vec::new();
         let mut costs = Vec::new();
         let mut capacities = Vec::new();
-        for &row in self.latest.values() {
+        let mut seen = std::collections::BTreeSet::new();
+        for &row in &self.history {
             let kind = &row.object.object_type;
             if *kind != series.kind && *kind != supply.kind {
                 continue;
+            }
+            if !seen.insert(&row.object) {
+                return Err(invalid(
+                    "planning requires a single version per input object",
+                ));
             }
             let unit = if *kind == series.kind {
                 &series.unit
@@ -165,7 +238,10 @@ impl Projection<'_> {
                 if observations
                     .insert(
                         row.observed_ms,
-                        (row.recorded_ms, i128::from(row.integer(&series.value)?)),
+                        (
+                            row.recorded_ms,
+                            i128::from(u32::try_from(row.integer(&series.value)?).map_err(error)?),
+                        ),
                     )
                     .is_some()
                 {

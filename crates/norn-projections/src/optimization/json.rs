@@ -227,7 +227,7 @@ impl<'a> Fields<'a> {
     }
 }
 
-fn is_metric_ident(token: &str) -> bool {
+pub(crate) fn is_metric_ident(token: &str) -> bool {
     let mut chars = token.chars();
     let Some(first) = chars.next() else {
         return false;
