@@ -316,7 +316,7 @@ impl ExploreSession {
             };
             if action == Some(creator_action_id) {
                 creators.insert(uid.to_owned());
-            } else if action == Some(approver_action_id) && creators.get(uid).is_some() {
+            } else if action == Some(approver_action_id) && BTreeSet::contains(&creators, uid) {
                 return Ok(true);
             }
         }
@@ -696,7 +696,7 @@ fn minimize_subsequence<T: Copy>(
             let candidate: Vec<_> = steps
                 .iter()
                 .enumerate()
-                .filter_map(|(index, step)| (!(start..end).contains(&index)).then_some(*step))
+                .filter_map(|(index, step)| (index < start || index >= end).then_some(*step))
                 .collect();
             attempts = attempts.saturating_add(1);
             if test(&candidate)? {

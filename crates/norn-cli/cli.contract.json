@@ -2855,6 +2855,28 @@
           "default": [],
           "values": []
         },
+        "explore": {
+          "long": "explore",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
+        "export": {
+          "long": "export",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
         "foundation": {
           "long": "foundation",
           "short": null,
@@ -2881,6 +2903,35 @@
           "values": [
             "true",
             "false"
+          ]
+        },
+        "max_steps": {
+          "long": "max-steps",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [
+            "64"
+          ],
+          "values": []
+        },
+        "mode": {
+          "long": "mode",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [
+            "regression"
+          ],
+          "values": [
+            "regression",
+            "repro"
           ]
         },
         "org": {
@@ -2918,6 +2969,19 @@
             "true",
             "false"
           ]
+        },
+        "seed": {
+          "long": "seed",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [
+            "0"
+          ],
+          "values": []
         },
         "source": {
           "long": "source",

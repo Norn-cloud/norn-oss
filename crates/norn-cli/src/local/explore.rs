@@ -42,7 +42,7 @@ impl ExploreExportMode {
 #[derive(Debug, Args, Default)]
 pub(crate) struct ExploreArgs {
     /// Run bounded deterministic exploration (`coverage`, `sod:<create>:<approve>`,
-    /// `race:<actA>:<actB>[:<type>]`, `sla:<type>[:<ms>]`, `invariant:<expr>[:<type>]`,
+    /// `race:<actA>:<actB>[:<type>]`, `sla:<type>[:<ms>]`, `invariant:[<type>::]<expr>`,
     /// `state:<type>:<state>`, `action:<id>[:<role>]`, or a JSON target object).
     #[arg(long, value_name = "TARGET")]
     pub(crate) explore: Option<String>,
@@ -150,18 +150,24 @@ pub(super) fn execute_explore_test(args: &TestArgs, boundary_root: Option<&Path>
         Ok(parsed) => parsed,
         Err(err) => return CommandOutput::usage_or_io_error(&err),
     };
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let resolve_cli = |path: &Path| -> PathBuf {
+        if boundary_root.is_none() && path.is_relative() {
+            cwd.join(path)
+        } else {
+            path.to_path_buf()
+        }
+    };
+    let resolved_source = args.pack.source.as_deref().map(resolve_cli);
+    let resolved_artifacts = args.pack.artifacts.as_deref().map(resolve_cli);
     let root = boundary_root.map_or_else(
         || {
-            args.pack
-                .source
+            resolved_source
                 .as_deref()
-                .or(args.pack.artifacts.as_deref())
+                .or(resolved_artifacts.as_deref())
                 .and_then(Path::parent)
                 .filter(|dir| !dir.as_os_str().is_empty())
-                .map_or_else(
-                    || std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-                    Path::to_path_buf,
-                )
+                .map_or_else(|| cwd.clone(), Path::to_path_buf)
         },
         Path::to_path_buf,
     );
@@ -173,14 +179,14 @@ pub(super) fn execute_explore_test(args: &TestArgs, boundary_root: Option<&Path>
             &args.pack.base,
         )
         .iter()
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(|p| resolve_cli(p).to_string_lossy().into_owned())
         .collect::<Vec<_>>(),
     });
     if let Some(obj) = open_args.as_object_mut() {
-        if let Some(source) = &args.pack.source {
+        if let Some(source) = &resolved_source {
             obj.insert("source".to_owned(), json!(source.to_string_lossy()));
         }
-        if let Some(artifacts) = &args.pack.artifacts {
+        if let Some(artifacts) = &resolved_artifacts {
             obj.insert("artifacts".to_owned(), json!(artifacts.to_string_lossy()));
         }
     }
@@ -298,7 +304,7 @@ fn parse_explore_target(raw: &str) -> Result<(Value, Value, bool), String> {
     let Some((prefix, rest)) = trimmed.split_once(':') else {
         return Err(format!(
             "invalid --explore target `{raw}`; use coverage, sod:<create>:<approve>, \
-             race:<actA>:<actB>[:<type>], sla:<type>[:<ms>], invariant:<expr>[:<type>], \
+             race:<actA>:<actB>[:<type>], sla:<type>[:<ms>], invariant:[<type>::]<expr>, \
              state:<type>:<state>, action:<id>[:<role>], or a JSON target object"
         ));
     };

@@ -193,7 +193,7 @@ fn sod_candidate(
         }
         let mut input = action_input(approver, ctx.snapshot, ctx.serial, random, true);
         reuse_object_id_from_step(approver, prev, &mut input);
-        return action_step(approver_action_id, &actor, input, ctx.serial);
+        return action_step(approver_action_id, &actor, &input, ctx.serial);
     }
     if let Some(creator) = find_action(actions, creator_action_id) {
         let actor_idx = ctx
@@ -206,7 +206,7 @@ fn sod_candidate(
             .cloned()
             .unwrap_or_else(|| json!({"userId": "explore-creator-a", "roles": ["member"]}));
         let input = action_input(creator, ctx.snapshot, ctx.serial, random, false);
-        return action_step(creator_action_id, &actor, input, ctx.serial);
+        return action_step(creator_action_id, &actor, &input, ctx.serial);
     }
     general_candidate(ctx, actions, actors, random)
 }
@@ -240,7 +240,7 @@ fn race_candidate(
             .get("actionId")
             .and_then(Value::as_str)
             .unwrap_or(action_a);
-        return action_step(id, &actor, input, ctx.serial);
+        return action_step(id, &actor, &input, ctx.serial);
     }
     let phase = ctx.step_index.checked_rem(4).unwrap_or_default();
     let completing = has_a ^ has_b;
@@ -267,7 +267,7 @@ fn race_candidate(
     };
     let actor = pick_actor(actors, None, random);
     let input = action_input(chosen, ctx.snapshot, ctx.serial, random, true);
-    let step = action_step(next_id, &actor, input, ctx.serial);
+    let step = action_step(next_id, &actor, &input, ctx.serial);
     if !completing && ctx.step_index >= 4 && phase == 2 && has_rows {
         return json!({
             "op": "fork",
@@ -316,7 +316,7 @@ fn sla_candidate(
             let actor = pick_actor(actors, None, random);
             let input = action_input(action, ctx.snapshot, ctx.serial, random, false);
             if let Some(id) = action.get("actionId").and_then(Value::as_str) {
-                return action_step(id, &actor, input, ctx.serial);
+                return action_step(id, &actor, &input, ctx.serial);
             }
         }
     }
@@ -380,7 +380,7 @@ fn general_candidate(
     let Some(action_id) = action.get("actionId").and_then(Value::as_str) else {
         return json!({"op": "advance_clock", "ms": 1});
     };
-    let step = action_step(action_id, &actor, input, ctx.serial);
+    let step = action_step(action_id, &actor, &input, ctx.serial);
     if slot == 7 && !ctx.snapshot.rows.is_empty() {
         return json!({
             "op": "fork",
@@ -399,7 +399,7 @@ fn idempotency_probe(history: &[&RuntimeValue], step_index: usize) -> Option<Val
     let mut doc = serde_json::to_value(prev).ok()?;
     let obj = doc.as_object_mut()?;
     obj.remove("expect");
-    let mutate = step_index.checked_rem(2) == Some(1);
+    let mutate = step_index.checked_div(8).and_then(|q| q.checked_rem(2)) == Some(1);
     if mutate && let Some(input) = obj.get_mut("input").and_then(Value::as_object_mut) {
         mutate_input_map(input);
     }
@@ -495,7 +495,7 @@ fn pick_actor(actors: &[Value], preferred_role: Option<&str>, random: &mut Choic
 fn action_step(
     action_id: &str,
     actor: &Value,
-    input: Map<String, Value>,
+    input: &Map<String, Value>,
     serial: WorldId,
 ) -> Value {
     json!({
