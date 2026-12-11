@@ -213,9 +213,8 @@ pub(crate) fn check_directories(root: &Path) -> Result<Vec<Violation>, String> {
             let name = &entry.name;
             let max = entry.max_bytes;
             let display = entry.paths.join(", ");
-            let message = format!(
-                "{MANIFEST}: {name} ({display}): {bytes} bytes exceeds budget {max} bytes"
-            );
+            let message =
+                format!("{MANIFEST}: {name} ({display}): {bytes} bytes exceeds budget {max} bytes");
             violations.push(violation(FIXTURE_GUARD, message));
         }
     }
@@ -359,7 +358,7 @@ mod tests {
         let (root, manifest, bin) = (dir.path(), dir.path().join("b.toml"), dir.path().join("target/release/norn"));
         std::fs::write(&manifest, sample)?; std::fs::create_dir_all(root.join("target/release"))?; std::fs::create_dir_all(root.join("crates/a/tests/fixtures"))?; std::fs::write(root.join("crates/a/tests/fixtures/t.json"), b"0123456789")?;
         for (bytes, target, want) in [(None, None, (1, 0)), (None, Some("target/release/norn"), (1, 0)), (Some(b"0123456789".as_slice()), None, (2, 0)), (Some(b"01234567890".as_slice()), Some("target/release/norn"), (0, 1))] { if let Some(d) = bytes { std::fs::write(&bin, d)?; } else if bin.exists() { std::fs::remove_file(&bin)?; } let (p, f) = check_manifest(root, &manifest, target.map(Path::new))?; assert_eq!((p.len(), f.len()), want); }
-        std::fs::write(root.join("crates/a/tests/fixtures/t2.json"), b"012")?; assert_eq!(check_manifest(root, &manifest, None)?.1.len(), 1);
+        std::fs::remove_file(&bin)?; std::fs::write(root.join("crates/a/tests/fixtures/t2.json"), b"012")?; assert_eq!(check_manifest(root, &manifest, None)?.1.len(), 1);
         assert!(matches_rel_path("target/release/norn", "target/release/norn")); assert!(matches_rel_path("/x/target/release/norn", "target/release/norn")); assert!(!matches_rel_path("my-target/release/norn", "target/release/norn"));
         for (next, want) in [(sample.replace("10", "9"), None), (sample.replace("10", "11"), Some("baseline-raised-count")), (sample.replace("12", "13"), Some("baseline-raised-count")), (sample.replace(", \"alt/norn\"", ""), Some("baseline-removed-entry")), ("[[artifact]]\nname = \"norn\"\nmax_bytes = 10\npaths = [\"target/release/norn\", \"alt/norn\"]\n".to_owned(), Some("baseline-removed-entry"))] { assert_eq!(monotonic(sample, &next)?.first().map(|v| v.rule), want); }
         Ok(()) }

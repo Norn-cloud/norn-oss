@@ -975,7 +975,7 @@ pub(crate) fn load(graph: &ModuleGraph<'_>, storage: &mut InMemoryStorage) {
             Some((
                 source_crate(path)?,
                 path.to_string_lossy().replace('\\', "/"),
-                ancestor_prefixes(*path, &parents),
+                ancestor_prefixes(path, &parents),
                 &graph.file(path)?.facts.wiring,
             ))
         })

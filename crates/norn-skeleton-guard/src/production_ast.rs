@@ -317,7 +317,7 @@ impl<'a> ModuleGraph<'a> {
     pub(crate) fn module_parents(&self) -> BTreeMap<&'a Path, Vec<&'a Path>> {
         let mut parents: BTreeMap<&'a Path, Vec<&'a Path>> = BTreeMap::new();
         for (&parent, edges) in &self.nodes {
-            if is_crate_root(parent) || self.file(parent).is_none() {
+            if is_crate_root(parent) || !self.production_files().contains_key(parent) {
                 continue;
             }
             let krate = source_crate(parent);

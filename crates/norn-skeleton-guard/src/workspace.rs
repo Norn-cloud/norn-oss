@@ -561,13 +561,7 @@ impl Workspace<'_> {
                     out
                 }
                 Guard::BoundaryFiles => policy::check_member_layout(root, inputs.members, selected),
-                Guard::MarkdownBudget => markdown::check_files(
-                    root,
-                    &read(&root.join(MARKDOWN_BASELINE))?,
-                    self.options.base.is_some(),
-                    inputs.files,
-                )
-                .map_err(|err| err.to_string())?,
+                Guard::MarkdownBudget => self.check_markdown_budget(inputs.files)?,
                 Guard::Ring0WasmTargets if global("crates/norn-checker-wasm/moon.yml") => {
                     policy::wasm_targets(root)?
                 }
@@ -636,6 +630,19 @@ impl Workspace<'_> {
         };
         let violations = self.filter(findings);
         Ok(CheckResult::new(spec.name, skipped, started, violations))
+    }
+
+    fn check_markdown_budget(
+        &self,
+        files: &[crate::workspace_files::Entry],
+    ) -> Result<Vec<Violation>, String> {
+        markdown::check_files(
+            self.root,
+            &read(&self.root.join(MARKDOWN_BASELINE))?,
+            self.options.base.is_some(),
+            files,
+        )
+        .map_err(|err| err.to_string())
     }
 }
 
