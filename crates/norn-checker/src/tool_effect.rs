@@ -11,7 +11,7 @@
 //!
 //! The check is pure and sans-IO: it reads only the values it is given.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{ArtifactEnvelope, ArtifactPayload, ScopeRef};
 use serde_json::{Map, Value};
@@ -268,18 +268,20 @@ fn to_diagnostic(artifact_id: &str, base_pointer: &str, refusal: EffectRefusal) 
     }
 }
 
+type ParsedBinding = Result<DeclaredBinding, Box<Diagnostic>>;
+
 fn parse_binding_entry(
     artifact_id: &str,
     base_pointer: &str,
     default_id: Option<&str>,
     entry: &Value,
-) -> Result<DeclaredBinding, Diagnostic> {
+) -> ParsedBinding {
     let Some(obj) = entry.as_object() else {
-        return Err(to_diagnostic(
+        return Err(Box::new(to_diagnostic(
             artifact_id,
             base_pointer,
             refusal(EFFECT_INVALID, "", "tool binding entry must be an object."),
-        ));
+        )));
     };
     let binding_id = obj
         .get("id")
@@ -313,7 +315,7 @@ fn parse_binding_entry(
     })
 }
 
-fn extract_bindings(artifact: &ArtifactEnvelope) -> Vec<Result<DeclaredBinding, Diagnostic>> {
+fn extract_bindings(artifact: &ArtifactEnvelope) -> Vec<ParsedBinding> {
     let ArtifactPayload::Connector(payload) = &artifact.payload else {
         return Vec::new();
     };
@@ -326,7 +328,7 @@ fn extract_bindings(artifact: &ArtifactEnvelope) -> Vec<Result<DeclaredBinding, 
     };
     let owner = artifact.artifact_id.as_str();
     let Ok(Value::Object(root)) = serde_json::to_value(raw) else {
-        return vec![Err(to_diagnostic(
+        return vec![Err(Box::new(to_diagnostic(
             owner,
             TOOL_EFFECT_POINTER_BASE,
             refusal(
@@ -334,7 +336,7 @@ fn extract_bindings(artifact: &ArtifactEnvelope) -> Vec<Result<DeclaredBinding, 
                 "",
                 "norn.tool_effect/1 must be a JSON object.",
             ),
-        ))];
+        )))];
     };
     if let Some(bindings) = root.get("bindings") {
         match bindings {
@@ -357,7 +359,7 @@ fn extract_bindings(artifact: &ArtifactEnvelope) -> Vec<Result<DeclaredBinding, 
                 })
                 .collect(),
             Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
-                vec![Err(to_diagnostic(
+                vec![Err(Box::new(to_diagnostic(
                     owner,
                     TOOL_EFFECT_POINTER_BASE,
                     refusal(
@@ -365,7 +367,7 @@ fn extract_bindings(artifact: &ArtifactEnvelope) -> Vec<Result<DeclaredBinding, 
                         "/bindings",
                         "bindings must be an array or object of tool bindings.",
                     ),
-                ))]
+                )))]
             }
         }
     } else {
@@ -384,13 +386,13 @@ pub(crate) fn check_artifact_set(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> Vec<Diagnostic> {
-    let candidate_ids: BTreeMap<&str, ()> = artifacts
+    let candidate_ids: BTreeSet<&str> = artifacts
         .iter()
-        .map(|artifact| (artifact.artifact_id.as_str(), ()))
+        .map(|artifact| artifact.artifact_id.as_str())
         .collect();
     let mut admitted: BTreeMap<String, (&str, &ScopeRef, Effect)> = BTreeMap::new();
     for artifact in base {
-        if candidate_ids.contains_key(artifact.artifact_id.as_str()) {
+        if BTreeSet::contains(&candidate_ids, artifact.artifact_id.as_str()) {
             continue;
         }
         for entry in extract_bindings(artifact) {
@@ -417,7 +419,7 @@ pub(crate) fn check_artifact_set(
             let binding = match entry {
                 Ok(binding) => binding,
                 Err(diag) => {
-                    diagnostics.push(diag);
+                    diagnostics.push(*diag);
                     continue;
                 }
             };
