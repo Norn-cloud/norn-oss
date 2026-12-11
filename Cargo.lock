@@ -4599,6 +4599,7 @@ dependencies = [
  "norn-formats",
  "norn-intake-gateway",
  "norn-ir",
+ "norn-search",
  "norn-workers",
  "rustix",
  "serde",
@@ -4790,6 +4791,22 @@ dependencies = [
  "statrs",
  "survival",
  "vpsearch",
+]
+
+[[package]]
+name = "norn-search"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crc32fast",
+ "norn-canonical",
+ "object_store 0.14.2",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.20",
+ "unicode-segmentation",
 ]
 
 [[package]]

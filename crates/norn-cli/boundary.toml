@@ -8,6 +8,7 @@ allowed_norn = [
   "norn-expr",
   "norn-formats",
   "norn-intake-gateway",
+  "norn-search",
   "norn-workers",
 ]
 dev_only_norn = []

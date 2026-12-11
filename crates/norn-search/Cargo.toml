@@ -1,0 +1,26 @@
+[package]
+name = "norn-search"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Governed hybrid search (BM25, SPFresh vector ANN, trigram grep) and actor-native content-addressed RepoStore over object_store"
+
+[features]
+default = ["object-store"]
+object-store = ["dep:bytes", "dep:object_store"]
+
+[dependencies]
+bytes = { version = "1", optional = true }
+crc32fast = "1"
+norn-canonical = { path = "../norn-canonical" }
+object_store = { version = "0.14.2", default-features = false, optional = true }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+unicode-segmentation = "1"
+
+[lints]
+workspace = true

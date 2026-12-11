@@ -25,6 +25,7 @@ mod optimize;
 mod pack_lock;
 mod red_team;
 mod remote;
+mod search_cmd;
 mod source;
 mod verify;
 mod worker_cmd;
@@ -237,6 +238,8 @@ pub(crate) enum Command {
     Intake(intake_cmd::IntakeArgs),
     /// Run stateless pure-Rust document, media, and business utility workers.
     Worker(worker_cmd::WorkerArgs),
+    /// Build and query pre-filtered hybrid search segments backed by `norn-search`.
+    Search(search_cmd::SearchArgs),
     /// Print the HOST-TREE-1 source-tree digest of a directory.
     #[command(
         long_about = "Print the HOST-TREE-1 source-tree digest of a directory (FUNCTION-HOST-1's implementation.digest for a built-in crate). Every regular file below the directory counts, except entries whose name starts with '.' and directories named 'target'. Symlinks and non-UTF-8 names refuse. Run it on a clean checkout."
@@ -451,6 +454,7 @@ fn command_wants_json(command: &Command) -> bool {
         Command::Resolve(args) => args.json,
         Command::Intake(args) => args.wants_json(),
         Command::Worker(args) => args.wants_json(),
+        Command::Search(args) => args.wants_json(),
         Command::Test(args) => args.json,
         Command::Perform(_) => true,
         Command::Version { json } => *json,
@@ -505,6 +509,7 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
         Command::Resolve(args) => legacy_to_output(intelligence_cmd::execute_resolve(&args)),
         Command::Intake(args) => legacy_to_output(intake_cmd::execute(&args)),
         Command::Worker(args) => legacy_to_output(worker_cmd::execute(&args)),
+        Command::Search(args) => legacy_to_output(search_cmd::execute(&args)),
         Command::Eval {
             defs,
             org,
