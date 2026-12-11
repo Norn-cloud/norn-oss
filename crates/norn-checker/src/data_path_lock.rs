@@ -48,7 +48,7 @@ pub enum PathKind {
     Command,
     /// A view returns a column to its readers.
     View,
-    /// A `norn.read` grant exposes an entity's stored properties.
+    /// A direct read or an action slice consumes stored properties.
     Read,
 }
 
