@@ -60,6 +60,8 @@ pub enum CheckPhase {
     Concepts,
     /// Admit `norn.v2/1.0.0` programs and check their information flow.
     V2Programs,
+    /// Check declared connector tool effect and reconcile contracts.
+    ToolEffects,
     /// Merge findings in admission order and deduplicate them.
     Deduplicate,
 }

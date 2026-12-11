@@ -296,8 +296,37 @@ id = "no-silent-policy-degrade"
 rule = "datalog-silent-policy-degrade"
 predicate = "unwaived_silent_policy_degrade"
 statement = "Production norn-cell-do modules must not silently degrade policy via `install_actions(None, ...)` or `if let Ok(...) = ...write()` lock-poison swallowing; shrink-only silent_policy_degrade_waived facts name existing debt."
-# Shrink-only waiver (retire to zero once tenant.rs uses atomic fail-closed policy state):
+# Shrink-only waivers (retired to zero once tenant.rs adopted atomic fail-closed policy state):
 program = """
-silent_policy_degrade_waived("crates/norn-cell-do/src/tenant.rs").
 unwaived_silent_policy_degrade(File) :- silent_policy_degrade(File), !silent_policy_degrade_waived(File).
+"""
+
+[[datalog_law]]
+id = "no-ambient-wall-clock"
+rule = "datalog-ambient-wall-clock"
+predicate = "unwaived_ambient_wall_clock"
+statement = "Production Rust modules outside designated host clock boundaries must not read ambient wall-clock time (SystemTime::now, Utc::now, Local::now, OffsetDateTime::now_utc/now_local, Timestamp::now, Zoned::now); shrink-only ambient_wall_clock_waived facts name the designated host clock boundaries."
+program = """
+ambient_wall_clock_waived("crates/norn-api/src/bin/norn-upload-worker.rs").
+ambient_wall_clock_waived("crates/norn-cell-do/src/dev.rs").
+ambient_wall_clock_waived("crates/norn-cell-do/src/olapd.rs").
+ambient_wall_clock_waived("crates/norn-cell-rivet/src/actor.rs").
+ambient_wall_clock_waived("crates/norn-cli/src/local/dev_server.rs").
+unwaived_ambient_wall_clock(File) :- ambient_wall_clock(File), !ambient_wall_clock_waived(File).
+"""
+
+[[datalog_law]]
+id = "no-ambient-rng"
+rule = "datalog-ambient-rng"
+predicate = "unwaived_ambient_rng"
+statement = "Production Rust modules outside designated host CSPRNG/entropy boundaries must not draw ambient randomness (rand::*, thread_rng, rng(), RandomState::new, getrandom, OsRng); shrink-only ambient_rng_waived facts name the designated crypto/secret/entropy boundaries."
+program = """
+ambient_rng_waived("crates/norn-api/src/actions/v2.rs").
+ambient_rng_waived("crates/norn-cell-do/src/connections/vault.rs").
+ambient_rng_waived("crates/norn-cell-do/src/dev/checkpoint_key.rs").
+ambient_rng_waived("crates/norn-cell-do/src/dev/state.rs").
+ambient_rng_waived("crates/norn-cell-do/src/incident.rs").
+ambient_rng_waived("crates/norn-cell-do/src/olapd.rs").
+ambient_rng_waived("crates/norn-olap-datafusion/src/datafusion/catalog.rs").
+unwaived_ambient_rng(File) :- ambient_rng(File), !ambient_rng_waived(File).
 """

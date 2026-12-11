@@ -230,8 +230,8 @@ pub use sealing::{
 };
 pub use tool_effect::{
     EFFECT_INVALID, EFFECT_KEY_FIXED, EFFECT_KEY_NOT_INPUT, EFFECT_NO_DEDUP_CONTRACT,
-    EFFECT_QUERY_CONTRACT, EFFECT_RECONCILE_NOT_QUERY, Effect, EffectRefusal, check_effect,
-    check_reconcile,
+    EFFECT_QUERY_CONTRACT, EFFECT_RECONCILE_NOT_QUERY, Effect, EffectRefusal, TOOL_EFFECT_EXTENSION,
+    check_effect, check_reconcile,
 };
 pub use typed_roots::decode_artifact_json;
 

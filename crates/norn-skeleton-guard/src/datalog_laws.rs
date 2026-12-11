@@ -24,7 +24,9 @@ use syn::{Expr, Item, Pat, Type};
 use walkdir::WalkDir;
 
 use crate::laws::{MANIFEST, Manifest};
-use crate::production_ast::{ModuleGraph, node_is_production, production};
+use crate::production_ast::{
+    ModuleGraph, imports, node_is_production, production, production_members, production_node,
+};
 use crate::workspace_policy::read;
 use crate::{Violation, violation};
 
@@ -496,8 +498,10 @@ fn has_outbox_sql_write(rel_path: &str, source: &str) -> Result<bool, String> {
     Ok(visitor.found)
 }
 
+#[derive(Default)]
 struct AmbientEnvVisitor {
     found: bool,
+    env_aliases: BTreeSet<String>,
 }
 
 impl<'ast> Visit<'ast> for AmbientEnvVisitor {
@@ -506,6 +510,31 @@ impl<'ast> Visit<'ast> for AmbientEnvVisitor {
             visit::visit_item(self, item);
         }
     }
+
+    production_node!(visit_expr, Expr);
+    production_members!();
+
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        if self.found {
+            return;
+        }
+        imports(&item.tree, &mut Vec::new(), &mut |path, alias| {
+            let is_std_env = path.first().map(String::as_str) == Some("std")
+                && path.get(1).map(String::as_str) == Some("env");
+            let is_rel_env = path.first().map(String::as_str) == Some("env");
+            if is_std_env && path.len() == 2 {
+                self.env_aliases.insert(alias.to_owned());
+            } else if ((is_std_env && path.len() == 3) || (is_rel_env && path.len() == 2))
+                && matches!(
+                    path.last().map(String::as_str),
+                    Some("var" | "var_os" | "vars" | "vars_os" | "*")
+                )
+            {
+                self.found = true;
+            }
+        });
+    }
+
     fn visit_expr_path(&mut self, node: &'ast syn::ExprPath) {
         if !self.found {
             let segs: Vec<_> = node
@@ -514,13 +543,14 @@ impl<'ast> Visit<'ast> for AmbientEnvVisitor {
                 .iter()
                 .map(|s| s.ident.to_string())
                 .collect();
-            let len = segs.len();
-            if len >= 2
-                && segs.get(len.saturating_sub(2)).map(String::as_str) == Some("env")
-                && matches!(
-                    segs.get(len.saturating_sub(1)).map(String::as_str),
-                    Some("var" | "var_os" | "vars" | "vars_os")
-                )
+            if let (Some(prev), Some(last)) = (
+                segs.len()
+                    .checked_sub(2)
+                    .and_then(|idx| segs.get(idx))
+                    .map(String::as_str),
+                segs.last().map(String::as_str),
+            ) && (prev == "env" || self.env_aliases.contains(prev))
+                && matches!(last, "var" | "var_os" | "vars" | "vars_os")
             {
                 self.found = true;
             }
@@ -530,11 +560,11 @@ impl<'ast> Visit<'ast> for AmbientEnvVisitor {
 }
 
 fn has_ambient_env_read(rel_path: &str, source: &str) -> Result<bool, String> {
-    if !source.contains("env::var") {
+    if !source.contains("env") || (!source.contains("var") && !source.contains("env::*")) {
         return Ok(false);
     }
     let file = syn::parse_file(source).map_err(|err| format!("parse {rel_path}: {err}"))?;
-    let mut visitor = AmbientEnvVisitor { found: false };
+    let mut visitor = AmbientEnvVisitor::default();
     visitor.visit_file(&file);
     Ok(visitor.found)
 }
@@ -691,6 +721,8 @@ fn leak_rule_name(rule: &str) -> &'static str {
         "datalog-shelfware-bypass" => "datalog-shelfware-bypass",
         "datalog-kernel-record-registry-sync" => "datalog-kernel-record-registry-sync",
         "datalog-silent-policy-degrade" => "datalog-silent-policy-degrade",
+        "datalog-ambient-wall-clock" => "datalog-ambient-wall-clock",
+        "datalog-ambient-rng" => "datalog-ambient-rng",
         _ => "datalog-law-violation",
     }
 }
@@ -736,4 +768,27 @@ pub(crate) fn evaluate(
         }
     }
     Ok(violations)
+}
+
+#[cfg(test)]
+#[rustfmt::skip]
+mod tests {
+    #[test]
+    fn ambient_env_catches_item_use_aliases_and_ignores_tests() -> Result<(), String> {
+        let cases = [
+            ("use std::env::var; fn f() { let _ = var(\"X\"); }", true),
+            ("use std::env::var as v; fn f() { let _ = v(\"X\"); }", true),
+            ("use std::env::{self, var_os}; fn f() { let _ = var_os(\"X\"); }", true),
+            ("use std::env::*; fn f() { let _ = vars(); }", true),
+            ("use std::env as e; fn f() { let _ = e::vars_os(); }", true),
+            ("fn f() { let _ = std::env::var_os(\"X\"); }", true),
+            ("fn f() { let _ = std::env::current_dir(); }", false),
+            ("#[cfg(test)] mod t { use std::env::var; fn f() { let _ = var(\"X\"); } }", false),
+            ("#[cfg(test)] use std::env::var as v; fn f() {}", false),
+        ];
+        for (src, want) in cases {
+            assert_eq!(super::has_ambient_env_read("test.rs", src)?, want, "{src}");
+        }
+        Ok(())
+    }
 }
