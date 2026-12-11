@@ -318,7 +318,13 @@ pub fn observed_tombstone_record_type() -> ObjectTypeDef {
 pub fn naming_series_counter_record_type() -> ObjectTypeDef {
     kernel_record_type(
         norn_kernel::NAMING_SERIES_COUNTER_TYPE,
-        &["objectType", "keyName", "generatedProperty", "tzdbVersion", "period"],
+        &[
+            "objectType",
+            "keyName",
+            "generatedProperty",
+            "tzdbVersion",
+            "period",
+        ],
         &["declaration", "scope", "current"],
     )
 }
