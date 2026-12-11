@@ -127,7 +127,7 @@ pub struct AnchoringFinding {
     /// Registered `anchoring.*` diagnostic code.
     pub code: String,
     /// Engine capability or anchoring family (`mapping_ingest`, `quantity_ledger`,
-    /// `temporal_interval`, `hierarchy_acyclicity`, `domain_anchoring`).
+    /// `temporal_interval`, `hierarchy_acyclicity`, `domain_anchoring`, `composition_heuristic`).
     pub capability: String,
     /// Candidate artifact id where the violation was declared.
     pub artifact_id: String,
@@ -308,6 +308,7 @@ pub(super) struct TypeIndex {
     interfaces: BTreeMap<String, InterfaceDef>,
     object_by_artifact_id: BTreeMap<String, String>,
     interface_by_artifact_id: BTreeMap<String, String>,
+    approval_gates: BTreeSet<String>,
     mapping_targets: BTreeSet<String>,
     manual_writers: BTreeMap<String, BTreeSet<String>>,
     posting_neighbors: BTreeSet<String>,
@@ -321,6 +322,7 @@ impl TypeIndex {
             interfaces: BTreeMap::new(),
             object_by_artifact_id: BTreeMap::new(),
             interface_by_artifact_id: BTreeMap::new(),
+            approval_gates: BTreeSet::new(),
             mapping_targets: BTreeSet::new(),
             manual_writers: BTreeMap::new(),
             posting_neighbors: BTreeSet::new(),
@@ -361,6 +363,17 @@ impl TypeIndex {
         }
         for artifact in base.iter().chain(artifacts) {
             index.index_ledger_evidence(artifact);
+            if matches!(artifact.payload, ArtifactPayload::Widget(_))
+                && let Some(ux) = payload_json(artifact)
+                    .and_then(|v| serde_json::from_value::<norn_ir::WidgetRoot>(v).ok())
+                    .and_then(|widget| widget.ux)
+            {
+                for anchor in ux.semantic_anchors {
+                    if let norn_ir::UiSemanticAnchor::ApprovalGate { object_type, .. } = anchor {
+                        index.approval_gates.insert(object_type);
+                    }
+                }
+            }
             if matches!(artifact.payload, ArtifactPayload::Mapping(_))
                 && let Some(mapping) =
                     payload_json(artifact).and_then(|v| serde_json::from_value::<MappingIr>(v).ok())
@@ -913,6 +926,107 @@ mod tests {
         assert_eq!(hits(&[bloat], &[], codes::WORKFLOW_WRAPPER_BLOAT), 1);
         assert_eq!(hits(&[snap], &[], codes::MATERIALIZED_PROJECTION_OBJECT), 1);
         assert!(analyze_anchoring(&[prov_obs, good_req, good_audit], &[]).is_clean());
+        Ok(())
+    }
+
+    #[test]
+    fn composition_depends_on_bindings_and_payload_across_renames() -> TestResult {
+        let mut pairs = Vec::new();
+        for (name, snapshot, key, field, start, end, step) in [
+            (
+                "acme.LeaveRequest",
+                "acme.MarginSnapshot",
+                "id",
+                "status",
+                "pending",
+                "approved",
+                "approve",
+            ),
+            ("acme.X", "acme.Y", "k", "f", "a", "b", "go"),
+        ] {
+            let entity = |target: &str, anchor: &str, property: Value, machines: Value| {
+                env(
+                    &format!("{target}.entity"),
+                    "entity",
+                    &json!({
+                        "entityVersion":"2.0", "objectType":{
+                            "name":target, "implements":[anchor],
+                            "properties":[{"id":key,"type":{"kind":"text"}},property],
+                            "identity":[{"name":key,"properties":[key]}],"lifecycles":machines
+                        }
+                    })
+                    .to_string(),
+                )
+            };
+            let decision = |anchor: &str| {
+                entity(
+                    name,
+                    anchor,
+                    json!({"id":field,"type":{"kind":"enum","values":[{"value":start},{"value":end}]}}),
+                    json!([{"property":field,"initial":[start],"terminal":[end],
+                    "transitions":[{"id":step,"from":[start],"to":end}]}]),
+                )
+            };
+            let gate = env("acme.panel", "widget", &json!({
+                "widgetVersion":"0.1","widgetId":"acme.panel","dataDependencies":[],
+                "viewStates":[{"stateId":"ready","kind":"ready"}],"actionBindings":[],"permissions":[],
+                "ux":{"uxVersion":"0.1","pages":[],"dataBindings":[],"actionBindings":[],"fields":[],
+                    "forms":[],"actionPlacements":[],"navigationItems":[],"overrides":[],
+                    "semanticAnchors":[{"kind":"approval_gate","objectType":name,"slot":field,
+                        "exposesApprove":true,"exposesRefuseOrReturn":true}]}
+            }).to_string())?;
+            let workflow = decision("core.Agent")?;
+            if name == "acme.X" {
+                assert!(analyze_anchoring(std::slice::from_ref(&workflow), &[]).is_clean());
+            }
+            let base = [gate];
+            let rejected = |artifact, context: &[ArtifactEnvelope], code: &str| {
+                let report = analyze_anchoring(&[artifact], context);
+                assert!(!report.is_clean());
+                assert!(
+                    report
+                        .findings
+                        .iter()
+                        .all(|finding| finding.capability == "domain_anchoring")
+                );
+                assert_eq!(
+                    report
+                        .findings
+                        .iter()
+                        .map(|f| f.code.as_str())
+                        .collect::<Vec<_>>(),
+                    [code]
+                );
+            };
+            pairs.push(workflow.clone());
+            rejected(workflow, &base, codes::WORKFLOW_WRAPPER_BLOAT);
+            let derived =
+                json!({"id":field,"type":{"kind":"text"},"computed":format!("self.{key}")});
+            let projection = |anchor: &str| entity(snapshot, anchor, derived.clone(), json!([]));
+            pairs.push(projection("core.Agent")?);
+            rejected(
+                projection("core.Agent")?,
+                &[],
+                codes::MATERIALIZED_PROJECTION_OBJECT,
+            );
+            let writable = entity(
+                snapshot,
+                "core.Agent",
+                json!({"id":field,"type":{"kind":"text"}}),
+                json!([]),
+            )?;
+            assert!(
+                analyze_anchoring(
+                    &[decision("gov.Approval")?, projection("core.Evidence")?],
+                    &base
+                )
+                .is_clean()
+            );
+            let report = analyze_anchoring(&[writable], &[]);
+            assert_eq!(report.is_clean(), snapshot == "acme.Y");
+        }
+        let structural = crate::structural::analyze_structural(&pairs);
+        assert_eq!(structural.exact_clusters.len(), 2);
         Ok(())
     }
 

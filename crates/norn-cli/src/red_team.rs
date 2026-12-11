@@ -439,7 +439,6 @@ fn enforce_structural_duplicates(mut output: CommandOutput) -> CommandOutput {
 mod tests {
     use crate::test_support::{TempWorkspace, tools_norn_ts_root};
     use std::error::Error;
-    use std::path::PathBuf;
 
     use serde_json::{Value, json};
 
@@ -453,14 +452,9 @@ mod tests {
         assert!(!admitted);
         let report: Value = serde_json::from_str(&report_json)?;
         assert_eq!(report.get("admitted").and_then(Value::as_bool), Some(false));
-        assert!(
-            report.get("redTeam").is_none(),
-            "refused check must not attach redTeam: {report}"
-        );
-        assert!(
-            report.get("obligations").is_none(),
-            "refused check must not attach obligations: {report}"
-        );
+        for key in ["redTeam", "obligations"] {
+            assert!(report.get(key).is_none(), "{key}: {report}");
+        }
         Ok(())
     }
 
@@ -479,32 +473,60 @@ mod tests {
         Ok(())
     }
 
-    fn strict_check_args(
-        source: PathBuf,
-        org: Option<&str>,
-        env: Option<&str>,
-        strict_anchoring: bool,
-        tool_root: PathBuf,
-    ) -> crate::CheckArgs {
-        crate::CheckArgs {
-            artifact_input: crate::CheckArtifactArgs::default(),
-            source_input: crate::CheckSourceArgs {
-                source: Some(source),
-                forbid_unsafe_zen: false,
-                tool_root: Some(tool_root),
-            },
-            scope: crate::CheckScopeArgs {
-                org: org.map(str::to_owned),
-                env: env.map(str::to_owned),
-                forbid_unscoped_reads: false,
-            },
-            strict_anchoring,
-            proof: crate::CheckProofArgs::default(),
-            output: crate::CheckOutputArgs {
-                format: crate::check_render::CheckFormat::Json,
-                json: false,
-            },
+    #[test]
+    fn strict_composition_refuses_legacy_and_renamed_objects() -> TestResult {
+        let gate = json!({"widgetVersion":"0.1","widgetId":"acme.panel","dataDependencies":[],
+            "viewStates":[{"stateId":"ready","kind":"ready"}],"actionBindings":[],"permissions":[],
+            "ux":{"uxVersion":"0.1","pages":[],"dataBindings":[],"actionBindings":[],"fields":[],
+                "forms":[],"actionPlacements":[],"navigationItems":[],"overrides":[],
+                "semanticAnchors":[{"kind":"approval_gate","objectType":"acme.X","slot":"x"}]}});
+        let envelope = |id: &str, kind: &str, payload: Value| {
+            json!({
+                "irVersion":"0.1","artifactId":id,"kind":kind,"namespace":"acme","name":id,
+                "version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},
+                "dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":payload
+            })
+        };
+        let context = json!({"base":[envelope("acme.panel","widget",gate)]}).to_string();
+        let decision = |name, field, start, end, step| {
+            json!({
+                "name":name,"implements":["core.Agent"],"properties":[{"id":"id","type":{"kind":"text"}},
+                    {"id":field,"type":{"kind":"enum","values":[{"value":start},{"value":end}]}}],
+                "identity":[{"name":"primary","properties":["id"]}],"lifecycles":[{"property":field,
+                    "initial":[start],"terminal":[end],"transitions":[{"id":step,"from":[start],"to":end}]}]
+            })
+        };
+        let old = json!({"name":"acme.MarginSnapshot","implements":["core.Agent"],"properties":[{"id":"id","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]});
+        let new = json!({"name":"acme.Y","implements":["core.Agent"],"properties":[{"id":"k","type":{"kind":"text"}},{"id":"g","type":{"kind":"text"},"computed":"self.k"}],"identity":[{"name":"key","properties":["k"]}]});
+        let workflow = "anchoring.domain.workflow_wrapper_bloat";
+        let projection = "anchoring.domain.materialized_projection_object";
+        let leave = decision(
+            "acme.LeaveRequest",
+            "status",
+            "pending",
+            "approved",
+            "approve",
+        );
+        let opaque = decision("acme.X", "f", "a", "b", "go");
+        for (object, code) in [
+            (leave, workflow),
+            (opaque, workflow),
+            (old, projection),
+            (new, projection),
+        ] {
+            let payload = json!({"entityVersion":"2.0","objectType":object});
+            let input = json!([envelope("acme.test", "entity", payload)]);
+            let analysis = norn_checker_wasm::analyze_anchoring_json(&input.to_string(), &context)?;
+            let report =
+                json!({"admitted":true,"anchoring":serde_json::from_str::<Value>(&analysis)?});
+            let result =
+                super::enforce_strict_anchoring(super::CommandOutput::ok(report.to_string()));
+            let output: Value = serde_json::from_str(&result.stdout)?;
+            assert_eq!(result.exit_code, 1, "{output}");
+            assert_eq!(output.get("admitted"), Some(&json!(false)));
+            assert_eq!(output.pointer("/diagnostics/0/code"), Some(&json!(code)));
         }
+        Ok(())
     }
 
     #[test]
@@ -524,61 +546,47 @@ export const Item = Norn.type({
         )?;
         let render_txt =
             |s: &str| crate::check_render::render(s, crate::check_render::CheckFormat::Text, None);
-        let advisory = crate::run_check_args(&strict_check_args(
-            bare.clone(),
-            Some("org_demo"),
-            Some("dev"),
-            false,
-            ts_root.clone(),
-        ));
+        let mut args = crate::CheckArgs::default();
+        args.source_input.source = Some(bare);
+        args.source_input.tool_root = Some(ts_root);
+        args.scope.org = Some("org_demo".into());
+        args.scope.env = Some("dev".into());
+        args.output.format = crate::check_render::CheckFormat::Json;
+        let advisory = crate::run_check_args(&args);
         assert_eq!(advisory.exit_code, 0, "{}", advisory.stderr);
         let adv_json: Value = serde_json::from_str(&advisory.stdout)?;
-        assert_eq!(
-            adv_json.pointer("/anchoring/count").and_then(Value::as_u64),
-            Some(1)
-        );
+        assert_eq!(adv_json.pointer("/anchoring/count"), Some(&json!(1)));
         assert!(
             render_txt(&advisory.stdout)
                 .contains("anchoring: 1 finding (anchoring.domain.unanchored_object 1)")
         );
 
-        let strict = crate::run_check_args(&strict_check_args(
-            bare,
-            Some("org_demo"),
-            Some("dev"),
-            true,
-            ts_root.clone(),
-        ));
+        args.strict_anchoring = true;
+        let strict = crate::run_check_args(&args);
         assert_eq!(strict.exit_code, 1, "{}", strict.stdout);
         let sj: Value = serde_json::from_str(&strict.stdout)?;
-        assert_eq!(
-            (
-                sj.get("admitted"),
-                sj.get("receipt"),
-                sj.get("receiptSha256")
-            ),
-            (Some(&json!(false)), Some(&Value::Null), Some(&Value::Null))
-        );
+        assert_eq!(sj.get("admitted"), Some(&json!(false)));
+        for key in ["receipt", "receiptSha256"] {
+            assert_eq!(sj.get(key), Some(&Value::Null));
+        }
+        let code = "anchoring.domain.unanchored_object";
         assert_eq!(
             sj.pointer("/diagnostics/diagnostics/0/code"),
-            Some(&json!("anchoring.domain.unanchored_object"))
+            Some(&json!(code))
         );
         let rendered = render_txt(&strict.stdout);
         assert!(
             rendered.starts_with("REFUSED: ")
                 && rendered.contains("1 error")
-                && rendered.contains("anchoring.domain.unanchored_object")
+                && rendered.contains(code)
                 && rendered.contains("  fix: ")
         );
 
         scratch.write("norn.json", r#"{"sources":["src"],"scope":{"orgId":"org_demo","environmentId":"dev"},"strictAnchoring":true}"#)?;
-        let from_manifest = crate::run_check_args(&strict_check_args(
-            scratch.path().to_path_buf(),
-            None,
-            None,
-            false,
-            ts_root,
-        ));
+        args.strict_anchoring = false;
+        args.scope = crate::CheckScopeArgs::default();
+        args.source_input.source = Some(scratch.path().to_path_buf());
+        let from_manifest = crate::run_check_args(&args);
         assert_eq!(from_manifest.exit_code, 1, "{}", from_manifest.stdout);
         Ok(())
     }
