@@ -42,11 +42,24 @@ fn bindings(acl: &SourceAclMapping) -> impl Iterator<Item = (&str, ExternalSubje
     })
 }
 
-/// Flag a candidate mapping that drops its mirrored source ACL, lengthens
-/// the freshness TTL, drops or rebinds a sensitivity marking (or a
-/// sensitivity field), adds or rebinds a principal binding, drops a
-/// containing-group field, or adds a grant field. Tightening the TTL, adding
-/// markings, and dropping grants or bindings are not flagged.
+/// The connector, dataset, and envelope fields that tie envelopes to rows.
+fn source(acl: &SourceAclMapping) -> [(&'static str, &str); 6] {
+    [
+        ("connectorId", acl.connector_id.as_str()),
+        ("sourceSystem", acl.source_system.as_str()),
+        ("dataset", acl.dataset.as_str()),
+        ("sourceObjectIdField", acl.source_object_id_field.as_str()),
+        ("aclVersionField", acl.acl_version_field.as_str()),
+        ("syncedAtField", acl.synced_at_field.as_str()),
+    ]
+}
+
+/// Flag a candidate mapping that drops its mirrored source ACL, rebinds the
+/// connector, source system, dataset, or an envelope field (object id, ACL
+/// version, sync time), lengthens the freshness TTL, drops or rebinds a
+/// sensitivity marking (or a sensitivity field), adds or rebinds a principal
+/// binding, drops a containing-group field, or adds a grant field. Tightening
+/// the TTL, adding markings, and dropping grants or bindings are not flagged.
 pub(super) fn diff(artifact_id: &str, old: &Value, new: &Value, out: &mut Vec<Narrowing>) {
     let parse = |payload: &Value| {
         payload
@@ -66,6 +79,10 @@ pub(super) fn diff(artifact_id: &str, old: &Value, new: &Value, out: &mut Vec<Na
         widened("source_acl_removed", vec![old.connector_id], detail);
         return;
     };
+    let rebound = missing(source(&old), source(&new)).into_iter();
+    let rebound = owned(rebound.map(|(field, _)| field));
+    let detail = "source ACL connector, dataset, or envelope field rebound";
+    widened("source_acl_source_rebound", rebound, detail);
     if new.freshness_ttl_ms > old.freshness_ttl_ms {
         let (from, to) = (old.freshness_ttl_ms, new.freshness_ttl_ms);
         let detail = format!("source ACL freshnessTtlMs widened from {from} to {to}");
@@ -112,13 +129,14 @@ mod tests {
         for case in [
             json!([null, ["source_acl_removed"]]),
             json!([{"freshnessTtlMs": 900}, ["source_acl_ttl_widened"]]),
-            json!([{"freshnessTtlMs": 100}, []]),
+            json!([{"syncedAtField": "t"}, ["source_acl_source_rebound"]]),
+            json!([{"connectorId": "chat", "dataset": "rows"}, ["source_acl_source_rebound"]]),
             json!([{"markings": [], "sensitivityFields": []}, ["source_acl_marking_dropped"]]),
             json!([{"markings": [mark("Secret", "public")]}, ["source_acl_marking_dropped"]]),
-            json!([{"markings": [mark("Secret", "pii.contact"), mark("T", "pii.top")]}, []]),
             json!([{"bindings": [bind("ann"), bind("bob")]}, ["source_acl_binding_widened"]]),
             json!([{"groupFields": [], "ownerFields": ["o"]}, ["source_acl_scope_widened"]]),
-            json!([{"readerFields": [], "bindings": []}, []]),
+            json!([{"freshnessTtlMs": 100, "readerFields": [], "bindings": [],
+                "markings": [mark("Secret", "pii.contact"), mark("T", "pii.top")]}, []]),
         ] {
             let (patch, expected) = (&case[0], &case[1]);
             let mut candidate = json!({});

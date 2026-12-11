@@ -188,8 +188,9 @@ fn source_acls_intersect_reads_pages_and_grids_strictest_wins() {
         "freshnessTtlMs": 5000, "sourceObjectIdField": "id", "aclVersionField": "v", "syncedAtField": "at",
         "markings": [{"label": "Secret", "marking": "pii.contact"}], "bindings": [bind("u-reader", "principal", "reader"),
             bind("u-partial", "principal", "partial"), bind("g-team", "group", "team")]}),
-    );
-    mirror.govern(TYPE, &mapping.unwrap()).unwrap();
+    )
+    .unwrap();
+    mirror.govern(TYPE, &mapping).unwrap();
     let team = ["reader", "partial"].map(str::to_owned).into();
     mirror.set_group_members("team", &team).unwrap();
     mirror.revoke_membership("team", "partial").unwrap();
@@ -200,13 +201,17 @@ fn source_acls_intersect_reads_pages_and_grids_strictest_wins() {
         json!(["SYN-MELT-00-3", "g-team", 9000, ["Secret"], [0, 0]]),
         json!(["SYN-MELT-00-4", "u-partial", 9000, [], [0, 2]]),
         json!([HIDDEN, "u-partial", 9000, [], [0, 1]]),
+        json!([":all", "u-reader", 9000, [], []]),
+        json!([TYPE, "u-reader", 9000, [], []]),
     ];
     for row in &rows {
         let envelope = json!({"connectorId": "drive", "sourceSystem": "docs", "sourceObjectId": row[0], "aclVersion": "1",
             "syncedAtMs": row[2], "freshnessTtlMs": 5000, "readers": [row[1]], "sensitivityMarkings": row[3]});
         let (id, envelope) = (row[0].as_str().unwrap(), serde_json::from_value(envelope));
-        mirror.record(TYPE, id, envelope.unwrap()).unwrap();
+        let recorded = mirror.record(TYPE, id, envelope.unwrap());
+        assert_eq!(recorded.is_err(), row[4] == json!([]), "{id}");
     }
+    let rows = &rows[..6];
     let get = |actor, id| get_object(&host, &scope(), Some(actor), TYPE, id, &Mapping);
     for (at, actor, read, listed) in [(0_usize, "reader", 2, 2), (1, "partial", 1, 2)] {
         let pages = all_pages(&host, actor, 2);
@@ -215,7 +220,7 @@ fn source_acls_intersect_reads_pages_and_grids_strictest_wins() {
             [serde_json::to_string(&pages), serde_json::to_string(&grid)].map(Result::unwrap);
         let total: usize = pages.iter().map(|page| page.records.len()).sum();
         assert_eq!((total, grid.records.len()), (read, listed), "{actor}");
-        for row in &rows {
+        for row in rows {
             let (id, level) = (row[0].as_str().unwrap(), row[4][at].as_u64().unwrap());
             let quoted = format!("\"{id}\"");
             assert_eq!(get(actor, id).is_ok(), level == 2, "{actor} {id}");
@@ -225,6 +230,8 @@ fn source_acls_intersect_reads_pages_and_grids_strictest_wins() {
         assert!(uniform_gate(&host, &scope(), Some(actor), TYPE, &Mapping).is_err());
     }
     mirror.invalidate("SYN-MELT-00-0", 9_500).unwrap();
+    assert_eq!(get("reader", "SYN-MELT-00-0").unwrap_err().status, 404);
+    mirror.govern(TYPE, &mapping).unwrap();
     assert_eq!(get("reader", "SYN-MELT-00-0").unwrap_err().status, 404);
 }
 
@@ -262,10 +269,7 @@ impl ObjectAccess for SnapshotWrite {
 
     fn within_snapshot(&self) {
         if let Some(inside) = self.inside
-            && self
-                .sections
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-                == inside
+            && self.sections.fetch_add(1, SeqCst) == inside
         {
             self.inject();
         }

@@ -13,7 +13,8 @@
 //! - the collection's Population gate stays Norn's alone, so pages, views,
 //!   and counts filter row by row and never count a denied row;
 //! - a type-wide or every-member read never passes, since no per-row ACL can
-//!   make it unconditional.
+//!   make it unconditional, and no envelope may be recorded under either
+//!   sentinel id.
 //!
 //! A row with no envelope, and every unknown, malformed, stale, or revoked
 //! envelope, denies. A poisoned mirror denies every governed read.
@@ -21,6 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
+use norn_cell::compute::ALL_MEMBERS;
 use norn_ir::mapping::source_acl::{SourceAclEnvelope, SourceAclMapping};
 use norn_kernel::authz::{
     NornAuthz, SourceAclAccess, SourceAclDecision, SourceAclDirectory, effective_access,
@@ -40,6 +42,7 @@ struct Governed {
 struct State {
     governed: BTreeMap<String, Governed>,
     members: BTreeMap<String, BTreeSet<String>>,
+    invalidated: BTreeMap<String, u64>,
 }
 
 /// One cell's mirrored source ACLs. See the module docs.
@@ -72,7 +75,8 @@ impl SourceAclMirror {
 
     /// Govern `object_type` by `mapping`: from now on each of its rows reads
     /// only within its mirrored source ACL. Re-governing keeps the recorded
-    /// envelopes and re-applies the current group memberships.
+    /// envelopes and re-applies the current group memberships and every
+    /// invalidation received so far.
     ///
     /// # Errors
     /// `request.invalid` for an inadmissible mapping; a poisoned mirror.
@@ -83,6 +87,9 @@ impl SourceAclMirror {
         let mut state = self.write()?;
         for (group, members) in &state.members {
             directory.set_group_members(group, members.clone());
+        }
+        for (source_object_id, at_ms) in &state.invalidated {
+            directory.invalidate(source_object_id, *at_ms);
         }
         let envelopes = state
             .governed
@@ -101,13 +108,20 @@ impl SourceAclMirror {
     /// Record the source ACL mirrored for one object of a governed type.
     ///
     /// # Errors
-    /// `request.invalid` when the type is not governed; a poisoned mirror.
+    /// `request.invalid` when the type is not governed, or when `object_id`
+    /// is a sentinel ([`ALL_MEMBERS`] or the type itself) that names the
+    /// whole-type or collection gate rather than one row; a poisoned mirror.
     pub fn record(
         &self,
         object_type: &str,
         object_id: &str,
         envelope: SourceAclEnvelope,
     ) -> Result<(), Refusal> {
+        if object_id == ALL_MEMBERS || object_id == object_type {
+            return Err(Refusal::invalid(
+                "a source ACL envelope cannot name a whole-type or collection gate",
+            ));
+        }
         let mut state = self.write()?;
         let governed = state
             .governed
@@ -118,14 +132,21 @@ impl SourceAclMirror {
     }
 
     /// Quarantine every envelope of `source_object_id` synced at or before
-    /// `at_ms`, in every governed type, until it is re-synced.
+    /// `at_ms`, in every governed type and every type governed later, until
+    /// it is re-synced. The latest invalidation time wins.
     ///
     /// # Errors
     /// A poisoned mirror.
     pub fn invalidate(&self, source_object_id: &str, at_ms: u64) -> Result<(), Refusal> {
-        for governed in self.write()?.governed.values_mut() {
+        let mut state = self.write()?;
+        for governed in state.governed.values_mut() {
             governed.directory.invalidate(source_object_id, at_ms);
         }
+        let latest = state
+            .invalidated
+            .entry(source_object_id.to_owned())
+            .or_insert(at_ms);
+        *latest = (*latest).max(at_ms);
         Ok(())
     }
 
@@ -184,11 +205,14 @@ impl SourceAclMirror {
         let Some(governed) = state.governed.get(read.object_type) else {
             return norn;
         };
-        let envelope = governed.envelopes.get(read.id);
-        let collection =
-            read.id == read.object_type && read.capability == ReadCapability::Population;
-        let Some(envelope) = envelope else {
-            return collection && norn;
+        if read.id == ALL_MEMBERS {
+            return false;
+        }
+        if read.id == read.object_type {
+            return norn && read.capability == ReadCapability::Population;
+        }
+        let Some(envelope) = governed.envelopes.get(read.id) else {
+            return false;
         };
         let now = self.clock.now().as_millis();
         let source = governed

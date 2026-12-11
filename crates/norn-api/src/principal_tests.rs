@@ -101,19 +101,12 @@ fn an_api_key_is_a_service_that_never_approves() {
 fn forged_foreign_stale_and_undeclared_tokens_deny_identically() {
     let admin = claims("user", "admin", "password");
     let valid = token(&admin);
+    let signed = |seed, kid| sign(&key(seed), &json!({ "alg": "EdDSA", "kid": kid }), &admin);
+    let unsigned = format!("{}.", valid.rsplit_once('.').unwrap().0);
     let mut cases: Vec<(&str, String)> = vec![
-        (
-            "other key",
-            sign(&key(2), &json!({ "alg": "EdDSA", "kid": "k1" }), &admin),
-        ),
-        (
-            "unknown kid",
-            sign(&key(1), &json!({ "alg": "EdDSA", "kid": "k9" }), &admin),
-        ),
-        (
-            "alg none",
-            format!("{}.", valid.rsplit_once('.').unwrap().0),
-        ),
+        ("other key", signed(2, "k1")),
+        ("unknown kid", signed(1, "k9")),
+        ("alg none", unsigned),
         ("not a JWT", "garbage".into()),
         ("extra segment", format!("{valid}.x")),
     ];
@@ -128,17 +121,11 @@ fn forged_foreign_stale_and_undeclared_tokens_deny_identically() {
     variant("issued in the future", |c| c["iat"] = json!(NOW + 120));
     variant("not yet valid", |c| c["nbf"] = json!(NOW + 120));
     variant("lives too long", |c| c["exp"] = json!(NOW + 3_600));
-    variant("another organization", |c| {
-        c["norn"]["org"] = json!("org_b");
-    });
-    variant("undeclared role", |c| {
-        c["norn"]["role"] = json!("superuser");
-    });
+    variant("foreign org", |c| c["norn"]["org"] = json!("org_b"));
+    variant("unknown role", |c| c["norn"]["role"] = json!("superuser"));
     variant("unknown kind", |c| c["norn"]["kind"] = json!("system"));
     variant("blank subject", |c| c["sub"] = json!(" "));
-    variant("extra Norn claim", |c| {
-        c["norn"]["roles"] = json!(["admin"]);
-    });
+    variant("extra claim", |c| c["norn"]["roles"] = json!(["admin"]));
     variant("no Norn claims", |c| {
         c.as_object_mut().unwrap().remove("norn");
     });
