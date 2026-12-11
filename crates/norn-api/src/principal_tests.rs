@@ -57,32 +57,28 @@ fn resolve(token: &str) -> Result<Principal, Refusal> {
 }
 
 #[test]
-fn a_signed_session_token_maps_through_the_declared_role_table() {
-    let principal = resolve(&token(&claims("user", "member", "password"))).unwrap();
-    assert_eq!(
-        principal,
-        Principal {
+fn user_tokens_map_through_the_declared_role_table_and_never_as_a_service() {
+    for (role, amr) in [
+        ("member", "password"),
+        ("admin", "magic_link"),
+        ("member", "oauth"),
+    ] {
+        let expected = Principal {
             subject_id: "user:u1".into(),
             actor_kind: ActorKind::User,
             org_id: "org_a".into(),
-            roles: vec!["member".into()],
-            auth_method: "password".into(),
+            roles: vec![role.into()],
+            auth_method: amr.into(),
             role_table: "studio-roles/1",
             accountable_person: None,
             attributes: BTreeMap::new(),
-        }
-    );
-    let link = resolve(&token(&claims("user", "admin", "magic_link"))).unwrap();
-    assert_eq!(link.roles, ["admin"]);
-}
-
-#[test]
-fn an_assistant_grant_acts_as_its_person_and_never_as_a_service() {
-    let granted = resolve(&token(&claims("user", "member", "oauth"))).unwrap();
-    assert_eq!(granted.subject_id, "user:u1");
-    assert_eq!(granted.actor_kind, ActorKind::User);
-    assert_eq!(granted.roles, ["member"]);
-    assert_eq!(granted.auth_method, "oauth");
+        };
+        assert_eq!(
+            resolve(&token(&claims("user", role, amr))),
+            Ok(expected),
+            "{amr}"
+        );
+    }
     assert!(resolve(&token(&claims("service", "viewer", "oauth"))).is_err());
 }
 

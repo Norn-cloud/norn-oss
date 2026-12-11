@@ -65,6 +65,7 @@ impl<E: SqlEngine> DevHost<E> {
         self.share_definition_caches(parent, parent_revision, &host)?;
         host.rebind_authorizer(Arc::clone(&self.authorizer));
         host.pseudonyms.clone_from(&self.pseudonyms);
+        host.source_acl.clone_from(&self.source_acl);
         Ok(host)
     }
     fn share_definition_caches(

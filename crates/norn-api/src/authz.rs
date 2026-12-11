@@ -490,7 +490,12 @@ impl<E: norn_cell::engine::SqlEngine> crate::host::DevHost<E> {
             capability: request.capability,
             access: &bound,
         };
+        let governed = self
+            .source_acl
+            .as_ref()
+            .is_some_and(|mirror| mirror.governs(&access.resource().object_type));
         matches
+            && !governed
             && self.authorizer.read(&bound_request).is_ok()
             && self.authorizer.read_unconditional(&bound_request)
     }
