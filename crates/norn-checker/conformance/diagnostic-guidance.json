@@ -1816,6 +1816,10 @@
     "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
   },
   {
+    "code": "mapping.model.unknown_source_acl_field",
+    "fix": "Name only fields the bound source schema declares on the source ACL dataset, or declare the missing field in the source schema."
+  },
+  {
     "code": "mapping.model.unresolved_source",
     "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
   },
@@ -1882,6 +1886,10 @@
   {
     "code": "mapping.validation.invalid_required_link",
     "fix": "Map the required relationship from a source value that every record has: a record whose key for it evaluates to null cannot satisfy a required link."
+  },
+  {
+    "code": "mapping.validation.invalid_source_acl",
+    "fix": "Keep freshnessTtlMs between 1 and 604800000, use exact non-public connector, source system, binding and label ids, give every binding a unique external id and review evidence, and declare at least one owner, reader or writer field."
   },
   {
     "code": "mapping.validation.lifecycle_rule_shape",
