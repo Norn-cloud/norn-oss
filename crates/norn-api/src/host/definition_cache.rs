@@ -1,5 +1,6 @@
 //! Verified definitions work shared by hosts and their committed copies.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use norn_cell::{CellStore, StoreReader, engine::SqlEngine};
@@ -31,6 +32,22 @@ pub(super) struct CachedViews {
     foreign: u64,
     receipt: String,
     index: Arc<crate::view_routes::ViewIndex>,
+}
+
+const MAX_CACHED_VIEW_RESULTS: usize = 32;
+const MAX_CACHED_VIEW_ROWS: usize = 256;
+
+pub(crate) type ViewResultRows = Arc<Vec<serde_json::Map<String, serde_json::Value>>>;
+
+#[derive(Default)]
+pub(super) struct CachedViewResults {
+    entries: VecDeque<([u8; 32], ViewResultRows)>,
+}
+
+impl CachedViewResults {
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+    }
 }
 
 impl<E: SqlEngine> DevHost<E> {
@@ -274,6 +291,8 @@ impl<E: SqlEngine> DevHost<E> {
             return Err(Refusal::host("the active definitions changed while read"));
         }
         let index = Arc::new(crate::view_routes::ViewIndex::from_canonical_set(
+            identity.0,
+            identity.1.clone(),
             &installed.canonical_set,
         )?);
         if let Some(foreign) = foreign {
@@ -286,13 +305,53 @@ impl<E: SqlEngine> DevHost<E> {
         }
         Ok(Some(index))
     }
+
+    /// Look up previously answered `Norn.view` rows by exact snapshot/clearance
+    /// digest.
+    ///
+    /// # Errors
+    /// Poisoned cache lock.
+    pub(crate) fn cached_view_rows(
+        &self,
+        key: &[u8; 32],
+    ) -> Result<Option<ViewResultRows>, Refusal> {
+        let cache = self.view_results.lock().map_err(Refusal::host)?;
+        Ok(cache
+            .entries
+            .iter()
+            .find(|(cached_key, _)| cached_key == key)
+            .map(|(_, rows)| Arc::clone(rows)))
+    }
+
+    /// Store answered `Norn.view` rows in the bounded FIFO cache unless the
+    /// result exceeds [`MAX_CACHED_VIEW_ROWS`].
+    ///
+    /// # Errors
+    /// Poisoned cache lock.
+    pub(crate) fn cache_view_rows(
+        &self,
+        key: [u8; 32],
+        rows: Vec<serde_json::Map<String, serde_json::Value>>,
+    ) -> Result<(), Refusal> {
+        if rows.len() > MAX_CACHED_VIEW_ROWS {
+            return Ok(());
+        }
+        let mut cache = self.view_results.lock().map_err(Refusal::host)?;
+        cache.entries.retain(|(cached_key, _)| cached_key != &key);
+        if cache.entries.len() >= MAX_CACHED_VIEW_RESULTS {
+            cache.entries.pop_front();
+        }
+        cache.entries.push_back((key, Arc::new(rows)));
+        Ok(())
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[rustfmt::skip]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
-    use std::sync::Arc;
+    use std::collections::VecDeque;
+use std::sync::Arc;
     use norn_cell::classification::ClassificationLabel;
     use norn_cell::disclosure::{AuthorityGrants, DisclosureError, DisclosureRole};
     use norn_cell::engine::{NativeEngine, SqlEngine as _};
@@ -322,11 +381,23 @@ mod tests {
             Ok(cell.store().governed(&auth).list("cache.Item", None, 10)?.len())
         };
         assert_eq!(list_once()?, 0);
+        let v1_key = [1_u8; 32];
+        host.cache_view_rows(v1_key, vec![serde_json::Map::new()]).map_err(|e| e.message)?;
+        let hit_a = host.cached_view_rows(&v1_key).map_err(|e| e.message)?.ok_or("missing cached view rows")?;
+        let hit_b = host.cached_view_rows(&v1_key).map_err(|e| e.message)?.ok_or("missing repeat view rows")?;
+        assert!(Arc::ptr_eq(&hit_a, &hit_b), "view result cache hit");
+        host.cache_view_rows([2_u8; 32], vec![serde_json::Map::new(); super::MAX_CACHED_VIEW_ROWS.saturating_add(1)]).map_err(|e| e.message)?;
+        assert!(host.cached_view_rows(&[2_u8; 32]).map_err(|e| e.message)?.is_none(), "oversize view skipped");
+        for i in 0_u8..=u8::try_from(super::MAX_CACHED_VIEW_RESULTS)? { host.cache_view_rows([i.saturating_add(10); 32], vec![]).map_err(|e| e.message)?; }
+        assert!(host.cached_view_rows(&v1_key).map_err(|e| e.message)?.is_none(), "fifo eviction");
+        host.cache_view_rows(v1_key, vec![serde_json::Map::new()]).map_err(|e| e.message)?;
         for (step, expect_hit, expect_err) in [("repeat", true, false), ("install_v2", false, false), ("external_tamper", false, true)] {
             if step == "install_v2" {
                 let v2_set = item_set(&["cache.Item", "cache.Extra"]);
                 let v2_model = reopen_model(&v2_set, Serving::ACTIONS).map_err(|e| e.message)?;
                 host.install_definitions(v2_model, def_input(v2_set, "r-v2", 2), Some(1)).map_err(|e| e.message)?;
+                assert!(host.cached_view_rows(&v1_key).map_err(|e| e.message)?.is_none(), "install clears view results");
+                host.cell().map_err(|e| e.message)?.store().shrink_memory();
             } else if step == "external_tamper" {
                 let raw = NativeEngine::open(&path, StoreOptions::default())?;
                 raw.definition_writes(|| raw.execute("UPDATE \"_norn_definition_version\" SET \"canonical_set\" = 'bad' WHERE \"version\" = 2", &[]))?;

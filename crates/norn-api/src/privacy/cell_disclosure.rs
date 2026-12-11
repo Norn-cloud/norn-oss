@@ -92,6 +92,36 @@ pub(crate) fn queried_row_disclosed<E: SqlEngine>(
     Ok(object_disclosed(host, cell.store(), actor, catalog, key))
 }
 
+/// Evaluate Cell-owned IFC disclosure for a batch of `(needed, object_type, id)`
+/// entries inside an already-locked store, computing caller clearance and
+/// minting `CallerAuthority` once for the batch instead of once per row.
+pub(crate) fn disclosed_batch<E: SqlEngine>(
+    host: &DevHost<E>,
+    store: &CellStore<E>,
+    actor: &str,
+    catalog: &MarkingCatalog,
+    checks: &[(bool, &str, &str)],
+) -> Vec<bool> {
+    if !declares(catalog) || checks.iter().all(|(needed, _, _)| !*needed) {
+        return vec![true; checks.len()];
+    }
+    let scope_key = host.scope().key();
+    let authority = issue_authority(
+        store,
+        &scope_key,
+        actor,
+        DisclosureRole::Read,
+        actor_clearance(host, actor, catalog),
+    );
+    let governed = store.governed(&authority);
+    checks
+        .iter()
+        .map(|&(needed, object_type, id)| {
+            !needed || matches!(governed.object(object_type, id), Ok(Some(_)))
+        })
+        .collect()
+}
+
 /// Check that every live cell-stored row of `object_type` passes the Cell-owned
 /// public export disclosure boundary without withholding rows or fields
 /// (including `local_only`, classified occurrence/identity, and unknown lineage).

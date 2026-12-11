@@ -250,6 +250,11 @@ pub trait SqlEngine {
         Ok(None)
     }
 
+    /// Best-effort hint asking the backend to release unused page-cache memory
+    /// back to the allocator. Must never alter durable state or interfere with
+    /// an active transaction.
+    fn shrink_memory(&self) {}
+
     /// Optional epoch and per-table write stamps in the current snapshot.
     /// Equal stamps within an epoch prove unchanged table contents. Proofs
     /// taken inside a transaction may be reused only after it commits.
@@ -837,6 +842,12 @@ impl SqlEngine for NativeEngine {
             return Ok(None);
         };
         Ok(Some((self.conn.total_changes(), external)))
+    }
+
+    fn shrink_memory(&self) {
+        if self.conn.is_autocommit() {
+            let _shrunk = self.conn.execute_batch("PRAGMA shrink_memory");
+        }
     }
 
     fn table_write_revisions(&self, tables: &[&str]) -> Result<Option<(u64, Vec<u64>)>, CellError> {

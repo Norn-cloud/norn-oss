@@ -1,7 +1,7 @@
 //! One already-opened tenant cell shared by authorized transport adapters.
 mod definition_cache;
 mod dispute_resolve;
-use definition_cache::{CachedCatalog, CachedRetained, CachedViews};
+use definition_cache::{CachedCatalog, CachedRetained, CachedViewResults, CachedViews};
 mod install_backfill;
 mod source_capture;
 use crate::{
@@ -41,6 +41,9 @@ pub struct DevHost<E: SqlEngine> {
     /// Parsed `Norn.view` index keyed by active definitions identity and
     /// foreign-write revision. A model install clears the cache.
     views: Mutex<Option<CachedViews>>,
+    /// Bounded cache of answered `Norn.view` rows keyed by definitions
+    /// identity, database revision, clearance, limit, and visible row keys.
+    view_results: Mutex<CachedViewResults>,
     pub(crate) scenarios: crate::scenarios::Registry<E>,
     scenario: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -205,6 +208,7 @@ impl<E: SqlEngine> DevHost<E> {
             markings: Mutex::new(None),
             retained: Mutex::new(None),
             views: Mutex::new(None),
+            view_results: Mutex::new(CachedViewResults::default()),
             scenarios: crate::scenarios::Registry::new(),
             scenario,
             #[cfg(not(target_arch = "wasm32"))]
@@ -980,6 +984,10 @@ impl<E: SqlEngine> DevHost<E> {
         match self.views.lock() {
             Ok(mut cached) => *cached = None,
             Err(poisoned) => *poisoned.into_inner() = None,
+        }
+        match self.view_results.lock() {
+            Ok(mut cached) => cached.clear(),
+            Err(poisoned) => poisoned.into_inner().clear(),
         }
         let types: Vec<norn_ir::ObjectTypeDef> =
             cell.store().model().object_types().cloned().collect();

@@ -12,6 +12,9 @@
 //! the same way. No table, column, row locator or SQL crosses this boundary
 
 mod indexed_grid;
+mod snapshot;
+
+pub(crate) use snapshot::{locked, locked_store, version_of};
 
 use crate::{
     authz::{
@@ -24,7 +27,7 @@ use crate::{
     privacy::{
         self, DisclosedObject, DisclosedObjectPage, DisclosedObjectQueryPage,
         DisclosedQueriedObject,
-        cell_disclosure::{object_disclosed, queried_row_disclosed},
+        cell_disclosure::{disclosed_batch, object_disclosed},
         disclosure::{
             DisclosedListed, project_listed_row, project_object, project_object_page,
             project_object_query_page, project_queried_object,
@@ -33,10 +36,7 @@ use crate::{
     refusal::Refusal,
     scope::{CellScope, ScopeQuery},
 };
-use norn_cell::{
-    MAIN_WORLD, ObjectRecord, StoreReader,
-    engine::{ReadIsolation, SqlEngine},
-};
+use norn_cell::{MAIN_WORLD, ObjectRecord, StoreReader, engine::SqlEngine};
 
 /// Largest page a caller may ask for.
 pub const MAX_PAGE: usize = 100;
@@ -420,7 +420,7 @@ pub fn get_object_page<E: SqlEngine>(
             )
         })?;
         let exhausted = batch.len() < SCAN_BATCH;
-        let visible: Vec<(bool, ObjectRecord)> = batch
+        let visible: Vec<_> = batch
             .into_iter()
             .map(|(row, sources)| {
                 let allowed = row_readable(host, access, &actor, &row)
@@ -578,46 +578,46 @@ pub(crate) fn permitted<E: SqlEngine>(
     })
 }
 
-/// The cell's version: the receipt head and, when revisioned, the database revision.
-pub(crate) fn version_of<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
-) -> Result<(u64, Option<(u64, u64)>), Refusal> {
-    let revision = match reader.read_isolation() {
-        ReadIsolation::Revisioned => Some(
-            reader
-                .database_revision()
-                .map_err(Refusal::host)?
-                .ok_or_else(snapshot_unavailable)?,
-        ),
-        ReadIsolation::ExclusiveSynchronous => None,
-    };
-    Ok((reader.head_commit_seq().map_err(Refusal::host)?, revision))
+/// Quarantine, markings, and Cell-owned disclosure decisions for one batch of
+/// visible rows, evaluated under one pinned store lock.
+pub(crate) struct RowDisclosures {
+    pub(crate) held: Vec<bool>,
+    pub(crate) catalog: privacy::MarkingCatalog,
+    pub(crate) markings: Vec<Option<std::collections::BTreeMap<String, Vec<String>>>>,
+    pub(crate) disclosed: Vec<bool>,
 }
 
-/// Read one locked section at `start` (the first section fixes it): the
-/// version before and after the read must both equal it.
-pub(crate) fn locked<E: SqlEngine, T>(
+/// Read quarantine state, effective markings, and Cell-owned IFC disclosure
+/// for `seen` under a single pinned store snapshot and a single authority mint.
+pub(crate) fn held_marked_disclosed<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
+    actor: &str,
+    seen: &[(bool, ObjectRecord)],
     start: &mut Option<(u64, Option<(u64, u64)>)>,
-    read: impl FnOnce(&StoreReader<'_, E>) -> Result<T, Refusal>,
-) -> Result<T, Refusal> {
-    let cell = host.cell()?;
-    let reader = cell.store().read();
-    let version = version_of(&reader)?;
-    if access
-        .read_version()
-        .is_some_and(|expected| expected != version)
-        || *start.get_or_insert(version) != version
-    {
-        return Err(snapshot_moved());
-    }
-    access.within_snapshot();
-    let value = read(&reader)?;
-    if version_of(&reader)? != version {
-        return Err(snapshot_moved());
-    }
-    Ok(value)
+) -> Result<RowDisclosures, Refusal> {
+    locked_store(host, access, start, |store, reader| {
+        let (held, catalog, markings) = held_and_marked(host, reader, seen)?;
+        let checks: Vec<_> = seen
+            .iter()
+            .zip(&held)
+            .zip(&markings)
+            .map(|(((_, row), &quarantined), marks)| {
+                (
+                    !quarantined && marks.is_some(),
+                    row.object_type.as_str(),
+                    row.id.as_str(),
+                )
+            })
+            .collect();
+        let disclosed = disclosed_batch(host, store, actor, &catalog, &checks);
+        Ok(RowDisclosures {
+            held,
+            catalog,
+            markings,
+            disclosed,
+        })
+    })
 }
 
 pub(crate) type RowWithSources = (ObjectRecord, Vec<norn_cell::flow_run::RunQuestionSource>);
@@ -722,29 +722,26 @@ fn scan_listed_where<E: SqlEngine>(
             cursor = Some(last.id.clone());
         }
         let seen = grid_visibility(host, access, actor, batch);
-        let (held, catalog, marked) = locked(host, access, &mut start, |reader| {
-            held_and_marked(host, reader, &seen)
-        })?;
+        let checked = held_marked_disclosed(host, access, actor, &seen, &mut start)?;
         scan.version = start.unwrap_or_default();
-        for (((readable, row), quarantined), markings) in seen.into_iter().zip(held).zip(marked) {
+        for ((((readable, row), quarantined), markings), disclosed) in seen
+            .into_iter()
+            .zip(checked.held)
+            .zip(checked.markings)
+            .zip(checked.disclosed)
+        {
             if quarantined {
                 if index.is_none() {
                     scan.quarantined = scan.quarantined.saturating_add(1);
                 }
-            } else if !queried_row_disclosed(
-                host,
-                actor,
-                Some(&catalog),
-                markings.is_some(),
-                (&row.object_type, &row.id),
-            )? {
+            } else if !disclosed {
                 continue;
             } else {
                 let listed = project_listed_row(
                     host,
                     actor,
                     readable,
-                    Some(&catalog),
+                    Some(&checked.catalog),
                     markings.as_ref(),
                     row,
                 );
@@ -969,21 +966,23 @@ pub fn get_queried_object<E: SqlEngine>(
     }
     let readable = permitted(host, access, &actor, &row, Values)
         && question_sources_permitted(host, access, &actor, &sources, Values);
-    let (quarantined, catalog, markings) = locked(host, access, &mut start, |reader| {
-        if !readable {
-            return Ok((false, None, None));
-        }
-        let catalog = host.marking_catalog(reader)?;
-        let held = reader
-            .observation_is_quarantined(MAIN_WORLD, &row)
-            .map_err(Refusal::host)?;
-        let markings = privacy::row_markings(reader, &catalog, &row)?;
-        Ok((held, Some(catalog), markings))
-    })?;
-    let key = (row.object_type.as_str(), row.id.as_str());
-    if quarantined
-        || !queried_row_disclosed(host, &actor, catalog.as_ref(), markings.is_some(), key)?
-    {
+    let (quarantined, catalog, markings, disclosed) =
+        locked_store(host, access, &mut start, |store, reader| {
+            if !readable {
+                return Ok((false, None, None, true));
+            }
+            let catalog = host.marking_catalog(reader)?;
+            let held = reader
+                .observation_is_quarantined(MAIN_WORLD, &row)
+                .map_err(Refusal::host)?;
+            let markings = privacy::row_markings(reader, &catalog, &row)?;
+            let key = (row.object_type.as_str(), row.id.as_str());
+            let ok = held
+                || markings.is_none()
+                || object_disclosed(host, store, &actor, &catalog, key);
+            Ok((held, Some(catalog), markings, ok))
+        })?;
+    if quarantined || !disclosed {
         return Err(not_found());
     }
     Ok(project_queried_object(
