@@ -736,7 +736,7 @@ impl Run<'_> {
         bump(&mut self.c.reopens);
         let mut replay = act_rec(commit_action(&mut cell, &catalog, &call, &allow), true)?;
         if self.sab == Sabotage::DropCommitReplayCheck {
-            replay.actor = "bad".to_owned();
+            "bad".clone_into(&mut replay.actor);
         }
         eq("replay record", &replay, &record)?;
         let altered = action_call(&action, "idem-0", "actor-b")?;
