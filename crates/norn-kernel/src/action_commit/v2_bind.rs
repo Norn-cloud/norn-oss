@@ -12,7 +12,7 @@ use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::v2_ext::law_flow;
 use norn_core::{Abs, CoreEnv, Date, Value};
 use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
-use norn_ir::v2::core::ReadSource;
+use norn_ir::v2::core::{ReadPath, ReadSource};
 use norn_ir::v2::label::{LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
@@ -37,7 +37,9 @@ use super::super::types::{
 };
 use super::super::v2_claims::{ClaimRead, ClaimSnapshotState, bind_claims, claim_delta_digest};
 use super::super::v2_commit::V2Stop;
-use super::super::v2_labels::{ClearanceStage, HostSnapshot, LabelRefusal, instantiate};
+use super::super::v2_labels::{
+    ClearanceStage, HostSnapshot, LabelRefusal, instantiate, occurrences,
+};
 use super::rules::{
     ActionDecl, LinkLog, Rule, V2Policy, View, admit, evaluate_pure, liveness_path,
 };
@@ -212,40 +214,6 @@ fn bind<H: CellHost + ?Sized>(
         });
     }
     Ok((bound, deferred))
-}
-
-/// Refuse caller-supplied ids or direct writes targeting a `produces`
-/// binding's declared naming series; returns whether any `produces` binding
-/// allocates from a naming series.
-pub(super) fn validate_series_bindings<X>(
-    catalog: &TypeCatalog<'_>,
-    decl: &ActionDecl,
-    ids: &BTreeMap<String, String>,
-) -> Result<bool, Refused<X>> {
-    let written: BTreeSet<(&str, &PropertyId)> = decl
-        .writes
-        .iter()
-        .map(|write| (write.binding.as_str(), &write.property))
-        .collect();
-    let mut has_series = false;
-    for binding in &decl.contract.bindings {
-        if binding.mode != BindingMode::Produce {
-            continue;
-        }
-        let Some(series) = type_series(catalog, &binding.object_type) else {
-            continue;
-        };
-        has_series = true;
-        if ids.contains_key(&binding.name) || series.key_properties.len() != 1 {
-            return Err(invalid(&format!("ids.{}", binding.name)));
-        }
-        if let [property] = series.key_properties
-            && BTreeSet::contains(&written, &(binding.name.as_str(), property))
-        {
-            return Err(invalid(property.as_str()));
-        }
-    }
-    Ok(has_series)
 }
 
 /// Outcome of binding a v2 call that may allocate naming-series ids.
@@ -531,8 +499,8 @@ fn allocate_series_slots<H: CellHost + ?Sized>(
         let Some(series) = type_series(catalog, &binding.object_type) else {
             return Err(invalid(&format!("ids.{}", binding.name)));
         };
-        let (proposed, scope_label) = if series.declaration.scope_fields.is_empty() {
-            (JsonObject::new(), LabelSet::default())
+        let (proposed, scope_label, scope_paths) = if series.declaration.scope_fields.is_empty() {
+            (JsonObject::new(), LabelSet::default(), Vec::new())
         } else {
             series_scope_values(
                 host,
@@ -555,6 +523,7 @@ fn allocate_series_slots<H: CellHost + ?Sized>(
             call.turn.now.as_millis(),
         )?;
         alloc.scope_label = scope_label;
+        alloc.scope_paths = scope_paths;
         if !seen_counters.insert(alloc.candidate.counter_write.key.clone()) {
             return Err(unwired(
                 "an action cannot allocate two rows from the same naming series counter",
@@ -645,6 +614,64 @@ fn bind_one<H: CellHost + ?Sized>(
     })
 }
 
+fn clear_scope_rule<H: CellHost + ?Sized>(
+    host: &H,
+    view: &View<'_, H>,
+    rule: &Rule,
+    existing_by_name: &BTreeMap<&str, &Bound>,
+    (labels, raw_clearance, every): (&LabelCatalog, &LabelSet, &LabelSet),
+    (scope_label, scope_paths): (&mut LabelSet, &mut Vec<ReadPath>),
+) -> Result<(), Refused<H::Error>> {
+    let refused = |r: LabelRefusal<H::Error>| stopped(V2Stop::Labels(Box::new(r)));
+    let check_clear = |lbl: &LabelSet| -> Result<(), Refused<H::Error>> {
+        if labels.flows_to(lbl, raw_clearance) {
+            return Ok(());
+        }
+        Err(refused(LabelRefusal::Uncleared {
+            stage: ClearanceStage::CommitPc,
+            label: lbl.clone(),
+            bound: raw_clearance.clone(),
+        }))
+    };
+    for path in rule.reads.keys() {
+        let static_lbl = view
+            .path_label(labels, path)
+            .unwrap_or_else(|| every.clone());
+        *scope_label = labels.join(scope_label, &static_lbl);
+        if let Some(row) = existing_by_name.get(path.alias.as_str())
+            && row.state.exists()
+        {
+            let lpath = liveness_path(&row.name);
+            let entry = (row.key.clone(), row.state.version);
+            let rows = BTreeMap::from([(lpath.clone(), entry)]);
+            let links = BTreeMap::new();
+            let snap = HostSnapshot {
+                host,
+                rows: &rows,
+                links: &links,
+            };
+            let occ = instantiate(&LabelExpr::RowMarkings { path: lpath }, &snap, labels)
+                .map_err(refused)?;
+            *scope_label = labels.join(scope_label, &occ);
+        }
+    }
+    check_clear(scope_label)?;
+    let mut local_snap = (BTreeMap::new(), BTreeMap::new());
+    view.snapshot(rule.reads.keys(), &mut local_snap)?;
+    let snap = HostSnapshot {
+        host,
+        rows: &local_snap.0,
+        links: &local_snap.1,
+    };
+    for path in rule.reads.keys() {
+        let expr = occurrences(path, Vec::new(), &local_snap.0, &local_snap.1);
+        let dyn_lbl = instantiate(&expr, &snap, labels).map_err(refused)?;
+        *scope_label = labels.join(scope_label, &dyn_lbl);
+        scope_paths.push(path.clone());
+    }
+    check_clear(scope_label)
+}
+
 fn series_scope_values<H: CellHost + ?Sized>(
     host: &H,
     (decl, binding_name, object_type, scope_fields): (
@@ -655,7 +682,7 @@ fn series_scope_values<H: CellHost + ?Sized>(
     ),
     (slots, inputs): (&[Option<Bound>], &BTreeMap<String, Value>),
     ((policy, labels, raw_clearance), log, today): (Clearance<'_>, &LinkLog, Date),
-) -> Result<(JsonObject, LabelSet), Refused<H::Error>> {
+) -> Result<(JsonObject, LabelSet, Vec<ReadPath>), Refused<H::Error>> {
     let existing: Vec<&Bound> = slots
         .iter()
         .flatten()
@@ -688,50 +715,40 @@ fn series_scope_values<H: CellHost + ?Sized>(
         log,
         today,
     };
+    let every = labels
+        .label(policy.markings.iter().map(|m| &m.id))
+        .unwrap_or_default();
     let needed: BTreeSet<&PropertyId> = scope_fields.iter().collect();
     let mut proposed = JsonObject::new();
+    let mut scope_paths = Vec::new();
     let mut scope_label = LabelSet::default();
-    let refused = |r: LabelRefusal<H::Error>| stopped(V2Stop::Labels(Box::new(r)));
+    for field in scope_fields {
+        let lbl = policy.label(labels, object_type, field.as_str());
+        scope_label = labels.join(&scope_label, &lbl);
+    }
+    if !labels.flows_to(&scope_label, raw_clearance) {
+        return Err(stopped(V2Stop::Labels(Box::new(LabelRefusal::Uncleared {
+            stage: ClearanceStage::CommitPc,
+            label: scope_label,
+            bound: raw_clearance.clone(),
+        }))));
+    }
     for write in &decl.writes {
         if write.binding == binding_name && BTreeSet::contains(&needed, &write.property) {
             let rule = admit(&write.rule, &env)?;
-            scope_label = labels.join(
-                &scope_label,
-                &policy.label(labels, object_type, write.property.as_str()),
-            );
-            for path in rule.reads.keys() {
-                if let Some(lbl) = view.path_label(labels, path) {
-                    scope_label = labels.join(&scope_label, &lbl);
-                }
-                if let Some(row) = existing_by_name.get(path.alias.as_str())
-                    && row.state.exists()
-                {
-                    let lpath = liveness_path(&row.name);
-                    let entry = (row.key.clone(), row.state.version);
-                    let rows = BTreeMap::from([(lpath.clone(), entry)]);
-                    let links = BTreeMap::new();
-                    let snap = HostSnapshot {
-                        host,
-                        rows: &rows,
-                        links: &links,
-                    };
-                    let occ = instantiate(&LabelExpr::RowMarkings { path: lpath }, &snap, labels)
-                        .map_err(refused)?;
-                    scope_label = labels.join(&scope_label, &occ);
-                }
-            }
-            if !labels.flows_to(&scope_label, raw_clearance) {
-                return Err(refused(LabelRefusal::Uncleared {
-                    stage: ClearanceStage::CommitPc,
-                    label: scope_label,
-                    bound: raw_clearance.clone(),
-                }));
-            }
+            clear_scope_rule(
+                host,
+                &view,
+                &rule,
+                &existing_by_name,
+                (labels, raw_clearance, &every),
+                (&mut scope_label, &mut scope_paths),
+            )?;
             let value = runtime(&view.evaluate(&rule, inputs)?, &rule.output)?;
             proposed.insert(write.property.as_str().to_owned(), value);
         }
     }
-    Ok((proposed, scope_label))
+    Ok((proposed, scope_label, scope_paths))
 }
 
 /// Refuse a caller uncleared for the occurrence of `source` and the object

@@ -218,7 +218,7 @@ fn view_declassify_clearance_enforces_ifc_and_cache_isolation() -> Checked {
     let mut store = CellStore::provision_definitions(NativeEngine::open_in_memory()?, model, &super::cell_fixture::retained(serde_json::to_string(&docs)?, "view-declassify-v1", 1), SCOPE)?;
     let writes = vec![FactWriteRow::Put { object_type: "hr.Employee".into(), key: "e1".into(), values: serde_json::from_value(json!({"dept": "eng", "salary": 150_000}))? }, FactWriteRow::Put { object_type: "hr.Employee".into(), key: "e2".into(), values: serde_json::from_value(json!({"dept": "sales", "salary": 80_000}))? }];
     store.commit(&CommitBatch { world: MAIN_WORLD.into(), scope: SCOPE.into(), logical_time: 2, writes, ..CommitBatch::default() })?;
-    let host = norn_api::host::DevHost::from_store(store, demo_scope(), |c| c.payload.clone())?.with_authorizer(ViewPolicy);
+    let host = norn_api::host::DevHost::from_store(store, demo_scope(), |c| c.payload.clone()).map_err(refused)?.with_authorizer(ViewPolicy);
     let query = super::cell_fixture::demo_query();
     for (actor, view_id, expect_ok) in [("analyst", "hr.bands", true), ("viewer", "hr.bands", false), ("analyst", "hr.wrong_purpose", false), ("analyst", "hr.leak_field", false), ("analyst", "hr.leak_filter", false), ("analyst", "hr.leak_group", false), ("auditor", "hr.leak_field", true)] {
         let res = norn_api::view_routes::query_view(&host, (&query, Some(actor)), view_id, None, &super::hosted_read::Mapping);
@@ -229,7 +229,7 @@ fn view_declassify_clearance_enforces_ifc_and_cache_isolation() -> Checked {
             assert_eq!((answered.rows[1]["dept"].as_str(), answered.rows[1]["high"].as_bool()), (Some("sales"), Some(false)));
         } else {
             let err = res.err().ok_or("expected 403 view.withheld")?;
-            assert_eq!((err.status, err.code.as_str()), (http::StatusCode::FORBIDDEN, "view.withheld"), "{actor}/{view_id}: {err:?}");
+            assert_eq!((err.status, err.code.as_str()), (403, "view.withheld"), "{actor}/{view_id}: {err:?}");
         }
     }
     Ok(())

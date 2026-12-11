@@ -140,7 +140,17 @@ where
     effects::Clauses::refuse_spoofed(&input)?;
     let mut inputs = inputs(decl, &input)?;
     clauses.bind_system(call, &decl.input_schema, &mut inputs)?;
-    let has_series = bind::validate_series_bindings(catalog, decl, &ids)?;
+    let written_props: BTreeSet<(&str, &PropertyId)> = decl
+        .writes
+        .iter()
+        .map(|write| (write.binding.as_str(), &write.property))
+        .collect();
+    let has_series = super::series::validate_v2_series_bindings(
+        catalog,
+        &decl.contract.bindings,
+        &written_props,
+        &ids,
+    )?;
     let gate = Gate::new(call, authorizer, decl);
     let labels = LabelCatalog::new(&policy.markings);
     let clearance = resolve_clearance(call, authorizer, &labels, policy, false)?;
@@ -379,7 +389,8 @@ where
     view.snapshot(
         rules
             .flat_map(|rule| rule.reads.keys())
-            .chain(extra_paths.iter()),
+            .chain(extra_paths.iter())
+            .chain(allocations.iter().flat_map(|a| a.scope_paths.iter())),
         &mut snapshot,
     )?;
     produced.snapshot(governing.iter(), &mut snapshot)?;
@@ -424,6 +435,8 @@ where
     super::series::summarize_v2_series(
         &allocations,
         |object_type, prop| policy.label(labels, object_type, prop),
+        &snapshot.0,
+        &snapshot.1,
         &mut sinks,
         &mut summaries.main,
     );

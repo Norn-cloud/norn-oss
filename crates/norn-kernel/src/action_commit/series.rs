@@ -6,7 +6,8 @@ use norn_ir::{
 };
 
 use crate::cell_host::{
-    CellHost, CommitError, FactExpectation, FactKey, FactState, FactWrite, JsonObject, JsonValue,
+    CellHost, CommitError, FactExpectation, FactKey, FactState, FactVersion, FactWrite, JsonObject,
+    JsonValue, LinkKey,
 };
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
 use crate::limits::{EnvelopeLimits, SliceMeter};
@@ -328,12 +329,47 @@ fn recorded_generated_call<X>(
     }
 }
 
+/// Refuse caller-supplied ids or direct writes targeting a `produces`
+/// binding's declared naming series; returns whether any `produces` binding
+/// allocates from a naming series.
+pub(super) fn validate_v2_series_bindings<X>(
+    catalog: &TypeCatalog<'_>,
+    bindings: &[norn_ir::v2::claims::ResourceBinding],
+    written: &BTreeSet<(&str, &PropertyId)>,
+    ids: &BTreeMap<String, String>,
+) -> Result<bool, ActionRefusal<X>> {
+    let mut has_series = false;
+    for binding in bindings {
+        if binding.mode != norn_ir::v2::claims::BindingMode::Produce {
+            continue;
+        }
+        let Some(series) = type_series(catalog, &binding.object_type) else {
+            continue;
+        };
+        has_series = true;
+        if ids.contains_key(&binding.name) || series.key_properties.len() != 1 {
+            return Err(ActionRefusal::InvalidInput {
+                field: format!("ids.{}", binding.name),
+            });
+        }
+        if let [property] = series.key_properties
+            && BTreeSet::contains(written, &(binding.name.as_str(), property))
+        {
+            return Err(ActionRefusal::InvalidInput {
+                field: property.as_str().to_owned(),
+            });
+        }
+    }
+    Ok(has_series)
+}
+
 /// One naming-series allocation bound to a v2 `produces` row.
 pub(super) struct V2SeriesAllocation {
     pub(super) binding: String,
     pub(super) property: PropertyId,
     pub(super) candidate: SeriesCandidate,
     pub(super) scope_label: norn_ir::v2::label::LabelSet,
+    pub(super) scope_paths: Vec<norn_ir::v2::core::ReadPath>,
 }
 
 /// Allocate the next naming-series identifier for one v2 `produces` binding
@@ -387,6 +423,7 @@ pub(super) fn allocate_v2_candidate<H: CellHost + ?Sized>(
         property: property.clone(),
         candidate,
         scope_label: norn_ir::v2::label::LabelSet::default(),
+        scope_paths: Vec::new(),
     })
 }
 
@@ -442,10 +479,13 @@ pub(super) fn authorize_v2_generated_replay<H: CellHost + ?Sized>(
 }
 
 /// Register each allocated naming-series property's sink, write site, and
-/// scope-derived `commit_pc` / `write_set_pc` labels.
+/// scope-derived `commit_pc` / `write_set_pc` labels (preserving row and link
+/// lineage expressions for every scope read path).
 pub(super) fn summarize_v2_series(
     allocations: &[V2SeriesAllocation],
     sink_label: impl Fn(&ObjectTypeName, &str) -> norn_ir::v2::label::LabelSet,
+    rows: &BTreeMap<norn_ir::v2::core::ReadPath, (FactKey, FactVersion)>,
+    links: &BTreeMap<norn_ir::v2::core::ReadPath, Vec<LinkKey>>,
     sinks: &mut BTreeMap<(ObjectTypeName, PropertyId), norn_ir::v2::label::LabelSet>,
     summary: &mut norn_ir::v2::label::IfcSummary,
 ) {
@@ -457,10 +497,29 @@ pub(super) fn summarize_v2_series(
         let object_type = &alloc.candidate.target.object_type;
         let label = sink_label(object_type, alloc.property.as_str());
         sinks.insert((object_type.clone(), alloc.property.clone()), label);
-        let scope_expr = LabelExpr::Static {
-            label: alloc.scope_label.clone(),
-        };
+        let mut parts = Vec::new();
         if alloc.scope_label != LabelSet::default() {
+            parts.push(LabelExpr::Static {
+                label: alloc.scope_label.clone(),
+            });
+        }
+        for path in &alloc.scope_paths {
+            parts.push(super::v2_labels::occurrences(
+                path,
+                Vec::new(),
+                rows,
+                links,
+            ));
+        }
+        let has_scope = !parts.is_empty();
+        let scope_expr = if has_scope {
+            LabelExpr::Join { parts }
+        } else {
+            LabelExpr::Static {
+                label: LabelSet::default(),
+            }
+        };
+        if has_scope {
             extra_pc.push(scope_expr.clone());
         }
         summary.writes.push(WriteSite {
