@@ -139,10 +139,8 @@ fn assert_invariant_refusal_atomic(
         }
     }
     assert_eq!(after_dump.len(), prior.len(), "tables changed");
-    let before_ledger = prior.get("_norn_ledger").map_or(&[][..], Vec::as_slice);
-    let after_ledger = after_dump
-        .get("_norn_ledger")
-        .map_or(&[][..], Vec::as_slice);
+    let [before_ledger, after_ledger] =
+        [prior, after_dump].map(|dump| dump.get("_norn_ledger").map_or(&[][..], Vec::as_slice));
     assert_eq!(after_ledger.len(), before_ledger.len().saturating_add(1));
     assert_eq!(&after_ledger[..before_ledger.len()], before_ledger);
     let appended: Value =
@@ -223,11 +221,8 @@ fn assert_cases(joint: bool, disabled: bool, input: u8, root: &str, expected_edg
         assert_eq!(graph.edges.len(), expected);
     }
     let artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(&source_text).expect("artifacts");
-    let entity: EntityRootV2 = artifacts[0]
-        .payload
-        .to_json_value()
-        .decode()
-        .expect("entity");
+    let payload = artifacts[0].payload.to_json_value();
+    let entity: EntityRootV2 = payload.decode().expect("entity");
     let defs = [entity.object_type];
     let model = Model::from_definitions(&defs, &[])
         .expect("model")
@@ -290,11 +285,8 @@ fn replay(pool: &[ArtifactEnvelope], model: &Model, catalog: &TypeCatalog<'_>, r
         .expect("counterexample");
     let witness = &refused.witness;
     let path = [("measure", "measured"), ("approve", "approved")];
-    let start = ["draft", "measured", "approved"]
-        .iter()
-        .position(|&s| s == root)
-        .expect("root");
-    let expected = &path[start..];
+    let roots = ["draft", "measured", "approved"];
+    let expected = &path[roots.iter().position(|&s| s == root).expect("root")..];
     let run = witness["run"].as_array().expect("path");
     assert_eq!(run.len(), expected.len());
     assert_eq!(witness["attempt"], "post");
@@ -337,16 +329,15 @@ fn replay(pool: &[ArtifactEnvelope], model: &Model, catalog: &TypeCatalog<'_>, r
 
 #[test]
 fn every_bounded_initialization_and_transition_matches_native_commit() {
-    for (joint, disabled, edges) in [
-        (false, false, 7),
-        (true, false, 4),
-        (false, true, 6),
-        (true, true, 3),
+    for (joint, disabled, root, edges) in [
+        (false, false, "draft", 7),
+        (true, false, "draft", 4),
+        (false, true, "draft", 6),
+        (true, true, "draft", 3),
+        (false, false, "measured", 7),
+        (false, false, "approved", 7),
     ] {
-        assert_cases(joint, disabled, 2, "draft", Some(edges));
-    }
-    for root in ["measured", "approved"] {
-        assert_cases(false, false, 2, root, Some(7));
+        assert_cases(joint, disabled, 2, root, Some(edges));
     }
 }
 
@@ -388,10 +379,8 @@ fn invariants_nullables_and_exact_decimal_match_native_commit() {
         };
         let graph = admitted(&source, &bounds, "norn-zen/7");
         assert_eq!(graph.inputs.invariants.len(), 4);
-        assert_eq!(
-            (graph.initial.len(), graph.edges.len()),
-            (exp_init, exp_edges)
-        );
+        let counts = (graph.initial.len(), graph.edges.len());
+        assert_eq!(counts, (exp_init, exp_edges));
         verify_graph("test.ExactOrder", &model, &catalog, &graph);
     }
 }
