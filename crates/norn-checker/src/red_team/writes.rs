@@ -252,6 +252,23 @@ fn is_unconstrained_property(
         || governed.is_some_and(|g| g.contains(field)))
 }
 
+fn v2_action_sys_params(v2_action: &norn_ir::JsonValue) -> BTreeSet<&str> {
+    match v2_json_get(v2_action, "systemParams") {
+        Some(norn_ir::JsonValue::Object(map)) => map.keys().map(String::as_str).collect(),
+        Some(norn_ir::JsonValue::Array(items)) => items
+            .iter()
+            .filter_map(norn_ir::JsonValue::as_string)
+            .collect(),
+        Some(
+            norn_ir::JsonValue::Null
+            | norn_ir::JsonValue::Bool(_)
+            | norn_ir::JsonValue::Number(_)
+            | norn_ir::JsonValue::String(_),
+        )
+        | None => BTreeSet::new(),
+    }
+}
+
 fn collect_v2_unconstrained_writes(
     set: &ExtractedSet,
     action: &norn_ir::ActionRoot,
@@ -284,20 +301,7 @@ fn collect_v2_unconstrained_writes(
         .and_then(|input| input.get("properties"))
         .and_then(norn_ir::JsonValue::as_object)
         .or(top_props);
-    let sys_params: BTreeSet<&str> = match v2_json_get(v2_action, "systemParams") {
-        Some(norn_ir::JsonValue::Object(map)) => map.keys().map(String::as_str).collect(),
-        Some(norn_ir::JsonValue::Array(items)) => items
-            .iter()
-            .filter_map(norn_ir::JsonValue::as_string)
-            .collect(),
-        Some(
-            norn_ir::JsonValue::Null
-            | norn_ir::JsonValue::Bool(_)
-            | norn_ir::JsonValue::Number(_)
-            | norn_ir::JsonValue::String(_),
-        )
-        | None => BTreeSet::new(),
-    };
+    let sys_params = v2_action_sys_params(v2_action);
     let null = norn_ir::JsonValue::Null;
 
     for write in v2_json_array(v2_action, "writes") {
