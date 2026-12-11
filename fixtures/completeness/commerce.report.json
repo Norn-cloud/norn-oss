@@ -21,8 +21,8 @@
       "bindingStatus": "complete",
       "missingBindings": [],
       "capability": "present",
-      "verdict": "satisfied",
-      "reason": "matched",
+      "verdict": "missing_evidence",
+      "reason": "incomplete_window",
       "evidence": [
         {
           "ref": "commit-3",
@@ -59,8 +59,8 @@
       "bindingStatus": "complete",
       "missingBindings": [],
       "capability": "present",
-      "verdict": "satisfied",
-      "reason": "matched",
+      "verdict": "missing_evidence",
+      "reason": "incomplete_window",
       "evidence": [
         {
           "ref": "commit-1",
@@ -97,8 +97,8 @@
       "bindingStatus": "complete",
       "missingBindings": [],
       "capability": "present",
-      "verdict": "satisfied",
-      "reason": "matched",
+      "verdict": "missing_evidence",
+      "reason": "incomplete_window",
       "evidence": [
         {
           "ref": "commit-5",
@@ -135,8 +135,8 @@
       "bindingStatus": "complete",
       "missingBindings": [],
       "capability": "present",
-      "verdict": "satisfied",
-      "reason": "matched",
+      "verdict": "missing_evidence",
+      "reason": "incomplete_window",
       "evidence": [
         {
           "ref": "commit-10",
@@ -173,8 +173,8 @@
       "bindingStatus": "complete",
       "missingBindings": [],
       "capability": "present",
-      "verdict": "satisfied",
-      "reason": "matched",
+      "verdict": "missing_evidence",
+      "reason": "incomplete_window",
       "evidence": [
         {
           "ref": "commit-7",
@@ -211,8 +211,8 @@
       "bindingStatus": "complete",
       "missingBindings": [],
       "capability": "present",
-      "verdict": "satisfied",
-      "reason": "matched",
+      "verdict": "missing_evidence",
+      "reason": "incomplete_window",
       "evidence": [
         {
           "ref": "commit-5",
