@@ -53,6 +53,10 @@
     "source": {
       "description": "The one `source_schema` artifact the mapping reads, pinned by\ncontent hash.",
       "$ref": "#/$defs/SourceBinding"
+    },
+    "sourceAcl": {
+      "description": "The source-ACL mirror declared beside the object maps. Absent means\nthe mapping mirrors no source ACL; when present, every mirrored record\nis readable only within `MappedSourceACL ∩ NornOntologyAuthz`.",
+      "$ref": "#/$defs/SourceAclMapping"
     }
   },
   "additionalProperties": false,
@@ -454,6 +458,50 @@
         }
       ]
     },
+    "ExternalPrincipalBinding": {
+      "description": "One reviewer-approved binding of an external subject to a Norn subject.\nNo email, username, or display-name inference is permitted.",
+      "type": "object",
+      "properties": {
+        "evidence": {
+          "description": "Review evidence for this binding.",
+          "type": "string"
+        },
+        "externalId": {
+          "description": "Exact external id, compared without normalization.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Principal or group.",
+          "$ref": "#/$defs/ExternalSubjectKind"
+        },
+        "nornKey": {
+          "description": "Canonical Norn principal or group key.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "externalId",
+        "kind",
+        "nornKey",
+        "evidence"
+      ]
+    },
+    "ExternalSubjectKind": {
+      "description": "Whether an external id names one principal or a group of principals.",
+      "oneOf": [
+        {
+          "description": "One source account, bound to one Norn principal.",
+          "type": "string",
+          "const": "principal"
+        },
+        {
+          "description": "One source group, bound to one Norn group.",
+          "type": "string",
+          "const": "group"
+        }
+      ]
+    },
     "GapReason": {
       "description": "Why a target member is not mapped.",
       "oneOf": [
@@ -711,6 +759,11 @@
         "reason"
       ]
     },
+    "MarkingId": {
+      "description": "Stable identity of a data marking.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+    },
     "NestedPropertySource": {
       "description": "A source-schema-declared child collection whose unique matching row\nsupplies one parent property value.",
       "type": "object",
@@ -918,6 +971,121 @@
       "required": [
         "property",
         "value"
+      ]
+    },
+    "SensitivityMarkingBinding": {
+      "description": "One reviewer-approved binding of a source sensitivity label to a marking.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "description": "Exact source label.",
+          "type": "string"
+        },
+        "marking": {
+          "description": "The Norn marking every reader of a labelled record must clear.",
+          "$ref": "#/$defs/MarkingId"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "marking"
+      ]
+    },
+    "SourceAclMapping": {
+      "description": "The declared source-ACL mirror of one connector mapping. Field names are\nfields of `dataset` in the bound source schema.",
+      "type": "object",
+      "properties": {
+        "aclVersionField": {
+          "description": "Field holding the source ACL version.",
+          "type": "string"
+        },
+        "bindings": {
+          "description": "Reviewed bindings from external principals and groups to Norn ones.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExternalPrincipalBinding"
+          }
+        },
+        "connectorId": {
+          "description": "Tenant-scoped connector id; external ids resolve only as\n`(connectorId, externalId)` pairs.",
+          "type": "string"
+        },
+        "dataset": {
+          "description": "The source dataset whose records carry the ACL fields.",
+          "type": "string"
+        },
+        "freshnessTtlMs": {
+          "description": "Maximum age of a synced ACL before its grants are quarantined.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "groupFields": {
+          "description": "Fields listing containing source groups (channel, folder, team)\nwhose current membership bounds visibility.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "markings": {
+          "description": "Reviewed bindings from source sensitivity labels to Norn markings.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SensitivityMarkingBinding"
+          }
+        },
+        "ownerFields": {
+          "description": "Fields listing external owners (read, write, and own).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "readerFields": {
+          "description": "Fields listing external readers.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sensitivityFields": {
+          "description": "Fields listing source sensitivity labels.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sourceObjectIdField": {
+          "description": "Field holding the source object id.",
+          "type": "string"
+        },
+        "sourceSystem": {
+          "description": "Exact source system name (for example the vendor product).",
+          "type": "string"
+        },
+        "syncedAtField": {
+          "description": "Field holding the ACL sync time in epoch milliseconds.",
+          "type": "string"
+        },
+        "writerFields": {
+          "description": "Fields listing external writers (read and write).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "connectorId",
+        "sourceSystem",
+        "dataset",
+        "freshnessTtlMs",
+        "sourceObjectIdField",
+        "aclVersionField",
+        "syncedAtField",
+        "bindings"
       ]
     },
     "SourceBinding": {

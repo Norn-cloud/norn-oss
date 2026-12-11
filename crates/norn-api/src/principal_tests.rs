@@ -270,13 +270,7 @@ fn verified_principal_attributes_are_bounded_and_non_escalating() {
         resolve(&token(&body))
     };
     let member = |attrs| with_attrs("user", "member", "password", attrs);
-    let ok = member(json!({
-        "branch_code": "north",
-        "party_id": "emp-42",
-        "branch_codes": ["north", "east"],
-        "level": 3,
-        "is_manager": true
-    }))
+    let ok = member(json!({"branch_code": "north", "party_id": "emp-42", "branch_codes": ["north", "east"], "level": 3, "is_manager": true}))
     .unwrap();
     assert_eq!(
         ok.attributes,

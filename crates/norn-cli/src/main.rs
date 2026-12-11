@@ -193,6 +193,10 @@ pub(crate) enum Command {
         about = "Perform one governed action against a local dev cell (SQLite file or in memory)."
     )]
     Perform(local::PerformArgs),
+    #[command(
+        about = "Materialize the typed tool and skill tree (nornfs) an agent may invoke, for codemode runners."
+    )]
+    Mount(local::MountArgs),
     /// List the available human operations and their input schemas.
     #[command(
         long_about = "List the available human operations and their input schemas. Returns tools and a catalogDigest, with at most 32 tools per page. Follow nextCursor using --cursor until it is absent. A cursor is bound to this working directory and catalog; restart without it after a revision. Only installed backends appear; discovery never installs definitions."
@@ -457,6 +461,7 @@ fn command_wants_json(command: &Command) -> bool {
         Command::Worker(args) => args.wants_json(),
         Command::Test(args) => args.json,
         Command::Perform(_) => true,
+        Command::Mount(args) => args.json,
         Command::Version { json } => *json,
         Command::Explain(_)
         | Command::Mcp(_)
@@ -498,6 +503,7 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
         Command::Test(args) => local::execute_test(&args),
         Command::Dev(args) => local::execute_dev(&args),
         Command::Perform(args) => local::execute_perform(&args),
+        Command::Mount(args) => local::execute_mount(&args),
         Command::Openapi => legacy_to_output(
             norn_api::openapi::openapi_json()
                 .map(|document| (document, true))

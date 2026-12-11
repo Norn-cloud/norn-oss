@@ -1809,6 +1809,10 @@
       "message": "{$entity} ليست أداة كيان تعرّف نوع كائن متاحًا",
       "review": "needs_review"
     },
+    "mapping.model.unknown_source_acl_field": {
+      "message": "مرآة صلاحيات المصدر تشير إلى حقل لا تعلنه مجموعة بياناتها",
+      "review": "needs_review"
+    },
     "mapping.model.unresolved_source": {
       "message": "مخطط المصدر {$schemaId} بالإصدار {$version} ليس أداة source_schema في المجموعة أو القاعدة",
       "review": "needs_review"
@@ -1875,6 +1879,10 @@
     },
     "mapping.validation.invalid_required_link": {
       "message": "العلاقة المطلوبة {$link} ليس لها مفتاح هدف محدد",
+      "review": "needs_review"
+    },
+    "mapping.validation.invalid_source_acl": {
+      "message": "مرآة صلاحيات المصدر ليست مغلقة عند الفشل: مدة صلاحية خارج الحدود، أو معرّف عام أو غير صالح، أو ربط مكرر، أو لا يوجد حقل مالك أو قارئ أو كاتب",
       "review": "needs_review"
     },
     "mapping.validation.lifecycle_rule_shape": {
@@ -2867,6 +2875,14 @@
     },
     "ui.tier.custom_contract": {
       "message": "مدخل فهرس مخصص يعرض البيانات دون عقد معلن: {$detail}",
+      "review": "needs_review"
+    },
+    "v2.bound.refuted": {
+      "message": "{$rule}: تُرجع {$result} خارج {$lo}..={$hi} عند {$inputs}",
+      "review": "needs_review"
+    },
+    "v2.bound.unknown": {
+      "message": "{$rule}: الحد {$lo}..={$hi} غير مُثبت ({$reason})؛ صرّح بمخرج أضيق أو بسّط جسم القاعدة",
       "review": "needs_review"
     },
     "v2.core.admit": {

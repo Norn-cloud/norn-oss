@@ -1,0 +1,7 @@
+{
+  "code": "v2.bound.refuted",
+  "message": "{rule}: returns {result}, outside {lo}..={hi}, on {inputs}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

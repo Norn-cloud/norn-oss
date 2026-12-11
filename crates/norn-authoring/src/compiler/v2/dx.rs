@@ -930,6 +930,7 @@ pub(super) fn rule_payload(
         slice,
         program: Some(core.clone()),
         body,
+        bound: None,
     })
 }
 

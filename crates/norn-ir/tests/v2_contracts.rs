@@ -18,8 +18,9 @@ fn roundtrips<T: serde::Serialize + serde::de::DeserializeOwned + schemars::Json
 #[test]
 fn every_v2_contract_roundtrips_canonically_and_has_a_schema() {
     let corpus: Value = serde_json::from_str(include_str!("fixtures/v2/contracts.json")).unwrap();
-    let contracts: [(&str, Roundtrip); 13] = [
+    let contracts: [(&str, Roundtrip); 14] = [
         ("coreProgram", roundtrips::<program::CoreProgram>),
+        ("elision", roundtrips::<program::ElisionCertificate>),
         ("rulePayloadV3", roundtrips::<program::RulePayloadV3>),
         ("totalityReport", roundtrips::<program::TotalityReport>),
         ("footprintMap", roundtrips::<program::FootprintMap>),
