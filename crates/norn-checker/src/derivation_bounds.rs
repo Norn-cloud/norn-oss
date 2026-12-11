@@ -246,7 +246,7 @@ fn shown(value: &Value) -> String {
 
 /// `path` as `alias.hop.property`.
 fn path_name(path: &ReadPath) -> String {
-    let hops = path.hops.iter().map(|hop| hop.as_str());
+    let hops = path.hops.iter().map(norn_ir::LinkId::as_str);
     std::iter::once(path.alias.as_str())
         .chain(hops)
         .chain(std::iter::once(path.property.as_str()))
