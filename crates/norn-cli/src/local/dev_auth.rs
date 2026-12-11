@@ -135,7 +135,7 @@ fn encode_hex(bytes: &[u8]) -> String {
     out
 }
 
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+pub(super) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     bool::from(left.ct_eq(right))
 }
 

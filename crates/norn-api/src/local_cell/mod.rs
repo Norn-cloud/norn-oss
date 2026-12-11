@@ -6,6 +6,7 @@
 //! `call_action`, `get_object_query`, `get_queried_object`).
 
 mod access_eval;
+mod durable;
 #[cfg(feature = "scenario-harness")]
 mod explore_trace;
 #[cfg(feature = "scenario-harness")]

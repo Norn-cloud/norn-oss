@@ -11,12 +11,14 @@ use norn_ir::RuntimeValue;
 use serde_json::{Value, json};
 
 use super::dev_auth::DevAuth;
-use super::dev_server::{DevPackArgs, dev_app_pack, dispatch_http_request, parse_loopback_bind};
+use super::dev_server::{DevPackArgs, dev_app_pack, dispatch_http_request, parse_bind};
 use super::http_wire::{HttpRequest, percent_decode_path, percent_decode_query};
 use super::pack::{PackInput, load_packs, load_packs_with_budget};
 use super::scenario::encode_action_body;
 use super::scenario_assert::values_match;
-use super::{BootFailure, boot_local_cell, format_refusal};
+use super::serve::{DEFAULT_BIND, ServeState, dispatch_serve, finish, prepare_data_dir};
+use super::serve_auth::{ServeAuth, StaticToken, check_auth_config, read_token_file};
+use super::{BootFailure, boot_durable_cell, boot_local_cell, format_refusal};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -122,10 +124,13 @@ fn make_http_request(
 
 #[test]
 #[rustfmt::skip]
-fn loopback_bind_and_bare_dev_discovers_an_app_root() -> TestResult {
-    for (bind, loopback) in [("0.0.0.0:4040", false), ("192.168.1.5:4040", false), ("[::]:4040", false), ("not-an-addr", false), ("127.0.0.1:0", true), ("[::1]:0", true)] {
-        assert_eq!(parse_loopback_bind(bind).is_ok_and(|addr| addr.ip().is_loopback()), loopback, "{bind}");
+fn bind_auth_config_systemd_units_and_bare_dev_discovers_an_app_root() -> TestResult {
+    for (bind, allow, ok) in [("0.0.0.0:4040", false, false), ("192.168.1.5:4040", false, false), ("[::]:4040", false, false), ("not-an-addr", true, false), ("127.0.0.1:0", false, true), ("[::1]:0", false, true), ("0.0.0.0:4040", true, true)] {
+        assert_eq!(parse_bind(bind, allow).is_ok(), ok, "{bind} {allow}");
     }
+    assert_eq!([(true, None, None), (false, Some("https://i/j"), Some("i")), (true, Some("https://i/j"), Some("i")), (false, None, None), (false, Some("https://i/j"), None), (true, None, Some("i"))].map(|(token, jwks, iss)| check_auth_config(token, jwks, iss).is_ok()), [true, true, true, false, false, false]);
+    let text = super::serve_units::render_units(&super::serve_units::Units { org: "o", env: "e", data_dir: "/srv/n", token_file: "/srv/t", bind: parse_bind(DEFAULT_BIND, false)?, norn_bin: "/bin/norn", tunnel: "norn-cell" }).map(|(name, unit)| format!("{name}\n{unit}")).concat();
+    assert!(["norn-cell.service", "--bind 127.0.0.1:4040", "--token-file /srv/t", "Restart=always", "RestartSec=3", "TimeoutStopSec=30", "-HUP $MAINPID", "serve backup --data-dir /srv/n", "OnCalendar=*-*-* 00/6:00:00", "--url http://127.0.0.1:4040 norn-cell"].iter().all(|needle| text.contains(needle)), "{text}");
     let (app, bare) = (TempWorkspace::new("dev-app")?, DevPackArgs { source: None, artifacts: None });
     app.write("norn.json", "{}")?;
     for (dir, found) in [(app.path().to_path_buf(), true), (repo_root().join("fixtures/authoring_v2/stock"), false)] {
@@ -201,29 +206,20 @@ fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding() -> TestResult 
 
 #[test]
 fn scenario_assert_preserves_exact_decimals_and_distinguishes_numeric_strings() -> TestResult {
-    assert!(!values_match(
-        &RuntimeValue::String("01".to_owned()),
-        &RuntimeValue::String("1.0".to_owned()),
-    ));
-    assert!(values_match(
-        &RuntimeValue::String("01".to_owned()),
-        &RuntimeValue::String("01".to_owned()),
-    ));
-    assert!(!values_match(
-        &RuntimeValue::String("1.0".to_owned()),
-        &RuntimeValue::from_json_text("1.0")?,
-    ));
-
-    let high_a = RuntimeValue::from_json_text(r#"{"amount":12345678901234567890.0001}"#)?;
-    let high_a_zero = RuntimeValue::from_json_text(r#"{"amount":12345678901234567890.00010}"#)?;
-    let high_b = RuntimeValue::from_json_text(r#"{"amount":12345678901234567890.0002}"#)?;
-    assert!(values_match(&high_a, &high_a_zero));
-    assert!(!values_match(&high_a, &high_b));
-    let encoded = encode_action_body(&high_a, "exact-dec-key")?;
-    assert!(
-        encoded.contains("12345678901234567890.0001"),
-        "encoded action body rounded decimal: {encoded}"
-    );
+    let text = |raw: &str| RuntimeValue::String(raw.to_owned());
+    let amount = |raw: &str| RuntimeValue::from_json_text(format!(r#"{{"amount":{raw}}}"#));
+    let high = "12345678901234567890.0001";
+    for (left, right, same) in [
+        (text("01"), text("1.0"), false),
+        (text("01"), text("01"), true),
+        (text("1.0"), RuntimeValue::from_json_text("1.0")?, false),
+        (amount(high)?, amount(&format!("{high}0"))?, true),
+        (amount(high)?, amount("12345678901234567890.0002")?, false),
+    ] {
+        assert_eq!(values_match(&left, &right), same, "{left:?} {right:?}");
+    }
+    let encoded = encode_action_body(&amount(high)?, "exact-dec-key")?;
+    assert!(encoded.contains(high), "{encoded}");
     Ok(())
 }
 
@@ -242,25 +238,38 @@ fn load_packs_preserves_layers_refuses_duplicate_base_and_shares_budget() -> Tes
     Ok(())
 }
 
+#[cfg(unix)]
 #[rustfmt::skip]
 #[test]
-fn local_cell_sqlite_db_persists_state_across_reopen() -> TestResult {
+fn durable_serve_cell_persists_state_and_gates_every_route_but_probes() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
     let scratch = TempWorkspace::new("sqlite-persist")?;
-    let db_path = scratch.path().join("cell.sqlite");
+    let db_path = prepare_data_dir(&scratch.path().join("data"))?;
     let (pack, member) = (PackInput::Source(linked_crm_source(&scratch)?), represented_crm_actor("persist-1"));
     let sq = ScopeQuery { org_id: Some("org_demo".to_owned()), environment_id: Some("dev".to_owned()) };
     {
-        let cell = boot_local_cell("org_demo", "dev", None, Some(&db_path), &[], Some(&pack)).map_err(boot_err)?;
+        let cell = boot_durable_cell(("org_demo", "dev"), None, &db_path, &[], Some(&pack)).map_err(boot_err)?;
         seed_crm_account(&cell, "persist-1")?;
         let q = norn_api::actions::ActionQuery { org_id: Some("org_demo".to_owned()), environment_id: Some("dev".to_owned()), version: None };
         let body = json!({"input":{"contact_id":"persist-1","email":"p@example.com"},"idempotencyKey":"persist-k1"}).to_string();
         cell.call_action(&q, Some(&member), "crm.contact.upsert", &body).map_err(|r| format_refusal(&r))?;
     }
-    let reopened = boot_local_cell("org_demo", "dev", None, Some(&db_path), &[], Some(&pack)).map_err(boot_err)?;
+    let reopened = boot_durable_cell(("org_demo", "dev"), None, &db_path, &[], Some(&pack)).map_err(boot_err)?;
     let record = reopened.get_object(&sq, Some(&member), "crm.Contact", "persist-1").map_err(|r| format_refusal(&r))?;
     assert!(!record.withheld);
     let parsed: Value = serde_json::from_str(&norn_api::privacy::serialize_disclosed(&record).map_err(|r| format_refusal(&r))?)?;
     assert_eq!(parsed.pointer("/values/email").and_then(Value::as_str), Some("p@example.com"));
+    let tok = scratch.path().join("token");
+    for (body, mode, ok) in [("", 0o600, false), ("0123 456789abcdef", 0o600, false), ("short\n", 0o600, false), ("0123456789abcdef\n", 0o640, false), ("0123456789abcdef\n", 0o600, true)] {
+        std::fs::write(&tok, body)?; std::fs::set_permissions(&tok, std::fs::Permissions::from_mode(mode))?;
+        assert_eq!(read_token_file(&tok).is_ok(), ok, "{body:?} {mode:o}");
+    }
+    let token = StaticToken::load(&tok)?;
+    assert_eq!((["0123456789abcdef", "0123456789abcdeX", "0123456789abcde", ""].map(|c| token.verify(c)), read_token_file(scratch.path()).is_ok()), ([true, false, false, false], false));
+    let state = ServeState::new(ServeAuth { token: Some(token), host: None }, "0.0.0.0:1".parse()?);
+    let serve = |path: &str, headers: &[(&str, &str)]| dispatch_serve(&reopened, &state, &make_http_request("GET", path, "", headers, "")).status;
+    assert_eq!([serve("/healthz", &[]), serve("/readyz", &[]), serve("/v1/capabilities", &[]), serve("/v1/capabilities", &[("authorization", "Bearer 0123456789abcdeX")]), serve("/v1/capabilities", &[("authorization", "Bearer 0123456789abcdef")]), serve("/v1/capabilities", &[("x-norn-dev-token", "0123456789abcdef")])], [200, 200, 401, 401, 200, 200]);
+    state.begin_shutdown(); assert_eq!((serve("/readyz", &[]), finish(&reopened)?.exit_code), (503, 0));
     Ok(())
 }
 
