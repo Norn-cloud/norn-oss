@@ -514,7 +514,7 @@ fn simulate<S: Storage>(steps: &[Step], stats: &mut Stats) -> Result<Vec<Respons
                             system = open_system::<S>(&path, &faults)?;
                             stats.evictions += 1;
                         }
-                        EngineFaultKind::Io => stats.io += 1,
+                        EngineFaultKind::Io | EngineFaultKind::DiskFull { .. } => stats.io += 1,
                         EngineFaultKind::Commit => stats.commit += 1,
                     }
                     same_state(&system, &oracle, &format!("after the fault at step {ix}"))?;
