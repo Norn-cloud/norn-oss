@@ -43,6 +43,7 @@ pub struct Footprint {
     pub write_link_adjacencies: BTreeSet<LinkAdjacencyKey>,
     /// Incoming link adjacency slots mutated (`from: one` cardinality checks).
     pub write_link_incoming: BTreeSet<LinkAdjacencyKey>,
+    /// Model-free link writes are also barriers because existing paths can close a cycle.
     /// Point links mutated (`LinkWrite` / `LinkMutation`).
     pub write_links: BTreeSet<LinkFootprintKey>,
     /// Timers read/observed without mutating.
@@ -252,9 +253,9 @@ fn extract_footprint<E, C, O>(
             .insert((world.to_owned(), src, lw.key.link.clone()));
         fp.write_link_incoming
             .insert((world.to_owned(), dst, lw.key.link.clone()));
-        if model.is_some_and(|m| {
+        if model.is_none_or(|m| {
             m.link(&lw.key.source.object_type, &lw.key.link)
-                .is_some_and(|l| l.acyclic)
+                .is_none_or(|l| l.acyclic)
         }) {
             fp.global_barrier = true;
         }

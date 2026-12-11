@@ -141,7 +141,13 @@ export type ObjectView<D> =
           : { readonly status: Native<State> })
     : Readonly<Record<string, Expr<never>>>
 
-type Writable<Props> = { readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> ? never : K]?: Operand<Unmarked<Props[K]>> }
+declare const directInput: unique symbol
+type DirectInput = { readonly [directInput]: true }
+/** Indexed input reads include undefined under noUncheckedIndexedAccess.
+ * An actual undefined literal is refused by the native compiler. */
+type Writable<Props> = {
+  readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> ? never : K]?: Operand<Unmarked<Props[K]>> | DirectInput | undefined
+}
 type Relinkable<Links> = {
   readonly [K in keyof Links as Links[K] extends LinkSpec<unknown, "one"> ? K : never]?: Links[K] extends LinkSpec<infer Target>
     ? ObjectView<Target> | Operand<string>
@@ -175,7 +181,9 @@ type PayloadArgs<P> = [keyof P] extends [never] ? [] : [payload: { readonly [K i
 type ObjectRef = ObjectDef | ObjectTypeName
 type Bindings = Readonly<Record<string, ObjectRef>>
 type NoBindings = Readonly<Record<never, ObjectRef>>
-type InputView<In> = [keyof In] extends [never] ? Readonly<Record<string, Expr<never>>> : { readonly [K in keyof In]: Native<Unmarked<In[K]>> }
+/** Declared operands retain their types. The compiler resolves every other input
+ * from the property it is written to and rejects uses with no destination. */
+type InputView<In> = { readonly [K in keyof In]: Native<Unmarked<In[K]>> } & Readonly<Record<string, DirectInput>>
 
 /** The runtime-injected caller: never part of an action's input schema. */
 export interface Actor {
