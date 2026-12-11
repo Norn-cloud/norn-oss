@@ -243,3 +243,63 @@ fn webhook_bindings_resolve_only_to_a_mapped_dataset_of_their_own_source() {
         );
     }
 }
+
+/// Connector admission refuses what the pull host would refuse: paging
+/// members another kind declares, paging parameters the declared query also
+/// sends, and extra API-key headers beside a query-placed key.
+#[test]
+fn connector_admission_matches_the_pull_host_on_paging_and_extra_headers() {
+    let doc: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json"
+    ))
+    .expect("json");
+    let offset = json!({"kind": "offset", "pageSize": 50, "limitParam": "n", "offsetParam": "at"});
+    let extra = json!([{"name": "X-App-Key", "secretRef": "app_key"}]);
+    let paging = "/payload/extensions/norn.pull~11/feeds/0/paging";
+    let auth = "/payload/auth";
+    for (pointer, member, value, admitted) in [
+        (paging, None, offset.clone(), true),
+        (paging, Some("size"), json!(50), false),
+        (paging, Some("limitParam"), json!("limit_start"), false),
+        (
+            paging,
+            None,
+            json!({"kind": "link_header", "size": 5, "cursorParam": "order_by"}),
+            false,
+        ),
+        (auth, Some("extraHeaders"), extra.clone(), true),
+        (auth, Some("placement"), json!("query"), true),
+        (
+            auth,
+            None,
+            json!({"kind": "api_key", "authId": "a", "placement": "query",
+            "name": "key", "secretRef": "s", "extraHeaders": extra.clone()}),
+            false,
+        ),
+    ] {
+        let mut doc = doc.clone();
+        if let Some(at) = doc.pointer_mut(paging) {
+            *at = offset.clone();
+        }
+        let at = doc.pointer_mut(pointer).expect("pointer");
+        match member {
+            Some(member) => at[member] = value.clone(),
+            None => *at = value.clone(),
+        }
+        let found = check_artifact_set(
+            &[decode_artifact_json(&doc).expect("connector")],
+            &EntityArtifactSetContext {
+                registry: &BTreeSet::new(),
+                base: &[],
+                tenant: None,
+            },
+        );
+        let refused = found
+            .iter()
+            .any(|d| d.code == "connector.validation.invalid_payload");
+        assert_eq!(
+            !refused, admitted,
+            "{pointer} {member:?} {value}: {found:#?}"
+        );
+    }
+}

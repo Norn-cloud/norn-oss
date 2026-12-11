@@ -1,5 +1,7 @@
-//! Admission of `norn.webhook/1`: verified webhook payloads bound to exactly
-//! one dataset of an exact mapping.
+//! Admission of `norn.webhook/1`: declarations that bind a webhook resource
+//! to exactly one dataset of an exact mapping. Only the declaration is
+//! checked here; verifying each delivery's signature is a runtime receiver's
+//! job (see `norn_ir::connector::ConnectorWebhookProfile`).
 //!
 //! The connector artifact itself must declare each binding over one of its
 //! own `webhook` resources, with an HMAC signature check whose header and

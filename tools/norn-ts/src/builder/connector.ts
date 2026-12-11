@@ -90,6 +90,13 @@ export interface ConnectorSpec {
   readonly webhook?: { readonly bindings: ReadonlyArray<WebhookBinding> }
 }
 
+/** Members each pull paging kind declares beside `kind`, as the Rust pull engine reads them. */
+const PAGING_KEYS: Readonly<Record<string, ReadonlyArray<string>>> = {
+  keyset: ["size"], snapshot: ["size"], cursor: ["size", "nextCursorPath", "hasNextPath"], last_item: ["size", "cursorPath", "hasNextPath"],
+  token: ["size", "nextCursorPath"], link_header: ["size", "cursorParam", "resultsParam"], offset: ["pageSize", "limitParam", "offsetParam"],
+  page: ["pageSize", "pageParam", "pageSizeParam", "startPage"],
+}
+
 export interface ConnectorDef extends ConnectorSpec {
   readonly _tag: "Connector"
   readonly at?: SourceLocation
@@ -123,6 +130,16 @@ export function lowerConnector(def: ConnectorDef, options: EnvelopeOptions):
     for (const feed of def.poll.feeds) {
       closed(feed, ["resourceId", "recordKeyPath", "fanout"], "poll.feed")
       if (feed.fanout) closed(feed.fanout, ["parentResourceId", "pathBinding", "keyPath"], "poll.feed.fanout")
+    }
+  }
+  if (def.pull) {
+    closed(def.pull, ["source", "pipeline", "feeds", "token"], "pull")
+    if (def.pull.token) closed(def.pull.token, ["header", "prefix"], "pull.token")
+    for (const feed of def.pull.feeds) {
+      closed(feed, ["dataset", "request", "itemsPath", "paging", "idPath", "versionPath", "fields", "initial", "mode", "versionKind"], "pull.feed")
+      closed(feed.request, ["method", "path", "query", "headers", "body"], "pull.feed.request")
+      closed(feed.paging, ["kind", ...PAGING_KEYS[feed.paging.kind] ?? []], "pull.feed.paging")
+      closed(feed.initial, ["version", "id", "idDecimal"], "pull.feed.initial")
     }
   }
   if (def.webhook) {

@@ -49,10 +49,9 @@ test("all auth declarations are admitted by the Rust checker", () => {
   expect(admitted.admitted).toBe(true)
 })
 
-for (const fixture of ["connector-secret", "connector-write"]) test(`${fixture} is rejected at the typed authoring boundary`, () => {
+for (const [fixture, code] of [["connector-secret", "NORN-FLOW-TYPE"], ["connector-write", "NORN-FLOW-TYPE"], ["connector-aliased-secret", "NORN-FLOW-LITERAL"]]) test(`${fixture} is rejected at the typed authoring boundary`, () => {
   const result = compileDefinitions(join(TOOL_ROOT, `fixtures/definitions/invalid/${fixture}.ts`), options)
-  expect(result.ok).toBe(false)
-  if (!result.ok) expect(result.diagnostics.some((d) => d.code === "NORN-FLOW-TYPE")).toBe(true)
+  expect(result.ok ? [] : result.diagnostics.map((d) => d.code)).toContain(code)
 })
 
 test("Rust admission rejects missing resource references", () => {
@@ -60,20 +59,6 @@ test("Rust admission rejects missing resource references", () => {
   const invalid = JSON.parse(canonicalJson(artifacts()[0]))
   invalid.payload.cursor.resourceId = "missing"
   expect(checker.checkArtifactSet([invalid]).admitted).toBe(false)
-})
-
-test("const aliases cannot carry undeclared credential members into IR", () => {
-  const result = compileDefinitions(join(TOOL_ROOT, "fixtures/definitions/invalid/connector-aliased-secret.ts"), options)
-  expect(result.ok).toBe(false)
-  if (!result.ok) expect(result.diagnostics.some((d) => d.code === "NORN-FLOW-LITERAL")).toBe(true)
-})
-
-
-test("direct data builders reject undeclared credential members through aliases", () => {
-  const auth = { kind: "api_key" as const, authId: "source", placement: "header" as const, name: "Authorization", secretRef: "SOURCE_READ_KEY", token: "must-never-survive" }
-  const result = C.lowerConnector(C.connector({ id: "private.source", title: "Source", version: "0.1.0", auth, resources: [], mappings: [] }), options)
-  expect(result.ok).toBe(false)
-  expect(JSON.stringify(result)).not.toContain("must-never-survive")
 })
 
 test("connector feeds preserve request paths, pull modes and exact initial ids", () => {
@@ -103,4 +88,23 @@ test("connector feeds preserve request paths, pull modes and exact initial ids",
   const built = C.lowerConnector(C.connector(spec), { ...options, sourcePath: "module.ts" })
   if (!built.ok) throw new Error(JSON.stringify(built.diagnostics))
   expect(canonicalJson(verbose.artifacts[0])).toBe(canonicalJson(built.artifact))
+})
+
+test("typed syntax and data builders lower extra headers, numbered and Link paging and webhook bindings alike, refusing unknown nested members", () => {
+  const feed = (dataset: string, paging: object) => ({ dataset, request: { method: "GET", path: `/${dataset}` }, itemsPath: "", paging, idPath: "/id", versionPath: "/v", fields: { id: "/id" }, initial: { version: "", id: null } })
+  const spec = { id: "demo.hub", title: "Hub", version: "0.1.0", mappings: [], resources: [{ kind: "webhook", resourceId: "alerts", eventType: "alert", payloadPath: "" }],
+    auth: { kind: "api_key", authId: "hub", placement: "header", name: "DD-API-KEY", secretRef: "HUB_API_KEY", extraHeaders: [{ name: "DD-APPLICATION-KEY", secretRef: "HUB_APP_KEY" }] },
+    pull: { source: "hub", pipeline: "hub/1", feeds: [feed("issues", { kind: "link_header", size: 50, cursorParam: "cursor", resultsParam: "results" }),
+      feed("hosts", { kind: "offset", pageSize: 50, limitParam: "limit", offsetParam: "offset" }), feed("monitors", { kind: "page", pageSize: 50, pageParam: "page", pageSizeParam: "per_page", startPage: 0 })] },
+    webhook: { bindings: [{ resourceId: "alerts", mapping: { artifactId: "demo.hub.mapping", version: "0.1.0" }, dataset: "Alert", idPath: "/id",
+      signature: { algorithm: "hmac_sha256", header: "X-Signature", secretRef: "HUB_HOOK_KEY", prefix: "sha256=", encoding: "hex" } }] } }
+  const lower = (value: object) => [compileModule(`import { Norn } from "@norn/authoring"; const C = Norn.connector(${JSON.stringify(value)})`, options.scope), C.lowerConnector(C.connector(value as never), { ...options, sourcePath: "module.ts" })] as const
+  const [compiled, built] = lower(spec)
+  expect(compiled.ok && built.ok ? canonicalJson(compiled.artifacts[0]) : JSON.stringify({ compiled, built })).toBe(built.ok ? canonicalJson(built.artifact) : "")
+  for (const pointer of ["auth", "auth/extraHeaders/0", "pull/feeds/1/paging", "pull/feeds/2/initial", "webhook/bindings/0/mapping", "webhook/bindings/0/signature"]) {
+    const widened = structuredClone(spec) as Record<string, unknown>
+    pointer.split("/").reduce<Record<string, unknown>>((at, key) => at[key] as Record<string, unknown>, widened).token = "must-never-survive"
+    const refused = lower(widened).map((r) => [r.ok, JSON.stringify(r).includes("must-never-survive")])
+    expect({ pointer, refused }).toEqual({ pointer, refused: [[false, false], [false, false]] })
+  }
 })

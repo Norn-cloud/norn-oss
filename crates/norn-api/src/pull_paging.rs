@@ -59,15 +59,19 @@ pub enum Paging {
         has_next_path: String,
     },
     /// An RFC 8288 `Link: <…>; rel="next"` response header. Only the cursor
-    /// query parameter of a same-origin next link is read; the link is never
-    /// followed, so a provider cannot redirect the pull to another host.
+    /// query parameter of a next link on the request's own origin and
+    /// resource is read; the link is never followed, so a provider cannot
+    /// redirect the pull to another host or resource. The one alias admitted
+    /// is the canonical repository path a forge answers
+    /// `/repos/{owner}/{repo}/…` with: `/repositories/{id}/…`, same suffix.
     LinkHeader {
         /// Rows per page.
         #[serde(deserialize_with = "whole")]
         size: u32,
         /// Query parameter of the next link carrying the provider cursor.
         cursor_param: String,
-        /// Optional link parameter whose `"false"` ends the feed (`results`).
+        /// Optional link parameter whose `"false"` ends the feed (`results`);
+        /// matched case-insensitively, as link parameter names are.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         results_param: Option<String>,
     },
@@ -435,9 +439,9 @@ fn link_cursor(
         return Ok(None);
     };
     if results_param.is_some_and(|results| {
-        params
-            .iter()
-            .any(|(name, value)| name == results && value.eq_ignore_ascii_case("false"))
+        params.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case(results) && value.eq_ignore_ascii_case("false")
+        })
     }) {
         return Ok(None);
     }
@@ -453,7 +457,12 @@ fn link_cursor(
             next.origin().ascii_serialization()
         ));
     }
-    if next.path() != request.path() {
+    let base = url::Url::parse(origin)
+        .map_err(|error| format!("the connection URL is invalid: {error}"))?;
+    let fixed = base.path_segments().map_or(0, |segments| {
+        segments.filter(|segment| !segment.is_empty()).count()
+    });
+    if next.path() != request.path() && !repository_alias(&request, &next, fixed) {
         return Err(format!(
             "the next link names another resource: {}",
             next.path()
@@ -465,4 +474,23 @@ fn link_cursor(
         .filter(|value| !value.is_empty())
         .map(Some)
         .ok_or_else(|| format!("the next link has no {cursor_param}"))
+}
+
+/// Whether `next` names the same repository resource as `request` by its
+/// canonical id: `…/repos/{owner}/{repo}/rest` answered as
+/// `…/repositories/{digits}/rest`, past the connection's `fixed` base segments.
+fn repository_alias(request: &url::Url, next: &url::Url, fixed: usize) -> bool {
+    let (Some(asked), Some(named)) = (request.path_segments(), next.path_segments()) else {
+        return false;
+    };
+    let (asked, named): (Vec<&str>, Vec<&str>) = (asked.collect(), named.collect());
+    (fixed..asked.len()).any(|at| {
+        matches!(
+            (asked.get(at..at.saturating_add(3)), named.get(at..at.saturating_add(2))),
+            (Some(["repos", owner, repo]), Some(["repositories", id]))
+                if !owner.is_empty() && !repo.is_empty()
+                    && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+        ) && asked.get(..at) == named.get(..at)
+            && asked.get(at.saturating_add(3)..) == named.get(at.saturating_add(2)..)
+    })
 }

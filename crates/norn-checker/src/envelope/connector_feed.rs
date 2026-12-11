@@ -152,6 +152,7 @@ fn check_feed_request(
         a.zip(b).is_some_and(|(a, b)| a != b)
     };
     let numbered = matches!(paging["kind"].as_str(), Some("offset" | "page"));
+    check_paging_members(feed, at, invalid, diagnostics);
     if !whole(&paging[if numbered { "pageSize" } else { "size" }], 1.0)
         || !match paging["kind"].as_str() {
             Some("keyset" | "snapshot") => true,
@@ -195,6 +196,57 @@ fn check_feed_request(
         diagnostics.push(invalid(
             at,
             "a feed needs a relative request path, a read method and field pointers",
+        ));
+    }
+}
+
+/// Refuse what the pull host refuses: members another paging kind declares,
+/// and paging parameters the declared `request.query` also sends.
+fn check_paging_members(
+    feed: &serde_json::Value,
+    at: &str,
+    invalid: &impl Fn(&str, &str) -> Diagnostic,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let paging = &feed["paging"];
+    let (keys, params): (&[&str], &[&str]) = match paging["kind"].as_str() {
+        Some("keyset" | "snapshot") => (&["size"], &[]),
+        Some("cursor") => (&["size", "nextCursorPath", "hasNextPath"], &[]),
+        Some("last_item") => (&["size", "cursorPath", "hasNextPath"], &[]),
+        Some("token") => (&["size", "nextCursorPath"], &[]),
+        Some("link_header") => (&["size", "cursorParam", "resultsParam"], &["cursorParam"]),
+        Some("offset") => (
+            &["pageSize", "limitParam", "offsetParam"],
+            &["limitParam", "offsetParam"],
+        ),
+        Some("page") => (
+            &["pageSize", "pageParam", "pageSizeParam", "startPage"],
+            &["pageParam", "pageSizeParam"],
+        ),
+        _ => (&[], &[]),
+    };
+    let query = feed
+        .pointer("/request/query")
+        .and_then(serde_json::Value::as_object);
+    if let Some(key) = paging
+        .as_object()
+        .into_iter()
+        .flat_map(|o| o.keys())
+        .find(|key| *key != "kind" && !keys.contains(&key.as_str()))
+    {
+        diagnostics.push(invalid(
+            &format!("{at}.paging.{key}"),
+            "this paging kind declares no such member",
+        ));
+    }
+    if let Some(name) = params
+        .iter()
+        .filter_map(|key| paging[*key].as_str())
+        .find(|name| query.is_some_and(|query| query.contains_key(*name)))
+    {
+        diagnostics.push(invalid(
+            &format!("{at}.request.query.{name}"),
+            "the engine sends this paging parameter itself; drop it from the declared query",
         ));
     }
 }

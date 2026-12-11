@@ -732,6 +732,13 @@ pub const CONNECTOR_POLL_EXTENSION_KEY: &str = "norn.poll/1";
 pub const CONNECTOR_WEBHOOK_EXTENSION_KEY: &str = "norn.webhook/1";
 
 /// Versioned webhook bindings carried at `ConnectorRoot.extensions["norn.webhook/1"]`.
+///
+/// This is a declaration admitted statically: the checker proves each binding
+/// names the connector's own webhook resource, a pinned mapping dataset of the
+/// connector's source and a well-formed signature contract. It does not
+/// receive or verify deliveries; a runtime receiver must verify every
+/// delivery against [`WebhookSignature`] before admitting its payload, and
+/// until one does, a binding admits nothing at runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConnectorWebhookProfile {
@@ -751,7 +758,8 @@ pub struct ConnectorWebhookBinding {
     pub dataset: String,
     /// JSON Pointer, inside the payload, to the record identity.
     pub id_path: String,
-    /// Signature check every delivery passes before admission.
+    /// Signature contract a runtime receiver verifies on every delivery
+    /// before admission; the checker admits only its declaration.
     pub signature: WebhookSignature,
 }
 
@@ -765,7 +773,9 @@ pub struct WebhookMappingRef {
     pub version: String,
 }
 
-/// HMAC signature over the raw delivery body.
+/// Declared HMAC signature over the raw delivery body. The checker validates
+/// the declaration (algorithm, header token, secret reference, encoding);
+/// computing and comparing the digest is the runtime receiver's job.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WebhookSignature {

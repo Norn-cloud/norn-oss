@@ -366,7 +366,8 @@ fn validate_connector_api_key_auth(
 }
 
 /// Each further API-key header names a distinct HTTP header token and its own
-/// secret reference.
+/// secret reference, and rides only beside a header-placed key: no host sends
+/// them with a query-placed one.
 fn validate_api_key_extra_headers(
     auth: &BTreeMap<String, JsonValue>,
     extra: &JsonValue,
@@ -385,10 +386,17 @@ fn validate_api_key_extra_headers(
         ));
         return;
     };
+    if auth.get("placement").and_then(JsonValue::as_string) != Some("header") {
+        diagnostics.push(invalid_diagnostic(
+            code,
+            "extraHeaders are sent only beside a header-placed API key",
+            path,
+            artifact_id,
+        ));
+        return;
+    }
     let mut names = BTreeSet::new();
-    if auth.get("placement").and_then(JsonValue::as_string) == Some("header")
-        && let Some(name) = auth.get("name").and_then(JsonValue::as_string)
-    {
+    if let Some(name) = auth.get("name").and_then(JsonValue::as_string) {
         names.insert(name.to_ascii_lowercase());
     }
     for (index, header) in headers.iter().enumerate() {

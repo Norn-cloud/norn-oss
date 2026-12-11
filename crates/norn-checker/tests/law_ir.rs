@@ -312,13 +312,37 @@ fn law_types_and_absent_bindings_fail_closed() {
     } {
         assert_law_code(mutate(&definitions[0], pointer, value), &base, code);
     }
-    let mut linked = base;
-    let link = json!([{"id": "request", "target": "erpnext.Request",
-        "cardinality": {"to": "one", "from": "many", "required": true}}]);
-    linked[1] = decode(mutate(&json!(linked[1]), "/payload/objectType/links", link));
-    let read = "self.request.status == 'requested'";
-    let law = mutate(&definitions[1], "/payload/response/expression", read);
-    assert_law_code(law, &linked, codes::CROSS_ENTITY_DEADLOCK);
+    let own = "self.amount != self.approved_amount";
+    for (target, to, read, warns) in [
+        (
+            "erpnext.Request",
+            "one",
+            "self.request.status == 'requested'",
+            true,
+        ),
+        ("erpnext.Request", "one", own, false),
+        (
+            "erpnext.SalesOrder",
+            "one",
+            "self.request.paid == true",
+            false,
+        ),
+        (
+            "erpnext.Request",
+            "many",
+            "self.request.status == 'requested'",
+            false,
+        ),
+    ] {
+        let mut linked = base.clone();
+        let link = json!([{"id": "request", "target": target,
+            "cardinality": {"to": to, "from": "many", "required": true}}]);
+        linked[1] = decode(mutate(&json!(linked[1]), "/payload/objectType/links", link));
+        let law = mutate(&definitions[1], "/payload/response/expression", read);
+        let found = diagnostics(vec![law], &linked);
+        let deadlock = found.iter().any(|d| d.code == codes::CROSS_ENTITY_DEADLOCK);
+        assert_eq!(deadlock, warns, "{target} {to} {read}: {found:#?}");
+    }
 }
 
 fn shipped(object_type: &str) -> LawWriter {

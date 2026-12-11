@@ -1824,7 +1824,7 @@ declare module "@norn/authoring" {
         /** Where an oauth2 (client credentials) access token is sent. */
         readonly token?: { readonly header: string; readonly prefix?: string }
       }
-      /** Binds signed webhook resources to the dataset a Norn.mapping reads; lowers to the norn.webhook/1 extension. */
+      /** Binds webhook resources to the dataset a Norn.mapping reads; lowers to the norn.webhook/1 extension. The signature is a declared contract a runtime receiver verifies per delivery. */
       readonly webhook?: {
         readonly bindings: ReadonlyArray<{
           readonly resourceId: string

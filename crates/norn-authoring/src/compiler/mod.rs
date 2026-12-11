@@ -16,6 +16,7 @@ mod def_action_effects;
 mod def_actions;
 mod def_auto_deps;
 mod def_catalog;
+mod def_connector_ext;
 mod def_decision_cb;
 mod def_decisions;
 mod def_entities;
