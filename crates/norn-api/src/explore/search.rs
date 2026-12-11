@@ -69,7 +69,7 @@ const fn default_branches() -> usize {
     8
 }
 
-pub(super) struct Choices(u64);
+pub(super) struct Choices(pub(super) u64);
 
 impl Choices {
     pub(super) fn choose<'a, T>(&mut self, values: &'a [T]) -> Option<&'a T> {
@@ -120,11 +120,16 @@ impl ExploreSession {
                 if step == 0 {
                     start
                 } else {
-                    let pool = branches.get(1..).unwrap_or(&branches);
+                    let pool = branches.iter().filter(|id| **id != start).count();
                     let idx = (step.saturating_sub(1) >> 1)
-                        .checked_rem(pool.len())
+                        .checked_rem(pool)
                         .unwrap_or_default();
-                    pool.get(idx).copied().unwrap_or(start)
+                    branches
+                        .iter()
+                        .copied()
+                        .filter(|id| *id != start)
+                        .nth(idx)
+                        .unwrap_or(start)
                 }
             } else {
                 choices.choose(&branches).copied().unwrap_or(start)
@@ -136,10 +141,23 @@ impl ExploreSession {
                 .map(|entry| entry.document.clone())
                 .collect();
             let prior_refs: Vec<&RuntimeValue> = prior_docs.iter().collect();
+            let lineage = self.lineage(parent)?;
+            let created_ids: Vec<Option<&str>> = lineage
+                .iter()
+                .filter(|world| world.step.is_some())
+                .map(|world| {
+                    world
+                        .outcome
+                        .as_ref()
+                        .and_then(receipt_target)
+                        .map(|(_, object_id)| object_id)
+                })
+                .collect();
             let ctx = CandidateInput {
                 snapshot: &before,
                 principals: &self.principals,
                 history: &prior_refs,
+                created_ids: &created_ids,
                 target: &target,
                 serial: self.tip,
                 step_index: step,
@@ -304,19 +322,20 @@ impl ExploreSession {
         approver_action_id: &str,
     ) -> Result<bool, Refusal> {
         let cell = self.runner.boot()?;
-        let mut creators = BTreeSet::new();
+        let mut creators: BTreeSet<(String, String, String)> = BTreeSet::new();
         for step in steps {
             let outcome = self.runner.run(&cell, &step.document, &step.pack)?;
-            if !is_receipt(&outcome) {
+            let Some((kind, object_id)) = receipt_target(&outcome) else {
                 continue;
-            }
+            };
             let action = step.document.get("actionId").and_then(RuntimeValue::as_str);
             let Some(uid) = actor_user_id(&step.document) else {
                 continue;
             };
+            let key = (uid.to_owned(), kind.to_owned(), object_id.to_owned());
             if action == Some(creator_action_id) {
-                creators.insert(uid.to_owned());
-            } else if action == Some(approver_action_id) && BTreeSet::contains(&creators, uid) {
+                creators.insert(key);
+            } else if action == Some(approver_action_id) && BTreeSet::contains(&creators, &key) {
                 return Ok(true);
             }
         }
@@ -341,8 +360,12 @@ impl ExploreSession {
         if preserve == "invariant_violated" {
             let mut assertion =
                 wire(&json!({"op":"assert_invariant","expr":request.get("expr"),"holds":holds}))?;
-            if let Some(kind) = request.get("objectType") {
-                add(&mut assertion, "type", wire(kind)?)?;
+            if let Some(kind) = request.get("objectType").and_then(Value::as_str) {
+                add(
+                    &mut assertion,
+                    "type",
+                    RuntimeValue::String(kind.to_owned()),
+                )?;
             }
             documents.push(assertion);
         } else if preserve == "sla_dead_end"
@@ -367,6 +390,16 @@ impl ExploreSession {
 
 fn is_receipt(outcome: &StepOutcome) -> bool {
     outcome.refusal_code.is_none() && outcome.value.get("receipt").is_some()
+}
+
+fn receipt_target(outcome: &StepOutcome) -> Option<(&str, &str)> {
+    if !is_receipt(outcome) {
+        return None;
+    }
+    Some((
+        outcome.value.get("objectType")?.as_str()?,
+        outcome.value.get("objectId")?.as_str()?,
+    ))
 }
 
 fn same_outcome(original: &StepOutcome, current: &StepOutcome) -> bool {
@@ -444,9 +477,10 @@ fn sod_witness(
     let (Some(step), Some(outcome)) = (&world.step, &world.outcome) else {
         return Ok(None);
     };
-    if !is_receipt(outcome)
-        || step.document.get("actionId").and_then(RuntimeValue::as_str) != Some(approver_action_id)
-    {
+    let Some(target) = receipt_target(outcome) else {
+        return Ok(None);
+    };
+    if step.document.get("actionId").and_then(RuntimeValue::as_str) != Some(approver_action_id) {
         return Ok(None);
     }
     let Some(uid) = actor_user_id(&step.document) else {
@@ -454,7 +488,7 @@ fn sod_witness(
     };
     let lineage = session.lineage(id)?;
     let created_by_same = lineage.iter().rev().skip(1).any(|prior| {
-        prior.outcome.as_ref().is_some_and(is_receipt)
+        prior.outcome.as_ref().and_then(receipt_target) == Some(target)
             && prior.step.as_ref().is_some_and(|prior_step| {
                 prior_step
                     .document
@@ -469,44 +503,46 @@ fn sod_witness(
             wire(&json!({
                 "creatorActionId": creator_action_id,
                 "approverActionId": approver_action_id,
-                "userId": uid
+                "userId": uid,
+                "objectType": target.0,
+                "objectId": target.1
             }))
         })
         .transpose()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PairOrder {
-    Ab,
-    Ba,
+fn step_action(world: &World) -> Option<&str> {
+    world.step.as_ref()?.document.get("actionId")?.as_str()
 }
 
-fn lineage_pair_order(worlds: &[&World], action_a: &str, action_b: &str) -> Option<PairOrder> {
-    let mut pos_a = None;
-    let mut pos_b = None;
-    for (idx, world) in worlds.iter().enumerate() {
-        if !world.outcome.as_ref().is_some_and(is_receipt) {
-            continue;
-        }
-        let action = world
-            .step
-            .as_ref()
-            .and_then(|step| step.document.get("actionId"))
-            .and_then(RuntimeValue::as_str);
-        if action == Some(action_a) && pos_a.is_none() {
-            pos_a = Some(idx);
-        } else if action == Some(action_b) && pos_b.is_none() {
-            pos_b = Some(idx);
-        }
-    }
-    let (Some(a), Some(b)) = (pos_a, pos_b) else {
-        return None;
+fn race_pair<'a>(
+    session: &'a ExploreSession,
+    id: WorldId,
+    action_a: &str,
+    action_b: &str,
+) -> Result<Option<(&'a World, &'a World, WorldId)>, Refusal> {
+    let second = session.world(id)?;
+    let (Some(second_action), Some(first_id)) = (step_action(second), second.parent) else {
+        return Ok(None);
     };
-    match a.cmp(&b) {
-        std::cmp::Ordering::Less => Some(PairOrder::Ab),
-        std::cmp::Ordering::Greater => Some(PairOrder::Ba),
-        std::cmp::Ordering::Equal => None,
-    }
+    let first = session.world(first_id)?;
+    let (Some(first_action), Some(pre_race)) = (step_action(first), first.parent) else {
+        return Ok(None);
+    };
+    let ordered = first_action != second_action
+        && [first_action, second_action]
+            .into_iter()
+            .all(|action| action == action_a || action == action_b);
+    Ok(ordered.then_some((first, second, pre_race)))
+}
+
+fn same_call(left: &World, right: &World) -> bool {
+    let (Some(left), Some(right)) = (&left.step, &right.step) else {
+        return false;
+    };
+    ["actionId", "actor", "input"]
+        .into_iter()
+        .all(|field| left.document.get(field) == right.document.get(field))
 }
 
 fn business_rows<'a>(
@@ -530,30 +566,41 @@ fn serial_race_witness(
     action_b: &str,
     object_type: Option<&str>,
 ) -> Result<Option<RuntimeValue>, Refusal> {
-    let current_order = lineage_pair_order(&session.lineage(id)?, action_a, action_b);
-    let Some(order) = current_order else {
+    let Some((first, second, pre_race)) = race_pair(session, id, action_a, action_b)? else {
         return Ok(None);
     };
-    let current_snap = session.snapshot(id)?;
-    let current_rows = business_rows(&current_snap, object_type);
+    let mut opposite = Vec::new();
     for &other_id in session.worlds.keys() {
         if other_id == id {
             continue;
         }
-        let other_order = lineage_pair_order(&session.lineage(other_id)?, action_a, action_b);
-        if other_order.is_none_or(|other| other == order) {
-            continue;
+        if let Some((other_first, other_second, other_pre)) =
+            race_pair(session, other_id, action_a, action_b)?
+            && other_pre == pre_race
+            && same_call(first, other_second)
+            && same_call(second, other_first)
+        {
+            opposite.push(other_id);
         }
+    }
+    if opposite.is_empty() {
+        return Ok(None);
+    }
+    let current_snap = session.snapshot(id)?;
+    let current_rows = business_rows(&current_snap, object_type);
+    let current_is_ab = step_action(first) == Some(action_a);
+    for other_id in opposite {
         let other_snap = session.snapshot(other_id)?;
-        let other_rows = business_rows(&other_snap, object_type);
-        if current_rows != other_rows {
-            let (ab_id, ba_id) = match order {
-                PairOrder::Ab => (id, other_id),
-                PairOrder::Ba => (other_id, id),
+        if current_rows != business_rows(&other_snap, object_type) {
+            let (ab_id, ba_id) = if current_is_ab {
+                (id, other_id)
+            } else {
+                (other_id, id)
             };
             return wire(&json!({
                 "actionA": action_a,
                 "actionB": action_b,
+                "preRaceWorldId": pre_race,
                 "orderABWorldId": ab_id,
                 "orderBAWorldId": ba_id,
                 "diverged": true

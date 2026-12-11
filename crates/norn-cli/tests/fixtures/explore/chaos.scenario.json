@@ -32,8 +32,8 @@
       "fault": "reorder",
       "expect": {
         "ok": true,
-        "remoteEffects": 1,
-        "localSettlements": 1
+        "remoteEffects": 2,
+        "localSettlements": 2
       }
     },
     {

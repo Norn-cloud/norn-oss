@@ -10,6 +10,7 @@ use norn_ir::RuntimeValue;
 use serde_json::{Value, json, value::RawValue};
 
 use crate::authoring::CommandOutput;
+use crate::authoring::base_packs::{expand_foundation_base, is_foundation_alias};
 
 use super::pack::{LoadedPacks, encode_definitions_change_body};
 use super::scenario::{
@@ -150,9 +151,19 @@ pub(super) fn execute_explore_test(args: &TestArgs, boundary_root: Option<&Path>
         Ok(parsed) => parsed,
         Err(err) => return CommandOutput::usage_or_io_error(&err),
     };
+    if args.explore.export.is_some()
+        && args.explore.mode == ExploreExportMode::Regression
+        && target.get("kind").and_then(Value::as_str) == Some("serial_race")
+    {
+        return CommandOutput::usage_or_io_error(
+            "`--export` with `--mode regression` is not supported for `race:` targets: one \
+             minimized order cannot assert both interleavings; use `--mode repro` to export the \
+             divergent order",
+        );
+    }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let resolve_cli = |path: &Path| -> PathBuf {
-        if boundary_root.is_none() && path.is_relative() {
+        if boundary_root.is_none() && path.is_relative() && !is_foundation_alias(path) {
             cwd.join(path)
         } else {
             path.to_path_buf()
@@ -160,27 +171,32 @@ pub(super) fn execute_explore_test(args: &TestArgs, boundary_root: Option<&Path>
     };
     let resolved_source = args.pack.source.as_deref().map(resolve_cli);
     let resolved_artifacts = args.pack.artifacts.as_deref().map(resolve_cli);
+    let resolved_base: Vec<PathBuf> =
+        expand_foundation_base(args.pack.foundation.foundation, &args.pack.base)
+            .iter()
+            .map(|path| resolve_cli(path))
+            .collect();
     let root = boundary_root.map_or_else(
         || {
-            resolved_source
-                .as_deref()
-                .or(resolved_artifacts.as_deref())
-                .and_then(Path::parent)
-                .filter(|dir| !dir.as_os_str().is_empty())
-                .map_or_else(|| cwd.clone(), Path::to_path_buf)
+            common_root(
+                resolved_source
+                    .iter()
+                    .chain(&resolved_artifacts)
+                    .chain(&resolved_base)
+                    .filter(|path| !is_foundation_alias(path))
+                    .map(PathBuf::as_path),
+            )
+            .unwrap_or_else(|| cwd.clone())
         },
         Path::to_path_buf,
     );
     let mut open_args = json!({
         "org": args.scope.org.as_deref().unwrap_or("explore"),
         "env": args.scope.env.as_deref().unwrap_or("local"),
-        "basePacks": crate::authoring::base_packs::expand_foundation_base(
-            args.pack.foundation.foundation,
-            &args.pack.base,
-        )
-        .iter()
-        .map(|p| resolve_cli(p).to_string_lossy().into_owned())
-        .collect::<Vec<_>>(),
+        "basePacks": resolved_base
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
     });
     if let Some(obj) = open_args.as_object_mut() {
         if let Some(source) = &resolved_source {
@@ -209,12 +225,13 @@ pub(super) fn execute_explore_test(args: &TestArgs, boundary_root: Option<&Path>
         .pointer("/witnesses/0/worldId")
         .and_then(Value::as_u64)
         .map(WorldId);
-    let minimized = match minimize_witness(
-        &mut session,
-        witness_world,
-        preserve_meta,
-        args.explore.mode,
-    ) {
+    let export_mode = if defect_target {
+        args.explore.mode
+    } else {
+        ExploreExportMode::Repro
+    };
+    let minimized = match minimize_witness(&mut session, witness_world, preserve_meta, export_mode)
+    {
         Ok(min) => min,
         Err(err) => return CommandOutput::usage_or_io_error(&super::format_refusal(&err)),
     };
@@ -231,6 +248,20 @@ pub(super) fn execute_explore_test(args: &TestArgs, boundary_root: Option<&Path>
     }
     let passed = !defect_target || witness_world.is_none();
     render_explore_output(target_raw, args, &search_json, minimized.as_ref(), passed)
+}
+
+fn common_root<'a>(paths: impl Iterator<Item = &'a Path>) -> Option<PathBuf> {
+    paths
+        .filter_map(Path::parent)
+        .map(Path::to_path_buf)
+        .reduce(|left, right| {
+            left.components()
+                .zip(right.components())
+                .take_while(|(left, right)| left == right)
+                .map(|(component, _)| component)
+                .collect()
+        })
+        .filter(|root| !root.as_os_str().is_empty())
 }
 
 fn minimize_witness(
@@ -405,6 +436,9 @@ fn absolutize_paths(value: &mut Value, root: &Path) -> Result<(), Refusal> {
             let path = entry
                 .as_str()
                 .ok_or_else(|| Refusal::invalid("basePacks must contain paths"))?;
+            if is_foundation_alias(Path::new(path)) {
+                continue;
+            }
             *entry = json!(crate::mcp_tools::confine_path(Path::new(path), root)?);
         }
     }

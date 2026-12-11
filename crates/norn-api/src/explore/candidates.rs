@@ -13,6 +13,7 @@ pub(super) struct CandidateInput<'a> {
     pub snapshot: &'a Snapshot,
     pub principals: &'a [Value],
     pub history: &'a [&'a RuntimeValue],
+    pub created_ids: &'a [Option<&'a str>],
     pub target: &'a Target,
     pub serial: WorldId,
     pub step_index: usize,
@@ -177,9 +178,20 @@ fn sod_candidate(
     approver_action_id: &str,
     random: &mut Choices,
 ) -> Value {
-    let prior_creator = ctx.history.iter().rev().find(|step| {
-        step.get("actionId").and_then(RuntimeValue::as_str) == Some(creator_action_id)
-    });
+    let is_creator = |index: &usize| {
+        ctx.history
+            .get(*index)
+            .and_then(|step| step.get("actionId"))
+            .and_then(RuntimeValue::as_str)
+            == Some(creator_action_id)
+    };
+    let created_at = |index: &usize| ctx.created_ids.get(*index).copied().flatten();
+    let creator_index = (0..ctx.history.len())
+        .rev()
+        .filter(is_creator)
+        .find(|index| created_at(index).is_some())
+        .or_else(|| (0..ctx.history.len()).rev().find(is_creator));
+    let prior_creator = creator_index.and_then(|index| ctx.history.get(index).copied());
     if let Some(prev) = prior_creator
         && let Some(approver) = find_action(actions, approver_action_id)
     {
@@ -192,7 +204,8 @@ fn sod_candidate(
             promote_actor_roles(&mut actor, ctx.snapshot);
         }
         let mut input = action_input(approver, ctx.snapshot, ctx.serial, random, true);
-        reuse_object_id_from_step(approver, prev, &mut input);
+        let created = creator_index.as_ref().and_then(created_at);
+        reuse_object_id_from_step(approver, prev, created, &mut input);
         return action_step(approver_action_id, &actor, &input, ctx.serial);
     }
     if let Some(creator) = find_action(actions, creator_action_id) {
@@ -265,8 +278,9 @@ fn race_candidate(
     let Some(chosen) = find_action(actions, next_id) else {
         return general_candidate(ctx, actions, actors, random);
     };
-    let actor = pick_actor(actors, None, random);
-    let input = action_input(chosen, ctx.snapshot, ctx.serial, random, true);
+    let mut call = Choices(race_call_seed(ctx.history, action_a, action_b, next_id));
+    let actor = pick_actor(actors, None, &mut call);
+    let input = action_input(chosen, ctx.snapshot, ctx.serial, &mut call, true);
     let step = action_step(next_id, &actor, &input, ctx.serial);
     if !completing && ctx.step_index >= 4 && phase == 2 && has_rows {
         return json!({
@@ -276,6 +290,31 @@ fn race_candidate(
         });
     }
     step
+}
+
+fn race_call_seed(history: &[&RuntimeValue], action_a: &str, action_b: &str, next_id: &str) -> u64 {
+    let race_start = history
+        .iter()
+        .position(|step| {
+            step.get("actionId")
+                .and_then(RuntimeValue::as_str)
+                .is_some_and(|id| id == action_a || id == action_b)
+        })
+        .unwrap_or(history.len());
+    let anchor = race_start
+        .checked_sub(1)
+        .and_then(|index| history.get(index))
+        .and_then(|step| serde_json::to_string(step).ok())
+        .unwrap_or_default();
+    let race_len = u64::try_from(race_start).unwrap_or(u64::MAX);
+    next_id
+        .bytes()
+        .chain([0xff])
+        .chain(anchor.bytes())
+        .chain(race_len.to_le_bytes())
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
 }
 
 fn sla_candidate(
@@ -290,7 +329,7 @@ fn sla_candidate(
         .snapshot
         .rows
         .keys()
-        .any(|(kind, _)| includes_type(ctx.snapshot, kind, object_type));
+        .any(|(kind, _)| kind == object_type);
     if !has_target_row {
         let writer = actions
             .iter()
@@ -547,19 +586,25 @@ fn history_has_action(history: &[&RuntimeValue], action_id: &str) -> bool {
         .any(|step| step.get("actionId").and_then(RuntimeValue::as_str) == Some(action_id))
 }
 
-fn reuse_object_id_from_step(action: &Value, prev: &RuntimeValue, input: &mut Map<String, Value>) {
+fn reuse_object_id_from_step(
+    action: &Value,
+    prev: &RuntimeValue,
+    created: Option<&str>,
+    input: &mut Map<String, Value>,
+) {
     let Some(field) = action
         .pointer("/effectProgram/objectIdField")
         .and_then(Value::as_str)
     else {
         return;
     };
-    if let Some(prev_id) = prev
-        .get("input")
-        .and_then(|val| val.get(field))
-        .and_then(|val| serde_json::to_value(val).ok())
-    {
-        input.insert(field.to_owned(), prev_id);
+    let target = created.map(|id| json!(id)).or_else(|| {
+        prev.get("input")
+            .and_then(|val| val.get(field))
+            .and_then(|val| serde_json::to_value(val).ok())
+    });
+    if let Some(target) = target {
+        input.insert(field.to_owned(), target);
     }
 }
 

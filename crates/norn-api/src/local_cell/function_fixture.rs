@@ -690,8 +690,8 @@ fn chaos_reorder(
     Ok(ConnectorChaosReport {
         command_id: spec.command_id.clone(),
         fault: spec.fault.as_str(),
-        remote_effects: 1,
-        local_settlements: 1,
+        remote_effects: 2,
+        local_settlements: 2,
         pending_after,
         fault_observed: reordered.is_none(),
     })
