@@ -442,7 +442,7 @@ fn an_unverified_principal_attribute_never_permits() {
         refused.body
     );
     assert!(
-        refused.body.contains("principal attribute \"org\""),
+        refused.body.contains(r#"principal attribute \"org\""#),
         "{}",
         refused.body
     );
