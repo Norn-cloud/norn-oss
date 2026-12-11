@@ -604,13 +604,11 @@ pub use embedded::{EmbeddedOlap, shared};
 
 #[cfg(all(test, feature = "datafusion"))]
 mod tests {
+    use super::{EmbeddedOlap, EngineAnswer, execute};
+    use crate::config::HostConfig;
     use norn_api::analytics_routes::EngineCall;
     use norn_cell::analytics::TenantId;
     use norn_olap_datafusion::datafusion::Settings;
-
-    use super::{EmbeddedOlap, EngineAnswer, execute};
-    use crate::config::HostConfig;
-
     const FR: &str = r#"{"tenant":"{T}","world":"main","links":[],"modelPin":"m1","tables":[{"name":"t.Sale","pin":"p1","columns":[{"id":"region","kind":"text","nullable":false},{"id":"amount","kind":"decimal","scale":2,"nullable":false},{"id":"at","kind":"timestamp","nullable":false}]}]}"#;
     const SY: &str = r#"{"tenant":"{T}","world":"main","after":0,"through":1,"modelPin":"m1","schemaPins":{"t.Sale":"p1"},"links":[],"rows":[{"table":"t.Sale","objectType":"t.Sale","id":"s1","version":1,"commitSeq":1,"scope":"org_a/prod","model":"m1","bad":false,"values":[{"t":"text","v":"eu"},{"t":"number","v":"12.50"},{"t":"instant","v":{"text":"2025-01-02T00:00:00Z","secs":1735776000,"nanos":0}}]}]}"#;
     const EX: &str = r#"{"tenant":"{T}","source":{"kind":"mirror","world":"main","table":"t.Sale","frontier":1,"scope":"org_a/prod","excluded":[]},"columns":["region"],"format":"jsonl","modelPin":"m1"}"#;
@@ -622,15 +620,15 @@ mod tests {
             memory_limit: "64MB".into(),
             threads: 1,
         };
-        let e = EmbeddedOlap::new(cfg).expect("embedded");
-        let (hc, http) = (HostConfig::default(), reqwest::Client::new());
+        let (e, hc) = (EmbeddedOlap::new(cfg).expect("emb"), HostConfig::default());
+        let http = reqwest::Client::new();
         let call = |t: &TenantId, bt: &TenantId, op: &'static str, tpl: &'static str| {
-            let stream = (op == "export").then(|| [("x-norn".to_owned(), "1".to_owned())].into());
+            let s = (op == "export").then(|| [("x-norn".to_owned(), "1".to_owned())].into());
             let c = EngineCall {
                 op: op.to_owned(),
                 digest: String::new(),
                 body: tpl.replace("{T}", bt.as_str()),
-                stream,
+                stream: s,
                 credential: None,
             };
             let (tenant, hc, e, http) = (t.clone(), &hc, &e, &http);
@@ -639,11 +637,12 @@ mod tests {
         let t1 = TenantId::of_scope("org_a/prod");
         let t2 = TenantId::of_scope("org_b/prod");
         for (op, body) in [("frontier", FR), ("sync", SY)] {
-            let r = call(&t1, &t1, op, body).await;
-            assert!(matches!(r, EngineAnswer::Answer(200, _)));
+            assert!(matches!(
+                call(&t1, &t1, op, body).await,
+                EngineAnswer::Answer(200, _)
+            ));
         }
         let cat = root.join(format!("t/{}/catalog.redb", t1.as_str()));
-        assert!(cat.is_file());
         let EngineAnswer::Stream(response) = call(&t1, &t1, "export", EX).await else {
             panic!("expected an export")
         };
@@ -651,7 +650,7 @@ mod tests {
         let ok = matches!(chunks.recv().await, Some(rivetkit::ResponseChunk::Data { data, .. })
             if status == 200 && String::from_utf8_lossy(&data).contains("\"eu\""));
         let bad = call(&t2, &t1, "frontier", FR).await;
-        assert!(ok && matches!(bad, EngineAnswer::Answer(401, _)));
+        assert!(cat.is_file() && ok && matches!(bad, EngineAnswer::Answer(401, _)));
         let _cleaned = std::fs::remove_dir_all(&root);
     }
 }

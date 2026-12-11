@@ -126,6 +126,12 @@ jobs:
           cargo nextest --profile ci run --locked --no-fail-fast \
             -p norn-kernel -p norn-cell --test suites \
             -E 'test(/^psm_/) | test(/^cell_host/) | test(/^mapping_links::/) | test(/^action_commit::/) | test(/^decision_commit::/) | test(/^invariant_commit::/) | test(/^snapshot_observe::/) | test(/^result_reconciliation::/) | test(/^location_hierarchy::/) | test(/^outbox_/) | test(/^read_envelope::/)'
+      - name: Run 2,000-seed norn-vopr nightly sweep (PRAGMA synchronous = FULL)
+        run: |
+          set -euo pipefail
+          cargo nextest --profile ci run --locked --run-ignored only \
+            -p norn-cell --test suites \
+            -E 'test(/^vopr::vopr_nightly_2000_seed_sweep$/)'
 
   verus-proofs:
     name: nightly (verus-proofs)
@@ -184,9 +190,9 @@ jobs:
     name: nightly (mutants-kernel-authz)
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ${{ vars.NORN_MAIN_RUNNER != '' && (github.event_name == 'schedule' || (contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor))) && vars.NORN_MAIN_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
-      contents: read # Check out main to run targeted mutation testing on kernel and authz modules.
+      contents: read # Check out main to run targeted mutation testing on kernel, cell, and authz modules.
     env:
       RUSTUP_TOOLCHAIN: 1.100.0
       CARGO_INCREMENTAL: "0"
@@ -215,7 +221,7 @@ jobs:
         with:
           tool: nextest@0.9.152,cargo-mutants@27.1.0,mold@3.0.0
           fallback: none
-      - name: Run targeted mutation testing on core kernel and authz modules
+      - name: Run targeted mutation testing on core kernel, cell, and authz modules
         run: |
           set -euo pipefail
           cargo mutants \
@@ -226,11 +232,14 @@ jobs:
             --cargo-arg=--locked \
             --output "$RUNNER_TEMP/mutants" \
             -p norn-kernel \
+            -p norn-cell \
             -p norn-authz \
             -f crates/norn-kernel/src/timer_schedule.rs \
             -f crates/norn-kernel/src/version_check.rs \
             -f crates/norn-kernel/src/read_token_check.rs \
             -f crates/norn-kernel/src/world/outbox.rs \
+            -f crates/norn-cell/src/write.rs \
+            -f crates/norn-cell/src/outbox_generations.rs \
             -f crates/norn-authz/src/scope_core.rs
       - name: Upload mutation testing report
         if: ${{ !cancelled() }}

@@ -18,7 +18,9 @@ mod reference_eval;
 mod tests;
 
 #[cfg(feature = "scenario-harness")]
-pub use function_fixture::{FixtureDispatch, FixtureFault};
+pub use function_fixture::{
+    ConnectorChaosReport, ConnectorFault, ConnectorFaultSpec, FixtureDispatch, FixtureFault,
+};
 #[cfg(feature = "scenario-harness")]
 pub use harness::{LocalObservationCapture, LocalObservationQuality, ScenarioCell};
 pub use policy::LocalActor;
