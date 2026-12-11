@@ -57,7 +57,7 @@ fn check_effect_admits_valid_and_refuses_invalid_contracts() {
     ] {
         assert_eq!(check_effect(&effect, &schema, &json!({})), Ok(want));
     }
-    let bad_cases: [(Value, Value, Value, Vec<(&'static str, &str)>); 10] = [
+    let bad_cases = [
         (json!({"kind": "query", "providerKey": "requestRef", "reconcile": "b"}), schema.clone(), json!({}), vec![(EFFECT_QUERY_CONTRACT, "/effect/providerKey"), (EFFECT_QUERY_CONTRACT, "/effect/reconcile")]),
         (json!({"kind": "command"}), schema.clone(), json!({}), vec![(EFFECT_NO_DEDUP_CONTRACT, "/effect")]),
         (json!({"kind": "command", "providerKey": "missing"}), schema.clone(), json!({}), vec![(EFFECT_KEY_NOT_INPUT, "/effect/providerKey")]),
