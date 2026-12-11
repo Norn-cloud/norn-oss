@@ -15,14 +15,73 @@ use super::{
     v2_json_get, v2_json_str,
 };
 
+/// Properties written exclusively from `__norn_actor_id` in v2 actions are
+/// host-populated creator/requester fields equivalent to v1 `protected` props.
+fn v2_host_actor_props(set: &ExtractedSet) -> BTreeMap<String, BTreeSet<String>> {
+    let mut actor_only: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut caller_written: BTreeSet<(String, String)> = BTreeSet::new();
+    for action in &set.actions {
+        let Some(v2_action) = action_v2_decl(action) else {
+            continue;
+        };
+        for write in v2_json_array(v2_action, "writes") {
+            let (Some(obj), Some(prop)) = (
+                v2_json_str(write, "objectType"),
+                v2_json_str(write, "property"),
+            ) else {
+                continue;
+            };
+            let rule = v2_json_get(write, "rule");
+            let used = rule.map_or_default(super::writes::v2_rule_used_params);
+            if used.len() == 1 && BTreeSet::contains(&used, "__norn_actor_id") {
+                actor_only
+                    .entry(obj.to_owned())
+                    .or_default()
+                    .insert(prop.to_owned());
+            } else if !used.is_empty() || v2_json_get(write, "rule").is_none() {
+                caller_written.insert((obj.to_owned(), prop.to_owned()));
+            }
+        }
+    }
+    for (obj, prop) in caller_written {
+        if let Some(props) = actor_only.get_mut(&obj) {
+            props.remove(&prop);
+        }
+    }
+    actor_only
+}
+
+fn sod_protected_props(
+    set: &ExtractedSet,
+    ty: &norn_ir::ObjectTypeDef,
+    v2_actor_props: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    let mut props = effective_protected_props(set, ty);
+    let mut current = Some(ty);
+    for _ in 0..=set.object_types.len() {
+        let Some(cur) = current else {
+            break;
+        };
+        if let Some(host_props) = v2_actor_props.get(cur.name.as_str()) {
+            props.extend(host_props.iter().cloned());
+        }
+        current = super::parent_object_type(set, cur);
+    }
+    props
+}
+
 /// Only credit a policy `ne principal.<identity>` check as `SoD` when the
-/// compared resource field is a declared `protected` property on the rule's
-/// resource type (so callers cannot forge it to self-approve).
-fn rule_has_sod(set: &ExtractedSet, rule: &AccessRule) -> bool {
+/// compared resource field is a declared `protected` property or a v2
+/// host-populated actor property on the rule's resource type.
+fn rule_has_sod(
+    set: &ExtractedSet,
+    rule: &AccessRule,
+    v2_actor_props: &BTreeMap<String, BTreeSet<String>>,
+) -> bool {
     let Some(ty) = set.object_types.get(rule.resource_type.as_str()) else {
         return false;
     };
-    let protected_props = effective_protected_props(set, ty);
+    let protected_props = sod_protected_props(set, ty, v2_actor_props);
     if protected_props.is_empty() {
         return false;
     }
@@ -41,9 +100,13 @@ fn rule_has_sod(set: &ExtractedSet, rule: &AccessRule) -> bool {
     })
 }
 
-fn collect_sod_entity_facts(set: &ExtractedSet, facts: &mut Facts) {
+fn collect_sod_entity_facts(
+    set: &ExtractedSet,
+    v2_actor_props: &BTreeMap<String, BTreeSet<String>>,
+    facts: &mut Facts,
+) {
     for (type_name, ty) in &set.object_types {
-        if !effective_protected_props(set, ty).is_empty() {
+        if !sod_protected_props(set, ty, v2_actor_props).is_empty() {
             push_fact(facts, "protected_creator", vec![s(type_name)]);
         }
         for lc in effective_object_lifecycles(set, ty) {
@@ -101,15 +164,16 @@ fn collect_sod_entity_facts(set: &ExtractedSet, facts: &mut Facts) {
 }
 
 fn collect_sod_facts(set: &ExtractedSet) -> Facts {
+    let v2_actor_props = v2_host_actor_props(set);
     let mut facts = Facts::new();
-    collect_sod_entity_facts(set, &mut facts);
+    collect_sod_entity_facts(set, &v2_actor_props, &mut facts);
     let mut action_policy_grants = BTreeMap::<&str, (usize, usize)>::new();
     let mut all_policy_roles = BTreeSet::<String>::new();
     all_policy_roles.insert("*".to_owned());
     for policy in &set.policies {
         for rule in &policy.rules {
             all_policy_roles.extend(collect_rule_roles(rule));
-            let sod = rule_has_sod(set, rule);
+            let sod = rule_has_sod(set, rule, &v2_actor_props);
             for action_id in &rule.actions {
                 let entry = action_policy_grants.entry(action_id.as_str()).or_default();
                 entry.0 = entry.0.saturating_add(1);

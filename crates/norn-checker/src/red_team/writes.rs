@@ -66,7 +66,7 @@ fn collect_v2_rule_governed_fields(
     }
 }
 
-fn v2_rule_used_params(rule: &norn_ir::JsonValue) -> BTreeSet<String> {
+pub(super) fn v2_rule_used_params(rule: &norn_ir::JsonValue) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     if let Some(program) = v2_json_get(rule, "program") {
         let param_names: Vec<&str> = v2_json_array(program, "params")
@@ -284,6 +284,10 @@ fn collect_v2_unconstrained_writes(
         .and_then(|input| input.get("properties"))
         .and_then(norn_ir::JsonValue::as_object)
         .or(top_props);
+    let sys_params: BTreeSet<&str> = v2_json_array(v2_action, "systemParams")
+        .iter()
+        .filter_map(norn_ir::JsonValue::as_string)
+        .collect();
     let null = norn_ir::JsonValue::Null;
 
     for write in v2_json_array(v2_action, "writes") {
@@ -296,35 +300,46 @@ fn collect_v2_unconstrained_writes(
         let Some(ty) = set.object_types.get(object_type) else {
             continue;
         };
-        let schema_key = if let Some(rule) = v2_json_get(write, "rule") {
-            let used = v2_rule_used_params(rule);
-            if used.is_empty() || used.iter().all(|p| BTreeSet::contains(&checked_params, p)) {
+        let unchecked_keys: Vec<String> = if let Some(rule) = v2_json_get(write, "rule") {
+            let keys: Vec<String> = v2_rule_used_params(rule)
+                .into_iter()
+                .filter(|p| {
+                    !p.starts_with("__norn_")
+                        && !BTreeSet::contains(&sys_params, p.as_str())
+                        && !BTreeSet::contains(&checked_params, p)
+                })
+                .collect();
+            if keys.is_empty() {
                 continue;
             }
-            used.into_iter().next()
+            keys
         } else {
-            if BTreeSet::contains(&checked_params, property) {
+            if property.starts_with("__norn_")
+                || BTreeSet::contains(&sys_params, property)
+                || BTreeSet::contains(&checked_params, property)
+            {
                 continue;
             }
-            None
+            vec![property.to_owned()]
         };
-        let field_schema = schema_key
-            .as_deref()
-            .and_then(|key| input_props.and_then(|props| props.get(key)))
-            .or_else(|| input_props.and_then(|props| props.get(property)))
-            .unwrap_or(&null);
-        if is_unconstrained_property(
-            set,
-            ty,
-            property,
-            field_schema,
-            governed_props.get(object_type),
-        ) {
-            out.push(UnconstrainedWriteFinding {
-                action_id: action.action_id.clone(),
-                object_type: object_type.to_owned(),
-                property: property.to_owned(),
-            });
+        for key in &unchecked_keys {
+            let field_schema = input_props
+                .and_then(|props| props.get(key.as_str()).or_else(|| props.get(property)))
+                .unwrap_or(&null);
+            if is_unconstrained_property(
+                set,
+                ty,
+                property,
+                field_schema,
+                governed_props.get(object_type),
+            ) {
+                out.push(UnconstrainedWriteFinding {
+                    action_id: action.action_id.clone(),
+                    object_type: object_type.to_owned(),
+                    property: property.to_owned(),
+                });
+                break;
+            }
         }
     }
 

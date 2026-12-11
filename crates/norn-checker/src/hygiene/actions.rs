@@ -88,6 +88,88 @@ pub(super) fn target(action: &JsonValue) -> Option<&str> {
         })
 }
 
+fn v2_fields<'a>(action: &'a JsonValue, v2: &'a JsonValue, fields: &mut BTreeSet<&'a str>) {
+    fields.extend(
+        items(v2, "writes")
+            .iter()
+            .filter_map(|write| string(write, "property")),
+    );
+    fields.extend(
+        items(v2, "linkWrites")
+            .iter()
+            .filter_map(|link| string(link, "link")),
+    );
+    fields.extend(
+        items(v2, "ownedRows")
+            .iter()
+            .filter_map(|rows| string(rows, "collection")),
+    );
+    fields.extend(
+        items(v2, "transfers")
+            .iter()
+            .filter_map(|transfer| string(transfer, "property")),
+    );
+    if let Some(receipt) = get(v2, "acceptReceipt") {
+        fields.extend(string(receipt, "digestProperty"));
+        fields.extend(
+            get(receipt, "resultBindings")
+                .into_iter()
+                .flat_map(members)
+                .map(|(key, _)| key),
+        );
+    }
+    if fields.is_empty() {
+        let input_props = get(action, "inputSchema")
+            .and_then(|schema| get(schema, "properties"))
+            .and_then(|props| get(props, "input"))
+            .and_then(|input| get(input, "properties"))
+            .or_else(|| get(v2, "inputSchema"));
+        fields.extend(input_props.into_iter().flat_map(members).map(|(k, _)| k));
+    }
+}
+
+fn v2_gates<'a>(
+    action: &'a JsonValue,
+    v2: &'a JsonValue,
+    gates: &mut BTreeMap<String, &'a str>,
+) {
+    let preconditions = items(v2, "preconditions");
+    for guard in preconditions {
+        let name = string(guard, "refusal")
+            .or_else(|| {
+                get(guard, "rule")
+                    .and_then(|rule| string(rule, "body").or_else(|| string(rule, "ruleId")))
+            })
+            .or_else(|| guard.as_string())
+            .filter(|name| !name.trim().is_empty());
+        if let Some(name) = name {
+            gates.insert(format!("guard `{}`", name.trim()), "extensions");
+        }
+    }
+    if preconditions.is_empty() {
+        for refusal in items(v2, "refusals")
+            .iter()
+            .filter_map(JsonValue::as_string)
+            .filter(|code| !code.trim().is_empty())
+        {
+            gates.insert(format!("guard `{}`", refusal.trim()), "extensions");
+        }
+    }
+    if let Some(receipt) = get(v2, "acceptReceipt")
+        && !matches!(receipt, JsonValue::Null)
+    {
+        let name = string(receipt, "manifestDigest")
+            .filter(|digest| !digest.trim().is_empty())
+            .unwrap_or("required");
+        gates.insert(format!("receipt `{}`", name.trim()), "extensions");
+    }
+    if get(action, "access").is_none()
+        && let Some(access) = string(v2, "access").filter(|name| !name.trim().is_empty())
+    {
+        gates.insert(format!("authorization `{}`", access.trim()), "extensions");
+    }
+}
+
 pub(super) fn fields(action: &JsonValue) -> BTreeSet<&str> {
     let mut fields = BTreeSet::new();
     if let Some(effect) = get(action, "effectProgram") {
@@ -137,43 +219,7 @@ pub(super) fn fields(action: &JsonValue) -> BTreeSet<&str> {
             _ => {}
         }
     } else if let Some(v2) = v2_action(action) {
-        fields.extend(
-            items(v2, "writes")
-                .iter()
-                .filter_map(|write| string(write, "property")),
-        );
-        fields.extend(
-            items(v2, "linkWrites")
-                .iter()
-                .filter_map(|link| string(link, "link")),
-        );
-        fields.extend(
-            items(v2, "ownedRows")
-                .iter()
-                .filter_map(|rows| string(rows, "collection")),
-        );
-        fields.extend(
-            items(v2, "transfers")
-                .iter()
-                .filter_map(|transfer| string(transfer, "property")),
-        );
-        if let Some(receipt) = get(v2, "acceptReceipt") {
-            fields.extend(string(receipt, "digestProperty"));
-            fields.extend(
-                get(receipt, "resultBindings")
-                    .into_iter()
-                    .flat_map(members)
-                    .map(|(key, _)| key),
-            );
-        }
-        if fields.is_empty() {
-            let input_props = get(action, "inputSchema")
-                .and_then(|schema| get(schema, "properties"))
-                .and_then(|props| get(props, "input"))
-                .and_then(|input| get(input, "properties"))
-                .or_else(|| get(v2, "inputSchema"));
-            fields.extend(input_props.into_iter().flat_map(members).map(|(k, _)| k));
-        }
+        v2_fields(action, v2, &mut fields);
     } else if !items(action, "writes").is_empty()
         && let Some(properties) =
             get(action, "inputSchema").and_then(|schema| get(schema, "properties"))
@@ -265,41 +311,7 @@ pub(super) fn gates<'a>(
         }
     }
     if let Some(v2) = v2_action(action) {
-        let preconditions = items(v2, "preconditions");
-        for guard in preconditions {
-            let name = string(guard, "refusal")
-                .or_else(|| {
-                    get(guard, "rule")
-                        .and_then(|rule| string(rule, "body").or_else(|| string(rule, "ruleId")))
-                })
-                .or_else(|| guard.as_string())
-                .filter(|name| !name.trim().is_empty());
-            if let Some(name) = name {
-                gates.insert(format!("guard `{}`", name.trim()), "extensions");
-            }
-        }
-        if preconditions.is_empty() {
-            for refusal in items(v2, "refusals")
-                .iter()
-                .filter_map(JsonValue::as_string)
-                .filter(|code| !code.trim().is_empty())
-            {
-                gates.insert(format!("guard `{}`", refusal.trim()), "extensions");
-            }
-        }
-        if let Some(receipt) = get(v2, "acceptReceipt")
-            && !matches!(receipt, JsonValue::Null)
-        {
-            let name = string(receipt, "manifestDigest")
-                .filter(|digest| !digest.trim().is_empty())
-                .unwrap_or("required");
-            gates.insert(format!("receipt `{}`", name.trim()), "extensions");
-        }
-        if get(action, "access").is_none()
-            && let Some(access) = string(v2, "access").filter(|name| !name.trim().is_empty())
-        {
-            gates.insert(format!("authorization `{}`", access.trim()), "extensions");
-        }
+        v2_gates(action, v2, &mut gates);
     }
     gates
 }
