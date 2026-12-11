@@ -105,11 +105,7 @@ fn sync<E: SqlEngine>(
 ) -> (RunSummary, Vec<HttpRequest>) {
     let system = id.split_once('.').unwrap().0;
     let profile = profile_of(system);
-    let mut pages = if replay {
-        recorded_pages(system)
-    } else {
-        BTreeMap::new()
-    };
+    let mut pages = replay.then(|| recorded_pages(system)).unwrap_or_default();
     let mut sent = Vec::new();
     let mut step = sources.step(host, id, None, now);
     loop {
@@ -125,9 +121,7 @@ fn sync<E: SqlEngine>(
                 Some((status, page.to_string()))
             }
         };
-        let reply = reply
-            .as_ref()
-            .map(|(status, body)| (*status, body.as_bytes()));
+        let reply = reply.as_ref().map(|(s, b)| (*s, b.as_bytes()));
         step = sources.step(host, id, reply, now);
     }
 }
@@ -364,14 +358,10 @@ fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
     let theirs = |o: &CellScope, refs: &[&str]| -> String {
         let mut c: Vec<Value> = serde_json::from_str(CFG).unwrap();
         let mut entry = c[0].clone();
-        for (key, value) in [
-            ("id", "erpnext.other"),
-            ("label", "Theirs"),
-            ("orgId", &o.org_id),
-            ("environmentId", &o.environment_id),
-        ] {
-            entry[key] = json!(value);
-        }
+        entry["id"] = json!("erpnext.other");
+        entry["label"] = json!("Theirs");
+        entry["orgId"] = json!(o.org_id);
+        entry["environmentId"] = json!(o.environment_id);
         entry["secretRefs"] = json!(refs);
         entry.as_object_mut().unwrap().remove("headers");
         c.push(entry);
@@ -424,31 +414,18 @@ fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
             assert_sync_failure(&done(fgn.step(&h, &fid, None, T0)), "source.scope_mismatch");
         }
         let shared = theirs(&other, &["erpnext-rest-token"]);
-        let config = Sources::with_allowed_hosts(&other, &shared, &secrets(), HOSTS);
-        assert!(
-            config
-                .unwrap_err()
-                .contains("NORN_SECRET_ERPNEXT_REST_TOKEN")
-        );
+        let err = Sources::with_allowed_hosts(&other, &shared, &secrets(), HOSTS).unwrap_err();
+        assert!(err.contains("NORN_SECRET_ERPNEXT_REST_TOKEN"));
     }
 
+    let (erp, local) = ("https://erp.example.test", "http://erpnext.example:8000");
     for (inst, base, allow, err) in [
-        (
-            "cell",
-            "https://erp.example.test",
-            None,
-            Some("the cell's own"),
-        ),
+        ("cell", erp, None, Some("the cell's own")),
         ("sandbox", "http://erp.example.test", None, Some("base URL")),
-        ("sandbox", "https://erp.example.test", None, None),
-        (
-            "sandbox",
-            "http://erpnext.example:8000",
-            None,
-            Some("base URL"),
-        ),
+        ("sandbox", erp, None, None),
+        ("sandbox", local, None, Some("base URL")),
         ("sandbox", "https://169.254.169.254", None, Some("base URL")),
-        ("sandbox", "http://erpnext.example:8000", Some(HOSTS), None),
+        ("sandbox", local, Some(HOSTS), None),
     ] {
         let cfg = format!(
             r#"[{{"id":"x","system":"erpnext","label":"X","connector":"c","mapping":"m","instance":"{inst}","baseUrl":"{base}","orgId":"org_demo","environmentId":"dev","secretRefs":[]}}]"#
@@ -471,10 +448,8 @@ fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
         )
     };
     for bad in [0, 1001] {
-        assert!(
-            Sources::with_allowed_hosts(&cell_scope(), &pcfg(bad), &BTreeMap::new(), HOSTS)
-                .is_err()
-        );
+        let r = Sources::with_allowed_hosts(&cell_scope(), &pcfg(bad), &BTreeMap::new(), HOSTS);
+        assert!(r.is_err());
     }
     let mut ps = Sources::with_allowed_hosts(
         &cell_scope(),
@@ -503,13 +478,8 @@ fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
         (host(), true, false, "erpnext.rest"),
         (host(), true, true, "upload.items"),
     ] {
-        assert_eq!(
-            h.object_type_names()
-                .unwrap()
-                .iter()
-                .any(|n| n == "source.Connection"),
-            has_c
-        );
+        let names = h.object_type_names().unwrap();
+        assert_eq!(names.iter().any(|n| n == "source.Connection"), has_c);
         if rec_run {
             report_upload(
                 &h,
@@ -633,10 +603,8 @@ impl Transport for ThreeAndOne {
             }
             "store" => {
                 let req: StoreRequest = serde_json::from_str(&call.body).unwrap();
-                let (d, hl) = (
-                    req.landed.data.as_ref().unwrap(),
-                    req.landed.held.as_ref().unwrap(),
-                );
+                let d = req.landed.data.as_ref().unwrap();
+                let hl = req.landed.held.as_ref().unwrap();
                 assert!(
                     req.data.uri.ends_with(&format!("/{}.parquet", d.sha256))
                         && req.held.uri.ends_with(&format!("/{}.parquet", hl.sha256))
@@ -792,10 +760,8 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
     assert_eq!(ld.bytes, source.size);
     let (landed, stored) = (eng.landed.lock().unwrap(), eng.stored.lock().unwrap());
     assert_eq!((landed.len(), stored.len()), (1, 1));
-    assert_eq!(
-        (landed[0].attempt.as_str(), stored[0].land.attempt.as_str()),
-        ("", "aMinted")
-    );
+    assert_eq!(landed[0].attempt, "");
+    assert_eq!(stored[0].land.attempt, "aMinted");
     assert_eq!(m.manifest.pins, landed[0].pins);
     let file = &landed[0].load.file;
     assert_eq!(file.format, norn_cell::analytics::FileFormat::Parquet);
@@ -846,10 +812,7 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
             ..ThreeAndOne::default()
         };
         let error = load_items(&revisions, &engine, "u2", None).unwrap_err();
-        assert_eq!(
-            (error.status, error.code.as_str()),
-            (409, "dataset.stale_pins")
-        );
+        assert!(error.status == 409 && error.code == "dataset.stale_pins");
     }
     let fr = json!({
         "landing":"other", "attempt":"a0", "stored":"l-other",
@@ -1000,13 +963,8 @@ fn dataset_requests_preserve_first_receipts_through_edits_and_reloads() {
         LoadStep::Load("u2", Some("load-1")),
     );
     assert_load_seq(&[k1, k1, LoadStep::Edit, k1, conf, un, un]);
-    let steps = proptest::sample::select(vec![
-        k1,
-        conf,
-        LoadStep::Load("u2", Some("load-2")),
-        un,
-        LoadStep::Edit,
-    ]);
+    let k2 = LoadStep::Load("u2", Some("load-2"));
+    let steps = proptest::sample::select(vec![k1, conf, k2, un, LoadStep::Edit]);
     proptest::proptest!(proptest::test_runner::Config::with_cases(12), |(prog in proptest::collection::vec(steps, 1..=8))| {
         assert_load_seq(&prog);
     });

@@ -471,18 +471,11 @@ fn action_permission_alone_does_not_grant_slice_or_aggregate_reads() -> TestResu
         capability: cap,
         access: &da,
     };
+    let runner = ["payroll_runner"];
     let rows = [
         (&p, &r, &c, &["editor"][..], Some(true), false, None),
         (&p, &r, &c, &["editor", "member"], None, true, None),
-        (
-            &sp,
-            &sr,
-            &sc_r,
-            &["payroll_runner"],
-            None,
-            true,
-            Some(false),
-        ),
+        (&sp, &sr, &sc_r, &runner, None, true, Some(false)),
         (&sp, &sr, &sc_r, &["member"], None, false, Some(false)),
     ];
     for (pol, rr, cc, rs, call_ok, sl_ok, dir_ok) in rows {
@@ -490,13 +483,8 @@ fn action_permission_alone_does_not_grant_slice_or_aggregate_reads() -> TestResu
             if let Some(ok) = call_ok {
                 assert_eq!(pol.authorize(&req).is_ok(), ok);
             }
-            assert_eq!(
-                (
-                    pol.action_read(rr).is_ok(),
-                    pol.action_read_type(cc).is_ok()
-                ),
-                (sl_ok, sl_ok)
-            );
+            assert_eq!(pol.action_read(rr).is_ok(), sl_ok);
+            assert_eq!(pol.action_read_type(cc).is_ok(), sl_ok);
             if let Some(ok) = dir_ok {
                 assert_eq!(pol.read(&dr).is_ok(), ok);
             }

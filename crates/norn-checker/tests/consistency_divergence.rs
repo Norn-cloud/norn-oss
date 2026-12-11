@@ -19,6 +19,10 @@ fn observed(key: &str, values: &[(&str, &str)]) -> MappedObservation {
     }
 }
 
+fn order(key: &str, number: &str, total: &str) -> MappedObservation {
+    observed(key, &[("orderNumber", number), ("total", total)])
+}
+
 fn by_number() -> CanonKey {
     CanonKey {
         type_name: "shop.Order".to_owned(),
@@ -30,18 +34,9 @@ fn by_number() -> CanonKey {
 /// ERP `SO-1` and storefront `1001` are one order only through its number.
 fn erp_and_storefront() -> Vec<MappedObservation> {
     vec![
-        observed(
-            "erp:SO-1",
-            &[("orderNumber", "\"SO-1001\""), ("total", "114")],
-        ),
-        observed(
-            "shopify:1001",
-            &[("orderNumber", "\"SO-1001\""), ("total", "100")],
-        ),
-        observed(
-            "shopify:1002",
-            &[("orderNumber", "\"SO-1002\""), ("total", "50")],
-        ),
+        order("erp:SO-1", "\"SO-1001\"", "114"),
+        order("shopify:1001", "\"SO-1001\"", "100"),
+        order("shopify:1002", "\"SO-1002\"", "50"),
     ]
 }
 
@@ -96,14 +91,8 @@ fn the_same_object_key_is_identity() {
 #[test]
 fn agreeing_observations_are_clean() {
     let observations = [
-        observed(
-            "erp:SO-1",
-            &[("orderNumber", "\"SO-1001\""), ("total", "114")],
-        ),
-        observed(
-            "shopify:1001",
-            &[("orderNumber", "\"SO-1001\""), ("total", "114")],
-        ),
+        order("erp:SO-1", "\"SO-1001\"", "114"),
+        order("shopify:1001", "\"SO-1001\"", "114"),
     ];
     assert_eq!(
         find_divergences(&observations, &[by_number()], ChaseBudget::default()).unwrap(),
