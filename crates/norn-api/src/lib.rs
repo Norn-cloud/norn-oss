@@ -146,6 +146,9 @@ pub mod uploads;
 pub mod view_definitions;
 /// `GET /v1/views/{viewId}`: a `Norn.view` executed live under the caller's clearance.
 pub mod view_routes;
+/// The preinstalled, optional governed `norn_web_fetch` tool: allowlist, SSRF and cap
+/// policy, text extraction and the untrusted SHA-256 evidence receipt.
+pub mod web_fetch;
 
 /// The trusted transport's identity seam: verified host tokens to Norn principals.
 pub mod principal;

@@ -61,6 +61,7 @@ fn paths<'e>(expr: &'e LabelExpr, out: &mut Vec<&'e ReadPath>) {
     match expr {
         LabelExpr::RowMarkings { path } => out.push(path),
         LabelExpr::Join { parts } => parts.iter().for_each(|part| paths(part, out)),
+        LabelExpr::Endorsed { label } => paths(label, out),
         LabelExpr::Static { .. } | LabelExpr::LinkMarkings { .. } => {}
     }
 }

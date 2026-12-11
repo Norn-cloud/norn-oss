@@ -438,7 +438,7 @@ impl<'p> Analyzer<'p> {
                     member.ok_or_else(|| typed(format!("{record:?} has no member {field}")))?;
                 plain(member.clone())
             }
-            Op::Declassify { value, .. } => plain(get(*value)?.clone()),
+            Op::Declassify { value, .. } | Op::Endorse { value, .. } => plain(get(*value)?.clone()),
             Op::ReadSetting { key, as_of } => {
                 let date = (*as_of).map(get).transpose()?;
                 plain(self.setting(binding, key, date, kinds)?)
@@ -530,6 +530,7 @@ impl<'p> Analyzer<'p> {
             | Op::Unwrap { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
+            | Op::Endorse { .. }
             | Op::ReadSetting { .. } => true,
         }
     }

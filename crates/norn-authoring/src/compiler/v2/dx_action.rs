@@ -753,6 +753,7 @@ pub(super) fn reads(block: &Block, visit: &mut impl FnMut(&ReadPath)) {
             | Op::Unwrap { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
+            | Op::Endorse { .. }
             | Op::ReadSetting { .. } => {}
         }
     }

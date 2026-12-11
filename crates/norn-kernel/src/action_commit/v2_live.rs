@@ -39,6 +39,7 @@ pub(super) fn admit<H: CellHost + ?Sized>(
         writes: Vec::new(),
         implicit_reads: Vec::new(),
         declassify: Vec::new(),
+        endorse: Vec::new(),
     };
     let authorize = |_: &ActionCallRecord| Ok(());
     check_v2_commit(&V2CommitPlan {
