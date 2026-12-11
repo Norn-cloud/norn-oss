@@ -687,6 +687,8 @@ fn leak_rule_name(rule: &str) -> &'static str {
         "datalog-orphan-extension-slot" => "datalog-orphan-extension-slot",
         "datalog-dead-trait-hook" => "datalog-dead-trait-hook",
         "datalog-unreachable-engine-crate" => "datalog-unreachable-engine-crate",
+        "datalog-v2-consumer-matrix" => "datalog-v2-consumer-matrix",
+        "datalog-shelfware-bypass" => "datalog-shelfware-bypass",
         _ => "datalog-law-violation",
     }
 }

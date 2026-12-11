@@ -30,6 +30,7 @@ pub mod ci {
     pub mod moon_crates;
     pub mod public_api_boundary;
     pub mod rivetkit_channel;
+    pub mod size_budget;
     pub mod source;
     pub mod yaml;
     pub mod zen_tree;

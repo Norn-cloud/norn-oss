@@ -102,6 +102,7 @@ pub(crate) fn check(
             crate::perf_antipatterns::BASELINE,
             crate::no_float_money::BASELINE,
             crate::dead_enum_variants::BASELINE,
+            crate::ci::size_budget::MANIFEST,
         ],
     )?;
     let mut findings = additions(
@@ -155,6 +156,12 @@ pub(crate) fn check(
         findings.extend(crate::laws::monotonic(
             old,
             &read(&root.join(crate::laws::MANIFEST))?,
+        )?);
+    }
+    if let Some(old) = blobs.get(crate::ci::size_budget::MANIFEST) {
+        findings.extend(crate::ci::size_budget::monotonic(
+            old,
+            &read(&root.join(crate::ci::size_budget::MANIFEST))?,
         )?);
     }
     if let Some((current, old)) =

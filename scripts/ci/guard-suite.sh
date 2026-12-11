@@ -15,6 +15,7 @@ if [[ ${NORN_GUARD_CACHE_HIT:-false} != true || ! -x $norn_guard ]]; then
 fi
 "$norn_guard" zen-dependency-tree --root "$PWD"
 "$norn_guard" moon-crates --root "$PWD" --check
+"$norn_guard" size-budget --root "$PWD"
 cargo fetch --locked
 if [[ ${CI:-} == true || ${GITHUB_ACTIONS:-} == true ]]; then
   : "${NORN_CI_BASE:?guards: NORN_CI_BASE must be set in CI}"
