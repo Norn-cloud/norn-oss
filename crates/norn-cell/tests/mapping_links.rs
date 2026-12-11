@@ -556,11 +556,11 @@ proptest::proptest! {
     }
 }
 
-fn check_link_plans(many: bool, steps: &[Step]) -> usize {
+fn check_link_plans(many: bool, steps: &[Step]) -> Vec<&'static str> {
     let dir = tempfile::tempdir().expect("dir");
     let mut cell = setup_variant(&dir.path().join("shadow.sqlite"), many);
     let rows = snapshot_rows();
-    let mut landed = 0_usize;
+    let mut outcomes = Vec::new();
     for &step in steps {
         let row = row_for_step(&rows, many, step);
         let ev = step.2.to_string();
@@ -572,22 +572,28 @@ fn check_link_plans(many: bool, steps: &[Step]) -> usize {
             };
             assert_eq!(reasons.len(), 1);
             assert_eq!(&reasons[0].code, "core.boundary.import_finding");
+            outcomes.push("quarantined");
         } else {
             let before = norn_cell::wide_scope_comparisons();
             if cell.process_mapping_bundle(&id).expect("process bundle") {
                 assert!(norn_cell::wide_scope_comparisons() > before);
-                landed = landed.saturating_add(1);
+                outcomes.push("compared");
+            } else {
+                outcomes.push("unchanged");
             }
         }
     }
     assert!(norn_cell::wide_scope_comparisons() > 0);
-    landed
+    outcomes
 }
 
 #[test]
 fn obs_link_dispute_does_not_end_plan_checks() {
     let steps = [(6, 1, 3), (6, 2, 3), (0, 0, 4)];
-    assert_eq!(check_link_plans(false, &steps), 2);
+    assert_eq!(
+        check_link_plans(false, &steps),
+        ["compared", "quarantined", "compared"]
+    );
 }
 
 proptest::proptest! {
@@ -601,7 +607,7 @@ proptest::proptest! {
         many in proptest::bool::ANY,
         steps in proptest::collection::vec((0u8..7, 0u8..4, 1u8..6), 1..18),
     ) {
-        check_link_plans(many, &steps);
+        assert_eq!(check_link_plans(many, &steps).len(), steps.len());
     }
 
     #[test]

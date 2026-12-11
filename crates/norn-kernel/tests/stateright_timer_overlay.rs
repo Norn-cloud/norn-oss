@@ -9,7 +9,7 @@ use norn_kernel::{
 use norn_testkit::cell_host::{
     LAW_LINK, LawCommand, LawEvent, LawInput, MemoryCell, SimulatedCell, law_key, law_values,
 };
-use stateright::{Checker, HasDiscoveries, Model, Property};
+use stateright::{Checker, HasDiscoveries::AnyFailures, Model, Property};
 
 /// Compile the private kernel selectors directly without widening the public API.
 #[path = "../src/commit/overlay_core.rs"]
@@ -229,15 +229,15 @@ fn stateright_timer_schedule_bfs_and_host_parity() {
     clean.assert_properties();
     assert!(clean.is_done(), "BFS frontier was not exhausted");
     assert_eq!(clean.unique_state_count(), 26_926, "TModel frontier");
-    let mutant = TModel(true)
-        .checker()
-        .threads(1)
-        .finish_when(HasDiscoveries::AnyFailures)
-        .spawn_bfs()
-        .join();
+    let search = TModel(true).checker().threads(1).finish_when(AnyFailures);
+    let mutant = search.spawn_bfs().join();
     assert!(mutant.discovery("cancelled-timers-never-fire").is_some());
     let mut cell = MemoryCell::<LawEvent, LawCommand, LawInput>::sim_new();
-    cell.advance_to(LogicalTime::from_millis(10));
+    let floor = 10;
+    assert_eq!(deadline(floor, floor, 5), Some(15));
+    assert_eq!(deadline(floor, floor, 2), Some(12));
+    assert_eq!(effective_now(5, floor), floor);
+    cell.advance_to(LogicalTime::from_millis(floor));
     let sched = |id: &str, due: u64, payload: u8| {
         Effect::Schedule(Timer {
             id: TimerId(id.to_owned()),
@@ -258,10 +258,20 @@ fn stateright_timer_schedule_bfs_and_host_parity() {
         };
         assert!(cell.commit(commit).is_ok());
     }
-    cell.advance_to(LogicalTime::from_millis(12));
+    let mut pending = vec![
+        TimerDeadline { due: 20, id: "b" },
+        TimerDeadline { due: 15, id: "a" },
+    ];
+    let floor = effective_now(12, floor);
+    assert_eq!(next_due(&pending, 12, floor), None);
+    cell.advance_to(LogicalTime::from_millis(floor));
     assert_eq!(cell.clock(), Ok(None));
-    cell.advance_to(LogicalTime::from_millis(20));
+    let floor = effective_now(20, floor);
+    cell.advance_to(LogicalTime::from_millis(floor));
     for expected in [("a", 15), ("b", 20)] {
+        let selected = next_due(&pending, 20, floor).map(|t| (t.id, t.due));
+        assert_eq!(selected, Some(expected));
+        pending.retain(|t| t.id != expected.0);
         let Ok(Some(due)) = cell.clock() else {
             unreachable!("missing due timer")
         };
@@ -276,6 +286,7 @@ fn stateright_timer_schedule_bfs_and_host_parity() {
             Err(CommitError::NotPending { .. })
         ));
     }
+    assert_eq!(next_due(&pending, 20, floor), None);
     assert_eq!(cell.clock(), Ok(None));
 }
 const O_RYOW: u16 = 1;
@@ -552,17 +563,11 @@ fn stateright_commit_overlay_bfs_and_host_parity() {
     clean.assert_properties();
     assert!(clean.is_done(), "BFS frontier was not exhausted");
     assert_eq!(clean.unique_state_count(), 16_908, "OvModel frontier");
-    let mutant = OvModel(true)
-        .checker()
-        .threads(1)
-        .finish_when(HasDiscoveries::AnyFailures)
-        .spawn_bfs()
-        .join();
+    let search = OvModel(true).checker().threads(1).finish_when(AnyFailures);
+    let mutant = search.spawn_bfs().join();
     assert!(mutant.discovery("base-isolation-on-abort").is_some());
-    let (mut cell_a, mut cell_b) = (
-        MemoryCell::<LawEvent, LawCommand, LawInput>::sim_new(),
-        MemoryCell::<LawEvent, LawCommand, LawInput>::sim_new(),
-    );
+    let new_cell = MemoryCell::<LawEvent, LawCommand, LawInput>::sim_new;
+    let (mut cell_a, mut cell_b) = (new_cell(), new_cell());
     let (mut rows, mut link) = ((Row::Absent, Row::Absent), Link::Absent);
     let lkey = LinkKey::new(law_key(0), LAW_LINK, law_key(1));
     let mk = |r0, r1, link| Ov {
@@ -570,16 +575,13 @@ fn stateright_commit_overlay_bfs_and_host_parity() {
         link,
         read: true,
     };
+    let put = |v| Some(StRow::Put(v, false));
     let steps = [
-        mk(
-            Some(StRow::Put(1, false)),
-            Some(StRow::Put(2, false)),
-            Some(StLink::Add(false)),
-        ),
+        mk(put(1), put(2), Some(StLink::Add(false))),
         mk(Some(StRow::Put(9, true)), None, None),
         mk(Some(StRow::Del(false)), None, None),
         mk(Some(StRow::Del(false)), None, Some(StLink::Rem(false))),
-        mk(Some(StRow::Put(3, false)), None, None),
+        mk(put(3), None, None),
     ];
     for ov in steps {
         let writes = [false, true]
