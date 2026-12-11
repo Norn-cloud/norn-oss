@@ -488,7 +488,7 @@ impl ExploreRunner for Runner {
             local_scope(&self.scenario.org, &self.scenario.env),
             self.scenario.clock_ms.unwrap_or(DEFAULT_LOCAL_CLOCK_MS),
             &LocalCellPacks {
-                base_artifacts: &self.packs.base_artifacts,
+                base_artifacts: &self.packs.base.artifacts,
                 app_artifacts: &self.packs.app_artifacts,
             },
         )
@@ -555,7 +555,9 @@ impl ExploreRunner for Runner {
             }
         }
         pack.as_ref()
-            .map(|pack| load_step_pack(pack, &self.scenario).map_err(Refusal::invalid))
+            .map(|pack| {
+                load_step_pack(pack, &self.scenario, &self.packs.base).map_err(Refusal::invalid)
+            })
             .transpose()
             .map(Option::unwrap_or_default)
     }

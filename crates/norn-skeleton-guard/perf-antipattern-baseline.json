@@ -451,7 +451,6 @@
   "crates/norn-projections/src/entity_resolution/fellegi_sunter.rs:loop-heavy-work": 1,
   "crates/norn-projections/src/entity_resolution/lineage.rs:loop-heavy-work": 1,
   "crates/norn-projections/src/entity_resolution/lineage.rs:loop-linear-scan": 2,
-  "crates/norn-projections/src/intelligence/bench/synthetic.rs:loop-linear-scan": 1,
   "crates/norn-projections/src/intelligence/blast_radius.rs:loop-heavy-work": 2,
   "crates/norn-projections/src/intelligence/causal.rs:loop-linear-scan": 1,
   "crates/norn-projections/src/intelligence/ocel.rs:loop-linear-scan": 1,

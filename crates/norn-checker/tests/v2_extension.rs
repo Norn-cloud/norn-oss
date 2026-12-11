@@ -44,3 +44,33 @@ fn v2_programs_admit_laws_read_scoped_and_refuse_undeclassified_flows_and_open_m
     }
     Ok(())
 }
+
+#[test]
+#[rustfmt::skip]
+fn assembled_lcwa_checks_connector_overlays_and_law_policies() -> Result<(), Box<dyn std::error::Error>> {
+    use norn_checker::{EntityArtifactSetContext, check_artifact_set, consistency::lcwa::UNHANDLED_UNKNOWN};
+    use serde_json::{Value, json};
+    let domain: Vec<Value> = serde_json::from_str(include_str!("fixtures/v2/treasury.json"))?;
+    let mut connector: Value = serde_json::from_str(include_str!("../../../fixtures/ir/retail-inventory.connector.json"))?;
+    let mut invalid = domain.clone();
+    invalid.get_mut(3).ok_or("count")?["payload"]["extensions"]["norn.v2/1.0.0"]["laws"][0]["onUnknown"] = json!("allow");
+    let malformed: Vec<norn_ir::ArtifactEnvelope> = invalid.into_iter().map(serde_json::from_value).collect::<Result<_, _>>()?;
+    assert!(check_artifact_set(&malformed, &EntityArtifactSetContext { registry: &std::collections::BTreeSet::new(), base: &[], tenant: None }).iter().any(|d| d.code.as_str() == "v2.core.admit"));
+    let (partial, full) = (json!({"coverage":"partial"}), json!({"completeFor":{"asOf":95,"maxLagMs":5}}));
+    for (source, policy, want) in [(full, None, 0), (json!({}), None, 2), (partial.clone(), None, 2), (partial.clone(), Some("refuse"), 0), (partial, Some("require_approval"), 0)] {
+        let mut domain = domain.clone();
+        let ext = &mut domain.get_mut(3).ok_or("count")?["payload"]["extensions"]["norn.v2/1.0.0"];
+        if let Some(policy) = policy { ext["laws"][0]["onUnknown"] = json!(policy); ext["object"]["invariants"][0]["onUnknown"] = json!(policy); }
+        let mapping = &mut connector["payload"]["mappings"][0];
+        mapping["targetObjectKind"] = json!("treasury.CashCount");
+        for key in ["coverage", "completeFor"] { mapping.as_object_mut().ok_or("mapping")?.remove(key); if let Some(value) = source.get(key) { mapping[key] = value.clone(); } }
+        let laws: Vec<norn_ir::ArtifactEnvelope> = domain.into_iter().map(serde_json::from_value).collect::<Result<_, _>>()?;
+        let feed = vec![serde_json::from_value(connector.clone())?];
+        let together: Vec<_> = laws.iter().chain(&feed).cloned().collect();
+        for (candidate, base) in [(together, vec![]), (feed.clone(), laws.clone()), (laws, feed)] {
+            let found = check_artifact_set(&candidate, &EntityArtifactSetContext { registry: &std::collections::BTreeSet::new(), base: &base, tenant: None });
+            assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), vec![UNHANDLED_UNKNOWN; want], "{source} {policy:?} {found:?}");
+        }
+    }
+    Ok(())
+}

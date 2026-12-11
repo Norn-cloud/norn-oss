@@ -6,7 +6,7 @@
  * programs and derives each action's input schema, slice, writes and claim contract from them.
  */
 import { type CalendarDate, type Decimal, type DecimalString, type ObjectTypeName, type QualifiedId, mint } from "./brand.ts"
-import type { Expr, Native, Operand, TypeSpec } from "./builders.ts"
+import type { Expr, Native, Operand, TypeSpec, UnknownPolicy } from "./builders.ts"
 import type { RefusalCategory } from "./hooks.ts"
 
 /** An L1/L2 interface an object type implements (`finance.CashContainer`). */
@@ -141,7 +141,13 @@ export type ObjectView<D> =
           : { readonly status: Native<State> })
     : Readonly<Record<string, Expr<never>>>
 
-type Writable<Props> = { readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> ? never : K]?: Operand<Unmarked<Props[K]>> }
+declare const directInput: unique symbol
+type DirectInput = { readonly [directInput]: true }
+/** Indexed input reads include undefined under noUncheckedIndexedAccess.
+ * An actual undefined literal is refused by the native compiler. */
+type Writable<Props> = {
+  readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> ? never : K]?: Operand<Unmarked<Props[K]>> | DirectInput | undefined
+}
 type Relinkable<Links> = {
   readonly [K in keyof Links as Links[K] extends LinkSpec<unknown, "one"> ? K : never]?: Links[K] extends LinkSpec<infer Target>
     ? ObjectView<Target> | Operand<string>
@@ -175,7 +181,9 @@ type PayloadArgs<P> = [keyof P] extends [never] ? [] : [payload: { readonly [K i
 type ObjectRef = ObjectDef | ObjectTypeName
 type Bindings = Readonly<Record<string, ObjectRef>>
 type NoBindings = Readonly<Record<never, ObjectRef>>
-type InputView<In> = [keyof In] extends [never] ? Readonly<Record<string, Expr<never>>> : { readonly [K in keyof In]: Native<Unmarked<In[K]>> }
+/** Declared operands retain their types. The compiler resolves every other input
+ * from the property it is written to and rejects uses with no destination. */
+type InputView<In> = { readonly [K in keyof In]: Native<Unmarked<In[K]>> } & Readonly<Record<string, DirectInput>>
 
 /** The runtime-injected caller: never part of an action's input schema. */
 export interface Actor {
@@ -258,9 +266,13 @@ export interface ActionDef<Id extends string = string, In = unknown, C = unknown
 /** `ownedRows` of an action: per binding, each owned collection replaced by the row list in the named input. */
 export type RowWrites<B> = { readonly [K in BindingName<B>]?: Readonly<Record<string, string>> }
 
+/** A row predicate, optionally paired with its policy for incomplete evidence. */
+type Invariant<Row> = ((row: Row) => Operand<boolean>) | { readonly onUnknown: UnknownPolicy; readonly invariant: (row: Row) => Operand<boolean> }
+
 /** `Norn.law(domain, ...)`: a universal law over every row of one object type. */
 export interface DomainLaw<Id extends string = string, D = unknown> {
   readonly kind: "domainLaw"
+  readonly onUnknown?: UnknownPolicy
   readonly id: Id
   readonly on: D
   readonly invariant: (row: ObjectView<D>) => Operand<boolean>
@@ -404,7 +416,7 @@ export const Define = {
       readonly invariants?: Readonly<
         Record<
           string,
-          (row: ObjectView<ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State>>) => Operand<boolean>
+          Invariant<ObjectView<ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State>>>
         >
       >
     },
@@ -472,8 +484,8 @@ export const Define = {
   }),
   domainLaw: <const NS extends string, const Id extends string, const D extends ObjectDef>(
     domain: DomainDef<NS>,
-    spec: { readonly id: Id; readonly on: D; readonly invariant: (row: ObjectView<D>) => Operand<boolean> },
-  ): DomainLaw<`${NS}.${Id}`, D> => ({ kind: "domainLaw", id: `${domain.namespace}.${spec.id}`, on: spec.on, invariant: spec.invariant }),
+    spec: { readonly id: Id; readonly on: D; readonly onUnknown?: UnknownPolicy; readonly invariant: (row: ObjectView<D>) => Operand<boolean> },
+  ): DomainLaw<`${NS}.${Id}`, D> => ({ kind: "domainLaw", ...spec, id: `${domain.namespace}.${spec.id}` }),
   setting: <const NS extends string, const Key extends string, V>(
     domain: DomainDef<NS>,
     spec: {

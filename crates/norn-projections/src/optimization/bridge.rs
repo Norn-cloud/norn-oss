@@ -276,25 +276,16 @@ fn i128_to_f64(value: i128) -> Result<f64, SolveError> {
         .to_string()
         .parse::<f64>()
         .map_err(|err| SolveError::InvalidNumber(err.to_string()))?;
-    if !parsed.is_finite() {
+    if format!("{parsed:.0}") != value.to_string() {
         return Err(SolveError::InvalidNumber(format!(
-            "integer `{value}` overflows finite f64"
+            "integer `{value}` has no exact f64 representation"
         )));
     }
     Ok(parsed)
 }
 
 fn u64_to_f64(value: u64) -> Result<f64, SolveError> {
-    let parsed = value
-        .to_string()
-        .parse::<f64>()
-        .map_err(|err| SolveError::InvalidNumber(err.to_string()))?;
-    if !parsed.is_finite() {
-        return Err(SolveError::InvalidNumber(format!(
-            "weight `{value}` overflows finite f64"
-        )));
-    }
-    Ok(parsed)
+    i128_to_f64(i128::from(value))
 }
 
 pub(super) fn bound_json(value: f64) -> JsonValue {
