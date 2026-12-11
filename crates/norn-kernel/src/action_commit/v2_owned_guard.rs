@@ -14,6 +14,7 @@ use crate::cell_host::{
     CellCommit, CellHost, CommitError, FactKey, FactMutation, FactWrite, LinkKey, LinkWrite,
 };
 use crate::decision_commit::{DecisionRefusal, TypeCatalog};
+use crate::naming_series::NAMING_SERIES_COUNTER_TYPE;
 
 use super::super::super::types::{ACTION_CALL_TYPE, ActionRefusal, OWNED_ROWS_TYPE};
 use super::super::{Refused, unwired};
@@ -58,7 +59,11 @@ fn fact<H: CellHost + ?Sized>(
     write: &FactWrite,
     staged: &BTreeSet<&FactKey>,
 ) -> Result<(), Refused<H::Error>> {
-    if write.key.object_type.as_str() == ACTION_CALL_TYPE || staged.contains(&write.key) {
+    if write.key.object_type.as_str() == ACTION_CALL_TYPE
+        || (!matches!(write.mutation, FactMutation::Delete)
+            && write.key.object_type.as_str() == NAMING_SERIES_COUNTER_TYPE)
+        || staged.contains(&write.key)
+    {
         return Ok(());
     }
     let deleted = matches!(write.mutation, FactMutation::Delete);

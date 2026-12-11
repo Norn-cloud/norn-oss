@@ -242,10 +242,24 @@ pub fn query_view<E: SqlEngine>(
         return Err(crate::object_routes::snapshot_moved());
     }
     let markings = index.markings();
+    let declared_markings: BTreeSet<&str> =
+        markings.iter().map(|marking| marking.id.as_str()).collect();
     let clearance: Vec<&norn_ir::MarkingId> = markings
         .iter()
         .map(|marking| &marking.id)
         .filter(|id| host.reveals(&actor, id.as_str()))
+        .collect();
+    let declassify_rules: BTreeSet<String> = collect_declassify_rules(view)
+        .into_iter()
+        .filter(|rule| {
+            norn_checker::v2_ext::law_flow::canonical_declassify_rule(rule).is_some_and(
+                |(marking, _purpose)| {
+                    BTreeSet::contains(&declared_markings, marking)
+                        && (host.authorizer.declassify(&actor, rule)
+                            || host.authorizer.declassify(&actor, marking))
+                },
+            )
+        })
         .collect();
     let scan = scan_view_rows(host, access, &actor, &object_type, MAX_QUERY_SCAN)?;
     if !scan.exhausted {
@@ -261,7 +275,7 @@ pub fn query_view<E: SqlEngine>(
                 index.identity(),
                 revision,
                 limit,
-                &clearance,
+                (&clearance, &declassify_rules),
                 &scan,
             )
         });
@@ -270,7 +284,13 @@ pub fn query_view<E: SqlEngine>(
     {
         cached.to_vec()
     } else {
-        let computed = execute(view, object, (markings, &clearance), &scan.rows, limit)?;
+        let computed = execute(
+            view,
+            object,
+            (markings, &clearance, &declassify_rules),
+            &scan.rows,
+            limit,
+        )?;
         if let Some(key) = cache_key {
             host.cache_view_rows(key, &computed)?;
         }
@@ -375,7 +395,7 @@ fn view_result_cache_key(
     (def_version, def_receipt): (u64, &str),
     (local, foreign): (u64, u64),
     limit: Option<u32>,
-    clearance: &[&norn_ir::MarkingId],
+    (clearance, declassify_rules): (&[&norn_ir::MarkingId], &BTreeSet<String>),
     scan: &ViewScan,
 ) -> [u8; 32] {
     let mut hasher = Sha256::new();
@@ -394,6 +414,10 @@ fn view_result_cache_key(
     feed_len(&mut hasher, clearance.len());
     for id in clearance {
         feed_bytes(&mut hasher, id.as_str().as_bytes());
+    }
+    feed_len(&mut hasher, declassify_rules.len());
+    for rule in declassify_rules {
+        feed_bytes(&mut hasher, rule.as_bytes());
     }
     feed_len(&mut hasher, scan.rows.len());
     for ((id, version), (_, dyn_markings)) in scan.row_keys.iter().zip(&scan.rows) {
@@ -546,6 +570,53 @@ fn scan_block(block: &Block, reads: &mut BTreeSet<String>, reveals: &mut BTreeSe
     }
 }
 
+/// Every full `Op::Declassify` rule (`"<marking>/<purpose>"`) referenced by
+/// `view`'s filter or computed columns.
+fn collect_declassify_rules(view: &ViewIrV2) -> BTreeSet<String> {
+    fn walk_block(block: &Block, out: &mut BTreeSet<String>) {
+        for binding in &block.lets {
+            match &binding.op {
+                Op::Declassify { rule, .. } => {
+                    out.insert(rule.clone());
+                }
+                Op::If {
+                    then, otherwise, ..
+                } => {
+                    walk_block(then, out);
+                    walk_block(otherwise, out);
+                }
+                Op::Fold { step, .. } => walk_block(step, out),
+                Op::Const { .. }
+                | Op::Param { .. }
+                | Op::Read { .. }
+                | Op::Exists { .. }
+                | Op::Un { .. }
+                | Op::Bin { .. }
+                | Op::Div { .. }
+                | Op::DateAddMonths { .. }
+                | Op::Match { .. }
+                | Op::Unwrap { .. }
+                | Op::Field { .. }
+                | Op::ReadSetting { .. } => {}
+            }
+        }
+    }
+    let mut rules = BTreeSet::new();
+    for (_, rule) in view.rules() {
+        let Some(program) = &rule.program else {
+            continue;
+        };
+        walk_block(&program.body, &mut rules);
+        for arm in program.tables.iter().flat_map(|table| table.arms.iter()) {
+            walk_block(&arm.body, &mut rules);
+            if let Some(guard) = &arm.guard {
+                walk_block(guard, &mut rules);
+            }
+        }
+    }
+    rules
+}
+
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn referenced_properties(view: &ViewIrV2) -> BTreeSet<String> {
     let (mut out, mut reveals) = (BTreeSet::new(), BTreeSet::new());
@@ -564,13 +635,17 @@ fn referenced_properties(view: &ViewIrV2) -> BTreeSet<String> {
 fn execute(
     view: &ViewIrV2,
     object: &Value,
-    (markings, clearance): (&[norn_ir::MarkingIr], &[&norn_ir::MarkingId]),
+    (markings, clearance, declassify_rules): (
+        &[norn_ir::MarkingIr],
+        &[&norn_ir::MarkingId],
+        &BTreeSet<String>,
+    ),
     scanned: &[(norn_ir::RuntimeObject, DynamicMarkings)],
     limit: Option<u32>,
 ) -> Result<Vec<serde_json::Map<String, Value>>, Refusal> {
     use norn_checker::ifc::v2::lattice::LabelCatalog;
     use norn_ir::v2::label::LabelSet;
-    use norn_olap_datafusion::snapshot_bus::{ArrowSnapshotBus, label_join};
+    use norn_olap_datafusion::snapshot_bus::{ArrowSnapshotBus, label_flows_to, label_join};
     use norn_olap_datafusion::v2_view::{ViewError, view_table_labelled};
 
     let catalog = LabelCatalog::new(markings);
@@ -595,6 +670,28 @@ fn execute(
             .label(&parsed)
             .unwrap_or_else(|_unknown| unrevealable.clone())
     };
+    let down_close = |base: &LabelSet| {
+        markings.iter().fold(base.clone(), |acc, marking| {
+            if let Ok(single) = catalog.label(std::iter::once(&marking.id))
+                && catalog.flows_to(&single, base)
+            {
+                label_join(&acc, &single)
+            } else {
+                acc
+            }
+        })
+    };
+    let clearance = down_close(&catalog.label(clearance.iter().copied()).unwrap_or_default());
+    let mut declassify_map: BTreeMap<String, LabelSet> = BTreeMap::new();
+    for rule in declassify_rules {
+        if let Some((marking, _purpose)) =
+            norn_checker::v2_ext::law_flow::canonical_declassify_rule(rule)
+            && let Ok(base) =
+                catalog.label(std::iter::once(&norn_ir::MarkingId(marking.to_owned())))
+        {
+            declassify_map.insert(rule.clone(), down_close(&base));
+        }
+    }
     let static_row = marked(object.get("markings"));
     let mut row_labels = Vec::with_capacity(scanned.len());
     let mut dynamic_cols: BTreeMap<String, LabelSet> = BTreeMap::new();
@@ -615,8 +712,10 @@ fn execute(
                 }
             }
         }
-        row_labels.push(label);
-        raw_rows.push(values.clone());
+        if label_flows_to(&label, &clearance) {
+            row_labels.push(label);
+            raw_rows.push(values.clone());
+        }
     }
     let needed = referenced_properties(view);
     let columns: Vec<_> = object
@@ -634,25 +733,13 @@ fn execute(
             Some((name.clone(), ty, label))
         })
         .collect();
-    let base_clearance = catalog.label(clearance.iter().copied()).unwrap_or_default();
-    let clearance = markings
-        .iter()
-        .fold(base_clearance.clone(), |acc, marking| {
-            if let Ok(single) = catalog.label(std::iter::once(&marking.id))
-                && catalog.flows_to(&single, &base_clearance)
-            {
-                label_join(&acc, &single)
-            } else {
-                acc
-            }
-        });
     let refused = |error: ViewError| view_refusal(&view.view_id, error);
     let table =
         view_table_labelled(&view.from.0, row_labels, &columns, &raw_rows).map_err(refused)?;
     let bus = ArrowSnapshotBus::new(0);
     bus.publish(1, &[table])
         .map_err(|error| refused(error.into()))?;
-    bus.query_view(view, &clearance, limit)
+    bus.query_view_with_declassify(view, &clearance, &declassify_map, limit)
         .and_then(|answered| answered.json_rows())
         .map_err(refused)
 }
@@ -687,7 +774,11 @@ fn view_refusal(view_id: &str, error: norn_olap_datafusion::v2_view::ViewError) 
 fn execute(
     _view: &ViewIrV2,
     _object: &Value,
-    _clearance: (&[norn_ir::MarkingIr], &[&norn_ir::MarkingId]),
+    _clearance: (
+        &[norn_ir::MarkingIr],
+        &[&norn_ir::MarkingId],
+        &BTreeSet<String>,
+    ),
     _scanned: &[(norn_ir::RuntimeObject, DynamicMarkings)],
     _limit: Option<u32>,
 ) -> Result<Vec<serde_json::Map<String, Value>>, Refusal> {

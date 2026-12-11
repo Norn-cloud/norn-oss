@@ -239,6 +239,7 @@ pub fn is_reserved_kernel_name(name: &str) -> bool {
         norn_kernel::OWNED_ROWS_TYPE,
         crate::function_receipt::FUNCTION_COMMAND_TYPE,
         norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE,
+        norn_kernel::NAMING_SERIES_COUNTER_TYPE,
     ]
     .iter()
     .any(|reserved| reserved.eq_ignore_ascii_case(name))
@@ -307,6 +308,24 @@ pub fn observed_tombstone_record_type() -> ObjectTypeDef {
         norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE,
         &["objectType", "key", "at", "source", "mappingVersion"],
         &["provenance"],
+    )
+}
+
+/// The kernel's exact naming-series counter record type
+/// (`norn.NamingSeriesCounter`), added beside [`kernel_record_types`] when a
+/// cell installs entity definitions with declared naming series.
+#[must_use]
+pub fn naming_series_counter_record_type() -> ObjectTypeDef {
+    kernel_record_type(
+        norn_kernel::NAMING_SERIES_COUNTER_TYPE,
+        &[
+            "objectType",
+            "keyName",
+            "generatedProperty",
+            "tzdbVersion",
+            "period",
+        ],
+        &["declaration", "scope", "current"],
     )
 }
 
@@ -465,6 +484,7 @@ fn bind_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Result<(), CellE
         .chain([
             function_command_record_type(),
             observed_tombstone_record_type(),
+            naming_series_counter_record_type(),
         ])
         .collect();
     let modelled: BTreeMap<_, _> = model

@@ -6,27 +6,45 @@
 //! a given id a declared link contradicts is deferred until the caller's
 //! labels clear, and one no link backs is never loaded.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::v2_ext::law_flow;
+use norn_core::{Abs, CoreEnv, Date, Value};
 use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
+use norn_ir::v2::core::{ReadPath, ReadSource};
 use norn_ir::v2::label::{LabelExpr, LabelSet};
-use norn_ir::{ActionRoot, JsonValue, ObjectTypeName, RuntimeValue, SliceKey, SliceReadPolicy};
+use norn_ir::v2::ty::CoreType;
+use norn_ir::{
+    ActionRoot, JsonValue, MarkingId, ObjectTypeName, PropertyId, RuntimeValue, SliceKey,
+    SliceReadPolicy,
+};
 use serde::Deserialize;
 
-use crate::cell_host::{CellHost, FactKey, JsonObject, LinkKey, LinkMutation, LinkWrite};
-
-use super::super::types::{
-    ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial,
-    ActionReadAuthzRequest, ActionRefusal,
+use crate::cell_host::{
+    CellHost, FactKey, FactState, JsonObject, LinkKey, LinkMutation, LinkWrite,
 };
-use super::super::v2_claims::{ClaimRead, ClaimSnapshotState, bind_claims};
+use crate::decision_commit::TypeCatalog;
+use crate::naming_series::type_series;
+
+use super::super::series::{
+    V2SeriesAllocation, allocate_v2_candidate, authorize_v2_generated_replay,
+    recorded_v2_generated_call,
+};
+use super::super::types::{
+    ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallAttribution,
+    ActionCallRecord, ActionDenial, ActionReadAuthzRequest, ActionRefusal, ClaimBinding,
+};
+use super::super::v2_claims::{ClaimRead, ClaimSnapshotState, bind_claims, claim_delta_digest};
 use super::super::v2_commit::V2Stop;
-use super::super::v2_labels::{ClearanceStage, HostSnapshot, LabelRefusal, instantiate};
-use super::rules::{ActionDecl, LinkLog, V2Policy, liveness_path};
-use super::values::decode;
-use super::{Bound, Refused, invalid, stopped, unwired};
+use super::super::v2_labels::{
+    ClearanceStage, HostSnapshot, LabelRefusal, instantiate, occurrences,
+};
+use super::rules::{
+    ActionDecl, LinkLog, Rule, V2Policy, View, admit, evaluate_pure, liveness_path,
+};
+use super::values::{core, decode, runtime};
+use super::{Bound, FUEL_BUDGET, Refused, invalid, stopped, unwired};
 
 type Bindings<X> = (Vec<Bound>, Option<Refused<X>>);
 
@@ -127,7 +145,7 @@ impl<'a> Gate<'a> {
 /// An undeclared or missing id, an unauthorized or absent row, a caller
 /// uncleared for a link it loads through, an ambiguous link, or a host
 /// failure.
-pub(super) fn bind<H: CellHost + ?Sized>(
+fn bind<H: CellHost + ?Sized>(
     host: &H,
     gate: &Gate<'_>,
     (decl, ids): (&ActionDecl, &BTreeMap<String, String>),
@@ -196,6 +214,541 @@ pub(super) fn bind<H: CellHost + ?Sized>(
         });
     }
     Ok((bound, deferred))
+}
+
+/// Outcome of binding a v2 call that may allocate naming-series ids.
+pub(super) enum SeriesBind<X> {
+    Replayed(Box<ActionCallRecord>),
+    Bound {
+        bound: Vec<Bound>,
+        deferred: Option<Refused<X>>,
+        allocations: Vec<V2SeriesAllocation>,
+        recorded: Option<FactState>,
+    },
+}
+
+/// Bind one attempt of a v2 call, using naming-series allocation when
+/// `has_series` is set.
+pub(super) fn bind_attempt<H: CellHost + ?Sized>(
+    host: &H,
+    catalog: &TypeCatalog<'_>,
+    has_series: bool,
+    (call, authorizer, gate): (&ActionCall<'_>, &dyn ActionAuthorizer, &Gate<'_>),
+    (decl, ids, inputs): (
+        &ActionDecl,
+        &BTreeMap<String, String>,
+        &BTreeMap<String, Value>,
+    ),
+    (record_key, today): (&FactKey, Date),
+    (log, clearance): (&LinkLog, Clearance<'_>),
+) -> Result<SeriesBind<H::Error>, Refused<H::Error>> {
+    if has_series {
+        bind_with_series(
+            host,
+            catalog,
+            (call, authorizer, gate),
+            (decl, ids, inputs),
+            (record_key, today),
+            (log, clearance),
+        )
+    } else {
+        let (bound, deferred) = bind(host, gate, (decl, ids), (log, clearance))?;
+        Ok(SeriesBind::Bound {
+            bound,
+            deferred,
+            allocations: Vec::new(),
+            recorded: None,
+        })
+    }
+}
+
+/// Split `call.input` into declared object `ids` and action input fields.
+pub(super) fn split_input<X>(
+    call: &ActionCall<'_>,
+) -> Result<(BTreeMap<String, String>, JsonObject), Refused<X>> {
+    let mut input = call.input.clone();
+    let ids = match input.remove("ids") {
+        Some(RuntimeValue::Object(ids)) => ids
+            .into_iter()
+            .map(|(name, id)| match id {
+                RuntimeValue::String(id) => Ok((name, id)),
+                RuntimeValue::Null
+                | RuntimeValue::Bool(_)
+                | RuntimeValue::Number(_)
+                | RuntimeValue::Array(_)
+                | RuntimeValue::Object(_) => Err(invalid(&format!("ids.{name}"))),
+            })
+            .collect::<Result<_, _>>()?,
+        None => BTreeMap::new(),
+        Some(_) => return Err(invalid("ids")),
+    };
+    let fields = match input.remove("input") {
+        Some(RuntimeValue::Object(fields)) if input.is_empty() => fields,
+        Some(_) => return Err(invalid("input")),
+        None => input,
+    };
+    Ok((ids, fields))
+}
+
+fn admits(ty: &CoreType, value: &Value) -> bool {
+    Abs::of(ty).is_ok_and(|abs| abs.contains(value))
+}
+
+/// Decode and validate every declared input field against `decl.input_schema`.
+pub(super) fn inputs<X>(
+    decl: &ActionDecl,
+    input: &JsonObject,
+) -> Result<BTreeMap<String, Value>, Refused<X>> {
+    if let Some(extra) = input
+        .keys()
+        .find(|name| !decl.input_schema.contains_key(*name))
+    {
+        return Err(invalid(extra));
+    }
+    decl.input_schema
+        .iter()
+        .map(|(name, ty)| {
+            core(ty, input.get(name).unwrap_or(&RuntimeValue::Null))
+                .filter(|value| admits(ty, value))
+                .map(|value| (name.clone(), value))
+                .ok_or_else(|| invalid(name))
+        })
+        .collect()
+}
+
+/// Resolve the caller's reveal (and optionally declassify) clearance over `policy`.
+pub(super) fn resolve_clearance<X>(
+    call: &ActionCall<'_>,
+    authorizer: &dyn ActionAuthorizer,
+    catalog: &LabelCatalog,
+    policy: &V2Policy,
+    include_declassify: bool,
+) -> Result<LabelSet, Refused<X>> {
+    let allowed: Vec<MarkingId> = policy
+        .markings
+        .iter()
+        .filter(|marking| {
+            let id = marking.id.as_str();
+            authorizer.reveals_marking(&call.actor, id)
+                || (include_declassify && authorizer.declassifies_marking(&call.actor, id))
+        })
+        .map(|marking| marking.id.clone())
+        .collect();
+    catalog
+        .label(&allowed)
+        .map_err(|unknown| unwired(&format!("undeclared marking {}", unknown.0.as_str())))
+}
+
+/// Build the idempotency call record for a bound v2 call.
+pub(super) fn record<X>(
+    call: &ActionCall<'_>,
+    bound: &[Bound],
+    trigger: usize,
+    decl: &ActionDecl,
+    writes: &[Rule],
+    inputs: &BTreeMap<String, Value>,
+    delta: &ClaimDelta,
+) -> Result<ActionCallRecord, Refused<X>> {
+    let row = bound.get(trigger).ok_or_else(|| invalid("$ids"))?;
+    let status = |values: Option<&JsonObject>| match values.and_then(|v| v.get("status")) {
+        Some(RuntimeValue::String(text)) => text.clone(),
+        Some(_) | None => String::new(),
+    };
+    let from = status(row.state.values.as_ref());
+    let to = decl
+        .writes
+        .iter()
+        .zip(writes)
+        .find(|(write, rule)| {
+            write.binding == row.name
+                && write.property.as_str() == "status"
+                && rule.reads.is_empty()
+        })
+        .and_then(|(_, rule)| match evaluate_pure(rule, inputs) {
+            Some(Value::Text(text)) => Some(text),
+            Some(_) | None => None,
+        })
+        .unwrap_or_else(|| from.clone());
+    let claim_binding = if *delta == ClaimDelta::default() {
+        ClaimBinding::Unclaimed
+    } else {
+        ClaimBinding::Delta(claim_delta_digest(delta).map_err(|e| unwired(&e.to_string()))?)
+    };
+    Ok(ActionCallRecord {
+        action_id: call.action.action_id.clone(),
+        attribution: ActionCallAttribution::for_call(call, "v2", None),
+        object: row.key.clone(),
+        input: call.input.clone(),
+        effective_input: None,
+        derived_values: Vec::new(),
+        precondition_outcomes: Vec::new(),
+        parameter_pins: Vec::new(),
+        actor: call.actor.clone(),
+        turn: call.turn.id.clone(),
+        transition: call.action.action_id.clone(),
+        from,
+        to,
+        row_operations: Vec::new(),
+        trace: call.trace.clone(),
+        principal_inputs: None,
+        claim_binding,
+    })
+}
+
+/// Bind every non-series row, replay exact retries before touching counters,
+/// and allocate monotonic naming-series ids for each series `produces` row.
+fn bind_with_series<H: CellHost + ?Sized>(
+    host: &H,
+    catalog: &TypeCatalog<'_>,
+    (call, authorizer, gate): (&ActionCall<'_>, &dyn ActionAuthorizer, &Gate<'_>),
+    (decl, ids, inputs): (
+        &ActionDecl,
+        &BTreeMap<String, String>,
+        &BTreeMap<String, Value>,
+    ),
+    (record_key, today): (&FactKey, Date),
+    (log, clearance): (&LinkLog, Clearance<'_>),
+) -> Result<SeriesBind<H::Error>, Refused<H::Error>> {
+    if let Some(extra) = ids
+        .keys()
+        .find(|name| !decl.contract.bindings.iter().any(|b| &b.name == *name))
+    {
+        return Err(invalid(&format!("ids.{extra}")));
+    }
+    let mut slots: Vec<Option<Bound>> = std::iter::repeat_with(|| None)
+        .take(decl.contract.bindings.len())
+        .collect();
+    let mut deferred = None;
+    let mut by_name = BTreeMap::<&str, usize>::new();
+    let mut series_indices = Vec::new();
+    for (index, binding) in decl.contract.bindings.iter().enumerate() {
+        if binding.mode == BindingMode::Produce
+            && type_series(catalog, &binding.object_type).is_some()
+        {
+            series_indices.push(index);
+            continue;
+        }
+        let row = bind_one(
+            host,
+            gate,
+            (decl, binding, ids),
+            (&slots, &by_name, &mut deferred),
+            (log, clearance),
+        )?;
+        by_name.insert(binding.name.as_str(), index);
+        if let Some(slot) = slots.get_mut(index) {
+            *slot = Some(row);
+        }
+    }
+    let trigger_index = [BindingMode::Consume, BindingMode::Pin, BindingMode::Produce]
+        .into_iter()
+        .find_map(|mode| decl.contract.bindings.iter().position(|b| b.mode == mode))
+        .ok_or_else(|| invalid("$ids"))?;
+    let trigger_binding = decl
+        .contract
+        .bindings
+        .get(trigger_index)
+        .ok_or_else(|| invalid("$ids"))?;
+    let fixed_trigger = slots
+        .get(trigger_index)
+        .and_then(Option::as_ref)
+        .map(|row| &row.key);
+    let recorded = host.load(record_key).map_err(super::super::host_failure)?;
+    if let Some(existing) =
+        recorded_v2_generated_call(&recorded, call, &trigger_binding.object_type, fixed_trigger)?
+    {
+        authorize_v2_generated_replay(host, call, authorizer, &existing)?;
+        return Ok(SeriesBind::Replayed(Box::new(existing)));
+    }
+    let allocations = allocate_series_slots(
+        host,
+        catalog,
+        (call, decl, &series_indices, inputs),
+        &mut slots,
+        (clearance, log, today),
+    )?;
+    let bound = slots.into_iter().flatten().collect();
+    Ok(SeriesBind::Bound {
+        bound,
+        deferred,
+        allocations,
+        recorded: Some(recorded),
+    })
+}
+
+fn allocate_series_slots<H: CellHost + ?Sized>(
+    host: &H,
+    catalog: &TypeCatalog<'_>,
+    (call, decl, series_indices, inputs): (
+        &ActionCall<'_>,
+        &ActionDecl,
+        &[usize],
+        &BTreeMap<String, Value>,
+    ),
+    slots: &mut [Option<Bound>],
+    (clearance, log, today): (Clearance<'_>, &LinkLog, Date),
+) -> Result<Vec<V2SeriesAllocation>, Refused<H::Error>> {
+    let mut seen_counters = BTreeSet::new();
+    let mut allocations = Vec::with_capacity(series_indices.len());
+    for &index in series_indices {
+        let binding = decl
+            .contract
+            .bindings
+            .get(index)
+            .ok_or_else(|| invalid("$ids"))?;
+        let Some(series) = type_series(catalog, &binding.object_type) else {
+            return Err(invalid(&format!("ids.{}", binding.name)));
+        };
+        let (proposed, scope_label, scope_paths) = if series.declaration.scope_fields.is_empty() {
+            (JsonObject::new(), LabelSet::default(), Vec::new())
+        } else {
+            series_scope_values(
+                host,
+                (
+                    decl,
+                    &binding.name,
+                    &binding.object_type,
+                    &series.declaration.scope_fields,
+                ),
+                (slots, inputs),
+                (clearance, log, today),
+            )?
+        };
+        let mut alloc = allocate_v2_candidate(
+            host,
+            catalog,
+            &binding.name,
+            &binding.object_type,
+            &proposed,
+            call.turn.now.as_millis(),
+        )?;
+        alloc.scope_label = scope_label;
+        alloc.scope_paths = scope_paths;
+        if !seen_counters.insert(alloc.candidate.counter_write.key.clone()) {
+            return Err(unwired(
+                "an action cannot allocate two rows from the same naming series counter",
+            ));
+        }
+        let row = Bound {
+            name: binding.name.clone(),
+            mode: binding.mode,
+            key: alloc.candidate.target.clone(),
+            state: alloc.candidate.target_state.clone(),
+        };
+        if let Some(slot) = slots.get_mut(index) {
+            *slot = Some(row);
+        }
+        allocations.push(alloc);
+    }
+    Ok(allocations)
+}
+
+type BindSlots<'a, E> = (
+    &'a [Option<Bound>],
+    &'a BTreeMap<&'a str, usize>,
+    &'a mut Option<Refused<E>>,
+);
+
+fn bind_one<H: CellHost + ?Sized>(
+    host: &H,
+    gate: &Gate<'_>,
+    (decl, binding, ids): (
+        &ActionDecl,
+        &norn_ir::v2::claims::ResourceBinding,
+        &BTreeMap<String, String>,
+    ),
+    (slots, by_name, deferred): BindSlots<'_, H::Error>,
+    (log, clearance): (&LinkLog, Clearance<'_>),
+) -> Result<Bound, Refused<H::Error>> {
+    let linked = decl.slice.iter().find_map(|entry| match &entry.key {
+        SliceKey::Link { from, link } if entry.name == binding.name => Some((from, link)),
+        SliceKey::Parameter { .. }
+        | SliceKey::Link { .. }
+        | SliceKey::TriggerObject
+        | SliceKey::TriggerBefore
+        | SliceKey::TriggerAfter
+        | SliceKey::TriggerChanges
+        | SliceKey::Property { .. }
+        | SliceKey::Predicate { .. } => None,
+    });
+    let derived = match linked {
+        Some((from, link)) => {
+            let source = by_name
+                .get(from.as_str())
+                .and_then(|&at| slots.get(at))
+                .and_then(Option::as_ref)
+                .ok_or_else(|| invalid(&format!("ids.{from}")))?;
+            let target = ObjectTypeName(binding.object_type.as_str().to_owned());
+            link_cleared(host, source, &target, clearance)?;
+            read_target(host, &source.key, link, log)?.map(|key| key.key)
+        }
+        None => None,
+    };
+    let id = match (ids.get(&binding.name), derived) {
+        (Some(given), Some(derived)) => {
+            if *given != derived {
+                deferred.get_or_insert(ActionRefusal::TargetNotFound);
+            }
+            derived
+        }
+        (Some(_) | None, None) if linked.is_some() => {
+            return Err(ActionRefusal::TargetNotFound);
+        }
+        (Some(id), None) => id.clone(),
+        (None, Some(id)) => id,
+        (None, None) => return Err(invalid(&format!("ids.{}", binding.name))),
+    };
+    let key = FactKey::new(binding.object_type.as_str(), id);
+    crate::check_fact_key_identity(&key).map_err(|error| {
+        ActionRefusal::Decision(crate::decision_commit::DecisionRefusal::from_commit(error))
+    })?;
+    let state = host.load(&key).map_err(super::super::host_failure)?;
+    if binding.mode != BindingMode::Produce || state.exists() {
+        gate.check(&binding.name, &key, state.values.as_ref())?;
+    }
+    Ok(Bound {
+        name: binding.name.clone(),
+        mode: binding.mode,
+        key,
+        state,
+    })
+}
+
+fn clear_scope_rule<H: CellHost + ?Sized>(
+    host: &H,
+    view: &View<'_, H>,
+    rule: &Rule,
+    existing_by_name: &BTreeMap<&str, &Bound>,
+    (labels, raw_clearance, every): (&LabelCatalog, &LabelSet, &LabelSet),
+    (scope_label, scope_paths): (&mut LabelSet, &mut Vec<ReadPath>),
+) -> Result<(), Refused<H::Error>> {
+    let refused = |r: LabelRefusal<H::Error>| stopped(V2Stop::Labels(Box::new(r)));
+    let check_clear = |lbl: &LabelSet| -> Result<(), Refused<H::Error>> {
+        if labels.flows_to(lbl, raw_clearance) {
+            return Ok(());
+        }
+        Err(refused(LabelRefusal::Uncleared {
+            stage: ClearanceStage::CommitPc,
+            label: lbl.clone(),
+            bound: raw_clearance.clone(),
+        }))
+    };
+    for path in rule.reads.keys() {
+        let static_lbl = view
+            .path_label(labels, path)
+            .unwrap_or_else(|| every.clone());
+        *scope_label = labels.join(scope_label, &static_lbl);
+        if let Some(row) = existing_by_name.get(path.alias.as_str())
+            && row.state.exists()
+        {
+            let lpath = liveness_path(&row.name);
+            let entry = (row.key.clone(), row.state.version);
+            let rows = BTreeMap::from([(lpath.clone(), entry)]);
+            let links = BTreeMap::new();
+            let snap = HostSnapshot {
+                host,
+                rows: &rows,
+                links: &links,
+            };
+            let occ = instantiate(&LabelExpr::RowMarkings { path: lpath }, &snap, labels)
+                .map_err(refused)?;
+            *scope_label = labels.join(scope_label, &occ);
+        }
+    }
+    check_clear(scope_label)?;
+    let mut local_snap = (BTreeMap::new(), BTreeMap::new());
+    view.snapshot(rule.reads.keys(), &mut local_snap)?;
+    let snap = HostSnapshot {
+        host,
+        rows: &local_snap.0,
+        links: &local_snap.1,
+    };
+    for path in rule.reads.keys() {
+        let expr = occurrences(path, Vec::new(), &local_snap.0, &local_snap.1);
+        let dyn_lbl = instantiate(&expr, &snap, labels).map_err(refused)?;
+        *scope_label = labels.join(scope_label, &dyn_lbl);
+        scope_paths.push(path.clone());
+    }
+    check_clear(scope_label)
+}
+
+fn series_scope_values<H: CellHost + ?Sized>(
+    host: &H,
+    (decl, binding_name, object_type, scope_fields): (
+        &ActionDecl,
+        &str,
+        &ObjectTypeName,
+        &[PropertyId],
+    ),
+    (slots, inputs): (&[Option<Bound>], &BTreeMap<String, Value>),
+    ((policy, labels, raw_clearance), log, today): (Clearance<'_>, &LinkLog, Date),
+) -> Result<(JsonObject, LabelSet, Vec<ReadPath>), Refused<H::Error>> {
+    let existing: Vec<&Bound> = slots
+        .iter()
+        .flatten()
+        .filter(|row| row.mode != BindingMode::Produce)
+        .collect();
+    let existing_by_name: BTreeMap<&str, &Bound> = existing
+        .iter()
+        .map(|row| (row.name.as_str(), *row))
+        .collect();
+    let env = CoreEnv {
+        aliases: existing
+            .iter()
+            .map(|row| (row.name.clone(), ReadSource::Snapshot))
+            .collect(),
+        budget: FUEL_BUDGET,
+    };
+    let view = View {
+        host,
+        policy,
+        aliases: existing
+            .iter()
+            .map(|row| (row.name.as_str(), &row.key))
+            .collect(),
+        types: existing
+            .iter()
+            .map(|row| (row.name.as_str(), &row.key.object_type))
+            .collect(),
+        pending: BTreeMap::new(),
+        links: &[],
+        log,
+        today,
+    };
+    let every = labels
+        .label(policy.markings.iter().map(|m| &m.id))
+        .unwrap_or_default();
+    let needed: BTreeSet<&PropertyId> = scope_fields.iter().collect();
+    let mut proposed = JsonObject::new();
+    let mut scope_paths = Vec::new();
+    let mut scope_label = LabelSet::default();
+    for field in scope_fields {
+        let lbl = policy.label(labels, object_type, field.as_str());
+        scope_label = labels.join(&scope_label, &lbl);
+    }
+    if !labels.flows_to(&scope_label, raw_clearance) {
+        return Err(stopped(V2Stop::Labels(Box::new(LabelRefusal::Uncleared {
+            stage: ClearanceStage::CommitPc,
+            label: scope_label,
+            bound: raw_clearance.clone(),
+        }))));
+    }
+    for write in &decl.writes {
+        if write.binding == binding_name && BTreeSet::contains(&needed, &write.property) {
+            let rule = admit(&write.rule, &env)?;
+            clear_scope_rule(
+                host,
+                &view,
+                &rule,
+                &existing_by_name,
+                (labels, raw_clearance, &every),
+                (&mut scope_label, &mut scope_paths),
+            )?;
+            let value = runtime(&view.evaluate(&rule, inputs)?, &rule.output)?;
+            proposed.insert(write.property.as_str().to_owned(), value);
+        }
+    }
+    Ok((proposed, scope_label, scope_paths))
 }
 
 /// Refuse a caller uncleared for the occurrence of `source` and the object

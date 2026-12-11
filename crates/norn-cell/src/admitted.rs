@@ -135,6 +135,12 @@ impl AdmittedDefinitions {
         if has_mappings {
             types.push(crate::observed_tombstone_record_type());
         }
+        let has_naming_series = types
+            .iter()
+            .any(|ty| ty.identity.iter().any(|key| key.naming_series.is_some()));
+        if has_naming_series {
+            types.push(crate::naming_series_counter_record_type());
+        }
         let model = Model::from_definitions_with_interfaces(&types, &property_types, &interfaces)?
             .with_governing_laws(artifacts)?;
         let guards = norn_kernel::transition_guards(actions.iter().map(|action| &action.root));
