@@ -56,6 +56,7 @@ pub mod report;
 pub mod ring0_boundary;
 mod route_authz;
 mod runtime_reachability;
+mod rust_format;
 mod script_hygiene;
 mod soundness_guards;
 mod source_guards;
