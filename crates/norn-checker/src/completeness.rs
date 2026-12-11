@@ -9,150 +9,289 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Reject ambiguous identities instead of selecting whichever record arrived first.
 pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
-    let p=&probe.pins;
-    if [&p.profile_revision,&p.definition_revision,&p.binding_revision,&p.run_ref,&p.scope_ref,&p.window_ref].iter().any(|s|s.trim().is_empty()){
+    let p = &probe.pins;
+    if [
+        &p.profile_revision,
+        &p.definition_revision,
+        &p.binding_revision,
+        &p.run_ref,
+        &p.scope_ref,
+        &p.window_ref,
+    ]
+    .iter()
+    .any(|s| s.trim().is_empty())
+    {
         return Err("empty projection pin");
     }
-    let mut bindings=BTreeMap::new();
+    let mut bindings = BTreeMap::new();
     for b in &probe.bindings {
-        if bindings.insert((&b.requirement_id,&b.assertion_id),b).is_some(){
+        if bindings
+            .insert((&b.requirement_id, &b.assertion_id), b)
+            .is_some()
+        {
             return Err("duplicate binding");
         }
     }
-    let mut assertions=BTreeMap::new();
+    let mut assertions = BTreeMap::new();
     for a in &probe.assertions {
-        if a.keys.is_empty() || a.sources.is_empty() || a.deadline_commit<probe.first_commit ||
-            [&a.requirement_id,&a.assertion_id,&a.trigger,&a.effect,&a.source.locator,&a.source.revision,&a.source.license,&a.rationale].into_iter().chain(&a.keys).chain(&a.sources).any(|x|x.trim().is_empty()){
+        if a.keys.is_empty()
+            || a.sources.is_empty()
+            || a.deadline_commit < probe.first_commit
+            || [
+                &a.requirement_id,
+                &a.assertion_id,
+                &a.trigger,
+                &a.effect,
+                &a.source.locator,
+                &a.source.revision,
+                &a.source.license,
+                &a.rationale,
+            ]
+            .into_iter()
+            .chain(&a.keys)
+            .chain(&a.sources)
+            .any(|x| x.trim().is_empty())
+        {
             return Err("invalid reviewed assertion");
         }
-        if assertions.insert((&a.requirement_id,&a.assertion_id),a).is_some(){
+        if assertions
+            .insert((&a.requirement_id, &a.assertion_id), a)
+            .is_some()
+        {
             return Err("duplicate assertion");
         }
     }
-    let mut events=BTreeMap::new();
-    for e in probe.evidence.iter().filter(|b|b.pins==*p).flat_map(|b|&b.observations) {
-        if e.commit_seq<probe.first_commit || e.kind==Kind::Collector {continue;}
-        if e.instance_ref.trim().is_empty() || e.commit_ref.trim().is_empty(){
+    let mut events = BTreeMap::new();
+    for e in probe
+        .evidence
+        .iter()
+        .filter(|b| b.pins == *p)
+        .flat_map(|b| &b.observations)
+    {
+        if e.commit_seq < probe.first_commit || e.kind == Kind::Collector {
+            continue;
+        }
+        if e.instance_ref.trim().is_empty() || e.commit_ref.trim().is_empty() {
             return Err("empty observation identity");
         }
-        if events.insert(&e.instance_ref,e).is_some_and(|prior|prior!=e){
+        if events
+            .insert(&e.instance_ref, e)
+            .is_some_and(|prior| prior != e)
+        {
             return Err("conflicting observation identity");
         }
     }
-    let mut findings=Vec::new();
-    let mut applicable_assertions=0;
-    for (id,a) in assertions {
-        let binding=bindings.get(&id).copied();
-        let base=baseline(a,binding);
-        if a.applicability!=Applicability::Applicable {
+    let mut findings = Vec::new();
+    let mut applicable_assertions = 0;
+    for (id, a) in assertions {
+        let binding = bindings.get(&id).copied();
+        let base = baseline(a, binding);
+        if a.applicability != Applicability::Applicable {
             findings.push(base);
             continue;
         }
-        applicable_assertions+=1;
-        if let Some(reference)=binding.and_then(|b|b.closed_transition_ref.as_ref()).filter(|r|!r.trim().is_empty()) {
-            let mut gap=base.clone();
-            gap.analysis=Analysis::CapabilityGap;
-            gap.capability=Capability::Absent;
-            gap.evidence.insert(cite(p,reference,Grade::Structural));
-            findings.push(result(gap,Verdict::ProvenAbsence,Reason::UnsupportedTransition));
+        applicable_assertions += 1;
+        if let Some(reference) = binding
+            .and_then(|b| b.closed_transition_ref.as_ref())
+            .filter(|r| !r.trim().is_empty())
+        {
+            let mut gap = base.clone();
+            gap.analysis = Analysis::CapabilityGap;
+            gap.capability = Capability::Absent;
+            gap.evidence.insert(cite(p, reference, Grade::Structural));
+            findings.push(result(
+                gap,
+                Verdict::ProvenAbsence,
+                Reason::UnsupportedTransition,
+            ));
         }
-        let complete=probe.evidence.iter().any(|batch|batch.pins==*p && batch.window.as_ref().is_some_and(|w|
-            w.gap_free && w.first_commit<=probe.first_commit && w.through_commit>=a.deadline_commit && w.sources.is_superset(&a.sources)));
-        let mut triggered=false;
-        for t in events.values().copied().filter(|e|e.kind==Kind::Original && e.action==a.trigger && e.commit_seq<=a.deadline_commit){
-            triggered=true;
-            let mut f=base.clone();
-            f.trigger_ref=Some(t.instance_ref.clone());
-            record(&mut f,p,t);
-            findings.push(evaluate(f,p,a,t,events.values().copied(),complete));
+        let complete = probe.evidence.iter().any(|batch| {
+            batch.pins == *p
+                && batch.window.as_ref().is_some_and(|w| {
+                    w.gap_free
+                        && w.first_commit <= probe.first_commit
+                        && w.through_commit >= a.deadline_commit
+                        && w.sources.is_superset(&a.sources)
+                })
+        });
+        let mut triggered = false;
+        for t in events.values().copied().filter(|e| {
+            e.kind == Kind::Original && e.action == a.trigger && e.commit_seq <= a.deadline_commit
+        }) {
+            triggered = true;
+            let mut f = base.clone();
+            f.trigger_ref = Some(t.instance_ref.clone());
+            record(&mut f, p, t);
+            findings.push(evaluate(f, p, a, t, events.values().copied(), complete));
         }
         if !triggered {
-            let mut f=base;
-            if complete && f.binding_status==BindingStatus::Complete {
-                f.evidence.insert(cite(p,&p.window_ref,Grade::Structural));
-                f=result(f,Verdict::NotTriggered,Reason::NoTrigger);
+            let mut f = base;
+            if complete && f.binding_status == BindingStatus::Complete {
+                f.evidence.insert(cite(p, &p.window_ref, Grade::Structural));
+                f = result(f, Verdict::NotTriggered, Reason::NoTrigger);
             }
             findings.push(f);
         }
     }
-    Ok(Report{schema:SchemaVersion::V1, profile_revision:p.profile_revision.clone(),definition_revision:p.definition_revision.clone(),binding_revision:p.binding_revision.clone(),scope_ref:p.scope_ref.clone(),run_ref:p.run_ref.clone(),window_ref:p.window_ref.clone(),origin:p.origin,applicable_assertions,findings})
+    Ok(Report {
+        schema: SchemaVersion::V1,
+        profile_revision: p.profile_revision.clone(),
+        definition_revision: p.definition_revision.clone(),
+        binding_revision: p.binding_revision.clone(),
+        scope_ref: p.scope_ref.clone(),
+        run_ref: p.run_ref.clone(),
+        window_ref: p.window_ref.clone(),
+        origin: p.origin,
+        applicable_assertions,
+        findings,
+    })
 }
 
-fn baseline(a:&Assertion,b:Option<&Binding>)->Finding {
-    let ids=b.map(|b|b.implementation_ids.clone()).unwrap_or_default();
-    let mut missing=b.map(|b|b.missing_bindings.clone()).unwrap_or_default();
-    for (role,action) in [("trigger",&a.trigger),("effect",&a.effect)] {
-        if !ids.contains(action){missing.insert(role.to_owned());}
+fn baseline(a: &Assertion, b: Option<&Binding>) -> Finding {
+    let ids = b.map(|b| b.implementation_ids.clone()).unwrap_or_default();
+    let mut missing = b.map(|b| b.missing_bindings.clone()).unwrap_or_default();
+    for (role, action) in [("trigger", &a.trigger), ("effect", &a.effect)] {
+        if !ids.contains(action) {
+            missing.insert(role.to_owned());
+        }
     }
-    let status=if ids.is_empty(){BindingStatus::Unresolved}else if missing.is_empty(){BindingStatus::Complete}else{BindingStatus::Partial};
-    let present=status==BindingStatus::Complete && b.is_some_and(|b|!b.path_refs.is_empty() && b.opaque_edges.is_empty() && b.closed_transition_ref.is_none());
-    let (verdict,reason)=match a.applicability {
-        Applicability::Unknown=>(Verdict::MissingEvidence,Reason::UnknownApplicability),
-        Applicability::Excluded=>(Verdict::Excluded,Reason::OutOfScope),
-        Applicability::Applicable if status!=BindingStatus::Complete=>(Verdict::MissingEvidence,Reason::UnresolvedBinding),
-        Applicability::Applicable if !present=>(Verdict::MissingEvidence,Reason::UnknownCapability),
-        Applicability::Applicable=>(Verdict::MissingEvidence,Reason::IncompleteWindow),
+    let status = if ids.is_empty() {
+        BindingStatus::Unresolved
+    } else if missing.is_empty() {
+        BindingStatus::Complete
+    } else {
+        BindingStatus::Partial
     };
-    Finding{requirement_id:a.requirement_id.clone(),assertion_id:a.assertion_id.clone(),trigger_ref:None,analysis:a.analysis,implementation_ids:ids,binding_status:status,missing_bindings:missing,capability:if present{Capability::Present}else{Capability::Unknown},verdict,reason,evidence:BTreeSet::new(),remediation:a.remediation.clone()}
+    let present = status == BindingStatus::Complete
+        && b.is_some_and(|b| {
+            !b.path_refs.is_empty()
+                && b.opaque_edges.is_empty()
+                && b.closed_transition_ref.is_none()
+        });
+    let (verdict, reason) = match a.applicability {
+        Applicability::Unknown => (Verdict::MissingEvidence, Reason::UnknownApplicability),
+        Applicability::Excluded => (Verdict::Excluded, Reason::OutOfScope),
+        Applicability::Applicable if status != BindingStatus::Complete => {
+            (Verdict::MissingEvidence, Reason::UnresolvedBinding)
+        }
+        Applicability::Applicable if !present => {
+            (Verdict::MissingEvidence, Reason::UnknownCapability)
+        }
+        Applicability::Applicable => (Verdict::MissingEvidence, Reason::IncompleteWindow),
+    };
+    Finding {
+        requirement_id: a.requirement_id.clone(),
+        assertion_id: a.assertion_id.clone(),
+        trigger_ref: None,
+        analysis: a.analysis,
+        implementation_ids: ids,
+        binding_status: status,
+        missing_bindings: missing,
+        capability: if present {
+            Capability::Present
+        } else {
+            Capability::Unknown
+        },
+        verdict,
+        reason,
+        evidence: BTreeSet::new(),
+        remediation: a.remediation.clone(),
+    }
 }
 
-fn result(mut f:Finding,verdict:Verdict,reason:Reason)->Finding{
-    f.verdict=verdict;
-    f.reason=reason;
+fn result(mut f: Finding, verdict: Verdict, reason: Reason) -> Finding {
+    f.verdict = verdict;
+    f.reason = reason;
     f
 }
 
-fn cite(p:&Pins,r:&str,grade:Grade)->Citation{
-    Citation{reference:r.to_owned(),origin:p.origin,grade}
-}
-
-fn record(f:&mut Finding,p:&Pins,e:&Observation){
-    f.evidence.insert(cite(p,&e.commit_ref,e.grade));
-    f.evidence.extend(e.version_refs.iter().map(|r|cite(p,r,e.grade)));
-}
-
-fn linked(a:&Assertion,e:&Observation)->bool{
-    !e.version_refs.is_empty() && e.version_refs.iter().all(|r|!r.trim().is_empty()) &&
-    a.keys.iter().all(|k|e.keys.get(k).is_some_and(|v|!v.trim().is_empty()))
-}
-
-fn evaluate<'a>(mut f:Finding,p:&Pins,a:&Assertion,t:&Observation,events:impl Iterator<Item=&'a Observation>,complete:bool)->Finding{
-    if f.binding_status!=BindingStatus::Complete || !linked(a,t){
-        return result(f,Verdict::MissingEvidence,Reason::UnlinkedEffect);
+fn cite(p: &Pins, r: &str, grade: Grade) -> Citation {
+    Citation {
+        reference: r.to_owned(),
+        origin: p.origin,
+        grade,
     }
-    let expected=match a.analysis{
-        Analysis::Measurement|Analysis::Interval=>Kind::Point,
-        Analysis::Decision=>Kind::Decision,
-        Analysis::Attribution|Analysis::TransactionEffect|Analysis::Compensation=>Kind::Original,
-        Analysis::CapabilityGap=>return result(f,Verdict::MissingEvidence,Reason::UnknownCapability),
+}
+
+fn record(f: &mut Finding, p: &Pins, e: &Observation) {
+    f.evidence.insert(cite(p, &e.commit_ref, e.grade));
+    f.evidence
+        .extend(e.version_refs.iter().map(|r| cite(p, r, e.grade)));
+}
+
+fn linked(a: &Assertion, e: &Observation) -> bool {
+    !e.version_refs.is_empty()
+        && e.version_refs.iter().all(|r| !r.trim().is_empty())
+        && a.keys
+            .iter()
+            .all(|k| e.keys.get(k).is_some_and(|v| !v.trim().is_empty()))
+}
+
+fn evaluate<'a>(
+    mut f: Finding,
+    p: &Pins,
+    a: &Assertion,
+    t: &Observation,
+    events: impl Iterator<Item = &'a Observation>,
+    complete: bool,
+) -> Finding {
+    if f.binding_status != BindingStatus::Complete || !linked(a, t) {
+        return result(f, Verdict::MissingEvidence, Reason::UnlinkedEffect);
+    }
+    let expected = match a.analysis {
+        Analysis::Measurement | Analysis::Interval => Kind::Point,
+        Analysis::Decision => Kind::Decision,
+        Analysis::Attribution | Analysis::TransactionEffect | Analysis::Compensation => {
+            Kind::Original
+        }
+        Analysis::CapabilityGap => {
+            return result(f, Verdict::MissingEvidence, Reason::UnknownCapability);
+        }
     };
-    let mut commits=BTreeSet::new();
-    let mut uncertain=false;
-    for e in events.filter(|e|e.action==a.effect && e.trigger_ref.as_ref()==Some(&t.instance_ref)){
-        let outstanding=a.analysis==Analysis::Compensation && e.kind==Kind::Outstanding && e.commit_seq>a.deadline_commit;
-        if !outstanding && (e.kind!=expected || e.commit_seq>a.deadline_commit){continue;}
-        if e.commit_seq<t.commit_seq || !linked(a,e) || (expected==Kind::Original && e.commit_ref==t.commit_ref) {
-            uncertain=true;
+    let mut commits = BTreeSet::new();
+    let mut uncertain = false;
+    for e in
+        events.filter(|e| e.action == a.effect && e.trigger_ref.as_ref() == Some(&t.instance_ref))
+    {
+        let outstanding = a.analysis == Analysis::Compensation
+            && e.kind == Kind::Outstanding
+            && e.commit_seq > a.deadline_commit;
+        if !outstanding && (e.kind != expected || e.commit_seq > a.deadline_commit) {
             continue;
         }
-        record(&mut f,p,e);
-        if a.keys.iter().any(|k|t.keys.get(k)!=e.keys.get(k)){
-            return result(f,Verdict::Counterexample,Reason::KeyMismatch);
+        if e.commit_seq < t.commit_seq
+            || !linked(a, e)
+            || (expected == Kind::Original && e.commit_ref == t.commit_ref)
+        {
+            uncertain = true;
+            continue;
         }
-        if outstanding{return result(f,Verdict::Counterexample,Reason::OutstandingPastDeadline);}
+        record(&mut f, p, e);
+        if a.keys.iter().any(|k| t.keys.get(k) != e.keys.get(k)) {
+            return result(f, Verdict::Counterexample, Reason::KeyMismatch);
+        }
+        if outstanding {
+            return result(f, Verdict::Counterexample, Reason::OutstandingPastDeadline);
+        }
         commits.insert(&e.commit_ref);
     }
-    if commits.len()>1 && a.cardinality==Cardinality::ExactlyOne {
-        return result(f,Verdict::Counterexample,Reason::DuplicateCommit);
+    if commits.len() > 1 && a.cardinality == Cardinality::ExactlyOne {
+        return result(f, Verdict::Counterexample, Reason::DuplicateCommit);
     }
-    if uncertain{return result(f,Verdict::MissingEvidence,Reason::UnlinkedEffect);}
-    if a.analysis==Analysis::Interval && !complete {
-        return result(f,Verdict::MissingEvidence,Reason::IncompleteWindow);
+    if uncertain {
+        return result(f, Verdict::MissingEvidence, Reason::UnlinkedEffect);
     }
-    if complete && (commits.is_empty() || a.analysis==Analysis::Interval){
-        f.evidence.insert(cite(p,&p.window_ref,Grade::Structural));
+    if a.analysis == Analysis::Interval && !complete {
+        return result(f, Verdict::MissingEvidence, Reason::IncompleteWindow);
     }
-    if !commits.is_empty(){return result(f,Verdict::Satisfied,Reason::Matched);}
-    if complete && f.capability==Capability::Present{return result(f,Verdict::ProvenAbsence,Reason::CompleteWindow);}
-    result(f,Verdict::MissingEvidence,Reason::UnlinkedEffect)
+    if complete && (commits.is_empty() || a.analysis == Analysis::Interval) {
+        f.evidence.insert(cite(p, &p.window_ref, Grade::Structural));
+    }
+    if !commits.is_empty() {
+        return result(f, Verdict::Satisfied, Reason::Matched);
+    }
+    if complete && f.capability == Capability::Present {
+        return result(f, Verdict::ProvenAbsence, Reason::CompleteWindow);
+    }
+    result(f, Verdict::MissingEvidence, Reason::UnlinkedEffect)
 }

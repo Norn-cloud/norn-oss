@@ -1,0 +1,269 @@
+{
+  "schema": "norn.completeness/1",
+  "profileRevision": "commerce-1",
+  "definitionRevision": "model-1",
+  "bindingRevision": "mapping-1",
+  "scopeRef": "scope-1",
+  "runRef": "synthetic-1",
+  "windowRef": "window-1",
+  "origin": "synthetic",
+  "applicableAssertions": 5,
+  "findings": [
+    {
+      "requirementId": "inventory",
+      "assertionId": "release",
+      "triggerRef": "instance-3",
+      "analysis": "compensation",
+      "implementationIds": [
+        "cancel-confirmed@1",
+        "release@1"
+      ],
+      "bindingStatus": "complete",
+      "missingBindings": [],
+      "capability": "present",
+      "verdict": "satisfied",
+      "reason": "matched",
+      "evidence": [
+        {
+          "ref": "commit-3",
+          "origin": "synthetic",
+          "grade": "sampled"
+        },
+        {
+          "ref": "commit-4",
+          "origin": "synthetic",
+          "grade": "sampled"
+        },
+        {
+          "ref": "version-3",
+          "origin": "synthetic",
+          "grade": "sampled"
+        },
+        {
+          "ref": "version-4",
+          "origin": "synthetic",
+          "grade": "sampled"
+        }
+      ],
+      "remediation": "Link a release to the cancelled reservation."
+    },
+    {
+      "requirementId": "inventory",
+      "assertionId": "reserve",
+      "triggerRef": "instance-1",
+      "analysis": "transaction_effect",
+      "implementationIds": [
+        "confirm@1",
+        "reserve@1"
+      ],
+      "bindingStatus": "complete",
+      "missingBindings": [],
+      "capability": "present",
+      "verdict": "satisfied",
+      "reason": "matched",
+      "evidence": [
+        {
+          "ref": "commit-1",
+          "origin": "synthetic",
+          "grade": "sampled"
+        },
+        {
+          "ref": "commit-2",
+          "origin": "synthetic",
+          "grade": "sampled"
+        },
+        {
+          "ref": "version-1",
+          "origin": "synthetic",
+          "grade": "sampled"
+        },
+        {
+          "ref": "version-2",
+          "origin": "synthetic",
+          "grade": "sampled"
+        }
+      ],
+      "remediation": "Link exactly one reservation to the confirmed line."
+    },
+    {
+      "requirementId": "payment",
+      "assertionId": "hold",
+      "triggerRef": "instance-5",
+      "analysis": "decision",
+      "implementationIds": [
+        "hold@1",
+        "report@1"
+      ],
+      "bindingStatus": "complete",
+      "missingBindings": [],
+      "capability": "present",
+      "verdict": "satisfied",
+      "reason": "matched",
+      "evidence": [
+        {
+          "ref": "commit-5",
+          "origin": "synthetic",
+          "grade": "sampled"
+        },
+        {
+          "ref": "commit-6",
+          "origin": "synthetic",
+          "grade": "sampled"
+        },
+        {
+          "ref": "version-5",
+          "origin": "synthetic",
+          "grade": "sampled"
+        },
+        {
+          "ref": "version-6",
+          "origin": "synthetic",
+          "grade": "sampled"
+        }
+      ],
+      "remediation": "Keep unconfirmed transfers on hold."
+    },
+    {
+      "requirementId": "payment",
+      "assertionId": "hold",
+      "triggerRef": "instance-9",
+      "analysis": "decision",
+      "implementationIds": [
+        "hold@1",
+        "report@1"
+      ],
+      "bindingStatus": "complete",
+      "missingBindings": [],
+      "capability": "present",
+      "verdict": "satisfied",
+      "reason": "matched",
+      "evidence": [
+        {
+          "ref": "commit-10",
+          "origin": "synthetic",
+          "grade": "sampled"
+        },
+        {
+          "ref": "commit-9",
+          "origin": "synthetic",
+          "grade": "sampled"
+        },
+        {
+          "ref": "version-10",
+          "origin": "synthetic",
+          "grade": "sampled"
+        },
+        {
+          "ref": "version-9",
+          "origin": "synthetic",
+          "grade": "sampled"
+        }
+      ],
+      "remediation": "Keep unconfirmed transfers on hold."
+    },
+    {
+      "requirementId": "payment",
+      "assertionId": "measure",
+      "triggerRef": "instance-7",
+      "analysis": "measurement",
+      "implementationIds": [
+        "balance@1",
+        "settle@1"
+      ],
+      "bindingStatus": "complete",
+      "missingBindings": [],
+      "capability": "present",
+      "verdict": "satisfied",
+      "reason": "matched",
+      "evidence": [
+        {
+          "ref": "commit-7",
+          "origin": "synthetic",
+          "grade": "sampled"
+        },
+        {
+          "ref": "commit-8",
+          "origin": "synthetic",
+          "grade": "sampled"
+        },
+        {
+          "ref": "version-7",
+          "origin": "synthetic",
+          "grade": "sampled"
+        },
+        {
+          "ref": "version-8",
+          "origin": "synthetic",
+          "grade": "sampled"
+        }
+      ],
+      "remediation": "Read the linked balance."
+    },
+    {
+      "requirementId": "payment",
+      "assertionId": "settlement",
+      "triggerRef": "instance-5",
+      "analysis": "attribution",
+      "implementationIds": [
+        "report@1",
+        "settle@1"
+      ],
+      "bindingStatus": "complete",
+      "missingBindings": [],
+      "capability": "present",
+      "verdict": "satisfied",
+      "reason": "matched",
+      "evidence": [
+        {
+          "ref": "commit-5",
+          "origin": "synthetic",
+          "grade": "sampled"
+        },
+        {
+          "ref": "commit-7",
+          "origin": "synthetic",
+          "grade": "sampled"
+        },
+        {
+          "ref": "version-5",
+          "origin": "synthetic",
+          "grade": "sampled"
+        },
+        {
+          "ref": "version-7",
+          "origin": "synthetic",
+          "grade": "sampled"
+        }
+      ],
+      "remediation": "Resolve the independent settlement receipt."
+    },
+    {
+      "requirementId": "payment",
+      "assertionId": "settlement",
+      "triggerRef": "instance-9",
+      "analysis": "attribution",
+      "implementationIds": [
+        "report@1",
+        "settle@1"
+      ],
+      "bindingStatus": "complete",
+      "missingBindings": [],
+      "capability": "present",
+      "verdict": "missing_evidence",
+      "reason": "unlinked_effect",
+      "evidence": [
+        {
+          "ref": "commit-9",
+          "origin": "synthetic",
+          "grade": "sampled"
+        },
+        {
+          "ref": "version-9",
+          "origin": "synthetic",
+          "grade": "sampled"
+        }
+      ],
+      "remediation": "Resolve the independent settlement receipt."
+    }
+  ]
+}

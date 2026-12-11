@@ -1,0 +1,229 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Report",
+  "type": "object",
+  "properties": {
+    "applicableAssertions": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "bindingRevision": {
+      "type": "string"
+    },
+    "definitionRevision": {
+      "type": "string"
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Finding"
+      }
+    },
+    "origin": {
+      "$ref": "#/$defs/Origin"
+    },
+    "profileRevision": {
+      "type": "string"
+    },
+    "runRef": {
+      "type": "string"
+    },
+    "schema": {
+      "$ref": "#/$defs/SchemaVersion"
+    },
+    "scopeRef": {
+      "type": "string"
+    },
+    "windowRef": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "profileRevision",
+    "definitionRevision",
+    "bindingRevision",
+    "scopeRef",
+    "runRef",
+    "windowRef",
+    "origin",
+    "applicableAssertions",
+    "findings"
+  ],
+  "$defs": {
+    "Analysis": {
+      "type": "string",
+      "enum": [
+        "transaction_effect",
+        "compensation",
+        "decision",
+        "attribution",
+        "measurement",
+        "interval",
+        "capability_gap"
+      ]
+    },
+    "BindingStatus": {
+      "type": "string",
+      "enum": [
+        "complete",
+        "partial",
+        "unresolved"
+      ]
+    },
+    "Capability": {
+      "type": "string",
+      "enum": [
+        "present",
+        "absent",
+        "unknown"
+      ]
+    },
+    "Citation": {
+      "type": "object",
+      "properties": {
+        "grade": {
+          "$ref": "#/$defs/Grade"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "ref": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "ref",
+        "origin",
+        "grade"
+      ]
+    },
+    "Finding": {
+      "type": "object",
+      "properties": {
+        "analysis": {
+          "$ref": "#/$defs/Analysis"
+        },
+        "assertionId": {
+          "type": "string"
+        },
+        "bindingStatus": {
+          "$ref": "#/$defs/BindingStatus"
+        },
+        "capability": {
+          "$ref": "#/$defs/Capability"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Citation"
+          },
+          "uniqueItems": true
+        },
+        "implementationIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "missingBindings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "reason": {
+          "$ref": "#/$defs/Reason"
+        },
+        "remediation": {
+          "type": "string"
+        },
+        "requirementId": {
+          "type": "string"
+        },
+        "triggerRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "requirementId",
+        "assertionId",
+        "analysis",
+        "implementationIds",
+        "bindingStatus",
+        "missingBindings",
+        "capability",
+        "verdict",
+        "reason",
+        "evidence",
+        "remediation"
+      ]
+    },
+    "Grade": {
+      "type": "string",
+      "enum": [
+        "checked-proof",
+        "exhaustive-finite",
+        "bounded",
+        "structural",
+        "runtime-enforced",
+        "sampled",
+        "unknown"
+      ]
+    },
+    "Origin": {
+      "type": "string",
+      "enum": [
+        "synthetic",
+        "live"
+      ]
+    },
+    "Reason": {
+      "type": "string",
+      "enum": [
+        "matched",
+        "no_trigger",
+        "incomplete_window",
+        "unlinked_effect",
+        "key_mismatch",
+        "duplicate_commit",
+        "outstanding_past_deadline",
+        "complete_window",
+        "unsupported_transition",
+        "unknown_applicability",
+        "out_of_scope",
+        "unresolved_binding",
+        "unknown_capability"
+      ]
+    },
+    "SchemaVersion": {
+      "type": "string",
+      "enum": [
+        "norn.completeness/1"
+      ]
+    },
+    "Verdict": {
+      "type": "string",
+      "enum": [
+        "satisfied",
+        "not_triggered",
+        "missing_evidence",
+        "counterexample",
+        "proven_absence",
+        "excluded"
+      ]
+    }
+  }
+}
