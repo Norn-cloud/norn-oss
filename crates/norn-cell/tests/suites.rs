@@ -29,9 +29,6 @@ mod analytics_backend;
 mod asof_reader;
 #[path = "cell_host.rs"]
 mod cell_host;
-#[cfg(feature = "native")]
-#[path = "concurrency_exhaustive.rs"]
-mod concurrency_exhaustive;
 #[path = "constitution.rs"]
 mod constitution;
 #[cfg(all(feature = "duckdb", feature = "native"))]

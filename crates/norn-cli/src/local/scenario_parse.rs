@@ -9,15 +9,19 @@ use std::path::{Path, PathBuf};
 use norn_api::local_cell::LocalActor;
 mod fixtures;
 mod reveal;
-use fixtures::{parse_actor_attributes, parse_retain_step, parse_upload_step};
+use fixtures::{
+    parse_actor_attributes, parse_connector_fault_step, parse_question_step, parse_retain_step,
+    parse_upload_step,
+};
 use norn_ir::{RuntimeObject, RuntimeValue};
 use reveal::parse_reveal_step;
 
 use super::pack::{MAX_PACK_BYTES, PackInput};
 use super::scenario::{
-    ActionStep, ApplyStep, AssertQuarantineStep, DefsStep, GetObjectStep, ListObjectsStep,
-    PlanStep, RetainReceiptStep, Scenario, ScenarioSource, ScenarioStep, SeedLink, SeedStep,
-    StepScope, TestArgs, UploadFixture, UploadStep,
+    ActionStep, ApplyStep, AssertQuarantineStep, ConnectorFaultExpect, ConnectorFaultStep,
+    DefsStep, GetObjectStep, ListObjectsStep, PlanStep, RetainReceiptStep, Scenario,
+    ScenarioSource, ScenarioStep, SeedLink, SeedStep, StepScope, TestArgs, UploadFixture,
+    UploadStep,
 };
 use super::scenario_assert::StepExpect;
 
@@ -37,6 +41,7 @@ const VALID_STEP_OPS: &[&str] = &[
     "reveal",
     "list_objects",
     "retain_function_receipt",
+    "connector_fault",
     "upload",
     "observation",
     "assert_quarantine",
@@ -295,6 +300,7 @@ pub(super) fn parse_step(
         "reveal" => parse_reveal_step(obj, ctx),
         "list_objects" => parse_list_objects_step(obj, ctx),
         "retain_function_receipt" => parse_retain_step(obj, ctx),
+        "connector_fault" => parse_connector_fault_step(obj, ctx),
         "upload" => parse_upload_step(obj, ctx),
         other => {
             let suggestion = suggest_step_op(other)
@@ -969,30 +975,4 @@ fn parse_fork_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, Strin
         at_commit: opt_u64(obj, "atCommit", ctx)?,
         steps,
     })
-}
-
-fn parse_question_step(
-    obj: &RuntimeObject,
-    ctx: &str,
-) -> Result<Box<super::scenario::QuestionStep>, String> {
-    reject_unknown_keys(
-        obj,
-        &["op", "actor", "org", "env", "question", "expect"],
-        ctx,
-    )?;
-    let question = obj
-        .get("question")
-        .filter(|q| q.as_str().is_some() || q.as_object().is_some())
-        .ok_or_else(|| format!("{ctx}: question requires a retained name or QuestionIR"))?
-        .clone();
-    Ok(Box::new(super::scenario::QuestionStep {
-        question,
-        actor: parse_opt_actor(obj, ctx)?,
-        scope: parse_step_scope(obj, ctx)?,
-        expect: parse_expect(
-            obj,
-            &["ok", "refusalCode", "diagnosticCode", "outputContains"],
-            ctx,
-        )?,
-    }))
 }

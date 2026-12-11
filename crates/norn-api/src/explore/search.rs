@@ -1,13 +1,15 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::RuntimeValue;
+use norn_ir::{RuntimeObject, RuntimeValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::candidates::{actor_roles, candidate};
+use super::candidates::{
+    CandidateInput, actor_roles, actor_user_id, candidate, declared_deadlines, non_terminal_states,
+};
 use super::diff::Snapshot;
 use super::frontier::coverage_keys;
-use super::session::{ExploreSession, StepOutcome, WorldId};
+use super::session::{ExploreSession, ExportMode, Step, StepOutcome, World, WorldId};
 use super::wire;
 use crate::refusal::Refusal;
 
@@ -30,6 +32,19 @@ pub(super) enum Target {
     CheckInvariant {
         expr: String,
         object_type: Option<String>,
+    },
+    SodLoophole {
+        creator_action_id: String,
+        approver_action_id: String,
+    },
+    SerialRace {
+        action_a: String,
+        action_b: String,
+        object_type: Option<String>,
+    },
+    SlaDeadEnd {
+        object_type: String,
+        deadline_ms: Option<u64>,
     },
 }
 
@@ -54,7 +69,7 @@ const fn default_branches() -> usize {
     8
 }
 
-pub(super) struct Choices(u64);
+pub(super) struct Choices(pub(super) u64);
 
 impl Choices {
     pub(super) fn choose<'a, T>(&mut self, values: &'a [T]) -> Option<&'a T> {
@@ -101,21 +116,63 @@ impl ExploreSession {
             if self.worlds.len() >= super::MAX_WORLDS_PER_SESSION {
                 break;
             }
-            let parent = choices.choose(&branches).copied().unwrap_or(start);
+            let parent = if matches!(target, Target::SerialRace { .. }) {
+                if step == 0 {
+                    start
+                } else {
+                    let pool = branches.iter().filter(|id| **id != start).count();
+                    let idx = (step.saturating_sub(1) >> 1)
+                        .checked_rem(pool)
+                        .unwrap_or_default();
+                    branches
+                        .iter()
+                        .copied()
+                        .filter(|id| *id != start)
+                        .nth(idx)
+                        .unwrap_or(start)
+                }
+            } else {
+                choices.choose(&branches).copied().unwrap_or(start)
+            };
             let before = self.snapshot(parent)?;
-            let mut document = wire(&candidate(
-                &before,
-                &self.principals,
-                &target,
-                &mut choices,
-                self.tip,
-            ))?;
+            let prior_docs: Vec<RuntimeValue> = self
+                .history(parent)?
+                .into_iter()
+                .map(|entry| entry.document.clone())
+                .collect();
+            let prior_refs: Vec<&RuntimeValue> = prior_docs.iter().collect();
+            let lineage = self.lineage(parent)?;
+            let created_ids: Vec<Option<&str>> = lineage
+                .iter()
+                .filter(|world| world.step.is_some())
+                .map(|world| {
+                    world
+                        .outcome
+                        .as_ref()
+                        .and_then(receipt_target)
+                        .map(|(_, object_id)| object_id)
+                })
+                .collect();
+            let ctx = CandidateInput {
+                snapshot: &before,
+                principals: &self.principals,
+                history: &prior_refs,
+                created_ids: &created_ids,
+                target: &target,
+                serial: self.tip,
+                step_index: step,
+            };
+            let mut document = wire(&candidate(&ctx, &mut choices))?;
             let id = self.append(parent, &mut document)?;
             tried = step.saturating_add(1);
             let world = self.world(id)?;
             let previous_coverage = covered.len();
             covered.extend(coverage_keys(world));
             let is_new = covered.len() > previous_coverage;
+            let allowed = world
+                .outcome
+                .as_ref()
+                .is_some_and(|outcome| outcome.refusal_code.is_none());
             if let Some(witness) = target.witness(self, id, is_new)? {
                 witnesses.push(Witness {
                     world_id: id,
@@ -125,12 +182,7 @@ impl ExploreSession {
                     break;
                 }
             }
-            if is_new
-                || world
-                    .outcome
-                    .as_ref()
-                    .is_some_and(|outcome| outcome.refusal_code.is_none())
-            {
+            if is_new || allowed {
                 branches.push(id);
                 if branches.len() > probe.max_branches {
                     branches.rotate_left(1);
@@ -154,70 +206,37 @@ impl ExploreSession {
             .get("preserve")
             .and_then(Value::as_str)
             .unwrap_or("same_outcome");
-        let matches = |outcome: Option<&StepOutcome>,
-                       snapshot: Option<&Snapshot>|
-         -> Result<bool, Refusal> {
-            Ok(match preserve {
-                "same_outcome" => outcome.is_some_and(|outcome| same_outcome(original, outcome)),
-                "action_allowed" => outcome.is_some_and(|outcome| {
-                    is_receipt(outcome)
-                        && request
-                            .get("actionId")
-                            .is_none_or(|id| outcome.explain_allow.get("actionId") == Some(id))
-                }),
-                "refusal_code" => {
-                    let code = request
-                        .get("refusalCode")
-                        .and_then(Value::as_str)
-                        .or(original.refusal_code.as_deref())
-                        .ok_or_else(|| Refusal::invalid("refusal_code requires a refusalCode"))?;
-                    outcome.is_some_and(|outcome| outcome.refusal_code.as_deref() == Some(code))
-                }
-                "invariant_violated" => {
-                    let expr = request
-                        .get("expr")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| Refusal::invalid("invariant_violated requires expr"))?;
-                    let snapshot = snapshot
-                        .ok_or_else(|| Refusal::invalid("invariant snapshot unavailable"))?;
-                    violating_row(
-                        snapshot,
-                        expr,
-                        request.get("objectType").and_then(Value::as_str),
-                    )?
-                    .is_some()
-                }
-                _ => return Err(Refusal::invalid("unknown minimization predicate")),
-            })
-        };
+        let export_mode = request
+            .get("exportMode")
+            .or_else(|| request.get("export_mode"))
+            .and_then(Value::as_str)
+            .map(ExportMode::parse)
+            .transpose()?
+            .unwrap_or(ExportMode::Repro);
         let steps = self.history(id)?;
-        let test = |candidate: &[&super::session::Step]| {
-            let (cell, outcome) = self.replay(candidate)?;
-            let snapshot = (preserve == "invariant_violated")
-                .then(|| cell.explore_snapshot())
-                .transpose()?;
-            matches(outcome.as_ref(), snapshot.as_ref())
-        };
+        let test =
+            |candidate: &[&Step]| self.matches_predicate(preserve, original, request, candidate);
         if !test(&steps)? {
             return Err(Refusal::invalid(
                 "the selected world does not satisfy the requested predicate",
             ));
         }
         let (steps, attempts) = minimize_subsequence(steps, test)?;
-        let mut scenario = self.export(&steps, self.replay_expectations(&steps)?)?;
-        if preserve == "invariant_violated"
-            && let Some(RuntimeValue::Array(documents)) = scenario
-                .as_object_mut()
-                .and_then(|root| root.get_mut("steps"))
-        {
-            let mut assertion =
-                wire(&json!({"op":"assert_invariant","expr":request.get("expr"),"holds":false}))?;
-            if let Some(kind) = request.get("objectType") {
-                add(&mut assertion, "type", wire(kind)?)?;
-            }
-            documents.push(assertion);
-        }
+        let invert_last = export_mode == ExportMode::Regression
+            && !matches!(preserve, "invariant_violated" | "sla_dead_end");
+        let mut scenario = self.export_with_mode(
+            &steps,
+            self.replay_expectations(&steps)?,
+            export_mode,
+            invert_last,
+        )?;
+        self.append_minimize_assertion(&mut scenario, preserve, request, &steps, export_mode)?;
+        let mode_label = match export_mode {
+            ExportMode::Repro => "repro",
+            ExportMode::Regression => "regression",
+        };
         let mut result = wire(&json!({"schema":"norn/test-scenario@1",
+            "exportMode":mode_label,
             "attempts":attempts,"budgetExhausted":attempts >= 512,
             "sketch":sketch(&original.explain_allow, request.get("expr"))}))?;
         add(
@@ -228,10 +247,159 @@ impl ExploreSession {
         add(&mut result, "scenario", scenario)?;
         Ok(result)
     }
+
+    fn matches_predicate(
+        &self,
+        preserve: &str,
+        original: &StepOutcome,
+        request: &Value,
+        candidate: &[&Step],
+    ) -> Result<bool, Refusal> {
+        if preserve == "sod_loophole" {
+            let creator = request
+                .get("creatorActionId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Refusal::invalid("sod_loophole requires creatorActionId"))?;
+            let approver = request
+                .get("approverActionId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Refusal::invalid("sod_loophole requires approverActionId"))?;
+            return self.replay_has_sod_loophole(candidate, creator, approver);
+        }
+        let (cell, outcome) = self.replay(candidate)?;
+        let outcome = outcome.as_ref();
+        match preserve {
+            "same_outcome" => Ok(outcome.is_some_and(|out| same_outcome(original, out))),
+            "action_allowed" => Ok(outcome.is_some_and(|out| {
+                is_receipt(out)
+                    && request
+                        .get("actionId")
+                        .is_none_or(|id| out.explain_allow.get("actionId") == Some(id))
+            })),
+            "refusal_code" => {
+                let code = request
+                    .get("refusalCode")
+                    .and_then(Value::as_str)
+                    .or(original.refusal_code.as_deref())
+                    .ok_or_else(|| Refusal::invalid("refusal_code requires a refusalCode"))?;
+                Ok(outcome.is_some_and(|out| out.refusal_code.as_deref() == Some(code)))
+            }
+            "invariant_violated" => {
+                let expr = request
+                    .get("expr")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| Refusal::invalid("invariant_violated requires expr"))?;
+                let snapshot = cell.explore_snapshot()?;
+                Ok(violating_row(
+                    &snapshot,
+                    expr,
+                    request.get("objectType").and_then(Value::as_str),
+                )?
+                .is_some())
+            }
+            "sla_dead_end" => {
+                let object_type = request
+                    .get("objectType")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| Refusal::invalid("sla_dead_end requires objectType"))?;
+                let root_clock = self.world(WorldId(0))?.clock_ms;
+                let elapsed = cell.clock_ms().saturating_sub(root_clock);
+                let snapshot = cell.explore_snapshot()?;
+                let threshold = request
+                    .get("deadlineMs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| declared_deadlines(&snapshot).first().copied().unwrap_or(1));
+                Ok(elapsed >= threshold && stuck_non_terminal(&snapshot, object_type).is_some())
+            }
+            _ => Err(Refusal::invalid("unknown minimization predicate")),
+        }
+    }
+
+    fn replay_has_sod_loophole(
+        &self,
+        steps: &[&Step],
+        creator_action_id: &str,
+        approver_action_id: &str,
+    ) -> Result<bool, Refusal> {
+        let cell = self.runner.boot()?;
+        let mut creators: BTreeSet<(String, String, String)> = BTreeSet::new();
+        for step in steps {
+            let outcome = self.runner.run(&cell, &step.document, &step.pack)?;
+            let Some((kind, object_id)) = receipt_target(&outcome) else {
+                continue;
+            };
+            let action = step.document.get("actionId").and_then(RuntimeValue::as_str);
+            let Some(uid) = actor_user_id(&step.document) else {
+                continue;
+            };
+            let key = (uid.to_owned(), kind.to_owned(), object_id.to_owned());
+            if action == Some(creator_action_id) {
+                creators.insert(key);
+            } else if action == Some(approver_action_id) && BTreeSet::contains(&creators, &key) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn append_minimize_assertion(
+        &self,
+        scenario: &mut RuntimeValue,
+        preserve: &str,
+        request: &Value,
+        steps: &[&Step],
+        export_mode: ExportMode,
+    ) -> Result<(), Refusal> {
+        let holds = export_mode == ExportMode::Regression;
+        let Some(RuntimeValue::Array(documents)) = scenario
+            .as_object_mut()
+            .and_then(|root| root.get_mut("steps"))
+        else {
+            return Ok(());
+        };
+        if preserve == "invariant_violated" {
+            let mut assertion =
+                wire(&json!({"op":"assert_invariant","expr":request.get("expr"),"holds":holds}))?;
+            if let Some(kind) = request.get("objectType").and_then(Value::as_str) {
+                add(
+                    &mut assertion,
+                    "type",
+                    RuntimeValue::String(kind.to_owned()),
+                )?;
+            }
+            documents.push(assertion);
+        } else if preserve == "sla_dead_end"
+            && let Some(object_type) = request.get("objectType").and_then(Value::as_str)
+        {
+            let (cell, _) = self.replay(steps)?;
+            let snapshot = cell.explore_snapshot()?;
+            if let Some((_, prop, state)) = stuck_non_terminal(&snapshot, object_type) {
+                let expr = format!("self.{prop} != '{state}'");
+                let assertion = wire(&json!({
+                    "op": "assert_invariant",
+                    "type": object_type,
+                    "expr": expr,
+                    "holds": holds
+                }))?;
+                documents.push(assertion);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn is_receipt(outcome: &StepOutcome) -> bool {
     outcome.refusal_code.is_none() && outcome.value.get("receipt").is_some()
+}
+
+fn receipt_target(outcome: &StepOutcome) -> Option<(&str, &str)> {
+    if !is_receipt(outcome) {
+        return None;
+    }
+    Some((
+        outcome.value.get("objectType")?.as_str()?,
+        outcome.value.get("objectId")?.as_str()?,
+    ))
 }
 
 fn same_outcome(original: &StepOutcome, current: &StepOutcome) -> bool {
@@ -249,10 +417,10 @@ impl Target {
         is_new: bool,
     ) -> Result<Option<RuntimeValue>, Refusal> {
         let world = session.world(id)?;
-        Ok(match self {
+        match self {
             Self::MaximizeCoverage => is_new
                 .then(|| wire(&json!({"newCoverage":true})))
-                .transpose()?,
+                .transpose(),
             Self::ReachState { object_type, state } => {
                 let snapshot = session.snapshot(id)?;
                 let properties = lifecycle_properties(&snapshot, object_type);
@@ -266,7 +434,7 @@ impl Target {
                             }))
                         .then(|| wire(row))
                     })
-                    .transpose()?
+                    .transpose()
             }
             Self::TriggerAction { action_id, role } => {
                 let action_matches = world.step.as_ref().is_some_and(|step| {
@@ -277,13 +445,217 @@ impl Target {
                 });
                 (action_matches && world.outcome.as_ref().is_some_and(is_receipt))
                     .then(|| wire(&json!({"actionId":action_id})))
-                    .transpose()?
+                    .transpose()
             }
             Self::CheckInvariant { expr, object_type } => {
-                violating_row(&session.snapshot(id)?, expr, object_type.as_deref())?
+                violating_row(&session.snapshot(id)?, expr, object_type.as_deref())
             }
-        })
+            Self::SodLoophole {
+                creator_action_id,
+                approver_action_id,
+            } => sod_witness(session, id, creator_action_id, approver_action_id),
+            Self::SerialRace {
+                action_a,
+                action_b,
+                object_type,
+            } => serial_race_witness(session, id, action_a, action_b, object_type.as_deref()),
+            Self::SlaDeadEnd {
+                object_type,
+                deadline_ms,
+            } => sla_dead_end_witness(session, id, object_type, *deadline_ms),
+        }
     }
+}
+
+fn sod_witness(
+    session: &ExploreSession,
+    id: WorldId,
+    creator_action_id: &str,
+    approver_action_id: &str,
+) -> Result<Option<RuntimeValue>, Refusal> {
+    let world = session.world(id)?;
+    let (Some(step), Some(outcome)) = (&world.step, &world.outcome) else {
+        return Ok(None);
+    };
+    let Some(target) = receipt_target(outcome) else {
+        return Ok(None);
+    };
+    if step.document.get("actionId").and_then(RuntimeValue::as_str) != Some(approver_action_id) {
+        return Ok(None);
+    }
+    let Some(uid) = actor_user_id(&step.document) else {
+        return Ok(None);
+    };
+    let lineage = session.lineage(id)?;
+    let created_by_same = lineage.iter().rev().skip(1).any(|prior| {
+        prior.outcome.as_ref().and_then(receipt_target) == Some(target)
+            && prior.step.as_ref().is_some_and(|prior_step| {
+                prior_step
+                    .document
+                    .get("actionId")
+                    .and_then(RuntimeValue::as_str)
+                    == Some(creator_action_id)
+                    && actor_user_id(&prior_step.document) == Some(uid)
+            })
+    });
+    created_by_same
+        .then(|| {
+            wire(&json!({
+                "creatorActionId": creator_action_id,
+                "approverActionId": approver_action_id,
+                "userId": uid,
+                "objectType": target.0,
+                "objectId": target.1
+            }))
+        })
+        .transpose()
+}
+
+fn step_action(world: &World) -> Option<&str> {
+    world.step.as_ref()?.document.get("actionId")?.as_str()
+}
+
+fn race_pair<'a>(
+    session: &'a ExploreSession,
+    id: WorldId,
+    action_a: &str,
+    action_b: &str,
+) -> Result<Option<(&'a World, &'a World, WorldId)>, Refusal> {
+    let second = session.world(id)?;
+    let (Some(second_action), Some(first_id)) = (step_action(second), second.parent) else {
+        return Ok(None);
+    };
+    let first = session.world(first_id)?;
+    let (Some(first_action), Some(pre_race)) = (step_action(first), first.parent) else {
+        return Ok(None);
+    };
+    let ordered = first_action != second_action
+        && [first_action, second_action]
+            .into_iter()
+            .all(|action| action == action_a || action == action_b);
+    Ok(ordered.then_some((first, second, pre_race)))
+}
+
+fn same_call(left: &World, right: &World) -> bool {
+    let (Some(left), Some(right)) = (&left.step, &right.step) else {
+        return false;
+    };
+    ["actionId", "actor", "input"]
+        .into_iter()
+        .all(|field| left.document.get(field) == right.document.get(field))
+}
+
+fn business_rows<'a>(
+    snapshot: &'a Snapshot,
+    object_type: Option<&str>,
+) -> BTreeMap<(&'a str, &'a str), &'a RuntimeObject> {
+    snapshot
+        .rows
+        .iter()
+        .filter(|((kind, _), _)| {
+            !kind.starts_with("norn.") && object_type.is_none_or(|filter| kind == filter)
+        })
+        .map(|((kind, key), row)| ((kind.as_str(), key.as_str()), &row.values))
+        .collect()
+}
+
+fn serial_race_witness(
+    session: &ExploreSession,
+    id: WorldId,
+    action_a: &str,
+    action_b: &str,
+    object_type: Option<&str>,
+) -> Result<Option<RuntimeValue>, Refusal> {
+    let Some((first, second, pre_race)) = race_pair(session, id, action_a, action_b)? else {
+        return Ok(None);
+    };
+    let mut opposite = Vec::new();
+    for &other_id in session.worlds.keys() {
+        if other_id == id {
+            continue;
+        }
+        if let Some((other_first, other_second, other_pre)) =
+            race_pair(session, other_id, action_a, action_b)?
+            && other_pre == pre_race
+            && same_call(first, other_second)
+            && same_call(second, other_first)
+        {
+            opposite.push(other_id);
+        }
+    }
+    if opposite.is_empty() {
+        return Ok(None);
+    }
+    let current_snap = session.snapshot(id)?;
+    let current_rows = business_rows(&current_snap, object_type);
+    let current_is_ab = step_action(first) == Some(action_a);
+    for other_id in opposite {
+        let other_snap = session.snapshot(other_id)?;
+        if current_rows != business_rows(&other_snap, object_type) {
+            let (ab_id, ba_id) = if current_is_ab {
+                (id, other_id)
+            } else {
+                (other_id, id)
+            };
+            return wire(&json!({
+                "actionA": action_a,
+                "actionB": action_b,
+                "preRaceWorldId": pre_race,
+                "orderABWorldId": ab_id,
+                "orderBAWorldId": ba_id,
+                "diverged": true
+            }))
+            .map(Some);
+        }
+    }
+    Ok(None)
+}
+
+fn stuck_non_terminal<'a>(
+    snapshot: &'a Snapshot,
+    object_type: &str,
+) -> Option<(&'a str, String, String)> {
+    let non_terminals = non_terminal_states(snapshot, object_type);
+    for ((kind, key), row) in &snapshot.rows {
+        if kind != object_type {
+            continue;
+        }
+        for (prop, states) in &non_terminals {
+            if let Some(current) = row.values.get(prop).and_then(RuntimeValue::as_str)
+                && states.get(current).is_some()
+            {
+                return Some((key.as_str(), prop.clone(), current.to_owned()));
+            }
+        }
+    }
+    None
+}
+
+fn sla_dead_end_witness(
+    session: &ExploreSession,
+    id: WorldId,
+    object_type: &str,
+    deadline_ms: Option<u64>,
+) -> Result<Option<RuntimeValue>, Refusal> {
+    let root_clock = session.world(WorldId(0))?.clock_ms;
+    let elapsed = session.world(id)?.clock_ms.saturating_sub(root_clock);
+    let snapshot = session.snapshot(id)?;
+    let threshold =
+        deadline_ms.unwrap_or_else(|| declared_deadlines(&snapshot).first().copied().unwrap_or(1));
+    if elapsed < threshold {
+        return Ok(None);
+    }
+    let Some((row_id, property, state)) = stuck_non_terminal(&snapshot, object_type) else {
+        return Ok(None);
+    };
+    wire(&json!({
+        "objectType": object_type,
+        "id": row_id,
+        "property": property,
+        "state": state,
+        "elapsedMs": elapsed
+    }))
+    .map(Some)
 }
 
 fn lifecycle_properties<'a>(snapshot: &'a Snapshot, kind: &str) -> Vec<&'a str> {
@@ -371,7 +743,7 @@ fn minimize_subsequence<T: Copy>(
             let candidate: Vec<_> = steps
                 .iter()
                 .enumerate()
-                .filter_map(|(index, step)| (!(start..end).contains(&index)).then_some(*step))
+                .filter_map(|(index, step)| (index < start || index >= end).then_some(*step))
                 .collect();
             attempts = attempts.saturating_add(1);
             if test(&candidate)? {

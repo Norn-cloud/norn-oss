@@ -7,10 +7,13 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod connector_fault;
 mod reveal;
 pub(super) mod seed;
 mod upload;
 use clap::Args;
+use connector_fault::run_connector_fault_step;
+pub(super) use connector_fault::{ConnectorFaultExpect, ConnectorFaultStep};
 use norn_api::actions::ActionQuery;
 use norn_api::local_cell::{FixtureDispatch, LocalActor, LocalCell, ScenarioCell};
 use norn_api::object_query::ObjectQueryParams;
@@ -205,6 +208,7 @@ pub(super) enum ScenarioStep {
     Reveal(Box<RevealStep>),
     ListObjects(Box<ListObjectsStep>),
     RetainFunctionReceipt(Box<RetainReceiptStep>),
+    ConnectorFault(Box<ConnectorFaultStep>),
     Upload(Box<UploadStep>),
     /// Trusted fixture input; facts are always derived by the retained mapping.
     Observation {
@@ -261,6 +265,8 @@ pub(crate) struct TestArgs {
     #[command(flatten)]
     pub(crate) selection: ScenarioSelection,
     #[command(flatten)]
+    pub(crate) explore: super::explore::ExploreArgs,
+    #[command(flatten)]
     pub(crate) pack: TestPack,
     #[command(flatten)]
     pub(crate) scope: ScenarioScope,
@@ -272,7 +278,7 @@ pub(crate) struct TestArgs {
 #[derive(Debug, Args)]
 pub(crate) struct ScenarioSelection {
     /// One or more scenario JSON files or directories of `*.json` scenarios.
-    #[arg(required_unless_present = "schema")]
+    #[arg(required_unless_present_any = ["schema", "explore"])]
     pub(crate) scenarios: Vec<PathBuf>,
     /// Print the canonical JSON Schema for `norn test` scenario files and exit.
     #[arg(long)]
@@ -336,6 +342,9 @@ pub(crate) fn execute_test_confined(args: &TestArgs, workspace_root: &Path) -> C
 fn execute_test_with_boundary(args: &TestArgs, boundary_root: Option<&Path>) -> CommandOutput {
     if args.selection.schema {
         return CommandOutput::ok(scenario_json_schema());
+    }
+    if args.explore.explore.is_some() {
+        return super::explore::execute_explore_test(args, boundary_root);
     }
     let inputs = match boundary_root {
         Some(root) => match args
@@ -536,6 +545,7 @@ fn confine_scenario_paths(scenario: &mut Scenario, workspace_root: &Path) -> Res
             | ScenarioStep::Reveal(_)
             | ScenarioStep::ListObjects(_)
             | ScenarioStep::RetainFunctionReceipt(_)
+            | ScenarioStep::ConnectorFault(_)
             | ScenarioStep::Upload(_)
             | ScenarioStep::Observation { .. }
             | ScenarioStep::AssertQuarantine(_)
@@ -619,6 +629,7 @@ const fn step_op_name(step: &ScenarioStep) -> &'static str {
         ScenarioStep::Reveal(_) => "reveal",
         ScenarioStep::ListObjects(_) => "list_objects",
         ScenarioStep::RetainFunctionReceipt(_) => "retain_function_receipt",
+        ScenarioStep::ConnectorFault(_) => "connector_fault",
         ScenarioStep::Upload(_) => "upload",
         ScenarioStep::Observation { .. } => "observation",
         ScenarioStep::AssertQuarantine(_) => "assert_quarantine",
@@ -707,6 +718,7 @@ fn execute_step(
         ScenarioStep::Reveal(s) => Ok(run_reveal_step(cell, scenario, s, step_idx)),
         ScenarioStep::ListObjects(s) => Ok(run_list_objects_step(cell, scenario, s)),
         ScenarioStep::RetainFunctionReceipt(s) => Ok(run_retain_step(cell, s, bindings)),
+        ScenarioStep::ConnectorFault(s) => Ok(run_connector_fault_step(cell, s)),
         ScenarioStep::Upload(s) => Ok(run_upload_step(cell, scenario, s, bindings)),
     }
 }

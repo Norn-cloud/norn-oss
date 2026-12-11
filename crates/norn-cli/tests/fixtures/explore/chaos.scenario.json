@@ -1,0 +1,50 @@
+{
+  "name": "connector-chaos",
+  "org": "org_demo",
+  "env": "dev",
+  "pack": {
+    "artifacts": "adversarial.pack.json"
+  },
+  "steps": [
+    {
+      "op": "connector_fault",
+      "commandId": "c-0",
+      "fault": "commitThenTimeout",
+      "expect": {
+        "ok": true,
+        "remoteEffects": 1,
+        "localSettlements": 1
+      }
+    },
+    {
+      "op": "connector_fault",
+      "commandId": "c-1",
+      "fault": "duplicateDelivery",
+      "expect": {
+        "ok": true,
+        "remoteEffects": 1,
+        "localSettlements": 1
+      }
+    },
+    {
+      "op": "connector_fault",
+      "commandId": "c-2",
+      "fault": "reorder",
+      "expect": {
+        "ok": true,
+        "remoteEffects": 2,
+        "localSettlements": 2
+      }
+    },
+    {
+      "op": "connector_fault",
+      "commandId": "c-3",
+      "fault": "staleGenerationAck",
+      "expect": {
+        "ok": true,
+        "remoteEffects": 1,
+        "localSettlements": 1
+      }
+    }
+  ]
+}
