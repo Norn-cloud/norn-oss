@@ -2,10 +2,11 @@
 //!
 //! Locally ([`INVALID_SOURCE_ACL`]): `freshnessTtlMs` lies within
 //! [`MIN_FRESHNESS_TTL_MS`]`..=`[`MAX_FRESHNESS_TTL_MS`]; the connector id,
-//! source system, and every binding id, Norn key, and label are exact ids that
-//! are not public-audience tokens; binding ids and labels are unique and every
-//! binding carries review evidence; at least one owner, reader, or writer field
-//! is declared, so no record can fall back to public visibility; and no field
+//! source system, and every binding id and Norn key are exact ids that are not
+//! public-audience tokens; every label is exact (a label named `Public` only
+//! adds a marking); binding ids and labels are unique and every binding
+//! carries review evidence; at least one owner, reader, or writer field is
+//! declared, so no record can fall back to public visibility; and no field
 //! name is empty or repeated within its role.
 //!
 //! Against the bound source schema: the dataset is declared
@@ -17,7 +18,7 @@ use std::collections::BTreeSet;
 use norn_ir::mapping::MappingIr;
 use norn_ir::mapping::source_acl::{
     MAX_FRESHNESS_TTL_MS, MIN_FRESHNESS_TTL_MS, SourceAclMapping, freshness_ttl_in_bounds,
-    valid_external_id,
+    valid_external_id, valid_sensitivity_label,
 };
 use norn_ir::source_schema::SourceSchemaIr;
 
@@ -39,7 +40,7 @@ fn at(rest: &[&str]) -> Span {
 pub(super) fn check(mapping: &MappingIr, source: Option<&SourceSchemaIr>) -> Vec<Diagnostic> {
     mapping
         .source_acl
-        .as_ref()
+        .as_deref()
         .map_or_else(Vec::new, |acl| check_acl(acl, source))
 }
 
@@ -89,11 +90,11 @@ fn check_acl(acl: &SourceAclMapping, source: Option<&SourceSchemaIr>) -> Vec<Dia
     }
     let mut labels = BTreeSet::new();
     for (index, binding) in acl.markings.iter().enumerate() {
-        if !valid_external_id(&binding.label) || !labels.insert(binding.label.as_str()) {
+        if !valid_sensitivity_label(&binding.label) || !labels.insert(binding.label.as_str()) {
             out.push(error(
                 INVALID_SOURCE_ACL,
                 format!(
-                    "sensitivity label {:?} is invalid, public, or duplicated",
+                    "sensitivity label {:?} is empty, inexact, or duplicated",
                     binding.label
                 ),
                 at(&["markings", index.to_string().as_str()]),
@@ -168,18 +169,19 @@ mod tests {
     const SCHEMA: &str = include_str!("../../../norn-ir/tests/fixtures/source_schema/frappe.json");
     #[test]
     fn source_acl_admission_is_fail_closed() -> Result<(), serde_json::Error> {
-        let (base, cases): (Row, Vec<(Row, Value)>) = from_value(json!([
-            {"connectorId": "erp", "sourceSystem": "frappe", "dataset": "Customer", "freshnessTtlMs": 60000,
-             "sourceObjectIdField": "name", "aclVersionField": "customer_type", "syncedAtField": "customer_name",
-             "readerFields": ["custom_loyalty_tier"], "bindings": [{"externalId": "u1", "kind": "principal", "nornKey": "p1", "evidence": "ok"}]},
-            [[{}, []], [{"freshnessTtlMs": 0}, ["mapping.validation.invalid_source_acl"]], [{"freshnessTtlMs": 604_800_001_u64}, ["mapping.validation.invalid_source_acl"]], [{"sourceSystem": "*"}, ["mapping.validation.invalid_source_acl"]],
-             [{"dataset": "Nope"}, ["mapping.model.unknown_dataset"]], [{"readerFields": [], "bindings": [{"externalId": "Public", "kind": "group", "nornKey": "g", "evidence": ""}]}, ["mapping.validation.invalid_source_acl", "mapping.validation.invalid_source_acl"]],
-             [{"writerFields": ["missing", "missing"]}, ["mapping.model.unknown_source_acl_field", "mapping.validation.invalid_source_acl"]]]]))?;
-        for (patch, want) in cases {
-            let acl = Value::Object(base.clone().into_iter().chain(patch).collect());
-            let found = super::check_acl(&from_value(acl)?, Some(&from_str(SCHEMA)?));
-            let codes: Value = found.iter().map(|d| d.code.as_str()).collect();
-            assert_eq!(codes, want);
+        let (mut base, cases): (Row, Vec<(Row, Value)>) = from_value(json!([
+            {"connectorId": "erp", "sourceSystem": "frappe", "dataset": "Customer", "freshnessTtlMs": 60000, "sourceObjectIdField": "name", "aclVersionField": "customer_type", "syncedAtField": "customer_name", "readerFields": ["custom_loyalty_tier"], "bindings": [{"externalId": "u1", "kind": "principal", "nornKey": "p1", "evidence": "ok"}]},
+            [[{}, []], [{"freshnessTtlMs": 0}, ["mapping.validation.invalid_source_acl"]], [{"freshnessTtlMs": 604_800_001_u64}, ["mapping.validation.invalid_source_acl"]], [{"sourceSystem": "*"}, ["mapping.validation.invalid_source_acl"]], [{"dataset": "Nope"}, ["mapping.model.unknown_dataset"]],
+             [{"readerFields": [], "bindings": [{"externalId": "Public", "kind": "group", "nornKey": "g", "evidence": ""}]}, ["mapping.validation.invalid_source_acl", "mapping.validation.invalid_source_acl"]], [{"writerFields": ["missing", "missing"]}, ["mapping.model.unknown_source_acl_field", "mapping.validation.invalid_source_acl"]], [{"markings": [{"label": " Public", "marking": "pii.contact"}]}, ["mapping.validation.invalid_source_acl"]]]]))?;
+        for label in ["Public", "Everyone", "*"] {
+            let markings = json!([{"label": label, "marking": "pii"}]);
+            base.insert("markings".to_owned(), markings);
+            for (patch, want) in &cases {
+                let acl = Value::Object(base.clone().into_iter().chain(patch.clone()).collect());
+                let found = super::check_acl(&from_value(acl)?, Some(&from_str(SCHEMA)?));
+                let codes: Value = found.iter().map(|d| d.code.as_str()).collect();
+                assert_eq!(&codes, want);
+            }
         }
         Ok(())
     }

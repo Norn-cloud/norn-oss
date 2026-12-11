@@ -36,17 +36,24 @@ pub const PUBLIC_AUDIENCE_TOKENS: [&str; 9] = [
     "public",
 ];
 
-/// Whether `id` is an exact, bindable external principal, group, or label
-/// identifier: non-empty, already trimmed, free of control characters and
-/// quotes, and not a public-audience token.
+/// Whether `id` is an exact, bindable external principal or group
+/// identifier: a [`valid_sensitivity_label`] that is not a public-audience
+/// token.
 #[must_use]
 pub fn valid_external_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.trim() == id
-        && !id.chars().any(|c| c.is_control() || c == '"')
+    valid_sensitivity_label(id)
         && !PUBLIC_AUDIENCE_TOKENS
             .iter()
             .any(|token| token.eq_ignore_ascii_case(id))
+}
+
+/// Whether `label` is an exact source sensitivity label: non-empty, already
+/// trimmed, and free of control characters and quotes. A label may share a
+/// public-audience token's name (Purview ships `Public`): a label only ever
+/// adds a required marking, so it can never widen access.
+#[must_use]
+pub fn valid_sensitivity_label(label: &str) -> bool {
+    !label.is_empty() && label.trim() == label && !label.chars().any(|c| c.is_control() || c == '"')
 }
 
 /// Whether a declared freshness TTL lies within the admitted bounds.

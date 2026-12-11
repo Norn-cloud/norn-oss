@@ -143,7 +143,7 @@ pub struct MappingIr {
         skip_serializing_if = "Option::is_none"
     )]
     #[schemars(with = "source_acl::SourceAclMapping")]
-    pub source_acl: Option<source_acl::SourceAclMapping>,
+    pub source_acl: Option<Box<source_acl::SourceAclMapping>>,
     /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
     #[serde(
         default,

@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::MarkingId;
 use norn_ir::mapping::source_acl::{
     ExternalSubjectKind, SourceAclEnvelope, SourceAclMapping, freshness_ttl_in_bounds,
-    valid_external_id,
+    valid_external_id, valid_sensitivity_label,
 };
 
 /// The access a principal requests on a mirrored record.
@@ -157,7 +157,8 @@ impl SourceAclDirectory {
     /// # Errors
     ///
     /// [`SourceAclDenyReason::InvalidMapping`] when the TTL is out of bounds,
-    /// or a binding or label is invalid, public, or duplicated.
+    /// a binding is invalid, public, or duplicated, or a label is inexact or
+    /// duplicated.
     pub fn from_mapping(mapping: &SourceAclMapping) -> Result<Self, SourceAclDenyReason> {
         let mut subjects = BTreeMap::new();
         let mut markings = BTreeMap::new();
@@ -179,7 +180,7 @@ impl SourceAclDirectory {
                         .is_none()
             })
             && mapping.markings.iter().all(|binding| {
-                valid_external_id(&binding.label)
+                valid_sensitivity_label(&binding.label)
                     && markings
                         .insert(binding.label.clone(), binding.marking.clone())
                         .is_none()
@@ -287,7 +288,7 @@ impl SourceAclDirectory {
         }
         let mut required = BTreeSet::new();
         for label in &envelope.sensitivity_markings {
-            if !valid_external_id(label) {
+            if !valid_sensitivity_label(label) {
                 return Err(SourceAclDenyReason::Malformed);
             }
             let marking = self
@@ -354,7 +355,7 @@ mod tests {
         let bind = |id: &str, kind: &str, key: &str| json!({"externalId": id, "kind": kind, "nornKey": key, "evidence": "ok"});
         let mapping = json!({"connectorId": "drive", "sourceSystem": "docs", "dataset": "files",
             "freshnessTtlMs": 500, "sourceObjectIdField": "id", "aclVersionField": "v", "syncedAtField": "at",
-            "markings": [{"label": "confidential", "marking": "pii.contact"}],
+            "markings": [{"label": "Public", "marking": "pii.contact"}],
             "bindings": [bind("u-alice", "principal", "alice"), bind("u-bob", "principal", "bob"), bind("g-eng", "group", "eng")]});
         let cases: Vec<Case> = serde_json::from_value(json!([
             [{}, {}, "bob", 2, 1200, null],
@@ -386,7 +387,7 @@ mod tests {
             }
             let mut envelope = json!({"connectorId": "drive", "sourceSystem": "docs", "sourceObjectId": "doc-1",
                 "aclVersion": "7", "syncedAtMs": 1000, "freshnessTtlMs": 900, "readers": ["g-eng"],
-                "writers": ["u-alice"], "groups": ["g-eng"], "sensitivityMarkings": ["confidential"]});
+                "writers": ["u-alice"], "groups": ["g-eng"], "sensitivityMarkings": ["Public"]});
             let fields = envelope.as_object_mut().expect("object");
             fields.extend(patch.as_object().cloned().unwrap_or_default());
             let envelope = serde_json::from_value(envelope).expect("envelope");
