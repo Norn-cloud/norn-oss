@@ -349,27 +349,35 @@ fn law_types_and_absent_bindings_fail_closed() {
             .and_then(|d| d.span.as_ref().map(|span| format!("{span:?}")));
         let at = warns.map(|pointer| deadlock.as_deref().is_some_and(|s| s.contains(pointer)));
         assert!(
-            at.unwrap_or(deadlock.is_none()),
+            at.unwrap_or_else(|| deadlock.is_none()),
             "{target} {to} {read}: {found:#?}"
         );
     }
 }
 
-/// An interface law's own warnings keep its inherited per-subject checks; its
-/// errors still refuse it.
+/// An interface law's own warnings keep its inherited per-subject checks (a
+/// nullable interface `note` an implementor requires stays comparable to
+/// null); its errors still refuse it.
 #[test]
 fn interface_law_deadlock_warnings_keep_errors() {
     let (law, mut base) = membership_case();
     let state = json!({"id": "status", "type": {"kind": "enum", "values": [{"value": "draft"}, {"value": "active"}]}});
+    let note = json!({"id": "note", "type": {"kind": "text"}, "constraints": {"nullable": true}});
     let lifecycle = json!([{"property": "status", "initial": ["draft"], "terminal": ["active"],
         "transitions": [{"id": "activate", "from": ["draft"], "to": "active"}]}]);
-    for (index, at) in [(1, "/payload/interface"), (4, "/payload/objectType")] {
+    let (interface, object) = ("/payload/interface", "/payload/objectType");
+    for (index, at, property) in [
+        (1, interface, state.clone()),
+        (4, object, state),
+        (0, interface, note),
+        (3, object, json!({"id": "note", "type": {"kind": "text"}})),
+    ] {
         let mut value = json!(base[index]);
         let properties = value.pointer_mut(&format!("{at}/properties"));
         properties
             .and_then(Value::as_array_mut)
             .expect("properties")
-            .push(state.clone());
+            .push(property);
         if index == 4 {
             value.pointer_mut(at).expect("object type")["lifecycles"] = lifecycle.clone();
         }
@@ -381,6 +389,7 @@ fn interface_law_deadlock_warnings_keep_errors() {
         ("self.counterparty.status == 1", true),
     ] {
         let mut changed = definition.clone();
+        changed.condition = Some(norn_ir::ZenExpression("self.note != null".into()));
         changed.response = norn_ir::LawResponse::Predicate {
             expression: norn_ir::ZenExpression(read.into()),
         };
