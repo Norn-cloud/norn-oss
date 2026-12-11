@@ -1,0 +1,4 @@
+[
+  {"world":"w","tenant":"t","sequence":1,"observed_ms":1,"recorded_ms":1,"actor":"writer","action":"open","receipt_sha256":"0000000000000000000000000000000000000000000000000000000000000001","object":{"object_type":"cloud.Organization","object_id":"org"},"values":{"plan":"pro","status":"active","max_cells":"10","active_cells":"2","display_name":"USD"}},
+  {"world":"w","tenant":"t","sequence":2,"observed_ms":2,"recorded_ms":2,"actor":"writer","action":"close","receipt_sha256":"0000000000000000000000000000000000000000000000000000000000000002","object":{"object_type":"cloud.Organization","object_id":"org"},"values":{"plan":"pro","status":"closed","max_cells":"12","active_cells":"3","display_name":"USD"}}
+]

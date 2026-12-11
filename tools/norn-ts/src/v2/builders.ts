@@ -148,6 +148,13 @@ export interface RuleDefinition<Id extends QualifiedId, P extends Params, O> {
   readonly bound?: O extends number ? DerivationBound : never
 }
 
+/**
+ * A partial or unconfigured connector mapping requires an explicit policy.
+ * Otherwise omission defaults to refusal. Both outcomes block the write.
+ * `require_approval` signals review without granting approval.
+ */
+export type UnknownPolicy = "refuse" | "require_approval"
+
 /** A boolean RuleIR v3 rule that must hold. */
 export interface LawDefinition<Id extends QualifiedId, P extends Params> {
   readonly kind: "law"
@@ -155,6 +162,7 @@ export interface LawDefinition<Id extends QualifiedId, P extends Params> {
   readonly params: P
   readonly slice?: Readonly<Record<string, SliceEntry>>
   readonly holds: Expr<boolean>
+  readonly onUnknown?: UnknownPolicy
 }
 
 /** A v2 action claim contract and typed handles on every bound resource. */
@@ -173,7 +181,7 @@ const handles = <B extends Bindings, M extends BindingMode>(bindings: B | undefi
 function law<const Id extends QualifiedId, const P extends Params>(spec: Omit<LawDefinition<Id, P>, "kind">): LawDefinition<Id, P>
 function law<const NS extends string, const Id extends string, const D extends ObjectDef>(
   domain: DomainDef<NS>,
-  spec: { readonly id: Id; readonly on: D; readonly invariant: (row: ObjectView<D>) => Operand<boolean> },
+  spec: { readonly id: Id; readonly on: D; readonly onUnknown?: UnknownPolicy; readonly invariant: (row: ObjectView<D>) => Operand<boolean> },
 ): DomainLaw<`${NS}.${Id}`, D>
 function law(first: unknown, second?: unknown): unknown {
   if (second === undefined) {

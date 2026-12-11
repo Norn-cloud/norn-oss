@@ -11,13 +11,14 @@ use std::collections::BTreeMap;
 use std::io::{BufReader, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use clap::Args;
 use norn_api::actions::{ActionAnswer, ActionQuery};
 use norn_api::cell_definitions::{APPLY_PATH, PLAN_PATH};
-use norn_api::local_cell::LocalCell;
+use norn_api::local_cell::{LocalActor, LocalCell};
 use norn_api::object_query::ObjectQueryParams;
 use norn_api::refusal::Refusal;
 use norn_api::routes::DefinitionsQuery;
@@ -47,7 +48,7 @@ const MAX_PENDING_CONNECTIONS: usize = 64;
     clippy::disallowed_methods,
     reason = "the local dev server is the trusted host boundary that supplies live wall time"
 )]
-fn wall_clock_ms() -> Option<u64> {
+pub(super) fn wall_clock_ms() -> Option<u64> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
@@ -119,14 +120,15 @@ pub(crate) struct DevArgs {
     pub(crate) clock_ms: Option<u64>,
 }
 
-/// Parse `--bind` and enforce loopback-only binding fail-closed.
-pub(super) fn parse_loopback_bind(bind: &str) -> Result<SocketAddr, String> {
+/// Parse `--bind`, refusing a non-loopback address fail-closed unless
+/// `allow_non_loopback` (only `norn serve --allow-non-loopback` sets it).
+pub(super) fn parse_bind(bind: &str, allow_non_loopback: bool) -> Result<SocketAddr, String> {
     let addr: SocketAddr = bind
         .parse()
         .map_err(|err| format!("invalid --bind address `{bind}`: {err}"))?;
-    if !addr.ip().is_loopback() {
+    if !addr.ip().is_loopback() && !allow_non_loopback {
         return Err(format!(
-            "refusing non-loopback bind `{bind}`: norn dev only listens on loopback addresses (127.0.0.1 or [::1])"
+            "refusing non-loopback bind `{bind}`: listen on 127.0.0.1 or [::1] (norn serve also takes --allow-non-loopback behind TLS)"
         ));
     }
     Ok(addr)
@@ -149,7 +151,7 @@ pub(super) fn dev_app_pack(pack: &DevPackArgs, dir: &Path) -> Option<PackInput> 
 /// Execute `norn dev`: verify loopback bind, generate/load session token, boot
 /// the local cell, and serve HTTP/1.1.
 pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
-    let addr = match parse_loopback_bind(&args.bind) {
+    let addr = match parse_bind(&args.bind, false) {
         Ok(addr) => addr,
         Err(err) => return CommandOutput::usage_or_io_error(&err),
     };
@@ -204,15 +206,26 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
     );
     let _written = writeln!(stderr, "{DEV_TOKEN_ENV}={token_banner}");
     drop(stderr);
-    serve_listener_with_clock(&listener, &cell, &auth, live_clock);
+    let dispatch = |req: &HttpRequest| dispatch_http_request(&cell, &auth, req);
+    serve_listener(
+        &listener,
+        &cell,
+        live_clock,
+        &dispatch,
+        &AtomicBool::new(false),
+    );
     CommandOutput::ok(String::new())
 }
 
-fn serve_listener_with_clock(
+/// Serve `listener` on a bounded worker pool with a timer-wake thread until
+/// `stop` is set (and a connection wakes the accept loop); queued and
+/// in-flight requests drain before this returns.
+pub(super) fn serve_listener(
     listener: &TcpListener,
     cell: &LocalCell,
-    auth: &DevAuth,
     live_clock: bool,
+    dispatch: &(dyn Fn(&HttpRequest) -> HttpResponse + Sync),
+    stop: &AtomicBool,
 ) {
     let (tx, rx) = mpsc::sync_channel::<(TcpStream, Instant)>(MAX_PENDING_CONNECTIONS);
     let (stop_tx, stop_rx) = mpsc::sync_channel::<()>(1);
@@ -245,7 +258,7 @@ fn serve_listener_with_clock(
                             break;
                         };
                         let _woke = wake_due_timers(cell, live_clock);
-                        let _handled = handle_connection_by_deadline(&stream, cell, auth, deadline);
+                        let _handled = handle_connection_by_deadline(&stream, dispatch, deadline);
                     }
                 })
                 .is_ok()
@@ -253,17 +266,17 @@ fn serve_listener_with_clock(
                 spawned = spawned.saturating_add(1);
             }
         }
-        if spawned == 0 {
-            drop(tx);
-            for stream in listener.incoming().flatten() {
-                let _woke = wake_due_timers(cell, live_clock);
-                let _handled = handle_connection(&stream, cell, auth);
-            }
-            drop(stop_tx);
-            return;
-        }
         for stream in listener.incoming().flatten() {
-            if let Some(deadline) = Instant::now().checked_add(IO_TIMEOUT) {
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            let Some(deadline) = Instant::now().checked_add(IO_TIMEOUT) else {
+                continue;
+            };
+            if spawned == 0 {
+                let _woke = wake_due_timers(cell, live_clock);
+                let _handled = handle_connection_by_deadline(&stream, dispatch, deadline);
+            } else {
                 let _queued = tx.try_send((stream, deadline));
             }
         }
@@ -272,32 +285,9 @@ fn serve_listener_with_clock(
     });
 }
 
-/// Handle one bounded HTTP/1.1 request on `stream` under the default 30s whole-request deadline.
-pub(super) fn handle_connection(
-    stream: &TcpStream,
-    cell: &LocalCell,
-    auth: &DevAuth,
-) -> std::io::Result<()> {
-    handle_connection_with_timeout(stream, cell, auth, IO_TIMEOUT)
-}
-
-/// Handle one bounded HTTP/1.1 request on `stream` under an explicit whole-request `timeout`.
-pub(super) fn handle_connection_with_timeout(
-    stream: &TcpStream,
-    cell: &LocalCell,
-    auth: &DevAuth,
-    timeout: Duration,
-) -> std::io::Result<()> {
-    let deadline = Instant::now()
-        .checked_add(timeout)
-        .ok_or_else(|| std::io::Error::other("request deadline overflow"))?;
-    handle_connection_by_deadline(stream, cell, auth, deadline)
-}
-
 fn handle_connection_by_deadline(
     stream: &TcpStream,
-    cell: &LocalCell,
-    auth: &DevAuth,
+    dispatch: &(dyn Fn(&HttpRequest) -> HttpResponse + Sync),
     deadline: Instant,
 ) -> std::io::Result<()> {
     let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
@@ -311,7 +301,7 @@ fn handle_connection_by_deadline(
     stream.set_nodelay(true)?;
     let mut reader = BufReader::new(stream);
     let response = match read_http_request(&mut reader, deadline) {
-        Ok(request) => dispatch_http_request(cell, auth, &request),
+        Ok(request) => dispatch(&request),
         Err(resp) => resp,
     };
     write_http_response(stream, &response)
@@ -330,6 +320,16 @@ pub(super) fn dispatch_http_request(
     if let Err(resp) = authenticate_dev_session(&req.headers, auth) {
         return resp;
     }
+    route_request(cell, req, extract_actor(&req.headers).as_ref())
+}
+
+/// Route one validated, authenticated request against `cell` as `actor`
+/// (shared by `norn dev` and `norn serve`).
+pub(super) fn route_request(
+    cell: &LocalCell,
+    req: &HttpRequest,
+    actor: Option<&LocalActor>,
+) -> HttpResponse {
     if req.path == "/" {
         if req.method != "GET" {
             return method_not_allowed("GET");
@@ -358,38 +358,41 @@ pub(super) fn dispatch_http_request(
         if req.method != "GET" {
             return method_not_allowed("GET");
         }
-        return route_defs(cell, req);
+        return route_defs(cell, req, actor);
     }
     if req.path == PLAN_PATH {
         if req.method != "POST" {
             return method_not_allowed("POST");
         }
-        return route_plan(cell, req);
+        return route_plan(cell, req, actor);
     }
     if req.path == APPLY_PATH {
         if req.method != "POST" {
             return method_not_allowed("POST");
         }
-        return route_apply(cell, req);
+        return route_apply(cell, req, actor);
     }
     if req.path == "/v1/actions" {
         let _woke = wake_due_timers(cell, false);
-        return route_action_catalog(cell, req);
+        return route_action_catalog(cell, req, actor);
     }
     if let Some(action_seg) = req.path.strip_prefix("/v1/actions/") {
         if req.method != "POST" {
             return method_not_allowed("POST");
         }
         let _woke = wake_due_timers(cell, false);
-        return route_action(cell, req, action_seg);
+        return route_action(cell, req, actor, action_seg);
     }
     if let Some(obj_rest) = req.path.strip_prefix("/v1/objects/") {
         let _woke = wake_due_timers(cell, false);
-        return route_objects(cell, req, obj_rest);
+        return route_objects(cell, req, actor, obj_rest);
     }
     if let Some(raw_view) = req.path.strip_prefix(norn_api::view_routes::VIEW_PREFIX) {
         let _woke = wake_due_timers(cell, false);
-        return route_view(cell, req, raw_view);
+        return route_view(cell, req, actor, raw_view);
+    }
+    if req.path.starts_with("/v1/definitions:stage") {
+        return route_stage(cell, req, actor);
     }
     synthetic_refusal(
         404,
@@ -415,6 +418,7 @@ fn dev_routes_catalog(org: &str, env: &str) -> Value {
         { "method": "POST", "path": format!("/v1/actions/{{actionId}}:call?orgId={org}&environmentId={env}"), "description": "Invoke a governed action" },
         { "method": "POST", "path": format!("{PLAN_PATH}?orgId={org}&environmentId={env}"), "description": "Plan a definitions update" },
         { "method": "POST", "path": format!("{APPLY_PATH}?orgId={org}&environmentId={env}"), "description": "Apply a definitions update" },
+        { "method": "POST", "path": format!("/v1/definitions:stage?orgId={org}&environmentId={env}"), "description": "Stage a large definitions bundle in parts, then admit and install it atomically" },
     ])
 }
 
@@ -528,7 +532,7 @@ fn scope_hint(cell: &LocalCell) -> String {
     )
 }
 
-fn route_defs(cell: &LocalCell, req: &HttpRequest) -> HttpResponse {
+fn route_defs(cell: &LocalCell, req: &HttpRequest, actor: Option<&LocalActor>) -> HttpResponse {
     let (scope, query_map) = match extract_scope_and_query(cell, req) {
         Ok(pair) => pair,
         Err(err_response) => return err_response,
@@ -546,43 +550,45 @@ fn route_defs(cell: &LocalCell, req: &HttpRequest) -> HttpResponse {
             }
         },
     };
-    let actor = extract_actor(&req.headers);
     let defs_query = DefinitionsQuery {
         org_id: scope.org_id,
         environment_id: scope.environment_id,
         version,
     };
-    match cell.get_defs(&defs_query, actor.as_ref()) {
+    match cell.get_defs(&defs_query, actor) {
         Ok(defs) => encoded_json_response(200, serde_json::to_string(&defs)),
         Err(refusal) => attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell)),
     }
 }
 
-fn route_plan(cell: &LocalCell, req: &HttpRequest) -> HttpResponse {
+fn route_plan(cell: &LocalCell, req: &HttpRequest, actor: Option<&LocalActor>) -> HttpResponse {
     let (scope, _query_map) = match extract_scope_and_query(cell, req) {
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
-    let actor = extract_actor(&req.headers);
-    match cell.plan_definitions(&scope, actor.as_ref(), &req.body) {
+    match cell.plan_definitions(&scope, actor, &req.body) {
         Ok(plan) => encoded_json_response(200, serde_json::to_string(&plan)),
         Err(refusal) => attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell)),
     }
 }
 
-fn route_apply(cell: &LocalCell, req: &HttpRequest) -> HttpResponse {
+fn route_apply(cell: &LocalCell, req: &HttpRequest, actor: Option<&LocalActor>) -> HttpResponse {
     let (scope, _query_map) = match extract_scope_and_query(cell, req) {
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
-    let actor = extract_actor(&req.headers);
-    match cell.apply_definitions(&scope, actor.as_ref(), &req.body) {
+    match cell.apply_definitions(&scope, actor, &req.body) {
         Ok(applied) => encoded_json_response(200, serde_json::to_string(&applied)),
         Err(refusal) => attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell)),
     }
 }
 
-fn route_action(cell: &LocalCell, req: &HttpRequest, raw_segment: &str) -> HttpResponse {
+fn route_action(
+    cell: &LocalCell,
+    req: &HttpRequest,
+    actor: Option<&LocalActor>,
+    raw_segment: &str,
+) -> HttpResponse {
     let (scope, query_map) = match extract_scope_and_query(cell, req) {
         Ok(pair) => pair,
         Err(err_response) => return err_response,
@@ -618,13 +624,12 @@ fn route_action(cell: &LocalCell, req: &HttpRequest, raw_segment: &str) -> HttpR
             );
         }
     };
-    let actor = extract_actor(&req.headers);
     let query = ActionQuery {
         org_id: scope.org_id,
         environment_id: scope.environment_id,
         version,
     };
-    match cell.call_action(&query, actor.as_ref(), &action_id, &req.body) {
+    match cell.call_action(&query, actor, &action_id, &req.body) {
         Ok(ActionAnswer::Receipt(receipt)) => {
             encoded_json_response(200, serde_json::to_string(&receipt))
         }
@@ -638,7 +643,12 @@ fn route_action(cell: &LocalCell, req: &HttpRequest, raw_segment: &str) -> HttpR
     }
 }
 
-fn route_objects(cell: &LocalCell, req: &HttpRequest, rest: &str) -> HttpResponse {
+fn route_objects(
+    cell: &LocalCell,
+    req: &HttpRequest,
+    actor: Option<&LocalActor>,
+    rest: &str,
+) -> HttpResponse {
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
         [raw_type] if !raw_type.is_empty() => {
@@ -649,7 +659,6 @@ fn route_objects(cell: &LocalCell, req: &HttpRequest, rest: &str) -> HttpRespons
                 Ok(pair) => pair,
                 Err(err_response) => return err_response,
             };
-            let actor = extract_actor(&req.headers);
             let object_type = match percent_decode_path(raw_type) {
                 Ok(ty) => ty,
                 Err(err) => {
@@ -666,7 +675,7 @@ fn route_objects(cell: &LocalCell, req: &HttpRequest, rest: &str) -> HttpRespons
                 filter: query_map.get("filter").cloned(),
                 after: query_map.get("after").cloned(),
             };
-            match cell.query_objects(&scope, actor.as_ref(), &object_type, &params) {
+            match cell.query_objects(&scope, actor, &object_type, &params) {
                 Ok(page) => disclosed_ok(&page),
                 Err(refusal) => {
                     attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell))
@@ -681,7 +690,6 @@ fn route_objects(cell: &LocalCell, req: &HttpRequest, rest: &str) -> HttpRespons
                 Ok(pair) => pair,
                 Err(err_response) => return err_response,
             };
-            let actor = extract_actor(&req.headers);
             let (object_type, id) =
                 match (percent_decode_path(raw_type), percent_decode_path(raw_id)) {
                     (Ok(ty), Ok(id)) => (ty, id),
@@ -693,7 +701,7 @@ fn route_objects(cell: &LocalCell, req: &HttpRequest, rest: &str) -> HttpRespons
                         );
                     }
                 };
-            match cell.get_object(&scope, actor.as_ref(), &object_type, &id) {
+            match cell.get_object(&scope, actor, &object_type, &id) {
                 Ok(record) => disclosed_ok(&record),
                 Err(refusal) => {
                     attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell))
@@ -701,7 +709,7 @@ fn route_objects(cell: &LocalCell, req: &HttpRequest, rest: &str) -> HttpRespons
             }
         }
         [raw_type, raw_id, "reveal"] if !raw_type.is_empty() && !raw_id.is_empty() => {
-            route_object_reveal(cell, req, raw_type, raw_id)
+            route_object_reveal(cell, req, actor, (raw_type, raw_id))
         }
         _ => synthetic_refusal(
             404,
@@ -713,7 +721,12 @@ fn route_objects(cell: &LocalCell, req: &HttpRequest, rest: &str) -> HttpRespons
     }
 }
 
-fn route_view(cell: &LocalCell, req: &HttpRequest, raw_view: &str) -> HttpResponse {
+fn route_view(
+    cell: &LocalCell,
+    req: &HttpRequest,
+    actor: Option<&LocalActor>,
+    raw_view: &str,
+) -> HttpResponse {
     if req.method != "GET" {
         return method_not_allowed("GET");
     }
@@ -731,15 +744,29 @@ fn route_view(cell: &LocalCell, req: &HttpRequest, raw_view: &str) -> HttpRespon
             );
         }
     };
-    let actor = extract_actor(&req.headers);
     let limit = query_map.get("limit").map(String::as_str);
-    match cell.query_view(&scope, actor.as_ref(), &view_id, limit) {
+    match cell.query_view(&scope, actor, &view_id, limit) {
         Ok(rows) => encoded_json_response(200, serde_json::to_string(&rows)),
         Err(refusal) => attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell)),
     }
 }
 
-fn route_action_catalog(cell: &LocalCell, req: &HttpRequest) -> HttpResponse {
+fn route_stage(cell: &LocalCell, req: &HttpRequest, actor: Option<&LocalActor>) -> HttpResponse {
+    let (scope, _query_map) = match extract_scope_and_query(cell, req) {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
+    match cell.stage_definitions((&req.method, &req.path), &scope, actor, &req.body) {
+        Ok(body) => HttpResponse { status: 200, body },
+        Err(refusal) => attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell)),
+    }
+}
+
+fn route_action_catalog(
+    cell: &LocalCell,
+    req: &HttpRequest,
+    actor: Option<&LocalActor>,
+) -> HttpResponse {
     if req.method != "GET" {
         return method_not_allowed("GET");
     }
@@ -753,8 +780,7 @@ fn route_action_catalog(cell: &LocalCell, req: &HttpRequest) -> HttpResponse {
         object_kind: query_map.get("objectKind").cloned(),
         object_id: query_map.get("objectId").cloned(),
     };
-    let actor = extract_actor(&req.headers);
-    match cell.list_actions(&query, actor.as_ref()) {
+    match cell.list_actions(&query, actor) {
         Ok(catalog) => encoded_json_response(200, serde_json::to_string(&catalog)),
         Err(refusal) => attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell)),
     }
@@ -763,8 +789,8 @@ fn route_action_catalog(cell: &LocalCell, req: &HttpRequest) -> HttpResponse {
 fn route_object_reveal(
     cell: &LocalCell,
     req: &HttpRequest,
-    raw_type: &str,
-    raw_id: &str,
+    actor: Option<&LocalActor>,
+    (raw_type, raw_id): (&str, &str),
 ) -> HttpResponse {
     if req.method != "POST" {
         return method_not_allowed("POST");
@@ -773,7 +799,6 @@ fn route_object_reveal(
         Ok(pair) => pair,
         Err(err_response) => return err_response,
     };
-    let actor = extract_actor(&req.headers);
     let (object_type, id) = match (percent_decode_path(raw_type), percent_decode_path(raw_id)) {
         (Ok(ty), Ok(id)) => (ty, id),
         (Err(err), _) | (_, Err(err)) => {
@@ -794,7 +819,7 @@ fn route_object_reveal(
             );
         }
     };
-    match cell.reveal_object_property(&scope, actor.as_ref(), &object_type, &id, &request) {
+    match cell.reveal_object_property(&scope, actor, &object_type, &id, &request) {
         Ok(revealed) => encoded_json_response(200, serde_json::to_string(&revealed)),
         Err(refusal) => attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell)),
     }
