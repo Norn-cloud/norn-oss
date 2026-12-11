@@ -9,8 +9,8 @@ use norn_ir::RuntimeValue;
 
 use super::{
     Cursor, DevHost, DisclosedListed, DisclosedObjectQueryPage, NornAppliedQuery, NornQueryTotal,
-    ObjectAccess, Refusal, grid_visibility, locked, object_query, project_listed_row,
-    project_object_query_page, queried_row_disclosed, rows_with_sources, snapshot_moved,
+    ObjectAccess, Refusal, grid_visibility, held_marked_disclosed, locked, object_query,
+    project_listed_row, project_object_query_page, rows_with_sources, snapshot_moved,
 };
 use object_query::{Kind, ObjectQuery, Op, Operand, Scalar};
 
@@ -242,27 +242,22 @@ fn disclose<E: SqlEngine>(
     start: &mut Option<(u64, Option<(u64, u64)>)>,
 ) -> Result<Vec<DisclosedListed>, Refusal> {
     let visible = grid_visibility(host, access, actor, candidates);
-    let (held, catalog, markings) = locked(host, access, start, |reader| {
-        super::held_and_marked(host, reader, &visible)
-    })?;
+    let checked = held_marked_disclosed(host, access, actor, &visible, start)?;
     let mut out = Vec::new();
-    for (((readable, row), held), marks) in visible.into_iter().zip(held).zip(markings) {
-        if held
-            || !queried_row_disclosed(
-                host,
-                actor,
-                Some(&catalog),
-                marks.is_some(),
-                (&row.object_type, &row.id),
-            )?
-        {
+    for ((((readable, row), held), marks), disclosed) in visible
+        .into_iter()
+        .zip(checked.held)
+        .zip(checked.markings)
+        .zip(checked.disclosed)
+    {
+        if held || !disclosed {
             continue;
         }
         out.push(project_listed_row(
             host,
             actor,
             readable,
-            Some(&catalog),
+            Some(&checked.catalog),
             marks.as_ref(),
             row,
         ));

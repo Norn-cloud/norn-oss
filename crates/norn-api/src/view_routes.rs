@@ -23,6 +23,7 @@ use norn_cell::MAIN_WORLD;
 use norn_cell::engine::SqlEngine;
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 use utoipa::ToSchema;
 
 use norn_ir::v2::core::{Block, CoreProgram, Op};
@@ -30,10 +31,9 @@ use norn_ir::v2::view::{ViewIrV2, ViewValue};
 
 use crate::host::DevHost;
 use crate::object_routes::{
-    MAX_QUERY_SCAN, ObjectAccess, SCAN_BATCH, grid_visibility, held_and_marked, locked,
+    MAX_QUERY_SCAN, ObjectAccess, SCAN_BATCH, grid_visibility, held_marked_disclosed, locked,
     not_found as object_not_found, rows_with_sources,
 };
-use crate::privacy::cell_disclosure::queried_row_disclosed;
 use crate::refusal::{Refusal, RefusalCategory};
 use crate::scope::ScopeQuery;
 
@@ -78,13 +78,17 @@ type DynamicMarkings = Option<BTreeMap<String, Vec<String>>>;
 
 struct ViewScan {
     rows: Vec<(norn_ir::RuntimeObject, DynamicMarkings)>,
+    row_keys: Vec<(String, u64)>,
     exhausted: bool,
     version: u64,
+    revision: Option<(u64, u64)>,
 }
 
 /// Parsed `Norn.view` declarations, object type names, and marking catalog
 /// extracted once per active definitions revision.
 pub(crate) struct ViewIndex {
+    version: u64,
+    receipt: String,
     views: BTreeMap<String, ViewIrV2>,
     objects: BTreeMap<String, Value>,
     declared_object_types: Vec<String>,
@@ -92,7 +96,11 @@ pub(crate) struct ViewIndex {
 }
 
 impl ViewIndex {
-    pub(crate) fn from_canonical_set(canonical_set: &str) -> Result<Self, Refusal> {
+    pub(crate) fn from_canonical_set(
+        version: u64,
+        receipt: String,
+        canonical_set: &str,
+    ) -> Result<Self, Refusal> {
         let envelopes: Vec<Value> = serde_json::from_str(canonical_set).map_err(Refusal::host)?;
         let declared_object_types = declared_object_types(&envelopes);
         let markings: Vec<norn_ir::MarkingIr> = envelopes
@@ -156,11 +164,17 @@ impl ViewIndex {
         let referenced: BTreeSet<&str> = views.values().map(|view| view.from.0.as_str()).collect();
         objects.retain(|name, _| referenced.contains(name.as_str()));
         Ok(Self {
+            version,
+            receipt,
             views,
             objects,
             declared_object_types,
             markings,
         })
+    }
+
+    fn identity(&self) -> (u64, &str) {
+        (self.version, &self.receipt)
     }
 
     fn view(&self, view_id: &str) -> Option<(&ViewIrV2, &Value)> {
@@ -220,7 +234,7 @@ pub fn query_view<E: SqlEngine>(
     let object_type = provisional_view.from.0.clone();
     let (_epoch, actor) =
         crate::object_routes::collection(host, scope, Some(actor_raw), &object_type, access)?;
-    let index = host
+    let (index_foreign, index) = host
         .view_index_under_epoch()?
         .ok_or_else(|| not_found(view_id))?;
     let (view, object) = index.view(view_id).ok_or_else(|| not_found(view_id))?;
@@ -238,7 +252,30 @@ pub fn query_view<E: SqlEngine>(
         return Err(crate::object_routes::scan_bound_exceeded());
     }
     let effective = limit.unwrap_or(view.default_limit);
-    let rows = execute(view, object, (markings, &clearance), &scan.rows, limit)?;
+    let cache_key = scan
+        .revision
+        .filter(|&(_, foreign)| index_foreign == Some(foreign))
+        .map(|revision| {
+            view_result_cache_key(
+                &view.view_id,
+                index.identity(),
+                revision,
+                limit,
+                &clearance,
+                &scan,
+            )
+        });
+    let rows = if let Some(key) = cache_key
+        && let Some(cached) = host.cached_view_rows(&key)?
+    {
+        cached.to_vec()
+    } else {
+        let computed = execute(view, object, (markings, &clearance), &scan.rows, limit)?;
+        if let Some(key) = cache_key {
+            host.cache_view_rows(key, &computed)?;
+        }
+        computed
+    };
     let (field_markings, reveal_purposes) = column_metadata(view, object);
     Ok(NornViewRows {
         view_id: view.view_id.clone(),
@@ -258,59 +295,126 @@ fn scan_view_rows<E: SqlEngine>(
     max: usize,
 ) -> Result<ViewScan, Refusal> {
     let mut start = None;
+    let mut revision: Option<Option<(u64, u64)>> = None;
     let mut rows = Vec::new();
+    let mut row_keys = Vec::new();
     let mut cursor: Option<String> = None;
     loop {
-        let batch = locked(host, access, &mut start, |reader| {
+        let (batch, batch_rev) = locked(host, access, &mut start, |reader| {
             if !reader.model().has_type(object_type) {
                 return Err(object_not_found());
             }
+            let rev = reader.database_revision().map_err(Refusal::host)?;
             let page = reader.governed_objects_after(
                 MAIN_WORLD,
                 object_type,
                 cursor.as_deref(),
                 SCAN_BATCH,
             );
-            rows_with_sources(reader, page)
+            Ok((rows_with_sources(reader, page)?, rev))
         })?;
+        match (&mut revision, batch_rev) {
+            (None, rev) => revision = Some(rev),
+            (Some(current), rev) if *current != rev => *current = None,
+            (Some(_), _) => {}
+        }
         let ended = batch.len() < SCAN_BATCH;
         if let Some((last, _)) = batch.last() {
             cursor = Some(last.id.clone());
         }
         let seen = grid_visibility(host, access, actor, batch);
-        let (held, catalog, marked) = locked(host, access, &mut start, |reader| {
-            held_and_marked(host, reader, &seen)
-        })?;
-        for (((readable, row), quarantined), markings) in seen.into_iter().zip(held).zip(marked) {
-            if quarantined || !readable || (!catalog.is_empty() && markings.is_none()) {
+        let checked = held_marked_disclosed(host, access, actor, &seen, &mut start)?;
+        for ((((readable, row), quarantined), markings), disclosed) in seen
+            .into_iter()
+            .zip(checked.held)
+            .zip(checked.markings)
+            .zip(checked.disclosed)
+        {
+            if quarantined
+                || !readable
+                || (!checked.catalog.is_empty() && markings.is_none())
+                || !disclosed
+            {
                 continue;
             }
-            if !queried_row_disclosed(
-                host,
-                actor,
-                Some(&catalog),
-                markings.is_some(),
-                (&row.object_type, &row.id),
-            )? {
-                continue;
-            }
+            row_keys.push((row.id, row.version));
             rows.push((row.values, markings));
             if rows.len() > max {
                 return Ok(ViewScan {
                     rows,
+                    row_keys,
                     exhausted: false,
                     version: start.map_or(0, |(version, _)| version),
+                    revision: revision.flatten(),
                 });
             }
         }
         if ended {
             return Ok(ViewScan {
                 rows,
+                row_keys,
                 exhausted: true,
                 version: start.map_or(0, |(version, _)| version),
+                revision: revision.flatten(),
             });
         }
     }
+}
+
+fn feed_len(hasher: &mut Sha256, len: usize) {
+    hasher.update(u64::try_from(len).unwrap_or(u64::MAX).to_le_bytes());
+}
+
+fn feed_bytes(hasher: &mut Sha256, bytes: &[u8]) {
+    feed_len(hasher, bytes.len());
+    hasher.update(bytes);
+}
+
+fn view_result_cache_key(
+    view_id: &str,
+    (def_version, def_receipt): (u64, &str),
+    (local, foreign): (u64, u64),
+    limit: Option<u32>,
+    clearance: &[&norn_ir::MarkingId],
+    scan: &ViewScan,
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    feed_bytes(&mut hasher, view_id.as_bytes());
+    hasher.update(def_version.to_le_bytes());
+    feed_bytes(&mut hasher, def_receipt.as_bytes());
+    hasher.update(local.to_le_bytes());
+    hasher.update(foreign.to_le_bytes());
+    match limit {
+        None => hasher.update([0_u8]),
+        Some(value) => {
+            hasher.update([1_u8]);
+            hasher.update(value.to_le_bytes());
+        }
+    }
+    feed_len(&mut hasher, clearance.len());
+    for id in clearance {
+        feed_bytes(&mut hasher, id.as_str().as_bytes());
+    }
+    feed_len(&mut hasher, scan.rows.len());
+    for ((id, version), (_, dyn_markings)) in scan.row_keys.iter().zip(&scan.rows) {
+        feed_bytes(&mut hasher, id.as_bytes());
+        hasher.update(version.to_le_bytes());
+        match dyn_markings {
+            None => hasher.update([0_u8]),
+            Some(map) => {
+                hasher.update([1_u8]);
+                feed_len(&mut hasher, map.len());
+                for (prop, ids) in map {
+                    feed_bytes(&mut hasher, prop.as_bytes());
+                    feed_len(&mut hasher, ids.len());
+                    for mid in ids {
+                        feed_bytes(&mut hasher, mid.as_bytes());
+                    }
+                }
+            }
+        }
+    }
+    hasher.finalize().into()
 }
 
 fn declared_object_types(envelopes: &[Value]) -> Vec<String> {

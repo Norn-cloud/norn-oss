@@ -2906,6 +2906,7 @@ impl<E: SqlEngine> CellStore<E> {
             Ok(((), CommitOutcome::Committed(receipt))) => {
                 self.model = candidate_model;
                 *self.disclosure_catalog.borrow_mut() = None;
+                self.conn.shrink_memory();
                 committed
                     .into_inner()
                     .ok_or_else(|| CellError::LedgerCorrupt {
@@ -2956,6 +2957,13 @@ impl<E: SqlEngine> CellStore<E> {
     #[must_use]
     pub fn live_law_checked(&self) -> u64 {
         self.law_checked.get()
+    }
+
+    /// Ask the underlying SQLite engine to release unused page-cache memory
+    /// back to the allocator (best-effort no-op inside open transactions or on
+    /// non-native engines).
+    pub fn shrink_memory(&self) {
+        self.conn.shrink_memory();
     }
 
     #[allow(
