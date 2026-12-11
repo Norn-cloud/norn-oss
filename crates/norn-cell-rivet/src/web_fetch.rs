@@ -35,7 +35,7 @@ pub fn domains(raw: Option<&str>) -> WebFetchDomains {
         .unwrap_or_default()
 }
 
-/// The JSON-RPC answer to a [`norn_api::web_fetch::McpWebFetch::Call`] for `url`: the fetched
+/// The JSON-RPC answer to a [`norn_cell_do::mcp::WebFetchCall`] for `url`: the fetched
 /// receipt or the refusal, logged with its digest, or the unknown-tool error
 /// when `fetcher` is `None` (the tool is not offered to this caller).
 pub async fn answer(

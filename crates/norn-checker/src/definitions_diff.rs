@@ -16,6 +16,8 @@ use crate::entity_instance::{
     EffectiveCatalog, EffectiveKey, EffectiveKind, EffectiveLink, EffectiveProperty,
 };
 
+mod bounds;
+use bounds::{bounded, bounded_additivity};
 mod endorsement;
 mod lifecycles;
 mod source_acl;
@@ -200,32 +202,6 @@ impl DefinitionDiff {
     }
 }
 
-fn bounded_additivity(class: &PropertyAdditivity) -> Value {
-    match class {
-        PropertyAdditivity::Ratio {
-            numerator,
-            denominator,
-        } => json!({
-            "kind": "ratio", "numerator": bounded(numerator.as_str(), 128),
-            "denominator": bounded(denominator.as_str(), 128),
-        }),
-        PropertyAdditivity::Undeclared {} => json!({"kind":"undeclared"}),
-        PropertyAdditivity::Additive {} => json!({"kind":"additive"}),
-        PropertyAdditivity::SemiAdditive {} => json!({"kind":"semi_additive"}),
-        PropertyAdditivity::NonAdditive {} => json!({"kind":"non_additive"}),
-    }
-}
-
-fn bounded(value: &str, max_bytes: usize) -> String {
-    let end = value
-        .char_indices()
-        .map(|(index, character)| index.saturating_add(character.len_utf8()))
-        .take_while(|end| *end <= max_bytes)
-        .last()
-        .unwrap_or(0);
-    value.get(..end).unwrap_or_default().to_owned()
-}
-
 /// Compare the old admitted set with the candidate set.
 ///
 /// The result is independent of input order. Artifact envelope provenance is
@@ -333,6 +309,7 @@ fn diff_effective_contracts(
             continue;
         };
         let artifact_id = &new_definition.artifact_id;
+        endorsement::markings_dropped(artifact_id, name, None, &old.markings, &new.markings, out);
         let old_properties = old
             .properties
             .iter()
@@ -342,6 +319,14 @@ fn diff_effective_contracts(
             let Some(previous_property) = old_properties.get(property.id.as_str()) else {
                 continue;
             };
+            endorsement::markings_dropped(
+                artifact_id,
+                name,
+                Some(property.id.as_str()),
+                &previous_property.markings,
+                &property.markings,
+                out,
+            );
             collect_additivity_changes(
                 (artifact_id, name, None),
                 previous_property,

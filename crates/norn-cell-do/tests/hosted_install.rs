@@ -327,50 +327,23 @@ fn failed_gate_changes_leave_actions_absent_and_a_valid_apply_gates_every_call()
         assert_eq!(cell.version(), base + u64::from(installed));
     };
     assert_batch(&mut cell, 0, false);
+    let bad_role = signed(&["auditor"], sha, None);
+    let mismatch = signed(&["admin"], &"0".repeat(64), None);
+    let unsigned = record_gate(&["admin"]);
+    let stale = signed(&["admin"], sha, Some(4));
+    let duplicate = vec![gate.clone(), gate.clone()];
+    let missing = vec![gate.clone(), stray];
+    let wrong = Some("definition.signoff_mismatch");
+    let required = Some("definition.signoff_required");
+    let conflict = Some("definition.version_conflict");
     let cases = [
-        (
-            "unknown role",
-            vec![signed(&["auditor"], sha, None)],
-            base,
-            Some(422),
-            None,
-        ),
-        (
-            "wrong signoff",
-            vec![signed(&["admin"], &"0".repeat(64), None)],
-            base,
-            None,
-            Some("definition.signoff_mismatch"),
-        ),
-        (
-            "unsigned",
-            vec![record_gate(&["admin"])],
-            base,
-            None,
-            Some("definition.signoff_required"),
-        ),
-        (
-            "stale gate",
-            vec![signed(&["admin"], sha, Some(4))],
-            base,
-            None,
-            Some("definition.version_conflict"),
-        ),
+        ("unknown role", vec![bad_role], base, Some(422), None),
+        ("wrong signoff", vec![mismatch], base, None, wrong),
+        ("unsigned", vec![unsigned], base, None, required),
+        ("stale gate", vec![stale], base, None, conflict),
         ("stale set", vec![gate.clone()], base + 1, None, None),
-        (
-            "duplicate gate",
-            vec![gate.clone(), gate.clone()],
-            base,
-            None,
-            None,
-        ),
-        (
-            "missing action",
-            vec![gate.clone(), stray],
-            base,
-            None,
-            None,
-        ),
+        ("duplicate gate", duplicate, base, None, None),
+        ("missing action", missing, base, None, None),
     ];
     for (index, (case, approvals, expected, status, code)) in cases.into_iter().enumerate() {
         let refused = cell.change_with(APPLY_PATH, &approvals, Some(expected));
@@ -424,52 +397,31 @@ fn an_agent_plans_and_applies_a_pack_through_mcp() {
     let directory = tempfile::tempdir().unwrap();
     let mut cell = provisioned(&directory.path().join("cell.sqlite"));
     let base = cell.version();
+    let plan = "norn_plan_definitions";
+    let apply = "norn_apply_definitions";
     let listed = cell.mcp("member", "", &json!({}));
-    assert!(
-        !listed.to_string().contains("norn_plan_definitions"),
-        "{listed}"
-    );
-
-    let planned = cell.mcp(
-        "owner",
-        "norn_plan_definitions",
-        &json!({"artifacts": batches_pack()}),
-    );
+    assert!(!listed.to_string().contains(plan), "{listed}");
+    let pack = json!({"artifacts": batches_pack()});
+    let planned = cell.mcp("owner", plan, &pack);
     assert_eq!(planned["isError"], false, "{planned}");
     let route = json_of(&cell.change(PLAN_PATH, Some("owner"), &batches_pack(), None));
     assert_eq!(planned["structuredContent"], route);
     assert_eq!(planned["structuredContent"]["baseVersion"], json!(base));
-
-    let denied = cell.mcp(
-        "member",
-        "norn_apply_definitions",
-        &json!({"artifacts": batches_pack(), "expectedVersion": base}),
-    );
+    let args = json!({"artifacts": batches_pack(), "expectedVersion": base});
+    let denied = cell.mcp("member", apply, &args);
     assert!(denied.is_null(), "{denied}");
-    let broken = cell.mcp(
-        "owner",
-        "norn_plan_definitions",
-        &json!({"artifacts": with_law("self.input_g == self.output_g + self.loss_kg")}),
-    );
+    let bad = with_law("self.input_g == self.output_g + self.loss_kg");
+    let broken = cell.mcp("owner", plan, &json!({"artifacts": bad}));
     assert_eq!(
         broken["structuredContent"]["code"], "defs.refused",
         "{broken}"
     );
-    let stale = cell.mcp(
-        "owner",
-        "norn_apply_definitions",
-        &json!({"artifacts": batches_pack()}),
-    );
+    let stale = cell.mcp("owner", apply, &pack);
     assert_eq!(
         stale["isError"], true,
         "expectedVersion is required: {stale}"
     );
-
-    let applied = cell.mcp(
-        "owner",
-        "norn_apply_definitions",
-        &json!({"artifacts": batches_pack(), "expectedVersion": base}),
-    );
+    let applied = cell.mcp("owner", apply, &args);
     assert_eq!(applied["isError"], false, "{applied}");
     assert_eq!(
         applied["structuredContent"]["outcome"], "installed",
@@ -477,33 +429,25 @@ fn an_agent_plans_and_applies_a_pack_through_mcp() {
     );
     assert!(cell.version() > base);
     let after = cell.mcp("admin", "", &json!({}));
+    let tools = after["tools"].as_array().unwrap();
     assert!(
-        after["tools"]
-            .as_array()
-            .unwrap()
+        tools
             .iter()
-            .any(|tool| tool["_meta"]["norn/actionId"] == RECORD),
-        "the pack's action is a tool now"
+            .any(|tool| tool["_meta"]["norn/actionId"] == RECORD)
     );
     let batch = |id: &str, loss: &str| {
         json!({"action": RECORD, "input": {"id": id, "material": "copper",
             "input_g": "100.000", "output_g": "99.000", "loss_g": loss, "loss_reason": "spill"}})
     };
-    let refused = cell.mcp("member", "norn_call_action", &batch("batch-mcp-1", "0.000"));
-    assert_eq!(
-        refused["structuredContent"]["code"], "core.laws.violated",
-        "{refused}"
-    );
-    let committed = cell.mcp("member", "norn_call_action", &batch("batch-mcp-2", "1.000"));
-    assert_eq!(
-        committed["structuredContent"]["outcome"], "committed",
-        "{committed}"
-    );
-    let unknown = cell.mcp(
-        "member",
-        "norn_call_action",
-        &json!({"action": "lab.batch.erase", "input": {}}),
-    );
+    for (id, loss, field, expected) in [
+        ("batch-mcp-1", "0.000", "code", "core.laws.violated"),
+        ("batch-mcp-2", "1.000", "outcome", "committed"),
+    ] {
+        let result = cell.mcp("member", "norn_call_action", &batch(id, loss));
+        assert_eq!(result["structuredContent"][field], expected, "{result}");
+    }
+    let erase = json!({"action": "lab.batch.erase", "input": {}});
+    let unknown = cell.mcp("member", "norn_call_action", &erase);
     assert_eq!(unknown["isError"], true, "{unknown}");
 }
 

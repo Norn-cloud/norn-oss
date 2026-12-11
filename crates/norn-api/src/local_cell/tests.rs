@@ -101,9 +101,16 @@ fn build_policy_from_rule(
     ))
 }
 fn base_rule(all_of: Vec<AccessCondition>) -> AccessRule {
-    let scope = json!({"dimensions": ["org", "environment"]});
-    let rule = json!({"ruleId": "r1", "actions": ["demo.item.upsert"], "resourceType": "demo.Item", "scope": scope, "allOf": all_of});
-    serde_json::from_value(rule).expect("access rule")
+    use norn_ir::access::{AccessScope, ScopeDimension};
+    AccessRule {
+        rule_id: "r1".into(),
+        actions: vec!["demo.item.upsert".into()],
+        resource_type: ObjectTypeName("demo.Item".into()),
+        scope: AccessScope {
+            dimensions: vec![ScopeDimension::Org, ScopeDimension::Environment],
+        },
+        all_of,
+    }
 }
 #[test]
 fn independently_open_handles_refresh_newly_governed_action() -> TestResult {
@@ -1375,7 +1382,10 @@ fn policy_enforces_resource_type_and_scope_dimensions_fail_closed() -> TestResul
     let mut wrong = base_rule(role.clone());
     wrong.resource_type = ObjectTypeName("demo.Other".into());
     let mut tenant = base_rule(role);
-    tenant.scope.dimensions.push(ScopeDimension::Tenant);
+    tenant
+        .scope
+        .dimensions
+        .push(norn_ir::access::ScopeDimension::Tenant);
     let (empty, tgt, cs) = (
         RuntimeObject::new(),
         FactKey::new("demo.Item", "i-1"),

@@ -173,22 +173,23 @@ fn inherited_invariant_class_changes_are_directional_for_parent_and_interface() 
 #[test]
 fn endorsement_widenings_are_flagged_and_tightenings_are_not() {
     const TREASURY: &str = include_str!("fixtures/v2/treasury.json");
-    const LETS: &str =
-        "/payload/extensions/norn.v2~11.0.0/action/preconditions/0/rule/program/body/lets";
+    const BODY: &str =
+        "/payload/extensions/norn.v2~11.0.0/action/preconditions/0/rule/program/body";
     const OPENED: &str = "/payload/objectType/properties/0/markings";
     const RULES: &str = "/payload/rules";
-    let (entity, action, policy) = (0, 1, 2);
+    let (entity, action, policy) = (2, 5, 6);
     let fixture: Vec<Value> = serde_json::from_str(TREASURY).unwrap();
-    let endorse = |(rule, id): (&&str, u64)| json!({"id": id, "op": {"kind": "endorse", "rule": rule, "value": 2}, "ty": {"kind": "bool"}});
-    let lets = |rules: &[&str]| {
-        let mut lets = fixture[5]
-            .pointer(LETS)
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .clone();
-        lets.extend(rules.iter().zip(9..).map(endorse));
-        json!(lets)
+    let body = |rule: &str, operand: u64| {
+        let mut body = fixture[5].pointer(BODY).unwrap().clone();
+        if !rule.is_empty() {
+            let lets = body["lets"].as_array_mut().unwrap();
+            lets.push(
+                json!({"id":3,"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1},"ty":{"kind":"bool"}}),
+            );
+            lets.push(json!({"id":4,"op":{"kind":"endorse","rule":rule,"value":operand},"ty":{"kind":"bool"}}));
+            body["result"] = json!(4);
+        }
+        body
     };
     let grant = |action: &str, role: &str, marking: &str| json!({"actions": [action], "resourceType": "norn.Marking", "ruleId": format!("{role}_{}", marking.replace('.', "_")), "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": [role]}}, {"marking": {"anyOf": [marking]}}]});
     let web = grant("norn.reveal", "supervisor", "untrusted.web");
@@ -198,9 +199,19 @@ fn endorsement_widenings_are_flagged_and_tightenings_are_not() {
         json!(rules)
     };
     let set = |patches: &[(usize, &str, Value)]| {
-        let mut set = [fixture[2].clone(), fixture[5].clone(), fixture[6].clone()];
+        let mut set = fixture.clone();
+        for id in [
+            "untrusted",
+            "untrusted.web",
+            "untrusted.mail",
+            "untrusted.email",
+        ] {
+            set[0]["payload"]["markings"].as_array_mut().unwrap().push(json!({
+                "category":"source","id":id,"label":id,"mask":{"kind":"refuse"},"severity":"high"
+            }));
+        }
         let base = [
-            (action, LETS, lets(&["schema/a"])),
+            (action, BODY, body("schema/a", 2)),
             (policy, RULES, rules(std::slice::from_ref(&web))),
             (entity, OPENED, json!(["untrusted.web"])),
         ];
@@ -210,6 +221,38 @@ fn endorsement_widenings_are_flagged_and_tightenings_are_not() {
         }
         set.iter().map(decode).collect::<Vec<_>>()
     };
+    let sites = norn_checker::v2_ext::action_endorsements;
+    let base = set(&[]);
+    assert_eq!(sites(&base).len(), 1);
+    let guards = "/payload/extensions/norn.v2~11.0.0/action/preconditions";
+    let relocated = |index: usize| {
+        let first = fixture[action].pointer(guards).unwrap()[0].clone();
+        let mut pair = json!([first, first]);
+        pair[1]["refusal"] = json!("treasury.shift_unavailable");
+        pair[1]["rule"]["ruleId"] = json!("treasury.begin_count.refuse.unavailable");
+        pair[index]["rule"]["program"]["body"] = body("schema/a", 2);
+        let artifacts = set(&[(action, guards, pair)]);
+        assert_eq!(sites(&artifacts).len(), 1);
+        let findings = norn_checker::v2_ext::check(&artifacts, &[]);
+        assert!(findings.is_empty(), "{findings:?}");
+        artifacts
+    };
+    let diff = diff_definition_sets(&relocated(0), &relocated(1));
+    assert!(kinds(&diff).contains(&"endorse_site_added"));
+    let rebound = set(&[
+        (policy, "/payload/policyId", json!("treasury.other")),
+        (
+            action,
+            "/payload/extensions/norn.v2~11.0.0/action/access",
+            json!("treasury.other"),
+        ),
+    ]);
+    let diff = diff_definition_sets(&base, &rebound);
+    assert!(
+        kinds(&diff).contains(&"endorse_site_added")
+            && kinds(&diff).contains(&"endorse_grant_widened")
+    );
+    let moved = "/payload/extensions/norn.v2~11.0.0/action/preconditions/0/rule/ruleId";
     let cashier = grant("norn.reveal", "cashier", "untrusted.web");
     let declassify = grant("norn.declassify", "supervisor", "untrusted");
     let other = grant("norn.reveal", "cashier", "treasury.blind_count");
@@ -219,13 +262,15 @@ fn endorsement_widenings_are_flagged_and_tightenings_are_not() {
         ["untrusted_marking_removed"],
     );
     for (patch, expected) in [
-        ((action, LETS, lets(&["schema/a", "schema/a"])), &site[..]),
-        ((action, LETS, lets(&["sig/b"])), &site),
+        ((action, BODY, body("schema/a", 3)), &site[..]),
+        ((action, BODY, body("signature/b", 2)), &site),
+        ((action, moved, json!("treasury.changed")), &site),
+        ((action, BODY, body("schema/a", 2)), &[]),
         ((policy, RULES, rules(&[web.clone(), cashier])), &granted),
         ((policy, RULES, rules(&[web.clone(), declassify])), &granted),
         ((entity, OPENED, json!([])), &dropped),
         ((entity, OPENED, json!(["untrusted.email"])), &dropped),
-        ((action, LETS, lets(&[])), &[]),
+        ((action, BODY, body("", 2)), &[]),
         ((policy, RULES, rules(&[])), &[]),
         ((policy, RULES, rules(&[web.clone(), other])), &[]),
         (
@@ -241,9 +286,39 @@ fn endorsement_widenings_are_flagged_and_tightenings_are_not() {
             &[],
         ),
     ] {
-        let diff = diff_definition_sets(&set(&[]), &set(std::slice::from_ref(&patch)));
+        let candidate = set(std::slice::from_ref(&patch));
+        if expected == site {
+            assert_eq!(sites(&candidate).len(), 1);
+        }
+        let diff = diff_definition_sets(&base, &candidate);
         let ours = |kind: &&str| kind.starts_with("endorse_") || kind.starts_with("untrusted_");
         let found: Vec<&str> = kinds(&diff).into_iter().filter(ours).collect();
         assert_eq!(found, expected, "{patch:?}");
+    }
+    let computed = |source: &str, direct: bool| {
+        let marks = if direct {
+            json!(["untrusted.web"])
+        } else {
+            json!([])
+        };
+        let object = json!({"name":"commerce.Doc","properties":[
+            {"id":"raw","type":{"kind":"text"},"markings":["untrusted.web"]},
+            {"id":"other","type":{"kind":"text"}},
+            {"id":"derived","type":{"kind":"text"},"computed":source,"markings":marks}]});
+        vec![crate::definitions_diff::entity(
+            "commerce.doc.entity",
+            "objectType",
+            object,
+        )]
+    };
+    for (source, count) in [("self.raw", 0), ("self.other", 1)] {
+        let diff = diff_definition_sets(&computed("self.raw", true), &computed(source, false));
+        assert_eq!(
+            diff.narrowing
+                .iter()
+                .filter(|n| n.kind == dropped[0] && n.property.as_deref() == Some("derived"))
+                .count(),
+            count
+        );
     }
 }

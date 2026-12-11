@@ -70,6 +70,8 @@ impl std::fmt::Debug for OpenArgs {
 /// A finite reply, as `wasm.rs`'s `Reply`.
 #[derive(Debug, Clone, Default)]
 pub struct Reply {
+    /// Host work authorized during MCP dispatch.
+    pub web_fetch: Option<norn_cell_do::mcp::WebFetchCall>,
     /// HTTP status.
     pub status: u16,
     /// JSON body.
@@ -157,6 +159,7 @@ pub struct SessionCaller {
 
 /// One opened tenant cell over a [`RivetEngine`].
 pub struct CellCore {
+    pub(crate) web_fetch: norn_api::web_fetch::WebFetchDomains,
     tenant: Tenant<RivetEngine>,
     principals: Principals,
     connect: Option<connect::Connect>,
@@ -248,6 +251,7 @@ impl CellCore {
                 || Err("connections not configured".to_owned()),
                 Arc::new(connections::egress::SystemLookup),
             ),
+            web_fetch: norn_api::web_fetch::WebFetchDomains::default(),
             worlds: None,
             live_policy: None,
         })
@@ -386,19 +390,6 @@ impl CellCore {
         })
     }
 
-    /// The cell's scope and the markings the verified caller may reveal
-    /// under its active policy, which decide the `norn_web_fetch` offer;
-    /// `None` when no caller verifies or the cell is not serving.
-    pub(crate) fn web_fetch_caller(
-        &self,
-        authorization: Option<&str>,
-        now_ms: u64,
-    ) -> Option<(CellScope, Vec<String>)> {
-        let caller = self.session_caller(authorization, now_ms)?;
-        let scope = self.tenant.serving_host()?.scope().clone();
-        Some((scope, caller.markings))
-    }
-
     pub(crate) fn expand_changes(&self, changes: &mut Changes) {
         if changes.touches(Domain::AllObjects) || changes.objects.is_empty() {
             return;
@@ -511,10 +502,20 @@ impl CellCore {
             .connect
             .as_ref()
             .map(|connect| -> &dyn norn_api::analytics_routes::Uploads { connect });
+        let mut exchange = norn_cell_do::mcp::WebFetchExchange {
+            domains: &self.web_fetch,
+            pending: None,
+        };
         let response = self
             .tenant
             .handle_analytics(self.principals.resolver(), uploads, &request)
-            .unwrap_or_else(|| self.tenant.handle(self.principals.resolver(), &request));
+            .unwrap_or_else(|| {
+                self.tenant.handle_with_web_fetch(
+                    self.principals.resolver(),
+                    &request,
+                    Some(&mut exchange),
+                )
+            });
         let policy_error = self
             .tenant
             .open_error()
@@ -532,6 +533,7 @@ impl CellCore {
         Reply {
             status: response.status,
             body: response.body,
+            web_fetch: exchange.pending,
             refresh_jwks,
             engine,
             policy_error,

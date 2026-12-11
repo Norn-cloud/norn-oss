@@ -378,60 +378,6 @@ impl WebFetchDomains {
     }
 }
 
-/// What one MCP message asks of the tool.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum McpWebFetch {
-    /// `tools/list`: the catalog the tool may join.
-    List,
-    /// `tools/call` of [`TOOL_NAME`]: the request id, and the URL when the
-    /// arguments are exactly `{url}` with a string.
-    Call { id: Value, url: Option<String> },
-}
-
-impl McpWebFetch {
-    /// Read one MCP POST body: `None` for a notification, a malformed
-    /// message and every other method or tool, which the cell's own MCP
-    /// session answers.
-    #[must_use]
-    pub fn read(body: &str) -> Option<Self> {
-        let message: Value = serde_json::from_str(body).ok()?;
-        let id = message
-            .get("id")
-            .filter(|id| id.is_string() || id.is_number())?;
-        if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-            return None;
-        }
-        let params = message.get("params");
-        match message.get("method").and_then(Value::as_str)? {
-            "tools/list" => Some(Self::List),
-            "tools/call" if params?.get("name")?.as_str()? == TOOL_NAME => {
-                let arguments = params?.get("arguments").and_then(Value::as_object);
-                let url = arguments.filter(|fields| fields.len() == 1);
-                let url = url.and_then(|fields| fields.get("url")?.as_str());
-                Some(Self::Call {
-                    id: id.clone(),
-                    url: url.map(str::to_owned),
-                })
-            }
-            _ => None,
-        }
-    }
-}
-
-/// The `tools/list` reply `body` with [`tool`] on its last page; `None` when
-/// `body` is not a catalog page.
-#[must_use]
-pub fn advertise(body: &str) -> Option<String> {
-    let mut reply: Value = serde_json::from_str(body).ok()?;
-    let page = reply.get_mut("result")?;
-    if page.get("nextCursor").is_some() {
-        return Some(body.to_owned());
-    }
-    let tools = page.get_mut("tools")?.as_array_mut()?;
-    tools.push(serde_json::to_value(tool()).ok()?);
-    Some(reply.to_string())
-}
-
 /// The JSON-RPC answer to request `id`: `fetched`, the receipt or the
 /// refusal, as a tool result (the receipt carries its SHA-256 digest and
 /// untrusted label), or the unknown-tool error when the tool is not offered.
@@ -638,9 +584,9 @@ fn tidy(text: &str) -> String {
 mod tests {
     use norn_ir::v2::label::IntegrityLevel::Untrusted;
 
-    use super::{McpWebFetch as M, TOOL_NAME, WebFetchDomains as D, advertise, tool_result};
+    use super::{WebFetchDomains as D, tool_result};
     use super::{WebFetchPolicy, html_to_text, receipt};
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     #[test]
     fn the_policy_fails_closed_and_pages_become_untrusted_text() {
@@ -680,22 +626,6 @@ mod tests {
         assert!(offered("o/a", "untrusted.web") && offered("o/a", "untrusted"));
         assert!(!offered("o/a", "untrusted.x") && !offered("o/b", "untrusted"));
         assert!(!offered("o/z", "untrusted") && !offered("o/a", "pii"));
-        let msg = |args: Value| {
-            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": TOOL_NAME, "arguments": args}}).to_string()
-        };
-        let call = |url| Some(M::Call { id: json!(1), url });
-        for (body, want) in [
-            (msg(json!({"url": "u"})), call(Some("u".into()))),
-            (msg(json!({"url": "u", "x": 1})), call(None)),
-            (msg(json!({})).replace("\"id\":1,", ""), None),
-            (msg(json!({})).replace("call", "list"), Some(M::List)),
-            (msg(json!({})).replace(TOOL_NAME, "x"), None),
-        ] {
-            assert_eq!(M::read(&body), want, "{body}");
-        }
-        let listed = |page: Value| advertise(&json!({"result": page}).to_string()).expect("page");
-        assert!(listed(json!({"tools": []})).contains(TOOL_NAME));
-        assert!(!listed(json!({"nextCursor": "d"})).contains(TOOL_NAME));
         let unknown = tool_result(&json!(1), None).to_string();
         let fetched = tool_result(&json!(1), Some(&Ok(got))).to_string();
         assert!(unknown.contains("-32602") && fetched.contains("\"untrusted\""));

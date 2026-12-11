@@ -490,7 +490,7 @@ fn ty_covers(outer: &CoreType, inner: &CoreType) -> bool {
     }
 }
 
-fn each_let<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Let)) {
+pub(super) fn each_let<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Let)) {
     fn walk<'a>(block: &'a Block, visit: &mut impl FnMut(&'a Let)) {
         for binding in &block.lets {
             visit(binding);

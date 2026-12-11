@@ -8,50 +8,31 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::{Narrowing, push_narrowing};
+use crate::v2_ext::action_endorsements;
 use norn_ir::ArtifactEnvelope;
 use norn_ir::access::{AccessCondition, extract_marking_rules};
 use norn_ir::v2::label::grants_endorse;
-use serde_json::Value;
-
-use super::{Narrowing, payload_value, push_narrowing};
-
-/// An object type, and one of its properties or `None` for the type itself.
-type Member = (String, Option<String>);
-
-/// Count each `Op::Endorse` rule found at any depth of `value`.
-fn endorse_rules(value: &Value, out: &mut BTreeMap<String, usize>) {
-    match value {
-        Value::Object(map) => {
-            if map.get("kind").and_then(Value::as_str) == Some("endorse")
-                && map.get("value").is_some_and(Value::is_number)
-                && let Some(rule) = map.get("rule").and_then(Value::as_str)
-            {
-                let count = out.entry(rule.to_owned()).or_default();
-                *count = count.saturating_add(1);
-            }
-            map.values().for_each(|child| endorse_rules(child, out));
-        }
-        Value::Array(items) => items.iter().for_each(|child| endorse_rules(child, out)),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
-    }
-}
-
-/// Every artifact's endorsement rules, counted.
-fn sites(artifacts: &[ArtifactEnvelope]) -> BTreeMap<String, BTreeMap<String, usize>> {
-    let counted = |artifact: &ArtifactEnvelope| {
-        let mut rules = BTreeMap::new();
-        endorse_rules(&payload_value(artifact), &mut rules);
-        (artifact.artifact_id.clone(), rules)
-    };
-    artifacts.iter().map(counted).collect()
-}
 
 /// Each `(policy, "role:action:marking")` grant that authorizes an endorse,
 /// or the policy that does not decode.
 fn grants(artifacts: &[ArtifactEnvelope]) -> Result<BTreeSet<(String, String)>, String> {
     let rules = extract_marking_rules(artifacts).map_err(|(policy, _)| policy.to_owned())?;
     let mut out = BTreeSet::new();
+    let identities: BTreeMap<_, _> = artifacts
+        .iter()
+        .filter_map(|artifact| {
+            let norn_ir::ArtifactPayload::Policy(payload) = &artifact.payload else {
+                return None;
+            };
+            Some((
+                artifact.artifact_id.as_str(),
+                payload.policy_id.as_value()?.as_string()?,
+            ))
+        })
+        .collect();
     for (policy, rule) in rules {
+        let identity = identities.get(policy).ok_or_else(|| policy.to_owned())?;
         let action = rule.actions.first().map_or("", String::as_str);
         let (mut roles, mut markings) = (Vec::new(), Vec::new());
         for condition in &rule.all_of {
@@ -71,47 +52,13 @@ fn grants(artifacts: &[ArtifactEnvelope]) -> Result<BTreeSet<(String, String)>, 
             .iter()
             .flat_map(|r| markings.iter().map(move |m| (r, m)))
         {
-            out.insert((policy.to_owned(), format!("{role}:{action}:{marking}")));
+            out.insert((
+                policy.to_owned(),
+                format!("{identity}:{role}:{action}:{marking}"),
+            ));
         }
     }
     Ok(out)
-}
-
-/// The `untrusted` markings of every object type and property, each property
-/// with its type's, keyed by member with its declaring artifact.
-fn untrusted_members(
-    artifacts: &[ArtifactEnvelope],
-) -> BTreeMap<Member, (String, BTreeSet<String>)> {
-    let untrusted = |value: Option<&Value>| -> BTreeSet<String> {
-        let ids = value.and_then(Value::as_array).into_iter().flatten();
-        let ids = ids
-            .filter_map(Value::as_str)
-            .filter(|id| grants_endorse(id));
-        ids.map(str::to_owned).collect()
-    };
-    let mut out = BTreeMap::new();
-    for artifact in artifacts {
-        let payload = payload_value(artifact);
-        let Some(object) = payload.get("objectType") else {
-            continue;
-        };
-        let Some(name) = object.get("name").and_then(Value::as_str) else {
-            continue;
-        };
-        let own = untrusted(object.get("markings"));
-        let properties = object.get("properties").and_then(Value::as_array);
-        for property in properties.into_iter().flatten() {
-            let Some(id) = property.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            let mut markings = untrusted(property.get("markings"));
-            markings.extend(own.iter().cloned());
-            let member = (name.to_owned(), Some(id.to_owned()));
-            out.insert(member, (artifact.artifact_id.clone(), markings));
-        }
-        out.insert((name.to_owned(), None), (artifact.artifact_id.clone(), own));
-    }
-    out
 }
 
 /// Flag every endorsement-boundary widening from `previous` to `candidate`.
@@ -122,33 +69,30 @@ pub(super) fn diff(
 ) {
     sites_added(previous, candidate, out);
     grants_widened(previous, candidate, out);
-    markings_dropped(previous, candidate, out);
 }
 
-/// An artifact with more `Norn.endorse` sites under a rule than before.
+/// Compare approved sites including their source, destination and policy.
 fn sites_added(
     previous: &[ArtifactEnvelope],
     candidate: &[ArtifactEnvelope],
     out: &mut Vec<Narrowing>,
 ) {
-    let installed = sites(previous);
-    for (artifact_id, rules) in sites(candidate) {
-        let before = |rule: &String| installed.get(&artifact_id)?.get(rule).copied();
-        let added: Vec<String> = rules
-            .into_iter()
-            .filter(|(rule, count)| *count > before(rule).unwrap_or(0))
-            .map(|(rule, _)| rule)
-            .collect();
-        if !added.is_empty() {
-            let detail = "new Norn.endorse boundary promotes untrusted input to trusted";
+    let before = action_endorsements(previous);
+    let installed: BTreeMap<_, _> = before.iter().map(|site| (site.location(), site)).collect();
+    for added in action_endorsements(candidate) {
+        if installed.get(&added.location()).copied() != Some(&added) {
+            let detail = format!(
+                "{} endorses {:?} at {} under {}",
+                added.rule_id, added.operand, added.pointer, added.policy_id
+            );
             push_narrowing(
                 out,
                 "endorse_site_added",
-                &artifact_id,
+                &added.artifact_id,
                 None,
                 None,
-                added,
-                detail.to_owned(),
+                vec![added.site.rule],
+                detail,
             );
         }
     }
@@ -181,32 +125,33 @@ fn grants_widened(
     }
 }
 
-/// An object type or property that keeps existing but loses an `untrusted`
-/// marking.
-fn markings_dropped(
-    previous: &[ArtifactEnvelope],
-    candidate: &[ArtifactEnvelope],
+/// Compare effective declarations after inheritance and computed-input closure.
+pub(super) fn markings_dropped(
+    artifact_id: &str,
+    name: &str,
+    property: Option<&str>,
+    old: &[norn_ir::MarkingId],
+    new: &[norn_ir::MarkingId],
     out: &mut Vec<Narrowing>,
 ) {
-    let kept = untrusted_members(candidate);
-    for (member, (_, markings)) in untrusted_members(previous) {
-        let Some((artifact_id, now)) = kept.get(&member) else {
-            continue;
-        };
-        let dropped: Vec<String> = markings.difference(now).cloned().collect();
-        if !dropped.is_empty() {
-            let detail = "untrusted marking removed: untrusted input is read as trusted";
-            let (object_type, property) = (Some(member.0.as_str()), member.1.as_deref());
-            let kind = "untrusted_marking_removed";
-            push_narrowing(
-                out,
-                kind,
-                artifact_id,
-                object_type,
-                property,
-                dropped,
-                detail.to_owned(),
-            );
-        }
+    let retained: BTreeSet<_> = new.iter().collect();
+    let before: BTreeSet<_> = old
+        .iter()
+        .filter(|id| grants_endorse(id.as_str()))
+        .collect();
+    let dropped: Vec<_> = before
+        .difference(&retained)
+        .map(|id| id.as_str().to_owned())
+        .collect();
+    if !dropped.is_empty() {
+        push_narrowing(
+            out,
+            "untrusted_marking_removed",
+            artifact_id,
+            Some(name),
+            property,
+            dropped,
+            "effective untrusted marking removed".to_owned(),
+        );
     }
 }
