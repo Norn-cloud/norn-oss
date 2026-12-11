@@ -11,8 +11,13 @@ fn deltas_are_monotone_and_lockfiles_canonical() {
     let text = include_str!("../../tests/fixtures/data_path_lock.json");
     let fixture: Value = serde_json::from_str(text).unwrap();
     let base = lock(fixture["baseline"].as_array().unwrap().clone());
-    let back = Lock::from_json_value(&base.to_json_value().unwrap());
-    assert_eq!(back, Ok(base.clone()));
+    let wire = base.to_json_value().unwrap();
+    assert_eq!(Lock::from_json_value(&wire), Ok(base.clone()));
+    for (key, forged) in [("digest", "sha256:00"), ("format", "norn.data_path_lock/0")] {
+        let mut tampered = wire.clone();
+        tampered[key] = Value::from(forged);
+        assert!(Lock::from_json_value(&tampered).is_err(), "{key}");
+    }
     for case in fixture["cases"].as_array().unwrap() {
         let set = case["set"].as_array().unwrap();
         let candidate = lock(set.clone());
@@ -22,6 +27,7 @@ fn deltas_are_monotone_and_lockfiles_canonical() {
         }
         let delta = diff_data_path_lockfiles(&base, &candidate).to_json_value();
         let report = format!("{}: {delta}", case["name"]);
+        assert_eq!(delta["verdict"], case["verdict"], "{report}");
         let needles = case["contains"].as_array().unwrap();
         for needle in needles.iter().filter_map(Value::as_str) {
             assert!(report.contains(needle), "{needle} in {report}");

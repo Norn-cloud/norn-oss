@@ -6,8 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value, json};
 
 use super::{
-    ANY_ROLE, DATA_PATH_LOCK_REVIEW_REQUIRED, DataPathEntry, DataPathLockfile, Grant, PathKind,
-    TERMINAL_MARK,
+    DATA_PATH_LOCK_REVIEW_REQUIRED, DataPathEntry, DataPathLockfile, Grant, PathKind, TERMINAL_MARK,
 };
 use crate::formal::{
     LawLockVerdict, LawSetEntryStatus, LockEvidence, check_law_set_lock, check_law_weakening,
@@ -270,20 +269,36 @@ fn writers_by_sink(candidate: &DataPathLockfile) -> Writers<'_> {
     writers
 }
 
-fn role_name(role: &str) -> String {
-    if role == ANY_ROLE {
-        "Any caller".to_owned()
-    } else {
-        format!("Role `{role}`")
+fn role_name(grant: &Grant) -> String {
+    let clauses: Vec<String> = grant
+        .roles
+        .iter()
+        .map(|clause| {
+            let roles: Vec<String> = clause.iter().map(|role| format!("`{role}`")).collect();
+            roles.join(" or ")
+        })
+        .collect();
+    match clauses.as_slice() {
+        [] => "Any caller".to_owned(),
+        [only] => format!("Role {only}"),
+        _ => {
+            let shown: Vec<String> = clauses
+                .iter()
+                .map(|clause| {
+                    if clause.contains(" or ") {
+                        format!("({clause})")
+                    } else {
+                        clause.clone()
+                    }
+                })
+                .collect();
+            format!("Roles {}", shown.join(" and "))
+        }
     }
 }
 
 fn reach(entry: &DataPathEntry, delta: &mut PathDelta, target: &str) {
-    let roles: BTreeSet<&str> = entry
-        .grants
-        .iter()
-        .map(|grant| grant.role.as_str())
-        .collect();
+    let roles: BTreeSet<String> = entry.grants.iter().map(role_name).collect();
     if roles.is_empty() {
         delta.review.push(format!(
             "`{target}` is now reachable via `{}` without any declared grant",
@@ -292,8 +307,7 @@ fn reach(entry: &DataPathEntry, delta: &mut PathDelta, target: &str) {
     }
     for role in roles {
         delta.review.push(format!(
-            "{} can now reach `{target}` via `{}`",
-            role_name(role),
+            "{role} can now reach `{target}` via `{}`",
             entry.origin
         ));
     }
@@ -323,11 +337,7 @@ fn new_path(entry: &DataPathEntry, writers: &Writers<'_>) -> PathDelta {
 }
 
 fn reach_via_sink(entry: &DataPathEntry, delta: &mut PathDelta, source: &str) {
-    let roles: BTreeSet<&str> = entry
-        .grants
-        .iter()
-        .map(|grant| grant.role.as_str())
-        .collect();
+    let roles: BTreeSet<String> = entry.grants.iter().map(role_name).collect();
     if roles.is_empty() {
         delta.review.push(format!(
             "`{source}` now flows into `{}` via `{}`",
@@ -336,8 +346,7 @@ fn reach_via_sink(entry: &DataPathEntry, delta: &mut PathDelta, source: &str) {
     }
     for role in roles {
         delta.review.push(format!(
-            "{} can now reach `{source}` via `{}`",
-            role_name(role),
+            "{role} can now reach `{source}` via `{}`",
             entry.sink
         ));
     }
@@ -378,7 +387,7 @@ fn split_to_bypass(entry: &DataPathEntry, writers: &Writers<'_>, delta: &mut Pat
             continue;
         }
         for guard in other.guards.difference(&entry.guards) {
-            if !guard_kept_by_any(guard, &entry.guards) {
+            if guard_kept_by_any(guard, &entry.guards).is_none() {
                 delta.witnesses.push(format!(
                     "Split-to-bypass: `{}` writes `{}` without guard `{guard}` that `{}` enforces",
                     entry.origin, entry.sink, other.origin
@@ -388,13 +397,16 @@ fn split_to_bypass(entry: &DataPathEntry, writers: &Writers<'_>, delta: &mut Pat
     }
 }
 
-fn guard_kept_by_any(old: &str, candidates: &BTreeSet<String>) -> bool {
-    candidates.iter().any(|new| guard_kept(old, new))
+fn guard_kept_by_any(old: &str, candidates: &BTreeSet<String>) -> Option<LockEvidence> {
+    candidates
+        .iter()
+        .filter_map(|new| guard_kept(old, new))
+        .min_by_key(|evidence| matches!(evidence, LockEvidence::CheckedProof))
 }
 
-fn guard_kept(old: &str, new: &str) -> bool {
+fn guard_kept(old: &str, new: &str) -> Option<LockEvidence> {
     if old == new {
-        return true;
+        return Some(LockEvidence::StructuralIdentity);
     }
     let pair = |prefix: &str| Some((old.strip_prefix(prefix)?, new.strip_prefix(prefix)?));
     let (old_allowed, new_allowed) = if let Some((old_refusal, new_refusal)) = pair("refuse:") {
@@ -405,12 +417,12 @@ fn guard_kept(old: &str, new: &str) -> bool {
     } else if let Some((old_require, new_require)) = pair("require:") {
         (format!("({old_require})"), format!("({new_require})"))
     } else {
-        return false;
+        return None;
     };
-    matches!(
-        check_law_weakening(&old_allowed, &new_allowed, &[]).verdict,
-        LawLockVerdict::Kept { .. }
-    )
+    match check_law_weakening(&old_allowed, &new_allowed, &[]).verdict {
+        LawLockVerdict::Kept { evidence } => Some(evidence),
+        LawLockVerdict::Weaker { .. } | LawLockVerdict::Unknown { .. } => None,
+    }
 }
 
 fn compare_pair(old: &DataPathEntry, new: &DataPathEntry, writers: &Writers<'_>) -> PathDelta {
@@ -499,7 +511,7 @@ fn grant_changes(old: &DataPathEntry, new: &DataPathEntry, delta: &mut PathDelta
         };
         delta.review.push(format!(
             "{} can now reach `{}` via `{}`{terms}",
-            role_name(&grant.role),
+            role_name(grant),
             new.sink,
             new.origin
         ));
@@ -508,7 +520,7 @@ fn grant_changes(old: &DataPathEntry, new: &DataPathEntry, delta: &mut PathDelta
         if !covered(grant, &new.grants) {
             delta.narrowed.push(format!(
                 "{} can no longer reach `{}` via `{}` on the same terms",
-                role_name(&grant.role),
+                role_name(grant),
                 new.sink,
                 new.origin
             ));
@@ -536,10 +548,11 @@ fn source_changes(old: &DataPathEntry, new: &DataPathEntry, delta: &mut PathDelt
 
 fn guard_changes(old: &DataPathEntry, new: &DataPathEntry, delta: &mut PathDelta) {
     for removed in old.guards.difference(&new.guards) {
-        if guard_kept_by_any(removed, &new.guards) {
+        if let Some(evidence) = guard_kept_by_any(removed, &new.guards) {
             delta.narrowed.push(format!(
-                "Guard `{removed}` on `{}` is kept or strengthened (checked proof)",
-                new.sink
+                "Guard `{removed}` on `{}` is kept or strengthened ({})",
+                new.sink,
+                evidence_label(evidence)
             ));
         } else {
             delta.review.push(format!(
@@ -552,6 +565,13 @@ fn guard_changes(old: &DataPathEntry, new: &DataPathEntry, delta: &mut PathDelta
         delta
             .narrowed
             .push(format!("Guard `{added}` now protects `{}`", new.sink));
+    }
+}
+
+const fn evidence_label(evidence: LockEvidence) -> &'static str {
+    match evidence {
+        LockEvidence::CheckedProof => "checked proof",
+        LockEvidence::StructuralIdentity => "structural",
     }
 }
 

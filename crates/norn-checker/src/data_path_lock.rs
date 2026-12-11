@@ -31,8 +31,9 @@ pub const DATA_PATH_LOCK_FORMAT: &str = "norn.data_path_lock/1";
 /// Diagnostic code of every data-path delta that requires review.
 pub const DATA_PATH_LOCK_REVIEW_REQUIRED: &str = "data_path.lock.review_required";
 
-/// Role recorded for an access rule that names no role condition.
-pub const ANY_ROLE: &str = "*";
+/// Roles the runtime admits to an action no access policy governs, and to a
+/// read of a type no read rule governs.
+pub const UNGOVERNED_ROLES: [&str; 3] = ["admin", "member", "owner"];
 
 const DIGEST_DOMAIN: &[u8] = b"norn.data_path_lock/1\0";
 const ENTRY_DOMAIN: &[u8] = b"norn.data_path_entry/1\0";
@@ -74,21 +75,46 @@ impl PathKind {
     }
 }
 
-/// One role's access to a path, under a conjunction of non-role conditions.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// One satisfiable way to drive a path: a conjunction of role clauses and
+/// non-role conditions. The default grant admits any caller.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Grant {
-    /// Granted role, or [`ANY_ROLE`].
-    pub role: String,
+    /// Role clauses that must all hold; a clause holds for any one of its
+    /// roles. Empty when no role condition constrains the grant.
+    pub roles: BTreeSet<BTreeSet<String>>,
     /// Canonical non-role conditions that must all hold.
     pub conditions: BTreeSet<String>,
 }
 
 impl Grant {
-    /// Whether every principal `other` admits is also admitted by `self`.
+    /// The runtime default for an ungoverned action or read: one of
+    /// [`UNGOVERNED_ROLES`], with no further condition.
+    #[must_use]
+    pub fn ungoverned() -> Self {
+        Self {
+            roles: BTreeSet::from([BTreeSet::from(UNGOVERNED_ROLES.map(str::to_owned))]),
+            conditions: BTreeSet::new(),
+        }
+    }
+
+    /// Whether every principal `other` admits is also admitted by `self`:
+    /// each role clause of `self` is implied by a clause of `other` naming
+    /// no other role, and `other` requires every condition `self` requires.
     #[must_use]
     pub fn covers(&self, other: &Self) -> bool {
-        (self.role == ANY_ROLE || self.role == other.role)
+        self.roles
+            .iter()
+            .all(|clause| other.roles.iter().any(|narrow| narrow.is_subset(clause)))
             && self.conditions.is_subset(&other.conditions)
+    }
+
+    /// Both grants at once: every role clause and condition of each.
+    #[must_use]
+    pub fn and(&self, other: &Self) -> Self {
+        Self {
+            roles: self.roles.union(&other.roles).cloned().collect(),
+            conditions: self.conditions.union(&other.conditions).cloned().collect(),
+        }
     }
 }
 
@@ -184,7 +210,7 @@ impl DataPathEntry {
         let grants: Vec<Value> = self
             .grants
             .iter()
-            .map(|grant| json!({ "role": grant.role, "conditions": grant.conditions }))
+            .map(|grant| json!({ "roles": grant.roles, "conditions": grant.conditions }))
             .collect();
         json!({
             "id": self.id,
@@ -230,12 +256,15 @@ impl DataPathEntry {
         entry.opaque = string_set(value, "opaque")?;
         text("transform")?.clone_into(&mut entry.transform);
         for grant in array(value, "grants")? {
-            let role = grant
-                .get("role")
-                .and_then(Value::as_str)
-                .ok_or("grant is missing string `role`")?;
+            let roles = array(grant, "roles")?
+                .iter()
+                .map(|clause| match clause.as_array() {
+                    Some(roles) if !roles.is_empty() => strings(roles, "roles"),
+                    _ => Err("a grant role clause must be a non-empty array".to_owned()),
+                })
+                .collect::<Result<_, _>>()?;
             entry.grants.insert(Grant {
-                role: role.to_owned(),
+                roles,
                 conditions: string_set(grant, "conditions")?,
             });
         }
@@ -349,7 +378,11 @@ fn array<'a>(value: &'a Value, key: &str) -> Result<&'a Vec<Value>, String> {
 }
 
 fn string_set(value: &Value, key: &str) -> Result<BTreeSet<String>, String> {
-    array(value, key)?
+    strings(array(value, key)?, key)
+}
+
+fn strings(items: &[Value], key: &str) -> Result<BTreeSet<String>, String> {
+    items
         .iter()
         .map(|item| {
             item.as_str()

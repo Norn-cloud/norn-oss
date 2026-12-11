@@ -4,28 +4,34 @@ mod zen;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::access::{AccessCondition, AccessRule};
+use norn_ir::access::{AccessCondition, AccessRule, READ_ACTION, SLICE_READ_ACTION};
 use norn_ir::{
     ActionCommand, ActionRoot, ArtifactEnvelope, JsonValue, LawIR, Lifecycle, ObjectTypeDef,
 };
 use sha2::{Digest as _, Sha256};
 
 use self::zen::zen_facts;
-use super::{ANY_ROLE, DataPathEntry, DataPathLockfile, Grant, PathKind, TERMINAL_MARK};
+use super::{DataPathEntry, DataPathLockfile, Grant, PathKind, TERMINAL_MARK};
 use crate::red_team::{
     self, ExtractedSet, RedTeamReport, json_usize, v2_json_array, v2_json_get, v2_json_str,
 };
 
-const READ_ACTION: &str = "norn.read";
 const SYSTEM_PREFIX: &str = "__norn_";
 const ROW_ALIAS: &str = "row";
 const PROTECTED_LABEL: &str = "protected";
 
+struct Policy<'a> {
+    actions: BTreeMap<&'a str, BTreeSet<Grant>>,
+    generic: bool,
+}
+
 struct Index<'a> {
     set: &'a ExtractedSet,
-    action_grants: BTreeMap<String, BTreeSet<Grant>>,
-    read_grants: BTreeMap<String, BTreeSet<Grant>>,
-    policy_grants: BTreeMap<String, BTreeSet<Grant>>,
+    policies: BTreeMap<&'a str, Policy<'a>>,
+    reads: BTreeMap<&'a str, BTreeSet<Grant>>,
+    lineages: BTreeMap<&'a str, BTreeSet<String>>,
+    readers: BTreeMap<String, Vec<&'a str>>,
+    generic: BTreeSet<String>,
     markings: BTreeMap<String, BTreeSet<String>>,
     laws: BTreeMap<String, BTreeSet<String>>,
 }
@@ -34,20 +40,44 @@ impl<'a> Index<'a> {
     fn build(set: &'a ExtractedSet, paths: &mut Paths) -> Self {
         let mut index = Self {
             set,
-            action_grants: BTreeMap::new(),
-            read_grants: BTreeMap::new(),
-            policy_grants: BTreeMap::new(),
+            policies: BTreeMap::new(),
+            reads: BTreeMap::new(),
+            lineages: BTreeMap::new(),
+            readers: BTreeMap::new(),
+            generic: BTreeSet::new(),
             markings: BTreeMap::new(),
             laws: BTreeMap::new(),
         };
         for policy in &set.policies {
+            let mut actions: BTreeMap<&str, BTreeSet<Grant>> = BTreeMap::new();
             for rule in &policy.rules {
-                let grants = rule_grants(rule, paths);
-                index.add_rule(&policy.policy_id, rule, &grants);
+                let grant = rule_grant(rule, paths);
+                for action in &rule.actions {
+                    actions.entry(action).or_default().extend(grant.clone());
+                }
+                index.add_read(rule, grant.as_ref());
+            }
+            let generic = !policy.generic_rules.is_empty();
+            if generic {
+                index.generic.insert(generic_edge(&policy.policy_id));
+            }
+            if index
+                .policies
+                .insert(policy.policy_id.as_str(), Policy { actions, generic })
+                .is_some()
+            {
+                paths
+                    .incomplete
+                    .insert(format!("duplicate access policy `{}`", policy.policy_id));
             }
         }
-        for def in set.object_types.values() {
+        for (name, def) in &set.object_types {
             index.add_markings(def);
+            let lineage = red_team::type_governed_subjects(set, def);
+            for subject in &lineage {
+                index.readers.entry(subject.clone()).or_default().push(name);
+            }
+            index.lineages.insert(name, lineage);
         }
         for (_, law) in &set.laws {
             index
@@ -59,23 +89,56 @@ impl<'a> Index<'a> {
         index
     }
 
-    fn add_rule(&mut self, policy_id: &str, rule: &AccessRule, grants: &BTreeSet<Grant>) {
-        self.policy_grants
-            .entry(policy_id.to_owned())
-            .or_default()
-            .extend(grants.iter().cloned());
+    fn add_read(&mut self, rule: &'a AccessRule, grant: Option<&Grant>) {
         for action in &rule.actions {
-            if action == READ_ACTION {
-                self.read_grants
-                    .entry(rule.resource_type.as_str().to_owned())
-                    .or_default()
-                    .extend(grants.iter().cloned());
+            if action == READ_ACTION || action == SLICE_READ_ACTION {
+                let governed = self.reads.entry(rule.resource_type.as_str()).or_default();
+                if action == READ_ACTION {
+                    governed.extend(grant.cloned());
+                }
             }
-            self.action_grants
-                .entry(action.clone())
-                .or_default()
-                .extend(grants.iter().cloned());
         }
+    }
+
+    fn action_grants(&self, action: &ActionRoot, common: &mut Common) {
+        let Some(access) = &action.access else {
+            common.grants.insert(Grant::ungoverned());
+            return;
+        };
+        let Some((policy_id, policy)) = self
+            .set
+            .policy_artifacts
+            .get(&access.artifact_id)
+            .and_then(|id| self.policies.get_key_value(id.as_str()))
+        else {
+            return;
+        };
+        if policy.generic {
+            common.opaque.insert(generic_edge(policy_id));
+        }
+        if let Some(grants) = policy.actions.get(action.action_id.as_str()) {
+            common.grants.extend(grants.iter().cloned());
+        }
+    }
+
+    fn read_gate(&self, object_type: &str) -> BTreeSet<Grant> {
+        let Some(readable) = self.readers.get(object_type) else {
+            return self.lineage_gate(&BTreeSet::from([object_type.to_owned()]));
+        };
+        let lineages = readable.iter().filter_map(|name| self.lineages.get(name));
+        lineages.fold(BTreeSet::from([Grant::default()]), |gate, lineage| {
+            conjoin(&gate, &self.lineage_gate(lineage))
+        })
+    }
+
+    fn lineage_gate(&self, lineage: &BTreeSet<String>) -> BTreeSet<Grant> {
+        lineage
+            .iter()
+            .filter_map(|subject| self.reads.get(subject.as_str()))
+            .fold(None, |gate: Option<BTreeSet<Grant>>, grants| {
+                Some(gate.map_or_else(|| grants.clone(), |gate| conjoin(&gate, grants)))
+            })
+            .unwrap_or_else(|| BTreeSet::from([Grant::ungoverned()]))
     }
 
     fn add_markings(&mut self, def: &ObjectTypeDef) {
@@ -289,7 +352,17 @@ fn describe(finding: &serde_json::Value) -> String {
     parts.join(", ")
 }
 
-fn rule_grants(rule: &AccessRule, paths: &mut Paths) -> BTreeSet<Grant> {
+fn generic_edge(policy_id: &str) -> String {
+    format!("access policy `{policy_id}` expands generic rules the lockfile does not enumerate")
+}
+
+fn conjoin(left: &BTreeSet<Grant>, right: &BTreeSet<Grant>) -> BTreeSet<Grant> {
+    left.iter()
+        .flat_map(|one| right.iter().map(|other| one.and(other)))
+        .collect()
+}
+
+fn rule_grant(rule: &AccessRule, paths: &mut Paths) -> Option<Grant> {
     let mut conditions =
         BTreeSet::from([format!("resourceType = {}", rule.resource_type.as_str())]);
     match canonical_text(norn_canonical::canonical_json_of(&rule.scope)) {
@@ -302,8 +375,13 @@ fn rule_grants(rule: &AccessRule, paths: &mut Paths) -> BTreeSet<Grant> {
                 .insert(format!("access rule `{}` scope: {error}", rule.rule_id));
         }
     }
+    let mut roles = BTreeSet::new();
     for condition in &rule.all_of {
-        if matches!(condition, AccessCondition::Role(_)) {
+        if let AccessCondition::Role(role) = condition {
+            if role.any_of.is_empty() {
+                return None;
+            }
+            roles.insert(role.any_of.iter().cloned().collect());
             continue;
         }
         match canonical_text(norn_canonical::canonical_json_of(condition)) {
@@ -317,17 +395,7 @@ fn rule_grants(rule: &AccessRule, paths: &mut Paths) -> BTreeSet<Grant> {
             }
         }
     }
-    let mut roles = red_team::collect_rule_roles(rule);
-    if roles.is_empty() {
-        roles.push(ANY_ROLE.to_owned());
-    }
-    roles
-        .into_iter()
-        .map(|role| Grant {
-            role,
-            conditions: conditions.clone(),
-        })
-        .collect()
+    Some(Grant { roles, conditions })
 }
 
 fn canonical_text(
@@ -413,14 +481,8 @@ fn action_common(
     action: &ActionRoot,
     decl: Option<&JsonValue>,
 ) -> Common {
-    let mut common = Common {
-        grants: index
-            .action_grants
-            .get(&action.action_id)
-            .cloned()
-            .unwrap_or_default(),
-        ..Common::default()
-    };
+    let mut common = Common::default();
+    index.action_grants(action, &mut common);
     for expression in &action.preconditions {
         common
             .guards
@@ -699,10 +761,7 @@ fn view_paths(index: &Index<'_>, view: &JsonValue, paths: &mut Paths) {
         aliases: BTreeMap::from([(ROW_ALIAS.to_owned(), from.to_owned())]),
         inputs: BTreeSet::new(),
     };
-    let grants = v2_json_str(view, "access")
-        .and_then(|policy| index.policy_grants.get(policy))
-        .cloned()
-        .unwrap_or_default();
+    let grants = index.read_gate(from);
     let filter = v2_json_get(view, "filter");
     let mut control = filter.map_or_else(Facts::default, |rule| rule_facts(&scope, rule));
     for key in v2_json_array(view, "groupBy") {
@@ -719,6 +778,7 @@ fn view_paths(index: &Index<'_>, view: &JsonValue, paths: &mut Paths) {
         entry.control.clone_from(&control.sources);
         entry.declassifications.clone_from(&control.declassify);
         entry.opaque.clone_from(&control.opaque);
+        entry.opaque.extend(index.generic.iter().cloned());
         let value = v2_json_get(column, "value");
         if let Some(value) = value {
             column_facts(&scope, value, from).absorb(&mut entry);
@@ -762,11 +822,8 @@ fn column_facts(scope: &Scope<'_>, value: &JsonValue, from: &str) -> Facts {
 fn read_paths(index: &Index<'_>, paths: &mut Paths) {
     for (name, def) in &index.set.object_types {
         let mut entry = DataPathEntry::new(PathKind::Read, name, &format!("read:{name}"));
-        for subject in red_team::type_governed_subjects(index.set, def) {
-            if let Some(grants) = index.read_grants.get(&subject) {
-                entry.grants.extend(grants.iter().cloned());
-            }
-        }
+        entry.grants = index.read_gate(name);
+        entry.opaque.clone_from(&index.generic);
         entry.sources = red_team::effective_object_properties(index.set, def)
             .into_iter()
             .map(|property| format!("{name}.{}", property.id.as_str()))

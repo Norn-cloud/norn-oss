@@ -340,6 +340,7 @@ pub(crate) struct ExtractedSet {
     pub(crate) interfaces: BTreeMap<String, InterfaceDef>,
     pub(crate) actions: Vec<ActionRoot>,
     pub(crate) policies: Vec<AccessIr>,
+    pub(crate) policy_artifacts: BTreeMap<String, String>,
     pub(crate) laws: Vec<(String, LawIR)>,
     pub(crate) decode_errors: Vec<String>,
 }
@@ -350,6 +351,7 @@ pub(crate) fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
     let mut interfaces = BTreeMap::new();
     let mut actions = Vec::new();
     let mut policies = Vec::new();
+    let mut policy_artifacts = BTreeMap::new();
     let mut laws = Vec::new();
     let mut decode_errors = Vec::new();
     for artifact in artifacts {
@@ -387,7 +389,11 @@ pub(crate) fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
             }
             ArtifactPayload::Policy(policy) => {
                 match policy.to_json_value().decode::<PolicyRoot>() {
-                    Ok(PolicyRoot::Access(access)) => policies.push(access),
+                    Ok(PolicyRoot::Access(access)) => {
+                        policy_artifacts
+                            .insert(artifact.artifact_id.clone(), access.policy_id.clone());
+                        policies.push(access);
+                    }
                     Ok(PolicyRoot::Obligations(_) | PolicyRoot::Approval(_)) => {}
                     Err(err) => decode_errors.push(format!("{}: {err}", artifact.artifact_id)),
                 }
@@ -423,6 +429,7 @@ pub(crate) fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
         interfaces,
         actions,
         policies,
+        policy_artifacts,
         laws,
         decode_errors,
     }
@@ -726,7 +733,7 @@ pub(super) fn effective_protected_props<'a>(
     protected
 }
 
-pub(crate) fn collect_rule_roles(rule: &AccessRule) -> Vec<String> {
+pub(super) fn collect_rule_roles(rule: &AccessRule) -> Vec<String> {
     let mut roles = Vec::new();
     for cond in &rule.all_of {
         if let AccessCondition::Role(role) = cond {
