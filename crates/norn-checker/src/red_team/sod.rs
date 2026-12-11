@@ -38,7 +38,7 @@ fn v2_host_actor_props(set: &ExtractedSet) -> BTreeMap<String, BTreeSet<String>>
                     .entry(obj.to_owned())
                     .or_default()
                     .insert(prop.to_owned());
-            } else if !used.is_empty() || v2_json_get(write, "rule").is_none() {
+            } else if !used.is_empty() || rule.is_none() {
                 caller_written.insert((obj.to_owned(), prop.to_owned()));
             }
         }
@@ -51,11 +51,11 @@ fn v2_host_actor_props(set: &ExtractedSet) -> BTreeMap<String, BTreeSet<String>>
     actor_only
 }
 
-fn sod_protected_props(
-    set: &ExtractedSet,
-    ty: &norn_ir::ObjectTypeDef,
-    v2_actor_props: &BTreeMap<String, BTreeSet<String>>,
-) -> BTreeSet<String> {
+fn sod_protected_props<'a>(
+    set: &'a ExtractedSet,
+    ty: &'a norn_ir::ObjectTypeDef,
+    v2_actor_props: &'a BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<&'a str> {
     let mut props = effective_protected_props(set, ty);
     let mut current = Some(ty);
     for _ in 0..=set.object_types.len() {
@@ -63,7 +63,7 @@ fn sod_protected_props(
             break;
         };
         if let Some(host_props) = v2_actor_props.get(cur.name.as_str()) {
-            props.extend(host_props.iter().cloned());
+            props.extend(host_props.iter().map(String::as_str));
         }
         current = super::parent_object_type(set, cur);
     }
@@ -242,19 +242,18 @@ fn collect_sod_facts(set: &ExtractedSet) -> Facts {
                 }
                 | ActionEffectProgram::MutateParentWithRows { .. },
             ) => {}
-            None => {
-                collect_v2_sod_action_facts(
-                    set,
-                    action,
-                    &mut create_actions,
-                    &mut transition_actions,
-                    &mut facts,
-                );
-            }
+            None => collect_v2_sod_action_facts(
+                set,
+                action,
+                &mut create_actions,
+                &mut transition_actions,
+                &mut facts,
+            ),
         }
     }
     collect_sod_policy_facts(
         set,
+        &v2_actor_props,
         &all_policy_roles,
         &create_actions,
         &transition_actions,
@@ -321,6 +320,7 @@ fn collect_v2_sod_action_facts(
 
 fn collect_sod_policy_facts(
     set: &ExtractedSet,
+    v2_actor_props: &BTreeMap<String, BTreeSet<String>>,
     all_policy_roles: &BTreeSet<String>,
     create_actions: &BTreeMap<String, Vec<String>>,
     transition_actions: &BTreeMap<String, Vec<(String, String, String)>>,
@@ -336,7 +336,7 @@ fn collect_sod_policy_facts(
             } else {
                 explicit_roles.iter().map(String::as_str).collect()
             };
-            let sod = rule_has_sod(set, rule);
+            let sod = rule_has_sod(set, rule, v2_actor_props);
             let mut rule_has_transition = false;
             for action_id in &rule.actions {
                 if let Some(types) = create_actions.get(action_id) {
