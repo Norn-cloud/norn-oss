@@ -106,11 +106,15 @@ const INTEGER: PropertyType = PropertyType::Integer {
 };
 
 pub(super) fn staffing() -> Result<Domain> {
+    staffing_with_headcount(INTEGER)
+}
+
+pub(super) fn staffing_with_headcount(headcount: PropertyType) -> Result<Domain> {
     let mut d = Domain::new(vec![
         entity("staffing.Worker", &[("trade", TEXT)], None, None)?,
         entity(
             "staffing.Shift",
-            &[],
+            &[("headcount", headcount)],
             Some(("worker", "staffing.Worker")),
             Some((["open", "assigned", "complete"], ["assign", "finish"])),
         )?,
@@ -134,7 +138,7 @@ pub(super) fn staffing() -> Result<Domain> {
             ms,
             action,
             object("staffing.Shift", key),
-            &[("phase", phase)],
+            &[("phase", phase), ("headcount", "4")],
             Some(("worker", object("staffing.Worker", "1"))),
         )?;
     }
@@ -267,7 +271,7 @@ fn coverage(d: &mut Domain) -> Result<()> {
             ("scope_owner", "ward"),
             ("direction", "minimize"),
             ("priority_tier", "operational_target"),
-            ("metric_expr", "staff.count"),
+            ("metric_expr", "staffing.Shift.headcount"),
             ("unit_code", "1"),
         ],
         Some(("goal", goal.clone())),
@@ -289,7 +293,9 @@ fn coverage(d: &mut Domain) -> Result<()> {
             ),
             (
                 "predicate_expr".into(),
-                JsonValue::String("staff.count >= 3 and staff.count <= 6".into()),
+                JsonValue::String(
+                    "staffing.Shift.headcount >= 3 and staffing.Shift.headcount <= 6".into(),
+                ),
             ),
             ("non_compensatory".into(), JsonValue::Bool(true)),
             ("unit_code".into(), JsonValue::String("1".into())),

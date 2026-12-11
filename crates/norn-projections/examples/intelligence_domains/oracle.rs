@@ -6,8 +6,8 @@ use super::{
 use norn_projections::intelligence::{
     anomaly::StructuringFinding,
     blast_radius::BlastRadius,
-    ocel_trace::{Deviation, TraceDiscovery},
-    scoped::Projection,
+    ocel_trace::Deviation,
+    scoped::{Discovery, Projection},
 };
 
 type Edge = (&'static str, &'static str, &'static str, usize, u64, u64);
@@ -73,7 +73,7 @@ pub(super) const COLLECTIONS: Answers = Answers {
 };
 
 impl Answers {
-    pub(super) fn check(&self, process: &TraceDiscovery, graph: &BlastRadius) {
+    pub(super) fn check(&self, process: &Discovery, graph: &BlastRadius) {
         assert_eq!(process.conformance.checked_transitions, self.changes);
         assert_eq!(process.conformance.violations, []);
         let edges = process.directly_follows.edges.iter().map(|edge| {
@@ -118,9 +118,18 @@ pub(super) fn check_split(findings: &[StructuringFinding]) {
     );
 }
 
-/// Skip shipping. Receipt 5 now records a direct requested → received change.
+/// Check scope, link timing, duty conflicts and the missing shipment at commit 4.
 pub(super) fn controls() -> Result<()> {
+    check_declared_measure()?;
     let mut d = domains::procurement()?;
+    let mut future = d.facts.clone();
+    let [supplier, order, ..] = future.as_mut_slice() else {
+        return Err("missing procurement link".into());
+    };
+    std::mem::swap(&mut supplier.sequence, &mut order.sequence);
+    std::mem::swap(&mut supplier.recorded_ms, &mut order.recorded_ms);
+    std::mem::swap(&mut supplier.observed_ms, &mut order.observed_ms);
+    assert!(Projection::new(&d.definitions, &d.scope, &future).is_err());
     let projection = Projection::new(&d.definitions, &d.scope, &d.facts)?;
     let one = projection.blast_radius(&object("supply.Supplier", "1"), 1)?;
     assert!(
@@ -156,5 +165,14 @@ pub(super) fn controls() -> Result<()> {
         if v.object == object("supply.OrderLine","1") && v.witness_call_ids == ["5"]
         && matches!(&v.deviation, Deviation::UndeclaredTransition{from,to} if from == "requested" && to == "received"))
     );
+    Ok(())
+}
+
+/// The same objective and predicate must fail without an integer declaration,
+/// even when no standalone law is present.
+fn check_declared_measure() -> Result<()> {
+    let d = domains::staffing_with_headcount(norn_ir::PropertyType::Text { format: None })?;
+    let projection = Projection::new(&d.definitions, &d.scope, &d.facts)?;
+    assert!(projection.optimize().is_err());
     Ok(())
 }

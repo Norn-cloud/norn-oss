@@ -11,7 +11,10 @@ pub(super) fn coverage(projection: &Projection<'_>) -> Result<Value> {
     let solve = projection.optimize()?;
     let result = serde_json::to_value(&solve.evidence)?;
     assert_eq!(result.get("status"), Some(&json!("optimal")));
-    assert_eq!(result.get("solution"), Some(&json!({"staff.count":3.0})));
+    assert_eq!(
+        result.get("solution"),
+        Some(&json!({"staffing.Shift.headcount":3.0}))
+    );
     assert_eq!(result.get("objectiveValue"), Some(&json!(3.0)));
     assert_eq!(result.get("maxConstraintViolation"), Some(&json!(0.0)));
     Ok(serde_json::to_value(solve)?)
