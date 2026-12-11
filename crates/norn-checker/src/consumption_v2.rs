@@ -166,7 +166,7 @@ pub enum ClaimProgress {
 pub fn claim_progress(input: &ClaimContracts<'_>, kind: &str, property: &str) -> ClaimProgress {
     let checks = Checks::new(input);
     let lifecycles = input.index.effective_lifecycles(kind, input.scope);
-    let Some(lc) = lifecycles.get(property) else {
+    let Some(lc) = lifecycles.get(&norn_ir::PropertyId(property.to_owned())) else {
         return ClaimProgress::Unknown(format!("missing lifecycle {kind}.{property}"));
     };
     if checks.mode(kind) != ConsumptionMode::Linear
