@@ -26,13 +26,7 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
     }
     let assertions = reviewed(probe)?;
     let events = observations(probe)?;
-    let windows: Vec<_> = probe
-        .evidence
-        .iter()
-        .filter(|batch| batch.pins == *p)
-        .filter_map(|batch| batch.window.as_ref())
-        .filter(|w| w.gap_free && w.first_commit <= probe.first_commit)
-        .collect();
+    let windows = candidate_windows(probe);
     let mut findings = Vec::new();
     let applicable_assertions = assertions
         .values()
@@ -114,6 +108,16 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
             .map_err(|_overflow| "assertion count overflow")?,
         findings,
     })
+}
+
+fn candidate_windows(probe: &Probe) -> Vec<&Window> {
+    probe
+        .evidence
+        .iter()
+        .filter(|batch| batch.pins == probe.pins)
+        .filter_map(|batch| batch.window.as_ref())
+        .filter(|w| w.gap_free && w.first_commit <= probe.first_commit)
+        .collect()
 }
 
 fn effect_kind(analysis: Analysis) -> Option<Kind> {
