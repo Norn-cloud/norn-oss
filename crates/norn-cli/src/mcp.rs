@@ -261,39 +261,37 @@ mod tests {
         let mut cursor = std::io::Cursor::new(raw);
         let mut out = Vec::new();
         super::serve_io(&mut session, &mut backend, &mut cursor, &mut out).unwrap();
-        let text = String::from_utf8(out).unwrap();
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 3);
-        let first: serde_json::Value = serde_json::from_str(lines.first().unwrap()).unwrap();
-        assert_eq!(
-            first.pointer("/error/code"),
-            Some(&serde_json::json!(-32600))
-        );
-        let second: serde_json::Value = serde_json::from_str(lines.get(1).unwrap()).unwrap();
-        assert_eq!(
-            second.pointer("/error/code"),
-            Some(&serde_json::json!(-32700))
-        );
-        let third: serde_json::Value = serde_json::from_str(lines.get(2).unwrap()).unwrap();
-        assert_eq!(third.get("id"), Some(&serde_json::json!(7)));
-        assert!(third.get("result").is_some());
+        let replies: Vec<serde_json::Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let codes: Vec<_> = replies
+            .iter()
+            .map(|reply| reply.pointer("/error/code")?.as_i64())
+            .collect();
+        assert_eq!(codes, [Some(-32600), Some(-32700), None]);
+        let last = replies.last().unwrap();
+        assert!(last.get("id") == Some(&serde_json::json!(7)) && last.get("result").is_some());
     }
 
-    fn mcp_call(
+    fn assert_check_refused_outside(
         session: &mut norn_api::mcp::Session,
         backend: &mut Human,
-        id: u64,
-        name: &str,
-        arguments: &serde_json::Value,
-    ) -> serde_json::Value {
+        source: &str,
+    ) {
         let req = serde_json::json!({
             "jsonrpc": "2.0",
-            "id": id,
+            "id": 7,
             "method": "tools/call",
-            "params": { "name": name, "arguments": arguments }
+            "params": { "name": "norn.check", "arguments": { "source": source, "org": "org_ops", "env": "dev" } }
         });
         let reply = session.handle(&req.to_string(), backend).unwrap().unwrap();
-        serde_json::from_str(&reply).unwrap()
+        let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        let result = reply.get("result").unwrap();
+        assert_eq!(result.get("isError"), Some(&serde_json::json!(true)));
+        let explanation = result.pointer("/structuredContent/explanation").unwrap();
+        assert!(explanation.as_str().unwrap().contains("working directory"));
     }
 
     #[test]
@@ -301,29 +299,7 @@ mod tests {
         let ws = TempWorkspace::new("escape-refusal").unwrap();
         let mut session = catalog_session_for(ws.path()).unwrap().stateless();
         let mut backend = Human::with_workspace(ws.path().to_path_buf());
-
-        let escape_res = mcp_call(
-            &mut session,
-            &mut backend,
-            7,
-            "norn.check",
-            &serde_json::json!({
-                "source": "../escape.ts",
-                "org": "org_ops",
-                "env": "dev"
-            }),
-        );
-        assert_eq!(
-            escape_res.pointer("/result/isError"),
-            Some(&serde_json::json!(true))
-        );
-        assert!(
-            escape_res
-                .pointer("/result/structuredContent/explanation")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|text| text.contains("working directory"))
-        );
-
+        assert_check_refused_outside(&mut session, &mut backend, "../escape.ts");
         #[cfg(unix)]
         {
             let outside = TempWorkspace::new("outside-symlink").unwrap();
@@ -331,27 +307,7 @@ mod tests {
             std::fs::create_dir_all(ws.path().join("src")).unwrap();
             let link = ws.path().join("src/escape_link.ts");
             std::os::unix::fs::symlink(&secret, &link).unwrap();
-            let sym_res = mcp_call(
-                &mut session,
-                &mut backend,
-                8,
-                "norn.check",
-                &serde_json::json!({
-                    "source": "src/escape_link.ts",
-                    "org": "org_ops",
-                    "env": "dev"
-                }),
-            );
-            assert_eq!(
-                sym_res.pointer("/result/isError"),
-                Some(&serde_json::json!(true))
-            );
-            assert!(
-                sym_res
-                    .pointer("/result/structuredContent/explanation")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|text| text.contains("working directory"))
-            );
+            assert_check_refused_outside(&mut session, &mut backend, "src/escape_link.ts");
         }
     }
 
