@@ -105,9 +105,9 @@ impl HttpProvider {
 impl Drop for HttpProvider {
     fn drop(&mut self) {
         if let Ok(mut s) = TcpStream::connect(self.addr) && s.write_all(b"POST /shutdown HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").is_ok() {
-            let ok = s.flush().is_ok(); drop(ok);
+            let _ = s.flush();
         }
-        if let Some(h) = self.handle.take() { let ok = h.join().is_ok(); drop(ok); }
+        if let Some(h) = self.handle.take() { let _ = h.join(); }
     }
 }
 
@@ -320,8 +320,9 @@ fn connector_function_refuses_mismatches_and_fences_unqualified_unknown_outcomes
     let m_path = dir.path().join("mismatch.sqlite");
     let mut cell = open_cell(&m_path, &pack.model, true)?;
     seed_order(&mut cell, "ord-2", "draft")?;
-    seed_order(&mut cell, "ord-3", "dispatched")?;
+    seed_order(&mut cell, "ord-3", "draft")?;
     assert!(matches!(invoke_v2(&mut cell, &pack, &pack.dispatch_idem, "order.dispatch.action", "m-1", json!({"ids": {"order": "ord-2"}, "input": {}})), Ok(ActionOutcome::Committed { .. })));
+    assert!(matches!(invoke_v2(&mut cell, &pack, &pack.dispatch_idem, "order.dispatch.action", "m-3", json!({"ids": {"order": "ord-3"}, "input": {}})), Ok(ActionOutcome::Committed { .. })));
     let ClaimOutcome::Fresh(cmd) = cell.claim_perform()? else { return Err("expected fresh claim".into()); };
     let (dispatched, _) = dispatched_from_command(&cmd)?.ok_or("binding")?;
     let receipt = make_receipt(&dispatched, "chg-2")?;
