@@ -3876,24 +3876,27 @@ mod identity_history_tests {
         let dir = tempfile::tempdir().expect("directory");
         let path = dir.path().join("model_hash_cache.sqlite");
         let (mut store, current) = legacy_fixture(&path, 1);
-        assert!(store.read().installed_definition_model_hash(99).expect("missing").is_none());
-        let expected = Some(current.model_hash().to_owned());
-        assert_eq!(store.read().installed_definition_model_hash(1).expect("cold"), expected);
-        assert!(store.verified_receipts.borrow().model_hashes.contains_version(1));
-        store.commit(&batch(vec![put("third", "xyz")])).expect("ordinary write");
-        assert!(store.verified_receipts.borrow().model_hashes.contains_version(1));
-        assert_eq!(store.conn.read_snapshot(|| store.read().installed_definition_model_hash(1)).expect("snapshot hit"), expected);
-        let mut v2_input = definition_input(&current);
-        v2_input.receipt_sha256 = "b".repeat(64);
-        store.install_definitions(current.clone(), v2_input, Some(1), "s").expect("v2 install");
-        assert!(store.verified_receipts.borrow().model_hashes.is_empty());
-        assert_eq!(store.read().installed_definition_model_hash(2).expect("v2 cold"), expected);
-        let raw = NativeEngine::open(&path, StoreOptions::default()).expect("external engine");
-        raw.definition_writes(|| raw.execute("UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'tampered-ext' WHERE \"version\" = 2", &[])).expect("external tamper");
-        drop(raw);
-        assert_eq!(store.read().installed_definition_model_hash(2).expect("ext invalidated"), Some("tampered-ext".to_owned()));
-        store.conn.definition_writes(|| store.conn.execute("UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'tampered-local' WHERE \"version\" = 2", &[])).expect("local tamper");
-        assert_eq!(store.read().installed_definition_model_hash(2).expect("local invalidated"), Some("tampered-local".to_owned()));
+        let expected = current.model_hash().to_owned();
+        for (step, version, want) in [
+            ("missing", 99, None),
+            ("cold", 1, Some(expected.as_str())),
+            ("after_write", 1, Some(expected.as_str())),
+            ("snapshot_hit", 1, Some(expected.as_str())),
+            ("install_v2", 2, Some(expected.as_str())),
+            ("ext_tamper", 2, Some("tampered-ext")),
+            ("local_tamper", 2, Some("tampered-local")),
+        ] {
+            match step {
+                "after_write" => { store.commit(&batch(vec![put("third", "xyz")])).expect("write"); assert!(store.verified_receipts.borrow().model_hashes.contains_version(1)); }
+                "install_v2" => { let mut inp = definition_input(&current); inp.receipt_sha256 = "b".repeat(64); store.install_definitions(current.clone(), inp, Some(1), "s").expect("v2"); assert!(store.verified_receipts.borrow().model_hashes.is_empty()); }
+                "ext_tamper" => { let raw = NativeEngine::open(&path, StoreOptions::default()).expect("ext"); raw.definition_writes(|| raw.execute("UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'tampered-ext' WHERE \"version\" = 2", &[])).expect("ext tamper"); }
+                "local_tamper" => { store.conn.definition_writes(|| store.conn.execute("UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'tampered-local' WHERE \"version\" = 2", &[])).expect("local tamper"); }
+                _ => {}
+            }
+            let got = if step == "snapshot_hit" { store.conn.read_snapshot(|| store.read().installed_definition_model_hash(version)).expect(step) } else { store.read().installed_definition_model_hash(version).expect(step) };
+            assert_eq!(got.as_deref(), want, "{step}");
+            if step == "cold" { assert!(store.verified_receipts.borrow().model_hashes.contains_version(1)); }
+        }
     }
 
     #[tokio::test]
