@@ -33,8 +33,8 @@ fn jwt(org: &str, kind: &str, role: &str, amr: &str, age: u64, secret: u8) -> St
     let claims = format!(
         r#"{{"iss":"{ISSUER}","aud":"norn-host","sub":"u1","iat":{iat},"exp":{exp},"norn":{{"kind":"{kind}","org":"{org}","role":"{role}","amr":"{amr}"}}}}"#
     );
-    let (head, body) = (B64.encode(r#"{"alg":"EdDSA","kid":"k1"}"#), B64.encode(claims));
-    let key = SigningKey::from_bytes(&[secret; 32]);
+    let head = B64.encode(r#"{"alg":"EdDSA","kid":"k1"}"#);
+    let (body, key) = (B64.encode(claims), SigningKey::from_bytes(&[secret; 32]));
     let sig = B64.encode(key.sign(format!("{head}.{body}").as_bytes()).to_bytes());
     format!("Bearer {head}.{body}.{sig}")
 }
@@ -203,12 +203,12 @@ fn session_capabilities_crdt_presence_and_ifc_telemetry_invariants() {
     use session::capability::{self as sc, CapabilityDenied as Den};
     use session::frame::{PresenceCursor, SessionAddress as Addr, SessionFrame, SessionKind};
     let addr = Addr::new(SessionKind::Crdt, "org_a", "prod", "doc:1").unwrap();
-    let key = addr.actor_key();
+    let (now, key) = (1_700_000_000_000_u64, addr.actor_key());
     assert_eq!(Addr::parse_actor_key(&key), Ok(addr.clone()));
     assert!(Addr::parse_actor_key("session/crdt/o/e/../x").is_err());
     let s1 = sc::SessionSigner::from_secret("0123456789abcdef0123456789abcdef").unwrap();
     let s2 = sc::SessionSigner::from_secret("fedcba9876543210fedcba9876543210").unwrap();
-    let (now, mut pres) = (1_700_000_000_000_u64, session::presence::PresenceMap::default());
+    let mut pres = session::presence::PresenceMap::default();
     let raw = r#"{"orgId":"org_a","environmentId":"prod","principal":"u1","kind":"crdt","resource":"doc:1","mode":"write","markingClearance":["pii","fin","pii"],"expMs":1700000300000,"jti":"j1"}"#;
     let cap: sc::SessionCapability = serde_json::from_str(raw).unwrap();
     let tok = s1.mint(cap.clone(), now).unwrap();
