@@ -14,6 +14,16 @@ use super::frame::{
 };
 use super::{SessionActor, send_frame, store};
 
+struct PreparedCheckpoint {
+    projected: Value,
+    digest: String,
+    next_rev: u64,
+    seq: u64,
+    ops_before: u32,
+    snapshot: Vec<u8>,
+    peers: Vec<WebSocket>,
+}
+
 impl SessionActor {
     pub(super) async fn handle_op(
         &self,
@@ -129,7 +139,63 @@ impl SessionActor {
         payload: &[u8],
         now: u64,
     ) {
-        let (seq, should_compact, snapshot_for_compact, fanout) = {
+        let candidate_seq = {
+            let state = self.state.lock().await;
+            if let Err(error) = state.driver.validate_update(payload) {
+                send_frame(
+                    ws,
+                    &SessionFrame::error("crdt.apply_failed", error.to_string(), false),
+                );
+                return;
+            }
+            state.seq.saturating_add(1)
+        };
+        let fresh = match store::append_crdt_op(ctx.sql(), candidate_seq, op_id, payload, now).await
+        {
+            Ok(fresh) => fresh,
+            Err(_error) => {
+                send_frame(
+                    ws,
+                    &SessionFrame::error(
+                        "session.storage_error",
+                        "failed to persist CRDT op",
+                        true,
+                    ),
+                );
+                return;
+            }
+        };
+        if !fresh {
+            let current_seq = self.state.lock().await.seq;
+            send_frame(
+                ws,
+                &SessionFrame::Ack {
+                    ref_id: op_id.to_owned(),
+                    seq: current_seq,
+                    accepted: true,
+                },
+            );
+            return;
+        }
+        self.commit_crdt_op(
+            ctx,
+            ws,
+            (sender_id, candidate_seq, now),
+            (op_id, payload_b64, payload),
+        )
+        .await;
+    }
+
+    async fn commit_crdt_op(
+        &self,
+        ctx: &Ctx<Self>,
+        ws: &WebSocket,
+        meta: (u64, u64, u64),
+        op: (&str, &str, &[u8]),
+    ) {
+        let (sender_id, candidate_seq, now) = meta;
+        let (op_id, payload_b64, payload) = op;
+        let (seq, compact_plan, fanout) = {
             let mut state = self.state.lock().await;
             if let Err(error) = state.driver.apply_update(payload) {
                 send_frame(
@@ -138,32 +204,32 @@ impl SessionActor {
                 );
                 return;
             }
-            state.seq = state.seq.saturating_add(1);
+            state.seq = state.seq.max(candidate_seq);
             state.uncompacted_ops = state.uncompacted_ops.saturating_add(1);
-            let compact = state.uncompacted_ops >= MAX_UNCOMPACTED_OPS;
-            let snap = if compact {
-                state.uncompacted_ops = 0;
-                Some(state.driver.export_snapshot())
+            let plan = if state.uncompacted_ops >= MAX_UNCOMPACTED_OPS {
+                let ops = state.uncompacted_ops;
+                state.driver.export_snapshot().ok().map(|snap| (snap, ops))
             } else {
                 None
             };
             let targets: Vec<WebSocket> = state
                 .peers
                 .values()
-                .filter(|peer| peer.id != sender_id && peer.capability.is_some())
+                .filter(|peer| {
+                    peer.id != sender_id
+                        && peer.capability.as_ref().is_some_and(|cap| cap.exp_ms > now)
+                })
                 .map(|peer| peer.ws.clone())
                 .collect();
-            (state.seq, compact, snap, targets)
+            (state.seq, plan, targets)
         };
-        if let Err(_error) = store::append_crdt_op(ctx.sql(), seq, op_id, payload, now).await {
-            send_frame(
-                ws,
-                &SessionFrame::error("session.storage_error", "failed to persist CRDT op", true),
-            );
-            return;
-        }
-        if should_compact && let Some(snapshot) = snapshot_for_compact {
-            let _compacted = store::compact_crdt_snapshot(ctx.sql(), &snapshot, seq).await;
+        if let Some((snapshot, ops)) = compact_plan
+            && store::compact_crdt_snapshot(ctx.sql(), &snapshot, seq)
+                .await
+                .is_ok()
+        {
+            let mut state = self.state.lock().await;
+            state.uncompacted_ops = state.uncompacted_ops.saturating_sub(ops);
         }
         let broadcast = SessionFrame::Op {
             op_id: op_id.to_owned(),
@@ -197,19 +263,23 @@ impl SessionActor {
         payload: &[u8],
         now: u64,
     ) {
-        let (seq, fanout) = {
-            let mut state = self.state.lock().await;
-            state.seq = state.seq.saturating_add(1);
-            let targets: Vec<WebSocket> = state
-                .peers
-                .values()
-                .filter(|peer| peer.id != sender_id && peer.capability.is_some())
-                .map(|peer| peer.ws.clone())
-                .collect();
-            (state.seq, targets)
-        };
-        match store::append_stream_entry(ctx.sql(), seq, op_id, payload, now).await {
+        let candidate_seq = self.state.lock().await.seq.saturating_add(1);
+        match store::append_stream_entry(ctx.sql(), candidate_seq, op_id, payload, now).await {
             Ok(true) => {
+                let (seq, fanout) = {
+                    let mut state = self.state.lock().await;
+                    state.seq = state.seq.max(candidate_seq);
+                    let targets: Vec<WebSocket> = state
+                        .peers
+                        .values()
+                        .filter(|peer| {
+                            peer.id != sender_id
+                                && peer.capability.as_ref().is_some_and(|cap| cap.exp_ms > now)
+                        })
+                        .map(|peer| peer.ws.clone())
+                        .collect();
+                    (state.seq, targets)
+                };
                 let frame = SessionFrame::Op {
                     op_id: op_id.to_owned(),
                     payload_b64: payload_b64.to_owned(),
@@ -228,6 +298,7 @@ impl SessionActor {
                 );
             }
             Ok(false) => {
+                let seq = self.state.lock().await.seq;
                 send_frame(
                     ws,
                     &SessionFrame::Ack {
@@ -265,8 +336,8 @@ impl SessionActor {
         bridge_auth: Option<&str>,
         now: u64,
     ) {
-        let fresh = match store::record_connector_dedupe(ctx.sql(), op_id, now).await {
-            Ok(fresh) => fresh,
+        let seen = match store::has_connector_dedupe(ctx.sql(), op_id).await {
+            Ok(seen) => seen,
             Err(_error) => {
                 send_frame(
                     ws,
@@ -275,14 +346,8 @@ impl SessionActor {
                 return;
             }
         };
-        let seq = {
-            let mut state = self.state.lock().await;
-            if fresh {
-                state.seq = state.seq.saturating_add(1);
-            }
-            state.seq
-        };
-        if !fresh {
+        if seen {
+            let seq = self.state.lock().await.seq;
             send_frame(
                 ws,
                 &SessionFrame::Ack {
@@ -330,25 +395,40 @@ impl SessionActor {
             .with_metrics(bytes, latency, 0),
         );
         self.finish_connector_op(
+            ctx,
             address,
             ws,
             &cap.principal,
-            (op_id, seq, bytes, latency),
+            (op_id, now, bytes, latency),
             outcome,
-        );
+        )
+        .await;
     }
 
-    fn finish_connector_op(
+    async fn finish_connector_op(
         &self,
+        ctx: &Ctx<Self>,
         address: &SessionAddress,
         ws: &WebSocket,
         principal: &str,
         meta: (&str, u64, u64, u64),
         outcome: anyhow::Result<CellActionOutcome>,
     ) {
-        let (op_id, seq, bytes, latency) = meta;
+        let (op_id, now, bytes, latency) = meta;
         match outcome {
             Ok(answer) if answer.committed() => {
+                if let Err(error) = store::record_connector_dedupe(ctx.sql(), op_id, now).await {
+                    tracing::warn!(
+                        error = %format!("{error:#}"),
+                        "failed to persist connector dedupe key after CellActor commit"
+                    );
+                }
+                let seq = {
+                    let mut state = self.state.lock().await;
+                    state.seq = state.seq.saturating_add(1);
+                    state.seq
+                };
+                let _advanced = store::advance_seq(ctx.sql(), seq).await;
                 self.telemetry.emit(
                     TelemetryEvent::structural(
                         TelemetryEventKind::ActionCommitted,
@@ -401,6 +481,42 @@ impl SessionActor {
         }
     }
 
+    async fn prepare_checkpoint(&self, ws: &WebSocket, now: u64) -> Option<PreparedCheckpoint> {
+        let state = self.state.lock().await;
+        if state.locked {
+            send_frame(
+                ws,
+                &SessionFrame::error("session.locked", "session is locked", false),
+            );
+            return None;
+        }
+        let snapshot = match state.driver.export_snapshot() {
+            Ok(snap) => snap,
+            Err(error) => {
+                send_frame(
+                    ws,
+                    &SessionFrame::error("crdt.snapshot_failed", error.to_string(), false),
+                );
+                return None;
+            }
+        };
+        let peers = state
+            .peers
+            .values()
+            .filter(|peer| peer.capability.as_ref().is_some_and(|cap| cap.exp_ms > now))
+            .map(|peer| peer.ws.clone())
+            .collect();
+        Some(PreparedCheckpoint {
+            projected: state.driver.project_canonical_json(),
+            digest: state.driver.canonical_digest(),
+            next_rev: state.checkpoint_rev.saturating_add(1),
+            seq: state.seq,
+            ops_before: state.uncompacted_ops,
+            snapshot,
+            peers,
+        })
+    }
+
     pub(super) async fn handle_checkpoint(
         &self,
         ctx: &Ctx<Self>,
@@ -424,37 +540,19 @@ impl SessionActor {
             );
             return true;
         }
-        let (projected, digest, next_rev, seq, snapshot, peers) = {
-            let state = self.state.lock().await;
-            if state.locked {
-                send_frame(
-                    ws,
-                    &SessionFrame::error("session.locked", "session is locked", false),
-                );
-                return true;
-            }
-            let projected = state.driver.project_canonical_json();
-            let text = serde_json::to_string(&projected).unwrap_or_default();
-            let digest = crate::telemetry::hash_identifier("checkpoint", &text);
-            let next_rev = state.checkpoint_rev.saturating_add(1);
-            let snap = state.driver.export_snapshot();
-            let targets: Vec<WebSocket> = state
-                .peers
-                .values()
-                .filter(|peer| peer.capability.is_some())
-                .map(|peer| peer.ws.clone())
-                .collect();
-            (projected, digest, next_rev, state.seq, snap, targets)
+        let _checkpoint_guard = self.checkpoint_lock.lock().await;
+        let Some(prepared) = self.prepare_checkpoint(ws, now_ms()).await else {
+            return true;
         };
         let started = now_ms();
         let input = json!({
             "resourceKey": address.resource_key,
             "sessionKind": address.kind.as_str(),
-            "revision": next_rev,
-            "digest": digest,
-            "state": projected,
+            "revision": prepared.next_rev,
+            "digest": prepared.digest,
+            "state": prepared.projected,
         });
-        let bytes = u64::try_from(snapshot.len()).unwrap_or(u64::MAX);
+        let bytes = u64::try_from(prepared.snapshot.len()).unwrap_or(u64::MAX);
         let outcome = match ctx.client() {
             Ok(client) => {
                 dispatch_cell_action(
@@ -476,9 +574,15 @@ impl SessionActor {
                     ctx,
                     address,
                     ws,
-                    (&cap.principal, action_id, idempotency_key, digest),
-                    (next_rev, seq, bytes, latency),
-                    (snapshot, peers),
+                    (&cap.principal, action_id, idempotency_key, prepared.digest),
+                    (
+                        prepared.next_rev,
+                        prepared.seq,
+                        bytes,
+                        latency,
+                        prepared.ops_before,
+                    ),
+                    (prepared.snapshot, prepared.peers),
                 )
                 .await;
             }
@@ -533,19 +637,23 @@ impl SessionActor {
         address: &SessionAddress,
         ws: &WebSocket,
         ids: (&str, &str, &str, String),
-        metrics: (u64, u64, u64, u64),
+        metrics: (u64, u64, u64, u64, u32),
         delivery: (Vec<u8>, Vec<WebSocket>),
     ) {
         let (principal, action_id, idempotency_key, digest) = ids;
-        let (next_rev, seq, bytes, latency) = metrics;
+        let (next_rev, seq, bytes, latency, ops_before) = metrics;
         let (snapshot, peers) = delivery;
         let _recorded = store::record_checkpoint(ctx.sql(), next_rev, &digest).await;
-        let _compacted = store::compact_crdt_snapshot(ctx.sql(), &snapshot, seq).await;
+        let compacted = store::compact_crdt_snapshot(ctx.sql(), &snapshot, seq)
+            .await
+            .is_ok();
         {
             let mut state = self.state.lock().await;
             state.checkpoint_rev = next_rev;
             state.checkpoint_digest.clone_from(&digest);
-            state.uncompacted_ops = 0;
+            if compacted {
+                state.uncompacted_ops = state.uncompacted_ops.saturating_sub(ops_before);
+            }
         }
         let confirmed = SessionFrame::Checkpoint {
             action_id: action_id.to_owned(),

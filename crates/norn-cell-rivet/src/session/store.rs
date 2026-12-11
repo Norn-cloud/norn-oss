@@ -252,7 +252,7 @@ pub async fn append_crdt_op(
     .await
     .context("insert CRDT op")?;
     db.run(
-        "UPDATE _norn_session_meta SET seq = ?1 WHERE id = 1",
+        "UPDATE _norn_session_meta SET seq = MAX(seq, ?1) WHERE id = 1",
         Some(vec![BindParam::Integer(signed(seq))]),
     )
     .await
@@ -346,23 +346,45 @@ pub async fn record_revocation(
     Ok(())
 }
 
-/// Record a connector dedupe event key, returning `true` if newly seen or `false` if duplicate.
-/// Prunes oldest keys beyond [`MAX_DEDUPE_ENTRIES`].
+/// Advance the durable sequence counter monotonically without regressing under concurrency.
+///
+/// # Errors
+/// Returns a storage error if the update fails.
+pub async fn advance_seq(db: &SqliteDb, seq: u64) -> Result<()> {
+    db.run(
+        "UPDATE _norn_session_meta SET seq = MAX(seq, ?1) WHERE id = 1",
+        Some(vec![BindParam::Integer(signed(seq))]),
+    )
+    .await
+    .context("advance session sequence")?;
+    Ok(())
+}
+
+/// Return `true` if `event_key` has already been committed in the connector dedupe window.
 ///
 /// # Errors
 /// Returns a storage error if SQLite fails.
-pub async fn record_connector_dedupe(db: &SqliteDb, event_key: &str, now_ms: u64) -> Result<bool> {
+pub async fn has_connector_dedupe(db: &SqliteDb, event_key: &str) -> Result<bool> {
     let existing = db
         .query(
             "SELECT 1 FROM _norn_session_connector_dedupe WHERE event_key = ?1",
             Some(vec![BindParam::Text(event_key.to_owned())]),
         )
         .await?;
-    if !existing.rows.is_empty() {
+    Ok(!existing.rows.is_empty())
+}
+
+/// Record a connector dedupe event key, returning `true` if newly seen or `false` if duplicate.
+/// Prunes oldest keys beyond [`MAX_DEDUPE_ENTRIES`].
+///
+/// # Errors
+/// Returns a storage error if SQLite fails.
+pub async fn record_connector_dedupe(db: &SqliteDb, event_key: &str, now_ms: u64) -> Result<bool> {
+    if has_connector_dedupe(db, event_key).await? {
         return Ok(false);
     }
     db.run(
-        "INSERT INTO _norn_session_connector_dedupe (event_key, seen_at_ms) VALUES (?1, ?2)",
+        "INSERT OR IGNORE INTO _norn_session_connector_dedupe (event_key, seen_at_ms) VALUES (?1, ?2)",
         Some(vec![
             BindParam::Text(event_key.to_owned()),
             BindParam::Integer(signed(now_ms)),
@@ -414,7 +436,7 @@ pub async fn append_stream_entry(
     .await
     .context("insert stream entry")?;
     db.run(
-        "UPDATE _norn_session_meta SET seq = ?1 WHERE id = 1",
+        "UPDATE _norn_session_meta SET seq = MAX(seq, ?1) WHERE id = 1",
         Some(vec![BindParam::Integer(signed(seq))]),
     )
     .await
@@ -457,6 +479,20 @@ pub async fn stream_since(db: &SqliteDb, after_seq: u64) -> Result<Vec<StreamEnt
     Ok(entries)
 }
 
+/// Return `true` if `idempotency_key` has already been applied to this session.
+///
+/// # Errors
+/// Returns a storage error if SQLite fails.
+pub async fn has_outbound_command(db: &SqliteDb, idempotency_key: &str) -> Result<bool> {
+    let existing = db
+        .query(
+            "SELECT 1 FROM _norn_session_outbound_dedupe WHERE idempotency_key = ?1",
+            Some(vec![BindParam::Text(idempotency_key.to_owned())]),
+        )
+        .await?;
+    Ok(!existing.rows.is_empty())
+}
+
 /// Record a `CellActor → SessionActor` outbound idempotency key; returns `true` if newly applied.
 ///
 /// # Errors
@@ -467,17 +503,11 @@ pub async fn record_outbound_command(
     command_kind: &str,
     now_ms: u64,
 ) -> Result<bool> {
-    let existing = db
-        .query(
-            "SELECT 1 FROM _norn_session_outbound_dedupe WHERE idempotency_key = ?1",
-            Some(vec![BindParam::Text(idempotency_key.to_owned())]),
-        )
-        .await?;
-    if !existing.rows.is_empty() {
+    if has_outbound_command(db, idempotency_key).await? {
         return Ok(false);
     }
     db.run(
-        "INSERT INTO _norn_session_outbound_dedupe (idempotency_key, command_kind, applied_at_ms)
+        "INSERT OR IGNORE INTO _norn_session_outbound_dedupe (idempotency_key, command_kind, applied_at_ms)
          VALUES (?1, ?2, ?3)",
         Some(vec![
             BindParam::Text(idempotency_key.to_owned()),

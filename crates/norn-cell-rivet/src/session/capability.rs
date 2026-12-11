@@ -202,7 +202,9 @@ impl SessionSigner {
         if let Some(secret) = config.storage_secrets.lineage_key.as_deref() {
             return Self::from_secret(secret);
         }
-        if norn_cell_do::fixtures_enabled() {
+        if norn_cell_do::fixtures_enabled()
+            && config.profile == crate::config::HostProfile::Standard
+        {
             return Self::from_secret("norn-local-fixtures-session-key-do-not-use-in-prod");
         }
         Err(CapabilityDenied::KeyUnavailable)

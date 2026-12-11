@@ -10,7 +10,7 @@
 //! last-writer-wins tie-breaking by `(lamport, peer_id)`, binary state-vector & delta diff
 //! encoding (`NLR1` envelope), full snapshots, and canonical sorted-key JSON projection.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -22,6 +22,8 @@ use super::frame::MAX_OP_PAYLOAD_BYTES;
 pub const LORO_WIRE_MAGIC: &[u8; 4] = b"NLR1";
 /// Maximum total causal operations retained in one CRDT document before compaction.
 pub const MAX_CRDT_OPS: usize = 16_384;
+/// Maximum binary snapshot size persisted in actor-local SQLite (4 MiB).
+pub const MAX_CRDT_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum distinct peers tracked in a single CRDT state vector.
 pub const MAX_CRDT_PEERS: usize = 4096;
 /// Maximum containers held in one CRDT document.
@@ -68,11 +70,23 @@ pub trait CrdtDriver: Send + Sync {
     /// Driver identifier (e.g. `"loro-wire"`, `"loro"`, `"yrs"`).
     fn driver_name(&self) -> &'static str;
 
-    /// Apply a binary CRDT update or snapshot idempotently.
+    /// Validate a binary CRDT wire update without mutating driver state.
+    ///
+    /// # Errors
+    /// Returns [`CrdtError`] if the update is malformed or violates resource caps.
+    fn validate_update(&self, bytes: &[u8]) -> Result<(), CrdtError>;
+
+    /// Apply a binary CRDT update idempotently (enforcing wire op size caps).
     ///
     /// # Errors
     /// Returns [`CrdtError`] if the update is malformed or violates resource caps.
     fn apply_update(&mut self, bytes: &[u8]) -> Result<CrdtApplyReport, CrdtError>;
+
+    /// Apply a persisted binary CRDT snapshot (enforcing [`MAX_CRDT_SNAPSHOT_BYTES`]).
+    ///
+    /// # Errors
+    /// Returns [`CrdtError`] if the snapshot is malformed or violates resource caps.
+    fn apply_snapshot(&mut self, bytes: &[u8]) -> Result<CrdtApplyReport, CrdtError>;
 
     /// Encode the driver's current causal version vector as compact bytes.
     fn encode_state_vector(&self) -> Vec<u8>;
@@ -84,7 +98,13 @@ pub trait CrdtDriver: Send + Sync {
     fn diff_since(&self, remote_sv: &[u8]) -> Result<Vec<u8>, CrdtError>;
 
     /// Export a self-contained binary snapshot of the entire document.
-    fn export_snapshot(&self) -> Vec<u8>;
+    ///
+    /// # Errors
+    /// Returns [`CrdtError`] if the snapshot cannot be serialized within [`MAX_CRDT_SNAPSHOT_BYTES`].
+    fn export_snapshot(&self) -> Result<Vec<u8>, CrdtError>;
+
+    /// Compute the deterministic lowercase hex SHA-256 digest of the canonical JSON projection.
+    fn canonical_digest(&self) -> String;
 
     /// Project the current CRDT state into canonical sorted-key JSON suitable for
     /// `CellActor` semantic checkpointing.
@@ -188,6 +208,10 @@ impl LoroWireDriver {
     /// # Errors
     /// Returns [`CrdtError`] when encoding fails or exceeds [`MAX_OP_PAYLOAD_BYTES`].
     pub fn encode_ops(ops: &[CrdtOp]) -> Result<Vec<u8>, CrdtError> {
+        Self::encode_ops_with_limit(ops, MAX_OP_PAYLOAD_BYTES)
+    }
+
+    fn encode_ops_with_limit(ops: &[CrdtOp], max_bytes: usize) -> Result<Vec<u8>, CrdtError> {
         let envelope = WireEnvelope {
             version: 1,
             ops: ops.to_vec(),
@@ -197,7 +221,7 @@ impl LoroWireDriver {
         let mut out = Vec::with_capacity(LORO_WIRE_MAGIC.len().saturating_add(json.len()));
         out.extend_from_slice(LORO_WIRE_MAGIC);
         out.extend_from_slice(json.as_bytes());
-        if out.len() > MAX_OP_PAYLOAD_BYTES {
+        if out.len() > max_bytes {
             return Err(CrdtError::PayloadTooLarge);
         }
         Ok(out)
@@ -221,8 +245,11 @@ impl LoroWireDriver {
         out
     }
 
-    fn decode_envelope(bytes: &[u8]) -> Result<WireEnvelope, CrdtError> {
-        if bytes.len() > MAX_OP_PAYLOAD_BYTES {
+    fn decode_envelope_with_limit(
+        bytes: &[u8],
+        max_bytes: usize,
+    ) -> Result<WireEnvelope, CrdtError> {
+        if bytes.len() > max_bytes {
             return Err(CrdtError::PayloadTooLarge);
         }
         let body = bytes
@@ -237,6 +264,57 @@ impl LoroWireDriver {
             )));
         }
         Ok(envelope)
+    }
+
+    fn validate_envelope(
+        &self,
+        envelope: &WireEnvelope,
+    ) -> Result<BTreeMap<(u64, u64), CrdtOp>, CrdtError> {
+        let mut pending: BTreeMap<(u64, u64), CrdtOp> = BTreeMap::new();
+        let mut new_peers: BTreeSet<u64> = BTreeSet::new();
+        for op in &envelope.ops {
+            if op.counter == 0 {
+                return Err(CrdtError::Malformed(
+                    "CRDT operation counter must be >= 1".to_owned(),
+                ));
+            }
+            let key = (op.peer_id, op.counter);
+            if self.ops.contains_key(&key) || pending.contains_key(&key) {
+                continue;
+            }
+            if self.ops.len().saturating_add(pending.len()) >= MAX_CRDT_OPS {
+                return Err(CrdtError::LimitExceeded("max CRDT ops"));
+            }
+            if !self.frontier.contains_key(&op.peer_id)
+                && !BTreeSet::contains(&new_peers, &op.peer_id)
+            {
+                if self.frontier.len().saturating_add(new_peers.len()) >= MAX_CRDT_PEERS {
+                    return Err(CrdtError::LimitExceeded("max CRDT peers"));
+                }
+                new_peers.insert(op.peer_id);
+            }
+            pending.insert(key, op.clone());
+        }
+        Ok(pending)
+    }
+
+    fn apply_envelope(&mut self, envelope: &WireEnvelope) -> Result<CrdtApplyReport, CrdtError> {
+        let pending = self.validate_envelope(envelope)?;
+        let mut applied_ops = 0_u32;
+        for (key, op) in pending {
+            let entry = self.frontier.entry(op.peer_id).or_insert(0);
+            if op.counter > *entry {
+                *entry = op.counter;
+            }
+            self.ops.insert(key, op);
+            applied_ops = applied_ops.saturating_add(1);
+        }
+        let total_ops = u32::try_from(self.ops.len()).unwrap_or(u32::MAX);
+        Ok(CrdtApplyReport {
+            applied_ops,
+            total_ops,
+            changed: applied_ops > 0,
+        })
     }
 
     fn decode_state_vector(bytes: &[u8]) -> Result<BTreeMap<u64, u64>, CrdtError> {
@@ -266,38 +344,20 @@ impl CrdtDriver for LoroWireDriver {
         "loro-wire"
     }
 
+    fn validate_update(&self, bytes: &[u8]) -> Result<(), CrdtError> {
+        let envelope = Self::decode_envelope_with_limit(bytes, MAX_OP_PAYLOAD_BYTES)?;
+        let _pending = self.validate_envelope(&envelope)?;
+        Ok(())
+    }
+
     fn apply_update(&mut self, bytes: &[u8]) -> Result<CrdtApplyReport, CrdtError> {
-        let envelope = Self::decode_envelope(bytes)?;
-        let mut applied_ops = 0_u32;
-        for op in envelope.ops {
-            if op.counter == 0 {
-                return Err(CrdtError::Malformed(
-                    "CRDT operation counter must be >= 1".to_owned(),
-                ));
-            }
-            let key = (op.peer_id, op.counter);
-            if self.ops.contains_key(&key) {
-                continue;
-            }
-            if self.ops.len() >= MAX_CRDT_OPS {
-                return Err(CrdtError::LimitExceeded("max CRDT ops"));
-            }
-            if !self.frontier.contains_key(&op.peer_id) && self.frontier.len() >= MAX_CRDT_PEERS {
-                return Err(CrdtError::LimitExceeded("max CRDT peers"));
-            }
-            let entry = self.frontier.entry(op.peer_id).or_insert(0);
-            if op.counter > *entry {
-                *entry = op.counter;
-            }
-            self.ops.insert(key, op);
-            applied_ops = applied_ops.saturating_add(1);
-        }
-        let total_ops = u32::try_from(self.ops.len()).unwrap_or(u32::MAX);
-        Ok(CrdtApplyReport {
-            applied_ops,
-            total_ops,
-            changed: applied_ops > 0,
-        })
+        let envelope = Self::decode_envelope_with_limit(bytes, MAX_OP_PAYLOAD_BYTES)?;
+        self.apply_envelope(&envelope)
+    }
+
+    fn apply_snapshot(&mut self, bytes: &[u8]) -> Result<CrdtApplyReport, CrdtError> {
+        let envelope = Self::decode_envelope_with_limit(bytes, MAX_CRDT_SNAPSHOT_BYTES)?;
+        self.apply_envelope(&envelope)
     }
 
     fn encode_state_vector(&self) -> Vec<u8> {
@@ -326,9 +386,13 @@ impl CrdtDriver for LoroWireDriver {
         Self::encode_ops(&missing)
     }
 
-    fn export_snapshot(&self) -> Vec<u8> {
+    fn export_snapshot(&self) -> Result<Vec<u8>, CrdtError> {
         let all: Vec<CrdtOp> = self.ops.values().cloned().collect();
-        Self::encode_ops(&all).unwrap_or_else(|_| LORO_WIRE_MAGIC.to_vec())
+        Self::encode_ops_with_limit(&all, MAX_CRDT_SNAPSHOT_BYTES)
+    }
+
+    fn canonical_digest(&self) -> String {
+        Self::canonical_digest(self)
     }
 
     fn project_canonical_json(&self) -> Value {

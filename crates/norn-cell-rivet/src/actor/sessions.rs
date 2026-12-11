@@ -74,9 +74,12 @@ fn is_admin_role(roles: &[String]) -> bool {
 }
 
 fn can_write_role(roles: &[String]) -> bool {
-    roles
-        .iter()
-        .any(|role| !matches!(role.as_str(), "viewer" | "cloud.viewer" | "readonly"))
+    roles.iter().any(|role| {
+        matches!(
+            role.as_str(),
+            "owner" | "admin" | "member" | "cloud.admin" | "cloud.operator" | "cloud.reconciler"
+        )
+    })
 }
 
 impl CellActor {

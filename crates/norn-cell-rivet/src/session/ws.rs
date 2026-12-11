@@ -45,6 +45,7 @@ impl SessionActor {
                         id,
                         label: peer_id,
                         ws: ws.clone(),
+                        first_frame_seen: false,
                         capability: None,
                         bridge_authorization: None,
                         rate: RateBucket {
@@ -141,7 +142,17 @@ impl SessionActor {
                 .await;
             return false;
         };
-        if raw.len() <= MAX_SESSION_HELLO_BYTES
+        let is_first_frame = {
+            let mut state = self.state.lock().await;
+            let Some(peer) = state.peers.get_mut(&id) else {
+                return false;
+            };
+            let first = !peer.first_frame_seen;
+            peer.first_frame_seen = true;
+            first
+        };
+        if is_first_frame
+            && raw.len() <= MAX_SESSION_HELLO_BYTES
             && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
             && parsed.get("type").and_then(Value::as_str) == Some(SESSION_HELLO)
         {
@@ -428,7 +439,7 @@ impl SessionActor {
             let state = self.state.lock().await;
             let sv = URL_SAFE_NO_PAD.encode(state.driver.encode_state_vector());
             let diff = if remote_sv.is_empty() {
-                Ok(state.driver.export_snapshot())
+                state.driver.export_snapshot()
             } else {
                 state.driver.diff_since(&remote_sv)
             };
@@ -483,7 +494,10 @@ impl SessionActor {
                     let targets: Vec<WebSocket> = state
                         .peers
                         .values()
-                        .filter(|peer| peer.id != id && peer.capability.is_some())
+                        .filter(|peer| {
+                            peer.id != id
+                                && peer.capability.as_ref().is_some_and(|cap| cap.exp_ms > now)
+                        })
                         .map(|peer| peer.ws.clone())
                         .collect();
                     Ok((entry.to_frame(now), new_peak, targets))
@@ -542,7 +556,7 @@ impl SessionActor {
             );
             return true;
         }
-        let kicked = self
+        let kicked = match self
             .revoke_principal(
                 ctx,
                 address,
@@ -551,7 +565,21 @@ impl SessionActor {
                 super::capability::DEFAULT_CAPABILITY_LIFETIME_MS,
                 now_ms(),
             )
-            .await;
+            .await
+        {
+            Ok(kicked) => kicked,
+            Err(_error) => {
+                send_frame(
+                    ws,
+                    &SessionFrame::error(
+                        "session.storage_error",
+                        "failed to persist session revocation",
+                        true,
+                    ),
+                );
+                return true;
+            }
+        };
         let seq = self.state.lock().await.seq;
         send_frame(
             ws,

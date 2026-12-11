@@ -73,6 +73,7 @@ pub(super) struct Peer {
     pub(super) id: u64,
     pub(super) label: String,
     pub(super) ws: WebSocket,
+    pub(super) first_frame_seen: bool,
     pub(super) capability: Option<SessionCapability>,
     pub(super) bridge_authorization: Option<String>,
     pub(super) rate: RateBucket,
@@ -113,6 +114,7 @@ pub struct SessionActor {
     pub(super) config: Arc<HostConfig>,
     pub(super) telemetry: Arc<dyn TelemetrySink>,
     pub(super) state: Mutex<SessionState>,
+    pub(super) checkpoint_lock: Mutex<()>,
     pub(super) next_peer: AtomicU64,
 }
 
@@ -142,6 +144,7 @@ impl Actor for SessionActor {
             config,
             telemetry,
             state: Mutex::new(SessionState::default()),
+            checkpoint_lock: Mutex::new(()),
             next_peer: AtomicU64::new(1),
         })
     }
@@ -152,25 +155,34 @@ impl Actor for SessionActor {
     }
 
     async fn on_sleep(self: Arc<Self>, ctx: Ctx<Self>) -> Result<()> {
-        let (snapshot, seq) = {
+        let pending_compact = {
             let mut state = self.state.lock().await;
             state.presence.clear();
             if state.uncompacted_ops > 0 {
-                let snap = state.driver.export_snapshot();
+                let ops = state.uncompacted_ops;
                 let seq = state.seq;
-                state.uncompacted_ops = 0;
-                (Some(snap), seq)
+                state
+                    .driver
+                    .export_snapshot()
+                    .ok()
+                    .map(|snap| (snap, seq, ops))
             } else {
-                (None, state.seq)
+                None
             }
         };
-        if let Some(snapshot) = snapshot
-            && let Err(error) = store::compact_crdt_snapshot(ctx.sql(), &snapshot, seq).await
-        {
-            tracing::warn!(
-                error = %format!("{error:#}"),
-                "CRDT snapshot compaction before sleep failed"
-            );
+        if let Some((snapshot, seq, ops)) = pending_compact {
+            match store::compact_crdt_snapshot(ctx.sql(), &snapshot, seq).await {
+                Ok(()) => {
+                    let mut state = self.state.lock().await;
+                    state.uncompacted_ops = state.uncompacted_ops.saturating_sub(ops);
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        error = %format!("{error:#}"),
+                        "CRDT snapshot compaction before sleep failed"
+                    );
+                }
+            }
         }
         Ok(())
     }
@@ -223,7 +235,7 @@ impl SessionActor {
         let mut driver: Box<dyn CrdtDriver> = Box::new(LoroWireDriver::new());
         if let Some(snapshot) = &loaded.crdt_snapshot {
             let _report = driver
-                .apply_update(snapshot)
+                .apply_snapshot(snapshot)
                 .map_err(|err| anyhow!("hydrate CRDT snapshot: {err}"))?;
         }
         for (_seq, payload) in &loaded.crdt_ops {
@@ -302,27 +314,22 @@ impl SessionActor {
             Ok(command) => command,
             Err(response) => return *response,
         };
-        let fresh = match store::record_outbound_command(
-            ctx.sql(),
-            command.idempotency_key(),
-            command.kind_label(),
-            now,
-        )
-        .await
-        {
-            Ok(fresh) => fresh,
+        let idem_key = command.idempotency_key().to_owned();
+        let kind_label = command.kind_label();
+        let seen = match store::has_outbound_command(ctx.sql(), &idem_key).await {
+            Ok(seen) => seen,
             Err(error) => {
                 return refusal(
                     503,
                     "host.unavailable",
                     "host",
-                    "could not persist control command",
+                    "could not check control command deduplication",
                     &format!("{error:#}"),
                     true,
                 );
             }
         };
-        if !fresh {
+        if seen {
             let locked = self.state.lock().await.locked;
             return json_response(
                 200,
@@ -334,7 +341,19 @@ impl SessionActor {
                 .unwrap_or_default(),
             );
         }
-        self.apply_control_command(ctx, address, command, now).await
+        let reply = match self.apply_control_command(ctx, address, command, now).await {
+            Ok(reply) => reply,
+            Err(response) => return *response,
+        };
+        if let Err(error) =
+            store::record_outbound_command(ctx.sql(), &idem_key, kind_label, now).await
+        {
+            tracing::warn!(
+                error = %format!("{error:#}"),
+                "failed to persist outbound control idempotency key after apply"
+            );
+        }
+        json_response(200, serde_json::to_string(&reply).unwrap_or_default())
     }
 
     fn parse_control_request(
@@ -406,7 +425,7 @@ impl SessionActor {
         address: &SessionAddress,
         command: SessionControlCommand,
         now: u64,
-    ) -> Response {
+    ) -> Result<SessionControlReply, Box<Response>> {
         let reply = match command {
             SessionControlCommand::SessionKick {
                 principal,
@@ -416,7 +435,17 @@ impl SessionActor {
             } => {
                 let kicked = self
                     .revoke_principal(ctx, address, &principal, &reason, ttl_ms, now)
-                    .await;
+                    .await
+                    .map_err(|error| {
+                        Box::new(refusal(
+                            503,
+                            "host.unavailable",
+                            "host",
+                            "could not persist session revocation",
+                            &format!("{error:#}"),
+                            true,
+                        ))
+                    })?;
                 let locked = self.state.lock().await.locked;
                 SessionControlReply {
                     disposition: ControlDisposition::Applied,
@@ -426,19 +455,24 @@ impl SessionActor {
             }
             SessionControlCommand::CrdtLock { locked, reason, .. } => {
                 if let Err(error) = store::set_locked(ctx.sql(), locked).await {
-                    return refusal(
+                    return Err(Box::new(refusal(
                         503,
                         "host.unavailable",
                         "host",
                         "could not persist lock state",
                         &format!("{error:#}"),
                         true,
-                    );
+                    )));
                 }
                 let sockets: Vec<WebSocket> = {
                     let mut state = self.state.lock().await;
                     state.locked = locked;
-                    state.peers.values().map(|peer| peer.ws.clone()).collect()
+                    state
+                        .peers
+                        .values()
+                        .filter(|peer| peer.capability.as_ref().is_some_and(|cap| cap.exp_ms > now))
+                        .map(|peer| peer.ws.clone())
+                        .collect()
                 };
                 if locked {
                     let notice = SessionFrame::error("session.locked", reason, false);
@@ -457,36 +491,50 @@ impl SessionActor {
                 channel,
                 payload,
             } => {
-                self.apply_connector_send(address, idempotency_key, channel, payload, now)
-                    .await
+                self.apply_connector_send(ctx, address, idempotency_key, channel, payload, now)
+                    .await?
             }
         };
-        json_response(200, serde_json::to_string(&reply).unwrap_or_default())
+        Ok(reply)
     }
 
     async fn apply_connector_send(
         &self,
+        ctx: &Ctx<Self>,
         address: &SessionAddress,
         idempotency_key: String,
         channel: String,
         payload: serde_json::Value,
         now: u64,
-    ) -> SessionControlReply {
+    ) -> Result<SessionControlReply, Box<Response>> {
         let encoded = json!({ "channel": channel, "payload": payload }).to_string();
         let payload_bytes = encoded.as_bytes();
-        let seq = {
+        let candidate_seq = self.state.lock().await.seq.saturating_add(1);
+        if let Err(error) = store::advance_seq(ctx.sql(), candidate_seq).await {
+            return Err(Box::new(refusal(
+                503,
+                "host.unavailable",
+                "host",
+                "could not persist connector sequence",
+                &format!("{error:#}"),
+                true,
+            )));
+        }
+        let (seq, sockets, locked): (u64, Vec<WebSocket>, bool) = {
             let mut state = self.state.lock().await;
-            state.seq = state.seq.saturating_add(1);
-            state.seq
+            state.seq = state.seq.max(candidate_seq);
+            let targets = state
+                .peers
+                .values()
+                .filter(|peer| peer.capability.as_ref().is_some_and(|cap| cap.exp_ms > now))
+                .map(|peer| peer.ws.clone())
+                .collect();
+            (state.seq, targets, state.locked)
         };
         let frame = SessionFrame::Op {
             op_id: idempotency_key,
             payload_b64: URL_SAFE_NO_PAD.encode(payload_bytes),
             seq,
-        };
-        let sockets: Vec<WebSocket> = {
-            let state = self.state.lock().await;
-            state.peers.values().map(|peer| peer.ws.clone()).collect()
         };
         for ws in sockets {
             send_frame(&ws, &frame);
@@ -501,12 +549,11 @@ impl SessionActor {
             )
             .with_metrics(u64::try_from(payload_bytes.len()).unwrap_or(u64::MAX), 0, 0),
         );
-        let locked = self.state.lock().await.locked;
-        SessionControlReply {
+        Ok(SessionControlReply {
             disposition: ControlDisposition::Applied,
             kicked_peers: 0,
             locked,
-        }
+        })
     }
 
     pub(super) async fn revoke_principal(
@@ -517,11 +564,10 @@ impl SessionActor {
         reason: &str,
         ttl_ms: u64,
         now: u64,
-    ) -> u32 {
+    ) -> Result<u32> {
         let clamped_ttl = ttl_ms.clamp(60_000, capability::MAX_CAPABILITY_LIFETIME_MS);
         let expires_at = now.saturating_add(clamped_ttl);
-        let _persisted =
-            store::record_revocation(ctx.sql(), principal, reason, now, expires_at).await;
+        store::record_revocation(ctx.sql(), principal, reason, now, expires_at).await?;
         let to_kick: Vec<(u64, WebSocket)> = {
             let mut state = self.state.lock().await;
             state
@@ -568,6 +614,6 @@ impl SessionActor {
             .with_principal(principal)
             .with_refusal_code("session.revoked"),
         );
-        count
+        Ok(count)
     }
 }

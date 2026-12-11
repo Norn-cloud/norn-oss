@@ -135,7 +135,15 @@ export function createMemoryCrdtAdapter(peerId = 1): MemoryCrdtAdapter {
   return {
     driverName: "loro-wire",
     applyUpdate(bytes: Uint8Array): void {
-      if (bytes.length < MAGIC.length) return
+      if (
+        bytes.length < MAGIC.length ||
+        bytes[0] !== MAGIC[0] ||
+        bytes[1] !== MAGIC[1] ||
+        bytes[2] !== MAGIC[2] ||
+        bytes[3] !== MAGIC[3]
+      ) {
+        return
+      }
       const payload = textDecoder.decode(bytes.subarray(MAGIC.length))
       const parsed = JSON.parse(payload) as { readonly version?: number; readonly ops?: ReadonlyArray<MemoryCrdtOp> }
       if (parsed.version !== 1 || !Array.isArray(parsed.ops)) return
@@ -181,10 +189,14 @@ export function createMemoryCrdtAdapter(peerId = 1): MemoryCrdtAdapter {
       const sorted = [...ops.values()].sort(
         (a, b) => a.lamport - b.lamport || a.peerId - b.peerId || a.counter - b.counter,
       )
-      const root: Record<string, unknown> = {}
+      const root = Object.create(null) as Record<string, unknown>
       for (const op of sorted) {
         if (op.kind.container === "map_set") {
-          const map = (root[op.kind.name] as Record<string, unknown> | undefined) ?? {}
+          const existing = root[op.kind.name]
+          const map =
+            existing !== undefined && existing !== null && typeof existing === "object"
+              ? (existing as Record<string, unknown>)
+              : (Object.create(null) as Record<string, unknown>)
           if (op.kind.value === null || op.kind.value === undefined) delete map[op.kind.key]
           else map[op.kind.key] = op.kind.value
           root[op.kind.name] = map
@@ -271,6 +283,7 @@ export class SessionClient {
     if (this.#state === "revoked" || this.#socket !== null) return
     this.#setState("connecting")
     const capability = await this.#options.capability()
+    if (this.#state === "closed" || this.#state === "revoked" || this.#socket !== null) return
     const opener = this.#options.connect ?? ((target: string) => new WebSocket(target, SESSION_PROTOCOL) as unknown as SocketLike)
     const socket = opener(this.#options.url)
     this.#socket = socket
@@ -411,15 +424,23 @@ export class SessionClient {
       }
       case "sync": {
         if (frame.seq > this.#seq) this.#seq = frame.seq
-        const stateVector = frame.state_vector_b64.length > 0 ? decodeBase64Url(frame.state_vector_b64) : new Uint8Array(0)
-        const update = frame.update_b64 !== undefined && frame.update_b64.length > 0 ? decodeBase64Url(frame.update_b64) : undefined
-        this.#options.onSync?.({ stateVector, ...(update !== undefined ? { update } : {}), seq: frame.seq })
+        try {
+          const stateVector = frame.state_vector_b64.length > 0 ? decodeBase64Url(frame.state_vector_b64) : new Uint8Array(0)
+          const update = frame.update_b64 !== undefined && frame.update_b64.length > 0 ? decodeBase64Url(frame.update_b64) : undefined
+          this.#options.onSync?.({ stateVector, ...(update !== undefined ? { update } : {}), seq: frame.seq })
+        } catch {
+          return
+        }
         break
       }
       case "op": {
         if (frame.seq > this.#seq) this.#seq = frame.seq
-        const payload = decodeBase64Url(frame.payload_b64)
-        this.#options.onOp?.({ opId: frame.op_id, payload, seq: frame.seq })
+        try {
+          const payload = decodeBase64Url(frame.payload_b64)
+          this.#options.onOp?.({ opId: frame.op_id, payload, seq: frame.seq })
+        } catch {
+          return
+        }
         break
       }
       case "presence": {

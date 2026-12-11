@@ -178,6 +178,9 @@ pub async fn dispatch_cell_action(
         "input": input,
     })
     .to_string();
+    if !super::frame::valid_action_id(action_id) {
+        anyhow::bail!("invalid bridged action_id");
+    }
     let path = format!("/v1/actions/{action_id}");
     let response = handle
         .fetch(&path, Method::POST, headers, Some(Bytes::from(body)))

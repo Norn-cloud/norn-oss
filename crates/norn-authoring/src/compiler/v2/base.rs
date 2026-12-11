@@ -15,8 +15,8 @@ use serde_json::Value;
 
 use super::envelope::EXTENSION_KEY;
 use super::model::{
-    InheritedMembers, LifecycleDecl, LinkDecl, NamingSeriesDecl, ObjectDecl, OwnedRowsDecl,
-    PropertyDecl,
+    CollaborativeDecl, InheritedMembers, LifecycleDecl, LinkDecl, NamingSeriesDecl, ObjectDecl,
+    OwnedRowsDecl, PropertyDecl,
 };
 
 const DEFAULT_INT_LO: i64 = -9_007_199_254_740_991;
@@ -213,12 +213,28 @@ fn parse_v2_extension_object(v2: &Value) -> Option<BaseObjectSchema> {
                 .into_iter()
                 .map(MarkingId)
                 .collect();
+            let collaborative = prop.get("collaborative").and_then(|spec| {
+                let driver = spec.get("driver")?.as_str()?.to_owned();
+                let checkpoint_action = spec
+                    .get("checkpointAction")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let presence = spec
+                    .get("presence")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                Some(CollaborativeDecl {
+                    driver,
+                    checkpoint_action,
+                    presence,
+                })
+            });
             properties.insert(
                 id.clone(),
                 PropertyDecl {
                     ty,
                     markings: prop_markings,
-                    collaborative: None,
+                    collaborative,
                 },
             );
         }

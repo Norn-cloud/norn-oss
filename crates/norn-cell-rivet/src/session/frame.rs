@@ -186,7 +186,7 @@ pub fn valid_resource_key(key: &str) -> bool {
         && !key.contains("..")
 }
 
-/// Validate a short frame identifier (`op_id`, `peer_id`, `ref_id`, `action_id`).
+/// Validate a short frame identifier (`op_id`, `peer_id`, `ref_id`).
 #[must_use]
 pub fn valid_frame_id(id: &str) -> bool {
     let bytes = id.as_bytes();
@@ -194,6 +194,20 @@ pub fn valid_frame_id(id: &str) -> bool {
         && bytes
             .iter()
             .all(|byte| byte.is_ascii_alphanumeric() || b"._:-/".contains(byte))
+}
+
+/// Validate a Norn action identifier interpolated into `/v1/actions/{action_id}`.
+/// Disallows slashes, `..`, and path-segment breakouts.
+#[must_use]
+pub fn valid_action_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    (1..=MAX_FRAME_ID_BYTES).contains(&bytes.len())
+        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(|byte| *byte != b'.')
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(byte))
+        && !id.contains("..")
 }
 
 /// Optional ephemeral cursor position carried inside [`SessionFrame::Presence`].
@@ -353,7 +367,15 @@ impl SessionFrame {
                     ));
                 }
             }
-            Self::Presence { state, .. } => {
+            Self::Presence { cursor, state, .. } => {
+                if let Some(cursor) = cursor
+                    && cursor.field.len() > MAX_FRAME_ID_BYTES
+                {
+                    return Err((
+                        "session.presence_too_large",
+                        format!("presence cursor field exceeds {MAX_FRAME_ID_BYTES} bytes"),
+                    ));
+                }
                 if let Some(state) = state {
                     let encoded = serde_json::to_string(state).unwrap_or_default();
                     if encoded.len() > MAX_PRESENCE_BYTES {
@@ -369,14 +391,30 @@ impl SessionFrame {
                 idempotency_key,
                 ..
             } => {
-                if !valid_frame_id(action_id) || !valid_frame_id(idempotency_key) {
+                if !valid_action_id(action_id) || !valid_frame_id(idempotency_key) {
                     return Err((
                         "session.invalid_checkpoint",
                         "checkpoint action_id and idempotency_key must be valid ids".to_owned(),
                     ));
                 }
             }
-            Self::Sync { .. } | Self::Revoke { .. } | Self::Ack { .. } | Self::Error { .. } => {}
+            Self::Revoke {
+                principal, reason, ..
+            } => {
+                if principal.is_empty() || principal.len() > MAX_FRAME_ID_BYTES {
+                    return Err((
+                        "session.invalid_id",
+                        "revoke principal length out of bounds".to_owned(),
+                    ));
+                }
+                if reason.len() > 512 {
+                    return Err((
+                        "session.frame_too_large",
+                        "revoke reason exceeds 512 bytes".to_owned(),
+                    ));
+                }
+            }
+            Self::Sync { .. } | Self::Ack { .. } | Self::Error { .. } => {}
         }
         Ok(())
     }
