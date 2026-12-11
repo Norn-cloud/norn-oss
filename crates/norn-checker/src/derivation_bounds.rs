@@ -310,7 +310,7 @@ fn relations(
             fun: UnOp::Neg,
             arg,
         } => var(arg).map_or_else(Vec::new, |x| vec![sum(z, x)(0), neg_sum(z, x)(0)]),
-        Op::Declassify { value, .. } => {
+        Op::Declassify { value, .. } | Op::Endorse { value, .. } => {
             var(value).map_or_else(Vec::new, |x| vec![diff(z, x)(0), diff(x, z)(0)])
         }
         Op::Bin { fun, lhs, rhs } => match (var(lhs), var(rhs)) {
