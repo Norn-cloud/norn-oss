@@ -139,3 +139,78 @@ pub enum InstanceError {
     /// The value is of the type but violates a constraint; holds why.
     ConstraintViolation(String),
 }
+
+impl super::EffectiveProperty {
+    /// Tightest explicitly declared `maxLength` across this property's
+    /// effective constraint chain, if any.
+    #[must_use]
+    pub(super) fn explicit_max_length(&self) -> Option<u64> {
+        self.constraints
+            .iter()
+            .filter_map(|constraints| constraints.max_length.map(|max| max.0))
+            .min()
+    }
+
+    /// Enforce versioned [`norn_ir::ValueLimits`] string and collection bounds
+    /// (`min(explicit, hard_ceiling)` when annotated, else `profile_default`)
+    /// without silent truncation.
+    ///
+    /// # Errors
+    /// Returns [`norn_ir::ValueBoundViolation`] when a string or
+    /// collection/JSON value exceeds its effective character, UTF-8 byte, item
+    /// count, or canonical byte limit.
+    pub fn check_value_bounds(
+        &self,
+        value: &norn_ir::RuntimeValue,
+        limits: &norn_ir::ValueLimits,
+    ) -> Result<(), norn_ir::ValueBoundViolation> {
+        if value.is_null() {
+            return Ok(());
+        }
+        match &self.kind {
+            EffectiveKind::Base(norn_ir::PropertyType::Text { .. }) => {
+                if let Some(text) = value.as_str() {
+                    limits.check_text(text, self.explicit_max_length())?;
+                }
+                Ok(())
+            }
+            EffectiveKind::Base(norn_ir::PropertyType::Record { .. }) => {
+                if let norn_ir::RuntimeValue::Object(values) = value {
+                    for member in &self.record_members {
+                        if let Some(member_value) = values.get(member.id.as_str()) {
+                            member.check_value_bounds(member_value, limits)?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+            EffectiveKind::Base(norn_ir::PropertyType::JsonExt { .. }) => {
+                limits.check_runtime_value(value)
+            }
+            EffectiveKind::Base(
+                norn_ir::PropertyType::Integer { .. }
+                | norn_ir::PropertyType::Decimal { .. }
+                | norn_ir::PropertyType::DecimalBinding { .. }
+                | norn_ir::PropertyType::Boolean {}
+                | norn_ir::PropertyType::Timestamp { .. }
+                | norn_ir::PropertyType::Date {}
+                | norn_ir::PropertyType::Duration {}
+                | norn_ir::PropertyType::Enum { .. }
+                | norn_ir::PropertyType::Ref { .. },
+            )
+            | EffectiveKind::Registry(_)
+            | EffectiveKind::Unresolved => Ok(()),
+        }
+    }
+}
+
+pub(super) fn check_json_value_bounds(
+    value: &serde_json::Value,
+    limits: &norn_ir::ValueLimits,
+) -> Result<(), InstanceError> {
+    let runtime = norn_ir::RuntimeValue::from_json(value.clone())
+        .map_err(|error| InstanceError::ConstraintViolation(error.to_string()))?;
+    limits
+        .check_runtime_value(&runtime)
+        .map_err(|error| InstanceError::ConstraintViolation(error.to_string()))
+}

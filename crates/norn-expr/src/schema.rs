@@ -21,7 +21,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Value;
-use norn_ir::JsonValue;
+use norn_ir::{JsonValue, ValueLimits};
+
+#[path = "schema_bounds.rs"]
+mod bounds;
 
 /// Deepest schema nesting the checker admits.
 const MAX_SCHEMA_DEPTH: usize = 32;
@@ -380,16 +383,22 @@ impl Schema {
                 Ok(())
             }
             (Self::Array(items), Value::Array(elements)) => {
+                let limits = ValueLimits::DEFAULT;
+                limits
+                    .check_collection_items(elements.len(), None)
+                    .map_err(|error| Violation::new(path, error.to_string()))?;
                 for (index, element) in elements.iter().enumerate() {
                     items.check(element, &format!("{path}[{index}]"))?;
                 }
-                Ok(())
+                bounds::check_collection_bytes(value, path, &limits)
             }
-            (Self::String(None), Value::String(_))
-            | (Self::Number, Value::Number(_))
+            (Self::String(None), Value::String(text)) => ValueLimits::DEFAULT
+                .check_text(text, None)
+                .map_err(|error| Violation::new(path, error.to_string())),
+            (Self::Number, Value::Number(_))
             | (Self::Boolean, Value::Bool(_))
-            | (Self::Null | Self::Nullable(_), Value::Null)
-            | (Self::Json, _) => Ok(()),
+            | (Self::Null | Self::Nullable(_), Value::Null) => Ok(()),
+            (Self::Json, actual) => bounds::check_value_bounds(actual, path, &ValueLimits::DEFAULT),
             (Self::Decimal(site), Value::Number(number)) => {
                 let mut exact = crate::check::decimal_destination(site)
                     .ok_or_else(|| Violation::new(path, "invalid Decimal schema"))?;

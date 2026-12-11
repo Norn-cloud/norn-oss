@@ -130,9 +130,14 @@ impl Abs {
                 }
             }
             CoreType::Currency => Self::Currency,
-            CoreType::Text { max_bytes } => Self::Text {
-                max_bytes: *max_bytes,
-            },
+            CoreType::Text { max_bytes } => {
+                let limits = norn_ir::ValueLimits::DEFAULT;
+                let effective = u32::try_from(limits.effective_string_byte_bound(Some(*max_bytes)))
+                    .unwrap_or(u32::MAX);
+                Self::Text {
+                    max_bytes: effective,
+                }
+            }
             CoreType::Enum { values } if values.is_empty() => return Err("empty enum".into()),
             CoreType::Enum { values } => Self::Enum(values.clone()),
             CoreType::Instant => Self::Instant,
@@ -145,10 +150,13 @@ impl Abs {
                 may_none: true,
                 inner: Box::new(Self::of(inner)?),
             },
-            CoreType::List { elem, max_len } => Self::List {
-                max_len: *max_len,
-                elem: Box::new(Self::of(elem)?),
-            },
+            CoreType::List { elem, max_len } => {
+                let limits = norn_ir::ValueLimits::DEFAULT;
+                Self::List {
+                    max_len: limits.effective_collection_max_items(Some(*max_len)),
+                    elem: Box::new(Self::of(elem)?),
+                }
+            }
             CoreType::Record { members } => Self::Record(
                 members
                     .iter()
@@ -162,11 +170,13 @@ impl Abs {
     /// Whether `value` is one of the values this abstraction admits.
     #[must_use]
     pub fn contains(&self, value: &Value) -> bool {
+        let limits = norn_ir::ValueLimits::DEFAULT;
         match (self, value) {
             (Self::Bool, Value::Bool(_))
             | (Self::Instant, Value::Instant(_))
-            | (Self::Duration, Value::Duration(_))
-            | (Self::Json, Value::Json(_)) => true,
+            | (Self::Duration, Value::Duration(_)) => true,
+            (Self::Json, Value::Json(raw)) => norn_ir::RuntimeValue::from_json_text(raw)
+                .is_ok_and(|parsed| limits.check_runtime_value(&parsed).is_ok()),
             (Self::Int { lo, hi }, Value::Int(n)) => (lo..=hi).contains(&n),
             (Self::Dec { scale, lo, hi, .. }, Value::Dec(dec)) => {
                 dec.scale() == *scale && (lo..=hi).contains(&&dec.mantissa())
@@ -174,6 +184,8 @@ impl Abs {
             (Self::Currency, Value::Text(text)) => is_currency(text),
             (Self::Text { max_bytes }, Value::Text(text)) => {
                 u32::try_from(text.len()).is_ok_and(|len| len <= *max_bytes)
+                    && u64::try_from(text.chars().count())
+                        .is_ok_and(|chars| chars <= u64::from(limits.hard_string_max_chars))
             }
             (Self::Enum(values), Value::Text(text)) => values.contains(text),
             (Self::Date { lo, hi }, Value::Date(date)) => (lo..=hi).contains(&date),
@@ -182,6 +194,7 @@ impl Abs {
             (Self::List { max_len, elem }, Value::List(items)) => {
                 u32::try_from(items.len()).is_ok_and(|len| len <= *max_len)
                     && items.iter().all(|item| elem.contains(item))
+                    && core_list_bytes_within(items, limits.hard_collection_max_canonical_bytes)
             }
             (Self::Record(members), Value::Record(fields)) => {
                 members.keys().eq(fields.keys())
@@ -485,11 +498,14 @@ pub(crate) fn fit(
             Abs::Int { lo, hi }
         }
         (Abs::Text { max_bytes }, CoreType::Text { max_bytes: max }) => {
-            if max_bytes > max {
+            let limits = norn_ir::ValueLimits::DEFAULT;
+            let cap =
+                u32::try_from(limits.effective_string_byte_bound(Some(*max))).unwrap_or(u32::MAX);
+            if *max_bytes > cap {
                 traps.insert(TrapKind::TextTooLong);
             }
             Abs::Text {
-                max_bytes: *max_bytes.min(max),
+                max_bytes: (*max_bytes).min(cap),
             }
         }
         (Abs::Enum(values), CoreType::Enum { values: declared }) => {
@@ -518,12 +534,19 @@ pub(crate) fn fit(
                 max_len: max,
             },
         ) => {
-            if max_len > max {
+            let limits = norn_ir::ValueLimits::DEFAULT;
+            let cap = limits.effective_collection_max_items(Some(*max));
+            let fitted_elem = fit(elem, ty, traps)?;
+            let fitted_len = (*max_len).min(cap);
+            if *max_len > cap
+                || abs_list_worst_canonical_bytes(fitted_len, &fitted_elem)
+                    > limits.hard_collection_max_canonical_bytes
+            {
                 traps.insert(TrapKind::ListTooLong);
             }
             Abs::List {
-                max_len: *max_len.min(max),
-                elem: Box::new(fit(elem, ty, traps)?),
+                max_len: fitted_len,
+                elem: Box::new(fitted_elem),
             }
         }
         (Abs::Record(fields), CoreType::Record { members }) if fields.keys().eq(members.keys()) => {
@@ -557,16 +580,29 @@ pub(crate) fn conform(value: Value, ty: &CoreType) -> Result<Value, Fault> {
         (value @ Value::Bool(_), CoreType::Bool)
         | (value @ Value::Instant(_), CoreType::Instant)
         | (value @ Value::Duration(_), CoreType::Duration)
-        | (value @ Value::Json(_), CoreType::JsonExt)
         | (value @ Value::Date(_), CoreType::Date)
         | (value @ Value::None, CoreType::Option { .. }) => Ok(value),
+        (Value::Json(raw), CoreType::JsonExt) => {
+            let limits = norn_ir::ValueLimits::DEFAULT;
+            let parsed =
+                norn_ir::RuntimeValue::from_json_text(&raw).map_err(|_error| Fault::Shape)?;
+            if limits.check_runtime_value(&parsed).is_err() {
+                return Err(TrapKind::TextTooLong.into());
+            }
+            Ok(Value::Json(raw))
+        }
         (Value::Int(n), CoreType::Int(range)) if (range.lo..=range.hi).contains(&n) => {
             Ok(Value::Int(n))
         }
         (Value::Int(_), CoreType::Int(_)) => Err(TrapKind::OutOfRange.into()),
         (Value::Text(text), CoreType::Currency) if is_currency(&text) => Ok(Value::Text(text)),
         (Value::Text(text), CoreType::Text { max_bytes }) => {
-            if u32::try_from(text.len()).is_ok_and(|len| len <= *max_bytes) {
+            let limits = norn_ir::ValueLimits::DEFAULT;
+            let cap = limits.effective_string_byte_bound(Some(*max_bytes));
+            if u64::try_from(text.len()).is_ok_and(|len| len <= cap)
+                && u64::try_from(text.chars().count())
+                    .is_ok_and(|chars| chars <= u64::from(limits.hard_string_max_chars))
+            {
                 Ok(Value::Text(text))
             } else {
                 Err(TrapKind::TextTooLong.into())
@@ -584,14 +620,19 @@ pub(crate) fn conform(value: Value, ty: &CoreType) -> Result<Value, Fault> {
         }
         (value, CoreType::Option { inner: ty }) => Ok(Value::Some(Box::new(conform(value, ty)?))),
         (Value::List(items), CoreType::List { elem, max_len }) => {
-            if !u32::try_from(items.len()).is_ok_and(|len| len <= *max_len) {
+            let limits = norn_ir::ValueLimits::DEFAULT;
+            let cap = limits.effective_collection_max_items(Some(*max_len));
+            if !u32::try_from(items.len()).is_ok_and(|len| len <= cap) {
                 return Err(TrapKind::ListTooLong.into());
             }
-            items
+            let conformed = items
                 .into_iter()
                 .map(|item| conform(item, elem))
-                .collect::<Result<_, _>>()
-                .map(Value::List)
+                .collect::<Result<Vec<_>, _>>()?;
+            if !core_list_bytes_within(&conformed, limits.hard_collection_max_canonical_bytes) {
+                return Err(TrapKind::ListTooLong.into());
+            }
+            Ok(Value::List(conformed))
         }
         (Value::Record(fields), CoreType::Record { members })
             if fields.keys().eq(members.keys()) =>
@@ -604,5 +645,84 @@ pub(crate) fn conform(value: Value, ty: &CoreType) -> Result<Value, Fault> {
                 .map(Value::Record)
         }
         _ => Err(Fault::Shape),
+    }
+}
+
+fn core_value_to_canonical(value: &Value) -> norn_canonical::JsonValue {
+    match value {
+        Value::Bool(flag) => norn_canonical::JsonValue::Bool(*flag),
+        Value::Int(n) => norn_canonical::JsonValue::Number(n.to_string()),
+        Value::Dec(dec) => norn_canonical::JsonValue::Number(dec.to_string()),
+        Value::Text(text) => norn_canonical::JsonValue::String(text.clone()),
+        Value::Date(date) => norn_canonical::JsonValue::String(date.to_string()),
+        Value::Instant(nanos) | Value::Duration(nanos) => {
+            norn_canonical::JsonValue::Number(nanos.to_string())
+        }
+        Value::None => norn_canonical::JsonValue::Null,
+        Value::Some(inner) => core_value_to_canonical(inner),
+        Value::List(items) => {
+            norn_canonical::JsonValue::Array(items.iter().map(core_value_to_canonical).collect())
+        }
+        Value::Record(fields) => norn_canonical::JsonValue::Object(
+            fields
+                .iter()
+                .map(|(name, field)| (name.clone(), core_value_to_canonical(field)))
+                .collect(),
+        ),
+        Value::Json(raw) => norn_canonical::JsonValue::String(raw.clone()),
+    }
+}
+
+fn core_list_bytes_within(items: &[Value], max_bytes: u64) -> bool {
+    let canonical =
+        norn_canonical::JsonValue::Array(items.iter().map(core_value_to_canonical).collect());
+    norn_canonical::serialize_json(&canonical)
+        .is_ok_and(|bytes| u64::try_from(bytes.len()).is_ok_and(|len| len <= max_bytes))
+}
+
+fn abs_list_worst_canonical_bytes(max_len: u32, elem: &Abs) -> u64 {
+    if max_len == 0 {
+        return 2;
+    }
+    let elem_bytes = abs_worst_canonical_bytes(elem);
+    u64::from(max_len)
+        .saturating_mul(elem_bytes.saturating_add(1))
+        .saturating_add(1)
+}
+
+fn abs_worst_canonical_bytes(abs: &Abs) -> u64 {
+    match abs {
+        Abs::Bool | Abs::Currency => 5,
+        Abs::Int { lo, hi } => {
+            let lo_len = u64::try_from(lo.to_string().len()).unwrap_or(20);
+            let hi_len = u64::try_from(hi.to_string().len()).unwrap_or(20);
+            lo_len.max(hi_len)
+        }
+        Abs::Instant | Abs::Duration => 40,
+        Abs::Date { .. } => 16,
+        Abs::Dec { .. } => 44,
+        Abs::Text { max_bytes } => u64::from(*max_bytes).saturating_mul(6).saturating_add(2),
+        Abs::Enum(values) => values
+            .iter()
+            .map(|value| {
+                u64::try_from(value.len())
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(6)
+                    .saturating_add(2)
+            })
+            .max()
+            .unwrap_or(2),
+        Abs::Opt { inner, .. } => abs_worst_canonical_bytes(inner).max(4),
+        Abs::List { max_len, elem } => abs_list_worst_canonical_bytes(*max_len, elem),
+        Abs::Record(fields) => fields.iter().fold(2_u64, |acc, (name, field)| {
+            let key = u64::try_from(name.len())
+                .unwrap_or(u64::MAX)
+                .saturating_mul(6)
+                .saturating_add(3);
+            acc.saturating_add(key)
+                .saturating_add(abs_worst_canonical_bytes(field))
+                .saturating_add(1)
+        }),
+        Abs::Json => u64::MAX,
     }
 }

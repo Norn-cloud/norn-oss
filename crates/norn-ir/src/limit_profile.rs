@@ -23,10 +23,13 @@
 //! row, plus data-proportional builtin charges).
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use norn_canonical::{CanonicalJsonError, HashProfile, JsonValue};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::RuntimeValue;
 
 /// Identifier of the shipped default profile family.
 pub const NORN_LIMITS_PROFILE_ID: &str = "norn.limits";
@@ -87,7 +90,342 @@ pub struct ResourceLimitProfile {
     /// [`ResourceLimitProfile::question_limits`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<QuestionLimits>,
+    /// Default and hard-ceiling bounds on runtime string and collection field
+    /// values. Absent from `norn.limits/1`, whose bytes and hash are unchanged;
+    /// a profile without them bounds values by [`ValueLimits::DEFAULT`] (see
+    /// [`ResourceLimitProfile::value_limits`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<ValueLimits>,
 }
+
+/// Default maximum Unicode scalar values for an unannotated string field.
+pub const DEFAULT_STRING_MAX_CHARS: u32 = 65_536;
+/// Default maximum UTF-8 bytes for an unannotated string field (64 KiB).
+pub const DEFAULT_STRING_MAX_BYTES: u64 = 64 * KIB;
+/// Hard profile ceiling on Unicode scalar values for an explicitly annotated
+/// string field.
+pub const HARD_STRING_MAX_CHARS: u32 = 1_048_576;
+/// Hard profile ceiling on UTF-8 bytes for an explicitly annotated string field
+/// (1 MiB).
+pub const HARD_STRING_MAX_BYTES: u64 = MIB;
+/// Default maximum element count for an unannotated collection or array field.
+pub const DEFAULT_COLLECTION_MAX_ITEMS: u32 = 1_000;
+/// Default maximum canonical JSON bytes for an unannotated collection or array
+/// field (256 KiB).
+pub const DEFAULT_COLLECTION_MAX_CANONICAL_BYTES: u64 = 256 * KIB;
+/// Hard profile ceiling on element count for an explicitly annotated collection
+/// or array field.
+pub const HARD_COLLECTION_MAX_ITEMS: u32 = 10_000;
+/// Hard profile ceiling on canonical JSON bytes for an explicitly annotated
+/// collection or array field (1 MiB).
+pub const HARD_COLLECTION_MAX_CANONICAL_BYTES: u64 = MIB;
+
+/// Default and hard-ceiling bounds for runtime string and collection/array
+/// field values, distinguishing element counts (`u32`) from canonical/UTF-8
+/// byte sizes (`u64`).
+///
+/// Unannotated fields inherit the `default_*` caps. Explicit author bounds
+/// (`maxLength`, `maxItems`, `maxBytes`, `maxLen`) override the default when
+/// tighter or higher, up to the `hard_*` profile ceiling:
+/// `min(explicit_author_bound, hard_ceiling)`. Overflow is always refused
+/// without silent truncation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ValueLimits {
+    /// Default maximum Unicode scalar values for an unannotated string field.
+    pub default_string_max_chars: u32,
+    /// Default maximum UTF-8 bytes for an unannotated string field.
+    pub default_string_max_bytes: u64,
+    /// Hard ceiling on Unicode scalar values for an explicitly annotated string field.
+    pub hard_string_max_chars: u32,
+    /// Hard ceiling on UTF-8 bytes for an explicitly annotated string field.
+    pub hard_string_max_bytes: u64,
+    /// Default maximum element count for an unannotated collection or array field.
+    pub default_collection_max_items: u32,
+    /// Default maximum canonical JSON bytes for an unannotated collection or array field.
+    pub default_collection_max_canonical_bytes: u64,
+    /// Hard ceiling on element count for an explicitly annotated collection or array field.
+    pub hard_collection_max_items: u32,
+    /// Hard ceiling on canonical JSON bytes for an explicitly annotated collection or array field.
+    pub hard_collection_max_canonical_bytes: u64,
+}
+
+/// Reason a runtime string or collection value exceeded its effective
+/// [`ValueLimits`] bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValueBoundViolation {
+    /// String Unicode scalar count exceeded its effective character bound.
+    StringChars {
+        /// Actual Unicode scalar count.
+        actual: u64,
+        /// Effective character bound.
+        limit: u64,
+    },
+    /// String UTF-8 byte length exceeded its effective byte bound.
+    StringBytes {
+        /// Actual UTF-8 byte length.
+        actual: u64,
+        /// Effective byte bound.
+        limit: u64,
+    },
+    /// Collection or object entry count exceeded its effective item bound.
+    CollectionItems {
+        /// Actual item count.
+        actual: usize,
+        /// Effective item bound.
+        limit: u32,
+    },
+    /// Collection canonical JSON byte size exceeded its effective byte bound.
+    CollectionBytes {
+        /// Actual canonical JSON byte length.
+        actual: u64,
+        /// Effective canonical byte bound.
+        limit: u64,
+    },
+    /// Collection could not be canonically encoded for byte-size verification.
+    CollectionEncoding {
+        /// Why canonical encoding failed.
+        reason: String,
+    },
+}
+
+impl fmt::Display for ValueBoundViolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::StringChars { actual, limit } => {
+                write!(f, "has {actual} characters, more than maxLength {limit}")
+            }
+            Self::StringBytes { actual, limit } => {
+                write!(
+                    f,
+                    "has {actual} UTF-8 bytes, more than string byte limit {limit}"
+                )
+            }
+            Self::CollectionItems { actual, limit } => {
+                write!(
+                    f,
+                    "has {actual} items, more than collection item limit {limit}"
+                )
+            }
+            Self::CollectionBytes { actual, limit } => {
+                write!(
+                    f,
+                    "has {actual} canonical bytes, more than collection byte limit {limit}"
+                )
+            }
+            Self::CollectionEncoding { reason } => {
+                write!(f, "collection cannot be canonically encoded: {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ValueBoundViolation {}
+
+impl ValueLimits {
+    /// The safe default bounds applied when a profile omits `value`.
+    pub const DEFAULT: Self = Self {
+        default_string_max_chars: DEFAULT_STRING_MAX_CHARS,
+        default_string_max_bytes: DEFAULT_STRING_MAX_BYTES,
+        hard_string_max_chars: HARD_STRING_MAX_CHARS,
+        hard_string_max_bytes: HARD_STRING_MAX_BYTES,
+        default_collection_max_items: DEFAULT_COLLECTION_MAX_ITEMS,
+        default_collection_max_canonical_bytes: DEFAULT_COLLECTION_MAX_CANONICAL_BYTES,
+        hard_collection_max_items: HARD_COLLECTION_MAX_ITEMS,
+        hard_collection_max_canonical_bytes: HARD_COLLECTION_MAX_CANONICAL_BYTES,
+    };
+
+    /// Effective Unicode scalar limit: `min(explicit, hard_string_max_chars)`
+    /// when annotated, else `default_string_max_chars`.
+    #[must_use]
+    pub fn effective_string_max_chars(&self, explicit: Option<u64>) -> u64 {
+        match explicit {
+            Some(bound) => bound.min(u64::from(self.hard_string_max_chars)),
+            None => u64::from(self.default_string_max_chars),
+        }
+    }
+
+    /// Effective UTF-8 byte limit for a text property whose author bound is in
+    /// Unicode scalars: `min(min(explicit, hard_chars) * 4, hard_bytes)` when
+    /// annotated, else `default_string_max_bytes`.
+    #[must_use]
+    pub fn effective_string_max_bytes(&self, explicit_chars: Option<u64>) -> u64 {
+        match explicit_chars {
+            Some(chars) => chars
+                .min(u64::from(self.hard_string_max_chars))
+                .saturating_mul(4)
+                .min(self.hard_string_max_bytes),
+            None => self.default_string_max_bytes,
+        }
+    }
+
+    /// Effective UTF-8 byte limit when an explicit author bound is already in
+    /// UTF-8 bytes (e.g. `CoreType::Text { max_bytes }`).
+    #[must_use]
+    pub fn effective_string_byte_bound(&self, explicit_bytes: Option<u32>) -> u64 {
+        match explicit_bytes {
+            Some(bytes) => u64::from(bytes).min(self.hard_string_max_bytes),
+            None => self.default_string_max_bytes,
+        }
+    }
+
+    /// Effective collection element count limit: `min(explicit, hard_collection_max_items)`
+    /// when annotated, else `default_collection_max_items`.
+    #[must_use]
+    pub fn effective_collection_max_items(&self, explicit: Option<u32>) -> u32 {
+        match explicit {
+            Some(items) => items.min(self.hard_collection_max_items),
+            None => self.default_collection_max_items,
+        }
+    }
+
+    /// Effective collection canonical byte limit:
+    /// `min(explicit, hard_collection_max_canonical_bytes)` when annotated,
+    /// else `default_collection_max_canonical_bytes`.
+    #[must_use]
+    pub fn effective_collection_max_canonical_bytes(&self, explicit: Option<u64>) -> u64 {
+        match explicit {
+            Some(bytes) => bytes.min(self.hard_collection_max_canonical_bytes),
+            None => self.default_collection_max_canonical_bytes,
+        }
+    }
+
+    /// Check `text` against effective character and UTF-8 byte bounds without
+    /// truncation.
+    ///
+    /// # Errors
+    /// Returns [`ValueBoundViolation::StringChars`] or
+    /// [`ValueBoundViolation::StringBytes`] when `text` exceeds the effective
+    /// bound.
+    pub fn check_text(
+        &self,
+        text: &str,
+        explicit_max_chars: Option<u64>,
+    ) -> Result<(), ValueBoundViolation> {
+        let chars = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
+        let max_chars = self.effective_string_max_chars(explicit_max_chars);
+        if chars > max_chars {
+            return Err(ValueBoundViolation::StringChars {
+                actual: chars,
+                limit: max_chars,
+            });
+        }
+        let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
+        let max_bytes = self.effective_string_max_bytes(explicit_max_chars);
+        if bytes > max_bytes {
+            return Err(ValueBoundViolation::StringBytes {
+                actual: bytes,
+                limit: max_bytes,
+            });
+        }
+        Ok(())
+    }
+
+    /// Check a collection's item count against its effective bound.
+    ///
+    /// # Errors
+    /// Returns [`ValueBoundViolation::CollectionItems`] when `actual` exceeds
+    /// the effective element count limit.
+    pub fn check_collection_items(
+        &self,
+        actual: usize,
+        explicit_max_items: Option<u32>,
+    ) -> Result<(), ValueBoundViolation> {
+        let limit = self.effective_collection_max_items(explicit_max_items);
+        if u64::try_from(actual).unwrap_or(u64::MAX) > u64::from(limit) {
+            return Err(ValueBoundViolation::CollectionItems { actual, limit });
+        }
+        Ok(())
+    }
+
+    /// Check a collection's canonical byte length against its effective bound.
+    ///
+    /// # Errors
+    /// Returns [`ValueBoundViolation::CollectionBytes`] when `actual` exceeds
+    /// the effective canonical byte limit.
+    pub fn check_collection_bytes(
+        &self,
+        actual: u64,
+        explicit_max_bytes: Option<u64>,
+    ) -> Result<(), ValueBoundViolation> {
+        let limit = self.effective_collection_max_canonical_bytes(explicit_max_bytes);
+        if actual > limit {
+            return Err(ValueBoundViolation::CollectionBytes { actual, limit });
+        }
+        Ok(())
+    }
+
+    /// Recursively enforce default string and collection bounds on an arbitrary
+    /// [`RuntimeValue`] (for `json-ext` and dynamic payload fields), checking
+    /// item counts, nested strings, and outermost canonical JSON bytes without
+    /// truncation.
+    ///
+    /// # Errors
+    /// Returns the first [`ValueBoundViolation`] encountered.
+    pub fn check_runtime_value(&self, value: &RuntimeValue) -> Result<(), ValueBoundViolation> {
+        self.check_runtime_value_inner(value, true)
+    }
+
+    fn check_runtime_value_inner(
+        &self,
+        value: &RuntimeValue,
+        measure_collection_bytes: bool,
+    ) -> Result<(), ValueBoundViolation> {
+        match value {
+            RuntimeValue::Null | RuntimeValue::Bool(_) | RuntimeValue::Number(_) => Ok(()),
+            RuntimeValue::String(text) => self.check_text(text, None),
+            RuntimeValue::Array(items) => {
+                self.check_collection_items(items.len(), None)?;
+                for item in items {
+                    self.check_runtime_value_inner(item, false)?;
+                }
+                if measure_collection_bytes {
+                    let bytes = value.canonical_json().map_err(|error| {
+                        ValueBoundViolation::CollectionEncoding {
+                            reason: error.to_string(),
+                        }
+                    })?;
+                    self.check_collection_bytes(
+                        u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+                        None,
+                    )?;
+                }
+                Ok(())
+            }
+            RuntimeValue::Object(entries) => {
+                self.check_collection_items(entries.len(), None)?;
+                for (key, entry) in entries {
+                    self.check_text(key, None)?;
+                    self.check_runtime_value_inner(entry, false)?;
+                }
+                if measure_collection_bytes {
+                    let bytes = value.canonical_json().map_err(|error| {
+                        ValueBoundViolation::CollectionEncoding {
+                            reason: error.to_string(),
+                        }
+                    })?;
+                    self.check_collection_bytes(
+                        u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+                        None,
+                    )?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Default for ValueLimits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+const _: () = assert!(DEFAULT_STRING_MAX_CHARS <= HARD_STRING_MAX_CHARS);
+const _: () = assert!(DEFAULT_STRING_MAX_BYTES <= HARD_STRING_MAX_BYTES);
+const _: () = assert!(DEFAULT_COLLECTION_MAX_ITEMS <= HARD_COLLECTION_MAX_ITEMS);
+const _: () =
+    assert!(DEFAULT_COLLECTION_MAX_CANONICAL_BYTES <= HARD_COLLECTION_MAX_CANONICAL_BYTES);
 
 /// Bounds on an analytical question. A question returns a
 /// handful of aggregate rows but scans many source records, so the records it
@@ -264,6 +602,7 @@ impl ResourceLimitProfile {
                 max_guest_memory_bytes: MIB,
             },
             question: None,
+            value: None,
         }
     }
 
@@ -272,6 +611,13 @@ impl ResourceLimitProfile {
     #[must_use]
     pub fn question_limits(&self) -> QuestionLimits {
         self.question.unwrap_or(QuestionLimits::DEFAULT)
+    }
+
+    /// The runtime string and collection value bounds this profile applies:
+    /// its own, or [`ValueLimits::DEFAULT`] when it declares none.
+    #[must_use]
+    pub fn value_limits(&self) -> ValueLimits {
+        self.value.unwrap_or(ValueLimits::DEFAULT)
     }
 
     /// The profile as a Norn1 canonical JSON value. Field names equal the
@@ -289,6 +635,7 @@ impl ResourceLimitProfile {
             envelope,
             helper,
             question,
+            value: value_limits,
         } = self;
         let mut value = object([
             ("id", JsonValue::String(id.clone())),
@@ -372,6 +719,9 @@ impl ResourceLimitProfile {
                 ]),
             );
         }
+        if let (Some(limits), JsonValue::Object(fields)) = (value_limits, &mut value) {
+            fields.insert("value".to_owned(), value_limits_canonical(limits));
+        }
         value
     }
 
@@ -434,6 +784,43 @@ impl LimitProfileRef {
             sha256: NORN_LIMITS_V1_SHA256.to_owned(),
         }
     }
+}
+
+fn value_limits_canonical(limits: &ValueLimits) -> JsonValue {
+    object([
+        (
+            "default_string_max_chars",
+            number(u64::from(limits.default_string_max_chars)),
+        ),
+        (
+            "default_string_max_bytes",
+            number(limits.default_string_max_bytes),
+        ),
+        (
+            "hard_string_max_chars",
+            number(u64::from(limits.hard_string_max_chars)),
+        ),
+        (
+            "hard_string_max_bytes",
+            number(limits.hard_string_max_bytes),
+        ),
+        (
+            "default_collection_max_items",
+            number(u64::from(limits.default_collection_max_items)),
+        ),
+        (
+            "default_collection_max_canonical_bytes",
+            number(limits.default_collection_max_canonical_bytes),
+        ),
+        (
+            "hard_collection_max_items",
+            number(u64::from(limits.hard_collection_max_items)),
+        ),
+        (
+            "hard_collection_max_canonical_bytes",
+            number(limits.hard_collection_max_canonical_bytes),
+        ),
+    ])
 }
 
 fn number(value: u64) -> JsonValue {

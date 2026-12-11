@@ -36,8 +36,8 @@ const GUARD: &str = "test.RowGuard";
 const FLAG: &str = "test.RowFlag";
 type NativeCell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 
-const BASE_DEFS: &str = r#"[{"name":"test.Order","properties":[{"id":"title","type":{"kind":"text"}}],"links":[{"id":"lines","target":"test.OrderLine","cardinality":{"to":"many","from":"one"},"inverse":"parent"}],"ownedCollections":[{"id":"lines","childType":"test.OrderLine","rowIdProperty":"row_id","orderingKey":"idx","cascadeOnParentDelete":true,"maxRows":2}]},{"name":"test.OrderLine","properties":[{"id":"row_id","type":{"kind":"text"}},{"id":"idx","type":{"kind":"integer"}},{"id":"label","type":{"kind":"text"}},{"id":"quantity","type":{"kind":"integer"}},{"id":"double_quantity","type":{"kind":"integer"}}]},{"name":"norn.OwnedRows","properties":[{"id":"parentType","type":{"kind":"text"}},{"id":"parentKey","type":{"kind":"text"}},{"id":"collectionId","type":{"kind":"text"}},{"id":"rowIds","type":{"kind":"json-ext"}}]}]"#;
-const GUARD_DEFS: &str = r#"[{"name":"test.RowGuard","properties":[{"id":"active","type":{"kind":"boolean"}},{"id":"notes","type":{"kind":"text"},"constraints":{"nullable":true}}],"links":[{"id":"flags","target":"test.RowFlag","cardinality":{"to":"many","from":"one"}}]},{"name":"test.RowFlag","properties":[{"id":"label","type":{"kind":"text"}}]}]"#;
+const BASE_DEFS: &str = r#"[{"name":"test.Order","properties":[{"id":"title","type":{"kind":"text"},"constraints":{"maxLength":200000}}],"links":[{"id":"lines","target":"test.OrderLine","cardinality":{"to":"many","from":"one"},"inverse":"parent"}],"ownedCollections":[{"id":"lines","childType":"test.OrderLine","rowIdProperty":"row_id","orderingKey":"idx","cascadeOnParentDelete":true,"maxRows":2}]},{"name":"test.OrderLine","properties":[{"id":"row_id","type":{"kind":"text"}},{"id":"idx","type":{"kind":"integer"}},{"id":"label","type":{"kind":"text"}},{"id":"quantity","type":{"kind":"integer"}},{"id":"double_quantity","type":{"kind":"integer"}}]},{"name":"norn.OwnedRows","properties":[{"id":"parentType","type":{"kind":"text"}},{"id":"parentKey","type":{"kind":"text"}},{"id":"collectionId","type":{"kind":"text"}},{"id":"rowIds","type":{"kind":"json-ext"}}]}]"#;
+const GUARD_DEFS: &str = r#"[{"name":"test.RowGuard","properties":[{"id":"active","type":{"kind":"boolean"}},{"id":"notes","type":{"kind":"text"},"constraints":{"nullable":true,"maxLength":220000}}],"links":[{"id":"flags","target":"test.RowFlag","cardinality":{"to":"many","from":"one"}}]},{"name":"test.RowFlag","properties":[{"id":"label","type":{"kind":"text"}}]}]"#;
 const INPUT_SCHEMA: &str = r#"{"type":"object","properties":{"parentId":{"type":"string"},"parentValues":{"type":["null","boolean","number","string","array","object"]},"parentVersion":{"type":"string"},"rowOps":{"type":["null","boolean","number","string","array","object"]},"deleteParent":{"type":"boolean"}},"required":["parentId","parentValues","parentVersion","rowOps"],"additionalProperties":false}"#;
 const QTY_VERS: &str = r#"{"type":"array","items":{"type":"object","properties":{"account":{"type":"string"},"unit":{"type":"string"},"layer":{"type":"string"},"version":{"type":"integer"}},"required":["account","unit","layer","version"],"additionalProperties":false}}"#;
 const QTY_EFF: &str = r#"{"ledgerId":"stock","balanceVersionsField":"versions","operation":{"kind":"reserve","reservationIdField":"reservation","templateId":"ship","parameters":{"q":{"field":"amount","scale":0}},"ttlMs":10000}}"#;
@@ -541,9 +541,9 @@ fn prepared_preconditions_proofs_and_shared_budgets() {
         else { assert_eq!((err.code(), cnt), ("decision.invalid_output", 1)); }
     }
 
-    let title = "p".repeat(144 * 1024);
+    let title = "p".repeat(60 * 1024);
     let upd_i = inp("1", Some("upd"), &[]);
-    for (db, ok) in [(72 * 1024, true), (144 * 1024, false)] {
+    for (db, ok) in [(140 * 1024, true), (200 * 1024, false)] {
         let mut x = Env::new(gd.clone(), base_act());
         x.big("s", "0", Some(&title), &[add("row-a", "A", 2)]).expect("s");
         put(&mut x.cell, gk(), 0, json!({"active":true,"notes":"g".repeat(db)}));

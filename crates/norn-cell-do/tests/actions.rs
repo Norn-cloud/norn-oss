@@ -798,4 +798,11 @@ fn mcp_action_tools_refuse_malformed_or_conflicting_trace() {
         "{unexpected_key}"
     );
     assert_eq!(cell.host.verified_head().unwrap().commits, commits_before);
+    let oversized = post(
+        &cell,
+        Some(OPERATOR),
+        &melt_body(&"m".repeat(65_537), "12", "10", "k-oversized-str"),
+    );
+    assert_ne!(oversized.0, 200, "{oversized:?}");
+    assert_eq!(cell.host.verified_head().unwrap().commits, commits_before);
 }

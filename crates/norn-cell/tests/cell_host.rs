@@ -241,7 +241,7 @@ mod harness {
         fn authorize_read_type(&self, _: &ActionReadTypeAuthzRequest<'_>) -> Result<(), ActionDenial> { Ok(()) }
     }
     pub fn leave_model(laws: &[ArtifactEnvelope]) -> Model {
-        let mut defs: Vec<ObjectTypeDef> = parse(r#"[{"name":"hr.Employee","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"status","type":{"kind":"text"}},{"id":"national_id","type":{"kind":"text"},"markings":["pii"]},{"id":"summary","type":{"kind":"text"},"computed":"self.national_id"}]},{"name":"hr.LeaveRequest","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"employee_id","type":{"kind":"text"}},{"id":"days","type":{"kind":"integer"}},{"id":"created_by","type":{"kind":"text"},"constraints":{"nullable":true},"protected":true}],"links":[{"id":"employee","target":"hr.Employee","cardinality":{"to":"one","from":"many"}}]}]"#);
+        let mut defs: Vec<ObjectTypeDef> = parse(r#"[{"name":"hr.Employee","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"status","type":{"kind":"text"}},{"id":"national_id","type":{"kind":"text"},"constraints":{"maxLength":350000},"markings":["pii"]},{"id":"summary","type":{"kind":"text"},"computed":"self.national_id"}]},{"name":"hr.LeaveRequest","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"employee_id","type":{"kind":"text"}},{"id":"days","type":{"kind":"integer"}},{"id":"created_by","type":{"kind":"text"},"constraints":{"nullable":true},"protected":true}],"links":[{"id":"employee","target":"hr.Employee","cardinality":{"to":"one","from":"many"}}]}]"#);
         let props: Vec<_> = "actionId actionArtifactId actionVersion effectKind object input effectiveInput derivedValues preconditionOutcomes parameterPins ruleBinding trace actor turn transition from to rowOperations".split_ascii_whitespace().map(|id| json!({"id":id,"type":{"kind":"json-ext"},"constraints":{"nullable":true}})).collect();
         defs.push(dec(json!({"name":ACTION_CALL_TYPE,"properties":props})));
         common::model_of(&defs).with_governing_laws(laws).expect("laws")
@@ -758,39 +758,22 @@ fn predicate_reference_law_and_decision_ifc_enforce_link_classification() {
     assert!(matches!(refuse(&mut dc, CellCommit { consumes: Some(Consumed::Observation { id: spf }), predicate_reads: vec![pin], links: vec![lk(edge(("ifc.Public", "s"), "linked", ("ifc.Public", "t")), 1, false, json!({}))], ..CellCommit::empty() }), CommitError::ClassifiedLinkMutation));
 }
 
+#[rustfmt::skip]
 #[test]
 fn deterministic_replays_preserve_the_ledger_and_delivered_result_on_reopen() {
     let id = CellId::try_from("00112233445566778899aabbccddeeff".to_owned()).expect("id");
     let run = move |p| {
         let d = sim_dir();
         let path = d.path().join("cell.sqlite");
-        let open = || {
-            law_cell(NativeEngine::open_unsynced(&path, StoreOptions::default()).expect("e"))
-                .expect("r")
-        };
-        let st =
-            CellStore::open_bound(&path, law_model(), StoreOptions::default(), &id).expect("b");
+        let open = || law_cell(NativeEngine::open_unsynced(&path, StoreOptions::default()).expect("e")).expect("r");
+        let st = CellStore::open_bound(&path, law_model(), StoreOptions::default(), &id).expect("b");
         let mut c = SqliteCell::new(st, "law", law_resp).expect("h");
-        let cm = CellCommit {
-            effects: vec![Effect::Perform(law_command(0, 0, p))],
-            events: vec![p],
-            writes: vec![fw_put(law_key(0), FactVersion::ABSENT, law_values(p))],
-            ..CellCommit::empty()
-        };
-        c.commit(cm).expect("enq");
-        let ClaimOutcome::Fresh(cmd) = c.claim_perform().expect("cl") else {
-            panic!("fresh")
-        };
+        c.commit(CellCommit { effects: vec![Effect::Perform(law_command(0, 0, p))], events: vec![p], writes: vec![fw_put(law_key(0), FactVersion::ABSENT, law_values(p))], ..CellCommit::empty() }).expect("enq");
+        let ClaimOutcome::Fresh(cmd) = c.claim_perform().expect("cl") else { panic!("fresh") };
         drop(c);
         let mut c = open();
-        assert!(matches!(
-            c.perform(),
-            Err(CellError::PerformOutcomeUnknown { generation: 0, .. })
-        ));
-        let del = c
-            .complete_perform(&cmd, WireInput::Result(p))
-            .expect("rec")
-            .expect("act");
+        assert!(matches!(c.perform(), Err(CellError::PerformOutcomeUnknown { generation: 0, .. })));
+        let del = c.complete_perform(&cmd, WireInput::Result(p)).expect("rec").expect("act");
         drop(c);
         let mut c = open();
         assert_eq!(c.perform().expect("redel"), Some(del.clone()));
@@ -801,8 +784,15 @@ fn deterministic_replays_preserve_the_ledger_and_delivered_result_on_reopen() {
         assert!(c.perform().expect("none").is_none() && c.store().image().expect("re") == res);
         res
     };
-    hegel(move |tc| {
-        let p = tc.draw(gs::integers::<u8>());
-        assert_eq!(run(p), run(p));
-    });
+    hegel(move |tc| { let p = tc.draw(gs::integers::<u8>()); assert_eq!(run(p), run(p)); });
+}
+
+#[rustfmt::skip]
+#[test]
+fn sqlite_cell_enforces_limit_profile_string_and_collection_bounds() {
+    let mut c = mem(model(r#"[{"name":"example.Task","properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"code","type":{"kind":"text"},"constraints":{"maxLength":8}},{"id":"tags","type":{"kind":"json-ext"},"constraints":{"nullable":true}}]}]"#));
+    fact(&mut c, "example.Task", "ok", json!({"id":"ok","title":"Buy milk","code":"T1","tags":["a"]}));
+    for (id, payload) in [("s", json!({"id":"s","title":"a".repeat(65_537),"code":"T1"})), ("t", json!({"id":"t","title":"ok","code":"123456789"})), ("i", json!({"id":"i","title":"ok","code":"T1","tags":vec!["x"; 1_001]})), ("b", json!({"id":"b","title":"ok","code":"T1","tags":vec!["x".repeat(40_000); 8]}))] {
+        assert!(matches!(refuse(&mut c, CellCommit { writes: vec![fw_put(FactKey::new("example.Task", id), FactVersion::ABSENT, dec(payload))], ..CellCommit::empty() }), CommitError::EffectiveValues { .. }), "{id}");
+    }
 }

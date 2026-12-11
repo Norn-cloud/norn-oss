@@ -361,6 +361,7 @@ impl<'a> TypeCatalog<'a> {
         let Some(effective) = self.effective_model()?.object_types.get(object_type) else {
             return Ok(values);
         };
+        let value_limits = norn_ir::ResourceLimitProfile::norn_limits_v1().value_limits();
         for property in &effective.properties {
             if property.is_computed() {
                 continue;
@@ -380,6 +381,12 @@ impl<'a> TypeCatalog<'a> {
             let value = property_codec::decode(kind, &encoded)
                 .map_err(|error| property_codec_error(name, error))?;
             let value = property.canonical_runtime_value(&value);
+            property
+                .check_value_bounds(&value, &value_limits)
+                .map_err(|error| EffectiveValuesError::ValueBound {
+                    property: name.to_owned(),
+                    reason: error.to_string(),
+                })?;
             values.insert(name.to_owned(), value);
         }
         Ok(values)
@@ -499,6 +506,7 @@ impl<'a> TypeCatalog<'a> {
 
         crate::decision_links::check_submitted_link_keys(&effective_link.properties, submitted)?;
         let mut values = JsonObject::new();
+        let value_limits = norn_ir::ResourceLimitProfile::norn_limits_v1().value_limits();
         for property in &effective_link.properties {
             if property.is_computed() {
                 continue;
@@ -541,6 +549,12 @@ impl<'a> TypeCatalog<'a> {
                     })?;
             }
             let value = property.canonical_runtime_value(&value);
+            property
+                .check_value_bounds(&value, &value_limits)
+                .map_err(|error| EffectiveValuesError::ValueBound {
+                    property: name.to_owned(),
+                    reason: error.to_string(),
+                })?;
             values.insert(name.to_owned(), value);
         }
         Ok(values)
@@ -1862,6 +1876,15 @@ pub enum EffectiveValuesError {
         property: String,
         /// The expected scalar encoding.
         expected: &'static str,
+    },
+    /// A submitted value or declared default exceeds its effective string or
+    /// collection bound.
+    #[error("effective property `{property}` exceeds bound: {reason}")]
+    ValueBound {
+        /// The effective property.
+        property: String,
+        /// Why the bound was exceeded.
+        reason: String,
     },
     /// The catalog has no effective view: the bounded inheritance
     /// classification was exhausted. No value is materialized.

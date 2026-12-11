@@ -30,27 +30,16 @@ use serde_json::{Value, json};
 use std::convert::Infallible;
 const ORDER: &str = "commerce.SalesOrder";
 const BIG: &str = "commerce.BigOrder";
-fn fo(fs: &[Value]) -> DO {
-    jv(json!({"facts": fs, "commands": [], "timers": []}))
-}
-fn cr(ty: &str, id: &str, a: f64) -> Value {
-    json!({"op":"create","objectType":ty,"key":id,"values":{"order_no":id,"amount":a,"approver":""}})
-}
-fn tr(ty: &str, id: &str, n: &str) -> Value {
-    json!({"op":"transition","objectType":ty,"key":id,"lifecycle":"status","transition":n})
-}
-fn set(ty: &str, id: &str, p: &str, v: Value) -> Value {
-    let mut m = serde_json::Map::new();
-    m.insert("op".into(), "set".into());
-    m.insert("objectType".into(), ty.into());
-    m.insert("key".into(), id.into());
-    m.insert("property".into(), p.into());
-    m.insert("value".into(), v);
-    Value::Object(m)
-}
-fn del(ty: &str, id: &str) -> Value {
-    json!({"op":"delete","objectType":ty,"key":id})
-}
+#[rustfmt::skip]
+fn fo(fs: &[Value]) -> DO { jv(json!({"facts": fs, "commands": [], "timers": []})) }
+#[rustfmt::skip]
+fn cr(ty: &str, id: &str, a: f64) -> Value { json!({"op":"create","objectType":ty,"key":id,"values":{"order_no":id,"amount":a,"approver":""}}) }
+#[rustfmt::skip]
+fn tr(ty: &str, id: &str, n: &str) -> Value { json!({"op":"transition","objectType":ty,"key":id,"lifecycle":"status","transition":n}) }
+#[rustfmt::skip]
+fn set(ty: &str, id: &str, p: &str, v: &Value) -> Value { json!({"op":"set","objectType":ty,"key":id,"property":p,"value":v}) }
+#[rustfmt::skip]
+fn del(ty: &str, id: &str) -> Value { json!({"op":"delete","objectType":ty,"key":id}) }
 fn types() -> Vec<ObjectTypeDef> {
     j(
         r#"[{"name":"commerce.SalesOrder","properties":[{"id":"order_no","type":{"kind":"text"}},{"id":"amount","type":{"kind":"integer"}},{"id":"approver","type":{"kind":"text"}},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"submitted"},{"value":"approved"},{"value":"cancelled"}]},"default":"draft"}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["approved","cancelled"],"transitions":[{"id":"submit","from":["draft"],"to":"submitted","guards":["self.amount > 0"]},{"id":"approve","from":["submitted"],"to":"approved","guards":["self.amount <= 1000"]},{"id":"cancel","from":["draft","submitted"],"to":"cancelled"}]}]},{"name":"commerce.BigOrder","extends":"commerce.SalesOrder","lifecycles":[{"property":"status","initial":["draft"],"terminal":["approved","cancelled"],"transitions":[{"id":"submit","from":["draft"],"to":"submitted","guards":["self.amount > 0"]},{"id":"approve","from":["submitted"],"to":"approved","guards":["self.amount <= 1000","self.approver != \"\""]},{"id":"cancel","from":["draft","submitted"],"to":"cancelled"}]}]},{"name":"commerce.QuickOrder","extends":"commerce.SalesOrder","properties":[{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"submitted"},{"value":"cancelled"}]}}]}]"#,
@@ -149,11 +138,11 @@ fn check_history(kind: &str, imm: bool, init: i32, steps: &[Act]) {
     let (mut cur, mut amt, mut appr, mut ver, mut eff) = ("draft", init, "", FV(1), 0_usize);
     for (i, &st) in steps.iter().enumerate() {
         let fs = match st {
-            Act::Set(a) => vec![set(kind, "order", "amount", json!(a))],
+            Act::Set(a) => vec![set(kind, "order", "amount", &json!(a))],
             Act::Sub => vec![tr(kind, "order", "submit")],
             Act::App => vec![tr(kind, "order", "approve")],
             Act::AApp => vec![
-                set(kind, "order", "approver", json!("ops")),
+                set(kind, "order", "approver", &json!("ops")),
                 tr(kind, "order", "approve"),
             ],
             Act::Can => vec![tr(kind, "order", "cancel")],
@@ -265,7 +254,7 @@ fn decision_history_timestamps_and_race_laws() {
                 format!("2024-03-{d:02}T10:00:00Z")
             };
             aft.insert(f.into(), JV::from(t.as_str()));
-            fs.push(set(ty, "row", f, json!(t)));
+            fs.push(set(ty, "row", f, &json!(t)));
         }
         let (cur, nxt) = (sl[&k].version, sl[&k].version.checked_next().unwrap());
         let mut chg = Vec::new();
@@ -339,7 +328,7 @@ fn decision_fixtures_subtypes_extensions_fold_and_immutability() {
                 },
             )]);
             for ch in [
-                set(ty, "row", "amount", json!(amt)),
+                set(ty, "row", "amount", &json!(amt)),
                 tr(ty, "row", "submit"),
                 del(ty, "row"),
             ] {
@@ -451,20 +440,20 @@ fn decision_fixtures_subtypes_extensions_fold_and_immutability() {
         ),
         (
             "c3",
-            vec![set(IMPL, "CM-0", "status", json!("active"))],
+            vec![set(IMPL, "CM-0", "status", &json!("active"))],
             Err("artifact_set.lifecycle.direct_write"),
         ),
         (
             "c4",
             vec![
-                set(IMPL, "CM-0", "amount", json!(100)),
+                set(IMPL, "CM-0", "amount", &json!(100)),
                 tr(IMPL, "CM-0", "activate"),
             ],
             Ok("active"),
         ),
         (
             "c5",
-            vec![set(IMPL, "CM-0", "amount", json!(200))],
+            vec![set(IMPL, "CM-0", "amount", &json!(200))],
             Err("lifecycle.validation.immutable_state_write"),
         ),
         ("c6", vec![tr(IMPL, "CM-0", "fulfill")], Ok("fulfilled")),
@@ -483,8 +472,18 @@ fn decision_fixtures_subtypes_extensions_fold_and_immutability() {
         &TypeCatalog::new(&ts),
         &sl,
         &tn("c7"),
-        &fo(&[set(IMPL, "CM-0", "status", json!("proposed"))]),
+        &fo(&[set(IMPL, "CM-0", "status", &json!("proposed"))]),
     )
     .unwrap_err();
     assert!(matches!(bad, DR::InvalidOutput { .. }));
+}
+
+#[rustfmt::skip]
+#[test]
+fn limit_profile_value_bounds_refuse_overflow_and_honor_explicit_caps() {
+    let defs: Vec<ObjectTypeDef> = j(r#"[{"name":"example.Task","properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"code","type":{"kind":"text"},"constraints":{"maxLength":8}},{"id":"tags","type":{"kind":"json-ext"},"constraints":{"nullable":true}}]}]"#);
+    let (cat, ty) = (TypeCatalog::new(&defs), OTN("example.Task".into()));
+    for (vals, ok) in [(json!({"id":"t-1","title":"Normal CRUD task","code":"OK-1","tags":["a","b"]}), true), (json!({"id":"t-2","title":"x".repeat(65_537),"code":"OK-1"}), false), (json!({"id":"t-3","title":"ok","code":"TOO-LONG-9"}), false), (json!({"id":"t-4","title":"ok","code":"OK-1","tags":vec!["a"; 1_001]}), false), (json!({"id":"t-5","title":"ok","code":"OK-1","tags":vec!["x".repeat(40_000); 8]}), false)] {
+        assert_eq!(cat.effective_object_values(&ty, &serde_json::from_value::<JsonObject>(vals).unwrap()).is_ok(), ok);
+    }
 }
