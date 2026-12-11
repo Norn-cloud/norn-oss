@@ -380,5 +380,11 @@ fn mount_projects_only_readable_views_and_prunes_what_a_narrower_caller_loses() 
         );
     }
     assert!(out.join("manifest.json").is_file() && mount("clerk", dir.path())?.exit_code != 0);
+    let foreign = dir.path().join("foreign");
+    std::fs::create_dir(&foreign)?;
+    let listing = r#"{"files":{"main.js":"abc"}}"#;
+    std::fs::write(foreign.join("manifest.json"), listing)?;
+    std::fs::write(foreign.join("main.js"), "keep")?;
+    assert!(mount("clerk", &foreign)?.exit_code != 0 && foreign.join("main.js").is_file());
     Ok(())
 }

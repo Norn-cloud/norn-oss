@@ -238,7 +238,10 @@ struct Manifest<'a> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Listing {
+    format: String,
+    cache_key: String,
     files: BTreeMap<String, String>,
 }
 
@@ -279,10 +282,16 @@ pub fn relative_path(path: &str) -> Result<&str, Refusal> {
 /// The files a materialized tree's manifest lists, each a [`relative_path`].
 ///
 /// # Errors
-/// `request.invalid` for a manifest that is not a tree's, or an unsafe path.
+/// `request.invalid` for a manifest that is not a [`FORMAT`] tree's (another
+/// format or no cache key), or an unsafe path.
 pub fn manifest_files(text: &str) -> Result<Vec<String>, Refusal> {
     let listing: Listing = serde_json::from_str(text)
         .map_err(|error| Refusal::invalid(format!("{MANIFEST}: {error}")))?;
+    if listing.format != FORMAT || listing.cache_key.is_empty() {
+        return Err(Refusal::invalid(format!(
+            "{MANIFEST}: not a {FORMAT} tree with a cache key"
+        )));
+    }
     let mut paths = Vec::with_capacity(listing.files.len());
     for path in listing.files.into_keys() {
         relative_path(&path)?;
@@ -681,13 +690,11 @@ fn object_type(object: &Map<String, Value>, depth: u8) -> String {
     let required: BTreeSet<&str> = object
         .get("required")
         .and_then(Value::as_array)
-        .map(|names| names.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
+        .map_or_default(|names| names.iter().filter_map(Value::as_str).collect());
     let properties: BTreeMap<&String, &Value> = object
         .get("properties")
         .and_then(Value::as_object)
-        .map(|properties| properties.iter().collect())
-        .unwrap_or_default();
+        .map_or_default(|properties| properties.iter().collect());
     let fields: Vec<String> = properties
         .into_iter()
         .map(|(name, schema)| {
@@ -821,6 +828,9 @@ mod tests {
         for path in ["../etc/passwd", "/abs", "a//b", "x/./y"] {
             assert!(relative_path(path).is_err(), "{path}");
         }
-        assert!(manifest_files(r#"{"files": {"../x": "0"}}"#).is_err());
+        let unsafe_listing = r#"{"format": "nornfs/1", "cacheKey": "k", "files": {"../x": "0"}}"#;
+        for listing in [unsafe_listing, r#"{"files": {"main.js": "0"}}"#] {
+            assert!(manifest_files(listing).is_err(), "{listing}");
+        }
     }
 }

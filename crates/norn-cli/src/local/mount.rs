@@ -276,11 +276,15 @@ fn materialize(out: &Path, tree: &Tree) -> Result<(Vec<String>, Vec<String>), St
 }
 
 fn previous_files(out: &Path) -> Result<Vec<String>, String> {
-    let mut entries = match std::fs::read_dir(out) {
-        Ok(entries) => entries,
+    match std::fs::symlink_metadata(out) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(format!("{}: symlinks are refused", out.display()));
+        }
+        Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(io(out)(error)),
-    };
+    }
+    let mut entries = std::fs::read_dir(out).map_err(io(out))?;
     if entries.next().is_none() {
         return Ok(Vec::new());
     }
@@ -329,10 +333,12 @@ fn prune(out: &Path, relative: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Write one file read-only; `false` when it already holds `text`.
+/// Write one file read-only; `false` when it already holds `text`, which is
+/// sealed read-only again.
 fn write(out: &Path, relative: &str, text: &str) -> Result<bool, String> {
     let target = confined(out, relative)?;
     if std::fs::read_to_string(&target).is_ok_and(|current| current == text) {
+        seal(&target)?;
         return Ok(false);
     }
     if let Some(parent) = target.parent() {
