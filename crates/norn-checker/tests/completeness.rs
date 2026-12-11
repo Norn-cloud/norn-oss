@@ -1,12 +1,12 @@
 //! Synthetic projection controls, keyed by assertion and trigger instance.
 use norn_checker::completeness::compare;
-use serde_json::json;
 use norn_ir::completeness::{
     Analysis, Applicability, Batch, Cardinality, Finding, Grade, Kind, Origin, Probe, Reason,
     Verdict,
     Verdict::{Counterexample, MissingEvidence, NotTriggered, ProvenAbsence, Satisfied},
     Window, probe_schema, report_schema,
 };
+use serde_json::json;
 
 #[allow(clippy::expect_used, reason = "fixed probe")]
 fn commerce() -> Probe {
@@ -105,19 +105,24 @@ fn compensation_and_coverage() {
     let mut release = p.evidence[0].observations.remove(3);
     let full = p.evidence[2].window.take();
     assert_case(&p, "release", 3, MissingEvidence);
-    for (path,value) in [
-        ("/firstCommit",json!(2)),("/throughCommit",json!(9)),("/gapFree",json!(false)),
-        ("/sources",json!([])),("/coverage",json!([])),
-        ("/coverage/0/requirementId",json!("other")),("/coverage/0/assertionId",json!("other")),
-        ("/coverage/0/kind",json!("point")),("/coverage/0/causalLinksComplete",json!(false)),
-    ]{
-        let mut w=json!(full);
-        *w.pointer_mut(path).expect("field")=value;
-        p.evidence[2].window=serde_json::from_value(w).expect("window");
-        assert_case(&p,"release",3,MissingEvidence);
+    for (path, value) in [
+        ("/firstCommit", json!(2)),
+        ("/throughCommit", json!(9)),
+        ("/gapFree", json!(false)),
+        ("/sources", json!([])),
+        ("/coverage", json!([])),
+        ("/coverage/0/requirementId", json!("other")),
+        ("/coverage/0/assertionId", json!("other")),
+        ("/coverage/0/kind", json!("point")),
+        ("/coverage/0/causalLinksComplete", json!(false)),
+    ] {
+        let mut w = json!(full);
+        *w.pointer_mut(path).expect("field") = value;
+        p.evidence[2].window = serde_json::from_value(w).expect("window");
+        assert_case(&p, "release", 3, MissingEvidence);
     }
-    p.evidence[2].window=full;
-    assert_case(&p,"release",3,ProvenAbsence);
+    p.evidence[2].window = full;
+    assert_case(&p, "release", 3, ProvenAbsence);
     p.evidence[0].observations[2].action = "cancel-draft".into();
     assert_case(&p, "release", 0, NotTriggered);
     p.evidence[0].observations[2].action = "cancel-confirmed@1".into();
@@ -147,7 +152,7 @@ fn receipt_and_interval_are_independent() {
 
 #[test]
 fn only_closed_transitions_support_a_model_gap() {
-    for (witness, opaque) in [(true,false),(true,true),(false,false)] {
+    for (witness, opaque) in [(true, false), (true, true), (false, false)] {
         let mut p = commerce();
         p.evidence[0].observations.remove(1);
         let b = &mut p.bindings[0];
@@ -159,7 +164,10 @@ fn only_closed_transitions_support_a_model_gap() {
         let r = compare(&p).expect("report");
         let mut findings = r.findings.iter();
         let model = findings.find(|f| f.analysis == Analysis::CapabilityGap);
-        assert_eq!(model.map(|f| f.verdict), (witness && !opaque).then_some(ProvenAbsence));
+        assert_eq!(
+            model.map(|f| f.verdict),
+            (witness && !opaque).then_some(ProvenAbsence)
+        );
         assert_case(&p, "reserve", 1, MissingEvidence);
     }
 }
