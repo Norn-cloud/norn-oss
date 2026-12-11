@@ -197,11 +197,25 @@ fn only_closed_transitions_support_a_model_gap() -> Result<(), &'static str> {
     b.path_refs.clear();
     b.closed_transition_ref = Some("transition-set".into());
     let report = compare(&p)?;
-    let gap = report.findings.iter().find(|f| f.analysis == Analysis::CapabilityGap).ok_or("gap")?;
+    let gap = report
+        .findings
+        .iter()
+        .find(|f| f.analysis == Analysis::CapabilityGap)
+        .ok_or("gap")?;
     assert_eq!(gap.verdict, Verdict::ProvenAbsence);
     assert!(report.findings.iter().any(|f| f.assertion_id == "reserve"
-        && f.analysis == Analysis::TransactionEffect && f.verdict == Verdict::MissingEvidence));
-    p.bindings.first_mut().ok_or("binding")?.opaque_edges.insert("opaque".into());
-    assert!(!compare(&p)?.findings.iter().any(|f| f.analysis == Analysis::CapabilityGap));
+        && f.analysis == Analysis::TransactionEffect
+        && f.verdict == Verdict::MissingEvidence));
+    p.bindings
+        .first_mut()
+        .ok_or("binding")?
+        .opaque_edges
+        .insert("opaque".into());
+    assert!(
+        !compare(&p)?
+            .findings
+            .iter()
+            .any(|f| f.analysis == Analysis::CapabilityGap)
+    );
     Ok(())
 }

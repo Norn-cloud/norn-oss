@@ -5,7 +5,7 @@
   "properties": {
     "applicableAssertions": {
       "type": "integer",
-      "format": "uint",
+      "format": "uint64",
       "minimum": 0
     },
     "bindingRevision": {
