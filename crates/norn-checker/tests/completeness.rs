@@ -16,8 +16,10 @@ fn commerce() -> Probe {
 fn assert_case(p: &Probe, id: &str, trigger: u8, v: Verdict) -> Finding {
     let key = (trigger != 0).then(|| format!("instance-{trigger}"));
     let r = compare(p).expect("comparison");
-    let mut cases=r.findings.into_iter();
-    let f=cases.find(|f| f.assertion_id==id && f.trigger_ref==key).expect("case");
+    let mut cases = r.findings.into_iter();
+    let f = cases
+        .find(|f| f.assertion_id == id && f.trigger_ref == key)
+        .expect("case");
     assert_eq!(f.verdict, v, "{f:?}");
     f
 }
@@ -25,12 +27,12 @@ fn assert_case(p: &Probe, id: &str, trigger: u8, v: Verdict) -> Finding {
 #[allow(clippy::expect_used, reason = "fixed batch")]
 fn covered() -> Probe {
     let mut p = commerce();
-    let sources=p.assertions.iter().flat_map(|a|&a.sources).cloned().collect();
+    let sources = p.assertions.iter().flat_map(|a| &a.sources);
     p.evidence.first_mut().expect("batch").window = Some(Window {
         first_commit: 1,
         through_commit: 10,
         gap_free: true,
-        sources,
+        sources: sources.cloned().collect(),
     });
     p
 }
@@ -96,19 +98,24 @@ fn causal_keys_and_original_commits() {
 
 #[test]
 fn compensation_and_coverage() {
-    let mut p = commerce();
+    let mut p = covered();
+    let full = p.evidence[0].window.take().expect("window");
     let mut release = p.evidence[0].observations.remove(3);
     assert_case(&p, "release", 3, MissingEvidence);
-    for (first,through,gap_free,all,v) in [
-        (1,9,true,true,MissingEvidence),(2,10,true,true,MissingEvidence),
-        (1,10,false,true,MissingEvidence),(1,10,true,false,MissingEvidence),
-        (1,10,true,true,ProvenAbsence),
+    for (first, through, gap_free, all, v) in [
+        (1, 9, true, true, MissingEvidence),
+        (2, 10, true, true, MissingEvidence),
+        (1, 10, false, true, MissingEvidence),
+        (1, 10, true, false, MissingEvidence),
+        (1, 10, true, true, ProvenAbsence),
     ] {
-        let w=p.evidence[0].window.insert(covered().evidence[0].window.take().expect("window"));
-        w.first_commit=first;
-        w.through_commit=through;
-        w.gap_free=gap_free;
-        if !all {w.sources.clear();}
+        let w = p.evidence[0].window.insert(full.clone());
+        w.first_commit = first;
+        w.through_commit = through;
+        w.gap_free = gap_free;
+        if !all {
+            w.sources.clear();
+        }
         assert_case(&p, "release", 3, v);
     }
     p.evidence[0].observations[2].action = "cancel-draft".into();
@@ -154,7 +161,8 @@ fn only_closed_transitions_support_a_model_gap() {
             b.opaque_edges.insert("opaque".into());
         }
         let r = compare(&p).expect("report");
-        let model=r.findings.iter().find(|f|f.analysis==Analysis::CapabilityGap);
+        let mut findings = r.findings.iter();
+        let model = findings.find(|f| f.analysis == Analysis::CapabilityGap);
         assert_eq!(model.map(|f| f.verdict), gap.then_some(ProvenAbsence));
         assert_case(&p, "reserve", 1, MissingEvidence);
     }
@@ -175,7 +183,7 @@ fn exact_cardinality_requires_coverage() {
             ("measure", 7, 8),
         ] {
             let f = assert_case(&p, id, t, v);
-            let cited=|key:&str| f.evidence.iter().any(|c|c.reference==key);
+            let cited = |key: &str| f.evidence.iter().any(|c| c.reference == key);
             assert_eq!(f.reason, why);
             assert!(cited(&format!("commit-{e}")));
             assert_eq!(cited(&p.pins.window_ref), v == Satisfied);
