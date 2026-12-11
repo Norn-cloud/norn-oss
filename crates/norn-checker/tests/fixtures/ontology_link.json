@@ -1,0 +1,54 @@
+{
+  "packId": "norn.link.fixture-shop.fixture-canon",
+  "packVersion": "0.1",
+  "packKind": "link",
+  "fromPack": {
+    "packId": "norn.ontology-pack.fixture-shop",
+    "version": "0.1.0"
+  },
+  "toPack": {
+    "packId": "norn.ontology-pack.fixture-canon",
+    "version": "0.1.0"
+  },
+  "correspondences": [
+    {
+      "correspondenceId": "corr.order",
+      "fromTermId": "norn.shop.order",
+      "relation": "subsumed_by",
+      "toTermIds": [
+        "norn.canon.commitment"
+      ],
+      "justification": "A shop order is a commitment to transfer goods for payment.",
+      "evidenceRefs": [
+        "source.shop-api",
+        "https://example.com/docs/order"
+      ],
+      "confidenceBasisPoints": 8000,
+      "reviewedBy": "fixture",
+      "reviewedAt": "2026-10-30T00:00:00Z"
+    },
+    {
+      "correspondenceId": "corr.order.outstanding",
+      "fromTermId": "norn.shop.order.outstanding",
+      "relation": "derived",
+      "toTermIds": [
+        "norn.canon.claim.amount",
+        "norn.canon.settlement.amount"
+      ],
+      "justification": "Outstanding is the claim less its settlements.",
+      "evidenceRefs": [
+        "source.shop-api"
+      ],
+      "confidenceBasisPoints": 6000,
+      "reviewedBy": "fixture",
+      "reviewedAt": "2026-10-30T00:00:00Z"
+    }
+  ],
+  "residuals": [
+    {
+      "termId": "norn.shop.order.theme",
+      "reason": "system_specific",
+      "note": "Storefront presentation."
+    }
+  ]
+}
