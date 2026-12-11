@@ -147,7 +147,7 @@ fn boot_local_cell_with_seeds(
     boundary_root: Option<&Path>,
     seed_targets: &[scenario::seed::SeedTargetKey],
     referenced_questions: &BTreeSet<String>,
-) -> Result<ScenarioCell, BootFailure> {
+) -> Result<(ScenarioCell, pack::InstalledBase), BootFailure> {
     let (org, env) = scope;
     let loaded = load_boot_packs(org, env, base_paths, app_pack, boundary_root)?;
     let _stage = crate::cache::stage("scenario_setup");
@@ -169,6 +169,7 @@ fn boot_local_cell_with_seeds(
         referenced_questions,
         snapshot.as_ref(),
     )
+    .map(|cell| (cell, loaded.base))
 }
 
 fn scenario_start_ms(clock_ms: Option<u64>) -> u64 {
@@ -189,7 +190,8 @@ fn scenario_snapshot(
         return None;
     }
     let base_hashes: Vec<_> = loaded
-        .base_artifacts
+        .base
+        .artifacts
         .iter()
         .map(|raw| sha256_hex(raw.get().as_bytes()))
         .collect();
@@ -251,7 +253,7 @@ fn open_scenario_cell(
         scenario::seed::synthesize_seed_artifacts(
             org,
             env,
-            &loaded.base_artifacts,
+            &loaded.base.artifacts,
             &loaded.app_artifacts,
             seed_targets,
         )
@@ -267,7 +269,7 @@ fn open_scenario_cell(
         merged_app.as_slice()
     };
     let packs = LocalCellPacks {
-        base_artifacts: &loaded.base_artifacts,
+        base_artifacts: &loaded.base.artifacts,
         app_artifacts: app_slice,
     };
     let cell = ScenarioCell::open_in_memory(scope, start_ms, &packs)
@@ -338,7 +340,7 @@ fn open_local_cell(
     loaded: &LoadedPacks,
 ) -> Result<LocalCell, BootFailure> {
     let packs = LocalCellPacks {
-        base_artifacts: &loaded.base_artifacts,
+        base_artifacts: &loaded.base.artifacts,
         app_artifacts: &loaded.app_artifacts,
     };
     let scope = local_scope(org, env);

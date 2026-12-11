@@ -4,12 +4,20 @@ use crate::support::{add_link, commit_writes_and_links, delete_fact, put_fact, r
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::timer_schedule::{TimerDeadline, deadline, effective_now, next_due};
 use norn_kernel::{
-    CellCommit, CellHost, Consumed, Effect, FactVersion, LinkKey, LogicalTime, Timer, TimerId,
+    CellCommit, CellHost, CommitError, Effect, FactVersion, LinkKey, LogicalTime, Timer, TimerId,
 };
 use norn_testkit::cell_host::{
     LAW_LINK, LawCommand, LawEvent, LawInput, MemoryCell, SimulatedCell, law_key, law_values,
 };
-use stateright::{Checker, Model, Property};
+use stateright::{Checker, HasDiscoveries::AnyFailures, Model, Property};
+
+/// Compile the private kernel selectors directly without widening the public API.
+#[path = "../src/commit/overlay_core.rs"]
+mod overlay_core;
+use overlay_core::{
+    EdgeDelta, EdgeMutation, EdgePresence, RowChange, RowSource, edge_delta, resolve,
+};
+
 const T_MONO: u16 = 1;
 const T_CFIRE: u16 = 2;
 const T_DUP: u16 = 4;
@@ -40,23 +48,22 @@ enum TAct {
     Clock(u64),
     Ovf,
     Fire,
-    Retry(bool),
 }
 struct TModel(bool);
 const fn tid(side: bool) -> &'static str {
     if side { "b" } else { "a" }
 }
-const fn tget(slots: (Slot, Slot), side: bool) -> Slot {
-    if side { slots.1 } else { slots.0 }
+const fn get<T: Copy>(pair: (T, T), side: bool) -> T {
+    if side { pair.1 } else { pair.0 }
 }
-const fn tmut(slots: &mut (Slot, Slot), side: bool) -> &mut Slot {
-    if side { &mut slots.1 } else { &mut slots.0 }
+const fn slot<T>(pair: &mut (T, T), side: bool) -> &mut T {
+    if side { &mut pair.1 } else { &mut pair.0 }
 }
 impl TModel {
     fn fire(&self, st: &mut TState) -> Option<()> {
         let mut fwd = Vec::new();
         for side in [false, true] {
-            match tget(st.slots, side) {
+            match get(st.slots, side) {
                 Slot::Pending(due, ..) => fwd.push(TimerDeadline { due, id: tid(side) }),
                 Slot::Cancelled(due, _) if self.0 => {
                     fwd.push(TimerDeadline { due, id: tid(side) });
@@ -67,26 +74,36 @@ impl TModel {
         let mut rev = fwd.clone();
         rev.reverse();
         let chosen = next_due(&fwd, st.floor, st.floor).copied();
-        if chosen != next_due(&rev, st.floor, st.floor).copied() {
+        let expected = [false, true]
+            .into_iter()
+            .filter_map(|side| match get(st.slots, side) {
+                Slot::Pending(due, ..) if due <= st.floor => Some((due, tid(side))),
+                _ => None,
+            })
+            .min();
+        if chosen != next_due(&rev, st.floor, st.floor).copied()
+            || (!self.0 && chosen.map(|d| (d.due, d.id)) != expected)
+        {
             st.flags |= T_ORD;
+            return Some(());
         }
         let chosen = chosen?;
         let side = chosen.id != "a";
         if chosen.due > st.floor || st.last.is_some_and(|prev| st.floor < prev) {
             st.flags |= T_MONO;
         }
-        if let Slot::Pending(other_due, ..) = tget(st.slots, !side)
+        if let Slot::Pending(other_due, ..) = get(st.slots, !side)
             && other_due == chosen.due
             && !side
         {
             st.flags |= T_TIE;
         }
-        match tget(st.slots, side) {
+        match get(st.slots, side) {
             Slot::Pending(_, inc, resched) => {
                 if resched {
                     st.flags |= T_RES;
                 }
-                *tmut(&mut st.slots, side) = Slot::Fired(inc);
+                *slot(&mut st.slots, side) = Slot::Fired(inc);
                 st.last = Some(st.floor);
             }
             Slot::Cancelled(..) => st.flags |= T_CFIRE,
@@ -109,12 +126,12 @@ impl Model for TModel {
     }
     fn actions(&self, state: &Self::State, acts: &mut Vec<Self::Action>) {
         for side in [false, true] {
-            match tget(state.slots, side) {
+            match get(state.slots, side) {
                 Slot::Absent(inc) | Slot::Cancelled(_, inc) => {
                     if inc < 2 {
                         acts.extend([TAct::Sched(side, 0), TAct::Sched(side, 1)]);
                     }
-                    if matches!(tget(state.slots, side), Slot::Cancelled(..)) {
+                    if matches!(get(state.slots, side), Slot::Cancelled(..)) {
                         acts.push(TAct::Cancel(side));
                     }
                 }
@@ -124,7 +141,7 @@ impl Model for TModel {
                     }
                     acts.push(TAct::Cancel(side));
                 }
-                Slot::Fired(_) => acts.push(TAct::Retry(side)),
+                Slot::Fired(_) => {}
             }
         }
         if state.floor > 0 {
@@ -142,23 +159,28 @@ impl Model for TModel {
         let mut st = last.clone();
         match act {
             TAct::Sched(side, delay) => {
-                let due = deadline(st.floor, st.floor, delay).filter(|&d| d <= 4)?;
-                let (inc, resched) = match tget(st.slots, side) {
+                let due = deadline(st.floor, st.floor, delay);
+                if due != st.floor.checked_add(delay) {
+                    st.flags |= T_ORD;
+                    return Some(st);
+                }
+                let due = due.filter(|&d| d <= 4)?;
+                let (inc, resched) = match get(st.slots, side) {
                     Slot::Absent(n) | Slot::Cancelled(_, n) | Slot::Fired(n) => (n, false),
                     Slot::Pending(_, n, _) => (n, true),
                 };
-                *tmut(&mut st.slots, side) = Slot::Pending(due, inc.saturating_add(1), resched);
+                *slot(&mut st.slots, side) = Slot::Pending(due, inc.saturating_add(1), resched);
             }
-            TAct::Cancel(side) => match tget(st.slots, side) {
+            TAct::Cancel(side) => match get(st.slots, side) {
                 Slot::Pending(due, inc, _) => {
-                    *tmut(&mut st.slots, side) = Slot::Cancelled(due, inc);
+                    *slot(&mut st.slots, side) = Slot::Cancelled(due, inc);
                 }
                 Slot::Cancelled(..) => {}
                 Slot::Absent(_) | Slot::Fired(_) => return None,
             },
             TAct::Clock(sample) => {
                 let now = effective_now(sample, st.floor);
-                if now < st.floor || (sample < st.floor && now != st.floor) {
+                if now != sample.max(st.floor) {
                     st.flags |= T_MONO;
                 }
                 if sample < st.floor {
@@ -166,7 +188,7 @@ impl Model for TModel {
                 }
                 st.floor = now;
                 for side in [false, true] {
-                    if let Slot::Cancelled(due, _) = tget(st.slots, side)
+                    if let Slot::Cancelled(due, _) = get(st.slots, side)
                         && due <= st.floor
                     {
                         st.flags |= T_COK;
@@ -182,21 +204,6 @@ impl Model for TModel {
                 };
             }
             TAct::Fire => self.fire(&mut st)?,
-            TAct::Retry(side) => {
-                let Slot::Fired(_) = tget(st.slots, side) else {
-                    return None;
-                };
-                let pending: Vec<_> = [false, true]
-                    .into_iter()
-                    .filter_map(|pos| match tget(st.slots, pos) {
-                        Slot::Pending(due, ..) => Some(TimerDeadline { due, id: tid(pos) }),
-                        Slot::Absent(_) | Slot::Cancelled(..) | Slot::Fired(_) => None,
-                    })
-                    .collect();
-                if next_due(&pending, st.floor, st.floor).is_some_and(|d| d.id == tid(side)) {
-                    st.flags |= T_DUP;
-                }
-            }
         }
         Some(st)
     }
@@ -218,20 +225,18 @@ impl Model for TModel {
 }
 #[test]
 fn stateright_timer_schedule_bfs_and_host_parity() {
-    let run = |bug| {
-        TModel(bug)
-            .checker()
-            .threads(1)
-            .target_state_count(4_000)
-            .spawn_bfs()
-            .join()
-    };
-    let clean = run(false);
-    assert!(clean.unique_state_count() >= 100);
+    let clean = TModel(false).checker().threads(1).spawn_bfs().join();
     clean.assert_properties();
-    assert!(run(true).discovery("cancelled-timers-never-fire").is_some());
+    assert!(clean.is_done(), "BFS frontier was not exhausted");
+    assert_eq!(clean.unique_state_count(), 26_926, "TModel frontier");
+    let search = TModel(true).checker().threads(1).finish_when(AnyFailures);
+    let mutant = search.spawn_bfs().join();
+    assert!(mutant.discovery("cancelled-timers-never-fire").is_some());
     let mut cell = MemoryCell::<LawEvent, LawCommand, LawInput>::sim_new();
-    let mut floor = 10_u64;
+    let floor = 10;
+    assert_eq!(deadline(floor, floor, 5), Some(15));
+    assert_eq!(deadline(floor, floor, 2), Some(12));
+    assert_eq!(effective_now(5, floor), floor);
     cell.advance_to(LogicalTime::from_millis(floor));
     let sched = |id: &str, due: u64, payload: u8| {
         Effect::Schedule(Timer {
@@ -240,10 +245,6 @@ fn stateright_timer_schedule_bfs_and_host_parity() {
             payload: LawInput::Timer(payload),
         })
     };
-    assert_eq!(
-        (deadline(floor, floor, 5), deadline(floor, floor, 2)),
-        (Some(15), Some(12))
-    );
     for effects in [
         vec![sched("b", 15, 1), sched("a", 15, 2), sched("c", 12, 3)],
         vec![
@@ -251,52 +252,42 @@ fn stateright_timer_schedule_bfs_and_host_parity() {
             sched("b", 20, 4),
         ],
     ] {
-        assert!(
-            cell.commit(CellCommit {
-                effects,
-                ..CellCommit::empty()
-            })
-            .is_ok()
-        );
+        let commit = CellCommit {
+            effects,
+            ..CellCommit::empty()
+        };
+        assert!(cell.commit(commit).is_ok());
     }
-    assert_eq!(effective_now(5, floor), 10);
-    floor = effective_now(12, floor);
-    cell.advance_to(LogicalTime::from_millis(floor));
     let mut pending = vec![
         TimerDeadline { due: 20, id: "b" },
         TimerDeadline { due: 15, id: "a" },
     ];
-    assert_eq!(
-        (next_due(&pending, 12, floor), cell.clock()),
-        (None, Ok(None))
-    );
-    floor = effective_now(20, floor);
+    let floor = effective_now(12, floor);
+    assert_eq!(next_due(&pending, 12, floor), None);
     cell.advance_to(LogicalTime::from_millis(floor));
-    let mut fired = Vec::new();
-    while let Some(exp) = next_due(&pending, 20, floor).copied() {
-        let Ok(Some(due)) = cell.clock() else { break };
+    assert_eq!(cell.clock(), Ok(None));
+    let floor = effective_now(20, floor);
+    cell.advance_to(LogicalTime::from_millis(floor));
+    for expected in [("a", 15), ("b", 20)] {
+        let selected = next_due(&pending, 20, floor).map(|t| (t.id, t.due));
+        assert_eq!(selected, Some(expected));
+        pending.retain(|t| t.id != expected.0);
+        let Ok(Some(due)) = cell.clock() else {
+            unreachable!("missing due timer")
+        };
         assert_eq!(
             (due.timer.id.0.as_str(), due.timer.due.as_millis()),
-            (exp.id, exp.due)
+            expected
         );
-        let consumes = Some(Consumed::Timer {
-            id: due.timer.id,
-            incarnation: due.incarnation,
-        });
-        assert!(
-            cell.commit(CellCommit {
-                consumes,
-                ..CellCommit::empty()
-            })
-            .is_ok()
-        );
-        pending.retain(|t| t.id != exp.id);
-        fired.push((exp.id, exp.due));
+        let commit = CellCommit::empty().consuming(due.consumed());
+        assert!(cell.commit(commit.clone()).is_ok());
+        assert!(matches!(
+            cell.commit(commit),
+            Err(CommitError::NotPending { .. })
+        ));
     }
-    assert_eq!(
-        (fired, cell.clock()),
-        (vec![("a", 15), ("b", 20)], Ok(None))
-    );
+    assert_eq!(next_due(&pending, 20, floor), None);
+    assert_eq!(cell.clock(), Ok(None));
 }
 const O_RYOW: u16 = 1;
 const O_ISO: u16 = 2;
@@ -363,28 +354,53 @@ const fn lver(link: Link) -> u8 {
         Link::Live(ver) | Link::Del(ver) => ver,
     }
 }
-const fn rget(rows: (Row, Row), side: bool) -> Row {
-    if side { rows.1 } else { rows.0 }
+/// Resolve a staged read using the kernel slot selector.
+fn selected_row(base: Row, staged: Option<StRow>) -> Row {
+    let ver = rver(base).saturating_add(1);
+    let version = u64::from(ver);
+    let puts = match staged {
+        Some(StRow::Put(val, _)) => [val],
+        _ => [0],
+    };
+    let change = staged.map(|op| match op {
+        StRow::Put(..) => RowChange::Put { slot: 0, version },
+        StRow::Del(_) => RowChange::Delete { version },
+    });
+    match resolve(&puts, change) {
+        Some(RowSource::Before) => base,
+        Some(RowSource::Put { row, version: v }) if v == version => Row::Live(*row, ver),
+        Some(RowSource::Deleted { tombstone }) if tombstone == version => Row::Del(ver),
+        _ => unreachable!("invalid slot or version"),
+    }
 }
-const fn rmut(rows: &mut (Row, Row), side: bool) -> &mut Row {
-    if side { &mut rows.1 } else { &mut rows.0 }
-}
-const fn sget(rows: (Option<StRow>, Option<StRow>), side: bool) -> Option<StRow> {
-    if side { rows.1 } else { rows.0 }
-}
-const fn smut(rows: &mut (Option<StRow>, Option<StRow>), side: bool) -> &mut Option<StRow> {
-    if side { &mut rows.1 } else { &mut rows.0 }
+
+fn selectors_agree(rows: (Row, Row), link: Link, ov: Ov, post: (Row, Row), edge: Link) -> bool {
+    let live = matches!(link, Link::Live(_));
+    let present = ov.link.is_none_or(|op| {
+        let add = matches!(op, StLink::Add(_));
+        let delta = edge_delta(EdgePresence::from_live(live), EdgeMutation::from_add(add));
+        matches!(edge, Link::Live(_))
+            == match delta {
+                EdgeDelta::Insert => true,
+                EdgeDelta::Remove => false,
+                EdgeDelta::Keep => live,
+            }
+    });
+    present
+        && [false, true]
+            .into_iter()
+            .all(|side| get(post, side) == selected_row(get(rows, side), get(ov.rows, side)))
 }
 fn apply_ov(rows: (Row, Row), link: Link, ov: Ov) -> Result<((Row, Row), Link), ()> {
     let mut post = rows;
     for side in [false, true] {
-        if let Some(staged) = sget(ov.rows, side) {
-            let cur = rget(rows, side);
+        if let Some(staged) = get(ov.rows, side) {
+            let cur = get(rows, side);
             match staged {
                 StRow::Put(val, false) if !matches!(cur, Row::Del(_)) => {
-                    *rmut(&mut post, side) = Row::Live(val, rver(cur).saturating_add(1));
+                    *slot(&mut post, side) = Row::Live(val, rver(cur).saturating_add(1));
                 }
-                StRow::Del(false) => *rmut(&mut post, side) = Row::Del(rver(cur).saturating_add(1)),
+                StRow::Del(false) => *slot(&mut post, side) = Row::Del(rver(cur).saturating_add(1)),
                 StRow::Put(..) | StRow::Del(true) => return Err(()),
             }
         }
@@ -419,8 +435,8 @@ impl Model for OvModel {
             return;
         };
         for side in [false, true] {
-            let cur = rget(state.rows, side);
-            if sget(ov.rows, side).is_none() && rver(cur) < 3 {
+            let cur = get(state.rows, side);
+            if get(ov.rows, side).is_none() && rver(cur) < 3 {
                 acts.push(OvAct::Put(side, 1, false));
                 if (state.flags & O_CONF) == 0 {
                     acts.push(OvAct::Put(side, 2, true));
@@ -454,12 +470,12 @@ impl Model for OvModel {
             }
             OvAct::Put(side, val, stale) => {
                 let ov = st.ov.as_mut()?;
-                *smut(&mut ov.rows, side) = Some(StRow::Put(val, stale));
+                *slot(&mut ov.rows, side) = Some(StRow::Put(val, stale));
                 ov.read = false;
             }
             OvAct::Del(side, stale) => {
                 let ov = st.ov.as_mut()?;
-                *smut(&mut ov.rows, side) = Some(StRow::Del(stale));
+                *slot(&mut ov.rows, side) = Some(StRow::Del(stale));
                 ov.read = false;
             }
             OvAct::Link(add, stale) => {
@@ -474,29 +490,19 @@ impl Model for OvModel {
             OvAct::Read => {
                 let ov = st.ov.as_mut()?;
                 for side in [false, true] {
-                    let cur = rget(st.rows, side);
-                    let base_val = match cur {
-                        Row::Live(val, _) => Some(val),
-                        Row::Absent | Row::Del(_) => None,
-                    };
-                    let staged = sget(ov.rows, side);
-                    let res = match staged {
-                        Some(StRow::Put(val, _)) => Some(val),
-                        Some(StRow::Del(_)) => None,
-                        None => base_val,
-                    };
-                    match staged {
-                        Some(StRow::Put(val, _)) if res != Some(val) => st.flags |= O_RYOW,
+                    let cur = get(st.rows, side);
+                    let staged = get(ov.rows, side);
+                    let ver = rver(cur).saturating_add(1);
+                    let expected = match staged {
+                        Some(StRow::Put(val, _)) => Row::Live(val, ver),
                         Some(StRow::Del(_)) => {
-                            if res.is_some() {
-                                st.flags |= O_RYOW;
-                            }
-                            if matches!(cur, Row::Live(..)) {
-                                st.flags |= O_DEL;
-                            }
+                            st.flags |= O_DEL;
+                            Row::Del(ver)
                         }
-                        None if res != base_val => st.flags |= O_RYOW,
-                        Some(StRow::Put(..)) | None => {}
+                        None => cur,
+                    };
+                    if selected_row(cur, staged) != expected {
+                        st.flags |= O_RYOW;
                     }
                 }
                 ov.read = true;
@@ -517,19 +523,12 @@ impl Model for OvModel {
             }
             OvAct::Commit => {
                 let ov = st.ov.take()?;
-                let (r1, r2) = (
-                    apply_ov(st.rows, st.link, ov),
-                    apply_ov(st.rows, st.link, ov),
-                );
-                if r1 != r2 {
-                    st.flags |= O_DET;
-                }
-                match r1 {
+                match apply_ov(st.rows, st.link, ov) {
                     Ok((pr, pl)) => {
-                        if matches!(
-                            (pl, pr.0, pr.1),
-                            (Link::Live(_), Row::Live(..), Row::Live(..))
-                        ) {
+                        if !selectors_agree(st.rows, st.link, ov, pr, pl) {
+                            st.flags |= O_DET;
+                        }
+                        if matches!(pl, Link::Live(_)) {
                             st.flags |= O_LINK;
                         }
                         (st.rows, st.link) = (pr, pl);
@@ -546,7 +545,9 @@ impl Model for OvModel {
                 (s.flags & O_RYOW) == 0
             }),
             Property::<Self>::always("base-isolation-on-abort", |_, s| (s.flags & O_ISO) == 0),
-            Property::<Self>::always("merge-determinism", |_, s| (s.flags & O_DET) == 0),
+            Property::<Self>::always("merge-agrees-with-kernel-selectors", |_, s| {
+                (s.flags & O_DET) == 0
+            }),
             Property::<Self>::sometimes("put-link-commit", |_, s| (s.flags & O_LINK) != 0),
             Property::<Self>::sometimes("delete-excludes-before", |_, s| (s.flags & O_DEL) != 0),
             Property::<Self>::sometimes("conflict-refusal-preserves-base", |_, s| {
@@ -558,22 +559,15 @@ impl Model for OvModel {
 }
 #[test]
 fn stateright_commit_overlay_bfs_and_host_parity() {
-    let run = |bug| {
-        OvModel(bug)
-            .checker()
-            .threads(1)
-            .target_state_count(1_500)
-            .spawn_bfs()
-            .join()
-    };
-    let clean = run(false);
-    assert!(clean.unique_state_count() >= 100);
+    let clean = OvModel(false).checker().threads(1).spawn_bfs().join();
     clean.assert_properties();
-    assert!(run(true).discovery("base-isolation-on-abort").is_some());
-    let (mut cell_a, mut cell_b) = (
-        MemoryCell::<LawEvent, LawCommand, LawInput>::sim_new(),
-        MemoryCell::<LawEvent, LawCommand, LawInput>::sim_new(),
-    );
+    assert!(clean.is_done(), "BFS frontier was not exhausted");
+    assert_eq!(clean.unique_state_count(), 16_908, "OvModel frontier");
+    let search = OvModel(true).checker().threads(1).finish_when(AnyFailures);
+    let mutant = search.spawn_bfs().join();
+    assert!(mutant.discovery("base-isolation-on-abort").is_some());
+    let new_cell = MemoryCell::<LawEvent, LawCommand, LawInput>::sim_new;
+    let (mut cell_a, mut cell_b) = (new_cell(), new_cell());
     let (mut rows, mut link) = ((Row::Absent, Row::Absent), Link::Absent);
     let lkey = LinkKey::new(law_key(0), LAW_LINK, law_key(1));
     let mk = |r0, r1, link| Ov {
@@ -581,25 +575,22 @@ fn stateright_commit_overlay_bfs_and_host_parity() {
         link,
         read: true,
     };
+    let put = |v| Some(StRow::Put(v, false));
     let steps = [
-        mk(
-            Some(StRow::Put(1, false)),
-            Some(StRow::Put(2, false)),
-            Some(StLink::Add(false)),
-        ),
+        mk(put(1), put(2), Some(StLink::Add(false))),
         mk(Some(StRow::Put(9, true)), None, None),
         mk(Some(StRow::Del(false)), None, None),
         mk(Some(StRow::Del(false)), None, Some(StLink::Rem(false))),
-        mk(Some(StRow::Put(3, false)), None, None),
+        mk(put(3), None, None),
     ];
     for ov in steps {
         let writes = [false, true]
             .into_iter()
             .filter_map(|side| {
-                let (cur, key) = (rver(rget(rows, side)), law_key(u8::from(side)));
+                let (cur, key) = (rver(get(rows, side)), law_key(u8::from(side)));
                 let ver =
                     |stale| FactVersion(u64::from(if stale { cur.saturating_add(1) } else { cur }));
-                Some(match sget(ov.rows, side)? {
+                Some(match get(ov.rows, side)? {
                     StRow::Put(val, stale) => put_fact(key, ver(stale), law_values(val)),
                     StRow::Del(stale) => delete_fact(key, ver(stale)),
                 })
@@ -633,8 +624,15 @@ fn stateright_commit_overlay_bfs_and_host_parity() {
             let (sa, sb) = (cell_a.load(&key).ok(), cell_b.load(&key).ok());
             assert_eq!(sa, sb);
             assert_eq!(
+                sa.as_ref().and_then(|state| state.values.clone()),
+                match get(rows, side) {
+                    Row::Live(val, _) => Some(law_values(val)),
+                    Row::Absent | Row::Del(_) => None,
+                }
+            );
+            assert_eq!(
                 sa.map(|st| st.version.0),
-                Some(u64::from(rver(rget(rows, side))))
+                Some(u64::from(rver(get(rows, side))))
             );
         }
         assert_eq!(
