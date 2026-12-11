@@ -172,16 +172,18 @@ fn check_artifacts(
             project = cwd_opts;
         }
     }
+    let foundation = project.foundation.is_enabled();
+    let strict_anchoring = project.anchoring.is_strict();
     let has_manifest_base_packs = !project.base_packs.is_empty();
     let manifest_base_packs = if has_manifest_base_packs {
-        base_packs::expand_foundation_base(project.foundation, &project.base_packs)
+        base_packs::expand_foundation_base(foundation, &project.base_packs)
     } else {
         Vec::new()
     };
     let effective_base = if has_manifest_base_packs {
         req.base.to_vec()
     } else {
-        base_packs::expand_foundation_base(project.foundation, req.base)
+        base_packs::expand_foundation_base(foundation, req.base)
     };
     let scope = explicit
         .or(project.scope)
@@ -192,7 +194,7 @@ fn check_artifacts(
             policy: &policy,
             format,
             scope: &scope,
-            strict_anchoring: project.strict_anchoring,
+            strict_anchoring,
             manifest_hash: project.manifest_hash.as_deref(),
             context,
         }
@@ -213,7 +215,7 @@ fn check_artifacts(
             app_root: project.app_root.as_deref(),
             manifest_base_packs: &manifest_base_packs,
             base: &effective_base,
-            policy: policy.with_manifest(project.strict_anchoring),
+            policy: policy.with_manifest(strict_anchoring),
             format,
             legacy_input,
             scope: &scope,
@@ -421,11 +423,45 @@ fn load_candidates(
     }
 }
 
+#[derive(Clone, Copy, Default)]
+enum AnchoringPolicy {
+    #[default]
+    Standard,
+    Strict,
+}
+
+impl AnchoringPolicy {
+    const fn from_flag(strict: bool) -> Self {
+        if strict { Self::Strict } else { Self::Standard }
+    }
+
+    const fn is_strict(self) -> bool {
+        matches!(self, Self::Strict)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+enum FoundationPolicy {
+    #[default]
+    Disabled,
+    Enabled,
+}
+
+impl FoundationPolicy {
+    const fn from_flag(enabled: bool) -> Self {
+        if enabled { Self::Enabled } else { Self::Disabled }
+    }
+
+    const fn is_enabled(self) -> bool {
+        matches!(self, Self::Enabled)
+    }
+}
+
 #[derive(Default)]
 struct ProjectCheckOptions {
     scope: CheckScope,
-    strict_anchoring: bool,
-    foundation: bool,
+    anchoring: AnchoringPolicy,
+    foundation: FoundationPolicy,
     base_packs: Vec<PathBuf>,
     app_root: Option<Arc<TrustedDir>>,
     manifest_hash: Option<String>,
@@ -453,12 +489,18 @@ fn read_project_options(
     let scope = want_project_scope
         .then(|| super::parse_norn_scope(&parsed))
         .flatten();
-    let strict_anchoring = base_packs::parse_manifest_strict_anchoring(&parsed, &manifest_display)?;
-    let foundation = base_packs::parse_manifest_foundation(&parsed, &manifest_display)?;
+    let anchoring = AnchoringPolicy::from_flag(base_packs::parse_manifest_strict_anchoring(
+        &parsed,
+        &manifest_display,
+    )?);
+    let foundation = FoundationPolicy::from_flag(base_packs::parse_manifest_foundation(
+        &parsed,
+        &manifest_display,
+    )?);
     let base_packs = base_packs::parse_manifest_base_packs(&parsed, &manifest_display)?;
     Ok(ProjectCheckOptions {
         scope,
-        strict_anchoring,
+        anchoring,
         foundation,
         base_packs,
         app_root: Some(root_arc),

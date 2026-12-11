@@ -12,7 +12,7 @@ use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::ty::CoreType;
 use serde_json::{Map, Value, json};
 
-use super::model::{AccessDecl, ActionDecl, NoOverlapDecl, ObjectDecl};
+use super::model::{AccessDecl, ActionDecl, InheritedSingleton, NoOverlapDecl, ObjectDecl};
 
 /// The principal attribute holding the runner's subject id.
 pub(super) const SUBJECT_ATTRIBUTE: &str = "subject_id";
@@ -161,7 +161,7 @@ fn scope_key(dimension: &str) -> Option<(u8, (&'static str, &'static str))> {
 
 /// The generated identity key of `object`'s own (non-inherited) naming series.
 pub(super) fn naming_key(object: &ObjectDecl, timezone: Option<&str>) -> Option<Value> {
-    if object.inherited.naming_series {
+    if BTreeSet::contains(&object.inherited.singletons, &InheritedSingleton::NamingSeries) {
         return None;
     }
     let series = object.naming_series.as_ref()?;

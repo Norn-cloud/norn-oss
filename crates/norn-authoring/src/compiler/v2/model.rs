@@ -12,7 +12,7 @@ use norn_ir::{
     ConsumptionMode, InterfaceName, LinkCardinality, MarkingId, ObjectTypeName, PropertyId,
     SliceDeclaration,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// A `RuleIR` v3 payload and the structured core program its body lowers to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +83,15 @@ pub struct DistinctFromDecl {
     pub reason: String,
 }
 
+/// Single-value object metadata inherited from a supertype.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum InheritedSingleton {
+    /// `lifecycle` was inherited from the supertype.
+    Lifecycle,
+    /// `naming_series` was inherited from the supertype.
+    NamingSeries,
+}
+
 /// Inherited member summary recorded during `extends` merging so `envelope.rs`
 /// emits `objectType.extends` without redeclaring unchanged inherited members.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -95,12 +104,10 @@ pub(super) struct InheritedMembers {
     pub(super) implements: BTreeSet<InterfaceName>,
     /// Markings inherited from the supertype (not directly listed on the subtype).
     pub(super) markings: BTreeSet<MarkingId>,
-    /// Whether `lifecycle` was inherited from the supertype.
-    pub(super) lifecycle: bool,
+    /// Single-value declarations (`lifecycle`, `naming_series`) inherited from the supertype.
+    pub(super) singletons: BTreeSet<InheritedSingleton>,
     /// Number of leading `unique` entries inherited from the supertype.
     pub(super) unique_prefix: usize,
-    /// Whether `naming_series` was inherited from the supertype.
-    pub(super) naming_series: bool,
     /// Owned row collection ids inherited from the supertype.
     pub(super) owned_rows: BTreeSet<String>,
 }
@@ -156,7 +163,7 @@ pub struct ObjectDecl {
 
 /// `namingSeries` of `Norn.object`: `prefix`, an optional date part, and a
 /// zero-padded counter, generated into `property` inside the create commit.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NamingSeriesDecl {
     /// The generated text property, the type's naming key.
@@ -171,7 +178,7 @@ pub struct NamingSeriesDecl {
 
 /// One `ownedRows` collection of `Norn.object`: ordered child rows that live
 /// and die inside the parent's write boundary, held through a many/from-one link.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OwnedRowsDecl {
     /// The child object type.

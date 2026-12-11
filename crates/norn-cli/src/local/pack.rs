@@ -4,7 +4,7 @@
 //! compiles `.ts` authoring sources in-process via `norn-authoring`, keeping `--base` layers strictly separate from tenant
 //! app artifacts and enforcing one aggregate byte budget across all packs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -279,9 +279,8 @@ fn manifest_base_paths(
         crate::authoring::PinnedSourceTarget::Directory(dir) => dir,
         crate::authoring::PinnedSourceTarget::File { parent_dir, .. } => parent_dir,
     };
-    let Some(app_root) =
-        crate::authoring::find_norn_app_root_from_dir(start_dir, boundary_root)
-            .map_err(PackLoadError::Io)?
+    let Some(app_root) = crate::authoring::find_norn_app_root_from_dir(start_dir, boundary_root)
+        .map_err(PackLoadError::Io)?
     else {
         return Ok(Vec::new());
     };
@@ -314,9 +313,9 @@ fn merge_extra_base_layers(
         standalone: base.standalone_questions.clone(),
     };
     let mut combined: Vec<Box<RawValue>> = base.base_artifacts.to_vec();
-    let mut seen_ids: BTreeSet<String> = combined
+    let mut seen_by_id: BTreeMap<String, String> = combined
         .iter()
-        .filter_map(|raw| artifact_id_of(raw))
+        .filter_map(|raw| artifact_id_of(raw).map(|id| (id, raw.get().trim().to_owned())))
         .collect();
     let mut loaded_foundation = false;
     for path in extra_paths {
@@ -329,7 +328,11 @@ fn merge_extra_base_layers(
             let parsed =
                 parse_raw_bundle_and_questions(&mut questions, raw, Path::new("<foundation>"))?;
             if parsed.iter().all(|item| {
-                artifact_id_of(item).is_some_and(|id| BTreeSet::contains(&seen_ids, &id))
+                artifact_id_of(item).is_some_and(|id| {
+                    seen_by_id
+                        .get(&id)
+                        .is_some_and(|existing| existing == item.get().trim())
+                })
             }) {
                 continue;
             }
@@ -339,11 +342,24 @@ fn merge_extra_base_layers(
             load_auto_pack_budgeted(&mut questions, path, scope, &mut budget)?
         };
         for raw in loaded {
-            if let Some(id) = artifact_id_of(&raw)
-                && seen_ids.insert(id)
-            {
-                combined.push(raw);
+            let Some(id) = artifact_id_of(&raw) else {
+                return Err(PackLoadError::Io(format!(
+                    "{}: base artifact envelope must declare string artifactId",
+                    path.display()
+                )));
+            };
+            let trimmed = raw.get().trim();
+            if let Some(existing) = seen_by_id.get(&id) {
+                if existing == trimmed {
+                    continue;
+                }
+                return Err(PackLoadError::Io(format!(
+                    "{}: duplicate base artifactId `{id}`",
+                    path.display()
+                )));
             }
+            seen_by_id.insert(id, trimmed.to_owned());
+            combined.push(raw);
         }
     }
     Ok(LoadedBaseLayers {

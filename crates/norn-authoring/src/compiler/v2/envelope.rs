@@ -23,8 +23,8 @@ use serde_json::{Map, Value, json};
 
 use super::envelope_ext as ext;
 use super::model::{
-    AccessDecl, ActionDecl, DomainDecl, LedgerDecl, LifecycleDecl, NoOverlapDecl, ObjectDecl,
-    RefusalDecl, SettingDecl,
+    AccessDecl, ActionDecl, DomainDecl, InheritedSingleton, LedgerDecl, LifecycleDecl,
+    NoOverlapDecl, ObjectDecl, RefusalDecl, SettingDecl,
 };
 use super::{DefinitionKind, Output, Payload};
 use crate::compiler::types::{EnvelopeMeta, EnvelopeOptions, build_envelope};
@@ -294,7 +294,7 @@ impl<'a> Module<'a> {
             object_type.insert("ownedCollections".to_owned(), Value::Array(owned));
         }
         if let Some(lifecycle) = &object.lifecycle
-            && !object.inherited.lifecycle
+            && !BTreeSet::contains(&object.inherited.singletons, &InheritedSingleton::Lifecycle)
         {
             object_type.insert(
                 "lifecycles".to_owned(),

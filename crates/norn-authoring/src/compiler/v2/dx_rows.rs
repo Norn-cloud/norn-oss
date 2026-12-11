@@ -23,7 +23,8 @@ use tsrs_core::P;
 
 use super::dx::{Registry, object_ref};
 use super::model::{
-    LinkDecl, NamingSeriesDecl, ObjectDecl, OwnedRowsDecl, OwnedRowsWriteDecl, PropertyDecl,
+    InheritedSingleton, LinkDecl, NamingSeriesDecl, ObjectDecl, OwnedRowsDecl, OwnedRowsWriteDecl,
+    PropertyDecl,
 };
 use super::syntax::{Record, Scope, is_member_id, is_zen_identifier};
 use crate::compiler::types::CompileError;
@@ -48,7 +49,7 @@ pub(super) fn object_rows(
 ) -> Result<(), CompileError> {
     let (series, rows) = inherited.unwrap_or_default();
     if series.is_some() {
-        decl.inherited.naming_series = true;
+        decl.inherited.singletons.insert(InheritedSingleton::NamingSeries);
     }
     decl.inherited.owned_rows.extend(rows.keys().cloned());
     decl.naming_series = series;

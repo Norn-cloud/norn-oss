@@ -24,7 +24,7 @@ const DEFAULT_TEXT_MAX_BYTES: u32 = 65_536;
 const MAX_REF_DEPTH: usize = 16;
 
 /// External base object schema from `--base` / `--foundation` entity artifacts.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BaseObjectSchema {
     /// Qualified object type name (`namespace.Type`).
@@ -162,6 +162,13 @@ fn parse_base_object(
     let links = parse_entity_links(obj.get("links"));
     let lifecycle = parse_entity_lifecycle(obj.get("lifecycles"));
     let unique = parse_entity_unique(obj.get("identity"));
+    let naming_series = v2
+        .get("namingSeries")
+        .and_then(|v| serde_json::from_value::<NamingSeriesDecl>(v.clone()).ok());
+    let owned_rows = v2
+        .get("ownedRows")
+        .and_then(|v| serde_json::from_value::<BTreeMap<String, OwnedRowsDecl>>(v.clone()).ok())
+        .unwrap_or_default();
     Some(BaseObjectSchema {
         name,
         extends,
@@ -172,8 +179,8 @@ fn parse_base_object(
         markings,
         lifecycle,
         unique,
-        naming_series: None,
-        owned_rows: BTreeMap::new(),
+        naming_series,
+        owned_rows,
     })
 }
 
@@ -252,6 +259,13 @@ fn parse_v2_extension_object(v2: &Value) -> Option<BaseObjectSchema> {
                 .filter(|key: &Vec<PropertyId>| !key.is_empty())
                 .collect()
         });
+    let naming_series = v2
+        .get("namingSeries")
+        .and_then(|v| serde_json::from_value::<NamingSeriesDecl>(v.clone()).ok());
+    let owned_rows = v2
+        .get("ownedRows")
+        .and_then(|v| serde_json::from_value::<BTreeMap<String, OwnedRowsDecl>>(v.clone()).ok())
+        .unwrap_or_default();
     Some(BaseObjectSchema {
         name,
         extends,
@@ -262,8 +276,8 @@ fn parse_v2_extension_object(v2: &Value) -> Option<BaseObjectSchema> {
         markings,
         lifecycle,
         unique,
-        naming_series: None,
-        owned_rows: BTreeMap::new(),
+        naming_series,
+        owned_rows,
     })
 }
 
@@ -351,27 +365,26 @@ fn entity_type_to_core(
                     .get("name")
                     .and_then(Value::as_str)
                     .and_then(|name| catalog.get(name));
-                match resolved {
-                    Some(entry) => {
-                        let mut seen: BTreeSet<MarkingId> = markings.iter().cloned().collect();
-                        for id in string_list(entry.get("markings")) {
-                            let m = MarkingId(id);
-                            if seen.insert(m.clone()) {
-                                markings.push(m);
-                            }
+                if let Some(entry) = resolved {
+                    let mut seen: BTreeSet<MarkingId> = markings.iter().cloned().collect();
+                    for id in string_list(entry.get("markings")) {
+                        let m = MarkingId(id);
+                        if seen.insert(m.clone()) {
+                            markings.push(m);
                         }
-                        let merged = constraints.or_else(|| entry.get("constraints"));
-                        entry.get("type").map_or(CoreType::JsonExt, |base_ty| {
-                            entity_type_to_core(
-                                base_ty,
-                                merged,
-                                catalog,
-                                markings,
-                                depth.saturating_add(1),
-                            )
-                        })
                     }
-                    None => CoreType::JsonExt,
+                    let merged = merge_constraints(entry.get("constraints"), constraints);
+                    entry.get("type").map_or(CoreType::JsonExt, |base_ty| {
+                        entity_type_to_core(
+                            base_ty,
+                            merged.as_ref(),
+                            catalog,
+                            markings,
+                            depth.saturating_add(1),
+                        )
+                    })
+                } else {
+                    CoreType::JsonExt
                 }
             }
             _ => CoreType::JsonExt,
@@ -555,5 +568,42 @@ fn resolve_one(
     if schema.lifecycle.is_none() {
         schema.lifecycle = parent.lifecycle;
     }
+    if consumption_rank(parent.consumption) > consumption_rank(schema.consumption) {
+        schema.consumption = parent.consumption;
+    }
+    if !parent.unique.is_empty() {
+        let mut unique = parent.unique;
+        unique.extend(schema.unique);
+        schema.unique = unique;
+    }
+    if schema.naming_series.is_none() {
+        schema.naming_series = parent.naming_series;
+    }
+    for (id, rows) in parent.owned_rows {
+        schema.owned_rows.entry(id).or_insert(rows);
+    }
     Some(schema)
+}
+
+fn merge_constraints(base: Option<&Value>, own: Option<&Value>) -> Option<Value> {
+    match (base.and_then(Value::as_object), own.and_then(Value::as_object)) {
+        (Some(base_map), Some(own_map)) => {
+            let mut merged = base_map.clone();
+            for (key, value) in own_map {
+                merged.insert(key.clone(), value.clone());
+            }
+            Some(Value::Object(merged))
+        }
+        (_, Some(_)) => own.cloned(),
+        (Some(_), None) => base.cloned(),
+        (None, None) => None,
+    }
+}
+
+const fn consumption_rank(mode: ConsumptionMode) -> u8 {
+    match mode {
+        ConsumptionMode::Unrestricted => 0,
+        ConsumptionMode::Affine => 1,
+        ConsumptionMode::Linear => 2,
+    }
 }

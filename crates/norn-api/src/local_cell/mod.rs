@@ -547,9 +547,7 @@ impl LocalCell {
         if snapshot.identity().is_none() {
             return Err(Refusal::host("policy snapshot unavailable"));
         }
-        if now_ms > self.clock_ms() {
-            self.clock.set(now_ms);
-        }
+        self.clock.advance_to(now_ms);
         let now = norn_kernel::LogicalTime::from_millis(now_ms);
         with_authority(None, &self.policies, &snapshot, || {
             crate::timers::run_due(&self.host, now)

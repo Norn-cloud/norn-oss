@@ -58,13 +58,14 @@ fn current_wake_ms(cell: &LocalCell, live_clock: bool) -> u64 {
     }
 }
 
-fn wake_due_timers(cell: &LocalCell, live_clock: bool) {
+fn wake_due_timers(cell: &LocalCell, live_clock: bool) -> bool {
     let now_ms = current_wake_ms(cell, live_clock);
     if let Ok(Some(due)) = cell.next_due_timer()
         && due <= now_ms
     {
-        let _work = cell.run_due_timers_at(now_ms);
+        return cell.run_due_timers_at(now_ms).is_ok();
     }
+    true
 }
 
 fn timer_wake_sleep(cell: &LocalCell, live_clock: bool) -> Duration {
@@ -222,8 +223,11 @@ fn serve_listener_with_clock(
             .name("norn-dev-timers".to_owned())
             .spawn_scoped(scope, move || {
                 loop {
-                    wake_due_timers(cell, live_clock);
-                    let wait = timer_wake_sleep(cell, live_clock);
+                    let wait = if wake_due_timers(cell, live_clock) {
+                        timer_wake_sleep(cell, live_clock)
+                    } else {
+                        TIMER_POLL_CAP
+                    };
                     match stop_rx.recv_timeout(wait) {
                         Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -241,7 +245,7 @@ fn serve_listener_with_clock(
                         let Some((stream, deadline)) = next else {
                             break;
                         };
-                        wake_due_timers(cell, live_clock);
+                        let _woke = wake_due_timers(cell, live_clock);
                         let _handled = handle_connection_by_deadline(&stream, cell, auth, deadline);
                     }
                 })
@@ -253,7 +257,7 @@ fn serve_listener_with_clock(
         if spawned == 0 {
             drop(tx);
             for stream in listener.incoming().flatten() {
-                wake_due_timers(cell, live_clock);
+                let _woke = wake_due_timers(cell, live_clock);
                 let _handled = handle_connection(&stream, cell, auth);
             }
             drop(stop_tx);
@@ -370,22 +374,22 @@ pub(super) fn dispatch_http_request(
         return route_apply(cell, req);
     }
     if req.path == "/v1/actions" {
-        wake_due_timers(cell, false);
+        let _woke = wake_due_timers(cell, false);
         return route_action_catalog(cell, req);
     }
     if let Some(action_seg) = req.path.strip_prefix("/v1/actions/") {
         if req.method != "POST" {
             return method_not_allowed("POST");
         }
-        wake_due_timers(cell, false);
+        let _woke = wake_due_timers(cell, false);
         return route_action(cell, req, action_seg);
     }
     if let Some(obj_rest) = req.path.strip_prefix("/v1/objects/") {
-        wake_due_timers(cell, false);
+        let _woke = wake_due_timers(cell, false);
         return route_objects(cell, req, obj_rest);
     }
     if let Some(raw_view) = req.path.strip_prefix(norn_api::view_routes::VIEW_PREFIX) {
-        wake_due_timers(cell, false);
+        let _woke = wake_due_timers(cell, false);
         return route_view(cell, req, raw_view);
     }
     synthetic_refusal(

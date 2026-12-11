@@ -17,7 +17,7 @@ use tsrs_ast::Node;
 use tsrs_core::P;
 
 use super::dx::{Declared, Registry, local_id, object_ref, snake};
-use super::model::{DomainDecl, NoOverlapDecl, ObjectDecl, PropertyDecl};
+use super::model::{DomainDecl, InheritedSingleton, NoOverlapDecl, ObjectDecl, PropertyDecl};
 use super::syntax::Scope;
 use super::{DefinitionKind, Payload};
 use crate::compiler::types::CompileError;
@@ -78,7 +78,9 @@ pub(super) fn inherit(
     }
     for (id, link) in parent.links {
         match decl.links.get(&id) {
-            Some(own) if *own == link => {}
+            Some(own) if *own == link => {
+                decl.inherited.links.insert(id.clone());
+            }
             Some(_) => {
                 return Err(extends_error(
                     at,
@@ -108,7 +110,7 @@ pub(super) fn inherit(
         }
         (None, Some(inherited)) => {
             decl.lifecycle = Some(inherited);
-            decl.inherited.lifecycle = true;
+            decl.inherited.singletons.insert(InheritedSingleton::Lifecycle);
         }
         (None, None) | (Some(_), None) => {}
     }

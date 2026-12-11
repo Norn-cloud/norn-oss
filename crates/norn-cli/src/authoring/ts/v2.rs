@@ -48,11 +48,9 @@ fn with_base_envelopes<T>(envelopes: &[Value], run: impl FnOnce() -> T) -> T {
     if objects.is_empty() {
         return run();
     }
-    let key_bytes = serde_json::to_vec(&objects).unwrap_or_default();
-    let active = Arc::new(ActiveBaseObjects {
-        objects,
-        cache_key: crate::cache::sha256_hex(&key_bytes),
-    });
+    let cache_key = norn_ir::canonical::domain_hash_hex(b"norn.v2.base_objects/1\0", &objects)
+        .unwrap_or_else(|_| crate::cache::sha256_hex(format!("{objects:?}").as_bytes()));
+    let active = Arc::new(ActiveBaseObjects { objects, cache_key });
     let previous = ACTIVE_BASE_OBJECTS.with(|slot| slot.replace(Some(active)));
     let _guard = BaseObjectsGuard(previous);
     run()

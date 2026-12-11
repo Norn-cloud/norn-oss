@@ -847,14 +847,9 @@ fn compile_check_target(
             file_name,
             display_path,
             opened,
-        } => compile_single_file_pinned(
-            &parent_dir,
-            &file_name,
-            &display_path,
-            opened,
-            opts,
-            budget,
-        ),
+        } => {
+            compile_single_file_pinned(&parent_dir, &file_name, &display_path, opened, opts, budget)
+        }
     }
 }
 
