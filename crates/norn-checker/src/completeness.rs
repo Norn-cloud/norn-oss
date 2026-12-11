@@ -307,10 +307,18 @@ fn evaluate<'a>(
         let outstanding = a.analysis == Analysis::Compensation
             && e.kind == Kind::Outstanding
             && e.commit_seq > a.deadline_commit;
-        if !outstanding && (e.commit_seq > a.deadline_commit || (e.kind != expected && e.kind != Kind::Collector)) {
+        if !outstanding
+            && (e.commit_seq > a.deadline_commit
+                || (e.kind != expected && e.kind != Kind::Collector))
+        {
             continue;
         }
-        if e.kind == Kind::Collector || e.grade == Grade::Unknown || e.commit_seq < t.commit_seq || !linked(a, e) || e.commit_ref == t.commit_ref {
+        if e.kind == Kind::Collector
+            || e.grade == Grade::Unknown
+            || e.commit_seq < t.commit_seq
+            || !linked(a, e)
+            || e.commit_ref == t.commit_ref
+        {
             uncertain = true;
             continue;
         }

@@ -1,7 +1,7 @@
 //! Synthetic projection controls. No action runner or authorization substitute.
 use norn_checker::completeness::compare;
 use norn_ir::completeness::{
-    Analysis, Applicability, Kind, Origin, Probe, Verdict, Window, probe_schema, report_schema,
+    Analysis, Applicability, Cardinality, Finding, Grade, Kind, Origin, Probe, Reason, Verdict, Window, probe_schema, report_schema,
 };
 
 #[allow(
@@ -69,14 +69,19 @@ fn generated_contract_and_permutation() {
     clippy::expect_used,
     reason = "invalid fixed fixture fails this control"
 )]
-fn assert_verdict(p: &Probe, id: &str, v: Verdict) {
-    let r = compare(p).expect("comparison");
-    let f = r
-        .findings
-        .iter()
-        .find(|f| f.assertion_id == id)
-        .expect("finding");
+fn assert_verdict(p: &Probe, id: &str, trigger: Option<&str>, v: Verdict) -> Finding {
+    let f = compare(p).expect("comparison").findings.into_iter()
+        .find(|f| f.assertion_id == id && f.trigger_ref.as_deref()==trigger && f.analysis!=Analysis::CapabilityGap)
+        .expect("finding for this trigger");
     assert_eq!(f.verdict, v, "{f:?}");
+    f
+}
+
+fn covered() -> Probe {
+    let mut p = commerce();
+    let sources = p.assertions.iter().flat_map(|a| a.sources.iter().cloned()).collect();
+    batch(&mut p).window=Some(Window{first_commit:1,through_commit:10,gap_free:true,sources});
+    p
 }
 
 #[test]
@@ -105,7 +110,7 @@ fn pin_boundaries_do_not_join() {
             .expect("pin") = "live".into();
         p.evidence
             .push(serde_json::from_value(batch).expect("changed pin"));
-        assert_verdict(&p, "reserve", Verdict::MissingEvidence);
+        assert_verdict(&p, "reserve", Some("instance-1"), Verdict::MissingEvidence);
     }
 }
 
@@ -114,25 +119,25 @@ fn causal_keys_and_original_commits() -> Result<(), &'static str> {
     for k in ["order", "line", "quantity", "unit"] {
         let mut p = commerce();
         event(&mut p, 1).keys.insert(k.into(), "other".into());
-        assert_verdict(&p, "reserve", Verdict::Counterexample);
+        assert_verdict(&p, "reserve", Some("instance-1"), Verdict::Counterexample);
         event(&mut p, 1).trigger_ref = None;
-        assert_verdict(&p, "reserve", Verdict::MissingEvidence);
+        assert_verdict(&p, "reserve", Some("instance-1"), Verdict::MissingEvidence);
     }
     let mut p = commerce();
     let mut e = event(&mut p, 1).clone();
     e.instance_ref = "retry".into();
     batch(&mut p).observations.push(e.clone());
-    assert_verdict(&p, "reserve", Verdict::Satisfied);
+    assert_verdict(&p, "reserve", Some("instance-1"), Verdict::MissingEvidence);
     e.instance_ref = "distinct".into();
     e.commit_ref = "new".into();
     batch(&mut p).observations.push(e);
-    assert_verdict(&p, "reserve", Verdict::Counterexample);
+    assert_verdict(&p, "reserve", Some("instance-1"), Verdict::Counterexample);
     p.bindings
         .first_mut()
         .ok_or("binding")?
         .missing_bindings
         .insert("ownedLine".into());
-    assert_verdict(&p, "reserve", Verdict::MissingEvidence);
+    assert_verdict(&p, "reserve", Some("instance-1"), Verdict::MissingEvidence);
     Ok(())
 }
 
@@ -140,7 +145,7 @@ fn causal_keys_and_original_commits() -> Result<(), &'static str> {
 fn absence_needs_interval_and_compensation_is_independent() -> Result<(), &'static str> {
     let mut p = commerce();
     let mut release = batch(&mut p).observations.remove(3);
-    assert_verdict(&p, "release", Verdict::MissingEvidence);
+    assert_verdict(&p, "release", Some("instance-3"), Verdict::MissingEvidence);
     let sources = p.assertions.get(1).ok_or("assertion")?.sources.clone();
     for (first_commit, through_commit, gap_free, all, expected) in [
         (1, 9, true, true, Verdict::MissingEvidence),
@@ -159,15 +164,15 @@ fn absence_needs_interval_and_compensation_is_independent() -> Result<(), &'stat
                 std::collections::BTreeSet::new()
             },
         });
-        assert_verdict(&p, "release", expected);
+        assert_verdict(&p, "release", Some("instance-3"), expected);
     }
     event(&mut p, 2).action = "cancel-draft".into();
-    assert_verdict(&p, "release", Verdict::NotTriggered);
+    assert_verdict(&p, "release", None, Verdict::NotTriggered);
     event(&mut p, 2).action = "cancel-confirmed@1".into();
     release.kind = Kind::Outstanding;
     release.commit_seq = 11;
     batch(&mut p).observations.push(release);
-    assert_verdict(&p, "release", Verdict::Counterexample);
+    assert_verdict(&p, "release", Some("instance-3"), Verdict::Counterexample);
     Ok(())
 }
 
@@ -178,12 +183,15 @@ fn absence_needs_interval_and_compensation_is_independent() -> Result<(), &'stat
 )]
 fn collector_cannot_settle_or_establish_interval() {
     let mut p = commerce();
-    assert_verdict(&p, "measure", Verdict::Satisfied);
+    p.assertions.get_mut(4).expect("measurement").cardinality=Cardinality::AtLeastOne;
+    assert_verdict(&p, "measure", Some("instance-7"), Verdict::Satisfied);
     p.assertions.get_mut(4).expect("assertion").analysis = Analysis::Interval;
-    assert_verdict(&p, "measure", Verdict::MissingEvidence);
+    assert_verdict(&p, "measure", Some("instance-7"), Verdict::MissingEvidence);
+    batch(&mut p).window = batch(&mut covered()).window.take();
+    assert_verdict(&p, "measure", Some("instance-7"), Verdict::Satisfied);
     event(&mut p, 6).kind = Kind::Collector;
-    assert_verdict(&p, "settlement", Verdict::MissingEvidence);
-    assert_verdict(&p, "hold", Verdict::Satisfied);
+    assert_verdict(&p, "settlement", Some("instance-5"), Verdict::MissingEvidence);
+    assert_verdict(&p, "hold", Some("instance-5"), Verdict::Satisfied);
     p.assertions.first_mut().expect("assertion").applicability = Applicability::Excluded;
     p.assertions.get_mut(1).expect("assertion").applicability = Applicability::Unknown;
     assert_eq!(compare(&p).expect("denominator").applicable_assertions, 3);
@@ -217,5 +225,59 @@ fn only_closed_transitions_support_a_model_gap() -> Result<(), &'static str> {
             .iter()
             .any(|f| f.analysis == Analysis::CapabilityGap)
     );
+    Ok(())
+}
+
+#[test]
+fn exact_cardinality_retains_match_and_requires_coverage() {
+    for (p,expected,reason) in [
+        (commerce(),Verdict::MissingEvidence,Reason::IncompleteWindow),
+        (covered(),Verdict::Satisfied,Reason::Matched),
+    ] {
+        for (id,trigger,effect) in [
+            ("reserve","instance-1","commit-2"),("release","instance-3","commit-4"),
+            ("hold","instance-5","commit-6"),("hold","instance-9","commit-10"),
+            ("settlement","instance-5","commit-7"),("measure","instance-7","commit-8"),
+        ] {
+            let f=assert_verdict(&p,id,Some(trigger),expected);
+            assert_eq!(f.reason,reason);
+            let refs:std::collections::BTreeSet<_>=f.evidence.into_iter().map(|e|e.reference).collect();
+            assert!(refs.contains(effect));
+            assert_eq!(refs.contains(&p.pins.window_ref),expected==Verdict::Satisfied);
+        }
+    }
+    let mut p=covered();
+    assert_verdict(&p,"settlement",Some("instance-9"),Verdict::ProvenAbsence);
+    event(&mut p,1).commit_seq=11;
+    assert_verdict(&p,"reserve",Some("instance-1"),Verdict::ProvenAbsence);
+}
+
+#[test]
+fn only_original_triggers_and_authoritative_contradictions_count() -> Result<(), &'static str> {
+    for kind in [Kind::Point,Kind::Decision,Kind::Collector] {
+        let mut p=covered();
+        event(&mut p,0).kind=kind;
+        assert_verdict(&p,"reserve",None,Verdict::NotTriggered);
+    }
+    let mut p=covered();
+    event(&mut p,0).grade=Grade::Unknown;
+    assert_verdict(&p,"reserve",Some("instance-1"),Verdict::MissingEvidence);
+    let mut p=commerce();
+    p.assertions.first_mut().ok_or("reserve")?.cardinality=Cardinality::AtLeastOne;
+    let mut extra=event(&mut p,1).clone();
+    extra.keys.insert("line".into(),"other".into());
+    extra.commit_ref="other".into();
+    for (kind,grade,expected) in [
+        (Kind::Collector,Grade::Sampled,Verdict::Satisfied),
+        (Kind::Point,Grade::Unknown,Verdict::Satisfied),
+        (Kind::Original,Grade::Unknown,Verdict::Satisfied),
+        (Kind::Original,Grade::Sampled,Verdict::Counterexample),
+    ]{
+        extra.instance_ref=format!("{kind:?}-{grade:?}");
+        extra.kind=kind;
+        extra.grade=grade;
+        batch(&mut p).observations.push(extra.clone());
+        assert_verdict(&p,"reserve",Some("instance-1"),expected);
+    }
     Ok(())
 }
