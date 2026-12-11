@@ -28,10 +28,10 @@ mod analytics_and_units;
 mod artifact_set;
 #[path = "check_receipt.rs"]
 mod check_receipt;
-#[path = "completeness.rs"]
-mod completeness;
 #[path = "code_registry.rs"]
 mod code_registry;
+#[path = "completeness.rs"]
+mod completeness;
 #[path = "consistency.rs"]
 mod consistency;
 #[path = "consistency_divergence.rs"]
