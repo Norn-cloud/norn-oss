@@ -7,7 +7,11 @@ use norn_ir::completeness::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Reject ambiguous identities instead of selecting whichever record arrived first.
+/// Compare a single reviewed profile with its pinned, authorized evidence.
+///
+/// # Errors
+/// Reject missing pins, invalid assertions and ambiguous identities instead
+/// of selecting whichever record arrived first.
 pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
     let p = &probe.pins;
     if [
@@ -32,57 +36,10 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
             return Err("duplicate binding");
         }
     }
-    let mut assertions = BTreeMap::new();
-    for a in &probe.assertions {
-        if a.keys.is_empty()
-            || a.sources.is_empty()
-            || a.deadline_commit < probe.first_commit
-            || [
-                &a.requirement_id,
-                &a.assertion_id,
-                &a.trigger,
-                &a.effect,
-                &a.source.locator,
-                &a.source.revision,
-                &a.source.license,
-                &a.rationale,
-            ]
-            .into_iter()
-            .chain(&a.keys)
-            .chain(&a.sources)
-            .any(|x| x.trim().is_empty())
-        {
-            return Err("invalid reviewed assertion");
-        }
-        if assertions
-            .insert((&a.requirement_id, &a.assertion_id), a)
-            .is_some()
-        {
-            return Err("duplicate assertion");
-        }
-    }
-    let mut events = BTreeMap::new();
-    for e in probe
-        .evidence
-        .iter()
-        .filter(|b| b.pins == *p)
-        .flat_map(|b| &b.observations)
-    {
-        if e.commit_seq < probe.first_commit || e.kind == Kind::Collector {
-            continue;
-        }
-        if e.instance_ref.trim().is_empty() || e.commit_ref.trim().is_empty() {
-            return Err("empty observation identity");
-        }
-        if events
-            .insert(&e.instance_ref, e)
-            .is_some_and(|prior| prior != e)
-        {
-            return Err("conflicting observation identity");
-        }
-    }
+    let assertions=reviewed(probe)?;
+    let events=observations(probe)?;
     let mut findings = Vec::new();
-    let mut applicable_assertions = 0;
+    let applicable_assertions = assertions.values().filter(|a| a.applicability==Applicability::Applicable).count();
     for (id, a) in assertions {
         let binding = bindings.get(&id).copied();
         let base = baseline(a, binding);
@@ -90,8 +47,8 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
             findings.push(base);
             continue;
         }
-        applicable_assertions += 1;
         if let Some(reference) = binding
+            .filter(|b| b.opaque_edges.is_empty() && b.path_refs.is_empty())
             .and_then(|b| b.closed_transition_ref.as_ref())
             .filter(|r| !r.trim().is_empty())
         {
@@ -126,7 +83,7 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
         }
         if !triggered {
             let mut f = base;
-            if complete && f.binding_status == BindingStatus::Complete {
+            if complete && f.capability == Capability::Present && !events.values().any(|e|e.action==a.trigger && e.commit_seq<=a.deadline_commit) {
                 f.evidence.insert(cite(p, &p.window_ref, Grade::Structural));
                 f = result(f, Verdict::NotTriggered, Reason::NoTrigger);
             }
@@ -147,9 +104,69 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
     })
 }
 
+type Assertions<'a> = BTreeMap<(&'a String,&'a String),&'a Assertion>;
+
+fn reviewed(probe:&Probe)->Result<Assertions<'_>,&'static str>{
+    let mut assertions = BTreeMap::new();
+    for a in &probe.assertions {
+        if a.keys.is_empty()
+            || a.sources.is_empty()
+            || a.deadline_commit < probe.first_commit
+            || [
+                &a.requirement_id,
+                &a.assertion_id,
+                &a.trigger,
+                &a.effect,
+                &a.source.locator,
+                &a.source.revision,
+                &a.source.license,
+                &a.rationale,
+            ]
+            .into_iter()
+            .chain(&a.keys)
+            .chain(&a.sources)
+            .any(|x| x.trim().is_empty())
+        {
+            return Err("invalid reviewed assertion");
+        }
+        if assertions
+            .insert((&a.requirement_id, &a.assertion_id), a)
+            .is_some()
+        {
+            return Err("duplicate assertion");
+        }
+    }
+    Ok(assertions)
+}
+
+fn observations(probe:&Probe)->Result<BTreeMap<&String,&Observation>,&'static str>{
+    let p=&probe.pins;
+    let mut events = BTreeMap::new();
+    for e in probe
+        .evidence
+        .iter()
+        .filter(|b| b.pins == *p)
+        .flat_map(|b| &b.observations)
+    {
+        if e.commit_seq < probe.first_commit {
+            continue;
+        }
+        if e.instance_ref.trim().is_empty() || e.commit_ref.trim().is_empty() {
+            return Err("empty observation identity");
+        }
+        if events
+            .insert(&e.instance_ref, e)
+            .is_some_and(|prior| prior != e)
+        {
+            return Err("conflicting observation identity");
+        }
+    }
+    Ok(events)
+}
+
 fn baseline(a: &Assertion, b: Option<&Binding>) -> Finding {
-    let ids = b.map(|b| b.implementation_ids.clone()).unwrap_or_default();
-    let mut missing = b.map(|b| b.missing_bindings.clone()).unwrap_or_default();
+    let ids = b.map_or_else(BTreeSet::new,|b| b.implementation_ids.clone());
+    let mut missing = b.map_or_else(BTreeSet::new,|b| b.missing_bindings.clone());
     for (role, action) in [("trigger", &a.trigger), ("effect", &a.effect)] {
         if !ids.contains(action) {
             missing.insert(role.to_owned());
@@ -164,7 +181,7 @@ fn baseline(a: &Assertion, b: Option<&Binding>) -> Finding {
     };
     let present = status == BindingStatus::Complete
         && b.is_some_and(|b| {
-            !b.path_refs.is_empty()
+            b.path_refs.iter().any(|r|!r.trim().is_empty())
                 && b.opaque_edges.is_empty()
                 && b.closed_transition_ref.is_none()
         });
@@ -235,7 +252,7 @@ fn evaluate<'a>(
     events: impl Iterator<Item = &'a Observation>,
     complete: bool,
 ) -> Finding {
-    if f.binding_status != BindingStatus::Complete || !linked(a, t) {
+    if f.binding_status != BindingStatus::Complete || !linked(a, t) || t.grade==Grade::Unknown {
         return result(f, Verdict::MissingEvidence, Reason::UnlinkedEffect);
     }
     let expected = match a.analysis {
@@ -256,12 +273,16 @@ fn evaluate<'a>(
         let outstanding = a.analysis == Analysis::Compensation
             && e.kind == Kind::Outstanding
             && e.commit_seq > a.deadline_commit;
+        if e.commit_seq<=a.deadline_commit && (e.kind==Kind::Collector || e.grade==Grade::Unknown) {
+            uncertain=true;
+            continue;
+        }
         if !outstanding && (e.kind != expected || e.commit_seq > a.deadline_commit) {
             continue;
         }
         if e.commit_seq < t.commit_seq
             || !linked(a, e)
-            || (expected == Kind::Original && e.commit_ref == t.commit_ref)
+            || e.commit_ref == t.commit_ref
         {
             uncertain = true;
             continue;

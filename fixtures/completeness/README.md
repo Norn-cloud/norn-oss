@@ -1,0 +1,57 @@
+# Offline completeness v1
+
+From the repository root, run the checker example against a reviewed projection.
+
+```sh
+cargo build --locked -p norn-checker --example completeness
+bin=target/debug/examples/completeness
+dir=fixtures/completeness
+"$bin" < "$dir/commerce.json" > "$dir/commerce.report.json"
+"$bin" probe-schema > "$dir/probe.schema.json"
+"$bin" report-schema > "$dir/report.schema.json"
+cargo test --locked -p norn-checker --test suites completeness::
+```
+
+The example is a stdin adapter to `norn_checker::completeness::compare`.
+The schemas derive from `norn_ir::completeness`. The shipped probe describes
+synthetic, sampled observations at fixed commit positions. Confirmation,
+reservation, cancellation and release refer to the same owned line, quantity
+and unit. Two reports both require a hold. Only one has an independent
+settlement and a balance observation. No conclusion about a live system or
+a client follows.
+
+## Adapter responsibilities
+
+- Supply the reviewed profile and admitted binding under the envelope pins.
+  Use versioned action IDs and existing opaque path, policy and guard refs.
+  A binding's `closedTransitionRef` must cite a checked, complete transition
+  set ruling out this specific pair at the pinned revision. Never infer it
+  from an absent binding. Only applicable assertions count once each.
+- Supply only authorized evidence under its original pins. The comparator
+  cannot authenticate a file, check admission, or grant access. Omit restricted
+  observations and any witness dependent on them. Never put personal data,
+  display text or raw records in references, keys, or remediation.
+- A trigger is an `original` for the reviewed trigger action. Reuse its
+  opaque `instanceRef` across retries, distinct per triggering version and
+  obligation. Only a causal link supplies an effect's `triggerRef`. Preserve
+  the original `commitRef`, `commitSeq` and authorized `versionRefs` for
+  all required objects and links. Mark unavailable roles in `missingBindings`.
+  Normalize each named key before comparison, including exact quantity and
+  unit. Never use free text or time proximity to establish a link.
+- Project an independently authenticated action as `original`, a reviewed
+  decision as `decision`, and an observed outcome as `point`. For a refusal
+  require the expected guard and unchanged state before projecting the
+  reviewed decision. A collector report cannot substitute for a receipt.
+  An `outstanding` observation under the compensation effect action means
+  the linked obligation was still open after its deadline.
+- Bounds are inclusive commit positions, never wall time. Supply a window
+  only when the reviewed source types, including required links, are covered
+  under the same pins. `windowRef` names that witness. The sample uses
+  synthetic source names. Real adapters must map them to concrete sources.
+  A point can satisfy measurement alone. Interval satisfaction also requires
+  gap-free coverage from `firstCommit` through the deadline. A matched
+  effect without a complete interval describes observed cardinality only.
+
+The output is ordered by requirement, assertion, then opaque trigger identity.
+A structural capability gap is a separate finding. Missing or unknown
+applicability, unresolved bindings and incomplete observations earn no success.
