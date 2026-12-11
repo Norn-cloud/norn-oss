@@ -997,13 +997,13 @@ fn classify_connector(artifact: &ArtifactEnvelope) -> WriterEffect {
 #[cfg(test)] #[rustfmt::skip] mod tests {
     use super::*;
     use serde_json::{Value, json};
-    fn env(id: &str, kind: &str, payload: Value) -> Result<ArtifactEnvelope, serde_json::Error> { serde_json::from_value(json!({"irVersion":"0.1","artifactId":id,"kind":kind,"namespace":"acme","name":id,"version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":payload})) }
+    fn env(id: &str, kind: &str, payload: &Value) -> Result<ArtifactEnvelope, serde_json::Error> { serde_json::from_value(json!({"irVersion":"0.1","artifactId":id,"kind":kind,"namespace":"acme","name":id,"version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":payload})) }
     #[test]
     fn v2_action_writer_classification_table() -> Result<(), Box<dyn std::error::Error>> {
-        let entity = env("acme.Ord.entity", "entity", json!({"entityVersion":"2.0","objectType":{"name":"acme.Ord","properties":[{"id":"amount","type":{"kind":"integer"}},{"id":"status","type":{"kind":"text"}}]}}))?;
+        let entity = env("acme.Ord.entity", "entity", &json!({"entityVersion":"2.0","objectType":{"name":"acme.Ord","properties":[{"id":"amount","type":{"kind":"integer"}},{"id":"status","type":{"kind":"text"}}]}}))?;
         let reads = BTreeSet::from(["amount".to_owned()]);
         for (ext, want) in [(json!({"action":{"contract":{"bindings":[{"mode":"pin","name":"o","objectType":"acme.Ord"}]},"writes":[{"binding":"o","objectType":"acme.Ord","property":"status"}]}}), PreservationOutcome::DisjointMutable), (json!({"action":{"contract":{"bindings":[{"mode":"pin","name":"o","objectType":"acme.Ord"}]},"writes":[{"binding":"o","objectType":"acme.Ord","property":"amount"}]}}), PreservationOutcome::Blocked), (json!({"action":{"contract":{"bindings":[{"mode":"pin","name":"o","objectType":"acme.Ord"}]},"writes":[{"binding":"o","objectType":"acme.Ord","property":"status"}],"commands":[{"connector":"bank","operation":"submit","doctype":"Wire"}]}}), PreservationOutcome::Blocked), (json!({"action":{"contract":{"bindings":[{"mode":"pin","name":"o","objectType":"acme.Ord"}]},"writes":[{"binding":"o","objectType":"acme.Ord","property":"status"}]},"quantityEffects":[{"ledger":"acme.l","binding":"o","property":"amount"}]}), PreservationOutcome::Blocked)] {
-            let pool = [entity.clone(), env("acme.act.action", "action", json!({"actionId":"acme.act","scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"inputSchema":{"type":"object"},"outputSchema":{"type":"object"},"writes":[{"entityKind":"acme.Ord","change":"modified"}],"extensions":{"norn.v2/1.0.0":ext}}))?];
+            let pool = [entity.clone(), env("acme.act.action", "action", &json!({"actionId":"acme.act","scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"inputSchema":{"type":"object"},"outputSchema":{"type":"object"},"writes":[{"entityKind":"acme.Ord","change":"modified"}],"extensions":{"norn.v2/1.0.0":ext}}))?];
             assert_eq!(WriterInventory::build(&pool, &EffectiveCatalog::from_artifacts(&pool)).law_preservation_summary("acme.Ord", &reads).outcome, want);
         }
         Ok(())
