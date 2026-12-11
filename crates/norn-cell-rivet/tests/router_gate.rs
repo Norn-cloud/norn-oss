@@ -4,7 +4,8 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use ed25519_dalek::{Signer as _, SigningKey};
 use http::StatusCode;
 use norn_api::route_table::{self as rt, ScenarioExchange as Ex};
-use norn_cell_rivet::{actor, config, gate, router, session, telemetry};
+use norn_api::web_fetch::{WebFetchPolicy as P, WebFetchReach};
+use norn_cell_rivet::{actor, config, gate, router, session, telemetry, web_fetch::WebFetcher};
 use rivetkit::client::{Client, ClientConfig};
 use serde_json::{Value, json};
 use session::crdt::{CrdtDriver as _, LoroWireDriver};
@@ -37,7 +38,7 @@ fn jwt(org: &str, kind: &str, role: &str, amr: &str, age: u64, secret: u8) -> St
 fn ujwt(org: &str, age: u64, secret: u8) -> String {
     jwt(org, "user", "owner", "password", age, secret)
 }
-struct Host(String, Eng, reqwest::Client, Iss);
+struct Host(String, Eng, reqwest::Client, Iss, u16);
 async fn req(h: &Host, path: &str, auth: Opt<'_>, body: Opt<'_>, ws: Opt<'_>) -> reqwest::Response {
     let url = format!("{}{path}", h.0);
     let mut b = body.map_or_else(|| h.2.get(&url), |v| h.2.post(&url).body(v.to_owned()));
@@ -90,7 +91,7 @@ async fn host(profile: config::HostProfile, invalid: bool, env: &str) -> Host {
     let r = Arc::new(router::Router::new(cli, cfg).unwrap());
     tokio::spawn(async move { axum::serve(pub_l, router::app(r)).await.unwrap() });
     let (url, http) = (format!("http://{pub_a}"), reqwest::Client::new());
-    Host(url, engine, http, issuer)
+    Host(url, engine, http, issuer, eng_a.port())
 }
 async fn refusal(r: reqwest::Response) -> (u16, String) {
     let s = r.status().as_u16();
@@ -132,6 +133,14 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
     let before = n(&h.1.0);
     let res = req(&h, SCOPED, Some(&tok), Some("{}"), None).await;
     assert!(up.status() == 101 && hit.is_ok() && res.status() == 503 && n(&h.1.0) > before);
+    let url = format!("http://localhost:{}/jwks", h.4);
+    let local_policy = P::with_reach(P::new(["localhost"]).unwrap(), WebFetchReach::LocalStub);
+    for (cap, want) in [(65_536, "{\"keys\""), (8, "TooLarge")] {
+        let fetcher = WebFetcher::new(local_policy.clone().with_caps(cap, 1_000)).unwrap();
+        let got = fetcher.fetch(&url, 9).await;
+        let text = got.map_or_else(|refusal| format!("{refusal:?}"), |page| page.text);
+        assert!(text.starts_with(want), "{text}");
+    }
     let srv = host(config::HostProfile::Standard, false, "dev").await;
     srv.3.1.store(false, Ordering::SeqCst);
     let send = || req(&srv, SCOPED, Some(&tok), Some("{}"), None);

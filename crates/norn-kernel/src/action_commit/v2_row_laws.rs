@@ -91,6 +91,7 @@ pub(crate) fn block_reads_settings(block: &Block, program: &CoreProgram) -> bool
         | Op::Read { .. }
         | Op::Exists { .. }
         | Op::Declassify { .. }
+        | Op::Endorse { .. }
         | Op::Un { .. }
         | Op::Bin { .. }
         | Op::Div { .. }
@@ -214,6 +215,7 @@ fn footprint(
             Op::Const { .. }
             | Op::Param { .. }
             | Op::Declassify { .. }
+            | Op::Endorse { .. }
             | Op::Un { .. }
             | Op::Bin { .. }
             | Op::Div { .. }

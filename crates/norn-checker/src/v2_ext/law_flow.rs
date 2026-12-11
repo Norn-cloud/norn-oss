@@ -414,7 +414,9 @@ fn linear(
             core.params.get(*param)?.name.clone(),
         ))),
         Op::Read { path } => read(path),
-        Op::Declassify { value, .. } => linear(core, *value, allow_params, read),
+        Op::Declassify { value, .. } | Op::Endorse { value, .. } => {
+            linear(core, *value, allow_params, read)
+        }
         Op::Un {
             fun: UnOp::Neg,
             arg,
@@ -512,6 +514,7 @@ fn each_let<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Let)) {
                 | Op::Unwrap { .. }
                 | Op::Field { .. }
                 | Op::Declassify { .. }
+                | Op::Endorse { .. }
                 | Op::ReadSetting { .. } => {}
             }
         }
@@ -588,7 +591,8 @@ pub fn holds(
         | Op::Fold { .. }
         | Op::Unwrap { .. }
         | Op::Field { .. }
-        | Op::Declassify { .. } => {}
+        | Op::Declassify { .. }
+        | Op::Endorse { .. } => {}
     });
     accounted &= unchanged_reads.iter().all(|(path, law_ty)| {
         covered_reads
@@ -640,7 +644,8 @@ pub fn framed(
         | Op::Fold { .. }
         | Op::Unwrap { .. }
         | Op::Field { .. }
-        | Op::Declassify { .. } => {}
+        | Op::Declassify { .. }
+        | Op::Endorse { .. } => {}
     });
     unchanged
 }

@@ -1,8 +1,11 @@
-//! The concrete three-axis label lattice over [`LabelSet`]: classification
-//! level, hierarchical dot-delimited marking compartments and `local_only`
-//! residency.
+//! The concrete four-axis label lattice over [`LabelSet`]: classification
+//! level, hierarchical dot-delimited marking compartments, `local_only`
+//! residency and integrity.
 //!
-//! A [`LabelCatalog`] compiles the admitted marking catalog once. The first 64
+//! A [`LabelCatalog`] compiles the admitted marking catalog once. A marking
+//! under the reserved [`UNTRUSTED_MARKING`] id or category stamps
+//! [`IntegrityLevel::Untrusted`] and is no compartment, but still raises the
+//! label's level and `local_only` residency. The first 64 other
 //! marking ids in id order own a bit; the rest live in the label's `overflow`
 //! set. An ancestor id sorts before its descendants, so the bitted ids are
 //! closed under ancestors and a bitted marking is only ever covered by a
@@ -12,7 +15,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::v2::label::LabelSet;
+use norn_ir::v2::integrity::{integrity_flows_to, integrity_join};
+use norn_ir::v2::label::{IntegrityLevel, LabelSet, UNTRUSTED_MARKING};
 use norn_ir::{MarkingId, MarkingIr, MarkingSeverity};
 
 use crate::ifc::ClassificationLabel;
@@ -27,6 +31,7 @@ pub struct UnknownMarking(pub MarkingId);
 struct Entry {
     level: u8,
     local_only: bool,
+    integrity: IntegrityLevel,
     bit: Option<u32>,
 }
 
@@ -74,13 +79,22 @@ impl LabelCatalog {
                 let entry = Entry {
                     level: severity_level(marking.severity),
                     local_only: ClassificationLabel::from_marking(marking).local_only(),
+                    integrity: if covers(UNTRUSTED_MARKING, marking.id.as_str())
+                        || covers(UNTRUSTED_MARKING, &marking.category)
+                    {
+                        IntegrityLevel::Untrusted
+                    } else {
+                        IntegrityLevel::Trusted
+                    },
                     bit: None,
                 };
                 (marking.id.clone(), entry)
             })
             .collect();
         let by_bit: Vec<MarkingId> = entries
-            .keys()
+            .iter()
+            .filter(|(_, entry)| matches!(entry.integrity, IntegrityLevel::Trusted))
+            .map(|(id, _)| id)
             .take(usize::try_from(BIT_WIDTH).unwrap_or(usize::MAX))
             .cloned()
             .collect();
@@ -122,9 +136,10 @@ impl LabelCatalog {
                 .ok_or_else(|| UnknownMarking(id.clone()))?;
             label.level = label.level.max(entry.level);
             label.local_only |= entry.local_only;
-            match entry.bit {
-                Some(bit) => label.bits |= bit_mask(bit),
-                None => {
+            match (entry.integrity, entry.bit) {
+                (IntegrityLevel::Untrusted, _) => label.integrity = IntegrityLevel::Untrusted,
+                (IntegrityLevel::Trusted, Some(bit)) => label.bits |= bit_mask(bit),
+                (IntegrityLevel::Trusted, None) => {
                     label.overflow.insert(id.clone());
                 }
             }
@@ -140,22 +155,34 @@ impl LabelCatalog {
             bits: left.bits | right.bits,
             overflow: left.overflow.union(&right.overflow).cloned().collect(),
             local_only: left.local_only || right.local_only,
+            integrity: integrity_join(left.integrity, right.integrity),
         })
     }
 
-    /// Whether `from` may flow to `to` without declassification: no higher
-    /// level, no `local_only` escape, and every compartment of `from` covered
-    /// by a compartment of `to`. A bit the catalog does not own is never
-    /// covered.
+    /// Whether `from` may flow to `to` without declassification or
+    /// endorsement: no higher level, no `local_only` escape, no untrusted
+    /// value into a trusted sink, and every compartment of `from` covered by a
+    /// compartment of `to`. A bit the catalog does not own is never covered.
     #[must_use]
     pub fn flows_to(&self, from: &LabelSet, to: &LabelSet) -> bool {
         from.level <= to.level
             && (!from.local_only || to.local_only)
+            && integrity_flows_to(from.integrity, to.integrity)
             && (from.bits & !self.cover_mask(to.bits)) == 0
             && from.overflow.iter().all(|child| {
                 self.ids(to)
                     .any(|grant| covers(grant.as_str(), child.as_str()))
             })
+    }
+
+    /// `label` raised to trusted by an approved endorsement; every
+    /// confidentiality axis is kept.
+    #[must_use]
+    pub fn endorse(label: &LabelSet) -> LabelSet {
+        LabelSet {
+            integrity: IntegrityLevel::Trusted,
+            ..label.clone()
+        }
     }
 
     /// The marking ids `label` names.
@@ -180,7 +207,7 @@ impl LabelCatalog {
     }
 
     /// `label` with every compartment strictly covered by another dropped;
-    /// level and residency are kept.
+    /// level, residency and integrity are kept.
     #[must_use]
     pub fn normalize(&self, label: &LabelSet) -> LabelSet {
         let ids: BTreeSet<&MarkingId> = self.ids(label).collect();
@@ -206,6 +233,7 @@ impl LabelCatalog {
             bits,
             overflow,
             local_only: label.local_only,
+            integrity: label.integrity,
         }
     }
 }

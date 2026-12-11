@@ -759,16 +759,9 @@ mod tests {
         };
         crate::routes::verify_retained(&installed, &scope)
             .map_err(|refusal| format!("{refusal:?}"))?;
-        let refused = format!(
-            "{:?}",
-            RetainedActions::load(&installed, &scope)
-                .err()
-                .ok_or("actions loaded")?
-        );
-        assert!(
-            refused.contains("no longer pass scoped admission"),
-            "{refused}"
-        );
+        let refused = format!("{:?}", RetainedActions::load(&installed, &scope).err());
+        let gone = refused.contains("no longer pass scoped admission");
+        assert!(gone, "{refused}");
         Ok(())
     }
 
@@ -791,24 +784,25 @@ mod tests {
     }
 
     #[test]
-    fn a_retained_candidate_or_base_action_the_scoped_checks_refuse_supplies_no_actions()
-    -> TestResult {
+    fn a_retained_action_the_scoped_checks_refuse_supplies_no_actions() -> TestResult {
         let artifacts = legacy_set();
-        let [first, second, third] = [0, 1, 2].map(|i| artifacts[i].clone());
-        for (candidates, base) in [
-            (vec![second.clone(), third.clone()], vec![first.clone()]),
-            (vec![second.clone()], vec![first, third]),
+        let at = |index: usize| artifacts[index].clone();
+        for (candidates, base, admitted) in [
+            (vec![at(1), at(2)], vec![at(0)], false),
+            (vec![at(1)], vec![at(0), at(2)], true),
         ] {
             let checked = check_split(&candidates, &base)?;
-            let refused_candidate = candidates.len() == 2;
-            let admitted = checked.receipt.admitted;
-            assert_eq!(admitted, !refused_candidate, "{:#?}", checked.diagnostics);
+            assert_eq!(
+                checked.receipt.admitted, admitted,
+                "{:#?}",
+                checked.diagnostics
+            );
             let mut receipt = checked.receipt;
-            if refused_candidate {
+            if !admitted {
                 receipt.admitted = true;
                 receipt.diagnostics.count = 0;
                 receipt.diagnostics.errors = 0;
-                let whole_set = ScopedView::of(&second, &candidates, &base, &BTreeSet::new())
+                let whole_set = ScopedView::of(&artifacts[1], &candidates, &base, &BTreeSet::new())
                     .receipt_env(&ResourceLimitProfile::norn_limits_v1())
                     .map_err(|errors| format!("{errors:?}"))?;
                 receipt.type_env = Some(whole_set.reference()?);
