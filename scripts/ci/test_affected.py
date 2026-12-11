@@ -360,6 +360,21 @@ class WorkflowTests(unittest.TestCase):
         for package in ("norn-kernel", "norn-cell", "norn-authz"):
             self.assertIn(f"--test-package {package}", command)
 
+    def test_nightly_requires_both_constant_read_token_kills(self):
+        jobs = yaml.safe_load((affected.REPO / ".github/workflows/nightly.yml").read_text())["jobs"]
+        steps = jobs["mutants-kernel-authz"]["steps"]
+        check, = (s["run"] for s in steps if "caught.txt" in s.get("run", ""))
+        with tempfile.TemporaryDirectory() as root:
+            report = Path(root) / "mutants/mutants.out/caught.txt"
+            report.parent.mkdir(parents=True)
+            for values in ((), ("true",), ("false",), ("true", "false")):
+                report.write_text("".join(
+                    f"crates/norn-kernel/src/read_token_check.rs:104:5: replace validate_read_token -> bool with {v}\n"
+                    for v in values
+                ))
+                result = subprocess.run(["bash", "-c", check], env={"RUNNER_TEMP": root}, capture_output=True)
+                self.assertEqual(result.returncode, 0 if len(values) == 2 else 1, values)
+
     def test_analytics_checks_target_the_engine_daemon_and_compatibility_suites(self):
         script = (affected.REPO / "scripts/ci/duckdb.sh").read_text()
         self.assertIn("-p norn-cell-do --features datafusion --bin norn-olapd", script)
