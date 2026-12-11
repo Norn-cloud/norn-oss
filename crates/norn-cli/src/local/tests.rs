@@ -230,11 +230,12 @@ fn load_packs_preserves_layers_refuses_duplicate_base_and_shares_budget() -> Tes
     let base_a = scratch.write("base-a.json", &json!([{ "artifactId": "core.a.entity" }]).to_string())?;
     let base_b = scratch.write("base-b.json", &json!([{ "artifactId": "core.b.entity" }]).to_string())?;
     let app_spoof = scratch.write("app-spoof.json", &json!([{ "artifactId": "core.a.entity" }]).to_string())?;
-    let loaded = load_packs(std::slice::from_ref(&base_a), Some(&PackInput::Artifacts(app_spoof)), "org_demo", "dev").map_err(|err| match err { super::pack::PackLoadError::Diagnostics(doc) => format!("load_packs diagnostics: {doc}"), super::pack::PackLoadError::Io(msg) => format!("load_packs io error: {msg}") })?;
+    let load_error = |err| match err { super::pack::PackLoadError::Diagnostics(doc) => format!("load_packs diagnostics: {doc}"), super::pack::PackLoadError::Io(msg) => format!("load_packs io error: {msg}") };
+    let loaded = load_packs(std::slice::from_ref(&base_a), Some(&PackInput::Artifacts(app_spoof)), "org_demo", "dev").map_err(load_error)?;
     assert_eq!((loaded.base.artifacts.len(), loaded.app_artifacts.len()), (1, 1));
     assert!(load_packs(&[base_a.clone(), base_a.clone()], None, "org_demo", "dev").is_err(), "duplicate base artifactId must fail closed");
     let combined_cap = std::fs::metadata(&base_a)?.len().saturating_add(10);
-    let limited = load_packs_with_budget(std::slice::from_ref(&base_a), None, "org_demo", "dev", combined_cap).map_err(|_| "base fits")?;
+    let limited = load_packs_with_budget(std::slice::from_ref(&base_a), None, "org_demo", "dev", combined_cap).map_err(load_error)?;
     let candidate = PackInput::Artifacts(base_b.clone());
     assert!(limited.base.replacement(&candidate, "org_demo", "dev", None).is_err());
     assert!(loaded.base.replacement(&candidate, "org_demo", "dev", None).is_ok());
