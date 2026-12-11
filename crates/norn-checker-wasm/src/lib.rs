@@ -33,8 +33,8 @@ mod analysis;
 pub use analysis::{
     analyze_anchoring_json, analyze_cardinality_json, analyze_ontology_lint_json,
     analyze_red_team_json, analyze_red_team_with_context_json, analyze_structural_json,
-    analyze_structural_with_context_json, explain_code_json, law_honesty_json,
-    law_honesty_with_context_json, ripple_effects_json,
+    analyze_structural_with_context_json, data_path_delta_json, data_path_lock_json,
+    explain_code_json, law_honesty_json, law_honesty_with_context_json, ripple_effects_json,
 };
 #[cfg(feature = "checker")]
 mod checker;

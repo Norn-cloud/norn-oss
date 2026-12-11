@@ -190,15 +190,19 @@ fn check_artifacts(
         .or_else(|| infer_bundle_scope(&candidates));
     let raw_context = read_context(req.context, scope.is_some());
     let snapshot = match (&raw_context, format) {
-        (Ok(context), Some(format)) if cache::active() && !has_manifest_base_packs => RawInputs {
-            policy: &policy,
-            format,
-            scope: &scope,
-            strict_anchoring,
-            manifest_hash: project.manifest_hash.as_deref(),
-            context,
+        (Ok(context), Some(format))
+            if cache::active() && !has_manifest_base_packs && !policy.gates_data_paths() =>
+        {
+            RawInputs {
+                policy: &policy,
+                format,
+                scope: &scope,
+                strict_anchoring,
+                manifest_hash: project.manifest_hash.as_deref(),
+                context,
+            }
+            .snapshot(req, &effective_base, &candidates, budget.clone())
         }
-        .snapshot(req, &effective_base, &candidates, budget.clone()),
         _ => None,
     };
     if let Some(output) = snapshot

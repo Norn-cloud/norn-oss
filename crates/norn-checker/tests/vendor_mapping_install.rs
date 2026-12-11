@@ -92,29 +92,18 @@ fn missing_patch_malformed_and_unsupported_versions_fail_closed() {
 #[test]
 fn removed_changed_nullable_identity_and_wrong_source_are_refused() {
     let expected = schema();
-    let mut cases = Vec::new();
-    let mut removed = expected.clone();
-    removed.fields.clear();
-    cases.push(removed);
-    let mut changed = expected.clone();
-    changed.fields[0].native_type = "Integer".into();
-    cases.push(changed);
-    let mut nullable = expected.clone();
-    nullable.fields[0].required = Some(false);
-    cases.push(nullable);
-    let mut identity = expected.clone();
-    identity.constraints.clear();
-    cases.push(identity);
-    let mut instance = expected.clone();
-    instance.source.instance = "https://other.invalid".into();
-    cases.push(instance);
-    let mut namespace = expected.clone();
-    namespace.datasets[0].namespace = Some("other_namespace".into());
-    cases.push(namespace);
-    let mut system = expected.clone();
-    system.source.system = "OtherVendor".into();
-    cases.push(system);
-    for discovered in cases {
+    let mutations: [fn(&mut SourceSchemaIr); 7] = [
+        |s| s.fields.clear(),
+        |s| s.fields[0].native_type = "Integer".into(),
+        |s| s.fields[0].required = Some(false),
+        |s| s.constraints.clear(),
+        |s| s.source.instance = "https://other.invalid".into(),
+        |s| s.datasets[0].namespace = Some("other_namespace".into()),
+        |s| s.source.system = "OtherVendor".into(),
+    ];
+    for mutate in mutations {
+        let mut discovered = expected.clone();
+        mutate(&mut discovered);
         assert!(validate_discovered_schema(&mapping(), &expected, &discovered).is_err());
     }
 }

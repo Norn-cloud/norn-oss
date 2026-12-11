@@ -991,6 +991,17 @@
             "false"
           ]
         },
+        "lockfile": {
+          "long": "lockfile",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
         "org": {
           "long": "org",
           "short": null,
@@ -1043,6 +1054,17 @@
         },
         "tool_root": {
           "long": "tool-root",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
+        "write_lockfile": {
+          "long": "write-lockfile",
           "short": null,
           "aliases": [],
           "positional": false,

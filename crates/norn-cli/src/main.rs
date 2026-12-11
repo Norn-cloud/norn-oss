@@ -12,6 +12,7 @@ mod check_prove;
 mod check_render;
 #[cfg(test)]
 mod cli_contract;
+mod data_path_lock;
 mod eval;
 mod explain;
 mod explain_support;
@@ -72,6 +73,12 @@ pub(crate) struct CheckProofArgs {
     /// Run full SMT proof discharge (using `z3` when available on `PATH`) in addition to Ring-0 provers.
     #[arg(long)]
     pub(crate) prove: bool,
+    /// Approved data-path lockfile; refuse the check when the candidate widens a path, weakens a guard or law, or leaves safety unknown.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) lockfile: Option<PathBuf>,
+    /// Write the candidate's canonical data-path lockfile to FILE (never the `--lockfile` baseline).
+    #[arg(long, value_name = "FILE")]
+    pub(crate) write_lockfile: Option<PathBuf>,
 }
 
 #[derive(Debug, Args, Default)]
@@ -366,6 +373,9 @@ fn run_check_args_with_boundary(
             "--org and --env must be supplied together (or omit both to use norn.json scope)",
         )
         .into();
+    }
+    if let Err(error) = data_path_lock::DataPathGate::from(&args.proof).validate() {
+        return authoring::CommandOutput::usage_or_io_error(&error).into();
     }
     let policy = red_team::CheckPolicy::from(args);
     let effective_base = authoring::base_packs::expand_foundation_base(
