@@ -2,7 +2,9 @@
 //! after-images. The reader supplies admission, signature verification, effective
 //! markings, and completeness. This adapter checks the slice boundary and binds
 //! every result to its definition set, world, tenant and ordered source receipts.
-//! A slice has one object write per commit, no deletes and no inherited members.
+//! The upstream reader must enforce inverse multiplicity and acyclicity at each
+//! commit. This profile admits no deletes, inherited members or repeated writes
+//! to the same object within a commit.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,6 +57,20 @@ pub struct Fact {
 }
 
 impl Fact {
+    fn check_commit(&self, first: &Self, scope: &Scope) -> Result<(), IntelligenceError> {
+        if self.tenant != scope.tenant
+            || self.world != scope.world
+            || self.sequence > scope.sequence
+            || self.actor != first.actor
+            || self.action != first.action
+            || self.recorded_ms != first.recorded_ms
+            || self.receipt_sha256 != first.receipt_sha256
+        {
+            return Err(invalid("outside scope or inconsistent commit"));
+        }
+        self.object.validate()
+    }
+
     fn text(&self, field: &str) -> Result<&str, IntelligenceError> {
         self.values
             .get(field)
@@ -71,6 +87,29 @@ impl Fact {
     }
 }
 
+/// Only evidence observable from committed after-images.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Discovery {
+    pub directly_follows: CommitGraph,
+    pub conformance: LifecycleConformance,
+    pub markings: BTreeSet<String>,
+}
+
+/// Waiting times between commits, without service latency or refusal statistics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CommitGraph {
+    pub edges: Vec<ocel_trace::DfgEdge>,
+    pub variants: Vec<ocel_trace::TraceVariant>,
+    pub bottleneck: Option<ocel_trace::DfgEdge>,
+}
+
+/// Lifecycle evidence excludes consumption and refusal checks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LifecycleConformance {
+    pub checked_transitions: usize,
+    pub violations: Vec<ocel_trace::ConformanceViolation>,
+}
+
 /// A checked, borrowed population. Latest instances drive graph and measure
 /// queries. History is kept for temporal projections.
 pub struct Projection<'a> {
@@ -85,7 +124,8 @@ pub struct Projection<'a> {
 }
 
 impl<'a> Projection<'a> {
-    /// Admission and authenticated receipt reads must precede this call.
+    /// Requires admitted definitions and authenticated after-images from a
+    /// reader enforcing inverse multiplicity and acyclicity at every frontier.
     pub fn new(
         definitions: &[ArtifactEnvelope],
         scope: &'a Scope,
@@ -133,44 +173,46 @@ impl<'a> Projection<'a> {
             definition_sha256: digest(b"norn.intelligence.definitions.v1\0", &artifacts)?,
         };
         let mut history: Vec<_> = facts.iter().collect();
-        history.sort_by_key(|row| row.sequence);
-        if history.is_empty() || history.windows(2).any(|pair| matches!(pair, [a,b] if a.sequence == b.sequence || a.recorded_ms > b.recorded_ms)) {
-            return Err(invalid("missing, duplicate or unordered commit"));
+        history.sort_by_key(|row| (row.sequence, &row.object));
+        if history.is_empty() {
+            return Err(invalid("empty history"));
         }
         let mut latest = BTreeMap::new();
         let mut markings = BTreeSet::new();
         let mut receipts = BTreeSet::new();
-        for &fact in &history {
-            if fact.tenant != scope.tenant
-                || fact.world != scope.world
-                || fact.sequence > scope.sequence
-                || !fact.markings.is_subset(&scope.clearance)
-                || !receipts.insert(&fact.receipt_sha256)
-            {
-                return Err(invalid("outside read scope or replayed receipt"));
+        let mut previous = i64::MIN;
+        for batch in history.chunk_by(|a, b| a.sequence == b.sequence) {
+            let Some(&first) = batch.first() else {
+                continue;
+            };
+            if first.recorded_ms < previous || !receipts.insert(&first.receipt_sha256) {
+                return Err(invalid("unordered commit or replayed receipt"));
             }
-            sha256(&fact.receipt_sha256)?;
-            identifier(&fact.actor)?;
-            identifier(&fact.action)?;
-            fact.object.validate()?;
-            let def = types
-                .get(&fact.object.object_type)
-                .ok_or_else(|| invalid("unknown object type"))?;
-            validate(fact, def, &mut markings)?;
-            latest.insert(&fact.object, fact);
+            previous = first.recorded_ms;
+            sha256(&first.receipt_sha256)?;
+            identifier(&first.actor)?;
+            identifier(&first.action)?;
+            for &fact in batch {
+                fact.check_commit(first, scope)?;
+                if latest
+                    .insert(&fact.object, fact)
+                    .is_some_and(|old| old.sequence == fact.sequence)
+                {
+                    return Err(invalid("duplicate object in commit"));
+                }
+                let def = types
+                    .get(&fact.object.object_type)
+                    .ok_or_else(|| invalid("unknown object type"))?;
+                validate(fact, def, &mut markings)?;
+            }
+            for target in batch.iter().flat_map(|f| f.links.values().flatten()) {
+                if !latest.contains_key(target) {
+                    return Err(invalid("unresolved link endpoint at commit"));
+                }
+            }
         }
         if !markings.is_subset(&scope.clearance) {
             return Err(invalid("insufficient clearance"));
-        }
-        for fact in &history {
-            if fact
-                .links
-                .values()
-                .flatten()
-                .any(|target| !latest.contains_key(target))
-            {
-                return Err(invalid("unresolved link endpoint"));
-            }
         }
         let source = digest(
             b"norn.intelligence.population.v1\0",
@@ -242,10 +284,9 @@ impl<'a> Projection<'a> {
 
     /// Discover lifecycle changes and linked-object traces in commit order.
     /// No service latency measurement is available in this input profile.
-    pub fn discover(&self) -> Result<Receipt<ocel_trace::TraceDiscovery>, IntelligenceError> {
+    pub fn discover(&self) -> Result<Receipt<Discovery>, IntelligenceError> {
         let mut model = ocel_trace::ConformanceModel::default();
         for (name, def) in &self.types {
-            model.consumption.insert(name.clone(), def.consumption);
             match def.lifecycles.as_slice() {
                 [] => (),
                 [life] => {
@@ -256,21 +297,25 @@ impl<'a> Projection<'a> {
         }
         let mut states = BTreeMap::new();
         let mut calls = Vec::new();
-        for fact in &self.history {
+        for batch in self.history.chunk_by(|a, b| a.sequence == b.sequence) {
+            let Some(&fact) = batch.first() else { continue };
             let mut transitions = Vec::new();
-            if let Some(life) = model.lifecycles.get(&fact.object.object_type) {
-                let to = fact.text(life.property.as_str())?;
-                let from = states.insert(&fact.object, to);
-                if from != Some(to) {
-                    transitions.push(ocel_trace::ObjectTransition {
-                        object: fact.object.clone(),
-                        from_state: from.map(str::to_owned),
-                        to_state: to.to_owned(),
-                    });
+            let mut pinned_objects = BTreeSet::new();
+            for &fact in batch {
+                if let Some(life) = model.lifecycles.get(&fact.object.object_type) {
+                    let to = fact.text(life.property.as_str())?;
+                    let from = states.insert(&fact.object, to);
+                    if from != Some(to) {
+                        transitions.push(ocel_trace::ObjectTransition {
+                            object: fact.object.clone(),
+                            from_state: from.map(str::to_owned),
+                            to_state: to.to_owned(),
+                        });
+                    }
                 }
+                pinned_objects.extend(fact.links.values().flatten().cloned());
+                pinned_objects.insert(fact.object.clone());
             }
-            let mut pinned_objects: BTreeSet<_> = fact.links.values().flatten().cloned().collect();
-            pinned_objects.insert(fact.object.clone());
             calls.push(ocel_trace::CellActionTrace {
                 action_id: fact.action.clone(),
                 call_id: fact.sequence.to_string(),
@@ -286,9 +331,30 @@ impl<'a> Projection<'a> {
                 markings: self.markings.clone(),
             });
         }
-        self.bind(
-            &(),
-            ocel_trace::discover(&self.snapshot, &calls, &model, &self.scope.clearance)?,
+        let ordered = calls.iter().collect::<Vec<_>>();
+        let columns = ocel_trace::TraceColumns::from_traces(&ordered)?;
+        let view = columns
+            .view(self.markings.clone())
+            .map_err(|e| invalid(e.to_string()))?;
+        let graph =
+            ocel_trace::discover_directly_follows(&view).map_err(|e| invalid(e.to_string()))?;
+        let report = ocel_trace::check_conformance(&ordered, &model);
+        receipt(
+            b"norn.intelligence.scoped.discovery.v1\0",
+            &self.snapshot,
+            &self.source,
+            Discovery {
+                directly_follows: CommitGraph {
+                    edges: graph.edges,
+                    variants: graph.variants,
+                    bottleneck: graph.bottleneck,
+                },
+                conformance: LifecycleConformance {
+                    checked_transitions: report.checked_transitions,
+                    violations: report.violations,
+                },
+                markings: self.markings.clone(),
+            },
         )
     }
 

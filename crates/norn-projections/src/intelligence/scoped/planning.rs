@@ -169,6 +169,12 @@ impl Projection<'_> {
             }
         }
         self.lower_laws(&mut program)?;
+        for (metric, _) in decisions(&program) {
+            let (kind, field) = metric
+                .rsplit_once('.')
+                .ok_or_else(|| invalid("unqualified metric"))?;
+            self.integer_property(kind, field)?;
+        }
         let spec = compile_optimization_problem(&program).map_err(error)?;
         if !spec.conflicts.is_empty() {
             return Err(invalid("conflicting goal program"));
@@ -180,6 +186,19 @@ impl Projection<'_> {
             .collect();
         let problem = lower_spec_to_lexicographic(&spec, &[], &kinds).map_err(error)?;
         let result = solve_lexicographic(&problem, &SolverConfig::default()).map_err(error)?;
+        for (metric, bounds) in decisions(&program) {
+            let value = result
+                .solution
+                .get(metric)
+                .filter(|v| v.is_finite() && v.fract().abs() == 0.0)
+                .ok_or_else(|| invalid("missing or nonintegral decision"))?;
+            let exact = format!("{value:.0}").parse::<i128>().map_err(error)?;
+            if bounds.lower_bound.is_some_and(|lo| exact < lo)
+                || bounds.upper_bound.is_some_and(|hi| exact > hi)
+            {
+                return Err(invalid("decision violates exact metric bounds"));
+            }
+        }
         let solve =
             OptimizationReceipt::from_lexicographic_outcome(&problem, &result, None, Vec::new())
                 .map_err(error)?;
@@ -289,6 +308,19 @@ impl Projection<'_> {
             result,
         )
     }
+}
+
+fn decisions(program: &GoalProgramInput) -> impl Iterator<Item = (&str, &MetricBounds)> {
+    program
+        .objectives
+        .iter()
+        .map(|o| (o.metric_expr.as_str(), &o.bounds))
+        .chain(
+            program
+                .constraints
+                .iter()
+                .map(|c| (c.metric_expr.as_deref().unwrap_or_default(), &c.bounds)),
+        )
 }
 
 fn amount(row: &Fact, key: &str) -> Result<f64, IntelligenceError> {
