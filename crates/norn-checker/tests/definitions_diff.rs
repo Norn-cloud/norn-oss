@@ -16,73 +16,29 @@ fn decode(value: &Value) -> norn_ir::ArtifactEnvelope {
     decode_artifact_json(value).expect("fixture is a decodable artifact")
 }
 
-fn object_type_artifact(artifact_id: &str, object_type: Value) -> norn_ir::ArtifactEnvelope {
+fn entity(artifact_id: &str, slot: &str, member: Value) -> norn_ir::ArtifactEnvelope {
     let mut artifact: Value = serde_json::from_str(SALES_ORDER).expect("entity fixture JSON");
     artifact["artifactId"] = json!(artifact_id);
     artifact["name"] = json!(artifact_id.rsplit('.').next().unwrap_or("entity"));
     artifact["payload"] = json!({"entityVersion": "2.0"});
-    artifact["payload"]["objectType"] = object_type;
+    artifact["payload"][slot] = member;
     decode(&artifact)
 }
 
-fn interface_artifact(artifact_id: &str, interface: Value) -> norn_ir::ArtifactEnvelope {
-    let mut artifact: Value = serde_json::from_str(SALES_ORDER).expect("entity fixture JSON");
-    artifact["artifactId"] = json!(artifact_id);
-    artifact["name"] = json!(artifact_id.rsplit('.').next().unwrap_or("entity"));
-    artifact["payload"] = json!({"entityVersion": "2.0"});
-    artifact["payload"]["interface"] = interface;
-    decode(&artifact)
-}
-
-fn invariant(id: &str, expression: &str, classification: Option<&str>) -> Value {
-    let mut invariant = json!({
-        "id": id,
-        "expression": expression,
-        "message": format!("{id} must hold")
-    });
-    if let Some(classification) = classification {
-        invariant["classification"] = json!(classification);
+fn inherited(classification: &str, interface: bool) -> Vec<norn_ir::ArtifactEnvelope> {
+    let rule = |id: &str| json!([{"id": id, "expression": "self.id != ''", "message": format!("{id} must hold"), "classification": classification}]);
+    let (mut base, mut set) = (json!({"name": "commerce.Base"}), Vec::new());
+    if interface {
+        let named = json!({"name": "commerce.Named", "invariants": rule("interface-rule")});
+        set.push(entity("commerce.entity.named", "interface", named));
+        base["implements"] = json!(["commerce.Named"]);
+    } else {
+        base["invariants"] = rule("parent-rule");
     }
-    invariant
-}
-
-fn inherited_parent_invariants(classification: &str) -> Vec<norn_ir::ArtifactEnvelope> {
-    vec![
-        object_type_artifact(
-            "commerce.entity.base",
-            json!({
-                "name": "commerce.Base",
-                "invariants": [invariant("parent-rule", "self.id != ''", Some(classification))]
-            }),
-        ),
-        object_type_artifact(
-            "commerce.entity.child",
-            json!({"name": "commerce.Child", "extends": "commerce.Base"}),
-        ),
-    ]
-}
-
-fn inherited_interface_invariants(classification: &str) -> Vec<norn_ir::ArtifactEnvelope> {
-    vec![
-        interface_artifact(
-            "commerce.entity.named",
-            json!({
-                "name": "commerce.Named",
-                "invariants": [invariant("interface-rule", "self.id != ''", Some(classification))]
-            }),
-        ),
-        object_type_artifact(
-            "commerce.entity.base",
-            json!({
-                "name": "commerce.Base",
-                "implements": ["commerce.Named"]
-            }),
-        ),
-        object_type_artifact(
-            "commerce.entity.child",
-            json!({"name": "commerce.Child", "extends": "commerce.Base"}),
-        ),
-    ]
+    set.push(entity("commerce.entity.base", "objectType", base));
+    let child = json!({"name": "commerce.Child", "extends": "commerce.Base"});
+    set.push(entity("commerce.entity.child", "objectType", child));
+    set
 }
 
 fn kinds(diff: &DefinitionDiff) -> Vec<&str> {
@@ -154,8 +110,9 @@ fn series_identity(pattern: &str, component: &str) -> Value {
 #[test]
 fn adding_changing_or_removing_a_series_key_fails_closed() {
     let numbered = |identity: Value| {
-        object_type_artifact(
+        entity(
             "commerce.entity.numbered",
+            "objectType",
             json!({
                 "name": "commerce.Numbered",
                 "properties": [
@@ -196,36 +153,19 @@ fn adding_changing_or_removing_a_series_key_fails_closed() {
 
 #[test]
 fn inherited_invariant_class_changes_are_directional_for_parent_and_interface() {
-    for (before_class, after_class, is_narrowing) in [
+    for (before, after, narrowing) in [
         ("quality", "integrity", true),
         ("integrity", "quality", false),
     ] {
-        let parent_diff = diff_definition_sets(
-            &inherited_parent_invariants(before_class),
-            &inherited_parent_invariants(after_class),
-        );
-        assert_eq!(
-            parent_diff.narrowing.iter().any(|item| {
+        for (interface, rule) in [(false, "parent-rule"), (true, "interface-rule")] {
+            let diff =
+                diff_definition_sets(&inherited(before, interface), &inherited(after, interface));
+            let found = diff.narrowing.iter().any(|item| {
                 item.kind == "integrity_invariant_narrowed"
                     && item.object_type.as_deref() == Some("commerce.Child")
-                    && item.ids == vec!["parent-rule".to_owned()]
-            }),
-            is_narrowing,
-            "parent invariant class transition {before_class} -> {after_class}"
-        );
-
-        let interface_diff = diff_definition_sets(
-            &inherited_interface_invariants(before_class),
-            &inherited_interface_invariants(after_class),
-        );
-        assert_eq!(
-            interface_diff.narrowing.iter().any(|item| {
-                item.kind == "integrity_invariant_narrowed"
-                    && item.object_type.as_deref() == Some("commerce.Child")
-                    && item.ids == vec!["interface-rule".to_owned()]
-            }),
-            is_narrowing,
-            "interface invariant class transition {before_class} -> {after_class}"
-        );
+                    && item.ids == [rule]
+            });
+            assert_eq!(found, narrowing, "{rule}: {before} -> {after}");
+        }
     }
 }

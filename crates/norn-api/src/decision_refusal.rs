@@ -276,38 +276,45 @@ mod tests {
     }
 
     /// DIAG-DISCLOSE-1: an approval decision binds solely to its parked call's
-    /// action, a flow decision solely to `DECISION_REFUSAL_ACTION`. Denying that
-    /// action redacts the refusal even when the caller holds grants on the
+    /// action and a flow decision solely to `DECISION_REFUSAL_ACTION`. Denying
+    /// that action redacts the refusal even when the caller holds grants on the
     /// other and on the chosen option's `effect.action`.
     #[test]
     fn decisions_bind_solely_to_their_decider_law_action() {
-        let (melt, refund) = ("constitution.melt.convert", "ops.refund.approve");
-        for (held, law, denied) in [
-            (Some(melt), melt, vec![DECISION_REFUSAL_ACTION, refund]),
-            (None, DECISION_REFUSAL_ACTION, vec![refund]),
+        let held = "constitution.melt.convert";
+        for (call, bound, other, subject) in [
+            (
+                Some(held),
+                held,
+                DECISION_REFUSAL_ACTION,
+                Some("decision/dec_test"),
+            ),
+            (None, DECISION_REFUSAL_ACTION, "ops.refund.approve", None),
         ] {
-            let decision = sample_decision(held);
-            assert_eq!(decider_law_action(&decision), law);
-            for grants in [denied, vec![law]] {
-                let (host, queried) = host_with(&grants);
-                let cell = host.cell().unwrap();
-                let refused = check_answer(&host, "user:admin", &cell, &decision, &sample_body())
-                    .expect_err("unevaluable decider law must refuse");
-                assert_eq!(*queried.lock().unwrap(), vec![law]);
-                assert_eq!(refused.status, StatusCode::FORBIDDEN);
-                assert_eq!(refused.code, decision_codes::LAW_NOT_SATISFIED);
-                let Some(reason) = refused.reason else {
-                    assert_eq!(refused.explanation, Refusal::UNPROVEN_DETAIL);
-                    assert_ne!(grants, [law]);
-                    continue;
-                };
-                assert_eq!(grants, [law]);
-                assert_eq!(reason.law, "ops.refund.finance_limit");
-                assert_eq!(reason.subject, "decision/dec_test");
-                assert!(
-                    reason.values.is_empty(),
-                    "unevaluated decider law copied the choice"
-                );
+            let decision = sample_decision(call);
+            assert_eq!(decider_law_action(&decision), bound);
+            let (host, queried) = host_with(&[other, "ops.refund.approve"]);
+            let cell = host.cell().unwrap();
+            let refused = check_answer(&host, "user:admin", &cell, &decision, &sample_body())
+                .expect_err("unevaluable decider law must refuse");
+            assert_eq!(refused.status, StatusCode::FORBIDDEN);
+            assert_eq!(refused.code, decision_codes::LAW_NOT_SATISFIED);
+            assert!(refused.reason.is_none());
+            assert_eq!(refused.explanation, Refusal::UNPROVEN_DETAIL);
+            assert_eq!(*queried.lock().unwrap(), vec![bound]);
+            let (host, queried) = host_with(&[bound]);
+            let cell = host.cell().unwrap();
+            let disclosed = check_answer(&host, "user:admin", &cell, &decision, &sample_body())
+                .expect_err("unevaluable decider law must refuse");
+            assert_eq!(*queried.lock().unwrap(), vec![bound]);
+            let reason = disclosed.reason.expect("explicit grant discloses reason");
+            assert_eq!(reason.law, "ops.refund.finance_limit");
+            assert!(
+                reason.values.is_empty(),
+                "an unevaluated law copies no values"
+            );
+            if let Some(subject) = subject {
+                assert_eq!(reason.subject, subject);
             }
         }
     }

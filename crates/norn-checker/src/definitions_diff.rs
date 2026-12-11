@@ -17,6 +17,7 @@ use crate::entity_instance::{
 };
 
 mod lifecycles;
+mod source_acl;
 
 /// A governed aggregation-contract change, independent of value narrowing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -876,19 +877,18 @@ fn diff_changed_artifact(
         (ArtifactKind::Mapping, ArtifactKind::Mapping) => {
             let old_maps = named_array(old_payload.get("maps"), "id");
             let new_maps = named_array(new_payload.get("maps"), "id");
-            for map_id in old_maps.keys() {
-                if !new_maps.contains_key(map_id) {
-                    push_narrowing(
-                        out,
-                        "mapping_removed",
-                        &previous.artifact_id,
-                        None,
-                        None,
-                        vec![map_id.clone()],
-                        format!("mapping object map {map_id:?} removed"),
-                    );
-                }
+            for map_id in old_maps.keys().filter(|id| !new_maps.contains_key(*id)) {
+                push_narrowing(
+                    out,
+                    "mapping_removed",
+                    &previous.artifact_id,
+                    None,
+                    None,
+                    vec![map_id.clone()],
+                    format!("mapping object map {map_id:?} removed"),
+                );
             }
+            source_acl::diff(&previous.artifact_id, &old_payload, &new_payload, out);
         }
         (ArtifactKind::Law, ArtifactKind::Law) => {
             if old_payload != new_payload {
