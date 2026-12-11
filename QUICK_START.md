@@ -134,13 +134,13 @@ mapping quarantines, stops `norn dev` with exit 3 and the reason. While it
 runs, `POST /v1/observations:load` takes further slices of an export (at most
 100 rows and 8 page commits each) through the same path.
 
-Studio is maintained in a separate repository; this repository provides shared fixtures under `apps/studio/test/fixtures/`.
-
 `norn dev` serves two local principals with every grant: the manifest's actor
 (`.norn/dev.token`) and its reviewer (`.norn/dev.reviewer.token`). An approval
 admits against the hosted roles (`viewer`, `member`, `admin`, `owner`); a call
-it gates waits until someone other than its requester decides it. Review it
-with Studio from the separate application repository. Holding every role is not holding every action: an action whose `access` names a
+it gates waits until someone other than its requester decides it—use the
+reviewer token against the local HTTP API (Studio lives in a separate
+repository, with shared fixtures under `apps/studio/test/fixtures/`). Holding
+every role is not holding every action: an action whose `access` names a
 policy is decided by that policy for both principals, as on a hosted cell.
 See [the checked TypeScript recipes](docs/authoring/agent-handbook.md) for
 examples with approval actions, laws, and access policies.

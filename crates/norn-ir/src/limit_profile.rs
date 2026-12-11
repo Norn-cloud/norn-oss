@@ -167,7 +167,7 @@ pub struct SliceLimits {
     pub qualification_ceiling_bytes: u64,
 }
 
-/// Working-memory targets (§1 row 4); allocation metering remains a target.
+/// Working-memory targets (§1 row 4). Allocation metering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryLimits {
@@ -213,9 +213,9 @@ impl Default for EnvelopeLimits {
     }
 }
 
-/// Limits for an inline custom helper (§1 row 6). Norn admits no inline
-/// custom helper in v1, so these limits apply only to a future admission; the
-/// helper's fuel is charged to the enclosing decision and turn budget.
+/// Limits for an inline custom helper (§1 row 6). admits none in v1, so
+/// these only bind a future admission; the helper's fuel is charged to the
+/// enclosing decision and turn budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HelperLimits {

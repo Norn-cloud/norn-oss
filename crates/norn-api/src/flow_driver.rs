@@ -281,8 +281,9 @@ fn waiting_attempts<E: SqlEngine>(
 /// S5a: whether the idempotency record of `action_id`'s call keyed
 /// `idempotency_key` was committed by `attempt`'s own dispatch, as the
 /// ledger records it ([`norn_cell::decision_ledger::STEP_CALL_OWNED`]).
-/// Only such a record is ever that step's outcome: a direct call wrote it
-/// under the step's key, or it was committed before ownership was recorded.
+/// Only such a record is ever that step's outcome; a record written by a
+/// direct call under the step's key, or committed before ownership was
+/// recorded, is never accepted as that step's outcome.
 ///
 /// # Errors
 /// A host failure: the record or its receipt is missing.

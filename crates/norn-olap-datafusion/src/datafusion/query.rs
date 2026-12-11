@@ -52,7 +52,8 @@ pub(super) struct Scope {
     pub excluded: Vec<String>,
     /// The mirror's world and the frontier read (mirror only).
     pub at: Option<(String, u64)>,
-    /// The model used to read every version at a knowledge cutoff.
+    /// At a knowledge cutoff, the model that `verify_rows` requires every row in
+    /// `all` to match; `as_of_versions` reads historical rows without this check.
     pub model: Option<String>,
     snapshot: ReadSnapshot,
 }
