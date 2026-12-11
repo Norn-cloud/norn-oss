@@ -216,6 +216,125 @@ pub(super) fn row_writes(action: &ActionDecl, writes: &mut BTreeSet<(String, &'s
     }
 }
 
+/// Effective `norn.read` roles for every object type in `namespace`:
+/// - Direct readers are `access.roles`, non-empty `access.reveal` roles, and
+///   each role granted an action whose bindings or `ownedRows` name the type.
+/// - A role granted a subtype is propagated upward only to ancestors in
+///   `namespace` that already have direct readers, preventing an ungoverned
+///   base type from gaining a rule that would widen ungranted siblings.
+/// - Any ungoverned descendant of a widened ancestor receives an explicit
+///   sibling boundary holding its pre-propagation ancestor readers.
+pub(super) fn read_roles_by_object<'a>(
+    namespace: &str,
+    access: &'a AccessDecl,
+    objects: &[&'a ObjectDecl],
+    declared: &BTreeMap<&'a str, &'a ActionDecl>,
+) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
+    let in_ns = |id: &str| id.rsplit_once('.').map_or(id, |(ns, _)| ns) == namespace;
+    let parents: BTreeMap<&str, &str> = objects
+        .iter()
+        .filter_map(|object| Some((object.name.0.as_str(), object.extends.as_ref()?.0.as_str())))
+        .collect();
+    let mut base_roles: BTreeSet<&str> = access.roles.iter().map(String::as_str).collect();
+    base_roles.extend(
+        access
+            .reveal
+            .iter()
+            .filter(|(_, markings)| !markings.is_empty())
+            .map(|(role, _)| role.as_str()),
+    );
+    let mut direct: BTreeMap<&str, BTreeSet<&str>> = objects
+        .iter()
+        .map(|object| object.name.0.as_str())
+        .filter(|name| in_ns(name))
+        .map(|name| (name, base_roles.clone()))
+        .collect();
+    let mut grants: Vec<(&str, &str)> = Vec::new();
+    for (role, actions) in &access.grants {
+        for action in actions.iter().filter_map(|id| declared.get(id.as_str())) {
+            let types = action
+                .contract
+                .bindings
+                .iter()
+                .map(|binding| binding.object_type.0.as_str())
+                .chain(
+                    action
+                        .owned_rows
+                        .iter()
+                        .map(|rows| rows.child_type.0.as_str()),
+                );
+            for ty in types {
+                if let Some(roles) = direct.get_mut(ty) {
+                    roles.insert(role.as_str());
+                }
+                grants.push((ty, role.as_str()));
+            }
+        }
+    }
+    let mut effective = direct.clone();
+    let mut widened: BTreeSet<&str> = BTreeSet::new();
+    let mut descendant_grants: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (ty, role) in grants {
+        let mut current = parents.get(ty).copied();
+        let mut seen = BTreeSet::from([ty]);
+        while let Some(ancestor) = current
+            && seen.insert(ancestor)
+        {
+            if let Some(direct_roles) = direct.get(ancestor) {
+                descendant_grants.entry(ancestor).or_default().insert(role);
+                if !direct_roles.is_empty()
+                    && let Some(roles) = effective.get_mut(ancestor)
+                    && roles.insert(role)
+                {
+                    widened.insert(ancestor);
+                }
+            }
+            current = parents.get(ancestor).copied();
+        }
+    }
+    if !widened.is_empty() {
+        for object in objects {
+            let name = object.name.0.as_str();
+            if direct.get(name).is_some_and(BTreeSet::is_empty)
+                && let Some(mut roles) = sibling_boundary(name, &parents, &direct, &widened)
+            {
+                if let Some(extra) = descendant_grants.get(name) {
+                    roles.extend(extra.iter().copied());
+                }
+                effective.insert(name, roles);
+            }
+        }
+    }
+    effective
+}
+
+/// Pre-propagation governing reader roles for an ungoverned subtype beneath a
+/// widened nearest governed ancestor, keeping sibling grants from widening
+/// ungranted branches while leaving unwidened governed parents intact.
+fn sibling_boundary<'a>(
+    name: &'a str,
+    parents: &BTreeMap<&'a str, &'a str>,
+    direct: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+    widened: &BTreeSet<&'a str>,
+) -> Option<BTreeSet<&'a str>> {
+    let mut current = parents.get(name).copied();
+    let mut seen = BTreeSet::from([name]);
+    while let Some(ancestor) = current
+        && seen.insert(ancestor)
+    {
+        if let Some(roles) = direct.get(ancestor)
+            && !roles.is_empty()
+        {
+            if widened.get(ancestor).is_some() {
+                return Some(roles.clone());
+            }
+            return None;
+        }
+        current = parents.get(ancestor).copied();
+    }
+    None
+}
+
 /// Every interface an object implements that the module does not declare as
 /// an object type, by name.
 pub(super) fn interfaces<'a>(objects: &[&'a ObjectDecl]) -> BTreeSet<&'a str> {

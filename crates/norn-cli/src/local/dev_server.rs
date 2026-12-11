@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::io::{BufReader, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use clap::Args;
@@ -39,7 +39,8 @@ use super::http_wire::{
 use super::pack::PackInput;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_THREADS: usize = 64;
+const DEV_WORKERS: usize = 4;
+const MAX_PENDING_CONNECTIONS: usize = 64;
 
 /// Optional app pack source/artifacts for `norn dev`.
 #[derive(Debug, Args)]
@@ -168,49 +169,42 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
 
 /// Serve incoming HTTP/1.1 connections on `listener` until it closes.
 pub(super) fn serve_listener(listener: &TcpListener, cell: &LocalCell, auth: &DevAuth) {
-    let active = AtomicUsize::new(0);
+    let (tx, rx) = mpsc::sync_channel::<(TcpStream, Instant)>(MAX_PENDING_CONNECTIONS);
+    let rx = Mutex::new(rx);
     std::thread::scope(|scope| {
-        for stream in listener.incoming().flatten() {
-            let Some(slot) = ThreadSlot::try_acquire(&active) else {
-                drop(stream);
-                continue;
-            };
-            let _spawned = std::thread::Builder::new()
-                .name("norn-dev-http".to_owned())
+        let mut spawned = 0_usize;
+        for idx in 0..DEV_WORKERS {
+            let rx = &rx;
+            if std::thread::Builder::new()
+                .name(format!("norn-dev-http-{idx}"))
                 .spawn_scoped(scope, move || {
-                    let _handled = handle_connection(&stream, cell, auth);
-                    drop(slot);
-                });
+                    loop {
+                        let next = rx.lock().ok().and_then(|guard| guard.recv().ok());
+                        let Some((stream, deadline)) = next else {
+                            break;
+                        };
+                        let _handled = handle_connection_by_deadline(&stream, cell, auth, deadline);
+                    }
+                })
+                .is_ok()
+            {
+                spawned = spawned.saturating_add(1);
+            }
         }
+        if spawned == 0 {
+            drop(tx);
+            for stream in listener.incoming().flatten() {
+                let _handled = handle_connection(&stream, cell, auth);
+            }
+            return;
+        }
+        for stream in listener.incoming().flatten() {
+            if let Some(deadline) = Instant::now().checked_add(IO_TIMEOUT) {
+                let _queued = tx.try_send((stream, deadline));
+            }
+        }
+        drop(tx);
     });
-}
-
-struct ThreadSlot<'a>(&'a AtomicUsize);
-
-impl<'a> ThreadSlot<'a> {
-    fn try_acquire(counter: &'a AtomicUsize) -> Option<Self> {
-        let mut current = counter.load(Ordering::Acquire);
-        loop {
-            if current >= MAX_THREADS {
-                return None;
-            }
-            match counter.compare_exchange_weak(
-                current,
-                current.saturating_add(1),
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return Some(Self(counter)),
-                Err(next) => current = next,
-            }
-        }
-    }
-}
-
-impl Drop for ThreadSlot<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
 }
 
 /// Handle one bounded HTTP/1.1 request on `stream` under the default 30s whole-request deadline.
@@ -232,8 +226,23 @@ pub(super) fn handle_connection_with_timeout(
     let deadline = Instant::now()
         .checked_add(timeout)
         .ok_or_else(|| std::io::Error::other("request deadline overflow"))?;
-    stream.set_read_timeout(Some(timeout))?;
-    stream.set_write_timeout(Some(timeout))?;
+    handle_connection_by_deadline(stream, cell, auth, deadline)
+}
+
+fn handle_connection_by_deadline(
+    stream: &TcpStream,
+    cell: &LocalCell,
+    auth: &DevAuth,
+    deadline: Instant,
+) -> std::io::Result<()> {
+    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+        return Ok(());
+    };
+    if remaining.is_zero() {
+        return Ok(());
+    }
+    stream.set_read_timeout(Some(remaining))?;
+    stream.set_write_timeout(Some(remaining))?;
     stream.set_nodelay(true)?;
     let mut reader = BufReader::new(stream);
     let response = match read_http_request(&mut reader, deadline) {

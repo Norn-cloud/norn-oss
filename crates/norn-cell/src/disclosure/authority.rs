@@ -147,7 +147,7 @@ impl<E, C, I, S: SqlEngine> crate::SqliteCell<E, C, I, S> {
             let Some(row) = reader.object(MAIN_WORLD, &change.object_type, &change.key)? else {
                 return Ok(false);
             };
-            let catalog = super::catalog(&reader)?;
+            let catalog = super::catalog(store, &reader)?;
             let Some(occurrence) =
                 reader.fact_occurrence_markings(MAIN_WORLD, &row.object_type, &row.id, None)?
             else {

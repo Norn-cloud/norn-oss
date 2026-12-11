@@ -4,13 +4,14 @@ mod authority;
 mod view;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use norn_ir::{ArtifactEnvelope, MarkingId, MarkingIr, RuntimeValue};
 use serde::Serialize;
 
 use crate::classification::ClassificationLabel;
 use crate::engine::SqlEngine;
-use crate::{CellError, StoreReader};
+use crate::{CellError, CellStore, StoreReader};
 
 pub use authority::{AuthorityGrants, CallerAuthority, DeclassificationGrant, DisclosureRole};
 pub use view::GovernedReadView;
@@ -101,13 +102,56 @@ impl DisclosedExportBatch {
 
 type MarkingCatalog = BTreeMap<MarkingId, MarkingIr>;
 
-fn catalog<E: SqlEngine>(reader: &StoreReader<'_, E>) -> Result<MarkingCatalog, CellError> {
-    let Some(installed) = reader.installed_definitions(None)? else {
-        return Ok(BTreeMap::new());
+#[derive(Debug, Clone)]
+pub(crate) struct CachedCatalog {
+    identity: Option<(u64, String)>,
+    external_version: u64,
+    catalog: Arc<MarkingCatalog>,
+}
+
+fn catalog<E: SqlEngine>(
+    store: &CellStore<E>,
+    reader: &StoreReader<'_, E>,
+) -> Result<Arc<MarkingCatalog>, CellError> {
+    let external = store.conn.external_data_version()?;
+    let identity = reader.active_definitions_identity()?;
+    if let Some(external_version) = external
+        && let Some(cached) = store.disclosure_catalog.borrow().as_ref()
+        && cached.external_version == external_version
+        && cached.identity == identity
+    {
+        return Ok(Arc::clone(&cached.catalog));
+    }
+    *store.disclosure_catalog.borrow_mut() = None;
+    let catalog = match identity.as_ref() {
+        None => Arc::new(BTreeMap::new()),
+        Some((version, receipt)) => {
+            let Some(installed) = reader.installed_definitions(Some(*version))? else {
+                return Err(CellError::LedgerCorrupt {
+                    seq: *version,
+                    reason: "active definitions pointer has no retained version".to_owned(),
+                });
+            };
+            if installed.version != *version || installed.receipt_sha256 != *receipt {
+                return Err(CellError::LedgerCorrupt {
+                    seq: *version,
+                    reason: "active definitions changed while reading disclosure catalog"
+                        .to_owned(),
+                });
+            }
+            let artifacts: Vec<ArtifactEnvelope> =
+                serde_json::from_str(&installed.canonical_set).map_err(CellError::Json)?;
+            Arc::new(norn_checker::marking_catalog_from_artifacts(&artifacts))
+        }
     };
-    let artifacts: Vec<ArtifactEnvelope> =
-        serde_json::from_str(&installed.canonical_set).map_err(CellError::Json)?;
-    Ok(norn_checker::marking_catalog_from_artifacts(&artifacts))
+    if let Some(external_version) = external {
+        *store.disclosure_catalog.borrow_mut() = Some(CachedCatalog {
+            identity,
+            external_version,
+            catalog: Arc::clone(&catalog),
+        });
+    }
+    Ok(catalog)
 }
 
 fn label<'a>(

@@ -663,32 +663,14 @@ impl<'a> Module<'a> {
             }));
         }
         rules.extend(ext::abac_rules(access, &dimensions));
-        let mut granted_readers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-        for (role, actions) in &access.grants {
-            for action in actions.iter().filter_map(|id| declared.get(id.as_str())) {
-                for binding in &action.contract.bindings {
-                    granted_readers
-                        .entry(binding.object_type.0.as_str())
-                        .or_default()
-                        .insert(role.as_str());
-                }
-            }
-        }
         let namespace = namespace_of(policy_id);
+        let mut read_roles = ext::read_roles_by_object(namespace, access, &self.objects, &declared);
         for object in &self.objects {
             let name = object.name.0.as_str();
             if namespace_of(name) != namespace {
                 continue;
             }
-            let mut readers = granted_readers.remove(name).unwrap_or_default();
-            readers.extend(access.roles.iter().map(String::as_str));
-            readers.extend(
-                access
-                    .reveal
-                    .iter()
-                    .filter(|(_, markings)| !markings.is_empty())
-                    .map(|(role, _)| role.as_str()),
-            );
+            let readers = read_roles.remove(name).unwrap_or_default();
             if readers.is_empty() {
                 continue;
             }
