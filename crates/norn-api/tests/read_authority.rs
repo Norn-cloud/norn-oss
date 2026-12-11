@@ -30,15 +30,6 @@ fn scope() -> CellScope {
         environment_id: "dev".into(),
     }
 }
-fn key(scope: &CellScope) -> ScopeKey {
-    ScopeKey {
-        org: scope.org_id.clone(),
-        environment: Some(scope.environment_id.clone()),
-        tenant: None,
-        workspace: None,
-        business_unit: None,
-    }
-}
 fn explicit(scope: &CellScope) -> ScopeQuery {
     ScopeQuery {
         org_id: Some(scope.org_id.clone()),
@@ -46,7 +37,7 @@ fn explicit(scope: &CellScope) -> ScopeQuery {
     }
 }
 fn request(scope: &CellScope) -> PdpRequest {
-    request_with(Some(key(scope)), key(scope), "norn.read")
+    request_with(Some(scope.authz_key()), scope.authz_key(), "norn.read")
 }
 fn request_with(scope: Option<ScopeKey>, res_scope: ScopeKey, action: &str) -> PdpRequest {
     let principal =
@@ -142,7 +133,7 @@ fn read_scope_and_capability_grants_are_independent() {
         let calls = Arc::new(AtomicUsize::new(0));
         let policy = Policy {
             calls: Arc::clone(&calls),
-            physical: key(&physical),
+            physical: physical.authz_key(),
             grants,
         };
         let h = host(physical.clone()).with_authorizer(policy);
@@ -168,11 +159,11 @@ fn physical_scope_is_the_only_policy_scope() {
     let calls = Arc::new(AtomicUsize::new(0));
     let policy = Policy {
         calls: Arc::clone(&calls),
-        physical: key(&physical),
+        physical: physical.authz_key(),
         grants: [true, false, false],
     };
     let h = host(physical.clone()).with_authorizer(policy);
-    let matching = key(&physical);
+    let matching = physical.authz_key();
     let mut foreign = matching.clone();
     foreign.org = "foreign".into();
     let mut unbound = matching.clone();

@@ -57,41 +57,37 @@ fn resolve(token: &str) -> Result<Principal, Refusal> {
 }
 
 #[test]
-fn a_signed_session_token_maps_through_the_declared_role_table() {
-    let principal = resolve(&token(&claims("user", "member", "password"))).unwrap();
-    assert_eq!(
-        principal,
-        Principal {
+fn user_tokens_map_through_the_declared_role_table_and_never_as_a_service() {
+    for (role, amr) in [
+        ("member", "password"),
+        ("admin", "magic_link"),
+        ("member", "oauth"),
+    ] {
+        let expected = Principal {
             subject_id: "user:u1".into(),
             actor_kind: ActorKind::User,
             org_id: "org_a".into(),
-            roles: vec!["member".into()],
-            auth_method: "password".into(),
+            roles: vec![role.into()],
+            auth_method: amr.into(),
             role_table: "studio-roles/1",
             accountable_person: None,
             attributes: BTreeMap::new(),
-        }
-    );
-    let link = resolve(&token(&claims("user", "admin", "magic_link"))).unwrap();
-    assert_eq!(link.roles, ["admin"]);
+        };
+        assert_eq!(
+            resolve(&token(&claims("user", role, amr))),
+            Ok(expected),
+            "{amr}"
+        );
+    }
+    assert!(resolve(&token(&claims("service", "viewer", "oauth"))).is_err());
 }
 
 #[test]
-fn an_assistant_grant_is_its_person_and_an_api_key_a_service_that_never_approves() {
-    for (kind, role, amr, actor_kind) in [
-        ("user", "member", "oauth", ActorKind::User),
-        ("service", "viewer", "api_key", ActorKind::Service),
-    ] {
-        let principal = resolve(&token(&claims(kind, role, amr))).unwrap();
-        assert_eq!(principal.subject_id, format!("{kind}:u1"));
-        assert_eq!(principal.actor_kind, actor_kind);
-        if kind == "user" {
-            assert_eq!(principal.roles, [role]);
-            assert_eq!(principal.auth_method, amr);
-        }
-    }
+fn an_api_key_is_a_service_that_never_approves() {
+    let service = resolve(&token(&claims("service", "viewer", "api_key"))).unwrap();
+    assert_eq!(service.subject_id, "service:u1");
+    assert_eq!(service.actor_kind, ActorKind::Service);
     for (kind, role, amr) in [
-        ("service", "viewer", "oauth"),
         ("service", "admin", "api_key"),
         ("service", "owner", "api_key"),
         ("service", "viewer", "password"),
@@ -105,19 +101,12 @@ fn an_assistant_grant_is_its_person_and_an_api_key_a_service_that_never_approves
 fn forged_foreign_stale_and_undeclared_tokens_deny_identically() {
     let admin = claims("user", "admin", "password");
     let valid = token(&admin);
+    let signed = |seed, kid| sign(&key(seed), &json!({ "alg": "EdDSA", "kid": kid }), &admin);
+    let unsigned = format!("{}.", valid.rsplit_once('.').unwrap().0);
     let mut cases: Vec<(&str, String)> = vec![
-        (
-            "other key",
-            sign(&key(2), &json!({ "alg": "EdDSA", "kid": "k1" }), &admin),
-        ),
-        (
-            "unknown kid",
-            sign(&key(1), &json!({ "alg": "EdDSA", "kid": "k9" }), &admin),
-        ),
-        (
-            "alg none",
-            format!("{}.", valid.rsplit_once('.').unwrap().0),
-        ),
+        ("other key", signed(2, "k1")),
+        ("unknown kid", signed(1, "k9")),
+        ("alg none", unsigned),
         ("not a JWT", "garbage".into()),
         ("extra segment", format!("{valid}.x")),
     ];
@@ -132,17 +121,11 @@ fn forged_foreign_stale_and_undeclared_tokens_deny_identically() {
     variant("issued in the future", |c| c["iat"] = json!(NOW + 120));
     variant("not yet valid", |c| c["nbf"] = json!(NOW + 120));
     variant("lives too long", |c| c["exp"] = json!(NOW + 3_600));
-    variant("another organization", |c| {
-        c["norn"]["org"] = json!("org_b");
-    });
-    variant("undeclared role", |c| {
-        c["norn"]["role"] = json!("superuser");
-    });
+    variant("foreign org", |c| c["norn"]["org"] = json!("org_b"));
+    variant("unknown role", |c| c["norn"]["role"] = json!("superuser"));
     variant("unknown kind", |c| c["norn"]["kind"] = json!("system"));
     variant("blank subject", |c| c["sub"] = json!(" "));
-    variant("extra Norn claim", |c| {
-        c["norn"]["roles"] = json!(["admin"]);
-    });
+    variant("extra claim", |c| c["norn"]["roles"] = json!(["admin"]));
     variant("no Norn claims", |c| {
         c.as_object_mut().unwrap().remove("norn");
     });

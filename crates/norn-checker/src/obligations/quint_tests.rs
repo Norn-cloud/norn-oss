@@ -18,13 +18,41 @@ pub(super) fn fixture() -> Vec<Value> {
     let mut object: norn_ir::EntityRootV2 =
         serde_json::from_value(entities[0]["payload"].clone()).expect("entity");
     object.object_type.lifecycles.clear();
-    object.object_type.properties = serde_json::from_value(json!([
-        { "id": "id", "type": { "kind": "text" } },
-        { "id": "amount", "type": { "kind": "decimal", "scale": 0 } },
-        { "id": "remaining", "type": { "kind": "decimal", "scale": 0 } },
-        { "id": "difference", "type": { "kind": "decimal", "scale": 0 }, "default": "0" },
-    ]))
-    .expect("properties");
+    object.object_type.properties = ["id", "amount", "remaining", "difference"]
+        .into_iter()
+        .map(|id| norn_ir::Property {
+            protected: false,
+            origin: None,
+            immutable_after_create: norn_ir::PropertyUpdatePolicy::Updatable,
+            id: norn_ir::PropertyId(id.into()),
+            description: None,
+            property_type: if id == "id" {
+                norn_ir::PropertyType::Text { format: None }
+            } else {
+                norn_ir::PropertyType::Decimal {
+                    scale: norn_ir::WholeNumber(0),
+                    additivity: norn_ir::PropertyAdditivity::default(),
+                    rounding: None,
+                    unit: None,
+                    currency_source: None,
+                    per_unit: None,
+                    unit_source: Vec::new(),
+                }
+            },
+            constraints: norn_ir::PropertyConstraints::default(),
+            default: if id == "difference" {
+                Some(norn_ir::DefaultValue(
+                    serde_json::from_value(json!("0")).expect("default"),
+                ))
+            } else {
+                None
+            },
+            markings: vec![],
+            computed: None,
+            currency_field: None,
+            semantic_unit: None,
+        })
+        .collect();
     entities[0]["payload"] = serde_json::to_value(object).expect("typed object");
     let mut envelope = laws.first().cloned().expect("generated law envelope");
     let mut law: norn_ir::LawIR = serde_json::from_value(envelope["payload"].clone()).expect("law");

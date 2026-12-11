@@ -79,6 +79,7 @@ tasks:
       - "rust:format"
       - "guard:format"
       - "lint-ts:oxlint"
+      - "lint-ts:anti-slop-corpus"
       - "authoring:typecheck"
       - "sdk:typecheck"
       - "sdk:lint-effect"

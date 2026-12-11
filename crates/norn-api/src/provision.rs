@@ -684,15 +684,22 @@ mod tests {
     }
 
     #[test]
-    fn another_base_digest_an_oversized_body_or_a_non_submission_refuses() {
+    fn another_base_digest_refuses_and_states_the_hosts() {
         let base = TrustedBase::from_sources(&[UNITS]).unwrap();
-        let other = serde_json::json!({ "baseSha256": "0".repeat(64), "artifacts": [] });
-        let other = other.to_string();
+        let body = serde_json::json!({ "baseSha256": "0".repeat(64), "artifacts": [] }).to_string();
+        let refusal = admit_submission(&base, &cell(), &body).expect_err("mismatch");
+        assert_eq!(refusal.code, codes::BASE_MISMATCH);
+        assert_eq!(refusal.status, 409);
+        assert!(refusal.explanation.contains(base.sha256()));
+    }
+
+    #[test]
+    fn a_body_over_the_bound_or_not_a_submission_refuses() {
+        let base = TrustedBase::from_sources(&[UNITS]).unwrap();
         let large = " ".repeat(MAX_PROVISION_BYTES + 1);
-        let nameless = serde_json::json!({ "baseSha256": base.sha256(), "artifacts": [{}] });
-        let nameless = nameless.to_string();
+        let nameless =
+            serde_json::json!({ "baseSha256": base.sha256(), "artifacts": [{}] }).to_string();
         for (body, status) in [
-            (other.as_str(), 409),
             (large.as_str(), 413),
             ("", 400),
             ("[]", 400),
@@ -701,11 +708,8 @@ mod tests {
             (nameless.as_str(), 400),
         ] {
             let refusal = admit_submission(&base, &cell(), body).expect_err("refused");
-            assert_eq!(refusal.status, status, "{body}");
+            assert_eq!(refusal.status, status, "{}", body.len());
         }
-        let refusal = admit_submission(&base, &cell(), &other).expect_err("mismatch");
-        assert_eq!(refusal.code, codes::BASE_MISMATCH);
-        assert!(refusal.explanation.contains(base.sha256()));
     }
 
     #[test]

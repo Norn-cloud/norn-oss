@@ -18,6 +18,10 @@ pub use norn_authz::{
     AuthzSchema, DenyReason, DeterminingPolicy, Pdp, PdpDecision, PdpExplanation, compile,
     compile_all_projected, infer_principal_attributes,
 };
+pub use norn_authz::{
+    EffectiveAccess, NornAuthz, SourceAclAccess, SourceAclDecision, SourceAclDenyReason,
+    SourceAclDirectory, effective_access,
+};
 #[cfg(feature = "pdp")]
 pub use norn_authz::{
     HOLDS_ROLE_ACTION, HoldsRoleKey, HoldsRolePdp, HoldsRolePolicy, PrincipalContext,

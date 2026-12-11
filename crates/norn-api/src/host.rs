@@ -46,6 +46,8 @@ pub struct DevHost<E: SqlEngine> {
     view_results: Mutex<CachedViewResults>,
     pub(crate) scenarios: crate::scenarios::Registry<E>,
     scenario: bool,
+    /// Mirrored source ACLs every read of a governed type intersects.
+    pub(crate) source_acl: Option<Arc<crate::source_acl::SourceAclMirror>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) hosted_v2: std::sync::Mutex<crate::actions::v2::Mount>,
 }
@@ -211,6 +213,7 @@ impl<E: SqlEngine> DevHost<E> {
             view_results: Mutex::new(CachedViewResults::default()),
             scenarios: crate::scenarios::Registry::new(),
             scenario,
+            source_acl: None,
             #[cfg(not(target_arch = "wasm32"))]
             hosted_v2: std::sync::Mutex::default(),
         })
@@ -233,6 +236,12 @@ impl<E: SqlEngine> DevHost<E> {
     #[must_use]
     pub fn with_authorizer(mut self, authorizer: impl Authorizer + 'static) -> Self {
         self.rebind_authorizer(Arc::new(authorizer));
+        self
+    }
+    /// Enforce `mirror`'s source ACLs on every read of a type it governs.
+    #[must_use]
+    pub fn with_source_acl(mut self, mirror: Arc<crate::source_acl::SourceAclMirror>) -> Self {
+        self.source_acl = Some(mirror);
         self
     }
     /// Key this cell's pseudonyms with `secret` (the host's lineage key);
@@ -304,13 +313,7 @@ impl<E: SqlEngine> DevHost<E> {
         epoch
     }
     pub(crate) fn read_permitted(&self, request: &ReadRequest<'_>) -> bool {
-        let physical = norn_kernel::authz::ScopeKey {
-            org: self.scope.org_id.clone(),
-            environment: Some(self.scope.environment_id.clone()),
-            tenant: None,
-            workspace: None,
-            business_unit: None,
-        };
+        let physical = self.scope.authz_key();
         let access = request.access;
         let matches = access.scope() == Some(&physical)
             && access.resource().scope == physical
@@ -324,7 +327,17 @@ impl<E: SqlEngine> DevHost<E> {
                 access: &bound,
             })
             .is_ok();
-        matches && allowed
+        let norn = matches && allowed;
+        self.source_acl.as_ref().map_or(norn, |mirror| {
+            let (actor, resource) = (&access.principal().subject_id, access.resource());
+            let read = crate::source_acl::SourceAclRead {
+                actor,
+                capability: request.capability,
+                object_type: &resource.object_type,
+                id: &resource.id,
+            };
+            mirror.admits(&read, norn, &|marking| self.reveals(actor, marking))
+        })
     }
     pub(crate) fn cell(&self) -> Result<CellGuard<'_, E>, Refusal> {
         self.waiting.fetch_add(1, Ordering::AcqRel);
