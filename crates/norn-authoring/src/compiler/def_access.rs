@@ -537,6 +537,8 @@ impl DefinitionCompiler<'_> {
                     "resourceId",
                     "sourcePath",
                     "targetObjectKind",
+                    "coverage",
+                    "completeFor",
                     "into",
                     last_key,
                 ],

@@ -149,8 +149,11 @@ pub(super) fn lower(
             })
         }
         Builder::Law => {
-            let record =
-                scope.record(spec, &["id", "on", "invariant"], &["id", "on", "invariant"])?;
+            let record = scope.record(
+                spec,
+                &["id", "on", "invariant", "onUnknown"],
+                &["id", "on", "invariant"],
+            )?;
             let id = local_id(scope, &domain, record.require("id")?)?;
             let on_node = record.require("on")?;
             let on = object_ref(scope, registry, on_node)?;
@@ -165,7 +168,8 @@ pub(super) fn lower(
                 ));
             }
             let invariant = record.require("invariant")?;
-            let (payload, core) = row_rule(scope, registry, &id, &on, invariant)?;
+            let (mut payload, core) = row_rule(scope, registry, &id, &on, invariant)?;
+            payload.on_unknown = super::defs::unknown_policy(scope, &record)?;
             origins.spans.insert(
                 scope.origin_key(binding, "invariant"),
                 scope.span(invariant),
@@ -444,7 +448,21 @@ fn invariants(
                 return Err(name_error(prop, invariant));
             }
             let rule_id = format!("{}.{}.{invariant}", domain.namespace, snake(name));
-            let (payload, core) = row_rule(scope, registry, &rule_id, object_type, value)?;
+            let (payload, core) = if scope.deref(value).kind() == Kind::ObjectLiteralExpression {
+                let keys = ["invariant", "onUnknown"];
+                let spec = scope.record(value, &keys, &keys)?;
+                let (mut rule, core) = row_rule(
+                    scope,
+                    registry,
+                    &rule_id,
+                    object_type,
+                    spec.require("invariant")?,
+                )?;
+                rule.on_unknown = super::defs::unknown_policy(scope, &spec)?;
+                (rule, core)
+            } else {
+                row_rule(scope, registry, &rule_id, object_type, value)?
+            };
             invariants.push(payload);
             cores.push((rule_id, core));
         }
@@ -928,6 +946,7 @@ pub(super) fn rule_payload(
         program: Some(core.clone()),
         body,
         bound: None,
+        on_unknown: norn_ir::v2::closure::LawPolicy::ImplicitRefusal,
     })
 }
 

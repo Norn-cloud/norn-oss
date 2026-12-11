@@ -28,9 +28,15 @@ export type ConnectorResource =
   | { readonly kind: "webhook"; readonly resourceId: string; readonly eventType: string; readonly payloadPath: string }
   | { readonly kind: "csv_import"; readonly resourceId: string; readonly delimiter: "," | ";" | "\t"; readonly columns: ReadonlyArray<string> }
 
-export type ConnectorMapping =
+/** A source assertion at a fixed watermark in milliseconds. Unspecified mappings remain open. */
+type MappingCoverage =
+  | { readonly coverage?: "partial"; readonly completeFor?: never }
+  | { readonly coverage?: never; readonly completeFor: { readonly asOf: number; readonly maxLagMs: number } }
+
+export type ConnectorMapping = MappingCoverage & (
   | { readonly kind: "field"; readonly resourceId: string; readonly sourcePath: string; readonly targetObjectKind: string; readonly targetField: string }
   | { readonly kind: "external_id"; readonly resourceId: string; readonly sourcePath: string; readonly targetObjectKind: string; readonly externalSource: string }
+)
 
 /** One dataset feed of a `norn.pull/1` profile; the Rust pull engine (norn-api `pull`) executes it. */
 export interface PullFeed {
@@ -122,7 +128,7 @@ export function lowerConnector(def: ConnectorDef, options: EnvelopeOptions):
   if (def.auth.kind === "api_key") for (const header of def.auth.extraHeaders ?? []) closed(header, ["name", "secretRef", "prefix"], "auth.extraHeaders")
   const common = ["kind", "resourceId", "endpoint", "itemsPath", "missingItemsIsEmpty", "queryParams"]
   for (const r of def.resources) closed(r, r.kind === "paginated" ? [...common, "method", "pageParam", "pageSizeParam", "pageMode", "pageStart", "pageSize"] : r.kind === "cursor" ? [...common, "cursorParam", "nextCursorPath"] : r.kind === "delta" ? [...common, "sinceParam", "updatedAtPath"] : r.kind === "webhook" ? ["kind", "resourceId", "eventType", "payloadPath"] : ["kind", "resourceId", "delimiter", "columns"], "resource")
-  for (const m of def.mappings) closed(m, ["kind", "resourceId", "sourcePath", "targetObjectKind", m.kind === "field" ? "targetField" : "externalSource"], "mapping")
+  for (const m of def.mappings) closed(m, ["kind", "resourceId", "sourcePath", "targetObjectKind", "coverage", "completeFor", m.kind === "field" ? "targetField" : "externalSource"], "mapping")
   if (def.cursor) closed(def.cursor, ["cursorId", "resourceId", "storageKey"], "cursor")
   if (def.deadLetterPolicy) closed(def.deadLetterPolicy, ["maxFailures", "route"], "deadLetterPolicy")
   if (def.poll) {
