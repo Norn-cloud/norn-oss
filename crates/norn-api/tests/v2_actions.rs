@@ -51,27 +51,76 @@ impl<E: SqlEngine> QuestionRuntime<E> for Floor {
     fn handle_key(&self) -> &[u8] { &[7; 32] }
 }
 
-/// The checker's stock fixture, admitted, with bin `b1` holding 10 (2 reserved).
+type StockCell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 #[rustfmt::skip]
-fn stock() -> Result<(Vec<Value>, HostStore<NativeEngine>), Box<dyn std::error::Error>> {
-    let documents: Vec<Value> = serde_json::from_str(include_str!("../../norn-checker/tests/fixtures/v2/stock.json"))?;
-    let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(documents.clone().into())?;
-    let mut store = admitted_store(&documents, |model| norn_api::action_admission::prepare_action_model_for(model, &artifacts));
-    let values = serde_json::from_value(json!({"on_hand": 10, "reserved": 2, "blocked": false}))?;
-    store.commit(&CommitBatch { world: MAIN_WORLD.to_owned(), scope: SCOPE.to_owned(), logical_time: 2, writes: vec![FactWriteRow::Put { object_type: "stock.Bin".into(), key: "b1".into(), values }], ..CommitBatch::default() })?;
-    Ok((documents, store))
+fn stock(docs: &[Value], bins: &[(&str, i64, i64)]) -> Result<(V2Policy, StockCell), Box<dyn std::error::Error>> {
+    let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.to_vec().into())?;
+    let mut store = admitted_store(docs, |model| norn_api::action_admission::prepare_action_model_for(model, &artifacts));
+    let mut writes = vec![];
+    for &(key, on_hand, reserved) in bins {
+        let values = serde_json::from_value(json!({"on_hand":on_hand,"reserved":reserved,"blocked":false}))?;
+        writes.push(FactWriteRow::Put { object_type: "stock.Bin".into(), key: key.into(), values });
+    }
+    store.commit(&CommitBatch { world: MAIN_WORLD.to_owned(), scope: SCOPE.to_owned(), logical_time: 2, writes, ..CommitBatch::default() })?;
+    Ok((V2Policy::from_artifacts(&artifacts)?, StockCell::new(store, SCOPE, |_| JsonObject::new())?))
+}
+
+#[test]
+#[rustfmt::skip]
+fn link_only_commit_checks_the_pending_peer_and_coverage() -> Checked {
+    let (ext, now) = ("norn.v2/1.0.0", 1_800_000_000_000_u64);
+    let mut docs: Vec<Value> = serde_json::from_str(include_str!("../../norn-checker/tests/fixtures/v2/stock.json"))?;
+    let entity = &mut docs.first_mut().ok_or("bin")?["payload"];
+    entity["objectType"]["links"] = json!([{"id":"peer","target":"stock.Bin","cardinality":{"from":"many","to":"one"}}]);
+    let def = &mut entity["extensions"][ext];
+    def["object"]["links"]["peer"] = json!({"target":"stock.Bin","cardinality":"optional"});
+    def["object"]["invariants"][0]["program"]["body"]["lets"][1]["op"]["path"]["hops"] = json!(["peer"]);
+    def["object"]["invariants"][0]["onUnknown"] = json!("require_approval");
+    def["ledgers"][0]["law"]["onUnknown"] = json!("require_approval");
+    let payload = &mut docs.get_mut(1).ok_or("pick")?["payload"];
+    let action = &mut payload["extensions"][ext]["action"];
+    for field in ["writes","preconditions","refusals"] { action[field] = json!([]); }
+    action["contract"]["bindings"].as_array_mut().ok_or("pins")?.push(json!({"mode":"pin","name":"peer","objectType":"stock.Bin"}));
+    action["linkWrites"] = json!([{"alias":"bin","link":"peer","targetBinding":"peer"}]);
+    payload["extensions"][ext]["quantityEffects"] = json!([]);
+    let action: ActionRoot = serde_json::from_value(payload.clone())?;
+    for (coverage, expected) in [(json!({"completeFor":{"asOf":now-5,"maxLagMs":5}}), Some("ok")), (json!({"completeFor":{"asOf":now-6,"maxLagMs":5}}), None), (json!({"coverage":"partial"}), None)] {
+        let mut docs = docs.clone();
+        let mut connector: Value = serde_json::from_str(include_str!("../../../fixtures/ir/retail-inventory.connector.json"))?;
+        let mapping = &mut connector["payload"]["mappings"][0];
+        mapping["targetObjectKind"] = json!("stock.Bin");
+        mapping.as_object_mut().ok_or("mapping")?.extend(coverage.as_object().ok_or("coverage")?.clone());
+        docs.push(connector);
+        let (policy, mut cell) = stock(&docs, &[("b1",10,2), ("ok",5,0), ("bad",1,0)])?;
+        let model = cell.owner().model().clone();
+        let types = TypeCatalog::new(model.object_types());
+        let authorizer = KernelAuthorizer(&Floor, &demo_scope(), Some(&policy));
+        let bin = FactKey::new("stock.Bin","b1");
+        let before = cell.load(&bin)?;
+        for (peer, want) in [("ok",expected.is_none().then_some("law.needs_approval")), ("bad",Some("stock.bin.reserved_within_on_hand"))] {
+            let turn = DecisionTurn { id: peer.into(), now: LogicalTime::from_millis(now), world: World::Main, consumes: None };
+            let call = ActionCall { action: &action, action_artifact_id: "stock.pick.action", action_version: "1.0.0", scope: [("orgId".into(), "org_demo".into()), ("environmentId".into(), "dev".into())].into(), actor: "p1".into(), approved_intent: None, input: serde_json::from_value(json!({"ids":{"bin":"b1","peer":peer},"input":{"qty":3}}))?, idempotency_key: peer.into(), object_type: None, trace: None, turn };
+            match norn_kernel::commit_action(&mut cell, &types, &call, &authorizer) {
+                Ok(norn_kernel::ActionOutcome::Committed { .. }) => assert_eq!(want,None),
+                Err(norn_kernel::ActionRefusal::V2Domain { refusal, .. }) => assert_eq!(Some(refusal.code.as_str()),want,"{coverage} {peer} {refusal:?}"),
+                other => return Err(format!("{coverage} {peer}: {other:?}").into()),
+            }
+            assert_eq!(cell.load(&bin)?,before);
+            let links = cell.read_link_targets(&bin,"peer",10,4096)?.ok_or("links")?;
+            assert_eq!(links.into_iter().map(|l| l.key.target).collect::<Vec<_>>(), expected.map(|id| FactKey::new("stock.Bin",id)).into_iter().collect::<Vec<_>>());
+        }
+    }
+    Ok(())
 }
 
 #[test]
 #[rustfmt::skip]
 fn an_approval_binds_the_exact_v2_commit_and_commits_it_once() -> Checked {
-    let (documents, store) = stock()?;
-    let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(documents.clone().into())?;
-    let policy = V2Policy::from_artifacts(&artifacts)?;
-    let action: ActionRoot = serde_json::from_value(documents.get(1).and_then(|d| d.get("payload")).cloned().ok_or("action")?)?;
-    let model = store.model().clone();
+    let documents: Vec<Value> = serde_json::from_str(include_str!("../../norn-checker/tests/fixtures/v2/stock.json"))?;
+    let action: ActionRoot = serde_json::from_value(documents.get(1).ok_or("action")?["payload"].clone())?;
+    let (policy, mut cell) = stock(&documents, &[("b1",10,2)])?;
+    let model = cell.owner().model().clone();
     let types = TypeCatalog::new(model.object_types());
-    let mut cell = SqliteCell::<FactEvent, JsonObject, JsonObject>::new(store, SCOPE, |_| JsonObject::new())?;
     let authorizer = KernelAuthorizer(&Floor, &demo_scope(), Some(&policy));
     let turn = DecisionTurn { id: "turn-k1".into(), now: LogicalTime::from_millis(1_800_000_000_000), world: World::Main, consumes: None };
     let mut call = ActionCall { action: &action, action_artifact_id: "stock.pick.action", action_version: "1.0.0", scope: [("orgId".into(), "org_demo".into()), ("environmentId".into(), "dev".into())].into(), actor: "p1".into(), approved_intent: None, input: serde_json::from_value(json!({"ids": {"bin": "b1"}, "input": {"qty": 3}}))?, idempotency_key: "k1".into(), object_type: None, trace: None, turn };
@@ -113,14 +162,9 @@ fn blind_write_escaping_declared_output_refuses_ifc_before_out_of_range_oracle()
     safe_payload["extensions"][ext]["action"]["writes"][0]["rule"]["program"]["body"] = json!({"lets": [read0], "result": 0});
     documents[1]["payload"] = safe_payload.clone();
     documents.insert(0, markings);
-    let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(documents.clone().into())?;
-    let mut store = admitted_store(&documents, |model| norn_api::action_admission::prepare_action_model_for(model, &artifacts));
-    let values = serde_json::from_value(json!({"on_hand": 10, "reserved": 2, "blocked": false}))?;
-    store.commit(&CommitBatch { world: MAIN_WORLD.to_owned(), scope: SCOPE.to_owned(), logical_time: 2, writes: vec![FactWriteRow::Put { object_type: "stock.Bin".into(), key: "b1".into(), values }], ..CommitBatch::default() })?;
-    let policy = V2Policy::from_artifacts(&artifacts)?;
-    let model = store.model().clone();
+    let (policy, mut cell) = stock(&documents, &[("b1",10,2)])?;
+    let model = cell.owner().model().clone();
     let types = TypeCatalog::new(model.object_types());
-    let mut cell = SqliteCell::<FactEvent, JsonObject, JsonObject>::new(store, SCOPE, |_| JsonObject::new())?;
     let authorizer = KernelAuthorizer(&Floor, &demo_scope(), Some(&policy));
     for (key, payload, qty, want) in [("esc-in", &esc_payload, 3, "ifc.v2.uncleared"), ("esc-oor", &esc_payload, 20, "ifc.v2.uncleared"), ("safe", &safe_payload, 3, "Committed")] {
         let action: ActionRoot = serde_json::from_value(payload.clone())?;

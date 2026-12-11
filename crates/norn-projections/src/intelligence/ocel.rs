@@ -152,6 +152,9 @@ pub fn project(
     let mut lifecycle = BTreeMap::<_, Vec<&Transition>>::new();
     let mut activities = BTreeSet::new();
     for &event in &ordered {
+        if event.ledger_order > snapshot.sequence {
+            return Err(invalid("transition beyond process snapshot"));
+        }
         if !(start_ms..end_ms).contains(&event.timestamp_ms) {
             return Err(invalid("event outside process observation window"));
         }

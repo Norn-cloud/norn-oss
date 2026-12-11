@@ -2,8 +2,42 @@ use std::path::Path;
 
 use crate::engine::NativeEngine;
 use crate::error::CellError;
+use crate::store::HostStore;
+
+impl HostStore<NativeEngine> {
+    /// Fold this store's write-ahead log into the main file and truncate it.
+    ///
+    /// # Errors
+    /// See [`NativeEngine::checkpoint_wal`].
+    pub fn checkpoint_wal(&self) -> Result<(), CellError> {
+        self.conn.checkpoint_wal()
+    }
+}
 
 impl NativeEngine {
+    /// Fold the write-ahead log into the main file and truncate it
+    /// (`PRAGMA wal_checkpoint(TRUNCATE)`); outside WAL mode it changes nothing.
+    ///
+    /// # Errors
+    /// Refuses while a transaction is open or while a reader blocks the full
+    /// checkpoint, and on SQLite failure.
+    pub fn checkpoint_wal(&self) -> Result<(), CellError> {
+        if !self.conn.is_autocommit() {
+            return Err(CellError::Engine(
+                "a WAL checkpoint needs committed state; a transaction is open".to_owned(),
+            ));
+        }
+        let busy: i64 = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+        if busy != 0 {
+            return Err(CellError::Engine(
+                "a reader blocked the WAL checkpoint".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Copy this committed database to a standalone SQLite file at `dest`.
     ///
     /// # Errors

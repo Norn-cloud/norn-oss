@@ -1,11 +1,12 @@
 use norn_projections as np;
+use np::ReconciliationMethod::{MinTShrinkage, Ols, WlsStructural, WlsVariance};
 use np::{
     AdaptiveConformalState, AnalysisVerdict as V, BitemporalSeriesPoint as Pt,
     CensoredObservation as Obs, DATA_SCIENCE_CHECKER_VERSION, DriftDirection, EvidenceLevel as E,
     ExperimentAuditSpec as Exp, FindingSeverity as Sev, ForecastError, ForecastModelKind as M,
     HierarchySpec, LifecycleDurationRecord as Life, ObservationBoundsSpec as Bounds,
-    PageHinkleyConfig as PhCfg, ReconciliationMethod as RecM, SplitConformalCalibrator as Split,
-    StatisticalAuditInput as Audit, StatisticalCheckCode as Code, TournamentConfig as TCfg,
+    PageHinkleyConfig as PhCfg, SplitConformalCalibrator as Split, StatisticalAuditInput as Audit,
+    StatisticalCheckCode as Code, TournamentConfig as TCfg,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -69,12 +70,10 @@ fn base_study(id: &str) -> Audit {
 }
 #[test]
 fn kaplan_meier_and_weibull_survival_match_analytic_lifecycles() -> TestResult {
-    bounds("commerce.Invoice", "days_to_pay", Some("status == 'open'")).validate()?;
-    assert!(
-        bounds("commerce.Invoice", "days_to_pay", None)
-            .validate()
-            .is_err()
-    );
+    for right in [None, Some("status == 'open'")] {
+        let rule = bounds("commerce.Invoice", "days_to_pay", right);
+        assert_eq!(rule.validate().is_ok(), right.is_some());
+    }
     let obs = np::derive_lifecycle_observations(&[
         life("inv-1", 0.0, Some(10.0)),
         life("inv-2", 15.0, None),
@@ -119,23 +118,22 @@ fn kaplan_meier_and_weibull_survival_match_analytic_lifecycles() -> TestResult {
 #[test]
 fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> TestResult {
     let season = [10.0, -6.0, 14.0, -18.0];
-    let seasonal: Vec<Pt> = (0_i64..28)
-        .map(|t| {
-            let idx = usize::try_from(t.rem_euclid(4)).unwrap_or(0);
-            let s = season.get(idx).copied().unwrap_or(0.0);
-            let y = 100.0 + 3.0 * f64::from(i32::try_from(t).unwrap_or(0)) + s;
-            pt(t, y)
-        })
+    let seasonal: Vec<_> = (0..28)
+        .zip(season.into_iter().cycle())
+        .map(|(t, s)| pt(i64::from(t), 100.0 + 3.0 * f64::from(t) + s))
         .collect();
-    let mut leaked = seasonal.clone();
-    if let Some(p) = leaked.get_mut(5) {
-        p.knowledge_time = 999;
-    }
     let cfg = tcfg(4, 12);
-    let e1 = np::validate_asof_knowledge(&leaked, 27);
-    let e2 = np::run_bitemporal_tournament(&leaked, &cfg);
-    assert!(matches!(e1, Err(ForecastError::TemporalLeakage { .. })));
-    assert!(matches!(e2, Err(ForecastError::TemporalLeakage { .. })));
+    let mut leaked = seasonal.clone();
+    for (time, knowledge_cutoff, expected) in [(999, None, 27), (27, Some(27), 20)] {
+        leaked.get_mut(5).ok_or("training row")?.knowledge_time = time;
+        assert_eq!(np::validate_asof_knowledge(&leaked, 27).is_ok(), time <= 27);
+        let mut backtest = tcfg(4, 12);
+        backtest.knowledge_cutoff = knowledge_cutoff;
+        let result = np::run_bitemporal_tournament(&leaked, &backtest);
+        assert!(
+            matches!(result, Err(ForecastError::TemporalLeakage { cutoff, .. }) if cutoff == expected)
+        );
+    }
     let res = np::run_bitemporal_tournament(&seasonal, &cfg)?;
     assert_eq!(res.winner, M::DampedHoltWinters);
     assert!(res.beats_seasonal_naive() && !res.intermittent_series);
@@ -147,11 +145,7 @@ fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> Tes
         0.0, 9.0, 0.0, 0.0, 11.0, 0.0, 8.0, 0.0, 0.0, 10.0, 0.0, 0.0, 9.0, 0.0, 12.0, 0.0, 0.0,
         8.0, 0.0, 10.0, 0.0, 0.0, 9.0, 0.0, 11.0, 0.0, 0.0, 10.0,
     ];
-    let is: Vec<Pt> = sparse
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| pt(i64::try_from(i).unwrap_or(0), v))
-        .collect();
+    let is: Vec<_> = (0..).zip(sparse).map(|(t, v)| pt(t, v)).collect();
     let ires = np::run_bitemporal_tournament(&is, &tcfg(7, 14))?;
     assert_eq!(ires.winner, M::CrostonSba);
     assert!(ires.intermittent_series && ires.beats_seasonal_naive());
@@ -160,15 +154,9 @@ fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> Tes
     let spec = HierarchySpec {
         node_names: nodes.map(String::from).into(),
         bottom_names: ["SKU1", "SKU2", "SKU3", "SKU4"].map(String::from).into(),
-        summing_matrix: vec![
-            vec![1.0, 1.0, 1.0, 1.0],
-            vec![1.0, 1.0, 0.0, 0.0],
-            vec![0.0, 0.0, 1.0, 1.0],
-            vec![1.0, 0.0, 0.0, 0.0],
-            vec![0.0, 1.0, 0.0, 0.0],
-            vec![0.0, 0.0, 1.0, 0.0],
-            vec![0.0, 0.0, 0.0, 1.0],
-        ],
+        summing_matrix: ["1111", "1100", "0011", "1000", "0100", "0010", "0001"]
+            .map(|row| row.bytes().map(|b| f64::from(b == b'1')).collect())
+            .into(),
     };
     let base = [110.0, 50.0, 50.0, 20.0, 22.0, 24.0, 26.0];
     let hist: Vec<Vec<f64>> = (1_i32..=12)
@@ -181,20 +169,14 @@ fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> Tes
                 .collect()
         })
         .collect();
-    let ms = [
-        RecM::Ols,
-        RecM::WlsStructural,
-        RecM::WlsVariance,
-        RecM::MinTShrinkage,
-    ];
-    for m in ms {
+    for m in [Ols, WlsStructural, WlsVariance, MinTShrinkage] {
         let rec = np::reconcile_hierarchy(&spec, &base, Some(&hist), m)?;
         assert!(rec.max_coherence_error <= 1e-12);
         let g = |k: &str| rec.reconciled_all.get(k).copied().unwrap_or(f64::NAN);
         close(g("StoreA"), g("SKU1") + g("SKU2"), 1e-10, "StoreA");
         close(g("StoreB"), g("SKU3") + g("SKU4"), 1e-10, "StoreB");
         close(g("Total"), g("StoreA") + g("StoreB"), 1e-10, "Total");
-        if m == RecM::MinTShrinkage {
+        if m == MinTShrinkage {
             assert!((0.0..=1.0).contains(&rec.shrinkage_lambda.ok_or("lambda")?));
         }
     }
@@ -251,11 +233,11 @@ fn statistical_checker_refuses_all_six_failure_modes_and_emits_receipt() -> Test
     let b = bounds("retail.DailySales", "units_sold", Some("stock_end == 0"));
     clean.observation_bounds = Some(b);
     let r1 = np::check_statistical_study(&clean)?;
-    let again = np::check_statistical_study(&clean)?;
     assert_eq!(r1.verdict, V::Admitted);
     assert_eq!(r1.evidence_level, E::BoundedObservational);
     assert_eq!(r1.checker_version, DATA_SCIENCE_CHECKER_VERSION);
     let canonical = r1.canonical_json()?;
+    let again = np::check_statistical_study(&clean)?;
     assert_eq!(canonical, again.canonical_json()?);
     assert!(canonical.contains(&r1.receipt_sha256));
     let mut exp_ok = base_study("exp-ok");
@@ -273,12 +255,11 @@ fn statistical_checker_refuses_all_six_failure_modes_and_emits_receipt() -> Test
             (s.sample_size, s.predictor_count) = (40, 5);
         }),
         (Code::SevereCollinearity, |s| {
-            s.design_matrix = (0..20)
-                .map(|i| {
-                    let x = f64::from(i);
-                    vec![x, 2.0 * x + 0.01 * (x * 1.1).sin()]
-                })
-                .collect();
+            for row in &mut s.design_matrix {
+                if let [x, y] = row.as_mut_slice() {
+                    *y = 2.0 * *x + 0.01 * (*x * 1.1).sin();
+                }
+            }
         }),
         (Code::PostTreatmentCollider, |s| {
             s.control_variables.push("fulfillment_delay".into());
@@ -286,11 +267,8 @@ fn statistical_checker_refuses_all_six_failure_modes_and_emits_receipt() -> Test
     ];
     let check_refusal = |r: &np::AnalysisReceipt, code| {
         assert_eq!((r.verdict, r.evidence_level), (V::Refused, E::None));
-        let hit = r
-            .findings
-            .iter()
-            .any(|f| f.code == code && f.severity == Sev::Refusal);
-        assert!(hit, "{code:?}");
+        let hits = r.findings.iter().filter(|f| f.severity == Sev::Refusal);
+        assert!(hits.map(|f| f.code).any(|c| c == code), "{code:?}");
     };
     for (code, edit) in cases {
         let mut s = base_study("study-refused");
@@ -304,11 +282,7 @@ fn statistical_checker_refuses_all_six_failure_modes_and_emits_receipt() -> Test
     close(srm_r.srm_chi_squared.unwrap_or(0.0), 20.0, 1e-10, "chi2");
     assert!(srm_r.srm_p_value.unwrap_or(1.0) < 1e-4);
     assert!(np::chi_squared_survival_p_value(20.0, 1) < 1e-4);
-    assert!(
-        srm_r
-            .findings
-            .iter()
-            .any(|f| f.code == Code::MissingPreregistration)
-    );
+    let missing = Code::MissingPreregistration;
+    assert!(srm_r.findings.iter().any(|f| f.code == missing));
     Ok(())
 }
