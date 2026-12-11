@@ -1,0 +1,15 @@
+{
+  "extends": "../../../tools/norn-ts/tsconfig.authoring.json",
+  "compilerOptions": {
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "verbatimModuleSyntax": true,
+    "paths": {
+      "@norn/authoring/client": ["../../../tools/norn-ts/src/client/index.ts"],
+      "@norn/authoring/v2": ["../../../tools/norn-ts/src/v2/index.ts"],
+      "@norn/authoring": ["../../../tools/norn-ts/profile/norn-authoring.d.ts"],
+      "effect": ["../../../tools/norn-ts/node_modules/effect/dist/index.d.ts"]
+    }
+  },
+  "include": ["*.ts"]
+}

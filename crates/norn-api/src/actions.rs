@@ -997,4 +997,4 @@ pub(crate) fn original_receipt<E: SqlEngine>(
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "actions_tests.rs"]
-mod tests;
+pub(crate) mod tests;

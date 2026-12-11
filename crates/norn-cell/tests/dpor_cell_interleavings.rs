@@ -100,6 +100,7 @@ enum Tag {
     Ok,
     Conflict,
     LinkCardinality,
+    Cycle,
     NotPending,
 }
 
@@ -109,6 +110,11 @@ fn tag<X: std::fmt::Debug>(res: &Result<CommitReceipt, CommitError<X>>) -> Tag {
         Err(CommitError::Conflict { .. }) => Tag::Conflict,
         Err(CommitError::LinkCardinality { .. }) => Tag::LinkCardinality,
         Err(CommitError::NotPending { .. }) => Tag::NotPending,
+        Err(CommitError::EffectiveValues { reason, .. })
+            if reason.ends_with("would create a cycle") =>
+        {
+            Tag::Cycle
+        }
         Err(other) => unreachable!("unexpected commit error: {other:?}"),
     }
 }
@@ -263,14 +269,8 @@ impl Suite {
         let rep = self.run_f(setup, &actors, &[w0.clone(), w1.clone()]);
         assert_exclusive(&rep, Tag::NotPending, |w, t| {
             assert_eq!(t.snap.pending_obs, None);
-            assert_eq!(
-                (t.val(&w0), t.val(&w1)),
-                if w == 0 {
-                    (Some(1), None)
-                } else {
-                    (None, Some(2))
-                }
-            );
+            assert_eq!(t.val(&w0), (w == 0).then_some(1));
+            assert_eq!(t.val(&w1), (w == 1).then_some(2));
         });
     }
 }
@@ -284,6 +284,7 @@ fn seed(mem: &mut MemHost, sql: &mut SqlHost, keys: &[&FactKey]) {
 }
 
 fn assert_exclusive(rep: &DporReport<Trace>, loser: Tag, check: impl Fn(usize, &Trace)) {
+    assert!(!rep.truncated);
     assert_eq!(rep.traces_explored, 2);
     assert!(rep.races_detected >= 1);
     for t in &rep.outcomes {
@@ -432,10 +433,12 @@ fn dpor_link_cardinality_to_one_and_from_one_interleavings() {
     );
     let init = |m: &mut MemHost, q: &mut SqlHost| seed(m, q, &[&na, &nb, &t1, &t2, &t3, &sx]);
 
+    let catalog = TypeCatalog::new(&s.0);
+    let model = CommitModel::new(&catalog);
     let to_one = [
-        one(link_add(&na, PARENT, &t1)),
-        one(link_add(&na, PARENT, &t2)),
-        one(link_add(&nb, PARENT, &t3)),
+        one_m(model, link_add(&na, PARENT, &t1)),
+        one_m(model, link_add(&na, PARENT, &t2)),
+        one_m(model, link_add(&nb, PARENT, &t3)),
     ];
     let rep = s.run(
         init,
@@ -454,8 +457,8 @@ fn dpor_link_cardinality_to_one_and_from_one_interleavings() {
     });
 
     let from_one = [
-        one(link_add(&na, SLOT_LINK, &sx)),
-        one(link_add(&nb, SLOT_LINK, &sx)),
+        one_m(model, link_add(&na, SLOT_LINK, &sx)),
+        one_m(model, link_add(&nb, SLOT_LINK, &sx)),
     ];
     let q_from = [(na.clone(), SLOT_LINK), (nb.clone(), SLOT_LINK)];
     let rep = s.run(init, &from_one, &[], &q_from);
@@ -585,4 +588,99 @@ fn dpor_timer_consume_vs_cancel_and_observation_interleavings() {
         Consumed::Observation { id: oid },
         "obs-w",
     );
+}
+
+fn naive_schedules(actors: usize, steps: usize) -> Vec<Vec<(usize, usize)>> {
+    let mut naive = vec![vec![]];
+    for _ in 0..actors.saturating_mul(steps) {
+        naive = naive
+            .into_iter()
+            .flat_map(|prefix| {
+                (0..actors).filter_map(move |a| {
+                    let step = prefix.iter().filter(|&&(p, _)| p == a).count();
+                    (step < steps).then(|| [prefix.clone(), vec![(a, step)]].concat())
+                })
+            })
+            .collect();
+    }
+    naive
+}
+
+#[test]
+fn dpor_opposite_acyclic_edges_have_both_winners() {
+    let mut s = Suite::new();
+    s.0[0].links[0].acyclic = true;
+    let catalog = TypeCatalog::new(&s.0);
+    let model = CommitModel::new(&catalog);
+    let [a, b] = ["a", "b"].map(|id| fk(ITEM, id));
+    let edges = [link_add(&a, PARENT, &b), link_add(&b, PARENT, &a)];
+    for actors in [edges.clone().map(one), edges.map(|c| one_m(model, c))] {
+        let rep = s.run(
+            |m, q| seed(m, q, &[&a, &b]),
+            &actors,
+            &[],
+            &[(a.clone(), PARENT), (b.clone(), PARENT)],
+        );
+        let orders: Vec<_> = rep.outcomes.iter().map(|t| t.sched.clone()).collect();
+        assert_eq!(orders, naive_schedules(2, 1));
+        assert_exclusive(&rep, Tag::Cycle, |winner, t| {
+            assert_eq!(t.tag(t.sched[0].0, 0), Tag::Ok);
+            assert_eq!(
+                t.snap.links[winner].2,
+                vec![if winner == 0 { b.clone() } else { a.clone() }]
+            );
+            assert_eq!(t.snap.links[1 - winner].2, Vec::<FactKey>::new());
+        });
+    }
+}
+
+/// Enumerate all six-event shuffles and compare their dependent pair orders
+/// for every assignment of reads of x, writes of x and writes of y.
+#[test]
+fn dpor_matches_naive_dependency_orders() {
+    use norn_testkit::dpor::Footprint;
+    use std::collections::BTreeSet;
+    let naive = naive_schedules(3, 2);
+    assert_eq!(naive.len(), 90);
+    let ops = [
+        Footprint::empty().with_read_fact("x"),
+        Footprint::empty().with_write_fact("x"),
+        Footprint::empty().with_write_fact("y"),
+    ];
+    for mut code in 0_usize..3_usize.pow(6) {
+        let actors = [(); 3].map(|()| {
+            [(); 2]
+                .map(|()| {
+                    let op = code % 3;
+                    code /= 3;
+                    DporStep::new(ops[op].clone(), op)
+                })
+                .to_vec()
+        });
+        let class = |schedule: &[(usize, usize)]| {
+            let mut pairs = BTreeSet::new();
+            for (i, &(a, s)) in schedule.iter().enumerate() {
+                for &(b, t) in &schedule[..i] {
+                    if a != b
+                        && matches!(
+                            (actors[a][s].payload, actors[b][t].payload),
+                            (0, 1) | (1, 0 | 1) | (2, 2)
+                        )
+                    {
+                        pairs.insert(((b, t), (a, s)));
+                    }
+                }
+            }
+            pairs
+        };
+        let expected: BTreeSet<_> = naive.iter().map(|s| class(s)).collect();
+        let rep = DporExplorer::new(expected.len()).explore(&actors, class);
+        assert!(!rep.truncated, "{actors:?}");
+        assert_eq!(rep.total_naive_interleavings, 90);
+        assert_eq!(rep.traces_explored, expected.len(), "{actors:?}");
+        assert_eq!(rep.outcomes.into_iter().collect::<BTreeSet<_>>(), expected);
+        let short = DporExplorer::new(expected.len() - 1).explore(&actors, |_| ());
+        assert!(short.truncated);
+        assert_eq!(short.traces_explored, expected.len() - 1);
+    }
 }
