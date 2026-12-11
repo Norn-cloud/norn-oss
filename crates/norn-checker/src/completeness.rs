@@ -104,7 +104,7 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
         window_ref: p.window_ref.clone(),
         origin: p.origin,
         applicable_assertions: u64::try_from(applicable_assertions)
-            .map_err(|_| "assertion count overflow")?,
+            .map_err(|_overflow| "assertion count overflow")?,
         findings,
     })
 }
