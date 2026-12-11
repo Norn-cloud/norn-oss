@@ -615,6 +615,24 @@ pub enum CellError {
     /// A fault probe stopped the commit (deterministic simulation only).
     #[error("injected crash at {0:?}")]
     InjectedCrash(CommitPoint),
+    /// Always-on runtime invariant violation; the cell is fenced rather than
+    /// panicking the host isolate.
+    #[error("invariant violation [{id}]: {detail}")]
+    InvariantViolation {
+        /// Stable identifier for the violated invariant.
+        id: &'static str,
+        /// Diagnostic detail for operators; never exposed to external callers.
+        detail: String,
+    },
+}
+
+impl From<norn_kernel::InvariantViolation> for CellError {
+    fn from(violation: norn_kernel::InvariantViolation) -> Self {
+        Self::InvariantViolation {
+            id: violation.id,
+            detail: violation.detail,
+        }
+    }
 }
 
 /// A concrete object identity included in an install-time invariant refusal.
@@ -784,7 +802,8 @@ impl CellError {
             | Self::BindingMismatch { .. }
             | Self::OutOfRange(..)
             | Self::MappingPageSpansDispute
-            | Self::InjectedCrash(..)) => norn_kernel::CommitError::Host(other),
+            | Self::InjectedCrash(..)
+            | Self::InvariantViolation { .. }) => norn_kernel::CommitError::Host(other),
         }
     }
 }

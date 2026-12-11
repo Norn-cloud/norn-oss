@@ -2486,6 +2486,7 @@ impl<E: SqlEngine> CellStore<E> {
             store.finish_open_scrub(upgrading, &verified)?;
             Ok::<_, CellError>((verified, fork))
         })?;
+        let verified_commits = verified.head.commits;
         store.verified.replace(verified.head);
         store.quantity_boundary.set(verified.boundary);
         store.transparency.replace(verified.transparency);
@@ -2494,6 +2495,7 @@ impl<E: SqlEngine> CellStore<E> {
             .set(fork.as_ref().map(|_| crate::fork::ForkState::Open));
         store.fork = fork;
         store.conn.admitted()?;
+        crate::invariant::check_open(&store, verified_commits)?;
         Ok(store)
     }
 
@@ -3281,6 +3283,7 @@ impl<E: SqlEngine> CellStore<E> {
             let legacy_dispute_resolution = matches!(origin, CommitOrigin::Retained(r) if r.storage_version.unwrap_or(1) < crate::link_claim_frontier::FRONTIER_STORAGE_VERSION);
             let consumed_input = export_journal::consumed_input_for_commit(&reader, effective_batch, legacy_dispute_resolution)?;
             let commit_seq = reader.next_commit_seq()?;
+            let old_commits = commit_seq.saturating_sub(1);
             if let CommitOrigin::Retained(record) = origin
                 && (record.batch != *effective_batch
                     || record.model_hash != commit_model.model_hash()
@@ -3520,9 +3523,11 @@ impl<E: SqlEngine> CellStore<E> {
                 &automation,
                 &entries,
             )?;
+            crate::invariant::check_commit(self, commit_model, old_commits, &receipt)?;
             probe(CommitPoint::ReceiptWritten)?;
             Ok((admitted, CommitOutcome::Committed(receipt)))
-        })?;
+        })
+        .map_err(|error| self.fence_on_guarded_invariant(error))?;
         if let Some(proof) = identity_proof.into_inner() {
             self.model
                 .identity_cache()

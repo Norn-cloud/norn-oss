@@ -69,6 +69,7 @@ mod history;
 mod history_selection;
 pub mod host;
 pub mod install_backfill;
+pub mod invariant;
 pub(crate) mod link_claim_frontier;
 mod link_claim_frontier_verify;
 mod link_guard;
