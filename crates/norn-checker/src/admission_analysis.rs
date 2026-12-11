@@ -59,7 +59,7 @@ fn analyze(
     candidates: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
     pool: &[ArtifactEnvelope],
-    anchoring: crate::AnchoringReport,
+    anchoring: &crate::AnchoringReport,
     registry: &BTreeSet<PropertyTypeName>,
 ) -> Value {
     let coverage = crate::mapping::collect_mapping_coverage(candidates, base);
@@ -99,6 +99,6 @@ pub fn scope_reports(
         let installed: Vec<_> = view.installed().iter().map(|a| (**a).clone()).collect();
         let pool: Vec<_> = view.pool().iter().map(|artifact| (**artifact).clone()).collect();
         let anchoring = crate::anchoring::analyze_scope(view, &artifact.scope);
-        json!({"scope":artifact.scope,"checks":analyze(&candidates, &installed, &pool, anchoring, registry)})
+        json!({"scope":artifact.scope,"checks":analyze(&candidates, &installed, &pool, &anchoring, registry)})
     }).collect()
 }

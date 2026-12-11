@@ -823,327 +823,132 @@ fn check_domain_anchoring(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use norn_ir::ArtifactEnvelope;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+    type Variants = BTreeMap<String, (String, Value)>;
+    type Inputs = BTreeMap<String, (String, String, Value)>;
+    type Case = (Vec<String>, Vec<String>, Vec<String>);
+    const FIXTURES: &str = include_str!("../../../verification/ontology/fixtures/anchoring.json");
 
-    fn env(id: &str, kind: &str, payload: &str) -> Result<ArtifactEnvelope, serde_json::Error> {
-        let s = format!(
-            r#"{{"irVersion":"0.1","artifactId":"{id}","kind":"{kind}","namespace":"acme","name":"{id}","version":"0.1.0","lifecycle":"draft","scope":{{"orgId":"org_demo","environmentId":"dev"}},"dependencies":[],"provenance":{{"source":"authoring_sdk","sourcePath":"t.ts"}},"payload":{payload}}}"#
-        );
-        serde_json::from_str(&s)
+    fn env(id: &str, kind: &str, payload: &Value) -> Value {
+        json!({"irVersion":"0.1","artifactId":id,"kind":kind,"namespace":"acme","name":id,
+            "version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},
+            "dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"t.ts"},"payload":payload})
     }
 
-    fn obj(name: &str, body: &str) -> Result<ArtifactEnvelope, serde_json::Error> {
-        let sep = if body.is_empty() { "" } else { "," };
-        let p = format!(
-            r#"{{"entityVersion":"2.0","objectType":{{"name":"{name}","properties":[{{"id":"id","type":{{"kind":"text"}}}}],"identity":[{{"name":"primary","properties":["id"]}}]{sep}{body}}}}}"#
-        );
-        env(&format!("{name}.entity"), "entity", &p)
+    fn objects(data: &Value) -> Result<Value, Box<dyn std::error::Error>> {
+        let mut pool = json!({});
+        for (name, fields) in data["objects"].as_object().ok_or("missing objects")? {
+            let mut def = fields.clone();
+            def["name"] = json!(name);
+            if def.get("properties").is_none() {
+                def["properties"] = json!([{"id":"id","type":{"kind":"text"}}]);
+                def["identity"] = json!([{"name":"primary","properties":["id"]}]);
+            }
+            let payload = json!({"entityVersion":"2.0","objectType":def});
+            pool[name] = env(&format!("{name}.entity"), "entity", &payload);
+        }
+        let inputs: Inputs = serde_json::from_value(data["artifacts"].clone())?;
+        for (alias, (id, kind, payload)) in inputs {
+            pool[alias] = env(&id, &kind, &payload);
+        }
+        Ok(pool)
     }
 
-    fn hits(c: &[ArtifactEnvelope], b: &[ArtifactEnvelope], code: &str) -> usize {
-        analyze_anchoring(c, b)
-            .findings
-            .iter()
-            .filter(|f| f.code == code)
-            .count()
+    /// Rows select candidates and base by alias and specify the complete sorted list of codes.
+    fn assert_cases(pool: &Value, rows: Value, basis: Option<&str>) -> TestResult {
+        let cases: BTreeMap<String, Case> = serde_json::from_value(rows)?;
+        assert!(!cases.is_empty());
+        let load = |keys: Vec<String>| {
+            let items = keys.into_iter().map(|k| pool[k].clone()).collect();
+            serde_json::from_value::<Vec<ArtifactEnvelope>>(Value::Array(items))
+        };
+        for (label, (items, base, expected)) in cases {
+            let report = analyze_anchoring(&load(items)?, &load(base)?);
+            assert_eq!(report.to_json_value()["format"], ANCHORING_FORMAT);
+            let mut got: Vec<_> = report.findings.iter().map(|f| f.code.as_str()).collect();
+            got.sort_unstable();
+            assert_eq!(got, expected, "{label}: {report:?}");
+            if let Some(basis) = basis {
+                assert!(
+                    report.findings.iter().all(|f| f.capability == basis),
+                    "{label}"
+                );
+            }
+            let clean = expected.iter().all(|c| c == codes::MANUAL_CONSERVED_LEDGER);
+            assert_eq!(report.is_clean(), clean);
+        }
+        Ok(())
     }
 
     #[test]
     fn capability_gates_1_to_3_and_strict_anchoring_4_to_5() -> TestResult {
-        let raw = obj("acme.Raw", r#""implements":["core.Agent"]"#)?;
-        let obs = obj("acme.Obs", r#""implements":["core.Observation"]"#)?;
-        let sha = "a".repeat(64);
-        let map = |e: &str, i: &str| {
-            let p = format!(
-                r#"{{"format":"norn.mapping/1","source":{{"schemaId":"s","version":"0.1.0","sha256":"{sha}"}},"interfaces":["{i}"],"maps":[{{"id":"r","source":{{"dataset":"d"}},"target":{{"entity":"{e}","interface":"{i}"}},"subject":"input.id","sourceRecord":"input.id"}}]}}"#
-            );
-            env("acme.m", "mapping", &p)
-        };
-        let mb = map("acme.Raw.entity", "core.Agent.interface")?;
-        let mo = map("acme.Obs.entity", "core.Observation.interface")?;
-        assert_eq!(hits(&[mb], &[raw], codes::MAPPING_REQUIRES_OBSERVATION), 1);
-        assert!(analyze_anchoring(&[mo], &[obs]).is_clean());
-
-        let leg = obj(
-            "acme.Post",
-            r#""implements":["core.Agent"],"accountingLeg":{"journalIdProperty":"id","legProperty":"id"}"#,
-        )?;
-        let rea = obj("acme.Evt", r#""implements":["core.EconomicEvent"]"#)?;
-        let act = |t: &str, ex: &str| {
-            let p = format!(
-                r#"{{"actionId":"acme.a","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{{"type":"object","properties":{{}},"additionalProperties":false}},"outputSchema":{{"type":"object","properties":{{}},"additionalProperties":false}},"writes":[{{"entityKind":"{t}","change":"modified"}}],{ex}}}"#
-            );
-            env("acme.a", "action", &p)
-        };
-        let qty = r#""quantityEffect":{"ledgerId":"m","balanceVersionsField":"b","operation":{"kind":"post_reservation","reservationIdField":"r","postingIdField":"p"}}"#;
-        let q_bad = [leg, act("acme.Post", qty)?];
-        assert_eq!(hits(&q_bad, &[], codes::LEDGER_REQUIRES_REA), 2);
-        assert!(analyze_anchoring(&[act("acme.Evt", qty)?], &[rea]).is_clean());
-
-        let shift = obj("acme.Shift", r#""implements":["core.Agent"]"#)?;
-        let slot = obj("acme.Slot", r#""implements":["core.TimeInterval"]"#)?;
-        let iv = r#""interval":{"start":{"input":"s","property":"s"},"end":{"input":"e","property":"e"}}"#;
-        let law = |s: &str| {
-            let p = format!(
-                r#"{{"lawVersion":"0.1","id":"acme.l","owner":"acme","severity":"error","rationale":"x","provenance":{{"source":"authoring_sdk"}},"scope":{{"root":{{"kind":"company","id":"acme"}},"objectTypes":["{s}"]}},"subject":"{s}","modality":{{"kind":"always"}},"response":{{"kind":"predicate","expression":"not intervals_overlap(self.a,self.b,self.c,self.d)"}}}}"#
-            );
-            env("acme.l", "law", &p)
-        };
-        let iv_bad = [act("acme.Shift", iv)?, law("acme.Shift")?];
-        let iv_ok = [act("acme.Slot", iv)?, law("acme.Slot")?];
-        let c3 = codes::INTERVAL_REQUIRES_TIME_INTERVAL;
-        assert_eq!(hits(&iv_bad, &[shift], c3), 2);
-        assert!(analyze_anchoring(&iv_ok, &[slot]).is_clean());
-        let has_iv = interval::uses_allen_interval_builtin;
-        assert!(
-            !has_iv("'intervals_overlap(a,b,c,d)'") && has_iv("interval_gap_seconds(a,b,c,d)>0")
-        );
-
-        let l1 = r#""links":[{"id":"parent","target":"acme.Team","cardinality":{"to":"one","from":"many"}}]"#;
-        let l2 = r#""implements":["core.Agent"],"links":[{"id":"parent","target":"acme.Dept","cardinality":{"to":"one","from":"many"},"acyclic":true}]"#;
-        let (bad_t, ok_t) = (obj("acme.Team", l1)?, obj("acme.Dept", l2)?);
-        let base_a = obj("acme.Base", r#""implements":["core.Resource"]"#)?;
-        let (sub, core_ok) = (
-            obj("acme.Sub", r#""extends":"acme.Base""#)?,
-            obj("core.Custom", "")?,
-        );
-        let bad = analyze_anchoring(&[bad_t], &[]);
-        assert_eq!(
-            bad.to_json_value().get("format"),
-            Some(&json!(ANCHORING_FORMAT))
-        );
-        let got: BTreeSet<&str> = bad.findings.iter().map(|f| f.code.as_str()).collect();
-        let want = BTreeSet::from([codes::HIERARCHY_REQUIRES_ACYCLIC, codes::UNANCHORED_OBJECT]);
-        assert_eq!(got, want);
-        assert!(analyze_anchoring(&[ok_t, core_ok, sub], &[base_a]).is_clean());
-        let bare_proc = obj("acme.Workflow", r#""implements":["core.Process"]"#)?;
-        let raw_obs = obj("acme.Feed", r#""implements":["core.Observation"]"#)?;
-        let prov_obs = env(
-            "acme.ProvFeed.entity",
-            "entity",
-            r#"{"entityVersion":"2.0","objectType":{"name":"acme.ProvFeed","implements":["core.Observation"],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"observed_at","type":{"kind":"timestamp"}}],"identity":[{"name":"primary","properties":["id"]}]}}"#,
-        )?;
-        let bloat = env(
-            "acme.LeaveRequest.entity",
-            "entity",
-            r#"{"entityVersion":"2.0","objectType":{"name":"acme.LeaveRequest","implements":["core.Agent"],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"status","type":{"kind":"enum","values":[{"value":"pending"},{"value":"approved"}]}}],"identity":[{"name":"primary","properties":["id"]}],"lifecycles":[{"property":"status","initial":["pending"],"terminal":["approved"],"transitions":[{"id":"approve","from":["pending"],"to":"approved"}]}]}}"#,
-        )?;
-        let good_req = obj("acme.RefundRequest", r#""extends":"gov.Approval""#)?;
-        let snap = obj("acme.MarginSnapshot", r#""implements":["core.Agent"]"#)?;
-        let good_audit = obj("acme.AuditReport", r#""implements":["core.Evidence"]"#)?;
-        assert_eq!(hits(&[bare_proc], &[], codes::BARE_PROCESS_ESCAPE), 1);
-        assert_eq!(hits(&[raw_obs], &[], codes::UNPROVENANCED_OBSERVATION), 1);
-        assert_eq!(hits(&[bloat], &[], codes::WORKFLOW_WRAPPER_BLOAT), 1);
-        assert_eq!(hits(&[snap], &[], codes::MATERIALIZED_PROJECTION_OBJECT), 1);
-        assert!(analyze_anchoring(&[prov_obs, good_req, good_audit], &[]).is_clean());
-        Ok(())
-    }
-
-    #[test]
-    fn composition_depends_on_bindings_and_payload_across_renames() -> TestResult {
-        let mut pairs = Vec::new();
-        for (name, snapshot, key, field, start, end, step) in [
-            (
-                "acme.LeaveRequest",
-                "acme.MarginSnapshot",
-                "id",
-                "status",
-                "pending",
-                "approved",
-                "approve",
-            ),
-            ("acme.X", "acme.Y", "k", "f", "a", "b", "go"),
-        ] {
-            let entity = |target: &str, anchor: &str, property: Value, machines: Value| {
-                env(
-                    &format!("{target}.entity"),
-                    "entity",
-                    &json!({
-                        "entityVersion":"2.0", "objectType":{
-                            "name":target, "implements":[anchor],
-                            "properties":[{"id":key,"type":{"kind":"text"}},property],
-                            "identity":[{"name":key,"properties":[key]}],"lifecycles":machines
-                        }
-                    })
-                    .to_string(),
-                )
-            };
-            let decision = |anchor: &str| {
-                entity(
-                    name,
-                    anchor,
-                    json!({"id":field,"type":{"kind":"enum","values":[{"value":start},{"value":end},{"value":"other"}]}}),
-                    json!([{"property":field,"initial":[start],"terminal":[end,"other"],
-                    "transitions":[{"id":step,"from":[start],"to":end},{"id":"alternate","from":[start],"to":"other"}]}]),
-                )
-            };
-            let gate = |slot: &str| {
-                env("acme.panel", "widget", &json!({
-                "widgetVersion":"0.1","widgetId":"acme.panel","dataDependencies":[],
-                "viewStates":[{"stateId":"ready","kind":"ready"}],"actionBindings":[],"permissions":[],
-                "ux":{"uxVersion":"0.1","pages":[],"dataBindings":[],"actionBindings":[],"fields":[],
-                    "forms":[],"actionPlacements":[],"navigationItems":[],"overrides":[],
-                    "semanticAnchors":[{"kind":"approval_gate","objectType":name,"slot":field,
-                        "enforcesSodInEnabledWhen":true,"exposesApprove":true,"exposesRefuseOrReturn":true},
-                        {"kind":"lifecycle_badge","objectType":name,"slot":slot,
-                        "lifecycleProperty":field,"coveredStates":[start,end,"other"]}]}
-            }).to_string())
-            };
-            let agent = env(
-                "core.Agent.interface",
-                "entity",
-                r#"{"entityVersion":"2.0","interface":{"name":"core.Agent"}}"#,
-            )?;
-            let workflow = decision("core.Agent")?;
-            if name == "acme.X" {
-                let operational = entity(
-                    name,
-                    "core.Agent",
-                    json!({"id":field,"type":{"kind":"enum","values":[{"value":start},{"value":end}]}}),
-                    json!([{"property":field,"initial":[start],"terminal":[end],
-                        "transitions":[{"id":step,"from":[start],"to":end}]}]),
-                )?;
-                assert!(
-                    analyze_anchoring(&[operational], &[agent.clone(), gate(field)?]).is_clean()
-                );
-                let mut remote = workflow.clone();
-                remote.scope.environment_id = Some("other".into());
-                let mut foreign_gate = gate(field)?;
-                foreign_gate.scope = remote.scope.clone();
-                let mut foreign_agent = agent.clone();
-                foreign_agent.scope = remote.scope.clone();
-                let controls = [
-                    agent.clone(),
-                    gate("operational")?,
-                    foreign_gate,
-                    foreign_agent,
-                ];
-                assert!(analyze_anchoring(std::slice::from_ref(&workflow), &controls).is_clean());
-                let both = analyze_anchoring(&[remote, workflow.clone()], &controls);
-                assert_eq!(both.findings.len(), 1);
-            }
-            let base = [agent, gate(field)?];
-            let rejected = |artifact, context: &[ArtifactEnvelope], code: &str| {
-                let report = analyze_anchoring(&[artifact], context);
-                assert!(!report.is_clean());
-                assert!(
-                    report
-                        .findings
-                        .iter()
-                        .all(|finding| finding.capability == "domain_anchoring")
-                );
-                assert_eq!(
-                    report
-                        .findings
-                        .iter()
-                        .map(|f| f.code.as_str())
-                        .collect::<Vec<_>>(),
-                    [code]
-                );
-            };
-            pairs.push(workflow.clone());
-            rejected(workflow, &base, codes::WORKFLOW_WRAPPER_BLOAT);
-            let derived =
-                json!({"id":field,"type":{"kind":"text"},"computed":format!("self.{key}")});
-            let projection = |anchor: &str| entity(snapshot, anchor, derived.clone(), json!([]));
-            pairs.push(projection("core.Agent")?);
-            rejected(
-                projection("core.Agent")?,
-                &base,
-                codes::MATERIALIZED_PROJECTION_OBJECT,
-            );
-            if snapshot == "acme.Y" {
-                let mut ext = env(
-                    "acme.extra",
-                    "entity",
-                    r#"{"entityVersion":"2.0","objectTypeExtension":{"namespace":"extra","target":"acme.Y","properties":[{"id":"extra__memo","type":{"kind":"text"}}]}}"#,
-                )?;
-                let record = projection("core.Agent")?;
-                assert!(analyze_anchoring(&[record.clone(), ext.clone()], &base).is_clean());
-                ext.scope.environment_id = Some("other".into());
-                assert_eq!(
-                    hits(&[record, ext], &base, codes::MATERIALIZED_PROJECTION_OBJECT),
-                    1
-                );
-                let numbered = env("acme.Y.entity", "entity", &json!({
-                    "entityVersion":"2.0","objectType":{"name":snapshot,"implements":["core.Agent"],
-                        "properties":[{"id":key,"type":{"kind":"text"}},derived],
-                        "identity":[{"name":"main","properties":[key],"namingSeries":{
-                            "pattern":"PO-{YYYY}-{#####}","timezone":"UTC","resetPolicy":"year",
-                            "gapPolicy":"gapless_within_commit"}}]}
-                }).to_string())?;
-                assert!(analyze_anchoring(&[numbered], &base).is_clean());
-                for extra in [r#""consumption":"affine""#, r#""role":"happening""#] {
-                    let operational = env(
-                        "acme.Y.entity",
-                        "entity",
-                        &format!(
-                            r#"{{"entityVersion":"2.0","objectType":{{"name":"acme.Y","implements":["core.Agent"],{extra},"properties":[{{"id":"k","type":{{"kind":"text"}}}},{derived}],"identity":[{{"name":"main","properties":["k"]}}]}}}}"#
-                        ),
-                    )?;
-                    assert!(analyze_anchoring(&[operational], &base).is_clean());
-                }
-            }
-            let writable = entity(
-                snapshot,
-                "core.Agent",
-                json!({"id":field,"type":{"kind":"text"}}),
-                json!([]),
-            )?;
-            assert!(
-                analyze_anchoring(
-                    &[decision("gov.Approval")?, projection("core.Evidence")?],
-                    &base
-                )
-                .is_clean()
-            );
-            let report = analyze_anchoring(&[writable], &[]);
-            assert_eq!(report.is_clean(), snapshot == "acme.Y");
-        }
-        let structural = crate::structural::analyze_structural(&pairs);
-        assert_eq!(structural.exact_clusters.len(), 2);
-        Ok(())
+        use interval::uses_allen_interval_builtin as uses_interval;
+        assert!(!uses_interval("'intervals_overlap(a,b,c,d)'"));
+        assert!(uses_interval("interval_gap_seconds(a,b,c,d)>0"));
+        let data: Value = serde_json::from_str(FIXTURES)?;
+        assert_cases(&objects(&data)?, data["capabilities"].clone(), None)
     }
 
     #[test]
     fn manual_ledger_requires_writer_and_conservation_evidence() -> TestResult {
-        let ledger_field = |anchor: &str| {
-            env(
-                "acme.Stock.entity",
-                "entity",
-                &format!(
-                    r#"{{"entityVersion":"2.0","objectType":{{"name":"acme.Stock","implements":["{anchor}"],"properties":[{{"id":"balance","type":{{"kind":"decimal","scale":0,"additivity":{{"kind":"semi_additive"}}}}}}]}}}}"#
-                ),
-            )
-        };
-        let conserved = env(
-            "acme.conserved",
-            "law",
-            r#"{"lawVersion":"0.1","id":"acme.conserved","owner":"acme","severity":"error","rationale":"partition total","provenance":{"source":"authoring_sdk"},"scope":{"root":{"kind":"company","id":"acme"},"objectTypes":["acme.Stock"]},"subject":"acme.Stock","modality":{"kind":"always"},"response":{"kind":"predicate","expression":"self.balance == self.available + self.reserved"}}"#,
-        )?;
-        let writer = env(
-            "acme.mutate",
-            "action",
-            r#"{"actionId":"acme.mutate","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"balance":{"type":"string"}}},"outputSchema":{},"writes":[{"entityKind":"acme.Stock","change":"modified"}],"effectProgram":{"kind":"upsert_input_object","objectKind":"acme.Stock","objectIdField":"id","entityArtifactId":"acme.Stock.entity","entityArtifactVersion":"0.1.0"}}"#,
-        )?;
-        let manual = codes::MANUAL_CONSERVED_LEDGER;
-        let stock = ledger_field("core.Agent")?;
-        assert_eq!(
-            hits(
-                std::slice::from_ref(&stock),
-                std::slice::from_ref(&writer),
-                manual
-            ),
-            0
-        );
-        let evidence = [writer, conserved];
-        assert_eq!(hits(&[stock], &evidence, manual), 1);
-        assert_eq!(
-            hits(&[ledger_field("core.Evidence")?], &evidence, manual),
-            0
-        );
+        let data: Value = serde_json::from_str(FIXTURES)?;
+        assert_cases(&objects(&data)?, data["ledger"].clone(), None)
+    }
+
+    #[test]
+    fn composition_depends_on_bindings_and_payload_across_renames() -> TestResult {
+        let data: Value = serde_json::from_str(FIXTURES)?;
+        let mut pool = objects(&data)?;
+        let mut pairs = Vec::new();
+        for (name, snapshot) in [
+            ("acme.LeaveRequest", "acme.MarginSnapshot"),
+            ("acme.X", "acme.Y"),
+        ] {
+            for (key, suffix, anchor) in [
+                (name, "Approval", "gov.Approval"),
+                (snapshot, "Evidence", "core.Evidence"),
+            ] {
+                pairs.push(serde_json::from_value(pool[key].clone())?);
+                let mut anchored = pool[key].clone();
+                anchored["payload"]["objectType"]["implements"] = json!([anchor]);
+                pool[format!("{key}{suffix}")] = anchored;
+            }
+            let mut single = pool[name].clone();
+            let def = &mut single["payload"]["objectType"];
+            let state = &mut def["properties"][1]["type"];
+            state["values"].as_array_mut().ok_or("states")?.truncate(2);
+            let machine = &mut def["lifecycles"][0];
+            for edge in ["terminal", "transitions"] {
+                machine[edge].as_array_mut().ok_or("lifecycle")?.truncate(1);
+            }
+            pool[format!("{name}Single")] = single;
+            let mut writable = pool[snapshot].clone();
+            let fields = &mut writable["payload"]["objectType"]["properties"];
+            fields[1].as_object_mut().ok_or("field")?.remove("computed");
+            pool[format!("{snapshot}Writable")] = writable;
+        }
+        let remote: BTreeMap<String, String> = serde_json::from_value(data["foreign"].clone())?;
+        for (alias, key) in remote {
+            let mut foreign = pool[key].clone();
+            foreign["scope"]["environmentId"] = json!("other");
+            pool[alias] = foreign;
+        }
+        let mut gate = pool["opaqueGate"].clone();
+        gate["payload"]["ux"]["semanticAnchors"][1]["slot"] = json!("operational");
+        pool["otherSlot"] = gate;
+        let variants: Variants = serde_json::from_value(data["operational"].clone())?;
+        for (alias, (key, value)) in variants {
+            let mut operational = pool["acme.Y"].clone();
+            operational["payload"]["objectType"][key] = value;
+            pool[alias] = operational;
+        }
+        assert_cases(&pool, data["typed"].clone(), Some("domain_anchoring"))?;
+        let legacy = data["heuristic"].clone();
+        assert_cases(&pool, legacy, Some("composition_heuristic"))?;
+        assert_cases(&pool, data["controls"].clone(), None)?;
+        let clusters = crate::structural::analyze_structural(&pairs).exact_clusters;
+        assert_eq!(clusters.len(), 2);
         Ok(())
     }
 }

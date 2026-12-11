@@ -465,6 +465,7 @@ mod tests {
 
     #[test]
     fn strict_composition_refuses_legacy_and_renamed_objects() -> TestResult {
+        type Table<T> = std::collections::BTreeMap<String, T>;
         let scratch = TempWorkspace::new("strict-composition")?;
         let mut args = crate::CheckArgs::default();
         args.output.json = true;
@@ -478,52 +479,39 @@ mod tests {
                 "dependencies":[{"artifactId":dep,"kind":"entity","version":"0.1.0","required":true}],
                 "provenance":{"source":"authoring_sdk"},"payload":payload})
         };
-        let id = json!({"id":"id","type":{"kind":"text"}});
-        let entity = |name, properties: Value, machines: Value| {
-            let payload = json!({"entityVersion":"2.0","objectType":{"name":name,"implements":["source.Synced"],
-                "properties":properties,"lifecycles":machines,"identity":[{"name":"key","properties":["id"]}]}});
-            env(name, "entity", "source.Synced.interface", payload)
-        };
-        let state = json!({"id":"f","type":{"kind":"enum","values":[{"value":"pending"},{"value":"b"},{"value":"c"}]}});
-        let choices = json!([{"property":"f","initial":["pending"],"terminal":["b","c"],
-            "transitions":[{"id":"go","from":["pending"],"to":"b"},{"id":"stop","from":["pending"],"to":"c"}]}]);
-        let decision = |name| entity(name, json!([id, state]), choices.clone());
-        let gate = |name, slot: &str| {
-            let widget = json!({"widgetVersion":"0.1","widgetId":"acme.panel","dataDependencies":[],
-                "viewStates":[{"stateId":"ready","kind":"ready"}],"actionBindings":[],"permissions":[],
-                "ux":{"uxVersion":"0.1","pages":[],"dataBindings":[],"actionBindings":[],"fields":[],"forms":[],"actionPlacements":[],"navigationItems":[],"overrides":[],
-                "semanticAnchors":[{"kind":"approval_gate","objectType":name,"slot":"x","enforcesSodInEnabledWhen":true,"exposesApprove":true,"exposesRefuseOrReturn":true},
-                {"kind":"lifecycle_badge","objectType":name,"slot":slot,"lifecycleProperty":"f","coveredStates":["pending","b","c"]}]}});
-            env("acme.panel", "widget", name, widget)
-        };
-        let computed = json!({"id":"g","type":{"kind":"text"},"computed":"self.id"});
-        let w = "anchoring.domain.workflow_wrapper_bloat";
-        let p = "anchoring.domain.materialized_projection_object";
-        let (x, old) = ("acme.X", "acme.LeaveRequest");
-        let projected = |name| entity(name, json!([id, computed]), json!([]));
-        let snapshot = entity("acme.MarginSnapshot", json!([id]), json!([]));
-        let both = json!([decision(x), gate(x, "x"), decision("acme.Z")]);
-        let mut split = both.clone();
-        split[2]["scope"]["workspaceId"] = json!("right");
-        for (items, expected) in [
-            (split, vec![w]),
-            (json!([decision(x)]), vec![]),
-            (json!([decision(x), gate(x, "different")]), vec![]),
-            (json!([decision(old)]), vec![w]),
-            (json!([decision(old), gate(old, "x")]), vec![w]),
-            (json!([decision(x), gate(x, "x")]), vec![w]),
-            (json!([projected("acme.MarginSnapshot")]), vec![p]),
-            (json!([projected("acme.Y")]), vec![p]),
-            (json!([snapshot]), vec![p]),
-            (both, vec![w, "NORN-STRUCTURAL-DUPLICATE"]),
-        ] {
+        let raw = include_str!("../../../verification/ontology/fixtures/anchoring.json");
+        let data: Value = serde_json::from_str(raw)?;
+        let mut pool = json!({});
+        let entities: Table<[String; 3]> = serde_json::from_value(data["cliObjects"].clone())?;
+        for (alias, [name, shape, workspace]) in entities {
+            let mut def = data["cli"][shape].clone();
+            def["name"] = json!(name);
+            let payload = json!({"entityVersion":"2.0","objectType":def});
+            let mut item = env(&name, "entity", "source.Synced.interface", payload);
+            item["scope"]["workspaceId"] = json!(workspace);
+            pool[alias] = item;
+        }
+        let gates: Table<[String; 2]> = serde_json::from_value(data["cliGates"].clone())?;
+        for (alias, [name, slot]) in gates {
+            let mut widget = data["cli"]["gate"].clone();
+            let anchors = &mut widget["ux"]["semanticAnchors"];
+            anchors[0]["objectType"] = json!(name);
+            anchors[1]["objectType"] = json!(name);
+            anchors[1]["slot"] = json!(slot);
+            pool[alias] = env("acme.panel", "widget", &name, widget);
+        }
+        let cases: Table<(Vec<String>, Vec<String>)> =
+            serde_json::from_value(data["cliCases"].clone())?;
+        assert_eq!(cases.len(), 10);
+        for (label, (ids, expected)) in cases {
+            let items = Value::Array(ids.into_iter().map(|id| pool[id].clone()).collect());
             args.artifact_input.artifacts = Some(scratch.write("set.json", &items.to_string())?);
             let result = crate::run_check_args(&args);
             let output: Value = serde_json::from_str(&result.stdout)?;
             let rows = &output["diagnostics"]["diagnostics"];
             let rows = rows.as_array().ok_or("no diagnostics")?;
             let codes: Vec<_> = rows.iter().map(|d| &d["code"]).collect();
-            assert_eq!(codes, expected, "{items}");
+            assert_eq!(json!(codes), json!(expected), "{label}");
             assert_eq!(output["admitted"], expected.is_empty());
             assert_eq!(result.exit_code, u8::from(!expected.is_empty()));
         }

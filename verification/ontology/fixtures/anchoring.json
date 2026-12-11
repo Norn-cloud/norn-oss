@@ -1,0 +1,128 @@
+{
+  "objects": {
+    "acme.Raw": {"implements": ["core.Agent"]},
+    "acme.Obs": {"implements": ["core.Observation"]},
+    "acme.Evt": {"implements": ["core.EconomicEvent"]},
+    "acme.Shift": {"implements": ["core.Agent"]},
+    "acme.Slot": {"implements": ["core.TimeInterval"]},
+    "acme.Base": {"implements": ["core.Resource"]},
+    "acme.Workflow": {"implements": ["core.Process"]},
+    "acme.Feed": {"implements": ["core.Observation"]},
+    "acme.MarginSnapshot": {"implements": ["core.Agent"], "properties": [{"id": "id", "type": {"kind": "text"}}, {"id": "status", "type": {"kind": "text"}, "computed": "self.id"}], "identity": [{"name": "id", "properties": ["id"]}]},
+    "acme.AuditReport": {"implements": ["core.Evidence"]},
+    "acme.Post": {"implements": ["core.Agent"], "accountingLeg": {"journalIdProperty": "id", "legProperty": "id"}},
+    "acme.Team": {"links": [{"id": "parent", "target": "acme.Team", "cardinality": {"to": "one", "from": "many"}}]},
+    "acme.Dept": {"implements": ["core.Agent"], "links": [{"id": "parent", "target": "acme.Dept", "cardinality": {"to": "one", "from": "many"}, "acyclic": true}]},
+    "acme.ProvFeed": {"implements": ["core.Observation"], "properties": [{"id": "id", "type": {"kind": "text"}}, {"id": "observed_at", "type": {"kind": "timestamp"}}], "identity": [{"name": "primary", "properties": ["id"]}]},
+    "acme.Sub": {"extends": "acme.Base"},
+    "acme.RefundRequest": {"extends": "gov.Approval"},
+    "core.Custom": {},
+    "acme.LeaveRequest": {"implements": ["core.Agent"], "properties": [{"id": "id", "type": {"kind": "text"}}, {"id": "status", "type": {"kind": "enum", "values": [{"value": "pending"}, {"value": "approved"}, {"value": "other"}]}}], "identity": [{"name": "id", "properties": ["id"]}], "lifecycles": [{"property": "status", "initial": ["pending"], "terminal": ["approved", "other"], "transitions": [{"id": "approve", "from": ["pending"], "to": "approved"}, {"id": "alternate", "from": ["pending"], "to": "other"}]}]},
+    "acme.X": {"implements": ["core.Agent"], "properties": [{"id": "k", "type": {"kind": "text"}}, {"id": "f", "type": {"kind": "enum", "values": [{"value": "a"}, {"value": "b"}, {"value": "other"}]}}], "identity": [{"name": "k", "properties": ["k"]}], "lifecycles": [{"property": "f", "initial": ["a"], "terminal": ["b", "other"], "transitions": [{"id": "go", "from": ["a"], "to": "b"}, {"id": "alternate", "from": ["a"], "to": "other"}]}]},
+    "acme.Y": {"implements": ["core.Agent"], "properties": [{"id": "k", "type": {"kind": "text"}}, {"id": "f", "type": {"kind": "text"}, "computed": "self.k"}], "identity": [{"name": "k", "properties": ["k"]}]}
+  },
+  "artifacts": {
+    "mapRaw": ["acme.m", "mapping", {"format": "norn.mapping/1", "source": {"schemaId": "s", "version": "0.1.0", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "interfaces": ["core.Agent.interface"], "maps": [{"id": "r", "source": {"dataset": "d"}, "target": {"entity": "acme.Raw.entity", "interface": "core.Agent.interface"}, "subject": "input.id", "sourceRecord": "input.id"}]}],
+    "mapObs": ["acme.m", "mapping", {"format": "norn.mapping/1", "source": {"schemaId": "s", "version": "0.1.0", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "interfaces": ["core.Observation.interface"], "maps": [{"id": "r", "source": {"dataset": "d"}, "target": {"entity": "acme.Obs.entity", "interface": "core.Observation.interface"}, "subject": "input.id", "sourceRecord": "input.id"}]}],
+    "writePost": ["acme.a", "action", {"actionId": "acme.a", "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "writes": [{"entityKind": "acme.Post", "change": "modified"}], "quantityEffect": {"ledgerId": "m", "balanceVersionsField": "b", "operation": {"kind": "post_reservation", "reservationIdField": "r", "postingIdField": "p"}}}],
+    "writeEvt": ["acme.a", "action", {"actionId": "acme.a", "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "writes": [{"entityKind": "acme.Evt", "change": "modified"}], "quantityEffect": {"ledgerId": "m", "balanceVersionsField": "b", "operation": {"kind": "post_reservation", "reservationIdField": "r", "postingIdField": "p"}}}],
+    "lawShift": ["acme.l", "law", {"lawVersion": "0.1", "id": "acme.l", "owner": "acme", "severity": "error", "rationale": "x", "provenance": {"source": "authoring_sdk"}, "scope": {"root": {"kind": "company", "id": "acme"}, "objectTypes": ["acme.Shift"]}, "subject": "acme.Shift", "modality": {"kind": "always"}, "response": {"kind": "predicate", "expression": "not intervals_overlap(self.a,self.b,self.c,self.d)"}}],
+    "writeShift": ["acme.a", "action", {"actionId": "acme.a", "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "writes": [{"entityKind": "acme.Shift", "change": "modified"}], "interval": {"start": {"input": "s", "property": "s"}, "end": {"input": "e", "property": "e"}}}],
+    "lawSlot": ["acme.l", "law", {"lawVersion": "0.1", "id": "acme.l", "owner": "acme", "severity": "error", "rationale": "x", "provenance": {"source": "authoring_sdk"}, "scope": {"root": {"kind": "company", "id": "acme"}, "objectTypes": ["acme.Slot"]}, "subject": "acme.Slot", "modality": {"kind": "always"}, "response": {"kind": "predicate", "expression": "not intervals_overlap(self.a,self.b,self.c,self.d)"}}],
+    "writeSlot": ["acme.a", "action", {"actionId": "acme.a", "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "writes": [{"entityKind": "acme.Slot", "change": "modified"}], "interval": {"start": {"input": "s", "property": "s"}, "end": {"input": "e", "property": "e"}}}],
+    "stock": ["acme.Stock.entity", "entity", {"entityVersion": "2.0", "objectType": {"name": "acme.Stock", "implements": ["core.Agent"], "properties": [{"id": "balance", "type": {"kind": "decimal", "scale": 0, "additivity": {"kind": "semi_additive"}}}]}}],
+    "evidence": ["acme.Stock.entity", "entity", {"entityVersion": "2.0", "objectType": {"name": "acme.Stock", "implements": ["core.Evidence"], "properties": [{"id": "balance", "type": {"kind": "decimal", "scale": 0, "additivity": {"kind": "semi_additive"}}}]}}],
+    "writer": ["acme.mutate", "action", {"actionId": "acme.mutate", "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true, "inputSchema": {"type": "object", "properties": {"balance": {"type": "string"}}}, "outputSchema": {}, "writes": [{"entityKind": "acme.Stock", "change": "modified"}], "effectProgram": {"kind": "upsert_input_object", "objectKind": "acme.Stock", "objectIdField": "id", "entityArtifactId": "acme.Stock.entity", "entityArtifactVersion": "0.1.0"}}],
+    "conserved": ["acme.conserved", "law", {"lawVersion": "0.1", "id": "acme.conserved", "owner": "acme", "severity": "error", "rationale": "partition total", "provenance": {"source": "authoring_sdk"}, "scope": {"root": {"kind": "company", "id": "acme"}, "objectTypes": ["acme.Stock"]}, "subject": "acme.Stock", "modality": {"kind": "always"}, "response": {"kind": "predicate", "expression": "self.balance == self.available + self.reserved"}}],
+    "legacyGate": ["acme.panel", "widget", {"widgetVersion": "0.1", "widgetId": "acme.panel", "dataDependencies": [], "viewStates": [{"stateId": "ready", "kind": "ready"}], "actionBindings": [], "permissions": [], "ux": {"uxVersion": "0.1", "pages": [], "dataBindings": [], "actionBindings": [], "fields": [], "forms": [], "actionPlacements": [], "navigationItems": [], "overrides": [], "semanticAnchors": [{"kind": "approval_gate", "objectType": "acme.LeaveRequest", "slot": "status", "enforcesSodInEnabledWhen": true, "exposesApprove": true, "exposesRefuseOrReturn": true}, {"kind": "lifecycle_badge", "objectType": "acme.LeaveRequest", "slot": "status", "lifecycleProperty": "status", "coveredStates": ["pending", "approved", "other"]}]}}],
+    "opaqueGate": ["acme.panel", "widget", {"widgetVersion": "0.1", "widgetId": "acme.panel", "dataDependencies": [], "viewStates": [{"stateId": "ready", "kind": "ready"}], "actionBindings": [], "permissions": [], "ux": {"uxVersion": "0.1", "pages": [], "dataBindings": [], "actionBindings": [], "fields": [], "forms": [], "actionPlacements": [], "navigationItems": [], "overrides": [], "semanticAnchors": [{"kind": "approval_gate", "objectType": "acme.X", "slot": "f", "enforcesSodInEnabledWhen": true, "exposesApprove": true, "exposesRefuseOrReturn": true}, {"kind": "lifecycle_badge", "objectType": "acme.X", "slot": "f", "lifecycleProperty": "f", "coveredStates": ["a", "b", "other"]}]}}],
+    "snapshot": ["acme.MarginSnapshot.entity", "entity", {"entityVersion": "2.0", "objectType": {"name": "acme.MarginSnapshot", "implements": ["core.Agent"], "properties": [{"id": "id", "type": {"kind": "text"}}], "identity": [{"name": "primary", "properties": ["id"]}]}}],
+    "agent": ["core.Agent.interface", "entity", {"entityVersion": "2.0", "interface": {"name": "core.Agent"}}],
+    "extra": ["acme.extra", "entity", {"entityVersion": "2.0", "objectTypeExtension": {"namespace": "extra", "target": "acme.Y", "properties": [{"id": "extra__memo", "type": {"kind": "text"}}]}}]
+  },
+  "capabilities": {
+    "mapping": [["mapRaw"], ["acme.Raw"], ["anchoring.capability.mapping_requires_observation"]],
+    "observation": [["mapObs"], ["acme.Obs"], []],
+    "accounting": [["acme.Post", "writePost"], [], ["anchoring.capability.ledger_requires_rea", "anchoring.capability.ledger_requires_rea"]],
+    "event": [["writeEvt"], ["acme.Evt"], []],
+    "shift": [["writeShift", "lawShift"], ["acme.Shift"], ["anchoring.capability.interval_requires_time_interval", "anchoring.capability.interval_requires_time_interval"]],
+    "slot": [["writeSlot", "lawSlot"], ["acme.Slot"], []],
+    "hierarchy": [["acme.Team"], [], ["anchoring.capability.hierarchy_requires_acyclic", "anchoring.domain.unanchored_object"]],
+    "inherited": [["acme.Dept", "core.Custom", "acme.Sub"], ["acme.Base"], []],
+    "process": [["acme.Workflow"], [], ["anchoring.domain.bare_process_escape"]],
+    "provenance": [["acme.Feed"], [], ["anchoring.domain.unprovenanced_observation"]],
+    "snapshot": [["snapshot"], [], ["anchoring.domain.materialized_projection_object"]],
+    "anchored": [["acme.ProvFeed", "acme.RefundRequest", "acme.AuditReport"], [], []]
+  },
+  "ledger": {
+    "writer": [["stock"], ["writer"], []],
+    "conservation": [["stock"], ["writer", "conserved"], ["anchoring.domain.manual_conserved_ledger"]],
+    "evidence": [["evidence"], ["writer", "conserved"], []]
+  },
+  "typed": {
+    "acme.LeaveRequest": [["acme.LeaveRequest"], ["agent", "legacyGate"], ["anchoring.domain.workflow_wrapper_bloat"]],
+    "acme.MarginSnapshot": [["acme.MarginSnapshot"], ["agent", "legacyGate"], ["anchoring.domain.materialized_projection_object"]],
+    "acme.X": [["acme.X"], ["agent", "opaqueGate"], ["anchoring.domain.workflow_wrapper_bloat"]],
+    "acme.Y": [["acme.Y"], ["agent", "opaqueGate"], ["anchoring.domain.materialized_projection_object"]]
+  },
+  "controls": {
+    "legacyAnchored": [["acme.LeaveRequestApproval", "acme.MarginSnapshotEvidence"], ["agent", "legacyGate"], []],
+    "opaqueAnchored": [["acme.XApproval", "acme.YEvidence"], ["agent", "opaqueGate"], []],
+    "single outcome": [["acme.XSingle"], ["agent", "opaqueGate"], []],
+    "writable": [["acme.YWritable"], [], []],
+    "different slot": [["acme.X"], ["agent", "otherSlot", "remoteGate", "remoteAgent"], []],
+    "same name": [["remoteRequest", "acme.X"], ["agent", "otherSlot", "remoteGate", "remoteAgent"], ["anchoring.domain.workflow_wrapper_bloat"]],
+    "extended": [["acme.Y", "extra"], ["agent", "opaqueGate"], []],
+    "foreign extension": [["acme.Y", "remoteExtra"], ["agent", "opaqueGate"], ["anchoring.domain.materialized_projection_object"]],
+    "numbered": [["numbered"], ["agent", "opaqueGate"], []],
+    "affine": [["affine"], ["agent", "opaqueGate"], []],
+    "happening": [["happening"], ["agent", "opaqueGate"], []]
+  },
+  "heuristic": {
+    "single outcome": [["acme.LeaveRequestSingle"], [], ["anchoring.domain.workflow_wrapper_bloat"]],
+    "writable": [["acme.MarginSnapshotWritable"], [], ["anchoring.domain.materialized_projection_object"]]
+  },
+  "cli": {
+    "decision": {"implements": ["source.Synced"], "properties": [{"id": "id", "type": {"kind": "text"}}, {"id": "f", "type": {"kind": "enum", "values": [{"value": "pending"}, {"value": "b"}, {"value": "c"}]}}], "identity": [{"name": "key", "properties": ["id"]}], "lifecycles": [{"property": "f", "initial": ["pending"], "terminal": ["b", "c"], "transitions": [{"id": "go", "from": ["pending"], "to": "b"}, {"id": "stop", "from": ["pending"], "to": "c"}]}]},
+    "projection": {"implements": ["source.Synced"], "properties": [{"id": "id", "type": {"kind": "text"}}, {"id": "g", "type": {"kind": "text"}, "computed": "self.id"}], "identity": [{"name": "key", "properties": ["id"]}], "lifecycles": []},
+    "gate": {"widgetVersion": "0.1", "widgetId": "acme.panel", "dataDependencies": [], "viewStates": [{"stateId": "ready", "kind": "ready"}], "actionBindings": [], "permissions": [], "ux": {"uxVersion": "0.1", "pages": [], "dataBindings": [], "actionBindings": [], "fields": [], "forms": [], "actionPlacements": [], "navigationItems": [], "overrides": [], "semanticAnchors": [{"kind": "approval_gate", "objectType": "acme.X", "slot": "x", "enforcesSodInEnabledWhen": true, "exposesApprove": true, "exposesRefuseOrReturn": true}, {"kind": "lifecycle_badge", "objectType": "acme.X", "slot": "x", "lifecycleProperty": "f", "coveredStates": ["pending", "b", "c"]}]}},
+    "snapshot": {"implements": ["source.Synced"], "properties": [{"id": "id", "type": {"kind": "text"}}], "identity": [{"name": "key", "properties": ["id"]}], "lifecycles": []}
+  },
+  "cliCases": {
+    "split": [["acme.X", "gate", "remote"], ["anchoring.domain.workflow_wrapper_bloat"]],
+    "clean": [["acme.X"], []],
+    "other slot": [["acme.X", "otherSlot"], []],
+    "legacy": [["acme.LeaveRequest"], ["anchoring.domain.workflow_wrapper_bloat"]],
+    "overlap": [["acme.LeaveRequest", "legacyGate"], ["anchoring.domain.workflow_wrapper_bloat"]],
+    "renamed": [["acme.X", "gate"], ["anchoring.domain.workflow_wrapper_bloat"]],
+    "snapshot computed": [["acme.MarginSnapshot"], ["anchoring.domain.materialized_projection_object"]],
+    "renamed projection": [["acme.Y"], ["anchoring.domain.materialized_projection_object"]],
+    "key only": [["snapshot"], ["anchoring.domain.materialized_projection_object"]],
+    "duplicate": [["acme.X", "gate", "acme.Z"], ["anchoring.domain.workflow_wrapper_bloat", "NORN-STRUCTURAL-DUPLICATE"]]
+  },
+  "cliObjects": {
+    "acme.X": ["acme.X", "decision", "left"],
+    "acme.Z": ["acme.Z", "decision", "left"],
+    "acme.LeaveRequest": ["acme.LeaveRequest", "decision", "left"],
+    "acme.Y": ["acme.Y", "projection", "left"],
+    "acme.MarginSnapshot": ["acme.MarginSnapshot", "projection", "left"],
+    "remote": ["acme.Z", "decision", "right"],
+    "snapshot": ["acme.MarginSnapshot", "snapshot", "left"]
+  },
+  "cliGates": {
+    "gate": ["acme.X", "x"],
+    "otherSlot": ["acme.X", "different"],
+    "legacyGate": ["acme.LeaveRequest", "x"]
+  },
+  "foreign": {
+    "remoteGate": "opaqueGate",
+    "remoteAgent": "agent",
+    "remoteExtra": "extra",
+    "remoteRequest": "acme.X"
+  },
+  "operational": {
+    "numbered": ["identity", [{"name": "main", "properties": ["k"], "namingSeries": {"pattern": "PO-{YYYY}-{#####}", "timezone": "UTC", "resetPolicy": "year", "gapPolicy": "gapless_within_commit"}}]],
+    "affine": ["consumption", "affine"],
+    "happening": ["role", "happening"]
+  }
+}
