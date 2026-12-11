@@ -198,6 +198,11 @@ impl<'a> SetPasses<'a> {
             crate::v2_ext::check(artifacts, base)
         }));
         early.extend(observe.when(
+            self.kinds.contains(&ArtifactKind::Connector),
+            CheckPhase::ToolEffects,
+            || crate::tool_effect::check_artifact_set(artifacts, base),
+        ));
+        early.extend(observe.when(
             self.kinds.contains(&ArtifactKind::BusinessPack)
                 || base.iter().any(|a| a.kind() == ArtifactKind::BusinessPack),
             CheckPhase::PackInstances,

@@ -29,18 +29,7 @@ use norn_cell::mapping_bundle::MappingInput;
 pub(super) fn next_lease_id(base: &str) -> String {
     static NEXT_LEASE_SEQ: AtomicU64 = AtomicU64::new(1);
     let seq = NEXT_LEASE_SEQ.fetch_add(1, Ordering::Relaxed);
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use std::hash::BuildHasher;
-
-        let pid = std::process::id();
-        let salt = std::collections::hash_map::RandomState::new().hash_one((pid, seq));
-        format!("{base}/l{seq}-{pid}-{salt:016x}")
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        format!("{base}/l{seq}")
-    }
+    format!("{base}/l{seq}")
 }
 
 /// One active source page draining through paced processing (`advance` is
