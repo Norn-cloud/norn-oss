@@ -316,9 +316,9 @@ fn nightly_host_refusals_are_atomic() {
         links: vec![lk(LinkKey::new(law_key(0), "rel", law_key(0)), 0, false, json!({}))], ..CellCommit::empty()
     });
     let tombstone = CellOp::Commit(CellCommit { writes: vec![delete(2)], ..CellCommit::empty() });
-    run_cell_host_sequence::<Durable>(vec![read(0)]).expect("absent read");
-    run_cell_host_sequence::<Durable>(vec![tombstone, read(1)]).expect("unknown lineage");
-
+    for trace in [vec![read(0)], vec![tombstone.clone(), read(0)], vec![tombstone, read(1)]] {
+        run_cell_host_sequence::<Durable>(trace).expect("absent, stale or unknown lineage");
+    }
     let mut host = Durable::sim_new();
     let replay = |payload| CellCommit { effects: vec![Effect::Perform(law_command(1, 0, payload))], ..CellCommit::empty() };
     host.commit(CellCommit {
