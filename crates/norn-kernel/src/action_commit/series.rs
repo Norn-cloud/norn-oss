@@ -504,12 +504,7 @@ pub(super) fn summarize_v2_series(
             });
         }
         for path in &alloc.scope_paths {
-            parts.push(super::v2_labels::occurrences(
-                path,
-                Vec::new(),
-                rows,
-                links,
-            ));
+            parts.push(super::v2_labels::occurrences(path, Vec::new(), rows, links));
         }
         let has_scope = !parts.is_empty();
         let scope_expr = if has_scope {
