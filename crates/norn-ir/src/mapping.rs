@@ -8,6 +8,8 @@ use crate::provenance::InstanceProvenance;
 use crate::rule::JsonObject;
 use crate::{LinkId, ObjectTypeName, PropertyId, RuntimeObject, ZenExpression};
 
+pub mod source_acl;
+
 /// The format tag of a [`MappingIr`] document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum MappingFormat {
@@ -132,6 +134,16 @@ pub struct MappingIr {
     /// from source metadata; an empty table refuses principal resolution.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub identity_bindings: Vec<IdentityBinding>,
+    /// The source-ACL mirror declared beside the object maps. Absent means
+    /// the mapping mirrors no source ACL; when present, every mirrored record
+    /// is readable only within `MappedSourceACL ∩ NornOntologyAuthz`.
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "source_acl::SourceAclMapping")]
+    pub source_acl: Option<Box<source_acl::SourceAclMapping>>,
     /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
     #[serde(
         default,

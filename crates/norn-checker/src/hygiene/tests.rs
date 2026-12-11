@@ -39,6 +39,10 @@ fn by_code<'a>(report: &'a HygieneReport, suffix: &str) -> Vec<&'a Diagnostic> {
         .collect()
 }
 
+fn count(docs: &[ArtifactEnvelope], config: &HygieneConfig, suffix: &str) -> usize {
+    by_code(&analyze_ontology_hygiene(docs, config), suffix).len()
+}
+
 #[test]
 fn dead_declarations_and_closed_world_mode() {
     let docs = [
@@ -82,20 +86,14 @@ fn dead_declarations_and_closed_world_mode() {
     ] {
         let findings = by_code(&report, code);
         assert_eq!(findings.len(), count, "{findings:?}");
-        assert!(
-            findings
-                .iter()
-                .any(|finding| finding.message.contains(text))
-        );
+        assert!(findings.iter().any(|f| f.message.contains(text)));
         assert_eq!(
             report.health.diagnostic_counts[&format!("NORN-HYGIENE-{code}")],
             count
         );
     }
-    assert_eq!(
-        analyze_ontology_hygiene(&docs, &HygieneConfig::default()).diagnostics,
-        Vec::<Diagnostic>::new()
-    );
+    let open_world = analyze_ontology_hygiene(&docs, &HygieneConfig::default());
+    assert_eq!(open_world.diagnostics, Vec::<Diagnostic>::new());
 }
 
 #[test]
@@ -154,11 +152,7 @@ fn lifecycle_and_enum_diagnostics() {
     ] {
         let findings = by_code(&report, code);
         assert_eq!(findings.len(), count, "{findings:?}");
-        assert!(
-            findings
-                .iter()
-                .any(|finding| finding.message.contains("`orphan`"))
-        );
+        assert!(findings.iter().any(|f| f.message.contains("`orphan`")));
     }
     let unreachable = by_code(&report, "UNREACHABLE-STATE");
     assert!(unreachable.iter().any(|f| f.message.contains("`ghost_a`")));
@@ -210,37 +204,15 @@ fn detects_missing_guard_law_and_access_slots() {
     ] {
         assert!(finding.message.contains(gate));
     }
-    let waived = [
-        make("approveRefund", true, json!([])),
-        make(
-            "approveUrgentRefund",
-            false,
-            json!([{"target": "approveRefund", "reason": "emergency fast-path"}]),
-        ),
-    ];
-    assert_eq!(
-        by_code(
-            &analyze_ontology_hygiene(&waived, &HygieneConfig::default()),
-            "MISSING-GUARD"
-        ),
-        Vec::<&Diagnostic>::new()
-    );
-    let blank_reason = [
-        make("approveRefund", true, json!([])),
-        make(
-            "approveUrgentRefund",
-            false,
-            json!([{"target": "approveRefund", "reason": "   "}]),
-        ),
-    ];
-    assert_eq!(
-        by_code(
-            &analyze_ontology_hygiene(&blank_reason, &HygieneConfig::default()),
-            "MISSING-GUARD"
-        )
-        .len(),
-        1
-    );
+    for (reason, expected) in [("emergency fast-path", 0), ("   ", 1)] {
+        let waiver = json!([{"target": "approveRefund", "reason": reason}]);
+        let docs = [
+            make("approveRefund", true, json!([])),
+            make("approveUrgentRefund", false, waiver),
+        ];
+        let config = HygieneConfig::default();
+        assert_eq!(count(&docs, &config, "MISSING-GUARD"), expected, "{reason}");
+    }
 }
 
 #[test]
@@ -332,27 +304,12 @@ fn egress_registry_owns_the_canonical_host() {
     let findings = by_code(&report, "SHADOW-CONNECTOR");
     assert_eq!(findings.len(), 2, "{findings:?}");
     assert!(findings.iter().all(|f| f.is_error()));
-    assert_eq!(
-        by_code(
-            &analyze_ontology_hygiene(&docs, &HygieneConfig::default()),
-            "SHADOW-CONNECTOR"
-        )
-        .len(),
-        2
-    );
-    config
-        .egress_waivers
-        .insert(("demo.custom".into(), "API-EXAMPLE.TEST.".into()));
-    config
-        .egress_waivers
-        .insert(("demo.hook".into(), "api-example.test".into()));
-    assert_eq!(
-        by_code(
-            &analyze_ontology_hygiene(&docs, &config),
-            "SHADOW-CONNECTOR"
-        ),
-        Vec::<&Diagnostic>::new()
-    );
+    let open_world = HygieneConfig::default();
+    assert_eq!(count(&docs, &open_world, "SHADOW-CONNECTOR"), 2);
+    let waivers = &mut config.egress_waivers;
+    waivers.insert(("demo.custom".into(), "API-EXAMPLE.TEST.".into()));
+    waivers.insert(("demo.hook".into(), "api-example.test".into()));
+    assert_eq!(count(&docs, &config, "SHADOW-CONNECTOR"), 0);
 }
 
 #[test]
@@ -391,18 +348,13 @@ fn reports_health_and_unused_pack_deterministically() {
     let report = analyze_ontology_hygiene(&docs, &config);
     assert_eq!(by_code(&report, "UNUSED-PACK").len(), 1);
     assert!(report.health.score < 100);
+    let findings = &report.health.findings;
     for kind in [
         HealthFindingKind::GodObject,
         HealthFindingKind::DeepDependencyChain,
         HealthFindingKind::HighCoupling,
     ] {
-        assert!(
-            report
-                .health
-                .findings
-                .iter()
-                .any(|entry| entry.kind == kind)
-        );
+        assert!(findings.iter().any(|entry| entry.kind == kind));
     }
     docs.reverse();
     assert_eq!(report, analyze_ontology_hygiene(&docs, &config));

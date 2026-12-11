@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::{ActionContractV2, ActionVersionV2, BindingMode, ResourceBinding};
-use norn_ir::v2::core::{RulePayloadV3, RuleVersionV3};
+use norn_ir::v2::core::{DerivationBound, RulePayloadV3, RuleVersionV3};
 use norn_ir::v2::proof::OriginMap;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{ObjectTypeName, PropertyId, SliceDeclaration, SliceKey, ZenExpression};
@@ -13,13 +13,14 @@ use tsrs_core::P;
 
 use super::expr::{self, Env};
 use super::syntax::{
-    Builder, Record, Scope, is_dotted_id, is_member_id, is_object_type_name, is_zen_identifier,
+    Builder, Namespace, Record, Scope, is_dotted_id, is_member_id, is_object_type_name,
+    is_zen_identifier,
 };
 use super::types::core_type;
 use super::{DefinitionKind, Payload};
 use crate::compiler::types::CompileError;
 
-const RULE_MEMBERS: [&str; 5] = ["id", "params", "output", "slice", "body"];
+const RULE_MEMBERS: [&str; 6] = ["id", "params", "output", "slice", "body", "bound"];
 const LAW_MEMBERS: [&str; 4] = ["id", "params", "slice", "holds"];
 const SLICE_MEMBERS: [&str; 6] = ["objectType", "key", "from", "property", "link", "optional"];
 const BINDING_MODES: [(&str, BindingMode); 3] = [
@@ -113,6 +114,10 @@ fn rule(
     } else {
         core_type(scope, record.require("output")?)?
     };
+    let bound = record
+        .get("bound")
+        .map(|node| derivation_bound(scope, node, &output))
+        .transpose()?;
     let body_node = record.require(if law { "holds" } else { "body" })?;
     let env = Env {
         params: &params,
@@ -130,8 +135,50 @@ fn rule(
         slice,
         program: None,
         body: Some(ZenExpression(body)),
+        bound,
     };
     Ok((rule_id, payload))
+}
+
+/// `Norn.bounded(lo, hi)` or `Norn.nonNegative()` on a rule with an integer output.
+fn derivation_bound(
+    scope: &Scope,
+    node: P<Node>,
+    output: &CoreType,
+) -> Result<DerivationBound, CompileError> {
+    let Some((Namespace::Norn, name, call)) = scope.builder_call(node) else {
+        return Err(CompileError::new(
+            "NORN-V2-LITERAL",
+            "bound must be Norn.bounded(lo, hi) or Norn.nonNegative()",
+            node,
+        ));
+    };
+    if !matches!(output, CoreType::Int(_)) {
+        return Err(CompileError::new(
+            "NORN-V2-NUMERIC",
+            "a bound needs an integer output such as T.int({ lo, hi })",
+            call,
+        ));
+    }
+    match (name, call.as_call_expression().arguments().nodes()) {
+        ("bounded", [lo, hi]) => {
+            let (lo, hi) = (scope.integer(*lo)?, scope.integer(*hi)?);
+            if lo > hi {
+                return Err(CompileError::new(
+                    "NORN-V2-NUMERIC",
+                    format!("empty bound {lo}..={hi}"),
+                    call,
+                ));
+            }
+            Ok(DerivationBound::Bounded { lo, hi })
+        }
+        ("nonNegative", []) => Ok(DerivationBound::NonNegative),
+        _ => Err(CompileError::new(
+            "NORN-V2-LITERAL",
+            format!("Norn.{name} is not a bound; use Norn.bounded(lo, hi) or Norn.nonNegative()"),
+            call,
+        )),
+    }
 }
 
 fn qualified_id(scope: &Scope, record: &Record) -> Result<String, CompileError> {

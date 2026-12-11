@@ -832,6 +832,7 @@ pub(crate) fn call_tool(
         | Command::Version { .. }
         | Command::Dev(_)
         | Command::Perform(_)
+        | Command::Mount(_)
         | Command::Add(_)
         | Command::Pack(_)
         | Command::Analyze(_)

@@ -42,6 +42,7 @@ mod defined_concepts;
 pub mod definition_catalog;
 pub(crate) mod definitions_diff;
 pub mod deontic;
+pub mod derivation_bounds;
 mod diagnostic;
 pub(crate) mod engine_release;
 pub mod entity_artifacts;

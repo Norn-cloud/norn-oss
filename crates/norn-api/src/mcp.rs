@@ -173,6 +173,16 @@ impl Session {
             instructions: None,
         })
     }
+    /// The catalog's tools, in name order.
+    #[must_use]
+    pub fn tools(&self) -> &[McpTool] {
+        &self.tools
+    }
+    /// MCP-CATALOG-1's digest of the binding and the catalog.
+    #[must_use]
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
     /// A stateless Streamable HTTP request: each POST is answered on its own
     /// over the catalog the server rebuilt for it, so no handshake state is
     /// carried between requests. The transport checks `MCP-Protocol-Version`.

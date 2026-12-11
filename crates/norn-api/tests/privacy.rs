@@ -671,25 +671,18 @@ fn privacy_catalog(add_reveal_policy: bool) -> (Vec<Env>, Env) {
     ));
     if add_reveal_policy {
         arts.push(art("registry/privacy/artifacts/privacy.reveal.policy.json"));
-        arts.push(from_v(json!({
-            "irVersion": "0.1", "artifactId": "canon.party.read.policy", "kind": "policy",
-            "namespace": "canon", "name": "Party read", "version": "0.1.0", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {"accessVersion": "0.1", "policyId": "canon.party.read", "rules": [{
-                "ruleId": "party_read", "actions": ["norn.read"], "resourceType": "canon.Party",
-                "scope": {"dimensions": ["org", "environment"]},
-                "allOf": [{"role": {"anyOf": ["member", "admin", "owner"]}}]
-            }]}
-        })));
+        arts.push(from_v(json!({"irVersion": "0.1", "artifactId": "canon.party.read.policy", "kind": "policy", "namespace": "canon", "name": "Party read", "version": "0.1.0", "lifecycle": "active", "scope": {}, "dependencies": [], "provenance": {"source": "system"}, "payload": {"accessVersion": "0.1", "policyId": "canon.party.read", "rules": [{"ruleId": "party_read", "actions": ["norn.read"], "resourceType": "canon.Party", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member", "admin", "owner"]}}]}]}})));
     }
     (arts, unmarked)
 }
 
 #[test]
-fn the_privacy_pack_admits_over_the_three_systems_set() {
+fn the_privacy_pack_admits_over_the_three_systems_set_and_pseudonymizes_a_party_name() {
     let (artifacts, canon) = privacy_catalog(true);
     assert!(!serialized(&canon).contains("pii.contact"));
     super::rest::admitted_input(&artifacts).expect("privacy set admitted");
+    let (cell, _directory) = provisioned_party(&artifacts, false);
+    assert_party_name_pseudonymized(&cell);
 }
 
 fn provisioned_party(artifacts: &[Env], receipt: bool) -> Fixture {
@@ -715,13 +708,6 @@ fn assert_party_name_pseudonymized(host: &Host) {
     let mask = &rec["masked"]["display_name"];
     assert_eq!(mask["mode"], "pseudonym");
     assert_eq!(mask["markings"], json!(["pii.contact"]));
-}
-
-#[test]
-fn a_provisioned_privacy_set_pseudonymizes_a_party_name() {
-    let (artifacts, _) = privacy_catalog(true);
-    let (cell, _directory) = provisioned_party(&artifacts, false);
-    assert_party_name_pseudonymized(&cell);
 }
 
 const METRIC_JSON: &str = r#"{"name":"demo.holdings","label":"demo.holdings","type":"simple","type_params":{"expr":"resource_code","metric_aggregation_params":{"semantic_model":"canon.Holding","agg":"count","agg_time_dimension":"observed_at"}},"x-norn":{"irVersion":"0.1","additivity":{"kind":"additive"},"timeDimension":{"property":"observed_at"},"owner":"demo","certified":false}}"#;
@@ -805,10 +791,8 @@ fn a_kernel_label_in_a_cell_without_markings_leaves_public_reads_served() {
     let batch = writes(at.key(), 2, seed);
     let (cell, _dir) = fixture(at, &unmarked_types(), &[], Some(&SECRET), vec![batch]);
     let at = scope(ORG);
-    assert_eq!(
-        read(&cell, &at, "viewer", ITEM, "i1")["values"]["name"],
-        "Lathe"
-    );
+    let item = read(&cell, &at, "viewer", ITEM, "i1");
+    assert_eq!(item["values"]["name"], "Lathe");
     if let Ok(run) = get_queried_object(&cell, &at, Some("viewer"), RUN, "r1", &Mapping) {
         assert!(run.values.as_ref().unwrap().get("detail").is_none());
     }

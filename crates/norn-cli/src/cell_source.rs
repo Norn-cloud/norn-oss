@@ -405,26 +405,7 @@ mod tests {
         let scratch = TempWorkspace::new("targets")?;
         scratch.write(
             "norn.json",
-            &json!({
-                "format": "norn-project/1",
-                "name": "demo-app",
-                "sources": ["src"],
-                "scope": { "orgId": "org_fallback", "environmentId": "dev_fallback" },
-                "defaultTarget": "dev",
-                "targets": {
-                    "dev": {
-                        "url": "http://127.0.0.1:8787",
-                        "org": "org_dev",
-                        "env": "dev",
-                        "tokenEnv": "NORN_DEV_TOKEN"
-                    },
-                    "staging": {
-                        "url": "https://staging.example.com",
-                        "org": "org_stage",
-                        "env": "staging"
-                    }
-                }
-            })
+            &json!({"format": "norn-project/1", "name": "demo-app", "sources": ["src"], "scope": {"orgId": "org_fallback", "environmentId": "dev_fallback"}, "defaultTarget": "dev", "targets": {"dev": {"url": "http://127.0.0.1:8787", "org": "org_dev", "env": "dev", "tokenEnv": "NORN_DEV_TOKEN"}, "staging": {"url": "https://staging.example.com", "org": "org_stage", "env": "staging"}}})
             .to_string(),
         )?;
         let src_dir = scratch.path().join("src");
@@ -459,18 +440,7 @@ mod tests {
         let scratch = TempWorkspace::new("bad-targets")?;
         scratch.write(
             "norn.json",
-            &json!({
-                "format": "norn-project/1",
-                "name": "bad-secret-app",
-                "sources": ["src"],
-                "defaultTarget": "dev",
-                "targets": {
-                    "dev": {
-                        "url": "https://cells.example.com",
-                        "token": "raw-secret-forbidden"
-                    }
-                }
-            })
+            &json!({"format": "norn-project/1", "name": "bad-secret-app", "sources": ["src"], "defaultTarget": "dev", "targets": {"dev": {"url": "https://cells.example.com", "token": "raw-secret-forbidden"}}})
             .to_string(),
         )?;
         let mut req = base_target();

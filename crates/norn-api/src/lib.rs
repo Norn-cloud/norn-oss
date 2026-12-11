@@ -92,6 +92,8 @@ pub mod local_cell;
 pub mod mcp;
 /// NET-ADDR-1: the shared internal-address rules for every outbound call.
 pub mod net;
+/// NORNFS-1: a caller-scoped tree of typed tool stubs and skills for codemode agents.
+pub mod nornfs;
 /// HOST-READ-7: exact value counts of a concept's categorical properties.
 pub mod object_facets;
 /// HOST-READ-4: an object's link neighbourhood and its source lineage.
@@ -124,6 +126,8 @@ pub mod routes;
 /// Start, read and list runs of installed flows (RUN-ROUTES-1).
 pub mod run_routes;
 pub mod scenarios;
+/// Runtime `MappedSourceACL ∩ NornOntologyAuthz` read enforcement (#413).
+pub mod source_acl;
 /// In-cell source sync over the pull engine: claims, steps and run reports.
 pub mod sources;
 /// STEP-PIN-1 (D2): target-definition pinning for parked `norn.action@1` flow steps.

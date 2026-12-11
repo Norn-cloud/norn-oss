@@ -1,0 +1,7 @@
+{
+  "code": "mapping.validation.invalid_source_acl",
+  "message": "source ACL mirror is not fail-closed: TTL out of bounds, a public or invalid id, a duplicated binding, or no owner, reader, or writer field",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T2"
+}
