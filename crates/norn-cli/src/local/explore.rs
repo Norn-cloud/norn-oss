@@ -613,7 +613,7 @@ fn run_step(
                 match answer {
                     Ok(value) => outcomes.push(json!({"ok": true, "value": value})),
                     Err(refusal) => {
-                        outcomes.push(json!({"ok": false, "refusalCode": refusal.code}))
+                        outcomes.push(json!({"ok": false, "refusalCode": refusal.code}));
                     }
                 }
             }
