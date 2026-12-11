@@ -228,7 +228,7 @@ fn project_resource_actions(
         if kinds.is_empty() {
             continue;
         }
-        for (object_type, _) in types.projected_subtypes(|name| kinds.get(name).is_some()) {
+        for (object_type, _) in types.projected_subtypes(|name| kinds.contains(name)) {
             pairs
                 .entry(ObjectTypeName(object_type.to_owned()))
                 .or_default()
