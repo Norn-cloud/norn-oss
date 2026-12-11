@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{
     AdmittedCore, CoreEnv, EvalExit, ReadSet, Totality, ValidatedInputs, Value, admit_core, eval,
+    eval_elided,
 };
+use norn_ir::v2::core::ElisionCertificate;
 use norn_ir::v2::core::{CoreProgram, Footprint, ReadPath, ReadSource, TrapKind};
 use norn_ir::v2::ty::CoreType;
 use norn_testkit::proptest::prelude::*;
@@ -78,6 +80,16 @@ fn check(seed: u64) -> (BTreeSet<TrapKind>, bool) {
         "seed {seed}: determinism"
     );
     let bound = core.report();
+    let elided = |cert: &ElisionCertificate| eval_elided(&core, &inputs, cert);
+    let mut certificate = core.elision_certificate();
+    assert_eq!(elided(&certificate), Ok(report.clone()));
+    let mut sites = certificate.proven_elidable.clone();
+    sites.extend(bound.traps.iter().map(|site| site.at));
+    let forged = ElisionCertificate::seal(core.digest(), sites);
+    assert_eq!(elided(&forged).is_err(), !bound.traps.is_empty());
+    certificate.digest.clear();
+    let foreign = ElisionCertificate::seal(&[0; 32], BTreeSet::new());
+    assert!(elided(&certificate).is_err() && elided(&foreign).is_err());
     assert!(
         report.fuel_used <= bound.cost_bound,
         "seed {seed}: fuel {report:?} > {bound:?}"

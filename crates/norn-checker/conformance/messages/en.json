@@ -2150,6 +2150,12 @@
     "ui.tier.custom_contract": {
       "message": "a custom catalog entry renders data without a declared contract: {$detail}"
     },
+    "v2.bound.refuted": {
+      "message": "{$rule}: returns {$result}, outside {$lo}..={$hi}, on {$inputs}"
+    },
+    "v2.bound.unknown": {
+      "message": "{$rule}: bound {$lo}..={$hi} is not proved ({$reason}); declare a narrower output or simplify the body"
+    },
     "v2.core.admit": {
       "message": "{$rule}: core admission refused the v2 program: {$reason}"
     },
