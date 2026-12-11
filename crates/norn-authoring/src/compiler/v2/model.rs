@@ -72,6 +72,17 @@ pub struct LifecycleDecl {
     pub initial: String,
 }
 
+/// Auditable `STRUCT-FP-1` waiver declaring a type or action intentionally
+/// distinct from `target`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DistinctFromDecl {
+    /// Qualified target object type or action id.
+    pub target: String,
+    /// Non-empty audit rationale.
+    pub reason: String,
+}
+
 /// `Norn.object`: an object type anchored to at least one L1/L2 interface.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,6 +124,9 @@ pub struct ObjectDecl {
     /// Owned child row collections, by link id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub owned_rows: BTreeMap<String, OwnedRowsDecl>,
+    /// Auditable `STRUCT-FP-1` waivers declaring this type distinct from other types.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub distinct_from: Vec<DistinctFromDecl>,
 }
 
 /// `namingSeries` of `Norn.object`: `prefix`, an optional date part, and a
@@ -251,6 +265,9 @@ pub struct ActionDecl {
     /// Owned row collections the call replaces from list inputs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owned_rows: Vec<OwnedRowsWriteDecl>,
+    /// Auditable `STRUCT-FP-1` waivers declaring this action distinct from other actions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub distinct_from: Vec<DistinctFromDecl>,
 }
 
 /// One link `decide` re-points: to another binding, or to the id a rule computes.

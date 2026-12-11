@@ -119,7 +119,7 @@ const FOUNDATION_NAMESPACE_PREFIXES: &[&str] = &[
 const FIX_MAPPING: &str = "Have the mapped target object type transitively implement core.Observation, core.Evidence, norn.SourceEvidence, or norn.SourceDocument so external ingests enforce source provenance and immutability laws (C1/C2/C4).";
 const FIX_LEDGER: &str = "Have the ledger-bound object type transitively implement core.EconomicEvent, core.ValuedEvent, core.LedgerEffect, core.Resource, core.Commitment, or core.Measure so quantity conservation and REA laws (C5) apply.";
 const FIX_HIERARCHY: &str = "Set acyclic: true on the self-referential hierarchy or ownership link (or inherit it by extending org.OrgUnit) so cyclic reporting or ownership chains are refused at commit.";
-const FIX_UNANCHORED: &str = "Compose an L1/L2 foundation interface (such as core.Observation, core.EconomicEvent, core.Resource, core.Agent, core.Commitment, core.TimeInterval, gov.Approval, org.OrgUnit, location.Site, or core.TaxonomyTerm), or move static lookup tables to shared PropertyType enums or Setting artifacts.";
+const FIX_UNANCHORED: &str = "Implement an L1/L2 foundation interface (such as core.Observation, core.EconomicEvent, core.Resource, core.Agent, core.Commitment, core.TimeInterval, canon.LineItem, data.Dataset, or location.GeoLocated) or extend an L2 foundation type (such as gov.Approval, org.OrgUnit, location.Site, canon.Party, agree.Agreement, or core.TaxonomyTerm), or move static lookup tables to shared PropertyType enums or Setting artifacts.";
 
 /// One structured capability-gating or domain-anchoring finding.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

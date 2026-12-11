@@ -296,6 +296,7 @@ mod suite {
     }
 
     #[test]
+    #[rustfmt::skip]
     fn unrelated_lifecycle_and_upsert_actions_on_distinct_entities_do_not_score_10000_bps() {
         let action_env = |id: &str, payload: &Value| envelope("demo", id, "action", payload);
         let transition = |id: &str, kind: &str, lc: &str, tr: &str| {
@@ -327,57 +328,25 @@ mod suite {
             )
         };
         let base = [
-            transition(
-                "warehouse.shipment.close",
-                "warehouse.Shipment",
-                "status",
-                "close",
-            ),
+            transition("warehouse.shipment.close", "warehouse.Shipment", "status", "close"),
             create("warehouse.shipment.create", "warehouse.Shipment"),
         ];
         let candidate = [
-            transition(
-                "payroll.run.approve",
-                "payroll.PayrollRun",
-                "state",
-                "approve",
-            ),
+            transition("payroll.run.approve", "payroll.PayrollRun", "state", "approve"),
             create("payroll.run.create", "payroll.PayrollRun"),
-            transition(
-                "warehouse.shipment.close_copy",
-                "warehouse.Shipment",
-                "status",
-                "close",
-            ),
+            transition("warehouse.shipment.close_copy", "warehouse.Shipment", "status", "close"),
         ];
         let report = analyze_structural_with_base(&candidate, &base);
         assert!(report.is_complete(), "{:?}", report.decode_errors);
-        assert!(
-            !report
-                .base_matches
-                .iter()
-                .any(|m| m.candidate_id.starts_with("payroll.") && m.similarity_bps == 10_000),
-            "unrelated actions must never score 10,000 bps: {:?}",
-            report.base_matches
-        );
-        assert!(
-            report.base_matches.iter().any(|m| {
-                m.candidate_id == "warehouse.shipment.close_copy"
-                    && m.base_id == "warehouse.shipment.close"
-                    && m.similarity_bps == 10_000
-            }),
-            "genuine duplicate on same entity must still score 10,000 bps: {:?}",
-            report.base_matches
-        );
+        assert!(!report.base_matches.iter().any(|m| m.candidate_id.starts_with("payroll.") && m.similarity_bps == 10_000), "unrelated actions must never score 10,000 bps: {:?}", report.base_matches);
+        assert!(report.base_matches.iter().any(|m| m.candidate_id == "warehouse.shipment.close_copy" && m.base_id == "warehouse.shipment.close" && m.similarity_bps == 10_000), "genuine duplicate on same entity must still score 10,000 bps: {:?}", report.base_matches);
     }
 
+    #[rustfmt::skip]
     fn mk(id: &str, props: &Value, waivers: Value) -> ArtifactEnvelope {
         let mut def = json!({"name": id, "properties": props});
-        if waivers.as_array().is_some_and(|a| !a.is_empty()) {
-            def["distinctFrom"] = waivers;
-        }
-        let payload = json!({"entityVersion": "2.0", "objectType": def});
-        envelope("demo", id, "entity", &payload)
+        if waivers.as_array().is_some_and(|a| !a.is_empty()) { def["distinctFrom"] = waivers; }
+        envelope("demo", id, "entity", &json!({"entityVersion": "2.0", "objectType": def}))
     }
 
     #[test]
@@ -469,6 +438,27 @@ mod suite {
             if let Some(dup) = found {
                 assert_eq!(dup.similarity_bps, expect_bps, "{dup:?}");
             }
+        }
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn v2_lifecycle_actions_distinguish_programs_and_detect_real_clones() {
+        let v2_act = |id: &str, to_state: &str, guard_state: &str, waiver: Option<&str>| {
+            let mut ext = json!({ "norn.v2/1.0.0": { "action": {
+                "contract": { "actionId": id, "bindings": [{ "name": "period", "mode": "pin", "objectType": "ledger.Period" }] },
+                "writes": [{ "binding": "period", "objectType": "ledger.Period", "property": "status", "rule": { "ruleId": format!("{id}.write"), "program": { "lit": to_state } } }],
+                "preconditions": [{ "refusal": "ledger.bad_state", "rule": { "ruleId": format!("{id}.pre"), "program": { "neq": guard_state } } }],
+                "refusals": ["ledger.bad_state"]
+            } } });
+            if let Some(target) = waiver { ext["norn.structural/1"] = json!({ "distinctFrom": [{ "target": target, "reason": "intentional alias" }] }); }
+            envelope("ledger", id, "action", &json!({ "actionId": id, "scopeRequired": ["orgId", "environmentId"], "idempotent": false, "ledgered": true, "inputSchema": { "type": "object", "properties": { "period": { "type": "string" } }, "required": ["period"] }, "outputSchema": { "type": "object", "properties": {} }, "writes": [{ "entityKind": "ledger.Period", "change": "modified" }], "extensions": ext }))
+        };
+        let report = analyze_structural(&[v2_act("ledger.close_period", "closed", "open", None), v2_act("ledger.reopen_period", "open", "closed", None), v2_act("ledger.close_period_clone", "closed", "open", None), v2_act("ledger.close_period_waived", "closed", "open", Some("ledger.close_period"))]);
+        for (other, expect_dup, expect_waived) in [("ledger.reopen_period", false, false), ("ledger.close_period_clone", true, false), ("ledger.close_period_waived", true, true)] {
+            let hit = report.non_trivial_duplicates.iter().find(|d| (d.left_id == "ledger.close_period" && d.right_id == other) || (d.left_id == other && d.right_id == "ledger.close_period"));
+            assert_eq!(hit.is_some(), expect_dup, "{other}: {hit:?}");
+            if let Some(dup) = hit { assert_eq!(dup.waived, expect_waived, "{dup:?}"); }
         }
     }
 }
