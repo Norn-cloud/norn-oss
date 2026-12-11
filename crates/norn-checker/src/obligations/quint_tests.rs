@@ -93,6 +93,20 @@ pub(super) fn source(artifacts: &[Value]) -> DefinitionSource {
     DefinitionSource::parse(&serde_json::to_string(artifacts).expect("source"), "[]")
         .expect("source")
 }
+fn approved(
+    source: &DefinitionSource,
+    registry: &BTreeSet<norn_ir::PropertyTypeName>,
+) -> ApprovedContract {
+    ApprovedContract::approve(
+        source,
+        registry,
+        json!({"expr":"norn-zen/6"}),
+        json!({"store":"empty"}),
+        json!({"level":"bounded"}),
+    )
+    .expect("admitted")
+}
+
 #[test]
 fn original_mutant_restore_and_visible_unknown_inventory() {
     let mut artifacts = fixture();
@@ -111,14 +125,7 @@ fn original_mutant_restore_and_visible_unknown_inventory() {
     assert_eq!(diagnostics, [], "{diagnostics:?}");
     let original = source(&artifacts);
     let registry = BTreeSet::new();
-    let authority = ApprovedContract::approve(
-        &original,
-        &registry,
-        json!({"expr":"norn-zen/6"}),
-        json!({"store":"empty"}),
-        json!({"level":"bounded"}),
-    )
-    .expect("admitted");
+    let authority = approved(&original, &registry);
     let profile = bounds(&artifacts);
     let good = authority
         .quint(&original, &registry, &profile)
@@ -207,14 +214,7 @@ fn finite_relation_is_backend_neutral() {
     let mut artifacts = fixture();
     let original = source(&artifacts);
     let registry = BTreeSet::new();
-    let authority = ApprovedContract::approve(
-        &original,
-        &registry,
-        json!({"expr":"norn-zen/6"}),
-        json!({"store":"empty"}),
-        json!({"level":"bounded"}),
-    )
-    .expect("admitted");
+    let authority = approved(&original, &registry);
     let profile = bounds(&artifacts);
     let neutral = authority
         .finite(&original, &registry, &profile)
@@ -356,14 +356,7 @@ fn affine_relation_retains_derivation_order_and_input_requirements() {
     ]);
     let original = source(&artifacts);
     let registry = BTreeSet::new();
-    let authority = ApprovedContract::approve(
-        &original,
-        &registry,
-        json!({"expr":"norn-zen/6"}),
-        json!({"store":"empty"}),
-        json!({"level":"bounded"}),
-    )
-    .expect("admitted");
+    let authority = approved(&original, &registry);
     let model = authority
         .finite(&original, &registry, &bounds(&artifacts))
         .expect("batch")
@@ -541,14 +534,7 @@ fn multiple_governing_laws_keep_distinct_goals_and_mutant_semantics() {
     let artifacts = two_laws();
     let registry = BTreeSet::new();
     let original = source(&artifacts);
-    let authority = ApprovedContract::approve(
-        &original,
-        &registry,
-        json!({"expr":"norn-zen/6"}),
-        json!({"store":"empty"}),
-        json!({"level":"bounded"}),
-    )
-    .expect("both laws admitted");
+    let authority = approved(&original, &registry);
     let profile = bounds(&artifacts);
     let good = authority
         .finite(&original, &registry, &profile)
@@ -595,14 +581,7 @@ fn an_unsupported_governing_law_does_not_suppress_supported_laws() {
     artifacts[3]["payload"]["response"]["expression"] = json!("self.amount * 1 >= 0");
     let registry = BTreeSet::new();
     let source = source(&artifacts);
-    let authority = ApprovedContract::approve(
-        &source,
-        &registry,
-        json!({"expr":"norn-zen/6"}),
-        json!({"store":"empty"}),
-        json!({"level":"bounded"}),
-    )
-    .expect("admitted native multiplication");
+    let authority = approved(&source, &registry);
     let batch = authority
         .finite(&source, &registry, &bounds(&artifacts))
         .expect("complete inventory");
