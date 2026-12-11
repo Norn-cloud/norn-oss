@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 
 #[path = "cedar_actions.rs"]
 mod actions;
-use actions::render_actions;
+use actions::{render_actions, v2_action_resource_kinds};
 
 use norn_ir::{
     ActionRoot, Link, Multiplicity, ObjectTypeDef, ObjectTypeName, Property, PropertyConstraints,
@@ -221,11 +221,14 @@ fn project_resource_actions(
         let [action] = definitions.as_slice() else {
             continue;
         };
-        let Some(program) = &action.effect_program else {
-            continue;
+        let kinds: BTreeSet<&str> = match &action.effect_program {
+            Some(program) => BTreeSet::from([program.target().object_kind]),
+            None => v2_action_resource_kinds(action),
         };
-        let target_type = program.target().object_kind;
-        for (object_type, _) in types.projected_subtypes(|ancestor| ancestor == target_type) {
+        if kinds.is_empty() {
+            continue;
+        }
+        for (object_type, _) in types.projected_subtypes(|name| BTreeSet::contains(&kinds, name)) {
             pairs
                 .entry(ObjectTypeName(object_type.to_owned()))
                 .or_default()
