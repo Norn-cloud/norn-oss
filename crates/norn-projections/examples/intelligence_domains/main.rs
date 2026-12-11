@@ -73,6 +73,16 @@ fn evaluate(d: &Domain, expected: &oracle::Answers) -> Result<Value> {
 
 #[test]
 fn scoped_domains_match_planted_answers() -> Result<()> {
-    assert_eq!(serde_json::to_vec(&run()?)?, serde_json::to_vec(&run()?)?);
-    Ok(())
+    for (mut domain, expected) in [
+        (domains::staffing()?, oracle::STAFFING),
+        (domains::procurement()?, oracle::PROCUREMENT),
+        (domains::collections()?, oracle::COLLECTIONS),
+    ] {
+        let first = serde_json::to_vec(&evaluate(&domain, &expected)?)?;
+        domain.facts.reverse();
+        assert_eq!(first, serde_json::to_vec(&evaluate(&domain, &expected)?)?);
+        domain.definitions.reverse();
+        assert_eq!(first, serde_json::to_vec(&evaluate(&domain, &expected)?)?);
+    }
+    oracle::controls()
 }
