@@ -226,6 +226,19 @@ pub(super) fn load_app_layer_bounded(
         env,
         boundary_root,
     };
+    let extra_manifest = manifest_base_paths(app_pack, boundary_root)?;
+    if extra_manifest.is_empty() {
+        return load_app_layer_with_base(base, app_pack, &scope);
+    }
+    let merged = merge_extra_base_layers(base, &extra_manifest, &scope)?;
+    load_app_layer_with_base(&merged, app_pack, &scope)
+}
+
+fn load_app_layer_with_base(
+    base: &LoadedBaseLayers,
+    app_pack: Option<&PackInput>,
+    scope: &PackScope<'_>,
+) -> Result<LoadedPacks, PackLoadError> {
     let mut questions = CollectedQuestions {
         retained: base.questions.clone(),
         standalone: base.standalone_questions.clone(),
@@ -234,17 +247,110 @@ pub(super) fn load_app_layer_bounded(
     let app_artifacts = match app_pack {
         None => Vec::new(),
         Some(PackInput::Source(path)) => {
-            load_source_artifacts_budgeted(&mut questions, path, &scope, &mut budget)?
+            crate::authoring::ts::v2::with_base_raw_artifacts(&base.base_artifacts, || {
+                load_source_artifacts_budgeted(&mut questions, path, scope, &mut budget)
+            })?
         }
         Some(PackInput::Artifacts(path)) => {
-            load_json_artifacts_budgeted(&mut questions, path, &scope, &mut budget)?
+            load_json_artifacts_budgeted(&mut questions, path, scope, &mut budget)?
         }
     };
+    let app_artifacts = crate::authoring::base_packs::strip_shadowed_v2_stubs_raw(
+        app_artifacts,
+        &base.base_artifacts,
+    );
     Ok(LoadedPacks {
         questions: questions.retained,
         standalone_questions: questions.standalone,
         base_artifacts: Arc::clone(&base.base_artifacts),
         app_artifacts,
+    })
+}
+
+fn manifest_base_paths(
+    app_pack: Option<&PackInput>,
+    boundary_root: Option<&Path>,
+) -> Result<Vec<PathBuf>, PackLoadError> {
+    let Some(PackInput::Source(path) | PackInput::Artifacts(path)) = app_pack else {
+        return Ok(Vec::new());
+    };
+    let target = crate::authoring::open_source_target_pinned(path).map_err(PackLoadError::Io)?;
+    let start_dir = match &target {
+        crate::authoring::PinnedSourceTarget::Directory(dir) => dir,
+        crate::authoring::PinnedSourceTarget::File { parent_dir, .. } => parent_dir,
+    };
+    let Some(app_root) =
+        crate::authoring::find_norn_app_root_from_dir(start_dir, boundary_root)
+            .map_err(PackLoadError::Io)?
+    else {
+        return Ok(Vec::new());
+    };
+    let root_dir = app_root.as_dir(start_dir);
+    let mut budget = crate::authoring::InvocationBudget::new();
+    let (entries, _strict) =
+        crate::authoring::base_packs::read_manifest_check_options_from_dir(root_dir, &mut budget)
+            .map_err(PackLoadError::Io)?;
+    let root_path = root_dir.display_path();
+    Ok(entries
+        .into_iter()
+        .map(|entry| {
+            if crate::authoring::base_packs::is_foundation_alias(&entry) {
+                entry
+            } else {
+                root_path.join(entry)
+            }
+        })
+        .collect())
+}
+
+fn merge_extra_base_layers(
+    base: &LoadedBaseLayers,
+    extra_paths: &[PathBuf],
+    scope: &PackScope<'_>,
+) -> Result<LoadedBaseLayers, PackLoadError> {
+    let mut budget = base.remaining_budget;
+    let mut questions = CollectedQuestions {
+        retained: base.questions.clone(),
+        standalone: base.standalone_questions.clone(),
+    };
+    let mut combined: Vec<Box<RawValue>> = base.base_artifacts.to_vec();
+    let mut seen_ids: BTreeSet<String> = combined
+        .iter()
+        .filter_map(|raw| artifact_id_of(raw))
+        .collect();
+    let mut loaded_foundation = false;
+    for path in extra_paths {
+        let loaded = if crate::authoring::base_packs::is_foundation_alias(path) {
+            if loaded_foundation {
+                continue;
+            }
+            loaded_foundation = true;
+            let raw = crate::authoring::base_packs::FOUNDATION_ARTIFACTS_JSON;
+            let parsed =
+                parse_raw_bundle_and_questions(&mut questions, raw, Path::new("<foundation>"))?;
+            if parsed.iter().all(|item| {
+                artifact_id_of(item).is_some_and(|id| BTreeSet::contains(&seen_ids, &id))
+            }) {
+                continue;
+            }
+            charge_budget(&mut budget, raw.len(), Path::new("<foundation>"))?;
+            parsed
+        } else {
+            load_auto_pack_budgeted(&mut questions, path, scope, &mut budget)?
+        };
+        for raw in loaded {
+            if let Some(id) = artifact_id_of(&raw)
+                && seen_ids.insert(id)
+            {
+                combined.push(raw);
+            }
+        }
+    }
+    Ok(LoadedBaseLayers {
+        questions: questions.retained,
+        standalone_questions: questions.standalone,
+        base_artifacts: Arc::from(combined),
+        remaining_budget: budget,
     })
 }
 
@@ -301,8 +407,30 @@ fn load_layers(
     scope: &PackScope<'_>,
     total_budget: u64,
 ) -> Result<LoadedPacks, PackLoadError> {
-    let base = load_base_layers_with_budget(base_paths, scope, total_budget)?;
-    load_app_layer_bounded(&base, app_pack, scope.org, scope.env, scope.boundary_root)
+    let manifest_paths = manifest_base_paths(app_pack, scope.boundary_root)?;
+    let effective_base = if manifest_paths.is_empty() {
+        base_paths.to_vec()
+    } else {
+        let has_cli_foundation = base_paths
+            .iter()
+            .any(|path| crate::authoring::base_packs::is_foundation_alias(path));
+        let cli_set: BTreeSet<&Path> = base_paths.iter().map(PathBuf::as_path).collect();
+        let mut combined =
+            Vec::with_capacity(manifest_paths.len().saturating_add(base_paths.len()));
+        for path in manifest_paths {
+            if crate::authoring::base_packs::is_foundation_alias(&path) {
+                if !has_cli_foundation {
+                    combined.push(path);
+                }
+            } else if !BTreeSet::contains(&cli_set, path.as_path()) {
+                combined.push(path);
+            }
+        }
+        combined.extend(base_paths.iter().cloned());
+        combined
+    };
+    let base = load_base_layers_with_budget(&effective_base, scope, total_budget)?;
+    load_app_layer_with_base(&base, app_pack, scope)
 }
 
 /// Load one step/request pack from either a `source` or `artifacts` path.

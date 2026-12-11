@@ -5,18 +5,108 @@
 //! `norn dev` all take it. `--client-out` renders the typed client module of
 //! the compiled v2 definitions.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use clap::Args;
 
 use norn_authoring::{AuthoringProgram, EnvelopeOptions, v2};
+use norn_ir::ObjectTypeName;
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use super::output::{ArtifactSink, emit_artifact};
 use crate::authoring::atomic_io::write_file_atomic;
 use crate::authoring::compile_scope::compile_with_project_scope;
 use crate::authoring::{AuthoringFailure, CompileArgs};
+
+struct ActiveBaseObjects {
+    objects: BTreeMap<ObjectTypeName, v2::BaseObjectSchema>,
+    cache_key: String,
+}
+
+thread_local! {
+    static ACTIVE_BASE_OBJECTS: RefCell<Option<Arc<ActiveBaseObjects>>> =
+        const { RefCell::new(None) };
+}
+
+struct BaseObjectsGuard(Option<Arc<ActiveBaseObjects>>);
+
+impl Drop for BaseObjectsGuard {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        ACTIVE_BASE_OBJECTS.with(|slot| {
+            let _replaced = slot.replace(previous);
+        });
+    }
+}
+
+fn with_base_envelopes<T>(envelopes: &[Value], run: impl FnOnce() -> T) -> T {
+    let objects = v2::base_objects_from_envelopes(envelopes);
+    if objects.is_empty() {
+        return run();
+    }
+    let key_bytes = serde_json::to_vec(&objects).unwrap_or_default();
+    let active = Arc::new(ActiveBaseObjects {
+        objects,
+        cache_key: crate::cache::sha256_hex(&key_bytes),
+    });
+    let previous = ACTIVE_BASE_OBJECTS.with(|slot| slot.replace(Some(active)));
+    let _guard = BaseObjectsGuard(previous);
+    run()
+}
+
+/// Bind external base object schemas extracted from `context_json`'s `base`
+/// array for v2 compilation during `run`.
+pub(crate) fn with_base_context_json<T>(context_json: &str, run: impl FnOnce() -> T) -> T {
+    let envelopes = serde_json::from_str::<Value>(context_json)
+        .ok()
+        .and_then(|ctx| ctx.get("base").and_then(Value::as_array).cloned())
+        .unwrap_or_default();
+    if envelopes.is_empty() {
+        return run();
+    }
+    with_base_envelopes(&envelopes, run)
+}
+
+/// Bind external base object schemas extracted from raw base artifact envelopes
+/// for v2 compilation during `run`.
+pub(crate) fn with_base_raw_artifacts<T>(
+    base_artifacts: &[Box<RawValue>],
+    run: impl FnOnce() -> T,
+) -> T {
+    if base_artifacts.is_empty() {
+        return run();
+    }
+    let envelopes: Vec<Value> = base_artifacts
+        .iter()
+        .filter_map(|raw| serde_json::from_str::<Value>(raw.get()).ok())
+        .collect();
+    with_base_envelopes(&envelopes, run)
+}
+
+/// Cache key distinguishing v2 compilations with active external base objects.
+pub(super) fn base_objects_cache_key() -> Option<String> {
+    ACTIVE_BASE_OBJECTS.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|active| active.cache_key.clone())
+    })
+}
+
+fn current_v2_options() -> v2::Options {
+    let base_objects = ACTIVE_BASE_OBJECTS.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map_or_default(|active| active.objects.clone())
+    });
+    v2::Options {
+        base_objects,
+        ..v2::Options::default()
+    }
+}
 
 /// Splits module roots into v2 modules and every other module, keeping order.
 pub(super) fn partition<'a>(
@@ -46,13 +136,14 @@ pub(super) fn compile(
             .map_or_else(|| vpath.trim_start_matches('/'), String::as_str)
             .to_owned()
     };
+    let v2_opts = current_v2_options();
     let mut failures = Vec::new();
     for group in v2::module_groups(program, roots).map_err(io)? {
         let files: Vec<&str> = group.iter().map(String::as_str).collect();
         let source_path = display(files.first().copied().unwrap_or_default());
         let outcome = match files.as_slice() {
-            [only] => v2::compile_program(program, only, &v2::Options::default()),
-            _ => v2::compile_program_graph(program, &files, &v2::Options::default()),
+            [only] => v2::compile_program(program, only, &v2_opts),
+            _ => v2::compile_program_graph(program, &files, &v2_opts),
         }
         .map_err(io)?;
         let output = match outcome {

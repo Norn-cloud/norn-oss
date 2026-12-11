@@ -208,9 +208,9 @@ fn v2_drafts_match_goldens_and_are_admitted() -> Result<()> {
             "{input}"
         );
         fs::write(path.join("draft.ts"), ts.as_str().unwrap_or_default())?;
-        let check = [
-            "check", "--source", "draft.ts", "--org", "o", "--env", "e", "--json",
-        ];
+        let check =
+            "check --source draft.ts --foundation --strict-anchoring --org o --env e --json";
+        let check: Vec<&str> = check.split(' ').collect();
         let checked: Value = serde_json::from_str(&cli(path, &check)?)?;
         assert_eq!(checked["admitted"], true, "{input}: {checked}");
     }

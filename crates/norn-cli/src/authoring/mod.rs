@@ -777,137 +777,84 @@ fn resolve_check_scope(
     }
 }
 
-struct CompiledCheckSource {
-    artifacts_json: String,
-    org: String,
-    env: String,
-    app_root: Option<TrustedDir>,
-}
-
-fn resolve_app_root_dir(
-    app_root: Option<AppRootMatch>,
-    start_dir: TrustedDir,
-) -> Option<TrustedDir> {
-    match app_root {
-        Some(AppRootMatch::SameAsStart) => Some(start_dir),
-        Some(AppRootMatch::Ancestor(dir)) => Some(dir),
-        None => None,
-    }
-}
-
-fn compile_check_dir_target(
-    root_dir: TrustedDir,
-    app_root: Option<AppRootMatch>,
+fn resolve_check_source_scope(
+    target: &PinnedSourceTarget,
+    app_root: Option<&AppRootMatch>,
     req: &CheckSourceRequest<'_>,
     budget: &mut InvocationBudget,
-) -> Result<CompiledCheckSource, AuthoringFailure> {
-    let manifest = if matches!(app_root, Some(AppRootMatch::SameAsStart)) {
-        read_norn_manifest_from_dir(&root_dir, budget).map_err(AuthoringFailure::Io)?
-    } else {
-        None
-    };
-    let ancestor_scope = if req.scope.org.is_none() && req.scope.env.is_none() {
-        match app_root.as_ref() {
-            Some(AppRootMatch::Ancestor(dir)) => {
-                read_norn_scope_from_dir(dir, budget).map_err(AuthoringFailure::Io)?
-            }
-            Some(AppRootMatch::SameAsStart) | None => None,
-        }
-    } else {
-        None
-    };
-    let default_scope = manifest
-        .as_ref()
-        .and_then(|app| app.org_id.as_deref().zip(app.environment_id.as_deref()))
-        .or_else(|| {
-            ancestor_scope
-                .as_ref()
-                .map(|(org, env)| (org.as_str(), env.as_str()))
-        });
-    let (resolved_org, resolved_env) =
-        resolve_check_scope(req, default_scope).map_err(AuthoringFailure::Io)?;
-    validate_non_empty_scope("--org", &resolved_org)?;
-    validate_non_empty_scope("--env", &resolved_env)?;
-    let opts = CompileDirOptions {
-        org: &resolved_org,
-        env: &resolved_env,
-        forbid_unsafe_zen: req.forbid_unsafe_zen,
-        tool_root: req.tool_root,
-        boundary_root: req.boundary_root,
-        sources: CompileSourceOptions {
-            allow_empty: false,
-            provenance_root: None,
-        },
-    };
-    let artifacts_json = compile_directory_pinned(&root_dir, manifest.as_ref(), &opts, budget)?;
-    Ok(CompiledCheckSource {
-        artifacts_json,
-        org: resolved_org,
-        env: resolved_env,
-        app_root: resolve_app_root_dir(app_root, root_dir),
-    })
-}
-
-fn compile_check_source_pinned(
-    target: PinnedSourceTarget,
-    app_root: Option<AppRootMatch>,
-    req: &CheckSourceRequest<'_>,
-    budget: &mut InvocationBudget,
-) -> Result<CompiledCheckSource, AuthoringFailure> {
-    match target {
+) -> Result<(String, String, Option<NornAppManifest>), AuthoringFailure> {
+    let (manifest, default_scope) = match target {
         PinnedSourceTarget::Directory(root_dir) => {
-            compile_check_dir_target(root_dir, app_root, req, budget)
+            let manifest = if matches!(app_root, Some(AppRootMatch::SameAsStart)) {
+                read_norn_manifest_from_dir(root_dir, budget).map_err(AuthoringFailure::Io)?
+            } else {
+                None
+            };
+            let ancestor_scope = if req.scope.org.is_none() && req.scope.env.is_none() {
+                match app_root {
+                    Some(AppRootMatch::Ancestor(dir)) => {
+                        read_norn_scope_from_dir(dir, budget).map_err(AuthoringFailure::Io)?
+                    }
+                    Some(AppRootMatch::SameAsStart) | None => None,
+                }
+            } else {
+                None
+            };
+            let scope = manifest
+                .as_ref()
+                .and_then(|app| app.org_id.as_deref().zip(app.environment_id.as_deref()))
+                .map(|(org, env)| (org.to_owned(), env.to_owned()))
+                .or(ancestor_scope);
+            (manifest, scope)
         }
-        PinnedSourceTarget::File {
-            parent_dir,
-            file_name,
-            display_path,
-            opened,
-        } => {
+        PinnedSourceTarget::File { parent_dir, .. } => {
             let inherited_scope = if req.scope.org.is_none() && req.scope.env.is_none() {
-                match app_root.as_ref() {
-                    Some(matched) => read_norn_scope_from_dir(matched.as_dir(&parent_dir), budget)
+                match app_root {
+                    Some(matched) => read_norn_scope_from_dir(matched.as_dir(parent_dir), budget)
                         .map_err(AuthoringFailure::Io)?,
                     None => None,
                 }
             } else {
                 None
             };
-            let (resolved_org, resolved_env) = resolve_check_scope(
-                req,
-                inherited_scope
-                    .as_ref()
-                    .map(|(org, env)| (org.as_str(), env.as_str())),
-            )
-            .map_err(AuthoringFailure::Io)?;
-            validate_non_empty_scope("--org", &resolved_org)?;
-            validate_non_empty_scope("--env", &resolved_env)?;
-            let opts = CompileDirOptions {
-                org: &resolved_org,
-                env: &resolved_env,
-                forbid_unsafe_zen: req.forbid_unsafe_zen,
-                tool_root: req.tool_root,
-                boundary_root: req.boundary_root,
-                sources: CompileSourceOptions {
-                    allow_empty: false,
-                    provenance_root: None,
-                },
-            };
-            let artifacts_json = compile_single_file_pinned(
-                &parent_dir,
-                &file_name,
-                &display_path,
-                opened,
-                &opts,
-                budget,
-            )?;
-            Ok(CompiledCheckSource {
-                artifacts_json,
-                org: resolved_org,
-                env: resolved_env,
-                app_root: resolve_app_root_dir(app_root, parent_dir),
-            })
+            (None, inherited_scope)
         }
+    };
+    let (resolved_org, resolved_env) = resolve_check_scope(
+        req,
+        default_scope
+            .as_ref()
+            .map(|(org, env)| (org.as_str(), env.as_str())),
+    )
+    .map_err(AuthoringFailure::Io)?;
+    validate_non_empty_scope("--org", &resolved_org)?;
+    validate_non_empty_scope("--env", &resolved_env)?;
+    Ok((resolved_org, resolved_env, manifest))
+}
+
+fn compile_check_target(
+    target: PinnedSourceTarget,
+    manifest: Option<&NornAppManifest>,
+    opts: &CompileDirOptions<'_>,
+    budget: &mut InvocationBudget,
+) -> Result<String, AuthoringFailure> {
+    match target {
+        PinnedSourceTarget::Directory(root_dir) => {
+            compile_directory_pinned(&root_dir, manifest, opts, budget)
+        }
+        PinnedSourceTarget::File {
+            parent_dir,
+            file_name,
+            display_path,
+            opened,
+        } => compile_single_file_pinned(
+            &parent_dir,
+            &file_name,
+            &display_path,
+            opened,
+            opts,
+            budget,
+        ),
     }
 }
 
@@ -953,10 +900,11 @@ pub(crate) fn execute_check_source_run(
         },
         None => (Vec::new(), false),
     };
-    let compiled = match compile_check_source_pinned(target, app_root, req, &mut budget) {
-        Ok(result) => result,
-        Err(failure) => return failure.into_output().into(),
-    };
+    let (resolved_org, resolved_env, manifest) =
+        match resolve_check_source_scope(&target, app_root.as_ref(), req, &mut budget) {
+            Ok(resolved) => resolved,
+            Err(failure) => return failure.into_output().into(),
+        };
 
     let raw_context = match req.context {
         Some(ctx_path) => match crate::cell::read_regular_file_bounded(
@@ -972,8 +920,8 @@ pub(crate) fn execute_check_source_run(
 
     let base_scope = base_packs::BasePackScope {
         scope: crate::authoring::ExplicitScope {
-            org: Some(&compiled.org),
-            env: Some(&compiled.env),
+            org: Some(&resolved_org),
+            env: Some(&resolved_env),
         },
         forbid_unsafe_zen: req.forbid_unsafe_zen,
         tool_root: req.tool_root,
@@ -981,7 +929,7 @@ pub(crate) fn execute_check_source_run(
     };
     let context_json = match base_packs::merge_base_packs_into_context(
         &raw_context,
-        compiled.app_root.as_ref(),
+        app_root.as_ref().map(|matched| matched.as_dir(start_dir)),
         &manifest_base_packs,
         req.base,
         &base_scope,
@@ -991,10 +939,28 @@ pub(crate) fn execute_check_source_run(
         Err(failure) => return failure.into_output().into(),
     };
 
+    let opts = CompileDirOptions {
+        org: &resolved_org,
+        env: &resolved_env,
+        forbid_unsafe_zen: req.forbid_unsafe_zen,
+        tool_root: req.tool_root,
+        boundary_root: req.boundary_root,
+        sources: CompileSourceOptions {
+            allow_empty: false,
+            provenance_root: None,
+        },
+    };
+    let artifacts_json = match ts::v2::with_base_context_json(&context_json, || {
+        compile_check_target(target, manifest.as_ref(), &opts, &mut budget)
+    }) {
+        Ok(json) => json,
+        Err(failure) => return failure.into_output().into(),
+    };
+
     let effective_policy = policy.with_manifest(manifest_strict_anchoring);
     base_packs::run_checked_with_context(
         &effective_policy,
-        &compiled.artifacts_json,
+        &artifacts_json,
         context_json,
         &base_scope.scope,
     )

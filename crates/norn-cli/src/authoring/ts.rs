@@ -799,6 +799,7 @@ pub(crate) fn compile_ts_targets_into(
             opts.env,
             opts.forbid_unsafe_zen,
             single_module,
+            v2::base_objects_cache_key(),
         ),
     );
     let mut sink = ArtifactSink {

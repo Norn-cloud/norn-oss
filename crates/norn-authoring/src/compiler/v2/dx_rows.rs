@@ -47,6 +47,10 @@ pub(super) fn object_rows(
     record: &Record,
 ) -> Result<(), CompileError> {
     let (series, rows) = inherited.unwrap_or_default();
+    if series.is_some() {
+        decl.inherited.naming_series = true;
+    }
+    decl.inherited.owned_rows.extend(rows.keys().cloned());
     decl.naming_series = series;
     decl.owned_rows = rows;
     if let Some(node) = record.get("namingSeries") {

@@ -104,9 +104,10 @@ impl Emitter<'_> {
         let mut lines = vec![
             format!("export const {} = Norn.object(domain, {{", table.entity),
             format!("  name: \"{}\",", table.entity),
-            format!("  implements: [\"{ns}.SourceRecord\"],"),
+            "  implements: [\"source.Synced\"],".to_owned(),
             "  properties: {".to_owned(),
         ];
+        let mut has_id = false;
         for (column_index, column) in table.columns.iter().enumerate() {
             if BTreeSet::contains(&linked, &column_index)
                 || lifecycle.is_some_and(|l| l.column == column.name)
@@ -114,11 +115,24 @@ impl Emitter<'_> {
                 continue;
             }
             let marking = marked.get(&column_index).copied();
-            lines.push(format!(
-                "    {}: {},",
-                column.property,
+            let ty = if column.property == "id" {
+                has_id = true;
+                if column.kind == Kind::Text && !column.nullable() && column.literals.is_empty() {
+                    type_expr(column, marking)?
+                } else {
+                    let text = format!("T.text({{ maxBytes: {} }})", column.max_bytes.max(256));
+                    match marking {
+                        Some(id) => format!("T.protected({}, {text})", literal(&id)?),
+                        None => text,
+                    }
+                }
+            } else {
                 type_expr(column, marking)?
-            ));
+            };
+            lines.push(format!("    {}: {ty},", column.property));
+        }
+        if !has_id {
+            lines.push("    id: T.text({ maxBytes: 256 }),".to_owned());
         }
         lines.push("  },".to_owned());
         let entries: Vec<String> = self
@@ -160,10 +174,9 @@ impl Emitter<'_> {
         if self.draft.quarantine.is_empty() {
             return Ok(());
         }
-        let ns = self.draft.namespace;
         let reasons: BTreeSet<&str> = self.draft.quarantine.iter().map(|q| q.reason).collect();
         self.out.push(format!(
-            "export const QuarantineRow = Norn.object(domain, {{\n  name: \"QuarantineRow\",\n  implements: [\"{ns}.SourceQuarantine\"],\n  properties: {{\n    dataset: T.text({{ maxBytes: 256 }}),\n    row_id: T.text({{ maxBytes: 256 }}),\n    reason: T.enum({}),\n    rule: T.text({{ maxBytes: 1024 }}),\n  }},\n}})",
+            "export const QuarantineRow = Norn.object(domain, {{\n  name: \"QuarantineRow\",\n  implements: [\"source.Synced\"],\n  properties: {{\n    id: T.text({{ maxBytes: 256 }}),\n    dataset: T.text({{ maxBytes: 256 }}),\n    row_id: T.text({{ maxBytes: 256 }}),\n    reason: T.enum({}),\n    rule: T.text({{ maxBytes: 1024 }}),\n  }},\n}})",
             literal(&reasons)?
         ));
         let binding = self.binding("quarantine_row_summary");

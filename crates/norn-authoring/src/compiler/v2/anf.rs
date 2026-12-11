@@ -52,6 +52,8 @@ pub(super) struct Env<'a> {
     pub(super) inputs: &'a BTreeMap<String, CoreType>,
     /// Object declarations by qualified type name.
     pub(super) objects: &'a BTreeMap<String, ObjectDecl>,
+    /// External base object schemas (from `--base` / `--foundation`) by qualified type name.
+    pub(super) base_objects: &'a BTreeMap<String, ObjectDecl>,
     /// `Norn.setting` bindings declared above the lambda.
     pub(super) settings: &'a BTreeMap<String, SettingConst>,
 }
@@ -382,7 +384,13 @@ impl<'a> Core<'a> {
                 at,
             ));
         };
-        let mut current = self.env.objects.get(&start.0);
+        let lookup = |name: &str| {
+            self.env
+                .objects
+                .get(name)
+                .or_else(|| self.env.base_objects.get(name))
+        };
+        let mut current = lookup(&start.0);
         let mut links = Vec::new();
         for &hop in hops {
             if let Some(decl) = current {
@@ -393,7 +401,7 @@ impl<'a> Core<'a> {
                         at,
                     ));
                 };
-                current = self.env.objects.get(&link.target.0);
+                current = lookup(&link.target.0);
             }
             links.push(LinkId(hop.to_owned()));
         }

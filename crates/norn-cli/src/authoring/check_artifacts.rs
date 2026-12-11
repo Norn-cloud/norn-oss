@@ -11,7 +11,7 @@ use serde_json::value::RawValue;
 
 use super::fs_io::{InvocationBudget, LoadedFile, is_json_file};
 use super::trusted_dir::{PinnedSourceTarget, TrustedDir, open_source_target_pinned};
-use super::zero_ci::find_norn_app_root_from_dir;
+use super::zero_ci::{AppRootMatch, find_norn_app_root_from_dir};
 use super::{AuthoringFailure, CommandOutput, MAX_CHECK_CONTEXT_BYTES, base_packs};
 use crate::cache::{self, Entry, sha256_hex};
 use crate::check_render::{CheckFormat, CheckRun, render_run};
@@ -149,47 +149,51 @@ fn check_artifacts(
         Ok(input) => input,
         Err(err) => return input_failure(err),
     };
-    let options = read_project_options(
+    let mut project = match read_project_options(
         &start_dir,
         req.boundary_root,
         explicit.is_none(),
         &mut budget,
-    );
-    let (mut project_scope, mut strict_anchoring, mut manifest_foundation, mut manifest_hash) =
-        match options {
-            Ok(options) => options,
-            Err(err) => return input_failure(candidates.json(req.artifacts).err().unwrap_or(err)),
-        };
-    if manifest_hash.is_none()
+    ) {
+        Ok(options) => options,
+        Err(err) => return input_failure(candidates.json(req.artifacts).err().unwrap_or(err)),
+    };
+    if project.manifest_hash.is_none()
         && req.boundary_root.is_none()
         && let Ok(cwd) = std::env::current_dir()
         && let Ok(cwd_dir) = TrustedDir::open(&cwd)
     {
+        let cwd_dir = Arc::new(cwd_dir);
         let cwd_opts = match read_project_options(&cwd_dir, None, explicit.is_none(), &mut budget) {
             Ok(opts) => opts,
             Err(err) => return input_failure(candidates.json(req.artifacts).err().unwrap_or(err)),
         };
-        if cwd_opts.3.is_some() {
-            (
-                project_scope,
-                strict_anchoring,
-                manifest_foundation,
-                manifest_hash,
-            ) = cwd_opts;
+        if cwd_opts.manifest_hash.is_some() {
+            project = cwd_opts;
         }
     }
-    let effective_base = base_packs::expand_foundation_base(manifest_foundation, req.base);
+    let has_manifest_base_packs = !project.base_packs.is_empty();
+    let manifest_base_packs = if has_manifest_base_packs {
+        base_packs::expand_foundation_base(project.foundation, &project.base_packs)
+    } else {
+        Vec::new()
+    };
+    let effective_base = if has_manifest_base_packs {
+        req.base.to_vec()
+    } else {
+        base_packs::expand_foundation_base(project.foundation, req.base)
+    };
     let scope = explicit
-        .or(project_scope)
+        .or(project.scope)
         .or_else(|| infer_bundle_scope(&candidates));
     let raw_context = read_context(req.context, scope.is_some());
     let snapshot = match (&raw_context, format) {
-        (Ok(context), Some(format)) if cache::active() => RawInputs {
+        (Ok(context), Some(format)) if cache::active() && !has_manifest_base_packs => RawInputs {
             policy: &policy,
             format,
             scope: &scope,
-            strict_anchoring,
-            manifest_hash: manifest_hash.as_deref(),
+            strict_anchoring: project.strict_anchoring,
+            manifest_hash: project.manifest_hash.as_deref(),
             context,
         }
         .snapshot(req, &effective_base, &candidates, budget.clone()),
@@ -206,8 +210,10 @@ fn check_artifacts(
     let run = run_artifact_check(
         &ArtifactCheckMiss {
             req,
+            app_root: project.app_root.as_deref(),
+            manifest_base_packs: &manifest_base_packs,
             base: &effective_base,
-            policy: policy.with_manifest(strict_anchoring),
+            policy: policy.with_manifest(project.strict_anchoring),
             format,
             legacy_input,
             scope: &scope,
@@ -225,6 +231,8 @@ fn check_artifacts(
 
 struct ArtifactCheckMiss<'a, 'r> {
     req: &'a CheckArtifactsRequest<'r>,
+    app_root: Option<&'a TrustedDir>,
+    manifest_base_packs: &'a [PathBuf],
     base: &'a [PathBuf],
     policy: CheckPolicy,
     format: Option<CheckFormat>,
@@ -264,8 +272,8 @@ fn run_artifact_check(
         Some(packs) => base_packs::merge_json_base_packs(&raw_context, packs)?,
         None => base_packs::merge_base_packs_into_context(
             &raw_context,
-            None,
-            &[],
+            miss.app_root,
+            miss.manifest_base_packs,
             miss.base,
             &base_scope,
             budget,
@@ -413,35 +421,49 @@ fn load_candidates(
     }
 }
 
-type ProjectCheckOptions = (CheckScope, bool, bool, Option<String>);
+#[derive(Default)]
+struct ProjectCheckOptions {
+    scope: CheckScope,
+    strict_anchoring: bool,
+    foundation: bool,
+    base_packs: Vec<PathBuf>,
+    app_root: Option<Arc<TrustedDir>>,
+    manifest_hash: Option<String>,
+}
 
 fn read_project_options(
-    start_dir: &TrustedDir,
+    start_dir: &Arc<TrustedDir>,
     boundary_root: Option<&Path>,
     want_project_scope: bool,
     budget: &mut InvocationBudget,
 ) -> Result<ProjectCheckOptions, String> {
     let Some(app_root) = find_norn_app_root_from_dir(start_dir, boundary_root)? else {
-        return Ok((None, false, false, None));
+        return Ok(ProjectCheckOptions::default());
     };
-    let dir = app_root.as_dir(start_dir);
-    let Some(raw) = dir.try_read_regular_file_rel(Path::new("norn.json"), budget)? else {
-        return Ok((None, false, false, None));
+    let root_arc = match app_root {
+        AppRootMatch::SameAsStart => Arc::clone(start_dir),
+        AppRootMatch::Ancestor(dir) => Arc::new(dir),
     };
-    let manifest_display = dir.display_path().join("norn.json");
+    let Some(raw) = root_arc.try_read_regular_file_rel(Path::new("norn.json"), budget)? else {
+        return Ok(ProjectCheckOptions::default());
+    };
+    let manifest_display = root_arc.display_path().join("norn.json");
     let parsed: Value = serde_json::from_str(&raw)
         .map_err(|err| format!("{}: invalid JSON: {err}", manifest_display.display()))?;
-    let project_scope = want_project_scope
+    let scope = want_project_scope
         .then(|| super::parse_norn_scope(&parsed))
         .flatten();
     let strict_anchoring = base_packs::parse_manifest_strict_anchoring(&parsed, &manifest_display)?;
     let foundation = base_packs::parse_manifest_foundation(&parsed, &manifest_display)?;
-    Ok((
-        project_scope,
+    let base_packs = base_packs::parse_manifest_base_packs(&parsed, &manifest_display)?;
+    Ok(ProjectCheckOptions {
+        scope,
         strict_anchoring,
         foundation,
-        cache::json_key(&raw),
-    ))
+        base_packs,
+        app_root: Some(root_arc),
+        manifest_hash: cache::json_key(&raw),
+    })
 }
 
 /// Reads one artifact file exactly (its bytes are the receipt's source text).
