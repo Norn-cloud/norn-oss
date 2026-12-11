@@ -13,7 +13,7 @@ const LOCALE_VALUED = new Set(["label", "localizedDescription", "description", "
 const MEMBER_LABELS = new Set(["propertyLabels", "properties"])
 const VALUE_LABELS = new Set(["valueLabels", "values"])
 const DOMAIN_BUILDERS = new Set(["type", "extendType", "interfaceType", "action", "upsertAction", "transitionAction", "access", "view", "link"])
-const WRAPPERS = new Set(["ParenthesizedExpression", "TSAsExpression", "TSSatisfiesExpression"])
+const WRAPPERS = new Set(["ParenthesizedExpression", "TSAsExpression", "TSSatisfiesExpression", "TSTypeAssertion"])
 
 const unwrap = (node) => {
   let inner = node

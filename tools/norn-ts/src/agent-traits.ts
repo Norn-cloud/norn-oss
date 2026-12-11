@@ -54,14 +54,14 @@ const AGENT_TRAITS: ReadonlyArray<AgentTrait> = [
       "Wildcard roles, allow-all fallbacks, or continuing after an authorization refusal.",
       "Explaining an exception only in a comment, a commit message or CI configuration.",
     ],
-    verify: ["norn check --source src", "norn compile src --out .norn/ir.json", "norn explain outline --defs .norn/ir.json"],
+    verify: ["norn check --source src", "mkdir -p .norn && norn compile src --out .norn/ir.json", "norn explain outline --defs .norn/ir.json"],
   },
   {
     id: "zero-ci-local-verify",
     summary: "Verify on the machine or in the browser with the `norn` CLI; downstream apps carry no CI.",
     rule: "The checker that admits a change runs locally, so a passing local check is the evidence.",
     do: [
-      "Run `norn fmt --check src`, `norn check --source src` and `norn explain` before declaring a change done.",
+      "Run `norn fmt --check src`, `norn check --source src` and `norn explain outline --defs .norn/ir.json` before declaring a change done.",
       "Exercise behaviour with `norn test --source src <scenarios>` and bounded exploration with `norn test --source src --explore <target>`.",
       "Report evidence at the strength the run established: admitted, scenario-tested or explored.",
     ],
