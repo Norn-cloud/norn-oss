@@ -55,6 +55,7 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
             ));
         }
         let complete = windows.iter().copied().any(|w| covers(w, a));
+        let last_unlinked = events.last_unlinked(a);
         let mut triggered = false;
         let candidates = events
             .by_action
@@ -74,16 +75,7 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
                 .into_iter()
                 .flatten()
                 .copied();
-            let unlinked = events
-                .unlinked
-                .get(a.effect.as_str())
-                .into_iter()
-                .flatten()
-                .any(|e| {
-                    Some(e.kind) == effect_kind(a.analysis)
-                        && e.commit_seq >= t.commit_seq
-                        && e.commit_seq <= a.deadline_commit
-                });
+            let unlinked = last_unlinked.is_some_and(|seq| seq >= t.commit_seq);
             findings.push(evaluate(f, p, a, t, effects, complete && !unlinked));
         }
         if !triggered {
@@ -198,12 +190,42 @@ fn reviewed(probe: &Probe) -> Result<Assertions<'_>, &'static str> {
 struct Observations<'a> {
     by_action: BTreeMap<&'a str, Vec<&'a Observation>>,
     effects: BTreeMap<&'a str, Vec<&'a Observation>>,
-    unlinked: BTreeMap<&'a str, Vec<&'a Observation>>,
+    instances: BTreeMap<&'a str, &'a Observation>,
+}
+
+impl Observations<'_> {
+    /// Only triggers at or before an unresolved candidate lose coverage.
+    fn last_unlinked(&self, a: &Assertion) -> Option<u64> {
+        let kind = effect_kind(a.analysis)?;
+        self.by_action
+            .get(a.effect.as_str())?
+            .iter()
+            .filter(|e| {
+                e.kind == kind && e.commit_seq <= a.deadline_commit && !self.has_trigger(a, e)
+            })
+            .map(|e| e.commit_seq)
+            .max()
+    }
+
+    /// Resolve within the same pinned projection, independent of input order.
+    /// A dangling reference cannot rule out a missing causal link.
+    fn has_trigger(&self, a: &Assertion, e: &Observation) -> bool {
+        e.trigger_ref
+            .as_deref()
+            .and_then(|id| self.instances.get(id))
+            .is_some_and(|t| {
+                t.kind == Kind::Original
+                    && t.action == a.trigger
+                    && t.commit_seq < e.commit_seq
+                    && t.grade != Grade::Unknown
+                    && linked(a, t)
+            })
+    }
 }
 
 fn observations(probe: &Probe) -> Result<Observations<'_>, &'static str> {
     let p = &probe.pins;
-    let mut events = BTreeMap::new();
+    let mut index = Observations::default();
     for e in probe
         .evidence
         .iter()
@@ -216,20 +238,18 @@ fn observations(probe: &Probe) -> Result<Observations<'_>, &'static str> {
         if e.instance_ref.trim().is_empty() || e.commit_ref.trim().is_empty() {
             return Err("empty observation identity");
         }
-        if events
+        if index
+            .instances
             .insert(&e.instance_ref, e)
             .is_some_and(|prior| prior != e)
         {
             return Err("conflicting observation identity");
         }
     }
-    let mut index = Observations::default();
-    for e in events.into_values() {
+    for &e in index.instances.values() {
         index.by_action.entry(&e.action).or_default().push(e);
         if let Some(trigger) = e.trigger_ref.as_ref().filter(|r| !r.trim().is_empty()) {
             index.effects.entry(trigger).or_default().push(e);
-        } else {
-            index.unlinked.entry(&e.action).or_default().push(e);
         }
     }
     Ok(index)
