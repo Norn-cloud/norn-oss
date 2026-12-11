@@ -6,20 +6,22 @@ interface AgentTrait {
   readonly do: ReadonlyArray<string>
   readonly avoid: ReadonlyArray<string>
   readonly verify: ReadonlyArray<string>
+  readonly enforcement?: string
 }
 
 const AGENT_TRAITS: ReadonlyArray<AgentTrait> = [
   {
-    id: "v2-declarative-ir",
-    summary: "Author typed definitions; IR, OpenAPI and SDKs are compiled, never hand-edited.",
-    rule: "Every object, action, rule and law is a typed builder call that the compiler lowers to canonical JSON IR.",
+    id: "declarative-ir",
+    summary: "Author typed definitions; IR and typed clients are compiled, never hand-edited.",
+    rule: "Every object, action, law and label is a typed builder call that the compiler lowers to canonical JSON IR.",
     do: [
-      "Declare shapes with `Norn.object` / `Norn.type` and Effect `Schema`; behaviour with `Norn.action`, `Norn.rule` and `Norn.law`.",
+      "In `@norn/authoring` modules (the starter profile), declare a `const domain = Norn.domain({ version })` and build with `domain.type`, `domain.action`, `domain.upsertAction` and `domain.access`, or the top-level `Norn.type`, `Norn.object`, `Norn.action`, `Norn.law` and `Norn.labels`.",
+      "In `@norn/authoring/v2` modules, use the v2 builders `Norn.object`, `Norn.action`, `Norn.rule`, `Norn.law`, `Norn.access` and `Norn.declassify`; v2 modules import only from `@norn/authoring/v2`.",
       "Keep definitions declarative: the compiler reads their syntax, so runtime callbacks and computed builder arguments do not survive extraction.",
-      "Regenerate artifacts with `norn compile` and typed clients with `norn-ts codegen`.",
+      "Compile with `norn compile src --out .norn/ir.json` and generate typed clients with `norn-ts codegen --ts .norn/ir.json`.",
     ],
     avoid: [
-      "Editing anything under `generated/`; its signed `@generated` header fails `norn-anti-forgery/no-generated-edits`.",
+      "Editing generated IR or clients by hand; change the definition and regenerate.",
       "Minting brands, ids or proofs by cast; they come only from checked SDK calls.",
     ],
     verify: ["norn check --source src"],
@@ -27,14 +29,14 @@ const AGENT_TRAITS: ReadonlyArray<AgentTrait> = [
   {
     id: "lexicon-not-locale-maps",
     summary: "User-facing text lives in Norn labels, never in `{ en, ar }` maps in code.",
-    rule: "Translations are checked data: a definition's `label` or a `Norn.labels` catalog, so `requiredLocales` and review are enforced.",
+    rule: "Translations are checked data: a definition's `label` fields or a `Norn.labels` catalog from `@norn/authoring`, so `requiredLocales` and review are enforced.",
     do: [
-      "Put `label`, `localizedDescription`, `propertyLabels` and `valueLabels` on the definition they name.",
-      "Collect shared strings in one `Norn.labels({ id, title, version, requiredLocales, types, actions })` catalog.",
+      "Put `label`, `localizedDescription`, `propertyLabels` and `valueLabels` on the `domain.type` or `Norn.type` they name.",
+      "Collect shared strings in one `Norn.labels({ id, title, version, requiredLocales, types, actions })` catalog; a label reused across entries is a module-level `const` typed `Norn.LocaleText`.",
       "List machine-proposed locales in `needsReview` until a person has read them; a required locale with no label reports `labels.lint.missing_label`.",
     ],
     avoid: [
-      "`const text = { en: ..., ar: ... }[locale]`, locale `switch` statements, or per-locale JSON beside the definitions (`norn-anti-slop/no-locale-map`).",
+      "`const text = { en: ..., ar: ... }[locale]`, locale maps returned from functions, locale `switch` statements, or per-locale JSON beside the definitions.",
     ],
     verify: ["norn check --source src"],
   },
@@ -43,8 +45,9 @@ const AGENT_TRAITS: ReadonlyArray<AgentTrait> = [
     summary: "Grant every read and reveal explicitly, end every lifecycle, and record exceptions as IR waivers.",
     rule: "Anything not granted is refused; anything not terminal is unfinished; anything waived is written in the definition with a reason.",
     do: [
-      "Grant reads with `norn.read` in `security.allow`, scoped by dimensions, and reveal marked fields only through `norn.reveal` grants or `Norn.access({ reveal })`.",
-      "Give every lifecycle named transitions and at least one `terminal` state.",
+      "In `@norn/authoring`, grant reads with `norn.read` rules in `Norn.access` or a `Norn.object` `security.allow`, scoped by dimensions, and reveal marked fields only through `norn.reveal` rules.",
+      "In `@norn/authoring/v2`, reveal marked fields only through `Norn.access({ reveal })` and release them only through `Norn.declassify`.",
+      "Give every lifecycle named transitions and at least one `terminal` (or `final`) state.",
       "State intentional exceptions as `acknowledge: [{ rule, subject, reason }]` or `distinctFrom: [{ target, reason }]` so reviewers see them in IR.",
     ],
     avoid: [
@@ -78,10 +81,11 @@ const AGENT_TRAITS: ReadonlyArray<AgentTrait> = [
     ],
     avoid: [
       "`as any`, `: any` and `as unknown as T` casts.",
-      "`@ts-ignore` and `@ts-nocheck`.",
-      "Empty `catch {}` blocks and `...(cond ? x : {})` spreads (`norn-anti-slop/no-empty-catch`, `norn-anti-slop/no-conditional-empty-spread`).",
+      "`@ts-ignore`, `@ts-nocheck`, `@ts-expect-error` and lint-disable comments.",
+      "Empty `catch {}` blocks and `...(cond ? x : {})` spreads.",
     ],
-    verify: ["oxlint --config node_modules/@norn/lint/norn-v2-preset.js src", "norn check --source src"],
+    verify: ["norn fmt --check src", "norn check --source src"],
+    enforcement: "`tsconfig.json` extends `@norn/cli/tsconfig.authoring.json` (`strict: true`). `norn check --source src` checks every module against the pinned authoring profile, and in `@norn/authoring/v2` modules also refuses every `any` (`NORN-V2-ANY`), brand cast (`NORN-V2-BRAND-CAST`) and suppression comment (`NORN-V2-SUPPRESS`). No scaffolded command checks empty `catch` blocks or conditional spreads; review them by hand.",
   },
 ]
 
@@ -89,7 +93,7 @@ const FENCE = "```"
 const bullets = (items: ReadonlyArray<string>) => items.map((item) => `- ${item}`).join("\n")
 
 const renderTrait = (trait: AgentTrait): string =>
-  `# ${trait.id}\n\n${trait.summary}\n\n**Rule:** ${trait.rule}\n\n## Do\n\n${bullets(trait.do)}\n\n## Avoid\n\n${bullets(trait.avoid)}\n\n## Verify\n\n${FENCE}bash\n${trait.verify.join("\n")}\n${FENCE}\n`
+  `# ${trait.id}\n\n${trait.summary}\n\n**Rule:** ${trait.rule}\n\n## Do\n\n${bullets(trait.do)}\n\n## Avoid\n\n${bullets(trait.avoid)}\n\n## Verify\n\n${FENCE}bash\n${trait.verify.join("\n")}\n${FENCE}\n${trait.enforcement === undefined ? "" : `\n${trait.enforcement}\n`}`
 
 /** The `.agents/traits/` starter pack `norn-ts init` writes: one Markdown file per trait and an `index.json` manifest. */
 export function traitFiles(): Record<string, string> {

@@ -5,6 +5,17 @@ const Payload = Schema.Struct({ id: Schema.String, note: Schema.optional(Schema.
 
 export const decode = (input: unknown) => Schema.decodeUnknownSync(Payload)(input)
 
+const domain = Norn.domain({ version: "0.1.0" })
+
+export const Product = domain.type({
+  name: "sales.Product", title: "Product",
+  label: { en: "Product", ar: "منتج" },
+  properties: Schema.Struct({ sku: Schema.String }),
+  identity: ["sku"],
+})
+
+const Id = { en: "Identifier", ar: "المعرّف" } satisfies Norn.LocaleText
+
 export const Invoice = Norn.type({
   name: "sales.Invoice", title: "Invoice", version: "0.1.0",
   label: { en: "Invoice", ar: "فاتورة", "ar-EG": "فاتورة بيع" },
@@ -16,8 +27,11 @@ export const Invoice = Norn.type({
 
 export const Labels = Norn.labels({
   id: "sales.labels", title: "Sales labels", version: "0.1.0", requiredLocales: ["en", "ar"],
+  types: { "sales.Invoice": { properties: { id: Id }, values: { status: { draft: { en: "Draft", ar: "مسودة" } } } } },
   actions: { "sales.invoice.post": { label: { en: "Post", ar: "ترحيل" } } },
 })
+
+export const ids = { org_ID: "o1", app_ID: "a1" }
 
 export const routes = { id: "invoice", to: "/invoices", is: "page", as: "link" }
 
