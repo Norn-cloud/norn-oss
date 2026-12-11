@@ -992,16 +992,10 @@ pub(crate) fn execute_check_source_run(
     };
 
     let effective_policy = policy.with_manifest(manifest_strict_anchoring);
-    let prove = effective_policy.prove();
-    let output =
-        match effective_policy.check(&compiled.artifacts_json, &context_json, &base_scope.scope) {
-            Ok(output) => output,
-            Err(err) => CommandOutput::usage_or_io_error(&err),
-        };
-    crate::check_render::CheckRun {
-        output,
-        artifacts_json: Some(compiled.artifacts_json),
-        context_json: Some(context_json),
-        prove,
-    }
+    base_packs::run_checked_with_context(
+        &effective_policy,
+        &compiled.artifacts_json,
+        context_json,
+        &base_scope.scope,
+    )
 }

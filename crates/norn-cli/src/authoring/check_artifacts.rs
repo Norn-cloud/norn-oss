@@ -271,6 +271,9 @@ fn run_artifact_check(
             budget,
         )?,
     };
+    let artifacts_json =
+        base_packs::strip_shadowed_v2_interface_stubs(&artifacts_json, &context_json)
+            .map_err(AuthoringFailure::Io)?;
     let output = match miss
         .policy
         .check(&artifacts_json, &context_json, &base_scope.scope)

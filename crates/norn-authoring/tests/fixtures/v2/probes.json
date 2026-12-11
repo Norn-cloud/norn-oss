@@ -315,5 +315,25 @@
     "/envelopes/10/payload/rules/8/ruleId": "read_Order",
     "/envelopes/10/payload/rules/8/allOf/0/role/anyOf": ["operator"],
     "/envelopes/10/payload/rules/9": null
+  } },
+  { "file": "dx/foundation_anchors.ts", "probes": {
+    "/outcome": "ok",
+    "/diagnostics/0": null,
+    "/envelopes/0/artifactId": "shop.Lot.entity",
+    "/envelopes/0/payload/objectType/implements": ["core.Conversion", "canon.Catalog"],
+    "/envelopes/0/payload/objectType/distinctFrom/0/target": "shop.Other",
+    "/envelopes/0/payload/objectType/distinctFrom/0/reason": "separate inventory boundary",
+    "/envelopes/1/artifactId": "shop.close.action",
+    "/envelopes/1/payload/extensions/norn.structural~11/distinctFrom/0/target": "shop.other_close",
+    "/envelopes/1/payload/extensions/norn.structural~11/distinctFrom/0/reason": "intentional lifecycle split",
+    "/envelopes/2/artifactId": "shop.clerk.policy",
+    "/envelopes/3/artifactId": "canon.Catalog.entity",
+    "/envelopes/3/payload/interface/name": "canon.Catalog",
+    "/envelopes/3/payload/extensions/norn.v2~11.0.0/synthesizedStub": true,
+    "/envelopes/4": null
+  } },
+  { "file": "dx/waiver_bad.ts", "probes": {
+    "/diagnostics/0/code": "NORN-V2-WAIVER",
+    "/diagnostics/1": null
   } }
 ]

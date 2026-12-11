@@ -358,6 +358,7 @@ export const Define = {
       readonly unique?: ReadonlyArray<readonly [keyof Merged<BaseProps<Base>, Props> & string, ...(keyof Merged<BaseProps<Base>, Props> & string)[]]>
       readonly namingSeries?: NamingSeries
       readonly ownedRows?: Readonly<Record<string, OwnedRows>>
+      readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
       readonly invariants?: Readonly<
         Record<
           string,
@@ -410,6 +411,7 @@ export const Define = {
       readonly timers?: ReadonlyArray<Timer>
       readonly acceptReceipt?: ReceiptSpec<C & Pi & Pr>
       readonly ownedRows?: RowWrites<C & Pi & Pr>
+      readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
     },
   ): ActionDef<`${NS}.${Id}`, In, C, Pi, Pr> => ({
     kind: "action",

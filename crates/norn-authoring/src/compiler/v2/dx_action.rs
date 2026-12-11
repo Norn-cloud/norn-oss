@@ -27,7 +27,7 @@ use super::model::{
 use super::syntax::{Namespace, Record, Scope, is_dotted_id, is_member_id, is_zen_identifier};
 use crate::compiler::types::CompileError;
 
-const ACTION_MEMBERS: [&str; 12] = [
+const ACTION_MEMBERS: [&str; 13] = [
     "id",
     "ownedRows",
     "consumes",
@@ -40,6 +40,7 @@ const ACTION_MEMBERS: [&str; 12] = [
     "commands",
     "timers",
     "acceptReceipt",
+    "distinctFrom",
 ];
 const MODES: [(&str, BindingMode); 3] = [
     ("consumes", BindingMode::Consume),
@@ -164,6 +165,7 @@ pub(super) fn action(
     let mut link_writes = bound;
     link_writes.extend(finished.links);
     link_writes.sort_by(|a, b| (&a.alias, &a.link).cmp(&(&b.alias, &b.link)));
+    let distinct_from = super::dx::distinct_from(scope, record.get("distinctFrom"), false)?;
     let decl = ActionDecl {
         contract: ActionContractV2 {
             action_id: action_id.clone(),
@@ -185,6 +187,7 @@ pub(super) fn action(
         timers,
         accept_receipt: receipt,
         owned_rows,
+        distinct_from,
     };
     Ok((action_id, decl, finished.cores))
 }

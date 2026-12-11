@@ -32,7 +32,7 @@ use crate::compiler::types::{CompileError, is_string_literal_like};
 
 const DOMAIN_REQUIRED: [&str; 4] = ["namespace", "version", "scope", "access"];
 const DOMAIN_MEMBERS: [&str; 5] = ["namespace", "version", "scope", "access", "timezone"];
-const OBJECT_MEMBERS: [&str; 12] = [
+const OBJECT_MEMBERS: [&str; 13] = [
     "name",
     "namingSeries",
     "ownedRows",
@@ -45,6 +45,7 @@ const OBJECT_MEMBERS: [&str; 12] = [
     "links",
     "markings",
     "invariants",
+    "distinctFrom",
 ];
 const CATEGORIES: [&str; 7] = [
     "visibility",
@@ -319,6 +320,7 @@ fn object(
         (None, Some(_)) => Vec::new(),
         (node, _) => anchors(scope, node, spec)?,
     };
+    let distinct_from = distinct_from(scope, record.get("distinctFrom"), true)?;
     let mut decl = ObjectDecl {
         name: ObjectTypeName(type_name.clone()),
         implements,
@@ -334,6 +336,7 @@ fn object(
         scope: domain.scope.clone(),
         naming_series: None,
         owned_rows: BTreeMap::new(),
+        distinct_from,
     };
     members(scope, registry, &mut decl, &record)?;
     let rows = parent
@@ -547,19 +550,52 @@ fn anchors(
         if !is_object_type_name(name) {
             return Err(anchor(item));
         }
-        if name.starts_with("core.") || name.starts_with("std.") {
-            return Err(CompileError::new(
-                "NORN-V2-ANCHOR",
-                format!(
-                    "{name:?} is a trusted-base interface the host supplies; anchor to a module interface such as \"finance.CashContainer\""
-                ),
-                item,
-            ));
-        }
         out.push(InterfaceName(name.to_owned()));
     }
     if out.is_empty() {
         return Err(anchor(node));
+    }
+    Ok(out)
+}
+
+pub(super) fn distinct_from(
+    scope: &Scope,
+    node: Option<P<Node>>,
+    target_is_object: bool,
+) -> Result<Vec<super::model::DistinctFromDecl>, CompileError> {
+    let Some(node) = node else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for item in scope.list(node)? {
+        let record = scope.record(item, &["target", "reason"], &["target", "reason"])?;
+        let target_node = record.require("target")?;
+        let target = scope.string(target_node)?;
+        let valid_target = if target_is_object {
+            is_object_type_name(target)
+        } else {
+            is_dotted_id(target, 2)
+        };
+        if !valid_target {
+            return Err(CompileError::new(
+                "NORN-V2-WAIVER",
+                format!("distinctFrom target {target:?} must be a qualified name"),
+                target_node,
+            ));
+        }
+        let reason_node = record.require("reason")?;
+        let reason = scope.string(reason_node)?.trim();
+        if reason.is_empty() {
+            return Err(CompileError::new(
+                "NORN-V2-WAIVER",
+                "distinctFrom waiver reason must be non-empty",
+                reason_node,
+            ));
+        }
+        out.push(super::model::DistinctFromDecl {
+            target: target.to_owned(),
+            reason: reason.to_owned(),
+        });
     }
     Ok(out)
 }

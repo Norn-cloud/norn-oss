@@ -52,6 +52,7 @@ pub(super) fn adapt_action(
         json_val.get("outputSchema"),
     );
     attach_action_effect(&mut g, root, &action, predicates);
+    attach_v2_action_semantics(&mut g, root, json_val);
     attach_action_metadata(&mut g, root, &action);
     for (idx, pre) in action.preconditions.iter().enumerate() {
         let norm = CanonicalNormalizer::normalize(pre.as_str());
@@ -264,6 +265,112 @@ fn attach_action_effect(
             );
             attach_owned_collections(g, e_node, &action.action_id, collections, predicates);
         }
+    }
+}
+
+fn strip_v2_rule_ids(value: &mut JsonValue) {
+    match value {
+        JsonValue::Object(map) => {
+            map.remove("ruleId");
+            for val in map.values_mut() {
+                strip_v2_rule_ids(val);
+            }
+        }
+        JsonValue::Array(items) => {
+            for item in items {
+                strip_v2_rule_ids(item);
+            }
+        }
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) => {}
+    }
+}
+
+fn v2_digest(value: &JsonValue) -> String {
+    let mut normalized = value.clone();
+    strip_v2_rule_ids(&mut normalized);
+    normalized.sort_all_objects();
+    super::super::normalizer::sha256_hex(normalized.to_string().as_bytes())
+}
+
+fn attach_v2_action_semantics(g: &mut StructuralGraph, root: usize, json_val: &JsonValue) {
+    let Some(v2_ext) = json_val
+        .get("extensions")
+        .and_then(|ext| ext.get("norn.v2/1.0.0"))
+    else {
+        return;
+    };
+    let Some(v2_action) = v2_ext.get("action") else {
+        return;
+    };
+    if let Some(bindings) = v2_action
+        .pointer("/contract/bindings")
+        .and_then(JsonValue::as_array)
+    {
+        for binding in bindings {
+            let mode = json_str(binding, "mode", "");
+            let object_type = json_str(binding, "objectType", "");
+            attach_child(
+                g,
+                root,
+                format!("v2_bind:{mode}:{object_type}"),
+                "v2_binding",
+            );
+        }
+    }
+    for write in json_arr(v2_action, "writes") {
+        let object_type = json_str(write, "objectType", "");
+        let property = json_str(write, "property", "");
+        let digest = write.get("rule").map_or_else(String::new, v2_digest);
+        attach_child(
+            g,
+            root,
+            format!("v2_write:{object_type}.{property}:{digest}"),
+            "v2_write",
+        );
+    }
+    for guard in json_arr(v2_action, "preconditions") {
+        let refusal = json_str(guard, "refusal", "");
+        let digest = v2_digest(guard);
+        attach_child(
+            g,
+            root,
+            format!("v2_pre:{refusal}:{digest}"),
+            "v2_precondition",
+        );
+    }
+    let mut refusals: Vec<&str> = json_arr(v2_action, "refusals")
+        .iter()
+        .filter_map(JsonValue::as_str)
+        .collect();
+    refusals.sort_unstable();
+    for refusal in refusals {
+        attach_child(g, root, format!("v2_refusal:{refusal}"), "v2_refusal");
+    }
+    for key in ["linkWrites", "transfers", "commands", "timers", "ownedRows"] {
+        for item in json_arr(v2_action, key) {
+            attach_child(
+                g,
+                root,
+                format!("v2_{key}:{}", v2_digest(item)),
+                "v2_effect",
+            );
+        }
+    }
+    if let Some(receipt) = v2_action.get("acceptReceipt").filter(|v| !v.is_null()) {
+        attach_child(
+            g,
+            root,
+            format!("v2_receipt:{}", v2_digest(receipt)),
+            "v2_receipt",
+        );
+    }
+    for effect in json_arr(v2_ext, "quantityEffects") {
+        attach_child(
+            g,
+            root,
+            format!("v2_qty:{}", v2_digest(effect)),
+            "v2_quantity_effect",
+        );
     }
 }
 

@@ -59,6 +59,22 @@ struct Module<'a> {
 /// Returns a message when an access grant names an action the module does
 /// not declare, or a payload fails canonical JSON validation.
 pub fn envelopes(output: &Output, options: &EnvelopeOptions) -> Result<Vec<Value>, String> {
+    envelopes_with_base(output, options, &BTreeSet::new())
+}
+
+/// Lowers `output` to canonical artifact envelopes, omitting synthesized
+/// interface stubs for reserved trusted-base namespaces (`core.*`, `std.*`)
+/// and any interface already supplied by `base_interfaces`.
+///
+/// # Errors
+///
+/// Returns a message when an access grant names an action the module does
+/// not declare, or a payload fails canonical JSON validation.
+pub fn envelopes_with_base(
+    output: &Output,
+    options: &EnvelopeOptions,
+    base_interfaces: &BTreeSet<String>,
+) -> Result<Vec<Value>, String> {
     let module = Module::collect(output);
     let mut out = Vec::new();
     let mut envelope = |kind: &str, id: String, version: &str, payload: Value| {
@@ -108,7 +124,17 @@ pub fn envelopes(output: &Output, options: &EnvelopeOptions) -> Result<Vec<Value
         )?;
     }
     for interface in ext::interfaces(&module.objects) {
-        let payload = json!({ "entityVersion": "2.0", "interface": { "name": interface } });
+        if interface.starts_with("core.")
+            || interface.starts_with("std.")
+            || BTreeSet::contains(base_interfaces, interface)
+        {
+            continue;
+        }
+        let payload = json!({
+            "entityVersion": "2.0",
+            "interface": { "name": interface },
+            "extensions": { EXTENSION_KEY: { "synthesizedStub": true } },
+        });
         let version = module.version(namespace_of(interface));
         envelope("entity", interface.to_owned(), version, payload)?;
     }
@@ -254,6 +280,9 @@ impl<'a> Module<'a> {
         }
         if !object.markings.is_empty() {
             object_type.insert("markings".to_owned(), json!(object.markings));
+        }
+        if !object.distinct_from.is_empty() {
+            object_type.insert("distinctFrom".to_owned(), json!(object.distinct_from));
         }
         let identity: Vec<Value> = ext::identity(object)
             .into_iter()
@@ -428,6 +457,14 @@ impl<'a> Module<'a> {
         if !effects.is_empty() {
             set(&mut extension, "quantityEffects", Value::Array(effects));
         }
+        let mut extensions = Map::new();
+        extensions.insert(EXTENSION_KEY.to_owned(), extension);
+        if !action.distinct_from.is_empty() {
+            extensions.insert(
+                "norn.structural/1".to_owned(),
+                json!({ "distinctFrom": action.distinct_from }),
+            );
+        }
         let mut payload = json!({
             "actionId": action.contract.action_id,
             "scopeRequired": ext::scope_keys(&action.scope).0,
@@ -439,7 +476,7 @@ impl<'a> Module<'a> {
                 "artifactId": format!("{}.policy", action.access),
                 "version": self.policy_version(&action.access),
             },
-            "extensions": { EXTENSION_KEY: extension },
+            "extensions": Value::Object(extensions),
         });
         if !writes.is_empty() {
             set(&mut payload, "writes", Value::Array(writes));
