@@ -435,9 +435,7 @@ fn primary_binding_type(action: &Value) -> Option<&str> {
 fn connector_has_idempotency(conn: &norn_ir::ConnectorPayload) -> bool {
     conn.commands
         .as_value()
-        .and_then(|value| {
-            serde_json::from_value::<Vec<norn_ir::ConnectorCommand>>(value.clone()).ok()
-        })
+        .and_then(|value| value.decode::<Vec<norn_ir::ConnectorCommand>>().ok())
         .is_some_and(|commands| commands.iter().any(|cmd| cmd.idempotency.is_some()))
 }
 

@@ -193,7 +193,7 @@ fn v2_connector_function_binding_admission_table() {
         ("empty-pins", "acme.pay.connector", { let mut b = base_b.clone(); b["pinBindings"] = json!([]); b }, &["function.invocation.freshness_shape"][..]),
         ("no-tool-unqual", "acme.unqual.connector", no_tool.clone(), &[EFFECT_NO_DEDUP_CONTRACT][..]),
         ("no-tool-missing", "acme.missing.connector", no_tool, &[EFFECT_NO_DEDUP_CONTRACT][..]),
-        ("blank-auth", "acme.pay.connector", { let mut b = base_b.clone(); b["authority"]["id"] = json!(" "); b }, &["v2.core.admit"][..]),
+        ("blank-auth", "acme.pay.connector", { let mut b = base_b; b["authority"]["id"] = json!(" "); b }, &["v2.core.admit"][..]),
     ] {
         let dispatch = act_env("acme.dispatch.action", "dispatch", json!({"contract": {"actionId": "acme.dispatch", "actionVersion": "2", "bindings": [{"mode": "pin", "name": "order", "objectType": "acme.Order"}]}, "inputSchema": {}, "slice": [], "preconditions": [], "refusals": [], "scope": [], "writes": [{"binding": "order", "objectType": "acme.Order", "property": "status", "rule": cst("acme.dispatch.status", "dispatched")}], "commands": [{"connector": connector_id, "operation": "create", "doctype": "Charge", "fields": {"order": "ids.order"}, "functionBinding": binding}]}));
         let got: Vec<String> = check_artifact_set(&[dispatch], &ctx).into_iter().filter(norn_checker::Diagnostic::is_error).map(|d| d.code.as_str().to_owned()).collect();
