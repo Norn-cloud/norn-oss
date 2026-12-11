@@ -200,3 +200,46 @@ fn v2_connector_function_binding_admission_table() {
         assert_eq!(got, want_codes.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>(), "{label}");
     }
 }
+
+/// A webhook binding admits only over its connector's own webhook resource,
+/// to a pinned mapping that reads a dataset of the connector's own source.
+#[test]
+fn webhook_bindings_resolve_only_to_a_mapped_dataset_of_their_own_source() {
+    let parse = |text: &str| -> Value { serde_json::from_str(text).expect("json") };
+    let base = [
+        include_str!("../../../fixtures/packs/erpnext-rest/artifacts/erpnext.rest.mapping.json"),
+        include_str!("../../../fixtures/packs/erpnext-rest/artifacts/erpnext.rest.source.json"),
+    ]
+    .map(|text| decode_artifact_json(&parse(text)).expect("fixture"));
+    let ctx = EntityArtifactSetContext {
+        registry: &BTreeSet::new(),
+        base: &base,
+        tenant: None,
+    };
+    let mut doc = parse(include_str!(
+        "../../../fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json"
+    ));
+    let hook =
+        json!({"kind": "webhook", "resourceId": "hook", "eventType": "e", "payloadPath": ""});
+    doc["payload"]["resources"] = json!([doc["payload"]["resources"][0], hook]);
+    let local = Some("connector.validation.invalid_payload");
+    let set = Some("artifact_set.webhook.invalid_binding");
+    let spanned = |d: &&norn_checker::Diagnostic| format!("{:?}", d.span).contains("webhook");
+    for (resource, version, dataset, want) in [
+        ("hook", "0.2.0", "Party", None),
+        ("x", "0.2.0", "Party", local),
+        ("hook", "9.9.9", "Party", set),
+        ("hook", "0.2.0", "Nope", set),
+    ] {
+        doc["payload"]["extensions"]["norn.webhook/1"] = json!({"bindings": [{"resourceId": resource,
+            "mapping": {"artifactId": "erpnext.rest.mapping", "version": version}, "dataset": dataset,
+            "idPath": "/name", "signature": {"algorithm": "hmac_sha256", "header": "X-Sig",
+            "secretRef": "hook_key", "encoding": "hex"}}]});
+        let found = check_artifact_set(&[decode_artifact_json(&doc).expect("connector")], &ctx);
+        assert_eq!(
+            found.iter().find(spanned).map(|d| d.code.as_str()),
+            want,
+            "{found:#?}"
+        );
+    }
+}

@@ -128,7 +128,7 @@ fn check_feed_request(
             && matches!(
                 feed.pointer("/paging/kind")
                     .and_then(serde_json::Value::as_str),
-                Some("cursor" | "token" | "last_item")
+                Some("cursor" | "token" | "last_item" | "link_header" | "offset" | "page")
             ) {
             value.map(|path| path.strip_prefix("content:").unwrap_or(path))
         } else {
@@ -142,11 +142,32 @@ fn check_feed_request(
         }
     }
     let paging = &feed["paging"];
-    if !paging["size"]
-        .as_f64()
-        .is_some_and(|n| n.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(&n))
+    let whole = |value: &serde_json::Value, least: f64| {
+        value
+            .as_f64()
+            .is_some_and(|n| n.fract() == 0.0 && (least..=f64::from(u32::MAX)).contains(&n))
+    };
+    let names = |keys: [&str; 2]| {
+        let [a, b] = keys.map(|key| paging[key].as_str().filter(|s| !s.trim().is_empty()));
+        a.zip(b).is_some_and(|(a, b)| a != b)
+    };
+    let numbered = matches!(paging["kind"].as_str(), Some("offset" | "page"));
+    if !whole(&paging[if numbered { "pageSize" } else { "size" }], 1.0)
         || !match paging["kind"].as_str() {
             Some("keyset" | "snapshot") => true,
+            Some("link_header") => {
+                paging["cursorParam"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty())
+                    && paging
+                        .get("resultsParam")
+                        .is_none_or(|p| p.as_str().is_some_and(|s| !s.trim().is_empty()))
+            }
+            Some("offset") => names(["limitParam", "offsetParam"]),
+            Some("page") => {
+                names(["pageParam", "pageSizeParam"])
+                    && paging.get("startPage").is_none_or(|n| whole(n, 0.0))
+            }
             Some("cursor") => ["hasNextPath", "nextCursorPath"]
                 .iter()
                 .all(|key| paging[*key].as_str().is_some_and(pointer)),
@@ -159,7 +180,7 @@ fn check_feed_request(
     {
         diagnostics.push(invalid(
             &format!("{at}.paging"),
-            "declare a positive page size and keyset or cursor continuation",
+            "declare a positive page size and keyset, cursor, link, offset or page continuation",
         ));
     }
     let request = &feed["request"];

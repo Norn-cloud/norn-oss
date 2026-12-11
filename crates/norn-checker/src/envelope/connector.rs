@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::{Diagnostic, JsonValue};
 
 use super::helpers::{
-    expect_object, invalid_diagnostic, require_literal_field, require_non_empty_field,
-    validate_json_object_field, validate_optional_non_empty_json_field, validate_proposal_metadata,
-    validate_string_array, validate_string_array_field, validate_unique_string_array_field,
+    expect_object, invalid_diagnostic, reject_unknown_object_fields, require_literal_field,
+    require_non_empty_field, validate_json_object_field, validate_optional_non_empty_json_field,
+    validate_proposal_metadata, validate_string_array, validate_string_array_field,
+    validate_unique_string_array_field,
 };
 
 pub(super) fn validate_connector_payload(
@@ -82,6 +83,7 @@ pub(super) fn validate_connector_payload(
     );
     validate_catalog_connector_extensions(payload.get("extensions"), diagnostics, artifact_id);
     super::connector_feed::check(payload.get("extensions"), diagnostics, artifact_id);
+    crate::webhook_binding::validate_profile(payload, diagnostics, artifact_id);
     super::connector_feed::validate_connector_poll_profile(
         payload.get("extensions"),
         payload.get("resources"),
@@ -332,6 +334,9 @@ fn validate_connector_api_key_auth(
         artifact_id,
         code,
     );
+    if let Some(extra) = auth.get("extraHeaders") {
+        validate_api_key_extra_headers(auth, extra, auth_path, diagnostics, artifact_id, code);
+    }
     if let Some(format) = auth.get("format") {
         let format_path = format!("{auth_path}.format");
         if let Some(format) =
@@ -358,6 +363,93 @@ fn validate_connector_api_key_auth(
             );
         }
     }
+}
+
+/// Each further API-key header names a distinct HTTP header token and its own
+/// secret reference.
+fn validate_api_key_extra_headers(
+    auth: &BTreeMap<String, JsonValue>,
+    extra: &JsonValue,
+    auth_path: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+    artifact_id: Option<&str>,
+    code: &str,
+) {
+    let path = format!("{auth_path}.extraHeaders");
+    let JsonValue::Array(headers) = extra else {
+        diagnostics.push(invalid_diagnostic(
+            code,
+            "extraHeaders must be an array",
+            path,
+            artifact_id,
+        ));
+        return;
+    };
+    let mut names = BTreeSet::new();
+    if auth.get("placement").and_then(JsonValue::as_string) == Some("header")
+        && let Some(name) = auth.get("name").and_then(JsonValue::as_string)
+    {
+        names.insert(name.to_ascii_lowercase());
+    }
+    for (index, header) in headers.iter().enumerate() {
+        let at = format!("{path}[{index}]");
+        let Some(header) = expect_object(header, at.clone(), diagnostics, artifact_id, code) else {
+            continue;
+        };
+        let allowed = ["name", "secretRef", "prefix"];
+        reject_unknown_object_fields(header, &allowed, &at, diagnostics, artifact_id, code);
+        if let Some(name) = require_non_empty_field(
+            header,
+            "name",
+            format!("{at}.name"),
+            diagnostics,
+            artifact_id,
+            code,
+        ) && (!crate::webhook_binding::is_header_token(&name)
+            || !names.insert(name.to_ascii_lowercase()))
+        {
+            diagnostics.push(invalid_diagnostic(
+                code,
+                "an API-key header name must be a distinct HTTP header token",
+                format!("{at}.name"),
+                artifact_id,
+            ));
+        }
+        require_non_empty_field(
+            header,
+            "secretRef",
+            format!("{at}.secretRef"),
+            diagnostics,
+            artifact_id,
+            code,
+        );
+        validate_optional_non_empty_json_field(
+            header,
+            "prefix",
+            format!("{at}.prefix"),
+            diagnostics,
+            artifact_id,
+            code,
+        );
+    }
+}
+
+/// Require `field` to be a path string: `""` is the RFC 6901 root (a bare
+/// top-level array or payload); otherwise it must not be blank.
+fn require_path_field(
+    object: &BTreeMap<String, JsonValue>,
+    field: &str,
+    path: String,
+    diagnostics: &mut Vec<Diagnostic>,
+    artifact_id: Option<&str>,
+    code: &str,
+) {
+    let message = match object.get(field) {
+        Some(JsonValue::String(value)) if value.is_empty() || !value.trim().is_empty() => return,
+        Some(_) => format!("{path} must be a path; \"\" selects the document root"),
+        None => format!("{field} is required"),
+    };
+    diagnostics.push(invalid_diagnostic(code, message, path, artifact_id));
 }
 
 fn validate_connector_resource(
@@ -448,7 +540,7 @@ fn validate_connector_resource_kind(
             validate_paginated_connector_resource(resource, path, diagnostics, artifact_id, code);
         }
         Some("cursor") => {
-            for field in ["endpoint", "cursorParam", "nextCursorPath", "itemsPath"] {
+            for field in ["endpoint", "cursorParam", "nextCursorPath"] {
                 require_non_empty_field(
                     resource,
                     field,
@@ -458,9 +550,17 @@ fn validate_connector_resource_kind(
                     code,
                 );
             }
+            require_path_field(
+                resource,
+                "itemsPath",
+                format!("{path}.itemsPath"),
+                diagnostics,
+                artifact_id,
+                code,
+            );
         }
         Some("delta") => {
-            for field in ["endpoint", "sinceParam", "updatedAtPath", "itemsPath"] {
+            for field in ["endpoint", "sinceParam", "updatedAtPath"] {
                 require_non_empty_field(
                     resource,
                     field,
@@ -470,6 +570,14 @@ fn validate_connector_resource_kind(
                     code,
                 );
             }
+            require_path_field(
+                resource,
+                "itemsPath",
+                format!("{path}.itemsPath"),
+                diagnostics,
+                artifact_id,
+                code,
+            );
             if let Some(keyset) = resource.get("keyset") {
                 validate_connector_keyset_profile(keyset, path, diagnostics, artifact_id);
             }
@@ -483,7 +591,7 @@ fn validate_connector_resource_kind(
                 artifact_id,
                 code,
             );
-            require_non_empty_field(
+            require_path_field(
                 resource,
                 "payloadPath",
                 format!("{path}.payloadPath"),
@@ -555,7 +663,7 @@ fn validate_paginated_connector_resource(
         artifact_id,
         code,
     );
-    require_non_empty_field(
+    require_path_field(
         resource,
         "itemsPath",
         format!("{path}.itemsPath"),

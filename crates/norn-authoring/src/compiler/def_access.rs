@@ -348,6 +348,7 @@ impl DefinitionCompiler<'_> {
                 "deadLetterPolicy",
                 "poll",
                 "pull",
+                "webhook",
             ],
         )?;
         let id = self.string(checker, Self::member(&members, "id", call)?)?;
@@ -486,6 +487,13 @@ impl DefinitionCompiler<'_> {
                 self.json(checker, expansion, p, 0)?,
             );
         }
+        if let Some(w) = members.get("webhook") {
+            self.closed_record(checker, w, &["bindings"], &["bindings"])?;
+            exts.insert(
+                "norn.webhook/1".to_owned(),
+                self.json(checker, expansion, w, 0)?,
+            );
+        }
         if !exts.is_empty() {
             payload.insert("extensions".to_owned(), Value::Object(exts));
         }
@@ -599,6 +607,7 @@ impl DefinitionCompiler<'_> {
                 "secretRef",
                 "prefix",
                 "format",
+                "extraHeaders",
                 "authorizationUrl",
                 "tokenUrl",
                 "scopes",
@@ -617,6 +626,7 @@ impl DefinitionCompiler<'_> {
                 "secretRef",
                 "prefix",
                 "format",
+                "extraHeaders",
             ],
             "oauth2" => &[
                 "kind",
@@ -635,6 +645,12 @@ impl DefinitionCompiler<'_> {
             }
         };
         let auth_m = self.closed_record(checker, auth, keys, &["kind"])?;
+        if let Some(extra) = auth_m.get("extraHeaders") {
+            for header in self.list(checker, extra)? {
+                let required = ["name", "secretRef"];
+                self.closed_record(checker, header, &["name", "secretRef", "prefix"], &required)?;
+            }
+        }
         if let Some(fmt) = auth_m.get("format") {
             let fm = self.closed_record(checker, fmt, &["kind", "separator"], &["kind"])?;
             let fkind = self.string(checker, Self::member(&fm, "kind", fmt)?)?;
@@ -821,15 +837,34 @@ impl DefinitionCompiler<'_> {
                 "nextCursorPath",
                 "hasNextPath",
                 "cursorPath",
+                "cursorParam",
+                "resultsParam",
+                "pageSize",
+                "limitParam",
+                "offsetParam",
+                "pageParam",
+                "pageSizeParam",
+                "startPage",
             ],
-            &["kind", "size"],
+            &["kind"],
         )?;
         let kind = self.string(checker, Self::member(&paging, "kind", paging_node)?)?;
-        let fields: &[&str] = match kind.as_str() {
-            "keyset" | "snapshot" => &["kind", "size"],
-            "cursor" => &["kind", "size", "nextCursorPath", "hasNextPath"],
-            "last_item" => &["kind", "size", "cursorPath", "hasNextPath"],
-            "token" => &["kind", "size", "nextCursorPath"],
+        let link = ["kind", "size", "cursorParam", "resultsParam"];
+        let page = [
+            "kind",
+            "pageSize",
+            "pageParam",
+            "pageSizeParam",
+            "startPage",
+        ];
+        let (fields, required): (&[&str], usize) = match kind.as_str() {
+            "keyset" | "snapshot" => (&["kind", "size"], 2),
+            "cursor" => (&["kind", "size", "nextCursorPath", "hasNextPath"], 4),
+            "last_item" => (&["kind", "size", "cursorPath", "hasNextPath"], 4),
+            "token" => (&["kind", "size", "nextCursorPath"], 3),
+            "link_header" => (&link, 3),
+            "offset" => (&["kind", "pageSize", "limitParam", "offsetParam"], 4),
+            "page" => (&page, 4),
             _ => {
                 return Err(CompileError::new(
                     "NORN-FLOW-LITERAL",
@@ -838,7 +873,8 @@ impl DefinitionCompiler<'_> {
                 ));
             }
         };
-        self.closed_record(checker, paging_node, fields, fields)?;
+        let required = fields.get(..required).unwrap_or(fields);
+        self.closed_record(checker, paging_node, fields, required)?;
         Ok(())
     }
 }

@@ -1,0 +1,7 @@
+{
+  "code": "domain.law.cross_entity_transition_deadlock",
+  "message": "a law constrains the lifecycle of a linked object whose own transitions never re-check it, so those transitions can deadlock: {detail}",
+  "severity": "warning",
+  "since": "0.2.0",
+  "tier": "T3"
+}

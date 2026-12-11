@@ -1483,6 +1483,32 @@
         }
       ]
     },
+    "ApiKeyHeader": {
+      "description": "One further secret header of an API-key connector. Secrets are references only.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "HTTP header name, e.g. `DD-APPLICATION-KEY`.",
+          "type": "string"
+        },
+        "prefix": {
+          "description": "Static prefix prepended to the resolved secret.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secretRef": {
+          "description": "Logical secret reference the connection must bind.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "secretRef"
+      ]
+    },
     "ApiKeyPlacement": {
       "description": "Where an API key is sent.",
       "oneOf": [
@@ -2005,6 +2031,13 @@
           "properties": {
             "authId": {
               "type": "string"
+            },
+            "extraHeaders": {
+              "description": "Further secret headers, e.g. an application key beside the API key.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ApiKeyHeader"
+              }
             },
             "format": {
               "description": "Optional validation/format contract for the resolved key material.\nOmission preserves legacy raw-key connector profiles.",

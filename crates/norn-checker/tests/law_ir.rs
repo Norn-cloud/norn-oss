@@ -312,6 +312,13 @@ fn law_types_and_absent_bindings_fail_closed() {
     } {
         assert_law_code(mutate(&definitions[0], pointer, value), &base, code);
     }
+    let mut linked = base.clone();
+    let link = json!([{"id": "request", "target": "erpnext.Request",
+        "cardinality": {"to": "one", "from": "many", "required": true}}]);
+    linked[1] = decode(mutate(&json!(linked[1]), "/payload/objectType/links", link));
+    let read = "self.request.status == 'requested'";
+    let law = mutate(&definitions[1], "/payload/response/expression", read);
+    assert_law_code(law, &linked, codes::CROSS_ENTITY_DEADLOCK);
 }
 
 fn shipped(object_type: &str) -> LawWriter {

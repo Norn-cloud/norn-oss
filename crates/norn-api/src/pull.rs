@@ -21,7 +21,7 @@
 //! | token | value |
 //! |---|---|
 //! | `version`, `id` | the keyset position: the stored watermark, then the last row of each page |
-//! | `cursor` | the server cursor (`null` on the first page) |
+//! | `cursor` | the server or `Link` cursor, or the next offset or page (`null` on the first page) |
 //! | `size` | the declared page size |
 //!
 //! PULL-WATERMARK-1: a keyset feed asks for rows after `(version, id)` in
@@ -373,6 +373,12 @@ impl PullProfile {
             if feed.paging.size() == 0 {
                 return bad(format!("{}: the page size must be positive", feed.dataset));
             }
+            if !feed.paging.parameters_admitted(&feed.request.query) {
+                return bad(format!(
+                    "{}: paging parameters must be nonblank, distinct and not in the query",
+                    feed.dataset
+                ));
+            }
             if feed.fields.is_empty() {
                 return bad(format!("{}: a feed declares its fields", feed.dataset));
             }
@@ -454,6 +460,8 @@ pub struct Pull {
     watermarks: BTreeMap<String, Watermark>,
     checkpoints: BTreeMap<String, SourceCursor>,
     profile_id: String,
+    /// The connection's base URL a `Link` next link must stay on.
+    origin: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -510,9 +518,16 @@ impl Pull {
             watermarks,
             checkpoints,
             profile_id,
+            origin: None,
         };
         pull.enter_feed();
         pull
+    }
+
+    /// Bind the connection's base URL: an absolute `Link` next link must be
+    /// on its origin and under its path. Unbound, only relative links are read.
+    pub fn bind_origin(&mut self, base_url: &str) {
+        self.origin = Some(base_url.to_owned());
     }
 
     fn enter_feed(&mut self) {
@@ -581,6 +596,14 @@ impl Pull {
             &tokens,
             feed.paging.omit_empty_cursor(),
         );
+        for (name, value) in feed.paging.managed_query(&self.cursor) {
+            if !query.is_empty() {
+                query.push('&');
+            }
+            query.push_str(&crate::uploads::encode(name, false));
+            query.push('=');
+            query.push_str(&crate::uploads::encode(&value, false));
+        }
         let path = if query.is_empty() {
             feed.request.path.clone()
         } else {
@@ -616,7 +639,21 @@ impl Pull {
     /// bound reached. The pull stops; its confirmed watermarks stay at the
     /// last confirmed page's position.
     pub fn accept(&mut self, status: u16, body: &[u8]) -> Result<AcceptedPage, PullError> {
-        let page = self.accept_at(status, body, 0)?;
+        self.accept_linked(status, None, body)
+    }
+
+    /// [`Self::accept`] with the response's `Link` header, which a
+    /// `link_header` feed reads its next cursor from.
+    ///
+    /// # Errors
+    /// As [`Self::accept`], and a next link off the bound origin or path.
+    pub fn accept_linked(
+        &mut self,
+        status: u16,
+        link: Option<&str>,
+        body: &[u8],
+    ) -> Result<AcceptedPage, PullError> {
+        let page = self.accept_at(status, link, body, 0)?;
         if self.request == RequestProgress::Truncated {
             return Err(PullError::Bound {
                 dataset: page.dataset,
@@ -629,6 +666,7 @@ impl Pull {
     pub(crate) fn accept_at(
         &mut self,
         status: u16,
+        link: Option<&str>,
         body: &[u8],
         captured_at: u64,
     ) -> Result<AcceptedPage, PullError> {
@@ -704,7 +742,7 @@ impl Pull {
         let (rows, ids) = project_page(feed, items, &response, snapshot_version)?;
         let mut greatest = self.greatest.clone();
         update_greatest_version(&mut greatest, feed.effective_version_kind(), &rows, &shape)?;
-        let done = self.advance_paging(&response, items, &rows, &ids)?;
+        let done = self.advance_paging(&response, items, (&rows, &ids), link)?;
         self.greatest = greatest;
         self.page = self.page.saturating_add(1);
         let state = self.next_cursor(done)?;
@@ -722,8 +760,8 @@ impl Pull {
         &mut self,
         response: &RuntimeValue,
         items: &[RuntimeValue],
-        rows: &[Row],
-        ids: &[RuntimeValue],
+        (rows, ids): (&[Row], &[RuntimeValue]),
+        link: Option<&str>,
     ) -> Result<bool, PullError> {
         let Some(feed) = self.profile.feeds.get(self.feed) else {
             return Err(PullError::NotWaiting);
@@ -750,17 +788,42 @@ impl Pull {
                 Ok(items.len() < usize::try_from(*size).unwrap_or(usize::MAX))
             }
             Paging::Snapshot { .. } => Ok(true),
-            Paging::Cursor { .. } | Paging::LastItem { .. } | Paging::Token { .. } => {
-                match feed.paging.continuation(response, items, &dataset_name)? {
+            Paging::Offset { .. } | Paging::Page { .. } => {
+                if items.len() < usize::try_from(feed.paging.size()).unwrap_or(usize::MAX) {
+                    return Ok(true);
+                }
+                let next = feed
+                    .paging
+                    .next_position(&self.cursor, items.len())
+                    .ok_or_else(|| PullError::Bound {
+                        dataset: dataset_name,
+                        reason: "the page position overflowed".into(),
+                    })?;
+                self.cursor = Value::String(next.to_string());
+                Ok(false)
+            }
+            Paging::Cursor { .. }
+            | Paging::LastItem { .. }
+            | Paging::Token { .. }
+            | Paging::LinkHeader { .. } => {
+                let context = paging::LinkContext {
+                    header: link,
+                    origin: self.origin.as_deref(),
+                    path: &feed.request.path,
+                };
+                match feed
+                    .paging
+                    .continuation(response, items, &context, &dataset_name)?
+                {
                     Continuation::End => Ok(true),
                     Continuation::Next(next) => {
-                        if self.cursor.as_str() == Some(next) {
+                        if self.cursor.as_str() == Some(&*next) {
                             return Err(PullError::Bound {
                                 dataset: dataset_name,
                                 reason: "the server cursor did not advance".into(),
                             });
                         }
-                        self.cursor = Value::String(next.to_owned());
+                        self.cursor = Value::String(next.into_owned());
                         Ok(false)
                     }
                 }
@@ -778,6 +841,9 @@ impl Pull {
                 Paging::Cursor { .. }
                 | Paging::LastItem { .. }
                 | Paging::Token { .. }
+                | Paging::LinkHeader { .. }
+                | Paging::Offset { .. }
+                | Paging::Page { .. }
                 | Paging::Snapshot { .. },
                 true,
             ) => SourceCursor::Committed(Watermark {
@@ -787,7 +853,15 @@ impl Pull {
                     .unwrap_or_else(|| self.position.version.clone()),
                 id: self.position.id.clone(),
             }),
-            (Paging::Cursor { .. } | Paging::LastItem { .. } | Paging::Token { .. }, false) => {
+            (
+                Paging::Cursor { .. }
+                | Paging::LastItem { .. }
+                | Paging::Token { .. }
+                | Paging::LinkHeader { .. }
+                | Paging::Offset { .. }
+                | Paging::Page { .. },
+                false,
+            ) => {
                 let provider_cursor = self.cursor.as_str().ok_or(PullError::NotWaiting)?;
                 SourceCursor::Continuing(CursorContinuation {
                     profile_id: self.profile_id.clone(),
@@ -884,6 +958,47 @@ mod tests {
             .map(|(v, i)| serde_json::json!({"id": i, "v": v, "code": format!("C{i}")}))
             .collect();
         serde_json::json!({ "data": page }).to_string().into_bytes()
+    }
+
+    /// Offset, page and `Link` paging read a root-array source page by page;
+    /// a `Link` leaving the bound origin or resource is refused.
+    #[test]
+    fn managed_and_linked_paging_stay_on_the_bound_resource() {
+        let kinds = [
+            serde_json::json!({"kind": "offset", "pageSize": 2, "limitParam": "n", "offsetParam": "at"}),
+            serde_json::json!({"kind": "page", "pageSize": 2, "pageParam": "p", "pageSizeParam": "n"}),
+            serde_json::json!({"kind": "link_header", "size": 2, "cursorParam": "after"}),
+        ];
+        for (kind, link, next) in [
+            (0, "", "n=2&at=2"),
+            (1, "", "p=2&n=2"),
+            (2, "</v1/items?after=c2>", "after=c2"),
+            (2, "<https://x.example/v1/items?after=c2>", ""),
+            (2, "</v1/other?after=c2>", ""),
+        ] {
+            let profile: PullProfile = serde_json::from_value(serde_json::json!({"source": "s",
+                "pipeline": "s/1", "feeds": [{"dataset": "Item", "itemsPath": "", "paging": kinds[kind],
+                "request": {"method": "GET", "path": "/v1/items"}, "idPath": "/id", "versionPath": "/v",
+                "fields": {"v": "/v"}, "initial": {"version": "", "id": 0}}]}))
+            .expect("profile");
+            profile.validate().expect("valid");
+            let mut pull = Pull::new(profile, BTreeMap::new(), Limits::default());
+            pull.bind_origin("https://api.example");
+            pull.next_request().expect("first");
+            let header = (!link.is_empty()).then(|| format!("{link}; rel=next"));
+            let page = br#"[{"id": 1, "v": "a"}, {"id": 2, "v": "b"}]"#;
+            match pull.accept_linked(200, header.as_deref(), page) {
+                Err(error) => assert!(next.is_empty(), "{link}: {error}"),
+                Ok(accepted) => {
+                    pull.confirm(&accepted.advance);
+                    let second = pull.next_request().expect("second").path;
+                    assert_eq!(second, format!("/v1/items?{next}"));
+                    let last = pull.accept(200, b"[]").expect("last");
+                    pull.confirm(&last.advance);
+                    assert!(pull.next_request().is_none());
+                }
+            }
+        }
     }
 
     proptest! {

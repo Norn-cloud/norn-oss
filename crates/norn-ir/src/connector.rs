@@ -116,9 +116,25 @@ pub enum ConnectorAuth {
         /// Omission preserves legacy raw-key connector profiles.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         format: Option<ApiKeyFormat>,
+        /// Further secret headers, e.g. an application key beside the API key.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        extra_headers: Vec<ApiKeyHeader>,
         #[serde(flatten)]
         additional: JsonObject,
     },
+}
+
+/// One further secret header of an API-key connector. Secrets are references only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApiKeyHeader {
+    /// HTTP header name, e.g. `DD-APPLICATION-KEY`.
+    pub name: String,
+    /// Logical secret reference the connection must bind.
+    pub secret_ref: String,
+    /// Static prefix prepended to the resolved secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
 }
 
 /// Where an API key is sent.
@@ -711,6 +727,78 @@ pub struct ConnectorPollFanout {
 
 /// Reserved connector extension key for the generic poll profile.
 pub const CONNECTOR_POLL_EXTENSION_KEY: &str = "norn.poll/1";
+
+/// Reserved connector extension key for webhook-to-mapping bindings.
+pub const CONNECTOR_WEBHOOK_EXTENSION_KEY: &str = "norn.webhook/1";
+
+/// Versioned webhook bindings carried at `ConnectorRoot.extensions["norn.webhook/1"]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConnectorWebhookProfile {
+    /// One binding per webhook resource.
+    pub bindings: Vec<ConnectorWebhookBinding>,
+}
+
+/// Routes a verified webhook resource's payload into one dataset of a mapping.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConnectorWebhookBinding {
+    /// A `webhook` resource of the same connector.
+    pub resource_id: String,
+    /// Exact mapping artifact the payload lands through.
+    pub mapping: WebhookMappingRef,
+    /// Source-schema dataset of that mapping the payload is a record of.
+    pub dataset: String,
+    /// JSON Pointer, inside the payload, to the record identity.
+    pub id_path: String,
+    /// Signature check every delivery passes before admission.
+    pub signature: WebhookSignature,
+}
+
+/// Exact mapping artifact identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WebhookMappingRef {
+    /// Mapping `artifactId`.
+    pub artifact_id: String,
+    /// Mapping artifact `version`.
+    pub version: String,
+}
+
+/// HMAC signature over the raw delivery body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WebhookSignature {
+    /// Digest algorithm.
+    pub algorithm: WebhookSignatureAlgorithm,
+    /// Header carrying the signature.
+    pub header: String,
+    /// Logical secret reference of the shared signing key.
+    pub secret_ref: String,
+    /// Text before the digest in the header, e.g. `sha256=`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    /// How the digest is written.
+    pub encoding: WebhookSignatureEncoding,
+}
+
+/// Admitted webhook signature digests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookSignatureAlgorithm {
+    /// HMAC-SHA-256.
+    HmacSha256,
+}
+
+/// Admitted webhook signature encodings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookSignatureEncoding {
+    /// Lower- or upper-case hexadecimal.
+    Hex,
+    /// Standard base64.
+    Base64,
+}
 
 /// Where records that keep failing go.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

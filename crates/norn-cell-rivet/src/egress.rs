@@ -31,14 +31,18 @@ const MAX_SOURCE_BODY: usize = 20 * 1024 * 1024;
 /// One outbound source or storage request may take this long.
 const SOURCE_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Perform exactly the request the cell planned, on `http`; the status and
-/// bytes go back to the cell, unread here. A network failure is status 0.
-pub(crate) async fn perform(http: &reqwest::Client, planned: &str) -> (u16, Vec<u8>) {
+/// Perform exactly the request the cell planned, on `http`; the status,
+/// `Link` header and bytes go back to the cell, unread here. A network
+/// failure is status 0.
+pub(crate) async fn perform(
+    http: &reqwest::Client,
+    planned: &str,
+) -> (u16, Option<String>, Vec<u8>) {
     let Ok(planned) = serde_json::from_str::<serde_json::Value>(planned) else {
-        return (0, Vec::new());
+        return (0, None, Vec::new());
     };
     let Some(url) = planned.get("url").and_then(serde_json::Value::as_str) else {
-        return (0, Vec::new());
+        return (0, None, Vec::new());
     };
     let method = planned
         .get("method")
@@ -62,11 +66,19 @@ pub(crate) async fn perform(http: &reqwest::Client, planned: &str) -> (u16, Vec<
     match request.send().await {
         Ok(response) => {
             let status = response.status().as_u16();
+            let link = response
+                .headers()
+                .get_all(reqwest::header::LINK)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let link = (!link.is_empty()).then_some(link);
             read_bounded(response, MAX_SOURCE_BODY)
                 .await
-                .map_or((413, Vec::new()), |bytes| (status, bytes))
+                .map_or((413, None, Vec::new()), |bytes| (status, link, bytes))
         }
-        Err(_error) => (0, Vec::new()),
+        Err(_error) => (0, None, Vec::new()),
     }
 }
 
