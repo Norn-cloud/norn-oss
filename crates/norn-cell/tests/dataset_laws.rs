@@ -525,6 +525,11 @@ fn parity(cell: &mut Cell, lines: &[Line<'_>], format: FileFormat) -> SetBased {
 
 #[test]
 fn lowered_and_residual_laws_match_per_row_evaluation() {
+    assert_law_parity(&[]);
+    assert_law_parity(&[FUNCTION]);
+}
+
+fn assert_law_parity(extra: &[Law]) {
     const PRICES: [&str; 6] = [
         "79228162514264337593543950.335",
         "-79228162514264337593543950.335",
@@ -566,31 +571,29 @@ fn lowered_and_residual_laws_match_per_row_evaluation() {
         let lines = ordinary.chain(edges).collect::<Vec<_>>();
         let decided =
             |line: &Line<'_>| line.customer.is_some_and(|customer| customer != "e\u{301}");
-        for extra in [&[][..], &[FUNCTION][..]] {
-            let (_dir, mut cell) = cell(&laws(extra));
-            let set = parity(&mut cell, &lines, FileFormat::Csv);
-            let remaining = lines
-                .iter()
-                .filter(|line| {
-                    norn_ir::Decimal::parse(&line.price).is_ok()
-                        && (!extra.is_empty() || !decided(line))
-                })
-                .count();
-            assert_eq!(set.residue, u64::try_from(remaining).expect("count"));
-            if !extra.is_empty() {
-                let store = cell.store();
-                let table = store.analytics_table(TYPE).expect("table");
-                let rule = store
-                    .dataset_checks(TYPE, &table)
-                    .expect("checks")
-                    .into_iter()
-                    .find(|check| check.label == "law:retail_sign")
-                    .expect("function law")
-                    .rule;
-                for row in &set.rows {
-                    if decided(&lines[usize::try_from(row.row - 1).expect("row")]) {
-                        assert_eq!(row.rules.as_slice(), std::slice::from_ref(&rule));
-                    }
+        let (_dir, mut cell) = cell(&laws(extra));
+        let set = parity(&mut cell, &lines, FileFormat::Csv);
+        let remaining = lines
+            .iter()
+            .filter(|line| {
+                norn_ir::Decimal::parse(&line.price).is_ok()
+                    && (!extra.is_empty() || !decided(line))
+            })
+            .count();
+        assert_eq!(set.residue, u64::try_from(remaining).expect("count"));
+        if !extra.is_empty() {
+            let store = cell.store();
+            let table = store.analytics_table(TYPE).expect("table");
+            let rule = store
+                .dataset_checks(TYPE, &table)
+                .expect("checks")
+                .into_iter()
+                .find(|check| check.label == "law:retail_sign")
+                .expect("function law")
+                .rule;
+            for row in &set.rows {
+                if decided(&lines[usize::try_from(row.row - 1).expect("row")]) {
+                    assert_eq!(row.rules.as_slice(), std::slice::from_ref(&rule));
                 }
             }
         }
@@ -917,25 +920,46 @@ fn residue_page_count_and_byte_ceiling_refuse_cleanly() {
 fn wide_residue_rows_page_early_and_settle_once() {
     let (_dir, cell) = cell(&[FUNCTION]);
     let (_root, engine) = engine();
-    let wide = "w".repeat(1 << 20);
-    let bytes = csv(&vec![plain(Some(&wide)); 7]);
-    let (request, landed) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv, 7);
+    let width = usize::try_from(norn_ir::limit_profile::DEFAULT_STRING_MAX_CHARS).expect("width");
+    let count = norn_cell::analytics::RESIDUE_PAGE_BYTES / width + 1;
+    let page = u32::try_from(count).expect("page");
+    assert!(page <= norn_cell::analytics::RESIDUE_PAGE_ROWS);
+    let wide = "w".repeat(width);
+    let bytes = csv(&vec![plain(Some(&wide)); count]);
+    let (request, landed) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv, page);
     let landed = landed.expect("land");
+    assert!(landed.residue.len() < count, "byte cap ends the page early");
+    let mut invalid = landed.residue[0].clone();
+    invalid.values.insert(
+        "customer".into(),
+        norn_cell::analytics::Value::Text(wide + "w"),
+    );
+    let refusal = cell
+        .store()
+        .residue_findings(TYPE, &request.load.table, &[invalid])
+        .expect_err("over maxLength");
     assert!(
-        landed.residue.len() < 7,
-        "wide rows end the first page early"
+        matches!(refusal, norn_cell::CellError::DatasetRefused { code: "bulk.unsupported_law", ref detail } if detail.contains("customer") && detail.contains("maxLength")),
+        "{refusal}"
     );
     let (_, _, rows) = settle_all(&engine, &cell, &request, landed);
-    assert!(rows.iter().map(|row| row.row).eq(1..=7));
+    assert!(rows.iter().map(|row| row.row).eq(1..=u64::from(page)));
 }
 
 #[test]
 fn a_row_past_the_fuel_budget_is_left_to_the_per_row_path() {
-    let (_dir, cell) = cell(&[(
-        "customer_is_invoice",
-        "warning",
-        "(self.customer ?? '') == self.invoice",
-    )]);
+    let (artifacts, base) = support::artifacts_with(
+        TYPE,
+        &fields(),
+        &[(
+            "customer_is_invoice",
+            "warning",
+            "(self.customer ?? '') == self.invoice",
+        )],
+        &[],
+        &[("customer", 600_000), ("invoice", 600_000)],
+    );
+    let (_dir, cell) = support::cell_from_artifacts(&artifacts, &base);
     let (_root, engine) = engine_with("256MB");
     let wide = "a".repeat(600_000);
     let lines = [
@@ -952,7 +976,9 @@ fn a_row_past_the_fuel_budget_is_left_to_the_per_row_path() {
     assert!(
         cell.store()
             .residue_findings(TYPE, &request.load.table, &landed.residue)
-            .is_err()
+            .expect_err("law fuel exhausted")
+            .to_string()
+            .contains("budget")
     );
 }
 
@@ -963,8 +989,14 @@ fn the_fuel_bound_pays_the_typed_property_charge() {
     fields.extend(
         (0..TYPED).map(|i| decimal(Box::leak(format!("d{i}").into_boxed_str()), 0, "additive")),
     );
-    let (_dir, typed_cell) =
-        support::cell_with(TYPE, &fields, &[], &[("a_is_b", "self.a == self.b")]);
+    let (artifacts, base) = support::artifacts_with(
+        TYPE,
+        &fields,
+        &[],
+        &[("a_is_b", "self.a == self.b")],
+        &[("a", 500_000), ("b", 500_000)],
+    );
+    let (_dir, typed_cell) = support::cell_from_artifacts(&artifacts, &base);
     let store = typed_cell.store();
     let table = store.analytics_table(TYPE).expect("table");
     let checks = store.dataset_checks(TYPE, &table).expect("checks");
@@ -1018,7 +1050,9 @@ fn the_fuel_bound_pays_the_typed_property_charge() {
             assert!(
                 store
                     .residue_findings(TYPE, &request.load.table, &landed.residue)
-                    .is_err()
+                    .expect_err("invariant fuel exhausted")
+                    .to_string()
+                    .contains("budget")
             );
             drop(engine);
             assert_eq!(
