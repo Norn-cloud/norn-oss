@@ -215,12 +215,11 @@ fn connector_admission_matches_the_hosts_and_binds_webhooks_to_own_sources() {
     let hook = |resource: &str, version: &str, dataset: &str| json!({"bindings": [{"resourceId": resource, "dataset": dataset, "idPath": "/name",
         "mapping": {"artifactId": "erpnext.rest.mapping", "version": version},
         "signature": {"algorithm": "hmac_sha256", "header": "X-Sig", "secretRef": "hook_key", "encoding": "hex"}}]});
-    let offset = json!({"kind": "offset", "pageSize": 50, "limitParam": "n", "offsetParam": "at"});
     let extra = json!([{"name": "X-App-Key", "secretRef": "app_key"}]);
     let mut doc = parse(include_str!("../../../fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json"));
     doc["payload"]["resources"] = json!([doc["payload"]["resources"][0], {"kind": "webhook", "resourceId": "hook", "eventType": "e", "payloadPath": ""}]);
     doc["payload"]["extensions"]["norn.webhook/1"] = hook("hook", "0.2.0", "Party");
-    doc["payload"]["extensions"]["norn.pull/1"]["feeds"][0]["paging"] = offset.clone();
+    doc["payload"]["extensions"]["norn.pull/1"]["feeds"][0]["paging"] = json!({"kind": "offset", "pageSize": 50, "limitParam": "n", "offsetParam": "at"});
     let (local, set) = (Some("connector.validation.invalid_payload"), Some("artifact_set.webhook.invalid_binding"));
     let (webhook, paging, auth) = ("/payload/extensions/norn.webhook~11", "/payload/extensions/norn.pull~11/feeds/0/paging", "/payload/auth");
     for (pointer, member, value, want) in [
