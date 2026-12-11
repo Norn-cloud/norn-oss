@@ -907,6 +907,7 @@ mod tests {
     use serde_json::{Value, from_str, from_value, json};
 
     use super::*;
+    use crate::action_set::codes::UNDECLARED_EFFECT_WRITE;
 
     fn ent(name: &str, mode: &str, ext: Option<&str>, lc: &Value) -> ArtifactEnvelope {
         let mut o = json!({"name": name, "consumption": mode, "properties": [{"id": "state", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "wait"}, {"value": "done"}]}}], "lifecycles": lc});
@@ -1013,12 +1014,12 @@ mod tests {
         let scope = from_value(json!({"orgId":"o","environmentId":"dev"})).expect("scope");
         let kind = "acme.Lease";
         let action_for = |id: &str, kind: &str| {
-            let mut action = fx["actions"][5].clone();
-            action["actionId"] = json!(format!("{kind}.{id}"));
-            action["effectProgram"]["objectKind"] = json!(kind);
-            action["effectProgram"]["entityArtifactId"] = json!(format!("{kind}.entity"));
-            action["effectProgram"]["transition"] = json!(id);
-            from_value::<ActionRoot>(action).expect("action")
+            let schema = json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false});
+            from_value::<ActionRoot>(json!({
+                "actionId":format!("{kind}.{id}"),"scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"ledgerCategory":"lease",
+                "inputSchema":schema,"outputSchema":schema,"writes":[{"entityKind":kind,"change":"modified"}],
+                "effectProgram":{"kind":"fire_transition","objectIdField":"id","objectKind":kind,"entityArtifactId":format!("{kind}.entity"),"entityArtifactVersion":"0.1.0","lifecycle":"state","transition":id}
+            })).expect("action")
         };
         for mask in 0..16 {
             let has = |bit| mask & bit != 0;
@@ -1047,19 +1048,28 @@ mod tests {
                     base: &[],
                     tenant: None,
                 };
-                let findings = crate::entity_artifacts::check_entity_artifacts(&entities, &context);
+                let admit = |actions: &[ActionRoot]| {
+                    let mut pool = entities.to_vec();
+                    pool.extend(actions.iter().map(|action| from_value::<ArtifactEnvelope>(json!({
+                        "irVersion":"0.1","artifactId":format!("{}.action",action.action_id),"kind":"action","namespace":"acme","name":action.action_id,
+                        "version":"0.1.0","lifecycle":"draft","scope":scope,"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"t.ts"},"payload":action
+                    })).expect("action envelope")));
+                    crate::check_artifact_set(&pool, &context)
+                };
+                let findings = admit(&actions);
                 assert!(!findings.iter().any(Diagnostic::is_error), "{findings:?}");
-                let gaps = super::super::check_consumption_set(&entities, &[]);
-                assert_eq!(gaps, Vec::<Diagnostic>::new());
+                let mut missing = actions.clone();
+                missing[0].writes.clear();
+                let errors = admit(&missing);
+                assert!(errors.iter().any(|f| f.code == UNDECLARED_EFFECT_WRITE));
             }
             let index = ConsumptionIndex::from_artifacts(&entities);
-            actions.push(action_for("pause", "acme.Coupon"));
-            let analyze = |contracts: &[ActionContractV2]| {
+            let analyze = |actions: &[ActionRoot], contracts: &[ActionContractV2]| {
                 let input = ClaimContracts {
                     index: &index,
                     scope: &scope,
                     contracts,
-                    actions: &actions,
+                    actions,
                     access: &[],
                 };
                 if mask == 15 && contracts[0].bindings[0].object_id_field.is_none() {
@@ -1095,7 +1105,9 @@ mod tests {
                     steps,
                 }
             };
-            assert_eq!(analyze(&contracts), expected, "mask {mask}");
+            assert_eq!(analyze(&actions, &contracts), expected, "mask {mask}");
+            actions.push(action_for("pause", "acme.Coupon"));
+            assert_eq!(analyze(&actions, &contracts), expected, "unrelated {mask}");
             if mask == 9 {
                 for (target, pin, write, unknown) in [
                     (kind, true, false, true),
@@ -1137,7 +1149,8 @@ mod tests {
             }
             if let Some(first) = contracts.first_mut() {
                 first.bindings[0].object_id_field = Some("other".into());
-                assert!(matches!(analyze(&contracts), ClaimProgress::Unknown(_)));
+                let mismatch = analyze(&actions, &contracts);
+                assert!(matches!(mismatch, ClaimProgress::Unknown(_)));
             }
         }
     }
@@ -1161,13 +1174,6 @@ mod tests {
             envs.push(ent(n, m, e, lc));
         }
         let index = ConsumptionIndex::from_artifacts(&envs);
-        let scope = ScopeRef {
-            org_id: Some("o".into()),
-            tenant_id: None,
-            workspace_id: None,
-            environment_id: Some("dev".into()),
-            business_unit_id: None,
-        };
         let access: Vec<AccessIr> = from_value(fx["access"].clone()).expect("acc");
         let actions: Vec<ActionRoot> = from_value(fx["actions"].clone()).expect("act");
         for row in fx["cases"].as_array().expect("cases") {
@@ -1180,7 +1186,7 @@ mod tests {
                 .collect();
             let input = ClaimContracts {
                 index: &index,
-                scope: &scope,
+                scope: &envs[0].scope,
                 contracts: &contracts,
                 actions: &case_actions,
                 access: &access,
@@ -1189,14 +1195,10 @@ mod tests {
                 .into_iter()
                 .map(|f| f.code)
                 .collect();
-            for code in &want {
+            assert_eq!(want.is_empty(), got.is_empty(), "{}", row["name"]);
+            for code in want {
                 assert!(got.contains(code.as_str()), "{}: {got:?}", row["name"]);
             }
-            assert!(
-                !want.is_empty() || got.is_empty(),
-                "{}: {got:?}",
-                row["name"]
-            );
         }
     }
 }
