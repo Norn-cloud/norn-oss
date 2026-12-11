@@ -19,25 +19,24 @@ use norn_cell::engine::{
     NativeEngine, SqlEngine, SqlValue,
 };
 use norn_cell::{
-    CellError, CellStore, ClaimOutcome, CommitBatch, CommitOutcome, InstalledDefinitionInput,
-    JournalMode, LedgerHead, MAIN_WORLD, MarkingDeclassification, Model, ScrubStatus, SqliteCell,
-    StoreOptions,
+    CellError, CellStore, ClaimOutcome, CommitOutcome, InstalledDefinitionInput, JournalMode,
+    LedgerHead, MAIN_WORLD, MarkingDeclassification, Model, ScrubStatus, SqliteCell, StoreOptions,
 };
 use norn_ir::{ActionRoot, ObjectTypeDef, RuntimeValue, quantity_ledger::QuantityRequest};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::pack_mbt_support::{EvaluationBudget, ExprValue, Expression};
-use norn_kernel::quantity::QuantityError;
+use norn_kernel::quantity::QuantityError as Qe;
 use norn_kernel::timer_schedule::{TimerDeadline, deadline, effective_now, next_due};
 use norn_kernel::world::outbox_ledger::ReconciliationDecision;
 use norn_kernel::{
-    ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallRecord, ActionDenial, ActionOutcome,
-    ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, CellCommit, CellHost as _,
-    Command, CommandId, CommitError, CommitReceipt, Consumed, DecisionTurn, Effect, EnvelopeLimits,
-    FactEvent, FactExpectation, FactKey, FactMutation, FactVersion, FactWrite, FreshnessPolicy,
-    Generation, IdempotencyKey, IngressLimit, LinkKey, LinkMutation, LinkReadExpectation, LinkWrite,
-    LogicalTime, ObservationId, Observed, Provenance, SliceLimits, SliceMeter, Timer, TimerId,
-    TurnEnvelopeLimits, TurnEnvelopeMeter, TypeCatalog, World, commit_action,
-    commit_action_with_limits, commit_action_with_meter,
+    ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallRecord, ActionDenial,
+    ActionOutcome, ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, CellCommit,
+    CellHost as _, Command, CommandId, CommitError, CommitReceipt, Consumed, DecisionTurn, Effect,
+    EnvelopeLimits, FactEvent, FactExpectation, FactKey, FactMutation, FactVersion, FactWrite,
+    FreshnessPolicy, Generation, IdempotencyKey, IngressLimit, LinkKey, LinkMutation,
+    LinkReadExpectation, LinkWrite, LogicalTime, ObservationId, Observed, Provenance, SliceLimits,
+    SliceMeter, Timer, TimerId, TurnEnvelopeLimits, TurnEnvelopeMeter, TypeCatalog, World,
+    commit_action, commit_action_with_limits, commit_action_with_meter,
 };
 use norn_testkit::cell_host::MemoryCell;
 use serde::Serialize;
@@ -61,7 +60,8 @@ type DefIn = InstalledDefinitionInput;
 type Grants = BTreeSet<DeclassificationGrant>;
 type Cat<'a> = TypeCatalog<'a>;
 struct Target<'a>(&'a Path, &'a FaultSwitch, &'a Model);
-struct HookEngine<'a>(&'a NativeEngine, &'static str, &'a Cell<Option<&'a dyn Fn()>>);
+type Hook<'a> = &'a Cell<Option<&'a dyn Fn()>>;
+struct HookEngine<'a>(&'a NativeEngine, &'static str, Hook<'a>);
 #[derive(Default)]
 struct RaceAuth<'a>(&'a str, Cell<Option<&'a dyn Fn()>>);
 
@@ -150,11 +150,15 @@ fn open_native(path: &Path, journal_mode: JournalMode) -> VoprResult<NativeEngin
     };
     ok(NativeEngine::open_unsynced(path, opts))
 }
+fn cmd_payload<T: Clone>(c: &Command<T>) -> T {
+    c.payload.clone()
+}
 fn bind_host<S: SqlEngine>(store: CellStore<S>) -> VoprResult<Host<S>> {
-    ok(SqliteCell::new(store, SCOPE, |c: &Command<String>| c.payload.clone()))
+    ok(SqliteCell::new(store, SCOPE, cmd_payload))
 }
 fn open_cell<S: SqlEngine>(engine: S, model: Model) -> VoprResult<Host<S>> {
-    let id = ok(CellId::try_from("00000000000000000000000000000001".to_owned()))?;
+    let raw = "00000000000000000000000000000001".to_owned();
+    let id = ok(CellId::try_from(raw))?;
     let st = CellStore::from_engine_with_identity_source(engine, model, move |_| Ok(id.clone()));
     bind_host(ok(st)?)
 }
@@ -254,8 +258,9 @@ fn declass_req(ty: &str, key: &str, prop: &str, ver: u64, mark: &str) -> Marking
         reason: "approved disclosure".to_owned(),
     }
 }
-fn install(c: &mut FaultedCell, m: &Model, i: DefIn, e: u64) -> Result<u64, CellError> {
-    c.install_definitions(m.clone(), i, Some(e)).map(|s| s.version)
+fn install(cell: &mut FaultedCell, mdl: &Model, inp: DefIn, exp: u64) -> Result<u64, CellError> {
+    cell.install_definitions(mdl.clone(), inp, Some(exp))
+        .map(|set| set.version)
 }
 fn upgrade_bundle(v2: bool, at: u64, pad: bool) -> VoprResult<(Model, DefIn)> {
     let (ts, as_) = if v2 {
@@ -273,7 +278,7 @@ fn upgrade_bundle(v2: bool, at: u64, pad: bool) -> VoprResult<(Model, DefIn)> {
 fn open_action_cell(path: &Path, model: Model) -> VoprResult<ActionCell> {
     let eng = open_native(path, JournalMode::Wal)?;
     let st = ok(CellStore::from_engine(eng, model))?;
-    ok(SqliteCell::new(st, SCOPE, |c: &Command<JsonObject>| c.payload.clone()))
+    ok(SqliteCell::new(st, SCOPE, cmd_payload))
 }
 fn action_call<'a>(action: &'a ActionRoot, key: &str, actor: &str) -> VoprResult<ActionCall<'a>> {
     let raw = json!({"id": "target", "guard": "guard"});
@@ -302,7 +307,8 @@ fn action_call<'a>(action: &'a ActionRoot, key: &str, actor: &str) -> VoprResult
 }
 fn ifc_world(suffix: &str, hidden: bool) -> VoprResult<Host> {
     let mut defs = norn_cell::kernel_record_types();
-    defs.extend(ok(serde_json::from_str::<Vec<ObjectTypeDef>>(IFC_DEFS_JSON))?);
+    let extra: Vec<ObjectTypeDef> = ok(serde_json::from_str(IFC_DEFS_JSON))?;
+    defs.extend(extra);
     let input = install_input(canon(IFC_ARTS_JSON)?, "ifc".into(), json!({}), 1);
     let model = ok(Model::from_definitions(&defs, &[]))?;
     let mut cell = bind_host(ok(CellStore::open_in_memory(model.clone()))?)?;
@@ -354,8 +360,7 @@ fn gov(s: &CellStore, cs: &[&str]) -> CallerAuthority {
     auth(s, cs, SCOPE, BTreeSet::new())
 }
 fn observe_low(store: &CellStore) -> VoprResult<Vec<Vec<u8>>> {
-    let caller = gov(store, &[]);
-    let r = store.governed(&caller);
+    let r = store.governed(&gov(store, &[]));
     let mut out = vec![
         jvec(&r.export(IFC_OBJECT, None, 3))?,
         jvec(&r.mirror(IFC_OBJECT, None, 3))?,
@@ -375,7 +380,8 @@ fn observe_low(store: &CellStore) -> VoprResult<Vec<Vec<u8>>> {
 }
 fn check_governed_declassification(mut cell: Host) -> VoprResult {
     let dc = |p, v, m| declass_req(IFC_OBJECT, "visible", p, v, m);
-    let (ok_c, stale) = (dc("high", 1, "restricted.high"), dc("high", 2, "restricted.high"));
+    let ok_c = dc("high", 1, "restricted.high");
+    let stale = dc("high", 2, "restricted.high");
     let res_c = dc("resident", 1, "local_only.device");
     let grants = [&ok_c, &stale, &res_c].map(DeclassificationGrant::from);
     let caller = auth(cell.store(), &[], SCOPE, grants.into());
@@ -440,8 +446,7 @@ impl Run<'_> {
         Ok(err)
     }
     fn refuse_code<S: SqlEngine>(&mut self, cell: &mut Host<S>, b: Batch, w: &str) -> VoprResult {
-        let code = self.refuse(cell, b)?.code();
-        eq("refusal code", code, w)
+        eq("refusal code", self.refuse(cell, b)?.code(), w)
     }
     fn reopen(&mut self, cell: &mut FaultedCell, t: &Target<'_>) -> VoprResult {
         let now = cell.now();
@@ -461,8 +466,7 @@ impl Run<'_> {
         let (model, faults) = (base_model()?, FaultSwitch::default());
         let target = Target(&path, &faults, &model);
         let mut cell = self.open_faulted(&path, &faults, model.clone())?;
-        let mut oracle = Oracle::new(|c: &Command<String>| c.payload.clone());
-        oracle = oracle.with_types(account_defs()?);
+        let mut oracle = Oracle::new(cmd_payload).with_types(account_defs()?);
         for id in ["left", "right"] {
             self.both(&mut cell, &mut oracle, acct_b(id, 0, 10, "seed")?)?;
         }
@@ -470,7 +474,8 @@ impl Run<'_> {
         let live = acct_b("left", 1, bal, "live")?;
         self.both(&mut cell, &mut oracle, live.clone())?;
         self.refuse_code(&mut cell, live, "commit.conflict")?;
-        let (lk, rk) = (FactKey::new(ACCOUNT, "left"), FactKey::new(ACCOUNT, "right"));
+        let lk = FactKey::new(ACCOUNT, "left");
+        let rk = FactKey::new(ACCOUNT, "right");
         let link = LinkKey::new(lk.clone(), "peer", rk);
         let targets = ok(cell.read_link_targets(&lk, "peer", 32, 65_536))?
             .ok_or_else(|| "bounded".to_owned())?;
@@ -597,8 +602,7 @@ impl Run<'_> {
             open_cell(fe, model.clone())
         };
         let mut reference = open_at(&left, JournalMode::Delete, model.clone())?;
-        let mut subject = open_do()?;
-        let mut vers = [0_u64; 3];
+        let (mut subject, mut vers) = (open_do()?, [0_u64; 3]);
         let ec = |r: Result<CommitReceipt, HostErr>| r.err().map(|e| e.code());
         for step in 0_u32..8 {
             let idx = usize::try_from(self.rng.pick(3)).unwrap_or_default();
@@ -618,6 +622,7 @@ impl Run<'_> {
                 bump(&mut self.c.commits);
             }
             let (d, r) = (subject.commit(batch.clone()), reference.commit(batch));
+            req("stale match", r.is_ok() == !stale)?;
             eq("native/DO", ec(d), ec(r))?;
             if step == 0 || self.rng.coin() {
                 reference = open_at(&left, JournalMode::Delete, model.clone())?;
@@ -635,7 +640,10 @@ impl Run<'_> {
         let writer = RefCell::new(open_at(&path, JournalMode::Wal, model.clone())?);
         let write_both = |ver: u64, val: i64| -> VoprResult {
             let row = json!({"base": val, "child": val});
-            ok(writer.borrow_mut().commit(fact_b("dst.Child", "shared", ver, row)?)).map(|_| ())
+            ok(writer
+                .borrow_mut()
+                .commit(fact_b("dst.Child", "shared", ver, row)?))
+            .map(|_| ())
         };
         write_both(0, 1)?;
         bump(&mut self.c.commits);
@@ -678,7 +686,7 @@ impl Run<'_> {
             ..qreq.clone()
         };
         let sr = cell.commit_quantity(&q_op("q-stale", amount), "q-stale");
-        let stale_ok = matches!(sr, Err(CellError::Quantity(QuantityError::StaleVersion { .. })));
+        let stale_ok = matches!(sr, Err(CellError::Quantity(Qe::StaleVersion { .. })));
         let dr = cell.commit_quantity(&q_op("q-1", amount.saturating_add(1)), "q-1");
         let conf_ok = matches!(dr, Err(CellError::IdempotencyConflict(_)));
         req("qty checks", stale_ok && conf_ok)?;
@@ -702,7 +710,8 @@ impl Run<'_> {
             writes,
             ..ActionBatch::empty()
         };
-        ok(cell.commit(ab(vec![acct("guard", 0, 0, "s")?, acct("target", 0, 10, "s")?])))?;
+        let rows = vec![acct("guard", 0, 0, "s")?, acct("target", 0, 10, "s")?];
+        ok(cell.commit(ab(rows)))?;
         let mut racer = open_action_cell(&path, model.clone())?;
         let target = FactKey::new(ACCOUNT, "target");
         let call = action_call(&action, "idem-0", "actor-a")?;
@@ -826,13 +835,7 @@ impl Run<'_> {
         let due_z = due(&mut cell)?;
         eq("burst-z", due_z.timer.id.0.as_str(), "burst-z")?;
         self.apply(&mut cell, consume_b(due_z.consumed()))?;
-        let raw_back = CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: SCOPE.to_owned(),
-            logical_time: reg,
-            ..CommitBatch::default()
-        };
-        req("store back", cell.store().commit(&raw_back).is_err())?;
+        eq("db floor", ok(cell.store().read().clock_floor())?, fl)?;
         cell.advance_to(LogicalTime::from_millis(next_ms));
         let due_a2 = due(&mut cell)?;
         eq("resched inc", due_a2.incarnation, resched.seq)?;
@@ -907,12 +910,10 @@ impl Run<'_> {
         }
         eq("twin low bytes", obs_a, obs_b)?;
         bump(&mut self.c.twin_world_checks);
-        let all_cs = ["restricted", "compartment", "local_only"];
-        let full = gov(first.store(), &all_cs);
+        let full = gov(first.store(), &["restricted", "compartment", "local_only"]);
         let sees = ok(first.store().governed(&full).action_observation(IFC_CALL))?.is_some();
         req("cleared call", sees)?;
-        let low = gov(first.store(), &[]);
-        let view = first.store().governed(&low);
+        let view = first.store().governed(&gov(first.store(), &[]));
         let rows = ok(view.list(IFC_OBJECT, None, 3))?;
         let ids: Vec<&str> = rows.iter().map(DisclosedRow::id).collect();
         eq("revoked list", ids, vec!["visible", "zz-visible"])?;
@@ -936,8 +937,7 @@ impl Run<'_> {
             let ok_f = !f.contains_key("resident") && f.contains_key("secret");
             req("res/sec", ok_f)?;
         }
-        let wrong = auth(second.store(), &[], "other/dev", BTreeSet::new());
-        let wv = second.store().governed(&wrong);
+        let wv = second.store().governed(&auth(second.store(), &[], "other/dev", Grants::new()));
         eq("scope", wv.object(IFC_OBJECT, "visible"), Ok(None))?;
         let cg = first.store().governed(&part);
         eq("cross", cg.object(IFC_OBJECT, "visible"), Err(ERR_U))?;
@@ -951,8 +951,7 @@ impl Run<'_> {
         let mut left = open_at(&lp, JournalMode::Delete, model.clone())?;
         let mut right = open_at(&rp, JournalMode::Delete, model.clone())?;
         let (sk, nk) = (FactKey::new(ACCOUNT, "source"), FactKey::new(NOTE, "note"));
-        let bal = i64::from(self.rng.pick(300));
-        let mut codes = Vec::new();
+        let (bal, mut codes) = (i64::from(self.rng.pick(300)), Vec::new());
         for (world, pfx, path) in [(&mut left, "left", &lp), (&mut right, "right", &rp)] {
             let secret = format!("{pfx}-{bal}");
             let acc = acct_b("source", 0, bal, &secret)?;
@@ -972,12 +971,15 @@ impl Run<'_> {
         let vis = |c: &Host, k: &FactKey| -> VoprResult<(u64, BTreeMap<String, RuntimeValue>)> {
             let (rd, ty, id) = (c.store().read(), k.object_type.as_str(), k.key.as_str());
             let mut row = ok(rd.object(MAIN_WORLD, ty, id))?.ok_or_else(|| "row".to_owned())?;
-            let occ = ok(rd.fact_occurrence_markings(MAIN_WORLD, ty, id, None))?;
+            let occ = ok(rd.fact_occurrence_markings(MAIN_WORLD, ty, id, None))?
+                .ok_or_else(|| "occ".to_owned())?;
             let want: Vec<&str> = (ty == NOTE).then_some(SECRET_MARKING).into_iter().collect();
-            let got: Vec<&str> = occ.iter().flatten().map(String::as_str).collect();
+            let got: Vec<&str> = occ.iter().map(String::as_str).collect();
             eq("occ marks", got, want)?;
-            let props = ok(rd.effective_markings(MAIN_WORLD, ty, id, None))?.unwrap_or_default();
-            row.values.retain(|f, _| props.get(f).is_some_and(Vec::is_empty));
+            let props = ok(rd.effective_markings(MAIN_WORLD, ty, id, None))?
+                .ok_or_else(|| "props".to_owned())?;
+            row.values
+                .retain(|f, _| props.get(f).is_some_and(Vec::is_empty));
             Ok((row.version, row.values))
         };
         for (key, field) in [(&sk, "secret"), (&nk, "derived")] {
@@ -995,8 +997,7 @@ impl Run<'_> {
             let hist = ok(rd.effective_markings(MAIN_WORLD, ACCOUNT, "source", Some(1)))?;
             let got = hist.and_then(|m| m.get("secret").cloned());
             eq("hist", got, Some(vec![SECRET_MARKING.to_owned()]))?;
-            let (_, v) = vis(world, &sk)?;
-            eq("revealed", v.get("secret"), Some(&rev))?;
+            eq("revealed", vis(world, &sk)?.1.get("secret"), Some(&rev))?;
         }
         eq("post-declass", vis(&left, &sk)?, vis(&right, &sk)?)
     }
@@ -1008,13 +1009,14 @@ impl Run<'_> {
         let (ha, hb) = (RwLock::new(pa.clone()), RwLock::new(pb.clone()));
         let pois = poison_lock(&ha) && ha.read().is_err() && ha.write().is_err();
         req("poisoned", pois)?;
-        eq("sibling ok", *ok(hb.read())?, pb)?;
+        eq("sibling ok", ok(hb.read())?.as_path(), pb.as_path())?;
         let mut ca = open_at(&pa, JournalMode::Wal, model.clone())?;
         let mut cb = open_at(&pb, JournalMode::Wal, model.clone())?;
         self.apply(&mut ca, acct_b("a", 0, 1, "ok")?)?;
         self.apply(&mut cb, acct_b("b", 0, 1, "ok")?)?;
+        use CellError::InvariantViolation as InvErr;
         let viol = ca.store().enforce_invariant(false, "VOPR-FENCE-1", "x");
-        let inv = matches!(viol, Err(CellError::InvariantViolation { id: "VOPR-FENCE-1", .. }));
+        let inv = matches!(viol, Err(InvErr { id: "VOPR-FENCE-1", .. }));
         let fenced = matches!(ca.store().scrub_status(), ScrubStatus::Fenced { .. });
         let deny = ca.commit(acct_b("a", 1, 2, "denied")?);
         let f_commit = matches!(deny, Err(CommitError::Host(CellError::Fenced(_))));

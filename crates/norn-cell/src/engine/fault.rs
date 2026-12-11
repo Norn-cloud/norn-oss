@@ -323,10 +323,7 @@ impl<S: SqlEngine> SqlEngine for FaultEngine<S> {
                 EngineFaultKind::Crash | EngineFaultKind::Io => Err(self.fire(fault.kind).into()),
             },
         });
-        if body_ok
-            && result.is_err()
-            && self.saved_max_pages.get().is_some()
-            && !state.fired.get()
+        if body_ok && result.is_err() && self.saved_max_pages.get().is_some() && !state.fired.get()
         {
             state.fired.set(true);
         }
