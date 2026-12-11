@@ -37,6 +37,8 @@ pub(super) struct CachedViews {
 const MAX_CACHED_VIEW_RESULTS: usize = 32;
 const MAX_CACHED_VIEW_ROWS: usize = 256;
 
+pub(crate) type LoadedViewIndex = (Option<u64>, Arc<crate::view_routes::ViewIndex>);
+
 pub(crate) type ViewResultRows = Arc<[serde_json::Map<String, serde_json::Value>]>;
 
 #[derive(Default)]
@@ -258,9 +260,7 @@ impl<E: SqlEngine> DevHost<E> {
     ///
     /// # Errors
     /// Poisoned synchronization, invalid JSON, or a store failure.
-    pub(crate) fn view_index_under_epoch(
-        &self,
-    ) -> Result<Option<(Option<u64>, Arc<crate::view_routes::ViewIndex>)>, Refusal> {
+    pub(crate) fn view_index_under_epoch(&self) -> Result<Option<LoadedViewIndex>, Refusal> {
         let cell = self.cell()?;
         let reader = cell.store().read();
         let foreign = reader
