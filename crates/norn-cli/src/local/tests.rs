@@ -6,17 +6,18 @@ use std::error::Error;
 use std::path::PathBuf;
 
 use norn_api::local_cell::LocalActor;
-use norn_api::scope::ScopeQuery;
 use norn_ir::RuntimeValue;
 use serde_json::{Value, json};
 
 use super::dev_auth::DevAuth;
-use super::dev_server::{DevPackArgs, dev_app_pack, dispatch_http_request, parse_loopback_bind};
+use super::dev_server::{DevPackArgs, dev_app_pack, dispatch_http_request, parse_bind};
 use super::http_wire::{HttpRequest, percent_decode_path, percent_decode_query};
 use super::pack::{PackInput, load_packs, load_packs_with_budget};
 use super::scenario::encode_action_body;
 use super::scenario_assert::values_match;
-use super::{BootFailure, boot_local_cell, format_refusal};
+use super::serve::{DEFAULT_BIND, ServeState, dispatch_serve, finish, prepare_data_dir};
+use super::serve_auth::{ServeAuth, StaticToken, check_auth_config, read_token_file};
+use super::{BootFailure, boot_durable_cell, boot_local_cell, format_refusal};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -65,15 +66,6 @@ export const SeedLocalAccount = Norn.action({
 "#))
 }
 
-fn represented_crm_actor(id: &str) -> LocalActor {
-    LocalActor::new("m1", vec!["member".to_owned(), "Staff".to_owned()]).representing(
-        norn_ir::entitlement::ObjectRef {
-            object_type: norn_ir::ObjectTypeName("crm.Account".to_owned()),
-            key: id.to_owned(),
-        },
-    )
-}
-
 fn seed_crm_account(cell: &norn_api::local_cell::LocalCell, id: &str) -> TestResult {
     let query = norn_api::actions::ActionQuery {
         org_id: Some("org_demo".to_owned()),
@@ -81,16 +73,10 @@ fn seed_crm_account(cell: &norn_api::local_cell::LocalCell, id: &str) -> TestRes
         version: None,
     };
     let actor = LocalActor::new("m1", vec!["member".to_owned()]);
-    cell.call_action(
-        &query,
-        Some(&actor),
-        "localtest.account.seed",
-        &json!({
-            "input": { "account_id": id }, "idempotencyKey": format!("seed-{id}")
-        })
-        .to_string(),
-    )
-    .map_err(|refusal| format_refusal(&refusal))?;
+    let body =
+        json!({"input": {"account_id": id}, "idempotencyKey": format!("seed-{id}")}).to_string();
+    cell.call_action(&query, Some(&actor), "localtest.account.seed", &body)
+        .map_err(|refusal| format_refusal(&refusal))?;
     Ok(())
 }
 
@@ -122,10 +108,13 @@ fn make_http_request(
 
 #[test]
 #[rustfmt::skip]
-fn loopback_bind_and_bare_dev_discovers_an_app_root() -> TestResult {
-    for (bind, loopback) in [("0.0.0.0:4040", false), ("192.168.1.5:4040", false), ("[::]:4040", false), ("not-an-addr", false), ("127.0.0.1:0", true), ("[::1]:0", true)] {
-        assert_eq!(parse_loopback_bind(bind).is_ok_and(|addr| addr.ip().is_loopback()), loopback, "{bind}");
+fn bind_auth_config_systemd_units_and_bare_dev_discovers_an_app_root() -> TestResult {
+    for (bind, allow, ok) in [("0.0.0.0:4040", false, false), ("192.168.1.5:4040", false, false), ("[::]:4040", false, false), ("not-an-addr", true, false), ("127.0.0.1:0", false, true), ("[::1]:0", false, true), ("0.0.0.0:4040", true, true)] {
+        assert_eq!(parse_bind(bind, allow).is_ok(), ok, "{bind} {allow}");
     }
+    assert_eq!([(true, None, None), (false, Some("https://i/j"), Some("i")), (true, Some("https://i/j"), Some("i")), (false, None, None), (false, Some("https://i/j"), None), (true, None, Some("i"))].map(|(token, jwks, iss)| check_auth_config(token, jwks, iss).is_ok()), [true, true, true, false, false, false]);
+    let text = super::serve_units::render_units(&super::serve_units::Units { org: "o", env: "e", data_dir: "/srv/n", token_file: "/srv/t", bind: parse_bind(DEFAULT_BIND, false)?, norn_bin: "/bin/norn", tunnel: "norn-cell" }).map(|(name, unit)| format!("{name}\n{unit}")).concat();
+    assert!(["norn-cell.service", "--bind 127.0.0.1:4040", "--token-file /srv/t", "Restart=always", "RestartSec=3", "TimeoutStopSec=30", "-HUP $MAINPID", "serve backup --data-dir /srv/n", "OnCalendar=*-*-* 00/6:00:00", "--url http://127.0.0.1:4040 norn-cell"].iter().all(|needle| text.contains(needle)), "{text}");
     let (app, bare) = (TempWorkspace::new("dev-app")?, DevPackArgs { source: None, artifacts: None });
     app.write("norn.json", "{}")?;
     for (dir, found) in [(app.path().to_path_buf(), true), (repo_root().join("fixtures/authoring_v2/stock"), false)] {
@@ -201,25 +190,20 @@ fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding() -> TestResult 
 
 #[test]
 fn scenario_assert_preserves_exact_decimals_and_distinguishes_numeric_strings() -> TestResult {
-    let padded = RuntimeValue::String("01".to_owned());
-    let decimal = RuntimeValue::String("1.0".to_owned());
-    assert!(!values_match(&padded, &decimal));
-    assert!(values_match(&padded, &padded));
-    assert!(!values_match(
-        &decimal,
-        &RuntimeValue::from_json_text("1.0")?
-    ));
-
-    let high_a = RuntimeValue::from_json_text(r#"{"amount":12345678901234567890.0001}"#)?;
-    let high_a_zero = RuntimeValue::from_json_text(r#"{"amount":12345678901234567890.00010}"#)?;
-    let high_b = RuntimeValue::from_json_text(r#"{"amount":12345678901234567890.0002}"#)?;
-    assert!(values_match(&high_a, &high_a_zero));
-    assert!(!values_match(&high_a, &high_b));
-    let encoded = encode_action_body(&high_a, "exact-dec-key")?;
-    assert!(
-        encoded.contains("12345678901234567890.0001"),
-        "encoded action body rounded decimal: {encoded}"
-    );
+    let text = |raw: &str| RuntimeValue::String(raw.to_owned());
+    let amount = |raw: &str| RuntimeValue::from_json_text(format!(r#"{{"amount":{raw}}}"#));
+    let high = "12345678901234567890.0001";
+    for (left, right, same) in [
+        (text("01"), text("1.0"), false),
+        (text("01"), text("01"), true),
+        (text("1.0"), RuntimeValue::from_json_text("1.0")?, false),
+        (amount(high)?, amount(&format!("{high}0"))?, true),
+        (amount(high)?, amount("12345678901234567890.0002")?, false),
+    ] {
+        assert_eq!(values_match(&left, &right), same, "{left:?} {right:?}");
+    }
+    let encoded = encode_action_body(&amount(high)?, "exact-dec-key")?;
+    assert!(encoded.contains(high), "{encoded}");
     Ok(())
 }
 
@@ -243,25 +227,49 @@ fn load_packs_preserves_layers_refuses_duplicate_base_and_shares_budget() -> Tes
     Ok(())
 }
 
+#[cfg(unix)]
 #[rustfmt::skip]
 #[test]
-fn local_cell_sqlite_db_persists_state_across_reopen() -> TestResult {
+fn durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_dev_routes() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
     let scratch = TempWorkspace::new("sqlite-persist")?;
-    let db_path = scratch.path().join("cell.sqlite");
-    let (pack, member) = (PackInput::Source(linked_crm_source(&scratch)?), represented_crm_actor("persist-1"));
-    let sq = ScopeQuery { org_id: Some("org_demo".to_owned()), environment_id: Some("dev".to_owned()) };
-    {
-        let cell = boot_local_cell("org_demo", "dev", None, Some(&db_path), &[], Some(&pack)).map_err(boot_err)?;
-        seed_crm_account(&cell, "persist-1")?;
-        let q = norn_api::actions::ActionQuery { org_id: Some("org_demo".to_owned()), environment_id: Some("dev".to_owned()), version: None };
-        let body = json!({"input":{"contact_id":"persist-1","email":"p@example.com"},"idempotencyKey":"persist-k1"}).to_string();
-        cell.call_action(&q, Some(&member), "crm.contact.upsert", &body).map_err(|r| format_refusal(&r))?;
+    let (db_path, tok, secret) = (prepare_data_dir(&scratch.path().join("data"))?, scratch.path().join("token"), super::dev_auth::generate_random_hex_token()?);
+    let prefix = |len: usize| secret.chars().take(len).collect::<String>();
+    for (body, mode, ok) in [(String::new(), 0o600, false), (format!("{} {secret}", prefix(8)), 0o600, false), (prefix(15), 0o600, false), (format!("{secret}\n"), 0o640, false), (format!("{secret}\n"), 0o600, true)] {
+        std::fs::write(&tok, &body)?; std::fs::set_permissions(&tok, std::fs::Permissions::from_mode(mode))?;
+        assert_eq!(read_token_file(&tok).is_ok(), ok, "{mode:o}");
     }
-    let reopened = boot_local_cell("org_demo", "dev", None, Some(&db_path), &[], Some(&pack)).map_err(boot_err)?;
-    let record = reopened.get_object(&sq, Some(&member), "crm.Contact", "persist-1").map_err(|r| format_refusal(&r))?;
-    assert!(!record.withheld);
-    let parsed: Value = serde_json::from_str(&norn_api::privacy::serialize_disclosed(&record).map_err(|r| format_refusal(&r))?)?;
-    assert_eq!(parsed.pointer("/values/email").and_then(Value::as_str), Some("p@example.com"));
+    let token = StaticToken::load(&tok)?;
+    assert_eq!(([secret.as_str(), &prefix(63), ""].map(|c| token.verify(c)), read_token_file(scratch.path()).is_ok()), ([true, false, false], false));
+    let (state, dev, q, staging, bearer) = (ServeState::new(ServeAuth { token: Some(token), host: None }, "0.0.0.0:1".parse()?), DevAuth::with_token(secret.clone()), "orgId=org_demo&environmentId=dev", "/v1/definitions:stage", format!("Bearer {secret}"));
+    let as_ = |actor, roles| [("x-norn-dev-token", secret.as_str()), ("x-norn-actor", actor), ("x-norn-roles", roles)];
+    let (admin, viewer, cleared, bare) = (as_("op", "admin"), as_("v1", "viewer"), as_("c1", "cleared,member"), [("authorization", bearer.as_str())]);
+    let (with_actor, with_rep) = ([bare[0], ("x-norn-actor", "op"), ("x-norn-roles", "admin")], [bare[0], ("x-norn-represents-type", "rev.Item"), ("x-norn-represents-key", "i1")]);
+    let serve = |cell: &norn_api::local_cell::LocalCell, m: &str, p: &str, h: &[(&str, &str)], b: &str| dispatch_serve(cell, &state, &make_http_request(m, p, q, h, b));
+    let parity = |cell: &norn_api::local_cell::LocalCell, m: &str, p: &str, h: &[(&str, &str)], b: &str| { let (served, local) = (serve(cell, m, p, h, b), dispatch_http_request(cell, &dev, &make_http_request(m, p, q, h, b))); assert_eq!((served.status, &served.body), (local.status, &local.body), "{m} {p} {h:?}"); served.status };
+    let admin_call = |cell: &norn_api::local_cell::LocalCell, m: &str, p: &str, b: &str| -> Result<Value, Box<dyn Error>> { let r = serve(cell, m, p, &admin, b); if r.status == 200 { Ok(serde_json::from_str(&r.body)?) } else { Err(format!("{m} {p}: {} {}", r.status, r.body).into()) } };
+    let cell = boot_durable_cell(("org_demo", "dev"), None, &db_path, &[], None).map_err(boot_err)?;
+    assert_eq!([("/healthz", &[][..]), ("/readyz", &[]), ("/v1/capabilities", &[]), ("/v1/capabilities", &[("authorization", "Bearer x")]), ("/v1/capabilities", &[("x-norn-dev-token", &secret.chars().skip(1).collect::<String>())]), ("/v1/capabilities", &bare), ("/v1/capabilities", &admin)].map(|(p, h)| serve(&cell, "GET", p, h, "").status), [200, 503, 401, 401, 401, 200, 200]);
+    let bundle = format!(r#"{{"artifacts":{REVEAL_ROUTE_PACK}}}"#);
+    let begin = format!(r#"{{"totalParts":1,"expectedSha256":"{}"}}"#, norn_api::uploads::sha256_hex(bundle.as_bytes()));
+    assert_eq!([("POST", &bare[..]), ("POST", &viewer), ("POST", &with_actor), ("POST", &with_rep), ("GET", &admin)].map(|(m, h)| parity(&cell, m, staging, h, &begin)), [403, 403, 400, 400, 405]);
+    let sid = admin_call(&cell, "POST", staging, &begin)?.get("stageId").and_then(Value::as_str).ok_or("stageId")?.to_owned();
+    admin_call(&cell, "PUT", &format!("{staging}/{sid}/parts/0"), &json!({ "data": bundle }).to_string())?;
+    let from_version = admin_call(&cell, "POST", &format!("{staging}/{sid}:admit"), "")?.pointer("/plan/baseVersion").cloned().ok_or("baseVersion")?;
+    assert_eq!(admin_call(&cell, "POST", &format!("{staging}/{sid}:install"), &json!({ "expectedVersion": from_version }).to_string())?.get("installed"), Some(&json!(true)));
+    assert_eq!(serve(&cell, "POST", "/v1/actions/rev.seed:call", &cleared, r#"{"input":{"item_id":"i1","secret":"top-val"},"idempotencyKey":"s1"}"#).status, 200);
+    let version = serde_json::from_str::<Value>(&serve(&cell, "GET", "/readyz", &[], "").body)?.get("definitionsVersion").cloned();
+    assert!(version.as_ref().is_some_and(Value::is_u64), "{version:?}");
+    assert_eq!([("/v1/defs", &admin[..]), ("/v1/actions", &cleared), ("/v1/objects/rev.Item/i1", &cleared), ("/v1/objects/rev.Item/i1", &viewer), ("/v1/defs", &bare)].map(|(p, h)| parity(&cell, "GET", p, h, "")), [200, 200, 200, 403, 403]);
+    let backup = scratch.path().join("data/backups/cell-0.db");
+    norn_api::local_cell::LocalCell::backup_file(&db_path, &backup).map_err(|r| format_refusal(&r))?;
+    assert_eq!(finish(&cell)?.exit_code, 0); drop(cell);
+    for path in [&backup, &db_path] {
+        let reopened = boot_durable_cell(("org_demo", "dev"), None, path, &[], None).map_err(boot_err)?;
+        assert_eq!(serde_json::from_str::<Value>(&serve(&reopened, "GET", "/readyz", &[], "").body)?.get("definitionsVersion").cloned(), version, "{path:?}");
+        assert_eq!(serve(&reopened, "GET", "/v1/objects/rev.Item/i1", &cleared, "").status, 200, "{path:?}");
+        if *path == db_path { state.begin_shutdown(); assert_eq!((serve(&reopened, "GET", "/readyz", &[], "").status, finish(&reopened)?.exit_code), (503, 0)); }
+    }
     Ok(())
 }
 
