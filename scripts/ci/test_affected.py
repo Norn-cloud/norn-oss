@@ -791,6 +791,10 @@ cargo() {
         self.assertEqual(set(tasks["test"]["deps"]), {"~:suite", "~:dev-host"})
         self.assertEqual(tasks["suite"]["deps"], ["~:prepare"])
         self.assertIn("~:lint-effect", tasks["typecheck"]["deps"])
+        lint = tasks["lint-effect"]
+        self.assertEqual(lint["command"], "bun run lint:effect")
+        self.assertEqual(lint["inputs"], tasks["typecheck"]["inputs"])
+        self.assertIn("~:install", lint["deps"])
         plan = next(step for step in self.jobs["plan"]["steps"] if step.get("id") == "plan")
         self.assertEqual(plan["env"]["NORN_PR_TESTS_REQUIRED"],
                          "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}")

@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-if [[ ${1:-} == --lint-effect ]]; then
-  cd tools/norn-ts || exit
-  exec bun run lint:effect
-fi
-
 export PYTHONSAFEPATH=1
 export PYTHONDONTWRITEBYTECODE=1
 export PYTHONPYCACHEPREFIX="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-pycache.XXXXXX")"
