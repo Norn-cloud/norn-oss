@@ -637,6 +637,15 @@ cargo() {
             "tools/norn-ts/test/sample.ts": {"authoring", *consumers},
             "tools/norn-ts/test/sample.test.ts": {"authoring"},
             "tools/norn-ts/profile/sample.json": {"native", "authoring", *consumers},
+            "tools/norn-ts/fixtures/sample.ts": {"authoring", *consumers},
+            "tools/norn-ts/corpus/sample.ts": {"authoring", *consumers},
+            "scripts/ci/authoring.sh": {"authoring", *consumers},
+            "scripts/ci/authoring-tests.sh": {"authoring", *consumers},
+            "scripts/ci/wasm-parity.sh": {"authoring", "checker-oracle", "cell-oracle", "demo", "parity", *consumers},
+            "scripts/importers/erpnext_runtime.py": {"authoring", *consumers},
+            "scripts/importers/erpnext-runtime.lock.json": {"authoring", *consumers},
+            "crates/norn-cli/cli.contract.json": {"authoring", "demo", "parity", "clients", "tests-1", "tests-2", "clippy"},
+            "crates/norn-cli/src/main.rs": {"native", "authoring", "demo", "parity"},
             "crates/norn-checker-wasm/tests/parity/cases.json": {"checker-oracle", "parity"},
             "crates/norn-checker-wasm/tests/parity/parity.mjs": {"parity"},
             "crates/norn-cell-wasm/tests/local_cell.rs": {"cell-oracle", "demo", "parity"},
@@ -672,9 +681,9 @@ cargo() {
                     (root / name).write_text("after")
                 elif name:
                     env[name] = "0"
-                run("git", "add", "moon.yml", "tools", "crates")
+                run("git", "add", "moon.yml", "tools", "crates", "scripts")
                 run("git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "commit", "-qm", "change", "--allow-empty")
-                shared = not name or name.startswith("tools/norn-ts/")
+                shared = not name or name.startswith(("tools/norn-ts/", "scripts/")) or name.endswith("cli.contract.json")
                 if not name:
                     expected = set(probes)
                 run("moon", "run", *(f"rust:{task}" for task in (probes if shared else fixture)))

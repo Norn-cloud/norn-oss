@@ -63,12 +63,19 @@ tasks:
       fi
     inputs:
       - "group://rust-shared"
-      # The CLI embeds tools/norn-ts/profile. The runtime reads the TS
-      # sources separately, so only consumers hash those and the tests.
+      - "group://crates-native"
+      # Both binaries embed the Rust dependency graph. Keep the embedded
+      # authoring profile, but hash runtime data and scripts at their consumers.
       - "!/tools/norn-ts/src/**/*"
       - "!/tools/norn-ts/test/**/*"
-      - "group://crates-cli"
-      - "group://crates-native"
+      - "!/tools/norn-ts/corpus/**/*"
+      - "!/tools/norn-ts/fixtures/**/*"
+      - "!/scripts/ci/authoring.sh"
+      - "!/scripts/ci/authoring-tests.sh"
+      - "!/scripts/ci/wasm-parity.sh"
+      - "!/scripts/importers/erpnext_runtime.py"
+      - "!/scripts/importers/erpnext-runtime.lock.json"
+      - "!/crates/norn-cli/cli.contract.json"
     deps:
       - "~:refresh"
     outputs:
