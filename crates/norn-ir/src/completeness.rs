@@ -405,6 +405,17 @@ pub struct RowPair {
     pub effect: RowMapping,
 }
 
+/// Decode an authorized projection without losing duplicate business keys.
+/// Validate the JSON first, then deserialize the original spelling of every value.
+///
+/// # Errors
+/// Returns an error for duplicate or canonically equivalent keys, malformed
+/// JSON or a value outside the requested evidence contract.
+pub fn decode_evidence<T: serde::de::DeserializeOwned>(input: &str) -> Result<T, String> {
+    norn_canonical::parse_json(input).map_err(|error| error.to_string())?;
+    serde_json::from_str(input).map_err(|error| error.to_string())
+}
+
 /// Reviewed semantic roles mapped to opaque identities or exact normalized values.
 pub type Keys = BTreeMap<String, String>;
 

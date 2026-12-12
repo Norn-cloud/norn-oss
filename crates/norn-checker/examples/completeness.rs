@@ -78,7 +78,7 @@
 //! Each rule binds one assertion. A bare probe checks correlation only.
 //! Missing surfaces remain unknown. Matching a synthetic report establishes
 //! projection agreement only. Authenticate and redact evidence before export.
-use norn_ir::completeness::{probe_schema, report_schema};
+use norn_ir::completeness::{decode_evidence, probe_schema, report_schema};
 use std::io::{self, Write};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -87,11 +87,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("probe-schema") => serde_json::to_writer_pretty(&mut out, &probe_schema())?,
         Some("report-schema") => serde_json::to_writer_pretty(&mut out, &report_schema())?,
         None => {
-            let probe = serde_json::from_reader(io::stdin().lock())?;
+            let probe = decode_evidence(&io::read_to_string(io::stdin().lock())?)?;
             serde_json::to_writer_pretty(&mut out, &norn_checker::completeness::compare(&probe)?)?;
         }
         Some("clients") => {
-            let input = serde_json::from_reader(io::stdin().lock())?;
+            let input = decode_evidence(&io::read_to_string(io::stdin().lock())?)?;
             serde_json::to_writer_pretty(
                 &mut out,
                 &norn_checker::completeness::compare_clients(&input)?.clients,

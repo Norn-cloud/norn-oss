@@ -5,12 +5,7 @@ use std::collections::BTreeSet;
 use crate::checker::{AbiError, TenantInput, envelopes_or_invalid, parse_array};
 use norn_checker::TenantLayer;
 use norn_ir::PropertyTypeName;
-
-/// Serde maps otherwise retain only the last occurrence of a business key.
-fn decode_evidence<T: serde::de::DeserializeOwned>(input: &str) -> Result<T, String> {
-    norn_ir::canonical::parse_json(input).map_err(|error| error.to_string())?;
-    serde_json::from_str(input).map_err(|error| error.to_string())
-}
+use norn_ir::completeness::decode_evidence;
 
 /// Compare a reviewed probe without reading a cell or granting access.
 ///
