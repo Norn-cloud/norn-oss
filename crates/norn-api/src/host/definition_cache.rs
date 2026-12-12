@@ -365,12 +365,52 @@ mod tests {
     }
 
     #[test]
+    fn protected_install_requires_exact_root_review() -> Result<(), Box<dyn std::error::Error>> {
+        use ed25519_dalek::{Signer as _, SigningKey};
+        use crate::host::PackSeal;
+        let dir = tempfile::tempdir()?;
+        let scope = CellScope { org_id: "org_cache".into(), environment_id: "dev".into() };
+        let original = item_set(&["cache.Item"]);
+        let changed = original.replace("1.0.0", "1.1.0");
+        let model = |set| reopen_model(set, Serving::ACTIONS).map_err(|e| e.message);
+        let store = HostStore::open(&dir.path().join("sealed.sqlite"), model(&original)?, StoreOptions::default())?;
+        let mut host = DevHost::from_store(store, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?;
+        let active = host.install_definitions(model(&original)?, def_input(original.clone(), "v1", 1), None).map_err(|e| e.message)?;
+        let root = SigningKey::from_bytes(&[7; 32]);
+        let ids = BTreeSet::from(["cache.Item.entity".to_owned()]);
+        let policy = || PackSeal::new(root.verifying_key().to_bytes(), &original, &ids).map_err(|e| e.message);
+        let reason = "reviewed migration";
+        let bytes = policy()?.review_bytes(&scope, &active, &changed, reason).map_err(|e| e.message)?;
+        host = host.with_pack_seal(policy()?);
+        let unsigned = host.install_definitions(model(&changed)?, def_input(changed.clone(), "v2", 2), Some(1));
+        assert_eq!(unsigned.err().ok_or("missing approval accepted")?.code, "defs.sealed");
+        let foreign = CellScope { environment_id: "other".into(), ..scope.clone() };
+        let other_scope = policy()?.review_bytes(&foreign, &active, &changed, reason).map_err(|e| e.message)?;
+        let other_set = policy()?.review_bytes(&scope, &active, &original, reason).map_err(|e| e.message)?;
+        for (key, rationale, review, ok) in [
+            (8, reason, &bytes, false), (7, "different", &bytes, false), (7, reason, &other_scope, false),
+            (7, reason, &other_set, false), (7, reason, &bytes, true),
+        ] {
+            let signature = SigningKey::from_bytes(&[key; 32]).sign(review).to_bytes();
+            host = host.with_pack_seal(policy()?.with_approval(rationale.into(), signature));
+            let result = host.install_definitions(model(&changed)?, def_input(changed.clone(), "v2", 2), Some(1));
+            if ok { result.map_err(|e| e.message)?; } else { assert_eq!(result.err().ok_or("unsigned change installed")?.code, "defs.sealed"); }
+            assert_eq!(host.pack_seal_deviations().map_err(|e| e.message)?.ok_or("no seal")?.is_empty(), !ok);
+        }
+        let replay = host.install_definitions(model(&original)?, def_input(original.clone(), "v3", 3), Some(2));
+        assert_eq!(replay.err().ok_or("replay installed")?.code, "defs.sealed");
+        Ok(())
+    }
+
+    #[test]
     fn view_index_and_disclosure_catalog_cache_and_invalidate() -> Result<(), Box<dyn std::error::Error>> {
         let (dir, scope) = (tempfile::tempdir()?, CellScope { org_id: "org_cache".into(), environment_id: "dev".into() });
         let (path, v1_set) = (dir.path().join("cache.sqlite"), item_set(&["cache.Item"]));
         let v1_model = reopen_model(&v1_set, Serving::ACTIONS).map_err(|e| e.message)?;
         let host = DevHost::from_store(HostStore::open(&path, v1_model.clone(), StoreOptions::default())?, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?;
         host.install_definitions(v1_model, def_input(v1_set, "r-v1", 1), None).map_err(|e| e.message)?;
+        let seal = crate::host::PackSeal::new(ed25519_dalek::SigningKey::from_bytes(&[7; 32]).verifying_key().to_bytes(), &item_set(&["cache.Item"]), &BTreeSet::from(["cache.Item.entity".to_owned()])).map_err(|e| e.message)?;
+        let host = host.with_pack_seal(seal);
         let mut prev = host.view_index().map_err(|e| e.message)?.ok_or("missing v1")?;
         let list_once = || -> Result<usize, DisclosureError> {
             let cell = host.cell().map_err(|_err| DisclosureError::Unavailable)?;

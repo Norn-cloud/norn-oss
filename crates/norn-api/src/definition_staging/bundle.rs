@@ -247,6 +247,7 @@ pub(super) fn build_bundle_candidate<E: SqlEngine>(
         }
         KernelRefusal::Invalid(detail) => defs_unservable(detail),
     })?;
+    host.check_pack_seal(&active, &admitted.canonical_set)?;
     let before = kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
     let after = kernel_set::retained_artifacts(&admitted.canonical_set).map_err(Refusal::host)?;
     let (added, changed, same) = diff_artifacts(&tenant, &before)?;

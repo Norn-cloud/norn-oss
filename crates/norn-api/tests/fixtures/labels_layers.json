@@ -1,4 +1,12 @@
 {
+  "etagCases": [
+    ["ar-eg", "ar-EG", "W/\"labels-v7-ar-EG\", \"x\"", true],
+    ["EN", "en", "*", true],
+    ["en", "en", "\"فاتورة,*,α\", W/\"labels-v7-en\"", true],
+    ["ar-EG", "ar-EG", "\"unrelated,*,opaque\"", false],
+    ["ar-EG", "ar-EG", "\"unrelated,*,opaque\", W/\"labels-v7-ar-EG\"", true],
+    ["zh-hant-tw", "zh-Hant-TW", "\"labels-v7-zh-hant-tw\"", false]
+  ],
   "canonicalSet": [
     {
       "kind": "labels",

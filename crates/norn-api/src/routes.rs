@@ -765,36 +765,10 @@ mod tests {
         let mut bad = inst.clone();
         bad.receipt_sha256 = "0".repeat(64);
         assert_eq!(verify(&bad).unwrap_err().status, 500);
-        let z = "0".repeat(64);
-        let unavail = "defs.receipt_context_unavailable";
-        let cases = [
-            ("admitted", serde_json::json!(false), "host.error"),
-            (
-                "artifactSet",
-                serde_json::json!({"artifacts":[],"base":[],"sha256":z}),
-                "host.error",
-            ),
-            (
-                "typeEnv",
-                serde_json::json!({"id":"norn.expr.env","version":1,"sha256":z}),
-                "host.error",
-            ),
-            (
-                "artifactSet",
-                serde_json::json!({"artifacts":[],"base":[{}],"sha256":z}),
-                unavail,
-            ),
-            (
-                "limitProfile",
-                serde_json::json!({"id":"future.limits","version":99,"sha256":z}),
-                unavail,
-            ),
-            (
-                "checker",
-                serde_json::json!({"name":"norn-checker","version":"999.0.0"}),
-                unavail,
-            ),
-        ];
+        let cases: [(&str, serde_json::Value, &str); 6] = serde_json::from_str(include_str!(
+            "../tests/fixtures/retained-receipt-mutations.json"
+        ))
+        .unwrap();
         for (k, v, exp) in cases {
             let mut bad = inst.clone();
             rewrite(&mut bad, k, v);

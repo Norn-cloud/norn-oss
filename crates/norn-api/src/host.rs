@@ -3,6 +3,8 @@ mod definition_cache;
 mod dispute_resolve;
 use definition_cache::{CachedCatalog, CachedRetained, CachedViewResults, CachedViews};
 mod install_backfill;
+mod pack_seal;
+pub use pack_seal::PackSeal;
 mod source_capture;
 use crate::{
     action_admission::Serving,
@@ -26,6 +28,7 @@ pub(crate) type ActionCell<E> = norn_cell::SqliteCell<FactEvent, RuntimeObject, 
 pub struct DevHost<E: SqlEngine> {
     pub(crate) scope: CellScope,
     pub(crate) authorizer: Arc<dyn Authorizer>,
+    pack_seal: Option<PackSeal>,
     definitions: RwLock<()>,
     pub(crate) cell: Mutex<Option<ActionCell<E>>>,
     /// Requests waiting for [`Self::cell`]; a load yields to them between
@@ -202,6 +205,7 @@ impl<E: SqlEngine> DevHost<E> {
         Ok(Self {
             scope,
             authorizer,
+            pack_seal: None,
             definitions: RwLock::new(()),
             cell: Mutex::new(Some(cell)),
             waiting: std::sync::atomic::AtomicUsize::new(0),
@@ -972,6 +976,8 @@ impl<E: SqlEngine> DevHost<E> {
         let _epoch = self.definition_write()?;
         let mut cell = self.cell()?;
         check(cell.owner())?;
+        let mut input = input;
+        self.enforce_pack_seal(cell.owner(), &mut input, expected_version)?;
         let candidate_model = model(&input.canonical_set, serves_actions(cell.owner().model()))?;
         let installed = if riding.is_empty() {
             cell.install_definitions(candidate_model, input, expected_version)

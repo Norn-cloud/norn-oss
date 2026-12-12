@@ -1436,7 +1436,7 @@ fn append<E: SqlEngine>(
                 crate::automation_definitions::authority_diff(authority),
             );
         }
-        let input = InstalledDefinitionInput {
+        let mut input = InstalledDefinitionInput {
             canonical_set,
             registry: active.registry,
             receipt_sha256,
@@ -1449,6 +1449,7 @@ fn append<E: SqlEngine>(
             installed_at,
             layout: None,
         };
+        host.enforce_pack_seal(cell.owner(), &mut input, Some(active.version))?;
         let change = RetainedDefinitionChange {
             definition,
             expected_revision: expected,

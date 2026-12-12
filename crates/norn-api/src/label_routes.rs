@@ -436,24 +436,9 @@ mod tests {
     fn layers_resolve_per_canonical_locale_and_malformed_payloads_are_refused() {
         let fixture: Value = serde_json::from_str(LAYERS).unwrap();
         let set = fixture["canonicalSet"].to_string();
-        for (asked, locale, cached, matched) in [
-            ("ar-eg", "ar-EG", "W/\"labels-v7-ar-EG\", \"x\"", true),
-            ("EN", "en", "*", true),
-            ("en", "en", r#""فاتورة,*,α", W/"labels-v7-en""#, true),
-            ("ar-EG", "ar-EG", "\"unrelated,*,opaque\"", false),
-            (
-                "ar-EG",
-                "ar-EG",
-                "\"unrelated,*,opaque\", W/\"labels-v7-ar-EG\"",
-                true,
-            ),
-            (
-                "zh-hant-tw",
-                "zh-Hant-TW",
-                "\"labels-v7-zh-hant-tw\"",
-                false,
-            ),
-        ] {
+        let cases: [(&str, &str, &str, bool); 6] =
+            serde::Deserialize::deserialize(&fixture["etagCases"]).unwrap();
+        for (asked, locale, cached, matched) in cases {
             let catalog = super::resolve_from_canonical_set(7, &set, asked).unwrap();
             let resolved = serde_json::to_value(&catalog).unwrap();
             for (pointer, expected) in fixture["probes"][locale].as_object().unwrap() {

@@ -403,6 +403,7 @@ fn candidate<E: SqlEngine>(
         KernelRefusal::Refused(findings) => refused(crate::provision::placed(&findings, &tenant)),
         KernelRefusal::Invalid(detail) => unservable(detail),
     })?;
+    host.check_pack_seal(&active, &admitted.canonical_set)?;
     let before_artifacts =
         kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
     let after_artifacts =

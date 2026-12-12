@@ -58,6 +58,14 @@ impl<E: SqlEngine> DevHost<E> {
                 operation: Operation::CallAction(call.action_id.clone()),
             })?;
         }
+        let mut checked;
+        let input = if self.pack_seal.is_some() {
+            checked = input.clone();
+            self.enforce_pack_seal(cell.owner(), &mut checked, expected_version)?;
+            &checked
+        } else {
+            input
+        };
         let installed = cell
             .install_definitions_with_backfill(
                 candidate_model,
