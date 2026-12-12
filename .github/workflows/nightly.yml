@@ -199,7 +199,7 @@ jobs:
           dir="$RUNNER_TEMP/spock"
           node formal/spock/validate_traces.mjs --self-test --require-spock --spock "$dir/spock"
 
-      - name: Prove conservation and fencing for the two-cell transfer model
+      - name: Prove transfer safety, pack reconciliation and commit admission
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/spock"
@@ -207,10 +207,16 @@ jobs:
             python3 -m pip install --no-deps --only-binary=:all: --require-hashes --target "$dir/solver" -r /dev/stdin
           export PATH="$dir/solver/bin:$PATH"
           "$dir/solver/bin/z3" --version
-          "$dir/spock" prove formal/spock/commitment.spock --model transfer --ignore-expect --json |
-            jq -es 'length == 1 and (.[0] | .model == "transfer" and .outcome.kind == "proved"
-              and .obligations == 51 and .proved == .obligations and .failed == 0
-              and .unknown == 0 and .unchecked == [] and .passed == true)'
+          prove_protocol() {
+            local spec="$1" model="$2" obligations="$3"
+            "$dir/spock" prove "formal/spock/$spec.spock" --model "$model" --ignore-expect --json |
+              jq -es --arg model "$model" --argjson count "$obligations" '
+                length == 1 and (.[0] | .model == $model and .outcome.kind == "proved"
+                  and .obligations == $count and .proved == .obligations and .failed == 0
+                  and .unknown == 0 and .unchecked == [] and .passed == true)'
+          }
+          prove_protocol commitment transfer 51
+          prove_protocol reconciliation reconcile 12
           node verification/kernel-v2/admission.mjs "$dir/spock"
 
   verus-proofs:

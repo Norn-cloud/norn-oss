@@ -49,6 +49,9 @@ impl State {
     fn admissible(self) -> Bool {
         match self.active { Some(b) => b.local && b.compatible, None => true }
     }
+    fn valid_review(self) -> Bool {
+        match self.reviewed { Some(b) => b.local && b.compatible, None => true }
+    }
     fn reviewed_change(self, next: State) -> Bool {
         self.active != next.active ==> (next.active == self.reviewed && next.active == Some(self.candidate))
     }
@@ -60,6 +63,7 @@ model reconcile {
     const IGNORE_EFFECT = false;
     init = State::init;
     next = State::next;
+    inductive = [State::admissible, State::valid_review];
     invariants = [State::admissible];
     step_properties = [State::reviewed_change];
     deadlock = false;
@@ -76,11 +80,15 @@ model stale_provider {
 }
 model foreign_scope {
     ..reconcile;
+    // Observe the invalid activation itself, even after an invalid review.
+    inductive = [State::admissible];
     const IGNORE_SCOPE = true;
     expect = invariant(State::admissible);
 }
 model wrong_effect {
     ..reconcile;
+    // Observe the invalid activation itself, even after an invalid review.
+    inductive = [State::admissible];
     const IGNORE_EFFECT = true;
     expect = invariant(State::admissible);
 }
