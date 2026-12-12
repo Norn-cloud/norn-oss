@@ -38,7 +38,7 @@
   },
   "dependencies": {
     "effect": "4.2.0",
-    "typescript": "5.9.3"
+    "typescript": "6.0.3"
   },
   "devDependencies": {
     "@effect/language-service": "0.87.5",

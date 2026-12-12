@@ -178,8 +178,8 @@ function classifyLockPackages(
 }
 
 describe("pins", () => {
-  const syntaxParserVersion = "5.9.3"
-  const syntaxParserIntegrity = "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="
+  const syntaxParserVersion = "6.0.3"
+  const syntaxParserIntegrity = "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="
   test("installed Effect and the authoring syntax parser match the declared pins", () => {
     expect(profile.pins.effect.version).toBe("4.2.0")
     const pkg = (name: string) =>
