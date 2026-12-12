@@ -756,6 +756,24 @@ tasks:
                         "rust:clippy wasm:parity authoring:test"]
                     self.assertEqual(runs, [
                         f"RUN {limits} norn-ir read-only run {group} --summary detailed" for group in groups])
+            # Release status always consumes the complete first shard. A
+            # partial run without that consumer must retain its own key.
+            stub("moon", 'echo "RUN ${NORN_CI_CRATES-unset} $*"')
+            stub("python3", 'if [ "$1" != -c ]; then printf "%s\\n" "$CRATES" $TARGETS; fi')
+            native = ["bash", "scripts/ci/moon-group.sh", "native-1"]
+            for crates, targets, expected in (
+                ("none", "scripts:runnable-status", "unset"),
+                ("norn-cell norn-api", "rust:tests-1 scripts:runnable-status", "unset"),
+                ("norn-ir", "rust:tests-1", "norn-ir"),
+            ):
+                settings = dict(env, CPUS="8", CRATES=crates, TARGETS=targets)
+                output = subprocess.check_output(native, cwd=affected.REPO, env=settings, text=True)
+                runs = [line for line in output.splitlines() if line.startswith("RUN ")]
+                wanted = [f"RUN {expected} run rust:tests-1"]
+                if "scripts:runnable-status" in targets:
+                    wanted.append("RUN unset run scripts:runnable-status")
+                self.assertEqual(runs, wanted)
+
             # A baked standalone worker has no runner label or remote secrets.
             stub(".local/bin/.norn-ci-warm", "")
             store = Path(tmp) / ".local/share/norn-ci/mbx"

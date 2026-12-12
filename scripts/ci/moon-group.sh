@@ -179,9 +179,9 @@ run_moon() {
 # The release matrix needs every documented package even on an affected run.
 # Run the producer first so the consumer reads the freshly restored or written report.
 if [[ $group == native-1 && " ${targets[*]} " == *" scripts:runnable-status "* ]]; then
-  if [[ -n ${NORN_CI_CRATES:-} ]]; then
-    export NORN_CI_CRATES="${NORN_CI_CRATES#none} norn-cell norn-checker norn-ir"
-  fi
+  # cargo-args already partitions the workspace. An unrestricted first
+  # shard matches main's cache key and retains nextest's no-tests failure.
+  unset NORN_CI_CRATES
   run_moon rust:tests-1 "$@"
   run_moon scripts:runnable-status "$@"
   exit
