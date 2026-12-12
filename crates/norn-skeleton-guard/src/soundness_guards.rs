@@ -700,10 +700,27 @@ fn approval_correspondence_matches(contract: &serde_json::Value, replay_source: 
         "decision",
         &["independent_accountable_people", "retained_person_matches"],
     ) && anchored_claim("retry", &["prepare_action_intent", "ApprovedIntentChanged"])
-        && anchored_claim("controls", &["AllowSelf", "DropDigest"])
-        && ["AllowSelf", "DropDigest", "independent", "current"]
-            .iter()
-            .all(|anchor| replay_source.contains(anchor))
+        && anchored_claim(
+            "controls",
+            &[
+                "AllowSelf must violate independent",
+                "DropDigest must violate current",
+            ],
+        )
+        && contains_tokens(
+            replay_source,
+            r#"#[test] fn stateright_approval() {
+    use Fence::*;
+    let clean = Clean.checker().threads(1).spawn_bfs().join();
+    clean.assert_properties();
+    assert!(clean.is_done());
+    assert_eq!(clean.unique_state_count(), 52);
+    for (fault, name) in [(AllowSelf, "independent"), (DropDigest, "current")] {
+        let search = fault.checker().threads(1).finish_when(AnyFailures);
+        assert!(search.spawn_bfs().join().discovery(name).is_some());
+    }
+}"#,
+        )
 }
 
 const VERSION_SOURCE: &str = "crates/norn-kernel/src/version_check.rs";
@@ -822,42 +839,37 @@ fn check_version_contract(
 mod tests {
     use super::*;
 
-    #[rustfmt::skip]
     #[test]
-    fn version_contract_rejects_drift() -> Result<(), String> {
+    fn version_contract_rejects_drift() -> Result<(), Box<dyn std::error::Error>> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let contract = crate::workspace_policy::manifest(&root.join(VERSION_CONTRACT))?;
         let source = read(&root.join(VERSION_SOURCE))?;
         let raw = read(&root.join(VERUS_MANIFEST_PATH))?;
-        let VerusManifestDoc { modules } = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let VerusManifestDoc { modules } = serde_json::from_str(&raw)?;
         assert!(version_contract_matches(&contract, &modules, &source));
         assert!(!version_contract_matches(&contract, &[], &source));
         let mut mislabeled = contract.clone();
-        let symbol = mislabeled
-            .get_mut("production")
-            .and_then(|pin| pin.get_mut("symbol"))
-            .ok_or("missing production symbol")?;
-        *symbol = toml::Value::String("has_committed_deletion".into());
+        let pin = mislabeled.get_mut("production").ok_or("production")?;
+        *pin.get_mut("symbol").ok_or("symbol")? = "has_committed_deletion".into();
         assert!(!version_contract_matches(&mislabeled, &modules, &source));
-        for (original, mutation) in [("checked_next_version", "other_symbol"), ("successor(version, r)", "true"), ("left == right", "true"), ("next as int == version as int + 1", "next > version"), ("version == u64::MAX", "true"), ("version.checked_add(1)", "Some(version.wrapping_add(1))")] {
+        let cases = include_str!("../tests/fixtures/version-mutations.json");
+        for (original, mutation) in serde_json::from_str::<[(&str, &str); 6]>(cases)? {
             let mutant = source.replacen(original, &format!("{mutation} /* {original} */"), 1);
-            assert!(!version_contract_matches(&contract, &modules, &mutant), "{original}");
+            let accepted = version_contract_matches(&contract, &modules, &mutant);
+            assert!(!accepted, "{original}");
         }
+        let text = read(&root.join("verification/kernel-v2/manifest.json"))?;
+        let source = read(&root.join("crates/norn-kernel/tests/stateright_approval.rs"))?;
+        let mut doc: serde_json::Value = serde_json::from_str(&text)?;
+        let pin = doc.get_mut("approvalFencingCorrespondence").ok_or("pin")?;
+        let check = approval_correspondence_matches;
+        assert!(check(pin, &source));
+        assert!(!check(pin, &source.replace("DropDigest", "NoDigest")));
+        let key = "/correspondence/controls";
+        *pin.pointer_mut(key).ok_or("controls")? = "AllowSelf and DropDigest".into();
+        assert!(!check(pin, &source));
+        assert!(!check(&serde_json::Value::Null, &source));
         Ok(())
-    }
-
-    #[rustfmt::skip]
-    #[test]
-    fn approval_correspondence_rejects_missing_or_stale_claim_anchors() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."); let manifest: serde_json::Value = serde_json::from_str(&read(&root.join("verification/kernel-v2/manifest.json")).unwrap()).unwrap();
-        let contract = manifest.get("approvalFencingCorrespondence").unwrap();
-        let source = read(&root.join("crates/norn-kernel/tests/stateright_approval.rs")).unwrap();
-        assert!(approval_correspondence_matches(contract, &source));
-        let mut missing = contract.clone(); missing["correspondence"].as_object_mut().unwrap().remove("controls");
-        assert!(!approval_correspondence_matches(&missing, &source));
-        let mut stale = contract.clone(); stale["correspondence"]["controls"] = "AllowSelf accepts matching people and DropDigest retries without a grant.".into();
-        assert!(!approval_correspondence_matches(&stale, &source));
-        assert!(!approval_correspondence_matches(contract, &source.replace("DropDigest", "NoDigest")));
     }
 
     #[rustfmt::skip]
