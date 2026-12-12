@@ -27,20 +27,13 @@ fn read(path: &str) -> String {
 }
 fn inline_layout(mut a: Value) -> Value {
     let vp: Value = serde_json::from_str(r#"{"x":12.5,"y":-4,"zoom":1.25}"#).expect("vp");
-    let g = a
-        .pointer_mut("/payload/graph")
-        .expect("g")
-        .as_object_mut()
-        .expect("obj");
-    g.insert("viewport".into(), vp);
+    let g = a.pointer_mut("/payload/graph").expect("graph");
+    g["viewport"] = vp;
     for (arr, k, v) in [
         ("nodes", "description", "editor-only node description"),
         ("edges", "targetHandle", "editor-target"),
     ] {
-        g[arr][0]
-            .as_object_mut()
-            .expect(arr)
-            .insert(k.into(), Value::String(v.into()));
+        g[arr][0][k] = Value::String(v.into());
     }
     a
 }
@@ -88,7 +81,7 @@ fn eval_input(case: &Value) -> String {
         return "{}".to_owned();
     };
     let n = usize::try_from(count).expect("usize");
-    let rows: Vec<_> = std::iter::repeat_n("{\"qty\":1}", n).collect();
+    let rows = vec![r#"{"qty":1}"#; n];
     format!("{{\"selection\":[{}]}}", rows.join(","))
 }
 fn run(case: &Value) -> String {
@@ -119,6 +112,14 @@ fn run(case: &Value) -> String {
             case["receipt"].as_str().map(read).as_deref(),
         ),
         "checkAgent" => w::check_agent_json(s("agentJson"), s("contextJson")),
+        "compareClients" => {
+            let input = format!(
+                r#"{{"probe":{},"exercises":[{{"surface":"web","expectedAccess":"allowed","outcome":{{"projection":{}}}}}]}}"#,
+                read(s("probe")),
+                read(s("report"))
+            );
+            return w::compare_clients_json(&input).expect("commerce client comparison");
+        }
         "version" => Ok(w::version_json()),
         other => panic!("unknown call {other}"),
     };
@@ -128,14 +129,13 @@ fn run(case: &Value) -> String {
 #[test]
 fn writes_native_outputs_for_the_wasm_parity_run() {
     let cases = cases();
-    let name = |c: &Value| c["name"].as_str().expect("name").to_owned();
-    let unique: BTreeSet<_> = cases.iter().map(name).collect();
-    assert_eq!(unique.len(), cases.len());
+    let names = cases.iter().map(|c| c["name"].as_str().expect("name"));
+    assert_eq!(names.clone().collect::<BTreeSet<_>>().len(), cases.len());
     if let Some(dir) = std::env::var_os(OUT_ENV) {
         let dir = PathBuf::from(dir);
         std::fs::create_dir_all(&dir).expect("output dir");
-        for c in &cases {
-            let file = dir.join(format!("{}.out", name(c)));
+        for (c, name) in cases.iter().zip(names) {
+            let file = dir.join(format!("{name}.out"));
             std::fs::write(file, run(c)).expect("write");
         }
     }

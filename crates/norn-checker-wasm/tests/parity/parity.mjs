@@ -48,6 +48,10 @@ const contextText = (c) => {
 };
 
 const calls = {
+  compareClients: (c) => abi.compareClients(JSON.stringify({
+    probe: JSON.parse(read(c.probe)),
+    exercises: [{ surface: "web", expectedAccess: "allowed", outcome: { projection: JSON.parse(read(c.report)) } }],
+  })),
   checkArtifactSet: (c) => abi.checkArtifactSet(artifactsText(c), contextText(c)),
   lifecycleDiagrams: (c) => abi.lifecycleDiagrams(artifactsText(c)),
   ruleGrades: (c) => abi.ruleGrades(artifactsText(c)),
