@@ -354,6 +354,72 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("needs.plan.outputs.groups != '[]'", test["if"])
         self.assertNotIn("always()", test["if"])
 
+    def test_priority_runner_is_inside_the_pr_trust_checks(self):
+        routing = self.jobs["test"]["runs-on"]
+        override = "(matrix.task == vars.NORN_PR_PRIORITY_TASK && vars.NORN_PR_PRIORITY_RUNNER || vars.NORN_PR_RUNNER)"
+        self.assertTrue(routing.endswith(override + " || 'ubuntu-24.04' }}"))
+        pr = routing.split("|| vars.NORN_PR_RUNNER != '' && ")[1].split(override)[0]
+        self.assertNotIn(" || ", pr.replace("vars.NORN_FAST_RUNNER_USERS || '[]'", "users"))
+        self.assertIn("github.event_name == 'pull_request'", pr)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", pr)
+        for actor in ("github.event.pull_request.user.login", "github.actor", "github.triggering_actor"):
+            self.assertIn(f"contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), {actor})", pr)
+
+    def test_lint_cache_restores_only_the_current_lint_result(self):
+        cache_steps = self.jobs["cache"]["steps"]
+        select = next(step for step in cache_steps if step.get("id") == "lint")
+        self.assertIn("matrix.task == 'checks'", select["if"])
+        self.assertIn("-lint-", cache_steps[-1]["with"]["key"])
+        self.assertIn("matrix.task == 'checks-lint' && 'lint'", self.jobs["test"]["env"]["NORN_CACHE_GROUP"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "workspace"
+            cache = root / ".moon/cache"
+            cache.mkdir(parents=True)
+            (root / ".moon/workspace.yml").write_text("projects: {rust: rust}\n")
+            (root / "rust").mkdir()
+            (root / "rust/moon.yml").write_text(
+                "tasks:\n  clippy: {command: echo lint}\n  native: {command: echo binary}\n")
+            env = dict(PATH=os.environ["PATH"], HOME=tmp, RUNNER_TEMP=tmp, MOON_CACHE="read-write",
+                       GITHUB_OUTPUT=str(root / "output"))
+            for command in (["git", "init", "-q", "-b", "main"], ["git", "add", "."],
+                            ["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "commit", "-qm", "base"],
+                            ["moon", "run", "rust:clippy", "rust:native"]):
+                subprocess.run(command, cwd=root, env=env, check=True, stdout=subprocess.PIPE)
+            archives = affected.lint_archives(cache)
+            self.assertEqual(len(archives), 1)
+            self.assertEqual(len(list((cache / "outputs").glob("*.tar.gz"))), 2)
+            manifest = Path(tmp) / "moon-cache/lint-archives"
+            manifest.parent.mkdir()
+            manifest.write_text(archives[0] + "\n")
+            subprocess.run(["bash", "-c", select["run"]], cwd=root, env=env, check=True)
+            self.assertEqual([path.name for path in (cache / "outputs").iterdir()], archives)
+            self.assertEqual((root / "output").read_text().strip(), "ready=true")
+            saved = (cache / "outputs" / archives[0]).read_bytes()
+            shutil.rmtree(cache)
+            (cache / "outputs").mkdir(parents=True)
+            (cache / "outputs" / archives[0]).write_bytes(saved)
+            subprocess.run(["moon", "run", "rust:clippy", "rust:native"], cwd=root,
+                           env=dict(env, MOON_CACHE="read"), check=True, stdout=subprocess.PIPE)
+            report = affected.task_times(cache / "runReport.json")
+            self.assertIn("1/2 tasks cached", report)
+            self.assertRegex(report, r"\| `rust:clippy` \| \d+ \| cached \|")
+
+    def test_rust_setup_keeps_cleanup_hosted_and_propagates_failures(self):
+        script = next(step["run"] for step in self.jobs["test"]["steps"] if step.get("name", "").startswith("Install Rust while"))
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, body in (("sudo", 'echo "$*" >> cleaned; exit "$CLEAN_STATUS"'),
+                               ("rustup", 'echo "$*" >> installed; exit "$INSTALL_STATUS"')):
+                stub = Path(tmp) / name
+                stub.write_text("#!/bin/sh\n" + body + "\n")
+                stub.chmod(0o755)
+            for runner, clean, install in (("self-hosted", 0, 0), ("github-hosted", 19, 0), ("github-hosted", 0, 17)):
+                env = dict(PATH=tmp, RUNNER_ENVIRONMENT=runner, CLEAN_STATUS=str(clean),
+                           INSTALL_STATUS=str(install), RUSTUP_TOOLCHAIN="1.100.0")
+                result = subprocess.run(["/bin/bash", "-c", "df() { :; }\n" + script], cwd=tmp, env=env)
+                self.assertEqual(result.returncode, clean or install)
+                self.assertEqual((Path(tmp) / "cleaned").exists(), runner == "github-hosted")
+            self.assertEqual((Path(tmp) / "installed").read_text().count("--target wasm32-unknown-unknown"), 3)
+
     def test_core_caches_the_guard_target(self):
         cache_paths = {
             path.strip()
@@ -543,6 +609,14 @@ tasks:
             self.assertEqual(failed.returncode, 19)
             self.assertIn("authoring:prepare", failed.stdout)
             self.assertNotIn("run authoring:test", failed.stdout)
+            stub("moon", 'echo "rust:clippy | error[E0308]: wrong type"; echo " --> app.rs:1"; '
+                 'echo note; echo hint; echo "unrelated noise"; exit 19')
+            failed = subprocess.run(["bash", "scripts/ci/moon-group.sh", "checks-lint"], cwd=affected.REPO,
+                                    env=dict(env, CPUS="4", GITHUB_ACTIONS="true"), capture_output=True, text=True)
+            self.assertEqual(failed.returncode, 19)
+            tail = failed.stdout.split("unrelated noise")[-1]
+            self.assertIn("error[E0308]", tail)
+            self.assertIn("app.rs:1", tail)
             bad = subprocess.run(cmd, cwd=affected.REPO, env=dict(env, NORN_CI_PROFILE="typo"), capture_output=True)
             self.assertEqual(bad.returncode, 2)
             self.assertIn(b"NORN_CI_PROFILE", bad.stderr)

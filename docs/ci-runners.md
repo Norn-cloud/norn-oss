@@ -12,9 +12,11 @@ for self-hosted jobs and baked VMs, and `local` elsewhere. Override with
 | Pull request | `norn-pr` | `NORN_PR_RUNNER` | heavy `test` groups of same-repository pull requests by maintainers | 2, at most 3 |
 | Main | `norn-main` | `NORN_MAIN_RUNNER` | heavy `test` groups of merge groups, pushes to `main`, and `nightly` | 1, at most 2 |
 
-The pools share no VMs and use at most four runners in total. Only test
-groups use them. PRs split checks into lint and runtime when WASM target
-checks coincide with parity or authoring. Both read the main checks cache.
+Pools share no VMs and use at most four runners total. Eligible PRs can
+route one matrix task to a faster runner via `NORN_PR_PRIORITY_TASK` and
+`NORN_PR_PRIORITY_RUNNER`. Unset either to use the PR default. When WASM
+target checks coincide with parity or authoring, `checks-lint` restores
+only lint archives and `checks-runtime` uses the full main checks cache.
 
 ### Who reaches a pool
 
@@ -108,15 +110,12 @@ The workflow never cancels a push run, and each group's save is serialized.
 
 ## Warm image
 
-`scripts/ci/bake-warm-image.sh` bakes the image the self-hosted runners start
-from, `norn-ci-warm`: the Rust toolchains with their targets and components,
-every tool above at the same version, the cargo registry for the root
-workspace, the guard and the Rivet workspace, and, given
-`--verification-tools <dir>`, the pinned Verus, Lean, Quint and Z3
-bundle from that directory's `bootstrap-verification-tools.sh`, checked by its
-`check-verification-tools.sh`. It starts one VM from `--from <snapshot>`,
-provisions it, verifies every version, saves the snapshot under `--name` and
-deletes the VM, also when a step fails.
+`scripts/ci/bake-warm-image.sh` builds `norn-ci-warm` with pinned tools,
+Rust targets and components, and Cargo registries for the root, guard and
+Rivet workspaces. `--verification-tools <dir>` runs that directory's
+`bootstrap-verification-tools.sh` and `check-verification-tools.sh` for
+Verus, Lean, Quint and Z3. It provisions one VM from `--from <snapshot>`,
+checks versions, saves `--name` and deletes the VM even on failure.
 
 `NORN_VM_CLI` names the runner provider's command-line client. The script uses
 its `new --from`, `push`, `exec`, `snapshot` and `delete --yes` commands.

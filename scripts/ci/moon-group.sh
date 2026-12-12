@@ -144,7 +144,17 @@ if { ((mbx_has_remote)) || [[ -d $mbx_cache_dir ]]; } && command -v mbx > /dev/n
 fi
 run_moon() {
   local result=0
-  moon run "$@" || result=$?
+  if [[ ${selection_args[1]} == checks-lint && -n ${GITHUB_ACTIONS:-} ]]; then
+    # Keep streaming warnings, but repeat the first errors after parallel output.
+    moon run "$@" 2>&1 | awk '
+      { print; fflush() }
+      /[|] error(\[|:)/ { remaining=4 }
+      remaining > 0 && count < 32 { errors[++count]=$0; remaining-- }
+      END { for (i=1; i<=count; i++) print "diagnostic | " errors[i] }
+    ' || result=$?
+  else
+    moon run "$@" || result=$?
+  fi
   if [[ -n ${GITHUB_STEP_SUMMARY:-} && -f .moon/cache/runReport.json ]]; then
     python3 -I scripts/ci/affected.py task-times >> "$GITHUB_STEP_SUMMARY" ||
       echo "::notice::Moon timing report unavailable"

@@ -320,6 +320,23 @@ def planned_selection(group: str) -> list[str] | None:
     return [crates, *targets]
 
 
+def lint_archives(cache: Path) -> list[str]:
+    """Moon 2.6.8 records the current task hash even for restored results."""
+    archives = []
+    for target in sorted(CHECKS_LINT):
+        state = cache.joinpath("states", *target.split(":"), "lastRun.json")
+        if not state.is_file():
+            continue
+        result = json.loads(state.read_bytes())
+        digest = result.get("hash") or ""
+        if result.get("exitCode") != 0 or result.get("target") != target or not re.fullmatch("[0-9a-f]{64}", digest):
+            continue
+        archive = cache / "outputs" / f"{digest}.tar.gz"
+        if archive.is_file():
+            archives.append(archive.name)
+    return archives
+
+
 def task_times(path: Path) -> str:
     """Report each pass separately because Moon overwrites its report on every run."""
     data = json.loads(path.read_bytes())
@@ -345,6 +362,7 @@ def main(argv=None) -> int:
     groups.add_argument("--summary", type=Path)
     groups.add_argument("--output", type=Path)
     sub.add_parser("task-times")
+    sub.add_parser("lint-archives")
     groups.add_argument("--split-checks", action="store_true")
     sub.add_parser("docs-only")
     sub.add_parser("targets").add_argument("group")
@@ -364,6 +382,10 @@ def main(argv=None) -> int:
         return 0
     if args.command == "docs-only":
         print("true" if docs_only() else "false")
+        return 0
+    if args.command == "lint-archives":
+        for archive in lint_archives(REPO / ".moon/cache"):
+            print(archive)
         return 0
     if args.command == "task-times":
         print(task_times(REPO / ".moon/cache/runReport.json"))
