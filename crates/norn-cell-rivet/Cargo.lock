@@ -3530,7 +3530,6 @@ dependencies = [
  "norn-authz",
  "norn-checker",
  "norn-core",
- "norn-expr",
  "norn-ir",
  "norn-kernel",
  "serde",
