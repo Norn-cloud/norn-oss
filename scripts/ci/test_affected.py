@@ -185,6 +185,24 @@ class AffectedTests(unittest.TestCase):
         self.assertEqual(plan.groups(), ["checks"])
         self.assertEqual(plan.targets("checks"), ["rust:clippy", "wasm:target"])
 
+    def test_native_split_only_for_three_builds_after_pruning(self):
+        members = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text())["tasks"]["native-2"]["deps"]
+        tasks = {**TASKS, "rivet-rust": {"check": task()}, "scripts": {**TASKS["scripts"], "native-2": task(*members)}}
+        for mask in range(1 << len(members)):
+            subset = [name for i, name in enumerate(members) if mask & (1 << i)]
+            plan = affected.Plan(tasks, self.projects, set(subset), {"base"}, root=self.root)
+            groups = plan.groups(split_checks=True)
+            expected = ["native-tests", "native-aux"] if subset == members else ["native-2"] if subset else []
+            self.assertEqual(groups, expected)
+            with mock.patch.dict(os.environ, GITHUB_SHA="head", NORN_CI_BASE="base"):
+                selected = json.loads(affected.worker_plan(plan, groups))["targets"]
+            self.assertEqual([target for group in groups for target in selected[group]], subset)
+            if subset == members:
+                self.assertEqual(selected["native-tests"], ["rust:tests-2"])
+                with mock.patch.object(subprocess, "check_output", return_value="skip"):
+                    plan.prune_empty_features()
+                self.assertEqual(plan.groups(split_checks=True), ["native-2"])
+
     def test_checks_shards_partition_every_affected_subset(self):
         checks = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text())["tasks"]["checks"]
         members = [name.replace("~:", "scripts:") for name in checks["deps"]]
@@ -359,6 +377,14 @@ class WorkflowTests(unittest.TestCase):
         native_2 = scripts_tasks["native-2"]
         self.assertEqual(native_2["deps"], ["rust:tests-2", "rivet-rust:check", "rust:features"])
         self.assertTrue(native_2["options"]["runDepsInParallel"])
+        worker = self.jobs["test"]
+        steps = {step.get("id"): step for step in worker["steps"]}
+        self.assertGreaterEqual(worker["strategy"]["max-parallel"], 5)
+        self.assertIn("(matrix.task == 'native-tests' || matrix.task == 'native-aux') && 'native-2'",
+                      worker["env"]["NORN_CACHE_GROUP"])
+        self.assertIn("matrix.task == 'native-aux'", steps["native-gate"]["if"])
+        self.assertIn("$NORN_CI_TASK == native-tests", steps["tasks"]["run"])
+        self.assertIn("matrix.task == 'native-tests'", steps["contract"]["if"])
 
     def test_full_core_scans_before_parallel_guards_and_checks(self):
         tasks = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text())["tasks"]
@@ -866,6 +892,10 @@ tasks:
                                                                             MOON_CONCURRENCY="3"), text=True)
             self.assertIn("RUN 3 8 24GiB", solo)
             stub("moon", 'echo "$MBX_REMOTE_NAMESPACE $MBX_REMOTE_MODE"')
+            for shard in ("native-tests", "native-aux"):
+                output = subprocess.check_output(["bash", "scripts/ci/moon-group.sh", shard],
+                                                 cwd=affected.REPO, env=dict(env, CPUS="8"), text=True)
+                self.assertIn("norn-oss-native-2 read-only", output)
             for shard in ("checks-lint", "checks-runtime"):
                 output = subprocess.check_output(["bash", "scripts/ci/moon-group.sh", shard],
                                                  cwd=affected.REPO, env=dict(env, CPUS="8"), text=True)

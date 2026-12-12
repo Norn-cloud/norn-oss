@@ -128,11 +128,15 @@ class Plan:
         return sorted(crates[project] for project in tested)
 
     def targets(self, group: str, *, expand_checks: bool = False) -> list[str]:
-        if group in ("checks-lint", "checks-runtime"):
+        if group in ("native-tests", "native-aux", "checks-lint", "checks-runtime"):
             if self.full:
-                raise SystemExit("checks shards require affected scope")
-            lint = group == "checks-lint"
-            shard = [target for target in self.targets("checks") if (target in CHECKS_LINT) == lint]
+                raise SystemExit("PR shards require affected scope")
+            if group.startswith("native-"):
+                primary = group == "native-tests"
+                shard = [target for target in self.targets("native-2") if (target == "rust:tests-2") == primary]
+            else:
+                lint = group == "checks-lint"
+                shard = [target for target in self.targets("checks") if (target in CHECKS_LINT) == lint]
             if not shard:
                 raise SystemExit(f"planned shard {group} has no selected targets")
             return shard
@@ -184,6 +188,13 @@ class Plan:
 
     def groups(self, *, split_checks: bool = False) -> list[str]:
         groups = [group for group in GROUPS if self.targets(group)]
+        # Three concurrent Cargo builds compete for the same cores, disk and
+        # download budget. Give the primary suite a separate worker only when
+        # both auxiliary builds survived feature pruning.
+        if split_checks and not self.full and "native-2" in groups:
+            if {"rust:tests-2", "rivet-rust:check", "rust:features"}.issubset(self.targets("native-2")):
+                index = groups.index("native-2")
+                groups[index:index + 1] = ["native-tests", "native-aux"]
         if split_checks and not self.full and "checks" in groups:
             targets = self.targets("checks")
             if CHECKS_LINT.issuperset(targets):

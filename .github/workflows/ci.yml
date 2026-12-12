@@ -254,7 +254,7 @@ jobs:
       id-token: write # Exchange GitHub OIDC for scoped remote compiler cache credentials.
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' }}
-      max-parallel: 4
+      max-parallel: 5
       matrix:
         task: ${{ fromJSON(needs.plan.outputs.groups) }}
     env:
@@ -278,7 +278,7 @@ jobs:
       NORN_CI_FEATURES_MODE: pr
       NORN_CI_TASK: ${{ matrix.task }}
       # Keep the lint key outside the checks- prefix used for runtime restores.
-      NORN_CACHE_GROUP: ${{ matrix.task == 'checks-lint' && 'lint' || matrix.task == 'checks-runtime' && 'checks' || matrix.task }}
+      NORN_CACHE_GROUP: ${{ matrix.task == 'checks-lint' && 'lint' || matrix.task == 'checks-runtime' && 'checks' || (matrix.task == 'native-tests' || matrix.task == 'native-aux') && 'native-2' || matrix.task }}
       MOON_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'read-write' || 'read' }}
     steps:
       - name: Start the matrix worker clock
@@ -341,6 +341,7 @@ jobs:
         id: native-gate
         if: >-
           (matrix.task == 'native-1' && (needs.plan.outputs.selection == '' || contains(needs.plan.outputs.selection, 'scripts:runnable-status'))) ||
+          matrix.task == 'native-aux' ||
           (matrix.task == 'native-2' && (needs.plan.outputs.selection == '' || contains(needs.plan.outputs.selection, 'rivet-rust:check')))
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -366,7 +367,7 @@ jobs:
             export CARGO_PROFILE_TEST_LTO=false
             echo 'Using the base native cache profile (test LTO=false)'
           fi
-          if [[ $NORN_CI_TASK == native-2 ]]; then
+          if [[ $NORN_CI_TASK == native-2 || $NORN_CI_TASK == native-tests ]]; then
             dir=$(mktemp -d "$RUNNER_TEMP/cli-contract.XXXXXX")
             export NORN_CLI_CONTRACT_CANDIDATE="$dir/cli.contract.json"
             echo "candidate=$NORN_CLI_CONTRACT_CANDIDATE" >> "$GITHUB_OUTPUT"
@@ -374,7 +375,7 @@ jobs:
           bash scripts/ci/moon-group.sh "$NORN_CI_TASK" --summary detailed
       - name: Check for a CLI contract mismatch
         id: contract
-        if: failure() && matrix.task == 'native-2' && steps.tasks.outcome == 'failure'
+        if: failure() && (matrix.task == 'native-2' || matrix.task == 'native-tests') && steps.tasks.outcome == 'failure'
         env:
           CANDIDATE: ${{ steps.tasks.outputs.candidate }}
         run: |
