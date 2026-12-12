@@ -20,6 +20,9 @@ with_checks_cache() {
   if [[ $lane == wasm-target ]]; then
     writer=crates/norn-checker-wasm/moon.yml
     marker='with_checks_cache wasm-target'
+  elif [[ $lane == wasm-release || $lane == wasm-cell ]]; then
+    writer=scripts/ci/wasm-build.sh
+    marker='with_checks_cache '
   fi
   if [[ ${NORN_CI_SCOPE:-} == affected && ${MBX_REMOTE_NAMESPACE:-} == norn-oss-checks ]] &&
     ! git grep -q -F "$marker" "${NORN_CI_BASE:?}" -- "$writer" 2>/dev/null; then

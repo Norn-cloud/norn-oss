@@ -77,7 +77,7 @@ tasks:
     outputs:
       - "/target/moon/wasm/cell/**/*"
     options:
-      mutex: wasm-cargo
+      mutex: wasm-cell-cargo
       priority: high
       runFromWorkspaceRoot: true
   cell-conformance:
@@ -94,7 +94,7 @@ tasks:
     outputs:
       - "/target/moon/wasm/cell-conformance/**/*"
     options:
-      mutex: wasm-cargo
+      mutex: wasm-cell-cargo
       runFromWorkspaceRoot: true
   checker-oracle:
     command: "bash scripts/ci/wasm-parity.sh --checker"

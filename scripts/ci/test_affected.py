@@ -755,7 +755,8 @@ cargo() {
             self.assertEqual(wasm[package]["deps"], ["rust:refresh"])
             self.assertEqual(wasm[package]["options"]["priority"], "high")
         for package in ("checker", "engine", "cell", "cell-conformance"):
-            self.assertEqual(wasm[package]["options"]["mutex"], "wasm-cargo")
+            mutex = "wasm-cell-cargo" if package.startswith("cell") else "wasm-cargo"
+            self.assertEqual(wasm[package]["options"]["mutex"], mutex)
             self.assertIn(f"~:{package}", wasm["parity"]["deps"])
         self.assertEqual(tasks["smoke"]["deps"], ["rust:native"])
         self.assertIn("authoring-tests.sh --smoke", tasks["smoke"]["script"])
@@ -1238,6 +1239,44 @@ show
                     self.assertEqual(result.returncode, 33)
                     self.assertFalse((home / "executed").exists())
                     self.assertFalse((home / "out" / tool).exists())
+
+    def test_wasm_profile_pairs_share_targets_and_follow_main_writers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts/ci").mkdir(parents=True)
+            helper = "scripts/ci/task-env.sh"
+            build = "scripts/ci/wasm-build.sh"
+            shutil.copyfile(affected.REPO / helper, root / helper)
+            package = root / "crates/norn-checker-wasm/scripts/build-pkg.sh"
+            package.parent.mkdir(parents=True)
+            package.write_text("""set -eu
+echo "$MBX_REMOTE_NAMESPACE $MBX_REMOTE_MODE $CARGO_TARGET_DIR $CARGO_BUILD_JOBS $MBX_STATS_REPORT $1"
+exit "${FAIL:-0}"
+""")
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            prefix = "norn-oss-checks"
+            for seeded in (False, True):
+                if seeded:
+                    shutil.copyfile(affected.REPO / build, root / build)
+                subprocess.run(["git", "add", "."], cwd=root, check=True)
+                subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+                                "commit", "-qm", "base"], cwd=root, check=True)
+                shutil.copyfile(affected.REPO / build, root / build)
+                for mode in ("read-write", "read-only"):
+                    env = dict(PATH=os.defpath, MBX_REMOTE_NAMESPACE=prefix, MBX_REMOTE_MODE=mode,
+                               NORN_CI_SCOPE="affected" if mode == "read-only" else "full", NORN_CI_BASE="HEAD",
+                               NORN_CI_MBX_REPORTS=tmp, NORN_CI_AUX_JOBS="4", CARGO_TARGET_DIR="custom")
+                    for name in ("checker", "engine", "cell", "cell-conformance"):
+                        profile = "wasm-cell" if name.startswith("cell") else "wasm-release"
+                        expected = prefix + ("/" + profile if seeded or mode == "read-write" else "")
+                        cmd = ["bash", build, name]
+                        row = subprocess.check_output(cmd, cwd=root, env=env, text=True).split()
+                        self.assertEqual(row[:4], [expected, mode, f"custom/{profile}", "4"])
+                        self.assertRegex(Path(row[4]).name, rf"^wasm-{name}\.\d+\.json$")
+                        self.assertEqual(row[5], f"{root}/target/moon/wasm/{name}")
+                        failure = subprocess.run(cmd, cwd=root, env=dict(env, FAIL="19", CARGO_BUILD_JOBS="2"),
+                                                 capture_output=True, text=True)
+                        self.assertEqual((failure.returncode, failure.stdout.split()[3]), (19, "2"))
 
     def test_wasm_package_cache_distinguishes_ci_optimization_settings(self):
         groups = yaml.safe_load((affected.REPO / ".moon/tasks/all.yml").read_text())["fileGroups"]
