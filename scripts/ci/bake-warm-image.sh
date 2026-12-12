@@ -186,7 +186,7 @@ if ((warm_mbx)); then
     # shellcheck source=scripts/ci/task-env.sh
     source "$source_root/scripts/ci/task-env.sh" --cache-functions
     (cd "$source_root" && with_checks_cache lint cargo check --locked --workspace --all-targets)
-    (cd "$source_root" && cargo check --locked -p norn-checker-wasm --target wasm32-unknown-unknown)
+    (cd "$source_root" && with_checks_cache wasm-target cargo check --locked -p norn-checker-wasm --target wasm32-unknown-unknown)
     # Match the checks producer's feature set and code generation. Metadata
     # from cargo check alone cannot satisfy a native build.
     (cd "$source_root" && cargo build --locked -p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host)

@@ -367,7 +367,7 @@ def compiler_sessions(directory: Path) -> list[str]:
     """Only numeric fields from mbx 2.0 session reports enter the job summary."""
     rows = []
     for path in sorted(directory.glob("*.json")):
-        match = re.fullmatch(r"(lint|checker|cell|demo|native|shard-[12]|wasm-(?:checker|engine|cell|cell-conformance))\.\d+\.json", path.name)
+        match = re.fullmatch(r"(lint|checker|cell|demo|native|shard-[12]|wasm-(?:target|checker|engine|cell|cell-conformance))\.\d+\.json", path.name)
         if not match or path.is_symlink() or not path.is_file():
             continue
         try:

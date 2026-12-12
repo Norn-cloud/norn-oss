@@ -16,8 +16,13 @@ with_checks_cache() {
   set_compiler_report "$lane"
   # A PR introducing this split can only read the original cache. Wait
   # for the base branch to carry the corresponding writer before switching.
+  local writer=scripts/ci/task-env.sh marker='with_checks_cache() {'
+  if [[ $lane == wasm-target ]]; then
+    writer=crates/norn-checker-wasm/moon.yml
+    marker='with_checks_cache wasm-target'
+  fi
   if [[ ${NORN_CI_SCOPE:-} == affected && ${MBX_REMOTE_NAMESPACE:-} == norn-oss-checks ]] &&
-    ! git grep -q -F 'with_checks_cache() {' "${NORN_CI_BASE:?}" -- scripts/ci/task-env.sh 2>/dev/null; then
+    ! git grep -q -F "$marker" "${NORN_CI_BASE:?}" -- "$writer" 2>/dev/null; then
     "$@"
   elif [[ ${MBX_REMOTE_NAMESPACE:-} == norn-oss-checks ]]; then
     MBX_REMOTE_NAMESPACE="norn-oss-checks/$lane" "$@"

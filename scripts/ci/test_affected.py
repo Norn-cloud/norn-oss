@@ -911,9 +911,11 @@ echo "${MBX_STATS_REPORT:-unset}"
             (root / "lint.4.json").symlink_to(path)
             (root / "native.5.json").write_text(json.dumps(dict(stats, remote_failures=-1)))
             (root / "shard-1.6.json").write_text(json.dumps(dict(stats, hits=0, predictions_loaded=0, remote_failures=1)))
+            (root / "wasm-target.7.json").write_text(json.dumps(stats))
             rows = affected.compiler_sessions(root)
             self.assertEqual(rows[3:], ["| demo | 1.5 | 95 | 12 | 51 | 1079 | 12288.0 | 2.0 | 1100 | 1 | 0 | 3 |"] * 2
-                             + ["| shard-1 | 1.5 | 0 | 12 | 51 | 1079 | 12288.0 | 2.0 | 0 | 1 | 1 | 3 |"])
+                             + ["| shard-1 | 1.5 | 0 | 12 | 51 | 1079 | 12288.0 | 2.0 | 0 | 1 | 1 | 3 |",
+                                "| wasm-target | 1.5 | 95 | 12 | 51 | 1079 | 12288.0 | 2.0 | 1100 | 1 | 0 | 3 |"])
             self.assertTrue(all(row.count("|") == 13 for row in rows[1:]))
             self.assertEqual(affected.compiler_sessions(root / "empty"), [])
 
@@ -942,6 +944,45 @@ show
                 prefix = "norn-oss-checks"
                 self.assertEqual(output.splitlines(), [
                     (prefix + "/lint" if seeded else prefix) + " read-only", prefix + " read-only"])
+
+    def test_wasm_target_prefetch_follows_the_base_writer_and_records_each_command(self):
+        config = "crates/norn-checker-wasm/moon.yml"
+        script = yaml.safe_load((affected.REPO / config).read_text())["tasks"]["target"]["script"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts/ci").mkdir(parents=True)
+            helper = "scripts/ci/task-env.sh"
+            shutil.copyfile(affected.REPO / helper, root / helper)
+            (root / config).parent.mkdir(parents=True)
+            cargo = root / "cargo"
+            cargo.write_text('#!/bin/sh\necho "$MBX_REMOTE_NAMESPACE $MBX_REMOTE_MODE $MBX_STATS_REPORT $*"\n'
+                             'if [ "$1" = "$FAIL" ]; then exit 19; fi\n')
+            cargo.chmod(0o755)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            for seeded in (False, True):
+                if seeded:
+                    shutil.copyfile(affected.REPO / config, root / config)
+                subprocess.run(["git", "add", "."], cwd=root, check=True)
+                subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+                                "commit", "-qm", "base"], cwd=root, check=True)
+                for mode in ("read-only", "read-write"):
+                    env = dict(PATH=tmp + os.pathsep + os.defpath, NORN_CI_BASE="HEAD", NORN_CI_MBX_REPORTS=tmp,
+                               NORN_CI_SCOPE="affected" if mode == "read-only" else "full",
+                               MBX_REMOTE_NAMESPACE="norn-oss-checks", MBX_REMOTE_MODE=mode)
+                    output = subprocess.check_output(["bash", "-c", script], cwd=root, env=env, text=True)
+                    rows = [line.split() for line in output.splitlines()]
+                    expected = "norn-oss-checks" + ("/wasm-target" if seeded or mode == "read-write" else "")
+                    self.assertEqual([row[3] for row in rows], ["check", "check", "clippy", "clippy"])
+                    self.assertEqual(len({row[2] for row in rows}), 4)
+                    for row in rows:
+                        self.assertEqual(row[:2], [expected, mode])
+                        self.assertRegex(Path(row[2]).name, r"^wasm-target\.\d+\.json$")
+                        self.assertIn("--locked", row)
+                        self.assertEqual(row[row.index("--target") + 1], "wasm32-unknown-unknown")
+                    self.assertIn("--no-default-features", rows[1])
+                    failed = subprocess.run(["bash", "-c", script], cwd=root, env=dict(env, FAIL="clippy"),
+                                            capture_output=True, text=True)
+                    self.assertEqual((failed.returncode, len(failed.stdout.splitlines())), (19, 3))
 
     def test_native_clippy_uses_its_own_prefetch_history_without_changing_permissions(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1025,6 +1066,7 @@ show
         build = next(line.strip() for line in native.splitlines() if "cargo build" in line)
         self.assertLess(bake.index('MBX_REMOTE_NAMESPACE="norn-oss-checks"'), bake.index(build))
         self.assertLess(bake.index(build), bake.index('MBX_REMOTE_NAMESPACE="norn-oss-native-2"'))
+        self.assertIn("with_checks_cache wasm-target cargo check --locked -p norn-checker-wasm", bake)
         self.assertIn('MBX_CACHE_DIR="$HOME/.local/share/norn-ci/mbx"', bake)
         self.assertIn('UV_CACHE_DIR="$HOME/.local/share/norn-ci/uv"', bake)
         self.assertIn("openapi-spec-validator==0.9.0", bake)
