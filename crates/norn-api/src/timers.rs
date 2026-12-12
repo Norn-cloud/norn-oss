@@ -659,8 +659,7 @@ fn next_wake<E: SqlEngine>(cell: &ActionCell<E>) -> Result<Option<u64>, Refusal>
         .min();
     Ok([timer, decision, step, question]
         .into_iter()
-        .flatten()
-        .min())
+        .fold(None, norn_kernel::timer_schedule::earliest))
 }
 
 /// What an item's refusal says for the operator: its host cause, else its code.

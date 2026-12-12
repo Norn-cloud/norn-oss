@@ -307,7 +307,7 @@ impl<E: SqlEngine> Tenant<E> {
             return Ok(next);
         };
         let expiry = host.actor.next_expiry().map_err(Refusal::host)?;
-        Ok(next.into_iter().chain(expiry).min())
+        Ok(crate::earliest(next, expiry))
     }
 
     pub(crate) fn expire_federation(

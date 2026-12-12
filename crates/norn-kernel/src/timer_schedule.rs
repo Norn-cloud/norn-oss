@@ -7,6 +7,15 @@ use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    pub open spec fn first_wake(left: Option<u64>, right: Option<u64>, wake: Option<u64>) -> bool {
+        match wake {
+            None => left == None && right == None,
+            Some(at) => (wake == left || wake == right)
+                && (match left { Some(l) => at <= l, None => true })
+                && (match right { Some(r) => at <= r, None => true }),
+        }
+    }
+
     pub open spec fn effective_now_spec(sample: u64, floor: u64) -> int {
         if sample < floor { floor as int } else { sample as int }
     }
@@ -67,6 +76,23 @@ pub struct TimerDeadline<'a> {
     pub due: u64,
     /// Stable timer identity, compared by UTF-8 bytes.
     pub id: &'a str,
+}
+
+/// Combine independent wake requests without inventing a deadline or delaying either one.
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures first_wake(left, right, r),))]
+pub const fn earliest(left: Option<u64>, right: Option<u64>) -> Option<u64> {
+    match (left, right) {
+        (Some(a), Some(b)) => {
+            if a <= b {
+                left
+            } else {
+                right
+            }
+        }
+        (Some(_), None) => left,
+        (None, _) => right,
+    }
 }
 
 /// FLOW-TIME-1: a backwards clock sample never precedes the persisted floor.

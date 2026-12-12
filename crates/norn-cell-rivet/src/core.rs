@@ -747,13 +747,7 @@ impl CellCore {
     }
 }
 
-pub(crate) fn earliest(left: Option<u64>, right: Option<u64>) -> Option<u64> {
-    match (left, right) {
-        (Some(left), Some(right)) => Some(left.min(right)),
-        (left, None) => left,
-        (None, right) => right,
-    }
-}
+pub(crate) use norn_cell_do::earliest;
 
 impl CellCore {
     pub(crate) fn enable_forks(&mut self, worlds: Arc<RivetWorlds>) -> anyhow::Result<()> {
