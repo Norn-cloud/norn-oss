@@ -186,6 +186,24 @@
       "verification/hosted-timers-v1/models/ApprovalFencingProofs.lean": "a6a8e71e8c7b0e6bf1a236f5e619d733223650ace788a07d5d82c9be46c9f1c2"
     }
   },
+  "federationCorrespondence": {
+    "scope": "The signed host and the native actor replay two reservations against ten fixed observations. The Spock transfer model checks one transfer and the SQLite exporter compares three terminal outcomes. The Quint model has a distinct finite domain. Shared source pins record the reviewed revisions without implying a proof of the transport or refinement of the host.",
+    "sha256": {
+      "crates/norn-kernel/src/cell_commitment.rs": "a9ef1d8174b55fcbabd04aa6f1f97bfc8e9a01b7cc96e238c6e203c82fc3b172",
+      "crates/norn-kernel/src/escrow.rs": "b987986b1266e58c3d0cd44bf98c4da3771b4edc6dd34af1a17f0f6051bb1163",
+      "crates/norn-cell/src/federation/mod.rs": "11440f1d60d531feb4eac271fcb300fa255a05a4379cc478f07dac17bc785bd0",
+      "crates/norn-cell/src/federation/actor.rs": "a669590b14351466b53aff41be2fbc0943800770d012e0b8ff6c029cdc7e2523",
+      "crates/norn-cell/src/federation/decision.rs": "560f93d10b0b45b573fa5e5d4ff139e5eaf4d6594dfafcecb2b73deafdc6f77f",
+      "crates/norn-cell/src/federation/storage.rs": "9c0776667d6ca69ac010c0ad9a63088b3227f0d5c32827597ee9fa4066f4434f",
+      "crates/norn-cell-do/src/federation.rs": "0e6d9da5e46390321fd0c88918518b0410f05adb7361959f0925505fc81e5906",
+      "crates/norn-cell-do/tests/federation.rs": "3320ca7a0de5b740a50e4764619071ca570db947b81fe5464de82628c4890feb",
+      "crates/norn-cell-do/tests/fixtures/federation.json": "6750195d275a066fbd26e41bd9dc96183866009cc0675ee29d341bafb1c07d71",
+      "crates/norn-cell/examples/commitment_trace.rs": "92de48a71912c026a47c747a0ef031f730ba0b84c933e64dc7ad35b75da21f90",
+      "formal/spock/commitment.spock": "1f45f5e3163a23772261c4c5d79630668232c81c1d286c29cdabd4b28ac4568e",
+      "formal/spock/validate_traces.mjs": "8e20ed686d486d9f9de8b20d1a9e6d0703e6bc1e8f1a8b6a201f28141cb64bc4",
+      "verification/protocols-v1/models/cell-commitment-escrow.qnt": "03275fafa505eeb18e1f99e4cea40078b0ea895dd34f9e59e6e747a1fcd184fc"
+    }
+  },
   "timerRetryCorrespondence": {
     "scope": "Checked arithmetic steps, bounded kernel scheduling and sampled hosted retries. Hosted progress and fairness remain separate obligations.",
     "sha256": {

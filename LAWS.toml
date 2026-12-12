@@ -62,6 +62,15 @@ enforced_by = [
 max_escapes = 0
 
 [[law]]
+id = "federation-conservation"
+statement = "Signed delivery, retry and recovery conserve the sum of local allocations and outstanding transfer rights."
+production_symbol = "norn_cell_do::federation::HostedActor::dispatch"
+enforced_by = [
+  { path = "crates/norn-cell-do/tests/federation.rs", symbol = "signed_inbox_survives_crash_reordering_lost_replies_and_restore" },
+]
+max_escapes = 0
+
+[[law]]
 id = "recoverable-timers"
 statement = "A due, healthy timer runs its pinned rule or reaches the prescribed terminal outcome, including after a restart."
 production_symbol = "norn_cell_do::runs::run_due_with_runtime"
