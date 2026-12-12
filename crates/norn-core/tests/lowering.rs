@@ -63,12 +63,12 @@ fn manifest_maps_twenty_five_live_suites_both_targets_and_shift_two() {
 #[rustfmt::skip]
 fn v1_v2_parity_and_unsupported_constructs_table() {
     let manifest: Json = serde_json::from_str(MANIFEST).unwrap();
-    for row in manifest["parity"].as_array().unwrap() {
-        let (source, c, want) = (row["source"].as_str().unwrap(), row["c"].as_i64(), &row["want"]);
-        assert_eq!((&v1(source, c), &v2(source, c)), (want, want), "{source}");
-    }
-    for row in manifest["unsupported"].as_array().unwrap() {
-        assert_eq!(lower_core_source(row["source"].as_str().unwrap(), "root", &columns()).unwrap_err().construct, row["construct"], "{row}");
+    for (section, supported) in [("parity", true), ("unsupported", false)] {
+        for row in manifest[section].as_array().unwrap() {
+            let (source, c, want) = (row["source"].as_str().unwrap(), row["c"].as_i64(), &row["want"]);
+            if supported { assert_eq!((&v1(source, c), &v2(source, c)), (want, want), "{source}"); }
+            else { assert_eq!(lower_core_source(source, "root", &columns()).unwrap_err().construct, row["construct"], "{row}"); }
+        }
     }
     for row in manifest["builtins"].as_array().unwrap().iter().filter(|row| row["op"] == "firstMatch") {
         let subject = V1::from(row["score"].as_i64().unwrap());
