@@ -23,7 +23,6 @@ use norn_core::{Abs, AdmittedCore, CheckError, CoreEnv, Totality, admit_core};
 use norn_ir::v2::core::{CoreProgram, ReadPath, RulePayloadV3, TotalityReport, TrapSite};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::label::{ImplicitRead, LabelSet};
-use norn_ir::v2::ty::CoreType;
 
 use super::lattice::LabelCatalog;
 use super::summary::{DeclassifyGuard, SummaryInput, SummaryReport, WriteTarget, summarize};
@@ -82,27 +81,22 @@ impl ProgramFacts {
             .map_err(AdmissionRefusal::Core)
     }
 
-    /// Admit a `RuleIR` v3 payload's mandatory typed program.
+    /// Bind the program slots to their declared parameters before admission.
+    /// A result outside the declared output remains a possible trap.
     ///
     /// # Errors
     ///
-    /// [`AdmissionRefusal::Core`] when core admission refuses the program.
+    /// [`AdmissionRefusal::Core`] for mismatched inputs or a refused program.
     pub fn admit_rule(payload: &RulePayloadV3, env: &CoreEnv) -> Result<Self, AdmissionRefusal> {
-        Self::admit_output(payload.program.clone(), &payload.output, env)
-    }
-
-    /// Admit `program` as a rule whose result narrows to `output`: a result
-    /// range that does not fit `output` is an out-of-range trap at the result.
-    ///
-    /// # Errors
-    ///
-    /// [`AdmissionRefusal::Core`] when admission refuses it.
-    pub fn admit_output(
-        program: CoreProgram,
-        output: &CoreType,
-        env: &CoreEnv,
-    ) -> Result<Self, AdmissionRefusal> {
-        let mut facts = Self::admit(program, env)?;
+        payload.check_params().map_err(|error| {
+            AdmissionRefusal::Core(CheckError {
+                at: None,
+                code: norn_core::ErrorCode::UnknownParam,
+                detail: error.to_string(),
+            })
+        })?;
+        let output = &payload.output;
+        let mut facts = Self::admit(payload.program.clone(), env)?;
         facts.escapes_output =
             !Abs::of(output).is_ok_and(|out| within(facts.admitted.range(), &out));
         let at = facts.admitted.program().body.result;

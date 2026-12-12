@@ -143,14 +143,27 @@ fn typed_rule() -> Option<Json> {
             return None;
         }
     }
-    let facts = ProgramFacts::admit_rule(
-        &replay,
-        &CoreEnv {
-            budget: FUEL_BUDGET,
-            ..CoreEnv::default()
-        },
-    )
-    .ok()?;
+    let env = CoreEnv {
+        budget: FUEL_BUDGET,
+        ..CoreEnv::default()
+    };
+    for key in ["missing", "extra", "type", "duplicate", "reordered"] {
+        let mut invalid = wire.clone();
+        match key {
+            "missing" => {
+                invalid["params"].as_object_mut()?.remove("active");
+            }
+            "extra" => invalid["params"]["unknown"] = json!({"kind":"bool"}),
+            "type" => invalid["params"]["base"]["lo"] = json!(0),
+            "duplicate" => invalid["program"]["params"][1]["name"] = json!("active"),
+            _ => invalid["program"]["params"].as_array_mut()?.swap(0, 1),
+        }
+        let raw: RulePayloadV3 = serde_json::from_value(invalid.clone()).ok()?;
+        if RulePayloadV3::decode(invalid).is_ok() || ProgramFacts::admit_rule(&raw, &env).is_ok() {
+            return None;
+        }
+    }
+    let facts = ProgramFacts::admit_rule(&replay, &env).ok()?;
     let core = facts.admitted();
     if !facts.total() || core.footprints().prefetch != norn_core::ReadSet::default() {
         return None;

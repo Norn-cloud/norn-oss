@@ -72,6 +72,21 @@ pub(crate) fn rule(raw: &Json, ctx: &Context<'_>, fuel: &mut u64) -> Result<Valu
         (raw, None)
     };
     let program: Program = decode(core)?;
+    if output.is_some() {
+        let declared: BTreeMap<String, Json> = decode(&raw["params"])?;
+        let slots = core["params"]
+            .as_array()
+            .ok_or(Fault::Code("rule-params"))?;
+        if !declared
+            .iter()
+            .map(|(name, ty)| (name.as_str(), ty))
+            .eq(slots
+                .iter()
+                .map(|p| (p["name"].as_str().unwrap_or_default(), &p["ty"])))
+        {
+            return Err(Fault::Code("rule-params"));
+        }
+    }
     let params = program
         .params
         .iter()

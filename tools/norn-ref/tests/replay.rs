@@ -76,7 +76,7 @@ fn decl(kind: &str, payload: &Value) -> Value {
 fn input_write(name: &str, ty: &Value) -> Value {
     let params = json!([{"name":name,"ty":ty}]);
     json!({"binding":"slot","objectType":"Slot","property":name,"rule":{
-        "ruleVersion":"3","ruleId":format!("slot.set.{name}"),"output":ty,"program":{
+        "ruleVersion":"3","params":{(name):ty},"ruleId":format!("slot.set.{name}"),"output":ty,"program":{
             "params":params,"body":{"lets":[{"id":0,"ty":ty,"op":{"kind":"param","param":0}}],
                                    "result":0}}}})
 }

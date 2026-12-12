@@ -7,7 +7,7 @@ fn summary() -> Value {
     let integer = json!({"kind":"int","lo":0,"hi":100});
     let boolean = json!({"kind":"bool"});
     let rule = |prop, ty: &Value| {
-        json!({"ruleId":"r","ruleVersion":"3","output":ty,"program":{
+        json!({"ruleId":"r","ruleVersion":"3","params":{},"output":ty,"program":{
         "params":[],"body":{"lets":[{"id":0,"ty":ty,"op":{"kind":"read","path":{
             "alias":"r","property":prop}}}],"result":0}}})
     };
@@ -47,19 +47,17 @@ fn filter_then_group_then_order_then_limit_visible_rows() {
             {"region":"west","copy":"west","n":1,"total":"9.00","smallest":"9.00","largest":"9.00"}
         ])
     );
-    for body in [json!("true"), Value::Null] {
+    for (field, value, code) in [
+        ("body", json!("true"), "rule-body"),
+        ("body", Value::Null, "rule-body"),
+        ("params", json!({"unused":{"kind":"bool"}}), "rule-params"),
+    ] {
         let mut mixed = req.clone();
         let filter =
             &mut mixed["pack"][1]["payload"]["extensions"]["norn.v2/1.0.0"]["views"][0]["filter"];
-        filter["body"] = body;
-        assert_eq!(
-            execute("eval-program", filter).unwrap_err().code(),
-            "rule-body"
-        );
-        assert_eq!(
-            execute("eval-view", &mixed).unwrap_err().code(),
-            "rule-body"
-        );
+        filter[field] = value;
+        assert_eq!(execute("eval-program", filter).unwrap_err().code(), code);
+        assert_eq!(execute("eval-view", &mixed).unwrap_err().code(), code);
     }
     req["limit"] = json!(1);
     assert_eq!(

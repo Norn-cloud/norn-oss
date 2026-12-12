@@ -151,7 +151,28 @@ impl RulePayloadV3 {
     /// [`RuleV3DecodeError::Shape`] for a missing program, retired body field,
     /// or malformed payload.
     pub fn decode(value: serde_json::Value) -> Result<Self, RuleV3DecodeError> {
-        serde_json::from_value(value).map_err(|error| RuleV3DecodeError::Shape(error.to_string()))
+        let rule: Self = serde_json::from_value(value)
+            .map_err(|error| RuleV3DecodeError::Shape(error.to_string()))?;
+        rule.check_params()?;
+        Ok(rule)
+    }
+
+    /// The program addresses inputs by dense position, while consumers bind
+    /// them by name. Both must use the same canonical parameter sequence.
+    ///
+    /// # Errors
+    /// Returns a shape error for missing, extra, reordered, renamed or
+    /// differently typed parameters, including duplicate program names.
+    pub fn check_params(&self) -> Result<(), RuleV3DecodeError> {
+        let slots = self.program.params.iter().map(|p| (&p.name, &p.ty));
+        if self.params.iter().eq(slots) {
+            Ok(())
+        } else {
+            Err(RuleV3DecodeError::Shape(format!(
+                "{}: program.params must match params by name and type in canonical key order",
+                self.rule_id
+            )))
+        }
     }
 }
 

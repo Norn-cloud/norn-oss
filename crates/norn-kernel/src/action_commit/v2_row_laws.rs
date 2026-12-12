@@ -127,14 +127,14 @@ fn evaluate(
     at: &RowSettings<'_>,
 ) -> Result<bool, String> {
     let id = &law.rule_id;
-    let program = law.program.clone();
+    let program = &law.program;
     let mut paths = BTreeMap::new();
-    footprint(&program.body, &program, &mut paths);
+    footprint(&program.body, program, &mut paths);
     let env = CoreEnv {
         aliases: BTreeMap::from([(alias.to_owned(), ReadSource::Snapshot)]),
         budget: FUEL_BUDGET,
     };
-    let facts = ProgramFacts::admit(program, &env).map_err(|e| format!("{id}: {e}"))?;
+    let facts = ProgramFacts::admit_rule(law, &env).map_err(|e| format!("{id}: {e}"))?;
     let admitted = facts.admitted();
     if !admitted.program().params.is_empty() {
         return Err(format!("{id} takes parameters a stored row cannot supply"));
