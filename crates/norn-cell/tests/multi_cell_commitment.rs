@@ -185,6 +185,7 @@ async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> Tes
     };
     event.insert("input".to_owned(), input);
     assert!(matches!(verify(&record), Err(LedgerCorrupt { .. })));
+    let older = wh;
     let mut wh = NornCell::open(snapshot, SCOPE.to_owned(), rec.owner.clone(), split.clone())?;
     wh.verify_recovery(&acknowledged)?;
     assert!(matches!(
@@ -222,9 +223,10 @@ async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> Tes
     let later = wh.recovery_checkpoint()?;
     let mut wh = open(&wh_backup, owner('b', 0)?, &split)?;
     assert!(matches!(
-        wh.verify_recovery(&later),
+        older.verify_recovery(&later),
         Err(Fe::Store(LedgerCorrupt { .. }))
     ));
+    wh.verify_recovery(&later)?;
     let delayed = wh.receive(55, store.ownership(), &rel);
     assert!(matches!(delayed, Err(Fe::StaleSender)));
     assert_eq!(wh.receive(55, active.ownership(), &fresh)?, receipt);
