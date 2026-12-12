@@ -6,7 +6,6 @@ PYTHONPYCACHEPREFIX=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-pycache.XX
 export PYTHONPYCACHEPREFIX
 python3 -c 'import sys; sys.exit(0 if sys.flags.safe_path and sys.dont_write_bytecode and sys.pycache_prefix else 1)' || { echo "Python isolation not honoured" >&2; exit 1; }
 source scripts/ci/task-env.sh
-source scripts/ci/checks-cache.sh
 export CI=true
 profile=${NORN_PARITY_PROFILE:-test}
 ensure_tool wasm-bindgen-cli 0.2.129 wasm-bindgen

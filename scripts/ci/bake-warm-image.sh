@@ -183,8 +183,8 @@ if ((warm_mbx)); then
     mbx_shim_dir="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
     export PATH="$mbx_shim_dir:$PATH"
     export CARGO="$mbx_shim_dir/cargo"
-    # shellcheck source=scripts/ci/checks-cache.sh
-    source "$source_root/scripts/ci/checks-cache.sh"
+    # shellcheck source=scripts/ci/task-env.sh
+    source "$source_root/scripts/ci/task-env.sh" --cache-functions
     (cd "$source_root" && with_checks_cache lint cargo check --locked --workspace --all-targets)
     (cd "$source_root" && cargo check --locked -p norn-checker-wasm --target wasm32-unknown-unknown)
     # Match the checks producer's feature set and code generation. Metadata

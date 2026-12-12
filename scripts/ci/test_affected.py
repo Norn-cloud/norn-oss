@@ -637,7 +637,7 @@ cargo() { record "$1"; }
             (Path(tmp) / "moon").write_text('#!/bin/sh\necho "$*" >> calls\nexec "$REAL_MOON" "$@"\n')
             (Path(tmp) / "moon").chmod(0o755)
             (root / "scripts/ci").mkdir(parents=True)
-            for name in ("moon-group.sh", "affected.py", "checks-cache.sh"):
+            for name in ("moon-group.sh", "affected.py", "task-env.sh"):
                 shutil.copyfile(affected.REPO / "scripts/ci" / name, root / "scripts/ci" / name)
             (root / ".moon").mkdir()
             (root / ".moon/workspace.yml").write_text("projects: {scripts: scripts, authoring: authoring}\n")
@@ -649,7 +649,7 @@ tasks:
     deps: ["authoring:test", "~:clients"]
   clients:
     script: |
-      source ci/checks-cache.sh
+      source ci/task-env.sh --cache-functions
       report() {
         echo '{"version":6,"session_duration_ns":1000000000,"hits":2,"misses":1,"unconsulted":0,"prefetched_actions":4,"downloaded_bytes":1048576}' > "$MBX_STATS_REPORT"
       }
@@ -794,7 +794,7 @@ tasks:
     def test_compiler_sessions_keep_both_demo_invocations_and_ignore_invalid_reports(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            script = """source scripts/ci/checks-cache.sh
+            script = """source scripts/ci/task-env.sh --cache-functions
 record() { echo "$MBX_STATS_REPORT"; }
 with_checks_cache demo record
 echo "${MBX_STATS_REPORT:-unset}"
@@ -817,16 +817,18 @@ echo "${MBX_STATS_REPORT:-unset}"
     def test_prefetch_split_waits_for_a_matching_base_writer(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            helper = "scripts/ci/checks-cache.sh"
+            helper = "scripts/ci/task-env.sh"
             (root / "scripts/ci").mkdir(parents=True)
-            shutil.copyfile(affected.REPO / helper, root / helper)
             subprocess.run(["git", "init", "-q"], cwd=root, check=True)
             for seeded in (False, True):
+                (root / helper).write_text("# previous task setup")
                 if seeded:
-                    subprocess.run(["git", "add", helper], cwd=root, check=True)
+                    shutil.copyfile(affected.REPO / helper, root / helper)
+                subprocess.run(["git", "add", helper], cwd=root, check=True)
+                shutil.copyfile(affected.REPO / helper, root / helper)
                 subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
                                 "commit", "-qm", "base", "--allow-empty"], cwd=root, check=True)
-                command = f'source {helper}\n' + """
+                command = f'source {helper} --cache-functions\n' + """
 show() { echo "$MBX_REMOTE_NAMESPACE $MBX_REMOTE_MODE"; }
 with_checks_cache lint show
 show
@@ -869,7 +871,7 @@ show
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "scripts/ci").mkdir(parents=True)
-            for name in ("wasm-parity.sh", "task-env.sh", "checks-cache.sh"):
+            for name in ("wasm-parity.sh", "task-env.sh"):
                 shutil.copyfile(affected.REPO / "scripts/ci" / name, root / "scripts/ci" / name)
             for name, body in {
                 "wasm-bindgen": "echo wasm-bindgen 0.2.129",
