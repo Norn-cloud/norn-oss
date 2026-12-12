@@ -12,27 +12,21 @@ for self-hosted jobs and baked VMs, and `local` elsewhere. Override with
 | Pull request | `norn-pr` | `NORN_PR_RUNNER` | heavy `test` groups of same-repository pull requests by maintainers | 2, at most 3 |
 | Main | `norn-main` | `NORN_MAIN_RUNNER` | heavy `test` groups of merge groups, pushes to `main`, and `nightly` | 1, at most 2 |
 
-Each pool uses one runner size. Native workers reuse the tested main gate
-on an exact match and build it locally on a miss. When WASM
-target checks coincide with parity or authoring, `checks-lint` restores
-only lint archives. The cell worker restores just the cell and demo
-archives, falling back to the full main checks cache on a miss. The cell worker separates the demo from the CLI build
-and the cell oracle from the checker oracle when either pair would serialize.
-If dev-host also needs the cell package, require both conflicts to justify
-a possible second build on a cold cache. Broad PRs can schedule six test
-workers, subject to available runner capacity.
+Each pool uses one size. Native jobs reuse the exact tested main gate or
+rebuild it. Lint restores lint archives. Cell restores cell/demo archives
+or full main checks. Up to six PR jobs can run. Split cell for demo/CLI
+or cell/checker oracle contention. With dev-host, require both conflicts
+to justify a possible duplicate cold build.
 
 ### Who reaches a pool
 
-A job takes a pool label only when its pool variable is set and:
+Pool labels require a set variable and these conditions.
 
-- pull request pool: the pull request's head is in this repository, its author
-  is in `NORN_FAST_RUNNER_USERS`, and so are the actor and the triggering actor
-  of the run;
-- main pool: the event is a merge group or a push to `main`, and the actor and
-  the triggering actor are in `NORN_FAST_RUNNER_USERS` (add
-  `github-merge-queue[bot]` to the list so that pushes the queue makes use the
-  pool); `nightly` uses it for its schedule and for maintainers' manual runs.
+- PRs must originate here. Author, actor and triggering actor must all
+  be in `NORN_FAST_RUNNER_USERS`.
+- Merge groups and main pushes require both actors on that list. Include
+  `github-merge-queue[bot]` for queue pushes. Scheduled and maintainer-run
+  nightlies use the main pool.
 
 Every other event, a fork pull request above all, resolves to `ubuntu-24.04`.
 Fork pull requests never reach a self-hosted runner, and their workflows run
