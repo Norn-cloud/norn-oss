@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 export PYTHONSAFEPATH=1
 export PYTHONDONTWRITEBYTECODE=1
-export PYTHONPYCACHEPREFIX="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-pycache.XXXXXX")"
-python3 -c 'import sys; sys.exit(0 if sys.flags.safe_path and sys.dont_write_bytecode and sys.pycache_prefix else 1)' || { echo "Python isolation not honoured" >&2; exit 1; }
 set -euo pipefail
+PYTHONPYCACHEPREFIX="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-pycache.XXXXXX")"
+export PYTHONPYCACHEPREFIX
+python3 -c 'import sys; sys.exit(0 if sys.flags.safe_path and sys.dont_write_bytecode and sys.pycache_prefix else 1)' || { echo "Python isolation not honoured" >&2; exit 1; }
 # Runs one CI task group: `core` or a `scripts:<group>` test group. Under
 # NORN_CI_SCOPE=full (merge groups, pushes to main, manual runs) that is the whole group;
 # under NORN_CI_SCOPE=affected (pull requests) it is the guards plus the targets
@@ -12,7 +13,14 @@ set -euo pipefail
 group=${1:?supply a task group}
 shift
 cd "$(git rev-parse --show-toplevel)"
-selection=$(python3 scripts/ci/affected.py selection "$group")
+cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)
+selection_args=(selection "$group")
+isolate_authoring=false
+if [[ $group == checks && $cpus =~ ^[1-4]$ ]]; then
+  isolate_authoring=true
+  selection_args+=(--expand-checks)
+fi
+selection=$(python3 scripts/ci/affected.py "${selection_args[@]}")
 mapfile -t selection_lines <<< "$selection"
 targets=("${selection_lines[@]:1}")
 if [[ ${NORN_CI_SCOPE:-full} == affected ]]; then
@@ -20,7 +28,6 @@ if [[ ${NORN_CI_SCOPE:-full} == affected ]]; then
   export NORN_CI_CRATES
   echo "::notice title=Affected $group::targets: ${targets[*]:-none}; crates: ${NORN_CI_CRATES:-all}"
 fi
-cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)
 # Choose resource limits only. Selection, target order and cache permissions stay independent.
 profile=${NORN_CI_PROFILE:-auto}
 if [[ $profile == auto ]]; then
@@ -47,12 +54,6 @@ case $profile in
   *) echo "NORN_CI_PROFILE must be auto, hosted, warm or local" >&2; exit 2 ;;
 esac
 echo "CI profile=$profile group=$group cpus=$cpus moon_concurrency=${MOON_CONCURRENCY:-auto}"
-if [[ $group == checks && ${#targets[@]} -eq 1 && ${targets[0]:-} == scripts:checks && $cpus =~ ^[0-9]+$ ]] && (( cpus <= 4 )); then
-  checks_deps=$(moon query tasks | python3 -c 'import json, sys; print("\n".join(dep["target"] for dep in json.load(sys.stdin)["tasks"]["scripts"]["checks"]["deps"]))')
-  if [[ -n $checks_deps ]]; then
-    mapfile -t targets <<< "$checks_deps"
-  fi
-fi
 rmdir "$PYTHONPYCACHEPREFIX"
 if [[ -z ${targets[0]:-} ]]; then
   echo "Nothing in $group is affected by this change"
@@ -136,7 +137,7 @@ fi
 # On low-core runners, running authoring:test alongside heavy Rust/Wasm builds
 # in `checks` starves subprocess-heavy authoring hooks (such as pack compilation).
 # Run the remaining checks targets first, then give authoring:test the runner alone.
-if [[ $group == checks && " ${targets[*]} " == *" authoring:test "* && ${#targets[@]} -gt 1 && $cpus =~ ^[0-9]+$ ]] && (( cpus <= 4 )); then
+if [[ $isolate_authoring == true && " ${targets[*]} " == *" authoring:test "* && ${#targets[@]} -gt 1 ]]; then
   other_targets=()
   for target in "${targets[@]}"; do
     [[ $target == authoring:test ]] || other_targets+=("$target")

@@ -8,6 +8,7 @@ selects every crate.
 """
 
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -358,6 +359,58 @@ class WorkflowTests(unittest.TestCase):
             "~:install", "~:typecheck", "~:fixtures", "~:smoke", "rust:native", "wasm:checker", "wasm:cell"})
         self.assertEqual(tasks["smoke"]["deps"], ["rust:native"])
         self.assertIn("authoring-tests.sh --smoke", tasks["smoke"]["script"])
+
+    def test_low_core_full_checks_execute_shared_producers_once(self):
+        # Exercise Moon's real dependency and cache flags with cheap stand-ins.
+        # Keep the fixture independent of credentials and the outer Moon run.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "workspace"
+            env = dict(PATH=os.pathsep.join([tmp, os.environ["PATH"]]), HOME=tmp, RUNNER_TEMP=tmp,
+                       MOON_CACHE="read", RUNNER_ENVIRONMENT="github-hosted")
+            (Path(tmp) / "nproc").write_text("#!/bin/sh\necho 4\n")
+            (Path(tmp) / "nproc").chmod(0o755)
+            moon = shutil.which("moon")
+            if moon is None:
+                self.fail("the pinned Moon binary is required for scheduler checks")
+            env["REAL_MOON"] = moon
+            (Path(tmp) / "moon").write_text('#!/bin/sh\necho "$*" >> calls\nexec "$REAL_MOON" "$@"\n')
+            (Path(tmp) / "moon").chmod(0o755)
+            (root / "scripts/ci").mkdir(parents=True)
+            for name in ("moon-group.sh", "affected.py"):
+                shutil.copyfile(affected.REPO / "scripts/ci" / name, root / "scripts/ci" / name)
+            (root / ".moon").mkdir()
+            (root / ".moon/workspace.yml").write_text("projects: {scripts: scripts, authoring: authoring}\n")
+            (root / "authoring").mkdir()
+            (root / "scripts/moon.yml").write_text("""
+tasks:
+  checks:
+    command: noop
+    deps: ["authoring:test", "~:clients"]
+  clients:
+    script: echo clients >> ../trace
+    deps: ["authoring:install"]
+""")
+            (root / "authoring/moon.yml").write_text("""
+tasks:
+  install:
+    script: echo install >> ../trace
+    options: {cache: false}
+  prepare:
+    command: noop
+    deps: ["~:install"]
+    options: {cache: false}
+  test:
+    script: echo test >> ../trace
+    deps: ["~:prepare"]
+""")
+            for command in (["git", "init", "-q", "-b", "main"], ["git", "add", "."],
+                            ["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "commit", "-qm", "base"],
+                            ["bash", "scripts/ci/moon-group.sh", "checks", "--summary", "detailed"]):
+                subprocess.run(command, cwd=root, env=env, check=True, stdout=subprocess.PIPE)
+            self.assertEqual((root / "calls").read_text().splitlines(), [
+                "query tasks", "run scripts:clients authoring:prepare --summary detailed",
+                "run authoring:test --upstream none --cache off --summary detailed"])
+            self.assertEqual((root / "trace").read_text().splitlines(), ["install", "clients", "test"])
 
     def test_runner_profiles_preserve_affected_tasks_and_cache_authority(self):
         with tempfile.TemporaryDirectory() as tmp:

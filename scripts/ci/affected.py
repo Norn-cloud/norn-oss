@@ -110,7 +110,7 @@ class Plan:
                 tested.add(project_id)
         return sorted(crates[project] for project in tested)
 
-    def targets(self, group: str) -> list[str]:
+    def targets(self, group: str, *, expand_checks: bool = False) -> list[str]:
         if group == "core":
             members = self.deps(CORE_GROUP)
         elif group in GROUPS or group in EXPLICIT_GROUPS:
@@ -118,6 +118,10 @@ class Plan:
         else:
             raise SystemExit(f"unknown task group {group!r}")
         if self.full:
+            if expand_checks and group == "checks":
+                if not members:
+                    raise SystemExit("scripts:checks must have dependencies")
+                return members
             return [f"scripts:{group}"]
         affected_tasks = self.affected_tasks
         assert affected_tasks is not None
@@ -158,9 +162,10 @@ def load() -> Plan:
         raise SystemExit(f"NORN_CI_SCOPE must be full or affected, not {scope!r}")
     env = {**os.environ}
     tasks = _moon("tasks", env=env)["tasks"]
-    projects = _moon("projects", env=env)["projects"]
     if scope == "full":
-        return Plan(tasks, projects, None, None)
+        # Full groups run every crate and need only the task graph.
+        return Plan(tasks, [], None, None)
+    projects = _moon("projects", env=env)["projects"]
     base = os.environ.get("NORN_CI_BASE", "")
     if not base:
         raise SystemExit("NORN_CI_BASE must name the pull request's base commit")
@@ -259,7 +264,10 @@ def main(argv=None) -> int:
     sub.add_parser("groups").add_argument("--summary", type=Path)
     sub.add_parser("docs-only")
     sub.add_parser("targets").add_argument("group")
-    sub.add_parser("selection").add_argument("group")
+    selection = sub.add_parser("selection")
+    selection.add_argument("group")
+    selection.add_argument("--expand-checks", action="store_true",
+                           help="Emit full checks members for isolated authoring using the same Moon graph")
     sub.add_parser("crates")
     cargo_args_parser = sub.add_parser("cargo-args")
     cargo_args_parser.add_argument("--shard", choices=("all", "shard-1", "shard-2"), default="all")
@@ -283,7 +291,8 @@ def main(argv=None) -> int:
         if args.command == "selection":
             crates = plan.crates()
             print("" if crates is None else " ".join(crates) or "none")
-        print("\n".join(plan.targets(args.group)))
+        expand_checks = args.command == "selection" and args.expand_checks
+        print("\n".join(plan.targets(args.group, expand_checks=expand_checks)))
     elif args.command == "crates":
         crates = plan.crates()
         print("" if crates is None else " ".join(crates) or "none")
