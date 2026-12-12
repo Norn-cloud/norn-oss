@@ -118,6 +118,44 @@ pub const fn earliest(left: Option<u64>, right: Option<u64>) -> Option<u64> {
     }
 }
 
+/// Bound the dispatched prefix and retain an immediate wake for any overflow.
+/// The host probes one extra item, so the count may be a lower bound.
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r.0 <= available,
+    r.0 <= budget,
+    r.0 == available || r.0 == budget,
+    r.1 == (r.0 < available),
+    available > 0 && budget > 0 ==> r.0 > 0,
+))]
+pub const fn dispatch_window(available: usize, budget: usize) -> (usize, bool) {
+    if available > budget {
+        (budget, true)
+    } else {
+        (available, false)
+    }
+}
+
+/// A truncated batch needs an immediate continuation. Otherwise wake for
+/// the first outstanding deadline, including an unfinished history scrub.
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    more ==> r == Some(now),
+    !more ==> first_wake(pending, scrub, r),
+))]
+pub const fn wake_after_turn(
+    now: u64,
+    more: bool,
+    pending: Option<u64>,
+    scrub: Option<u64>,
+) -> Option<u64> {
+    if more {
+        Some(now)
+    } else {
+        earliest(pending, scrub)
+    }
+}
+
 /// FLOW-TIME-1: a backwards clock sample never precedes the persisted floor.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures

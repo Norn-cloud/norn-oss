@@ -301,7 +301,7 @@ pub fn run_due_with<E: SqlEngine>(
     let mut work = DueWork::default();
     let mut pending_questions: Vec<PendingQuestionStep> = Vec::new();
     let mut woken_runs: BTreeSet<String> = BTreeSet::new();
-    let Some((at, more, scrubbing, effective_now)) = run_due_in_cell(
+    let Some((more, scrub_at, effective_now)) = run_due_in_cell(
         host,
         now,
         wake.is_some(),
@@ -313,6 +313,7 @@ pub fn run_due_with<E: SqlEngine>(
         return Ok(work);
     };
 
+    let at = effective_now.as_millis();
     if let Some(wake) = wake {
         drive_wake_questions(
             host,
@@ -326,12 +327,20 @@ pub fn run_due_with<E: SqlEngine>(
 
     let _epoch = host.definition_read()?;
     let cell = host.cell()?;
-    work.next = if more { Some(at) } else { next_wake(&cell)? };
-    if scrubbing {
-        let pause = at.saturating_add(SCRUB_PAUSE_MS);
-        work.next = Some(work.next.map_or(pause, |next| next.min(pause)));
-    }
+    work.next = continuation(&cell, at, more, scrub_at)?;
     Ok(work)
+}
+
+fn continuation<E: SqlEngine>(
+    cell: &ActionCell<E>,
+    at: u64,
+    more: bool,
+    scrub: Option<u64>,
+) -> Result<Option<u64>, Refusal> {
+    let pending = if more { None } else { next_wake(cell)? };
+    Ok(norn_kernel::timer_schedule::wake_after_turn(
+        at, more, pending, scrub,
+    ))
 }
 
 fn run_due_in_cell<E: SqlEngine>(
@@ -341,7 +350,7 @@ fn run_due_in_cell<E: SqlEngine>(
     work: &mut DueWork,
     pending_questions: &mut Vec<PendingQuestionStep>,
     woken_runs: &mut BTreeSet<String>,
-) -> Result<Option<(u64, bool, bool, LogicalTime)>, Refusal> {
+) -> Result<Option<(bool, Option<u64>, LogicalTime)>, Refusal> {
     let _epoch = host.definition_read()?;
     let mut cell = match host.cell() {
         Ok(cell) => cell,
@@ -364,10 +373,11 @@ fn run_due_in_cell<E: SqlEngine>(
     let scrubbing = matches!(scrub, norn_cell::ScrubStatus::Verifying { .. });
     let now = crate::actions::turn_clock(&mut cell, now)?;
     let at = now.as_millis();
+    let scrub_at = scrubbing.then(|| at.saturating_add(SCRUB_PAUSE_MS));
     cell.owner().prune_timer_retries().map_err(Refusal::host)?;
     let mut items = eligible(&cell, at, has_wake)?;
-    let more = items.len() > MAX_DUE_STEPS;
-    items.truncate(MAX_DUE_STEPS);
+    let (take, more) = norn_kernel::timer_schedule::dispatch_window(items.len(), MAX_DUE_STEPS);
+    items.truncate(take);
     let step_budget = u64::try_from(MAX_DUE_STEPS).unwrap_or(1);
     let mut meter = TurnEnvelopeMeter::with_limits(
         EnvelopeLimits::V1,
@@ -398,14 +408,10 @@ fn run_due_in_cell<E: SqlEngine>(
         }
     }
     if !has_wake {
-        work.next = if more { Some(at) } else { next_wake(&cell)? };
-        if scrubbing {
-            let pause = at.saturating_add(SCRUB_PAUSE_MS);
-            work.next = Some(work.next.map_or(pause, |next| next.min(pause)));
-        }
+        work.next = continuation(&cell, at, more, scrub_at)?;
         return Ok(None);
     }
-    Ok(Some((at, more, scrubbing, now)))
+    Ok(Some((more, scrub_at, now)))
 }
 
 fn dispatch_due_item<'w, E: SqlEngine>(

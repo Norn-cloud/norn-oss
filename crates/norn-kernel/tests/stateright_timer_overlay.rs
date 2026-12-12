@@ -3,7 +3,8 @@
 use crate::support::{add_link, commit_writes_and_links, delete_fact, put_fact, remove_link};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::timer_schedule::{
-    TimerDeadline, deadline, earliest, effective_now, next_due, retry_deadline,
+    TimerDeadline, deadline, dispatch_window, earliest, effective_now, next_due, retry_deadline,
+    wake_after_turn,
 };
 use norn_kernel::{
     CellCommit, CellHost, CommitError, Effect, FactVersion, LinkKey, LogicalTime, Timer, TimerId,
@@ -228,6 +229,17 @@ impl Model for TModel {
 }
 #[test]
 fn stateright_timer_schedule_bfs_and_host_parity() {
+    for count in [0, 1, 63, 64, 65, usize::MAX] {
+        let (take, more) = dispatch_window(count, 64);
+        assert_eq!((take, more), (count.min(64), count > 64));
+        for pending in [None, Some(1), Some(u64::MAX)] {
+            for scrub in [None, Some(3)] {
+                let first = pending.into_iter().chain(scrub).min();
+                let expected = if more { Some(2) } else { first };
+                assert_eq!(wake_after_turn(2, more, pending, scrub), expected);
+            }
+        }
+    }
     for due in [0, 1, u64::MAX] {
         assert_eq!(retry_deadline(due, 1, None), due);
         for at in [0, 2, u64::MAX] {
@@ -257,19 +269,14 @@ fn stateright_timer_schedule_bfs_and_host_parity() {
     };
     for effects in [
         vec![sched("b", 15, 1), sched("a", 15, 2), sched("c", 12, 3)],
-        vec![
-            Effect::CancelTimer(TimerId("c".to_owned())),
-            sched("b", 20, 4),
-        ],
+        vec![Effect::CancelTimer(TimerId("c".into())), sched("b", 20, 4)],
     ] {
         let mut commit = CellCommit::empty();
         commit.effects = effects;
         assert!(cell.commit(commit).is_ok());
     }
-    let mut pending = vec![
-        TimerDeadline { due: 20, id: "b" },
-        TimerDeadline { due: 15, id: "a" },
-    ];
+    let timer_at = |id, due| TimerDeadline { id, due };
+    let mut pending = vec![timer_at("b", 20), timer_at("a", 15)];
     let floor = effective_now(12, floor);
     assert_eq!(next_due(&pending, 12, floor), None);
     cell.advance_to(LogicalTime::from_millis(floor));
@@ -627,24 +634,17 @@ fn stateright_commit_overlay_bfs_and_host_parity() {
             let key = law_key(u8::from(side));
             let (sa, sb) = (cell_a.load(&key).ok(), cell_b.load(&key).ok());
             assert_eq!(sa, sb);
-            assert_eq!(
-                sa.as_ref().and_then(|state| state.values.clone()),
-                match get(rows, side) {
-                    Row::Live(val, _) => Some(law_values(val)),
-                    Row::Absent | Row::Del(_) => None,
-                }
-            );
-            assert_eq!(
-                sa.map(|st| st.version.0),
-                Some(u64::from(rver(get(rows, side))))
-            );
+            let row = get(rows, side);
+            let expected = match row {
+                Row::Live(val, _) => Some(law_values(val)),
+                Row::Absent | Row::Del(_) => None,
+            };
+            assert_eq!(sa.as_ref().and_then(|st| st.values.clone()), expected);
+            assert_eq!(sa.map(|st| st.version.0), Some(u64::from(rver(row))));
         }
-        assert_eq!(
-            cell_a
-                .load_link(&lkey)
-                .ok()
-                .map(|st| (st.version.0, st.exists())),
-            Some((u64::from(lver(link)), matches!(link, Link::Live(_))))
-        );
+        let loaded = cell_a.load_link(&lkey).ok();
+        let actual = loaded.map(|st| (st.version.0, st.exists()));
+        let expected = (u64::from(lver(link)), matches!(link, Link::Live(_)));
+        assert_eq!(actual, Some(expected));
     }
 }
