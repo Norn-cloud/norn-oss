@@ -169,6 +169,7 @@ async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> Tes
     assert_eq!(empty.commitment(&rel.commitment.id)?.value, None);
     assert!(empty.outbox(0, 10)?.value.is_empty());
     let wh_backup = dir.path().join("warehouse-restored.sqlite");
+    let acknowledged = wh.recovery_checkpoint()?;
     wh.backup_to_file(&wh_backup)?;
     let mut conflict = rel.clone();
     conflict.commitment.amount = 11;
@@ -185,6 +186,11 @@ async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> Tes
     event.insert("input".to_owned(), input);
     assert!(matches!(verify(&record), Err(LedgerCorrupt { .. })));
     let mut wh = NornCell::open(snapshot, SCOPE.to_owned(), rec.owner.clone(), split.clone())?;
+    wh.verify_recovery(&acknowledged)?;
+    assert!(matches!(
+        store.verify_recovery(&acknowledged),
+        Err(Fe::StaleOwnership)
+    ));
     let north = wh.allocation(budget)?;
     let retry = wh.receive(35, store.ownership(), &conflict);
     assert!(matches!(retry, Err(Fe::ConflictingRetry)));
@@ -212,10 +218,17 @@ async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> Tes
     assert_eq!(released, Some(State::Released));
     let mut active = open(&store_path, owner('a', 1)?, &split)?;
     let (fresh, receipt) = transfer(&mut active, &mut wh, budget, 50, State::Accepted)?;
+    wh.verify_recovery(&acknowledged)?;
+    let later = wh.recovery_checkpoint()?;
     let mut wh = open(&wh_backup, owner('b', 0)?, &split)?;
+    assert!(matches!(
+        wh.verify_recovery(&later),
+        Err(Fe::Store(LedgerCorrupt { .. }))
+    ));
     let delayed = wh.receive(55, store.ownership(), &rel);
     assert!(matches!(delayed, Err(Fe::StaleSender)));
     assert_eq!(wh.receive(55, active.ownership(), &fresh)?, receipt);
+    wh.verify_recovery(&acknowledged)?;
     let early = active.submit(62, 62, Cmd::HandOff);
     assert!(matches!(early, Err(Fe::InvalidHandoff)));
     let dest = wh.ownership().cell.clone();
@@ -241,31 +254,6 @@ async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> Tes
     Ok(())
 }
 
-fn artifact(kind: &str, id: &str, payload: &Value) -> TestResult<ArtifactEnvelope> {
-    let env = json!({"irVersion": "0.1", "artifactId": id, "kind": kind, "namespace": "demo",
-        "name": id, "lifecycle": "active", "version": "0.1.0", "scope": {}, "dependencies": [],
-        "provenance": {"source": "system"}, "payload": payload});
-    Ok(serde_json::from_value(env)?)
-}
-
-fn action(id: &str, subject: &str) -> TestResult<ArtifactEnvelope> {
-    let schema = json!({"type": "object", "additionalProperties": false});
-    let body = json!({"actionId": id, "scopeRequired": [], "idempotent": true, "ledgered": true,
-        "inputSchema": &schema, "outputSchema": &schema,
-        "writes": [{"entityKind": subject, "change": "modified"}]});
-    artifact("action", id, &body)
-}
-
-fn law(id: &str, expression: &str) -> TestResult<ArtifactEnvelope> {
-    let body = json!({"id": id, "lawVersion": "0.1", "owner": "demo", "severity": "error",
-        "rationale": "quota is bounded",
-        "scope": {"root": {"kind": "company", "id": "demo"}, "objectTypes": ["demo.Store"]},
-        "modality": {"kind": "always"}, "subject": "demo.Store",
-        "response": {"kind": "predicate", "expression": expression},
-        "provenance": {"source": "authoring_sdk"}});
-    artifact("law", id, &body)
-}
-
 #[test]
 fn weighted_cuts_preserve_laws_only_with_bound_escrow() -> TestResult {
     let (store, warehouse, split) = topology()?;
@@ -276,12 +264,8 @@ fn weighted_cuts_preserve_laws_only_with_bound_escrow() -> TestResult {
         json!({"name": "demo.Warehouse", "properties": &prop}),
     ];
     let types: Vec<ObjectTypeDef> = serde_json::from_value(Value::Array(raw.into()))?;
-    let artifacts = [
-        action("demo.store.spend", "demo.Store")?,
-        action("demo.warehouse.spend", "demo.Warehouse")?,
-        law("demo.local", "self.used >= 0")?,
-        law("demo.cap", "self.used + self.peer.used <= 100")?,
-    ];
+    let artifacts: [ArtifactEnvelope; 4] =
+        serde_json::from_str(include_str!("fixtures/weighted-cuts.json"))?;
     let graph = PartitionGraph::from_artifacts(types, &artifacts)?;
     let obj = |name: &str| ObjectTypeName(name.to_owned());
     let mut constraints = PartitionConstraints {

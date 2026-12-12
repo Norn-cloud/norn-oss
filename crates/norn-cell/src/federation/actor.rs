@@ -5,7 +5,7 @@ use super::storage::{self, Decision, Lease};
 use super::{
     ActorReceipt, CellCommand, CellFrontier, CellOwnership, CellSplitHandoff, CommitmentEnvelope,
     CommitmentId, CommitmentState, EscrowAllocation, EscrowId, FederationError, FrontierRead,
-    PartitionTopology,
+    PartitionTopology, RecoveryCheckpoint,
 };
 use crate::engine::{DefaultEngine, SqlEngine};
 use crate::host::GuardView;
@@ -50,6 +50,44 @@ impl<E: SqlEngine> NornCell<E> {
             owner,
             topology,
         })
+    }
+
+    /// Capture after the last operation the host intends to acknowledge.
+    /// Keep this value independently of the snapshot and under the same lease.
+    pub fn recovery_checkpoint(&self) -> Result<RecoveryCheckpoint, FederationError> {
+        let head = self.read(|reader| reader.verify_ledger())?.value;
+        Ok(RecoveryCheckpoint {
+            scope: self.scope.clone(),
+            owner: self.owner.clone(),
+            topology: self.topology.digest().map_err(CellError::Encoding)?,
+            head,
+        })
+    }
+
+    /// Check a restored actor before exposing it under an exclusive lease.
+    /// Recheck the entire ledger and require the acknowledged prefix to anchor
+    /// that same snapshot. A newer suffix is permitted. A disconnected host
+    /// still needs an external lease authority to exclude other writers.
+    pub fn verify_recovery(&self, checkpoint: &RecoveryCheckpoint) -> Result<(), FederationError> {
+        if checkpoint.owner != self.owner {
+            return Err(FederationError::StaleOwnership);
+        }
+        if checkpoint.scope != self.scope
+            || checkpoint.topology != self.topology.digest().map_err(CellError::Encoding)?
+        {
+            return Err(FederationError::Placement);
+        }
+        self.read(|reader| {
+            let full = reader.verify_ledger()?;
+            if reader.verify_ledger_from(&checkpoint.head)? != full {
+                return Err(CellError::LedgerCorrupt {
+                    seq: checkpoint.head.seq,
+                    reason: "restored prefix and ledger disagree".into(),
+                });
+            }
+            Ok(())
+        })?;
+        Ok(())
     }
 
     /// The ownership token this handle was opened with. A rotation or fence
