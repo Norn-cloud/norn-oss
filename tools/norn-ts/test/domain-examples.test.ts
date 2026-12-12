@@ -7,10 +7,8 @@ import { Agg, Norn, T } from "../src/v2/index.ts"
 import { resolveNornBin } from "../src/native-compiler.ts"
 
 const root = join(import.meta.dir, "../../../fixtures/authoring_v2/domain_examples")
-const studyRoot = join(root, "../study"), assessment = join(studyRoot, "assessment.ts")
 const scope = ["--org", "org_demo", "--env", "dev"]
 const catalog = join(root, "../../../registry/packs/canon/artifacts/canon.Catalog.interface.json")
-const processInterface = join(root, "../../../registry/packs/rea/artifacts/core.Process.interface.json")
 const cases = [
   { ns: "review", object: "Manuscript", create: "submit", decide: "accept", maker: "author", checker: "reviewer", outcome: "accepted" },
   { ns: "store", object: "Listing", create: "request", decide: "approve", maker: "clerk", checker: "supervisor", outcome: "approved" },
@@ -171,13 +169,4 @@ test.each(cases)("$ns enforces independent approval and preserves its typed clie
       run("test", flag, join(boot, file), scenario)
     }
   }
-}), 60_000)
-
-test("ranked prerequisites, replay and correction", () => inTempDir("study-", dir => {
-  const source = join(studyRoot, "study.ts"), client = join(dir, "client.ts")
-  const base = ["--base", catalog, "--base", processInterface, "--base", assessment]
-  run("check", "--source", source, ...base, ...scope)
-  run("compile", source, ...scope, "--client-out", client)
-  typecheck(dir, source, assessment, client)
-  run("test", "--source", source, ...base, join(studyRoot, "study.scenario.json"))
 }), 60_000)

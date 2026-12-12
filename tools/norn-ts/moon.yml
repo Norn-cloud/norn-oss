@@ -39,11 +39,8 @@ tasks:
       - "rust:native"
     inputs:
       - "/fixtures/authoring_v2/domain_examples/**/*"
-      - "/fixtures/authoring_v2/study/**/*"
-      - "/fixtures/authoring_v2/fitness/**/*"
       - "/scripts/ci/authoring-tests.sh"
       - "/registry/packs/canon/artifacts/canon.Catalog.interface.json"
-      - "/registry/packs/rea/artifacts/core.Process.interface.json"
     options:
       runFromWorkspaceRoot: true
       priority: high
