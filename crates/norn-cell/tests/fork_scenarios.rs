@@ -4,7 +4,7 @@
 
 #![cfg(feature = "native")]
 
-use super::query_support;
+use super::query_support::{self, fork_conversion};
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -17,9 +17,9 @@ use norn_cell::{
 use norn_checker::metric::compute::{QuestionPlan, admit};
 use norn_ir::{Decimal, RuntimeValue as V};
 use norn_kernel::{
-    CellCommit, CellHost, Command, CommandId, Consumed, Effect, Entropy, FactKey, FactMutation,
-    FactVersion, FactWrite, FreshnessPolicy as EffectFreshness, Generation, IdempotencyKey,
-    LogicalTime, ScenarioClock, Timer, TimerId, World, WorldId,
+    CellCommit, CellHost, Command, CommandId, Consumed, Effect, Entropy,
+    FreshnessPolicy as EffectFreshness, Generation, IdempotencyKey, LogicalTime, ScenarioClock,
+    Timer, TimerId, World, WorldId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -91,30 +91,6 @@ fn query_context_with_heartbeat(heartbeat_ms: u64) -> QueryContext {
     )
 }
 
-fn conversion_values(
-    input: i64,
-    recovered: i64,
-    at: &str,
-) -> Result<BTreeMap<String, V>, Box<dyn std::error::Error>> {
-    let loss = input.saturating_sub(recovered);
-    Ok(BTreeMap::from([
-        (
-            "input".to_owned(),
-            V::from(Decimal::parse(&format!("{input}e-3"))?),
-        ),
-        (
-            "recovered".to_owned(),
-            V::from(Decimal::parse(&format!("{recovered}e-3"))?),
-        ),
-        (
-            "loss".to_owned(),
-            V::from(Decimal::parse(&format!("{loss}e-3"))?),
-        ),
-        ("occurred_at".to_owned(), V::from(at)),
-        ("metal".to_owned(), V::from("gold")),
-    ]))
-}
-
 fn open_sim_cell(store: CellStore, dispatches: Arc<AtomicU64>) -> Result<SimCell, CellError> {
     let mut cell = SqliteCell::new(store, SCOPE, move |cmd: &Command<SimCommand>| {
         dispatches.fetch_add(1, Ordering::SeqCst);
@@ -130,20 +106,13 @@ fn open_sim_cell(store: CellStore, dispatches: Arc<AtomicU64>) -> Result<SimCell
 fn seed_main_with_payment_and_timer(cell: &mut SimCell) -> TestResult {
     cell.commit(CellCommit {
         writes: vec![
-            FactWrite {
-                key: FactKey::new(query_support::TYPE, "lot-main"),
-                expected: FactVersion(0),
-                mutation: FactMutation::Put {
-                    values: conversion_values(100_000, 80_000, "2026-07-08T00:00:00Z")?,
-                },
-            },
-            FactWrite {
-                key: FactKey::new(query_support::TYPE, "lot-future-effective"),
-                expected: FactVersion(0),
-                mutation: FactMutation::Put {
-                    values: conversion_values(40_000, 25_000, "2026-07-15T00:00:00Z")?,
-                },
-            },
+            fork_conversion("lot-main", 100_000, 80_000, "2026-07-08T00:00:00Z")?,
+            fork_conversion(
+                "lot-future-effective",
+                40_000,
+                25_000,
+                "2026-07-15T00:00:00Z",
+            )?,
         ],
         events: vec![SimEvent::Seeded {
             key: "lot-main".to_owned(),
@@ -189,17 +158,12 @@ fn consume_simulated_payment(scenario: &mut SimScenario, entropy: Entropy) -> Te
     scenario
         .commit(
             CellCommit {
-                writes: vec![FactWrite {
-                    key: FactKey::new(query_support::TYPE, &simulated.input.key),
-                    expected: FactVersion(0),
-                    mutation: FactMutation::Put {
-                        values: conversion_values(
-                            50_000_i64.saturating_add(bonus),
-                            total_grams,
-                            "2026-07-09T00:00:00Z",
-                        )?,
-                    },
-                }],
+                writes: vec![fork_conversion(
+                    &simulated.input.key,
+                    50_000_i64.saturating_add(bonus),
+                    total_grams,
+                    "2026-07-09T00:00:00Z",
+                )?],
                 events: vec![SimEvent::PaymentConfirmed {
                     key: simulated.input.key,
                     extra_grams: total_grams,
@@ -223,17 +187,12 @@ fn consume_due_timer(scenario: &mut SimScenario, write_key: &str, entropy: Entro
     scenario
         .commit(
             CellCommit {
-                writes: vec![FactWrite {
-                    key: FactKey::new(query_support::TYPE, write_key),
-                    expected: FactVersion(0),
-                    mutation: FactMutation::Put {
-                        values: conversion_values(
-                            30_000,
-                            due.timer.payload.extra_grams,
-                            "2026-07-14T00:00:00Z",
-                        )?,
-                    },
-                }],
+                writes: vec![fork_conversion(
+                    write_key,
+                    30_000,
+                    due.timer.payload.extra_grams,
+                    "2026-07-14T00:00:00Z",
+                )?],
                 events: vec![SimEvent::TimerFired {
                     key: due.timer.payload.key,
                     bonus_grams: due.timer.payload.extra_grams,
@@ -486,17 +445,12 @@ fn open_decision_scenario_d1(
         .ok_or("expected D1 fixture result")?;
     d1.commit(
         CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new(query_support::TYPE, &sim_d1.input.key),
-                expected: FactVersion(0),
-                mutation: FactMutation::Put {
-                    values: conversion_values(
-                        50_000,
-                        sim_d1.input.extra_grams,
-                        "2026-07-09T00:00:00Z",
-                    )?,
-                },
-            }],
+            writes: vec![fork_conversion(
+                &sim_d1.input.key,
+                50_000,
+                sim_d1.input.extra_grams,
+                "2026-07-09T00:00:00Z",
+            )?],
             events: vec![SimEvent::PaymentConfirmed {
                 key: sim_d1.input.key,
                 extra_grams: sim_d1.input.extra_grams,
@@ -528,17 +482,12 @@ fn execute_main_perform_and_consume(cell: &mut SimCell) -> TestResult {
     let performed = cell.perform()?.ok_or("expected main perform")?;
     cell.commit(
         CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new(query_support::TYPE, "lot-main-paid"),
-                expected: FactVersion(0),
-                mutation: FactMutation::Put {
-                    values: conversion_values(
-                        20_000,
-                        performed.input.extra_grams,
-                        "2026-07-09T00:00:00Z",
-                    )?,
-                },
-            }],
+            writes: vec![fork_conversion(
+                "lot-main-paid",
+                20_000,
+                performed.input.extra_grams,
+                "2026-07-09T00:00:00Z",
+            )?],
             events: vec![SimEvent::PaymentConfirmed {
                 key: performed.input.key,
                 extra_grams: performed.input.extra_grams,
@@ -571,17 +520,12 @@ fn consume_s1_carrier_fixture(s1: &mut SimScenario) -> TestResult {
         .ok_or("expected S1 carrier fixture")?;
     s1.commit(
         CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new(query_support::TYPE, &sim_carrier.input.key),
-                expected: FactVersion(0),
-                mutation: FactMutation::Put {
-                    values: conversion_values(
-                        20_000,
-                        sim_carrier.input.extra_grams,
-                        "2026-07-09T00:00:00Z",
-                    )?,
-                },
-            }],
+            writes: vec![fork_conversion(
+                &sim_carrier.input.key,
+                20_000,
+                sim_carrier.input.extra_grams,
+                "2026-07-09T00:00:00Z",
+            )?],
             events: vec![SimEvent::PaymentConfirmed {
                 key: sim_carrier.input.key,
                 extra_grams: sim_carrier.input.extra_grams,

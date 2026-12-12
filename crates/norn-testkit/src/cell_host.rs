@@ -17,7 +17,7 @@
 //! 3. **Exactly-once delivery.** `perform`, `observe`, and `clock` redeliver
 //!    the same pending item until a commit consumes it; a consumed item is
 //!    never delivered again; `perform` executes a command at most once per
-//!    generation (a re-issue at the same or an older generation, pending or
+//!    generation (a matching replay at the same or an older generation, pending or
 //!    completed, is a no-op); an observation id is ingested at most once.
 //!    A host that declares [`SimulatedCell::COMMITS_PERFORM_CLAIMS`] also
 //!    advances the total commit order with an empty claim commit before each
@@ -1063,6 +1063,9 @@ pub trait SimulatedCell:
     /// ([`Self::sim_executions`]) counts durably recorded results.
     const FAULT_KINDS: &'static [FaultKind] = &[];
 
+    /// Link mutations fail closed on reads with unknown current lineage.
+    const CHECKS_LINK_LINEAGE: bool = false;
+
     /// Arms `plan` for the next operation's write transactions. Called only
     /// on hosts that list [`Self::FAULT_KINDS`].
     fn sim_arm_fault(&mut self, _plan: FaultPlan) {}
@@ -1407,36 +1410,20 @@ struct Snapshot {
     prior_outcomes: Vec<(CommandId, Vec<u64>)>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LateOutcomeTracking {
-    Disabled,
-    Enabled,
-}
-
-impl LateOutcomeTracking {
-    const fn from_flag(enabled: bool) -> Self {
-        if enabled {
-            Self::Enabled
-        } else {
-            Self::Disabled
-        }
-    }
-
-    const fn is_enabled(self) -> bool {
-        matches!(self, Self::Enabled)
-    }
-}
+static LAW_TYPES: std::sync::LazyLock<Vec<ObjectTypeDef>> =
+    std::sync::LazyLock::new(law_object_types);
 
 /// The independent reference model of a cell. Model facts (canonical
 /// identity, `is_a`, link declarations) come from the law types through
 /// [`CommitModel`]; the commit semantics are re-implemented here.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CellModel {
     now: u64,
     seq: u64,
     commits_perform_claims: bool,
-    late_outcomes: LateOutcomeTracking,
-    types: Vec<ObjectTypeDef>,
+    /// Unknown value lineage by canonical key. True also marks occurrence.
+    /// A tombstone has no current marking snapshot, unlike a version-zero read.
+    unknown: Option<BTreeMap<FactKey, bool>>,
     facts: BTreeMap<FactKey, FactState>,
     concrete: BTreeMap<FactKey, ObjectTypeName>,
     links: BTreeMap<LinkKey, LinkState>,
@@ -1454,7 +1441,7 @@ pub struct CellModel {
     settled_generations: BTreeMap<CommandId, BTreeSet<u64>>,
     /// Superseded prior generations in the current epoch with attached late
     /// outcomes (D1 refinement observable).
-    prior_outcomes: BTreeMap<CommandId, BTreeSet<u64>>,
+    prior_outcomes: Option<BTreeMap<CommandId, BTreeSet<u64>>>,
     /// Commands whose current epoch was consumed (next enqueue starts a fresh epoch).
     consumed_in_epoch: BTreeSet<CommandId>,
     timers: BTreeMap<TimerId, DueTimer<LawInput>>,
@@ -1471,60 +1458,29 @@ pub struct CellModel {
     steps: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum HeadOutcome {
+    #[default]
     Fresh,
     Claimed,
     Recorded,
 }
 
-impl Default for CellModel {
-    fn default() -> Self {
-        Self {
-            now: 0,
-            seq: 0,
-            commits_perform_claims: false,
-            late_outcomes: LateOutcomeTracking::Disabled,
-            types: law_object_types(),
-            facts: BTreeMap::new(),
-            concrete: BTreeMap::new(),
-            links: BTreeMap::new(),
-            outbox: Vec::new(),
-            head: HeadOutcome::Fresh,
-            generations: BTreeMap::new(),
-            enqueued_payloads: BTreeMap::new(),
-            dispatched_in_epoch: BTreeMap::new(),
-            all_dispatched: BTreeMap::new(),
-            settled_generations: BTreeMap::new(),
-            prior_outcomes: BTreeMap::new(),
-            consumed_in_epoch: BTreeSet::new(),
-            timers: BTreeMap::new(),
-            inbox: Vec::new(),
-            seen: BTreeSet::new(),
-            ledger: Vec::new(),
-            executions: 0,
-            in_flight: Vec::new(),
-            sent: Vec::new(),
-            steps: 0,
-        }
-    }
-}
-
 impl CellModel {
-    fn with_model<R>(&self, f: impl FnOnce(&CommitModel<'_, '_>) -> R) -> R {
-        let catalog = TypeCatalog::new(&self.types);
+    fn with_model<R>(f: impl FnOnce(&CommitModel<'_, '_>) -> R) -> R {
+        let catalog = TypeCatalog::new(&*LAW_TYPES);
         f(&CommitModel::new(&catalog))
     }
 
     fn version(&self, key: &FactKey) -> FactVersion {
-        let canonical = self.with_model(|model| model.canonical(key));
+        let canonical = Self::with_model(|model| model.canonical(key));
         self.facts
             .get(&canonical)
             .map_or(FactVersion::ABSENT, |state| state.version)
     }
 
     fn link_version(&self, key: &LinkKey) -> FactVersion {
-        let canonical = self.with_model(|model| model.canonical_link(key));
+        let canonical = Self::with_model(|model| model.canonical_link(key));
         self.links
             .get(&canonical)
             .map_or(FactVersion::ABSENT, |state| state.version)
@@ -1564,7 +1520,7 @@ impl CellModel {
     }
 
     fn admit(&self, commit: &LawCommit) -> Result<CommitVersions, CommitError<Infallible>> {
-        self.with_model(|model| {
+        Self::with_model(|model| {
             Self::admit_shape(commit, *model)?;
             if let Some(consumed) = &commit.consumes
                 && !self.pending(consumed)
@@ -1849,8 +1805,8 @@ impl CellModel {
         reason = "the reference model keeps admission and atomic application of one commit together"
     )]
     fn commit(&mut self, commit: &LawCommit) -> Result<CommitReceipt, CommitError<Infallible>> {
+        let catalog = TypeCatalog::new(&*LAW_TYPES);
         let (effective_writes, effective_links, fact_keys, link_keys) = {
-            let catalog = TypeCatalog::new(&self.types);
             let model = CommitModel::new(&catalog);
             let effective_writes = commit
                 .writes
@@ -1899,6 +1855,33 @@ impl CellModel {
         };
         let CommitVersions { written, linked } = self.admit(commit)?;
         let seq = self.seq.checked_add(1).ok_or(CommitError::Overflow)?;
+        if let Some(unknown) = &mut self.unknown {
+            let model = CommitModel::new(&catalog);
+            let tainted = commit.reads.iter().any(|read| {
+                let key = model.canonical(&read.key);
+                read.expected != FactVersion::ABSENT
+                    && (!self.concrete.contains_key(&key) || unknown.contains_key(&key))
+            });
+            if !link_keys.is_empty()
+                && (tainted
+                    || link_keys
+                        .iter()
+                        .flat_map(|key| [&key.source, &key.target])
+                        .any(|key| {
+                            unknown.get(key) == Some(&true) && self.concrete.contains_key(key)
+                        }))
+            {
+                return Err(CommitError::ClassifiedLinkMutation);
+            }
+            if tainted {
+                for (key, write) in fact_keys.iter().zip(&commit.writes) {
+                    let occurrence = write.expected == FactVersion::ABSENT
+                        || matches!(&write.mutation, FactMutation::Put { values }
+                            if self.facts.get(key).and_then(|s| s.values.as_ref()) == Some(values));
+                    *unknown.entry(key.clone()).or_default() |= occurrence;
+                }
+            }
+        }
         match &commit.consumes {
             Some(Consumed::Timer { id, .. }) => {
                 self.timers.remove(id);
@@ -1981,7 +1964,9 @@ impl CellModel {
                     }
                     if self.consumed_in_epoch.remove(&command.id) {
                         self.dispatched_in_epoch.remove(&command.id);
-                        self.prior_outcomes.remove(&command.id);
+                        if let Some(prior) = &mut self.prior_outcomes {
+                            prior.remove(&command.id);
+                        }
                     }
                     self.generations
                         .insert(command.id.clone(), command.generation);
@@ -2174,11 +2159,7 @@ impl CellModel {
                             IdempotencyKey(format!("{}/{}", command.id.0, head_gen.0));
                     }
                     let key = (command.id.clone(), command.generation);
-                    if let Some(existing) = known.get(&key) {
-                        command.payload = *existing;
-                    } else {
-                        known.insert(key, command.payload);
-                    }
+                    command.payload = *known.entry(key).or_insert(command.payload);
                     Effect::Perform(command)
                 }
                 other @ (Effect::Schedule(_) | Effect::CancelTimer(_)) => other,
@@ -2279,15 +2260,16 @@ impl CellModel {
                 .or_default()
                 .insert(delivery.command.generation.0)
         {
-            if self.late_outcomes.is_enabled() && self.commits_perform_claims {
+            if self.prior_outcomes.is_some() && self.commits_perform_claims {
                 self.claim();
             }
-            if self
-                .dispatched_in_epoch
-                .get(&delivery.command.id)
-                .is_some_and(|gens| gens.contains(&delivery.command.generation.0))
+            if let Some(prior) = &mut self.prior_outcomes
+                && self
+                    .dispatched_in_epoch
+                    .get(&delivery.command.id)
+                    .is_some_and(|gens| gens.contains(&delivery.command.generation.0))
             {
-                self.prior_outcomes
+                prior
                     .entry(delivery.command.id.clone())
                     .or_default()
                     .insert(delivery.command.generation.0);
@@ -2594,7 +2576,7 @@ impl CellModel {
     }
 
     fn snapshot(&self) -> Snapshot {
-        let (facts, links) = self.with_model(|model| {
+        let (facts, links) = Self::with_model(|model| {
             let facts = law_fact_keys()
                 .iter()
                 .map(|key| Ok(self.load_with(*model, key)))
@@ -2607,15 +2589,12 @@ impl CellModel {
                 .collect();
             (facts, links)
         });
-        let prior_outcomes = if self.late_outcomes.is_enabled() {
-            self.prior_outcomes
-                .iter()
-                .filter(|(_, gens)| !gens.is_empty())
-                .map(|(id, gens)| (id.clone(), gens.iter().copied().collect()))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let prior_outcomes = self
+            .prior_outcomes
+            .iter()
+            .flatten()
+            .map(|(id, gens)| (id.clone(), gens.iter().copied().collect()))
+            .collect();
         Snapshot {
             facts,
             links,
@@ -3186,25 +3165,38 @@ impl<H: SimulatedCell> ReferenceStateMachine for CellHostMachine<H> {
     type Transition = CellOp;
 
     fn init_state() -> BoxedStrategy<CellReference> {
-        let model = CellModel {
-            commits_perform_claims: H::COMMITS_PERFORM_CLAIMS,
-            late_outcomes: LateOutcomeTracking::from_flag(H::TRACKS_LATE_OUTCOMES),
-            ..CellModel::default()
-        };
+        let initial = Self::fresh_reference();
         if H::FAULT_KINDS.is_empty() && !H::NETWORK {
-            return Just(CellReference {
-                model,
-                ..CellReference::default()
-            })
-            .boxed();
+            return Just(initial).boxed();
         }
         Swarm::strategy(H::FAULT_KINDS, H::NETWORK)
             .prop_map(move |swarm| CellReference {
-                model: model.clone(),
                 swarm: Some(swarm),
-                ..CellReference::default()
+                ..initial.clone()
             })
             .boxed()
+    }
+
+    /// Shrinking an enqueue must preserve the shared generator's replay
+    /// contract. Durable-only payload divergence has its own refusal test.
+    fn preconditions(state: &CellReference, op: &CellOp) -> bool {
+        let commit = if let CellOp::Commit(commit) = op {
+            commit
+        } else if let CellOp::Faulted(fault) = op
+            && let FaultTarget::Commit(commit) = &fault.target
+        {
+            commit.as_ref()
+        } else {
+            return true;
+        };
+        commit.effects.iter().all(|effect| match effect {
+            Effect::Perform(cmd) => state
+                .model
+                .enqueued_payloads
+                .get(&(cmd.id.clone(), cmd.generation))
+                .is_none_or(|payload| *payload == cmd.payload),
+            Effect::Schedule(_) | Effect::CancelTimer(_) => true,
+        })
     }
 
     fn transitions(state: &CellReference) -> BoxedStrategy<CellOp> {
@@ -3318,7 +3310,8 @@ impl<H: SimulatedCell> CellHostMachine<H> {
         CellReference {
             model: CellModel {
                 commits_perform_claims: H::COMMITS_PERFORM_CLAIMS,
-                late_outcomes: LateOutcomeTracking::from_flag(H::TRACKS_LATE_OUTCOMES),
+                prior_outcomes: H::TRACKS_LATE_OUTCOMES.then(BTreeMap::new),
+                unknown: H::CHECKS_LINK_LINEAGE.then(BTreeMap::new),
                 ..CellModel::default()
             },
             ..CellReference::default()
