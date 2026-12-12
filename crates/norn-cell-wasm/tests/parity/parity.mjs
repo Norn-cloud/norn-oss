@@ -27,10 +27,15 @@ const manifest = readFileSync(resolve(repoRoot, "fixtures/v2_conformance/manifes
 const native = read(resolve(nativeDir, "conformance.json"));
 const wasm = JSON.parse(tested.conformance(manifest));
 let rows = 0;
-for (const section of ["parity", "unsupported"]) {
+for (const section of ["parity", "builtins", "unsupported"]) {
+  const cases = JSON.parse(manifest)[section];
+  if (!cases.length || native[section].length !== cases.length) throw new Error("Missing cases for " + section);
   if (native[section].length !== wasm[section].length) differ.push({ section, native: native[section].length, wasm: wasm[section].length });
   native[section].forEach((row, index) => {
     rows += 1;
+    const field = section === "unsupported" ? "construct" : "value";
+    const expected = cases[index][field === "construct" ? "construct" : "want"];
+    if (!isDeepStrictEqual(row[field], expected)) differ.push({ section, index, expected, actual: row[field] });
     if (!isDeepStrictEqual(row, wasm[section][index])) differ.push({ section, native: row, wasm: wasm[section][index] });
   });
 }

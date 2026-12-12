@@ -1,10 +1,15 @@
 use std::collections::BTreeMap;
 
 use norn_core::{ContractError, CoreEnv, Dec, EvalExit, ValidatedInputs, Value, admit_core, eval};
-use norn_expr::Number;
-use norn_expr::lower_core::lower_core_source;
-use norn_ir::v2::core::{ReadPath, ReadSource};
-use norn_ir::v2::ty::CoreType;
+use norn_expr::lower_core::{CoreCall, CoreExpr, lower_core_expr, lower_core_source};
+use norn_expr::{Number, RowExpr};
+use norn_ir::v2::core::{
+    Block, CoreProgram, DateOverflowMode, Let, Literal, Op, ReadPath, ReadSource,
+};
+use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+use norn_ir::v2::matching::{Arm, HitPolicyV3, MatchTable, Pat};
+use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
+use norn_ir::{DecimalLiteral, Rounding};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
@@ -13,6 +18,7 @@ use crate::{CellError, FUEL_BUDGET, input_error};
 #[derive(Deserialize)]
 struct Manifest {
     parity: Vec<ParityRow>,
+    builtins: Vec<Builtin>,
     unsupported: Vec<UnsupportedRow>,
 }
 
@@ -25,6 +31,148 @@ struct ParityRow {
 #[derive(Deserialize)]
 struct UnsupportedRow {
     source: String,
+}
+
+/// Exercise typed operations without passing decimal mantissas through JS numbers.
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+enum Builtin {
+    FirstMatch {
+        score: i64,
+    },
+    DateAddMonths {
+        start: String,
+        months: i64,
+        mode: DateOverflowMode,
+    },
+    DivRound {
+        amount: String,
+        divisor: i64,
+        scale: u8,
+        rounding: Rounding,
+    },
+}
+
+fn path(property: &str) -> Option<ReadPath> {
+    serde_json::from_value(json!({"alias":"root","property":property})).ok()
+}
+
+/// Overlapping ranges make first-hit order observable at zero.
+fn first_match(score: i64) -> Option<Json> {
+    let mut arms = IdxVec::new();
+    for (id, lo, hi, flag) in [(2, -1, 0, true), (3, 0, 1, false)] {
+        let result = ValueId::from_raw(id);
+        arms.push(Arm {
+            pats: vec![Pat::IntRange(IntRange { lo, hi })],
+            guard: None,
+            body: Block {
+                lets: vec![Let {
+                    id: result,
+                    ty: CoreType::Bool,
+                    op: Op::Const {
+                        value: Literal::Bool(flag),
+                    },
+                }],
+                result,
+            },
+        })
+        .ok()?;
+    }
+    let ty = CoreType::Int(IntRange { lo: -1, hi: 1 });
+    let mut tables = IdxVec::new();
+    let table = tables
+        .push(MatchTable {
+            hit_policy: HitPolicyV3::First,
+            columns: vec![ty.clone()],
+            arms,
+        })
+        .ok()?;
+    let input = ValueId::from_raw(0);
+    let result = ValueId::from_raw(1);
+    let program = CoreProgram {
+        params: IdxVec::new(),
+        tables,
+        body: Block {
+            lets: vec![
+                Let {
+                    id: input,
+                    ty,
+                    op: Op::Read {
+                        path: path("score")?,
+                    },
+                },
+                Let {
+                    id: result,
+                    ty: CoreType::Bool,
+                    op: Op::Match {
+                        table,
+                        scrutinees: vec![input],
+                    },
+                },
+            ],
+            result,
+        },
+    };
+    observe(
+        program,
+        BTreeMap::from([(path("score")?, Value::Int(score))]),
+    )
+}
+
+impl Builtin {
+    fn observe(&self) -> Option<Json> {
+        let (call, ty, left, right) = match self {
+            Self::FirstMatch { score } => return first_match(*score),
+            Self::DateAddMonths {
+                start,
+                months,
+                mode,
+            } => (
+                CoreCall::DateAddMonths { mode: *mode },
+                CoreType::Date,
+                Value::Date(norn_core::Date::parse(start)?),
+                *months,
+            ),
+            Self::DivRound {
+                amount,
+                divisor,
+                scale,
+                rounding,
+            } => {
+                let value = Dec::parse(amount)?;
+                let ty = CoreType::Decimal(Box::new(DecimalTy {
+                    scale: value.scale(),
+                    lo: DecimalLiteral(amount.clone()),
+                    hi: DecimalLiteral(amount.clone()),
+                    rounding: None,
+                }));
+                (
+                    CoreCall::DivRound {
+                        scale: *scale,
+                        rounding: *rounding,
+                    },
+                    ty,
+                    Value::Dec(value),
+                    *divisor,
+                )
+            }
+        };
+        let columns = BTreeMap::from([
+            ("left".to_owned(), ty),
+            (
+                "right".to_owned(),
+                CoreType::Int(IntRange {
+                    lo: right,
+                    hi: right,
+                }),
+            ),
+        ]);
+        let args = ["left", "right"].map(|key| CoreExpr::Row(RowExpr::Column(key.to_owned())));
+        let expr = CoreExpr::Call(call, Vec::from(args));
+        let program = lower_core_expr(&expr, "root", &columns).ok()?.program;
+        let reads = BTreeMap::from([(path("left")?, left), (path("right")?, Value::Int(right))]);
+        observe(program, reads)
+    }
 }
 
 pub fn conformance_json(manifest: &str) -> Result<String, CellError> {
@@ -40,6 +188,12 @@ pub fn conformance_json(manifest: &str) -> Result<String, CellError> {
     for row in &manifest.parity {
         parity.push(core_row(&row.source, row.c, &columns));
     }
+    let builtins = manifest
+        .builtins
+        .iter()
+        .enumerate()
+        .map(|(index, case)| case.observe().ok_or_else(|| input_error("builtin", index)))
+        .collect::<Result<Vec<_>, _>>()?;
     let unsupported: Vec<Json> = manifest
         .unsupported
         .iter()
@@ -50,25 +204,15 @@ pub fn conformance_json(manifest: &str) -> Result<String, CellError> {
             json!({"source": row.source, "construct": construct})
         })
         .collect();
-    serde_json::to_string(&json!({"parity": parity, "unsupported": unsupported}))
-        .map_err(|e| input_error("conformance", e))
+    serde_json::to_string(
+        &json!({"parity": parity, "builtins":builtins, "unsupported": unsupported}),
+    )
+    .map_err(|e| input_error("conformance", e))
 }
 
-/// Check required reads a and b, optional c and both fuel limits for the same program digest.
 fn core_row(source: &str, c: Option<i64>, columns: &BTreeMap<String, CoreType>) -> Json {
-    let env = CoreEnv {
-        aliases: BTreeMap::from([("root".to_owned(), ReadSource::Snapshot)]),
-        budget: FUEL_BUDGET,
-    };
-    let path = |property: &str| -> Option<ReadPath> {
-        serde_json::from_value(json!({"alias": "root", "property": property})).ok()
-    };
     let run = || -> Option<Json> {
-        let core = admit_core(
-            lower_core_source(source, "root", columns).ok()?.program,
-            &env,
-        )
-        .ok()?;
+        let program = lower_core_source(source, "root", columns).ok()?.program;
         let mut reads = BTreeMap::from([
             (path("a")?, Value::Int(3)),
             (path("b")?, Value::Dec(Dec::parse("1.25")?)),
@@ -76,76 +220,90 @@ fn core_row(source: &str, c: Option<i64>, columns: &BTreeMap<String, CoreType>) 
         if let Some(n) = c {
             reads.insert(path("c")?, Value::Int(n));
         }
-        let snapshot = core
-            .footprints()
-            .prefetch
-            .by_source
-            .get(&ReadSource::Snapshot);
-        reads.retain(|key, _| {
-            snapshot.is_some_and(|set| set.reads.contains(key) || set.exists.contains(key))
-        });
-        for key in [path("a")?, path("b")?] {
-            if reads.contains_key(&key) {
-                let mut missing = reads.clone();
-                missing.remove(&key);
-                if !matches!(ValidatedInputs::new(&core, Vec::new(), missing),
-                    Err(ContractError::MissingRead(found)) if found == key)
-                {
-                    return None;
-                }
+        let mut outcome = observe(program, reads)?;
+        outcome
+            .as_object_mut()?
+            .insert("source".into(), json!(source));
+        Some(outcome)
+    };
+    run().unwrap_or_else(|| json!({"source": source, "value": {"refused": source}}))
+}
+
+fn observe(program: CoreProgram, mut reads: BTreeMap<ReadPath, Value>) -> Option<Json> {
+    let env = CoreEnv {
+        aliases: BTreeMap::from([("root".to_owned(), ReadSource::Snapshot)]),
+        budget: FUEL_BUDGET,
+    };
+    let core = admit_core(program, &env).ok()?;
+    let snapshot = core
+        .footprints()
+        .prefetch
+        .by_source
+        .get(&ReadSource::Snapshot);
+    reads.retain(|key, _| {
+        snapshot.is_some_and(|set| set.reads.contains(key) || set.exists.contains(key))
+    });
+    for (key, ty) in core.read_types() {
+        if !matches!(ty, CoreType::Option { .. }) {
+            let mut missing = reads.clone();
+            missing.remove(key);
+            if !matches!(ValidatedInputs::new(&core, Vec::new(), missing),
+                    Err(ContractError::MissingRead(found)) if &found == key)
+            {
+                return None;
             }
         }
-        let extra = path("undeclared")?;
-        let mut unrelated = reads.clone();
-        unrelated.insert(extra.clone(), Value::Int(1));
-        if !matches!(ValidatedInputs::new(&core, Vec::new(), unrelated),
+    }
+    let extra = path("undeclared")?;
+    let mut unrelated = reads.clone();
+    unrelated.insert(extra.clone(), Value::Int(1));
+    if !matches!(ValidatedInputs::new(&core, Vec::new(), unrelated),
             Err(ContractError::UnexpectedRead(found)) if found == extra)
-        {
-            return None;
-        }
-        let inputs = ValidatedInputs::new(&core, Vec::new(), reads).ok()?;
-        let report = eval(&core, &inputs).ok()?;
-        let prefetch = &core.footprints().prefetch;
-        if !prefetch.whole_aliases.is_empty() || !prefetch.covers(&report.executed_reads) {
-            return None;
-        }
-        let at_budget = |budget| {
-            let limited = admit_core(
-                core.program().clone(),
-                &CoreEnv {
-                    budget,
-                    aliases: env.aliases.clone(),
-                },
-            )
-            .ok()?;
-            eval(&limited, &inputs).ok()
-        };
-        if at_budget(report.fuel_used)? != report
-            || at_budget(report.fuel_used.checked_sub(1)?)?.exit != EvalExit::OutOfFuel
-        {
-            return None;
-        }
-        let EvalExit::Value(value) = report.exit else {
-            return None;
-        };
-        let observed = match value {
+    {
+        return None;
+    }
+    let inputs = ValidatedInputs::new(&core, Vec::new(), reads).ok()?;
+    let report = eval(&core, &inputs).ok()?;
+    let prefetch = &core.footprints().prefetch;
+    if !prefetch.whole_aliases.is_empty() || !prefetch.covers(&report.executed_reads) {
+        return None;
+    }
+    let at_budget = |budget| {
+        let limited = admit_core(
+            core.program().clone(),
+            &CoreEnv {
+                budget,
+                aliases: env.aliases.clone(),
+            },
+        )
+        .ok()?;
+        eval(&limited, &inputs).ok()
+    };
+    if at_budget(report.fuel_used)? != report
+        || at_budget(report.fuel_used.checked_sub(1)?)?.exit != EvalExit::OutOfFuel
+    {
+        return None;
+    }
+    let observed = match report.exit {
+        EvalExit::Trap(site) if core.report().traps.contains(&site) => json!({"trap":site.kind}),
+        EvalExit::Trap(_) | EvalExit::OutOfFuel => return None,
+        EvalExit::Value(value) => match value {
+            Value::Date(d) => json!(d.to_string()),
             Value::Int(n) => json!(n.to_string()),
             Value::Dec(d) => json!(d.to_string().parse::<Number>().ok()?.as_str()),
             Value::Bool(b) => json!(b),
             Value::None => Json::Null,
             Value::Text(_)
-            | Value::Date(_)
             | Value::Instant(_)
             | Value::Duration(_)
             | Value::Some(_)
             | Value::List(_)
             | Value::Record(_)
             | Value::Json(_) => json!({"unexpected": format!("{value:?}")}),
-        };
-        Some(json!({
-            "source": source, "value": observed, "fuel": report.fuel_used,
-            "executed": report.executed_reads, "prefetch": snapshot,
-        }))
+        },
     };
-    run().unwrap_or_else(|| json!({"source": source, "value": {"refused": source}}))
+    Some(json!({
+        "value": observed, "fuel": report.fuel_used,
+        "executed": report.executed_reads, "prefetch": snapshot,
+    }))
 }

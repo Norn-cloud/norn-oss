@@ -117,7 +117,7 @@ fn conformance_corpus_answers_match_the_manifest() -> Result<(), Box<dyn std::er
     const MANIFEST: &str = include_str!("../../../fixtures/v2_conformance/manifest.json");
     let answer = norn_cell_wasm::conformance_json(MANIFEST)?;
     let (got, manifest): (Value, Value) = (serde_json::from_str(&answer)?, serde_json::from_str(MANIFEST)?);
-    for (section, key, want) in [("parity", "value", "want"), ("unsupported", "construct", "construct")] {
+    for (section, key, want) in [("parity", "value", "want"), ("builtins", "value", "want"), ("unsupported", "construct", "construct")] {
         let (rows, answers) = (manifest.get(section).and_then(Value::as_array).ok_or(section)?, got.get(section).and_then(Value::as_array).ok_or(section)?);
         assert_eq!(answers.iter().map(|answer| answer.get(key)).collect::<Vec<_>>(), rows.iter().map(|row| row.get(want)).collect::<Vec<_>>(), "{section}");
     }
