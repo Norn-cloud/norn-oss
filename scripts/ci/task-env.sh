@@ -25,6 +25,11 @@ if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == clippy ]]; then
       ;;
     *) echo "unknown Clippy profile: $profile" >&2; exit 2 ;;
   esac
+  if [[ $profile == native ]]; then
+    source scripts/ci/checks-cache.sh
+    with_checks_cache lint cargo clippy "$@" -- "${flags[@]}"
+    exit
+  fi
   exec cargo clippy "$@" -- "${flags[@]}"
 fi
 missing_tool() {

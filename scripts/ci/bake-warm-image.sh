@@ -183,15 +183,17 @@ if ((warm_mbx)); then
     mbx_shim_dir="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
     export PATH="$mbx_shim_dir:$PATH"
     export CARGO="$mbx_shim_dir/cargo"
-    (cd "$source_root" && cargo check --locked --workspace --all-targets)
+    # shellcheck source=scripts/ci/checks-cache.sh
+    source "$source_root/scripts/ci/checks-cache.sh"
+    (cd "$source_root" && with_checks_cache lint cargo check --locked --workspace --all-targets)
     (cd "$source_root" && cargo check --locked -p norn-checker-wasm --target wasm32-unknown-unknown)
     # Match the checks producer's feature set and code generation. Metadata
     # from cargo check alone cannot satisfy a native build.
     (cd "$source_root" && cargo build --locked -p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host)
     # Seed the three native parity builds. CI still executes every test.
-    (cd "$source_root" && cargo test --locked --profile dev -p norn-checker-wasm --test parity --no-run)
-    (cd "$source_root" && cargo test --locked --profile dev -p norn-cell-wasm --no-run)
-    (cd "$source_root" && cargo test --locked --profile dev -p norn-cell-do --test suites --no-run)
+    (cd "$source_root" && with_checks_cache checker cargo test --locked --profile dev -p norn-checker-wasm --test parity --no-run)
+    (cd "$source_root" && with_checks_cache cell cargo test --locked --profile dev -p norn-cell-wasm --no-run)
+    (cd "$source_root" && with_checks_cache demo cargo test --locked --profile dev -p norn-cell-do --test suites --no-run)
     if [[ -n ${MBX_REMOTE_URL:-} ]]; then
       export MBX_REMOTE_NAMESPACE="norn-oss-native-2"
     fi

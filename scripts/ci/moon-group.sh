@@ -15,7 +15,7 @@ shift
 cd "$(git rev-parse --show-toplevel)"
 cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)
 selection_args=(selection "$group")
-# Both PR shards read the same main-produced compiler cache.
+# Both shards use the main checks prefix. Individual Cargo commands scope prefetch below it.
 case $group in
   checks-lint|checks-runtime) group=checks ;;
 esac

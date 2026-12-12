@@ -4,6 +4,7 @@ implicitInputs:
   - '$CI'
   - '/scripts/ci/moon-group.sh'
   - '/scripts/ci/task-env.sh'
+  - '/scripts/ci/checks-cache.sh'
   - '/.moon/workspace.yml'
   - '/.moon/toolchains.yml'
   - '/.moon/tasks/**/*'

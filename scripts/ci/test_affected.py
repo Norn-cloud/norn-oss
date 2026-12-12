@@ -783,6 +783,44 @@ tasks:
                     else:
                         self.assertIn("clippy::similar_names", args[7:])
 
+    def test_prefetch_split_waits_for_a_matching_base_writer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            helper = "scripts/ci/checks-cache.sh"
+            (root / "scripts/ci").mkdir(parents=True)
+            shutil.copyfile(affected.REPO / helper, root / helper)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            for seeded in (False, True):
+                if seeded:
+                    subprocess.run(["git", "add", helper], cwd=root, check=True)
+                subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+                                "commit", "-qm", "base", "--allow-empty"], cwd=root, check=True)
+                command = f'source {helper}\n' + """
+show() { echo "$MBX_REMOTE_NAMESPACE $MBX_REMOTE_MODE"; }
+with_checks_cache lint show
+show
+"""
+                output = subprocess.check_output(["bash", "-ec", command], cwd=root, text=True,
+                                                 env=dict(NORN_CI_SCOPE="affected", NORN_CI_BASE="HEAD",
+                                                          MBX_REMOTE_NAMESPACE="norn-oss-checks", MBX_REMOTE_MODE="read-only"))
+                prefix = "norn-oss-checks"
+                self.assertEqual(output.splitlines(), [
+                    (prefix + "/lint" if seeded else prefix) + " read-only", prefix + " read-only"])
+
+    def test_native_clippy_uses_its_own_prefetch_history_without_changing_permissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cargo = Path(tmp) / "cargo"
+            cargo.write_text('#!/bin/sh\necho "$MBX_REMOTE_NAMESPACE $MBX_REMOTE_MODE"\nexit 19\n')
+            cargo.chmod(0o755)
+            for mode in ("read-write", "read-only"):
+                for source, expected in (("norn-oss-checks", "norn-oss-checks/lint"), ("custom", "custom")):
+                    result = subprocess.run(["bash", "scripts/ci/task-env.sh", "clippy", "native", "--locked"],
+                                            cwd=affected.REPO, capture_output=True, text=True,
+                                            env=dict(PATH=tmp + os.pathsep + os.defpath, MBX_REMOTE_MODE=mode,
+                                                     MBX_REMOTE_NAMESPACE=source))
+                    self.assertEqual(result.returncode, 19)
+                    self.assertEqual(result.stdout.strip(), f"{expected} {mode}")
+
     def test_native_parity_can_start_before_wasm_and_still_runs_all_consumers(self):
         tasks = yaml.safe_load((affected.REPO / "crates/norn-checker-wasm/moon.yml").read_text())["tasks"]
         profile = self.jobs["test"]["env"]["NORN_PARITY_PROFILE"]
@@ -800,11 +838,12 @@ tasks:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "scripts/ci").mkdir(parents=True)
-            for name in ("wasm-parity.sh", "task-env.sh"):
+            for name in ("wasm-parity.sh", "task-env.sh", "checks-cache.sh"):
                 shutil.copyfile(affected.REPO / "scripts/ci" / name, root / "scripts/ci" / name)
             for name, body in {
                 "wasm-bindgen": "echo wasm-bindgen 0.2.129",
-                "cargo": 'echo "cargo $* ${NORN_CELL_WASM_DEMO:-}" >> trace',
+                "cargo": 'echo "cargo $* ${NORN_CELL_WASM_DEMO:-}" >> trace\n'
+                         'echo "${MBX_REMOTE_NAMESPACE:-local} ${MBX_REMOTE_MODE:-local}" >> namespaces',
                 "node": 'echo "node $1" >> trace; exit "${NODE_STATUS:-0}"',
             }.items():
                 stub = root / name
@@ -816,7 +855,10 @@ tasks:
             trace = root / "trace"
             self.assertEqual(trace.read_text().count("--profile test "), 3)
             trace.unlink()
-            env["NORN_PARITY_PROFILE"] = profile
+            namespaces = root / "namespaces"
+            self.assertEqual(namespaces.read_text().splitlines(), ["local local"] * 3)
+            namespaces.unlink()
+            env.update(NORN_PARITY_PROFILE=profile, MBX_REMOTE_NAMESPACE="norn-oss-checks", MBX_REMOTE_MODE="read-only")
             subprocess.run(native, cwd=root, env=env, check=True)
             self.assertEqual(trace.read_text().splitlines(), [
                 "cargo test --locked --profile dev -p norn-checker-wasm --test parity -- --test-threads=1 ",
@@ -829,6 +871,8 @@ tasks:
                 "node crates/norn-checker-wasm/tests/parity/engine-parity.mjs",
                 "node crates/norn-cell-wasm/tests/parity/parity.mjs",
                 f"cargo test --locked --profile dev -p norn-cell-do --test suites v2_routes:: -- --nocapture {root}/target/moon/wasm/cell"])
+            self.assertEqual(namespaces.read_text().splitlines(), [
+                f"norn-oss-checks/{name} read-only" for name in ("checker", "cell", "demo", "demo")])
             failed = subprocess.run(compare, cwd=root, env=dict(env, NODE_STATUS="19"))
             self.assertEqual(failed.returncode, 19)
 
@@ -850,7 +894,7 @@ tasks:
         self.assertIn("$CARGO_PROFILE_TEST_LTO", inputs)
         parity = (affected.REPO / "scripts/ci/wasm-parity.sh").read_text()
         for line in parity.splitlines():
-            if line.strip().startswith("cargo test "):
+            if line.strip().startswith("with_checks_cache ") and " cargo test " in line:
                 command = line.strip().split(" -- ")[0].removesuffix(" --no-run")
                 command = command.replace('"$profile"', self.jobs["test"]["env"]["NORN_PARITY_PROFILE"])
                 self.assertIn(f'(cd "$source_root" && {command} --no-run)', bake)
