@@ -72,10 +72,11 @@ PYTHONPYCACHEPREFIX="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-pycache.X
 export PYTHONPYCACHEPREFIX
 python3 -c 'import sys; sys.exit(0 if sys.flags.safe_path and sys.dont_write_bytecode and sys.pycache_prefix else 1)' || { echo "Python isolation not honoured" >&2; exit 1; }
 source scripts/ci/task-env.sh
-export NORN_UPSTREAM_FIXTURE_DIR="${NORN_UPSTREAM_FIXTURE_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-upstream-fixtures}"
 ensure_nextest
 
 if [[ $run_canonical == true ]]; then
+  # The arbitrary-precision run includes norn-ir's external decimal corpus.
+  prepare_interop
   # Default-feature tests for these crates already run in native-1..2; only run
   # non-default feature combinations here (nightly / full mode).
   "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical -p norn-checker -p norn-ui-checker --features norn-canonical/preserve-order-probe

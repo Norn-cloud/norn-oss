@@ -80,6 +80,19 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 guard=(--manifest-path crates/norn-skeleton-guard/Cargo.toml)
 nextest=(cargo nextest --profile ci)
 
+# Only a cache miss runs a test body. Keep extracted files private to
+# that task, and share only digest-checked downloads within a CI job.
+prepare_interop() {
+  export NORN_UPSTREAM_FIXTURE_DIR="${NORN_UPSTREAM_FIXTURE_DIR:-$upstream/interop}"
+  local acquire=(python3 scripts/importers/erpnext_runtime.py --output "$NORN_UPSTREAM_FIXTURE_DIR" --interop-only)
+  if [[ -n ${RUNNER_TEMP:-} ]] && command -v flock >/dev/null; then
+    NORN_INTEROP_CACHE="${NORN_INTEROP_CACHE:-$RUNNER_TEMP/norn-interop-cache}" \
+      flock "$RUNNER_TEMP/norn-interop.lock" "${acquire[@]}"
+  else
+    "${acquire[@]}"
+  fi
+}
+
 use_jsonschema() {
   command -v uv > /dev/null 2>&1 || missing_tool uv 0.13.10
   [[ -x $upstream/venv/bin/python3 ]] || uv venv --quiet --python python3 "$upstream/venv"

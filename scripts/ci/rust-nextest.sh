@@ -24,8 +24,13 @@ mapfile -t scope <<< "$scope_args"
 selection=("${scope[@]}" --locked --ignore-default-filter)
 test_args=()
 [[ -z ${NORN_CI_CRATES:-} ]] || { echo "::notice::nextest crates ($shard): $NORN_CI_CRATES"; test_args=(--no-tests=pass); }
-export NORN_UPSTREAM_FIXTURE_DIR="${NORN_UPSTREAM_FIXTURE_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-upstream-fixtures}"
 ensure_nextest
+if [[ $shard == all ]]; then
+  # scripts:fixtures has already produced the core and interop inputs.
+  export NORN_UPSTREAM_FIXTURE_DIR="${NORN_UPSTREAM_FIXTURE_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-upstream-fixtures}"
+else
+  prepare_interop
+fi
 set_compiler_report "$shard"
 if [[ $shard == all || $shard == shard-1 ]]; then
   # Keep the report path and ignored-test outcomes used by scripts:runnable-status.

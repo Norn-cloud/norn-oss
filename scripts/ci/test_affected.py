@@ -336,8 +336,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("native-2", jobs["group"]["strategy"]["matrix"]["task"])
         rust_tasks = yaml.safe_load((affected.REPO / "moon.yml").read_text(encoding="utf-8"))["tasks"]
         self.assertEqual(rust_tasks["tests-2"]["command"], "bash scripts/ci/rust-nextest.sh shard-2")
-        self.assertEqual(rust_tasks["tests-2"]["deps"], ["~:refresh", "authoring:install", "scripts:interop-fixtures"])
-        self.assertEqual(rust_tasks["features"]["deps"], ["~:refresh", "scripts:interop-fixtures"])
+        self.assertEqual(rust_tasks["tests-2"]["deps"], ["~:refresh", "authoring:install"])
+        self.assertEqual(rust_tasks["features"]["deps"], ["~:refresh"])
         for task_name in ("features", "clippy", "doc", "doctest"):
             self.assertEqual(rust_tasks[task_name]["env"]["CARGO_BUILD_JOBS"], "${NORN_CI_AUX_JOBS:-8}")
         self.assertEqual(rust_tasks["native"]["deps"], ["~:refresh"])
@@ -1134,6 +1134,42 @@ show
                         importer.acquire_interop(root)
                 self.assertEqual((root / "one.ttl").read_bytes(), b"schema")
 
+    def test_native_consumers_validate_private_fixtures_before_running(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "workspace"
+            for name in ("ci/task-env.sh", "ci/rust-nextest.sh", "ci/features.sh", "importers/erpnext_runtime.py"):
+                dest = root / "scripts" / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(affected.REPO / "scripts" / name, dest)
+            (root / "scripts/ci/affected.py").write_text('print("--workspace")')
+            cargo = root / "cargo"
+            cargo.write_text("""#!/bin/bash
+if [[ $2 == --version ]]; then echo 'cargo-nextest 0.9.152 test'; exit; fi
+[[ $(cat "$NORN_UPSTREAM_FIXTURE_DIR/sample") == verified ]] || exit 29
+echo "$NORN_UPSTREAM_FIXTURE_DIR" >> ran
+""")
+            cargo.chmod(0o755)
+            pin = {"url": "data:,verified", "sha256": hashlib.sha256(b"verified").hexdigest()}
+            lock = root / "scripts/importers/erpnext-runtime.lock.json"
+            env = dict(PATH=os.pathsep.join([str(root), os.defpath]), RUNNER_TEMP=tmp,
+                       NORN_CI_CRATES="norn-ir", NORN_CI_FEATURES_MODE="full")
+            commands = (["bash", "scripts/ci/rust-nextest.sh", "shard-1"],
+                        ["bash", "scripts/ci/rust-nextest.sh", "shard-2"],
+                        ["bash", "scripts/ci/features.sh"])
+            for command in commands:
+                lock.write_text(json.dumps({"interop": {"sample": pin}}))
+                subprocess.run(command, cwd=root, env=env, check=True, capture_output=True)
+                pin["url"] = "data:,invalid"
+            paths = (root / "ran").read_text().splitlines()
+            self.assertEqual(len(set(paths)), 3)
+            self.assertTrue(all(not Path(path).exists() for path in paths))
+            (Path(tmp) / "norn-interop-cache/sample").write_bytes(b"corrupt")
+            for command in commands:
+                failed = subprocess.run(command, cwd=root, env=env, capture_output=True)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertIn(b"pinned interop digest mismatch", failed.stderr)
+            self.assertEqual((root / "ran").read_text().splitlines(), paths)
+
     def test_native_1_runs_runnable_status_after_tests_1(self):
         scripts_tasks = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text(encoding="utf-8"))["tasks"]
         rust_tasks = yaml.safe_load((affected.REPO / "moon.yml").read_text(encoding="utf-8"))["tasks"]
@@ -1141,7 +1177,7 @@ show
         self.assertEqual(native_1["deps"], ["rust:tests-1", "~:runnable-status"])
         self.assertFalse(native_1["options"]["runDepsInParallel"])
         self.assertEqual(rust_tasks["tests-1"]["command"], "bash scripts/ci/rust-nextest.sh shard-1")
-        self.assertEqual(rust_tasks["tests-1"]["deps"], ["~:refresh", "scripts:interop-fixtures"])
+        self.assertEqual(rust_tasks["tests-1"]["deps"], ["~:refresh"])
         report = scripts_tasks["runnable-status"]["command"].split()[-1]
         self.assertEqual(rust_tasks["tests-1"]["outputs"], [report])
 
