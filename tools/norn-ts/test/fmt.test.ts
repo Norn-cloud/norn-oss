@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test"
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { availableParallelism, tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { join, relative, resolve } from "node:path"
 import { formatSource } from "../src/fmt.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 
-function sources(directory: string): string[] {
-  return readdirSync(directory, { recursive: true, encoding: "utf8" }).filter(path => path.endsWith(".ts")).map(path => join(directory, path)).sort()
+function sources(root: string): string[] {
+  return ["corpus/accept", "fixtures"].flatMap(dir => readdirSync(join(root, dir), { recursive: true, encoding: "utf8" })
+    .filter(path => path.endsWith(".ts")).map(path => join(root, dir, path)).sort())
 }
 
 function present(file: string): string | undefined {
@@ -18,22 +19,26 @@ function present(file: string): string | undefined {
   }
 }
 
+// Native formatting depends only on basename and text. Always run the second pass.
+const formattedSources = new Map<string, string>()
+function firstPass(root: string, file: string, text: string): string {
+  const key = JSON.stringify([relative(root, file), text])
+  const result = formattedSources.get(key) ?? formatSource(file, text)
+  formattedSources.set(key, result)
+  return result
+}
+
 test("fmt_idempotent", () => {
-  for (const file of [...sources(join(TOOL_ROOT, "corpus/accept")), ...sources(join(TOOL_ROOT, "fixtures"))]) {
+  for (const file of sources(TOOL_ROOT)) {
     const text = present(file)
     if (text === undefined) continue
-    const once = formatSource(file, text)
+    const once = firstPass(TOOL_ROOT, file, text)
     expect(formatSource(file, once), file).toBe(once)
   }
 }, 240000)
 
 test("fmt_preserves_semantics", async () => {
-  // Every file fmt changes is compiled as written and as formatted, and the
-  // two artifact sets must be equal. A file fmt leaves byte-identical compiles
-  // to the same artifacts by determinism, so it needs no compile. Each compile
-  // costs seconds, so they run in parallel processes, one per core: `before`
-  // holds the sources as written, `after` every changed file formatted (so a
-  // module is also compiled against its formatted imports).
+  // Compile every changed module against its original and formatted imports.
   const before = mkdtempSync(join(tmpdir(), "norn-fmt-before-"))
   const after = mkdtempSync(join(tmpdir(), "norn-fmt-after-"))
   try {
@@ -42,20 +47,18 @@ test("fmt_preserves_semantics", async () => {
     }
     const changed: string[] = []
     let unchanged = 0
-    for (const file of [...sources(join(before, "corpus/accept")), ...sources(join(before, "fixtures"))]) {
+    for (const file of sources(before)) {
       const source = readFileSync(file, "utf8")
-      const formatted = formatSource(file, source)
+      const formatted = firstPass(before, file, source)
       if (formatted === source) {
         unchanged++
         continue
       }
-      const relativePath = file.slice(before.length + 1)
+      const relativePath = relative(before, file)
       changed.push(relativePath)
       writeFileSync(join(after, relativePath), formatted)
     }
-    // Persistent worker pool (capped at 4 so sharded CI runs don't oversubscribe
-    // cores): each worker imports the compiler once and compiles every assigned
-    // module through a fresh `compilePack` TypeScript Program.
+    // Persistent worker pool with a fresh compilePack program per module.
     const workerProgram = `
       import { toJson } from ${JSON.stringify(join(TOOL_ROOT, "src/canonical.ts"))}
       import { compilePack } from ${JSON.stringify(join(TOOL_ROOT, "src/pack.ts"))}
@@ -82,14 +85,10 @@ test("fmt_preserves_semantics", async () => {
       const bunBin = Bun.which("bun") ?? "bun"
       await Promise.all(buckets.map(async (bucket) => {
         const child = Bun.spawn([bunBin, "-e", workerProgram], {
-          stdin: new Blob([JSON.stringify(bucket)]),
-          stdout: "pipe",
-          stderr: "pipe",
+          stdin: new Blob([JSON.stringify(bucket)]), stdout: "pipe", stderr: "pipe",
         })
         const [text, errText, status] = await Promise.all([
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-          child.exited,
+          new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
         ])
         if (status !== 0) throw new Error(`fmt worker exited ${status}: ${errText}`)
         const batch = JSON.parse(text) as Array<{ index: number; ok: boolean; artifacts: string[] }>
