@@ -619,8 +619,11 @@ impl<E: SqlEngine> HostedActor<E> {
         match self.actor.acknowledge(now, message) {
             Ok(_) => {}
             Err(FederationError::ClockRegression) => {
-                let floor = self.actor.read(|reader| reader.clock_floor())?.value;
-                self.actor.acknowledge(floor.max(now), message)?;
+                let retry_at = self
+                    .actor
+                    .read(|reader| Ok(reader.clock_floor()?.max(now)))?
+                    .value;
+                self.actor.acknowledge(retry_at, message)?;
             }
             Err(error) => return Err(error),
         }
