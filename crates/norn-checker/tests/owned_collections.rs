@@ -190,7 +190,10 @@ fn placement_requires_resolved_owned_collections() {
             PartitionGraph::from_artifacts(types, std::slice::from_ref(&action)).expect("graph");
         let edge = &graph.actions()[ACTION_ARTIFACT];
         assert_eq!(edge.complete, declared);
-        assert!(edge.writes.contains(&norn_ir::ObjectTypeName(CHILD.into())));
+        let [order, line] = [PARENT, CHILD].map(|name| norn_ir::ObjectTypeName(name.into()));
+        assert!(edge.writes.contains(&order));
+        assert_eq!(edge.writes.contains(&line), declared);
+        assert_eq!(edge.writes.len(), 1 + usize::from(declared));
     }
 }
 
