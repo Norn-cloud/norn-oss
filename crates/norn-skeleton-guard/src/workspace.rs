@@ -192,6 +192,18 @@ struct Workspace<'a> {
 }
 
 impl Workspace<'_> {
+    /// Start independent work before other guards wait on shared metrics or the module graph.
+    fn schedule(&self) -> Vec<(usize, GuardSpec)> {
+        let mut queue: Vec<_> = self.chosen.iter().copied().enumerate().collect();
+        queue.sort_by_key(|(_, spec)| {
+            !matches!(
+                spec.id,
+                Guard::RustFormat | Guard::DatalogLaws | Guard::NonDocComments | Guard::Quality
+            )
+        });
+        queue
+    }
+
     fn needs(&self, input: Input) -> bool {
         self.chosen
             .iter()
@@ -531,14 +543,22 @@ impl Workspace<'_> {
             | Guard::DeadVariants
             | Guard::DisclosureBoundary
             | Guard::NoStubBoundaryArgs
-            | Guard::NoWireUsize => Ok(source_guards::check(
-                self.root,
-                &self.config.production_ast,
-                &[guard.name],
-                inputs.graph(),
-            )?
-            .remove(guard.name)
-            .unwrap_or_default()),
+            | Guard::NoWireUsize => inputs
+                .production_checks
+                .get_or_init(|| {
+                    let names: Vec<_> = self.chosen.iter().map(|spec| spec.name).collect();
+                    source_guards::check(
+                        self.root,
+                        &self.config.production_ast,
+                        &names,
+                        inputs.graph(),
+                    )
+                })
+                .as_ref()
+                .map_err(Clone::clone)?
+                .get(guard.name)
+                .cloned()
+                .ok_or_else(|| format!("missing source check for {}", guard.name)),
             _ => Err(format!("{} is outside the cached guard stage", guard.name)),
         }
     }
@@ -792,6 +812,7 @@ struct Inputs<'a> {
     members: &'a Members,
     defaults: &'a BTreeSet<String>,
     summaries: &'a Summaries,
+    production_checks: OnceLock<Result<source_guards::Checks, String>>,
     graph: OnceLock<ModuleGraph<'a>>,
     files: &'a [workspace_files::Entry],
 }
@@ -916,10 +937,12 @@ pub fn run(root: &Path, config: &Config, options: &Options<'_>) -> Result<GuardR
             members: &metadata.members,
             defaults: &metadata.defaults,
             summaries: &summaries,
+            production_checks: OnceLock::new(),
             graph: OnceLock::new(),
             files: &files,
         };
         let workers = available_jobs(options.jobs).min(workspace.chosen.len().max(1));
+        let queue = workspace.schedule();
         let next = std::sync::atomic::AtomicUsize::new(0);
         let mut checks = std::thread::scope(|scope| {
             let tasks: Vec<_> = (0..workers)
@@ -927,8 +950,8 @@ pub fn run(root: &Path, config: &Config, options: &Options<'_>) -> Result<GuardR
                     scope.spawn(|| {
                         let mut checks = Vec::new();
                         loop {
-                            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some(&spec) = workspace.chosen.get(index) else {
+                            let position = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(&(index, spec)) = queue.get(position) else {
                                 break;
                             };
                             let report = workspace
