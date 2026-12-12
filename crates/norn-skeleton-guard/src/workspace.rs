@@ -456,6 +456,7 @@ impl Workspace<'_> {
         if id == Guard::RustFormat {
             return crate::rust_format::check(
                 available_jobs(self.options.jobs),
+                self.options.cache,
                 self.root,
                 self.options.base,
                 |path| self.selected(path),

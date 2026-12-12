@@ -348,7 +348,7 @@ fn write_json(path: &Path, value: &impl Serialize) {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) {
     let Some(parent) = path.parent() else {
         return;
     };
