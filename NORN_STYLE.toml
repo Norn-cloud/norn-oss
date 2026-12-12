@@ -2,6 +2,7 @@
 toolchain = "1.100.0"
 edition = "2024"
 minimum_test_mode = "ratchet"
+typescript_tests = "tools/norn-ts/test-policy.ts"
 guards = [
   "actor-link-read-boundary",
   "alchemy-only-iac",

@@ -85,6 +85,17 @@ tasks:
       - "~:guard-suite"
     options:
       cache: false
+  test-policy:
+    command: "bun tools/norn-ts/test-policy.ts"
+    inputs:
+      - "/tools/norn-ts/**/*"
+      - "/packages/norn-sdk/**/*"
+      - "/NORN_STYLE.toml"
+      - "/scripts/moon.yml"
+    deps: ["authoring:install"]
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
   core-checks:
     command: "noop"
     deps:
@@ -92,6 +103,7 @@ tasks:
       - "guard:format"
       - "lint-ts:oxlint"
       - "lint-ts:anti-slop-corpus"
+      - "~:test-policy"
       - "authoring:typecheck"
       - "sdk:typecheck"
       - "sdk:lint-effect"

@@ -18,6 +18,8 @@ struct Style {
     toolchain: String,
     edition: String,
     minimum_test_mode: TestMode,
+    #[serde(default)] // The comparison base can predate the TypeScript audit.
+    typescript_tests: String,
     guards: Vec<String>,
     rustfmt: toml::Table,
     release: toml::Table,
@@ -86,6 +88,44 @@ pub(crate) fn monotonic(old: &str, current: &str) -> Findings {
     Ok(findings)
 }
 
+fn test_task(root: &Path, script: &str) -> Result<bool, String> {
+    use crate::ci::yaml::{self, Value};
+    let project = yaml::parse(&read(&root.join("scripts/moon.yml"))?)?;
+    let Some(tasks) = project.get("tasks") else {
+        return Ok(false);
+    };
+    let Some(audit) = tasks.get("test-policy") else {
+        return Ok(false);
+    };
+    let scheduled = tasks
+        .get("core-checks")
+        .and_then(|task| task.get("deps"))
+        .is_some_and(|deps| {
+            deps.items()
+                .iter()
+                .any(|dep| dep.as_str() == Some("~:test-policy"))
+        });
+    let covers = |path: &str| {
+        audit.get("inputs").is_some_and(|inputs| {
+            inputs
+                .items()
+                .iter()
+                .any(|input| input.as_str() == Some(path))
+        })
+    };
+    Ok(script == "tools/norn-ts/test-policy.ts"
+        && root.join(script).is_file()
+        && scheduled
+        && covers("/tools/norn-ts/**/*")
+        && covers("/packages/norn-sdk/**/*")
+        && audit.get("command").and_then(Value::as_str) == Some("bun tools/norn-ts/test-policy.ts")
+        && audit
+            .get("options")
+            .and_then(|opts| opts.get("cache"))
+            .and_then(Value::as_str)
+            == Some("false"))
+}
+
 pub(crate) fn check(
     root: &Path,
     config: &Config,
@@ -97,6 +137,9 @@ pub(crate) fn check(
     let mut findings = Vec::new();
     let mut reject =
         |detail: String| findings.push(violation(GUARD, format!("{MANIFEST}: {detail}")));
+    if !test_task(root, &style.typescript_tests)? {
+        reject("missing uncached TypeScript test audit for authoring and SDK".into());
+    }
     for guard in required.difference(&actual) {
         reject(format!("missing implementation for {guard}"));
     }
