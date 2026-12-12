@@ -48,6 +48,45 @@ fn kinds(diff: &DefinitionDiff) -> Vec<&str> {
         .collect()
 }
 
+fn composition_pack(base: &Value, imports: &Value, reverse: bool) -> norn_ir::ArtifactEnvelope {
+    let mut value = base.clone();
+    value["payload"]["instances"][0]["imports"] = imports.clone();
+    if reverse {
+        value["payload"]["instances"]
+            .as_array_mut()
+            .unwrap()
+            .reverse();
+    }
+    decode(&value)
+}
+
+#[test]
+fn retained_composition_instances_report_import_binding_changes_only() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/definitions_diff.composition.json")).unwrap();
+    let base = &fixture["base"];
+    for case in fixture["cases"].as_array().unwrap() {
+        let after = composition_pack(base, &case["after"], case["reverse"].as_bool().unwrap());
+        for reverse in [false, true] {
+            let before = composition_pack(base, &case["before"], reverse);
+            let diff = diff_definition_sets(&[before], std::slice::from_ref(&after));
+            let changes = diff
+                .narrowing
+                .iter()
+                .filter(|n| n.kind == "composition_binding_changed");
+            let actual = changes
+                .map(|n| json!({"artifactId": n.artifact_id, "property": n.property, "ids": n.ids}))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                Value::Array(actual),
+                case["expected"],
+                "{}: {diff:?}",
+                case["name"]
+            );
+        }
+    }
+}
+
 #[test]
 fn identifies_removed_stored_members_and_lifecycle_state() {
     let previous: Value = serde_json::from_str(SALES_ORDER).expect("fixture JSON");

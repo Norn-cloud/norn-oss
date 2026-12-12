@@ -62,6 +62,7 @@ mod route_authz;
 mod runtime_reachability;
 mod rust_format;
 mod script_hygiene;
+mod shared_fixture;
 mod soundness_guards;
 mod source_guards;
 mod stub_boundary_args;
@@ -1444,7 +1445,7 @@ fn baseline_set(root: &serde_json::Value, key: &str) -> Result<BTreeSet<String>,
 /// An allowlist entry absent from the baseline fails (allowlists cannot
 /// grow), and a baseline entry absent from the allowlist fails (the baseline
 /// shrinks in lockstep). Growth of the baseline itself across PRs is rejected
-/// in CI by `norn-guard check --only baseline-shrink-only`.
+/// in CI by `norn-gate check --only baseline-shrink-only`.
 ///
 /// # Errors
 ///

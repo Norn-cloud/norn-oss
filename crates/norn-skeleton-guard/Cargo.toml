@@ -10,7 +10,7 @@ description = "Test-only guard enforcing the SKELETON.md crate boundaries (P0-SK
 path = "src/lib.rs"
 
 [[bin]]
-name = "norn-guard"
+name = "norn-gate"
 path = "src/bin/norn_guard.rs"
 
 [dependencies]

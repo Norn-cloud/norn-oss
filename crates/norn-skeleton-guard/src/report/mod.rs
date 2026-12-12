@@ -1,4 +1,4 @@
-//! Advisory Rust workspace quality reports for `norn-guard`.
+//! Advisory Rust workspace quality reports for `norn-gate`.
 
 mod clones;
 mod complexity;
@@ -235,7 +235,7 @@ impl Report {
         budget.finish(out)?;
         writeln!(
             out,
-            "norn-guard: {} ({} ms, files={} hits={} misses={})",
+            "norn-gate: {} ({} ms, files={} hits={} misses={})",
             if self.ok { "OK" } else { "FAILED" },
             self.elapsed_ms,
             self.scan.files_scanned,

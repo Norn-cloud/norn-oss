@@ -535,7 +535,7 @@ fn affected_ci(
         hook.args(["scripts/githooks/pre-push", "--merge", base])
             .args(&args.partners)
             .env(
-                "NORN_GUARD_BIN",
+                "NORN_GATE_BIN",
                 std::env::current_exe().map_err(|err| err.to_string())?,
             );
         return run_tool(root, &mut hook, false);

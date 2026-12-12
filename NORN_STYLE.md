@@ -1,6 +1,6 @@
 # NornStyle — Mechanically Enforced Standard
 
-Every item below is enforced by `rustc`, `clippy.toml`, `norn-guard`, `LAWS.toml`, or `size-budgets.toml`. Unenforceable prose is excluded.
+Every item below is enforced by `rustc`, `clippy.toml`, `norn-gate`, `LAWS.toml`, or `size-budgets.toml`. Unenforceable prose is excluded.
 
 ## 1. Toolchain, Formatting, and Workspace Lints
 
@@ -17,7 +17,7 @@ Every item below is enforced by `rustc`, `clippy.toml`, `norn-guard`, `LAWS.toml
   - `disallowed-types` (core crates): `std::collections::HashMap`, `std::collections::HashSet` (use `BTreeMap`/`BTreeSet` or `IndexMap`/`IndexSet`).
   - `disallowed-methods`: `std::process::exit`, `std::mem::forget`, `std::env::set_var`, `std::process::Command::new`, `std::time::SystemTime::now`, `jiff::Timestamp::now`, `jiff::Zoned::now`, `jiff::tz::TimeZone::system`, `jiff::tz::TimeZone::try_system`, `jiff::tz::db`.
 
-## 2. Static AST and Workspace Guards (`norn-guard check`)
+## 2. Static AST and Workspace Guards (`norn-gate check`)
 
 | Guard / Rule ID | Enforced Rule |
 | --- | --- |
@@ -39,7 +39,7 @@ Every item below is enforced by `rustc`, `clippy.toml`, `norn-guard`, `LAWS.toml
 
 ## 3. Datalog Architectural and Wiring Laws (`LAWS.toml`)
 
-Evaluated by `norn-guard check --only datalog-laws` via `datafox`; every `*_waived(..)` fact is shrink-only (`baseline-shrink-only`):
+Evaluated by `norn-gate check --only datalog-laws` via `datafox`; every `*_waived(..)` fact is shrink-only (`baseline-shrink-only`):
 
 - **Graph & reachability:** `crate-acyclic` (`datalog-crate-cycle`), `ring0-isolation` (`datalog-ring-inversion`), `boundary-allowed-norn` (`datalog-undeclared-dep`), `unused-crate-dep` (`datalog-unused-dep`), `engine-crate-live-reachable` (`datalog-unreachable-engine-crate`), `no-shelfware-bypass` (`datalog-shelfware-bypass`).
 - **State machines:** `state-machine-no-unreachable` (`datalog-sm-unreachable`), `state-machine-no-deadlock` (`datalog-sm-deadlock`).
@@ -49,10 +49,10 @@ Evaluated by `norn-guard check --only datalog-laws` via `datafox`; every `*_waiv
 ## 4. Behavioral Laws, Size Budgets, and Shrink-Only Baselines
 
 - **Behavioral laws (`LAWS.toml` `[[law]]` + `laws`):** Require live `production_symbol`, enabled test/proof witnesses, `max_escapes = 0` (`assume`/`admit`/`verifier::external_body`), and zero `Policy`/`Authorizer` mocks (including function-local definitions) in `norn-cell-do` witness files.
-- **Size budgets (`crates/norn-skeleton-guard/size-budgets.toml` + `norn-guard size-budget`):** Shrink-only byte ceilings for release binaries (`norn`, `norn-cell-rivet`, `norn-guard`), WASM bundles (`norn_checker_wasm_bg.wasm`, `norn_cell_wasm_bg.wasm`), and `crate-test-fixtures` (`crates/*/tests/fixtures`). Removing entries/paths or raising ceilings fails `baseline-shrink-only`.
+- **Size budgets (`crates/norn-skeleton-guard/size-budgets.toml` + `norn-gate size-budget`):** Shrink-only byte ceilings for release binaries (`norn`, `norn-cell-rivet`, `norn-gate`), WASM bundles (`norn_checker_wasm_bg.wasm`, `norn_cell_wasm_bg.wasm`), and `crate-test-fixtures` (`crates/*/tests/fixtures`). Removing entries/paths or raising ceilings fails `baseline-shrink-only`.
 - **Monotonic baselines (`baseline-shrink-only`):** Compares all baseline files and `LAWS.toml` waivers against `NORN_CI_BASE` (`oss/main`).
 
 ## 5. Verification Tiers & `norn-vopr` Roadmap
 
-- **Enforced tiers (`norn-guard report --tests`):** Checked proofs (Verus / `verus-manifest`), exhaustive finite model checking (`norn-mc` / Stateright), DPOR, property tests (Hegel / `proptest`), snapshots (`insta`), and table-driven tests.
+- **Enforced tiers (`norn-gate report --tests`):** Checked proofs (Verus / `verus-manifest`), exhaustive finite model checking (`norn-mc` / Stateright), DPOR, property tests (Hegel / `proptest`), snapshots (`insta`), and table-driven tests.
 - **`norn-vopr` (planned):** Seed-driven deterministic fault-injection runner built on Ring-0 `norn-kernel`'s sans-IO `CellHost` and injected `Clock`, driving storage faults, crash/reopen recovery, timer wakeups, and outbox replay against `LAWS.toml`.

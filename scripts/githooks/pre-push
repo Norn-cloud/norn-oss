@@ -3,17 +3,17 @@ set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
 cd "$root"
-if [[ -n ${NORN_GUARD_BIN:-} ]]; then
-  bin=$NORN_GUARD_BIN
-elif [[ -x $root/crates/norn-skeleton-guard/target/release/norn-guard ]]; then
-  bin=$root/crates/norn-skeleton-guard/target/release/norn-guard
-elif [[ -x $root/target/release/norn-guard ]]; then
-  bin=$root/target/release/norn-guard
+if [[ -n ${NORN_GATE_BIN:-} ]]; then
+  bin=$NORN_GATE_BIN
+elif [[ -x $root/crates/norn-skeleton-guard/target/release/norn-gate ]]; then
+  bin=$root/crates/norn-skeleton-guard/target/release/norn-gate
+elif [[ -x $root/target/release/norn-gate ]]; then
+  bin=$root/target/release/norn-gate
 else
-  bin=$(command -v norn-guard || true)
+  bin=$(command -v norn-gate || true)
 fi
 if [[ ! -f $bin || ! -x $bin ]]; then
-  echo "pre-push: build or install norn-guard first" >&2
+  echo "pre-push: build or install norn-gate first" >&2
   exit 2
 fi
 [[ $bin == /* ]] || bin="$root/$bin"

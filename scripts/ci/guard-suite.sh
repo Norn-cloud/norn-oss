@@ -7,11 +7,11 @@ set -euo pipefail
 source scripts/ci/task-env.sh
 guard_dir="$PWD/crates/norn-skeleton-guard"
 guard_target=(--target-dir "$guard_dir/target")
-norn_guard="$guard_dir/target/release/norn-guard"
+norn_guard="$guard_dir/target/release/norn-gate"
 # A matching cache key binds the executable to the guard sources and toolchain.
 # A prefix restore only warms dependencies and must rebuild the check.
 if [[ ${NORN_GUARD_CACHE_HIT:-false} != true || ! -x $norn_guard ]]; then
-  cargo build --locked --release "${guard[@]}" "${guard_target[@]}" --bin norn-guard
+  cargo build --locked --release "${guard[@]}" "${guard_target[@]}" --bin norn-gate
 fi
 "$norn_guard" zen-dependency-tree --root "$PWD"
 "$norn_guard" moon-crates --root "$PWD" --check

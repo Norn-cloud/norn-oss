@@ -119,7 +119,7 @@ class MergePreflight(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
             repo.mkdir()
-            env = dict(os.environ, XDG_CACHE_HOME=tmp, NORN_GUARD_BIN=str(Path(tmp) / "guard"))
+            env = dict(os.environ, XDG_CACHE_HOME=tmp, NORN_GATE_BIN=str(Path(tmp) / "guard"))
             formatter = Path(tmp) / "rustfmt"
             formatter.write_text('#!/bin/sh\ntest "$1" = --version\n')
             formatter.chmod(0o755)
@@ -135,7 +135,7 @@ class MergePreflight(unittest.TestCase):
                 (repo / name).parent.mkdir(parents=True, exist_ok=True)
                 (repo / name).write_bytes((source / name).read_bytes())
             (repo / ".github/name-gate.json").write_text(json.dumps(TERMS))
-            guard = Path(env["NORN_GUARD_BIN"])
+            guard = Path(env["NORN_GATE_BIN"])
             guard.write_text("""#!/usr/bin/env bash
 set -eu
 case $1 in

@@ -40,7 +40,7 @@ fn run_public_api(root: &Path, toolchain: &str, krate: &str) -> Result<String, S
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Runs `norn-guard public-api-boundary [--toolchain NAME]`.
+/// Runs `norn-gate public-api-boundary [--toolchain NAME]`.
 pub fn run(root: &Path, toolchain: Option<&str>) -> Result<bool, String> {
     let toolchain = toolchain.unwrap_or(DEFAULT_TOOLCHAIN);
     let mut stdout = io::stdout().lock();

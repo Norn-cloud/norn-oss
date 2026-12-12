@@ -88,7 +88,7 @@ tasks:
     options:
       cache: false
   runnable-status:
-    command: "cargo run --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --target-dir crates/norn-skeleton-guard/target --bin norn-guard -- runnable-status --junit target/nextest/ci-rest-1/junit.xml"
+    command: "cargo run --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --target-dir crates/norn-skeleton-guard/target --bin norn-gate -- runnable-status --junit target/nextest/ci-rest-1/junit.xml"
     inputs:
       - "group://rust-shared"
       - "group://crates-runnable-status"

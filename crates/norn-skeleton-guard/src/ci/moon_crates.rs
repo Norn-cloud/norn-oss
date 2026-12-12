@@ -449,7 +449,7 @@ pub fn plan(root: &Path) -> Result<BTreeMap<String, String>, String> {
     Ok(files)
 }
 
-/// Runs `norn-guard moon-crates [--check]`.
+/// Runs `norn-gate moon-crates [--check]`.
 ///
 /// Returns `Ok(true)` when up to date or written, `Ok(false)` when stale in `--check` mode,
 /// and `Err(_)` on manifest or marker errors (exit code 2).
@@ -478,7 +478,7 @@ pub fn run(root: &Path, check: bool) -> Result<bool, String> {
     drop(stdout);
     if check {
         if !stale.is_empty() {
-            writeln!(io::stderr().lock(), "run norn-guard moon-crates")
+            writeln!(io::stderr().lock(), "run norn-gate moon-crates")
                 .map_err(|err| format!("output error: {err}"))?;
             return Ok(false);
         }

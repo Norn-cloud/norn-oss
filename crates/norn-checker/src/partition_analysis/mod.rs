@@ -12,6 +12,9 @@ mod topology;
 pub use graph::{ActionFootprint, LawFootprint, PartitionGraph};
 pub use scorer::{
     EscrowWitness, LawClass, PartitionConstraints, PartitionScore, PlacementViolation, WriteRate,
-    evaluate, natural_cuts, pareto_frontier,
+    evaluate, evaluate_reviewed, natural_cuts, pareto_frontier, validate_topology_approval,
 };
-pub use topology::{AuthorityBoundary, AuthorityKind, PartitionPlacement, PartitionTopology};
+pub use topology::{
+    AuthorityBoundary, AuthorityKind, PartitionPlacement, PartitionTopology, TopologyApproval,
+    TopologyApprovalError,
+};

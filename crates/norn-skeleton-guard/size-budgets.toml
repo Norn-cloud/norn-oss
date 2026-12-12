@@ -1,5 +1,5 @@
 # Shrink-only binary and WebAssembly artifact size ceilings (in bytes).
-# Verified by `norn-guard size-budget` when artifacts are built;
+# Verified by `norn-gate size-budget` when artifacts are built;
 # ceilings may only shrink relative to the comparison base.
 
 [[artifact]]
@@ -34,7 +34,7 @@ paths = [
 [[artifact]]
 name = "norn-guard"
 max_bytes = 20_000_000
-paths = ["crates/norn-skeleton-guard/target/release/norn-guard"]
+paths = ["crates/norn-skeleton-guard/target/release/norn-guard", "crates/norn-skeleton-guard/target/release/norn-gate"]
 
 # Shrink-only test fixture directory total byte budget (measured 3,416,506 bytes on main + ~10% headroom).
 [[directory]]

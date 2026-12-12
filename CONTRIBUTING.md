@@ -1,9 +1,8 @@
 # Contributing
 
-Discuss substantial changes in an issue before implementation. Keep patches focused,
-include tests for changed behavior, and run `moon run scripts:core` before you push. Install the pre-push hook, which
-runs `cargo fmt` and `cargo clippy --fix` and stops a push that leaves fixes
-uncommitted: `ln -sf ../../scripts/dev/pre-push .git/hooks/pre-push`.
+Discuss substantial changes in an issue. Include tests and run `moon run scripts:core`.
+Install merge checks with `cargo install --locked --path crates/norn-skeleton-guard --bin norn-gate`
+and `bash scripts/ci/install-githooks.sh`. Preview with `norn-gate local --merge --base origin/main`.
 
 Contributions must be your original work or carry documented compatible rights.
 Do not submit customer data, credentials, vendor schemas, or extracted vendor code.

@@ -10,6 +10,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::checker_fixture::{codes, envelope, one, set_codes};
 use crate::ir_fixture as ir;
 use norn_checker::check_artifact;
 use norn_ir::ArtifactEnvelope;
@@ -17,14 +18,6 @@ use serde_json::{Value, json};
 
 fn j(raw: &str) -> Value {
     serde_json::from_str(raw).expect(raw)
-}
-
-fn envelope(id: &str, kind: &str, payload: &Value) -> ArtifactEnvelope {
-    let (ns, name) = id.split_once('.').expect("qualified id");
-    serde_json::from_value(
-        ir::Envelope::draft(id, kind, ns, name, "1.0.0").payload(payload.clone()),
-    )
-    .expect("envelope")
 }
 
 fn entity(id: &str, object_type: &Value) -> ArtifactEnvelope {
@@ -63,20 +56,8 @@ fn with(ptr: &str, value: Value) -> Value {
     p
 }
 
-fn codes(findings: &[norn_checker::Diagnostic]) -> BTreeSet<String> {
-    findings
-        .iter()
-        .filter(|f| f.is_error())
-        .map(|f| f.code.as_str().to_owned())
-        .collect()
-}
-
 fn local_codes(payload: &Value) -> BTreeSet<String> {
     codes(&check_artifact(&model(payload)))
-}
-
-fn set_codes(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> BTreeSet<String> {
-    codes(&crate::checker_fixture::check_set(candidates, base))
 }
 
 fn model_set_codes(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> BTreeSet<String> {
@@ -84,10 +65,6 @@ fn model_set_codes(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -
         .into_iter()
         .filter(|c| c.starts_with("model."))
         .collect()
-}
-
-fn one(code: &str) -> BTreeSet<String> {
-    BTreeSet::from([code.to_owned()])
 }
 
 fn churn_prediction(prop: Option<(&str, Value)>) -> ArtifactEnvelope {

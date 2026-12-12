@@ -127,12 +127,12 @@ jobs:
             printf 'docs-only: comparison base %s resolves to HEAD (%s); refusing self-comparison\n' "$NORN_CI_BASE" "$head_sha" >&2
             exit 1
           fi
-          norn_guard="$PWD/crates/norn-skeleton-guard/target/release/norn-guard"
+          norn_guard="$PWD/crates/norn-skeleton-guard/target/release/norn-gate"
           if [[ ! -x $norn_guard ]]; then
-            echo "::notice title=docs-only guard cache miss::building norn-guard from source"
+            echo "::notice title=docs-only guard cache miss::building norn-gate from source"
             unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
             rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-            cargo build --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --target-dir crates/norn-skeleton-guard/target --bin norn-guard
+            cargo build --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --target-dir crates/norn-skeleton-guard/target --bin norn-gate
           fi
           "$norn_guard" check --root "$PWD" --base "$base_sha" --no-cargo
       - name: Publish the skeleton guard build from main

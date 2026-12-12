@@ -1,4 +1,4 @@
-//! Standalone `norn-guard` CLI with a worktree-shared content-addressed cache.
+//! Standalone `norn-gate` CLI with a worktree-shared content-addressed cache.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use norn_skeleton_guard::report::{Options, Report, Sections};
 use norn_skeleton_guard::workspace::{self, GuardReport};
 use serde::Serialize;
 
-const HELP: &str = "norn-guard [COMMAND] [OPTIONS]
+const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
   check [PATHS...]       Run workspace guards (default command)
   lint                   Check Rust and configuration syntax without Cargo
   local                  Run guards and check changed Rust files with rustfmt by default
@@ -741,7 +741,7 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(err) => {
-            drop(writeln!(io::stderr().lock(), "norn-guard error: {err}"));
+            drop(writeln!(io::stderr().lock(), "norn-gate error: {err}"));
             ExitCode::from(2)
         }
     }

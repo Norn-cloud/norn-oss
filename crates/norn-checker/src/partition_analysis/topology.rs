@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::ScopeRef;
 use norn_ir::cell_id::CellId;
+use serde::{Deserialize, Serialize};
 
 /// Kind of real-world authority that can own a partition.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum AuthorityKind {
     /// Retail location.
     Store,
@@ -18,7 +20,7 @@ pub enum AuthorityKind {
 }
 
 /// A named instance of an organizational authority.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct AuthorityBoundary {
     /// The kind of organizational scope.
     pub kind: AuthorityKind,
@@ -27,7 +29,7 @@ pub struct AuthorityBoundary {
 }
 
 /// One placement and its hard constraints.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct PartitionPlacement {
     /// The cell hosting the entire authority boundary.
     pub cell: CellId,
@@ -38,7 +40,7 @@ pub struct PartitionPlacement {
 }
 
 /// A complete candidate assignment of authority boundaries to cells.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct PartitionTopology {
     placements: BTreeMap<AuthorityBoundary, PartitionPlacement>,
 }
@@ -65,6 +67,14 @@ impl PartitionTopology {
     #[must_use]
     pub const fn placements(&self) -> &BTreeMap<AuthorityBoundary, PartitionPlacement> {
         &self.placements
+    }
+
+    /// Stable content digest used to bind a reviewed placement to its exact
+    /// candidate. The digest includes every authority boundary and cell id.
+    pub fn digest(&self) -> Result<String, String> {
+        let placements: Vec<_> = self.placements.iter().collect();
+        norn_ir::canonical::domain_hash_hex(b"norn.cell.partition-topology.v1\0", &placements)
+            .map_err(|error| error.to_string())
     }
 
     /// Resolve a declared logical authority to its host-independent cell.
@@ -98,4 +108,50 @@ impl PartitionTopology {
                     && placements.all(|placement| !placement.local_only)
             })
     }
+}
+
+/// A durable review record for one exact topology transition in one cell scope.
+///
+/// The caller must load this record from its authenticated approval store. This
+/// type checks freshness and scope binding, but it does not authenticate a signer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TopologyApproval {
+    /// Organization, tenant, environment and optional narrower scope of review.
+    pub scope: ScopeRef,
+    /// Exact graph revision whose admitted dependencies were reviewed.
+    pub graph_digest: String,
+    /// Exact policy, flow, escrow and workload assumptions used by the review.
+    pub constraints_digest: String,
+    /// Exact currently installed topology digest.
+    pub from_topology_digest: String,
+    /// Exact proposed topology digest.
+    pub proposed_topology_digest: String,
+    /// Stable record identity from the approval store.
+    pub approval_id: String,
+}
+
+/// Why an approval record cannot authorize this proposed topology.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TopologyApprovalError {
+    /// The proposed placement violates a graph, law, flow or offline constraint.
+    UnsafeProposal(Vec<super::PlacementViolation>),
+    /// No approval record was supplied for a material placement change.
+    Missing,
+    /// A valid cell organization and environment scope are required.
+    IncompleteScope,
+    /// The approval belongs to another organization, tenant or environment.
+    ScopeMismatch,
+    /// The graph's admitted dependency closure changed after review.
+    StaleGraph,
+    /// Placement constraints or evidence changed after review.
+    StaleConstraints,
+    /// The installed topology changed after review.
+    StaleSourceTopology,
+    /// The candidate topology differs from the reviewed proposal.
+    StaleProposal,
+    /// Approval record identity is empty.
+    InvalidApprovalId,
+    /// Canonical digest calculation failed.
+    Digest(String),
 }

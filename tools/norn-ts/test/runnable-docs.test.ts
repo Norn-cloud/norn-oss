@@ -34,7 +34,7 @@ releaseTest("the runnable guide executes and native/WASM admission receipts agre
 }, 90_000)
 
 statusTest("each core status row executes one named release test", () => {
-  const run = spawnSync("cargo", ["run", "--locked", "--release", "--manifest-path", "crates/norn-skeleton-guard/Cargo.toml", "--target-dir", "crates/norn-skeleton-guard/target", "--bin", "norn-guard", "--", "runnable-status"], {
+  const run = spawnSync("cargo", ["run", "--locked", "--release", "--manifest-path", "crates/norn-skeleton-guard/Cargo.toml", "--target-dir", "crates/norn-skeleton-guard/target", "--bin", "norn-gate", "--", "runnable-status"], {
     cwd: root, encoding: "utf8", timeout: 12 * 600_000, maxBuffer: 64 * 1024 * 1024,
   })
   expect(run.error).toBeUndefined()

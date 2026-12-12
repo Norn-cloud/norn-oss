@@ -675,21 +675,16 @@ fn zen_pin_lock_requires_vendored_path_packages() {
         ),
         CRATES_IO.to_owned(),
     ];
+    let rules = |name, source| {
+        let lock = lock_with(name, source);
+        rules_of(&check_zen_lock(&lock, &pin).expect("parse"))
+    };
     for bad in &bads {
-        assert_eq!(
-            rules_of(&check_zen_lock(&lock_with("zen-types", Some(bad)), &pin).expect("parse")),
-            ["zen-lock-source"]
-        );
+        assert_eq!(rules("zen-types", Some(bad.as_str())), ["zen-lock-source"]);
     }
-    assert_eq!(
-        rules_of(&check_zen_lock(&lock_with("zen-schema-resolvers", None), &pin).expect("parse")),
-        ["zen-profile"]
-    );
+    assert_eq!(rules("zen-schema-resolvers", None), ["zen-profile"]);
     for retired in ["zen-engine", "zen_engine"] {
-        assert_eq!(
-            rules_of(&check_zen_lock(&lock_with(retired, None), &pin).expect("parse")),
-            ["zen-profile", "zen-retired"]
-        );
+        assert_eq!(rules(retired, None), ["zen-profile", "zen-retired"]);
     }
     let twice = format!(
         "{}\n[[package]]\nname = \"zen-types\"\nversion = \"2.0.2\"\n",

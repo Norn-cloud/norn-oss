@@ -27,7 +27,7 @@ use norn_checker::codes::{self, REGISTRY};
 /// Dotted lower-case literals in checker source that are not diagnostic
 /// codes. Every entry must still occur in the source, and the list must equal
 /// `tests/non_code_literals.baseline.json`, which CI keeps shrink-only
-/// (`norn-guard check --only baseline-shrink-only`): a new code cannot be
+/// (`norn-gate check --only baseline-shrink-only`): a new code cannot be
 /// smuggled past the registry by listing it here.
 const NON_CODE_LITERALS: &[&str] = &[
     "norn.quantity.evaluation.v1",

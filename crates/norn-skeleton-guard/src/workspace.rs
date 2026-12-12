@@ -97,6 +97,7 @@ guards! {
     DisclosureBoundary, crate::disclosure_boundary::GUARD, FullScan;
     SpecLinks, "spec-links";
     TomlFirst, "toml-first", WorkspaceFiles;
+    SharedFixture, crate::shared_fixture::GUARD, FullScan;
     DiagnosticRegistry, "diagnostic-registry", WorkspaceFiles;
     RouteAuthz, "route-authz-coverage", FullScan;
     V2RuntimeReachability, crate::v2_reachability::GUARD, FullScan;
@@ -575,6 +576,7 @@ impl Workspace<'_> {
                 }
                 Guard::BoundaryFiles => policy::check_member_layout(root, inputs.members, selected),
                 Guard::MarkdownBudget => self.check_markdown_budget(inputs.files)?,
+                Guard::SharedFixture => crate::shared_fixture::check(root, inputs.summaries)?,
                 Guard::DiagnosticRegistry => crate::diagnostic_registry::check(root)?,
                 Guard::Ring0WasmTargets if global("crates/norn-checker-wasm/moon.yml") => {
                     policy::wasm_targets(root)?

@@ -12,7 +12,7 @@ use std::path::Path;
 /// Checks direct manifest dependency declarations without resolving the graph.
 ///
 /// This covers the same direct-edge allowlists as [`crate::check_dependencies`], so
-/// `norn-guard check --no-cargo` can catch newly introduced manifest edges.
+/// `norn-gate check --no-cargo` can catch newly introduced manifest edges.
 /// Transitive dependencies and vendored source paths still require metadata.
 pub fn check_declared_dependencies(root: &Path) -> Result<Vec<Violation>, String> {
     let (members, _) = workspace_policy::manifest_members(root)?;

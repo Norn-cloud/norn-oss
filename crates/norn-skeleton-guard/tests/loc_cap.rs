@@ -12,15 +12,13 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
+use norn_skeleton_guard::config::Config;
 use norn_skeleton_guard::loc_cap::{
     MAX_NON_TEST_LOC, check_loc_cap, loc_baseline_json, loc_counts, non_test_loc,
 };
 use norn_skeleton_guard::markdown::{MARKDOWN_BASELINE, check_markdown_docs};
 use norn_skeleton_guard::test_loc::TEST_LOC_BASELINE;
-use norn_skeleton_guard::{
-    config::Config,
-    workspace::{Options, run},
-};
+use norn_skeleton_guard::workspace::{Options, run};
 use serde_json::{Value, json};
 
 fn repeat_lines(count: usize) -> String {
@@ -123,7 +121,7 @@ fn malformed_loc_baselines_are_refused() {
     reason = "test-only guard exercising its own CI shrink-only guard in a temp git repo"
 )]
 fn run_shrink_gate(repo: &Path) -> (bool, String) {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_norn-guard"))
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_norn-gate"))
         .args(["check", "--only", "baseline-shrink-only"])
         .args(["--base", "HEAD", "--top", "0"])
         .current_dir(repo)
@@ -280,12 +278,16 @@ fn runtime_reachability_checks_callers_and_shelfware_baseline() -> Result<(), St
 
 #[test]
 fn workspace_file_checks_see_violations_on_cache_hits() -> Result<(), String> {
+    let suite = r#"#[path="../../b/tests/support/rest.rs"] mod rest; mod present;"#;
+    let shared = "fn demo() { crate::absent::scope(); crate::present::scope(); }";
     let verus = "verus! { proof fn sample() { assume(false); } }";
     let lean = "-- axiom ignored\n/- /- sorry -/ admit -/\naxiom missing : True";
     let archived = "theorem retired : True := sorry";
     let package = r#"{"scripts":{"deploy":"wrangler pages deploy dist"}}"#;
     let dir = init_shrink_repo(&[
         ("crates/a/src/lib.rs", verus),
+        ("crates/a/tests/suites.rs", suite),
+        ("crates/b/tests/support/rest.rs", shared),
         ("verification/Main.lean", lean),
         ("verification/archive/Old.lean", archived),
         ("app/wrangler.jsonc", "{}"),
@@ -298,16 +300,19 @@ fn workspace_file_checks_see_violations_on_cache_hits() -> Result<(), String> {
     ]);
     let root = dir.path();
     let cache = root.join(".git/scan");
+    let proof = "proof-hygiene";
+    let iac = "alchemy-only-iac";
     let opts = Options {
-        only: &["proof-hygiene", "alchemy-only-iac", "toml-first"],
+        only: &[proof, iac, "toml-first", "shared-fixture-root"],
         cache: Some(&cache),
         ..Options::default()
     };
     write_file(root, "new.json", "{}");
-    for hits in [0, 1] {
+    for hits in [0, 3] {
         let report = run(root, &Config::default(), &opts)?;
         for check in &report.checks {
-            let expected = if check.name == "toml-first" { 1 } else { 2 };
+            let double = [proof, iac].contains(&check.name);
+            let expected = 1 + usize::from(double);
             assert_eq!(check.violations.len(), expected, "{}", check.name);
         }
         assert_eq!(report.scan.cache_hits, hits);

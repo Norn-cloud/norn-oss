@@ -59,3 +59,31 @@ pub(crate) fn assert_error_code(findings: &[Diagnostic], code: &str) {
         "expected error {code}, found {findings:#?}"
     );
 }
+
+#[allow(clippy::expect_used, reason = "typed fixture envelope")]
+pub(crate) fn envelope(id: &str, kind: &str, payload: &serde_json::Value) -> ArtifactEnvelope {
+    let (ns, name) = id.split_once('.').expect("qualified id");
+    serde_json::from_value(
+        crate::ir_fixture::Envelope::draft(id, kind, ns, name, "1.0.0").payload(payload.clone()),
+    )
+    .expect("envelope")
+}
+
+pub(crate) fn codes(findings: &[Diagnostic]) -> BTreeSet<String> {
+    findings
+        .iter()
+        .filter(|f| f.is_error())
+        .map(|f| f.code.as_str().to_owned())
+        .collect()
+}
+
+pub(crate) fn one(code: &str) -> BTreeSet<String> {
+    BTreeSet::from([code.to_owned()])
+}
+
+pub(crate) fn set_codes(
+    candidates: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> BTreeSet<String> {
+    codes(&check_set(candidates, base))
+}

@@ -17,10 +17,15 @@ fn commerce() -> Probe {
 #[allow(clippy::expect_used, reason = "fixed fixture")]
 fn assert_case(p: &Probe, id: &str, trigger: u8, v: Verdict) -> Finding {
     let key = (trigger != 0).then(|| format!("instance-{trigger}"));
+    finding(p, id, key.as_deref(), v)
+}
+
+#[allow(clippy::expect_used, reason = "fixed fixture")]
+fn finding(p: &Probe, id: &str, key: Option<&str>, v: Verdict) -> Finding {
     let r = compare(p).expect("comparison");
     let mut cases = r.findings.into_iter();
     let f = cases
-        .find(|f| f.assertion_id == id && f.trigger_ref == key)
+        .find(|f| f.assertion_id == id && f.trigger_ref.as_deref() == key)
         .expect("case");
     assert_eq!(f.verdict, v, "{f:?}");
     f
@@ -28,8 +33,14 @@ fn assert_case(p: &Probe, id: &str, trigger: u8, v: Verdict) -> Finding {
 
 #[allow(clippy::expect_used, reason = "fixed batch")]
 fn covered() -> Probe {
-    let mut p = commerce();
-    let input = include_str!("../../../fixtures/completeness/commerce.windows.json");
+    with_windows(
+        commerce(),
+        include_str!("../../../fixtures/completeness/commerce.windows.json"),
+    )
+}
+
+#[allow(clippy::expect_used, reason = "fixed batch")]
+fn with_windows(mut p: Probe, input: &str) -> Probe {
     for w in serde_json::from_str::<Vec<Window>>(input).expect("windows") {
         p.evidence.push(Batch {
             pins: p.pins.clone(),
@@ -38,6 +49,56 @@ fn covered() -> Probe {
         });
     }
     p
+}
+
+#[test]
+fn assembled_operations_journey_and_controls() -> Result<(), Box<dyn std::error::Error>> {
+    let source = include_str!("../../../fixtures/completeness/operations.json");
+    let windows = include_str!("../../../fixtures/completeness/operations.windows.json");
+    let complete = with_windows(serde_json::from_str(source)?, windows);
+    let deploy = |p: &Probe, verdict| finding(p, "release-deploy", Some("ops-1"), verdict);
+    for (id, trigger) in [
+        ("release-deploy", "ops-1"),
+        ("deploy-promote", "ops-2"),
+        ("deployment-slo", "ops-2"),
+        ("promotion-outcome", "ops-3"),
+    ] {
+        finding(&complete, id, Some(trigger), Satisfied);
+    }
+    let mut p = complete.clone();
+    let events = &mut p.evidence[0].observations;
+    events.push(events[1].clone());
+    deploy(&p, Satisfied);
+    let replay = p.evidence[0].observations.last_mut().ok_or("replay")?;
+    replay.instance_ref = "ops-deploy-replay".into();
+    replay.commit_ref = "ops-commit-replay".into();
+    replay.commit_seq = 6;
+    deploy(&p, Counterexample);
+    let mut p = complete.clone();
+    let keys = &mut p.evidence[0].observations[1].keys;
+    keys.insert("service".into(), "billing".into());
+    deploy(&p, Counterexample);
+    let mut p = complete.clone();
+    let collector = &mut p.evidence[0].observations[4];
+    collector.instance_ref = "unbound-collector".into();
+    collector.kind = Kind::Collector;
+    collector.version_refs.clear();
+    collector.trigger_ref = Some("ops-3".into());
+    finding(&p, "promotion-outcome", Some("ops-3"), MissingEvidence);
+    let mut p = complete.clone();
+    let slo = p.evidence[3].window.as_mut().ok_or("SLO window")?;
+    slo.coverage[0].kind = Kind::Original;
+    finding(&p, "deployment-slo", Some("ops-2"), MissingEvidence);
+    let mut p = complete.clone();
+    let window = p.evidence[1].window.as_mut().ok_or("deploy window")?;
+    window.sources.clear();
+    deploy(&p, MissingEvidence);
+    let mut p = complete;
+    for batch in &mut p.evidence {
+        batch.pins.scope_ref = "other-tenant".into();
+    }
+    finding(&p, "release-deploy", None, MissingEvidence);
+    Ok(())
 }
 
 #[test]

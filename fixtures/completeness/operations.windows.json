@@ -1,0 +1,30 @@
+[
+  {
+    "firstCommit": 1,
+    "throughCommit": 10,
+    "sources": ["release@1", "deploy@1"],
+    "gapFree": true,
+    "coverage": [{"requirementId": "rollout", "assertionId": "release-deploy", "kind": "original", "causalLinksComplete": true}]
+  },
+  {
+    "firstCommit": 1,
+    "throughCommit": 10,
+    "sources": ["deploy@1", "promote@1"],
+    "gapFree": true,
+    "coverage": [{"requirementId": "rollout", "assertionId": "deploy-promote", "kind": "original", "causalLinksComplete": true}]
+  },
+  {
+    "firstCommit": 1,
+    "throughCommit": 10,
+    "sources": ["deploy@1", "slo@1"],
+    "gapFree": true,
+    "coverage": [{"requirementId": "rollout", "assertionId": "deployment-slo", "kind": "point", "causalLinksComplete": true}]
+  },
+  {
+    "firstCommit": 1,
+    "throughCommit": 10,
+    "sources": ["promote@1", "outcome@1"],
+    "gapFree": true,
+    "coverage": [{"requirementId": "rollout", "assertionId": "promotion-outcome", "kind": "original", "causalLinksComplete": true}]
+  }
+]

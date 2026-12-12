@@ -252,7 +252,7 @@ pub(crate) fn check(root: &Path, graph: &ModuleGraph<'_>) -> Result<Vec<Violatio
                 findings.push(violation(
                     "quality-exceeded",
                     format!(
-                        "{name}: {label} measured {count}, ceiling {limit}; use `norn-guard quality --crate {name} --top 0` to locate and remove findings"
+                        "{name}: {label} measured {count}, ceiling {limit}; use `norn-gate quality --crate {name} --top 0` to locate and remove findings"
                     ),
                 ));
             }

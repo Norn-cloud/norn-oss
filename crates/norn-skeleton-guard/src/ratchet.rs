@@ -4,7 +4,7 @@
 //! records the count for every file that has any. [`check_ratchets`] fails
 //! when a file has more violations than its baseline count (a regression) and
 //! also when it has fewer (the baseline must be lowered in the same PR), so a
-//! count can only go down. `norn-guard check --only baseline-shrink-only` rejects a PR whose
+//! count can only go down. `norn-gate check --only baseline-shrink-only` rejects a PR whose
 //! baseline count rises relative to the base branch.
 //!
 //! What each rule counts is spelled out in [`RULES`]; the same text is the fix
