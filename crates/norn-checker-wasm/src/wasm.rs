@@ -5,6 +5,16 @@
 use wasm_bindgen::prelude::*;
 
 #[cfg(feature = "checker")]
+/// Compare an authorized offline probe. See [`crate::compare_completeness_json`].
+///
+/// # Errors
+/// Throws on invalid input.
+#[wasm_bindgen(js_name = compareCompleteness)]
+pub fn compare_completeness(probe_json: &str) -> Result<String, JsError> {
+    crate::compare_completeness_json(probe_json).map_err(|error| JsError::new(&error))
+}
+
+#[cfg(feature = "checker")]
 /// `checkArtifactSet(artifactsJson, contextJson)`: see
 /// [`crate::check_artifact_set_json`].
 ///

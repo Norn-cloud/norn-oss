@@ -1,0 +1,403 @@
+//! Deterministic comparison of reviewed assertions against already authorized projections.
+//! Never resolves receipts, queries a cell or interprets display text.
+
+use norn_ir::completeness::{
+    Analysis, Applicability, Assertion, Binding, BindingStatus, Capability, Cardinality, Citation,
+    Finding, Grade, Kind, Observation, Pins, Probe, Reason, Report, SchemaVersion, Verdict, Window,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Compare a single reviewed profile with its pinned, authorized evidence.
+///
+/// # Errors
+/// Reject missing pins, invalid assertions and ambiguous identities instead
+/// of selecting whichever record arrived first.
+pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
+    let p = &probe.pins;
+    validate_pins(p)?;
+    let mut bindings = BTreeMap::new();
+    for b in &probe.bindings {
+        if bindings
+            .insert((&b.requirement_id, &b.assertion_id), b)
+            .is_some()
+        {
+            return Err("duplicate binding");
+        }
+    }
+    let assertions = reviewed(probe)?;
+    let events = observations(probe)?;
+    let windows = candidate_windows(probe);
+    let mut findings = Vec::new();
+    let applicable_assertions = assertions
+        .values()
+        .filter(|a| a.applicability == Applicability::Applicable)
+        .count();
+    for (id, a) in assertions {
+        let binding = bindings.get(&id).copied();
+        let base = baseline(a, binding);
+        if a.applicability != Applicability::Applicable {
+            findings.push(base);
+            continue;
+        }
+        if let Some(reference) = binding
+            .filter(|b| b.opaque_edges.is_empty() && b.path_refs.is_empty())
+            .and_then(|b| b.closed_transition_ref.as_ref())
+            .filter(|r| !r.trim().is_empty())
+        {
+            let mut gap = base.clone();
+            gap.analysis = Analysis::CapabilityGap;
+            gap.capability = Capability::Absent;
+            gap.evidence.insert(cite(p, reference, Grade::Structural));
+            findings.push(result(
+                gap,
+                Verdict::ProvenAbsence,
+                Reason::UnsupportedTransition,
+            ));
+        }
+        let complete = windows.iter().copied().any(|w| covers(w, a));
+        let last_unlinked = events.last_unlinked(a);
+        let mut triggered = false;
+        let candidates = events
+            .by_action
+            .get(a.trigger.as_str())
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|e| e.kind == Kind::Original && e.commit_seq <= a.deadline_commit);
+        for t in candidates {
+            triggered = true;
+            let mut f = base.clone();
+            f.trigger_ref = Some(t.instance_ref.clone());
+            record(&mut f, p, t);
+            let effects = events
+                .effects
+                .get(t.instance_ref.as_str())
+                .into_iter()
+                .flatten()
+                .copied();
+            let unlinked = last_unlinked.is_some_and(|seq| seq >= t.commit_seq);
+            findings.push(evaluate(f, p, a, t, effects, complete && !unlinked));
+        }
+        if !triggered {
+            let mut f = base;
+            if complete && f.capability == Capability::Present {
+                f.evidence.insert(cite(p, &p.window_ref, Grade::Structural));
+                f = result(f, Verdict::NotTriggered, Reason::NoTrigger);
+            }
+            findings.push(f);
+        }
+    }
+    Ok(Report {
+        schema: SchemaVersion::V1,
+        profile_revision: p.profile_revision.clone(),
+        definition_revision: p.definition_revision.clone(),
+        binding_revision: p.binding_revision.clone(),
+        scope_ref: p.scope_ref.clone(),
+        run_ref: p.run_ref.clone(),
+        window_ref: p.window_ref.clone(),
+        origin: p.origin,
+        applicable_assertions: u64::try_from(applicable_assertions)
+            .map_err(|_overflow| "assertion count overflow")?,
+        findings,
+    })
+}
+
+fn candidate_windows(probe: &Probe) -> Vec<&Window> {
+    probe
+        .evidence
+        .iter()
+        .filter(|batch| batch.pins == probe.pins)
+        .filter_map(|batch| batch.window.as_ref())
+        .filter(|w| w.gap_free && w.first_commit <= probe.first_commit)
+        .collect()
+}
+
+fn effect_kind(analysis: Analysis) -> Option<Kind> {
+    match analysis {
+        Analysis::Measurement | Analysis::Interval => Some(Kind::Point),
+        Analysis::Decision => Some(Kind::Decision),
+        Analysis::Attribution | Analysis::TransactionEffect | Analysis::Compensation => {
+            Some(Kind::Original)
+        }
+        Analysis::CapabilityGap => None,
+    }
+}
+
+fn covers(w: &Window, a: &Assertion) -> bool {
+    w.through_commit >= a.deadline_commit
+        && w.sources == a.sources
+        && w.coverage.iter().any(|c| {
+            c.requirement_id == a.requirement_id
+                && c.assertion_id == a.assertion_id
+                && c.causal_links_complete
+                && Some(c.kind) == effect_kind(a.analysis)
+        })
+}
+
+fn validate_pins(p: &Pins) -> Result<(), &'static str> {
+    if [
+        &p.profile_revision,
+        &p.definition_revision,
+        &p.binding_revision,
+        &p.run_ref,
+        &p.scope_ref,
+        &p.window_ref,
+    ]
+    .iter()
+    .any(|s| s.trim().is_empty())
+    {
+        return Err("empty projection pin");
+    }
+    Ok(())
+}
+
+type Assertions<'a> = BTreeMap<(&'a String, &'a String), &'a Assertion>;
+
+fn reviewed(probe: &Probe) -> Result<Assertions<'_>, &'static str> {
+    let mut assertions = BTreeMap::new();
+    for a in &probe.assertions {
+        if a.keys.is_empty()
+            || a.sources.is_empty()
+            || a.deadline_commit < probe.first_commit
+            || [
+                &a.requirement_id,
+                &a.assertion_id,
+                &a.trigger,
+                &a.effect,
+                &a.source.locator,
+                &a.source.revision,
+                &a.source.license,
+                &a.rationale,
+            ]
+            .into_iter()
+            .chain(&a.keys)
+            .chain(&a.sources)
+            .any(|x| x.trim().is_empty())
+        {
+            return Err("invalid reviewed assertion");
+        }
+        if assertions
+            .insert((&a.requirement_id, &a.assertion_id), a)
+            .is_some()
+        {
+            return Err("duplicate assertion");
+        }
+    }
+    Ok(assertions)
+}
+
+#[derive(Default)]
+struct Observations<'a> {
+    by_action: BTreeMap<&'a str, Vec<&'a Observation>>,
+    effects: BTreeMap<&'a str, Vec<&'a Observation>>,
+    instances: BTreeMap<&'a str, &'a Observation>,
+}
+
+impl Observations<'_> {
+    /// Only triggers at or before an unresolved candidate lose coverage.
+    fn last_unlinked(&self, a: &Assertion) -> Option<u64> {
+        let kind = effect_kind(a.analysis)?;
+        self.by_action
+            .get(a.effect.as_str())?
+            .iter()
+            .filter(|e| {
+                e.kind == kind && e.commit_seq <= a.deadline_commit && !self.has_trigger(a, e)
+            })
+            .map(|e| e.commit_seq)
+            .max()
+    }
+
+    /// Resolve within the same pinned projection, independent of input order.
+    /// A dangling reference cannot rule out a missing causal link.
+    fn has_trigger(&self, a: &Assertion, e: &Observation) -> bool {
+        e.trigger_ref
+            .as_deref()
+            .and_then(|id| self.instances.get(id))
+            .is_some_and(|t| {
+                t.kind == Kind::Original
+                    && t.action == a.trigger
+                    && t.commit_seq < e.commit_seq
+                    && t.grade != Grade::Unknown
+                    && linked(a, t)
+            })
+    }
+}
+
+fn observations(probe: &Probe) -> Result<Observations<'_>, &'static str> {
+    let p = &probe.pins;
+    let mut index = Observations::default();
+    for e in probe
+        .evidence
+        .iter()
+        .filter(|b| b.pins == *p)
+        .flat_map(|b| &b.observations)
+    {
+        if e.commit_seq < probe.first_commit {
+            continue;
+        }
+        if e.instance_ref.trim().is_empty() || e.commit_ref.trim().is_empty() {
+            return Err("empty observation identity");
+        }
+        if index
+            .instances
+            .insert(&e.instance_ref, e)
+            .is_some_and(|prior| prior != e)
+        {
+            return Err("conflicting observation identity");
+        }
+    }
+    for &e in index.instances.values() {
+        index.by_action.entry(&e.action).or_default().push(e);
+        if let Some(trigger) = e.trigger_ref.as_ref().filter(|r| !r.trim().is_empty()) {
+            index.effects.entry(trigger).or_default().push(e);
+        }
+    }
+    Ok(index)
+}
+
+fn baseline(a: &Assertion, b: Option<&Binding>) -> Finding {
+    let ids = b.map_or_else(BTreeSet::new, |b| b.implementation_ids.clone());
+    let mut missing = b.map_or_else(BTreeSet::new, |b| b.missing_bindings.clone());
+    if !ids.contains(&a.trigger) {
+        missing.insert("trigger".to_owned());
+    }
+    if !ids.contains(&a.effect) {
+        missing.insert("effect".to_owned());
+    }
+    let status = if ids.is_empty() {
+        BindingStatus::Unresolved
+    } else if missing.is_empty() {
+        BindingStatus::Complete
+    } else {
+        BindingStatus::Partial
+    };
+    let present = status == BindingStatus::Complete
+        && b.is_some_and(|b| {
+            b.path_refs.iter().any(|r| !r.trim().is_empty())
+                && b.opaque_edges.is_empty()
+                && b.closed_transition_ref.is_none()
+        });
+    let (verdict, reason) = match a.applicability {
+        Applicability::Unknown => (Verdict::MissingEvidence, Reason::UnknownApplicability),
+        Applicability::Excluded => (Verdict::Excluded, Reason::OutOfScope),
+        Applicability::Applicable if status != BindingStatus::Complete => {
+            (Verdict::MissingEvidence, Reason::UnresolvedBinding)
+        }
+        Applicability::Applicable if !present => {
+            (Verdict::MissingEvidence, Reason::UnknownCapability)
+        }
+        Applicability::Applicable => (Verdict::MissingEvidence, Reason::IncompleteWindow),
+    };
+    Finding {
+        requirement_id: a.requirement_id.clone(),
+        assertion_id: a.assertion_id.clone(),
+        trigger_ref: None,
+        analysis: a.analysis,
+        implementation_ids: ids,
+        binding_status: status,
+        missing_bindings: missing,
+        capability: if present {
+            Capability::Present
+        } else {
+            Capability::Unknown
+        },
+        verdict,
+        reason,
+        evidence: BTreeSet::new(),
+        remediation: a.remediation.clone(),
+    }
+}
+
+fn result(mut f: Finding, verdict: Verdict, reason: Reason) -> Finding {
+    f.verdict = verdict;
+    f.reason = reason;
+    f
+}
+
+fn cite(p: &Pins, r: &str, grade: Grade) -> Citation {
+    Citation {
+        reference: r.to_owned(),
+        origin: p.origin,
+        grade,
+    }
+}
+
+fn record(f: &mut Finding, p: &Pins, e: &Observation) {
+    f.evidence.insert(cite(p, &e.commit_ref, e.grade));
+    f.evidence
+        .extend(e.version_refs.iter().map(|r| cite(p, r, e.grade)));
+}
+
+fn linked(a: &Assertion, e: &Observation) -> bool {
+    !e.version_refs.is_empty()
+        && e.version_refs.iter().all(|r| !r.trim().is_empty())
+        && a.keys
+            .iter()
+            .all(|k| e.keys.get(k).is_some_and(|v| !v.trim().is_empty()))
+}
+
+fn evaluate<'a>(
+    mut f: Finding,
+    p: &Pins,
+    a: &Assertion,
+    t: &Observation,
+    events: impl Iterator<Item = &'a Observation>,
+    complete: bool,
+) -> Finding {
+    if f.binding_status != BindingStatus::Complete || !linked(a, t) || t.grade == Grade::Unknown {
+        return result(f, Verdict::MissingEvidence, Reason::UnlinkedEffect);
+    }
+    let Some(expected) = effect_kind(a.analysis) else {
+        return result(f, Verdict::MissingEvidence, Reason::UnknownCapability);
+    };
+    let mut commits = BTreeSet::new();
+    let mut uncertain = false;
+    for e in events.filter(|e| e.action == a.effect) {
+        let outstanding = a.analysis == Analysis::Compensation
+            && e.kind == Kind::Outstanding
+            && e.commit_seq > a.deadline_commit;
+        if !outstanding
+            && (e.commit_seq > a.deadline_commit
+                || (e.kind != expected && e.kind != Kind::Collector))
+        {
+            continue;
+        }
+        if e.kind == Kind::Collector
+            || e.grade == Grade::Unknown
+            || e.commit_seq < t.commit_seq
+            || !linked(a, e)
+            || e.commit_ref == t.commit_ref
+        {
+            uncertain = true;
+            continue;
+        }
+        record(&mut f, p, e);
+        if !a.keys.iter().all(|k| t.keys.get(k) == e.keys.get(k)) {
+            return result(f, Verdict::Counterexample, Reason::KeyMismatch);
+        }
+        if outstanding {
+            return result(f, Verdict::Counterexample, Reason::OutstandingPastDeadline);
+        }
+        commits.insert(&e.commit_ref);
+    }
+    if commits.len() > 1 && a.cardinality == Cardinality::ExactlyOne {
+        return result(f, Verdict::Counterexample, Reason::DuplicateCommit);
+    }
+    let needs_window = a.analysis == Analysis::Interval || a.cardinality == Cardinality::ExactlyOne;
+    if !commits.is_empty() && needs_window && !complete {
+        return result(f, Verdict::MissingEvidence, Reason::IncompleteWindow);
+    }
+    if uncertain && (commits.is_empty() || a.cardinality == Cardinality::ExactlyOne) {
+        return result(f, Verdict::MissingEvidence, Reason::UnlinkedEffect);
+    }
+    if complete && (commits.is_empty() || needs_window) {
+        f.evidence.insert(cite(p, &p.window_ref, Grade::Structural));
+    }
+    if !commits.is_empty() {
+        return result(f, Verdict::Satisfied, Reason::Matched);
+    }
+    if complete && f.capability == Capability::Present {
+        return result(f, Verdict::ProvenAbsence, Reason::CompleteWindow);
+    }
+    result(f, Verdict::MissingEvidence, Reason::UnlinkedEffect)
+}

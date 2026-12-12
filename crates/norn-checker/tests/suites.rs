@@ -30,6 +30,8 @@ mod artifact_set;
 mod check_receipt;
 #[path = "code_registry.rs"]
 mod code_registry;
+#[path = "completeness.rs"]
+mod completeness;
 #[path = "consistency.rs"]
 mod consistency;
 #[path = "consistency_divergence.rs"]

@@ -30,6 +30,7 @@ pub mod automation;
 pub mod cardinality;
 pub mod classification;
 pub mod codes;
+pub mod completeness;
 mod concept_roles;
 pub mod connector_path;
 pub mod consistency;
