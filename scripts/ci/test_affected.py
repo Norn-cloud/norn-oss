@@ -229,6 +229,30 @@ class AffectedTests(unittest.TestCase):
         full = affected.Plan(tasks, self.projects, None, None, root=self.root)
         self.assertEqual(full.groups(split_checks=True), full.groups())
 
+    def test_ready_pr_reuses_only_required_suite_typechecks(self):
+        for required in ("true", "false", ""):
+            for mask in range(8):
+                tasks = {project: entries.copy() for project, entries in TASKS.items()}
+                tasks["scripts"]["core-checks"] = task("authoring:typecheck", "sdk:test")
+                tasks["scripts"]["checks"] = task("authoring:suite", "wasm:target")
+                tasks["authoring"] = {
+                    "suite": task("authoring:prepare") if mask & 2 else task(),
+                    "prepare": task("authoring:typecheck") if mask & 4 else task(),
+                    "typecheck": task("authoring:lint-effect"),
+                }
+                changed = {"authoring:typecheck", "sdk:test", "wasm:target"}
+                if mask & 1:
+                    changed.add("authoring:suite")
+                plan = affected.Plan(tasks, self.projects, changed, set(), root=self.root)
+                with mock.patch.dict(os.environ, NORN_PR_TESTS_REQUIRED=required, GITHUB_SHA="head", NORN_CI_BASE="base"):
+                    for split in (False, True):
+                        groups = plan.groups(split_checks=split)
+                        selected = json.loads(affected.worker_plan(plan, groups))["targets"]
+                        self.assertIn("sdk:test", selected["core"])
+                        self.assertEqual("authoring:typecheck" in selected["core"], required != "true" or mask != 7)
+                        if mask & 1:
+                            self.assertIn("authoring:suite", selected["checks-runtime" if split else "checks"])
+
     def test_a_task_without_file_inputs_always_runs(self):
         tasks = {**TASKS, "sdk": {"test": task(files=False)}}
         plan = affected.Plan(tasks, self.projects, set(), set(), root=self.root)
@@ -752,6 +776,10 @@ cargo() {
         tasks = yaml.safe_load((affected.REPO / "tools/norn-ts/moon.yml").read_text())["tasks"]
         self.assertEqual(set(tasks["test"]["deps"]), {"~:suite", "~:dev-host"})
         self.assertEqual(tasks["suite"]["deps"], ["~:prepare"])
+        self.assertIn("~:lint-effect", tasks["typecheck"]["deps"])
+        plan = next(step for step in self.jobs["plan"]["steps"] if step.get("id") == "plan")
+        self.assertEqual(plan["env"]["NORN_PR_TESTS_REQUIRED"],
+                         "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}")
         self.assertEqual(set(tasks["dev-host"]["deps"]), {"~:install", "rust:native", "wasm:cell"})
         for name in ("suite", "dev-host"):
             self.assertEqual(tasks[name]["command"], f"bash scripts/ci/authoring-tests.sh --{name}")

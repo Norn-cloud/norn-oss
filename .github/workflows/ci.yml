@@ -40,6 +40,7 @@ jobs:
         id: plan
         env:
           NORN_CI_FEATURES_MODE: pr
+          NORN_PR_TESTS_REQUIRED: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
         run: |
           set -euo pipefail
           groups=$(python3 -I scripts/ci/affected.py groups --split-checks --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY")
