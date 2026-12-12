@@ -52,9 +52,17 @@ tasks:
       set -euo pipefail
       cargo build --locked -p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host
       mkdir -p target/moon/native
+      # Only trim the exported CI copies. Keep Cargo's originals for diagnostics.
       install -m 755 "${CARGO_TARGET_DIR:-target}"/debug/norn "${CARGO_TARGET_DIR:-target}"/debug/norn-dev-host target/moon/native/
+      if [[ ${CI:-} == true && $(uname -s) == Linux ]]; then
+        strip --strip-unneeded target/moon/native/norn target/moon/native/norn-dev-host
+      fi
     inputs:
       - "group://rust-shared"
+      # The CLI embeds tools/norn-ts/profile. The runtime reads the TS
+      # sources separately, so only consumers hash those and the tests.
+      - "!/tools/norn-ts/src/**/*"
+      - "!/tools/norn-ts/test/**/*"
       - "group://crates-cli"
       - "group://crates-native"
     deps:

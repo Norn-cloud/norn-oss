@@ -38,6 +38,7 @@ tasks:
     deps:
       - "rust:native"
     inputs:
+      - "/tools/norn-ts/src/**/*"
       - "/fixtures/authoring_v2/domain_examples/**/*"
       - "/scripts/ci/authoring-tests.sh"
       - "/registry/packs/canon/artifacts/canon.Catalog.interface.json"

@@ -559,6 +559,38 @@ cargo() { record "$1"; }
                     self.assertIn("--keep-going", config["script"].split())
                     self.assertIn("--all-targets", config["script"].split())
 
+    def test_native_cache_survives_typescript_edits_but_rebuilds_for_embedded_profiles(self):
+        tasks = yaml.safe_load((affected.REPO / "moon.yml").read_text())["tasks"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "workspace"
+            (root / ".moon/tasks").mkdir(parents=True)
+            (root / ".moon/workspace.yml").write_text("projects: {rust: '.'}\n")
+            shutil.copyfile(affected.REPO / ".moon/tasks/all.yml", root / ".moon/tasks/all.yml")
+            fixture = {"refresh": dict(command="echo refresh", options=tasks["refresh"]["options"]),
+                       "native": dict(command="echo binary", inputs=tasks["native"]["inputs"], deps=["~:refresh"]),
+                       "consumer": dict(command="echo test", inputs=["group://rust-shared"], deps=["~:native"])}
+            (root / "moon.yml").write_text(yaml.safe_dump({"tasks": fixture}))
+            env = dict(PATH=os.environ["PATH"], HOME=tmp, MOON_CACHE="read-write", MOON_LOG="error")
+            def run(*cmd):
+                subprocess.run(cmd, cwd=root, env=env, check=True, stdout=subprocess.PIPE)
+            run("git", "init", "-q", "-b", "main")
+            for part in ("src", "test", "profile"):
+                path = root / "tools/norn-ts" / part / "sample.ts"
+                path.parent.mkdir(parents=True)
+                path.write_text("before")
+            for part in ("", "src", "test", "profile"):
+                if part:
+                    (root / "tools/norn-ts" / part / "sample.ts").write_text("after")
+                run("git", "add", "moon.yml", "tools")
+                run("git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "commit", "-qm", "change")
+                run("moon", "run", "rust:consumer")
+                report = affected.task_times(root / ".moon/cache/runReport.json")
+                self.assertEqual("1/3 tasks cached" in report, part in ("src", "test"), (part, report))
+                if part in ("src", "test"):
+                    self.assertRegex(report, r"\| `rust:native` \| \d+ \| cached \|")
+                if part == "profile":
+                    self.assertIn("0/3 tasks cached", report)
+
     def test_isolated_authoring_runs_every_dependency_in_the_shared_pass(self):
         tasks = yaml.safe_load((affected.REPO / "tools/norn-ts/moon.yml").read_text())["tasks"]
         self.assertEqual(tasks["test"]["deps"], ["~:prepare"])
