@@ -191,7 +191,7 @@ pub fn validate_seal_upgrade(
 
     for previous in previous.values() {
         let next = upgraded.get(previous.node_id.as_str());
-        if next.is_none() || next.is_some_and(|next| weakens_seal_policy(previous, next)) {
+        if next.is_none_or(|next| weakens_seal_policy(previous, next)) {
             diagnostics.push(diag(
                 "sealing.upgrade.monotonic_violation",
                 "base upgrades cannot weaken or remove an existing seal without kernel migration authority",
@@ -821,16 +821,14 @@ mod tests {
     fn rejects_every_monotonic_policy_weakening() {
         let previous = exposed_base();
 
+        let points = [extension_point(object_contract())];
+        let upgrade =
+            |prior, candidate| validate_seal_upgrade(&[prior], &[candidate], &points, &points, &[]);
+        assert!(upgrade(previous.clone(), previous.clone()).ok);
         let mut capabilities_removed = previous.clone();
         capabilities_removed.scope_capabilities.clear();
         assert_rejected(
-            &validate_seal_upgrade(
-                std::slice::from_ref(&capabilities_removed),
-                std::slice::from_ref(&previous),
-                &[],
-                &[],
-                &[],
-            ),
+            &upgrade(capabilities_removed.clone(), previous.clone()),
             "sealing.upgrade.monotonic_violation",
         );
         let mut extension_added = previous.clone();
@@ -851,8 +849,7 @@ mod tests {
             retyped,
             changed_version,
         ] {
-            let result =
-                validate_seal_upgrade(std::slice::from_ref(&previous), &[candidate], &[], &[], &[]);
+            let result = upgrade(previous.clone(), candidate);
             assert_rejected(&result, "sealing.upgrade.monotonic_violation");
         }
 
