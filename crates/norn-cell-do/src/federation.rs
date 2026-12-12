@@ -509,7 +509,10 @@ impl<E: SqlEngine> HostedActor<E> {
             .take_while(|message| message.sender_commit_seq <= bound);
         let requests = messages
             .by_ref()
-            .take(usize::try_from(PAGE).map_err(|_| FederationError::Placement)?)
+            .take(
+                usize::try_from(PAGE)
+                    .map_err(|error| norn_cell::CellError::Encoding(error.to_string()))?,
+            )
             .map(|message| {
                 let recipient = message.recipient().clone();
                 let (generation, _) = self
