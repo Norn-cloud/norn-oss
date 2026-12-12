@@ -438,26 +438,27 @@ mod tests {
         let set = fixture["canonicalSet"].to_string();
         let cases: [(&str, &str, &str, bool); 6] =
             serde::Deserialize::deserialize(&fixture["etagCases"]).unwrap();
-        for (asked, locale, cached, matched) in cases {
-            let catalog = super::resolve_from_canonical_set(7, &set, asked).unwrap();
-            let resolved = serde_json::to_value(&catalog).unwrap();
-            for (pointer, expected) in fixture["probes"][locale].as_object().unwrap() {
-                let actual = resolved.pointer(pointer).unwrap_or(&Value::Null);
-                assert_eq!(actual, expected, "{asked} {pointer}");
-            }
-            assert_eq!(super::etag_matches(Some(cached), &catalog.etag), matched);
-        }
         let mut reversed = fixture["canonicalSet"].as_array().unwrap().clone();
         reversed.reverse();
-        assert_eq!(
-            super::resolve_from_canonical_set(
-                7,
-                &serde_json::to_string(&reversed).unwrap(),
-                "ar-EG"
-            )
-            .unwrap(),
-            super::resolve_from_canonical_set(7, &set, "ar-EG").unwrap()
-        );
+        let other = serde_json::to_string(&reversed).unwrap();
+        for input in [&set, &other] {
+            for (asked, locale, cached, matched) in cases {
+                let catalog = super::resolve_from_canonical_set(7, input, asked).unwrap();
+                assert_eq!(
+                    catalog,
+                    super::resolve_from_canonical_set(7, &set, asked).unwrap()
+                );
+                let resolved = serde_json::to_value(&catalog).unwrap();
+                for (pointer, expected) in fixture["probes"][locale].as_object().unwrap() {
+                    assert_eq!(
+                        resolved.pointer(pointer).unwrap_or(&Value::Null),
+                        expected,
+                        "{asked} {pointer}"
+                    );
+                }
+                assert_eq!(super::etag_matches(Some(cached), &catalog.etag), matched);
+            }
+        }
         for malformed in fixture["malformed"].as_array().unwrap() {
             let set = malformed.as_str().unwrap();
             assert!(

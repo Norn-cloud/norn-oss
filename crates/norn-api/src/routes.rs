@@ -762,9 +762,6 @@ mod tests {
             set.admission_receipt = Some(out);
         };
         assert!(verify(&inst).is_ok());
-        let mut bad = inst.clone();
-        bad.receipt_sha256 = "0".repeat(64);
-        assert_eq!(verify(&bad).unwrap_err().status, 500);
         let cases: [(&str, serde_json::Value, &str); 6] = serde_json::from_str(include_str!(
             "../tests/fixtures/retained-receipt-mutations.json"
         ))
@@ -774,8 +771,12 @@ mod tests {
             rewrite(&mut bad, k, v);
             assert_eq!(verify(&bad).unwrap_err().code, exp, "{k}");
         }
-        let mut bad = inst;
-        bad.canonical_set = "[]".into();
-        assert_eq!(verify(&bad).unwrap_err().status, 500);
+        let mut digest = inst.clone();
+        digest.receipt_sha256 = "0".repeat(64);
+        let mut source = inst;
+        source.canonical_set = "[]".into();
+        for bad in [digest, source] {
+            assert_eq!(verify(&bad).unwrap_err().status, 500);
+        }
     }
 }
