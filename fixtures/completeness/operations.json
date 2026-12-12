@@ -69,6 +69,21 @@
       "sources": ["promote@1", "outcome@1"],
       "deadlineCommit": 10,
       "remediation": "Record an outcome for the promoted service and cohort."
+    },
+    {
+      "requirementId": "rollout",
+      "assertionId": "deployment-budget",
+      "source": {"locator": "fixture/operations", "revision": "1", "license": "Apache-2.0"},
+      "applicability": "applicable",
+      "rationale": "The budget decision matches the deployed candidate and required disposition.",
+      "analysis": "decision",
+      "trigger": "deploy@1",
+      "effect": "budget@1",
+      "keys": ["service", "version", "cohort", "budget"],
+      "cardinality": "exactly_one",
+      "sources": ["deploy@1", "budget@1"],
+      "deadlineCommit": 10,
+      "remediation": "Supply the candidate budget decision before promotion."
     }
   ],
   "bindings": [
@@ -111,6 +126,16 @@
       "guardRefs": ["outcome-guard"],
       "policyRefs": ["rollout-policy"],
       "opaqueEdges": []
+    },
+    {
+      "requirementId": "rollout",
+      "assertionId": "deployment-budget",
+      "implementationIds": ["deploy@1", "budget@1"],
+      "missingBindings": [],
+      "pathRefs": ["deployment-budget-path"],
+      "guardRefs": ["deployment-budget-guard"],
+      "policyRefs": ["rollout-policy"],
+      "opaqueEdges": []
     }
   ],
   "evidence": [
@@ -131,19 +156,23 @@
         },
         {
           "action": "deploy@1", "instanceRef": "ops-2", "kind": "original", "triggerRef": "ops-1", "commitRef": "ops-commit-2", "commitSeq": 2,
-          "versionRefs": ["deployment-version"], "keys": {"service": "catalogue", "version": "v7", "cohort": "canary"}, "grade": "sampled"
+          "versionRefs": ["deployment-version"], "keys": {"budget": "allow", "service": "catalogue", "version": "v7", "cohort": "canary"}, "grade": "sampled"
         },
         {
-          "action": "promote@1", "instanceRef": "ops-3", "kind": "original", "triggerRef": "ops-2", "commitRef": "ops-commit-3", "commitSeq": 3,
+          "action": "promote@1", "instanceRef": "ops-3", "kind": "original", "triggerRef": "ops-2", "commitRef": "ops-commit-3", "commitSeq": 4,
           "versionRefs": ["promotion-version"], "keys": {"service": "catalogue", "cohort": "canary"}, "grade": "sampled"
         },
         {
-          "action": "slo@1", "instanceRef": "ops-4", "kind": "point", "triggerRef": "ops-2", "commitRef": "ops-commit-4", "commitSeq": 4,
+          "action": "slo@1", "instanceRef": "ops-4", "kind": "point", "triggerRef": "ops-2", "commitRef": "ops-commit-4", "commitSeq": 5,
           "versionRefs": ["slo-point"], "keys": {"service": "catalogue", "cohort": "canary"}, "grade": "sampled"
         },
         {
-          "action": "outcome@1", "instanceRef": "ops-5", "kind": "original", "triggerRef": "ops-3", "commitRef": "ops-commit-5", "commitSeq": 5,
+          "action": "outcome@1", "instanceRef": "ops-5", "kind": "original", "triggerRef": "ops-3", "commitRef": "ops-commit-5", "commitSeq": 6,
           "versionRefs": ["outcome-version"], "keys": {"service": "catalogue", "cohort": "canary"}, "grade": "sampled"
+        },
+        {
+          "action": "budget@1", "instanceRef": "ops-budget", "kind": "decision", "triggerRef": "ops-2", "commitRef": "budget-commit", "commitSeq": 3,
+          "versionRefs": ["budget-version"], "keys": {"budget": "allow", "service": "catalogue", "version": "v7", "cohort": "canary"}, "grade": "sampled"
         }
       ]
     }

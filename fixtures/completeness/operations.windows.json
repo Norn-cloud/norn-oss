@@ -26,5 +26,19 @@
     "sources": ["promote@1", "outcome@1"],
     "gapFree": true,
     "coverage": [{"requirementId": "rollout", "assertionId": "promotion-outcome", "kind": "original", "causalLinksComplete": true}]
+  },
+  {
+    "firstCommit": 1,
+    "throughCommit": 10,
+    "sources": ["deploy@1", "budget@1"],
+    "gapFree": true,
+    "coverage": [
+      {
+        "requirementId": "rollout",
+        "assertionId": "deployment-budget",
+        "kind": "decision",
+        "causalLinksComplete": true
+      }
+    ]
   }
 ]

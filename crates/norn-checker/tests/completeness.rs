@@ -47,53 +47,52 @@ fn with_windows(mut p: Probe, input: &str) -> Probe {
     p
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Control {
+    assertion: String,
+    trigger: Option<String>,
+    verdict: Verdict,
+    reason: Reason,
+    replay: Option<usize>,
+    remove: Option<usize>,
+    #[serde(default)]
+    set: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
 #[test]
-fn assembled_operations_journey_and_controls() -> Result<(), Box<dyn std::error::Error>> {
-    let source = include_str!("../../../fixtures/completeness/operations.json");
-    let windows = include_str!("../../../fixtures/completeness/operations.windows.json");
-    let complete = with_windows(serde_json::from_str(source)?, windows);
-    let deploy = |p: &Probe, verdict| finding(p, "release-deploy", Some("ops-1"), verdict);
-    for (id, trigger) in [
-        ("release-deploy", "ops-1"),
-        ("deploy-promote", "ops-2"),
-        ("deployment-slo", "ops-2"),
-        ("promotion-outcome", "ops-3"),
-    ] {
-        finding(&complete, id, Some(trigger), Satisfied);
+fn assembled_journeys_and_controls() -> Result<(), Box<dyn std::error::Error>> {
+    for name in ["operations", "publication"] {
+        let read = |suffix: &str| {
+            std::fs::read_to_string(format!("../../fixtures/completeness/{name}{suffix}.json"))
+        };
+        let complete = with_windows(serde_json::from_str(&read("")?)?, &read(".windows")?);
+        assert_eq!(complete.pins.origin, Origin::Synthetic);
+        if name == "publication" {
+            let keys = &complete.evidence[0].observations[0].keys;
+            assert_ne!(keys["author"], keys["reviewer"]);
+            assert_eq!(keys["author"], "writer");
+        }
+        let cases: std::collections::BTreeMap<String, Control> =
+            serde_json::from_str(&read(".cases")?)?;
+        for (label, c) in cases {
+            let mut p = complete.clone();
+            let events = &mut p.evidence[0].observations;
+            if let Some(i) = c.replay {
+                events.push(events[i].clone());
+            }
+            if let Some(i) = c.remove {
+                events.remove(i);
+            }
+            let mut value = serde_json::to_value(p)?;
+            for (path, replacement) in c.set {
+                *value.pointer_mut(&path).ok_or(path)? = replacement;
+            }
+            let probe = serde_json::from_value(value)?;
+            let f = finding(&probe, &c.assertion, c.trigger.as_deref(), c.verdict);
+            assert_eq!(f.reason, c.reason, "{name}: {label}");
+        }
     }
-    let mut p = complete.clone();
-    let events = &mut p.evidence[0].observations;
-    events.push(events[1].clone());
-    deploy(&p, Satisfied);
-    let replay = p.evidence[0].observations.last_mut().ok_or("replay")?;
-    replay.instance_ref = "ops-deploy-replay".into();
-    replay.commit_ref = "ops-commit-replay".into();
-    replay.commit_seq = 6;
-    deploy(&p, Counterexample);
-    let mut p = complete.clone();
-    let keys = &mut p.evidence[0].observations[1].keys;
-    keys.insert("service".into(), "billing".into());
-    deploy(&p, Counterexample);
-    let mut p = complete.clone();
-    let collector = &mut p.evidence[0].observations[4];
-    collector.instance_ref = "unbound-collector".into();
-    collector.kind = Kind::Collector;
-    collector.version_refs.clear();
-    collector.trigger_ref = Some("ops-3".into());
-    finding(&p, "promotion-outcome", Some("ops-3"), MissingEvidence);
-    let mut p = complete.clone();
-    let slo = p.evidence[3].window.as_mut().ok_or("SLO window")?;
-    slo.coverage[0].kind = Kind::Original;
-    finding(&p, "deployment-slo", Some("ops-2"), MissingEvidence);
-    let mut p = complete.clone();
-    let window = p.evidence[1].window.as_mut().ok_or("deploy window")?;
-    window.sources.clear();
-    deploy(&p, MissingEvidence);
-    let mut p = complete;
-    for batch in &mut p.evidence {
-        batch.pins.scope_ref = "other-tenant".into();
-    }
-    finding(&p, "release-deploy", None, MissingEvidence);
     Ok(())
 }
 

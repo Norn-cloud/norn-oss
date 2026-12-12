@@ -1,0 +1,133 @@
+{
+  "review": {
+    "assertion": "review",
+    "trigger": "doc-1",
+    "verdict": "satisfied",
+    "reason": "matched"
+  },
+  "request": {
+    "assertion": "request",
+    "trigger": "doc-1",
+    "verdict": "satisfied",
+    "reason": "matched"
+  },
+  "permission": {
+    "assertion": "permission",
+    "trigger": "doc-3",
+    "verdict": "satisfied",
+    "reason": "matched"
+  },
+  "publication": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "satisfied",
+    "reason": "matched"
+  },
+  "identical replay": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "satisfied",
+    "reason": "matched",
+    "replay": 4
+  },
+  "distinct commit": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "counterexample",
+    "reason": "duplicate_commit",
+    "replay": 4,
+    "set": {
+      "/evidence/0/observations/5/instanceRef": "duplicate",
+      "/evidence/0/observations/5/commitRef": "second-commit",
+      "/evidence/0/observations/5/commitSeq": 7
+    }
+  },
+  "self approval": {
+    "assertion": "review",
+    "trigger": "doc-1",
+    "verdict": "counterexample",
+    "reason": "key_mismatch",
+    "set": {
+      "/evidence/0/observations/1/keys/reviewer": "writer"
+    }
+  },
+  "stale review": {
+    "assertion": "review",
+    "trigger": "doc-1",
+    "verdict": "counterexample",
+    "reason": "key_mismatch",
+    "set": {
+      "/evidence/0/observations/1/keys/revision": "r1"
+    }
+  },
+  "stale publication": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "counterexample",
+    "reason": "key_mismatch",
+    "set": {
+      "/evidence/0/observations/4/keys/revision": "r1"
+    }
+  },
+  "revoked role": {
+    "assertion": "permission",
+    "trigger": "doc-3",
+    "verdict": "counterexample",
+    "reason": "key_mismatch",
+    "set": {
+      "/evidence/0/observations/3/keys/role": "revoked"
+    }
+  },
+  "denied permission": {
+    "assertion": "permission",
+    "trigger": "doc-3",
+    "verdict": "counterexample",
+    "reason": "key_mismatch",
+    "set": {
+      "/evidence/0/observations/3/keys/disposition": "deny"
+    }
+  },
+  "missing review": {
+    "assertion": "review",
+    "trigger": "doc-1",
+    "verdict": "proven_absence",
+    "reason": "complete_window",
+    "remove": 1
+  },
+  "partial coverage without review": {
+    "assertion": "review",
+    "trigger": "doc-1",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "remove": 1,
+    "set": {
+      "/evidence/1/window": null
+    }
+  },
+  "missing permission": {
+    "assertion": "permission",
+    "trigger": "doc-3",
+    "verdict": "proven_absence",
+    "reason": "complete_window",
+    "remove": 3
+  },
+  "partial coverage without permission": {
+    "assertion": "permission",
+    "trigger": "doc-3",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "remove": 3,
+    "set": {
+      "/evidence/3/window": null
+    }
+  },
+  "foreign scope": {
+    "assertion": "review",
+    "trigger": null,
+    "verdict": "missing_evidence",
+    "reason": "incomplete_window",
+    "set": {
+      "/pins/scopeRef": "other-tenant"
+    }
+  }
+}

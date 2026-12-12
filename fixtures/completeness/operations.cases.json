@@ -1,0 +1,142 @@
+{
+  "release-deploy": {
+    "assertion": "release-deploy",
+    "trigger": "ops-1",
+    "verdict": "satisfied",
+    "reason": "matched"
+  },
+  "deploy-promote": {
+    "assertion": "deploy-promote",
+    "trigger": "ops-2",
+    "verdict": "satisfied",
+    "reason": "matched"
+  },
+  "deployment-slo": {
+    "assertion": "deployment-slo",
+    "trigger": "ops-2",
+    "verdict": "satisfied",
+    "reason": "matched"
+  },
+  "promotion-outcome": {
+    "assertion": "promotion-outcome",
+    "trigger": "ops-3",
+    "verdict": "satisfied",
+    "reason": "matched"
+  },
+  "deployment-budget": {
+    "assertion": "deployment-budget",
+    "trigger": "ops-2",
+    "verdict": "satisfied",
+    "reason": "matched"
+  },
+  "identical replay": {
+    "assertion": "release-deploy",
+    "trigger": "ops-1",
+    "verdict": "satisfied",
+    "reason": "matched",
+    "replay": 1
+  },
+  "distinct commit": {
+    "assertion": "release-deploy",
+    "trigger": "ops-1",
+    "verdict": "counterexample",
+    "reason": "duplicate_commit",
+    "replay": 1,
+    "set": {
+      "/evidence/0/observations/6/instanceRef": "duplicate",
+      "/evidence/0/observations/6/commitRef": "second-commit",
+      "/evidence/0/observations/6/commitSeq": 7
+    }
+  },
+  "wrong service": {
+    "assertion": "release-deploy",
+    "trigger": "ops-1",
+    "verdict": "counterexample",
+    "reason": "key_mismatch",
+    "set": {
+      "/evidence/0/observations/1/keys/service": "billing"
+    }
+  },
+  "wrong promoted cohort": {
+    "assertion": "deploy-promote",
+    "trigger": "ops-2",
+    "verdict": "counterexample",
+    "reason": "key_mismatch",
+    "set": {
+      "/evidence/0/observations/2/keys/cohort": "stable"
+    }
+  },
+  "budget denied": {
+    "assertion": "deployment-budget",
+    "trigger": "ops-2",
+    "verdict": "counterexample",
+    "reason": "key_mismatch",
+    "set": {
+      "/evidence/0/observations/5/keys/budget": "deny"
+    }
+  },
+  "missing budget": {
+    "assertion": "deployment-budget",
+    "trigger": "ops-2",
+    "verdict": "proven_absence",
+    "reason": "complete_window",
+    "remove": 5
+  },
+  "collector without version": {
+    "assertion": "promotion-outcome",
+    "trigger": "ops-3",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "set": {
+      "/evidence/0/observations/4/kind": "collector",
+      "/evidence/0/observations/4/versionRefs": [],
+      "/evidence/0/observations/4/instanceRef": "unbound-collector"
+    }
+  },
+  "wrong coverage kind": {
+    "assertion": "deployment-slo",
+    "trigger": "ops-2",
+    "verdict": "missing_evidence",
+    "reason": "incomplete_window",
+    "set": {
+      "/evidence/3/window/coverage/0/kind": "original"
+    }
+  },
+  "missing sources": {
+    "assertion": "release-deploy",
+    "trigger": "ops-1",
+    "verdict": "missing_evidence",
+    "reason": "incomplete_window",
+    "set": {
+      "/evidence/1/window/sources": []
+    }
+  },
+  "one point suffices for measurement": {
+    "assertion": "deployment-slo",
+    "trigger": "ops-2",
+    "verdict": "satisfied",
+    "reason": "matched",
+    "set": {
+      "/evidence/3/window/throughCommit": 5,
+      "/assertions/2/analysis": "measurement"
+    }
+  },
+  "one point without full interval": {
+    "assertion": "deployment-slo",
+    "trigger": "ops-2",
+    "verdict": "missing_evidence",
+    "reason": "incomplete_window",
+    "set": {
+      "/evidence/3/window/throughCommit": 5
+    }
+  },
+  "foreign scope": {
+    "assertion": "release-deploy",
+    "trigger": null,
+    "verdict": "missing_evidence",
+    "reason": "incomplete_window",
+    "set": {
+      "/pins/scopeRef": "other-tenant"
+    }
+  }
+}
