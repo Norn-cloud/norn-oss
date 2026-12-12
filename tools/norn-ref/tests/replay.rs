@@ -50,7 +50,8 @@ fn compiled_cash_shift_binds_links_pins_consumes_and_produces_atomically() {
         "minor"
     );
     req["receipts"] = result["receipts"].clone();
-    req["head"] = result["head"].clone();
+    // Receipt head from the historical dual-body treasury fixture at b28099c633.
+    req["head"] = json!("9d35d56fc05b52b16f09317e25f80fdb2ce0a731629052ad3cd614aac00456d2");
     assert_eq!(execute("replay-trace", &req).unwrap(), result);
     let digest = req["receipts"][0]["hash"].as_str().unwrap();
     let mut bytes = digest.as_bytes().to_vec();
