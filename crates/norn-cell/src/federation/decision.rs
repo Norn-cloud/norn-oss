@@ -206,6 +206,7 @@ fn receive(
         if previous.is_some() {
             return Err(FederationError::ConflictingRetry);
         }
+        let _ = quota(sql, &terms.budget)?;
         (
             Reservation {
                 reserve: message.clone(),

@@ -163,6 +163,11 @@ async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> Tes
     transfer(&mut store, &mut wh, budget, 10, State::Accepted)?;
     transfer(&mut store, &mut wh, budget, 20, State::Expired)?;
     let (rel, rec) = transfer(&mut store, &mut wh, budget, 30, State::Released)?;
+    let mut empty = open(&dir.path().join("empty.db"), owner('b', 0)?, &split)?;
+    let rejected = empty.receive(30, store.ownership(), &rel);
+    assert!(matches!(rejected, Err(Fe::UnknownBudget)));
+    assert_eq!(empty.commitment(&rel.commitment.id)?.value, None);
+    assert!(empty.outbox(0, 10)?.value.is_empty());
     let wh_backup = dir.path().join("warehouse-restored.sqlite");
     wh.backup_to_file(&wh_backup)?;
     let mut conflict = rel.clone();
