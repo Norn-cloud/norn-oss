@@ -6,6 +6,7 @@ use norn_ir::{BusinessPackRoot, PackInstance, PackInstanceRef};
 use serde_json::Value;
 
 use super::{Narrowing, push_narrowing};
+use crate::entity_scopes::{ScopeKey, scope_key};
 
 fn composition(payload: &Value) -> Option<Vec<PackInstance>> {
     match serde_json::from_value::<BusinessPackRoot>(payload.clone()).ok()? {
@@ -16,10 +17,18 @@ fn composition(payload: &Value) -> Option<Vec<PackInstance>> {
     }
 }
 
-fn by_identity(instances: Vec<PackInstance>) -> BTreeMap<String, PackInstance> {
-    instances
+type Imports = BTreeMap<String, PackInstanceRef>;
+
+fn imports(payload: &Value) -> BTreeMap<(ScopeKey, String), Imports> {
+    composition(payload)
+        .unwrap_or_default()
         .into_iter()
-        .map(|instance| (instance.instance_id.clone(), instance))
+        .map(|instance| {
+            (
+                (scope_key(&instance.scope), instance.instance_id),
+                instance.imports,
+            )
+        })
         .collect()
 }
 
@@ -38,32 +47,26 @@ fn endpoint(reference: Option<&PackInstanceRef>) -> String {
     )
 }
 
-/// Report changes to explicit imports on composition instances retained by identity.
+/// Match by the same scope and identity as admission. A new consumer has
+/// no prior decision to revise. Removing a consumer retires all its imports.
 pub(super) fn diff(
     artifact_id: &str,
     previous_payload: &Value,
     candidate_payload: &Value,
     out: &mut Vec<Narrowing>,
 ) {
-    let (Some(previous), Some(candidate)) = (
-        composition(previous_payload).map(by_identity),
-        composition(candidate_payload).map(by_identity),
-    ) else {
-        return;
-    };
-
-    for (instance_id, old_instance) in &previous {
-        let Some(new_instance) = candidate.get(instance_id) else {
-            continue;
-        };
-        let aliases = old_instance
-            .imports
+    let candidate = imports(candidate_payload);
+    let empty = Imports::new();
+    for (key, previous) in imports(previous_payload) {
+        let current = candidate.get(&key).unwrap_or(&empty);
+        let (scope, instance_id) = key;
+        for alias in previous
             .keys()
-            .chain(new_instance.imports.keys())
-            .collect::<BTreeSet<_>>();
-        for alias in aliases {
-            let old = old_instance.imports.get(alias);
-            let new = new_instance.imports.get(alias);
+            .chain(current.keys())
+            .collect::<BTreeSet<_>>()
+        {
+            let old = previous.get(alias);
+            let new = current.get(alias);
             if old == new {
                 continue;
             }
@@ -82,7 +85,7 @@ pub(super) fn diff(
                     after.clone(),
                 ],
                 format!(
-                    "accepted provider binding {instance_id}.{alias} changed from {before} to {after}; reconcile the selected capability and its effect contract"
+                    "accepted provider binding {instance_id}.{alias} in scope {scope:?} changed from {before} to {after}; reconcile the selected capability and its effect contract"
                 ),
             );
         }

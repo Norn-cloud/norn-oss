@@ -815,13 +815,15 @@ fn artifact_removal(artifact: &ArtifactEnvelope, out: &mut Vec<Narrowing>) {
                 "RelationIR link artifact removed".to_owned(),
             );
         }
+        ArtifactKind::BusinessPack => {
+            bindings::diff(&artifact.artifact_id, &payload, &Value::Null, out)
+        }
         ArtifactKind::Entity
         | ArtifactKind::Rule
         | ArtifactKind::Connector
         | ArtifactKind::Widget
         | ArtifactKind::Customization
         | ArtifactKind::Setting
-        | ArtifactKind::BusinessPack
         | ArtifactKind::Policy
         | ArtifactKind::Derived
         | ArtifactKind::SourceSchema
@@ -885,7 +887,13 @@ fn diff_changed_artifact(
         (ArtifactKind::BusinessPack, ArtifactKind::BusinessPack) => {
             bindings::diff(&previous.artifact_id, &old_payload, &new_payload, out);
         }
-        (ArtifactKind::Action | ArtifactKind::Mapping | ArtifactKind::Law, _) => {
+        (
+            ArtifactKind::Action
+            | ArtifactKind::Mapping
+            | ArtifactKind::Law
+            | ArtifactKind::BusinessPack,
+            _,
+        ) => {
             artifact_removal(previous, out);
         }
         _ => {}

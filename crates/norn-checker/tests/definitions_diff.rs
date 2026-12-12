@@ -50,18 +50,23 @@ fn kinds(diff: &DefinitionDiff) -> Vec<&str> {
 
 fn composition_pack(base: &Value, imports: &Value, reverse: bool) -> norn_ir::ArtifactEnvelope {
     let mut value = base.clone();
-    value["payload"]["instances"][0]["imports"] = imports.clone();
+    let instances = value["payload"]["instances"].as_array_mut().unwrap();
+    let mut other = instances[0].clone();
+    other["scope"]["orgId"] = json!("other");
+    instances.push(other);
+    if imports.is_null() {
+        instances.remove(0);
+    } else {
+        instances[0]["imports"] = imports.clone();
+    }
     if reverse {
-        value["payload"]["instances"]
-            .as_array_mut()
-            .unwrap()
-            .reverse();
+        instances.reverse();
     }
     decode(&value)
 }
 
 #[test]
-fn retained_composition_instances_report_import_binding_changes_only() {
+fn scoped_composition_imports_report_changes_and_removals() {
     let fixture: Value =
         serde_json::from_str(include_str!("fixtures/definitions_diff.composition.json")).unwrap();
     let base = &fixture["base"];

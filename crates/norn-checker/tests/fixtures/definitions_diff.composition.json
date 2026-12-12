@@ -217,6 +217,33 @@
       ]
     },
     {
+      "name": "consumer removed",
+      "before": {
+        "ledger": {
+          "instanceId": "finance.primary",
+          "pack": {
+            "artifactId": "commerce.ledger",
+            "version": "1.0.0",
+            "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        }
+      },
+      "after": null,
+      "reverse": false,
+      "expected": [
+        {
+          "artifactId": "commerce.application",
+          "property": "ledger",
+          "ids": [
+            "commerce.orders",
+            "ledger",
+            "finance.primary@commerce.ledger:1.0.0#cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "<unbound>"
+          ]
+        }
+      ]
+    },
+    {
       "name": "instance order changed",
       "before": {
         "ledger": {
