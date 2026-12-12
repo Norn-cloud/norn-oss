@@ -92,6 +92,39 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
         };
         response
     };
+    let shares = [(origin.clone(), 70), (target.clone(), 30)];
+    let cap = EscrowBudget::new("pages".into(), 100, shares.into())?;
+    let (mut src, mut dst) = (open("src", 1)?.1, open("dst", 2)?.1);
+    for host in [&mut src, &mut dst] {
+        actor(host)?.submit(1, 1, Cmd::Install(&cap))?;
+    }
+    let (budget, peer) = (&cap.id()?, &target);
+    let hold = Cmd::Reserve {
+        target: peer,
+        budget,
+        amount: 1,
+        expires_at: 10,
+    };
+    for key in 2..=66 {
+        actor(&mut src)?.submit(key, 2, hold.clone())?;
+    }
+    let (page, bound) = actor(&mut src)?.prepare_sweep(0, None)?;
+    assert_eq!((page.len(), bound), (64, Some(66)));
+    let lost = page.first().ok_or("empty page")?.body();
+    let received = post(&mut dst, lost, 3);
+    assert_eq!(received.status, 200);
+    drop(src);
+    let mut src = open("src", 1)?.1;
+    actor(&mut src)?.submit(67, 4, hold)?;
+    let (tail, resume) =
+        actor(&mut src)?.prepare_sweep(page.last().ok_or("no cursor")?.sequence(), bound)?;
+    assert_eq!((tail.len(), resume), (1, None));
+    let (retry, next_bound) = actor(&mut src)?.prepare_sweep(0, resume)?;
+    assert_eq!(next_bound, Some(67));
+    assert_eq!(
+        post(&mut dst, retry.first().ok_or("no retry")?.body(), 5),
+        received
+    );
     let shares = [(origin.clone(), 60), (target.clone(), 40)];
     let genesis = EscrowBudget::new("cap".into(), 100, shares.into())?;
     let budget = &genesis.id()?;

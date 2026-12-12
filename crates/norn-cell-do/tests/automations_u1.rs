@@ -16,7 +16,7 @@ mod cases {
     use norn_api::refusal::Refusal;
     use norn_cell::StoreOptions;
     use norn_cell::engine::{NativeEngine, SqlEngine};
-    use norn_cell::retained::RetainedLifecycle;
+    use norn_cell::retained::{RetainedAuthority, RetainedLifecycle};
     use norn_cell_do::server::Response;
     use norn_ir::RuntimeValue;
     use serde_json::{Value, json};
@@ -71,6 +71,12 @@ mod cases {
             self.tenant
                 .serving_host()
                 .ok_or_else(|| "tenant has no serving host".into())
+        }
+
+        fn automation_authority(&self, id: &str) -> TestResult<RetainedAuthority> {
+            checked(self.host()?.retained_definition(id))?
+                .and_then(|row| row.definition.authority)
+                .ok_or_else(|| format!("missing bound automation authority for {id}").into())
         }
 
         fn install_as_owner(&mut self, mut def: Value) -> TestResult {
@@ -329,13 +335,7 @@ mod cases {
             assert_eq!(response.status, status, "{role}: {}", response.body);
         }
 
-        let host = owner_only.host()?;
-        let stored = checked(host.retained_definition("ops.owner_auto"))?
-            .ok_or("missing retained automation")?;
-        let authority = stored
-            .definition
-            .authority
-            .ok_or("missing server-bound authority")?;
+        let authority = owner_only.automation_authority("ops.owner_auto")?;
         assert_eq!(authority.author.subject, "user:user-owner-of-org_a");
         assert_eq!(authority.action_id, MELT_ACTION);
         assert_eq!(authority.object_type, MELT);
@@ -373,15 +373,9 @@ mod cases {
                 .ok_or("missing commit sequence")?;
 
         let host = shared.host()?;
-        let stored = checked(host.retained_definition("ops.no_borrowing"))?
-            .ok_or("missing retained automation")?;
+        let authority = shared.automation_authority("ops.no_borrowing")?;
         assert_eq!(
-            stored
-                .definition
-                .authority
-                .as_ref()
-                .map(|a| a.author.subject.as_str()),
-            Some("user:user-owner-of-org_a"),
+            authority.author.subject, "user:user-owner-of-org_a",
             "authority must stay bound to installing author, never trigger actor"
         );
         assert_eq!(checked(pending_automation_trigger_count(host))?, 1);
@@ -457,35 +451,18 @@ mod cases {
 
     const SPECIAL_MELT: &str = "constitution.SpecialMelt";
 
-    fn special_melt_artifact() -> Value {
-        json!({
-            "artifactId": "constitution.SpecialMelt.entity",
-            "dependencies": [{ "artifactId": "constitution.Melt.entity", "kind": "entity",
-                "required": true, "version": "1.0.0" }],
-            "irVersion": "0.1", "kind": "entity", "lifecycle": "draft",
-            "name": "Special fine-metal conversion", "namespace": "constitution",
-            "payload": { "entityVersion": "2.0", "objectType": {
-                "name": SPECIAL_MELT, "extends": MELT, "properties": []
-            } },
-            "provenance": { "source": "authoring_sdk", "sourcePath": "tests/automations_u1.rs" },
-            "scope": { "orgId": "org_a", "environmentId": "prod" },
-            "version": "1.0.0"
-        })
-    }
-
     /// 6d. Watching a supertype requires an explicit Cedar grant across every
     /// subtype the automation rule can match; granting only the supertype
     /// refuses, while granting supertype and subtype binds both parent grant ids.
     #[test]
     fn supertype_automation_requires_author_grant_on_every_subtype() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let special_entity = special_melt_artifact();
+        let special_entity: Value =
+            serde_json::from_str(include_str!("fixtures/special-melt.json"))?;
         let mut parent_only_artifacts = melt_artifacts_with_policy(&["owner"]);
         parent_only_artifacts.push(special_entity.clone());
-        let mut parent_only = provisioned(
-            &dir.path().join("parent-only.sqlite"),
-            &parent_only_artifacts,
-        );
+        let parent_path = dir.path().join("parent-only.sqlite");
+        let mut parent_only = provisioned(&parent_path, &parent_only_artifacts);
         let watch_parent = watch("ops.watch_parent", "Watch parent");
         let refused_parent = parent_only.definition("admit", "owner", &watch_parent);
         assert_eq!(
@@ -508,13 +485,7 @@ mod cases {
         ]);
         let mut both = provisioned(&dir.path().join("both.sqlite"), &both_artifacts);
         both.install_as_owner(watch_parent)?;
-        let host = both.host()?;
-        let stored = checked(host.retained_definition("ops.watch_parent"))?
-            .ok_or("missing retained automation")?;
-        let authority = stored
-            .definition
-            .authority
-            .ok_or("missing bound authority")?;
+        let authority = both.automation_authority("ops.watch_parent")?;
         let grants = authority.parent_grant_ids;
         assert_eq!(grants.len(), 2, "{grants:?}");
         for name in ["melt_parent", "melt_special"] {
@@ -544,18 +515,13 @@ mod cases {
             run_key.as_str(),
             approved_key.as_str(),
         ] {
-            let (status, refusal) = call_melt(
-                cell,
-                OPERATOR,
-                &melt_body("melt-reserved", "12", "10", reserved),
-            );
+            let body = melt_body("melt-reserved", "12", "10", reserved);
+            let (status, refusal) = call_melt(cell, OPERATOR, &body);
             assert_eq!(status, 400, "{reserved}: {refusal}");
             let field = |key| refusal.pointer(key).and_then(Value::as_str);
             assert_eq!(field("/code"), Some("request.invalid"), "{refusal}");
-            assert_eq!(
-                field("/diagnostics/0/span/pointer"),
-                Some("/idempotencyKey")
-            );
+            let pointer = field("/diagnostics/0/span/pointer");
+            assert_eq!(pointer, Some("/idempotencyKey"));
         }
         let path = format!("/v1/objects/{MELT}/melt-reserved");
         let (get_status, _) = call(cell, "GET", &path, OPERATOR, "");
