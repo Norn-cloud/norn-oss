@@ -147,9 +147,9 @@ describe("closures, sum and day helpers", () => {
 
   test("refuse what norn-zen/6 refuses, before the checker sees it", () => {
     const refuse = (expression: () => X.Expr, message: RegExp) => expect(() => L.zenPredicate(expression(), entry)).toThrow(message)
-    refuse(() => X.some(self("status"), (l) => X.lit(true)), /iterates a list/)
+    refuse(() => X.some(self("status"), () => X.lit(true)), /iterates a list/)
     refuse(() => X.some(self("lines"), (l) => X.field(l, "amount")), /body must be Boolean/)
-    refuse(() => X.eq(X.call("len", X.map(self("lines"), (l) => X.lit(null))), X.lit(0)), /map body must not be null/)
+    refuse(() => X.eq(X.call("len", X.map(self("lines"), () => X.lit(null))), X.lit(0)), /map body must not be null/)
     refuse(() => X.eq(X.sum(X.map(self("lines"), (l) => X.field(l, "sku"))), X.lit(0)), /sum expects a list of numbers/)
     refuse(() => X.le(X.call("days_between", self("issue_date"), self("due_date")), X.lit(1)), /parsed dates/)
     refuse(() => X.ge(X.addDays(self("issue_date"), X.lit("x")), X.call("date", self("due_date"))), /whole number of days/)
@@ -255,23 +255,29 @@ export const law = Norn.law("solvent", { on: Account, ${spec}, because: "x" })
     } finally { rmSync(dir, { recursive: true, force: true }) }
   }
 
-  test("refusals name the construct at the author's line", () => {
-    const refuse = (spec: string, typeName?: string): { codes: string[]; messages: string[]; line: number } => {
-      const result = compileLaw(spec, typeName)
+  for (const [spec, code] of [
+    ["must: (self) => self.balance >= 0, never: (self) => self.balance < 0", "NORN-FLOW-TYPE"],
+    ["must: (self) => self.missing >= 0", "NORN-FLOW-TYPE"],
+    ["must: (self) => self.balance >= 0, within: { before: (self) => self.opened }", "NORN-FLOW-SLICE"],
+    ["must: (self) => self.balance >= 0, within: { before: (self) => Norn.addDays(self.opened, 3) }", "NORN-FLOW-EXPRESSION"],
+    ["must: (self) => self.balance >= 0, within: { days: 0 }", "NORN-FLOW-LITERAL"],
+    ["must: (self) => self.account_id > \"a\"", "NORN-FLOW-EXPRESSION"],
+    ["must: (self) => self.opened < self.closes_at", "NORN-FLOW-TYPE"],
+    // A Number round trip would round this beyond-u64 duration down.
+    ["must: (self) => self.balance >= 0, within: { days: 9007199254740993 }", "NORN-FLOW-LITERAL"],
+  ] as const) {
+    test(`refusal names ${code} at the author's line for ${spec}`, () => {
+      const result = compileLaw(spec)
       if (result.ok) throw new Error(`accepted: ${spec}`)
-      return { codes: result.diagnostics.map((d) => d.code), messages: result.diagnostics.map((d) => d.message), line: result.diagnostics[0]!.start.line }
-    }
-    expect(refuse("must: (self) => self.balance >= 0, never: (self) => self.balance < 0")).toMatchObject({ codes: expect.arrayContaining(["NORN-FLOW-TYPE"]), line: 4 })
-    expect(refuse("must: (self) => self.missing >= 0")).toMatchObject({ codes: expect.arrayContaining(["NORN-FLOW-TYPE"]), line: 4 })
-    expect(refuse("must: (self) => self.balance >= 0, within: { before: (self) => self.opened }")).toMatchObject({ codes: expect.arrayContaining(["NORN-FLOW-SLICE"]), line: 4 })
-    expect(refuse("must: (self) => self.balance >= 0, within: { before: (self) => Norn.addDays(self.opened, 3) }")).toMatchObject({ codes: expect.arrayContaining(["NORN-FLOW-EXPRESSION"]), line: 4 })
-    expect(refuse("must: (self) => self.balance >= 0, within: { days: 0 }")).toMatchObject({ codes: expect.arrayContaining(["NORN-FLOW-LITERAL"]), line: 4 })
-    expect(refuse("must: (self) => self.account_id > \"a\"")).toMatchObject({ codes: expect.arrayContaining(["NORN-FLOW-EXPRESSION"]), line: 4 })
-    expect(refuse("must: (self) => self.opened < self.closes_at")).toMatchObject({ codes: expect.arrayContaining(["NORN-FLOW-TYPE"]), line: 4 })
-    // Past 2^53 a Number round trip would round this down; the exact value is past u64 milliseconds.
-    expect(refuse("must: (self) => self.balance >= 0, within: { days: 9007199254740993 }")).toMatchObject({ codes: expect.arrayContaining(["NORN-FLOW-LITERAL"]), line: 4 })
-    // A subject without a namespace has no owner to infer.
-    expect(refuse("must: (self) => self.balance >= 0", "Account").messages).toEqual(expect.arrayContaining([expect.stringContaining("law subject \"Account\" is not a qualified type name")]))
+      expect({ codes: result.diagnostics.map(d => d.code), line: result.diagnostics[0]!.start.line })
+        .toMatchObject({ codes: expect.arrayContaining([code]), line: 4 })
+    })
+  }
+
+  test("a subject without a namespace has no owner to infer", () => {
+    const result = compileLaw("must: (self) => self.balance >= 0", "Account")
+    if (result.ok) throw new Error("accepted unqualified subject")
+    expect(result.diagnostics.map(d => d.message)).toEqual(expect.arrayContaining([expect.stringContaining('law subject "Account" is not a qualified type name')]))
   })
 
   test("within keeps the literal's exact value up to u64 milliseconds", () => {

@@ -1,4 +1,7 @@
-#![allow(clippy::disallowed_methods)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "CLI contract tests spawn the compiled interpreter"
+)]
 
 use std::io::Write;
 use std::path::Path;
@@ -29,18 +32,25 @@ fn fixture_oracle_exercises_every_committed_treasury_program() {
 
 #[test]
 fn stdin_traps_have_nonzero_exit_status() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_norn-ref"))
-        .arg("eval-program")
-        .stdin(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let request = br#"{"program":{"params":[],"body":{"lets":[],"result":3}}}"#;
-    child.stdin.take().unwrap().write_all(request).unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(!out.status.success());
-    assert_eq!(
-        serde_json::from_slice::<Value>(&out.stderr).unwrap(),
-        json!({"trap":"unbound"})
-    );
+    for (request, trap) in [
+        (
+            br#"{"program":{"params":[],"body":{"lets":[],"result":3}}}"#.as_slice(),
+            "unbound",
+        ),
+        (br#"{"secret":"never emit this","#.as_slice(), "input-json"),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_norn-ref"))
+            .arg("eval-program")
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(request).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(!out.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stderr).unwrap(),
+            json!({"trap":trap})
+        );
+    }
 }

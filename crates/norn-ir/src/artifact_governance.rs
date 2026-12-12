@@ -6,7 +6,7 @@
 //! directly writable in every lifecycle state.
 //!
 //! Verus verifies the exhaustive 17-kind x 7-lifecycle truth table directly on
-//! this file (`scripts/verify-kernel-inline-verus.sh`).
+//! this file (see `.github/workflows/nightly.yml`).
 
 #![deny(clippy::default_numeric_fallback)]
 

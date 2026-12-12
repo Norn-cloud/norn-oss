@@ -1,6 +1,6 @@
 //! Deterministic single-thread micro-benchmark of core Norn engine operations.
 //!
-//! Emits `METRIC {...}` JSON lines consumed by `scripts/metrics/run_probes.py`
+//! Emits `METRIC {...}` JSON lines
 //! (each metric is one batch run with `samples: 1` and operation counts in `workload`):
 //! - `cell.memory.rss_per_cell.bytes` (`VmRSS` delta per open in-memory cell on Linux)
 //! - `cell.commit.throughput.cmd_s` (single-cell governed commits/s)

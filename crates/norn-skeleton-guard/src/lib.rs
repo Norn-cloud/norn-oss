@@ -1,4 +1,4 @@
-//! Skeleton guard: enforces `knowledge/architecture/build-plan-2026-09-09/SKELETON.md`.
+//! Enforces the crate graph declared by per-crate `boundary.toml` files.
 //!
 //! Checks crate boundaries against `cargo metadata`, validates `boundary.toml` layout,
 //! and enforces the shrink-only baselines.
@@ -6,7 +6,7 @@
 //!
 //! - **All direct kinds:** `norn-*` edge table, ring-0 host/runtime and evaluator
 //!   bans, single-owner crates, and vendored `zen-*` path crates (`zen-pin.json`).
-//! - **Ring-0, normal + build:** exhaustive third-party allowlist from SKELETON.md.
+//! - **Ring-0, normal + build:** exhaustive third-party allowlist from boundary.toml.
 //! - **Test support (`norn-testkit`):** dev-dependency only; normal/build third-party
 //!   allowlisted.
 //! - **Ring-1, unscoped, tooling:** hard-rule bans plus `cargo deny check`.
@@ -22,6 +22,7 @@
 
 mod ascent;
 mod baseline_shrink;
+mod cli_compat;
 pub mod ci {
     pub mod cache;
     pub(crate) mod facts;
@@ -86,14 +87,14 @@ pub use raw_json::{
     RAW_JSON_BYTE_FNS, RAW_JSON_BYTES_OWNER, raw_json_byte_calls, raw_json_byte_calls_in,
 };
 
-/// Ring classification from SKELETON.md.
+/// Ring classification from boundary.toml.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub enum Ring {
     /// Ring 0 — pure, portable, synchronous, sans-IO semantic core (`wasm32`).
     Zero,
     /// Ring 1 — native driver and host perimeter.
     One,
-    /// Listed by SKELETON.md as "unchanged until their scoped plan work".
+    /// Crate outside the numbered rings.
     Unscoped,
     /// Test-support library (`norn-testkit`): any workspace crate may take it
     /// as a dev-dependency; no crate may take it as a normal or build
@@ -107,7 +108,7 @@ pub enum Ring {
     Vendored,
 }
 
-/// One crate's `boundary.toml`: its row of the SKELETON.md table.
+/// One crate's dependency policy from `boundary.toml`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CrateRule {
@@ -207,7 +208,7 @@ const NORN_CELL_NATIVE_DEPENDENCIES: &[&str] = &["rusqlite", "object_store", "to
 /// Shrink-only; must equal `baseline.json` `norn_edges`.
 pub const KNOWN_EDGE_VIOLATIONS: &[(&str, &str, &str)] = &[];
 
-/// Known ring-0 third-party dependencies SKELETON.md does not list:
+/// Known ring-0 third-party dependencies boundary.toml does not list:
 /// `(crate, dependency, reason)`. Shrink-only; must equal `baseline.json`
 /// `third_party`. Every pre-skeleton entry has been retired, so the allowlist
 /// is empty.
@@ -379,7 +380,7 @@ pub const SINGLE_OWNER: &[(&str, &str)] = &[
 /// imported byte-identical from the ZEN fork tag with
 /// `git subtree add --squash`; later changes are Norn commits in this
 /// repository. It is the only place the guard and the integrated
-/// dependency-tree gate (`scripts/zen-dependency-tree.sh`) read the vendor
+/// dependency-tree gate (`norn-gate zen-dependency-tree`) read the vendor
 /// path, crate map, provenance, and Norn profile from.
 pub const ZEN_PIN_JSON: &str = include_str!("../zen-pin.json");
 
@@ -791,17 +792,14 @@ pub fn check_zen_vendor(workspace_root: &Path, pin: &ZenPin) -> Vec<Violation> {
     out
 }
 
-/// Directories outside Cargo that must carry README.md + AGENTS.md; `apps/admin`
-/// is optional only while absent.
+/// Directories outside Cargo that require a README and a boundary manifest.
 pub const NON_CARGO_SURFACES: &[&str] = &["tools/norn-ts", "packages/norn-sdk", "sdks"];
 
 /// `norn-ir` non-private `validate_*` functions that predate the skeleton, as
 /// `<path relative to crates/norn-ir/src>::<fn name>`.
 ///
-/// SKELETON.md: "`norn-ir` contains no validation logic beyond serde/schemars
-/// derivation; `validate_*` functions move to `norn-checker`."
-/// moved every one, so the allowlist is empty; shrink-only, must equal
-/// `baseline.json` `norn_ir_validators`.
+/// Validation lives in `norn-checker`. Keep this empty list in sync with
+/// `norn_ir_validators` in `baseline.json`.
 pub const NORN_IR_VALIDATE_ALLOWLIST: &[&str] = &[];
 
 /// One broken skeleton rule.
@@ -848,7 +846,7 @@ fn matches_prefix(dep: &str, prefix: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('-') || rest.starts_with('_'))
 }
 
-/// Evaluates the SKELETON.md dependency rules against workspace metadata.
+/// Evaluates the boundary.toml dependency rules against workspace metadata.
 ///
 /// All direct dependency kinds are checked; see the crate docs for which
 /// rules apply to which kinds. Transitive edges are delegated to
@@ -1092,7 +1090,7 @@ fn check_norn_edge_kind(
             out.push(violation(
                 "norn-dev-only-edge",
                 format!(
-                    "`{name}` → `{dep_name}` ({} dependency): SKELETON.md admits this edge only as a dev-dependency",
+                    "`{name}` → `{dep_name}` ({} dependency): boundary.toml admits this edge only as a dev-dependency",
                     kind_label(kind)
                 ),
             ));
@@ -1109,7 +1107,7 @@ fn check_norn_edge_kind(
     out.push(violation(
         "norn-edge",
         format!(
-            "`{name}` → `{dep_name}` ({} dependency) is not an allowed SKELETON.md edge",
+            "`{name}` → `{dep_name}` ({} dependency) is not an allowed boundary.toml edge",
             kind_label(kind)
         ),
     ));
@@ -1176,7 +1174,7 @@ fn check_third_party_kind(
             out.push(violation(
                 "test-support-unlisted",
                 format!(
-                    "test-support crate `{name}` depends on `{dep_name}` ({kind}), which SKELETON.md does not list; allowed third-party: {:?}",
+                    "test-support crate `{name}` depends on `{dep_name}` ({kind}), which boundary.toml does not list; allowed third-party: {:?}",
                     rule.third_party
                 ),
             ));
@@ -1218,7 +1216,7 @@ fn check_third_party_kind(
     out.push(violation(
         "ring0-unlisted",
         format!(
-            "ring-0 crate `{name}` depends on `{dep_name}` ({kind}), which SKELETON.md does not list; allowed third-party: {:?}",
+            "ring-0 crate `{name}` depends on `{dep_name}` ({kind}), which boundary.toml does not list; allowed third-party: {:?}",
             rule.third_party
         ),
     ));
@@ -1277,8 +1275,7 @@ fn check_zen_dependency(
 }
 
 /// Asserts every classified crate and every non-Cargo surface carries
-/// README.md and AGENTS.md. Vendored crates ([`Ring::Vendored`]) carry them
-/// once, at the vendor root (`zen-pin.json` `vendor.path`).
+/// a README and a boundary manifest.
 #[must_use]
 pub fn check_layout(workspace_root: &Path, metadata: &Metadata) -> Vec<Violation> {
     workspace_policy::check_member_layout(

@@ -33,6 +33,5 @@ receipt digest. Changing a definition requires checking it again.
 The integration gate executes the block above through
 [`runnable-docs.test.ts`](../../../tools/norn-ts/test/runnable-docs.test.ts), which
 also compares the native and WASM receipts. The [status matrix](status.md) lists
-narrow release tests and remaining gaps. The intended concept-based authoring
-model is an [architecture design](../../architecture/adr/2026-11-01.md);
-its examples are not the current SDK syntax.
+narrow release tests and remaining gaps. See the [authoring handbook](../agent-handbook.md)
+for the current SDK syntax.

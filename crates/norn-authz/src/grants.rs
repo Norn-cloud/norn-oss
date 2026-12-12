@@ -1,8 +1,7 @@
 //! The capability conjunct of the AND rule, evaluated by Cedar
 //! Each [`CapabilityGrant`] lowers to one Cedar `permit` over a fixed,
 //! Norn-owned capability schema ([`CAPABILITY_SCHEMA`]). The policy compares
-//! every field exactly, so the semantics are those of `norn-engine`'s
-//! hand-rolled `authz_decision` (parity: `crates/norn-api/tests/`): subject,
+//! every field exactly, including subject,
 //! actor kind, agent session, all five scope dimensions (`None` matches only
 //! `None`), optional commit binding, and capability membership. Grants are
 //! data; they never reach the `AccessIR` policy set.
@@ -106,8 +105,7 @@ fn capability_schema() -> Result<Schema, AuthzError> {
 }
 
 impl CompiledGrants {
-    /// Validate and compile `grants` (rules of `norn-engine`'s
-    /// `validate_capability_grants`).
+    /// Validate and compile `grants` to Cedar.
     pub(crate) fn compile(grants: &[CapabilityGrant]) -> Result<Self, AuthzError> {
         let schema = capability_schema()?;
 

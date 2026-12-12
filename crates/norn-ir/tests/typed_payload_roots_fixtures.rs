@@ -11,8 +11,7 @@
 //! its `kind`, re-encode to the same canonical JSON (`norn-canonical` Norn1
 //! hash unchanged), and re-encode to the same raw `serde_json` bytes that were
 //! pinned before the payload roots became a tagged enum. The raw-byte pin
-//! matters because `norn-engine` hashes `serde_json::to_vec(artifact)` directly
-//! for `RuleIR` definition hashes.
+//! protects the original `RuleIR` definition hash input, `serde_json::to_vec(artifact)`.
 
 use norn_canonical::HashProfile;
 use norn_ir::{ArtifactEnvelope, ArtifactKind};

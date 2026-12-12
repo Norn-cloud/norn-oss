@@ -79,7 +79,7 @@ publish = false
 [workspace.dependencies]
 zen-expression = { path = "vendor/zen/core/expression", default-features = false }
 
-# Workspace lint law — see docs/platform/rust-safety-baseline.md.
+# Workspace lint levels. See clippy.toml for disallowed methods.
 # Deny tier is the target for kernel crates (norn-ir first). Crates that
 # cannot meet a deny lint yet downgrade it locally at the top of lib.rs with
 # a TODO(rust-safety) marker; new code must not add violations.

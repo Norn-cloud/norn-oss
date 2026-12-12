@@ -1643,15 +1643,6 @@ impl ArtifactPayload {
             Self::Model(payload) => payload.has_invalid_extensions(),
         }
     }
-
-    /// Transitional JSON view for callers not yet migrated to their typed root.
-    #[deprecated(
-        note = "migrate callers to ArtifactPayload variants; remove after norn-engine payload access is typed"
-    )]
-    #[must_use]
-    pub fn as_json_value(&self) -> JsonValue {
-        self.to_json_value()
-    }
 }
 
 impl PartialEq<JsonValue> for ArtifactPayload {

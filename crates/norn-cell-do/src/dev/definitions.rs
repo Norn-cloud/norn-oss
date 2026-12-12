@@ -10,7 +10,7 @@
 //! admission, the same restatement, the same sign-off check. The developer
 //! signs by saving the source; the recorded sign-off names them.
 //!
-//! - DEV-DEFINITIONS-ATOMIC-1 (S1 of ): the set, every changed
+//! - DEV-DEFINITIONS-ATOMIC-1: the set, every changed
 //!   approval, every retirement and the action policy are committed in one
 //!   step under the serving write lock: one store transaction, one
 //!   definitions version, and the policy recompiled before any call is

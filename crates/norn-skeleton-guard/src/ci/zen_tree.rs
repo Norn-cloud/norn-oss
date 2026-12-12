@@ -1,4 +1,4 @@
-//! Vendored zen dependency-tree gate (replaces `scripts/zen-dependency-tree.sh`).
+//! Vendored zen dependency-tree gate.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};

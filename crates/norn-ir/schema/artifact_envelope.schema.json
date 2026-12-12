@@ -1602,7 +1602,7 @@
           ]
         },
         {
-          "description": "ViewIR v0 \u2014 pure, deterministic, recompute-on-read computed view.\nDeclared over Source-bearing entity/relation facts and other Derived views.\nNo IO, no nondeterminism, no side effects.",
+          "description": "ViewIR v0 — pure, deterministic, recompute-on-read computed view.\nDeclared over Source-bearing entity/relation facts and other Derived views.\nNo IO, no nondeterminism, no side effects.",
           "type": "string",
           "const": "derived"
         },
@@ -3823,7 +3823,7 @@
       ]
     },
     "DecideBudget": {
-      "description": "Budget for one warm `decide` (\u00a71 row 1).",
+      "description": "Budget for one warm `decide` (§1 row 1).",
       "type": "object",
       "properties": {
         "cpu_p99_micros": {
@@ -4813,7 +4813,7 @@
           }
         },
         "fields": {
-          "description": "Field name \u2192 field definition. Names are non-empty (checker rule).",
+          "description": "Field name → field definition. Names are non-empty (checker rule).",
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/EntityFieldV1"
@@ -4896,7 +4896,7 @@
       ]
     },
     "EnvelopeLimits": {
-      "description": "Per-decision envelope caps (\u00a71 row 5).\n\nCounts are `u32` and sizes `u64` so the serialized profile is identical on\nnative and `wasm32` hosts. `norn-kernel`'s `step` enforces the counts; the\nhost checks `max_output_bytes` against the bytes it serializes.",
+      "description": "Per-decision envelope caps (§1 row 5).\n\nCounts are `u32` and sizes `u64` so the serialized profile is identical on\nnative and `wasm32` hosts. `norn-kernel`'s `step` enforces the counts; the\nhost checks `max_output_bytes` against the bytes it serializes.",
       "type": "object",
       "properties": {
         "max_commands": {
@@ -5240,7 +5240,7 @@
       ]
     },
     "HelperLimits": {
-      "description": "Limits for an inline custom helper (\u00a71 row 6). admits none in v1, so\nthese only bind a future admission; the helper's fuel is charged to the\nenclosing decision and turn budget.",
+      "description": "Limits for an inline custom helper (§1 row 6). admits none in v1, so\nthese only bind a future admission; the helper's fuel is charged to the\nenclosing decision and turn budget.",
       "type": "object",
       "properties": {
         "aggregate_micros_per_decision": {
@@ -5794,7 +5794,7 @@
       ]
     },
     "JdmGraph": {
-      "description": "A JDM decision graph (`GraphContent` in `zen-engine`).",
+      "description": "A JDM decision graph.",
       "type": "object",
       "properties": {
         "contentType": {
@@ -5811,7 +5811,7 @@
           }
         },
         "imports": {
-          "description": "Graph imports. In `zen-engine` an import names a policy document (a\ndictionary of output-column types). Norn has no such artifact: value\ntypes come from `EntityIR` v2, so no import resolves and the Norn\nprofile rejects every one; the evaluator never loads one.",
+          "description": "Graph imports. A JDM import names a policy document (a\ndictionary of output-column types). Norn has no such artifact: value\ntypes come from `EntityIR` v2, so no import resolves and the Norn\nprofile rejects every one; the evaluator never loads one.",
           "type": "array",
           "items": {
             "type": "string"
@@ -6080,7 +6080,7 @@
           "type": "object",
           "properties": {
             "content": {
-              "description": "Opaque: `zen-engine` accepts a source string (v1) or `{ \"source\" }` (v2).",
+              "description": "Opaque JDM source, either a source string (v1) or `{ \"source\" }` (v2).",
               "$ref": "#/$defs/JsonValue"
             },
             "id": {
@@ -6224,7 +6224,7 @@
       "type": "object",
       "properties": {
         "hitPolicy": {
-          "description": "Absent means `first` (the `zen-engine` default).",
+          "description": "Absent means `first`.",
           "$ref": "#/$defs/JdmHitPolicy"
         },
         "statements": {
@@ -8272,7 +8272,7 @@
           "$ref": "#/$defs/SourceBinding"
         },
         "sourceAcl": {
-          "description": "The source-ACL mirror declared beside the object maps. Absent means\nthe mapping mirrors no source ACL; when present, every mirrored record\nis readable only within `MappedSourceACL \u2229 NornOntologyAuthz`.",
+          "description": "The source-ACL mirror declared beside the object maps. Absent means\nthe mapping mirrors no source ACL; when present, every mirrored record\nis readable only within `MappedSourceACL ∩ NornOntologyAuthz`.",
           "$ref": "#/$defs/SourceAclMapping"
         }
       },
@@ -8747,7 +8747,7 @@
       ]
     },
     "MemoryLimits": {
-      "description": "Working-memory targets (\u00a71 row 4). Allocation metering.",
+      "description": "Working-memory targets (§1 row 4). Allocation metering.",
       "type": "object",
       "properties": {
         "live_footprint_target_bytes": {
@@ -10754,7 +10754,7 @@
           "type": "boolean"
         },
         "pattern": {
-          "description": "A regular expression the value must contain a match for (JSON Schema\n`pattern` semantics: unanchored; write `^\u2026$` for a full match). The\ndialect is `regex-lite`, the ZEN Expression pure profile's engine.",
+          "description": "A regular expression the value must contain a match for (JSON Schema\n`pattern` semantics: unanchored; write `^…$` for a full match). The\ndialect is `regex-lite`, the ZEN Expression pure profile's engine.",
           "type": "string"
         }
       },
@@ -11561,12 +11561,6 @@
           "description": "The whole synchronous cell turn: one aggregate budget.",
           "$ref": "#/$defs/TurnBudget"
         },
-        "version": {
-          "description": "Profile version within the family. Any changed value is a new version.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
         "value": {
           "description": "Default and hard-ceiling bounds on runtime string and collection field\nvalues. Absent from `norn.limits/1`, whose bytes and hash are unchanged;\na profile without them bounds values by [`ValueLimits::DEFAULT`] (see\n[`ResourceLimitProfile::value_limits`]).",
           "anyOf": [
@@ -11577,6 +11571,12 @@
               "type": "null"
             }
           ]
+        },
+        "version": {
+          "description": "Profile version within the family. Any changed value is a new version.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "additionalProperties": false,
@@ -11807,7 +11807,7 @@
       ]
     },
     "RuleConditionV1": {
-      "description": "RuleIR v1 closed-operator condition, mirroring the conditions the\n`norn-engine` closed evaluator runs (`RuleCondition`).",
+      "description": "Closed set of conditions for a RuleIR v1 decision table.",
       "oneOf": [
         {
           "type": "object",
@@ -12989,7 +12989,7 @@
       ]
     },
     "SliceLimits": {
-      "description": "Bounds on the declared input slice (\u00a71 row 3), enforced while reading.",
+      "description": "Bounds on the declared input slice (§1 row 3), enforced while reading.",
       "type": "object",
       "properties": {
         "max_canonical_bytes": {
@@ -13604,7 +13604,7 @@
       ]
     },
     "TemporalScopeMode": {
-      "description": "`mode: \"current\"` \u2014 resolve against latest committed facts (default).\n`mode: \"as_of_param\"` \u2014 resolve against the fact log up to a caller-supplied timestamp.\n  Views with this mode MUST list an input named \"`as_of`\" in their read-set.",
+      "description": "`mode: \"current\"` — resolve against latest committed facts (default).\n`mode: \"as_of_param\"` — resolve against the fact log up to a caller-supplied timestamp.\n  Views with this mode MUST list an input named \"`as_of`\" in their read-set.",
       "type": "string",
       "enum": [
         "current",
@@ -13907,7 +13907,7 @@
       ]
     },
     "TurnBudget": {
-      "description": "Budget for one synchronous cell turn (\u00a71 row 2): one aggregate budget that\nevery triggered decision, validation, and helper debits.",
+      "description": "Budget for one synchronous cell turn (§1 row 2): one aggregate budget that\nevery triggered decision, validation, and helper debits.",
       "type": "object",
       "properties": {
         "cpu_p99_micros": {
@@ -14278,26 +14278,8 @@
       "description": "Default and hard-ceiling bounds for runtime string and collection/array\nfield values, distinguishing element counts (`u32`) from canonical/UTF-8\nbyte sizes (`u64`).\n\nUnannotated fields inherit the `default_*` caps. Explicit author bounds\n(`maxLength`, `maxItems`, `maxBytes`, `maxLen`) override the default when\ntighter or higher, up to the `hard_*` profile ceiling:\n`min(explicit_author_bound, hard_ceiling)`. Overflow is always refused\nwithout silent truncation.",
       "type": "object",
       "properties": {
-        "default_string_max_chars": {
-          "description": "Default maximum Unicode scalar values for an unannotated string field.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "default_string_max_bytes": {
-          "description": "Default maximum UTF-8 bytes for an unannotated string field.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "hard_string_max_chars": {
-          "description": "Hard ceiling on Unicode scalar values for an explicitly annotated string field.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "hard_string_max_bytes": {
-          "description": "Hard ceiling on UTF-8 bytes for an explicitly annotated string field.",
+        "default_collection_max_canonical_bytes": {
+          "description": "Default maximum canonical JSON bytes for an unannotated collection or array field.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -14308,8 +14290,20 @@
           "format": "uint32",
           "minimum": 0
         },
-        "default_collection_max_canonical_bytes": {
-          "description": "Default maximum canonical JSON bytes for an unannotated collection or array field.",
+        "default_string_max_bytes": {
+          "description": "Default maximum UTF-8 bytes for an unannotated string field.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "default_string_max_chars": {
+          "description": "Default maximum Unicode scalar values for an unannotated string field.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hard_collection_max_canonical_bytes": {
+          "description": "Hard ceiling on canonical JSON bytes for an explicitly annotated collection or array field.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -14320,10 +14314,16 @@
           "format": "uint32",
           "minimum": 0
         },
-        "hard_collection_max_canonical_bytes": {
-          "description": "Hard ceiling on canonical JSON bytes for an explicitly annotated collection or array field.",
+        "hard_string_max_bytes": {
+          "description": "Hard ceiling on UTF-8 bytes for an explicitly annotated string field.",
           "type": "integer",
           "format": "uint64",
+          "minimum": 0
+        },
+        "hard_string_max_chars": {
+          "description": "Hard ceiling on Unicode scalar values for an explicitly annotated string field.",
+          "type": "integer",
+          "format": "uint32",
           "minimum": 0
         }
       },
@@ -14389,7 +14389,7 @@
           ]
         },
         {
-          "description": "Reserved \u2014 not implemented. The checker rejects artifacts carrying this value.",
+          "description": "Reserved — not implemented. The checker rejects artifacts carrying this value.",
           "type": "string",
           "const": "incremental"
         },
@@ -17239,7 +17239,7 @@
           "type": "string"
         },
         "pageId": {
-          "description": "Stable page id. \u201cPage\u201d is an interaction surface, not computed data.",
+          "description": "Stable page id. “Page” is an interaction surface, not computed data.",
           "type": "string"
         },
         "root": {
@@ -17709,7 +17709,7 @@
           "$ref": "#/$defs/WidgetMessageText"
         },
         {
-          "description": "`{ \"<locale>\": \"<text>\", \u2026 }`.",
+          "description": "`{ \"<locale>\": \"<text>\", … }`.",
           "$ref": "#/$defs/LocaleText"
         }
       ]
@@ -18265,7 +18265,7 @@
       "description": "A window function.",
       "oneOf": [
         {
-          "description": "1, 2, 3, \u2026 in order.",
+          "description": "1, 2, 3, … in order.",
           "type": "string",
           "const": "row_number"
         },

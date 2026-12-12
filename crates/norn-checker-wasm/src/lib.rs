@@ -24,7 +24,7 @@
 //! Without its default `checker` feature the crate is the ZEN engine alone: only
 //! [`evaluate_expression_json`] (`evaluateExpression`), the same function the full package
 //! exports, over `norn-expr` (one evaluator). Page machines load that build
-//! (`scripts/build-pkg.sh` with `NORN_WASM_ENGINE=1`); `tests/parity/engine-parity.mjs` holds the
+//! (`crates/norn-checker-wasm/scripts/build-pkg.sh` with `NORN_WASM_ENGINE=1`); `tests/parity/engine-parity.mjs` holds the
 //! two builds to the same answers.
 
 #[cfg(feature = "checker")]

@@ -30,7 +30,7 @@
 //! closed record over [`FACT_CHANGE_MEMBERS`] (the closed schema subset has
 //! no unions). Which ops, object types, properties, and transitions the
 //! decision can emit are string `enum`s in that schema, so the checker knows
-//! them statically; `docs/platform/rule-ir-v2.md` has the rules.
+//! them statically.
 
 use schemars::{JsonSchema, Schema, schema_for};
 use serde::{Deserialize, Serialize};

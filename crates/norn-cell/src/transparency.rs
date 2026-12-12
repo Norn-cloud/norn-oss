@@ -309,29 +309,6 @@ impl ReceiptLog {
         Some(parent_hash(&left, &right))
     }
 
-    #[allow(dead_code, reason = "in-memory proof helper for RFC 6962 vector tests")]
-    pub(crate) fn prove_inclusion(&self, index: usize) -> InclusionProof {
-        let mut b = Vec::new();
-        let idx = u64::try_from(index).unwrap_or(u64::MAX);
-        let mut h = |s, e| Ok(self.subtree_hash_in_memory(s, e).unwrap_or_default());
-        let _infallible = rfc6962_inclusion_path(idx, 0, self.len, &mut h, &mut b);
-        InclusionProof::try_from_bytes(b)
-            .unwrap_or_else(|_| InclusionProof(ct_merkle::InclusionProof::from_digests(Vec::new())))
-    }
-
-    #[allow(dead_code, reason = "in-memory proof helper for RFC 6962 vector tests")]
-    pub(crate) fn prove_consistency(&self, additions: usize) -> ConsistencyProof {
-        let mut b = Vec::new();
-        let old = self
-            .len
-            .saturating_sub(u64::try_from(additions).unwrap_or(u64::MAX));
-        let mut h = |s, e| Ok(self.subtree_hash_in_memory(s, e).unwrap_or_default());
-        let _infallible = rfc6962_consistency_path(old, 0, self.len, true, &mut h, &mut b);
-        ConsistencyProof::try_from_bytes(b).unwrap_or_else(|_| {
-            ConsistencyProof(ct_merkle::ConsistencyProof::from_digests(Vec::new()))
-        })
-    }
-
     fn leaf_value_from_store<E: SqlEngine>(
         &self,
         conn: &E,

@@ -138,7 +138,7 @@ impl Ty {
             Self::Int { .. } => Value::Int(
                 numeric_text(raw)?
                     .parse()
-                    .map_err(|_| Fault::Code("out-of-range"))?,
+                    .map_err(Fault::number("out-of-range"))?,
             ),
             Self::Decimal(_) | Self::Quantity { .. } => Value::Dec(numeric_text(raw)?.parse()?),
             Self::Enum { .. } => Value::Enum(string(raw)?.to_owned()),
@@ -150,7 +150,7 @@ impl Ty {
                     Value::Instant(if text.contains('T') {
                         calendar::instant(&text)?
                     } else {
-                        text.parse().map_err(|_| Fault::Code("instant"))?
+                        text.parse().map_err(Fault::number("instant"))?
                     })
                 } else {
                     Value::Duration(calendar::duration(&text)?)

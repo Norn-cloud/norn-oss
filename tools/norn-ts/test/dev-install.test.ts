@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { TOOL_ROOT } from "../src/profile.ts"
 
-import { CLI, Dev, env, native, type Event } from "./dev-harness.ts"
+import { CLI, Dev, env, native } from "./dev-harness.ts"
 
 const REPO = join(TOOL_ROOT, "../..")
 

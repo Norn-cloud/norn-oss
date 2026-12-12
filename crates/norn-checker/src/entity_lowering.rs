@@ -49,8 +49,8 @@
 //! A v1 `relation` artifact stays v1. [`lower_relation_v1`] maps it onto the
 //! v2 [`Link`] it describes, declared on its `from` type: the link id is the
 //! relation artifact's envelope `name` (v1 has no role name), the target is
-//! `to`, there is no inverse role, and the cardinality maps as documented in
-//! `docs/platform/entity-ir-v2.md`. An omitted v1 cardinality is
+//! `to`, there is no inverse role, and [`lower_cardinality_v1`] maps the
+//! cardinality. An omitted v1 cardinality is
 //! many-to-many, the engine's existing default and the only reading that
 //! constrains nothing.
 //!

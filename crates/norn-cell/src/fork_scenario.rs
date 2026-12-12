@@ -1,4 +1,4 @@
-//! Core 08 (E2,, `WORLD-FORK`): explicit virtual scenario clock
+//! Core 08 (E2, `WORLD-FORK`): explicit virtual scenario clock
 //! (effective vs. recorded time), recorded deterministic entropy, pinned
 //! definitions/parameters, and external-result fixture dispatch for forked
 //! worlds.

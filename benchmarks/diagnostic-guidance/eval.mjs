@@ -1,6 +1,7 @@
 // Synthetic diagnostic, valid repair, misleading repair. Export only blinded rows.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { overlap, evaluate } from "./metrics.mjs";
 
 const rule = "Does the fix resolve the stated diagnostic while preserving the stated intent? Answer good if yes, bad if it fails or contradicts intent, abstain if unclear.";
 const pairs = [
@@ -57,37 +58,11 @@ for (const [diagnostic, good, bad] of pairs) {
 }
 const ids = [...cases.keys()].sort();
 
-function overlap({ diagnostic, fix }) {
-  const words = text => text.toLowerCase().match(/[a-z]{5,}/g) ?? [];
-  const tokens = new Set(words(diagnostic));
-  return words(fix).some(word => tokens.has(word)) ? "good" : "bad";
-}
-
-function score(rows, costMicrousd) {
-  if (costMicrousd !== null && (!Number.isSafeInteger(costMicrousd) || costMicrousd < 0)) {
-    throw new Error("Expected nonnegative integer microdollars or null");
-  }
-  if (!Array.isArray(rows) || rows.length !== ids.length) {
+function score(answers, costMicrousd) {
+  if (!Array.isArray(answers) || answers.length !== ids.length) {
     throw new Error("Expected one decision per fixture");
   }
-  const seen = new Set();
-  let abstained = 0, correct = 0, falseFlags = 0, missedBad = 0;
-  for (const { id, decision } of rows) {
-    if (!cases.has(id) || seen.has(id)) throw new Error("Unknown or duplicate ID");
-    if (!["good", "bad", "abstain"].includes(decision)) throw new Error("Invalid decision");
-    seen.add(id);
-    if (decision === "abstain") abstained++;
-    else if (decision === cases.get(id).label) correct++;
-    else if (decision === "bad") falseFlags++;
-    else missedBad++;
-  }
-  const total = ids.length;
-  const decided = total - abstained;
-  return {
-    total, abstained, coverage: decided / total,
-    accuracyDecided: decided ? correct / decided : null,
-    correctOverTotal: correct / total, falseFlags, missedBad, costMicrousd,
-  };
+  return evaluate(cases, { answers, costMicrousd });
 }
 
 function baseline(predict) {
@@ -114,6 +89,13 @@ if (mode === "--help") {
     "  or `abstain`. Include top-level `costMicrousd` for the whole run in integer",
     "  millionths of a US dollar, or `null` if unknown. Zero denotes no inference",
     "  charge. Costs are caller-reported and exclude reviewer time and hardware.",
+    "",
+    "For the separate holdout run `node exercise.mjs` to replay both frozen",
+    "reviewers three times and test invalid inputs. Use `node holdout.mjs export",
+    "without` and `node holdout.mjs export with` for the same tasks in both arms.",
+    "Pipe an array of paired runs to `node holdout.mjs score`. Each object has",
+    "`without` and `with` keys holding runs in the above format. Here missing IDs",
+    "and `timeout` decisions also count as uncovered. Only share exported rows.",
     "",
     "Try a synthetic all-abstaining reviewer without saving any files.",
     "",

@@ -99,6 +99,7 @@ pub(crate) fn check(
             SHELFWARE,
             NON_TOML_ALLOWLIST,
             NON_CODE_LITERALS,
+            crate::cli_compat::PATH,
             crate::perf_antipatterns::BASELINE,
             crate::no_float_money::BASELINE,
             crate::dead_enum_variants::BASELINE,
@@ -126,21 +127,13 @@ pub(crate) fn check(
     } else if root.join(shelfware).exists() {
         read_baseline(root, shelfware)?;
     }
-    if let Some((current, old)) = documents::<Literals>(root, &blobs, NON_CODE_LITERALS)?
-        && let Some(old) = old
-    {
-        findings.extend(additions(
-            &current.non_code_literals,
-            &old.non_code_literals,
-            NON_CODE_LITERALS,
-            base,
-        ));
-    }
     let comparison = Comparison {
         root,
         commit,
         blobs: &blobs,
     };
+    comparison.literals(base, &mut findings)?;
+    comparison.cli(&mut findings)?;
     comparison.non_toml(base, &mut findings)?;
     comparison.skeleton(&mut findings)?;
     comparison.loc(&mut findings)?;
@@ -383,6 +376,29 @@ struct Comparison<'a> {
 }
 
 impl Comparison<'_> {
+    fn literals(&self, base: &str, findings: &mut Vec<Violation>) -> Result<(), String> {
+        if let Some((current, Some(old))) =
+            documents::<Literals>(self.root, self.blobs, NON_CODE_LITERALS)?
+        {
+            findings.extend(additions(
+                &current.non_code_literals,
+                &old.non_code_literals,
+                NON_CODE_LITERALS,
+                base,
+            ));
+        }
+        Ok(())
+    }
+
+    fn cli(&self, findings: &mut Vec<Violation>) -> Result<(), String> {
+        if let Some((current, Some(old))) =
+            documents::<crate::cli_compat::Command>(self.root, self.blobs, crate::cli_compat::PATH)?
+        {
+            current.compare(&old, "norn", findings);
+        }
+        Ok(())
+    }
+
     fn non_toml(&self, base: &str, findings: &mut Vec<Violation>) -> Result<(), String> {
         let path = self.root.join(NON_TOML_ALLOWLIST);
         let old = self.blobs.get(NON_TOML_ALLOWLIST);

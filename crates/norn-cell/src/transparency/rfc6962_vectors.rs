@@ -272,13 +272,14 @@ fn inclusion_vectors_verify_and_regenerate() {
         });
         if !probe.want_err && probe.tree_size <= 8 {
             let size = usize::try_from(probe.tree_size).expect("small tree");
-            let index = usize::try_from(probe.leaf_idx).expect("small index");
-            let ours = log_of(&vectors.leaves[..size]).prove_inclusion(index);
-            tally.check(
-                &format!("{name} (regenerated)"),
-                ours.as_bytes() == path,
-                || "the production log proves a different path".to_owned(),
-            );
+            let log = log_of(&vectors.leaves[..size]);
+            let mut ours = Vec::new();
+            let mut hash = |s, e| Ok(log.subtree_hash_in_memory(s, e).expect("vector subtree"));
+            super::rfc6962_inclusion_path(probe.leaf_idx, 0, log.len, &mut hash, &mut ours)
+                .expect("regenerate inclusion");
+            tally.check(&format!("{name} (regenerated)"), ours == path, || {
+                "the production log proves a different path".to_owned()
+            });
         }
     }
     tally.finish("RFC 6962 inclusion", 30);
@@ -315,13 +316,14 @@ fn consistency_vectors_verify_and_regenerate() {
         });
         if !probe.want_err && probe.size2 <= 8 {
             let size = usize::try_from(probe.size2).expect("small tree");
-            let additions = usize::try_from(probe.size2 - probe.size1).expect("small tree");
-            let ours = log_of(&vectors.leaves[..size]).prove_consistency(additions);
-            tally.check(
-                &format!("{name} (regenerated)"),
-                ours.as_bytes() == path,
-                || "the production log proves a different path".to_owned(),
-            );
+            let log = log_of(&vectors.leaves[..size]);
+            let mut ours = Vec::new();
+            let mut hash = |s, e| Ok(log.subtree_hash_in_memory(s, e).expect("vector subtree"));
+            super::rfc6962_consistency_path(probe.size1, 0, log.len, true, &mut hash, &mut ours)
+                .expect("regenerate consistency");
+            tally.check(&format!("{name} (regenerated)"), ours == path, || {
+                "the production log proves a different path".to_owned()
+            });
         }
     }
     tally.finish("RFC 6962 consistency", 30);

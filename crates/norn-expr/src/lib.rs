@@ -17,7 +17,7 @@
 //! [`Evaluation`], [`EvaluationAttempt`], [`UnaryTest`], [`ExprError`], the type environment
 //! ([`ZenTypeEnv`], [`Type`], [`RecordType`]), and the checker
 //! ([`check_expression`], [`check_unary`], [`InferredType`], [`Diagnostic`]). No `zen-*` type crosses this boundary,
-//! so an engine change never ripples into the kernel (SKELETON.md; the
+//! so an engine change never ripples into the kernel (the
 //! `public-api-boundary` CI job checks this with `cargo public-api`).
 //!
 //! - [`Expression`] compiles and evaluates standard expressions under an

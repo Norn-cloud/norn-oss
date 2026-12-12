@@ -9,6 +9,140 @@ source scripts/ci/task-env.sh
 guard_dir="$PWD/crates/norn-skeleton-guard"
 guard_target=(--target-dir "$guard_dir/target")
 norn_guard="$guard_dir/target/release/norn-gate"
+# Local only. The caller supplies an isolated network namespace and a built filter.
+if [[ ${1:-} == --admission ]]; then
+  python3 -I - "${2:?pass the migrate_fork_ids executable}" <<'PYTHON'
+"""Check the declaration filter against the real module and alias controls."""
+from pathlib import Path
+import subprocess
+import sys
+
+
+def migrate(source):
+    return subprocess.check_output([sys.argv[1]], input=source)
+
+
+module = Path("crates/norn-cell/src/fork_evidence.rs").read_bytes()
+legacy = module.replace(b"pub cell_id: CellId,", b"pub cell_id: String,")
+if legacy == module or migrate(legacy) != module or migrate(module) != module:
+    raise SystemExit("fork identity migration drift")
+
+fixture = """// λ ForkCommitEvidence { cell_id: String }
+use norn_ir::cell_id::CellId;
+pub use ForkCommitEvidence as Export;
+type Card = SimulatedDecisionCardEvidence;
+struct Other { cell_id: String }
+mod generated { pub struct ForkCommitEvidence { pub cell_id: String } }
+pub struct ForkCommitEvidence { pub cell_id: /* keep */ TYPE }
+pub struct SimulatedDecisionCardEvidence { pub cell_id: TYPE }
+""".encode()
+for declaration, name in [(b"use norn_ir::cell_id::CellId;", b"CellId"),
+                          (b"pub use norn_ir::cell_id::CellId as Identity;", b"Identity")]:
+    case = fixture.replace(b"use norn_ir::cell_id::CellId;", declaration)
+    expected = case.replace(b"TYPE", name)
+    if migrate(case.replace(b"TYPE", b"String")) != expected or migrate(expected) != expected:
+        raise SystemExit("alias, re-export or trivia drift")
+for bad in (b"", b"use norn_ir::cell_id::CellId as String;",
+            b"use norn_ir::cell_id::CellId; use norn_ir::cell_id::CellId as Alias;"):
+    case = fixture.replace(b"use norn_ir::cell_id::CellId;", bad).replace(b"TYPE", b"String")
+    result = subprocess.run([sys.argv[1]], input=case, capture_output=True, check=False)
+    if result.returncode != 1 or result.stdout or b"CellId import" not in result.stderr:
+        raise SystemExit("unresolved or ambiguous identity import accepted")
+PYTHON
+  python3 -I - <<'PYTHON'
+"""Run inside a fresh Linux network namespace with a preinstalled toolchain."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+from tempfile import TemporaryDirectory
+from time import perf_counter
+
+HERE = Path("benchmarks/admission").resolve()
+MODULE = HERE.parents[1] / "crates/norn-kernel/src/commit_versions.rs"
+SOURCES = [MODULE, HERE / "contract.rs"]
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def stage(root, lock):
+    for source in SOURCES:
+        dest = root / source.name
+        shutil.copyfile(source, dest)
+        if digest(dest) != lock[source.name]:
+            raise ValueError(f"input changed: {source.name}")
+    home = root / "home"
+    home.mkdir()
+    return {"PATH": "/usr/bin:/bin", "HOME": str(home), "LC_ALL": "C", "TMPDIR": str(root)}
+
+
+def run(root, env, compiler, lock, mutant=False):
+    for name, expected in lock.items():
+        if digest(root / name) != expected:
+            raise ValueError(f"unlocked input: {name}")
+    if mutant:
+        module = root / MODULE.name
+        source = module.read_text()
+        needle = "if current != expected"
+        if source.count(needle) != 1:
+            raise ValueError("CAS mutation site changed")
+        module.write_text(source.replace(needle, "if current < expected"))
+    subprocess.run([compiler, "--edition=2024", "contract.rs"], cwd=root, env=env, check=True)
+    result = subprocess.run(["./contract"], cwd=root, env=env, capture_output=True, check=False)
+    if mutant:
+        if result.returncode != 101 or b"cas_safe expected=0 actual=1" not in result.stderr:
+            raise ValueError("missing minimal CAS witness")
+    else:
+        result.check_returncode()
+    return result.stdout
+
+
+def main():
+    start = perf_counter()
+    if [name for _, name in socket.if_nameindex()] != ["lo"]:
+        raise SystemExit("requires an isolated network namespace")
+    compiler = subprocess.check_output(["rustup", "which", "rustc"], text=True).strip()
+    version = subprocess.check_output([compiler, "-V"], text=True).strip()
+    if not version.startswith("rustc 1.100.0 "):
+        raise SystemExit("preload rustc 1.100.0")
+    lock = {p.name: digest(p) for p in SOURCES}
+    print(json.dumps(dict(compiler=version, inputs=lock, preload=perf_counter() - start)))
+    outputs = []
+    for trial in ["cold", "warm", "mutant", "missing"]:
+        start = perf_counter()
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = stage(root, lock)
+            ready = perf_counter()
+            if trial == "missing":
+                (root / MODULE.name).unlink()
+                try:
+                    run(root, env, compiler, lock)
+                except FileNotFoundError as error:
+                    if error.filename != str(root / MODULE.name):
+                        raise
+                else:
+                    raise ValueError("accepted missing module")
+            else:
+                output = run(root, env, compiler, lock, trial == "mutant")
+                if trial != "mutant":
+                    outputs.append(output)
+            print(json.dumps(dict(trial=trial, setup=ready-start, elapsed=perf_counter()-ready)))
+    if not outputs[0] or outputs[0] != outputs[1]:
+        raise ValueError("unstable contract result")
+    print(outputs[0].decode().strip(), hashlib.sha256(outputs[0]).hexdigest())
+
+
+if __name__ == "__main__":
+    main()
+PYTHON
+  exit 0
+fi
 # Replay minimal failing and corrected inputs without building the workspace.
 # The same gate binary checks both sides. A process error never counts as a catch.
 replay_gate_failures() {
@@ -94,6 +228,29 @@ for code in codes:
     path = registry / (code + ".json")
     shutil.copyfile(path, root / path)
 support.write_text('fn physical_scope(_: &str, _: &str) {} fn cell_scope() { physical_scope("org_demo", "dev"); }')
+# Cargo exposes the dependency alias, including target-specific declarations.
+for declaration in ["dev-dependencies", "dependencies"]:
+    manifest.write_text(f'[package]\nname = "norn-checker"\n[target."cfg(unix)".{declaration}]\n'
+                        'wire-test = { package = "serde", version = "1" }\n')
+    for edge in ["use wire_test as codec;", "pub use {wire_test::{self as codec, Serialize}};",
+                 "extern crate wire_test as codec;"]:
+        placement.write_text(edge)
+        expected = int(declaration == "dev-dependencies")
+        findings = run(expected)["dev-only-import"]
+        if len(findings) != expected or any("dependency wire_test" not in v["message"] for v in findings):
+            raise SystemExit(f"unexpected import result for {declaration} {edge}: {findings}")
+
+# Let rustc resolve downstream visibility, including renamed public re-exports.
+for visibility, expected in [("pub(crate)", 1), ("pub", 0)]:
+    result = subprocess.run(["rustc", "--crate-type=lib", "--emit=metadata", "-Ddead_code", "--error-format=json",
+                             "-o", str(root / "visibility.rmeta"), "-"],
+                            input=f"mod inner {{ pub fn repair() {{}} }} {visibility} use inner::repair as fix;",
+                            capture_output=True, text=True)
+    codes = [json.loads(line).get("code") for line in result.stderr.splitlines()]
+    dead = any(code and code["code"] == "dead_code" for code in codes)
+    if result.returncode != expected or dead != bool(expected):
+        raise SystemExit(f"unexpected visibility result for {visibility}: {result.stderr}")
+
 if any(run(0).values()):
     raise SystemExit("corrected inputs were rejected")
 subprocess.run(["git", "-C", str(root), "-c", "user.name=Replay", "-c",
@@ -121,7 +278,43 @@ for rule, expression, expected in [
     hits = [v for v in report["violations"] if v["rule"] == rule]
     if result.returncode != expected or len(hits) != expected or report["ok"] != (expected == 0):
         raise SystemExit(f"unexpected {rule} lint for {expression}: {report}")
-print("norn-gate replay passed for six failure classes, binding advisory and corrected controls")
+# Exercise comparisons against a committed contract, including nested commands.
+contract = root / "crates/norn-cli/cli.contract.json"
+contract.parent.mkdir(parents=True)
+arg = dict(long="mode", short="m", aliases=["style"], positional=False, takes_value=True,
+           multiple=True, required=False, default=["fast"], values=["fast", "safe"])
+def snapshot(args):
+    command = dict(args=args, subcommands={})
+    contract.write_text(json.dumps(dict(format="norn-cli-contract/1", args={}, subcommands={"run": command})))
+
+snapshot({"mode": arg})
+docs = dispatcher.parents[1] / "md-doc-baseline.json"
+docs.write_text(json.dumps(dict(editable={"README.md": 1024}, shrink_only={})))
+readme = root / "README.md"
+readme.write_text("[contract](crates/norn-cli/cli.contract.json)")
+subprocess.run(["git", "-C", str(root), "add", str(contract), str(docs), str(readme)], check=True)
+subprocess.run(["git", "-C", str(root), "-c", "user.name=Replay", "-c",
+                "user.email=replay@example.invalid", "commit", "-qm", "contract"], check=True)
+
+def check_rule(guard, rule, expected):
+    result = subprocess.run([binary, "check", "--root", str(root), "--base", "HEAD",
+                             "--no-cargo", "--json", "--only", guard], capture_output=True, text=True)
+    if result.returncode != expected:
+        raise SystemExit(f"{guard}: {result.stdout} {result.stderr}")
+    rules = [v["rule"] for c in json.loads(result.stdout)["checks"] for v in c["violations"]]
+    if rules != [rule] * expected:
+        raise SystemExit(f"{guard}: unexpected findings {rules}")
+
+for change, expected in [({"aliases": []}, 1), ({"required": True}, 1), ({"short": None}, 1),
+                         ({"values": ["fast"]}, 1), ({"multiple": False}, 1),
+                         ({"long": "kind", "aliases": ["style", "mode"]}, 0),
+                         ({"values": ["fast", "safe", "new"]}, 0)]:
+    snapshot({"mode": {**arg, **change}})
+    check_rule("baseline-shrink-only", "cli-contract", expected)
+for path, expected in [("gone.md", 1), ("crates/norn-cli/cli.contract.json#format", 0)]:
+    readme.write_text(f"[contract]({path})")
+    check_rule("markdown-budget", "documentation-path", expected)
+print("norn-gate replay passed, including visibility, imports, CLI and documentation controls")
 PYTHON
 }
 

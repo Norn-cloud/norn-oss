@@ -106,7 +106,7 @@ artifacts with diagnostics. The report includes a canonical receipt and its SHA-
 For execution, embed `norn-cell::SqliteCell` through the `norn-kernel::CellHost`
 interface. Its [cell host tests](crates/norn-cell/tests/cell_host.rs) exercise
 transactional commit, idempotent delivery and recovery against the real SQLite host.
-Run the retained core gates with `bash scripts/ci/core.sh`.
+Run core checks with `moon run scripts:core`.
 
 # Run the product packs locally
 

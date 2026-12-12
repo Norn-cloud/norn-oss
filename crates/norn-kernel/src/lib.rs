@@ -18,7 +18,7 @@
 //! The action transition lives in [`action`]: scope fail-closed
 //! command admission, the authorization stage (the verdict is supplied by the
 //! host), and [`action::VersionedAction`], the owner-version CAS +
-//! idempotency decider. `norn-engine` is its shell.
+//! idempotency decider.
 //!
 //! Resource limits live in [`limits`]: the versioned
 //! [`ResourceLimitProfile`] (shipped default `norn.limits/1`), whose per-

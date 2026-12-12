@@ -1,6 +1,5 @@
 # cargo-deny configuration for the norn Rust workspace.
 # Run: cargo deny check
-# See docs/platform/rust-safety-baseline.md.
 
 [graph]
 all-features = true
@@ -38,9 +37,8 @@ allow = [
   # permissive CC0 dedication. It contains no copyleft or attribution duty.
   "CC0-1.0",
   "CDLA-Permissive-2.0",
-  # borrow-or-share (transitive through jsonschema's `referencing`, used by
-  # norn-engine's typed Function call) uses MIT No Attribution: MIT without
-  # even the attribution duty, the same no-obligation class as CC0 above.
+  # borrow-or-share (transitive through jsonschema's `referencing`)
+  # uses MIT No Attribution.
   "MIT-0",
   "BSL-1.0",
   "bzip2-1.0.6",
@@ -59,11 +57,11 @@ wildcards = "deny"
 # Workspace path dependencies (norn-ir etc.) carry no version; that is fine.
 allow-wildcard-paths = true
 deny = [
-  { crate = "worker", wrappers = ["norn-cell-do"], reason = "SKELETON.md: workers-rs is confined to the Cloudflare host adapter" },
-  { crate = "rusqlite", wrappers = ["norn-cell"], reason = "SKELETON.md: only norn-cell (native test driver) may use rusqlite" },
-  { crate = "cedar-policy", wrappers = ["norn-authz"], reason = "SKELETON.md: cedar-policy is confined to norn-authz and is never an expression evaluator" },
+  { crate = "worker", wrappers = ["norn-cell-do"], reason = "workers-rs is confined to the Cloudflare host adapter" },
+  { crate = "rusqlite", wrappers = ["norn-cell"], reason = "only norn-cell (native test driver) may use rusqlite" },
+  { crate = "cedar-policy", wrappers = ["norn-authz"], reason = "cedar-policy is confined to norn-authz and is never an expression evaluator" },
   { crate = "zen-engine", reason = "retired: decision graphs run on the Norn-owned engine in norn-expr; zen-engine may never return" },
-  { crate = "zen-expression", wrappers = ["norn-expr", "zen-tmpl"], reason = "SKELETON.md: norn-expr owns ZEN Expression; zen-tmpl uses it internally" },
+  { crate = "zen-expression", wrappers = ["norn-expr", "zen-tmpl"], reason = "norn-expr owns ZEN Expression; zen-tmpl uses it internally" },
 ]
 features = [
   { crate = "h3o", deny = ["std"], reason = "GEO-1: h3o must do its trigonometry in libm, never the host C library" },

@@ -15,7 +15,7 @@
 //! The testcases are not vendored: their licence is unresolved, so
 //! `scripts/importers/erpnext_runtime.py` fetches the pinned
 //! `speleotrove.com/decimal/dectest.zip` outside the tree, checks its digest
-//! and each member's, and `scripts/ci/core.sh` hands the directory over in
+//! and each member's, and `scripts/ci/rust-nextest.sh` hands the directory over in
 //! `NORN_UPSTREAM_FIXTURE_DIR` like every other upstream test input.
 //!
 //! Claimed subset, the operations `Decimal` has:
@@ -59,7 +59,7 @@ const FILES: [&str; 8] = [
 fn corpus() -> PathBuf {
     let root = std::env::var_os("NORN_UPSTREAM_FIXTURE_DIR")
         .map(PathBuf::from)
-        .expect("NORN_UPSTREAM_FIXTURE_DIR is unset: this test reads the checksum-pinned dectest files fetched outside the tree. Run it through `bash scripts/ci/core.sh test`, or run `python3 scripts/importers/erpnext_runtime.py --output EXTERNAL_SCRATCH --interop-only` and set NORN_UPSTREAM_FIXTURE_DIR to that directory");
+        .expect("NORN_UPSTREAM_FIXTURE_DIR is unset: this test reads the checksum-pinned dectest files fetched outside the tree. Run `python3 scripts/importers/erpnext_runtime.py --output EXTERNAL_SCRATCH --interop-only` and set NORN_UPSTREAM_FIXTURE_DIR to that directory");
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()

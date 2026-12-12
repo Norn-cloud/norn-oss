@@ -1,9 +1,6 @@
 //! The Norn profile of `RuleIR` v2 decision graphs.
 //!
-//! A `RuleIR` v2 rule is a `GoRules` JDM graph ([`norn_ir::JdmGraph`]) evaluated
-//! literally by `zen-engine` under the Norn profile (as
-//! narrowed by the 2026-09-27 compute-boundary ruling and ). This module is
-//! the profile validator: everything a graph must satisfy before
+//! This module checks a `RuleIR` v2 graph ([`norn_ir::JdmGraph`]) before
 //! `norn_expr::decision` may load it. Each finding has its own stable
 //! code ([`codes`]); `fixtures/rule-ir-v2/invalid/` holds one canonical
 //! rejection fixture per T2 code, and `fixtures/ir/artifact-set/` the T3
@@ -22,7 +19,7 @@
 //!    rejected at DMN ingress).
 //! 2. **Decode** into the closed wire types; a member that does not decode is
 //!    `rule.validation.invalid_payload` at its path.
-//! 3. **Imports**: `zen-engine` imports name policy documents (dictionaries of
+//! 3. **Imports**: JDM imports name policy documents (dictionaries of
 //!    output-column types). Norn has no such artifact — value types come from
 //!    `EntityIR` v2 — so no import resolves ([`codes::JDM_UNRESOLVED_IMPORT`]).
 //! 4. **Well-formedness** (only when 1–2 are clean, so one defect is not
@@ -35,7 +32,7 @@
 //!    ([`codes::JDM_INVALID_EDGE`]); the graph is acyclic
 //!    ([`codes::JDM_CYCLE`]); every node is on a path from the input to the
 //!    output ([`codes::JDM_UNREACHABLE_NODE`]).
-//! 5. **Switch branches.** `zen-engine` takes a statement with an empty
+//! 5. **Switch branches.** The evaluator takes a statement with an empty
 //!    `condition` unconditionally, so the empty statement is the default
 //!    branch. Every switch has exactly one default; under `first` it is the
 //!    last statement (anything after it is dead); `isDefault` agrees with the
@@ -83,9 +80,7 @@
 //!
 //! # Expression typing
 //!
-//! Expression sites are syntax-checked here; type-checking them against the
-//! declared slice with `norn_expr::check_expression` is and
-//! . `zen-engine` evaluates every node's expressions with the
+//! This module checks expression syntax. The evaluator uses each
 //! node's input as the **root scope** (a decide graph's input node reads
 //! `slice.…` and `event.…`, and downstream nodes read what upstream nodes
 //! wrote), so those checks need a per-node context type, not a single `input`
@@ -112,11 +107,10 @@ use crate::{Diagnostic, DiagnosticCode, Span};
 
 /// Stable diagnostic codes of the Norn profile.
 pub mod codes {
-    /// A JDM `functionNode`: arbitrary JavaScript is outside the Norn profile
-    /// ().
+    /// A JDM `functionNode` runs arbitrary JavaScript outside the Norn profile.
     pub const JDM_FUNCTION_NODE_REJECTED: &str = "rule.validation.jdm_function_node_rejected";
     /// A JDM `customNode` (and its template fields): inline custom nodes are
-    /// rejected ( compute boundary; decided v1).
+    /// rejected.
     pub const JDM_CUSTOM_NODE_REJECTED: &str = "rule.validation.jdm_custom_node_rejected";
     /// A node `type` that is not a JDM node type.
     pub const JDM_UNKNOWN_NODE_TYPE: &str = "rule.validation.jdm_unknown_node_type";

@@ -300,6 +300,8 @@ impl Workspace<'_> {
                 | "spec-links"
                 | "source-baseline-stale"
                 | "inner-level-lowered"
+                | "cli-contract"
+                | "documentation-path"
                 | "markdown-file-type"
                 | "markdown-unlisted"
                 | "markdown-ceiling"

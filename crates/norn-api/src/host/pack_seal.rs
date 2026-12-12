@@ -78,6 +78,7 @@ impl PackSeal {
         .map_err(Refusal::host)
     }
 
+    #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
     pub(crate) fn check_reopen(policy: Option<&Self>, stored: Option<&str>) -> Result<(), Refusal> {
         if policy.map(Self::fingerprint).transpose()?.as_deref() != stored {
             return Err(denied());

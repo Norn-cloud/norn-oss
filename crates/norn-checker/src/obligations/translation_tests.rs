@@ -261,10 +261,8 @@ fn solve(z3: &str, query: &str) -> Answer {
     }
 }
 
-/// The pinned solver, when this run has one. `scripts/ci/core.sh guards` exports `NORN_Z3`
-/// (the z3 the pinned Verus bundles) and runs every `*_with_z3` test of this crate, refusing
-/// an empty selection, so the solver-backed tests run in every CI plan. A test shard without
-/// the solver has nothing to answer the queries with.
+/// Set `NORN_Z3` to the Z3 binary bundled with pinned Verus to exercise
+/// solver-backed cases. Without it these cases skip the solver.
 pub(super) fn pinned_z3() -> Option<String> {
     std::env::var("NORN_Z3")
         .ok()

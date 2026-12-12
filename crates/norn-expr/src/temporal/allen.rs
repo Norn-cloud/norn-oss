@@ -9,7 +9,7 @@
 //! [`AllenRelation::holds`] states each relation by its endpoint conditions,
 //! and [`allen_relation`] classifies a pair by comparing endpoints. Both
 //! delegate directly to the inline-Verus-verified pure core in `allen_core.rs`
-//! (`scripts/verify-owl-time-inline-verus.sh`), which also proves that
+//! (see `.github/workflows/nightly.yml`), which also proves that
 //! `(seconds, nanos)` ordering keys compare as the instants they name.
 
 use std::cmp::Ordering;

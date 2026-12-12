@@ -11,7 +11,7 @@
 )]
 
 //! `ViewIR` v1 typed transforms: admission laws and the exact interpreter
-//! (VIEW-TYPE-1 … VIEW-ENGINE-1, docs/spec/core/03-query-compute.md).
+//! (VIEW-TYPE-1 … VIEW-ENGINE-1).
 
 use std::collections::{BTreeMap, BTreeSet};
 

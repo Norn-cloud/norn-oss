@@ -39,10 +39,10 @@ pub(crate) fn unary(fun: &str, a: &Value) -> Result<Value> {
             Value::Dec(d)
         }
         ("len", Value::List(items)) => {
-            Value::Int(i64::try_from(items.len()).map_err(|_| Fault::Code("overflow"))?)
+            Value::Int(i64::try_from(items.len()).map_err(Fault::number("overflow"))?)
         }
         ("len", Value::Text(s)) => {
-            Value::Int(i64::try_from(s.len()).map_err(|_| Fault::Code("overflow"))?)
+            Value::Int(i64::try_from(s.len()).map_err(Fault::number("overflow"))?)
         }
         _ => return Err(Fault::Code("type")),
     })
@@ -53,7 +53,7 @@ pub(crate) fn binary(fun: &str, a: &Value, b: &Value) -> Result<Value> {
         let d = a.number()?.arithmetic(b.number()?, fun)?;
         return if matches!((a, b), (Value::Int(_), Value::Int(_))) {
             Ok(Value::Int(
-                i64::try_from(d.mantissa).map_err(|_| Fault::Code("overflow"))?,
+                i64::try_from(d.mantissa).map_err(Fault::number("overflow"))?,
             ))
         } else {
             Ok(Value::Dec(d))

@@ -1,7 +1,6 @@
 //! CONS-LINEAR-1 decision core: one writer's weighted coefficient balance.
 //!
-//! This file imports nothing from the crate, so the pinned Charon/Aeneas
-//! extract the production body standalone (`scripts/verify-checker-certificates-aeneas.sh`).
+//! This module has no crate imports so its decision logic can be extracted independently.
 //! The glue in `conservation.rs` supplies exact rationals and the scope/unit
 //! partition of every coordinate; this core decides acceptance.
 #![allow(

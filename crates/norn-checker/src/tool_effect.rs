@@ -1,10 +1,9 @@
-//! What a tool binding does at its provider (piece 6 of ).
+//! What a tool binding does at its provider.
 //!
 //! A binding is a **query** (it reads; retrying or replaying it is harmless) or
 //! a **command** (it changes something at the provider). A command runs as a
 //! Core 07 outbound intent, so an ambiguous outcome may be retried only under
-//! an explicit provider dedup contract (`docs/spec/core/07-world-boundary.md`,
-//! "Perform and recovery semantics"). [`check_effect`] admits a binding's
+//! an explicit provider deduplication contract. [`check_effect`] admits a binding's
 //! declared effect against its tool's input schema and fixed inputs, and
 //! [`check_reconcile`] admits the query binding a command names to settle an
 //! unknown outcome.

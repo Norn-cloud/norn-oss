@@ -4,12 +4,11 @@
 //! covers both executable generations:
 //!
 //! - **RuleIR v1** (`ruleVersion` [`RULE_IR_V1_VERSION`]): the closed decision
-//!   table ([`RuleDecisionV1`]) that `norn-engine`'s closed evaluator
-//!   (`RuleCondition`) still runs until a later change replaces it.
+//!   table ([`RuleDecisionV1`]) with typed conditions.
 //! - **RuleIR v2** (`ruleVersion` [`RULE_IR_V2_VERSION`]): a GoRules JDM graph
 //!   ([`JdmGraph`]) under the Norn profile, with ZEN Expression cells
 //!   and the [`RuleContractV2`] it implements. Evaluation
-//!   lands with `norn_expr::decision`.
+//!   runs in `norn_expr::decision`.
 //!
 //! # The decision contract
 //!
@@ -47,10 +46,10 @@ pub const RULE_IR_V1_VERSION: &str = "0.1";
 pub const RULE_IR_V2_VERSION: &str = "2.0";
 
 /// Members of a decide graph's `inputSchema`: the declared input slice and the
-/// triggering event ().
+/// triggering event.
 pub const DECIDE_INPUT_MEMBERS: [&str; 2] = ["slice", "event"];
 /// Members of a decide graph's `outputSchema`: the fact changes, commands, and
-/// timers the decision emits ().
+/// timers the decision emits.
 pub const DECIDE_OUTPUT_MEMBERS: [&str; 3] = ["facts", "commands", "timers"];
 /// Optional members a decide graph's `outputSchema` may additionally declare.
 pub const DECIDE_OPTIONAL_OUTPUT_MEMBERS: [&str; 1] = ["links"];
@@ -328,8 +327,7 @@ pub struct RuleRowV1 {
     pub label: Option<String>,
 }
 
-/// RuleIR v1 closed-operator condition, mirroring the conditions the
-/// `norn-engine` closed evaluator runs (`RuleCondition`).
+/// Closed set of conditions for a RuleIR v1 decision table.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RuleConditionV1 {

@@ -1,4 +1,4 @@
-//! The Cedar PDP and the AND rule ().
+//! The Cedar PDP and the AND rule.
 //!
 //! A request is allowed only when **all** of these hold:
 //!
@@ -521,7 +521,7 @@ struct AccessEvaluation {
     diagnostics: Vec<String>,
 }
 
-/// The checks `norn-engine` applies before its decision, the reserved `scope`
+/// Pre-decision checks, the reserved `scope`
 /// attribute, and target consistency: a commit binding must name the same
 /// action and resource the access conjunct evaluates, so a grant bound to one
 /// target can never authorize another.

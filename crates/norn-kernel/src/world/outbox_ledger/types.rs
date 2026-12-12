@@ -68,7 +68,7 @@ pub struct GenerationKey {
 }
 
 /// Declared deduplication contract of the external provider performing this
-/// operation (`docs/spec/core/07-world-boundary.md`, `EFFECT-IDENTITY-1`).
+/// operation (`EFFECT-IDENTITY-1`).
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]

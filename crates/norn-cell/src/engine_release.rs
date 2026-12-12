@@ -8,8 +8,7 @@
 //! older engine could misread bumps it, and every bump comes with one
 //! migration step. Releases that share a storage version are
 //! interchangeable for a cell, so a host may roll back between them; across
-//! a bump it may not. The release channel is described in
-//! `docs/platform/engine-upgrades.md`.
+//! a bump it may not.
 //!
 //! [`STORE_FORMAT`](crate::system::STORE_FORMAT) stays the format family:
 //! ledger events name it, so it never changes for an upgradable cell.
@@ -222,8 +221,7 @@ pub fn admit(stored: &StoredVersion, engine: EngineVersion) -> Result<Admission,
 
 /// Decide what `engine` does with an export whose newest record says it was
 /// written at storage version `storage`. A record without one predates the
-/// field and counts as storage version 1
-/// (`docs/platform/engine-upgrades.md`). [`Admission::Upgrade`] means the
+/// field and counts as storage version 1. [`Admission::Upgrade`] means the
 /// restore rebuilds an older export under this engine; the rebuilt file is
 /// written at this engine's version.
 ///

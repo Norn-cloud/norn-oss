@@ -1,0 +1,16 @@
+// Frozen, deterministic contrast. This process only receives blinded JSONL.
+import { readFileSync } from "node:fs";
+import { overlap } from "./metrics.mjs";
+
+const answers = readFileSync(0, "utf8").trim().split("\n").map(line => {
+  const { id, rule, diagnostic, fix } = JSON.parse(line);
+  const number = fix.match(/\d+/g);
+  let decision = overlap({ diagnostic, fix });
+  if (rule) {
+    const cap = diagnostic.match(/at most (\d+)/i);
+    if (!cap || number?.length !== 1) decision = "abstain";
+    else decision = Number(number[0]) <= Number(cap[1]) ? "good" : "bad";
+  }
+  return { id, decision };
+});
+console.log(JSON.stringify({ answers, costMicrousd: 0 }));

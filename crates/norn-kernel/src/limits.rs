@@ -1,4 +1,4 @@
-//! Ingress limits at the kernel boundary ().
+//! Ingress limits at the kernel boundary.
 //!
 //! The limit values are one versioned [`ResourceLimitProfile`] (defined and
 //! content-hashed in `norn-ir`; the shipped default is `norn.limits/1`). This

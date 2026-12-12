@@ -380,8 +380,7 @@ pub trait CommitView {
 /// The admission check every host runs before applying a commit.
 ///
 /// The stage order below lives in one straight-line driver,
-/// `commit_order::run_stages`, which is proved to run exactly this order and to
-/// stop at the first refusal (`scripts/verify-kernel-commit-aeneas.sh`).
+/// `commit_order::run_stages`, which stops at the first refusal.
 ///
 /// Pure and host-independent: the model comes from the shared catalog, the
 /// state from the host's view, so every host refuses the same commits with

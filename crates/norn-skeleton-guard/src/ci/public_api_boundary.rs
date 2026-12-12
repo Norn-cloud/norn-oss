@@ -1,4 +1,4 @@
-//! SKELETON.md public API boundary gate (replaces `scripts/public-api-boundary.sh`).
+//! Public API boundary checks for the expression engine.
 //!
 //! No `zen-*` type may appear in the public API of `norn-expr`;
 //! any external `pub use` in these crates also fails.

@@ -19,8 +19,7 @@
 //! Invariant expressions are also bound and required to type-check as bool in
 //! `entity_model::links`; other expression-site typing follows
 //! . Sites read through `self`
-//! (`self.net_weight * self.reorder_quantity`), never bare property names
-//! (`docs/platform/entity-ir-v2.md`, "Expression sites").
+//! (`self.net_weight * self.reorder_quantity`), never bare property names.
 //!
 //! Spans are JSON pointers into the checked definition array
 //! (`/0/identity/1/properties/0`), or into the model document for

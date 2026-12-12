@@ -425,7 +425,7 @@
       ]
     },
     "JdmGraph": {
-      "description": "A JDM decision graph (`GraphContent` in `zen-engine`).",
+      "description": "A JDM decision graph.",
       "type": "object",
       "properties": {
         "contentType": {
@@ -442,7 +442,7 @@
           }
         },
         "imports": {
-          "description": "Graph imports. In `zen-engine` an import names a policy document (a\ndictionary of output-column types). Norn has no such artifact: value\ntypes come from `EntityIR` v2, so no import resolves and the Norn\nprofile rejects every one; the evaluator never loads one.",
+          "description": "Graph imports. A JDM import names a policy document (a\ndictionary of output-column types). Norn has no such artifact: value\ntypes come from `EntityIR` v2, so no import resolves and the Norn\nprofile rejects every one; the evaluator never loads one.",
           "type": "array",
           "items": {
             "type": "string"
@@ -711,7 +711,7 @@
           "type": "object",
           "properties": {
             "content": {
-              "description": "Opaque: `zen-engine` accepts a source string (v1) or `{ \"source\" }` (v2).",
+              "description": "Opaque JDM source, either a source string (v1) or `{ \"source\" }` (v2).",
               "$ref": "#/$defs/JsonValue"
             },
             "id": {
@@ -855,7 +855,7 @@
       "type": "object",
       "properties": {
         "hitPolicy": {
-          "description": "Absent means `first` (the `zen-engine` default).",
+          "description": "Absent means `first`.",
           "$ref": "#/$defs/JdmHitPolicy"
         },
         "statements": {
@@ -1164,7 +1164,7 @@
       ]
     },
     "RuleConditionV1": {
-      "description": "RuleIR v1 closed-operator condition, mirroring the conditions the\n`norn-engine` closed evaluator runs (`RuleCondition`).",
+      "description": "Closed set of conditions for a RuleIR v1 decision table.",
       "oneOf": [
         {
           "type": "object",

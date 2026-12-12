@@ -328,7 +328,7 @@ fn compare(base: Option<&TreeState>, head: &TreeState) -> Result<(), String> {
         .join(", ");
     if head.storage <= base.storage {
         return Err(format!(
-            "RivetKit changed ({detail}) without a storage version bump: STORAGE_VERSION is {}, the base's is {} (docs/platform/engine-upgrades.md, \"RivetKit upgrades\")",
+            "RivetKit changed ({detail}) without a storage version bump: STORAGE_VERSION is {}, the base's is {}",
             head.storage, base.storage
         ));
     }

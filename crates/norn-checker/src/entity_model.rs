@@ -14,8 +14,7 @@
 //! - **Inheritance.** `extends` names one object type (local or base); the
 //!   chain must not return to its start. A subtype inherits every property,
 //!   key, and implemented interface. Redeclaring an inherited id is an
-//!   override and may only **narrow**: the same type or a narrowing of it
-//!   (see `docs/platform/entity-ir-v2.md`), never nullable where the inherited property is
+//!   override and may only **narrow** the type, never nullable where the inherited property is
 //!   not, and never involving a computed property. The overridden property's
 //!   constraints still apply.
 //! - **Interfaces.** Each implemented interface's required ids must be

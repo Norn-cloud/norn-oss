@@ -46,7 +46,7 @@ Alongside `CellActor`, this host serves `SessionActor` (`session/{kind}/{orgId}/
 
 ## RivetKit upgrades
 
-RivetKit is pinned at `=3.1.1` (`RIVETKIT_VERSION` in `src/config.rs`). A RivetKit upgrade ships only with a Norn storage version bump; the host admits cells from `ADMISSION_FLOOR` in append-only `RIVETKIT_CHANNEL` (checked by `scripts/ci/rivetkit_channel.py`) and refuses older or newer stamps. Rollback across RivetKit versions requires backup/PITR restore.
+RivetKit is pinned at `=3.1.1` (`RIVETKIT_VERSION` in `src/config.rs`). A RivetKit upgrade ships only with a Norn storage version bump; the host admits cells from `ADMISSION_FLOOR` in append-only `RIVETKIT_CHANNEL` (checked by `norn-gate rivetkit-channel --require-lock`) and refuses older or newer stamps. Rollback across RivetKit versions requires backup/PITR restore.
 
 ## Not covered yet
 

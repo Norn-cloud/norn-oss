@@ -313,6 +313,95 @@ fn faulted_hosts_refine_the_cell_model() {
     ]);
 }
 
+fn put_version(expected: u64) -> CellCommit<LawEvent, LawCommand, LawInput> {
+    CellCommit {
+        writes: vec![fw_put(law_key(0), FactVersion(expected), law_values(1))],
+        ..CellCommit::empty()
+    }
+}
+
+/// One owner, fresh requests. The oracle counts successful writes independently.
+fn admission_trace<S: LawEngine>(requests: &[u64]) -> Vec<u64> {
+    let mut host = LawSqlite::<false, S>::sim_new();
+    let mut version = 0;
+    requests
+        .iter()
+        .map(|&expected| {
+            let before = host.cell.owner().image().expect("before");
+            let result = host.commit(put_version(expected));
+            if expected == version {
+                result.expect("fresh");
+                version += 1;
+            } else {
+                assert!(
+                    matches!(result, Err(CommitError::Conflict { key, expected: e, current })
+                if key == law_key(0) && e.0 == expected && current.0 == version),
+                    "CAS refusal"
+                );
+                assert_eq!(host.cell.owner().image().expect("refused"), before);
+            }
+            let actual = host.load(&law_key(0)).expect("read").version.0;
+            assert_eq!(actual, version);
+            actual
+        })
+        .collect()
+}
+
+#[test]
+fn admission_across_hosts() {
+    let compare = |requests: &[u64]| {
+        let native = admission_trace::<NativeEngine>(requests);
+        assert_eq!(native, admission_trace::<DoLawEngine>(requests));
+        native
+    };
+    assert_eq!(compare(&[0, 0, 1, 3]), [1, 1, 2, 2]);
+    assert_eq!(compare(&[0, 0]), [1, 1], "minimal stale retry");
+    for actual in 0..=4 {
+        for expected in 0..=4 {
+            compare(&(0..actual).chain([expected]).collect::<Vec<_>>());
+        }
+    }
+}
+
+#[test]
+fn admission_canary_replay() {
+    fn step<S: LawEngine>(host: &mut FaultHost<S>, inject: bool) -> u64 {
+        if inject {
+            host.sim_arm_fault(FaultPlan {
+                kind: FaultKind::IoError,
+                transaction: 0,
+                at_statement: u8::MAX,
+            });
+        }
+        assert_eq!(host.commit(put_version(0)).is_err(), inject);
+        assert_eq!(host.sim_disarm_fault(), inject);
+        host.load(&law_key(0)).expect("reopen").version.0
+    }
+    fn replay(mut enabled: bool) -> Vec<(&'static str, u64)> {
+        let mut control = FaultHost::<NativeEngine>::sim_new();
+        let mut candidate = FaultHost::<CommitsAfterFault<NativeEngine>>::sim_new();
+        let mut trace = Vec::new();
+        for inject in [true, false] {
+            let revision = if enabled {
+                step(&mut candidate, inject)
+            } else {
+                step(&mut control, inject)
+            };
+            if inject && revision != 0 {
+                enabled = false;
+                trace.push(("stop:refusal-mutated", revision));
+            } else {
+                trace.push(("control", revision));
+            }
+        }
+        trace
+    }
+    assert_eq!(replay(false), [("control", 0), ("control", 1)]);
+    let stopped = replay(true);
+    assert_eq!(stopped, [("stop:refusal-mutated", 1), ("control", 1)]);
+    assert_eq!(replay(true), stopped);
+}
+
 fn enqueue(id: u8, generation: u64, payload: u8) -> CellCommit<LawEvent, LawCommand, LawInput> {
     CellCommit {
         effects: vec![Effect::Perform(law_command(id, generation, payload))],

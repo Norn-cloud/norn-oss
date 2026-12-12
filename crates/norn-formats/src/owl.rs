@@ -6,8 +6,7 @@
 //! The reader reads canonical N-Triples ([`crate::ntriples`]), not RDF/XML
 //! or Turtle. A pack pins its originals file by file in its
 //! [`OntologySource`](norn_ir::OntologySource) admission; a pinned normaliser (the hash-locked rdflib
-//! of `verification/ontology/tools/requirements.lock`, run by
-//! `scripts/importers/owl_sources.py`) parses them and writes the union graph
+//! of `verification/ontology/tools/requirements.lock`) parses them and writes the union graph
 //! as sorted N-Triples with canonical blank-node labels. The pack pins that
 //! graph's SHA-256 too, so the reader refuses any bytes but the expected
 //! graph, and the format family is "an RDF graph", whatever the originals'

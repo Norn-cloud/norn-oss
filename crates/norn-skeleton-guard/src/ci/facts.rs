@@ -54,7 +54,7 @@ pub(crate) fn namespace(path: &Path) -> String {
         } else {
             "source"
         };
-        format!("{source}/{krate}/{target}/imports-v2")
+        format!("{source}/{krate}/{target}/imports-v3")
     } else if path.starts_with("crates/norn-ir/src") {
         "ir".to_owned()
     } else {
@@ -81,11 +81,24 @@ impl FileFacts {
             for item in &syntax.items {
                 if let syn::Item::Use(import) = item
                     && production(&import.attrs)
-                    && let syn::UseTree::Path(path) = &import.tree
                 {
-                    facts.imports.push(path.ident.to_string());
+                    crate::production_ast::imports(
+                        &import.tree,
+                        &mut Vec::new(),
+                        &mut |path, _| {
+                            if let Some(root) = path.first() {
+                                facts.imports.push(root.clone());
+                            }
+                        },
+                    );
+                } else if let syn::Item::ExternCrate(ext) = item
+                    && production(&ext.attrs)
+                {
+                    facts.imports.push(crate::production_ast::name(&ext.ident));
                 }
             }
+            facts.imports.sort_unstable();
+            facts.imports.dedup();
             if crate::route_authz::scans(krate) {
                 facts.route_dispatches = crate::route_authz::summarize(text, syntax)?;
             }

@@ -143,8 +143,7 @@ pub const MAX_OLAP_THREADS: u32 = 32;
 /// `rivetkit-core` in this workspace's `Cargo.lock`, which a unit test
 /// checks. `RivetKit` may commit its own `SQLite` schema migrations before
 /// `on_start` admits the cell, so a `RivetKit` change ships only with a Norn
-/// storage version bump (`docs/platform/engine-upgrades.md`, "`RivetKit`
-/// upgrades").
+/// storage version bump.
 pub const RIVETKIT_VERSION: &str = "3.1.1";
 
 /// One `RivetKit` release of the release channel.
@@ -165,7 +164,7 @@ pub struct RivetkitRelease {
 /// (`core.engine.downgrade`). Dropping the oldest entries retires their
 /// releases: [`ADMISSION_FLOOR`] rises past their storage versions, so the
 /// host refuses their cells (`core.engine.upgrade_unsupported`).
-/// `scripts/ci/rivetkit_channel.py` (`core.sh rivet`) keeps the list
+/// `norn-gate rivetkit-channel --require-lock` keeps the list
 /// append-only against the pull request's base and requires the entry of a
 /// new release at a storage version above the base's.
 pub const RIVETKIT_CHANNEL: &[RivetkitRelease] = &[RivetkitRelease {

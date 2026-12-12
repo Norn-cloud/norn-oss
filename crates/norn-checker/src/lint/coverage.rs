@@ -1,12 +1,8 @@
 //! Mapping coverage: the one shared description of what a `MappingIR`
-//! mapping fills on its target object type and which source fields it reads
-//! ().
+//! mapping fills on its target object type and which source fields it reads.
 //!
-//! A [`MappingCoverage`] is computed **from** a mapping (the `MappingIR`
-//! compile step,, fills it) and **consumed** by the ontology lint
-//! (the mapping-coverage rules of and the source-mirroring smell of
-//! ). It is a plain value with no IO, so both sides agree on one
-//! shape and neither re-derives coverage on its own.
+//! The compiler computes [`MappingCoverage`] once. Ontology checks reuse
+//! it for coverage and source mirroring without performing I/O.
 //!
 //! One coverage value describes one mapping into one target object type:
 //!

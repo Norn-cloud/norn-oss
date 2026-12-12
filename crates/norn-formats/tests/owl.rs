@@ -9,7 +9,7 @@
 )]
 //! The OWL reader on a synthetic, finance-shaped ontology
 //! (`fixtures/synthetic/ledger.ttl`, normalised to `ledger.nt` by the pinned
-//! rdflib exactly as `scripts/importers/owl_sources.py` normalises a pack's
+//! rdflib used for a pack's
 //! originals). Not FIBO content: three small modules that exercise every
 //! lowering rule and every deferral reason.
 
@@ -120,7 +120,7 @@ fn owl_malformed_graph_is_refused() {
     assert!(error.message.contains("not absolute"), "{}", error.message);
 }
 
-/// A small ratio ontology for the restriction rules (S1/S2 of ): two
+/// A small ratio ontology for the restriction rules: two
 /// `some` restrictions with different fillers on one property, a qualified
 /// `min 0`, a qualified `max 1`, a class-expression domain, and a range no
 /// member takes its target from.

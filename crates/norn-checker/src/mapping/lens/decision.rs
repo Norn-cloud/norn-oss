@@ -1,7 +1,6 @@
 //! Finite write-back lens decision core: table lookups and the three lens laws.
 //!
-//! This file imports nothing from the crate, so the pinned Charon/Aeneas
-//! extract the production body standalone (`scripts/verify-checker-certificates-aeneas.sh`).
+//! This module has no crate imports so its decision logic can be extracted independently.
 //! `lens.rs` evaluates the mapping's Get expression into the `get` table and
 //! delegates every lookup and law check here.
 #![allow(

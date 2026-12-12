@@ -16,7 +16,7 @@
 //!    the whole document with a stable [`AuthzCode`]. Only compiled policies
 //!    are admitted; there is no entry point for hand-written Cedar.
 //! 3. **Decide** ([`Pdp`]): the AND rule — capability grants
-//!    ([`CapabilityGrant`], compiled to Cedar with `norn-engine`'s exact-match
+//!    ([`CapabilityGrant`], compiled to Cedar with exact-match
 //!    semantics) ∧ the Biscuit slot ([`Delegation`]; any token denies until
 //!    Biscuit lands) ∧ the admitted [`ValidatedPolicySet`]. Any error
 //!    denies. The kernel calls it through `norn_kernel::authz`.

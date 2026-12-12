@@ -1,8 +1,7 @@
 //! `norn-checker`: shared contract/lifecycle diagnostics.
 //!
-//! Ring 0 — pure, portable semantic core; see `AGENTS.md` for the allowed and
-//! forbidden dependencies. `norn-ir` holds the typed IR; every check over it
-//! lives here (SKELETON.md: "`validate_*` functions move to `norn-checker`").
+//! Ring 0 is pure, portable and synchronous. See `boundary.toml` for dependencies.
+//! `norn-ir` holds the typed IR and this crate owns admission checks.
 //!
 //! Moved the existing validators out of `norn-ir` with zero
 //! behaviour change: artifact-envelope and graph-load checks ([`envelope`]),

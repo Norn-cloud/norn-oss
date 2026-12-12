@@ -7,11 +7,9 @@ use serde_json::{Value as Json, json};
 use crate::{Fault, Result, execute, string};
 
 fn compiled(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
-    for entry in fs::read_dir(dir).map_err(|_| Fault::Code("fixture-directory"))? {
-        let entry = entry.map_err(|_| Fault::Code("fixture-entry"))?;
-        let kind = entry
-            .file_type()
-            .map_err(|_| Fault::Code("fixture-entry"))?;
+    for entry in fs::read_dir(dir).map_err(Fault::io("fixture-directory"))? {
+        let entry = entry.map_err(Fault::io("fixture-entry"))?;
+        let kind = entry.file_type().map_err(Fault::io("fixture-entry"))?;
         if kind.is_dir() {
             compiled(&entry.path(), out)?;
         } else if kind.is_file() && entry.file_name() == "compiled.json" {
@@ -117,8 +115,8 @@ pub fn diff_fixtures(dir: &Path) -> Result<Json> {
     let mut programs = 0;
     let mut cases = 0;
     for f in &files {
-        let bytes = fs::read(f).map_err(|_| Fault::Code("fixture-read"))?;
-        let pack = serde_json::from_slice(&bytes).map_err(|_| Fault::Code("fixture-json"))?;
+        let bytes = fs::read(f).map_err(Fault::io("fixture-read"))?;
+        let pack = serde_json::from_slice(&bytes).map_err(Fault::json("fixture-json"))?;
         let (p, n) = compare(&pack)?;
         programs += p;
         cases += n;

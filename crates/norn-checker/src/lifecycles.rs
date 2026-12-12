@@ -4,8 +4,7 @@
 //!
 //! The model-level checks (the lifecycle property, state names, structure,
 //! and narrowing along inheritance) run inside
-//! [`crate::check_entity_model`]; see `entity_model/lifecycles.rs` and
-//! `docs/platform/entity-ir-v2.md`. [`check_lifecycle_writes`] is the write
+//! [`crate::check_entity_model`]. [`check_lifecycle_writes`] is the write
 //! hook; [`crate::lifecycle_writes`] calls it over an
 //! artifact set for the states a decision creates, and rejects every other
 //! lifecycle-property write that is not a declared transition.

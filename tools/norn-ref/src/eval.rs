@@ -19,7 +19,7 @@ pub(crate) struct Context<'a> {
 fn effective_date(s: &str) -> Result<i32> {
     if s.contains('T') {
         i32::try_from(calendar::instant(s)?.div_euclid(calendar::DAY_NS))
-            .map_err(|_| Fault::Code("date-overflow"))
+            .map_err(Fault::number("date-overflow"))
     } else {
         calendar::date(s)
     }
@@ -145,7 +145,7 @@ impl Machine<'_> {
                     .div(get(den)?.number()?, *scale, *rounding)?;
                 if matches!(ty, Ty::Int { .. }) && *scale == 0 {
                     Ok(Value::Int(
-                        i64::try_from(d.mantissa).map_err(|_| Fault::Code("overflow"))?,
+                        i64::try_from(d.mantissa).map_err(Fault::number("overflow"))?,
                     ))
                 } else {
                     Ok(Value::Dec(d))

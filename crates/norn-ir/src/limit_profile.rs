@@ -49,7 +49,7 @@ pub const NORN_LIMITS_V1_SHA256: &str =
 pub const LIMIT_PROFILE_HASH_PROFILE: HashProfile = HashProfile::Norn1;
 
 /// Host storage limit: maximum physical `SQLite` columns per projected object
-/// or link table ().
+/// or link table.
 ///
 /// Projected tables keep their system columns and earliest stored properties
 /// as physical columns within this budget and spill any remaining stored

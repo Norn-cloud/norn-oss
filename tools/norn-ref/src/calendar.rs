@@ -31,7 +31,7 @@ fn field(text: &str, width: usize) -> Result<i32> {
     if text.len() != width || !text.bytes().all(|c| c.is_ascii_digit()) {
         return Err(Fault::Code("date-overflow"));
     }
-    text.parse().map_err(|_| Fault::Code("date-overflow"))
+    text.parse().map_err(Fault::number("date-overflow"))
 }
 
 pub(crate) fn date(text: &str) -> Result<i32> {
@@ -73,7 +73,7 @@ pub(crate) fn add_months(date: i32, months: i64, clamp: bool) -> Result<i32> {
     if !(12..120_000).contains(&offset) {
         return Err(Fault::Code("date-overflow"));
     }
-    let offset = i32::try_from(offset).map_err(|_| Fault::Code("date-overflow"))?;
+    let offset = i32::try_from(offset).map_err(Fault::number("date-overflow"))?;
     let (year, month) = (offset / 12, 1 + offset % 12);
     days(
         year,
@@ -117,7 +117,7 @@ pub(crate) fn instant(text: &str) -> Result<i128> {
     }
     let ns: i128 = format!("{fraction:0<9}")
         .parse()
-        .map_err(|_| Fault::Code("instant"))?;
+        .map_err(Fault::number("instant"))?;
     Ok(i128::from(date(day)?) * DAY_NS
         + i128::from(hours_minutes(hm)? + secs - offset) * 1_000_000_000
         + ns)
@@ -151,10 +151,10 @@ pub(crate) fn duration(text: &str) -> Result<i128> {
         {
             return Err(Fault::Code("duration"));
         }
-        let n: u128 = whole.parse().map_err(|_| Fault::Code("overflow"))?;
+        let n: u128 = whole.parse().map_err(Fault::number("overflow"))?;
         let ns: u128 = format!("{frac:0<9}")
             .parse()
-            .map_err(|_| Fault::Code("duration"))?;
+            .map_err(Fault::number("duration"))?;
         total = n
             .checked_mul(factor)
             .and_then(|v| total.checked_add(v))

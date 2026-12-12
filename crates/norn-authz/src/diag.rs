@@ -3,7 +3,7 @@
 //! Every rejection carries an [`AuthzCode`] whose string form is part of the
 //! T2 contract: callers branch on the code, never on the message. The error
 //! types are hand-written because `thiserror` is not on this crate's
-//! dependency allowlist (SKELETON.md); they are plain data plus `Display`.
+//! dependency allowlist (boundary.toml); they are plain data plus `Display`.
 
 use std::fmt;
 

@@ -7,7 +7,7 @@ matrix for this runnable path. Open PRs do not count as released behavior.
 Every primitive remains **partial** across IR, admission, evaluator, commit,
 authoring and proof. The tests below qualify only the named behavior, not the
 whole primitive or a universal proof. This is runtime/test evidence; proof
-coverage remains bounded or unknown as described in the [core contracts](../../spec/core/README.md).
+coverage remains bounded or unknown.
 
 | Primitive | Released behavior exercised | Remaining target | Release test |
 |---|---|---|---|

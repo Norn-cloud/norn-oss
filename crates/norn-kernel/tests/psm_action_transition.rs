@@ -1,7 +1,7 @@
 //! Decider laws and a pre-extraction reference for the ring-0 action
 //! transition.
 //!
-//! The model is a transcription of the check order `norn-engine`'s
+//! The model transcribes the original check order that
 //! `commit_versioned_action_effect` applied before the extraction (identity →
 //! protocol ownership → exact replay → duplicate/missing preconditions → CAS
 //! in owner order → idempotency), over a deliberately small universe so

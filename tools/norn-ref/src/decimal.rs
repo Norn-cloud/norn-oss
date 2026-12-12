@@ -39,8 +39,8 @@ impl FromStr for Dec {
         let mantissa = text
             .replace('.', "")
             .parse()
-            .map_err(|_| Fault::Code("overflow"))?;
-        let scale = u8::try_from(fraction.len()).map_err(|_| Fault::Code("overflow"))?;
+            .map_err(Fault::number("overflow"))?;
+        let scale = u8::try_from(fraction.len()).map_err(Fault::number("overflow"))?;
         Ok(Self { mantissa, scale })
     }
 }
@@ -129,7 +129,7 @@ pub(crate) fn signed(n: u128, negative: bool) -> Result<i128> {
     if negative && n == i128::MIN.unsigned_abs() {
         return Ok(i128::MIN);
     }
-    let n = i128::try_from(n).map_err(|_| Fault::Code("overflow"))?;
+    let n = i128::try_from(n).map_err(Fault::number("overflow"))?;
     Ok(if negative { -n } else { n })
 }
 
