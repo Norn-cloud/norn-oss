@@ -214,18 +214,18 @@ pub(crate) fn scan_t_call_sites(source: &str, default_namespace: &str) -> Vec<Ex
 fn next_t_tag(source: &str, start: usize) -> Option<usize> {
     let bytes = source.as_bytes();
     let mut index = start;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'/' if bytes.get(index + 1) == Some(&b'/') => {
-                index = skip_line_comment(bytes, index + 2)
+    while let Some(&byte) = bytes.get(index) {
+        match byte {
+            b'/' if bytes.get(index.saturating_add(1)) == Some(&b'/') => {
+                index = skip_line_comment(bytes, index.saturating_add(2));
             }
-            b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                index = skip_block_comment(bytes, index + 2)
+            b'/' if bytes.get(index.saturating_add(1)) == Some(&b'*') => {
+                index = skip_block_comment(bytes, index.saturating_add(2));
             }
-            b'\'' | b'"' | b'`' => index = skip_string(bytes, index, bytes[index]),
-            b'<' if bytes.get(index + 1) == Some(&b'T')
+            b'\'' | b'"' | b'`' => index = skip_string(bytes, index, byte),
+            b'<' if bytes.get(index.saturating_add(1)) == Some(&b'T')
                 && matches!(
-                    bytes.get(index + 2),
+                    bytes.get(index.saturating_add(2)),
                     Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')
                 ) =>
             {
@@ -238,15 +238,15 @@ fn next_t_tag(source: &str, start: usize) -> Option<usize> {
 }
 
 fn skip_line_comment(bytes: &[u8], mut index: usize) -> usize {
-    while index < bytes.len() && bytes[index] != b'\n' {
+    while bytes.get(index).is_some_and(|byte| *byte != b'\n') {
         index = index.saturating_add(1);
     }
     index
 }
 
 fn skip_block_comment(bytes: &[u8], mut index: usize) -> usize {
-    while index + 1 < bytes.len() {
-        if bytes[index] == b'*' && bytes[index + 1] == b'/' {
+    while let Some(tail) = bytes.get(index..) {
+        if tail.starts_with(b"*/") {
             return index.saturating_add(2);
         }
         index = index.saturating_add(1);
@@ -256,10 +256,10 @@ fn skip_block_comment(bytes: &[u8], mut index: usize) -> usize {
 
 fn skip_string(bytes: &[u8], start: usize, quote: u8) -> usize {
     let mut index = start.saturating_add(1);
-    while index < bytes.len() {
-        if bytes[index] == b'\\' {
+    while let Some(&byte) = bytes.get(index) {
+        if byte == b'\\' {
             index = index.saturating_add(2);
-        } else if bytes[index] == quote {
+        } else if byte == quote {
             return index.saturating_add(1);
         } else {
             index = index.saturating_add(1);
@@ -271,8 +271,7 @@ fn skip_string(bytes: &[u8], start: usize, quote: u8) -> usize {
 fn find_tag_end(source: &str, start: usize) -> Option<usize> {
     let bytes = source.as_bytes();
     let (mut index, mut quote, mut braces) = (start, None, 0usize);
-    while index < bytes.len() {
-        let byte = bytes[index];
+    while let Some(&byte) = bytes.get(index) {
         if let Some(active) = quote {
             if byte == b'\\' {
                 index = index.saturating_add(2);
@@ -317,11 +316,11 @@ fn normalize_whitespace(raw: &str) -> String {
 fn extract_attr(attrs: &str, wanted: &str) -> Option<String> {
     let bytes = attrs.as_bytes();
     let mut index = 0usize;
-    while index < bytes.len() {
-        match bytes[index] {
+    while let Some(&byte) = bytes.get(index) {
+        match byte {
             b'{' => index = skip_braced_expression(bytes, index),
-            b'\'' | b'"' | b'`' => index = skip_string(bytes, index, bytes[index]),
-            byte if is_attr_name_start(byte) => {
+            b'\'' | b'"' | b'`' => index = skip_string(bytes, index, byte),
+            _ if is_attr_name_start(byte) => {
                 let begin = index;
                 index = index.saturating_add(1);
                 while bytes
@@ -340,14 +339,12 @@ fn extract_attr(attrs: &str, wanted: &str) -> Option<String> {
                     while bytes.get(value_start).is_some_and(u8::is_ascii_whitespace) {
                         value_start = value_start.saturating_add(1);
                     }
-                    if bytes
-                        .get(value_start)
-                        .is_some_and(|byte| matches!(byte, b'\'' | b'"'))
-                    {
-                        let quote = bytes[value_start];
+                    if let Some(quote @ (b'\'' | b'"')) = bytes.get(value_start).copied() {
                         let value_end = skip_string(bytes, value_start, quote);
                         if name == wanted {
-                            return attrs.get(value_start + 1..value_end - 1).map(str::to_owned);
+                            return attrs
+                                .get(value_start.saturating_add(1)..value_end.saturating_sub(1))
+                                .map(str::to_owned);
                         }
                         index = value_end;
                         continue;
@@ -373,14 +370,15 @@ fn is_attr_name_continue(byte: u8) -> bool {
 fn skip_braced_expression(bytes: &[u8], start: usize) -> usize {
     let mut index = start.saturating_add(1);
     let mut depth = 1usize;
-    while index < bytes.len() && depth > 0 {
-        match bytes[index] {
-            b'\'' | b'"' | b'`' => index = skip_string(bytes, index, bytes[index]),
-            b'/' if bytes.get(index + 1) == Some(&b'/') => {
-                index = skip_line_comment(bytes, index + 2)
+    while depth > 0 {
+        let Some(&byte) = bytes.get(index) else { break };
+        match byte {
+            b'\'' | b'"' | b'`' => index = skip_string(bytes, index, byte),
+            b'/' if bytes.get(index.saturating_add(1)) == Some(&b'/') => {
+                index = skip_line_comment(bytes, index.saturating_add(2));
             }
-            b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                index = skip_block_comment(bytes, index + 2)
+            b'/' if bytes.get(index.saturating_add(1)) == Some(&b'*') => {
+                index = skip_block_comment(bytes, index.saturating_add(2));
             }
             b'{' => {
                 depth = depth.saturating_add(1);
