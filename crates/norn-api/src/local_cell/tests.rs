@@ -14,8 +14,8 @@ use norn_ir::access::{
 };
 use norn_ir::{ObjectTypeName, RuntimeObject, RuntimeValue};
 use norn_kernel::{ActionAuthzRequest, ActionDenial, CellHost as _, FactKey};
-use serde_json::json;
 use serde_json::value::RawValue;
+use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::sync::{Arc, RwLock};
@@ -80,11 +80,14 @@ fn policy_artifact_json(policy: &AccessIr) -> Result<serde_json::Value, Box<dyn 
     let id = "demo.item.access.policy";
     Ok(demo_artifact(id, "policy", "Item access", &v))
 }
+fn item_policy(rules: Vec<AccessRule>) -> Result<serde_json::Value, Box<dyn Error>> {
+    policy_artifact_json(&AccessIr::with_rules("demo.item.access", rules))
+}
 fn build_policy_from_rule(
     rule: AccessRule,
 ) -> Result<(LocalPolicy, norn_ir::ActionRoot), Box<dyn Error>> {
     let act = sample_action_json(Some("demo.item.access.policy"));
-    let pol = policy_artifact_json(&AccessIr::with_rules("demo.item.access", vec![rule]))?;
+    let pol = item_policy(vec![rule])?;
     let canon = serde_json::to_string(&json!([sample_entity_json(), act, pol]))?;
     let snap = PolicySnapshot::from_canonical_set(&canon).map_err(rerr)?;
     let (scope, policies) = (demo_scope(), Arc::new(RwLock::new(Arc::new(snap))));
@@ -109,8 +112,7 @@ fn base_rule(all_of: Vec<AccessCondition>) -> AccessRule {
 fn independently_open_handles_refresh_newly_governed_action() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("shared.sqlite");
-    let e0 = raw_artifact(&sample_entity_json())?;
-    let app = [e0, raw_artifact(&sample_action_json(None))?];
+    let app = raw_docs(&[sample_entity_json(), sample_action_json(None)])?;
     let first = open_scoped_file(&path, &app)?;
     let second = open_scoped_file(&path, &[])?;
     let (mem, adm) = (actor("member", &["member"]), actor("admin", &["admin"]));
@@ -132,10 +134,7 @@ fn independently_open_handles_refresh_newly_governed_action() -> TestResult {
     let read_rule = read_rule("r_read", &["admin"], None);
     let mut rule = base_rule(read_rule.all_of.clone());
     rule.actions = vec![repl.into()];
-    let pol = policy_artifact_json(&AccessIr::with_rules(
-        "demo.item.access",
-        vec![rule, read_rule],
-    ))?;
+    let pol = item_policy(vec![rule, read_rule])?;
     let ver = installed(&first)?;
     let body = json!({"artifacts": [act, pol], "expectedVersion": ver}).to_string();
     super::AFTER_ACTION_AUTHORITY.with(|slot| {
@@ -145,14 +144,10 @@ fn independently_open_handles_refresh_newly_governed_action() -> TestResult {
             assert!(res.is_ok(), "{:?}", res.err().map(rerr));
         }));
     });
-    assert_eq!(
-        inv(&mem, orig, "raced").err().ok_or("s")?.code,
-        "defs.stale"
-    );
-    assert_eq!(
-        inv(&mem, repl, "after").err().ok_or("d")?.code,
-        "authz.denied"
-    );
+    let raced = inv(&mem, orig, "raced").err().ok_or("stale")?;
+    let after = inv(&mem, repl, "after").err().ok_or("denied")?;
+    assert_eq!(raced.code, "defs.stale");
+    assert_eq!(after.code, "authz.denied");
     let ActionAnswer::Receipt(rc) = inv(&adm, repl, "after").map_err(rerr)? else {
         return Err("an ungated call commits".into());
     };
@@ -216,22 +211,12 @@ fn normal_api_declared_till_reads_allow_manager_and_refuse_standard_roles() -> T
 /// aggregate, and a read policy: managers read only `priority == 5` rows,
 /// auditors read every row.
 fn inspect_documents(aggregate: bool) -> Result<Vec<serde_json::Value>, Box<dyn Error>> {
-    let mut e = sample_entity_json();
-    let ps = e["payload"]["objectType"]["properties"]
-        .as_array_mut()
-        .ok_or("p")?;
-    ps.push(json!({"id":"source_id", "type":{"kind":"text"}}));
-    let pr = ps
-        .iter_mut()
-        .find(|p| p["id"] == "priority")
-        .ok_or("priority")?;
+    let (mut e, seed) = item_with_field("source_id", "text", "string")?;
+    let properties = &mut e["payload"]["objectType"]["properties"];
+    let ps = properties.as_array_mut().ok_or("properties")?;
+    let priority = ps.iter_mut().find(|p| p["id"] == "priority");
+    let pr = priority.ok_or("priority")?;
     pr["type"] = json!({"kind":"integer", "additivity":{"kind":"additive"}});
-    let mut seed = sample_action_json(None);
-    seed["payload"]["inputSchema"]["properties"]["source_id"] = json!({"type":"string"});
-    seed["payload"]["inputSchema"]["required"]
-        .as_array_mut()
-        .ok_or("r")?
-        .push(json!("source_id"));
     let mut ins = seed.clone();
     (ins["artifactId"], ins["payload"]["actionId"]) = (
         json!("demo.item.inspect.action"),
@@ -245,20 +230,10 @@ fn inspect_documents(aggregate: bool) -> Result<Vec<serde_json::Value>, Box<dyn 
         ins["payload"]["slice"] = json!([{"name":"source","objectType":"demo.Item","key":{"property":{"from":"input","property":"source_id"}}}]);
         ins["payload"]["preconditions"] = json!(["slice.source.priority == 5"]);
     }
-    let rules = vec![
-        read_rule(
-            "r1",
-            &["manager"],
-            Some(("priority", AccessLiteral::Long(5))),
-        ),
-        read_rule("auditor.full", &["auditor"], None),
-    ];
-    Ok(vec![
-        e,
-        seed,
-        ins,
-        policy_artifact_json(&AccessIr::with_rules("demo.item.access", rules))?,
-    ])
+    let priority = Some(("priority", AccessLiteral::Long(5)));
+    let manager = read_rule("r1", &["manager"], priority);
+    let auditor = read_rule("auditor.full", &["auditor"], None);
+    Ok(vec![e, seed, ins, item_policy(vec![manager, auditor])?])
 }
 #[test]
 fn action_slice_and_aggregate_reads_require_the_declared_read_grant() -> TestResult {
@@ -268,10 +243,8 @@ fn action_slice_and_aggregate_reads_require_the_declared_read_grant() -> TestRes
             let input = json!({"item_id":id,"source_id":src,"tier":"gold","priority":p});
             call_in(&cell, a, op, k, input)
         };
-        let (mem, mgr) = (
-            actor("cashier", &["member"]),
-            actor("manager", &["member", "manager"]),
-        );
+        let mem = actor("cashier", &["member"]);
+        let mgr = actor("manager", &["member", "manager"]);
         inv(&mem, "demo.item.upsert", "secret", "secret", 5, "seed").map_err(rerr)?;
         let mut docs = Vec::new();
         for src in ["secret", "absent"] {
@@ -338,8 +311,7 @@ fn advance_to_floor(
 fn independently_open_handles_refresh_revoked_and_new_read_grants() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("shared.sqlite");
-    let raw = role_read_documents("member")?;
-    let init = raw_docs(&raw)?;
+    let init = raw_docs(&role_read_documents("member")?)?;
     let first = open_scoped_file(&path, &init)?;
     let second = open_scoped_file(&path, &[])?;
     let sq = scope_query();
@@ -395,12 +367,8 @@ fn action_permission_alone_does_not_grant_slice_or_aggregate_reads() -> TestResu
     let role = |r: &str| read_rule("role", &[r], None).all_of;
     let (p, mut a) = build_policy_from_rule(base_rule(role("editor")))?;
     a.slice_read_policy = norn_ir::SliceReadPolicy::ExplicitGrant;
-    let (sc, inp, tgt, ds) = (
-        demo_scope_map(),
-        RuntimeObject::new(),
-        FactKey::new("demo.Item", "private"),
-        demo_scope(),
-    );
+    let (sc, ds) = (demo_scope_map(), demo_scope());
+    let (inp, tgt) = (RuntimeObject::new(), FactKey::new("demo.Item", "private"));
     let (r, c) = read_requests(&a, &sc, &inp, &tgt, None);
     let op = Operation::CallAction(a.action_id.clone());
     let req = AccessRequest {
@@ -444,11 +412,8 @@ fn relation_dependent_action_reads_refuse_before_loading_rows() -> TestResult {
     act.slice_read_policy = norn_ir::SliceReadPolicy::ExplicitGrant;
     let rep = serde_json::from_value(json!({"objectType":"crm.Account","key":"account"}))?;
     let who = actor("u", &["Staff", "member"]).representing(rep);
-    let (sc, inp, tgt) = (
-        demo_scope_map(),
-        RuntimeObject::new(),
-        FactKey::new("demo.Item", "private"),
-    );
+    let sc = demo_scope_map();
+    let (inp, tgt) = (RuntimeObject::new(), FactKey::new("demo.Item", "private"));
     let (row, col) = read_requests(&act, &sc, &inp, &tgt, Some(&inp));
     with_actor(Some(&who), || {
         assert!(pol.action_read_type(&col).is_err() && pol.action_read(&row).is_err());
@@ -489,19 +454,16 @@ fn flagged_read(id: &str) -> AccessRule {
     let flag = ("flag", AccessLiteral::Bool(true));
     read_rule(id, &["member"], Some(flag))
 }
-/// `demo.Item` with a boolean `flag`, and its upsert action taking `flag`.
-fn flagged_item_documents() -> Result<(serde_json::Value, serde_json::Value), Box<dyn Error>> {
-    let (mut e, mut u) = (sample_entity_json(), sample_action_json(None));
-    e["payload"]["objectType"]["properties"]
-        .as_array_mut()
-        .ok_or("p")?
-        .push(json!({"id":"flag","type":{"kind":"boolean"}}));
-    u["payload"]["inputSchema"]["properties"]["flag"] = json!({"type":"boolean"});
-    u["payload"]["inputSchema"]["required"]
-        .as_array_mut()
-        .ok_or("r")?
-        .push(json!("flag"));
-    Ok((e, u))
+fn item_with_field(id: &str, kind: &str, ty: &str) -> Result<(Json, Json), Box<dyn Error>> {
+    let (mut entity, mut action) = (sample_entity_json(), sample_action_json(None));
+    let props = &mut entity["payload"]["objectType"]["properties"];
+    let field = json!({"id":id,"type":{"kind":kind}});
+    props.as_array_mut().ok_or("properties")?.push(field);
+    let input = &mut action["payload"]["inputSchema"];
+    input["properties"][id] = json!({"type":ty});
+    let required = input["required"].as_array_mut().ok_or("required")?;
+    required.push(json!(id));
+    Ok((entity, action))
 }
 fn open_scoped_file(
     path: &std::path::Path,
@@ -600,10 +562,7 @@ fn lineage_documents(case: &str, explicit: bool) -> Result<Vec<serde_json::Value
     if matches!(case, "guard" | "whole") {
         rules.push(serde_json::from_value(json!({"ruleId":"reveal_contact","actions":["norn.reveal"],"resourceType":"norn.Marking","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}},{"marking":{"anyOf":["pii.contact"]}}]}))?);
     }
-    docs.push(policy_artifact_json(&AccessIr::with_rules(
-        "demo.item.access",
-        rules,
-    ))?);
+    docs.push(item_policy(rules)?);
     Ok(docs)
 }
 #[test]
@@ -691,9 +650,7 @@ fn verify_restored_patch(cell: &LocalCell, dir: &std::path::Path, email: &str) -
     assert!(links.len() == 1 && links.first().is_some_and(|l| l.target == "person"));
     Ok(())
 }
-#[test]
-fn subtype_rows_obey_every_declared_read_policy_in_their_lineage() -> TestResult {
-    let (item, upsert) = flagged_item_documents()?;
+fn subtype(upsert: &Json) -> (Json, Json) {
     let sp_pl = json!({"entityVersion":"2.0","objectType":{"name":"demo.SpecialItem","extends":"demo.Item","properties":[]}});
     let mut sp = demo_artifact("demo.SpecialItem.entity", "entity", "SpecialItem", &sp_pl);
     sp["dependencies"] = json!([{"artifactId":"demo.Item.entity","kind":"entity","version":"0.1.0","required":true}]);
@@ -703,16 +660,18 @@ fn subtype_rows_obey_every_declared_read_policy_in_their_lineage() -> TestResult
     sp_up["payload"]["effectProgram"]["objectKind"] = json!("demo.SpecialItem");
     sp_up["payload"]["effectProgram"]["entityArtifactId"] = json!("demo.SpecialItem.entity");
     sp_up["payload"]["writes"] = json!([{"change":"created","entityKind":"demo.SpecialItem"},{"change":"modified","entityKind":"demo.SpecialItem"}]);
+    (sp, sp_up)
+}
+#[test]
+fn subtype_rows_obey_every_declared_read_policy_in_their_lineage() -> TestResult {
+    let (item, upsert) = item_with_field("flag", "boolean", "boolean")?;
+    let (sp, sp_up) = subtype(&upsert);
     let base = flagged_read("visible");
     let mut child = read_rule("child", &["member", "reviewer"], None);
     child.resource_type = ObjectTypeName("demo.SpecialItem".into());
-    let pol = policy_artifact_json(&AccessIr::with_rules("demo.item.access", vec![base, child]))?;
+    let pol = item_policy(vec![base, child])?;
     let docs = [item, sp, upsert, sp_up, pol];
-    let arts: Vec<_> = docs
-        .iter()
-        .cloned()
-        .map(serde_json::from_value)
-        .collect::<Result<_, _>>()?;
+    let arts: Vec<_> = serde_json::from_value(json!(docs))?;
     let empty_reg = BTreeSet::new();
     let ctx = norn_checker::EntityArtifactSetContext {
         registry: &empty_reg,
@@ -755,7 +714,7 @@ fn subtype_rows_obey_every_declared_read_policy_in_their_lineage() -> TestResult
 }
 #[test]
 fn aggregate_outcome_never_depends_on_rows_the_caller_cannot_read() -> TestResult {
-    let (item, upsert) = flagged_item_documents()?;
+    let (item, upsert) = item_with_field("flag", "boolean", "boolean")?;
     let mut cnt = upsert.clone();
     (cnt["artifactId"], cnt["payload"]["actionId"]) =
         (json!("demo.item.count.action"), json!("demo.item.count"));
@@ -763,14 +722,9 @@ fn aggregate_outcome_never_depends_on_rows_the_caller_cannot_read() -> TestResul
     cnt["payload"]["aggregates"] = json!([{"name":"rows","objectType":"demo.Item","filter":{"tier":"tier"},"aggregate":{"kind":"count"},"maxItems":10}]);
     cnt["payload"]["preconditions"] = json!(["aggregates.rows == 2"]);
     let r1 = flagged_read("published");
-    let pol = policy_artifact_json(&AccessIr::with_rules(
-        "demo.item.access",
-        vec![r1, read_rule("auditor", &["auditor"], None)],
-    ))?;
-    let (cell, mem) = (
-        open_cell(&[item, upsert, cnt, pol])?,
-        actor("m", &["member"]),
-    );
+    let pol = item_policy(vec![r1, read_rule("auditor", &["auditor"], None)])?;
+    let cell = open_cell(&[item, upsert, cnt, pol])?;
+    let mem = actor("m", &["member"]);
     let seed = |id, flag, key| {
         let input = json!({"item_id":id,"tier":"gold","priority":1,"flag":flag});
         call_in(&cell, &mem, "demo.item.upsert", key, input).map_err(rerr)
@@ -799,10 +753,7 @@ fn aggregate_outcome_never_depends_on_rows_the_caller_cannot_read() -> TestResul
     Ok(())
 }
 fn role_read_documents(role: &str) -> Result<Vec<serde_json::Value>, Box<dyn Error>> {
-    let pol = policy_artifact_json(&AccessIr::with_rules(
-        "demo.item.access",
-        vec![read_rule("role", &[role], None)],
-    ))?;
+    let pol = item_policy(vec![read_rule("role", &[role], None)])?;
     Ok(vec![sample_entity_json(), sample_action_json(None), pol])
 }
 #[test]
@@ -881,12 +832,9 @@ fn unrelated_install_keeps_an_unpinned_parked_call_identity() -> TestResult {
             ActionAnswer::Receipt(_) => Err("a gated call parks".into()),
         }
     };
-    let (before, first) = (
-        cell.active_definitions_version().map_err(rerr)?,
-        parked(&cell)?,
-    );
+    let (before, first) = (installed(&cell)?, parked(&cell)?);
     seed_approval_gate(&cell, "gate.item.other", "demo.item.other")?;
-    assert_ne!(before, cell.active_definitions_version().map_err(rerr)?);
+    assert_ne!(before, installed(&cell)?);
     assert_eq!(parked(&cell)?, first);
     Ok(())
 }
@@ -1225,20 +1173,15 @@ fn only_sets_that_accept_function_receipts_change_their_served_model() -> TestRe
 #[test]
 fn policy_enforces_resource_type_and_scope_dimensions_fail_closed() -> TestResult {
     let who = actor("u1", &["editor"]);
-    let role = vec![AccessCondition::Role(RoleCondition {
-        any_of: vec!["editor".into()],
-    })];
+    let role = read_rule("role", &["editor"], None).all_of;
     let (scope, mut spoofed) = (demo_scope_map(), demo_scope_map());
     spoofed.insert("tenantId".into(), "t-spoofed".into());
     let mut wrong = base_rule(role.clone());
     wrong.resource_type = ObjectTypeName("demo.Other".into());
     let mut tenant = base_rule(role);
     tenant.scope.dimensions.push(ScopeDimension::Tenant);
-    let (empty, tgt, cs) = (
-        RuntimeObject::new(),
-        FactKey::new("demo.Item", "i-1"),
-        demo_scope(),
-    );
+    let cs = demo_scope();
+    let (empty, tgt) = (RuntimeObject::new(), FactKey::new("demo.Item", "i-1"));
     for (rule, pre, scopes) in [
         (wrong, false, &[&scope][..]),
         (tenant, true, &[&scope, &spoofed]),
@@ -1577,6 +1520,60 @@ fn synchronous_rule_narrowed_slice_preserves_unmarked_lineage() -> Result<(), Bo
         assert!(serde_json::to_string(&acct)?.contains("\"bal\":42"));
         let blind = cell.call_action(&q, Some(&cash), "demo.next_shift", r#"{"input":{"id":"t1"},"idempotencyKey":"k4"}"#);
         assert_eq!(blind.is_ok(), expect_blind_ok, "include_secret={include_secret}: {blind:?}");
+    }
+    Ok(())
+}
+
+/// Frozen local reference decisions. A slice grant can cover a conditional
+/// direct read without granting the same actor direct access to every row.
+#[test]
+fn reference_eligibility_and_read_decisions() -> TestResult {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        name: String,
+        rules: Vec<AccessRule>,
+        target: Option<String>,
+        eligible: bool,
+        direct: [bool; 2],
+        slice: [bool; 2],
+    }
+    let mut act = sample_action_json(None);
+    act["payload"]["sliceReadPolicy"] = json!("explicit_grant");
+    let (mut child, sub) = subtype(&act);
+    child["payload"]["objectType"]["implements"] = json!(["demo.Tagged"]);
+    let pl = json!({"entityVersion":"2.0","interface":{"name":"demo.Tagged","properties":[{"id":"tier","type":{"kind":"text"}}]}});
+    let tag = demo_artifact("demo.Tagged.interface", "entity", "Tagged", &pl);
+    let action = |a: &Json| serde_json::from_value(a["payload"].clone());
+    let actions = [action(&act)?, action(&sub)?];
+    let who = actor("u1", &["member"]);
+    let raw = include_str!("../../tests/fixtures/reference_reads.json");
+    let cases: Vec<Case> = serde_json::from_str(raw)?;
+    assert_eq!(cases.len(), 12);
+    for case in cases {
+        let name = case.name;
+        let policy = item_policy(case.rules)?;
+        let canon = json!([sample_entity_json(), tag, child, act, sub, policy]).to_string();
+        let snap = PolicySnapshot::from_canonical_set(&canon).map_err(rerr)?;
+        let pinned = snap.for_revision((1, "installed".into()), Some(1));
+        for action in &actions {
+            assert!(!snap.supports_reference_lineage(action));
+            let eligible = pinned.supports_reference_lineage(action);
+            assert_eq!(eligible, case.eligible, "{name}");
+        }
+        let target_type = case.target.as_deref().unwrap_or("demo.Item");
+        for (i, tier) in [(0, "gold"), (1, "silver")] {
+            let values = RuntimeObject::from([("tier".into(), tier.into())]);
+            let stage = super::access_eval::EvalStage::Read {
+                scope: &demo_scope(),
+                target_type,
+                target_values: Some(&values),
+                relations: None,
+            };
+            let direct = pinned.authorize_read(&who, target_type, &stage).ok();
+            let slice = pinned.authorize_slice_read(&who, target_type, &stage).ok();
+            assert_eq!(direct, case.direct[i].then_some(true), "{name} {tier}");
+            assert_eq!(slice, case.slice[i].then_some(true), "{name} {tier}");
+        }
     }
     Ok(())
 }

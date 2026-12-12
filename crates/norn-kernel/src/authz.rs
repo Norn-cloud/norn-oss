@@ -29,7 +29,7 @@ pub use norn_authz::{
     principal_attribute_catalog, resolve_principal_inputs, scope_dimensions,
 };
 #[cfg(feature = "pdp")]
-pub use norn_authz::{cedar_projection, expand_generic_access_rules};
+pub use norn_authz::{access_analysis, cedar_projection, expand_generic_access_rules};
 
 /// A denied authorization.
 #[cfg(feature = "pdp")]
