@@ -58,6 +58,7 @@ pub mod lower_core;
 mod num;
 mod ops;
 mod pat;
+pub mod persisted;
 mod settings;
 mod value;
 

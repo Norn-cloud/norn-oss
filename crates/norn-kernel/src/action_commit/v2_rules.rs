@@ -38,8 +38,9 @@ use super::super::{
     v2_lcwa::{SliceCoverage, UnknownPolicy},
 };
 use super::bind::read_target;
-use super::values::{core, decode, present};
+use super::values::{decode, present};
 use super::{Bound, FUEL_BUDGET, Refused, V2_EXTENSION, invalid, rule_refusal, typed, unwired};
+use norn_core::persisted::core;
 
 #[path = "v2_write_laws.rs"]
 mod write_laws;

@@ -63,7 +63,8 @@ use super::super::v2_commit::V2Stop;
 use super::super::v2_labels::{HostSnapshot, LabelRefusal, instantiate};
 use super::bind::{Clearance, Gate};
 use super::rules::{Rule, Snapshot, V2Policy, V2Setting, View, admit, liveness_path};
-use super::values::{core, decode, parse_instant_nanos, runtime};
+use super::values::{decode, runtime};
+use norn_core::persisted::{core, parse_instant_nanos};
 
 #[path = "v2_effects_clauses.rs"]
 mod clauses;
@@ -1007,7 +1008,7 @@ mod tests {
         for (before, moved, after, sign, want) in [((10_000, 2), (2_550, 2), (7_450, 2), -1, Some(true)), ((10_000, 2), (2_550, 2), (12_550, 2), 1, Some(true)), ((100, 0), (2_550, 2), (7_450, 2), -1, Some(true)), ((10_000, 2), (2_550, 2), (7_451, 2), -1, Some(false)), ((i128::MAX, 0), (1, 0), (0, 0), 1, None)] { assert_eq!(c::conserved(before, moved, after, sign), want, "{before:?} {moved:?} {after:?}"); } assert_eq!(serde_json::from_str::<c::Transfer>(&format!(r#"{{"ledger":"l","from":"a","to":"b","property":"p","amount":{rule}}}"#)).unwrap().sides(), [(&"a".to_owned(), &"p".to_owned()), (&"b".to_owned(), &"p".to_owned())]);
         let receipt = |reference: &str, digest: &str, prop: &str| serde_json::from_str::<c::Receipt>(&format!(r#"{{"binding":"o","referenceField":"{reference}","manifestDigest":"{digest}","digestProperty":"d","resultBindings":{{"{prop}":"amount"}}}}"#)).unwrap().acceptance::<()>().map(|accepted| accepted.result_bindings.len()).ok(); assert_eq!([receipt("ref", &digest, "total"), receipt("ref", "sha256:x", "total"), receipt("__norn_now", &digest, "total"), receipt("ref", &digest, "d")], [Some(1), None, None, None]);
         let shapes: [(&str, Holds); 4] = [(r#"{"connector":"e","operation":"create","doctype":"D","fields":{"o":"ids.o"}}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_ok()), (r#"{"connector":"e","operation":"create","doctype":"D","extra":1}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_err()), (r#"{"id":"t","after":"PT24H","action":"a.b"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_ok()), (r#"{"id":"t","after":"PT1H"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_err())]; for (text, holds) in shapes { assert!(holds(text), "{text}"); }
-        for (text, want) in [("PT-5H+3M", None), ("PT1H2M3.5S", Some(3_723_500_000_000)), ("-PT1S", Some(-1_000_000_000))] { assert_eq!(super::super::values::parse_duration_nanos(text), want, "{text}"); }
+        for (text, want) in [("PT-5H+3M", None), ("PT1H2M3.5S", Some(3_723_500_000_000)), ("-PT1S", Some(-1_000_000_000))] { assert_eq!(norn_core::persisted::parse_duration_nanos(text), want, "{text}"); }
         for (decl, clocked) in [(r#"{"systemParams":{"__norn_today":{}}}"#, true), (r#"{"lets":[{"op":{"kind":"read-setting","key":"k"}}]}"#, true), (r#"{"action":{"timers":[{"id":"t","after":"PT1H","action":"a"}]}}"#, true), (r#"{"systemParams":{"__norn_actor_id":{}}}"#, false)] { assert_eq!(super::super::super::post_slice::v2_reads_clock(&serde_json::from_str(decl).unwrap()), clocked); }
     }
 }

@@ -17,9 +17,9 @@ use crate::predicate_read::{MAX_PREDICATE_MEMBERS, PredicateQuery, PredicateRead
 use crate::refusal::{Refusal, RefusalCategory};
 
 use super::super::rules::{V2NoOverlap, V2Policy};
-use super::super::values::parse_instant_nanos;
 use super::super::{Bound, Refused, invalid, unwired};
 use super::{Clauses, MAX_PREDICATE_BYTES, binding};
+use norn_core::persisted::parse_instant_nanos;
 
 type Changes<'a> = (&'a BTreeMap<FactKey, JsonObject>, &'a BTreeSet<FactKey>);
 

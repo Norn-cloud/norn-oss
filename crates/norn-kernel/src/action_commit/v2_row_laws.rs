@@ -17,7 +17,8 @@ use norn_ir::{ObjectTypeName, RuntimeValue, SliceKey};
 
 use super::v2_exec::V2Policy;
 use super::v2_exec::effects::{settings, today, today_in};
-use super::v2_exec::values::{core, present};
+use super::v2_exec::values::present;
+use norn_core::persisted::core;
 
 const FUEL_BUDGET: u64 = 10_000;
 
