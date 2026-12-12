@@ -106,7 +106,9 @@ tasks:
       # Only Rust tests generate the oracle files.
       - "!/crates/norn-checker-wasm/tests/parity/**/*.mjs"
     deps:
-      - "rust:refresh"
+      # Both oracles share one Cargo lock. Cell unlocks the demo, so let
+      # the checker run alongside the demo instead of delaying its inputs.
+      - "~:cell-oracle"
     outputs:
       - "/target/moon/native-parity/checker/**/*"
     options:

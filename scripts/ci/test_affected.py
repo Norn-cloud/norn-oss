@@ -1238,7 +1238,7 @@ show
             task = tasks[f"{name}-oracle"]
             self.assertIn("$NORN_PARITY_PROFILE", task["inputs"])
             self.assertIn(f"group://crates-{name}-oracle", task["inputs"])
-            self.assertEqual(task["deps"], ["rust:refresh"])
+            self.assertEqual(task["deps"], ["rust:refresh"] if name == "cell" else ["~:cell-oracle"])
             self.assertEqual(task["options"]["mutex"], "oracle-cargo")
             self.assertEqual(task["outputs"], [f"/target/moon/native-parity/{name}/**/*"])
         self.assertEqual(tasks["demo"]["options"]["mutex"], "native-cargo")
