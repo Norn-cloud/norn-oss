@@ -378,6 +378,7 @@ mod tests {
         let mut initial = def_input(original.clone(), "v1", 1);
         initial.diff["packSealPolicy"] = policy()?.fingerprint().map_err(|e| e.message)?.into();
         let store = HostStore::provision_definitions(NativeEngine::open(&dir.path().join("sealed.sqlite"), StoreOptions::default())?, model(&original)?, &initial, &scope.key())?;
+        let (cell_id, reason) = (store.cell_id()?.ok_or("missing cell ID")?, "reviewed migration");
         let mut host = DevHost::from_store(store, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?; let active = host.active_definitions().map_err(|e| e.message)?.ok_or("missing active definitions")?;
         #[cfg(feature = "native")]
         {
@@ -392,18 +393,19 @@ mod tests {
                 else { assert_eq!(result.err().ok_or("unprotected boot")?.code, "defs.sealed"); }
             }
         }
-        let reason = "reviewed migration"; let bytes = policy()?.review_bytes(&scope, &active, &changed, reason).map_err(|e| e.message)?;
         let late = DevHost::from_store(HostStore::provision_definitions(NativeEngine::open(&dir.path().join("late.sqlite"), StoreOptions::default())?, model(&original)?, &def_input(original.clone(), "late", 1), &scope.key())?, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?.with_pack_seal(policy()?);
         assert_eq!(late.install_definitions(model(&original)?, def_input(original.clone(), "late2", 2), Some(1)).err().ok_or("late seal accepted")?.code, "defs.migration_refused");
         host = host.with_pack_seal(policy()?);
         let unsigned = host.install_definitions(model(&drift)?, def_input(drift, "v2", 2), Some(1)); assert_eq!(unsigned.err().ok_or("missing approval accepted")?.code, "defs.sealed");
         let foreign = CellScope { environment_id: "other".into(), ..scope.clone() };
-        let other_scope = policy()?.review_bytes(&foreign, &active, &changed, reason).map_err(|e| e.message)?; let other_set = policy()?.review_bytes(&scope, &active, &original, reason).map_err(|e| e.message)?;
-        for (key, rationale, review, ok) in [
-            (8, reason, &bytes, false), (7, "different", &bytes, false), (7, reason, &other_scope, false),
-            (7, reason, &other_set, false), (7, reason, &bytes, true),
+        let other_cell = norn_ir::cell_id::CellId::try_from("fedcba9876543210fedcba9876543210".to_owned())?;
+        for (key, rationale, signed_scope, signed_cell, proposal, ok) in [
+            (8, reason, &scope, &cell_id, &changed, false), (7, "different", &scope, &cell_id, &changed, false),
+            (7, reason, &foreign, &cell_id, &changed, false), (7, reason, &scope, &other_cell, &changed, false),
+            (7, reason, &scope, &cell_id, &original, false), (7, reason, &scope, &cell_id, &changed, true),
         ] {
-            let signature = SigningKey::from_bytes(&[key; 32]).sign(review).to_bytes();
+            let review = policy()?.review_bytes(signed_scope, signed_cell, &active, proposal, reason).map_err(|e| e.message)?;
+            let signature = SigningKey::from_bytes(&[key; 32]).sign(&review).to_bytes();
             host = host.with_pack_seal(policy()?.with_approval(rationale.into(), signature));
             let result = host.install_definitions(model(&changed)?, def_input(changed.clone(), "v2", 2), Some(1));
             if ok { result.map_err(|e| e.message)?; } else { assert_eq!(result.err().ok_or("unsigned change installed")?.code, "defs.sealed"); }

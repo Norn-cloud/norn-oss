@@ -86,13 +86,15 @@ impl PackSeal {
         Ok(())
     }
 
-    /// Build the exact bytes for offline root review. Sign only after reviewing
-    /// the two admitted sets. No signing secret is needed by the host.
+    /// Build the exact scope, cell, version, and set bytes for offline root
+    /// review. Sign only after reviewing both admitted sets. The host needs no
+    /// signing secret.
     /// # Errors
     /// Missing scope, empty or oversized rationale, or encoding failure.
     pub fn review_bytes(
         &self,
         scope: &CellScope,
+        cell_id: &norn_ir::cell_id::CellId,
         active: &InstalledDefinitionSet,
         proposed: &str,
         reason: &str,
@@ -108,6 +110,7 @@ impl PackSeal {
             "norn.pack-seal.override/v1",
             "I acknowledge loss of inherited guarantees",
             scope.key(),
+            cell_id.as_str(),
             active.version.to_string(),
             sha256_hex(active.canonical_set.as_bytes()),
             sha256_hex(proposed.as_bytes()),
@@ -134,6 +137,7 @@ impl PackSeal {
     fn review(
         &self,
         scope: &CellScope,
+        cell_id: &norn_ir::cell_id::CellId,
         active: Option<&InstalledDefinitionSet>,
         proposed: &str,
     ) -> Result<Option<serde_json::Value>, Refusal> {
@@ -148,7 +152,7 @@ impl PackSeal {
             return Ok(None);
         }
         let (reason, signature) = self.approval.as_ref().ok_or_else(denied)?;
-        let bytes = self.review_bytes(scope, active, proposed, reason)?;
+        let bytes = self.review_bytes(scope, cell_id, active, proposed, reason)?;
         self.root
             .verify_strict(&bytes, signature)
             .map_err(|_error| denied())?;
@@ -236,7 +240,13 @@ impl<E: SqlEngine> DevHost<E> {
                 "replan against the current revision",
             ));
         }
-        let audit = policy.review(self.scope(), active.as_ref(), &input.canonical_set)?;
+        let cell_id = store.cell_id().map_err(Refusal::host)?.ok_or_else(denied)?;
+        let audit = policy.review(
+            self.scope(),
+            &cell_id,
+            active.as_ref(),
+            &input.canonical_set,
+        )?;
         let diff = input.diff.as_object_mut().ok_or_else(denied)?;
         diff.insert("packSealPolicy".into(), policy.fingerprint()?.into());
         if let Some(receipt) = audit {
