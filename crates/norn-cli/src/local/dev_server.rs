@@ -792,7 +792,7 @@ fn route_stage(cell: &LocalCell, req: &HttpRequest, actor: Option<&LocalActor>) 
         Err(resp) => return resp,
     };
     match cell.stage_definitions((&req.method, &req.path), &scope, actor, &req.body) {
-        Ok(body) => HttpResponse { status: 200, body },
+        Ok(body) => HttpResponse::json(200, body),
         Err(refusal) => attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell)),
     }
 }
