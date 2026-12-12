@@ -16,6 +16,7 @@ use norn_ir::metric::{MetricAdditivity, MetricType, MetricTypeParams};
 use norn_ir::{
     ArtifactEnvelope, Decimal, MetricDefinition, ObjectTypeDef, QuestionIR, RuntimeValue as V,
 };
+use norn_kernel::{FactKey, FactMutation, FactVersion, FactWrite};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -253,32 +254,44 @@ fn context() -> QueryContext {
     }
 }
 
+fn conversion_values(
+    input: i64,
+    recovered: i64,
+    loss: i64,
+    at: &str,
+    metal: &str,
+) -> Result<BTreeMap<String, V>, Box<dyn std::error::Error>> {
+    let mass = |grams: i64| Decimal::parse(&format!("{grams}e-3")).map(V::from);
+    Ok(BTreeMap::from([
+        ("input".into(), mass(input)?),
+        ("recovered".into(), mass(recovered)?),
+        ("loss".into(), mass(loss)?),
+        ("occurred_at".into(), V::from(at)),
+        ("metal".into(), V::from(metal)),
+    ]))
+}
+
+pub(crate) fn fork_conversion(
+    key: &str,
+    input: i64,
+    recovered: i64,
+    at: &str,
+) -> Result<FactWrite, Box<dyn std::error::Error>> {
+    let loss = input.saturating_sub(recovered);
+    let values = conversion_values(input, recovered, loss, at, "gold")?;
+    Ok(FactWrite {
+        key: FactKey::new(TYPE, key),
+        expected: FactVersion::ABSENT,
+        mutation: FactMutation::Put { values },
+    })
+}
+
 pub(crate) fn put(key: &str, input: i64, recovered: i64, at: &str, metal: &str) -> FactWriteRow {
+    let loss = input.checked_sub(recovered).expect("bounded loss");
     FactWriteRow::Put {
         object_type: TYPE.into(),
         key: key.into(),
-        values: BTreeMap::from([
-            (
-                "input".into(),
-                V::from(Decimal::parse(&format!("{input}e-3")).expect("exact mass")),
-            ),
-            (
-                "recovered".into(),
-                V::from(Decimal::parse(&format!("{recovered}e-3")).expect("exact mass")),
-            ),
-            (
-                "loss".into(),
-                V::from(
-                    Decimal::parse(&format!(
-                        "{}e-3",
-                        input.checked_sub(recovered).expect("bounded loss")
-                    ))
-                    .expect("exact loss"),
-                ),
-            ),
-            ("occurred_at".into(), V::from(at)),
-            ("metal".into(), V::from(metal)),
-        ]),
+        values: conversion_values(input, recovered, loss, at, metal).expect("exact mass"),
     }
 }
 /// the `created` ledger event of `write`, carrying its values.
