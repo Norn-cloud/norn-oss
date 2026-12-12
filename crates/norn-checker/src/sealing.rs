@@ -325,6 +325,8 @@ fn authorized_extension_point<'a>(
 
 fn weakens_seal_policy(previous: &SealAnnotation, upgraded: &SealAnnotation) -> bool {
     !upgraded.sealed
+        || previous.node_kind != upgraded.node_kind
+        || previous.seal_version != upgraded.seal_version
         || (!previous.allows_mutation.is_allowed() && upgraded.allows_mutation.is_allowed())
         || previous
             .scope_capabilities
@@ -748,7 +750,17 @@ mod tests {
         let mut mutation_enabled = previous.clone();
         mutation_enabled.allows_mutation = norn_ir::sealing::SealMutationPolicy::Allowed;
 
-        for candidate in [capabilities_removed, extension_added, mutation_enabled] {
+        let mut retyped = previous.clone();
+        retyped.node_kind = SealableNodeKind::Action;
+        let mut changed_version = previous.clone();
+        changed_version.seal_version.push('1');
+        for candidate in [
+            capabilities_removed,
+            extension_added,
+            mutation_enabled,
+            retyped,
+            changed_version,
+        ] {
             let result =
                 validate_seal_upgrade(std::slice::from_ref(&previous), &[candidate], &[], &[]);
             assert_rejected(&result, "sealing.upgrade.monotonic_violation");

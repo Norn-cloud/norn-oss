@@ -23,6 +23,7 @@ pub(super) struct Args {
     pub(super) fmt: Option<bool>,
     pub(super) changed: bool,
     pub(super) fast: bool,
+    ci: bool,
     cargo: BTreeSet<&'static str>,
     pub(super) all: bool,
 }
@@ -51,6 +52,7 @@ impl Args {
             "--test" if bare && local => {
                 self.cargo.insert("test");
             }
+            "--ci" if bare && local => self.ci = true,
             "--all" if bare && local => self.all = true,
             _ => return Err(format!("{command} does not support {arg}")),
         }
@@ -403,6 +405,9 @@ pub(super) fn run(
     cache: Option<&Path>,
     config: Option<&Path>,
 ) -> Result<bool, String> {
+    if args.ci {
+        return affected_ci(root, args, base, config);
+    }
     let start = Instant::now();
     let mut report = LocalReport {
         ok: true,
@@ -483,4 +488,79 @@ pub(super) fn run(
         writeln!(out, "total: {total}ms")
     })?;
     Ok(report.ok)
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "explicitly requested repository CI groups"
+)]
+fn affected_ci(
+    root: &Path,
+    args: &Args,
+    base: Option<&str>,
+    config: Option<&Path>,
+) -> Result<bool, String> {
+    if args.fast
+        || args.all
+        || !args.cargo.is_empty()
+        || args.workspace.json
+        || args.fmt.is_some()
+        || config.is_some()
+        || args.jobs.is_some()
+        || args.cache_dir.is_some()
+        || args.workspace.no_cache
+        || args.workspace.top.is_some()
+    {
+        return Err("local --ci accepts only --root and --base".into());
+    }
+    let base = base.ok_or("local --ci needs a fetched base ref")?;
+    let pin = super::git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{base}^{{commit}}"),
+        ],
+    )
+    .ok_or_else(|| format!("fetch the comparison base {base:?} before preflight"))?;
+    let head = super::git(root, &["rev-parse", "HEAD"]).ok_or("cannot identify HEAD")?;
+    if pin == head || super::git(root, &["merge-base", &pin, &head]).as_ref() != Some(&pin) {
+        return Err(format!(
+            "merge {base} ({pin}) into the candidate before preflight, and check a distinct commit"
+        ));
+    }
+    let clean = || {
+        super::git(root, &["status", "--porcelain", "--untracked-files=normal"])
+            .is_some_and(|s| s.is_empty())
+    };
+    if !clean() {
+        return Err("CI selects committed files. Commit changes before local --ci".into());
+    }
+    let hooks = super::git(root, &["config", "--get", "core.hooksPath"]);
+    if hooks.as_deref() != Some("scripts/githooks") {
+        eprintln!(
+            "repository pre-push hook path is inactive. Run bash scripts/ci/install-githooks.sh to install it"
+        );
+    }
+    eprintln!(
+        "Affected CI groups for {head} against {pin}, Rust 1.100.0. Hosted workflow checks remain separate."
+    );
+    let mut passed = true;
+    for group in ["core", "checks", "native-1", "native-2"] {
+        let mut command = Command::new("bash");
+        command
+            .args(["scripts/ci/moon-group.sh", group, "--summary", "detailed"])
+            .env("NORN_CI_SCOPE", "affected")
+            .env("NORN_CI_BASE", &pin)
+            .env("NORN_GUARD_CACHE_HIT", "false")
+            .env("RUSTUP_TOOLCHAIN", "1.100.0");
+        passed &= run_tool(root, &mut command, false, false)?;
+        if !clean() || super::git(root, &["rev-parse", "HEAD"]).as_ref() != Some(&head) {
+            return Err(format!(
+                "checkout changed during {group}. Preflight invalidated"
+            ));
+        }
+    }
+    Ok(passed)
 }

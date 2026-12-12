@@ -1,0 +1,242 @@
+{
+  "name": "study scheduling, prerequisite cycles, replay and correction",
+  "org": "org_demo",
+  "env": "dev",
+  "steps": [
+    {
+      "op": "seed",
+      "type": "learning.Course",
+      "id": "course-a",
+      "values": {
+        "code": "A",
+        "label": "Foundations",
+        "rank": 1
+      }
+    },
+    {
+      "op": "seed",
+      "type": "learning.Course",
+      "id": "course-b",
+      "values": {
+        "code": "B",
+        "label": "Methods",
+        "rank": 2
+      }
+    },
+    {
+      "op": "seed",
+      "type": "learning.Course",
+      "id": "course-c",
+      "values": {
+        "code": "C",
+        "label": "Research",
+        "rank": 3
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "learning.add_prerequisite",
+      "idempotencyKey": "edge-b-a",
+      "actor": {
+        "userId": "instructor-1",
+        "roles": [
+          "instructor"
+        ]
+      },
+      "input": {
+        "ids": {
+          "edge": "edge-b-a"
+        },
+        "input": {
+          "code": "B-requires-A",
+          "label": "Methods requires Foundations",
+          "course_id": "course-b",
+          "requires_id": "course-a"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "learning.add_prerequisite",
+      "idempotencyKey": "edge-c-b",
+      "actor": {
+        "userId": "instructor-1",
+        "roles": [
+          "instructor"
+        ]
+      },
+      "input": {
+        "ids": {
+          "edge": "edge-c-b"
+        },
+        "input": {
+          "code": "C-requires-B",
+          "label": "Research requires Methods",
+          "course_id": "course-c",
+          "requires_id": "course-b"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "learning.add_prerequisite",
+      "idempotencyKey": "edge-a-c",
+      "actor": {
+        "userId": "instructor-1",
+        "roles": [
+          "instructor"
+        ]
+      },
+      "input": {
+        "ids": {
+          "edge": "edge-a-c"
+        },
+        "input": {
+          "code": "A-requires-C",
+          "label": "Foundations requires Research",
+          "course_id": "course-a",
+          "requires_id": "course-c"
+        }
+      },
+      "expect": {
+        "refusalCode": "law.violated"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "learning.create_attempt",
+      "idempotencyKey": "attempt-create",
+      "actor": {
+        "userId": "learner-1",
+        "roles": [
+          "learner"
+        ]
+      },
+      "input": {
+        "ids": {
+          "attempt": "attempt-1",
+          "course": "course-b"
+        },
+        "input": {
+          "attempt_no": 1,
+          "scheduled_on": "2026-01-15"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "learning.submit_attempt",
+      "idempotencyKey": "attempt-submit",
+      "actor": {
+        "userId": "instructor-1",
+        "roles": [
+          "instructor"
+        ]
+      },
+      "input": {
+        "ids": {
+          "attempt": "attempt-1"
+        },
+        "input": {
+          "score": 55
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "learning.submit_attempt",
+      "idempotencyKey": "attempt-submit",
+      "actor": {
+        "userId": "instructor-1",
+        "roles": [
+          "instructor"
+        ]
+      },
+      "input": {
+        "ids": {
+          "attempt": "attempt-1"
+        },
+        "input": {
+          "score": 55
+        }
+      },
+      "expect": {
+        "replayed": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "learning.submit_attempt",
+      "idempotencyKey": "attempt-submit-duplicate",
+      "actor": {
+        "userId": "instructor-1",
+        "roles": [
+          "instructor"
+        ]
+      },
+      "input": {
+        "ids": {
+          "attempt": "attempt-1"
+        },
+        "input": {
+          "score": 55
+        }
+      },
+      "expect": {
+        "refusalCode": "learning.attempt_already_submitted"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "learning.correct_attempt",
+      "idempotencyKey": "attempt-correct",
+      "actor": {
+        "userId": "instructor-1",
+        "roles": [
+          "instructor"
+        ]
+      },
+      "input": {
+        "ids": {
+          "attempt": "attempt-1"
+        },
+        "input": {
+          "score": 85
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "learning.StudyAttempt",
+      "id": "attempt-1",
+      "actor": {
+        "userId": "learner-1",
+        "roles": [
+          "learner"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "status": "corrected",
+          "score": 85,
+          "scheduled_on": "2026-01-15"
+        }
+      }
+    }
+  ]
+}

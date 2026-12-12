@@ -1,0 +1,39 @@
+format = "norn-proof-contract/1"
+claim = "checked_next_version implements the u64 successor with explicit exhaustion refusal"
+
+[production]
+path = "crates/norn-kernel/src/version_check.rs"
+symbol = "checked_next_version"
+sha256 = "f8ba330ae0ce6ecbe34d2a97857553dcdebe22bdf49f0d67e088673832525314"
+required = ["version.checked_add(1)"]
+
+[formal]
+path = "verification/kernel-l1/VersionProof.lean"
+theorem = "version_correspondence"
+sha256 = "72246c8f2b559c9394aa10e16a7397c5c0cfc0c26c1de078fcae9969f33cf57e"
+required = ["U64.checked_add", "nextVersion", "theorem version_correspondence", "#print axioms Norn.KernelL1.version_correspondence"]
+
+[reference]
+path = "verification/kernel-l1/Reference.lean"
+definition = "nextVersion"
+sha256 = "20f8151c164981291874f50d6f21b319a4cfa8394fb4bb75740ac91ce311f204"
+required = ["def maxVersion : Nat", "def nextVersion (version : Nat) : Option Nat"]
+
+[audit]
+path = "verification/kernel-l1/Audit.lean"
+sha256 = "03288561b474a5ba81c124eda40e6480b21d2ff2096c235b65c5b850627b858d"
+required = ["#print axioms Norn.KernelL1.overflow_refused"]
+
+[leanToolchain]
+path = "verification/kernel-l1/lean-toolchain"
+sha256 = "d5edba4e4b8faad9c1baeadb265716d20d03be4d1a2647dc5e35b0c0325bea7b"
+required = ["leanprover/lean4:v4.34.1"]
+
+[domain]
+bits = 64
+boundaryCases = ["0", "1", "MAX-2", "MAX-1", "MAX"]
+
+[evidence]
+grade = "structural with sampled boundary values. Lean execution remains unconfirmed"
+negativeControl = "wrapping_add must fail the source pin and the compile-time MAX assertion"
+retirement = "retain VersionProof.lean until an executable replacement checks the same theorem and failure semantics"

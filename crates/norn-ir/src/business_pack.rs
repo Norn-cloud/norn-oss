@@ -714,3 +714,27 @@ pub enum ResidualReason {
     /// place). The law holds; the link flags the behaviour and never maps it.
     NonConforming,
 }
+
+/// Optional release-level interface for pinned composition instances.
+pub const BINDINGS_SLOT: &str = "norn.bindings/1.0.0";
+
+/// Keys of requirements are import aliases. Keys of offers are provided capabilities.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PackBindings {
+    pub requires: BTreeMap<String, EffectContract>,
+    pub offers: BTreeMap<String, EffectContract>,
+}
+
+/// Exact semantic identities. Compatibility never grants execution authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EffectContract {
+    pub capability: String,
+    pub subject_type: String,
+    pub unit: String,
+    pub effective_date: String,
+    pub authority: String,
+    pub retry_key: String,
+    pub compensation: String,
+}

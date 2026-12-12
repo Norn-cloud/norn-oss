@@ -7,6 +7,7 @@ import { Agg, Norn, T } from "../src/v2/index.ts"
 import { resolveNornBin } from "../src/native-compiler.ts"
 
 const root = join(import.meta.dir, "../../../fixtures/authoring_v2/domain_examples")
+const studyRoot = join(import.meta.dir, "../../../fixtures/authoring_v2/study")
 const scope = ["--org", "org_demo", "--env", "dev"]
 const cases = [
   { ns: "review", object: "Manuscript", create: "submit", decide: "accept", maker: "author", checker: "reviewer", outcome: "accepted" },
@@ -169,4 +170,14 @@ test.each(cases)("$ns enforces independent approval and preserves its typed clie
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+}, 60_000)
+
+test("ranked prerequisites, replay and correction", () => {
+  const dir = mkdtempSync(join(tmpdir(), "study-")), source = join(studyRoot, "study.ts"), client = join(dir, "client.ts")
+  try {
+    run("check", "--source", source, ...scope)
+    run("compile", source, ...scope, "--client-out", client)
+    typecheck(dir, source, client)
+    run("test", "--source", source, join(studyRoot, "study.scenario.json"))
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 }, 60_000)

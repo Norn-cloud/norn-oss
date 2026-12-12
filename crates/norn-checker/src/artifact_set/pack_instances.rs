@@ -61,7 +61,7 @@ pub(super) fn check_pack_instances(
 ) -> Vec<Diagnostic> {
     let pool: Vec<_> = base.iter().chain(artifacts).collect();
     let declarations = collect_pack_instance_declarations(&pool);
-    let mut findings = Vec::new();
+    let mut findings = super::bindings::check(&pool, &declarations);
     let mut edges = BTreeMap::new();
     let mut by_identity = BTreeMap::<(crate::entity_scopes::ScopeKey, &str), Vec<usize>>::new();
     for (index, (_, _, instance)) in declarations.iter().enumerate() {

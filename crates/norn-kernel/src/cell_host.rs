@@ -133,6 +133,28 @@ impl FactVersion {
     }
 }
 
+/// Compile-time boundary checks against the public version operation.
+const _: () = {
+    const PENULTIMATE: u64 = u64::MAX - 1;
+    assert!(matches!(
+        FactVersion::ABSENT.checked_next(),
+        Some(FactVersion(1))
+    ));
+    assert!(matches!(
+        FactVersion(1).checked_next(),
+        Some(FactVersion(2))
+    ));
+    assert!(matches!(
+        FactVersion(u64::MAX - 2).checked_next(),
+        Some(FactVersion(PENULTIMATE))
+    ));
+    assert!(matches!(
+        FactVersion(u64::MAX - 1).checked_next(),
+        Some(FactVersion(u64::MAX))
+    ));
+    assert!(FactVersion(u64::MAX).checked_next().is_none());
+};
+
 impl fmt::Display for FactVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "v{}", self.0)
