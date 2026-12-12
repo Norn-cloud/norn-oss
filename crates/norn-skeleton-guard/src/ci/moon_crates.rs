@@ -382,7 +382,6 @@ fn file_group_lines(graph: &CrateGraph) -> Vec<String> {
                 positives.insert(glob.to_owned());
             }
         }
-        // A later positive glob cannot override a Moon exclusion.
         negatives.retain(|glob| !positives.contains(glob.trim_start_matches('!')));
         let mut globs: Vec<String> = positives.into_iter().collect();
         globs.extend(negatives);
