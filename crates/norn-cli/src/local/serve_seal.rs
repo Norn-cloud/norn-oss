@@ -34,14 +34,21 @@ fn decode<const N: usize>(value: &str) -> Result<[u8; N], String> {
 pub(super) fn load(path: &Path) -> Result<PackSeal, String> {
     let raw =
         crate::cell::read_regular_file_bounded(path, 16 * 1024 * 1024, "16 MiB seal policy limit")?;
-    norn_ir::canonical::parse_json(&raw).map_err(|_| "invalid --pack-seal JSON")?;
-    let policy: Policy = serde_json::from_str(&raw).map_err(|_| "invalid --pack-seal fields")?;
+    norn_ir::canonical::parse_json(&raw)
+        .map_err(|error| format!("invalid --pack-seal JSON: {error}"))?;
+    let policy: Policy = serde_json::from_str(&raw).map_err(|error| {
+        format!(
+            "invalid --pack-seal fields at line {}, column {}",
+            error.line(),
+            error.column()
+        )
+    })?;
     let seal = PackSeal::new(
         decode(&policy.root_public_key)?,
         policy.baseline.get(),
         &policy.protected,
     )
-    .map_err(|_| "invalid --pack-seal root or baseline")?;
+    .map_err(|error| format!("invalid --pack-seal root or baseline: {}", error.code))?;
     match policy.approval {
         None => Ok(seal),
         Some(approval) => Ok(seal.with_approval(approval.reason, decode(&approval.signature)?)),
