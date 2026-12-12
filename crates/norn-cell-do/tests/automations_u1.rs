@@ -552,27 +552,12 @@ mod cases {
                 &melt_body("melt-reserved", "12", "10", reserved),
             );
             assert_eq!(status, 400, "{reserved}: {refusal}");
-            assert_eq!(
-                refusal.get("code").and_then(Value::as_str),
-                Some("request.invalid"),
-                "{refusal}"
-            );
-            assert_eq!(
-                refusal
-                    .pointer("/diagnostics/0/span/pointer")
-                    .and_then(Value::as_str),
-                Some("/idempotencyKey"),
-                "{refusal}"
-            );
+            assert_eq!(refusal["code"], "request.invalid", "{refusal}");
+            let span = &refusal["diagnostics"][0]["span"];
+            assert_eq!(span["pointer"], "/idempotencyKey", "{refusal}");
         }
-
-        let (get_status, _) = call(
-            cell,
-            "GET",
-            &format!("/v1/objects/{MELT}/melt-reserved"),
-            OPERATOR,
-            "",
-        );
+        let path = format!("/v1/objects/{MELT}/melt-reserved");
+        let (get_status, _) = call(cell, "GET", &path, OPERATOR, "");
         assert_eq!(get_status, 404);
         let pending_query = format!("{SCOPE}&state=pending");
         let (_, page) = call_with(cell, "GET", "/v1/decisions", &pending_query, APPROVER, "");
@@ -598,36 +583,20 @@ mod cases {
         let (denied, _) = call(&cell, "GET", &format!("/v1/definitions/{id}"), APPROVER, "");
         assert_eq!(denied, 403);
         let path = format!("/v1/actions/{MELT_ACTION}");
-        let success_body = melt_body("melt-approver-ok", "15", "12", "k-approver-ok");
-        for host in [&cell, &baseline] {
-            let (status, response) = call(host, "POST", &path, APPROVER, &success_body);
-            assert_eq!(status, 200, "{response}");
-            assert!(
-                !response
-                    .to_string()
-                    .to_ascii_lowercase()
-                    .contains("automation")
-            );
+        for (case, input, status) in [("ok", "15", 200), ("bad", "10", 422)] {
+            let id = format!("melt-approver-{case}");
+            let key = format!("k-approver-{case}");
+            let body = melt_body(&id, input, if status == 200 { "12" } else { "15" }, &key);
+            for host in [&cell, &baseline] {
+                let (actual, response) = call(host, "POST", &path, APPROVER, &body);
+                assert_eq!(actual, status, "{response}");
+                if status == 422 {
+                    assert_eq!(response["code"], "action.precondition_failed", "{response}");
+                }
+                let text = response.to_string().to_ascii_lowercase();
+                assert!(!text.contains("automation"), "{text}");
+            }
         }
-
-        let invalid_body = melt_body("melt-approver-bad", "10", "15", "k-approver-bad");
-        let (status, refused) = call(&cell, "POST", &path, APPROVER, &invalid_body);
-        let (baseline_status, baseline_refused) =
-            call(&baseline, "POST", &path, APPROVER, &invalid_body);
-        assert_eq!(status, 422, "{refused}");
-        assert_eq!(
-            refused["code"],
-            json!("action.precondition_failed"),
-            "{refused}"
-        );
-        assert_eq!(status, baseline_status, "{baseline_refused}");
-        assert_eq!(refused["code"], baseline_refused["code"]);
-        assert!(
-            !refused
-                .to_string()
-                .to_ascii_lowercase()
-                .contains("automation")
-        );
         assert_eq!(checked(pending_automation_trigger_count(&cell.host))?, 1);
         assert_eq!(
             checked(pending_automation_continuation_count(&cell.host))?,

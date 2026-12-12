@@ -7,9 +7,10 @@ use norn_cell::federation::{
     NornCell, PartitionPlacement as Place, PartitionTopology,
 };
 use norn_cell::{HostStore, Model, StoreOptions};
-use norn_cell_do::federation::{DELIVER_PATH, HostedActor, StoreSource};
+use norn_cell_do::federation::{DELIVER_PATH, HostedActor, PlacementReview, StoreSource};
 use norn_cell_do::tenant::{Served, Tenant};
 use norn_cell_do::{policy::DEMO_GRANTS, principal::NoPrincipals};
+use norn_checker::partition_analysis::{PartitionConstraints, PartitionGraph, TopologyApproval};
 use norn_kernel::cell_commitment::{
     CellId, CellOwnership, CommitmentId, CommitmentState::Accepted, OwnershipGeneration as Gen,
 };
@@ -44,6 +45,8 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     }
     let topology = PartitionTopology::new(placements).map_err(|e| format!("{e:?}"))?;
     let model = Model::from_definitions(&[], &[])?;
+    let graph = PartitionGraph::from_artifacts([], &[])?;
+    let constraints = PartitionConstraints::default();
     let mount = |file: &str, seed, gen_a, env: &str, source| -> Result<_> {
         let key = |n| SigningKey::from_bytes(&[n; 32]);
         let a = (origin.clone(), (Gen(gen_a), key(1).verifying_key()));
@@ -63,7 +66,22 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
         let db = store(file)?;
         let peers = BTreeMap::from([a, b]);
         let native = NornCell::open(copy, scope_key, owner.clone(), topology.clone())?;
-        let host = tenant.with_federation(db, owner, topology.clone(), key(seed), peers, source)?;
+        let approval = TopologyApproval {
+            scope: tenant.scope().as_scope_ref(),
+            graph_digest: graph.digest()?,
+            constraints_digest: constraints.digest()?,
+            from_topology_digest: topology.digest()?,
+            proposed_topology_digest: topology.digest()?,
+            approval_id: "fixture".into(),
+        };
+        let review = PlacementReview {
+            installed: &topology,
+            proposed: topology.clone(),
+            graph: &graph,
+            constraints: &constraints,
+            approval: &approval,
+        };
+        let host = tenant.with_reviewed_federation(db, owner, review, key(seed), peers, source)?;
         Ok((native, host))
     };
     let open = |file: &str, seed| mount(file, seed, 0, "dev", Current);
