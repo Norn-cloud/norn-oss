@@ -153,10 +153,9 @@ fn instance_case(cycle: bool, suffix: &str) -> Value {
         {"instanceId":b["instanceId"],"scope":original["scope"],"pack":pin,
          "imports":if cycle {json!({"back":a})} else {json!({})},"instances":[]}
     ]);
-    let mut payload = original["payload"].clone();
-    payload["instances"] = declarations;
     let entries = case["artifacts"].as_array_mut().expect("artifacts");
-    entries[0] = json!({"fixture":"ir/retail-core.business_pack.json","patch":{"payload":payload}});
+    entries[0] = json!({"fixture":"ir/retail-core.business_pack.json","patch":{"payload":original["payload"]}});
+    entries[0]["patch"]["payload"]["instances"] = declarations;
     entries.push(entry);
     case
 }
@@ -188,18 +187,17 @@ proptest::proptest! {
 
 #[test]
 fn reconcile_scoped_instances_before_admission() {
-    let contract = json!({"capability":"retail.replenishment","subjectType":"retail.Sku","unit":"each",
-        "effectiveDate":"orderedAt","authority":"inventory","retryKey":"orderLine","compensation":"release"});
-    let cases: Vec<(usize, Option<usize>, &str, &str)> =
-        serde_json::from_str(include_str!("fixtures/composition-bindings.json"))
-            .expect("binding cases");
+    type Case<'a> = (usize, Option<usize>, &'a str, &'a str);
+    let raw = include_str!("fixtures/composition-bindings.json");
+    let (contract, cases): (Value, Vec<Case<'_>>) = serde_json::from_str(raw).expect("cases");
     for (count, selected, mismatch, expected) in cases {
         let (mut case, mut effect) = (instance_case(false, "contracts"), contract.clone());
         let entries = case["artifacts"].as_array_mut().expect("artifacts");
         let template = entries.last().expect("leaf").clone();
         let (mut instances, mut proposals) = (Vec::new(), Vec::new());
-        if contract.get(mismatch).is_some() {
-            effect[mismatch] = json!("other");
+        let keys = mismatch.split('+').filter(|k| contract.get(*k).is_some());
+        for key in keys.clone() {
+            effect[key] = json!("other");
         }
         let (mut import, mut children) = (json!({}), Vec::new());
         for i in std::iter::once(0).chain((1..=count).rev()) {
@@ -237,11 +235,10 @@ fn reconcile_scoped_instances_before_admission() {
             if matches!(mismatch, "upstream" | "alternative") {
                 children = vec![target.clone()];
             }
-            if selected == Some(i) {
-                import["reserve"] = target.clone();
-                if mismatch == "extra" {
-                    import["unreviewed"] = target;
-                }
+            match (selected == Some(i), mismatch) {
+                (true, "extra") => import = json!({"reserve":target,"unreviewed":target}),
+                (true, _) => import = json!({"reserve":target}),
+                _ => {}
             }
             entries.push(entry);
         }
@@ -264,6 +261,8 @@ fn reconcile_scoped_instances_before_admission() {
         let items = review(&set, &[]).obligations;
         set.reverse();
         assert_eq!(items, review(&[], &set).obligations);
+        let fields = items.iter().flat_map(|i| &i.conflicting_fields);
+        assert!(fields.map(String::as_str).eq(keys), "{mismatch}");
         if matches!(mismatch, "dependency" | "legacy" | "alternative") {
             let proposal = &items[0].proposals[0];
             assert_eq!(json!(proposal.effect), contract);

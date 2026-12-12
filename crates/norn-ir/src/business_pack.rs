@@ -302,6 +302,9 @@ pub struct BindingObligation {
     pub required: Option<EffectContract>,
     pub selected: Option<PackInstanceRef>,
     pub reason: BindingReason,
+    /// Wire field names only, for an exact provider pin in the consumer's scope.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicting_fields: Vec<String>,
     pub proposals: Vec<BindingProposal>,
     pub proposal_count: u64,
 }

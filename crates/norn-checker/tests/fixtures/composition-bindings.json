@@ -1,4 +1,7 @@
 [
+  {"capability":"retail.replenishment","subjectType":"retail.Sku","unit":"each",
+   "effectiveDate":"orderedAt","authority":"inventory","retryKey":"orderLine","compensation":"release"},
+[
   [0, null, "", "missing_provider"],
   [0, null, "version", "invalid_contract"],
   [1, null, "", "review_binding"],
@@ -11,6 +14,7 @@
   [1, 1, "extra", "incompatible_binding"],
   [0, 0, "self", "instance_cycle"],
   [1, 1, "unit", "incompatible_binding"],
+  [1, 1, "unit+authority+compensation", "incompatible_binding"],
   [1, 1, "authority", "incompatible_binding"],
   [1, 1, "retryKey", "incompatible_binding"],
   [1, 1, "compensation", "incompatible_binding"],
@@ -29,4 +33,5 @@
   [2, 1, "conflict", "review_binding"],
   [2, 2, "alternative", "instance_cycle"],
   [1, 1, "downstream", "instance_cycle"]
+]
 ]

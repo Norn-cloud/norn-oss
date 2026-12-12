@@ -25,18 +25,43 @@ fn proposal(item: &BindingProposal) -> String {
     )
 }
 
-fn complete(effect: &EffectContract) -> bool {
+fn fields(effect: &EffectContract) -> [(&'static str, &str); 7] {
+    let EffectContract {
+        capability,
+        subject_type,
+        unit,
+        effective_date,
+        authority,
+        retry_key,
+        compensation,
+    } = effect;
     [
-        &effect.capability,
-        &effect.subject_type,
-        &effect.unit,
-        &effect.effective_date,
-        &effect.authority,
-        &effect.retry_key,
-        &effect.compensation,
+        ("capability", capability),
+        ("subjectType", subject_type),
+        ("unit", unit),
+        ("effectiveDate", effective_date),
+        ("authority", authority),
+        ("retryKey", retry_key),
+        ("compensation", compensation),
     ]
-    .iter()
-    .all(|field| !field.is_empty() && field.trim() == field.as_str())
+}
+
+fn complete(effect: &EffectContract) -> bool {
+    fields(effect)
+        .into_iter()
+        .all(|(_, field)| !field.is_empty() && field.trim() == field)
+}
+
+fn conflicts(expected: &EffectContract, offered: Option<&EffectContract>) -> Vec<String> {
+    let Some(actual) = offered else {
+        return vec!["capability".to_owned()];
+    };
+    fields(expected)
+        .into_iter()
+        .zip(fields(actual))
+        .filter(|((_, wanted), (_, found))| wanted != found)
+        .map(|((name, _), _)| name.to_owned())
+        .collect()
 }
 
 fn decode(payload: &norn_ir::BusinessPackPayload, raw: &JsonValue) -> Option<PackBindings> {
@@ -188,6 +213,7 @@ fn obligation<'a>(
         required: required.cloned(),
         selected,
         reason,
+        conflicting_fields: Vec::new(),
         proposals,
         proposal_count: u64::try_from(proposal_count).unwrap_or(u64::MAX),
     }
@@ -218,7 +244,7 @@ fn diagnostic(
         ),
         BindingReason::IncompatibleSelection => (
             "core.composition.incompatible_binding",
-            "selected import conflicts with the pinned requirements",
+            "review the import and select a provider matching the declared requirement",
         ),
         BindingReason::CyclicSelection | BindingReason::StalePin => return None,
     };
@@ -234,6 +260,19 @@ fn diagnostic(
             item.proposal_count
         );
     }
+    let detail = if item.conflicting_fields.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " (conflicting fields: {})",
+            item.conflicting_fields.join(", ")
+        )
+    };
+    let suffix = if candidates.is_empty() {
+        String::new()
+    } else {
+        format!(": {candidates}")
+    };
     let source = match &item.source {
         BindingSource::Import(alias) => format!("import {alias:?}"),
         BindingSource::Dependency {
@@ -253,7 +292,7 @@ fn diagnostic(
     Some(finding(
         code,
         format!(
-            "instance {:?} {source}{capability}: {reason}: {candidates}",
+            "instance {:?} {source}{capability}: {reason}{detail}{suffix}",
             item.consumer.instance_id
         ),
         owner,
@@ -468,6 +507,8 @@ fn check_requirements(
             {
                 BindingReason::StalePin
             } else {
+                let offered = candidates.and_then(|map| map.get(target.instance_id.as_str()));
+                item.conflicting_fields = conflicts(expected, offered.map(|(_, effect)| *effect));
                 BindingReason::IncompatibleSelection
             };
         }
