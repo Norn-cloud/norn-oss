@@ -12,7 +12,7 @@ use common::{render, rules_of};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use cargo_metadata::{Metadata, MetadataCommand};
+use cargo_metadata::{Dependency, Metadata, MetadataCommand, Package};
 use norn_skeleton_guard::Violation;
 use norn_skeleton_guard::ring0_boundary::{
     NORN_IR_SCHEMA_WIDGET_MODULES, RING0_CORE_CRATES, RING0_UI_MIGRATION_ISSUE,
@@ -32,51 +32,38 @@ fn workspace_root() -> PathBuf {
 }
 
 fn resolved_metadata() -> Metadata {
-    MetadataCommand::new()
-        .manifest_path(workspace_root().join("Cargo.toml"))
-        .exec()
-        .expect("cargo metadata")
+    static BASE: std::sync::LazyLock<Metadata> = std::sync::LazyLock::new(|| {
+        MetadataCommand::new()
+            .manifest_path(workspace_root().join("Cargo.toml"))
+            .exec()
+            .expect("cargo metadata")
+    });
+    BASE.clone()
 }
 
-fn package_mut<'a>(value: &'a mut Value, name: &str) -> &'a mut Value {
-    value["packages"]
-        .as_array_mut()
-        .expect("packages")
+fn package_mut<'a>(metadata: &'a mut Metadata, name: &str) -> &'a mut Package {
+    metadata
+        .packages
         .iter_mut()
-        .find(|pkg| pkg["name"] == name)
+        .find(|pkg| pkg.name.as_str() == name)
         .expect("package present")
 }
 
-fn push_dep(pkg: &mut Value, to: &str, rename: Option<&str>) {
-    pkg["dependencies"]
-        .as_array_mut()
-        .expect("dependencies")
-        .push(json!({
-            "name": to,
-            "source": Value::Null,
-            "req": "*",
-            "kind": null,
-            "rename": rename,
-            "optional": rename.is_some(),
-            "uses_default_features": true,
-            "features": [],
-            "target": null,
-            "registry": null,
-            "path": Value::Null
-        }));
-}
-
-fn add_feature(pkg: &mut Value, name: &str, enables: Value) {
-    pkg["features"]
-        .as_object_mut()
-        .expect("features")
-        .insert(name.to_owned(), enables);
-}
-
-fn with_dep(base: &Metadata, from: &str, to: &str) -> Metadata {
-    let mut value = serde_json::to_value(base).expect("serialize metadata");
-    push_dep(package_mut(&mut value, from), to, None);
-    serde_json::from_value(value).expect("deserialize metadata")
+fn dependency(to: &str, rename: Option<&str>) -> Dependency {
+    serde_json::from_value(json!({
+        "name": to,
+        "source": null,
+        "req": "*",
+        "kind": null,
+        "rename": rename,
+        "optional": rename.is_some(),
+        "uses_default_features": true,
+        "features": [],
+        "target": null,
+        "registry": null,
+        "path": null
+    }))
+    .expect("dependency fixture")
 }
 
 fn write_file(root: &Path, rel: &str, text: &str) {
@@ -87,7 +74,7 @@ fn write_file(root: &Path, rel: &str, text: &str) {
 
 #[test]
 fn host_adapters_and_olap_dependencies_are_rejected_in_all_core_ring0_crates() {
-    let base = resolved_metadata();
+    let mut base = resolved_metadata();
     let host_crates = [
         "norn-cell",
         "norn-cell-do",
@@ -117,7 +104,15 @@ fn host_adapters_and_olap_dependencies_are_rejected_in_all_core_ring0_crates() {
             (&ui_crates[..], "ring0-ui-crate"),
         ] {
             for &dep in deps {
-                let v = check_ring0_dependencies(&with_dep(&base, core, dep));
+                package_mut(&mut base, core)
+                    .dependencies
+                    .push(dependency(dep, None));
+                let v = check_ring0_dependencies(&base);
+                let removed = package_mut(&mut base, core)
+                    .dependencies
+                    .pop()
+                    .expect("injected edge");
+                assert_eq!(removed.name.as_str(), dep);
                 assert!(
                     rules_of(&v).contains(&rule),
                     "{core} -> {dep}: {}",
@@ -130,24 +125,25 @@ fn host_adapters_and_olap_dependencies_are_rejected_in_all_core_ring0_crates() {
 
 #[test]
 fn transitive_host_and_olap_dependencies_into_ring0_are_rejected() {
-    let base = resolved_metadata();
-    let mut value = serde_json::to_value(&base).expect("serialize metadata");
-    let kernel_id = package_mut(&mut value, "norn-kernel")["id"].clone();
-    let tokio_id = package_mut(&mut value, "tokio")["id"].clone();
-
-    let node = value["resolve"]["nodes"]
-        .as_array_mut()
-        .expect("nodes")
+    let mut tampered = resolved_metadata();
+    let kernel_id = package_mut(&mut tampered, "norn-kernel").id.clone();
+    let tokio_id = package_mut(&mut tampered, "tokio").id.clone();
+    let node = tampered
+        .resolve
+        .as_mut()
+        .expect("resolve")
+        .nodes
         .iter_mut()
-        .find(|node| node["id"] == kernel_id)
+        .find(|node| node.id == kernel_id)
         .expect("kernel node");
-    node["deps"].as_array_mut().expect("deps").push(json!({
-        "name": "tokio",
-        "pkg": tokio_id,
-        "dep_kinds": [{ "kind": null, "target": null }]
-    }));
-
-    let tampered: Metadata = serde_json::from_value(value).expect("deserialize");
+    node.deps.push(
+        serde_json::from_value(json!({
+            "name": "tokio",
+            "pkg": tokio_id,
+            "dep_kinds": [{ "kind": null, "target": null }]
+        }))
+        .expect("transitive dependency fixture"),
+    );
     let v = check_ring0_dependencies(&tampered);
     assert!(
         v.iter()
@@ -249,14 +245,12 @@ fn synthetic_package(
     (name, rel_dir): (&str, &str),
     (target_name, kind, rel_src): (&str, &str, &str),
 ) -> Value {
-    let base_val = serde_json::to_value(base).expect("serialize base");
-    let mut pkg = base_val["packages"]
-        .as_array()
-        .expect("packages")
+    let template = base
+        .packages
         .iter()
-        .find(|p| p["name"] == "norn-checker")
-        .expect("template package")
-        .clone();
+        .find(|pkg| pkg.name.as_str() == "norn-checker")
+        .expect("template package");
+    let mut pkg = serde_json::to_value(template).expect("serialize template");
     let mut target = pkg["targets"][0].clone();
     target["kind"] = json!([kind]);
     target["name"] = json!(target_name);
@@ -275,12 +269,16 @@ fn synthetic_package(
 
 #[test]
 fn ring0_renamed_dependency_and_feature_forwarding_are_rejected() {
-    let base = resolved_metadata();
-    let mut renamed_ring0 = serde_json::to_value(&base).expect("serialize metadata");
+    let mut renamed_ring0 = resolved_metadata();
     let checker_pkg = package_mut(&mut renamed_ring0, "norn-checker");
-    push_dep(checker_pkg, "norn-ui-checker", Some("ui"));
-    add_feature(checker_pkg, "sneaky-ui", json!(["ui/extra", "ui?/extra"]));
-    let v = check_ring0_dependencies(&serde_json::from_value(renamed_ring0).expect("deserialize"));
+    checker_pkg
+        .dependencies
+        .push(dependency("norn-ui-checker", Some("ui")));
+    checker_pkg.features.insert(
+        "sneaky-ui".into(),
+        vec!["ui/extra".into(), "ui?/extra".into()],
+    );
+    let v = check_ring0_dependencies(&renamed_ring0);
     for needle in ["renamed as `ui`", "ui/extra", "ui?/extra"] {
         assert!(
             v.iter()
@@ -300,14 +298,11 @@ fn ring1_ui_internal_feature_is_forbidden_including_renamed_forwarding() {
         "live workspace must declare/enable zero ring1-ui-internal features"
     );
 
-    let mut redeclared = serde_json::to_value(&base).expect("serialize metadata");
-    add_feature(
-        package_mut(&mut redeclared, "norn-checker"),
-        RING1_UI_INTERNAL_FEATURE,
-        json!([]),
-    );
-    let redeclared_meta: Metadata = serde_json::from_value(redeclared).expect("deserialize");
-    let v = check_ring1_ui_feature_seam(&redeclared_meta);
+    let mut redeclared = base.clone();
+    package_mut(&mut redeclared, "norn-checker")
+        .features
+        .insert(RING1_UI_INTERNAL_FEATURE.into(), Vec::new());
+    let v = check_ring1_ui_feature_seam(&redeclared);
     assert_eq!(
         rules_of(&v),
         ["ring1-ui-internal-feature-leak"],
@@ -319,12 +314,13 @@ fn ring1_ui_internal_feature_is_forbidden_including_renamed_forwarding() {
         format!("nc/{RING1_UI_INTERNAL_FEATURE}"),
         format!("nc?/{RING1_UI_INTERNAL_FEATURE}"),
     ] {
-        let mut renamed_fwd = serde_json::to_value(&base).expect("serialize metadata");
+        let mut renamed_fwd = base.clone();
         let api_pkg = package_mut(&mut renamed_fwd, "norn-api");
-        push_dep(api_pkg, "norn-checker", Some("nc"));
-        add_feature(api_pkg, "bypass", json!([forwarded]));
-        let renamed_fwd_meta: Metadata = serde_json::from_value(renamed_fwd).expect("deserialize");
-        let v = check_ring1_ui_feature_seam(&renamed_fwd_meta);
+        api_pkg
+            .dependencies
+            .push(dependency("norn-checker", Some("nc")));
+        api_pkg.features.insert("bypass".into(), vec![forwarded]);
+        let v = check_ring1_ui_feature_seam(&renamed_fwd);
         assert_eq!(
             rules_of(&v),
             ["ring1-ui-internal-feature-leak"],
