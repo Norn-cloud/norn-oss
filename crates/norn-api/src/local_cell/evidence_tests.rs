@@ -127,32 +127,35 @@ fn compare_history(run: &Evidence<'_>, deadline: u64, twice: bool) -> TestResult
     let second = run.original("demo.seed", "second").ok_or("second")?;
     let linked = run.original("demo.link", "link").ok_or("link")?;
     let update = run.original("demo.patch", "patch").ok_or("patch")?;
-    let a = original.facts.first().ok_or("seed")?;
-    let b = linked.facts.first().ok_or("link")?;
-    let c = update.facts.first().ok_or("patch")?;
-    let seed = Binding::new("demo.seed", "seed", a, None);
-    let link = Binding::new("demo.link", "link", b, None);
+    let seed_fact = original.facts.first().ok_or("seed")?;
+    let link_fact = linked.facts.first().ok_or("link")?;
+    let patch_fact = update.facts.first().ok_or("patch")?;
+    let seed = Binding::new("demo.seed", "seed", seed_fact, None);
+    let link = Binding::new("demo.link", "link", link_fact, None);
     let patch = |fact, trigger| Binding::new("demo.patch", "patch", fact, trigger);
-    let (edit, unbound) = (patch(c, Some(a)), patch(c, None));
+    let (edit, unbound) = (patch(patch_fact, Some(seed_fact)), patch(patch_fact, None));
     assert!(run.original_batch(&[seed, link, edit, unbound]).is_none());
-    assert!(run.original_batch(&[patch(b, Some(a))]).is_none());
-    let d = second.facts.first().ok_or("other")?;
-    let other = Binding::new("demo.seed", "second", d, None);
+    assert!(
+        run.original_batch(&[patch(link_fact, Some(seed_fact))])
+            .is_none()
+    );
+    let other_fact = second.facts.first().ok_or("other")?;
+    let other = Binding::new("demo.seed", "second", other_fact, None);
     let first = run.original("demo.patch", "first");
     assert_eq!(first.is_some(), twice);
     let mut all = vec![seed, other, edit, edit, link];
     if let Some(f) = &first {
         let fact = f.facts.first().ok_or("first")?;
-        all.push(Binding::new("demo.patch", "first", fact, Some(a)));
+        all.push(Binding::new("demo.patch", "first", fact, Some(seed_fact)));
     }
     let project = |bs: &[Binding<'_>]| run.original_batch(bs).ok_or("batch");
     let full = project(&all)?;
     let coverage = json!([{"requirementId":"sample","assertionId":"patch","kind":"original","causalLinksComplete":true}]);
     assert_eq!(full["window"]["coverage"], coverage);
     let events = full["observations"].as_array().ok_or("events")?;
-    assert_eq!(events.len(), 4 + usize::from(twice));
-    assert_eq!(c.version, 2 + u64::from(twice));
-    let mut p: Probe = serde_json::from_value(
+    assert_eq!(events.len(), if twice { 5 } else { 4 });
+    assert_eq!(patch_fact.version, if twice { 3 } else { 2 });
+    let mut probe: Probe = serde_json::from_value(
         json!({"pins":full["pins"],"firstCommit":run.first_commit(),"evidence":[],
         "assertions":[{"requirementId":"sample","assertionId":"patch","trigger":"demo.seed","effect":"demo.patch",
         "source":{"locator":"demo","license":"Apache-2.0","revision":"1"},"rationale":"test","remediation":"check patch",
@@ -161,7 +164,7 @@ fn compare_history(run: &Evidence<'_>, deadline: u64, twice: bool) -> TestResult
         "bindings":[{"requirementId":"sample","assertionId":"patch","implementationIds":["demo.seed","demo.patch"],
         "missingBindings":[],"pathRefs":["patch"],"guardRefs":[],"policyRefs":[],"opaqueEdges":[]}]}),
     )?;
-    let wrong = patch(c, Some(b));
+    let wrong = patch(patch_fact, Some(link_fact));
     let cases = [
         "full", "partial", "severed", "wrong", "dangling", "kind", "pin", "live",
     ];
@@ -187,13 +190,13 @@ fn compare_history(run: &Evidence<'_>, deadline: u64, twice: bool) -> TestResult
             _ => {}
         }
         let batch: Batch = serde_json::from_value(raw)?;
-        p.pins.window_ref.clone_from(&batch.pins.window_ref);
-        p.evidence = vec![batch];
-        let report = compare(&p)?;
+        probe.pins.window_ref.clone_from(&batch.pins.window_ref);
+        probe.evidence = vec![batch];
+        let report = compare(&probe)?;
         assert_eq!(report.origin, Synthetic);
-        let projected = p.evidence.first_mut().ok_or("batch")?;
+        let projected = probe.evidence.first_mut().ok_or("batch")?;
         projected.observations.reverse();
-        assert_eq!(compare(&p)?, report);
+        assert_eq!(compare(&probe)?, report);
         if matches!(case, "pin" | "live") {
             let [f] = report.findings.as_slice() else {
                 return Err("scope".into());
@@ -203,11 +206,11 @@ fn compare_history(run: &Evidence<'_>, deadline: u64, twice: bool) -> TestResult
             continue;
         }
         assert_eq!(report.findings.len(), 2);
-        for (t, r) in [(a, &original), (d, &second)] {
+        for (t, r) in [(seed_fact, &original), (other_fact, &second)] {
             let mut rows = report.findings.iter();
             let row = rows.find(|f| f.trigger_ref.as_ref() == Some(&t.evidence_ref));
             let f = row.ok_or("trigger")?;
-            let matched = t == a && matches!(case, "full" | "kind" | "partial");
+            let matched = t == seed_fact && matches!(case, "full" | "kind" | "partial");
             let mut expected = BTreeSet::new();
             let edits = std::iter::once(&update).chain(&first);
             for item in std::iter::once(r).chain(edits.filter(|_| matched)) {
@@ -223,10 +226,13 @@ fn compare_history(run: &Evidence<'_>, deadline: u64, twice: bool) -> TestResult
                 _ => (MissingEvidence, UnlinkedEffect),
             };
             if matches!(outcome.0, Satisfied | ProvenAbsence) {
-                expected.insert((&p.pins.window_ref, Structural, Synthetic));
+                expected.insert((&probe.pins.window_ref, Structural, Synthetic));
             }
             assert_eq!((f.verdict, f.reason), outcome, "{case}");
-            let actual = f.evidence.iter().map(|c| (&c.reference, c.grade, c.origin));
+            let actual = f
+                .evidence
+                .iter()
+                .map(|item| (&item.reference, item.grade, item.origin));
             assert_eq!(actual.collect::<BTreeSet<_>>(), expected, "{case}");
         }
     }

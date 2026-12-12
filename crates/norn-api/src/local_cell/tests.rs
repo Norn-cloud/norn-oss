@@ -331,13 +331,13 @@ fn independently_open_handles_refresh_revoked_and_new_read_grants() -> TestResul
 }
 #[test]
 fn action_permission_alone_does_not_grant_slice_or_aggregate_reads() -> TestResult {
-    check_action_reads(false)
+    assert_action_reads(false)
 }
 #[test]
 fn relation_dependent_action_reads_refuse_before_loading_rows() -> TestResult {
-    check_action_reads(true)
+    assert_action_reads(true)
 }
-fn check_action_reads(relation_only: bool) -> TestResult {
+fn assert_action_reads(relation_only: bool) -> TestResult {
     use crate::authz::{ReadCapability, ReadRequest};
     use norn_kernel::{ActionReadAuthzRequest, ActionReadTypeAuthzRequest};
     let (scope, input, ds) = (demo_scope_map(), RuntimeObject::new(), demo_scope());
@@ -563,21 +563,21 @@ fn lineage_documents(case: &str, explicit: bool) -> TestResult<Vec<Value>> {
 fn local_action_link_and_patch_lineage() -> TestResult {
     use norn_cell::engine::{NativeEngine, SqlEngine as _};
     let mut public = Vec::new();
-    let cases = [
-        ("public", "first@example.test", false),
-        ("public", "second@example.test", false),
-        ("public", "first@example.test", true),
-        ("public", "second@example.test", true),
-        ("public-guard", "private", false),
-        ("public-derive", "private", false),
-        ("guard", "private", false),
-        ("whole", "private", false),
-        ("identity", "private", false),
-        ("occurrence", "private", false),
-        ("row-policy", "private", false),
-        ("missing", "private", false),
+    let private = [
+        "public-guard",
+        "public-derive",
+        "guard",
+        "whole",
+        "identity",
+        "occurrence",
+        "row-policy",
+        "missing",
     ];
+    let public_cases = [false, true].into_iter().flat_map(|flag| {
+        ["first@example.test", "second@example.test"].map(|email| ("public", email, flag))
+    });
     let who = actor("reader", &["member"]);
+    let cases = public_cases.chain(private.map(|case| (case, "private", false)));
     for (case, email, explicit) in cases {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("cell.db");
@@ -891,11 +891,10 @@ fn app_packs_above_the_request_bound_install_through_a_stage_within_its_cap() ->
 }
 const RECEIPT_MANIFEST: &str =
     "sha256:5f1c0a54b8f0e5d6a1d3c2b4e6f8091a2b3c4d5e6f708192a3b4c5d6e7f80910";
-fn receipt_set() -> Result<Vec<Box<RawValue>>, Box<dyn Error>> {
-    let p =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/function_receipt_set.json");
-    let arts: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(p)?)?;
-    arts.iter().map(raw_artifact).collect()
+fn receipt_set() -> TestResult<Vec<Box<RawValue>>> {
+    let arts: Vec<Value> =
+        serde_json::from_str(include_str!("../../tests/function_receipt_set.json"))?;
+    raw_docs(&arts)
 }
 struct AllowResults;
 mod rr {
@@ -1054,21 +1053,17 @@ fn json_files(dir: &std::path::Path, suffix: &str, found: &mut Vec<std::path::Pa
         }
     }
 }
-fn golden_rows(
-    repo: &std::path::Path,
-) -> Vec<(String, Result<Vec<norn_ir::ArtifactEnvelope>, String>)> {
-    let rel = |p: &std::path::Path| {
+type EnvelopeSet = Result<Vec<norn_ir::ArtifactEnvelope>, String>;
+fn golden_rows(repo: &Path) -> Vec<(String, EnvelopeSet)> {
+    let rel = |p: &Path| {
         p.strip_prefix(repo)
             .unwrap_or(p)
             .to_string_lossy()
             .into_owned()
     };
     let (mut rows, mut fixtures, mut dirs) = (Vec::new(), Vec::new(), Vec::new());
-    json_files(
-        &repo.join("tools/norn-ts/fixtures"),
-        ".ir.json",
-        &mut fixtures,
-    );
+    let ts = repo.join("tools/norn-ts/fixtures");
+    json_files(&ts, ".ir.json", &mut fixtures);
     fixtures.push(repo.join("crates/norn-api/tests/function_receipt_set.json"));
     if let Ok(es) = std::fs::read_dir(repo.join("registry/packs")) {
         dirs.extend(
@@ -1175,11 +1170,8 @@ fn policy_enforces_resource_type_and_scope_dimensions_fail_closed() -> TestResul
     wrong.resource_type = ObjectTypeName("demo.Other".into());
     let mut tenant = base_rule(role);
     tenant.scope.dimensions.push(ScopeDimension::Tenant);
-    let (empty, tgt, cs) = (
-        RuntimeObject::new(),
-        FactKey::new("demo.Item", "i-1"),
-        demo_scope(),
-    );
+    let cs = demo_scope();
+    let (empty, tgt) = (RuntimeObject::new(), FactKey::new("demo.Item", "i-1"));
     for (rule, pre, scopes) in [
         (wrong, false, &[&scope][..]),
         (tenant, true, &[&scope, &spoofed]),

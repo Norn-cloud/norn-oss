@@ -245,20 +245,12 @@ impl<E: SqlEngine> Fx<E> {
     }
 }
 
-fn phys() -> CellScope {
-    CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    }
-}
+use crate::cell_fixture::{demo_query as dsq, demo_scope as phys};
 fn sq(o: Option<&str>, e: Option<&str>) -> ScopeQuery {
     ScopeQuery {
         org_id: o.map(Into::into),
         environment_id: e.map(Into::into),
     }
-}
-fn dsq() -> ScopeQuery {
-    sq(Some("org_demo"), Some("dev"))
 }
 fn trace_in_scope(org: Option<&str>, env: Option<&str>) -> TraceQuery {
     let mut trace = TraceQuery::default();
@@ -456,14 +448,8 @@ fn scope_and_principal_denials_are_opaque_before_resolution() {
     for (org, env) in scopes {
         let scope = sq(org, env);
         let trace = trace_in_scope(org, env);
-        for actor in [
-            None,
-            Some("unknown"),
-            Some("metadata"),
-            Some("reader"),
-            Some("mixed"),
-            Some("auditor"),
-        ] {
+        let roles = ["unknown", "metadata", "reader", "mixed", "auditor"];
+        for actor in std::iter::once(None).chain(roles.map(Some)) {
             if org == Some("org_demo")
                 && env == Some("dev")
                 && matches!(actor, Some("reader" | "mixed" | "auditor"))
@@ -1108,9 +1094,7 @@ impl SqlEngine for TxHook {
     fn query(&self, q: &str, p: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         self.inner.query(q, p)
     }
-    fn execute_batch(&self, q: &str) -> Result<(), CellError> {
-        self.inner.execute_batch(q)
-    }
+
     #[allow(
         clippy::unwrap_used,
         clippy::unwrap_in_result,
@@ -1122,27 +1106,12 @@ impl SqlEngine for TxHook {
         }
         self.inner.transaction(f)
     }
-    fn platform_table_globs(&self) -> &'static [&'static str] {
-        self.inner.platform_table_globs()
-    }
-    norn_cell::forward_sql_read_isolation!(inner);
-    fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
-        self.inner.read_cache_revision()
-    }
+    forward_engine_metadata!();
     fn external_data_version(&self) -> Result<Option<u64>, CellError> {
         self.inner.external_data_version()
     }
-    fn admitted(&self) -> Result<(), CellError> {
-        self.inner.admitted()
-    }
     fn checkpoint_key(&self) -> Option<CheckpointKey> {
         self.inner.checkpoint_key()
-    }
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.inner.definition_writes(f)
     }
 }
 
