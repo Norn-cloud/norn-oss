@@ -8,6 +8,28 @@ use rivetkit::{BindParam, ColumnValue, Ctx};
 
 use super::CellActor;
 
+/// Trusted host integration for opt-in cell federation.
+///
+/// Implementations load placement, keys, peer routing and lease assumptions
+/// from host-controlled configuration. They never accept topology or peer
+/// credentials from a cell request. Mounting runs on the serialized cell
+/// thread before the cell begins serving.
+pub trait FederationHost: FederationPeerClient {
+    /// Mount the reviewed actor state for this scope when configured.
+    ///
+    /// The provider must verify the installed and proposed placement, bind the
+    /// store to the owner identity, and supply a separately retained recovery
+    /// checkpoint when restoring. Exclusive writer fencing remains the host's
+    /// responsibility. The provider must open its dedicated store from its
+    /// own configured storage source; it must not reuse the tenant actor's SQL
+    /// database.
+    fn mount(
+        &self,
+        scope: &norn_api::scope::CellScope,
+        core: &mut crate::core::CellCore,
+    ) -> std::result::Result<(), String>;
+}
+
 const CURSOR_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS _norn_host_federation_cursor (identity TEXT PRIMARY KEY, after_seq INTEGER NOT NULL CHECK (after_seq >= 0))";
 
 fn cursor_value(value: Option<&ColumnValue>) -> Option<i64> {
@@ -75,9 +97,17 @@ impl CellActor {
         }
         let actor = Arc::clone(self);
         let woken = ctx.clone();
+        let client = self.config.federation_host.clone();
         self.alarm
-            .fire(ctx, now, |_delivery| async move {
-                actor.alarm_run(&woken, None).await
+            .fire(ctx, now, move |_delivery| async move {
+                actor
+                    .alarm_run(
+                        &woken,
+                        client
+                            .as_deref()
+                            .map(|host| host as &dyn FederationPeerClient),
+                    )
+                    .await
             })
             .await
     }

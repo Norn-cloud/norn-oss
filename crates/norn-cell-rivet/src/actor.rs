@@ -50,7 +50,7 @@ use crate::olap::{EmbeddedOlap, EngineAnswer};
 use crate::thread::{CellGone, CellThread};
 
 mod federation;
-pub use federation::FederationPeerClient;
+pub use federation::{FederationHost, FederationPeerClient};
 mod labels;
 mod live;
 #[cfg(feature = "datafusion")]
@@ -682,6 +682,8 @@ impl CellActor {
             lineage_key: self.config.storage_secrets.lineage_key.clone(),
         };
         let web_fetch = self.config.web_fetch.clone();
+        let federation_host = self.config.federation_host.clone();
+        let federation_scope = scope.clone();
         let sources = self.config.sources.clone();
         let vars = self.config.connect_vars.clone();
         let olap = self
@@ -694,6 +696,9 @@ impl CellActor {
         self.cell
             .call(move |slot| -> Result<bool, String> {
                 let mut core = CellCore::open(slot.engine(), args)?;
+                if let Some(host) = federation_host {
+                    host.mount(&federation_scope, &mut core)?;
+                }
                 core.web_fetch = web_fetch;
                 if let Some(worlds) = worlds {
                     core.enable_forks(worlds)

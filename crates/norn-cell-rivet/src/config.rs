@@ -255,6 +255,10 @@ pub struct HostConfig {
     /// The conformance seams are served: a `conformance` build with
     /// `NORN_STAGE=test` and `NORN_CONFORMANCE=synthetic`.
     pub conformance: bool,
+    /// Trusted host transport for the signed federation outbox. When absent,
+    /// ordinary actor alarms leave federation delivery inactive.
+    /// The host also supplies the reviewed mount through this integration.
+    pub federation_host: Option<Arc<dyn crate::actor::FederationHost>>,
 }
 
 /// Storage and resource settings for embedded analytics.
@@ -529,6 +533,7 @@ impl HostConfig {
             sync_step_ms,
             web_fetch: crate::web_fetch::domains(var("NORN_WEB_FETCH_DOMAINS").as_deref()),
             conformance,
+            federation_host: None,
         }
     }
 }
