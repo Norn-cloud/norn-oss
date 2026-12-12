@@ -110,7 +110,7 @@ tasks:
     outputs:
       - "/target/moon/native-parity/checker/**/*"
     options:
-      mutex: native-cargo
+      mutex: oracle-cargo
       runFromWorkspaceRoot: true
   cell-oracle:
     command: "bash scripts/ci/wasm-parity.sh --cell"
@@ -126,7 +126,8 @@ tasks:
     outputs:
       - "/target/moon/native-parity/cell/**/*"
     options:
-      mutex: native-cargo
+      mutex: oracle-cargo
+      priority: high
       runFromWorkspaceRoot: true
   demo:
     command: "bash scripts/ci/wasm-parity.sh --demo"

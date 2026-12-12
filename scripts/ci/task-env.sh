@@ -25,6 +25,17 @@ with_checks_cache() {
     ! git grep -q -F "$marker" "${NORN_CI_BASE:?}" -- "$writer" 2>/dev/null; then
     "$@"
   elif [[ ${MBX_REMOTE_NAMESPACE:-} == norn-oss-checks ]]; then
+    # The native CLI and demo share a Cargo target. On larger workers,
+    # overlap their builds with the two oracles, which have different
+    # feature sets. Keep the common target on cold or smaller machines.
+    if [[ $lane == cell || $lane == checker ]]; then
+      local cpus
+      cpus=$(nproc 2>/dev/null || echo 1)
+      if [[ $cpus =~ ^[1-9][0-9]*$ ]] && (( cpus >= 8 )); then
+        local -x CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}/ci-oracles"
+        local -x CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-${NORN_CI_AUX_JOBS:-4}}"
+      fi
+    fi
     MBX_REMOTE_NAMESPACE="norn-oss-checks/$lane" "$@"
   else
     "$@"

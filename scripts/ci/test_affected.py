@@ -1098,6 +1098,25 @@ if [ "$1" = "$FAIL" ]; then exit 19; fi
                     self.assertEqual(result.returncode, 19)
                     self.assertEqual(result.stdout.strip(), f"{expected} {mode}")
 
+    def test_oracle_targets_follow_cache_and_cpu_capacity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            nproc = Path(tmp) / "nproc"
+            nproc.write_text('#!/bin/sh\necho "$CPUS"\n')
+            nproc.chmod(0o755)
+            script = """source scripts/ci/task-env.sh --cache-functions
+show() { echo "$CARGO_TARGET_DIR ${CARGO_BUILD_JOBS:-default}"; }
+for lane in cell checker demo lint; do with_checks_cache "$lane" show; done
+show
+"""
+            for cores, namespace, jobs, separate in [(4, "norn-oss-checks", "", False), (8, "", "", False),
+                                                      (8, "norn-oss-checks", "", True), (16, "norn-oss-checks", "2", True)]:
+                env = dict(PATH=tmp + os.pathsep + os.defpath, CPUS=str(cores), MBX_REMOTE_NAMESPACE=namespace,
+                           CARGO_TARGET_DIR="custom", CARGO_BUILD_JOBS=jobs)
+                rows = subprocess.check_output(["bash", "-eu", "-c", script], cwd=affected.REPO, env=env, text=True)
+                shared = f"custom {jobs or 'default'}"
+                oracle = f"custom/ci-oracles {jobs or '4'}" if separate else shared
+                self.assertEqual(rows.splitlines(), [oracle, oracle, shared, shared, shared])
+
     def test_native_parity_can_start_before_wasm_and_still_runs_all_consumers(self):
         tasks = yaml.safe_load((affected.REPO / "crates/norn-checker-wasm/moon.yml").read_text())["tasks"]
         profile = self.jobs["test"]["env"]["NORN_PARITY_PROFILE"]
@@ -1107,8 +1126,10 @@ if [ "$1" = "$FAIL" ]; then exit 19; fi
             self.assertIn("$NORN_PARITY_PROFILE", task["inputs"])
             self.assertIn(f"group://crates-{name}-oracle", task["inputs"])
             self.assertEqual(task["deps"], ["rust:refresh"])
-            self.assertEqual(task["options"]["mutex"], "native-cargo")
+            self.assertEqual(task["options"]["mutex"], "oracle-cargo")
             self.assertEqual(task["outputs"], [f"/target/moon/native-parity/{name}/**/*"])
+        self.assertEqual(tasks["demo"]["options"]["mutex"], "native-cargo")
+        self.assertEqual(tasks["cell-oracle"]["options"]["priority"], "high")
         for task in ("checker", "engine", "cell", "cell-conformance"):
             self.assertIn("/crates/norn-checker-wasm/scripts/build-pkg.sh", tasks[task]["inputs"])
         for name in ("demo", "parity"):
