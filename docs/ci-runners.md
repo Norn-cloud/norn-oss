@@ -15,8 +15,8 @@ for self-hosted jobs and baked VMs, and `local` elsewhere. Override with
 Each pool uses one runner size. Native workers reuse the tested main gate
 on an exact match and build it locally on a miss. When WASM
 target checks coincide with parity or authoring, `checks-lint` restores
-only lint archives. Both `checks-runtime` and `checks-cell` read the full
-main checks cache. The cell worker separates the demo from the CLI build
+only lint archives. The cell worker restores just the cell and demo
+archives, falling back to the full main checks cache on a miss. The cell worker separates the demo from the CLI build
 and the cell oracle from the checker oracle when either pair would serialize.
 If dev-host also needs the cell package, require both conflicts to justify
 a possible second build on a cold cache. Broad PRs can schedule six test

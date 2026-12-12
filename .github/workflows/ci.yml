@@ -301,7 +301,7 @@ jobs:
       NORN_CI_FEATURES_MODE: pr
       NORN_CI_TASK: ${{ matrix.task }}
       # Keep the lint key outside the checks- prefix used for runtime restores.
-      NORN_CACHE_GROUP: ${{ matrix.task == 'checks-lint' && 'lint' || startsWith(matrix.task, 'checks-') && 'checks' || (matrix.task == 'native-tests' || matrix.task == 'native-aux') && 'native-2' || matrix.task }}
+      NORN_CACHE_GROUP: ${{ matrix.task == 'checks-lint' && 'lint' || matrix.task == 'checks-cell' && 'cell' || matrix.task == 'checks-runtime' && 'checks' || (matrix.task == 'native-tests' || matrix.task == 'native-aux') && 'native-2' || matrix.task }}
       MOON_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'read-write' || 'read' }}
     steps:
       - name: Start the matrix worker clock
@@ -359,7 +359,9 @@ jobs:
             .moon/cache/hashes
             .moon/cache/outputs
           key: moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-${{ env.NORN_CACHE_GROUP }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-${{ env.NORN_CACHE_GROUP }}-
+          restore-keys: |
+            moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-${{ env.NORN_CACHE_GROUP }}-
+            ${{ matrix.task == 'checks-cell' && format('moon-2.6.8-{0}-checks-', env.NORN_CI_TOOLCHAIN) || '' }}
       - name: Restore the tested gate for native checks
         id: native-gate
         if: >-
@@ -453,10 +455,11 @@ jobs:
           printf '%s\n' "$NORN_CI_TOOLCHAIN" > "$RUNNER_TEMP/moon-cache/toolchain"
           outputs=(.moon/cache/outputs)
           if [[ $NORN_CI_TASK == checks ]]; then
-            python3 -I scripts/ci/affected.py task-archives --lint > "$RUNNER_TEMP/moon-cache/lint-archives"
+            python3 -I scripts/ci/affected.py task-archives --subset lint > "$RUNNER_TEMP/moon-cache/lint-archives"
             # A failed run can lack states for tasks that never started.
             # Keep the previous cache in that case, or if no states were found.
             if [[ $TASK_RESULT == success ]]; then
+              python3 -I scripts/ci/affected.py task-archives --subset cell > "$RUNNER_TEMP/moon-cache/cell-archives"
               python3 -I scripts/ci/affected.py task-archives > "$RUNNER_TEMP/current-archives"
               if [[ -s $RUNNER_TEMP/current-archives ]]; then
                 mapfile -t outputs < "$RUNNER_TEMP/current-archives"
@@ -591,28 +594,46 @@ jobs:
             .moon/cache/outputs
           key: moon-2.6.8-${{ steps.unpack.outputs.toolchain }}-${{ matrix.task }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - name: Select current lint archives after saving the full checks cache
+      - name: Select task subsets after saving the full checks cache
         if: ${{ matrix.task == 'checks' && steps.unpack.outputs.toolchain != '' }}
-        id: lint
+        id: subsets
         run: |
           set -euo pipefail
-          manifest="$RUNNER_TEMP/moon-cache/lint-archives"
-          [[ -s $manifest ]] || exit 0
+          [[ -d .moon/cache/outputs ]] || exit 0
           mv .moon/cache/outputs .moon/cache/all-outputs
-          mkdir .moon/cache/outputs
-          while read -r archive; do
-            [[ $archive =~ ^[0-9a-f]{64}\.tar\.gz$ ]] || exit 1
-            mv ".moon/cache/all-outputs/$archive" .moon/cache/outputs/
-          done < "$manifest"
-          echo "ready=true" >> "$GITHUB_OUTPUT"
+          for subset in lint cell; do
+            manifest="$RUNNER_TEMP/moon-cache/$subset-archives"
+            [[ -s $manifest ]] || continue
+            mkdir ".moon/cache/$subset"
+            while read -r archive; do
+              [[ $archive =~ ^[0-9a-f]{64}\.tar\.gz$ ]] || exit 1
+              ln ".moon/cache/all-outputs/$archive" ".moon/cache/$subset/"
+            done < "$manifest"
+            echo "$subset=true" >> "$GITHUB_OUTPUT"
+          done
+          if [[ -d .moon/cache/lint ]]; then mv .moon/cache/{lint,outputs}; fi
       - name: Save the lint subset from main
-        if: ${{ steps.lint.outputs.ready == 'true' }}
+        if: ${{ steps.subsets.outputs.lint == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .moon/cache/hashes
             .moon/cache/outputs
           key: moon-2.6.8-${{ steps.unpack.outputs.toolchain }}-lint-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Stage cell archives at the same path used by restore
+        if: ${{ steps.subsets.outputs.cell == 'true' }}
+        run: |
+          if [[ -d .moon/cache/outputs ]]; then mv .moon/cache/{outputs,lint}; fi
+          mv .moon/cache/{cell,outputs}
+      - name: Save the cell subset from main
+        if: ${{ steps.subsets.outputs.cell == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .moon/cache/hashes
+            .moon/cache/outputs
+          key: moon-2.6.8-${{ steps.unpack.outputs.toolchain }}-cell-${{ github.run_id }}-${{ github.run_attempt }}
 
   ci:
     name: ci

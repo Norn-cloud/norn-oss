@@ -423,7 +423,7 @@ class WorkflowTests(unittest.TestCase):
         worker = self.jobs["test"]
         steps = {step.get("id"): step for step in worker["steps"]}
         self.assertGreaterEqual(worker["strategy"]["max-parallel"], 6)
-        self.assertIn("startsWith(matrix.task, 'checks-') && 'checks'", worker["env"]["NORN_CACHE_GROUP"])
+        self.assertIn("matrix.task == 'checks-runtime' && 'checks'", worker["env"]["NORN_CACHE_GROUP"])
         self.assertIn("(matrix.task == 'native-tests' || matrix.task == 'native-aux') && 'native-2'",
                       worker["env"]["NORN_CACHE_GROUP"])
         self.assertIn("matrix.task == 'native-aux'", steps["native-gate"]["if"])
@@ -462,16 +462,27 @@ class WorkflowTests(unittest.TestCase):
 
     def test_lint_cache_restores_only_the_current_lint_result(self):
         cache_steps = self.jobs["cache"]["steps"]
-        select = next(step for step in cache_steps if step.get("id") == "lint")
+        select = next(step for step in cache_steps if step.get("id") == "subsets")
         self.assertIn("matrix.task == 'checks'", select["if"])
-        self.assertIn("-lint-", cache_steps[-1]["with"]["key"])
+        self.assertIn("-lint-", cache_steps[-3]["with"]["key"])
+        self.assertIn("-cell-", cache_steps[-1]["with"]["key"])
+        self.assertIn("matrix.task == 'checks-cell' && 'cell'", self.jobs["test"]["env"]["NORN_CACHE_GROUP"])
+        restore = next(step for step in self.jobs["test"]["steps"] if step.get("name") == "Restore Moon task cache")
+        self.assertIn("matrix.task == 'checks-cell' && format('moon-2.6.8-{0}-checks-'", restore["with"]["restore-keys"])
+        wasm = yaml.safe_load((affected.REPO / "crates/norn-checker-wasm/moon.yml").read_text())["tasks"]
+        for target in affected.ARCHIVE_SUBSETS["cell"]:
+            for dep in wasm[target.split(":")[1]]["deps"]:
+                if dep != "rust:refresh":
+                    self.assertIn(dep.replace("~:", "wasm:"), affected.ARCHIVE_SUBSETS["cell"])
         self.assertIn("matrix.task == 'checks-lint' && 'lint'", self.jobs["test"]["env"]["NORN_CACHE_GROUP"])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "workspace"
             cache = root / ".moon/cache"
             cache.mkdir(parents=True)
-            (root / ".moon/workspace.yml").write_text("projects: {rust: rust}\n")
+            (root / ".moon/workspace.yml").write_text("projects: {rust: rust, wasm: wasm}\n")
             (root / "rust").mkdir()
+            (root / "wasm").mkdir()
+            (root / "wasm/moon.yml").write_text("tasks:\n  demo-build: {command: echo demo}\n")
             (root / "scripts/ci").mkdir(parents=True)
             shutil.copyfile(affected.REPO / "scripts/ci/affected.py", root / "scripts/ci/affected.py")
             (root / "rust/moon.yml").write_text(
@@ -480,12 +491,14 @@ class WorkflowTests(unittest.TestCase):
                        GITHUB_OUTPUT=str(root / "output"))
             for command in (["git", "init", "-q", "-b", "main"], ["git", "add", "."],
                             ["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "commit", "-qm", "base"],
-                            ["moon", "run", "rust:clippy", "rust:native"]):
+                            ["moon", "run", "rust:clippy", "rust:native", "wasm:demo-build"]):
                 subprocess.run(command, cwd=root, env=env, check=True, stdout=subprocess.PIPE)
-            archives = affected.task_archives(cache, lint=True)
+            archives = affected.task_archives(cache, subset="lint")
             self.assertEqual(len(archives), 1)
             current = affected.task_archives(cache)
-            self.assertEqual(len(current), 2)
+            self.assertEqual(len(current), 3)
+            cell = affected.task_archives(cache, subset="cell")
+            self.assertEqual(len(cell), 1)
             stale = "a" * 64 + ".tar.gz"
             shutil.copyfile(cache / "outputs" / current[0], cache / "outputs" / stale)
             pack = next(step for step in self.jobs["test"]["steps"] if step.get("name", "").startswith("Pack the Moon"))
@@ -511,16 +524,21 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("2/2 tasks cached", affected.task_times(cache / "runReport.json"))
             subprocess.run(["bash", "-c", select["run"]], cwd=root, env=env, check=True)
             self.assertEqual([path.name for path in (cache / "outputs").iterdir()], archives)
-            self.assertEqual((root / "output").read_text().strip(), "ready=true")
-            saved = (cache / "outputs" / archives[0]).read_bytes()
-            shutil.rmtree(cache)
-            (cache / "outputs").mkdir(parents=True)
-            (cache / "outputs" / archives[0]).write_bytes(saved)
-            subprocess.run(["moon", "run", "rust:clippy", "rust:native"], cwd=root,
-                           env=dict(env, MOON_CACHE="read"), check=True, stdout=subprocess.PIPE)
-            report = affected.task_times(cache / "runReport.json")
-            self.assertIn("1/2 tasks cached", report)
-            self.assertRegex(report, r"\| `rust:clippy` \| \d+ \| cached \|")
+            self.assertEqual((root / "output").read_text().splitlines(), ["lint=true", "cell=true"])
+            subprocess.run(["bash", "-c", cache_steps[-2]["run"]], cwd=root, env=env, check=True)
+            self.assertEqual([path.name for path in (cache / "outputs").iterdir()], cell)
+            for target, name, data in (
+                ("wasm:demo-build", cell[0], (cache / "outputs" / cell[0]).read_bytes()),
+                ("rust:clippy", archives[0], (cache / "lint" / archives[0]).read_bytes()),
+            ):
+                shutil.rmtree(cache)
+                (cache / "outputs").mkdir(parents=True)
+                (cache / "outputs" / name).write_bytes(data)
+                subprocess.run(["moon", "run", target, "rust:native"], cwd=root,
+                               env=dict(env, MOON_CACHE="read"), check=True, stdout=subprocess.PIPE)
+                report = affected.task_times(cache / "runReport.json")
+                self.assertIn("1/2 tasks cached", report)
+                self.assertRegex(report, rf"\| `{target}` \| \d+ \| cached \|")
 
     def test_rust_setup_keeps_cleanup_hosted_and_propagates_failures(self):
         script = next(step["run"] for step in self.jobs["test"]["steps"] if step.get("name", "").startswith("Install Rust while"))

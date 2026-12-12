@@ -46,6 +46,12 @@ CHECKS_LINT = frozenset({"rust:clippy", "guard:clippy", "wasm:target", "norn-ref
 CHECKS_CELL = frozenset({"wasm:demo", "wasm:compare-cell"})
 
 
+ARCHIVE_SUBSETS = {
+    "lint": CHECKS_LINT,
+    "cell": CHECKS_CELL | {"wasm:cell", "wasm:cell-conformance", "wasm:cell-oracle", "wasm:demo-build"},
+}
+
+
 def split_cell(targets: list[str]) -> bool:
     # Separate competing native-cargo and oracle-cargo builds. Avoid a
     # second cell package for dev-host unless both locks would serialize.
@@ -380,12 +386,12 @@ def planned_selection(group: str) -> list[str] | None:
     return [crates, *targets]
 
 
-def task_archives(cache: Path, *, lint: bool = False) -> list[str]:
+def task_archives(cache: Path, *, subset: str | None = None) -> list[str]:
     """Only outputs and hashes are restored. Moon creates fresh states, even on a hit."""
     archives = set()
     for state in (cache / "states").glob("*/*/lastRun.json"):
         target = f"{state.parent.parent.name}:{state.parent.name}"
-        if (lint and target not in CHECKS_LINT) or state.is_symlink() or not state.is_file():
+        if (subset and target not in ARCHIVE_SUBSETS[subset]) or state.is_symlink() or not state.is_file():
             continue
         try:
             result = json.loads(state.read_bytes())
@@ -393,7 +399,7 @@ def task_archives(cache: Path, *, lint: bool = False) -> list[str]:
             result = None
         if not isinstance(result, dict):
             # Leave the full bundle intact if the state cannot be read.
-            if lint:
+            if subset:
                 continue
             return []
         digest = result.get("hash")
@@ -474,7 +480,7 @@ def main(argv=None) -> int:
     groups.add_argument("--summary", type=Path)
     groups.add_argument("--output", type=Path)
     sub.add_parser("task-times")
-    sub.add_parser("task-archives").add_argument("--lint", action="store_true")
+    sub.add_parser("task-archives").add_argument("--subset", choices=ARCHIVE_SUBSETS)
     groups.add_argument("--split-checks", action="store_true")
     sub.add_parser("docs-only")
     sub.add_parser("targets").add_argument("group")
@@ -496,8 +502,8 @@ def main(argv=None) -> int:
         print("true" if docs_only() else "false")
         return 0
     if args.command == "task-archives":
-        for archive in task_archives(REPO / ".moon/cache", lint=args.lint):
-            print(archive if args.lint else f".moon/cache/outputs/{archive}")
+        for archive in task_archives(REPO / ".moon/cache", subset=args.subset):
+            print(archive if args.subset else f".moon/cache/outputs/{archive}")
         return 0
     if args.command == "task-times":
         print(task_times(REPO / ".moon/cache/runReport.json"))
