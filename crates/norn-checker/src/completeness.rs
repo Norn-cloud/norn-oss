@@ -8,6 +8,79 @@ use norn_ir::completeness::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use norn_ir::completeness::{
+    AccessExpectation, ClientExercise, ClientOutcome, ClientParity, ClientSurface, ParityVerdict,
+};
+
+/// Compare separately collected client reports with a reviewed reference.
+/// Reports compare findings, evidence grades/counts and every pin. This does not
+/// authenticate adapter inputs.
+#[must_use]
+pub fn compare_client(reference: &Report, exercise: &ClientExercise) -> ClientParity {
+    let grades = |r: &Report| {
+        r.findings
+            .iter()
+            .flat_map(|f| &f.evidence)
+            .map(|c| c.grade)
+            .collect::<BTreeSet<_>>()
+    };
+    let evidence_count = match &exercise.outcome {
+        ClientOutcome::Projection(r) => r.findings.iter().fold(0_u64, |n, f| {
+            n.saturating_add(u64::try_from(f.evidence.len()).unwrap_or(u64::MAX))
+        }),
+        ClientOutcome::DeniedRead { .. } => 1,
+        ClientOutcome::Untested => 0,
+    };
+    let evidence_grades = match &exercise.outcome {
+        ClientOutcome::Projection(r) => grades(r),
+        ClientOutcome::DeniedRead { citation, .. } => [citation.grade].into(),
+        ClientOutcome::Untested => BTreeSet::new(),
+    };
+    let verdict = match &exercise.outcome {
+        ClientOutcome::Untested => ParityVerdict::Unknown,
+        ClientOutcome::DeniedRead { citation, pins } => {
+            let valid = validate_pins(pins).is_ok();
+            if exercise.expected_access == AccessExpectation::Denied
+                && valid
+                && citation.origin == pins.origin
+                && citation.grade != Grade::Unknown
+                && !citation.reference.trim().is_empty()
+                && same_report_pins(reference, pins)
+            {
+                ParityVerdict::Match
+            } else {
+                ParityVerdict::Mismatch
+            }
+        }
+        ClientOutcome::Projection(_) if exercise.expected_access != AccessExpectation::Allowed => {
+            ParityVerdict::Mismatch
+        }
+        ClientOutcome::Projection(report) => {
+            if reference == report {
+                ParityVerdict::Match
+            } else {
+                ParityVerdict::Mismatch
+            }
+        }
+    };
+    ClientParity {
+        surface: exercise.surface,
+        verdict,
+        evidence_count,
+        evidence_grades,
+    }
+}
+
+fn same_report_pins(report: &Report, pins: &Pins) -> bool {
+    report.profile_revision == pins.profile_revision
+        && report.binding_revision == pins.binding_revision
+        && report.definition_revision == pins.definition_revision
+        && report.scope_ref == pins.scope_ref
+        && report.run_ref == pins.run_ref
+        && report.window_ref == pins.window_ref
+        && report.origin == pins.origin
+}
+
 /// Both sides must bind the same nonempty roles without aliasing properties.
 /// Each parent and child must be part of the authorized mutation scan.
 #[must_use]

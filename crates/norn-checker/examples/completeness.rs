@@ -61,8 +61,49 @@
 //! The output is ordered by requirement, assertion, then opaque trigger identity.
 //! A structural capability gap is a separate finding. Missing or unknown
 //! applicability, unresolved bindings and incomplete observations earn no success.
-use norn_ir::completeness::{probe_schema, report_schema};
+//!
+//! `completeness clients` reads a JSON object with a reviewed `probe` and an
+//! `exercises` array. Provide one exercise per tested surface (cli, hosted,
+//! web, native), with `expectedAccess` from the reviewed policy (allowed or
+//! denied) and `outcome` from an authorized adapter. Examples of outcomes are
+//! `{"projection": REPORT}` and `{"deniedRead":{"citation": CITATION,"pins": PINS}}`.
+//! Missing surfaces remain unknown. Matching a synthetic report establishes
+//! projection agreement only. Authenticate and redact evidence before export.
+use norn_ir::completeness::{
+    ClientExercise, ClientParity, ClientSurface, ParityVerdict, Probe, probe_schema, report_schema,
+};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Comparison {
+    probe: Probe,
+    exercises: Vec<ClientExercise>,
+}
+
+fn clients(input: &Comparison) -> Result<Vec<ClientParity>, &'static str> {
+    use ClientSurface::{Cli, Hosted, Native, Web};
+    let reference = norn_checker::completeness::compare(&input.probe)?;
+    let mut results = BTreeMap::new();
+    for exercise in &input.exercises {
+        let result = norn_checker::completeness::compare_client(&reference, exercise);
+        if results.insert(exercise.surface, result).is_some() {
+            return Err("duplicate client surface");
+        }
+    }
+    Ok([Cli, Hosted, Web, Native]
+        .into_iter()
+        .map(|surface| {
+            results.remove(&surface).unwrap_or_else(|| ClientParity {
+                surface,
+                verdict: ParityVerdict::Unknown,
+                evidence_count: 0,
+                evidence_grades: std::collections::BTreeSet::new(),
+            })
+        })
+        .collect())
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut out = io::stdout().lock();
@@ -73,7 +114,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let probe = serde_json::from_reader(io::stdin().lock())?;
             serde_json::to_writer_pretty(&mut out, &norn_checker::completeness::compare(&probe)?)?;
         }
-        Some(_) => return Err("expected probe-schema, report-schema or stdin".into()),
+        Some("clients") => {
+            let input = serde_json::from_reader(io::stdin().lock())?;
+            serde_json::to_writer_pretty(&mut out, &clients(&input)?)?;
+        }
+        Some(_) => return Err("expected clients, probe-schema, report-schema or stdin".into()),
     }
     writeln!(out)?;
     Ok(())

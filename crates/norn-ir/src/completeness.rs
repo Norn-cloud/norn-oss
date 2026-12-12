@@ -283,6 +283,60 @@ pub struct Report {
     pub findings: Vec<Finding>,
 }
 
+/// A client surface whose projection can be compared at a reviewed revision.
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum ClientSurface {
+    Cli,
+    Hosted,
+    Web,
+    Native,
+}
+
+/// Expected authorization outcome for one client exercise.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum AccessExpectation {
+    Allowed,
+    Denied,
+}
+
+/// Evidence returned by a client adapter. An untested surface carries no parity credit.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum ClientOutcome {
+    Projection(Report),
+    DeniedRead { citation: Citation, pins: Pins },
+    Untested,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientExercise {
+    pub surface: ClientSurface,
+    pub expected_access: AccessExpectation,
+    pub outcome: ClientOutcome,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum ParityVerdict {
+    Match,
+    Mismatch,
+    Unknown,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientParity {
+    pub surface: ClientSurface,
+    pub verdict: ParityVerdict,
+    pub evidence_count: u64,
+    pub evidence_grades: BTreeSet<Grade>,
+}
+
 /// Reviewed mapping for one side of an owned-row business effect. The parent
 /// identity comes from the source of the committed link. Row properties are
 /// looked up at the producing version, never supplied by the scenario caller.
