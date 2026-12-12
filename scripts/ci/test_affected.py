@@ -1008,6 +1008,25 @@ tasks:
                     wanted.append("RUN unset run scripts:runnable-status")
                 self.assertEqual(runs, wanted)
 
+            stub("moon", 'echo "RUN ${NORN_NATIVE_GATE_HIT:-miss} $*"; exit "${FAIL:-0}"')
+            for cpus, hit, concurrency, overlap in (
+                ("8", "", "", True), ("16", "false", "2", True), ("4", "", "", False),
+                ("8", "true", "", False), ("8", "", "1", False),
+            ):
+                settings = dict(env, CPUS=cpus, CRATES="none", TARGETS="scripts:runnable-status",
+                                RUNNER_ENVIRONMENT="self-hosted", NORN_NATIVE_GATE_HIT=hit,
+                                MOON_CONCURRENCY=concurrency)
+                output = subprocess.check_output(native, cwd=affected.REPO, env=settings, text=True)
+                first = "rust:tests-1 scripts:prepare-gate" if overlap else "rust:tests-1"
+                ready = "true" if overlap else hit or "miss"
+                self.assertEqual([line for line in output.splitlines() if line.startswith("RUN ")], [
+                    f"RUN {hit or 'miss'} run {first}", f"RUN {ready} run scripts:runnable-status"])
+                if overlap:
+                    failed = subprocess.run(native, cwd=affected.REPO, env=dict(settings, FAIL="17"),
+                                            capture_output=True, text=True)
+                    self.assertEqual(failed.returncode, 17)
+                    self.assertNotIn("run scripts:runnable-status", failed.stdout)
+
             # A baked standalone worker has no runner label or remote secrets.
             stub(".local/bin/.norn-ci-warm", "")
             store = Path(tmp) / ".local/share/norn-ci/mbx"

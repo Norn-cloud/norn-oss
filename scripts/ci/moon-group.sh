@@ -183,7 +183,16 @@ if [[ $group == native-1 && " ${targets[*]} " == *" scripts:runnable-status "* ]
   # cargo-args already partitions the workspace. An unrestricted first
   # shard matches main's cache key and retains nextest's no-tests failure.
   unset NORN_CI_CRATES
-  run_moon rust:tests-1 "$@"
+  # A missed gate binary otherwise adds a serial release build after
+  # nextest. Both builds depend on refresh and use separate Cargo targets.
+  if [[ $profile == warm && ${NORN_NATIVE_GATE_HIT:-} != true &&
+        ${MOON_CONCURRENCY:-} != 1 && $cpus =~ ^[1-9][0-9]*$ ]] && (( cpus >= 8 )); then
+    run_moon rust:tests-1 scripts:prepare-gate "$@"
+    # The helper checks executability and probes the binary again before use.
+    export NORN_NATIVE_GATE_HIT=true
+  else
+    run_moon rust:tests-1 "$@"
+  fi
   run_moon scripts:runnable-status "$@"
   exit
 fi

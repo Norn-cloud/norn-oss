@@ -110,6 +110,15 @@ tasks:
       - "sdk:test"
     options:
       cache: false
+  prepare-gate:
+    # Only the compiler runs early. The gate consumes the finished JUnit report.
+    command: "bash scripts/ci/task-env.sh gate --help"
+    env:
+      CARGO_BUILD_JOBS: "2"
+    deps: ["rust:refresh"]
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
   runnable-status:
     command: "bash scripts/ci/task-env.sh gate runnable-status --junit target/nextest/ci-rest-1/junit.xml"
     inputs:
