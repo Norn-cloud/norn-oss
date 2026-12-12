@@ -48,3 +48,9 @@ workspace = true
 jsonschema = { version = "=0.47.0", default-features = false }
 serde_json = "1.0.150"
 sha2 = "0.10.9"
+
+[[example]]
+name = "intelligence_domains"
+path = "examples/intelligence_domains/main.rs"
+test = true
+required-features = ["data-science"]
