@@ -3,6 +3,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow};
+use futures::StreamExt as _;
 use norn_cell_do::federation::{CellId, DispatchResponse, Sweep};
 use rivetkit::{BindParam, ColumnValue, Ctx};
 
@@ -106,6 +107,31 @@ pub trait FederationPeerClient: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Option<DispatchResponse>> + Send + 'a>>;
 }
 
+/// Eight ordered concurrent sends per group leave half the recovery period
+/// for local storage and scheduling on a full page of stalled peers.
+const IN_FLIGHT: u16 = 8;
+
+fn reply_limit() -> std::time::Duration {
+    let groups = norn_cell_do::federation::PAGE_SIZE.div_ceil(u32::from(IN_FLIGHT));
+    std::time::Duration::from_millis(super::RECOVERY_MS / 2 / u64::from(groups.max(1)))
+}
+
+async fn bounded_reply(
+    reply: impl Future<Output = Option<DispatchResponse>>,
+) -> Option<DispatchResponse> {
+    tokio::time::timeout(reply_limit(), reply)
+        .await
+        .ok()
+        .flatten()
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_delivery_leaves_time_for_recovery() {
+    let start = tokio::time::Instant::now();
+    assert!(bounded_reply(std::future::pending()).await.is_none());
+    assert_eq!(start.elapsed(), reply_limit());
+}
+
 impl CellActor {
     /// The alarm's trigger fired at `now` (Unix ms): the `WakeNow` handler.
     /// A refused cell's actor does not start, so this is not reached for
@@ -194,16 +220,20 @@ impl CellActor {
             ..Sweep::default()
         };
         let mut after = cursor;
-        for request in requests {
-            after = request.sequence();
-            sweep.after = Some(after);
-            let response = client
-                .post(
+        let mut replies = futures::stream::iter(requests)
+            .map(|request| async move {
+                let response = bounded_reply(client.post(
                     request.recipient().clone(),
                     norn_cell_do::federation::DELIVER_PATH,
                     request.body().to_owned(),
-                )
+                ))
                 .await;
+                (request, response)
+            })
+            .buffered(usize::from(IN_FLIGHT));
+        while let Some((request, response)) = replies.next().await {
+            after = request.sequence();
+            sweep.after = Some(after);
             let acknowledged = self
                 .cell
                 .call(move |slot| {

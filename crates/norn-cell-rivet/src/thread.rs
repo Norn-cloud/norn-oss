@@ -281,9 +281,6 @@ async fn actor_jobs_keep_fifo_and_use_only_the_shared_workers() -> anyhow::Resul
         workers.insert(tokio::time::timeout(timeout, reply).await???);
     }
     assert!(workers.len() == WORKERS && !rpc.is_finished());
-    release
-        .send(())
-        .map_err(|()| anyhow::anyhow!("cancelled"))?;
-    rpc.await??;
-    Ok(())
+    anyhow::ensure!(release.send(()).is_ok(), "cancelled");
+    rpc.await?
 }

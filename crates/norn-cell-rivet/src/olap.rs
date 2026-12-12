@@ -634,13 +634,10 @@ mod tests {
             let (tenant, hc, e, http) = (t.clone(), &hc, &e, &http);
             async move { execute(hc, Some(e), http, tenant, &c).await }
         };
-        let t1 = TenantId::of_scope("org_a/prod");
-        let t2 = TenantId::of_scope("org_b/prod");
+        let [t1, t2] = ["org_a/prod", "org_b/prod"].map(TenantId::of_scope);
         for (op, body) in [("frontier", FR), ("sync", SY)] {
-            assert!(matches!(
-                call(&t1, &t1, op, body).await,
-                EngineAnswer::Answer(200, _)
-            ));
+            let answer = call(&t1, &t1, op, body).await;
+            assert!(matches!(answer, EngineAnswer::Answer(200, _)));
         }
         let cat = root.join(format!("t/{}/catalog.redb", t1.as_str()));
         let EngineAnswer::Stream(response) = call(&t1, &t1, "export", EX).await else {
