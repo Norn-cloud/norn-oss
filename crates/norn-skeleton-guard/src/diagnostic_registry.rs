@@ -1,6 +1,6 @@
 //! Fast consistency checks for checker diagnostic records and CLI snapshots.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -149,8 +149,17 @@ fn read_codes(
                 "invalid code identity or diagnostic metadata",
             );
         }
-        if codes.insert(code.to_owned(), value).is_some() {
-            message(findings, &relative, format!("duplicate code {code}"));
+        match codes.entry(code.to_owned()) {
+            Entry::Vacant(slot) => {
+                slot.insert(value);
+            }
+            Entry::Occupied(slot) => {
+                message(
+                    findings,
+                    &relative,
+                    format!("duplicate code {}", slot.key()),
+                );
+            }
         }
     }
     if codes.is_empty() {
