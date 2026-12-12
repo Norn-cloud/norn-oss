@@ -76,23 +76,12 @@ fn history(engine: &Engine, count: u64) -> Vec<PathBuf> {
                     .map(|(ord, id)| {
                         let note = (id.wrapping_mul(seq).rem_euclid(17) != 0)
                             .then(|| format!("{seq}:{id}:{}", "n".repeat(1024)));
-                        row(
-                            &format!("id{id:03}"),
-                            seq,
-                            seq.wrapping_mul(10),
-                            u64::try_from(ord).unwrap_or(0),
-                            note,
-                        )
+                        let pos = u64::try_from(ord).expect("segment offset");
+                        row(&format!("id{id:03}"), seq, seq.wrapping_mul(10), pos, note)
                     })
                     .collect();
-                let staged = mirror::write_segment(
-                    tenant,
-                    &table,
-                    seq,
-                    rows,
-                    &format!("seg-{seq}.parquet"),
-                )?;
-                paths.push(staged);
+                let file = format!("seg-{seq}.parquet");
+                paths.push(mirror::write_segment(tenant, &table, seq, rows, &file)?);
             }
             Ok(paths)
         })
@@ -111,21 +100,17 @@ fn a_streaming_merge_resolves_as_the_whole_history_does_within_its_bound() {
     let memory = 2 << 20;
     let merged = merge(memory, &table, 12, &paths, &out).expect("merge");
     let compacted = read_all(std::slice::from_ref(&out), &table);
-    assert!(
-        compacted
-            .iter()
-            .all(|(seg, row)| *seg == 12 && row.kind.is_resolved())
-    );
+    for (seg, row) in &compacted {
+        assert!(*seg == 12 && row.kind.is_resolved());
+    }
     assert_eq!(usize::try_from(merged.rows).expect("rows"), compacted.len());
     assert_eq!(resolved_text(&mirror::intervals(compacted)), reference);
-    assert!(
-        total > 900 && merged.peak < memory.div_euclid(2),
-        "{total} {merged:?}"
-    );
+    let limit = memory.div_euclid(2);
+    assert!(total > 900 && merged.peak < limit, "{total} {merged:?}");
     let longer = history(&engine, 36);
     let out2 = dir.path().join("longer.parquet");
     let again = merge(memory, &table, 36, &longer, &out2).expect("a longer history");
-    assert!(again.peak < memory.div_euclid(2), "{again:?}");
+    assert!(again.peak < limit, "{again:?}");
 }
 
 /// An identity whose history alone passes the merge's bound refuses the
@@ -161,11 +146,7 @@ fn a_merge_past_its_bound_or_out_of_order_refuses() {
     super::columnar::write_parquet(&unordered, &schema, &[batch]).expect("write");
     let y = dir.path().join("y.parquet");
     let refused = merge(64 << 20, &table, 1, &[unordered], &y).expect_err("out of order");
-    assert!(
-        refused.detail.contains("identity order"),
-        "{}",
-        refused.detail
-    );
+    assert!(refused.detail.contains("identity order"), "{refused:?}");
 }
 
 fn frontier(model: &str) -> FrontierRequest {
@@ -231,11 +212,8 @@ fn compaction_keeps_up_under_a_memory_limit_below_the_history() {
             Ok((segs, cur))
         })
         .expect("mirror");
-    assert!(
-        segments.len() <= COMPACT_AFTER.saturating_add(1),
-        "{}",
-        segments.len()
-    );
+    let count = segments.len();
+    assert!(count <= COMPACT_AFTER.saturating_add(1), "{count}");
     assert!(current.len() == 100 && current.iter().all(|version| version.v == 30));
     let mut named: Vec<PathBuf> = segments.iter().map(|s| s.path.clone()).collect();
     named.sort();
@@ -254,10 +232,7 @@ fn a_reset_sweeps_unnamed_objects_and_a_refused_sync_leaves_none() {
     let before = objects(dir.path());
     assert!(before.len() == 3 && engine.sync(&batch(7, 8, 5, 16, "m1")).is_err());
     assert_eq!(objects(dir.path()), before);
-    let obj_dir = before
-        .first()
-        .and_then(|p| p.parent())
-        .expect("objects dir");
+    let obj_dir = before.first().and_then(|p| p.parent()).expect("dir");
     let orphan = obj_dir.join(format!("{}.parquet", "0".repeat(64)));
     let kept = obj_dir.join(format!("{}.parquet", "1".repeat(64)));
     std::fs::write(&orphan, b"PAR1").expect("orphan");

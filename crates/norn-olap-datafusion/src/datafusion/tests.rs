@@ -108,12 +108,8 @@ fn held_landing(
 fn landings_are_bounded_and_idle_ones_expire_with_their_files() {
     let (dir, mut engine) = engine("64MB");
     for landing in 0..16 {
-        assert_eq!(
-            held_landing(&engine, landing)
-                .expect("residue")
-                .residue_total,
-            1
-        );
+        let result = held_landing(&engine, landing).expect("residue");
+        assert_eq!(result.residue_total, 1);
     }
     assert_eq!(held_landing(&engine, 16).expect_err("17th").code, EXHAUSTED);
     let scratch = dir.path().join("t").join(tenant().as_str()).join("scratch");
@@ -145,29 +141,27 @@ fn a_keyless_instant_satisfies_no_filter_negated_or_not() {
 /// undeclared 32 MiB column and a 32 KiB value repeated 1,024 times load
 /// under a 16 MiB chunk bound.
 fn a_parquet_source_decodes_only_declared_columns_as_dictionary_views() {
-    use std::sync::Arc;
-
-    use datafusion::arrow::array::{ArrayRef, StringArray};
-    use datafusion::arrow::datatypes::{DataType, Field, Schema};
-    use datafusion::arrow::record_batch::RecordBatch;
-
+    use super::tests_bounds::array_ref;
+    use datafusion::arrow::{array::StringArray, record_batch::RecordBatch};
     let (_dir, engine) = engine("64MB");
     let wide = "w".repeat(32 << 10);
     let distinct: Vec<String> = (0..1024_u32)
         .map(|i| format!("{i:08}{}", "u".repeat(32 << 10)))
         .collect();
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("undeclared", DataType::Utf8, true),
-        Field::new("text", DataType::Utf8, true),
-    ]));
-    let columns: Vec<ArrayRef> = vec![
-        Arc::new(StringArray::from_iter_values(distinct.iter())),
-        Arc::new(StringArray::from_iter_values(std::iter::repeat_n(
-            wide.as_str(),
-            1024,
-        ))),
-    ];
-    let batch = RecordBatch::try_new(schema, columns).expect("batch");
+    let repeated = std::iter::repeat_n(wide.as_str(), 1024);
+    let batch = RecordBatch::try_from_iter_with_nullable([
+        (
+            "undeclared",
+            array_ref(StringArray::from_iter_values(distinct)),
+            true,
+        ),
+        (
+            "text",
+            array_ref(StringArray::from_iter_values(repeated)),
+            true,
+        ),
+    ])
+    .expect("batch");
     let bytes = super::tests_bounds::parquet(&batch, WriterProperties::default());
     let (path, request) = source(&engine, &bytes, FileFormat::Parquet);
     let loaded = engine.load(&request, &path).expect("a bounded load");
@@ -231,12 +225,8 @@ fn held_parts_merge_in_key_order_with_ties() {
         let rows = columnar::system(&batch, ":row", columnar::u64_at).expect("rows");
         let rules = columnar::system(&batch, ":rule", columnar::text_at).expect("rules");
         let reasons = columnar::system(&batch, ":reason", columnar::text_at).expect("reasons");
-        keys.extend(
-            rows.into_iter()
-                .zip(rules)
-                .zip(reasons)
-                .map(|((r, u), s)| (r, u, s)),
-        );
+        let pairs = rows.into_iter().zip(rules);
+        keys.extend(pairs.zip(reasons).map(|((r, u), s)| (r, u, s)));
     }
     let mut sorted = keys.clone();
     sorted.sort();

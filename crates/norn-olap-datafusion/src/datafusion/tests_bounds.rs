@@ -21,11 +21,8 @@ use norn_cell::analytics::FileFormat;
 
 const ENCODING: &str = "bulk.unsupported_encoding";
 
-fn array_ref(array: impl datafusion::arrow::array::Array + 'static) -> ArrayRef {
+pub(super) fn array_ref(array: impl datafusion::arrow::array::Array + 'static) -> ArrayRef {
     Arc::new(array)
-}
-fn binary_column() -> ArrayRef {
-    array_ref(BinaryArray::from_iter_values([b"ab".as_slice()]))
 }
 pub(super) fn parquet(batch: &RecordBatch, properties: WriterProperties) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -98,14 +95,13 @@ fn an_unreadable_field_type_refuses_before_any_batch_decodes() {
             .build()
     };
     let values = ListArray::from_iter_primitive::<Int32Type, _, _>([Some(vec![Some(1)])]);
-    for column in [binary_column(), array_ref(values)] {
+    let binary = BinaryArray::from_iter_values([b"ab".as_slice()]);
+    for column in [array_ref(binary), array_ref(values)] {
         let batch = RecordBatch::try_from_iter_with_nullable([("text", column, true)])
             .expect("unreadable column");
         let bytes = parquet(&batch, properties());
         let (path, request) = source(&engine, &bytes, FileFormat::Parquet);
-        let refused = engine
-            .load(&request, &path)
-            .expect_err("an unreadable type");
+        let refused = engine.load(&request, &path).expect_err("unreadable");
         assert_eq!(
             (refused.code.as_str(), refused.detail.as_str()),
             (ENCODING, "text is of a type this load does not read")
@@ -207,15 +203,10 @@ fn held(row: u64, bytes: usize) -> HeldRow {
 /// NB3: held slices and flush cap stay within batch bound.
 fn held_rows_and_chunks_stay_within_the_batch_bound() {
     let rows = [held(1, 40), held(2, 40), held(3, 40), held(4, 99)];
-    assert_eq!(
-        held_slices(&rows, 100).expect("slices"),
-        vec![0..2, 2..3, 3..4]
-    );
-    assert_eq!(held_slices(&[], 100).expect("none").len(), 0);
-    assert_eq!(
-        held_slices(&[held(1, 100)], 100).expect_err("past").code,
-        EXHAUSTED
-    );
+    let slices = |input: &[HeldRow]| held_slices(input, 100);
+    assert_eq!(slices(&rows).expect("slices"), [0..2, 2..3, 3..4]);
+    assert!(slices(&[]).expect("none").is_empty());
+    assert_eq!(slices(&[held(1, 100)]).expect_err("past").code, EXHAUSTED);
     assert_eq!(
         (Caps::of(64 << 30).flush, Caps::of(1 << 20).flush),
         (MAX_BATCH_BYTES, 128 << 10)
@@ -234,27 +225,65 @@ fn a_chunk_is_handed_on_before_it_passes_its_flush_bound() {
         flush: 250,
         ..Caps::of(1 << 20)
     };
-    let mut chunks = Vec::new();
+    let mut rows = 0_usize;
     read_source(&request, &path, caps, &mut |chunk| {
-        let bytes = chunk
-            .iter()
-            .flat_map(|r| r.texts.iter().flatten())
-            .fold(0_usize, |a, t| a.saturating_add(t.len()));
-        chunks.push((chunk.len(), bytes));
+        let texts = chunk.iter().flat_map(|r| r.texts.iter().flatten());
+        assert!(texts.map(String::len).sum::<usize>() <= 250);
+        rows = rows.saturating_add(chunk.len());
         Ok(())
     })
     .expect("read");
-    assert!(chunks.iter().all(|(_, bytes)| *bytes <= 250), "{chunks:?}");
-    assert_eq!(
-        chunks.iter().map(|(rows, _)| rows).sum::<usize>(),
-        64,
-        "every row is handed on"
-    );
+    assert_eq!(rows, 64, "every row is handed on");
+}
+
+/// Compare engine pins against explicit row order, including tied sort keys,
+/// nullable decimals beyond binary64 precision and both sides of the epoch.
+fn parquet_scan_preserves_exact_values_and_order() {
+    use datafusion::arrow::array::{Decimal128Array, TimestampMicrosecondArray, UInt32Array};
+    use datafusion::arrow::compute::{concat_batches, take_record_batch};
+    let (_dir, engine) = engine("32MB");
+    let big = Some(9_007_199_254_740_993_i128);
+    let amounts = Decimal128Array::from(vec![big, None, Some(-1), big]);
+    let amount = amounts.with_precision_and_scale(20, 4).expect("decimal");
+    let time = TimestampMicrosecondArray::from(vec![Some(-1), None, Some(0), Some(1)]);
+    let batch = RecordBatch::try_from_iter_with_nullable([
+        ("amount", array_ref(amount), true),
+        ("stamp", array_ref(time), true),
+        ("key", array_ref(UInt64Array::from(vec![4, 3, 2, 1])), true),
+    ])
+    .expect("typed rows");
+    let tenant = norn_cell::analytics::TenantId::of_scope("parity");
+    engine
+        .with(&tenant, |t| {
+            let path = t.objects().join("parity.parquet");
+            let writer = WriterProperties::builder().set_max_row_group_row_count(Some(2));
+            std::fs::write(&path, parquet(&batch, writer.build())).expect("write rows");
+            for (first, indices) in [(true, [1, 2, 3, 0]), (false, [2, 3, 0, 1])] {
+                let plan = super::scan::Plan::Scan {
+                    files: vec![path.clone()],
+                    filter: None,
+                    columns: None,
+                    order: vec![("amount".into(), first), ("key".into(), false)],
+                };
+                let batches = engine.collect(t, plan)?;
+                for b in &batches {
+                    assert_eq!(b.schema(), batch.schema());
+                }
+                let actual = concat_batches(&batch.schema(), &batches).expect("join batches");
+                let expected = take_record_batch(&batch, &UInt32Array::from(indices.to_vec()))
+                    .expect("expected order");
+                assert_eq!(actual, expected);
+            }
+            Ok(())
+        })
+        .expect("scan");
+    assert_eq!(engine.pool.reserved(), 0);
 }
 
 #[test]
 fn datafusion_bounds_cases() {
-    let cases: [fn(); 5] = [
+    let cases: [fn(); 6] = [
+        parquet_scan_preserves_exact_values_and_order,
         a_skewed_row_group_loads_in_batches_its_pages_allow,
         a_huge_dictionary_page_refuses_before_it_decodes,
         a_typed_row_without_its_number_refuses_the_trusted_pass,
