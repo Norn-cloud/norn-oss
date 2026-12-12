@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { TOOL_ROOT } from "../src/profile.ts"
@@ -99,6 +99,10 @@ test.skipIf(!native)("three_systems_dev_load: the packs' synthetic exports load 
   let dev: Dev | undefined
   try {
     expect(spawnSync(process.execPath, [CLI, "init", dir, "--template", "three-systems", "--no-install"], { env }).status).toBe(0)
+    // Copy before the first launch so both refusal cases use identical inputs
+    // and only the previously opened project has persisted cell state.
+    const fresh = join(root, "fresh")
+    cpSync(dir, fresh, { recursive: true })
     // Two exports load at startup (`--load`); the third arrives while serving.
     const data = ["shopify", "odoo"].flatMap((system) => ["--load", `data/${system}.json`])
     dev = new Dev(dir, data)
@@ -153,16 +157,12 @@ test.skipIf(!native)("three_systems_dev_load: the packs' synthetic exports load 
     await dev.stop()
     dev = undefined
 
-    writeFileSync(join(dir, "data/broken.json"), JSON.stringify({ rows: [] }))
-    const broken = spawnSync(process.execPath, [CLI, "dev", "--json", "--port", "0", "--load", "data/broken.json"], { cwd: dir, env, encoding: "utf8", timeout: 120_000 })
-    expect(broken.status).toBe(3)
-    expect(broken.stdout).toContain("norn.dev.load_refused")
-    const fresh = join(root, "fresh")
-    expect(spawnSync(process.execPath, [CLI, "init", fresh, "--template", "three-systems", "--no-install"], { env }).status).toBe(0)
-    writeFileSync(join(fresh, "data/broken.json"), JSON.stringify({ rows: [] }))
-    const refusedFirst = spawnSync(process.execPath, [CLI, "dev", "--json", "--port", "0", "--load", "data/broken.json"], { cwd: fresh, env, encoding: "utf8", timeout: 180_000 })
-    expect(refusedFirst.status).toBe(3)
-    expect(refusedFirst.stdout).toContain("norn.dev.load_refused")
+    for (const cwd of [dir, fresh]) {
+      writeFileSync(join(cwd, "data/broken.json"), JSON.stringify({ rows: [] }))
+      const refused = spawnSync(process.execPath, [CLI, "dev", "--json", "--port", "0", "--load", "data/broken.json"], { cwd, env, encoding: "utf8", timeout: cwd === fresh ? 180_000 : 120_000 })
+      expect(refused.status).toBe(3)
+      expect(refused.stdout).toContain("norn.dev.load_refused")
+    }
   } finally {
     await dev?.stop()
     rmSync(root, { recursive: true, force: true })
