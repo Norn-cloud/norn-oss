@@ -109,7 +109,62 @@ pub struct Sweep {
     pub acknowledged: u32,
 }
 
+/// Evidence for the exact placement transition being mounted. The host
+/// authenticates the installed topology and approval independently.
+pub struct PlacementReview<'a> {
+    /// Last admitted topology.
+    pub installed: &'a PartitionTopology,
+    /// Proposed assignment, consumed by the actor after admission.
+    pub proposed: PartitionTopology,
+    /// Effective definitions and dependencies for this tenant.
+    pub graph: &'a norn_checker::partition_analysis::PartitionGraph,
+    /// Reviewed workload, policy and escrow assumptions.
+    pub constraints: &'a norn_checker::partition_analysis::PartitionConstraints,
+    /// Approval record loaded by the operator.
+    pub approval: &'a norn_checker::partition_analysis::TopologyApproval,
+}
+
 impl<E: SqlEngine> Tenant<E> {
+    /// Mount an actor only after the current hosted scope and candidate topology
+    /// pass the checker’s placement review. `installed` must be the authenticated
+    /// currently installed topology, and `approval` must come from the trusted
+    /// review store. A stale or incomplete review fails closed.
+    ///
+    /// This binds admission to the tenant identity and the exact proposed
+    /// topology before the actor is opened. The host still owns authentication
+    /// of the approval record and exclusive-writer fencing.
+    /// # Errors
+    /// Incomplete or stale placement review, invalid directory, wrong store,
+    /// vacant scope, or failed restore verification.
+    pub fn with_reviewed_federation(
+        self,
+        store: HostStore<E>,
+        owner: CellOwnership,
+        review: PlacementReview<'_>,
+        key: SigningKey,
+        directory: Directory,
+        source: StoreSource<'_>,
+    ) -> Result<Self, FederationError> {
+        let PlacementReview {
+            installed,
+            proposed,
+            graph,
+            constraints,
+            approval,
+        } = review;
+        norn_checker::partition_analysis::evaluate_reviewed(
+            graph,
+            installed,
+            &proposed,
+            &self.scope().as_scope_ref(),
+            constraints,
+            Some(approval),
+        )
+        .map_err(|_| FederationError::Placement)?;
+
+        self.with_federation(store, owner, proposed, key, directory, source)
+    }
+
     /// Mount an already admitted, identity-bound actor store under this tenant.
     /// The caller loads the topology and directory from trusted host configuration.
     /// # Errors
