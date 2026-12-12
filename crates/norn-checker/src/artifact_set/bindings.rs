@@ -259,6 +259,61 @@ fn diagnostic(item: &BindingObligation, owner: &ArtifactEnvelope, pointer: &str)
     )
 }
 
+type ScopeKey = crate::entity_scopes::ScopeKey;
+type Scoped<'a> = (ScopeKey, &'a str);
+type Offer<'a> = (&'a PackInstance, &'a EffectContract);
+
+type ReleaseOffers<'a> = BTreeMap<(&'a str, &'a str), Offer<'a>>;
+
+struct DiscoveryIndex<'a> {
+    instances: BTreeMap<Scoped<'a>, &'a PackInstance>,
+    capabilities: BTreeMap<Scoped<'a>, BTreeMap<&'a str, Offer<'a>>>,
+    by_release: BTreeMap<Scoped<'a>, ReleaseOffers<'a>>,
+    contracts: &'a BTreeMap<String, PackBindings>,
+}
+
+impl<'a> DiscoveryIndex<'a> {
+    fn new(
+        releases: &'a Releases<'_>,
+        declarations: &'a [(&ArtifactEnvelope, String, PackInstance)],
+        valid: &BTreeSet<usize>,
+    ) -> Self {
+        let mut result = Self {
+            instances: BTreeMap::new(),
+            capabilities: BTreeMap::new(),
+            by_release: BTreeMap::new(),
+            contracts: &releases.contracts,
+        };
+        for (index, (_, _, instance)) in declarations.iter().enumerate() {
+            if valid.get(&index).is_none() {
+                continue;
+            }
+            let scope = scope_key(&instance.scope);
+            result
+                .instances
+                .insert((scope.clone(), instance.instance_id.as_str()), instance);
+            if let Some(contract) = releases.contracts.get(&instance.pack.sha256) {
+                for (name, effect) in &contract.offers {
+                    result
+                        .capabilities
+                        .entry((scope.clone(), name.as_str()))
+                        .or_default()
+                        .insert(instance.instance_id.as_str(), (instance, effect));
+                    result
+                        .by_release
+                        .entry((scope.clone(), instance.pack.sha256.as_str()))
+                        .or_default()
+                        .insert(
+                            (instance.instance_id.as_str(), name.as_str()),
+                            (instance, effect),
+                        );
+                }
+            }
+        }
+        result
+    }
+}
+
 /// Only uniquely pinned, same-scope endpoints may be proposed. A declared dependency determines
 /// a release, never an alias, effect or authority. Require a reviewed edge to
 /// that release, not every effect it happens to offer.
@@ -268,156 +323,27 @@ pub(super) fn discover(
     valid: &BTreeSet<usize>,
     findings: &mut Vec<Diagnostic>,
 ) -> Vec<BindingObligation> {
-    let contracts = &releases.contracts;
+    let index = DiscoveryIndex::new(releases, declarations, valid);
     let mut obligations = Vec::new();
-    let mut instances = BTreeMap::new();
-    let mut capabilities = BTreeMap::new();
-    let mut by_release = BTreeMap::new();
-    for (index, (_, _, instance)) in declarations.iter().enumerate() {
-        if valid.get(&index).is_none() {
+    for (n, (owner, pointer, consumer)) in declarations.iter().enumerate() {
+        if valid.get(&n).is_none() {
+            let mut item = obligation(consumer, BindingSource::Instance, None, std::iter::empty());
+            item.reason = BindingReason::StalePin;
+            obligations.push(item);
             continue;
         }
-        let scope = scope_key(&instance.scope);
-        instances.insert((scope.clone(), instance.instance_id.as_str()), instance);
-        if let Some(contract) = contracts.get(&instance.pack.sha256) {
-            for (name, effect) in &contract.offers {
-                capabilities
-                    .entry((scope.clone(), name.as_str()))
-                    .or_insert_with(BTreeMap::new)
-                    .insert(instance.instance_id.as_str(), (instance, effect));
-                by_release
-                    .entry((scope.clone(), instance.pack.sha256.as_str()))
-                    .or_insert_with(BTreeMap::new)
-                    .insert(
-                        (instance.instance_id.as_str(), name.as_str()),
-                        (instance, effect),
-                    );
-            }
-        }
-    }
-    for (index, (owner, pointer, consumer)) in declarations.iter().enumerate() {
         let scope = scope_key(&consumer.scope);
-        let contract = contracts.get(&consumer.pack.sha256);
+        let contract = releases.contracts.get(&consumer.pack.sha256);
         let mut report = |item: BindingObligation| {
             if item.reason != BindingReason::StalePin {
                 findings.push(diagnostic(&item, owner, pointer));
             }
             obligations.push(item);
         };
-        if valid.get(&index).is_none() {
-            let mut item = obligation(consumer, BindingSource::Instance, None, std::iter::empty());
-            item.reason = BindingReason::StalePin;
+        let imported = check_imports(consumer, &scope, contract, &index, &mut report);
+        check_requirements(consumer, &scope, contract, &index, &mut report);
+        for item in dependency_obligations(releases, consumer, &scope, &imported, &index) {
             report(item);
-            continue;
-        }
-        let mut imported = BTreeSet::new();
-        for (alias, target) in &consumer.imports {
-            let instance = instances
-                .get(&(scope.clone(), target.instance_id.as_str()))
-                .copied();
-            let provider = instance.and_then(|instance| contracts.get(&instance.pack.sha256));
-            if contract.is_none()
-                && provider.is_none()
-                && instance.is_some_and(|instance| instance.pack == target.pack)
-            {
-                continue;
-            }
-            imported.insert(target.pack.sha256.as_str());
-            if contract.is_some_and(|c| c.requires.contains_key(alias)) {
-                continue;
-            }
-            let offers = instance
-                .into_iter()
-                .zip(provider)
-                .flat_map(|(instance, c)| c.offers.values().map(move |effect| (instance, effect)));
-            let mut item = obligation(consumer, BindingSource::Import(alias.clone()), None, offers);
-            item.reason = if instance.is_none_or(|instance| instance.pack != target.pack) {
-                BindingReason::StalePin
-            } else if contract.is_some() {
-                BindingReason::IncompatibleSelection
-            } else {
-                BindingReason::MissingRequirement
-            };
-            report(item);
-        }
-        for (alias, expected) in contract.into_iter().flat_map(|c| &c.requires) {
-            let candidates = capabilities.get(&(scope.clone(), expected.capability.as_str()));
-            let selected = consumer.imports.get(alias);
-            if selected.is_some_and(|target| {
-                candidates
-                    .and_then(|map| map.get(target.instance_id.as_str()))
-                    .is_some_and(|(instance, effect)| {
-                        instance.pack == target.pack && *effect == expected
-                    })
-            }) {
-                continue;
-            }
-            let mut item = obligation(
-                consumer,
-                BindingSource::Import(alias.clone()),
-                Some(expected),
-                candidates.into_iter().flat_map(|map| map.values().copied()),
-            );
-            if let Some(target) = selected {
-                item.reason = if instances
-                    .get(&(scope.clone(), target.instance_id.as_str()))
-                    .is_none_or(|instance| instance.pack != target.pack)
-                {
-                    BindingReason::StalePin
-                } else {
-                    BindingReason::IncompatibleSelection
-                };
-            }
-            report(item);
-        }
-        let Some(Some(release)) = releases.by_digest.get(&consumer.pack.sha256) else {
-            continue;
-        };
-        let dependencies: BTreeSet<_> = references(release)
-            .into_iter()
-            .filter(|r| r.kind == ArtifactKind::BusinessPack && r.origin.is_required())
-            .map(|r| (r.artifact_id, r.version))
-            .collect();
-        for key in dependencies {
-            let resolved = releases
-                .by_version
-                .get(&key)
-                .and_then(Option::as_ref)
-                .filter(|hash| {
-                    releases
-                        .by_digest
-                        .get(*hash)
-                        .copied()
-                        .flatten()
-                        .is_some_and(|pack| scope_conflict(&release.scope, &pack.scope).is_none())
-                });
-            let Some(hash) = resolved else {
-                let source = BindingSource::UnresolvedDependency {
-                    artifact_id: key.0,
-                    version: key.1,
-                };
-                report(obligation(consumer, source, None, std::iter::empty()));
-                continue;
-            };
-            if BTreeSet::contains(&imported, hash.as_str()) {
-                continue;
-            }
-            let Some(provider) = contracts.get(hash) else {
-                continue;
-            };
-            if provider.offers.is_empty() {
-                continue;
-            }
-            let dependency = BindingSource::Dependency {
-                artifact_id: key.0,
-                version: key.1,
-                sha256: hash.clone(),
-            };
-            let offers = by_release
-                .get(&(scope.clone(), hash.as_str()))
-                .into_iter()
-                .flat_map(|map| map.values().copied());
-            report(obligation(consumer, dependency, None, offers));
         }
     }
     obligations.sort_by_cached_key(|item| {
@@ -428,4 +354,152 @@ pub(super) fn discover(
         )
     });
     obligations
+}
+
+fn check_imports<'a>(
+    consumer: &'a PackInstance,
+    scope: &ScopeKey,
+    contract: Option<&PackBindings>,
+    index: &DiscoveryIndex<'_>,
+    report: &mut impl FnMut(BindingObligation),
+) -> BTreeSet<&'a str> {
+    let mut imported = BTreeSet::new();
+    for (alias, target) in &consumer.imports {
+        let instance = index
+            .instances
+            .get(&(scope.clone(), target.instance_id.as_str()))
+            .copied();
+        let provider = instance.and_then(|instance| index.contracts.get(&instance.pack.sha256));
+        if contract.is_none()
+            && provider.is_none()
+            && instance.is_some_and(|instance| instance.pack == target.pack)
+        {
+            continue;
+        }
+        imported.insert(target.pack.sha256.as_str());
+        if contract.is_some_and(|c| c.requires.contains_key(alias)) {
+            continue;
+        }
+        let offers = instance
+            .into_iter()
+            .zip(provider)
+            .flat_map(|(instance, c)| c.offers.values().map(move |effect| (instance, effect)));
+        let mut item = obligation(consumer, BindingSource::Import(alias.clone()), None, offers);
+        item.reason = if instance.is_none_or(|instance| instance.pack != target.pack) {
+            BindingReason::StalePin
+        } else if contract.is_some() {
+            BindingReason::IncompatibleSelection
+        } else {
+            BindingReason::MissingRequirement
+        };
+        report(item);
+    }
+    imported
+}
+
+fn check_requirements(
+    consumer: &PackInstance,
+    scope: &ScopeKey,
+    contract: Option<&PackBindings>,
+    index: &DiscoveryIndex<'_>,
+    report: &mut impl FnMut(BindingObligation),
+) {
+    for (alias, expected) in contract.into_iter().flat_map(|c| &c.requires) {
+        let candidates = index
+            .capabilities
+            .get(&(scope.clone(), expected.capability.as_str()));
+        let selected = consumer.imports.get(alias);
+        if selected.is_some_and(|target| {
+            candidates
+                .and_then(|map| map.get(target.instance_id.as_str()))
+                .is_some_and(|(instance, effect)| {
+                    instance.pack == target.pack && *effect == expected
+                })
+        }) {
+            continue;
+        }
+        let mut item = obligation(
+            consumer,
+            BindingSource::Import(alias.clone()),
+            Some(expected),
+            candidates.into_iter().flat_map(|map| map.values().copied()),
+        );
+        if let Some(target) = selected {
+            item.reason = if index
+                .instances
+                .get(&(scope.clone(), target.instance_id.as_str()))
+                .is_none_or(|instance| instance.pack != target.pack)
+            {
+                BindingReason::StalePin
+            } else {
+                BindingReason::IncompatibleSelection
+            };
+        }
+        report(item);
+    }
+}
+
+fn dependency_obligations(
+    releases: &Releases<'_>,
+    consumer: &PackInstance,
+    scope: &ScopeKey,
+    imported: &BTreeSet<&str>,
+    index: &DiscoveryIndex<'_>,
+) -> Vec<BindingObligation> {
+    let Some(Some(release)) = releases.by_digest.get(&consumer.pack.sha256) else {
+        return Vec::new();
+    };
+    let dependencies: BTreeSet<_> = references(release)
+        .into_iter()
+        .filter(|r| r.kind == ArtifactKind::BusinessPack && r.origin.is_required())
+        .map(|r| (r.artifact_id, r.version))
+        .collect();
+    let mut result = Vec::new();
+    for key in dependencies {
+        let resolved = releases
+            .by_version
+            .get(&key)
+            .and_then(Option::as_ref)
+            .filter(|hash| {
+                releases
+                    .by_digest
+                    .get(*hash)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|pack| scope_conflict(&release.scope, &pack.scope).is_none())
+            });
+        let Some(hash) = resolved else {
+            result.push(obligation(
+                consumer,
+                BindingSource::UnresolvedDependency {
+                    artifact_id: key.0,
+                    version: key.1,
+                },
+                None,
+                std::iter::empty(),
+            ));
+            continue;
+        };
+        if BTreeSet::contains(imported, hash.as_str()) {
+            continue;
+        }
+        let Some(provider) = releases.contracts.get(hash) else {
+            continue;
+        };
+        if provider.offers.is_empty() {
+            continue;
+        }
+        let dependency = BindingSource::Dependency {
+            artifact_id: key.0,
+            version: key.1,
+            sha256: hash.clone(),
+        };
+        let offers = index
+            .by_release
+            .get(&(scope.clone(), hash.as_str()))
+            .into_iter()
+            .flat_map(|map| map.values().copied());
+        result.push(obligation(consumer, dependency, None, offers));
+    }
+    result
 }
