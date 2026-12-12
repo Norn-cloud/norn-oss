@@ -91,60 +91,46 @@ fn explain_admits_valid_widget_and_refuses_invalid_widget() {
     let laws: Vec<ArtifactEnvelope> =
         serde_json::from_str(include_str!("../../../fixtures/law-ir/laws.json")).expect("laws");
     base_artifacts.extend(laws);
-
-    let valid_widget = widget_artifact(&json!({
-        "widgetVersion": "0.1",
-        "widgetId": "retail.widget.valid",
-        "dataDependencies": [],
-        "viewStates": [{ "stateId": "ready", "kind": "ready" }],
-        "actionBindings": [],
-        "permissions": []
-    }))
-    .expect("valid widget");
-    let invalid_widget = widget_artifact(&json!({
-        "widgetVersion": "0.1",
-        "widgetId": "retail.widget.invalid",
-        "dataDependencies": [{
-            "dependencyId": "edge",
-            "objectKind": "retail.StockPosition",
-            "query": { "kind": "relation_traversal" }
-        }],
-        "viewStates": [{ "stateId": "ready", "kind": "ready" }],
-        "actionBindings": [],
-        "permissions": []
-    }))
-    .expect("invalid widget");
-
     let registry = BTreeSet::new();
     let context = EntityArtifactSetContext {
         registry: &registry,
         base: &[],
         tenant: None,
     };
-
-    let mut with_valid = base_artifacts.clone();
-    with_valid.push(valid_widget);
-    let report = explain(
-        &with_valid,
-        &context,
-        ExplainKind::Law,
-        "erpnext.no_unpaid_ship",
-    )
-    .expect("explain admits pack with valid widget");
-    assert_eq!(report.laws.len(), 1);
-
-    let mut with_invalid = base_artifacts;
-    with_invalid.push(invalid_widget);
-    let diagnostics = explain(
-        &with_invalid,
-        &context,
-        ExplainKind::Law,
-        "erpnext.no_unpaid_ship",
-    )
-    .expect_err("explain refuses pack with invalid widget");
-    assert!(
-        diagnostics
-            .iter()
-            .any(|d| { d.is_error() && d.code.as_str() == "widget.validation.invalid_payload" })
-    );
+    let edge = json!([{
+        "dependencyId": "edge",
+        "objectKind": "retail.StockPosition",
+        "query": { "kind": "relation_traversal" }
+    }]);
+    for (widget_id, dependencies, valid) in [
+        ("retail.widget.valid", json!([]), true),
+        ("retail.widget.invalid", edge, false),
+    ] {
+        let mut artifacts = base_artifacts.clone();
+        artifacts.push(
+            widget_artifact(&json!({
+                "widgetVersion": "0.1",
+                "widgetId": widget_id,
+                "dataDependencies": dependencies,
+                "viewStates": [{ "stateId": "ready", "kind": "ready" }],
+                "actionBindings": [],
+                "permissions": []
+            }))
+            .expect(widget_id),
+        );
+        let result = explain(
+            &artifacts,
+            &context,
+            ExplainKind::Law,
+            "erpnext.no_unpaid_ship",
+        );
+        if valid {
+            assert_eq!(result.expect("explain admits valid widget").laws.len(), 1);
+        } else {
+            let diagnostics = result.expect_err("explain refuses pack with invalid widget");
+            assert!(diagnostics.iter().any(|d| {
+                d.is_error() && d.code.as_str() == "widget.validation.invalid_payload"
+            }));
+        }
+    }
 }

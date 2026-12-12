@@ -96,6 +96,10 @@ fn catalogs_overlay_installed_labels_but_may_not_compete_locally() {
             expected
         );
     }
+    let payload = json!({"labelsVersion":"0.1","entries":entry_for(&json!({"ar":"Override"})),
+        "extensions":{"norn.v2/1.0.0":{"layer":"tenant"}}});
+    let higher = envelope("tenant.labels", "labels", &payload);
+    assert!(set_codes(&[invoice(), higher, arabic], &[]).is_empty());
     let overlay = labels("tenant.labels", &entry_for(&json!({"ar": "فاتورة ضريبية"})));
     assert!(set_codes(&[overlay], &[invoice(), upstream]).is_empty());
 }

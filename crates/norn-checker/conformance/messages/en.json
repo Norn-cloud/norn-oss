@@ -2159,6 +2159,9 @@
     "ui.ifc.unmasked_secret": {
       "message": "a marked property is rendered by a catalog component that does not declare it handles masked values: {$detail}"
     },
+    "ui.lint.hardcoded_locale_map": {
+      "message": "a widget payload hardcodes per-locale text instead of resolving it from the label catalog: {$detail}"
+    },
     "ui.tier.custom_contract": {
       "message": "a custom catalog entry renders data without a declared contract: {$detail}"
     },

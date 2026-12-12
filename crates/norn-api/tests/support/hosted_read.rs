@@ -6,7 +6,7 @@ use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_cell::ObjectRecord;
 use norn_kernel::authz::{
-    AccessRequest as PdpRequest, ActorKind, Binding, ResourceInput, ScopeKey, UnboundProfile,
+    AccessRequest as PdpRequest, ActorKind, Binding, ResourceInput, UnboundProfile,
     VerifiedPrincipal,
 };
 
@@ -21,13 +21,7 @@ impl ObjectAccess for Mapping {
         object_type: &str,
         row: Option<&ObjectRecord>,
     ) -> Result<PdpRequest, Refusal> {
-        let key = ScopeKey {
-            org: scope.org_id.clone(),
-            environment: Some(scope.environment_id.clone()),
-            tenant: None,
-            workspace: None,
-            business_unit: None,
-        };
+        let key = scope.authz_key();
         Ok(PdpRequest::new(
             &VerifiedPrincipal::new(actor, ActorKind::User, None, vec![], BTreeMap::new()),
             Some(key.clone()),

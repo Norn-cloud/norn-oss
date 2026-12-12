@@ -16,6 +16,7 @@ mod eval;
 mod explain;
 mod explain_support;
 mod explore_mcp;
+mod i18n;
 mod intake_cmd;
 mod intelligence_cmd;
 mod local;
@@ -176,6 +177,8 @@ pub(crate) enum Command {
     Question(authoring::QuestionArgs),
     /// Compile standalone `Norn.dashboard` declarations from a `TypeScript` module.
     Dashboard(authoring::DashboardArgs),
+    /// Extract and sync layered `Norn.lexicon(...)` catalogs (`LEXICON-1`).
+    I18n(i18n::I18nArgs),
     #[command(
         about = "Copy upstream packs into this project and merge later upstream changes into the copy"
     )]
@@ -457,6 +460,7 @@ fn command_wants_json(command: &Command) -> bool {
         Command::Analyze(args) => args.json,
         Command::Science(args) => args.json,
         Command::Resolve(args) => args.json,
+        Command::I18n(args) => args.wants_json(),
         Command::Intake(args) => args.wants_json(),
         Command::Worker(args) => args.wants_json(),
         Command::Test(args) => args.json,
@@ -515,6 +519,7 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
         Command::Analyze(args) => legacy_to_output(intelligence_cmd::execute_analyze(&args)),
         Command::Science(args) => legacy_to_output(intelligence_cmd::execute_science(&args)),
         Command::Resolve(args) => legacy_to_output(intelligence_cmd::execute_resolve(&args)),
+        Command::I18n(args) => legacy_to_output(i18n::execute(&args)),
         Command::Intake(args) => legacy_to_output(intake_cmd::execute(&args)),
         Command::Worker(args) => legacy_to_output(worker_cmd::execute(&args)),
         Command::Eval {
@@ -880,17 +885,7 @@ mod tests {
 mod test_support {
     use std::path::{Path, PathBuf};
 
-    pub(crate) const TICKET_TS: &str = r#"import { Schema } from "effect"
-import { Norn } from "@norn/authoring"
-
-export const Ticket = Norn.type({
-  name: "ops.Ticket",
-  title: "Ticket",
-  version: "0.1.0",
-  properties: Schema.Struct({ ticket_id: Schema.String }),
-  identity: [{ name: "primary", properties: ["ticket_id"] }],
-})
-"#;
+    pub(crate) const TICKET_TS: &str = include_str!("../tests/fixtures/ticket.ts");
 
     pub(crate) struct TempWorkspace {
         _directory: tempfile::TempDir,

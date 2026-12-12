@@ -1668,6 +1668,195 @@
       },
       "subcommands": {}
     },
+    "i18n": {
+      "args": {},
+      "subcommands": {
+        "extract": {
+          "args": {
+            "default_locale": {
+              "long": "default-locale",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [
+                "en"
+              ],
+              "values": []
+            },
+            "dry_run": {
+              "long": "dry-run",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": false,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": [
+                "true",
+                "false"
+              ]
+            },
+            "id": {
+              "long": "id",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            },
+            "json": {
+              "long": "json",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": false,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": [
+                "true",
+                "false"
+              ]
+            },
+            "layer": {
+              "long": "layer",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            },
+            "out": {
+              "long": "out",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            },
+            "source": {
+              "long": "source",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [
+                "."
+              ],
+              "values": []
+            },
+            "ui": {
+              "long": "ui",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            }
+          },
+          "subcommands": {}
+        },
+        "sync": {
+          "args": {
+            "dry_run": {
+              "long": "dry-run",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": false,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": [
+                "true",
+                "false"
+              ]
+            },
+            "json": {
+              "long": "json",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": false,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": [
+                "true",
+                "false"
+              ]
+            },
+            "lexicon": {
+              "long": "lexicon",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            },
+            "locale": {
+              "long": "locale",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": true,
+              "required": false,
+              "default": [],
+              "values": []
+            },
+            "source": {
+              "long": "source",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [
+                "."
+              ],
+              "values": []
+            },
+            "source_locale": {
+              "long": "source-locale",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [
+                "en"
+              ],
+              "values": []
+            }
+          },
+          "subcommands": {}
+        }
+      }
+    },
     "intake": {
       "args": {},
       "subcommands": {

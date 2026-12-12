@@ -209,7 +209,7 @@ fn fixture(name: &str) -> Value {
         "approve" => action_artifact(),
         "customer" => customer_entity(),
         "decision" => j(include_str!(
-            "../../../apps/studio/src/decisions/decision-sheet.widget.json"
+            "../../../fixtures/ui/decision-sheet.widget.json"
         )),
         "machine" => machine_widget(approve_machine()),
         "order" => order_entity(),

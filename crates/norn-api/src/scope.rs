@@ -38,6 +38,19 @@ impl CellScope {
         }
     }
 
+    /// The scope as the kernel's five-dimension authorization key: an exact
+    /// org and environment with every other dimension absent.
+    #[must_use]
+    pub fn authz_key(&self) -> norn_kernel::authz::ScopeKey {
+        norn_kernel::authz::ScopeKey {
+            org: self.org_id.clone(),
+            environment: Some(self.environment_id.clone()),
+            tenant: None,
+            workspace: None,
+            business_unit: None,
+        }
+    }
+
     /// Admit both explicit scope dimensions, exactly matching this cell.
     ///
     /// # Errors

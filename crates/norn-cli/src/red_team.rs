@@ -523,11 +523,7 @@ mod tests {
         let scratch = TempWorkspace::new("strict-anchoring")?;
         let bare = scratch.write(
             "src/item.ts",
-            r#"import { Schema } from "effect"
-import { Norn } from "@norn/authoring"
-export const Item = Norn.type({ name: "acme.Item", title: "Item", version: "0.1.0",
-  properties: Schema.Struct({ id: Schema.String }), identity: [{ name: "primary", properties: ["id"] }] })
-"#,
+            include_str!("../tests/fixtures/unanchored.ts"),
         )?;
         let render_txt =
             |s: &str| crate::check_render::render(s, crate::check_render::CheckFormat::Text, None);

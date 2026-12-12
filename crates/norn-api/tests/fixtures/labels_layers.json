@@ -1,0 +1,148 @@
+{
+  "canonicalSet": [
+    {
+      "kind": "labels",
+      "artifactId": "tenant.ar.labels",
+      "version": "1.0.0",
+      "payload": {
+        "labelsVersion": "0.1",
+        "requiredLocales": [
+          "ar-EG"
+        ],
+        "extensions": {
+          "norn.v2/1.0.0": {
+            "layer": "tenant"
+          }
+        },
+        "entries": [
+          {
+            "target": {
+              "kind": "objectType",
+              "objectType": "sales.Invoice"
+            },
+            "label": {
+              "ar-EG": "فاتورة العميل"
+            },
+            "review": {
+              "ar-EG": "needs_review"
+            },
+            "aliases": {
+              "ar-EG": [
+                "ايصال"
+              ]
+            },
+            "plural": {
+              "ar-EG": {
+                "one": "فاتورة",
+                "few": "{count} فواتير",
+                "other": "{count} فاتورة"
+              }
+            }
+          },
+          {
+            "target": {
+              "kind": "uiString",
+              "namespace": "ui",
+              "contentHash": "save"
+            },
+            "label": {
+              "ar": "حفظ",
+              "en": "Save"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "labels",
+      "artifactId": "base.sales.labels",
+      "version": "1.0.0",
+      "payload": {
+        "labelsVersion": "0.1",
+        "requiredLocales": [
+          "en"
+        ],
+        "extensions": {
+          "norn.v2/1.0.0": {
+            "layer": "base"
+          }
+        },
+        "entries": [
+          {
+            "target": {
+              "kind": "objectType",
+              "objectType": "sales.Invoice"
+            },
+            "label": {
+              "en": "Invoice",
+              "ar-EG": "فاتورة أساسية"
+            }
+          }
+        ],
+        "glossary": [
+          {
+            "term": "VAT",
+            "mode": {
+              "kind": "do_not_translate"
+            },
+            "caseSensitive": false
+          },
+          {
+            "term": "Invoice",
+            "mode": {
+              "kind": "fixed",
+              "byLocale": {
+                "ar-EG": "فاتورة"
+              }
+            },
+            "caseSensitive": false
+          }
+        ]
+      }
+    },
+    {
+      "kind": "entity",
+      "artifactId": "sales.Invoice.entity",
+      "version": "1.0.0",
+      "payload": {}
+    }
+  ],
+  "probes": {
+    "ar-EG": {
+      "/locale": "ar-EG",
+      "/direction": "rtl",
+      "/rtl": true,
+      "/etag": "\"labels-v7-ar-EG\"",
+      "/entries/objectType:sales.Invoice/label": "فاتورة العميل",
+      "/entries/objectType:sales.Invoice/review": "needs_review",
+      "/entries/objectType:sales.Invoice/plural/few": "{count} فواتير",
+      "/uiStrings/ui~1save/label": "حفظ",
+      "/glossary/0/term": "Invoice",
+      "/glossary/0/translation": "فاتورة",
+      "/requiredLocales": [
+        "en",
+        "ar-EG"
+      ]
+    },
+    "en": {
+      "/locale": "en",
+      "/direction": "ltr",
+      "/rtl": false,
+      "/etag": "\"labels-v7-en\"",
+      "/entries/objectType:sales.Invoice/label": "Invoice",
+      "/uiStrings/ui~1save/label": "Save",
+      "/glossary/0/translation": null
+    },
+    "zh-Hant-TW": {
+      "/locale": "zh-Hant-TW",
+      "/etag": "\"labels-v7-zh-Hant-TW\"",
+      "/entries": {}
+    }
+  },
+  "malformed": [
+    "[1]",
+    "[{\"kind\":\"labels\"}]",
+    "[{\"kind\":\"labels\",\"payload\":{\"entries\":7}}]",
+    "{}"
+  ]
+}

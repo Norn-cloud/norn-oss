@@ -265,10 +265,7 @@ fn wake_addr(bound: SocketAddr) -> SocketAddr {
 }
 
 fn probe(status: u16, body: &Value) -> HttpResponse {
-    HttpResponse {
-        status,
-        body: body.to_string(),
-    }
+    HttpResponse::json(status, body.to_string())
 }
 
 fn readiness(cell: &LocalCell, ready: &AtomicBool) -> HttpResponse {

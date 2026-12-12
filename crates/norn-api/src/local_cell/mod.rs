@@ -47,6 +47,7 @@ use crate::clock::{Clock as _, ManualClock};
 use crate::definition_routes::{DefinitionKinds, checker_restatement};
 use crate::host::DevHost;
 use crate::kernel_set::{self, AdmittedSet, KernelRefusal};
+use crate::label_routes::{LabelsQuery, NornLabelsCatalog, get_labels};
 use crate::object_query::ObjectQueryParams;
 use crate::object_routes::{get_object_query, get_queried_object};
 use crate::privacy::{DisclosedObjectQueryPage, DisclosedQueriedObject};
@@ -587,6 +588,38 @@ impl LocalCell {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let actor_id = actor.map(|caller| caller.user_id.as_str());
         with_actor(actor, || get_defs(&self.host, query, actor_id))
+    }
+
+    /// Read resolved layered localized labels (`GET /v1/labels?locale=<bcp47>`).
+    ///
+    /// # Errors
+    /// Scope, authorization, invalid-locale, version-not-found, or host refusal.
+    pub fn get_labels(
+        &self,
+        query: &LabelsQuery,
+        actor: Option<&LocalActor>,
+    ) -> Result<NornLabelsCatalog, Refusal> {
+        self.admit_read(
+            &ScopeQuery {
+                org_id: query.org_id.clone(),
+                environment_id: query.environment_id.clone(),
+            },
+            actor,
+        )?;
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let (version, snapshot) = self.prepare_read()?;
+        if snapshot.identity().is_none() {
+            return Err(crate::authz::read_denied());
+        }
+        let actor_id = actor.map(|caller| caller.user_id.as_str());
+        let catalog = with_authority(actor, &self.policies, &snapshot, || {
+            get_labels(&self.host, query, actor_id)
+        })?;
+        let cell = self.host.cell()?;
+        if crate::object_routes::version_of(&cell.store().read())? != version {
+            return Err(crate::object_routes::snapshot_moved());
+        }
+        Ok(catalog)
     }
 
     /// Plan a definitions change (`POST /v1/cell/definitions:plan`).

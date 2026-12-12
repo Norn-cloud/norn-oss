@@ -69,36 +69,23 @@ fn ts_compile_check_profile_on_crm_fixture() -> TestResult {
     let parsed = successful_json(&execute_compile(&compile_args(&crm)), "crm compile")?;
     let artifacts = parsed.as_array().ok_or("expected JSON array")?;
     for id in ["crm.Account.entity", "crm.Contact.entity"] {
-        assert!(
-            artifacts
-                .iter()
-                .any(|i| i.get("artifactId").and_then(Value::as_str) == Some(id))
-        );
+        assert!(artifacts.iter().any(|i| i["artifactId"] == id), "{id}");
     }
-    assert_admitted(
-        &check_source(&crm, Some("org_demo"), Some("dev"), false, Some(&ts_root)),
-        "crm check --source",
-    )?;
+    let checked = check_source(&crm, Some("org_demo"), Some("dev"), false, Some(&ts_root));
+    assert_admitted(&checked, "crm check --source")?;
     let mut args = compile_args(&crm);
     args.scope.forbid_unsafe_zen = true;
     let strict = execute_compile(&args);
     assert_eq!(strict.exit_code, 1);
     assert!(strict.stdout.contains("NORN-AUTHORING-UNSAFE-ZEN"));
-    let reports = successful_json(
-        &execute_profile(&ProfileArgs {
-            path: crm,
-            tool_root: Some(ts_root),
-        }),
-        "crm profile",
-    )?;
+    let profile = ProfileArgs {
+        path: crm,
+        tool_root: Some(ts_root),
+    };
+    let reports = successful_json(&execute_profile(&profile), "crm profile")?;
     let list = reports.as_array().ok_or("expected profile report array")?;
     assert_eq!(list.len(), 1);
-    assert_eq!(
-        list.first()
-            .and_then(|i| i.get("diagnostics"))
-            .and_then(Value::as_array),
-        Some(&Vec::<Value>::new())
-    );
+    assert_eq!(list.first().map(|i| &i["diagnostics"]), Some(&json!([])));
     Ok(())
 }
 
@@ -228,34 +215,15 @@ fn check_source_refuses_norn_app_with_github_workflows() -> TestResult {
         let refused = check_source(target, Some("local"), Some("dev"), false, Some(&ts_root));
         assert_eq!(refused.exit_code, 1);
         let parsed: Value = serde_json::from_str(&refused.stdout)?;
-        assert_eq!(
-            parsed.pointer("/format").and_then(Value::as_str),
-            Some(norn_checker_wasm::CHECK_FORMAT)
-        );
-        assert_eq!(
-            parsed.pointer("/admitted").and_then(Value::as_bool),
-            Some(false)
-        );
-        assert!(
-            parsed.get("receipt").is_some_and(Value::is_null)
-                && parsed.get("receiptSha256").is_some_and(Value::is_null)
-        );
-        assert_eq!(
-            parsed
-                .pointer("/diagnostics/format")
-                .and_then(Value::as_str),
-            Some("norn-checker/diagnostics@1")
-        );
-        assert!(
-            parsed
-                .pointer("/diagnostics/diagnostics")
-                .and_then(Value::as_array)
-                .is_some_and(|items| {
-                    items.iter().any(|d| {
-                        d.get("code").and_then(Value::as_str) == Some(ZERO_CI_DIAGNOSTIC_CODE)
-                    })
-                })
-        );
+        assert_eq!(parsed["format"], norn_checker_wasm::CHECK_FORMAT);
+        assert_eq!(parsed["admitted"], false);
+        for key in ["receipt", "receiptSha256"] {
+            assert_eq!(parsed.get(key), Some(&Value::Null), "{key}");
+        }
+        let diagnostics = &parsed["diagnostics"];
+        assert_eq!(diagnostics["format"], "norn-checker/diagnostics@1");
+        let mut found = diagnostics["diagnostics"].as_array().into_iter().flatten();
+        assert!(found.any(|d| d["code"] == ZERO_CI_DIAGNOSTIC_CODE));
     }
     std::fs::remove_dir_all(scratch.path().join(".github"))?;
     assert_admitted(

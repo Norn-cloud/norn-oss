@@ -964,27 +964,21 @@ const MARK_EV: &str = r#"{"type":"observation.recorded","mapped":[{"objectType":
 const CALL_TY: &str = r#"{"name":"norn.ActionCall","properties":[{"id":"actionId","type":{"kind":"text"}},{"id":"actor","type":{"kind":"text"}},{"id":"object","type":{"kind":"json-ext"}}]}"#;
 
 #[test]
-fn history_keeps_equal_value_versions_when_marking_changes() {
-    let row = || customer("c1", "Ada", "ada@example.com");
+fn history_keeps_equal_value_versions_when_marking_or_visible_writer_changes() {
     let key = physical(ORG).key();
+    let row = || customer("c1", "Ada", "ada@example.com");
     let event = V::from_json(j(MARK_EV)).unwrap();
-    let batches = vec![
+    let marking = vec![
         writes(key.clone(), 2, vec![row()]),
         CommitBatch {
             writes: vec![row()],
             events: vec![event],
-            ..main_batch(key, 3)
+            ..main_batch(key.clone(), 3)
         },
     ];
     let (mks, types) = ([redacted(), redacted()], [customer_type(&[])]);
-    let (host, _dir) = fixture(physical(ORG), &types, &mks, Some(&SECRET), batches);
-    assert_eq!(history_versions(&history(&host, TYPE, "c1")), [2, 1]);
-}
-
-#[test]
-fn history_keeps_equal_value_versions_when_visible_writer_changes() {
+    let (marked, _marked_dir) = fixture(physical(ORG), &types, &mks, Some(&SECRET), marking);
     let [item, _] = unmarked_types();
-    let key = physical(ORG).key();
     let row = || put_one(ITEM, "i1", "name", "Lathe");
     let obj = V::from_json(json!({"objectType": ITEM, "key": "i1"})).unwrap();
     let action = put(
@@ -1000,9 +994,11 @@ fn history_keeps_equal_value_versions_when_visible_writer_changes() {
         writes(key.clone(), 2, vec![row()]),
         writes(key, 3, vec![row(), action]),
     ];
-    let (host, _dir) = fixture(physical(ORG), &[item, j(CALL_TY)], &[], None, batches);
-    let h = history(&host, ITEM, "i1");
-    assert_eq!(history_versions(&h), [2, 1]);
+    let (written, _dir) = fixture(physical(ORG), &[item, j(CALL_TY)], &[], None, batches);
+    for (host, ty, id) in [(&marked, TYPE, "c1"), (&written, ITEM, "i1")] {
+        assert_eq!(history_versions(&history(host, ty, id)), [2, 1], "{id}");
+    }
+    let h = history(&written, ITEM, "i1");
     for (version, writer) in h.versions.iter().zip(["action", "other"]) {
         assert_eq!(wire(&version.writer)["kind"], writer);
     }

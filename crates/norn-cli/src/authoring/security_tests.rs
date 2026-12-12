@@ -142,22 +142,6 @@ fn zero_ci_ancestor_search_fails_closed_on_depth_limit_and_non_regular_manifest(
 }
 
 #[test]
-fn bounded_json_writer_aborts_mid_serialization_before_exceeding_limit() {
-    let mut budget = InvocationBudget::with_limits(100, 100, 1024, 4096, 32);
-    let mut buf = Vec::new();
-    let big = json!({"artifactId":"demo.Large.entity","payload":"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"});
-    let res = {
-        let mut w = BoundedJsonWriter::new("test output", &mut buf, &mut budget);
-        super::fs_io::write_canonical_json_value(&mut w, &big)
-    };
-    assert_err_contains(res, "output limit");
-    assert!(buf.len() <= 32, "buffer exceeded 32 bytes: {}", buf.len());
-    let mut ab = InvocationBudget::with_limits(100, 100, 1024, 4096, 24);
-    let push = BoundedJsonArray::new().push_value("test array", &big, &mut ab);
-    assert_err_contains(push, "output limit");
-}
-
-#[test]
 fn compile_rejects_bad_manifest_sources_and_symlinks() -> TestResult {
     let ts_root = tools_norn_ts_root();
     for (tag, file, body, src, need_ts, needle) in [
@@ -272,7 +256,7 @@ fn ts_directory_compile_charges_single_read_budget_and_resolves_imports() -> Tes
 }
 
 #[test]
-fn bounded_json_array_emits_canonical_json_with_sorted_keys_and_zero_norm() -> TestResult {
+fn bounded_json_is_canonical_and_aborts_before_exceeding_output_limit() -> TestResult {
     let (mut budget, mut array) = (InvocationBudget::new(), BoundedJsonArray::new());
     let sample = json!({"b":{"z":-0.0,"a":1.0},"a":1e21,"10":1.0,"2":1,"01":-0.0,"0":-0.0});
     array.push_value("canonical test", &sample, &mut budget)?;
@@ -280,15 +264,31 @@ fn bounded_json_array_emits_canonical_json_with_sorted_keys_and_zero_norm() -> T
         array.finish("canonical test", &mut budget)?,
         "[{\"0\":0,\"2\":1,\"10\":1,\"01\":0,\"a\":1e+21,\"b\":{\"a\":1,\"z\":0}}]\n"
     );
-    for (label, value, needle) in [
-        ("proto test", json!({ "__proto__": 1 }), "__proto__"),
+    let mut writer_budget = InvocationBudget::with_limits(100, 100, 1024, 4096, 32);
+    let mut buf = Vec::new();
+    let big = json!({"artifactId":"demo.Large.entity","payload":"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"});
+    let res = {
+        let mut w = BoundedJsonWriter::new("test output", &mut buf, &mut writer_budget);
+        super::fs_io::write_canonical_json_value(&mut w, &big)
+    };
+    assert_err_contains(res, "output limit");
+    assert!(buf.len() <= 32, "buffer exceeded 32 bytes: {}", buf.len());
+    let tight = InvocationBudget::with_limits(100, 100, 1024, 4096, 24);
+    for (label, value, mut b, needle) in [
+        (
+            "proto test",
+            json!({ "__proto__": 1 }),
+            InvocationBudget::new(),
+            "__proto__",
+        ),
         (
             "int test",
             json!({ "big": 9_007_199_254_740_993_u64 }),
+            InvocationBudget::new(),
             "safe integer",
         ),
+        ("test array", big, tight, "output limit"),
     ] {
-        let mut b = InvocationBudget::new();
         assert_err_contains(
             BoundedJsonArray::new().push_value(label, &value, &mut b),
             needle,

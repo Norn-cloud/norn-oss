@@ -19,7 +19,7 @@ use norn_api::authz::{AccessRequest, Authorizer, Operation, read_denied};
 use norn_api::host::DevHost;
 use norn_api::pull::PullProfile;
 use norn_api::refusal::Refusal;
-use norn_api::scope::{CellScope, ScopeQuery};
+use norn_api::scope::CellScope;
 use norn_api::sources::{
     ClaimError, HttpRequest, KeptUpload, RUN_LEASE_MS, RunSummary, Sources, Step, Trigger,
     UploadRun, ensure_upload_records, keep_upload, report_upload,
@@ -57,12 +57,7 @@ pub(super) fn recorded_pages(s: &str) -> rest::RecordedPages {
 pub(super) fn empty_page(p: &PullProfile, ds: &str) -> Value {
     rest::empty_page(p, ds).expect("empty page")
 }
-fn sq() -> ScopeQuery {
-    ScopeQuery {
-        org_id: Some("org_demo".into()),
-        environment_id: Some("dev".into()),
-    }
-}
+use crate::cell_fixture::demo_query as sq;
 fn srcs() -> Sources {
     srcs_in(&cell_scope(), CFG)
 }

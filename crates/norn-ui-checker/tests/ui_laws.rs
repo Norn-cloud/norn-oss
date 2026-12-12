@@ -297,18 +297,16 @@ fn lifecycle_target_rejects_context_parameter_even_when_its_runtime_key_marker_m
 }
 
 #[test]
-fn lifecycle_transition_fails_closed_without_an_explicit_record_binding() {
-    let mut w = transition_widget();
-    w["payload"]["ux"]["actionBindings"][0]["inputs"] = json!({});
-    assert_exact(
-        &tf(w),
-        ACTION_PATH,
-        "UI law: lifecycle transition requires an explicit record binding at its invocation",
-    );
-}
-
-#[test]
-fn composed_dialog_cannot_bind_a_host_override_by_coincident_binding_id() {
+fn fail_closed_invocations_and_shells_report_the_exact_widget_finding() {
+    let mut shell = widget();
+    shell["payload"]["ux"]["shellHandlers"] =
+        json!({"handlersVersion": "0.1", "handlers": [outcome()]});
+    let shell = findings(shell, external_action());
+    assert_residual(&shell, ACTION_PATH, "external");
+    let mut unbound = transition_widget();
+    unbound["payload"]["ux"]["actionBindings"][0]["inputs"] = json!({});
+    let mut malformed = action();
+    malformed["payload"]["uiEffects"] = json!({"effectsVersion": "0.1", "errorCodes": ["*"]});
     let mut base = baseline();
     dialog(&mut base, true, Some("invoke"), &json!(["visible_close"]));
     base["payload"]["ux"]["pages"][0]["root"]["handlers"] = json!([outcome()]);
@@ -319,36 +317,30 @@ fn composed_dialog_cannot_bind_a_host_override_by_coincident_binding_id() {
     host["payload"]["ux"]["overrides"] = j(
         r#"[{"targetSemanticId":"invoke","value":{"kind":"action_placement","placementId":"invoke"}}]"#,
     );
-    assert_exact(
-        &findings_with(host, vec![external_action()], &[base]),
-        ACTION_PATH,
-        BLOCKING_BIND_ERR,
-    );
-}
-
-#[test]
-fn malformed_base_action_roots_fail_closed_at_the_widget_binding() {
-    let mut a = action();
-    a["payload"]["uiEffects"] = json!({"effectsVersion": "0.1", "errorCodes": ["*"]});
-    assert_exact(
-        &findings_with(widget(), vec![], &[a]),
-        "/payload/ux/actionBindings/0/action",
-        "UI law: referenced ActionIR \"test.action\" is malformed; effect admission fails closed",
-    );
-}
-
-#[test]
-fn a_shell_cannot_subtract_irreversibility_or_external_outcomes() {
-    let mut w = widget();
-    w["payload"]["ux"]["shellHandlers"] =
-        json!({"handlersVersion": "0.1", "handlers": [outcome()]});
-    let found = findings(w, external_action());
-    assert_exact(
-        &found,
-        "/payload/ux/shellHandlers/handlers/0",
-        "UI law: shell handlers may handle only exact error and result codes",
-    );
-    assert_residual(&found, ACTION_PATH, "external");
+    for (found, at, msg) in [
+        (
+            tf(unbound),
+            ACTION_PATH,
+            "UI law: lifecycle transition requires an explicit record binding at its invocation",
+        ),
+        (
+            findings_with(widget(), vec![], &[malformed]),
+            "/payload/ux/actionBindings/0/action",
+            "UI law: referenced ActionIR \"test.action\" is malformed; effect admission fails closed",
+        ),
+        (
+            findings_with(host, vec![external_action()], &[base]),
+            ACTION_PATH,
+            BLOCKING_BIND_ERR,
+        ),
+        (
+            shell,
+            "/payload/ux/shellHandlers/handlers/0",
+            "UI law: shell handlers may handle only exact error and result codes",
+        ),
+    ] {
+        assert_exact(&found, at, msg);
+    }
 }
 
 #[test]

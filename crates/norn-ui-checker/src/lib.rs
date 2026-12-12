@@ -11,6 +11,7 @@
 #![deny(clippy::disallowed_types)]
 
 pub mod envelope;
+pub mod locale_maps;
 pub mod ui_catalog;
 pub mod ui_interaction;
 mod ui_laws;
@@ -138,7 +139,11 @@ fn widget_extra_diagnostics(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
         return Vec::new();
     }
     let payload = norn_checker::envelope::validation_json_value(&artifact.payload);
-    let legacy = envelope::validate_widget_extra(artifact, &payload);
+    let mut legacy = envelope::validate_widget_extra(artifact, &payload);
+    legacy.extend(locale_maps::check_widget_payload(
+        &payload,
+        Some(artifact.artifact_id.as_str()),
+    ));
     match serde_json::to_value(artifact) {
         Ok(document) => legacy
             .into_iter()

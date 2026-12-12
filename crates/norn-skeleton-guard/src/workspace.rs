@@ -104,6 +104,8 @@ guards! {
     NoPreconditionErrorCoercion, crate::soundness_guards::NO_PRECONDITION_COERCION_GUARD;
     ObligationsSubtypeWriterMatch, crate::soundness_guards::OBLIGATIONS_SUBTYPE_GUARD, WorkspaceFiles;
     VerusManifest, crate::soundness_guards::VERUS_MANIFEST_GUARD, WorkspaceFiles;
+    V2ArtifactParity, crate::v2_artifact_parity::GUARD;
+    NoHardcodedLocaleMaps, crate::locale_maps::GUARD, WorkspaceFiles;
     RustFormat, crate::rust_format::GUARD;
 }
 
@@ -286,6 +288,8 @@ impl Workspace<'_> {
                 | "no-precondition-error-coercion"
                 | "obligations-subtype-writer-match"
                 | "verus-manifest"
+                | "v2-artifact-parity"
+                | "no-hardcoded-locale-maps"
                 | "rust-format"
                 | "spec-links"
                 | "source-baseline-stale"
@@ -599,7 +603,11 @@ impl Workspace<'_> {
                 Guard::ActorLinkReadBoundary
                 | Guard::NoPreconditionErrorCoercion
                 | Guard::ObligationsSubtypeWriterMatch
-                | Guard::VerusManifest => check_soundness_guard(spec.id, root, inputs.files)?,
+                | Guard::VerusManifest
+                | Guard::V2ArtifactParity
+                | Guard::NoHardcodedLocaleMaps => {
+                    check_soundness_guard(spec.id, root, inputs.files)?
+                }
                 Guard::FixtureByteBudget => crate::ci::size_budget::check_directories(root)?,
                 Guard::Laws
                 | Guard::IrValidators
@@ -666,6 +674,10 @@ fn check_soundness_guard(
         crate::soundness_guards::check_obligations_subtype_writer_match(root, files)
     } else if id == Guard::VerusManifest {
         crate::soundness_guards::check_verus_manifest(root, files)
+    } else if id == Guard::V2ArtifactParity {
+        crate::v2_artifact_parity::check(root)
+    } else if id == Guard::NoHardcodedLocaleMaps {
+        crate::locale_maps::check(root, files)
     } else {
         Ok(Vec::new())
     }

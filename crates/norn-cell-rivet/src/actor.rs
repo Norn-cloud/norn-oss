@@ -49,6 +49,7 @@ use crate::egress::perform;
 use crate::olap::{EmbeddedOlap, EngineAnswer};
 use crate::thread::{CellGone, CellThread};
 
+mod labels;
 mod live;
 #[cfg(feature = "datafusion")]
 mod mirror;
@@ -524,9 +525,10 @@ impl CellActor {
         } else {
             None
         };
+        let if_none_match = labels::joined_if_none_match(req.headers());
         let call = Call {
             method: req.method().as_str().to_owned(),
-            path,
+            path: path.clone(),
             query: req.uri().query().unwrap_or_default().to_owned(),
             authorization: req
                 .headers()
@@ -540,7 +542,8 @@ impl CellActor {
         if self.config.conformance {
             return crate::conformance::serve_cell(self, ctx, &req, scope, call).await;
         }
-        self.fetch(ctx, scope, call).await
+        let response = self.fetch(ctx, scope, call).await;
+        labels::apply_etag(&path, if_none_match.as_deref(), response)
     }
 
     /// Serve one request of `scope` (`Cell.fetch`).
