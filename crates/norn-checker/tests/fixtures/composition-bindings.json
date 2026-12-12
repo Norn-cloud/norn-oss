@@ -13,6 +13,7 @@
   [2, 1, "", ""],
   [1, 1, "extra", "incompatible_binding"],
   [0, 0, "self", "instance_cycle"],
+  [1, 1, "capability", "incompatible_binding"],
   [1, 1, "unit", "incompatible_binding"],
   [1, 1, "unit+authority+compensation", "incompatible_binding"],
   [1, 1, "authority", "incompatible_binding"],

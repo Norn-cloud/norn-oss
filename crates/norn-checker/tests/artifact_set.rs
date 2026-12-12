@@ -212,10 +212,10 @@ fn reconcile_scoped_instances_before_admission() {
             {
                 json!({})
             } else if i == 0 {
-                json!({"norn.bindings/1.0.0":{"requires":{"reserve":contract},
+                json!({"norn.bindings/1.0.0":{"requires":{"reserve":effect},
                     "offers":if mismatch == "self" {json!({"retail.replenishment":contract})} else {json!({})}}})
             } else {
-                json!({"norn.bindings/1.0.0":{"requires":{},"offers":{"retail.replenishment":effect}}})
+                json!({"norn.bindings/1.0.0":{"requires":{},"offers":{"retail.replenishment":contract}}})
             };
             entry["patch"]["artifactId"] = json!(id);
             if i == 0 && matches!(mismatch, "dependency" | "reviewed" | "conflict") {
