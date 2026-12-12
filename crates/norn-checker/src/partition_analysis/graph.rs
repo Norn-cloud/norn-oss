@@ -55,6 +55,8 @@ pub struct PartitionGraph {
     /// (for example action scope and rule predicates) that a review must still
     /// bind to the exact admitted input revision.
     artifact_pins: Vec<String>,
+    scopes: Vec<norn_ir::ScopeRef>,
+    required_dimensions: BTreeSet<String>,
 }
 
 impl PartitionGraph {
@@ -76,11 +78,48 @@ impl PartitionGraph {
         let mut rules = BTreeMap::new();
         let mut laws = Vec::new();
         let mut artifact_pins = Vec::new();
+        let mut scopes = Vec::new();
+        let mut required_dimensions = BTreeSet::new();
+        let mut revisions = BTreeMap::<_, Vec<_>>::new();
         for artifact in artifacts {
+            revisions
+                .entry((artifact.kind(), &artifact.artifact_id))
+                .or_default()
+                .push(artifact);
+        }
+        for artifact in artifacts {
+            if matches!(
+                artifact.payload,
+                ArtifactPayload::Action(_) | ArtifactPayload::Rule(_) | ArtifactPayload::Law(_)
+            ) {
+                scopes.push(artifact.scope.clone());
+                artifact_pins.push(artifact_pin(artifact)?);
+                for dep in artifact.dependencies.iter().filter(|dep| {
+                    dep.required
+                        && matches!(
+                            dep.kind,
+                            norn_ir::ArtifactKind::Action
+                                | norn_ir::ArtifactKind::Rule
+                                | norn_ir::ArtifactKind::Law
+                        )
+                }) {
+                    let targets = revisions.get(&(dep.kind.clone(), &dep.artifact_id));
+                    let mut visible = targets.into_iter().flatten().filter(|target| {
+                        dep.version.as_ref().is_none_or(|v| v == &target.version)
+                            && crate::entity_scopes::scope_visible(&artifact.scope, &target.scope)
+                    });
+                    if visible.next().is_none() || visible.next().is_some() {
+                        return Err(format!(
+                            "unresolved partition dependency {} of {}",
+                            dep.artifact_id, artifact.artifact_id
+                        ));
+                    }
+                }
+            }
             match &artifact.payload {
                 ArtifactPayload::Action(payload) => {
-                    artifact_pins.push(artifact_pin(artifact)?);
                     let action: ActionRoot = payload.to_json_value().decode()?;
+                    required_dimensions.extend(action.scope_required.iter().cloned());
                     if actions
                         .insert(artifact.artifact_id.clone(), action)
                         .is_some()
@@ -92,8 +131,14 @@ impl PartitionGraph {
                     }
                 }
                 ArtifactPayload::Rule(payload) => {
-                    artifact_pins.push(artifact_pin(artifact)?);
                     let rule: RuleRoot = payload.to_json_value().decode()?;
+                    if !rule.source_commands.is_empty() {
+                        return Err(format!(
+                            "unmodeled source commands in rule {}",
+                            artifact.artifact_id
+                        ));
+                    }
+                    required_dimensions.extend(rule.scope_required.iter().cloned());
                     if rules
                         .insert(
                             (artifact.artifact_id.clone(), artifact.version.clone()),
@@ -105,7 +150,6 @@ impl PartitionGraph {
                     }
                 }
                 ArtifactPayload::Law(payload) => {
-                    artifact_pins.push(artifact_pin(artifact)?);
                     laws.push(payload.to_json_value().decode::<LawIR>()?);
                 }
                 ArtifactPayload::Entity(_)
@@ -156,6 +200,8 @@ impl PartitionGraph {
             actions,
             laws: edges,
             artifact_pins,
+            scopes,
+            required_dimensions,
         })
     }
 
@@ -196,6 +242,23 @@ impl PartitionGraph {
             &(&self.objects, actions, laws, &self.artifact_pins),
         )
         .map_err(|error| error.to_string())
+    }
+
+    pub(super) fn admits_scope(&self, scope: &norn_ir::ScopeRef) -> bool {
+        self.scopes
+            .iter()
+            .all(|target| crate::entity_scopes::scope_visible(scope, target))
+            && self
+                .required_dimensions
+                .iter()
+                .all(|key| match key.as_str() {
+                    "orgId" => scope.org_id.is_some(),
+                    "tenantId" => scope.tenant_id.is_some(),
+                    "environmentId" => scope.environment_id.is_some(),
+                    "workspaceId" => scope.workspace_id.is_some(),
+                    "businessUnitId" => scope.business_unit_id.is_some(),
+                    _ => false,
+                })
     }
 
     pub(super) fn is_marked(&self, subject: &ObjectTypeName) -> bool {
@@ -251,7 +314,10 @@ fn action_footprint(
     }
     let mut complete = (action.synchronous_rule.is_none() || synchronous_rule.is_some())
         && action.quantity_effect.is_none()
-        && action.commands.is_empty();
+        && action.commands.is_empty()
+        && action.extensions.as_ref().is_none_or(BTreeMap::is_empty)
+        && synchronous_rule
+            .is_none_or(|rule| rule.extensions.as_ref().is_none_or(BTreeMap::is_empty));
     if let Some(effect) = &action.effect_program {
         writes.insert(ObjectTypeName(effect.target().object_kind.to_owned()));
         if let norn_ir::ActionEffectProgram::MutateParentWithRows {
@@ -337,29 +403,4 @@ fn law_footprint(
         writers,
         complete,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn graph_digest_pins_action_content_beyond_its_reduced_footprint() -> Result<(), String> {
-        let source: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../fixtures/ir/retail-reorder.action.json"
-        ))
-        .map_err(|error| error.to_string())?;
-        let action = |scope_required: &[&str]| {
-            let mut input = source.clone();
-            input["payload"]["scopeRequired"] = serde_json::json!(scope_required);
-            serde_json::from_value::<ArtifactEnvelope>(input).map_err(|error| error.to_string())
-        };
-        let narrow = PartitionGraph::from_artifacts([], &[action(&["orgId", "environmentId"])?])?;
-        for scope in [["orgId"], ["environmentId"]] {
-            let broad = PartitionGraph::from_artifacts([], &[action(&scope)?])?;
-            assert_eq!(narrow.actions(), broad.actions());
-            assert_ne!(narrow.digest()?, broad.digest()?);
-        }
-        Ok(())
-    }
 }

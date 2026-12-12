@@ -1,0 +1,147 @@
+[
+  {
+    "irVersion": "0.1",
+    "artifactId": "spend",
+    "kind": "action",
+    "namespace": "demo",
+    "name": "spend",
+    "lifecycle": "active",
+    "version": "0.1.0",
+    "scope": {
+      "orgId": "demo",
+      "tenantId": "tenant",
+      "environmentId": "dev"
+    },
+    "dependencies": [],
+    "provenance": {
+      "source": "system"
+    },
+    "payload": {
+      "actionId": "spend",
+      "scopeRequired": [
+        "orgId",
+        "tenantId",
+        "environmentId"
+      ],
+      "idempotent": true,
+      "ledgered": true,
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "writes": [
+        {
+          "entityKind": "Stock",
+          "change": "modified"
+        }
+      ]
+    }
+  },
+  {
+    "irVersion": "0.1",
+    "artifactId": "cap",
+    "kind": "law",
+    "namespace": "demo",
+    "name": "cap",
+    "lifecycle": "active",
+    "version": "0.1.0",
+    "scope": {
+      "orgId": "demo",
+      "tenantId": "tenant",
+      "environmentId": "dev"
+    },
+    "dependencies": [],
+    "provenance": {
+      "source": "system"
+    },
+    "payload": {
+      "lawVersion": "0.1",
+      "owner": "demo",
+      "severity": "error",
+      "rationale": "reserve within quota",
+      "scope": {
+        "root": {
+          "kind": "company",
+          "id": "demo"
+        },
+        "objectTypes": [
+          "Stock",
+          "Quota"
+        ]
+      },
+      "subject": "Stock",
+      "provenance": {
+        "source": "authoring_sdk"
+      },
+      "id": "cap",
+      "modality": {
+        "kind": "always"
+      },
+      "response": {
+        "kind": "predicate",
+        "expression": "self.used <= 10"
+      }
+    }
+  },
+  {
+    "irVersion": "0.1",
+    "artifactId": "settle",
+    "kind": "law",
+    "namespace": "demo",
+    "name": "settle",
+    "lifecycle": "active",
+    "version": "0.1.0",
+    "scope": {
+      "orgId": "demo",
+      "tenantId": "tenant",
+      "environmentId": "dev"
+    },
+    "dependencies": [
+      {
+        "artifactId": "spend",
+        "kind": "action",
+        "version": "0.1.0",
+        "required": true
+      }
+    ],
+    "provenance": {
+      "source": "system"
+    },
+    "payload": {
+      "lawVersion": "0.1",
+      "owner": "demo",
+      "severity": "error",
+      "rationale": "reserve within quota",
+      "scope": {
+        "root": {
+          "kind": "company",
+          "id": "demo"
+        },
+        "objectTypes": [
+          "Stock",
+          "Quota"
+        ]
+      },
+      "subject": "Stock",
+      "provenance": {
+        "source": "authoring_sdk"
+      },
+      "id": "settle",
+      "modality": {
+        "kind": "eventually"
+      },
+      "timing": {
+        "kind": "within",
+        "millis": "100"
+      },
+      "response": {
+        "kind": "action",
+        "artifactId": "spend"
+      }
+    }
+  }
+]

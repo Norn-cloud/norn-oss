@@ -22,6 +22,21 @@ pub enum LawClass {
     RequiresCoordinatorOrCommitment,
 }
 
+/// Safety of a law on this candidate, independently of other laws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LawVerdict {
+    /// The complete footprint is co-located.
+    CoLocated,
+    /// An admitted, timed terminal commitment covers the cut.
+    Coordinated,
+    /// The writer set, allocation and law pin match an admitted witness.
+    WitnessedEscrow,
+    /// Known cut without sufficient enforcement or flow approval.
+    Unsafe,
+    /// Unresolved dependencies or missing authority bindings.
+    Unknown,
+}
+
 /// Reviewed lowering of a pinned law to `sum(nonnegative local usage) <= cap`.
 /// The producer must prove the lowering, including that all mutation paths
 /// consume rights before increasing usage. The scorer rechecks its exact
@@ -100,6 +115,8 @@ pub struct PartitionScore {
     pub escrowed_law_count: usize,
     /// Class of every law, including laws on an invalid candidate.
     pub laws: BTreeMap<String, LawClass>,
+    /// Enforcement verdicts. A coordination requirement alone does not satisfy a law.
+    pub verdicts: BTreeMap<String, LawVerdict>,
     /// Hard-constraint failures. Only empty lists are admitted to the frontier.
     pub violations: Vec<PlacementViolation>,
 }
@@ -168,6 +185,7 @@ pub fn evaluate(
         cell_count: topology.cells().len(),
         escrowed_law_count: 0,
         laws: BTreeMap::new(),
+        verdicts: BTreeMap::new(),
         violations: Vec::new(),
     };
     for subject in graph.objects().keys() {
@@ -219,7 +237,7 @@ pub fn validate_topology_approval(
     if !valid_cell_scope(scope) || !valid_cell_scope(&approval.scope) {
         return Err(TopologyApprovalError::IncompleteScope);
     }
-    if scope != &approval.scope {
+    if scope != &approval.scope || !graph.admits_scope(scope) {
         return Err(TopologyApprovalError::ScopeMismatch);
     }
     if approval.approval_id.trim().is_empty() {
@@ -246,7 +264,7 @@ pub fn validate_topology_approval(
     Ok(())
 }
 
-fn valid_cell_scope(scope: &ScopeRef) -> bool {
+pub(super) fn valid_cell_scope(scope: &ScopeRef) -> bool {
     scope
         .org_id
         .as_deref()
@@ -344,10 +362,18 @@ fn score_laws(
 ) {
     for (id, law) in graph.laws() {
         let footprint = Projected::new(graph, &score.topology, constraints, &law.subjects);
-        let class = if law.complete && footprint.complete && footprint.cells.len() == 1 {
-            LawClass::SingleCellLocal
-        } else if law.complete
+        let before = score.violations.len();
+        let complete = law.complete
             && footprint.complete
+            && law.writers.iter().all(|writer| {
+                graph
+                    .actions()
+                    .get(writer)
+                    .is_some_and(|edge| edge.complete)
+            });
+        let class = if complete && footprint.cells.len() == 1 {
+            LawClass::SingleCellLocal
+        } else if complete
             && constraints
                 .escrow
                 .get(id)
@@ -356,8 +382,7 @@ fn score_laws(
             score.escrowed_law_count = score.escrowed_law_count.saturating_add(1);
             LawClass::Escrowable
         } else {
-            if !law.complete
-                || !footprint.complete
+            if !complete
                 || !law.timed_obligation()
                 || !allows_commitment(&constraints.commitment_laws, id)
                 || footprint.is_restricted(&score.topology)
@@ -373,6 +398,14 @@ fn score_laws(
             }
             LawClass::RequiresCoordinatorOrCommitment
         };
+        let verdict = match class {
+            _ if !complete => LawVerdict::Unknown,
+            _ if score.violations.len() != before => LawVerdict::Unsafe,
+            LawClass::SingleCellLocal => LawVerdict::CoLocated,
+            LawClass::Escrowable => LawVerdict::WitnessedEscrow,
+            LawClass::RequiresCoordinatorOrCommitment => LawVerdict::Coordinated,
+        };
+        score.verdicts.insert(id.clone(), verdict);
         score.laws.insert(id.clone(), class);
     }
 }
@@ -548,7 +581,7 @@ pub fn natural_cuts(
     cuts
 }
 
-fn cut_weight(
+pub(super) fn cut_weight(
     graph: &PartitionGraph,
     constraints: &PartitionConstraints,
     topology: &PartitionTopology,
@@ -568,90 +601,4 @@ fn cut_weight(
                 u64::try_from(footprint.cells.len().saturating_sub(1)).unwrap_or(u64::MAX);
             cost.saturating_add(u128::from(weight).saturating_mul(u128::from(incidence)))
         })
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, reason = "partition review unit tests")]
-mod approval_tests {
-    use super::*;
-
-    use super::super::{AuthorityKind, PartitionPlacement};
-    use TopologyApprovalError as Error;
-
-    #[test]
-    fn scoped_review_is_exact_and_stale_or_missing_reviews_fail_closed() {
-        let boundary = AuthorityBoundary {
-            kind: AuthorityKind::Warehouse,
-            scope: "tenant-a/warehouse-1".into(),
-        };
-        let topology = |id: u32| {
-            let placement = PartitionPlacement {
-                cell: CellId::try_from(format!("{id:032x}")).unwrap(),
-                offline_pinned: None,
-                local_only: false,
-            };
-            PartitionTopology::new(BTreeMap::from([(boundary.clone(), placement)])).unwrap()
-        };
-        let (from, to) = (topology(1), topology(2));
-        let scope = ScopeRef {
-            org_id: Some("org-1".into()),
-            tenant_id: Some("tenant-a".into()),
-            environment_id: Some("prod".into()),
-            ..ScopeRef::default()
-        };
-        let stock = ObjectTypeName("demo.Stock".into());
-        let object = serde_json::from_value(serde_json::json!({"name":stock.0})).unwrap();
-        let graph = PartitionGraph::from_artifacts([object], &[]).unwrap();
-        let mut rules = PartitionConstraints::default();
-        rules
-            .subjects
-            .insert(stock.clone(), BTreeSet::from([boundary.clone()]));
-        let approval = TopologyApproval {
-            scope: scope.clone(),
-            graph_digest: graph.digest().unwrap(),
-            constraints_digest: rules.digest().unwrap(),
-            from_topology_digest: from.digest().unwrap(),
-            proposed_topology_digest: to.digest().unwrap(),
-            approval_id: "review-42".into(),
-        };
-        let review = |a: Option<&TopologyApproval>| {
-            evaluate_reviewed(&graph, &from, &to, &scope, &rules, a).map(|_| ())
-        };
-        assert_eq!(review(Some(&approval)), Ok(()));
-        assert_eq!(review(None), Err(Error::Missing));
-        for error in [
-            Error::StaleGraph,
-            Error::StaleSourceTopology,
-            Error::StaleProposal,
-            Error::ScopeMismatch,
-        ] {
-            let mut stale = approval.clone();
-            match error {
-                Error::StaleGraph => stale.graph_digest.clear(),
-                Error::StaleSourceTopology => stale.from_topology_digest.clear(),
-                Error::StaleProposal => stale.proposed_topology_digest.clear(),
-                _ => stale.scope.tenant_id = Some("tenant-b".into()),
-            }
-            assert_eq!(review(Some(&stale)), Err(error));
-        }
-        let changed = evaluate_reviewed(&graph, &topology(3), &to, &scope, &rules, Some(&approval));
-        assert_eq!(changed.unwrap_err(), Error::StaleSourceTopology);
-        let escrow = EscrowWitness {
-            law_digest: "law-digest".into(),
-            metered_actions: BTreeSet::new(),
-            cap: 1,
-            allocations: BTreeMap::from([(boundary, 1)]),
-        };
-        rules.escrow.insert("law-1".into(), escrow);
-        let check = |target: &PartitionTopology| {
-            evaluate_reviewed(&graph, &from, target, &scope, &rules, Some(&approval))
-        };
-        assert_eq!(check(&to).unwrap_err(), Error::StaleConstraints);
-        let empty = PartitionTopology::new(BTreeMap::new()).unwrap();
-        let missing = PlacementViolation::MissingSubject(stock);
-        assert_eq!(
-            check(&empty).unwrap_err(),
-            Error::UnsafeProposal(vec![missing])
-        );
-    }
 }
