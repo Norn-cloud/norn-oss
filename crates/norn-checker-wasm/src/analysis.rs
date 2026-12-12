@@ -16,6 +16,16 @@ pub fn compare_completeness_json(probe_json: &str) -> Result<String, String> {
     serde_json::to_string(&report).map_err(|error| error.to_string())
 }
 
+/// Compare all client surfaces with one independently recomputed reference.
+///
+/// # Errors
+/// Reject malformed probes, duplicate client surfaces and invalid evidence.
+pub fn compare_clients_json(input: &str) -> Result<String, String> {
+    let comparison = serde_json::from_str(input).map_err(|error| error.to_string())?;
+    let result = norn_checker::completeness::compare_clients(&comparison)?;
+    serde_json::to_string(&result).map_err(|error| error.to_string())
+}
+
 /// Compare one client report or a denied/untested surface against a reviewed reference.
 ///
 /// # Errors

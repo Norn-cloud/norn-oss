@@ -159,7 +159,7 @@ impl Cluster {
         service = service.saturating_add(start.elapsed());
         for index in [donor, 0] {
             let cell = self.actor(index)?;
-            assert!(cell.outbox(0, 1)?.value.is_empty());
+            assert!(matches!(cell.outbox(0, 1)?.value.as_slice(), []));
             assert_eq!(cell.commitment(id)?.value, Some(state));
         }
         self.audit(0, 0)?;
@@ -204,7 +204,7 @@ fn measure(cluster: &mut Cluster, queues: &[Vec<u64>]) -> Run<Value> {
         }
         handles
             .into_iter()
-            .map(|handle| Ok(handle.join().map_err(|_| "worker failed")??))
+            .map(|handle| Ok(handle.join().map_err(|_panic| "worker failed")??))
             .collect()
     })?;
     let elapsed = start.elapsed();
@@ -240,7 +240,7 @@ fn measure(cluster: &mut Cluster, queues: &[Vec<u64>]) -> Run<Value> {
     for (cell, keys) in cluster.cells.iter().zip(queues) {
         let allocation = cell.allocation(&cluster.budget)?.value;
         assert_eq!(allocation.used(), u64::try_from(keys.len())?);
-        assert!(cell.outbox(0, 1)?.value.is_empty());
+        assert!(matches!(cell.outbox(0, 1)?.value.as_slice(), []));
     }
     samples.sort_unstable();
     Ok(json!({

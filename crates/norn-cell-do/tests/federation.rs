@@ -7,6 +7,7 @@ use norn_cell::federation::{
     NornCell, PartitionPlacement as Place, PartitionTopology,
 };
 use norn_cell::{HostStore, Model, StoreOptions};
+use norn_cell_do::federation::DispatchResponse;
 use norn_cell_do::federation::{DELIVER_PATH, HostedActor, PlacementReview, StoreSource};
 use norn_cell_do::tenant::{Served, Tenant};
 use norn_cell_do::{policy::DEMO_GRANTS, principal::NoPrincipals};
@@ -139,12 +140,8 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     let next = x.submit(3, 3, reserve(5))?;
     assert_eq!(actor(&mut a)?.submit(3, 3, reserve(5))?, next);
     check("reserve", &x, &mut a, &y, &mut b)?;
-    let mut packets = vec![];
-    let page = actor(&mut a)?.dispatch(3, 0, |_, req| {
-        packets.push(req.body.to_owned());
-        None
-    })?;
-    assert_eq!((page.attempted, page.acknowledged), (2, 0));
+    let prepared = actor(&mut a)?.prepare_dispatch(3, 0)?;
+    let packets: Vec<_> = prepared.iter().map(|request| request.body()).collect();
     let [one, two] = <&[_; 2]>::try_from(packets.as_slice())?;
     for (file, generation, env) in [("foreign", 0, "prod"), ("stale", 1, "dev")] {
         let mut bad = mount(file, 2, generation, env, Current)?.1;
@@ -241,5 +238,13 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     assert!(open("a", 1).is_err());
     let (x, mut a) = mount("a", 1, 1, "dev", Current)?;
     check("rotated", &x, &mut a, &y, &mut b)?;
+    assert!(!actor(&mut a)?.acknowledge_dispatch(
+        12,
+        prepared.first().ok_or("missing")?,
+        Some(DispatchResponse {
+            status: reply.status,
+            body: reply.body.clone()
+        })
+    )?);
     Ok(())
 }

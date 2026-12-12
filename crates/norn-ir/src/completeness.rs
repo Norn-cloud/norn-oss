@@ -337,6 +337,22 @@ pub struct ClientParity {
     pub evidence_grades: BTreeSet<Grade>,
 }
 
+/// Reviewed reference inputs and independently authorized client observations.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClientComparison {
+    pub probe: Probe,
+    pub exercises: Vec<ClientExercise>,
+}
+
+/// Keep the reference visible even when all clients agree with a counterexample.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClientReport {
+    pub reference: Report,
+    pub clients: Vec<ClientParity>,
+}
+
 /// Reviewed mapping for one side of an owned-row business effect. The parent
 /// identity comes from the source of the committed link. Row properties are
 /// looked up at the producing version, never supplied by the scenario caller.

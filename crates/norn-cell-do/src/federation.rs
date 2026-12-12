@@ -328,7 +328,6 @@ impl<E: SqlEngine> HostedActor<E> {
     /// Stable host cursor namespace for this exact mounted federation identity.
     /// A topology, scope, owner or ownership-generation change starts a fresh
     /// fair sweep rather than inheriting another lease's progress.
-    #[must_use]
     pub fn dispatch_cursor_identity(&self) -> Result<String, FederationError> {
         norn_ir::canonical::domain_hash_hex(
             b"norn.hosted-federation-dispatch-cursor.v1\0",

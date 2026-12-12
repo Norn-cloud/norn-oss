@@ -29,7 +29,7 @@ fn original_versions_and_independent_decisions() -> TestResult {
         empty.assertion.sources = BTreeSet::from(["demo.Other".into()]);
         let unobserved = cell.evidence(&scope_query(), who, &empty).ok_or("empty")?;
         assert!(cell.evidence(&ScopeQuery::default(), who, &pins).is_none());
-        let [mut name, mut profile, mut binding] = [(); 3].map(|_| pins.clone());
+        let [mut name, mut profile, mut binding] = [(); 3].map(|()| pins.clone());
         name.run_ref.push('2');
         profile.profile_revision.push('2');
         binding.binding_revision.push('2');

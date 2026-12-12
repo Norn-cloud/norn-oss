@@ -673,18 +673,16 @@ impl CellCore {
         now_ms: u64,
         after: u64,
     ) -> Result<Vec<DispatchRequest>, String> {
-        self.tenant
-            .federation()
-            .map(|actor| {
-                actor
-                    .prepare_dispatch(now_ms, after)
-                    .map_err(|error| error.to_string())
-            })
-            .unwrap_or_else(|| Ok(Vec::new()))
+        let Some(actor) = self.tenant.federation() else {
+            return Ok(Vec::new());
+        };
+        actor
+            .prepare_dispatch(now_ms, after)
+            .map_err(|error| error.to_string())
     }
 
     /// Stable host cursor namespace for the mounted topology and ownership
-    /// generation. `None` means this CellCore has no federation mount.
+    /// generation. `None` means this `CellCore` has no federation mount.
     pub(crate) fn federation_dispatch_identity(&self) -> Result<Option<String>, String> {
         self.tenant
             .federation_dispatch_identity()
@@ -699,14 +697,12 @@ impl CellCore {
         request: &DispatchRequest,
         response: Option<DispatchResponse>,
     ) -> Result<bool, String> {
-        self.tenant
-            .federation()
-            .map(|actor| {
-                actor
-                    .acknowledge_dispatch(now_ms, request, response)
-                    .map_err(|error| error.to_string())
-            })
-            .unwrap_or(Ok(false))
+        let Some(actor) = self.tenant.federation() else {
+            return Ok(false);
+        };
+        actor
+            .acknowledge_dispatch(now_ms, request, response)
+            .map_err(|error| error.to_string())
     }
 
     fn sync_next(&mut self, now_ms: u64) -> Result<Option<u64>, String> {

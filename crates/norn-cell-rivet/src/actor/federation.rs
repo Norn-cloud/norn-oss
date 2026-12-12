@@ -88,6 +88,9 @@ impl CellActor {
     /// by default, so existing actors retain their current behavior. A
     /// durable per-mount cursor advances across bounded pages even when every
     /// peer on a page fails, then wraps to zero so failures are retried.
+    ///
+    /// # Errors
+    /// Returns storage, actor, or delivery errors so the alarm can retry.
     pub async fn wake_with_federation_client(
         self: &Arc<Self>,
         ctx: &Ctx<Self>,

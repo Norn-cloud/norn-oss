@@ -96,6 +96,15 @@ const exercise = (surface, expectedAccess, outcome) => ({ surface, expectedAcces
 const result = (input) => JSON.parse(abi.compareClient(JSON.stringify(reference), JSON.stringify(input)));
 try {
   assert.equal(result(exercise("web", "allowed", { projection: reference })).verdict, "match");
+  const probe = JSON.parse(read("fixtures/completeness/commerce.json"));
+  const batch = (exercises) => JSON.parse(abi.compareClients(JSON.stringify({ probe, exercises })));
+  const web = exercise("web", "allowed", { projection: reference });
+  const matrix = batch([web]);
+  assert.deepEqual(matrix.reference, reference);
+  assert.deepEqual(matrix.clients.map(({surface, verdict}) => [surface, verdict]), [
+    ["cli", "unknown"], ["hosted", "unknown"], ["web", "match"], ["native", "unknown"],
+  ]);
+  assert.throws(() => batch([web, web]), /duplicate client surface/);
   const changed = structuredClone(reference);
   changed.findings[0].reason = "unknown_applicability";
   assert.equal(result(exercise("native", "allowed", { projection: changed })).verdict, "mismatch");

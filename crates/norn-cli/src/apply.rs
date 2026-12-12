@@ -971,7 +971,7 @@ mod tests {
             let mut docs:Value = serde_json::from_str(&person(json!([anchor]),identity)).unwrap(); docs[0]["payload"]["extensions"]=json!({"norn.v2/1.0.0":{"object":{"catalog":{"alice":{"tier":"master","action":"ops.upsert","fields":fields}}}}});
             let rows=if extra {vec![res("ops.Person","alice","master",&alice)]} else {vec![]};
             let output=execute(&ApplyArgs { manifest:write("catalog.json",manifest(&rows)),state:None, classes:None, artifacts:Some(write("catalog-set.json",docs.to_string())),drift:DriftArgs{strict_drift:false},json:true });
-            assert!(output.stdout.contains(needle),"{needle}: {output:?}"); assert_eq!(output.exit_code,if needle=="create"{0}else{1});
+            assert!(output.stdout.contains(needle),"{needle}: {output:?}"); assert_eq!(output.exit_code,u8::from(needle!="create"));
         }
         for (object_type, tier, artifacts, code, exit) in [
             ("ops.Person", "master", person(json!(["party.Person"]), json!([])), "cardinality.master.missing_identity_key", 1),

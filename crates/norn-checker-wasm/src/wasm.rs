@@ -15,6 +15,16 @@ pub fn compare_completeness(probe_json: &str) -> Result<String, JsError> {
 }
 
 #[cfg(feature = "checker")]
+/// Recompute the reviewed reference and compare all client surfaces.
+///
+/// # Errors
+/// Throws on invalid input or duplicate client surfaces.
+#[wasm_bindgen(js_name = compareClients)]
+pub fn compare_clients(input: &str) -> Result<String, JsError> {
+    crate::compare_clients_json(input).map_err(|error| JsError::new(&error))
+}
+
+#[cfg(feature = "checker")]
 /// Compare one client projection against a reviewed reference.
 ///
 /// # Errors

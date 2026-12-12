@@ -9,8 +9,38 @@ use norn_ir::completeness::{
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use norn_ir::completeness::{
-    AccessExpectation, ClientExercise, ClientOutcome, ClientParity, ClientSurface, ParityVerdict,
+    AccessExpectation, ClientComparison, ClientExercise, ClientOutcome, ClientParity, ClientReport,
+    ClientSurface, ParityVerdict,
 };
+
+/// Recompute the reference from the authorized probe and cover every client surface.
+/// Missing exercises stay unknown, even when the remaining reports match.
+///
+/// # Errors
+/// Invalid probes and duplicate exercises for one surface are ambiguous.
+pub fn compare_clients(input: &ClientComparison) -> Result<ClientReport, &'static str> {
+    use ClientSurface::{Cli, Hosted, Native, Web};
+    let reference = compare(&input.probe)?;
+    let mut results = BTreeMap::new();
+    for exercise in &input.exercises {
+        let result = compare_client(&reference, exercise);
+        if results.insert(exercise.surface, result).is_some() {
+            return Err("duplicate client surface");
+        }
+    }
+    let clients = [Cli, Hosted, Web, Native]
+        .into_iter()
+        .map(|surface| {
+            results.remove(&surface).unwrap_or_else(|| ClientParity {
+                surface,
+                verdict: ParityVerdict::Unknown,
+                evidence_count: 0,
+                evidence_grades: BTreeSet::new(),
+            })
+        })
+        .collect();
+    Ok(ClientReport { reference, clients })
+}
 
 /// Compare separately collected client reports with a reviewed reference.
 /// Reports compare findings, evidence grades/counts and every pin. This does not

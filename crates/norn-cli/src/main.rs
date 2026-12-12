@@ -12,6 +12,7 @@ mod check_prove;
 mod check_render;
 #[cfg(test)]
 mod cli_contract;
+mod completeness;
 mod data_path_lock;
 mod eval;
 mod explain;
@@ -247,6 +248,15 @@ pub(crate) enum Command {
     Optimize(optimize::OptimizeArgs),
     /// Run a deterministic ontology intelligence compiler against a hosted cell.
     Analyze(intelligence_cmd::AnalyzeArgs),
+    /// Compare a reviewed evidence probe offline. Prints JSON and exits nonzero
+    /// on gaps, counterexamples or no satisfied assertion. No data is fetched.
+    Completeness {
+        /// Authorized probe JSON or, with --clients, a probe and exercises object.
+        input: PathBuf,
+        /// Also require matching CLI, hosted, web and native exercises.
+        #[arg(long)]
+        clients: bool,
+    },
     /// Run a Ring-0 data science, lifecycle, or lineage operation against a hosted cell.
     Science(intelligence_cmd::ScienceArgs),
     /// Run Ring-0 Fellegi-Sunter entity resolution and vector ANN search against a hosted cell.
@@ -474,7 +484,7 @@ fn command_wants_json(command: &Command) -> bool {
         Command::Intake(args) => args.wants_json(),
         Command::Worker(args) => args.wants_json(),
         Command::Test(args) => args.json,
-        Command::Perform(_) => true,
+        Command::Perform(_) | Command::Completeness { .. } => true,
         Command::Mount(args) => args.json,
         Command::Version { json } => *json,
         Command::Explain(_)
@@ -519,6 +529,9 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
         Command::Dev(args) => local::execute_dev(&args),
         Command::Serve(args) => local::execute_serve(&args),
         Command::Perform(args) => local::execute_perform(&args),
+        Command::Completeness { input, clients } => {
+            legacy_to_output(completeness::execute(&input, clients))
+        }
         Command::Mount(args) => local::execute_mount(&args),
         Command::Openapi => legacy_to_output(
             norn_api::openapi::openapi_json()

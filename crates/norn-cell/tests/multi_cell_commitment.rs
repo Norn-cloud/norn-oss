@@ -167,7 +167,7 @@ async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> Tes
     let rejected = empty.receive(30, store.ownership(), &rel);
     assert!(matches!(rejected, Err(Fe::UnknownBudget)));
     assert_eq!(empty.commitment(&rel.commitment.id)?.value, None);
-    assert!(empty.outbox(0, 10)?.value.is_empty());
+    assert!(matches!(empty.outbox(0, 10)?.value.as_slice(), []));
     let wh_backup = dir.path().join("warehouse-restored.sqlite");
     let acknowledged = wh.recovery_checkpoint()?;
     wh.backup_to_file(&wh_backup)?;
