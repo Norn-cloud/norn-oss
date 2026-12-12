@@ -82,6 +82,53 @@
     "reason": "complete_window",
     "remove": 5
   },
+  "collector without trigger cannot establish absence": {
+    "assertion": "promotion-outcome",
+    "trigger": "ops-3",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "set": {
+      "/evidence/0/observations/4/kind": "collector",
+      "/evidence/0/observations/4/instanceRef": "unknown-source",
+      "/evidence/0/observations/4/triggerRef": "not-in-this-run"
+    }
+  },
+  "dangling collector prevents exact cardinality": {
+    "assertion": "release-deploy",
+    "trigger": "ops-1",
+    "verdict": "missing_evidence",
+    "reason": "incomplete_window",
+    "replay": 1,
+    "set": {
+      "/evidence/0/observations/6/kind": "collector",
+      "/evidence/0/observations/6/instanceRef": "unknown-source",
+      "/evidence/0/observations/6/triggerRef": "not-in-this-run"
+    }
+  },
+  "dangling collector prevents interval coverage": {
+    "assertion": "deployment-slo",
+    "trigger": "ops-2",
+    "verdict": "missing_evidence",
+    "reason": "incomplete_window",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/6/kind": "collector",
+      "/evidence/0/observations/6/instanceRef": "unknown-source",
+      "/evidence/0/observations/6/triggerRef": "not-in-this-run"
+    }
+  },
+  "dangling collector leaves positive attribution intact": {
+    "assertion": "promotion-outcome",
+    "trigger": "ops-3",
+    "verdict": "satisfied",
+    "reason": "matched",
+    "replay": 4,
+    "set": {
+      "/evidence/0/observations/6/kind": "collector",
+      "/evidence/0/observations/6/instanceRef": "unknown-source",
+      "/evidence/0/observations/6/triggerRef": "not-in-this-run"
+    }
+  },
   "collector without version": {
     "assertion": "promotion-outcome",
     "trigger": "ops-3",

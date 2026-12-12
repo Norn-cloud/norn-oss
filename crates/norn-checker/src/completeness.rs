@@ -330,7 +330,9 @@ impl Observations<'_> {
             .get(a.effect.as_str())?
             .iter()
             .filter(|e| {
-                e.kind == kind && e.commit_seq <= a.deadline_commit && !self.has_trigger(a, e)
+                (e.kind == kind || e.kind == Kind::Collector)
+                    && e.commit_seq <= a.deadline_commit
+                    && !self.has_trigger(a, e)
             })
             .map(|e| e.commit_seq)
             .max()
