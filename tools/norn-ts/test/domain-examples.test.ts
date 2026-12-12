@@ -7,8 +7,10 @@ import { Agg, Norn, T } from "../src/v2/index.ts"
 import { resolveNornBin } from "../src/native-compiler.ts"
 
 const root = join(import.meta.dir, "../../../fixtures/authoring_v2/domain_examples")
-const studyRoot = join(import.meta.dir, "../../../fixtures/authoring_v2/study")
+const studyRoot = join(root, "../study"), assessment = join(studyRoot, "assessment.ts")
 const scope = ["--org", "org_demo", "--env", "dev"]
+const catalog = join(root, "../../../registry/packs/canon/artifacts/canon.Catalog.interface.json")
+const processInterface = join(root, "../../../registry/packs/rea/artifacts/core.Process.interface.json")
 const cases = [
   { ns: "review", object: "Manuscript", create: "submit", decide: "accept", maker: "author", checker: "reviewer", outcome: "accepted" },
   { ns: "store", object: "Listing", create: "request", decide: "approve", maker: "clerk", checker: "supervisor", outcome: "approved" },
@@ -84,7 +86,6 @@ const actor = (userId: string, ...roles: string[]) => ({ userId, roles, attribut
 test.each(cases)("$ns enforces independent approval and preserves its typed client", (domain) => inTempDir("domain-", dir => {
   const { ns, object, create, decide, maker, checker, outcome } = domain
   const source = join(root, ns + ".ts")
-  const catalog = join(root, "../../../registry/packs/canon/artifacts/canon.Catalog.interface.json")
   const base = ["--base", catalog]
   if (ns === "review") base.push("--base", join(root, "submission.ts"))
   run("check", "--strict-anchoring", "--source", source, ...base, ...scope)
@@ -174,8 +175,9 @@ test.each(cases)("$ns enforces independent approval and preserves its typed clie
 
 test("ranked prerequisites, replay and correction", () => inTempDir("study-", dir => {
   const source = join(studyRoot, "study.ts"), client = join(dir, "client.ts")
-  run("check", "--source", source, ...scope)
+  const base = ["--base", catalog, "--base", processInterface, "--base", assessment]
+  run("check", "--source", source, ...base, ...scope)
   run("compile", source, ...scope, "--client-out", client)
-  typecheck(dir, source, client)
-  run("test", "--source", source, join(studyRoot, "study.scenario.json"))
+  typecheck(dir, source, assessment, client)
+  run("test", "--source", source, ...base, join(studyRoot, "study.scenario.json"))
 }), 60_000)

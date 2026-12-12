@@ -9,7 +9,9 @@ export const learning = Norn.domain({
 
 export const Course = Norn.object(learning, {
   name: "Course",
+  implements: ["canon.Catalog"],
   properties: {
+    id: T.text({ maxBytes: 128 }),
     code: T.text({ maxBytes: 64 }),
     label: T.text({ maxBytes: 160 }),
     rank: T.int({ lo: 1, hi: 10000 }),
@@ -19,7 +21,9 @@ export const Course = Norn.object(learning, {
 
 export const Prerequisite = Norn.object(learning, {
   name: "Prerequisite",
+  implements: ["canon.Catalog"],
   properties: {
+    id: T.text({ maxBytes: 128 }),
     code: T.text({ maxBytes: 128 }),
     label: T.text({ maxBytes: 240 }),
   },
@@ -40,6 +44,7 @@ export const PrerequisiteOrder = Norn.law(learning, {
 
 export const StudyAttempt = Norn.object(learning, {
   name: "StudyAttempt",
+  implements: ["education.Assessment"],
   properties: {
     learner_id: T.text({ maxBytes: 256 }),
     course_code: T.text({ maxBytes: 64 }),
@@ -73,6 +78,7 @@ export const addPrerequisite = Norn.action(learning, {
   decide: (ctx) => ({
     write: {
       edge: {
+        id: ctx.input.code,
         code: ctx.input.code,
         label: ctx.input.label,
         course: ctx.course,
