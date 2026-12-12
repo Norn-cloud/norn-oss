@@ -244,7 +244,7 @@ pub(crate) fn check_install_policy<E: SqlEngine>(
         }
     } else {
         let pinned = HostStore::read_binding(engine, "packSealPolicy")?;
-        if pinned.is_some() && pinned.as_deref() != proposed {
+        if pinned.as_deref() != proposed {
             return Err(refused("pack seal policy missing or changed".into()));
         }
     }

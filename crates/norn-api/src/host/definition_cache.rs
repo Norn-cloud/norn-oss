@@ -368,17 +368,17 @@ mod tests {
     fn protected_install_requires_exact_root_review() -> Result<(), Box<dyn std::error::Error>> {
         use ed25519_dalek::{Signer as _, SigningKey};
         use crate::host::PackSeal;
-        let dir = tempfile::tempdir()?;
-        let scope = CellScope { org_id: "org_cache".into(), environment_id: "dev".into() };
+        let (dir, scope) = (tempfile::tempdir()?, CellScope { org_id: "org_cache".into(), environment_id: "dev".into() });
         let original = item_set(&["cache.Item", "cache.Unit"]).replacen(r#""dependencies":[]"#, r#""dependencies":[{"artifactId":"cache.Unit.entity","version":"1.0.0","kind":"entity","required":true}]"#, 1);
         let drift = original.replace(r#""name":"cache.Unit","namespace""#, r#""name":"Updated Unit","namespace""#);
         let changed = drift.replace(r#""name":"cache.Item","namespace""#, r#""name":"Updated Item","namespace""#);
         let model = |set: &str| reopen_model(set, Serving::ACTIONS).map_err(|e| e.message);
-        let store = HostStore::open(&dir.path().join("sealed.sqlite"), model(&original)?, StoreOptions::default())?;
-        let mut host = DevHost::from_store(store, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?;
-        let active = host.install_definitions(model(&original)?, def_input(original.clone(), "v1", 1), None).map_err(|e| e.message)?;
         let (root, ids) = (SigningKey::from_bytes(&[7; 32]), BTreeSet::from(["cache.Item.entity".to_owned()]));
         let policy = || PackSeal::new(root.verifying_key().to_bytes(), &original, &ids).map_err(|e| e.message);
+        let mut initial = def_input(original.clone(), "v1", 1);
+        initial.diff["packSealPolicy"] = policy()?.fingerprint().map_err(|e| e.message)?.into();
+        let store = HostStore::provision_definitions(NativeEngine::open(&dir.path().join("sealed.sqlite"), StoreOptions::default())?, model(&original)?, &initial, &scope.key())?;
+        let mut host = DevHost::from_store(store, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?; let active = host.active_definitions().map_err(|e| e.message)?.ok_or("missing active definitions")?;
         #[cfg(feature = "native")]
         {
             use crate::local_cell::{LocalCell, LocalCellPacks};
@@ -393,12 +393,12 @@ mod tests {
             }
         }
         let reason = "reviewed migration"; let bytes = policy()?.review_bytes(&scope, &active, &changed, reason).map_err(|e| e.message)?;
+        let late = DevHost::from_store(HostStore::provision_definitions(NativeEngine::open(&dir.path().join("late.sqlite"), StoreOptions::default())?, model(&original)?, &def_input(original.clone(), "late", 1), &scope.key())?, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?.with_pack_seal(policy()?);
+        assert_eq!(late.install_definitions(model(&original)?, def_input(original.clone(), "late2", 2), Some(1)).err().ok_or("late seal accepted")?.code, "defs.migration_refused");
         host = host.with_pack_seal(policy()?);
-        let unsigned = host.install_definitions(model(&drift)?, def_input(drift, "v2", 2), Some(1));
-        assert_eq!(unsigned.err().ok_or("missing approval accepted")?.code, "defs.sealed");
+        let unsigned = host.install_definitions(model(&drift)?, def_input(drift, "v2", 2), Some(1)); assert_eq!(unsigned.err().ok_or("missing approval accepted")?.code, "defs.sealed");
         let foreign = CellScope { environment_id: "other".into(), ..scope.clone() };
-        let other_scope = policy()?.review_bytes(&foreign, &active, &changed, reason).map_err(|e| e.message)?;
-        let other_set = policy()?.review_bytes(&scope, &active, &original, reason).map_err(|e| e.message)?;
+        let other_scope = policy()?.review_bytes(&foreign, &active, &changed, reason).map_err(|e| e.message)?; let other_set = policy()?.review_bytes(&scope, &active, &original, reason).map_err(|e| e.message)?;
         for (key, rationale, review, ok) in [
             (8, reason, &bytes, false), (7, "different", &bytes, false), (7, reason, &other_scope, false),
             (7, reason, &other_set, false), (7, reason, &bytes, true),
@@ -419,10 +419,9 @@ mod tests {
         let (dir, scope) = (tempfile::tempdir()?, CellScope { org_id: "org_cache".into(), environment_id: "dev".into() });
         let (path, v1_set) = (dir.path().join("cache.sqlite"), item_set(&["cache.Item"]));
         let v1_model = reopen_model(&v1_set, Serving::ACTIONS).map_err(|e| e.message)?;
-        let host = DevHost::from_store(HostStore::open(&path, v1_model.clone(), StoreOptions::default())?, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?;
-        host.install_definitions(v1_model, def_input(v1_set, "r-v1", 1), None).map_err(|e| e.message)?;
-        let seal = crate::host::PackSeal::new(ed25519_dalek::SigningKey::from_bytes(&[7; 32]).verifying_key().to_bytes(), &item_set(&["cache.Item"]), &BTreeSet::from(["cache.Item.entity".to_owned()])).map_err(|e| e.message)?;
-        let host = host.with_pack_seal(seal);
+        let seal = crate::host::PackSeal::new(ed25519_dalek::SigningKey::from_bytes(&[7; 32]).verifying_key().to_bytes(), &v1_set, &BTreeSet::from(["cache.Item.entity".to_owned()])).map_err(|e| e.message)?;
+        let mut initial = def_input(v1_set, "r-v1", 1); initial.diff["packSealPolicy"] = seal.fingerprint().map_err(|e| e.message)?.into();
+        let host = DevHost::from_store(HostStore::provision_definitions(NativeEngine::open(&path, StoreOptions::default())?, v1_model, &initial, &scope.key())?, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?.with_pack_seal(seal);
         let mut prev = host.view_index().map_err(|e| e.message)?.ok_or("missing v1")?;
         let list_once = || -> Result<usize, DisclosureError> {
             let cell = host.cell().map_err(|_err| DisclosureError::Unavailable)?;
