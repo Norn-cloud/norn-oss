@@ -144,6 +144,7 @@ impl PackSeal {
         cell_id: &norn_ir::cell_id::CellId,
         active: Option<&InstalledDefinitionSet>,
         proposed: &str,
+        approval: Option<&(String, Signature)>,
     ) -> Result<Option<serde_json::Value>, Refusal> {
         let Some(active) = active else {
             self.check_initial(proposed)?;
@@ -155,7 +156,7 @@ impl PackSeal {
         if prior == next {
             return Ok(None);
         }
-        let (reason, signature) = self.approval.as_ref().ok_or_else(denied)?;
+        let (reason, signature) = approval.ok_or_else(denied)?;
         let bytes = self.review_bytes(scope, cell_id, active, proposed, reason)?;
         self.root
             .verify_strict(&bytes, signature)
@@ -164,11 +165,26 @@ impl PackSeal {
             "reviewSha256": sha256_hex(&bytes),
             "rootSha256": sha256_hex(self.root.as_bytes()),
             "signature": URL_SAFE_NO_PAD.encode(signature.to_bytes()),
-            "reason": reason,
+            "reason": norn_ir::canonical::nfc(reason),
+            "reasonUtf8": URL_SAFE_NO_PAD.encode(reason.as_bytes()),
             "inheritedGuarantees": false,
             "baseVersion": active.version,
         })))
     }
+}
+
+/// Journal encoding normalizes text, while the signature binds the original bytes.
+fn stored_approval(receipt: &serde_json::Value) -> Result<(String, Signature), Refusal> {
+    let decode = |key: &str| {
+        let encoded = receipt
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(denied)?;
+        URL_SAFE_NO_PAD.decode(encoded).map_err(|_error| denied())
+    };
+    let reason = String::from_utf8(decode("reasonUtf8")?).map_err(|_error| denied())?;
+    let signature = Signature::from_slice(&decode("signature")?).map_err(|_error| denied())?;
+    Ok((reason, signature))
 }
 
 impl<E: SqlEngine> DevHost<E> {
@@ -202,6 +218,60 @@ impl<E: SqlEngine> DevHost<E> {
         Ok(Some(changed.into_iter().collect()))
     }
 
+    /// Replay one retained install against the mounted baseline and public key.
+    /// Returns the original signed rationale for a waiver and none for an
+    /// unchanged protected set. Never uses the pending operator approval.
+    /// # Errors
+    /// Refuses unsealed hosts, missing history, and unverifiable receipts.
+    pub fn audit_pack_seal(&self, version: u64) -> Result<Option<String>, Refusal> {
+        let policy = self.pack_seal.as_ref().ok_or_else(denied)?;
+        let _epoch = self.definition_read()?;
+        let cell = self.cell()?;
+        let store = cell.owner();
+        let load = |number| {
+            let set = store
+                .read()
+                .installed_definitions(Some(number))
+                .map_err(Refusal::host)?
+                .ok_or_else(denied)?;
+            let record = store
+                .export_record(set.commit_seq)
+                .map_err(Refusal::host)?
+                .and_then(|record| record.definition_install)
+                .ok_or_else(denied)?;
+            if record.installed.version != number
+                || record.installed.canonical_set != set.canonical_set
+                || record
+                    .diff
+                    .get("packSealPolicy")
+                    .and_then(serde_json::Value::as_str)
+                    != Some(policy.fingerprint()?.as_str())
+            {
+                return Err(denied());
+            }
+            Ok(record)
+        };
+        let current = load(version)?;
+        let previous = match version.checked_sub(1).ok_or_else(denied)? {
+            0 => None,
+            number => Some(load(number)?.installed),
+        };
+        let receipt = current.diff.get("packSealOverride");
+        let approval = receipt.map(stored_approval).transpose()?;
+        let id = store.cell_id().map_err(Refusal::host)?.ok_or_else(denied)?;
+        let expected = policy.review(
+            self.scope(),
+            &id,
+            previous.as_ref(),
+            &current.installed.canonical_set,
+            approval.as_ref(),
+        )?;
+        if expected.as_ref() != receipt {
+            return Err(denied());
+        }
+        Ok(approval.map(|(reason, _)| reason))
+    }
+
     pub(crate) fn check_pack_seal(
         &self,
         active: &InstalledDefinitionSet,
@@ -214,7 +284,13 @@ impl<E: SqlEngine> DevHost<E> {
                 .cell_id()
                 .map_err(Refusal::host)?
                 .ok_or_else(denied)?;
-            policy.review(self.scope(), &cell_id, Some(active), proposed)?;
+            policy.review(
+                self.scope(),
+                &cell_id,
+                Some(active),
+                proposed,
+                policy.approval.as_ref(),
+            )?;
         }
         Ok(())
     }
@@ -256,6 +332,7 @@ impl<E: SqlEngine> DevHost<E> {
             &cell_id,
             active.as_ref(),
             &input.canonical_set,
+            policy.approval.as_ref(),
         )?;
         let diff = input.diff.as_object_mut().ok_or_else(denied)?;
         diff.insert("packSealPolicy".into(), policy.fingerprint()?.into());

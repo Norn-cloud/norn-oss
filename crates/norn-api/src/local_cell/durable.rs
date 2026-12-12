@@ -54,6 +54,14 @@ impl LocalCell {
         self.host.pack_seal_deviations()
     }
 
+    /// Audit one retained definition revision using the mounted seal. Returns
+    /// the signed rationale only when this transition changed protected content.
+    /// # Errors
+    /// Missing policy, unavailable history or an invalid override receipt.
+    pub fn audit_pack_seal(&self, version: u64) -> Result<Option<String>, Refusal> {
+        self.host.audit_pack_seal(version)
+    }
+
     fn open_wal_with_policy(
         db_path: &Path,
         scope: CellScope,

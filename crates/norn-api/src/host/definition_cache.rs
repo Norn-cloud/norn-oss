@@ -349,11 +349,10 @@ impl<E: SqlEngine> DevHost<E> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
-    use norn_cell::classification::ClassificationLabel;
-    use norn_cell::disclosure::{AuthorityGrants, DisclosureError, DisclosureRole};
+    use norn_cell::{classification::ClassificationLabel, disclosure::{AuthorityGrants, DisclosureError, DisclosureRole}};
     use norn_cell::engine::{NativeEngine, SqlEngine as _};
     use norn_cell::{HostStore, InstalledDefinitionInput, StoreOptions};
-    use crate::{action_admission::Serving, host::{DevHost, reopen_model}, scope::CellScope};
+    use crate::{action_admission::Serving, host::{DevHost, PackSeal, reopen_model}, scope::CellScope};
 
     fn item_set(names: &[&str]) -> String {
         let items: Vec<String> = names.iter().map(|n| format!(r#"{{"artifactId":"{n}.entity","dependencies":[],"irVersion":"0.1","kind":"entity","lifecycle":"active","name":"{n}","namespace":"cache","provenance":{{"source":"system","sourcePath":"t"}},"scope":{{}},"version":"1.0.0","payload":{{"entityVersion":"2.0","objectType":{{"identity":[{{"name":"primary","properties":["id"]}}],"links":[],"name":"{n}","properties":[{{"id":"id","type":{{"kind":"text"}}}}]}}}}}}"#)).collect();
@@ -367,7 +366,6 @@ mod tests {
     #[test]
     fn protected_install_requires_exact_root_review() -> Result<(), Box<dyn std::error::Error>> {
         use ed25519_dalek::{Signer as _, SigningKey};
-        use crate::host::PackSeal;
         let (dir, scope) = (tempfile::tempdir()?, CellScope { org_id: "org_cache".into(), environment_id: "dev".into() });
         let original = item_set(&["cache.Item", "cache.Unit"]).replacen(r#""dependencies":[]"#, r#""dependencies":[{"artifactId":"cache.Unit.entity","version":"1.0.0","kind":"entity","required":true}]"#, 1);
         let drift = original.replace(r#""name":"cache.Unit","namespace""#, r#""name":"Updated Unit","namespace""#);
@@ -378,7 +376,7 @@ mod tests {
         let mut initial = def_input(original.clone(), "v1", 1);
         initial.diff["packSealPolicy"] = policy()?.fingerprint().map_err(|e| e.message)?.into();
         let store = HostStore::provision_definitions(NativeEngine::open(&dir.path().join("sealed.sqlite"), StoreOptions::default())?, model(&original)?, &initial, &scope.key())?;
-        let (cell_id, reason) = (store.cell_id()?.ok_or("missing cell ID")?, "reviewed caf\u{e9}");
+        let (cell_id, reason) = (store.cell_id()?.ok_or("missing cell ID")?, "reviewed cafe\u{301}");
         let mut host = DevHost::from_store(store, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?; let active = host.active_definitions().map_err(|e| e.message)?.ok_or("missing active definitions")?;
         #[cfg(feature = "native")]
         {
@@ -401,7 +399,7 @@ mod tests {
         let review_at = |env: &str| policy()?.review_bytes(&CellScope { environment_id: env.into(), ..scope.clone() }, &cell_id, &active, &changed, reason).map_err(|e| e.message);
         assert_ne!(review_at("caf\u{e9}")?, review_at("cafe\u{301}")?);
         for (key, rationale, signed_scope, signed_cell, proposal, ok) in [
-            (8, reason, &scope, &cell_id, &changed, false), (7, "different", &scope, &cell_id, &changed, false), (7, "reviewed cafe\u{301}", &scope, &cell_id, &changed, false),
+            (8, reason, &scope, &cell_id, &changed, false), (7, "different", &scope, &cell_id, &changed, false), (7, "reviewed caf\u{e9}", &scope, &cell_id, &changed, false),
             (7, reason, &foreign, &cell_id, &changed, false), (7, reason, &scope, &other_cell, &changed, false),
             (7, reason, &scope, &cell_id, &original, false), (7, reason, &scope, &cell_id, &changed, true),
         ] {
@@ -415,6 +413,8 @@ mod tests {
         }
         let replay = host.install_definitions(model(&original)?, def_input(original.clone(), "v3", 3), Some(2));
         assert_eq!(replay.err().ok_or("replay installed")?.code, "defs.sealed");
+        let host = host.with_pack_seal(policy()?);
+        assert_eq!([1, 2, 3].map(|v| host.audit_pack_seal(v).ok()), [Some(None), Some(Some(reason.to_owned())), None]);
         Ok(())
     }
 
