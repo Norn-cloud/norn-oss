@@ -80,9 +80,12 @@ if [[ ${targets[0]} == scripts:secrets && ${#targets[@]} -gt 1 ]]; then
   moon run scripts:secrets "$@"
   targets=("${targets[@]:1}")
 fi
+if [[ -z ${UV_CACHE_DIR:-} && -d $HOME/.local/share/norn-ci/uv ]]; then
+  export UV_CACHE_DIR="$HOME/.local/share/norn-ci/uv"
+fi
+mbx_data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/mbx"
 # Activate mbx compiler cache when an R2/S3 remote is configured OR when a
 # pre-warmed local mbx artifact cache already exists on the runner image.
-mbx_data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/mbx"
 if [[ -z ${MBX_CACHE_DIR:-} && -d $HOME/.local/share/norn-ci/mbx ]]; then
   export MBX_CACHE_DIR="$HOME/.local/share/norn-ci/mbx"
 fi

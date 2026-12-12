@@ -491,6 +491,25 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(result.stdout.startswith("run --locked --release"), status == 0)
                 self.assertTrue(result.stdout.strip().endswith("rivetkit-channel --require-lock"))
 
+    def test_client_checks_join_and_propagate_independent_failures(self):
+        clients = (affected.REPO / "scripts/ci/clients.sh").read_text()
+        script = """set -euo pipefail
+upstream=$PWD
+uv() { if [[ $1 == pip && $FAIL == install ]]; then return 17; fi; }
+bash() { touch demo; if [[ $FAIL == demo ]]; then return 18; fi; }
+""" + clients[clients.index("validate_spec() {"):]
+        with tempfile.TemporaryDirectory() as tmp:
+            validator = Path(tmp) / "openapi-venv/bin/python"
+            validator.parent.mkdir(parents=True)
+            validator.write_text('#!/bin/sh\ntouch validated\nif [ "$FAIL" = spec ]; then exit 19; fi\n')
+            validator.chmod(0o755)
+            for failure, code in (("install", 17), ("demo", 18), ("spec", 19), ("", 0)):
+                result = subprocess.run(["bash", "-c", script], cwd=tmp, env=dict(FAIL=failure))
+                self.assertEqual(result.returncode, code)
+                (Path(tmp) / "demo").unlink()
+                self.assertEqual((Path(tmp) / "validated").exists(), failure != "install")
+                (Path(tmp) / "validated").unlink(missing_ok=True)
+
     def test_guard_branches_join_and_propagate_independent_failures(self):
         for file, task in (("moon.yml", "refresh"), ("scripts/moon.yml", "guard-suite")):
             config = yaml.safe_load((affected.REPO / file).read_text())["tasks"][task]
@@ -649,14 +668,19 @@ tasks:
             stub(".local/bin/.norn-ci-warm", "")
             store = Path(tmp) / ".local/share/norn-ci/mbx"
             store.mkdir(parents=True)
+            store.with_name("uv").mkdir()
             stub("mbx", 'test "$MBX_CACHE_DIR" = "$HOME/.local/share/norn-ci/mbx"')
             stub("python3", 'if [ "$1" != -c ]; then printf "%s\\n" norn-ir rust:tests-2 rust:features; fi')
-            stub("moon", 'echo "RUN $MOON_CONCURRENCY $NORN_CI_AUX_JOBS $MBX_GC_MAX_SIZE ${MBX_REMOTE_URL:-local} $*"')
+            stub("moon", 'echo "UV=$UV_CACHE_DIR"\n'
+                 'echo "RUN $MOON_CONCURRENCY $NORN_CI_AUX_JOBS $MBX_GC_MAX_SIZE ${MBX_REMOTE_URL:-local} $*"')
             standalone = dict(PATH=env["PATH"], HOME=tmp, RUNNER_TEMP=tmp, CPUS="4", NORN_CI_SCOPE="affected")
             output = subprocess.check_output(["bash", "scripts/ci/moon-group.sh", "native-2"],
                                              cwd=affected.REPO, env=standalone, text=True)
             self.assertIn("RUN 2 2 24GiB local run rust:tests-2 rust:features", output)
             self.assertIn(f"pre-warmed dir={store}", output)
+            self.assertIn(f"UV={store.with_name('uv')}", output)
+            self.assertIn("UV=custom", subprocess.check_output(cmd, cwd=affected.REPO,
+                                                              env=dict(standalone, UV_CACHE_DIR="custom"), text=True))
             stub("python3", 'if [ "$1" != -c ]; then printf "%s\n" norn-ir rust:clippy; fi')
             solo = subprocess.check_output(cmd, cwd=affected.REPO, env=dict(env, CPUS="8", RUNNER_ENVIRONMENT="self-hosted",
                                                                             MOON_CONCURRENCY="3"), text=True)
@@ -762,6 +786,9 @@ tasks:
         self.assertLess(bake.index('MBX_REMOTE_NAMESPACE="norn-oss-checks"'), bake.index(build))
         self.assertLess(bake.index(build), bake.index('MBX_REMOTE_NAMESPACE="norn-oss-native-2"'))
         self.assertIn('MBX_CACHE_DIR="$HOME/.local/share/norn-ci/mbx"', bake)
+        self.assertIn('UV_CACHE_DIR="$HOME/.local/share/norn-ci/uv"', bake)
+        self.assertIn("openapi-spec-validator==0.9.0", bake)
+        self.assertIn("sdks/python/examples/requirements.txt", bake)
         self.assertIn('source_root=$HOME/actions-runner/_work/norn-oss/norn-oss', bake)
         self.assertLess(bake.index('mkdir "$source_root"'), bake.index('trap \'rm -rf -- "$work"'))
         self.assertLess(bake.index("export MBX_SHARED_INCREMENTAL=true"), bake.index(build))

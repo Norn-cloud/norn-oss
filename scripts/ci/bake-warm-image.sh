@@ -44,7 +44,7 @@ fi
 if ((warm_mbx)); then
   git -C "$root" archive --format=tar.gz -o "$stage/bake/src.tar.gz" HEAD
 else
-  archive_paths=(Cargo.toml Cargo.lock crates vendor third_party)
+  archive_paths=(Cargo.toml Cargo.lock crates vendor third_party sdks/python/requirements.txt sdks/python/examples/requirements.txt)
   for pkg_dir in tools/norn-ts packages/norn-sdk tools/lint; do
     if [[ -f "$root/$pkg_dir/package.json" && -f "$root/$pkg_dir/bun.lock" ]]; then
       archive_paths+=("$pkg_dir/package.json" "$pkg_dir/bun.lock")
@@ -125,8 +125,15 @@ bash "$here/scripts/ci/install-mbx.sh" "$bin"
 bash "$here/scripts/ci/install-public-api.sh" "$bin"
 bash "$here/scripts/ci/install-python-tools.sh" "$bin"
 
+# Only cache downloaded packages. Workers always create fresh environments.
+export UV_CACHE_DIR="$HOME/.local/share/norn-ci/uv"
 uv venv --quiet --python python3 "$work/uv-warm"
-uv pip install --quiet --python "$work/uv-warm/bin/python3" jsonschema==4.25.1 PyYAML==6.0.3
+uv pip install --quiet --python "$work/uv-warm/bin/python3" jsonschema==4.25.1 PyYAML==6.0.3 openapi-spec-validator==0.9.0
+for requirements in requirements.txt examples/requirements.txt; do
+  uv venv --quiet --python python3 "$work/sdk-${requirements%%/*}"
+  uv pip install --quiet --python "$work/sdk-${requirements%%/*}/bin/python" --require-hashes \
+    -r "$source_root/sdks/python/$requirements"
+done
 
 if [[ -f $here/scripts/bootstrap-verification-tools.sh ]]; then
   export NORN_VERIFICATION_TOOL_ROOT=$HOME/norn-verification-tools
@@ -140,7 +147,7 @@ fi
 
 for pkg_dir in tools/norn-ts packages/norn-sdk tools/lint; do
   if [[ -f "$source_root/$pkg_dir/package.json" && -f "$source_root/$pkg_dir/bun.lock" ]]; then
-    (cd "$source_root/$pkg_dir" && bun install --frozen-lockfile)
+    (cd "$source_root/$pkg_dir" && bun install --frozen-lockfile --ignore-scripts --backend copyfile)
   fi
 done
 
@@ -229,7 +236,7 @@ share_cache "$HOME/.local/bin" "$runner_home/.local/bin"
 share_cache "${XDG_DATA_HOME:-$HOME/.local/share}/mbx" "$runner_home/.local/share/mbx"
 share_cache "$HOME/.local/share/norn-ci/mbx" "$runner_home/.local/share/norn-ci/mbx"
 share_cache "$HOME/.bun" "$runner_home/.bun"
-share_cache "$HOME/.cache/uv" "$runner_home/.cache/uv"
+share_cache "$UV_CACHE_DIR" "$runner_home/.local/share/norn-ci/uv"
 if [[ -d $HOME/norn-verification-tools ]]; then
   share_cache "$HOME/norn-verification-tools" "$runner_home/norn-verification-tools"
 fi
@@ -262,7 +269,7 @@ touch "$bin/.norn-ci-warm"
 # ctime/ino mid-compile (which causes mbx to discard compilation results).
 # Keep $HOME/.cargo/registry/cache (.crate tarballs), $HOME/.local/share/norn-ci/mbx
 # (compiled artifact cache), $HOME/.local/share/mbx (Cargo shims),
-# $HOME/.bun, $HOME/.cache/uv, and pre-installed toolchains.
+# $HOME/.bun, $UV_CACHE_DIR, and pre-installed toolchains.
 rm -rf -- "$HOME/.cargo/registry/src" "$HOME/.cargo/.package-cache" "$HOME/.cargo/.package-cache-mutate"
 PROVISION
 
