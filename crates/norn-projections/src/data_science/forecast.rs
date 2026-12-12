@@ -86,7 +86,7 @@ pub struct TournamentConfig {
     /// Target pinball quantile in `(0.0, 1.0)` (default `0.5`).
     pub target_quantile: f64,
     /// Explicit `ASOF-KNOWLEDGE-1` cutoff; when `None`, defaults to the last
-    /// series point's `effective_time`.
+    /// series point's `effective_time`. Each backtest also enforces its own origin.
     pub knowledge_cutoff: Option<i64>,
 }
 
@@ -281,14 +281,12 @@ pub fn run_bitemporal_tournament(
     let fold_count = total_possible.min(config.max_origins).max(1);
     let first_split = max_split.saturating_sub(fold_count.saturating_sub(1));
 
-    if config.knowledge_cutoff.is_none() {
-        for split in first_split..=max_split {
-            if let (Some(train), Some(origin)) = (
-                ordered.get(..split),
-                split.checked_sub(1).and_then(|i| ordered.get(i)),
-            ) {
-                validate_asof_knowledge(train, origin.effective_time)?;
-            }
+    for split in first_split..=max_split {
+        if let (Some(train), Some(origin)) = (
+            ordered.get(..split),
+            split.checked_sub(1).and_then(|i| ordered.get(i)),
+        ) {
+            validate_asof_knowledge(train, origin.effective_time)?;
         }
     }
 

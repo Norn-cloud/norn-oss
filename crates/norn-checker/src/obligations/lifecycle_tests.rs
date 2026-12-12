@@ -6,6 +6,23 @@
 )]
 use super::*;
 
+pub(super) fn units() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../registry/core/artifacts/core.units.json"
+    ))
+    .expect("units")
+}
+
+pub(super) fn jewelry(entity_root: bool) -> Value {
+    let mut declarations: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/jewelry_demo.json"))
+            .expect("authored source");
+    if entity_root {
+        declarations[1]["payload"]["scope"]["root"] = json!({"kind":"entity","id":"demo.Melt"});
+    }
+    declarations
+}
+
 pub(super) fn authority(source: &DefinitionSource) -> ApprovedContract {
     ApprovedContract::approve(
         source,

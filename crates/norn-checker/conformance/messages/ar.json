@@ -345,6 +345,10 @@
       "message": "{$artifactId} محصور في {$dimension} {$value}، الذي لا يراه نطاق الأداة المُشيرة",
       "review": "needs_review"
     },
+    "artifact_set.webhook.invalid_binding": {
+      "message": "ربط norn.webhook/1 لا يُحال إلى مورد webhook وتعيين ومجموعة بيانات تابعة لموصله: {$detail}",
+      "review": "needs_review"
+    },
     "business_pack.validation.invalid_payload": {
       "message": "حمولة BusinessPackIR غير صالحة عند {$path}: {$detail}",
       "review": "needs_review"
@@ -791,6 +795,10 @@
     },
     "derived.validation.unknown_column": {
       "message": "العرض العلائقي يسمي عمودًا غير موجود في صف مدخله",
+      "review": "needs_review"
+    },
+    "domain.law.cross_entity_transition_deadlock": {
+      "message": "قانون يقيّد دورة حياة كائن مرتبط، فقد يرفض انتقالات ذلك الكائن نفسه: {$detail}",
       "review": "needs_review"
     },
     "domain.lifecycle.dead_state": {

@@ -317,9 +317,18 @@ impl Bindings {
 /// Every `(binding, object type)` a v2 `action` declaration consumes,
 /// produces or writes.
 pub(crate) fn written(action: &Value) -> BTreeSet<(&str, &str)> {
+    let sources: BTreeSet<_> = array(at(action, "/linkWrites"))
+        .iter()
+        .filter_map(|write| at(write, "/alias").as_str())
+        .collect();
     let bindings = array(at(action, "/contract/bindings"))
         .iter()
-        .filter(|binding| at(binding, "/mode").as_str() != Some("pin"));
+        .filter(|binding| {
+            at(binding, "/mode").as_str() != Some("pin")
+                || at(binding, "/name")
+                    .as_str()
+                    .is_some_and(|name| BTreeSet::contains(&sources, name))
+        });
     bindings
         .chain(array(at(action, "/writes")))
         .filter_map(|entry| {
@@ -490,7 +499,7 @@ fn ty_covers(outer: &CoreType, inner: &CoreType) -> bool {
     }
 }
 
-fn each_let<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Let)) {
+pub(super) fn each_let<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Let)) {
     fn walk<'a>(block: &'a Block, visit: &mut impl FnMut(&'a Let)) {
         for binding in &block.lets {
             visit(binding);

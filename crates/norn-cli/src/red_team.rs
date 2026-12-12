@@ -211,50 +211,40 @@ fn attach_scope_checks(
     if let Some(report) = cardinality.get("cardinality") {
         object.insert("cardinality".into(), report.clone());
     }
-    let single_scope_checks = match verification {
-        [only] => only.get("checks").and_then(Value::as_object),
-        _ => None,
-    };
-    if let Some(checks) = single_scope_checks {
+    for scope in verification {
         for name in ["structural", "anchoring", "ontologyLint"] {
-            if let Some(report) = checks.get(name) {
-                object.insert(name.into(), report.clone());
+            let report = scope
+                .get("checks")
+                .and_then(|checks| checks.get(name))
+                .ok_or_else(|| format!("missing scoped {name} analysis"))?;
+            merge_scope_report(object.entry(name).or_insert(Value::Null), report)?;
+        }
+    }
+    Ok(())
+}
+
+/// Scope reports contain result arrays, additive counts, truncation flags and
+/// fixed format tags. Never compare objects from disjoint scopes to each other.
+fn merge_scope_report(total: &mut Value, next: &Value) -> Result<(), String> {
+    match (total, next) {
+        (slot @ Value::Null, value) => slot.clone_from(value),
+        (Value::Array(all), Value::Array(rows)) => all.extend_from_slice(rows),
+        (Value::Object(all), Value::Object(fields)) => {
+            for (key, value) in fields {
+                merge_scope_report(all.entry(key).or_insert(Value::Null), value)?;
             }
         }
-        return Ok(());
-    }
-    let (structural, anchoring, ontology_lint) = std::thread::scope(|scope| {
-        let anchoring = scope.spawn(|| {
-            norn_checker_wasm::analyze_anchoring_json(artifacts_json, context_json)
-                .map_err(|e| e.to_string())
-        });
-        let ontology_lint = scope.spawn(|| {
-            norn_checker_wasm::analyze_ontology_lint_json(artifacts_json, context_json)
-                .map_err(|e| e.to_string())
-        });
-        let structural =
-            norn_checker_wasm::analyze_structural_with_context_json(artifacts_json, context_json)
-                .map_err(|e| e.to_string());
-        (
-            structural,
-            anchoring
-                .join()
-                .unwrap_or_else(|_| Err("anchoring analysis worker panicked".to_owned())),
-            ontology_lint
-                .join()
-                .unwrap_or_else(|_| Err("ontology-lint analysis worker panicked".to_owned())),
-        )
-    });
-    for (name, report) in [
-        ("structural", structural),
-        ("anchoring", anchoring),
-        ("ontologyLint", ontology_lint),
-    ] {
-        let report = report?;
-        object.insert(
-            name.into(),
-            serde_json::from_str(&report).map_err(|e| e.to_string())?,
-        );
+        (Value::Bool(flag), Value::Bool(other)) => *flag |= other,
+        (Value::Number(count), Value::Number(other)) => {
+            let sum = count
+                .as_u64()
+                .zip(other.as_u64())
+                .and_then(|(a, b)| a.checked_add(b))
+                .ok_or("invalid scoped check count")?;
+            *count = sum.into();
+        }
+        (Value::String(tag), Value::String(other)) if tag == other => {}
+        _ => return Err("incompatible scoped check reports".to_owned()),
     }
     Ok(())
 }
@@ -437,7 +427,6 @@ fn enforce_structural_duplicates(mut output: CommandOutput) -> CommandOutput {
 mod tests {
     use crate::test_support::{TempWorkspace, tools_norn_ts_root};
     use std::error::Error;
-    use std::path::PathBuf;
 
     use serde_json::{Value, json};
 
@@ -451,14 +440,9 @@ mod tests {
         assert!(!admitted);
         let report: Value = serde_json::from_str(&report_json)?;
         assert_eq!(report.get("admitted").and_then(Value::as_bool), Some(false));
-        assert!(
-            report.get("redTeam").is_none(),
-            "refused check must not attach redTeam: {report}"
-        );
-        assert!(
-            report.get("obligations").is_none(),
-            "refused check must not attach obligations: {report}"
-        );
+        for key in ["redTeam", "obligations"] {
+            assert!(report.get(key).is_none(), "{key}: {report}");
+        }
         Ok(())
     }
 
@@ -477,106 +461,106 @@ mod tests {
         Ok(())
     }
 
-    fn strict_check_args(
-        source: PathBuf,
-        org: Option<&str>,
-        env: Option<&str>,
-        strict_anchoring: bool,
-        tool_root: PathBuf,
-    ) -> crate::CheckArgs {
-        crate::CheckArgs {
-            artifact_input: crate::CheckArtifactArgs::default(),
-            source_input: crate::CheckSourceArgs {
-                source: Some(source),
-                forbid_unsafe_zen: false,
-                tool_root: Some(tool_root),
-            },
-            scope: crate::CheckScopeArgs {
-                org: org.map(str::to_owned),
-                env: env.map(str::to_owned),
-                forbid_unscoped_reads: false,
-            },
-            strict_anchoring,
-            proof: crate::CheckProofArgs::default(),
-            output: crate::CheckOutputArgs {
-                format: crate::check_render::CheckFormat::Json,
-                json: false,
-            },
+    #[test]
+    fn strict_composition_refuses_legacy_and_renamed_objects() -> TestResult {
+        type Table<T> = std::collections::BTreeMap<String, T>;
+        let scratch = TempWorkspace::new("strict-composition")?;
+        let mut args = crate::CheckArgs::default();
+        args.output.json = true;
+        args.strict_anchoring = true;
+        args.scope.org = Some("org_demo".into());
+        args.scope.env = Some("dev".into());
+        args.artifact_input.foundation.foundation = true;
+        let env = |id: &str, kind: &str, dep: &str, payload: Value| {
+            json!({"irVersion":"0.1","artifactId":id,"kind":kind,"namespace":"acme","name":id,
+                "version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev","workspaceId":"left"},
+                "dependencies":[{"artifactId":dep,"kind":"entity","version":"0.1.0","required":true}],
+                "provenance":{"source":"authoring_sdk"},"payload":payload})
+        };
+        let raw = include_str!("../../../verification/ontology/fixtures/anchoring.json");
+        let data: Value = serde_json::from_str(raw)?;
+        let mut pool = json!({});
+        let entities: Table<[String; 3]> = serde_json::from_value(data["cliObjects"].clone())?;
+        for (alias, [name, shape, workspace]) in entities {
+            let mut def = data["cli"][shape].clone();
+            def["name"] = json!(name);
+            let payload = json!({"entityVersion":"2.0","objectType":def});
+            let mut item = env(&name, "entity", "source.Synced.interface", payload);
+            item["scope"]["workspaceId"] = json!(workspace);
+            pool[alias] = item;
         }
+        let gates: Table<[String; 2]> = serde_json::from_value(data["cliGates"].clone())?;
+        for (alias, [name, slot]) in gates {
+            let mut widget = data["cli"]["gate"].clone();
+            let anchors = &mut widget["ux"]["semanticAnchors"];
+            anchors[0]["objectType"] = json!(name);
+            anchors[1]["objectType"] = json!(name);
+            anchors[1]["slot"] = json!(slot);
+            pool[alias] = env("acme.panel", "widget", &name, widget);
+        }
+        let cases: Table<(Vec<String>, Vec<String>)> =
+            serde_json::from_value(data["cliCases"].clone())?;
+        assert_eq!(cases.len(), 10);
+        for (label, (ids, expected)) in cases {
+            let items = Value::Array(ids.into_iter().map(|id| pool[id].clone()).collect());
+            args.artifact_input.artifacts = Some(scratch.write("set.json", &items.to_string())?);
+            let result = crate::run_check_args(&args);
+            let output: Value = serde_json::from_str(&result.stdout)?;
+            let rows = &output["diagnostics"]["diagnostics"];
+            let rows = rows.as_array().ok_or("no diagnostics")?;
+            let codes: Vec<_> = rows.iter().map(|d| &d["code"]).collect();
+            assert_eq!(json!(codes), json!(expected), "{label}");
+            assert_eq!(output["admitted"], expected.is_empty());
+            assert_eq!(result.exit_code, u8::from(!expected.is_empty()));
+        }
+        Ok(())
     }
 
     #[test]
     fn strict_anchoring_flag_and_manifest_refuse_unanchored_domain_objects() -> TestResult {
         let scratch = TempWorkspace::new("strict-anchoring")?;
-        let ts_root = tools_norn_ts_root();
         let bare = scratch.write(
             "src/item.ts",
-            r#"import { Schema } from "effect"
-import { Norn } from "@norn/authoring"
-export const Item = Norn.type({
-  name: "acme.Item", title: "Item", version: "0.1.0",
-  properties: Schema.Struct({ id: Schema.String }),
-  identity: [{ name: "primary", properties: ["id"] }],
-})
-"#,
+            include_str!("../tests/fixtures/unanchored.ts"),
         )?;
         let render_txt =
             |s: &str| crate::check_render::render(s, crate::check_render::CheckFormat::Text, None);
-        let advisory = crate::run_check_args(&strict_check_args(
-            bare.clone(),
-            Some("org_demo"),
-            Some("dev"),
-            false,
-            ts_root.clone(),
-        ));
+        let mut args = crate::CheckArgs::default();
+        args.source_input.source = Some(bare);
+        args.source_input.tool_root = Some(tools_norn_ts_root());
+        args.scope.org = Some("org_demo".into());
+        args.scope.env = Some("dev".into());
+        args.output.format = crate::check_render::CheckFormat::Json;
+        let advisory = crate::run_check_args(&args);
         assert_eq!(advisory.exit_code, 0, "{}", advisory.stderr);
         let adv_json: Value = serde_json::from_str(&advisory.stdout)?;
-        assert_eq!(
-            adv_json.pointer("/anchoring/count").and_then(Value::as_u64),
-            Some(1)
-        );
+        assert_eq!(adv_json.pointer("/anchoring/count"), Some(&json!(1)));
         assert!(
             render_txt(&advisory.stdout)
                 .contains("anchoring: 1 finding (anchoring.domain.unanchored_object 1)")
         );
 
-        let strict = crate::run_check_args(&strict_check_args(
-            bare,
-            Some("org_demo"),
-            Some("dev"),
-            true,
-            ts_root.clone(),
-        ));
+        args.strict_anchoring = true;
+        let strict = crate::run_check_args(&args);
         assert_eq!(strict.exit_code, 1, "{}", strict.stdout);
         let sj: Value = serde_json::from_str(&strict.stdout)?;
-        assert_eq!(
-            (
-                sj.get("admitted"),
-                sj.get("receipt"),
-                sj.get("receiptSha256")
-            ),
-            (Some(&json!(false)), Some(&Value::Null), Some(&Value::Null))
-        );
-        assert_eq!(
-            sj.pointer("/diagnostics/diagnostics/0/code"),
-            Some(&json!("anchoring.domain.unanchored_object"))
-        );
+        assert_eq!(sj.get("admitted"), Some(&json!(false)));
+        for key in ["receipt", "receiptSha256"] {
+            assert_eq!(sj.get(key), Some(&Value::Null));
+        }
+        let code = "anchoring.domain.unanchored_object";
+        assert_eq!(sj["diagnostics"]["diagnostics"][0]["code"], code);
         let rendered = render_txt(&strict.stdout);
-        assert!(
-            rendered.starts_with("REFUSED: ")
-                && rendered.contains("1 error")
-                && rendered.contains("anchoring.domain.unanchored_object")
-                && rendered.contains("  fix: ")
-        );
+        assert!(rendered.starts_with("REFUSED: "));
+        for needle in ["1 error", code, "  fix: "] {
+            assert!(rendered.contains(needle), "{rendered}");
+        }
 
         scratch.write("norn.json", r#"{"sources":["src"],"scope":{"orgId":"org_demo","environmentId":"dev"},"strictAnchoring":true}"#)?;
-        let from_manifest = crate::run_check_args(&strict_check_args(
-            scratch.path().to_path_buf(),
-            None,
-            None,
-            false,
-            ts_root,
-        ));
+        args.strict_anchoring = false;
+        args.scope = crate::CheckScopeArgs::default();
+        args.source_input.source = Some(scratch.path().to_path_buf());
+        let from_manifest = crate::run_check_args(&args);
         assert_eq!(from_manifest.exit_code, 1, "{}", from_manifest.stdout);
         Ok(())
     }

@@ -260,6 +260,9 @@
     "artifact_set.scope.incompatible_reference": {
       "message": "{$artifactId} is scoped to {$dimension} {$value}, which the referring artifact's scope cannot see"
     },
+    "artifact_set.webhook.invalid_binding": {
+      "message": "a norn.webhook/1 binding does not resolve to a webhook resource, mapping and dataset of its connector: {$detail}"
+    },
     "business_pack.validation.invalid_payload": {
       "message": "BusinessPackIR payload is invalid at {$path}: {$detail}"
     },
@@ -595,6 +598,9 @@
     },
     "derived.validation.unknown_column": {
       "message": "a relational view names a column that its input row does not have"
+    },
+    "domain.law.cross_entity_transition_deadlock": {
+      "message": "a law constrains the lifecycle of a linked object, so it can refuse that object's own transitions: {$detail}"
     },
     "domain.lifecycle.dead_state": {
       "message": "a lifecycle state is on the chart but no lawful run reaches it: {$detail}"

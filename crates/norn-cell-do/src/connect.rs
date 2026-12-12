@@ -406,14 +406,14 @@ impl Connect {
         self.sources.next_due(now_ms)
     }
 
-    /// Advance a running sync; the JSON the host reads: `{"request": …}` or `{"done": …}`.
+    /// Advance a running sync with (status, `Link` header, body); the JSON the host reads: `{"request": …}` or `{"done": …}`.
     /// `rows`: the most rows this and later steps map (SYNC-YIELD-2); the
     /// answer says how many this step mapped (`mapped`), for the host's pacing.
     pub fn step<E: SqlEngine>(
         &mut self,
         host: Option<&DevHost<E>>,
         id: &str,
-        response: Option<(u16, &[u8])>,
+        response: Option<(u16, Option<&str>, &[u8])>,
         (now_ms, rows): (u64, Option<usize>),
     ) -> String {
         let Some(host) = host else {
@@ -422,7 +422,7 @@ impl Connect {
         if let Some(rows) = rows {
             self.sources.pace(id, rows);
         }
-        let step = self.sources.step(host, id, response, now_ms);
+        let step = self.sources.step_linked(host, id, response, now_ms);
         let mapped = self.sources.mapped(id);
         match step {
             Step::Request(request) => json!({"request": request, "mapped": mapped}).to_string(),

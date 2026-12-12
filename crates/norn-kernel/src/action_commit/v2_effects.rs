@@ -438,6 +438,16 @@ impl Admitted<'_> {
             .chain(self.effects.rules())
     }
 
+    /// Sources are governed even when no scalar property changes.
+    pub(super) fn link_sources(&self) -> std::collections::BTreeSet<&str> {
+        self.clauses
+            .action
+            .link_writes
+            .iter()
+            .map(|decl| decl.from.as_str())
+            .collect()
+    }
+
     /// The binding an accepted receipt writes onto, if any.
     pub(super) fn receipt_binding(&self) -> Option<&str> {
         self.effects.receipt_binding()

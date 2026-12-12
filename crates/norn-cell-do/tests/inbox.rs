@@ -332,7 +332,7 @@ fn drive_failed_sync_route(cell: &Cell, connect: &mut Connect, admin: &str, id: 
         answer = serde_json::from_str(&connect.step(
             cell.tenant.serving_host(),
             id,
-            Some((401, b"{}")),
+            Some((401, None, b"{}")),
             (NOW * 1000, None),
         ))
         .unwrap();

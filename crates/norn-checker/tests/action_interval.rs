@@ -92,33 +92,16 @@ fn a_binding_to_the_written_timestamps_is_admitted() {
     assert_eq!(findings, Vec::<String>::new());
 }
 
+#[rustfmt::skip]
 #[test]
 fn invalid_interval_bindings_are_refused() {
     let cases = [
-        (
-            json!({ "start": bound("starts_at", "starts_at"), "end": bound("missing", "ends_at") }),
-            "input \"missing\" must be a required string input",
-        ),
-        (
-            json!({ "start": bound("starts_at", "starts_at"), "end": bound("ends_at", "finishes_at") }),
-            "does not write property \"finishes_at\"",
-        ),
-        (
-            json!({ "start": bound("label", "label"), "end": bound("ends_at", "ends_at") }),
-            "property \"label\" must be a timestamp or a date",
-        ),
-        (
-            json!({ "start": bound("on_date", "on_date"), "end": bound("ends_at", "ends_at") }),
-            "both be timestamps or both be dates",
-        ),
-        (
-            json!({ "start": bound("starts_at", "starts_at"), "end": bound("starts_at", "starts_at") }),
-            "distinct inputs and properties",
-        ),
-        (
-            json!({ "start": bound("id", "starts_at"), "end": bound("ends_at", "ends_at") }),
-            "input \"id\" names the record",
-        ),
+        (json!({ "start": bound("starts_at", "starts_at"), "end": bound("missing", "ends_at") }), "input \"missing\" must be a required string input"),
+        (json!({ "start": bound("starts_at", "starts_at"), "end": bound("ends_at", "finishes_at") }), "does not write property \"finishes_at\""),
+        (json!({ "start": bound("label", "label"), "end": bound("ends_at", "ends_at") }), "property \"label\" must be a timestamp or a date"),
+        (json!({ "start": bound("on_date", "on_date"), "end": bound("ends_at", "ends_at") }), "both be timestamps or both be dates"),
+        (json!({ "start": bound("starts_at", "starts_at"), "end": bound("starts_at", "starts_at") }), "distinct inputs and properties"),
+        (json!({ "start": bound("id", "starts_at"), "end": bound("ends_at", "ends_at") }), "input \"id\" names the record"),
     ];
     for (interval, reason) in cases {
         let findings = set_findings(&reschedule_payload(&interval));

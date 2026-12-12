@@ -348,6 +348,7 @@ impl DefinitionCompiler<'_> {
                 "deadLetterPolicy",
                 "poll",
                 "pull",
+                "webhook",
             ],
         )?;
         let id = self.string(checker, Self::member(&members, "id", call)?)?;
@@ -486,6 +487,13 @@ impl DefinitionCompiler<'_> {
                 self.json(checker, expansion, p, 0)?,
             );
         }
+        if let Some(w) = members.get("webhook") {
+            self.validate_connector_webhook(checker, w)?;
+            exts.insert(
+                "norn.webhook/1".to_owned(),
+                self.json(checker, expansion, w, 0)?,
+            );
+        }
         if !exts.is_empty() {
             payload.insert("extensions".to_owned(), Value::Object(exts));
         }
@@ -529,6 +537,8 @@ impl DefinitionCompiler<'_> {
                     "resourceId",
                     "sourcePath",
                     "targetObjectKind",
+                    "coverage",
+                    "completeFor",
                     "into",
                     last_key,
                 ],
@@ -599,6 +609,7 @@ impl DefinitionCompiler<'_> {
                 "secretRef",
                 "prefix",
                 "format",
+                "extraHeaders",
                 "authorizationUrl",
                 "tokenUrl",
                 "scopes",
@@ -617,6 +628,7 @@ impl DefinitionCompiler<'_> {
                 "secretRef",
                 "prefix",
                 "format",
+                "extraHeaders",
             ],
             "oauth2" => &[
                 "kind",
@@ -635,6 +647,12 @@ impl DefinitionCompiler<'_> {
             }
         };
         let auth_m = self.closed_record(checker, auth, keys, &["kind"])?;
+        if let Some(extra) = auth_m.get("extraHeaders") {
+            for header in self.list(checker, extra)? {
+                let required = ["name", "secretRef"];
+                self.closed_record(checker, header, &["name", "secretRef", "prefix"], &required)?;
+            }
+        }
         if let Some(fmt) = auth_m.get("format") {
             let fm = self.closed_record(checker, fmt, &["kind", "separator"], &["kind"])?;
             let fkind = self.string(checker, Self::member(&fm, "kind", fmt)?)?;
@@ -703,142 +721,6 @@ impl DefinitionCompiler<'_> {
             };
             self.closed_record(checker, resource, keys, &["kind", "resourceId"])?;
         }
-        Ok(())
-    }
-
-    fn validate_connector_pull(
-        &self,
-        checker: &mut Checker,
-        pull: P<Node>,
-    ) -> Result<(), CompileError> {
-        let m = self.closed_record(
-            checker,
-            pull,
-            &["source", "pipeline", "feeds", "token"],
-            &["source", "pipeline", "feeds"],
-        )?;
-        if let Some(tok) = m.get("token") {
-            self.closed_record(checker, tok, &["header", "prefix"], &["header"])?;
-        }
-        for feed in self.list(checker, Self::member(&m, "feeds", pull)?)? {
-            self.validate_connector_pull_feed(checker, feed)?;
-        }
-        Ok(())
-    }
-
-    fn validate_connector_pull_feed(
-        &self,
-        checker: &mut Checker,
-        feed: P<Node>,
-    ) -> Result<(), CompileError> {
-        let f = self.closed_record(
-            checker,
-            feed,
-            &[
-                "dataset",
-                "request",
-                "itemsPath",
-                "paging",
-                "idPath",
-                "versionPath",
-                "fields",
-                "initial",
-                "mode",
-                "versionKind",
-            ],
-            &[
-                "dataset",
-                "request",
-                "itemsPath",
-                "paging",
-                "idPath",
-                "versionPath",
-                "fields",
-                "initial",
-            ],
-        )?;
-        if let Some(mode) = f.get("mode") {
-            let v = self.string(checker, mode)?;
-            if v != "full_snapshot" && v != "patch" {
-                return Err(CompileError::new(
-                    "NORN-FLOW-LITERAL",
-                    format!("unknown pull feed mode {v}"),
-                    mode,
-                ));
-            }
-        }
-        if let Some(vk) = f.get("versionKind") {
-            let v = self.string(checker, vk)?;
-            if !matches!(
-                v.as_str(),
-                "lexicographical" | "int64" | "uint64" | "rfc3339"
-            ) {
-                return Err(CompileError::new(
-                    "NORN-FLOW-LITERAL",
-                    format!("unknown pull feed versionKind {v}"),
-                    vk,
-                ));
-            }
-        }
-        self.closed_record(
-            checker,
-            Self::member(&f, "request", feed)?,
-            &["method", "path", "query", "headers", "body"],
-            &["method", "path"],
-        )?;
-        self.validate_connector_pull_paging(checker, Self::member(&f, "paging", feed)?)?;
-        let init_node = Self::member(&f, "initial", feed)?;
-        let init = self.closed_record(
-            checker,
-            init_node,
-            &["version", "id", "idDecimal"],
-            &["version"],
-        )?;
-        if init.has("id") == init.has("idDecimal") {
-            return Err(CompileError::new(
-                "NORN-FLOW-LITERAL",
-                "pull feed initial must declare exactly one of id or idDecimal",
-                init_node,
-            ));
-        }
-        if let Some(id_dec) = init.get("idDecimal") {
-            self.string(checker, id_dec)?;
-        }
-        Ok(())
-    }
-
-    fn validate_connector_pull_paging(
-        &self,
-        checker: &mut Checker,
-        paging_node: P<Node>,
-    ) -> Result<(), CompileError> {
-        let paging = self.closed_record(
-            checker,
-            paging_node,
-            &[
-                "kind",
-                "size",
-                "nextCursorPath",
-                "hasNextPath",
-                "cursorPath",
-            ],
-            &["kind", "size"],
-        )?;
-        let kind = self.string(checker, Self::member(&paging, "kind", paging_node)?)?;
-        let fields: &[&str] = match kind.as_str() {
-            "keyset" | "snapshot" => &["kind", "size"],
-            "cursor" => &["kind", "size", "nextCursorPath", "hasNextPath"],
-            "last_item" => &["kind", "size", "cursorPath", "hasNextPath"],
-            "token" => &["kind", "size", "nextCursorPath"],
-            _ => {
-                return Err(CompileError::new(
-                    "NORN-FLOW-LITERAL",
-                    format!("unknown paging kind {kind}"),
-                    paging_node,
-                ));
-            }
-        };
-        self.closed_record(checker, paging_node, fields, fields)?;
         Ok(())
     }
 }

@@ -6,6 +6,7 @@
 //! `call_action`, `get_object_query`, `get_queried_object`).
 
 mod access_eval;
+mod durable;
 #[cfg(feature = "scenario-harness")]
 pub mod evidence;
 #[cfg(feature = "scenario-harness")]
@@ -15,7 +16,7 @@ mod function_fixture;
 #[cfg(feature = "scenario-harness")]
 mod harness;
 mod policy;
-mod reference_eval;
+mod policy_index;
 #[cfg(test)]
 mod tests;
 

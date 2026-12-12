@@ -181,40 +181,19 @@ fn models_admit_checked_contracts_and_resolve_output_types_in_either_layer() {
     assert!(model_set_codes(&[model(&predictions)], &base).is_empty());
 }
 
+#[rustfmt::skip]
 #[test]
 fn a_predictions_type_that_does_not_fit_the_outputs_is_refused() {
     let pred = predicting_to(json!({"objectType": "sales.ChurnPrediction"}));
     for (prop, val) in [
         ("subject", Value::Null),
-        (
-            "model_version",
-            ir::primitive_property("model_version", "integer"),
-        ),
+        ("model_version", ir::primitive_property("model_version", "integer")),
         ("will_churn", Value::Null),
-        (
-            "churn_probability",
-            j(r#"{"id":"churn_probability","type":{"kind":"decimal","scale":2}}"#),
-        ),
-        (
-            "churn_probability",
-            ir::primitive_property("churn_probability", "integer"),
-        ),
-        (
-            "risk_band",
-            j(
-                r#"{"id":"risk_band","type":{"kind":"enum","values":[{"value":"low"}]},"constraints":{"nullable":true}}"#,
-            ),
-        ),
-        (
-            "risk_band",
-            j(
-                r#"{"id":"risk_band","type":{"kind":"enum","values":[{"value":"low"},{"value":"high"}]}}"#,
-            ),
-        ),
-        (
-            "will_churn",
-            j(r#"{"id":"will_churn","type":{"kind":"boolean"},"constraints":{"nullable":true}}"#),
-        ),
+        ("churn_probability", j(r#"{"id":"churn_probability","type":{"kind":"decimal","scale":2}}"#)),
+        ("churn_probability", ir::primitive_property("churn_probability", "integer")),
+        ("risk_band", j(r#"{"id":"risk_band","type":{"kind":"enum","values":[{"value":"low"}]},"constraints":{"nullable":true}}"#)),
+        ("risk_band", j(r#"{"id":"risk_band","type":{"kind":"enum","values":[{"value":"low"},{"value":"high"}]}}"#)),
+        ("will_churn", j(r#"{"id":"will_churn","type":{"kind":"boolean"},"constraints":{"nullable":true}}"#)),
     ] {
         assert_eq!(
             model_set_codes(

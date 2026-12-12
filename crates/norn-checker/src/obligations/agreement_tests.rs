@@ -32,55 +32,37 @@ fn affine(terms: &[(&str, i128)], constant: i128) -> Affine {
 
 /// Seeded mutant: `<` modelled as `<=` and `>` as `>=`.
 fn loosened(original: &Model) -> Option<Model> {
-    let Shape::Predicate(comparisons) = &original.shape else {
+    let mut mutant = original.clone();
+    let Shape::Predicate(comparisons) = &mut mutant.shape else {
         return None;
     };
-    let mut changed = false;
-    let comparisons: Vec<Comparison> = comparisons
-        .iter()
-        .map(|comparison| {
-            let operator = match comparison.operator {
-                Operator::Lt => Operator::Le,
-                Operator::Gt => Operator::Ge,
-                Operator::Eq | Operator::Ne | Operator::Le | Operator::Ge => comparison.operator,
-            };
-            changed = changed || operator != comparison.operator;
-            Comparison {
-                operator,
-                ..comparison.clone()
-            }
-        })
-        .collect();
-    changed.then(|| Model {
-        shape: Shape::Predicate(comparisons),
-        ..original.clone()
-    })
+    for comparison in comparisons {
+        comparison.operator = match comparison.operator {
+            Operator::Lt => Operator::Le,
+            Operator::Gt => Operator::Ge,
+            Operator::Eq | Operator::Ne | Operator::Le | Operator::Ge => comparison.operator,
+        };
+    }
+    (mutant.shape != original.shape).then_some(mutant)
 }
 
 /// Seeded mutant: every literal read without its rescale to the common scale.
 fn unscaled(original: &Model) -> Option<Model> {
     let factor = 10_i128.checked_pow(original.scale)?;
-    let drop = |value: &Affine| Affine {
-        constant: value.constant.checked_div(factor).unwrap_or_default(),
-        coefficients: value.coefficients.clone(),
+    let unscale = |term: &mut Affine| {
+        term.constant = term.constant.checked_div(factor).unwrap_or_default();
     };
-    let shape = match &original.shape {
-        Shape::Number(value) => Shape::Number(drop(value)),
-        Shape::Predicate(comparisons) => Shape::Predicate(
-            comparisons
-                .iter()
-                .map(|comparison| Comparison {
-                    operator: comparison.operator,
-                    left: drop(&comparison.left),
-                    right: drop(&comparison.right),
-                })
-                .collect(),
-        ),
-    };
-    (shape != original.shape).then(|| Model {
-        shape,
-        ..original.clone()
-    })
+    let mut mutant = original.clone();
+    match &mut mutant.shape {
+        Shape::Number(value) => unscale(value),
+        Shape::Predicate(comparisons) => {
+            for comparison in comparisons {
+                unscale(&mut comparison.left);
+                unscale(&mut comparison.right);
+            }
+        }
+    }
+    (mutant.shape != original.shape).then_some(mutant)
 }
 
 fn caught(report: &Report) -> bool {

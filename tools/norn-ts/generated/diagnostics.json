@@ -705,6 +705,14 @@
       "no_fix": null
     },
     {
+      "code": "artifact_set.webhook.invalid_binding",
+      "tier": "T3",
+      "severity": "error",
+      "message": "a norn.webhook/1 binding does not resolve to a webhook resource, mapping and dataset of its connector: {detail}",
+      "fix": "Bind each webhook resource once to a published Norn.mapping version whose source schema belongs to the connector's namespace and declares the bound dataset, and read that dataset in one of the mapping's maps.",
+      "no_fix": null
+    },
+    {
       "code": "business_pack.validation.invalid_payload",
       "tier": "T2",
       "severity": "error",
@@ -1598,6 +1606,14 @@
       "severity": "error",
       "message": "a relational view names a column that its input row does not have",
       "fix": "Name a column of the input node's row; columns from a join carry the join's prefix.",
+      "no_fix": null
+    },
+    {
+      "code": "domain.law.cross_entity_transition_deadlock",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "a law constrains the lifecycle of a linked object, so it can refuse that object's own transitions: {detail}",
+      "fix": "Move the constraint into a precondition on the actions of the law's entity, or declare the law on the linked entity itself.",
       "no_fix": null
     },
     {

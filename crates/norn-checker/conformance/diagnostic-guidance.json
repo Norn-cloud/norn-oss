@@ -352,6 +352,10 @@
     "fix": "Reference an artifact visible from the referring artifact's scope, or widen the target artifact's scope across the reported dimension."
   },
   {
+    "code": "artifact_set.webhook.invalid_binding",
+    "fix": "Bind each webhook resource once to a published Norn.mapping version whose source schema belongs to the connector's namespace and declares the bound dataset, and read that dataset in one of the mapping's maps."
+  },
+  {
     "code": "business_pack.validation.invalid_payload",
     "fix": "Fix the BusinessPackIR payload at the reported path to match the business pack schema and declared member types."
   },
@@ -798,6 +802,10 @@
   {
     "code": "derived.validation.unknown_column",
     "fix": "Name a column of the input node's row; columns from a join carry the join's prefix."
+  },
+  {
+    "code": "domain.law.cross_entity_transition_deadlock",
+    "fix": "Move the constraint into a precondition on the actions of the law's entity, or declare the law on the linked entity itself."
   },
   {
     "code": "domain.lifecycle.dead_state",

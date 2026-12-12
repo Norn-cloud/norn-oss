@@ -200,3 +200,45 @@ fn v2_connector_function_binding_admission_table() {
         assert_eq!(got, want_codes.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>(), "{label}");
     }
 }
+
+/// Connector admission refuses what the pull host refuses (paging members of
+/// another kind, paging parameters the declared query also sends, extra API-key
+/// headers beside a query-placed key), and a webhook binding admits only over
+/// its own webhook resource, to a pinned mapping reading its own source.
+#[rustfmt::skip]
+#[test]
+fn connector_admission_matches_the_hosts_and_binds_webhooks_to_own_sources() {
+    let parse = |text: &str| -> Value { serde_json::from_str(text).expect("json") };
+    let texts = [include_str!("../../../fixtures/packs/erpnext-rest/artifacts/erpnext.rest.mapping.json"), include_str!("../../../fixtures/packs/erpnext-rest/artifacts/erpnext.rest.source.json")];
+    let base = texts.map(|text| decode_artifact_json(&parse(text)).expect("fixture"));
+    let ctx = EntityArtifactSetContext { registry: &BTreeSet::new(), base: &base, tenant: None };
+    let hook = |resource: &str, version: &str, dataset: &str| json!({"bindings": [{"resourceId": resource, "dataset": dataset, "idPath": "/name",
+        "mapping": {"artifactId": "erpnext.rest.mapping", "version": version},
+        "signature": {"algorithm": "hmac_sha256", "header": "X-Sig", "secretRef": "hook_key", "encoding": "hex"}}]});
+    let extra = json!([{"name": "X-App-Key", "secretRef": "app_key"}]);
+    let mut doc = parse(include_str!("../../../fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json"));
+    doc["payload"]["resources"] = json!([doc["payload"]["resources"][0], {"kind": "webhook", "resourceId": "hook", "eventType": "e", "payloadPath": ""}]);
+    doc["payload"]["extensions"]["norn.webhook/1"] = hook("hook", "0.2.0", "Party");
+    doc["payload"]["extensions"]["norn.pull/1"]["feeds"][0]["paging"] = json!({"kind": "offset", "pageSize": 50, "limitParam": "n", "offsetParam": "at"});
+    let (local, set) = (Some("connector.validation.invalid_payload"), Some("artifact_set.webhook.invalid_binding"));
+    let (webhook, paging, auth) = ("/payload/extensions/norn.webhook~11", "/payload/extensions/norn.pull~11/feeds/0/paging", "/payload/auth");
+    for (pointer, member, value, want) in [
+        (webhook, None, hook("hook", "0.2.0", "Party"), None),
+        (webhook, None, hook("x", "0.2.0", "Party"), local),
+        (webhook, None, hook("hook", "9.9.9", "Party"), set),
+        (webhook, None, hook("hook", "0.2.0", "Nope"), set),
+        (paging, Some("size"), json!(50), local),
+        (paging, Some("limitParam"), json!("limit_start"), local),
+        (paging, None, json!({"kind": "link_header", "size": 5, "cursorParam": "order_by"}), local),
+        (auth, Some("extraHeaders"), extra.clone(), None),
+        (auth, Some("placement"), json!("query"), None),
+        (auth, None, json!({"kind": "api_key", "authId": "a", "placement": "query", "name": "key", "secretRef": "s", "extraHeaders": extra}), local),
+    ] {
+        let mut doc = doc.clone();
+        let at = doc.pointer_mut(pointer).expect("pointer");
+        match member { Some(member) => at[member] = value.clone(), None => *at = value.clone() }
+        let found = check_artifact_set(&[decode_artifact_json(&doc).expect("connector")], &ctx);
+        let got = found.iter().map(|d| d.code.as_str()).find(|code| [local, set].contains(&Some(*code)));
+        assert_eq!(got, want, "{pointer} {member:?} {value}: {found:#?}");
+    }
+}

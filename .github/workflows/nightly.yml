@@ -84,7 +84,11 @@ jobs:
         run: bash scripts/ci/moon-group.sh "$NORN_CI_TASK" --summary detailed
 
   deep-property-dst:
-    name: nightly (deep-property-dst)
+    name: nightly (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [deep-property-dst, vopr]
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ${{ vars.NORN_MAIN_RUNNER != '' && (github.event_name == 'schedule' || (contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor))) && vars.NORN_MAIN_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 90
@@ -121,15 +125,17 @@ jobs:
           tool: nextest@0.9.152,mold@3.0.0
           fallback: none
       - name: Run high-budget kernel and cell property and DST suites
+        if: matrix.suite == 'deep-property-dst'
         run: |
           set -euo pipefail
-          cargo nextest --profile ci run --locked --no-fail-fast \
+          cargo nextest --profile ci run --locked --no-tests fail --no-fail-fast \
             -p norn-kernel -p norn-cell --test suites \
             -E 'test(/^psm_/) | test(/^cell_host/) | test(/^mapping_links::/) | test(/^action_commit::/) | test(/^decision_commit::/) | test(/^invariant_commit::/) | test(/^snapshot_observe::/) | test(/^result_reconciliation::/) | test(/^location_hierarchy::/) | test(/^outbox_/) | test(/^read_envelope::/)'
       - name: Run 2,000-seed norn-vopr nightly sweep (PRAGMA synchronous = FULL)
+        if: matrix.suite == 'vopr'
         run: |
           set -euo pipefail
-          cargo nextest --profile ci run --locked --run-ignored only \
+          cargo nextest --profile ci run --locked --no-tests fail --run-ignored only \
             -p norn-cell --test suites \
             -E 'test(/^vopr::vopr_nightly_2000_seed_sweep$/)'
 
@@ -227,6 +233,9 @@ jobs:
           cargo mutants \
             --no-times \
             --test-tool=nextest \
+            --test-package norn-kernel \
+            --test-package norn-cell \
+            --test-package norn-authz \
             --timeout 120 \
             --jobs 2 \
             --cargo-arg=--locked \
@@ -241,6 +250,16 @@ jobs:
             -f crates/norn-cell/src/write.rs \
             -f crates/norn-cell/src/outbox_generations.rs \
             -f crates/norn-authz/src/scope_core.rs
+      - name: Require both constant read-token mutants to be caught
+        run: |
+          set -euo pipefail
+          for value in true false; do
+            grep -Eq "^crates/norn-kernel/src/read_token_check[.]rs:[0-9]+:[0-9]+: replace validate_read_token -> bool with $value$" \
+              "$RUNNER_TEMP/mutants/mutants.out/caught.txt" || {
+                echo "::error::Missing caught validate_read_token -> $value mutant"
+                exit 1
+              }
+          done
       - name: Upload mutation testing report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

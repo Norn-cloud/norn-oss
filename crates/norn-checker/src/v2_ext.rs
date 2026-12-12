@@ -8,6 +8,9 @@
 //! action; `Norn.view` (`view`) requires `reveal` grants only.
 
 mod connector_binding;
+pub mod coverage;
+mod endorsements;
+pub use endorsements::{ActionEndorsement, action_endorsements};
 mod flow_text;
 pub mod law_flow;
 mod view;
@@ -21,7 +24,7 @@ use norn_ir::access::{
     AccessCondition, AccessRule, decode_policy_declassify_rules, decode_policy_reveal_rules,
 };
 use norn_ir::entity_v2::object::{ObjectTypeName, PropertyId};
-use norn_ir::v2::core::{Block, CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3};
+use norn_ir::v2::core::{CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3};
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{ImplicitRead, IntegrityLevel, LabelExpr, LabelSet, grants_endorse};
 use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3};
@@ -111,7 +114,11 @@ pub fn v2_laws(artifacts: &[ArtifactEnvelope]) -> Vec<V2Law> {
 #[must_use]
 pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
     let candidates = extensions(artifacts);
-    if candidates.is_empty() {
+    if candidates.is_empty()
+        && !artifacts
+            .iter()
+            .any(|a| a.kind() == norn_ir::ArtifactKind::Connector)
+    {
         return Vec::new();
     }
     let pool: Vec<&ArtifactEnvelope> = base.iter().chain(artifacts).collect();
@@ -127,7 +134,7 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
             site.push(codes::CORE_ADMIT, &format!("{SLOT}{suffix}"), msg);
         }
         if let Some(action) = ext.get("action") {
-            world.action(&mut site, payload, action);
+            world.action(&mut site, payload, action, None);
         }
         for (index, view) in array(at(ext, "/views")).iter().enumerate() {
             world.view(&mut site, index, view, at(ext, "/object/name").as_str());
@@ -140,6 +147,7 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
         out.extend(crate::derivation_bounds::check(&artifact.artifact_id, ext));
     }
     let declared: Vec<_> = pool.iter().map(|a| (*a, payload_json(a))).collect();
+    coverage::check(&declared, &world, &mut out);
     let named: BTreeSet<_> = candidates
         .iter()
         .map(|(a, _)| a.artifact_id.as_str())
@@ -383,7 +391,13 @@ impl World {
         out
     }
 
-    fn action(&self, site: &mut Site<'_>, payload: &Value, action: &Value) {
+    fn action(
+        &self,
+        site: &mut Site<'_>,
+        payload: &Value,
+        action: &Value,
+        mut sites: Option<&mut Vec<ActionEndorsement>>,
+    ) {
         let action_id = at(action, "/contract/actionId")
             .as_str()
             .unwrap_or_default();
@@ -400,13 +414,7 @@ impl World {
                 .unwrap_or(&none),
         };
         let aliases = aliases(action);
-        let core_env = CoreEnv {
-            aliases: aliases
-                .keys()
-                .map(|alias| (alias.clone(), ReadSource::Snapshot))
-                .collect(),
-            budget: BUDGET,
-        };
+        let core_env = snapshot_env(aliases.keys().cloned());
         let writes = self.writes(action, &core_env, &audit);
         let (governing, laws) = self.governing(action, &writes);
         let mut deciders = Vec::new();
@@ -443,6 +451,17 @@ impl World {
                 schema: &schema,
             };
             let report = facts.summarize(&self.catalog, &flows);
+            if let Some(out) = sites.as_deref_mut() {
+                endorsements::record(
+                    out,
+                    (site.artifact, action_id, access.unwrap_or_default()),
+                    (&program.pointer, &rule.rule_id),
+                    (&object_type, &property),
+                    &aliases,
+                    core,
+                    report.summary.endorse,
+                );
+            }
             if !self.public(&report.summary.commit_pc, &schema) {
                 untrusted_decider |= self.untrusted(&report.summary.commit_pc, &schema);
                 deciders.push(report.summary.commit_pc);
@@ -467,11 +486,30 @@ impl World {
                 );
             }
         }
+        if writes.is_empty() && !array(at(action, "/linkWrites")).is_empty() {
+            untrusted_decider |= self.add_link_deciders(&laws, &mut deciders);
+        }
         if !deciders.is_empty() {
             let decider = LabelExpr::Join { parts: deciders };
             let clears = release(untrusted_decider);
             site.commits(action_id, &blame(&self.catalog, &decider, &laws), clears);
         }
+    }
+
+    fn add_link_deciders(
+        &self,
+        laws: &[(String, LabelSet)],
+        deciders: &mut Vec<LabelExpr>,
+    ) -> bool {
+        let mut untrusted = false;
+        for (_, label) in laws {
+            let source = LabelExpr::Static {
+                label: label.clone(),
+            };
+            untrusted |= self.untrusted(&source, &BTreeMap::new());
+            deciders.push(source);
+        }
+        untrusted
     }
 
     fn resolve_sink(
@@ -860,11 +898,12 @@ pub(crate) fn env_of(rule: &Value) -> CoreEnv {
 }
 
 fn env(slice: &[norn_ir::SliceDeclaration]) -> CoreEnv {
+    snapshot_env(slice.iter().map(|entry| entry.name.clone()))
+}
+
+fn snapshot_env(names: impl Iterator<Item = String>) -> CoreEnv {
     CoreEnv {
-        aliases: slice
-            .iter()
-            .map(|entry| (entry.name.clone(), ReadSource::Snapshot))
-            .collect(),
+        aliases: names.map(|name| (name, ReadSource::Snapshot)).collect(),
         budget: BUDGET,
     }
 }
@@ -928,44 +967,7 @@ fn strings(value: &Value) -> Vec<String> {
 
 /// Visit every operation of `core`: its body, branches, fold steps and match arms.
 pub(crate) fn each_op<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Op)) {
-    each_block_op(&core.body, visit);
-    for table in core.tables.iter() {
-        for arm in table.arms.iter() {
-            each_block_op(&arm.body, visit);
-            if let Some(guard) = &arm.guard {
-                each_block_op(guard, visit);
-            }
-        }
-    }
-}
-
-fn each_block_op<'a>(block: &'a Block, visit: &mut impl FnMut(&'a Op)) {
-    for binding in &block.lets {
-        visit(&binding.op);
-        match &binding.op {
-            Op::If {
-                then, otherwise, ..
-            } => {
-                each_block_op(then, visit);
-                each_block_op(otherwise, visit);
-            }
-            Op::Fold { step, .. } => each_block_op(step, visit),
-            Op::Const { .. }
-            | Op::Param { .. }
-            | Op::Read { .. }
-            | Op::Exists { .. }
-            | Op::Un { .. }
-            | Op::Bin { .. }
-            | Op::Div { .. }
-            | Op::DateAddMonths { .. }
-            | Op::Match { .. }
-            | Op::Unwrap { .. }
-            | Op::Field { .. }
-            | Op::Declassify { .. }
-            | Op::Endorse { .. }
-            | Op::ReadSetting { .. } => {}
-        }
-    }
+    law_flow::each_let(core, &mut |binding| visit(&binding.op));
 }
 
 fn declassifications(core: &CoreProgram) -> BTreeSet<String> {
