@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::{FieldValue, RowExpr, expression_read_paths_with_closures, row_expression};
+use norn_expr::{FieldValue, expression_read_paths_with_closures, row_expression};
+use norn_ir::v2::row::RowExpr;
 use norn_ir::{ArtifactKind, JsonValue};
 
 use super::BundleMode;

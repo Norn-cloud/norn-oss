@@ -66,7 +66,8 @@ use crate::metric::codes as metric_codes;
 
 /// The column type vocabulary, and the bounded row-expression tree another
 /// engine lowers (VIEW-ENGINE-1); re-exported so engines need no other edge.
-pub use norn_expr::{RowArithmetic, RowComparison, RowExpr, Type};
+pub use norn_expr::Type;
+pub use norn_ir::v2::row::{RowArithmetic, RowComparison, RowExpr};
 
 /// The ZEN root every transform expression reads its row from: `input.<column>`.
 pub const ROW_ROOT: &str = "input";

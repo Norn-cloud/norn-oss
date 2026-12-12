@@ -4532,7 +4532,6 @@ dependencies = [
  "norn-cell",
  "norn-checker",
  "norn-core",
- "norn-expr",
  "norn-ir",
  "norn-kernel",
  "serde",

@@ -679,7 +679,7 @@ pub fn law_rule(
 /// source uses anything outside that subset (VIEW-ENGINE-1). A `None` law is
 /// decided by the per-row evaluator alone.
 #[must_use]
-pub fn law_row_tree(source: &str) -> Option<norn_expr::RowExpr> {
+pub fn law_row_tree(source: &str) -> Option<norn_ir::v2::row::RowExpr> {
     norn_expr::row_expression(source, "self").ok().flatten()
 }
 

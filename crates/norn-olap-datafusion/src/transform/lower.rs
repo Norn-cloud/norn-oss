@@ -1,7 +1,7 @@
 //! VIEW-ENGINE-1 on `DataFusion`: an admitted plan lowered, before any read,
 //! to one typed specification per node with its `DataFusion` expressions
 //! built. The lowered subset is the `DuckDB` engine's exactly: expressions
-//! through `norn_expr::RowExpr`, no computed or compared timestamp, no
+//! through `norn_ir::v2::row::RowExpr`, no computed or compared timestamp, no
 //! normalized key join, no timestamp group without a grain, no decimal
 //! scale above 18 and no non-scalar column; anything else refuses
 //! `core.compute.unsupported_engine` here, so an unsupported plan reads
@@ -178,7 +178,7 @@ fn tree_expr(tree: &RowExpr, schema: &NodeSchema) -> Result<Expr, CellError> {
     Ok(match tree {
         RowExpr::Null => lit(ScalarValue::Null),
         RowExpr::Bool(flag) => lit(*flag),
-        RowExpr::Number(value) => number(value.as_str())?,
+        RowExpr::Number(value) => number(&value.canonical())?,
         RowExpr::Text(text) => lit(text.clone()),
         RowExpr::Column(column_name) => {
             if kind(&column(schema, column_name)?.ty)? == Kind::Timestamp {

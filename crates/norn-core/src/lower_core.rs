@@ -10,7 +10,7 @@ use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
 use norn_ir::{DecimalLiteral, PropertyId, Rounding, UnitRef};
 
-use crate::row_tree::{RowArithmetic, RowComparison, RowExpr};
+use norn_ir::v2::row::{RowArithmetic, RowComparison, RowExpr};
 
 /// A construct outside the lowerable fragment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,7 +305,7 @@ impl Lower<'_> {
                     value: Literal::Bool(*flag),
                 },
             ),
-            RowExpr::Number(number) => self.number(number.as_str()),
+            RowExpr::Number(number) => self.number(&number.canonical()),
             RowExpr::Text(text) => {
                 let max_bytes = u32::try_from(text.len())
                     .map_err(|_error| unsupported("text", "literal too long"))?;

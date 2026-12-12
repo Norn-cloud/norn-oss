@@ -98,7 +98,7 @@ fn lower(tree: &RowExpr) -> Option<RowPredicate> {
     Some(match tree {
         RowExpr::Null => P::Null,
         RowExpr::Bool(flag) => P::Bool(*flag),
-        RowExpr::Number(number) => P::Number(number.as_str().to_owned()),
+        RowExpr::Number(number) => P::Number(number.canonical()),
         RowExpr::Text(text) => P::Text(text.clone()),
         RowExpr::Column(name) => P::Column(name.clone()),
         RowExpr::Not(inner) => P::Not(Box::new(lower(inner)?)),

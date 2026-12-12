@@ -1012,7 +1012,7 @@ fn zen_column(column: &str, at: usize) -> Result<String, Refusal> {
     for path in [format!("{root}.{column}"), format!("{root}[\"{column}\"]")] {
         if matches!(
             norn_expr::row_expression(&path, root),
-            Ok(Some(norn_expr::RowExpr::Column(read))) if read == column
+            Ok(Some(norn_ir::v2::row::RowExpr::Column(read))) if read == column
         ) {
             return Ok(path);
         }
@@ -1512,22 +1512,21 @@ mod properties {
 
     use std::collections::BTreeSet;
 
-    use norn_ir::ArtifactEnvelope;
+    use norn_ir::{ArtifactEnvelope, Decimal};
     use proptest::collection::vec;
     use proptest::option;
     use proptest::prelude::*;
     use proptest::sample::select;
     use serde_json::{Value, json};
 
-    use norn_expr::{RowArithmetic, RowComparison, RowExpr, row_expression};
+    use norn_ir::v2::row::{RowArithmetic, RowComparison, RowExpr};
 
     use super::{
         Call, CallQualifier, Ex, Item, JoinClause, Over, RESERVED, Scope, Select, Source, SqlMeta,
         constant, lower_sql, parse, sql_artifact,
     };
-    use crate::Diagnostic;
-    use crate::codes;
     use crate::entity_instance::EffectiveCatalog;
+    use crate::{Diagnostic, codes};
 
     fn print_query(selects: &[Select]) -> String {
         selects
@@ -1641,7 +1640,9 @@ mod properties {
             Ex::Column(alias, column) => {
                 RowExpr::Column(scope.column(alias.as_deref(), column, 0).ok()?)
             }
-            Ex::Number(text) => RowExpr::Number(super::zen_number(text).parse().ok()?),
+            Ex::Number(text) => {
+                RowExpr::Number(Decimal::parse_wire(&super::zen_number(text)).ok()?)
+            }
             Ex::Text(text) => RowExpr::Text(text.clone()),
             Ex::Bool(flag) => RowExpr::Bool(*flag),
             Ex::Null => RowExpr::Null,
@@ -2301,7 +2302,7 @@ mod properties {
                 .and_then(|column| column["expression"].as_str())
                 .expect("the projected value");
             for (zen, ex) in [(predicate, select.filter.as_ref().expect("filter")), (projected, &select.items[0].ex)] {
-                let tree = row_expression(zen, "input")
+                let tree = norn_expr::row_expression(zen, "input")
                     .map_err(|error| TestCaseError::fail(format!("{zen:?} does not parse: {error}")))?;
                 prop_assert_eq!(tree, expected(ex, &scope), "SQL {} lowered to {:?}", sql, zen);
             }

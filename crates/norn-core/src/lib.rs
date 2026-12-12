@@ -54,6 +54,7 @@ mod abs;
 mod check;
 mod eval;
 mod footprint;
+pub mod lower_core;
 mod num;
 mod ops;
 mod pat;

@@ -81,7 +81,6 @@ mod fuel;
 mod fuel_core;
 pub mod graph;
 mod literals;
-pub mod lower_core;
 mod prepared;
 mod reads;
 mod row_tree;
@@ -134,5 +133,5 @@ pub use reads::{
     ExpressionReads, expression_element_paths, expression_read_paths,
     expression_read_paths_with_closures, expression_reads, unary_test_reads,
 };
-pub use row_tree::{RowArithmetic, RowComparison, RowExpr, row_expression};
+pub use row_tree::row_expression;
 pub use value::{Number, Value};

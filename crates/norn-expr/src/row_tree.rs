@@ -12,66 +12,8 @@
 use zen_expression::lexer::{ArithmeticOperator, ComparisonOperator, LogicalOperator, Operator};
 use zen_expression::parser::Node;
 
-use crate::{ExprError, Number};
-
-/// An arithmetic operator another engine computes exactly.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RowArithmetic {
-    /// `+`.
-    Add,
-    /// `-`.
-    Subtract,
-    /// `*`.
-    Multiply,
-}
-
-/// A comparison operator.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RowComparison {
-    /// `==`.
-    Equal,
-    /// `!=`.
-    NotEqual,
-    /// `<`.
-    Less,
-    /// `<=`.
-    LessOrEqual,
-    /// `>`.
-    Greater,
-    /// `>=`.
-    GreaterOrEqual,
-}
-
-/// One node of the lowerable row-expression subset.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RowExpr {
-    /// `null`.
-    Null,
-    /// A Boolean literal.
-    Bool(bool),
-    /// An exact number literal.
-    Number(Number),
-    /// A string literal.
-    Text(String),
-    /// `root.<column>`.
-    Column(String),
-    /// `not x`.
-    Not(Box<RowExpr>),
-    /// `-x`.
-    Negate(Box<RowExpr>),
-    /// `x op y`.
-    Arithmetic(RowArithmetic, Box<RowExpr>, Box<RowExpr>),
-    /// `x op y`.
-    Compare(RowComparison, Box<RowExpr>, Box<RowExpr>),
-    /// `x and y`.
-    And(Box<RowExpr>, Box<RowExpr>),
-    /// `x or y`.
-    Or(Box<RowExpr>, Box<RowExpr>),
-    /// `x ?? y`.
-    Coalesce(Box<RowExpr>, Box<RowExpr>),
-    /// `c ? x : y`.
-    Conditional(Box<RowExpr>, Box<RowExpr>, Box<RowExpr>),
-}
+use crate::ExprError;
+use norn_ir::v2::row::{RowArithmetic, RowComparison, RowExpr};
 
 /// Project `source` onto [`RowExpr`] with row reads rooted at `root`;
 /// `Ok(None)` when it uses anything outside the subset.
@@ -90,7 +32,9 @@ fn project(node: &Node<'_>, root: &str) -> Option<RowExpr> {
     Some(match node {
         Node::Null => RowExpr::Null,
         Node::Bool(flag) => RowExpr::Bool(*flag),
-        Node::Number(number) => RowExpr::Number(number.normalize().to_string().parse().ok()?),
+        Node::Number(number) => {
+            RowExpr::Number(norn_ir::Decimal::parse_wire(&number.normalize().to_string()).ok()?)
+        }
         Node::String(text) => RowExpr::Text((*text).to_owned()),
         Node::Parenthesized(inner) => project(inner, root)?,
         Node::Member { .. } => {

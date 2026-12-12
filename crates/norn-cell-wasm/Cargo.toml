@@ -17,7 +17,6 @@ conformance = []
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
 norn-checker = { path = "../norn-checker" }
 norn-core = { path = "../norn-core" }
-norn-expr = { path = "../norn-expr" }
 norn-ir = { path = "../norn-ir" }
 norn-kernel = { path = "../norn-kernel", default-features = false }
 serde = { version = "1.0.228", features = ["derive"] }

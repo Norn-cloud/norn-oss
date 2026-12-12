@@ -32,6 +32,7 @@ pub mod integrity;
 pub mod label;
 pub mod matching;
 pub mod proof;
+pub mod row;
 pub mod ty;
 pub mod view;
 

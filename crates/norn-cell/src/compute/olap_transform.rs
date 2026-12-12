@@ -179,14 +179,14 @@ fn sql(tree: &RowExpr, schema: &NodeSchema) -> Result<String, CellError> {
         RowExpr::Null => "NULL".to_owned(),
         RowExpr::Bool(flag) => if *flag { "TRUE" } else { "FALSE" }.to_owned(),
         RowExpr::Number(number) => {
-            let text = number.as_str();
+            let text = number.canonical();
             let scale = text
                 .split_once('.')
                 .map_or(0, |(_, fraction)| fraction.len());
             if scale > 18 {
                 return unsupported();
             }
-            format!("CAST({} AS DECIMAL(38,{scale}))", literal(text))
+            format!("CAST({} AS DECIMAL(38,{scale}))", literal(&text))
         }
         RowExpr::Text(text) => literal(text),
         RowExpr::Column(name) => {

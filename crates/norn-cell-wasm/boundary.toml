@@ -4,7 +4,6 @@ allowed_norn = [
   "norn-authz",
   "norn-checker",
   "norn-core",
-  "norn-expr",
   "norn-ir",
   "norn-kernel",
 ]

@@ -18,8 +18,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{Abs, CoreEnv, Totality, admit_core};
-use norn_expr::RowExpr;
 use norn_ir::v2::core::ReadSource;
+use norn_ir::v2::row::RowExpr;
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
 use norn_ir::{
     ActionEffectProgram, ActionRoot, DecimalLiteral, JsonValue, PropertyConstraints, PropertyType,
@@ -222,7 +222,7 @@ fn derive_is_total(
         };
         columns.insert(name.clone(), ty);
     }
-    let Ok(lowered) = norn_expr::lower_core::lower_core(&aliased.expr, ALIAS, &columns) else {
+    let Ok(lowered) = norn_core::lower_core::lower_core(&aliased.expr, ALIAS, &columns) else {
         return false;
     };
     let env = CoreEnv {

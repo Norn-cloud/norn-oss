@@ -5,9 +5,9 @@
 //! complete writer coverage, the declared functional and faithful affine deltas.
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::{RowComparison, RowExpr};
 use norn_ir::function::Digest;
 use norn_ir::runtime::RuntimeValue;
+use norn_ir::v2::row::{RowComparison, RowExpr};
 use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, UnitRef, ZenExpression};
 
 /// The extracted, proved acceptance decision for one writer.

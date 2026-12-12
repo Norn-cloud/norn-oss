@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 
+use norn_core::lower_core::{CoreCall, CoreExpr, lower_core_expr};
 use norn_core::{ContractError, CoreEnv, Dec, EvalExit, ValidatedInputs, Value, admit_core, eval};
-use norn_expr::lower_core::{CoreCall, CoreExpr, lower_core_expr};
-use norn_expr::{Number, RowExpr};
 use norn_ir::v2::core::{
     Block, CoreProgram, DateOverflowMode, Let, Literal, Op, ReadPath, ReadSource,
 };
 use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::matching::{Arm, HitPolicyV3, MatchTable, Pat};
+use norn_ir::v2::row::RowExpr;
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
 use norn_ir::{DecimalLiteral, Rounding};
 use serde::Deserialize;
@@ -363,7 +363,11 @@ fn observe(program: CoreProgram, mut reads: BTreeMap<ReadPath, Value>) -> Option
         EvalExit::Value(value) => match value {
             Value::Date(d) => json!(d.to_string()),
             Value::Int(n) => json!(n.to_string()),
-            Value::Dec(d) => json!(d.to_string().parse::<Number>().ok()?.as_str()),
+            Value::Dec(d) => json!(
+                norn_ir::Decimal::parse_wire(&d.to_string())
+                    .ok()?
+                    .canonical()
+            ),
             Value::Bool(b) => json!(b),
             Value::None => Json::Null,
             Value::Text(_)
