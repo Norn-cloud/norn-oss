@@ -208,7 +208,7 @@ impl PolicySnapshot {
     pub(super) fn from_canonical_set(canonical_set: &str) -> Result<Self, Refusal> {
         let artifacts = kernel_set::retained_artifacts(canonical_set).map_err(Refusal::host)?;
         let model = kernel_set::serving_model(&artifacts).map_err(Refusal::host)?;
-        Self::from_model(&artifacts, &model)
+        Self::from_model(canonical_set, &artifacts, &model)
     }
 
     pub(super) fn from_installed_model(
@@ -216,10 +216,11 @@ impl PolicySnapshot {
         model: &norn_cell::Model,
     ) -> Result<Self, Refusal> {
         let artifacts = kernel_set::retained_artifacts(canonical_set).map_err(Refusal::host)?;
-        Self::from_model(&artifacts, model)
+        Self::from_model(canonical_set, &artifacts, model)
     }
 
     fn from_model(
+        canonical_set: &str,
         artifacts: &[norn_ir::ArtifactEnvelope],
         model: &norn_cell::Model,
     ) -> Result<Self, Refusal> {
@@ -238,8 +239,8 @@ impl PolicySnapshot {
             model.property_types(),
             &actions,
         );
-        let ancestry = super::reference_eval::type_ancestry(model);
-        let mut policies: BTreeMap<&str, Vec<PolicyRule>> = BTreeMap::new();
+        let ancestry = super::policy_index::type_ancestry(model);
+        let mut expanded = BTreeMap::new();
         for artifact in artifacts {
             if artifact.kind() != ArtifactKind::Policy {
                 continue;
@@ -250,20 +251,32 @@ impl PolicySnapshot {
                     norn_kernel::authz::expand_generic_access_rules(&access, &projection)
                         .map_err(Refusal::host)?;
                 rules.extend(access.rules);
-                policies.insert(
+                expanded.insert(
                     artifact.artifact_id.as_str(),
-                    rules
-                        .into_iter()
-                        .map(|rule| PolicyRule {
-                            #[cfg(feature = "scenario-harness")]
-                            policy_id: access.policy_id.clone(),
-                            rule,
-                        })
-                        .collect(),
+                    norn_ir::access::AccessIr::with_rules(access.policy_id, rules),
                 );
             }
         }
-        let (reads, slice_reads) = super::reference_eval::index_reads(&policies);
+        let (ids, normalized): (Vec<_>, Vec<_>) = expanded.into_iter().unzip();
+        let safe_types =
+            super::policy_index::row_independent_types(&ancestry, canonical_set, &normalized);
+        let policies = ids
+            .into_iter()
+            .zip(normalized)
+            .map(|(id, access)| {
+                let rules = access
+                    .rules
+                    .into_iter()
+                    .map(|rule| PolicyRule {
+                        #[cfg(feature = "scenario-harness")]
+                        policy_id: access.policy_id.clone(),
+                        rule,
+                    })
+                    .collect();
+                (id, rules)
+            })
+            .collect();
+        let (reads, slice_reads) = super::policy_index::index_reads(&policies);
         let mut governed = BTreeMap::new();
         for action in &actions {
             let Some(access_ref) = &action.access else {
@@ -310,10 +323,8 @@ impl PolicySnapshot {
             .filter_map(|artifact| norn_ir::access::decode_policy_declassify_rules(artifact).ok())
             .flatten()
             .collect();
-        let safe_types =
-            super::reference_eval::row_independent_types(&ancestry, &reads, &slice_reads);
         let reference_actions =
-            super::reference_eval::reference_actions(&actions, &governed, &safe_types);
+            super::policy_index::reference_actions(&actions, &governed, &safe_types);
         Ok(Self {
             rules: std::sync::Arc::new(PolicyRules {
                 governed,
@@ -339,7 +350,7 @@ impl PolicySnapshot {
         declared_type: &norn_ir::ObjectTypeName,
         concrete_type: Option<&norn_ir::ObjectTypeName>,
     ) -> bool {
-        super::reference_eval::action_declares_slice_type(
+        super::policy_index::action_declares_slice_type(
             &self.rules.ancestry,
             action,
             declared_type,
@@ -356,7 +367,7 @@ impl PolicySnapshot {
         if self.fail_closed || !actor.is_valid() {
             return false;
         }
-        super::reference_eval::authorize_reveal(&self.rules.reveal_rules, actor, marking_id, scope)
+        super::policy_index::authorize_reveal(&self.rules.reveal_rules, actor, marking_id, scope)
     }
 
     pub(super) fn authorize_declassify(
@@ -368,12 +379,12 @@ impl PolicySnapshot {
         if self.fail_closed || !actor.is_valid() {
             return false;
         }
-        super::reference_eval::authorize_reveal(
+        super::policy_index::authorize_reveal(
             &self.rules.declassify_rules,
             actor,
             marking_id,
             scope,
-        ) || super::reference_eval::authorize_reveal(
+        ) || super::policy_index::authorize_reveal(
             &self.rules.reveal_rules,
             actor,
             marking_id,

@@ -121,72 +121,31 @@ fn role_only(rule: &AccessRule) -> bool {
         .all(|condition| matches!(condition, AccessCondition::Role(_)))
 }
 
-fn rule_subsumed_by_unconditional_roles(rule: &AccessRule, unconditional: &[&AccessRule]) -> bool {
-    rule.all_of.iter().any(|condition| {
-        let AccessCondition::Role(role) = condition else {
-            return false;
-        };
-        !role.any_of.is_empty()
-            && role.any_of.iter().all(|role_name| {
-                unconditional.iter().any(|grant| {
-                    grant
-                        .scope
-                        .dimensions
-                        .iter()
-                        .all(|dim| rule.scope.dimensions.contains(dim))
-                        && grant.all_of.iter().all(|cond| match cond {
-                            AccessCondition::Role(grant_role) => {
-                                grant_role.any_of.iter().any(|r| r == role_name)
-                            }
-                            AccessCondition::Rel(_)
-                            | AccessCondition::Context(_)
-                            | AccessCondition::Resource(_)
-                            | AccessCondition::Marking(_)
-                            | AccessCondition::Entitlement(_) => false,
-                        })
-                })
-            })
-    })
-}
-
-fn governor_has_unsubsumed_conditional_rule<'a>(
-    rules: impl Iterator<Item = &'a AccessRule> + Clone,
-) -> bool {
-    let unconditional: Vec<&AccessRule> = rules.clone().filter(|rule| role_only(rule)).collect();
-    rules
-        .filter(|rule| !role_only(rule))
-        .any(|rule| !rule_subsumed_by_unconditional_roles(rule, &unconditional))
-}
-
 /// A read of any ancestor may return a concrete row governed by every policy
 /// in that row's lineage, including policies declared on implemented interfaces.
+/// Ancestry and expanded policies come from the same retained set. The
+/// snapshot checks the committed identity again before using this result.
 pub(super) fn row_independent_types(
     ancestry: &BTreeMap<String, BTreeSet<String>>,
-    reads: &RulesByType,
-    slice_reads: &RulesByType,
+    canonical_set: &str,
+    policies: &[norn_ir::access::AccessIr],
 ) -> BTreeSet<String> {
-    let governors: BTreeSet<&str> = reads
-        .keys()
-        .chain(slice_reads.keys())
-        .map(String::as_str)
-        .collect();
-    let conditional: BTreeSet<String> = governors
-        .into_iter()
-        .filter(|governor| {
-            let empty: &[PolicyRule] = &[];
-            let direct = reads.get(*governor).map_or(empty, Vec::as_slice);
-            let slice = slice_reads.get(*governor).map_or(empty, Vec::as_slice);
-            governor_has_unsubsumed_conditional_rule(
-                direct.iter().chain(slice.iter()).map(|rule| &**rule),
-            )
-        })
-        .map(str::to_owned)
-        .collect();
+    use norn_kernel::authz::access_analysis::{AnalysisQuery, PolicyPin, RequestStage, analyze};
+    let pinned = PolicyPin {
+        pin: canonical_set,
+        policies,
+    };
     let mut safe: BTreeSet<_> = ancestry.values().flatten().cloned().collect();
-    for lineage in ancestry
-        .values()
-        .filter(|lineage| !lineage.is_disjoint(&conditional))
-    {
+    for lineage in ancestry.values() {
+        let query = AnalysisQuery {
+            capability: READ_ACTION,
+            stage: RequestStage::ReferenceSlice,
+            policy_pin: canonical_set,
+            lineage,
+        };
+        if analyze(&pinned, &query).independence == norn_ir::v2::label::RowIndependence::Proven {
+            continue;
+        }
         for ty in lineage {
             safe.remove(ty);
         }
