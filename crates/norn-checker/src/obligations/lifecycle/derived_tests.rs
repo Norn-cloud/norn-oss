@@ -217,6 +217,41 @@ fn transition_inventory_tracks_all_boolean_guards_independently_of_order_and_rev
 }
 
 #[test]
+fn terminal_identity_survives_unknown_and_only_exhaustive_misses_are_unreachable() {
+    let mut declarations = ticket("self.urgent == true");
+    let id = json!([
+        "lifecycle_terminal_reachability",
+        ["test.Ticket", "status"],
+        "archived"
+    ]);
+    let inventory = checks(&declarations)[0].inventory_json();
+    assert_eq!(
+        inventory["terminals"],
+        json!([{"id":id,"terminal":"archived","result":"witnessed"}])
+    );
+    declarations[0]["version"] = json!("0.2.0");
+    let object = &mut declarations[0]["payload"]["objectType"];
+    object["lifecycles"][0]["transitions"][0]["guards"] =
+        json!(["self.urgent == true and self.urgent == false"]);
+    for (immutable, units, expected) in [
+        (true, WORK, "unreachable"),
+        (false, WORK, "unknown"),
+        (true, 0, "unknown"),
+    ] {
+        declarations[0]["payload"]["objectType"]["properties"][1]["immutableAfterCreate"] =
+            json!(immutable);
+        let found = check_lifecycles_within(
+            &pool(&declarations),
+            &BTreeSet::new(),
+            &mut Work::new(units),
+        );
+        let terminal = &found[0].inventory_json()["terminals"][0];
+        assert_eq!(terminal["id"], id);
+        assert_eq!(terminal["result"], expected);
+    }
+}
+
+#[test]
 fn shortest_refusal_ignores_row_order() {
     let mut declarations = measured(false);
     let object = &mut declarations[0]["payload"]["objectType"];

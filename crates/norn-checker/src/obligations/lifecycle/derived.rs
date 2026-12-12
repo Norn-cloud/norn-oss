@@ -680,7 +680,7 @@ impl Reached<'_> {
             .and_then(|row| state_of(row, self.property))
     }
 
-    fn state_findings(&self) -> Vec<DerivedFinding> {
+    fn state_findings(&self, reached_states: &BTreeSet<String>) -> Vec<DerivedFinding> {
         let (name, property) = (self.name, self.property);
         let chart = &self.graph.inputs.machine.lifecycle;
         let mut findings = Vec::new();
@@ -693,11 +693,6 @@ impl Reached<'_> {
                 witness: json!({"initial": chart.initial}),
             });
         }
-        let reached_states: BTreeSet<String> = self
-            .rows
-            .keys()
-            .filter_map(|row| self.state(*row))
-            .collect();
         if !self.graph.initial.is_empty()
             && let Some(structural) = chart_reachable(self.graph)
         {
@@ -958,7 +953,12 @@ fn explore_graph(
         first_blocked,
         patched,
     };
-    let mut findings = reached.state_findings();
+    let reached_states = reached
+        .rows
+        .keys()
+        .filter_map(|row| reached.state(*row))
+        .collect();
+    let mut findings = reached.state_findings(&reached_states);
     findings.extend(reached.transition_findings());
     findings.extend(reached.soundness_findings()?);
     Ok(LifecycleCheck {
@@ -972,7 +972,7 @@ fn explore_graph(
         reachable: reached.rows.len(),
         steps: reached.explored.steps,
         findings,
-        inventory: reached.inventory(),
+        inventory: reached.inventory(&reached_states),
     })
 }
 
