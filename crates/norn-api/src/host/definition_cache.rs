@@ -397,8 +397,7 @@ mod tests {
         assert_eq!(late.install_definitions(model(&original)?, def_input(original.clone(), "late2", 2), Some(1)).err().ok_or("late seal accepted")?.code, "defs.migration_refused");
         host = host.with_pack_seal(policy()?);
         let unsigned = host.install_definitions(model(&drift)?, def_input(drift, "v2", 2), Some(1)); assert_eq!(unsigned.err().ok_or("missing approval accepted")?.code, "defs.sealed");
-        let foreign = CellScope { environment_id: "other".into(), ..scope.clone() };
-        let other_cell = norn_ir::cell_id::CellId::try_from("fedcba9876543210fedcba9876543210".to_owned())?;
+        let (foreign, other_cell) = (CellScope { environment_id: "other".into(), ..scope.clone() }, norn_ir::cell_id::CellId::try_from("f".repeat(32))?);
         for (key, rationale, signed_scope, signed_cell, proposal, ok) in [
             (8, reason, &scope, &cell_id, &changed, false), (7, "different", &scope, &cell_id, &changed, false),
             (7, reason, &foreign, &cell_id, &changed, false), (7, reason, &scope, &other_cell, &changed, false),
@@ -407,6 +406,7 @@ mod tests {
             let review = policy()?.review_bytes(signed_scope, signed_cell, &active, proposal, reason).map_err(|e| e.message)?;
             let signature = SigningKey::from_bytes(&[key; 32]).sign(&review).to_bytes();
             host = host.with_pack_seal(policy()?.with_approval(rationale.into(), signature));
+            assert_eq!(host.check_pack_seal(&active, &changed).is_ok(), ok);
             let result = host.install_definitions(model(&changed)?, def_input(changed.clone(), "v2", 2), Some(1));
             if ok { result.map_err(|e| e.message)?; } else { assert_eq!(result.err().ok_or("unsigned change installed")?.code, "defs.sealed"); }
             assert_eq!(host.pack_seal_deviations().map_err(|e| e.message)?.ok_or("no seal")?, if ok { vec!["cache.Item.entity", "cache.Unit.entity"] } else { vec![] });

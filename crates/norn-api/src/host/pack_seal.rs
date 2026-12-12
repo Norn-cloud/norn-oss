@@ -204,7 +204,13 @@ impl<E: SqlEngine> DevHost<E> {
         proposed: &str,
     ) -> Result<(), Refusal> {
         if let Some(policy) = &self.pack_seal {
-            policy.review(self.scope(), Some(active), proposed)?;
+            let cell_id = self
+                .cell()?
+                .owner()
+                .cell_id()
+                .map_err(Refusal::host)?
+                .ok_or_else(denied)?;
+            policy.review(self.scope(), &cell_id, Some(active), proposed)?;
         }
         Ok(())
     }
