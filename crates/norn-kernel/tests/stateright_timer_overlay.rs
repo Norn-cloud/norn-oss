@@ -3,8 +3,8 @@
 use crate::support::{add_link, commit_writes_and_links, delete_fact, put_fact, remove_link};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::timer_schedule::{
-    TimerDeadline, deadline, dispatch_window, earliest, effective_now, next_due, retry_deadline,
-    wake_after_turn,
+    TimerDeadline, deadline, dispatch_window, earliest, effective_now, next_due, retry_attempt,
+    retry_deadline, wake_after_turn,
 };
 use norn_kernel::{
     CellCommit, CellHost, CommitError, Effect, FactVersion, LinkKey, LogicalTime, Timer, TimerId,
@@ -201,11 +201,8 @@ impl Model for TModel {
             }
             TAct::Ovf => {
                 let fl = st.floor.max(1);
-                st.flags |= if deadline(fl, fl, u64::MAX).is_some() {
-                    T_ORD
-                } else {
-                    T_OVF
-                };
+                let refused = deadline(fl, fl, u64::MAX).is_none();
+                st.flags |= if refused { T_OVF } else { T_ORD };
             }
             TAct::Fire => self.fire(&mut st)?,
         }
@@ -214,9 +211,7 @@ impl Model for TModel {
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
             Property::<Self>::always("monotonic-clock-and-firing", |_, s| (s.flags & T_MONO) == 0),
-            Property::<Self>::always("cancelled-timers-never-fire", |_, s| {
-                (s.flags & T_CFIRE) == 0
-            }),
+            Property::<Self>::always("cancelled-timers-never-fire", |_, s| s.flags & T_CFIRE == 0),
             Property::<Self>::always("no-duplicate-fire", |_, s| (s.flags & T_DUP) == 0),
             Property::<Self>::always("order-and-overflow-safe", |_, s| (s.flags & T_ORD) == 0),
             Property::<Self>::sometimes("reschedule-then-fire", |_, s| (s.flags & T_RES) != 0),
@@ -239,6 +234,12 @@ fn stateright_timer_schedule_bfs_and_host_parity() {
                 assert_eq!(wake_after_turn(2, more, pending, scrub), expected);
             }
         }
+    }
+    assert_eq!(retry_attempt(1, None), 1);
+    for count in [0, 1, u32::MAX - 1, u32::MAX] {
+        let prior = Some((1, count));
+        assert_eq!(retry_attempt(1, prior), count.saturating_add(1));
+        assert_eq!(retry_attempt(2, prior), 1);
     }
     for due in [0, 1, u64::MAX] {
         assert_eq!(retry_deadline(due, 1, None), due);
