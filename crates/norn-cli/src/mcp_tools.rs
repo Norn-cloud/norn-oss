@@ -840,6 +840,7 @@ pub(crate) fn call_tool(
         | Command::Science(_)
         | Command::Resolve(_)
         | Command::Intake(_)
+        | Command::I18n(_)
         | Command::Worker(_) => Err(Refusal::invalid("backend unavailable")),
     }
 }

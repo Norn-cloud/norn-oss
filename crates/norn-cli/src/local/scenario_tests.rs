@@ -30,9 +30,7 @@ fn run_one(scratch: &TempWorkspace, scenario: &Value) -> Result<String, Box<dyn 
     Ok(output.stderr)
 }
 
-const TICKET_TS: &str = r#"import { Schema } from "effect"; import { Norn } from "@norn/authoring"
-export const Ticket = Norn.type({ name: "ops.Ticket", title: "Ticket", version: "0.1.0", properties: Schema.Struct({ ticket_id: Schema.String }), identity: [{ name: "primary", properties: ["ticket_id"] }] })
-"#;
+use crate::test_support::TICKET_TS;
 
 #[test]
 fn scenario_upload_ingests_verified_csv_through_admitted_mapping() -> TestResult {
@@ -123,16 +121,7 @@ fn confined_runs_compile_inside_the_workspace_and_refuse_escapes() -> TestResult
     Ok(())
 }
 
-const OBSERVATION_TS: &str = r#"import { Schema } from "effect"; import { Norn } from "@norn/authoring"
-export const Identified = Norn.interfaceType({ name: "capture.Identified", title: "Identified", version: "1.0.0", properties: Schema.Struct({ id: Schema.String }) })
-export const Row = Norn.type({ name: "capture.Row", title: "Row", version: "1.0.0", implements: [Identified], properties: Schema.Struct({ id: Schema.String, quantity: Schema.Int }), identity: [{ name: "primary", properties: ["id"] }] })
-export const Positive = Norn.law("positive_quantity", { on: Row, must: row => row.quantity > 0, because: "Authoritative quantity is positive" })
-export const Source = Norn.sourceSchema({ id: "capture.source", title: "Synthetic source", version: "1.0.0", source: { system: "synthetic", instance: "fixture" }, observedAt: "2026-11-03T00:00:00Z", adapter: { name: "fixture", version: "1.0.0" }, rawMetadata: { uri: "evidence://synthetic", sha256: "0000000000000000000000000000000000000000000000000000000000000000" }, datasets: [{ id: "Rows", nativeName: "Rows", kind: "table" }], fields: [{ dataset: "Rows", name: "id", ordinal: 0, nativeType: "text", typeCandidate: { type: "string", origin: "declared" }, required: true }, { dataset: "Rows", name: "quantity", ordinal: 1, nativeType: "int", typeCandidate: { type: "integer", origin: "declared" }, required: true }] })
-const Input = Schema.Struct({ id: Schema.String, quantity: Schema.Int })
-export const Update = Norn.action({ id: "capture.update", title: "Update captured quantity", version: "1.0.0", scopeRequired: ["orgId", "environmentId"], input: Input, output: Schema.Struct({ id: Schema.String }), idempotent: true, ledgered: true, effect: { kind: "upsert_input_object", type: Row, objectIdField: "id", writeMode: { kind: "update_only" } }, writes: [{ type: Row, change: "modified" }] })
-export const Create = Norn.action({ id: "capture.create", title: "Create a row by hand", version: "1.0.0", scopeRequired: ["orgId", "environmentId"], input: Input, output: Schema.Struct({ id: Schema.String }), idempotent: true, ledgered: true, effect: { kind: "upsert_input_object", type: Row, objectIdField: "id", writeMode: { kind: "create_only" } }, writes: [{ type: Row, change: "created" }] })
-export const Mapping = Norn.mapping({ id: "capture.mapping", title: "Rows", version: "1.0.0", source: Source, interfaces: [Identified], maps: [{ id: "row", source: { dataset: "Rows" }, target: { type: Row, interface: Identified }, subject: Norn.expression(Input, input => input.id), sourceRecord: Norn.expression(Input, input => input.id), properties: [{ property: "id", value: Norn.expression(Input, input => input.id) }, { property: "quantity", value: Norn.expression(Input, input => input.quantity) }] }] })
-"#;
+const OBSERVATION_TS: &str = include_str!("../../tests/fixtures/observation.ts");
 
 fn observation_step(id: &str, quantity: i64, replayed: bool) -> TestResultValue {
     let payload = json!({"id": id, "quantity": quantity});

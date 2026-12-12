@@ -24,15 +24,6 @@ fn host(scope: CellScope) -> DevHost<norn_cell::engine::NativeEngine> {
         .expect("store");
     DevHost::from_store(store, scope, |_| BTreeMap::new()).expect("host")
 }
-fn key(scope: &CellScope) -> ScopeKey {
-    ScopeKey {
-        org: scope.org_id.clone(),
-        environment: Some(scope.environment_id.clone()),
-        tenant: None,
-        workspace: None,
-        business_unit: None,
-    }
-}
 fn scope_query(org: &str, env: &str) -> ScopeQuery {
     ScopeQuery {
         org_id: Some(org.into()),
@@ -46,7 +37,7 @@ fn scope() -> CellScope {
     }
 }
 fn request(scope: &CellScope) -> PdpRequest {
-    request_with(Some(key(scope)), key(scope), "norn.read")
+    request_with(Some(scope.authz_key()), scope.authz_key(), "norn.read")
 }
 fn request_with(scope: Option<ScopeKey>, res_scope: ScopeKey, action: &str) -> PdpRequest {
     let principal =
@@ -114,7 +105,7 @@ fn policy_host(
     let calls = Arc::new(AtomicUsize::new(0));
     let policy = Policy {
         calls: Arc::clone(&calls),
-        physical: key(physical),
+        physical: physical.authz_key(),
         grants,
     };
     (host(physical.clone()).with_authorizer(policy), calls)
@@ -139,7 +130,7 @@ fn host_read_authority_default_denial_capabilities_and_physical_scope() {
         }
     }
     let (h, calls) = policy_host(&physical, [true, false, false]);
-    let matching = key(&physical);
+    let matching = physical.authz_key();
     let mut foreign = matching.clone();
     foreign.org = "foreign".into();
     let mut unbound = matching.clone();

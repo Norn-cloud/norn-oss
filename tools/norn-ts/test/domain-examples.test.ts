@@ -29,6 +29,15 @@ test("grouping by status requires a stored property or a lifecycle", () => {
   Norn.view(d, { id: "counts", from, groupBy: ["status"], select: { count: Agg.count() } })
 })
 
+test("qualified catalog identities stay in the declaring domain", () => {
+  const d = Norn.domain({ namespace: "sales", version: "1.0.0", scope: ["org"], access: "sales.policy" })
+  const standalone = Norn.lexicon({ id: "sales.invoice.labels" })
+  expect(standalone.id).toBe("sales.invoice")
+  expect(standalone.title).toBe(standalone.id)
+  expect(Norn.lexicon(d, { id: "sales.invoice" }).id).toBe(standalone.id)
+  expect(() => Norn.lexicon(d, { id: "other.invoice" })).toThrow()
+})
+
 function inputs(client: string) {
   const file = ts.createSourceFile("client.ts", client, ts.ScriptTarget.Latest, true)
   const calls = file.statements.filter(ts.isInterfaceDeclaration).filter((decl) => decl.name.text.endsWith("Call"))

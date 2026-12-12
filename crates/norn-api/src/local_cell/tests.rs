@@ -306,8 +306,13 @@ fn advance_to_floor(
 fn independently_open_handles_refresh_revoked_and_new_read_grants() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("shared.sqlite");
-    let raw = role_read_documents("member")?;
-    let init = raw_docs(&raw)?;
+    let documents = |role: &str| -> Result<_, Box<dyn Error>> {
+        let read = read_rule("role", &[role], None);
+        let policy = item_policy(vec![base_rule(read.all_of.clone()), read])?;
+        let action = sample_action_json(Some("demo.item.access.policy"));
+        Ok([sample_entity_json(), action, policy])
+    };
+    let init = raw_docs(&documents("member")?)?;
     let first = open_scoped_file(&path, &init)?;
     let second = open_scoped_file(&path, &[])?;
     let sq = scope_query();
@@ -317,11 +322,19 @@ fn independently_open_handles_refresh_revoked_and_new_read_grants() -> TestResul
     let get = |a: &LocalActor| second.get_object(&sq, Some(a), "demo.Item", "shared");
     get(&mem).map_err(rerr)?;
     let q = crate::object_query::ObjectQueryParams::default();
+    let query = crate::label_routes::LabelsQuery {
+        org_id: sq.org_id.clone(),
+        environment_id: sq.environment_id.clone(),
+        locale: "en".into(),
+        version: None,
+    };
+    let labels = || second.get_labels(&query, Some(&mgr));
+    assert!(labels().is_err());
     for (role, denied, allowed) in [("manager", &mem, &mgr), ("member", &mgr, &mem)] {
         let ver = installed(&first)?;
-        let body =
-            json!({"artifacts":role_read_documents(role)?,"expectedVersion":ver}).to_string();
+        let body = json!({"artifacts":documents(role)?,"expectedVersion":ver}).to_string();
         install_under_fenced_commit(&first, &second, &body, ver)?;
+        assert_eq!(labels().is_ok(), role == "manager");
         assert!(get(denied).is_err());
         let list = second.query_objects(&sq, Some(denied), "demo.Item", &q);
         assert!(list.is_err());

@@ -473,13 +473,7 @@ pub(crate) fn bind_result_authz<E: norn_cell::engine::SqlEngine>(
 
 impl<E: norn_cell::engine::SqlEngine> crate::host::DevHost<E> {
     pub(crate) fn read_unconditional(&self, request: &ReadRequest<'_>) -> bool {
-        let physical = norn_kernel::authz::ScopeKey {
-            org: self.scope.org_id.clone(),
-            environment: Some(self.scope.environment_id.clone()),
-            tenant: None,
-            workspace: None,
-            business_unit: None,
-        };
+        let physical = self.scope.authz_key();
         let access = request.access;
         let matches = access.scope() == Some(&physical)
             && access.resource().scope == physical

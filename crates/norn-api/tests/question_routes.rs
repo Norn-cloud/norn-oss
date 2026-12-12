@@ -147,13 +147,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for Rt {
         capability: ReadCapability,
         row: Option<&ObjectRecord>,
     ) -> Result<PdpReq, Refusal> {
-        let sk = ScopeKey {
-            org: scope.org_id.clone(),
-            environment: Some(scope.environment_id.clone()),
-            tenant: None,
-            workspace: None,
-            business_unit: None,
-        };
+        let sk = scope.authz_key();
         let sub = if self.bad_row && row.is_some() {
             "different-principal"
         } else {

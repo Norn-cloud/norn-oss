@@ -295,13 +295,7 @@ mod tests {
                     "unknown principal",
                 ));
             };
-            let key = ScopeKey {
-                org: scope.org_id.clone(),
-                environment: Some(scope.environment_id.clone()),
-                tenant: None,
-                workspace: None,
-                business_unit: None,
-            };
+            let key = scope.authz_key();
             let concrete = row.map_or(object_type, |rec| rec.object_type.as_str());
             let default_code = row.is_none().then_some("PUBLIC");
             let attributes = code_attrs(concrete, row.map(|rec| &rec.values), default_code);

@@ -5873,6 +5873,14 @@
       "no_fix": null
     },
     {
+      "code": "ui.lint.hardcoded_locale_map",
+      "tier": "T2",
+      "severity": "error",
+      "message": "a widget payload hardcodes per-locale text instead of resolving it from the label catalog: {detail}",
+      "fix": "Remove the per-locale keys and resolve the text from GET /v1/labels?locale=... (LEXICON-1) or a <T> UI string.",
+      "no_fix": null
+    },
+    {
       "code": "ui.tier.custom_contract",
       "tier": "T2",
       "severity": "error",

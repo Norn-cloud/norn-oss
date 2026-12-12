@@ -313,13 +313,7 @@ impl<E: SqlEngine> DevHost<E> {
         epoch
     }
     pub(crate) fn read_permitted(&self, request: &ReadRequest<'_>) -> bool {
-        let physical = norn_kernel::authz::ScopeKey {
-            org: self.scope.org_id.clone(),
-            environment: Some(self.scope.environment_id.clone()),
-            tenant: None,
-            workspace: None,
-            business_unit: None,
-        };
+        let physical = self.scope.authz_key();
         let access = request.access;
         let matches = access.scope() == Some(&physical)
             && access.resource().scope == physical

@@ -6,9 +6,7 @@ use std::sync::{Arc, RwLock};
 
 use norn_cell::engine::NativeEngine;
 use norn_cell::{HostStore, ObjectRecord};
-use norn_kernel::authz::{
-    ActorKind, Binding, ResourceInput, ScopeKey, UnboundProfile, VerifiedPrincipal,
-};
+use norn_kernel::authz::{ActorKind, Binding, ResourceInput, UnboundProfile, VerifiedPrincipal};
 use norn_kernel::{
     ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest, ActionReadTypeAuthzRequest,
 };
@@ -674,13 +672,7 @@ fn read_resource(
     id: &str,
     context: BTreeMap<String, norn_kernel::authz::AttrValue>,
 ) -> norn_kernel::authz::AccessRequest {
-    let key = ScopeKey {
-        org: scope.org_id.clone(),
-        environment: Some(scope.environment_id.clone()),
-        tenant: None,
-        workspace: None,
-        business_unit: None,
-    };
+    let key = scope.authz_key();
     norn_kernel::authz::AccessRequest::new(
         &VerifiedPrincipal::new(actor, ActorKind::User, None, Vec::new(), BTreeMap::new()),
         Some(key.clone()),
