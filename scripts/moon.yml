@@ -126,6 +126,9 @@ tasks:
       - "!/tools/norn-ts/test/**/*"
       - "!/fixtures/authoring_v2/**/*.ts"
       - "/.config/nextest.toml"
+      # The checker scans TS diagnostics in code_registry, outside the
+      # documented release rows. Keep its fixture-inputs selection intact.
+      - "!/tools/norn-ts/src/**/*.ts"
       - "group://crates-runnable-status"
       - "/docs/authoring/runnable/status.md"
       - "/crates/norn-skeleton-guard/src/**/*"

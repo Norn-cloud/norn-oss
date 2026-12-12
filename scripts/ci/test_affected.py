@@ -724,6 +724,7 @@ cargo() {
         fixture["effect-declarations"] = tasks("crates/norn-authoring/moon.yml")["fixture-inputs"]
         source = {"authoring", "dev-host", "registry-sources", *consumers} - {"shared"}
         dependencies = source | {"cli-fixtures", "effect-declarations"}
+        ts_source = source - {"runnable-status"}
         native_tests = {"clippy", "tests-1", "tests-2"}
         release_tests = native_tests | {"features", "runnable-status"}
         binary_users = native_tests | {"fixtures", "smoke", "clients"}
@@ -731,17 +732,17 @@ cargo() {
             "tools/norn-ts/bun.lock": dependencies,
             "tools/norn-ts/package.json": dependencies | {"demo", "compare"},
             "tools/norn-ts/tsconfig.json": source | {"demo", "compare"},
-            "tools/norn-ts/src/v2/brand.ts": source | {"demo"},
-            "tools/norn-ts/src/v2/hooks.ts": source | {"demo"},
-            "tools/norn-ts/src/client/index.ts": source | {"demo"},
+            "tools/norn-ts/src/v2/brand.ts": ts_source | {"demo"},
+            "tools/norn-ts/src/v2/hooks.ts": ts_source | {"demo"},
+            "tools/norn-ts/src/client/index.ts": ts_source | {"demo"},
             "crates/norn-cell-wasm/tests/parity/demo.ts": {"demo"},
             ".config/nextest.toml": {"shared", "tests-1", "tests-2", "features", "clippy", "runnable-status"},
             "fixtures/authoring_v2/treasury/treasury.ts": {
                 "cli-fixtures", "authoring", "dev-host", "tests-1", "tests-2", "clippy", "features", "fixtures", "smoke"},
             "fixtures/authoring_v2/treasury/compiled.json": rust_fixture | {"reference"} | set(consumers),
             "fixtures/authoring_v2/sample/compiled.json": rust_fixture | {"reference"} | set(consumers),
-            "tools/norn-ts/src/sample.ts": source,
-            "tools/norn-ts/src/cli.ts": source - {"dev-host"},
+            "tools/norn-ts/src/sample.ts": ts_source,
+            "tools/norn-ts/src/cli.ts": ts_source - {"dev-host"},
             "tools/norn-ts/src/builder/fixtures/example.json": {"authoring", "dev-host", *consumers},
             "tools/norn-ts/test-policy.ts": set(),
             "tools/norn-ts/test/dev-harness.ts": {"authoring"},
