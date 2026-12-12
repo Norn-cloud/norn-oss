@@ -412,14 +412,12 @@ pub(super) fn write_http_response(
         .etag
         .as_deref()
         .map_or_else(String::new, |tag| format!("etag: {tag}\r\n"));
-    let body_bytes = if response.status == 304 {
-        ""
+    let (body_bytes, length) = if response.status == 304 {
+        ("", String::new())
     } else {
-        response.body.as_str()
+        let payload = response.body.as_str();
+        (payload, format!("content-length: {}\r\n", payload.len()))
     };
-    let length = (response.status != 304)
-        .then(|| format!("content-length: {}\r\n", body_bytes.len()))
-        .unwrap_or_default();
     let head = format!(
         "HTTP/1.1 {} {reason}\r\ncontent-type: application/json\r\ncache-control: no-store\r\n{etag_line}{length}connection: close\r\n\r\n",
         response.status

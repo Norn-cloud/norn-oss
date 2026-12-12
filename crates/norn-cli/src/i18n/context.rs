@@ -53,7 +53,10 @@ pub(super) fn check_context(source: &Path) -> Result<Project, String> {
         &scope,
         &mut budget,
     )
-    .map_err(|failure| failure.to_string())?;
+    .map_err(|failure| match failure {
+        crate::authoring::AuthoringFailure::Diagnostics(message)
+        | crate::authoring::AuthoringFailure::Io(message) => message,
+    })?;
     let parsed: Value = serde_json::from_str(&context).map_err(|err| err.to_string())?;
     let base = parsed
         .get("base")
