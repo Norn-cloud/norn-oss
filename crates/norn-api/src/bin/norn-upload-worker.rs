@@ -65,16 +65,16 @@ fn clock_ms() -> Result<u64, Failure> {
 async fn process(State(worker): State<Arc<Worker>>, body: Bytes) -> Result<Json<Sealed>, Failure> {
     let permit = Arc::clone(&worker.slots)
         .try_acquire_owned()
-        .map_err(|_| UNAVAILABLE)?;
+        .map_err(|_permit_error| UNAVAILABLE)?;
     let now = clock_ms()?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         process_request(&worker.uploads, worker.documents.as_ref(), &body, now)
             .map(Json)
-            .map_err(|_| INVALID_UPLOAD)
+            .map_err(|_invalid| INVALID_UPLOAD)
     })
     .await
-    .map_err(|_| UNAVAILABLE)?
+    .map_err(|_join_error| UNAVAILABLE)?
 }
 
 #[derive(Deserialize)]
@@ -91,7 +91,7 @@ async fn batches(
 ) -> Result<Response, Failure> {
     let permit = Arc::clone(&worker.slots)
         .try_acquire_owned()
-        .map_err(|_| UNAVAILABLE)?;
+        .map_err(|_permit_error| UNAVAILABLE)?;
     let now = clock_ms()?;
     let (send, mut receive) = mpsc::channel::<io::Result<Vec<u8>>>(1);
     let task = tokio::task::spawn_blocking(move || {
@@ -120,7 +120,7 @@ async fn batches(
         return Err(INVALID_UPLOAD);
     }
     if first.is_none() {
-        task.await.map_err(|_| UNAVAILABLE)?;
+        task.await.map_err(|_join_error| UNAVAILABLE)?;
     }
     let stream = tokio_stream::iter(first).chain(ReceiverStream::new(receive));
     Ok((

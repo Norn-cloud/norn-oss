@@ -563,7 +563,7 @@ pub(crate) fn diagnose_candidate_order(
     for diagnostic in &mut report.diagnostics {
         if diagnostic.is_error() {
             use std::fmt::Write;
-            write!(diagnostic.message, " Irreducible conflict sets and independently rechecked candidate-only relaxation proposals: {repairs:?}. Protected installed laws cannot be edited. Query budget: {}/{}. Concrete edits require ordinary admission.", report.diagnosis.calls, report.diagnosis.max_calls).map_err(|_| NormRefusal::InvalidBinding)?;
+            write!(diagnostic.message, " Irreducible conflict sets and independently rechecked candidate-only relaxation proposals: {repairs:?}. Protected installed laws cannot be edited. Query budget: {}/{}. Concrete edits require ordinary admission.", report.diagnosis.calls, report.diagnosis.max_calls).map_err(|_format_error| NormRefusal::InvalidBinding)?;
         }
     }
     Ok(report)

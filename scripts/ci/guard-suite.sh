@@ -269,6 +269,9 @@ for rule, expression, expected in [
     ("unchecked-count-sum", "descriptions.len().saturating_add(matches.count())", 0),
     ("unchecked-count-sum", "matches.count().checked_add(descriptions.len())", 0),
     ("discarded-error", "decode(input).map_err(|_| actor_corrupt(seq))", 1),
+    ("discarded-error", "usize::try_from(PAGE).map_err(|_| FederationError::Placement)", 1),
+    ("discarded-error", "decode(input).map_err(|_| { INVALID_UPLOAD })", 1),
+    ("discarded-error", "decode(input).map_err(|_invalid| INVALID_UPLOAD)", 0),
     ("discarded-error", "decode(input).map_err(|error| corrupt(seq, error.line()))", 0),
 ]:
     placement.write_text(f"fn total() {{ let n = {expression}; }}")

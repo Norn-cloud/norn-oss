@@ -281,7 +281,6 @@ impl<'ast> Visit<'ast> for Lints<'_> {
         if call.method == "map_err"
             && let Some(Expr::Closure(handler)) = call.args.first()
             && matches!(handler.inputs.first(), Some(syn::Pat::Wild(_)))
-            && matches!(&*handler.body, Expr::Call(_) | Expr::Struct(_))
         {
             self.hits
                 .push(Hit::new(Rule::DiscardedError, call.method.span()));
