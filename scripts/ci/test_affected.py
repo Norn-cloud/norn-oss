@@ -411,6 +411,7 @@ class WorkflowTests(unittest.TestCase):
         root_moon = yaml.safe_load((affected.REPO / "moon.yml").read_text(encoding="utf-8"))
         inputs = root_moon["tasks"]["features"]["inputs"]
         self.assertIn("$NORN_CI_FEATURES_MODE", inputs)
+        self.assertIn("$NORN_CI_BASE", inputs)
         self.assertIn("$GITHUB_EVENT_NAME", inputs)
 
     def test_docs_and_full_features_run_in_nightly_not_pr_checks(self):
