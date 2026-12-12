@@ -639,6 +639,14 @@ fn check_approval_contract(
         findings,
     )?;
     let tests = root.join("crates/norn-kernel/tests");
+    let replay_source = read(&tests.join("stateright_approval.rs"))?;
+    if !approval_correspondence_matches(contract, &replay_source) {
+        findings.push(violation(
+            VERUS_MANIFEST_GUARD,
+            "verification/kernel-v2/manifest.json: approval decision, retry and mutant-control claims must retain their implementation anchors"
+                .to_owned(),
+        ));
+    }
     if contract
         .get("nativeReplay")
         .and_then(serde_json::Value::as_str)
@@ -674,6 +682,28 @@ fn check_approval_contract(
             "review native approval suite registration, replay command and production grant binding".to_owned()));
     }
     Ok(())
+}
+
+/// Keep the prose claims attached to concrete replay hooks. Source hashes alone
+/// do not detect a dropped or relabeled correspondence entry after a pin update.
+fn approval_correspondence_matches(contract: &serde_json::Value, replay_source: &str) -> bool {
+    let Some(correspondence) = contract.get("correspondence") else {
+        return false;
+    };
+    let anchored_claim = |key: &str, anchors: &[&str]| {
+        correspondence
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|claim| anchors.iter().all(|anchor| claim.contains(anchor)))
+    };
+    anchored_claim(
+        "decision",
+        &["independent_accountable_people", "retained_person_matches"],
+    ) && anchored_claim("retry", &["prepare_action_intent", "ApprovedIntentChanged"])
+        && anchored_claim("controls", &["AllowSelf", "DropDigest"])
+        && ["AllowSelf", "DropDigest", "independent", "current"]
+            .iter()
+            .all(|anchor| replay_source.contains(anchor))
 }
 
 const VERSION_SOURCE: &str = "crates/norn-kernel/src/version_check.rs";
@@ -792,6 +822,7 @@ fn check_version_contract(
 mod tests {
     use super::*;
 
+    #[rustfmt::skip]
     #[test]
     fn version_contract_rejects_drift() -> Result<(), String> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -808,21 +839,25 @@ mod tests {
             .ok_or("missing production symbol")?;
         *symbol = toml::Value::String("has_committed_deletion".into());
         assert!(!version_contract_matches(&mislabeled, &modules, &source));
-        for (original, mutation) in [
-            ("checked_next_version", "other_symbol"),
-            ("successor(version, r)", "true"),
-            ("left == right", "true"),
-            ("next as int == version as int + 1", "next > version"),
-            ("version == u64::MAX", "true"),
-            ("version.checked_add(1)", "Some(version.wrapping_add(1))"),
-        ] {
+        for (original, mutation) in [("checked_next_version", "other_symbol"), ("successor(version, r)", "true"), ("left == right", "true"), ("next as int == version as int + 1", "next > version"), ("version == u64::MAX", "true"), ("version.checked_add(1)", "Some(version.wrapping_add(1))")] {
             let mutant = source.replacen(original, &format!("{mutation} /* {original} */"), 1);
-            assert!(
-                !version_contract_matches(&contract, &modules, &mutant),
-                "{original}"
-            );
+            assert!(!version_contract_matches(&contract, &modules, &mutant), "{original}");
         }
         Ok(())
+    }
+
+    #[rustfmt::skip]
+    #[test]
+    fn approval_correspondence_rejects_missing_or_stale_claim_anchors() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."); let manifest: serde_json::Value = serde_json::from_str(&read(&root.join("verification/kernel-v2/manifest.json")).unwrap()).unwrap();
+        let contract = manifest.get("approvalFencingCorrespondence").unwrap();
+        let source = read(&root.join("crates/norn-kernel/tests/stateright_approval.rs")).unwrap();
+        assert!(approval_correspondence_matches(contract, &source));
+        let mut missing = contract.clone(); missing["correspondence"].as_object_mut().unwrap().remove("controls");
+        assert!(!approval_correspondence_matches(&missing, &source));
+        let mut stale = contract.clone(); stale["correspondence"]["controls"] = "AllowSelf accepts matching people and DropDigest retries without a grant.".into();
+        assert!(!approval_correspondence_matches(&stale, &source));
+        assert!(!approval_correspondence_matches(contract, &source.replace("DropDigest", "NoDigest")));
     }
 
     #[rustfmt::skip]
