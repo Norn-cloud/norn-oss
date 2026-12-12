@@ -16,6 +16,12 @@ pub struct CallOutput {
 }
 /// Implemented by the human operation's service, never by a permission evaluator in a client.
 pub trait Backend {
+    /// Accept an authorized call for asynchronous completion on the host.
+    /// Returning true transfers responsibility for the reply to the backend.
+    fn defer(&mut self, _id: &RuntimeValue, _name: &str, _arguments: &RuntimeObject) -> bool {
+        false
+    }
+
     /// Dispatch through the same authorized implementation used by human callers.
     ///
     /// # Errors
@@ -293,6 +299,9 @@ impl Session {
                 Refusal::invalid("unknown tool; discover this connection's tools/list catalog"),
             )
             .map(Some);
+        }
+        if backend.defer(&id, name, &params.arguments) {
+            return Ok(None);
         }
         let mut result = match backend.call(name, params.arguments, params.metadata) {
             Ok(output) => output,

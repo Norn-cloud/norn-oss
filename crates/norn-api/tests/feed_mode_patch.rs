@@ -172,10 +172,8 @@ mod tests {
                 .rows
                 .iter()
                 .map(|r| {
-                    (
-                        observation(&full_profile, r, T0).expect("obs"),
-                        mapping_input(&r.dataset),
-                    )
+                    let obs = observation(&full_profile, r, T0).expect("obs");
+                    (obs, mapping_input(&r.dataset))
                 })
                 .collect();
             let out = host.ingest(&batch).expect("ingest full snapshot");

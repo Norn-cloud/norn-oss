@@ -42,6 +42,8 @@ pub mod codes {
     pub const WEAKENS_INHERITED: &str = "law.model.weakens_inherited";
     /// Closure cannot be computed completely within the supplied budget.
     pub const CLOSURE_REFUSED: &str = "law.model.closure_refused";
+    /// A law constrains a linked object's lifecycle, so it can refuse that object's own transitions.
+    pub const CROSS_ENTITY_DEADLOCK: &str = "domain.law.cross_entity_transition_deadlock";
 }
 
 pub(crate) fn finding(
@@ -864,7 +866,8 @@ impl LawContext<'_> {
         let is_interface_law = interface.is_some_and(|interface| {
             let before = out.len();
             self.check_interface(law, artifact, interface, out);
-            out.len() == before
+            out.get(before..)
+                .is_none_or(|new| new.iter().all(|d| d.severity != DiagnosticSeverity::Error))
         });
         for name in targets {
             let Some(Ok(subject)) = self.catalog.object_type_named(&name) else {
@@ -1041,7 +1044,13 @@ impl LawContext<'_> {
             check.pred(stop.as_str(), "/payload/modality/predicate", out);
         }
         self.check_interface_response(law, &owners, &check, out);
-        link_reads(law, artifact, interface.name.as_str(), &env, out);
+        link_reads(
+            law,
+            artifact,
+            (interface.name.as_str(), self.catalog),
+            &env,
+            out,
+        );
     }
 
     fn check_interface_response(
@@ -1150,7 +1159,13 @@ impl LawContext<'_> {
                 check.pred(stop.as_str(), "/payload/modality/predicate", out);
             }
             self.check_response(law, subject, &check, out);
-            link_reads(law, artifact, subject.name.as_str(), env, out);
+            link_reads(
+                law,
+                artifact,
+                (subject.name.as_str(), self.catalog),
+                env,
+                out,
+            );
             if let Some(LawTiming::BeforeDeadline { property }) = &law.timing
                 && !env
                     .record(subject.name.as_str())
@@ -1415,7 +1430,7 @@ fn to_many_element(ty: &Type) -> Option<&str> {
 fn link_reads(
     law: &LawIR,
     artifact: &ArtifactEnvelope,
-    subject: &str,
+    (subject, catalog): (&str, &EffectiveCatalog),
     env: &ZenTypeEnv,
     out: &mut Vec<Diagnostic>,
 ) {
@@ -1439,12 +1454,20 @@ fn link_reads(
             )
         }))
         .chain(response.map(|(p, s)| (Cow::Borrowed(p), s)));
+    let stop = if let LawModality::Until { predicate } = &law.modality {
+        Some((STOP_POINTER, predicate.as_str()))
+    } else {
+        None
+    };
+    let sources = sources.chain(stop.map(|(p, s)| (Cow::Borrowed(p), s)));
+    let mut deadlocks = BTreeSet::new();
     for (pointer, source) in sources {
         let Ok(paths) = norn_expr::expression_read_paths(source, "self") else {
             continue;
         };
         let elements = norn_expr::expression_element_paths(source, "self").unwrap_or_default();
         let mut said = BTreeSet::new();
+        let refused = pointer != STOP_POINTER;
         for message in paths
             .iter()
             .filter_map(|path| link_read_refusal(path, record, env))
@@ -1458,12 +1481,61 @@ fn link_reads(
                         element_read_refusal(collection, read, record, env)
                     }),
             )
+            .filter(|_| refused)
         {
             if said.insert(message.clone()) {
                 out.push(finding(codes::UNKNOWN_BINDING, artifact, &pointer, message));
             }
         }
+        let pairs = paths
+            .iter()
+            .filter_map(|path| Some((path.first()?, path.get(1)?)));
+        for (name, member) in pairs {
+            if linked_lifecycle_moves(record, catalog, name, member)
+                && deadlocks.insert((name.clone(), member.clone()))
+            {
+                let mut warning = finding(
+                    codes::CROSS_ENTITY_DEADLOCK,
+                    artifact,
+                    &pointer,
+                    format!(
+                        "a law on `{subject}` constrains `self.{name}.{member}`, so it can refuse the linked object's own lifecycle transitions while a `{subject}` references it; guard the actions on `{subject}` with a precondition instead"
+                    ),
+                );
+                warning.severity = DiagnosticSeverity::Warning;
+                out.push(warning);
+            }
+        }
     }
+}
+
+/// The `until` stop predicate: scanned for cross-entity deadlocks only.
+const STOP_POINTER: &str = "/payload/modality/predicate";
+
+/// Whether `self.{name}.{member}` reads, through a forward to-one link, a
+/// lifecycle property of the target that has transitions. Aggregates over
+/// to-many links are capacity constraints the children's actions must meet.
+fn linked_lifecycle_moves(
+    record: &RecordType,
+    catalog: &EffectiveCatalog,
+    name: &str,
+    member: &str,
+) -> bool {
+    let Some(field) = record.fields.get(name) else {
+        return false;
+    };
+    let target = to_one_target(&field.ty);
+    let Some(target) = target.filter(|_| matches!(field.source, FieldSource::Link { .. })) else {
+        return false;
+    };
+    catalog
+        .target_types(target)
+        .into_iter()
+        .flatten()
+        .any(|object| {
+            matches!(catalog.object_type_named(&object), Some(Ok(object))
+            if object.lifecycle(member).is_some_and(|l| !l.lifecycle.transitions.is_empty()))
+        })
 }
 
 /// Why one read path leaves LAW-LINK-1, in words that say what to do.

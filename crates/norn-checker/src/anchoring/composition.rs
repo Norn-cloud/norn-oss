@@ -3,8 +3,25 @@
 //! Refuses bare `core.Process` escape hatches, unprovenanced bare
 //! `core.Observation` objects, bespoke workflow wrapper objects duplicating
 //! approval/review lifecycles, and materialized read-only projection objects.
+//!
+//! Migration for strict projects
+//!
+//! Existing name-based refusals remain errors under `composition_heuristic`.
+//! A typed match takes precedence and emits one `domain_anchoring` finding.
+//! Bind the approval gate and lifecycle badge to the same widget slot and
+//! object. Cover the decision states and compose governance or commitment
+//! semantics on the bound object. For records whose non-key data is entirely
+//! computed, move the calculation into a View or Transform. Keep independent
+//! write-backed evidence on its appropriate foundation type. Recheck the
+//! assembled set with `--strict-anchoring` after applying the change.
+//! These are structural checks. Neither a name nor a graph match proves
+//! business equivalence or authorizes merging two contexts.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::consumption::ConsumptionIndex;
+use crate::entity_instance::EffectiveObjectType;
+use crate::entity_scopes::ScopedView;
 
 use norn_ir::{ObjectTypeDef, PropertyType};
 
@@ -34,6 +51,8 @@ const OBSERVATION_PROVENANCE_FIELDS: &[&str] = &[
     "ingested_at",
     "captured_at",
 ];
+
+const HEURISTIC: &str = "composition_heuristic";
 
 const WORKFLOW_WRAPPER_SUFFIXES: &[&str] = &["Request", "Review", "Proposal", "Approval"];
 
@@ -111,7 +130,7 @@ pub(super) fn check_l2_composition_guards(
     check_bare_process_escape(artifact_id, name, ancestors, out);
     check_unprovenanced_observation(artifact_id, def, ancestors, index, out);
     check_workflow_wrapper_bloat(artifact_id, def, index, out);
-    check_materialized_projection(artifact_id, name, index, out);
+    check_materialized_projection(artifact_id, def, index, out);
     check_manual_ledger(artifact_id, def, index, out);
 }
 
@@ -187,60 +206,194 @@ fn check_workflow_wrapper_bloat(
     out: &mut Vec<AnchoringFinding>,
 ) {
     let name = def.name.as_str();
-    let short = short_type_name(name);
-    if !WORKFLOW_WRAPPER_SUFFIXES
-        .iter()
-        .any(|suffix| short.ends_with(suffix))
-    {
-        return;
-    }
     if index.object_satisfies_any(name, WORKFLOW_ANCHORS) {
         return;
     }
-    if !has_approval_or_review_lifecycle(def) {
-        return;
+    if let Some(property) = index.approval_gates.get(name) {
+        out.push(AnchoringFinding::new(
+            codes::WORKFLOW_WRAPPER_BLOAT, "domain_anchoring", artifact_id, name,
+            "/payload/objectType/name",
+            format!("domain object type `{name}` binds an approval gate and has a request lifecycle on `{property}` without a governance or commitment anchor"),
+            FIX_WORKFLOW_WRAPPER,
+        ));
+    } else if WORKFLOW_WRAPPER_SUFFIXES
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+        && has_approval_or_review_lifecycle(def)
+    {
+        out.push(AnchoringFinding::new(
+            codes::WORKFLOW_WRAPPER_BLOAT, HEURISTIC, artifact_id, name,
+            "/payload/objectType/name",
+            format!("Naming heuristic: `{name}` may encode review decisions. Confirm the lifecycle's purpose before migrating."),
+            FIX_WORKFLOW_WRAPPER,
+        ));
     }
-    out.push(AnchoringFinding::new(
-        codes::WORKFLOW_WRAPPER_BLOAT,
-        "domain_anchoring",
-        artifact_id,
-        name,
-        "/payload/objectType/name",
-        format!(
-            "domain object type `{name}` duplicates an approval or review lifecycle without composing `gov.Approval`, `gov.Inspection`, `core.Commitment`, or `agree.Agreement`"
-        ),
-        FIX_WORKFLOW_WRAPPER,
-    ));
+}
+
+/// Only a badge in the same widget slot identifies the gate's lifecycle.
+/// Two different requested terminal outcomes must be available from one state.
+fn has_resolution_choice(machine: &norn_ir::Lifecycle, covered: &[String]) -> bool {
+    let covered: BTreeSet<_> = covered.iter().collect();
+    let terminals: BTreeSet<_> = machine.terminal.iter().collect();
+    let mut outcomes = BTreeMap::new();
+    for transition in &machine.transitions {
+        if transition.is_fact()
+            || !BTreeSet::contains(&terminals, &transition.to)
+            || !BTreeSet::contains(&covered, &transition.to)
+        {
+            continue;
+        }
+        for source in &transition.from {
+            if BTreeSet::contains(&covered, source)
+                && outcomes
+                    .insert(source, &transition.to)
+                    .is_some_and(|other| other != &transition.to)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+impl TypeIndex {
+    pub(super) fn index_composition(&mut self, view: &ScopedView<'_>) {
+        use norn_ir::{ArtifactPayload, UiSemanticAnchor as Anchor, WidgetRoot};
+        for artifact in view.pool() {
+            if !matches!(artifact.payload, ArtifactPayload::Widget(_)) {
+                continue;
+            }
+            let Some(ux) = super::payload_json(artifact)
+                .and_then(|v| serde_json::from_value::<WidgetRoot>(v).ok())
+                .and_then(|widget| widget.ux)
+            else {
+                continue;
+            };
+            let mut gates = BTreeSet::new();
+            for anchor in &ux.semantic_anchors {
+                if let Anchor::ApprovalGate {
+                    slot,
+                    object_type,
+                    enforces_sod_in_enabled_when: true,
+                    exposes_approve: true,
+                    exposes_refuse_or_return: true,
+                } = anchor
+                    && !slot.trim().is_empty()
+                {
+                    gates.insert((slot, object_type));
+                }
+            }
+            for anchor in &ux.semantic_anchors {
+                if let Anchor::LifecycleBadge {
+                    slot,
+                    object_type,
+                    lifecycle_property,
+                    covered_states,
+                } = anchor
+                    && BTreeSet::contains(&gates, &(slot, object_type))
+                    && let Some(Ok(object)) = view.catalog().object_type_named(object_type)
+                    && let Some(machine) = object.lifecycle(lifecycle_property)
+                    && has_resolution_choice(&machine.lifecycle, covered_states)
+                {
+                    self.approval_gates
+                        .entry(object_type.clone())
+                        .and_modify(|prior| {
+                            if lifecycle_property < prior {
+                                prior.clone_from(lifecycle_property);
+                            }
+                        })
+                        .or_insert_with(|| lifecycle_property.clone());
+                }
+            }
+        }
+        let consumption = ConsumptionIndex::from_artifacts(view.pool().iter().copied());
+        for (name, def) in &self.objects {
+            if def.accounting_leg.is_none()
+                && let Some(Ok(object)) = view.catalog().object_type_named(name)
+                && computed_payload(object)
+                && consumption
+                    .effective_object_consumption(name)
+                    .is_unrestricted()
+                && object.lineage.iter().all(|ty| {
+                    self.objects.get(ty.as_str()).is_some_and(|ancestor| {
+                        ancestor.accounting_leg.is_none()
+                            && ancestor.role != Some(norn_ir::ConceptRole::Happening)
+                    })
+                })
+            {
+                self.projections.insert(name.clone());
+            }
+        }
+    }
 }
 
 fn check_materialized_projection(
     artifact_id: &str,
-    name: &str,
+    def: &ObjectTypeDef,
     index: &TypeIndex,
     out: &mut Vec<AnchoringFinding>,
 ) {
-    let short = short_type_name(name);
-    if !PROJECTION_SUFFIXES
-        .iter()
-        .any(|suffix| short.ends_with(suffix))
-    {
-        return;
-    }
+    let name = def.name.as_str();
     if index.is_mapping_target(name) || index.object_satisfies_any(name, PROJECTION_EXEMPT_ANCHORS)
     {
         return;
     }
-    out.push(AnchoringFinding::new(
-        codes::MATERIALIZED_PROJECTION_OBJECT,
-        "domain_anchoring",
-        artifact_id,
-        name,
-        "/payload/objectType/name",
-        format!(
-            "domain object type `{name}` materializes a read-only projection/snapshot without a write-backed REA, Commitment, or Evidence anchor"
-        ),
-        FIX_MATERIALIZED_PROJECTION,
-    ));
+    if index.projections.contains(name) {
+        let pointer = def
+            .properties
+            .iter()
+            .position(norn_ir::Property::is_read_only)
+            .map_or_else(
+                || "/payload/objectType/name".to_owned(),
+                |i| format!("/payload/objectType/properties/{i}/computed"),
+            );
+        out.push(AnchoringFinding::new(
+            codes::MATERIALIZED_PROJECTION_OBJECT, "domain_anchoring", artifact_id, name,
+            pointer,
+            format!("domain object type `{name}` computes every non-key property without a write-backed REA, Commitment, or Evidence anchor"),
+            FIX_MATERIALIZED_PROJECTION,
+        ));
+    } else if PROJECTION_SUFFIXES
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+    {
+        out.push(AnchoringFinding::new(
+            codes::MATERIALIZED_PROJECTION_OBJECT, HEURISTIC, artifact_id, name,
+            "/payload/objectType/name",
+            format!("Naming heuristic: `{name}` may be a projection. Confirm it has no independent write-backed state before migrating."),
+            FIX_MATERIALIZED_PROJECTION,
+        ));
+    }
+}
+
+/// Exclude operational identity, behavior and relationships even when every
+/// displayed value is calculated. Unknown effective definitions have no witness.
+fn computed_payload(object: &EffectiveObjectType) -> bool {
+    if object.links.is_declared()
+        || object.invariants.is_declared()
+        || !object.owned_collections.is_empty()
+        || !object.lifecycles.is_empty()
+        || object.keys.len() > 1
+        || object.keys.iter().any(|key| {
+            key.naming_series.is_some() || key.match_policy.is_some() || !key.normalize.is_empty()
+        })
+    {
+        return false;
+    }
+    let keys: BTreeSet<_> = object.keys.iter().flat_map(|key| &key.components).collect();
+    let mut computed = false;
+    for property in &object.properties {
+        if property.is_computed() {
+            computed = true;
+        } else if !BTreeSet::contains(&keys, &property.id)
+            || property.protected()
+            || property.origin().is_some()
+            || property.default().is_some()
+        {
+            return false;
+        }
+    }
+    computed
 }
 
 impl TypeIndex {
@@ -355,10 +508,6 @@ fn check_manual_ledger(
             format!("actions maintain the semi-additive field {name}.{} alongside conservation or posting declarations", prop.id.as_str()),
             "Declare the accounts and conserving templates with Norn.ledger. Set the writer's quantityEffect to Ledger.post(\"transfer\", { ledgerId: \"stock.book\", postingIdField: \"posting\", balanceVersionsField: \"versions\", parameters: { amount: { field: \"amount\", scale: 0 } } })."));
     }
-}
-
-fn short_type_name(name: &str) -> &str {
-    name.rsplit_once('.').map_or(name, |(_, suffix)| suffix)
 }
 
 fn is_approval_review_token(raw: &str) -> bool {

@@ -1748,7 +1748,7 @@ declare module "@norn/authoring" {
     /** Authentication declarations contain logical secret references, never resolved credentials. */
     type ConnectorAuth =
       | { readonly kind: "none" }
-      | { readonly kind: "api_key"; readonly authId: string; readonly placement: "header" | "query"; readonly name: string; readonly secretRef: string; readonly prefix?: string; readonly format?: { readonly kind: "raw" } | { readonly kind: "pair"; readonly separator: string } }
+      | { readonly kind: "api_key"; readonly authId: string; readonly placement: "header" | "query"; readonly name: string; readonly secretRef: string; readonly prefix?: string; readonly format?: { readonly kind: "raw" } | { readonly kind: "pair"; readonly separator: string }; readonly extraHeaders?: ReadonlyArray<{ readonly name: string; readonly secretRef: string; readonly prefix?: string }> }
       | { readonly kind: "oauth2"; readonly authId: string; readonly authorizationUrl: string; readonly tokenUrl: string; readonly scopes: ReadonlyArray<string>; readonly clientSecretRef?: string }
 
     interface ResourceOptions {
@@ -1809,6 +1809,9 @@ declare module "@norn/authoring" {
             | { readonly kind: "cursor"; readonly size: number; readonly nextCursorPath: string; readonly hasNextPath: string }
             | { readonly kind: "last_item"; readonly size: number; readonly cursorPath: string; readonly hasNextPath: string }
             | { readonly kind: "token"; readonly size: number; readonly nextCursorPath: string }
+            | { readonly kind: "link_header"; readonly size: number; readonly cursorParam: string; readonly resultsParam?: string }
+            | { readonly kind: "offset"; readonly pageSize: number; readonly limitParam: string; readonly offsetParam: string }
+            | { readonly kind: "page"; readonly pageSize: number; readonly pageParam: string; readonly pageSizeParam: string; readonly startPage?: number }
           readonly idPath: string
           readonly versionPath: string
           readonly fields: Readonly<Record<string, string>>
@@ -1820,6 +1823,16 @@ declare module "@norn/authoring" {
         }>
         /** Where an oauth2 (client credentials) access token is sent. */
         readonly token?: { readonly header: string; readonly prefix?: string }
+      }
+      /** Binds webhook resources to the dataset a Norn.mapping reads; lowers to the norn.webhook/1 extension. The signature is a declared contract a runtime receiver verifies per delivery. */
+      readonly webhook?: {
+        readonly bindings: ReadonlyArray<{
+          readonly resourceId: string
+          readonly mapping: { readonly artifactId: string; readonly version: string }
+          readonly dataset: string
+          readonly idPath: string
+          readonly signature: { readonly algorithm: "hmac_sha256"; readonly header: string; readonly secretRef: string; readonly prefix?: string; readonly encoding: "hex" | "base64" }
+        }>
       }
     }
     type PullConfig = NonNullable<ConnectorSpec["pull"]>

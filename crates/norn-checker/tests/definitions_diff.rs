@@ -52,36 +52,19 @@ fn kinds(diff: &DefinitionDiff) -> Vec<&str> {
 fn identifies_removed_stored_members_and_lifecycle_state() {
     let previous: Value = serde_json::from_str(SALES_ORDER).expect("fixture JSON");
     let mut candidate = previous.clone();
-    let payload = candidate["payload"]["objectType"].as_object_mut().unwrap();
-    payload["properties"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|property| property["id"] != "order_date");
-    payload["links"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|link| link["id"] != "counterparty");
-
-    let lifecycle = &mut candidate["payload"]["objectType"]["lifecycles"][0];
+    let object = &mut candidate["payload"]["objectType"];
+    let remove = |items: &mut Value, key: &str, id: &str| {
+        items.as_array_mut().unwrap().retain(|item| item[key] != id);
+    };
+    remove(&mut object["properties"], "id", "order_date");
+    remove(&mut object["links"], "id", "counterparty");
+    let lifecycle = &mut object["lifecycles"][0];
     lifecycle["terminal"] = json!([]);
-    lifecycle["transitions"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|transition| transition["id"] != "cancel");
-    candidate["payload"]["objectType"]["properties"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|property| property["id"] == "status")
-        .unwrap()["type"]["values"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|state| state["value"] != "cancelled");
-
-    let before = decode(&previous);
-    let after = decode(&candidate);
-    let diff = diff_definition_sets(&[before], &[after]);
-
+    remove(&mut lifecycle["transitions"], "id", "cancel");
+    let properties = object["properties"].as_array_mut().unwrap();
+    let status = properties.iter_mut().find(|p| p["id"] == "status").unwrap();
+    remove(&mut status["type"]["values"], "value", "cancelled");
+    let diff = diff_definition_sets(&[decode(&previous)], &[decode(&candidate)]);
     assert!(kinds(&diff).contains(&"property_removed"));
     assert!(kinds(&diff).contains(&"link_removed"));
     assert!(kinds(&diff).contains(&"lifecycle_state_removed"));
@@ -95,33 +78,18 @@ fn identifies_removed_stored_members_and_lifecycle_state() {
 }
 
 fn series_identity(pattern: &str, component: &str) -> Value {
-    json!({
-        "name": "primary",
-        "properties": [component],
-        "namingSeries": {
-            "pattern": pattern,
-            "timezone": "UTC",
-            "resetPolicy": "year",
-            "gapPolicy": "gapless_within_commit"
-        }
-    })
+    json!({"name":"primary", "properties":[component], "namingSeries":{
+        "pattern":pattern, "timezone":"UTC", "resetPolicy":"year", "gapPolicy":"gapless_within_commit"
+    }})
 }
 
 #[test]
 fn adding_changing_or_removing_a_series_key_fails_closed() {
+    let properties = ["number", "alternate"].map(|id| ir::primitive_property(id, "text"));
     let numbered = |identity: Value| {
-        entity(
-            "commerce.entity.numbered",
-            "objectType",
-            json!({
-                "name": "commerce.Numbered",
-                "properties": [
-                    ir::primitive_property("number", "text"),
-                    ir::primitive_property("alternate", "text")
-                ],
-                "identity": [identity]
-            }),
-        )
+        let object =
+            json!({"name":"commerce.Numbered","properties":properties,"identity":[identity]});
+        entity("commerce.entity.numbered", "objectType", object)
     };
     let baseline = numbered(ir::object_type("primary", json!(["number"])));
     let first = numbered(series_identity("PO-{YYYY}-{#####}", "number"));
@@ -167,5 +135,139 @@ fn inherited_invariant_class_changes_are_directional_for_parent_and_interface() 
             });
             assert_eq!(found, narrowing, "{rule}: {before} -> {after}");
         }
+    }
+}
+
+#[test]
+fn endorsement_widenings_are_flagged_and_tightenings_are_not() {
+    const TREASURY: &str = include_str!("fixtures/v2/treasury.json");
+    const BODY: &str =
+        "/payload/extensions/norn.v2~11.0.0/action/preconditions/0/rule/program/body";
+    const OPENED: &str = "/payload/objectType/properties/0/markings";
+    const RULES: &str = "/payload/rules";
+    let (shift, action, policy) = (2, 5, 6);
+    let mut fixture: Vec<Value> = serde_json::from_str(TREASURY).unwrap();
+    let markings = fixture[0]["payload"]["markings"].as_array_mut().unwrap();
+    for id in [
+        "untrusted",
+        "untrusted.web",
+        "untrusted.mail",
+        "untrusted.email",
+    ] {
+        markings.push(json!({"category":"source","id":id,"label":id,"mask":{"kind":"refuse"},"severity":"high"}));
+    }
+    let body = |rule: &str, operand: u64| {
+        let mut body = fixture[5].pointer(BODY).unwrap().clone();
+        if !rule.is_empty() {
+            let lets = body["lets"].as_array_mut().unwrap();
+            lets.push(
+                json!({"id":3,"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1},"ty":{"kind":"bool"}}),
+            );
+            lets.push(json!({"id":4,"op":{"kind":"endorse","rule":rule,"value":operand},"ty":{"kind":"bool"}}));
+            body["result"] = json!(4);
+        }
+        body
+    };
+    let grant = |action: &str, role: &str, marking: &str| json!({"actions": [action], "resourceType": "norn.Marking", "ruleId": format!("{role}_{}", marking.replace('.', "_")), "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": [role]}}, {"marking": {"anyOf": [marking]}}]});
+    let web = grant("norn.reveal", "supervisor", "untrusted.web");
+    let rules = |extra: &[Value]| {
+        let mut rules = fixture[6]["payload"]["rules"].as_array().unwrap().clone();
+        rules.extend_from_slice(extra);
+        json!(rules)
+    };
+    let set = |patches: &[(usize, &str, Value)]| {
+        let mut set = fixture.clone();
+        let base = [
+            (action, BODY, body("schema/a", 2)),
+            (policy, RULES, rules(std::slice::from_ref(&web))),
+            (shift, OPENED, json!(["untrusted.web"])),
+        ];
+        for (artifact, pointer, value) in base.iter().chain(patches) {
+            let (parent, key) = pointer.rsplit_once('/').unwrap();
+            set[*artifact].pointer_mut(parent).unwrap()[key] = value.clone();
+        }
+        set.iter().map(decode).collect::<Vec<_>>()
+    };
+    let sites = norn_checker::v2_ext::action_endorsements;
+    let base = set(&[]);
+    assert_eq!(sites(&base).len(), 1);
+    let guards = "/payload/extensions/norn.v2~11.0.0/action/preconditions";
+    let relocated = |index: usize| {
+        let first = fixture[action].pointer(guards).unwrap()[0].clone();
+        let mut pair = json!([first, first]);
+        pair[1]["refusal"] = json!("treasury.shift_unavailable");
+        pair[1]["rule"]["ruleId"] = json!("treasury.begin_count.refuse.unavailable");
+        pair[index]["rule"]["program"]["body"] = body("schema/a", 2);
+        let artifacts = set(&[(action, guards, pair)]);
+        assert_eq!(sites(&artifacts).len(), 1);
+        let findings = norn_checker::v2_ext::check(&artifacts, &[]);
+        assert!(findings.is_empty(), "{findings:?}");
+        artifacts
+    };
+    let diff = diff_definition_sets(&relocated(0), &relocated(1));
+    assert!(kinds(&diff).contains(&"endorse_site_added"));
+    let access = "/payload/extensions/norn.v2~11.0.0/action/access";
+    let rebound = set(&[
+        (policy, "/payload/policyId", json!("treasury.other")),
+        (action, access, json!("treasury.other")),
+    ]);
+    let diff = diff_definition_sets(&base, &rebound);
+    assert!(kinds(&diff).contains(&"endorse_site_added"));
+    assert!(kinds(&diff).contains(&"endorse_grant_widened"));
+    let moved = "/payload/extensions/norn.v2~11.0.0/action/preconditions/0/rule/ruleId";
+    let cashier = grant("norn.reveal", "cashier", "untrusted.web");
+    let declassify = grant("norn.declassify", "supervisor", "untrusted");
+    let other = grant("norn.reveal", "cashier", "treasury.blind_count");
+    let (site, granted, dropped) = (
+        ["endorse_site_added"],
+        ["endorse_grant_widened"],
+        ["untrusted_marking_removed"],
+    );
+    let object_marks = "/payload/objectType/markings";
+    let both = json!(["untrusted.web", "untrusted.mail"]);
+    for (patch, expected) in [
+        ((action, BODY, body("schema/a", 3)), &site[..]),
+        ((action, BODY, body("signature/b", 2)), &site),
+        ((action, moved, json!("treasury.changed")), &site),
+        ((action, BODY, body("schema/a", 2)), &[]),
+        ((policy, RULES, rules(&[web.clone(), cashier])), &granted),
+        ((policy, RULES, rules(&[web.clone(), declassify])), &granted),
+        ((shift, OPENED, json!([])), &dropped),
+        ((shift, OPENED, json!(["untrusted.email"])), &dropped),
+        ((action, BODY, body("", 2)), &[]),
+        ((policy, RULES, rules(&[])), &[]),
+        ((policy, RULES, rules(&[web.clone(), other])), &[]),
+        ((shift, object_marks, json!(["untrusted.mail"])), &[]),
+        ((shift, OPENED, both), &[]),
+    ] {
+        let candidate = set(std::slice::from_ref(&patch));
+        if expected == site {
+            assert_eq!(sites(&candidate).len(), 1);
+        }
+        let diff = diff_definition_sets(&base, &candidate);
+        let ours = |kind: &&str| kind.starts_with("endorse_") || kind.starts_with("untrusted_");
+        let found: Vec<&str> = kinds(&diff).into_iter().filter(ours).collect();
+        assert_eq!(found, expected, "{patch:?}");
+    }
+    let computed = |source: &str, direct: bool| {
+        let marks = direct
+            .then_some("untrusted.web")
+            .into_iter()
+            .collect::<Vec<_>>();
+        let object = json!({"name":"commerce.Doc","properties":[
+            {"id":"raw","type":{"kind":"text"},"markings":["untrusted.web"]},
+            {"id":"other","type":{"kind":"text"}},
+            {"id":"derived","type":{"kind":"text"},"computed":source,"markings":marks}]});
+        [entity("commerce.doc.entity", "objectType", object)]
+    };
+    for (source, count) in [("self.raw", 0), ("self.other", 1)] {
+        let diff = diff_definition_sets(&computed("self.raw", true), &computed(source, false));
+        assert_eq!(
+            diff.narrowing
+                .iter()
+                .filter(|n| n.kind == dropped[0] && n.property.as_deref() == Some("derived"))
+                .count(),
+            count
+        );
     }
 }

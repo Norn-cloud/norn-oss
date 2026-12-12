@@ -13,14 +13,14 @@ use std::collections::BTreeMap;
 
 use norn_ir::MarkingId;
 use norn_ir::entity_v2::object::PropertyId;
-use norn_ir::v2::core::{ReadPath, ReadSource, RulePayloadV3};
+use norn_ir::v2::core::{ReadPath, RulePayloadV3};
 use norn_ir::v2::label::{IntegrityLevel, LabelSet, grants_endorse};
 use norn_ir::v2::proof::DiagnosticWitness as FlowWitness;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::v2::view::{ViewIrV2, ViewValue};
 use serde_json::Value;
 
-use super::{BUDGET, Grants, SLOT, Site, World, approved, codes, describe, granted};
+use super::{Grants, SLOT, Site, World, approved, codes, describe, granted};
 use crate::ifc::v2::admission::ActionFlows;
 use crate::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
 
@@ -196,13 +196,7 @@ impl World {
             .iter()
             .map(|entry| (entry.name.clone(), ctx.view.from.0.clone()))
             .collect();
-        let env = norn_core::CoreEnv {
-            aliases: aliases
-                .keys()
-                .map(|alias| (alias.clone(), ReadSource::Snapshot))
-                .collect(),
-            budget: BUDGET,
-        };
+        let env = super::snapshot_env(aliases.keys().cloned());
         let Some((payload, facts)) = site.admit(&at, &raw_rule, &env) else {
             return;
         };

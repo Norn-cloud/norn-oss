@@ -21,6 +21,8 @@ mod discovery;
 mod intelligence_tools;
 mod lake_audit_tools;
 mod scenario_tools;
+mod session;
+pub use session::{WebFetchCall, WebFetchExchange};
 
 pub use scenario_tools::needs_scenario_exchange;
 
@@ -32,7 +34,7 @@ use norn_api::action_catalog::callable_actions;
 use norn_api::actions::ActionQuery;
 use norn_api::definition_routes::DefinitionKinds;
 use norn_api::host::DevHost;
-use norn_api::mcp::{Backend, CallOutput, Session};
+use norn_api::mcp::{Backend, CallOutput};
 use norn_api::question_routes::AdHocQuestions;
 use norn_api::refusal::Refusal;
 use norn_cell::engine::SqlEngine;
@@ -43,7 +45,7 @@ use norn_projections::tool_manifest::{
 };
 use serde_json::json;
 
-use crate::principal::{PrincipalResolver, RequestScope};
+use crate::principal::PrincipalResolver;
 use crate::server::{Request, Response, handle_all};
 use discovery::{CatalogArgs, DiscoveryFilter, titled_metrics};
 use intelligence_tools::{
@@ -156,7 +158,13 @@ pub fn serve<E: SqlEngine>(
     kinds: &DefinitionKinds,
     request: &Request<'_>,
 ) -> Response {
-    match session(host, principals, questions, kinds, request) {
+    session::serve_with(host, principals, questions, kinds, request, None)
+}
+
+pub(crate) use session::serve_with;
+
+fn respond(result: Result<Option<String>, Refusal>, request: &Request<'_>) -> Response {
+    match result {
         Ok(Some(body)) => Response {
             status: StatusCode::OK.as_u16(),
             body,
@@ -184,48 +192,6 @@ fn method_not_allowed() -> Refusal {
         "the route does not accept this method",
         "MCP messages are sent with POST; this server opens no event stream",
     )
-}
-
-fn session<E: SqlEngine>(
-    host: &DevHost<E>,
-    principals: &dyn PrincipalResolver,
-    questions: Option<&dyn AdHocQuestions<E>>,
-    kinds: &DefinitionKinds,
-    request: &Request<'_>,
-) -> Result<Option<String>, Refusal> {
-    if request.method != "POST" {
-        return Err(method_not_allowed());
-    }
-    let scope = scope_query(request.query)?;
-    let catalog = {
-        let _request = RequestScope::new(principals);
-        let actor = principals.resolve(request.authorization, request.now);
-        let admitted = host
-            .scope()
-            .admit(Some(&scope.org_id), Some(&scope.environment_id));
-        let (Some(actor), Ok(())) = (actor.as_deref(), admitted) else {
-            return Err(norn_api::authz::read_denied());
-        };
-        Catalog::build(host, questions, manifest()?, &scope, actor)?
-    };
-    let mut session = Session::new(catalog.tools, &catalog.binding)?
-        .stateless()
-        .with_capabilities(capabilities())
-        .with_instructions(INSTRUCTIONS);
-    let mut backend = Loopback {
-        host,
-        principals,
-        questions,
-        kinds,
-        request,
-        scope,
-        manifest: manifest()?,
-        actions: catalog.actions,
-        remedies: catalog.remedies,
-        question_names: catalog.question_names,
-        version: catalog.version,
-    };
-    norn_api::mcp::post_message(&mut session, request.body, &mut backend)
 }
 
 /// Scope from the query string: exactly `orgId` and `environmentId`.
@@ -550,6 +516,8 @@ fn call_action_tool() -> Result<McpTool, Refusal> {
 
 /// Tool calls re-enter the cell's own routes as the same caller.
 struct Loopback<'a, E: SqlEngine> {
+    web_fetch: Option<WebFetchCall>,
+    policy: Option<norn_api::web_fetch::WebFetchPolicy>,
     host: &'a DevHost<E>,
     principals: &'a dyn PrincipalResolver,
     questions: Option<&'a dyn AdHocQuestions<E>>,
@@ -1256,6 +1224,22 @@ impl<E: SqlEngine> Loopback<'_, E> {
 }
 
 impl<E: SqlEngine> Backend for Loopback<'_, E> {
+    fn defer(&mut self, id: &RuntimeValue, name: &str, arguments: &RuntimeObject) -> bool {
+        if name != norn_api::web_fetch::TOOL_NAME {
+            return false;
+        }
+        let (Some(policy), Ok(id)) = (self.policy.take(), serde_json::to_value(id)) else {
+            return false;
+        };
+        let url = arguments
+            .get("url")
+            .filter(|_| arguments.len() == 1)
+            .and_then(RuntimeValue::as_str)
+            .map(str::to_owned);
+        self.web_fetch = Some(WebFetchCall { id, url, policy });
+        true
+    }
+
     fn call(
         &mut self,
         name: &str,

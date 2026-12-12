@@ -69,42 +69,15 @@ fn findings_for(findings: &[Diagnostic], artifact_id: &str) -> Vec<String> {
         .collect()
 }
 
+#[rustfmt::skip]
 #[test]
 fn entity_dependencies_follow_scope_in_both_candidate_and_installed_layers() -> TestResult {
     let prop = ir::primitive_property("code", "text");
     let cases = [
-        (
-            "retail.Sku.entity",
-            sku(),
-            "retail.Sub.entity",
-            ir::entity(json!({"name": "retail.Sub", "extends": "retail.Sku"})),
-        ),
-        (
-            "retail.Auditable.interface",
-            ir::interface(ir::object_type("retail.Auditable", json!([prop]))),
-            "retail.Impl.entity",
-            ir::entity(
-                json!({"name": "retail.Impl", "implements": ["retail.Auditable"], "properties": [prop]}),
-            ),
-        ),
-        (
-            "retail.Sku.entity",
-            sku(),
-            "acme.SkuExt.entity",
-            extension(),
-        ),
-        (
-            "retail.Shared.types",
-            json!({"entityVersion": "2.0", "propertyTypes": [{"name": "retail.secret_code", "type": {"kind": "text"}}]}),
-            "retail.Ref.entity",
-            ir::entity(ir::object_type(
-                "retail.Ref",
-                json!([ir::property(
-                    "code",
-                    json!({"kind": "ref", "name": "retail.secret_code"})
-                )]),
-            )),
-        ),
+        ("retail.Sku.entity", sku(), "retail.Sub.entity", ir::entity(json!({"name": "retail.Sub", "extends": "retail.Sku"}))),
+        ("retail.Auditable.interface", ir::interface(ir::object_type("retail.Auditable", json!([prop]))), "retail.Impl.entity", ir::entity(json!({"name": "retail.Impl", "implements": ["retail.Auditable"], "properties": [prop]}))),
+        ("retail.Sku.entity", sku(), "acme.SkuExt.entity", extension()),
+        ("retail.Shared.types", json!({"entityVersion": "2.0", "propertyTypes": [{"name": "retail.secret_code", "type": {"kind": "text"}}]}), "retail.Ref.entity", ir::entity(ir::object_type("retail.Ref", json!([ir::property("code", json!({"kind": "ref", "name": "retail.secret_code"}))])))),
     ];
     let global = json!({});
     let partner = envelope("retail.Partner.entity", "entity", &global, partner())?;
@@ -116,14 +89,8 @@ fn entity_dependencies_follow_scope_in_both_candidate_and_installed_layers() -> 
             for (scope, admitted) in [(&global, false), (&beta, false), (&alpha, true)] {
                 let consumer = envelope(consumer_id, "entity", scope, consumer.clone())?;
                 for (candidates, base) in [
-                    (
-                        vec![provider.clone(), consumer.clone()],
-                        vec![partner.clone()],
-                    ),
-                    (
-                        vec![consumer.clone()],
-                        vec![partner.clone(), provider.clone()],
-                    ),
+                    (vec![provider.clone(), consumer.clone()], vec![partner.clone()]),
+                    (vec![consumer.clone()], vec![partner.clone(), provider.clone()]),
                     (vec![provider.clone()], vec![partner.clone(), consumer]),
                 ] {
                     let findings = check_artifact_set_entity_model(
