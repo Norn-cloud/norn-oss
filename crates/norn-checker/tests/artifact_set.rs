@@ -217,6 +217,8 @@ fn reconcile_scoped_instances_before_admission() {
         (1, true, "authority", "incompatible_binding"),
         (1, true, "retryKey", "incompatible_binding"),
         (1, true, "compensation", "incompatible_binding"),
+        (1, true, "legacy", "review_binding"),
+        (2, true, "unrelated", ""),
         (1, true, "effectiveDate", "incompatible_binding"),
         (1, true, "subjectType", "incompatible_binding"),
     ] {
@@ -225,7 +227,10 @@ fn reconcile_scoped_instances_before_admission() {
         let mut instances = Vec::new();
         let mut proposals = Vec::new();
         let mut effect = contract.clone();
-        if !matches!(mismatch, "" | "version" | "extra" | "self") {
+        if !matches!(
+            mismatch,
+            "" | "version" | "extra" | "self" | "legacy" | "unrelated"
+        ) {
             effect[mismatch] = json!("other");
         }
         let mut import = json!({});
@@ -236,6 +241,8 @@ fn reconcile_scoped_instances_before_admission() {
             payload["packId"] = json!(id);
             payload["extensions"] = if mismatch == "version" {
                 json!({"norn.bindings/2.0.0":{"requires":{"reserve":contract},"offers":{}}})
+            } else if (mismatch == "legacy" && i == 0) || (mismatch == "unrelated" && i < 2) {
+                json!({})
             } else if i == 0 {
                 json!({"norn.bindings/1.0.0":{"requires":{"reserve":contract},
                     "offers":if mismatch == "self" {json!({"retail.replenishment":contract})} else {json!({})}}})
@@ -273,7 +280,7 @@ fn reconcile_scoped_instances_before_admission() {
                 findings[0].code.as_str(),
                 format!("core.composition.{expected}")
             );
-            if matches!(expected, "review_binding" | "ambiguous_provider") {
+            if matches!(expected, "review_binding" | "ambiguous_provider") && mismatch != "legacy" {
                 let message = &findings[0].message;
                 proposals.sort_unstable();
                 assert_eq!(proposals.len(), count);

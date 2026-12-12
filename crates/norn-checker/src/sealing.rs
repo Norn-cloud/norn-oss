@@ -30,9 +30,17 @@ pub fn seal(input: SealInput) -> Result<SealOutcome, SealError> {
         } => validate_customization_overlay(&base_seals, &extension_points, &operations),
         SealInput::RuntimeCapabilityBackstop {
             requested_node_id,
+            requested_extension_point_id,
+            extension_points,
             seals,
             capabilities,
-        } => validate_runtime_capability_backstop(&requested_node_id, &seals, &capabilities),
+        } => validate_runtime_capability_backstop(
+            &requested_node_id,
+            requested_extension_point_id.as_deref(),
+            &seals,
+            &extension_points,
+            &capabilities,
+        ),
         SealInput::SealUpgrade {
             previous_base_seals,
             upgraded_base_seals,
@@ -142,23 +150,35 @@ fn validate_overlay_operations(
     }
 }
 
-/// Verifies that runtime code holds every capability required to access a
-/// sealed node.
+/// Check the requested access against host-supplied policy and caller grants.
+/// A point can narrow access to a sealed node, never replace its requirements.
 #[must_use]
 pub fn validate_runtime_capability_backstop(
     requested_node_id: &str,
+    requested_extension_point_id: Option<&str>,
     seals: &[SealAnnotation],
+    extension_points: &[ExtensionPointDefinition],
     capabilities: &[String],
 ) -> SealValidationResult {
     let mut diagnostics = Vec::new();
     let seals = index_seals(seals, "seals", &mut diagnostics);
-    let denied = seals.get(requested_node_id).is_some_and(|seal| {
-        seal.sealed
-            && (seal.extension_point_ids.is_empty()
-                || seal.scope_capabilities.is_empty()
-                || !has_capabilities(capabilities, &seal.scope_capabilities))
-    });
-    if denied {
+    let points = index_extension_points(extension_points, "extensionPoints", &mut diagnostics);
+    let sealed = seals.get(requested_node_id).filter(|seal| seal.sealed);
+    let allowed = match requested_extension_point_id {
+        None => sealed.is_none(),
+        Some(id) => {
+            let grants = |required: &[String]| {
+                !required.is_empty()
+                    && required.iter().all(|cap| !cap.trim().is_empty())
+                    && has_capabilities(capabilities, required)
+            };
+            !id.trim().is_empty()
+                && sealed.is_none_or(|seal| grants(&seal.scope_capabilities))
+                && authorized_extension_point(requested_node_id, id, &seals, &points)
+                    .is_some_and(|point| grants(&point.scope_capabilities))
+        }
+    };
+    if !allowed {
         diagnostics.push(diag(
             "sealing.runtime.capability_denied",
             "custom code receives no handle to sealed nodes unless an extension point grants capabilities",
@@ -659,28 +679,37 @@ mod tests {
         };
         let x = validate_customization_overlay(&seals, &[], &[unseal]);
         assert_eq!(x.diagnostics[0].code, "sealing.monotonic.unseal_forbidden");
-        let mut closed = base();
-        closed.extension_point_ids = exposed_base().extension_point_ids;
+        let mut point = extension_point(object_contract());
+        point.scope_capabilities = vec!["read".into()];
+        let mut foreign = point.clone();
+        foreign.owner_node_id = "other".into();
+        let mut empty = point.clone();
+        empty.scope_capabilities.clear();
+        let mut closed = exposed_base();
         closed.scope_capabilities.clear();
-        for (seal, capabilities, allowed) in [
-            (base(), vec![], false),
-            (
-                base(),
-                vec!["retail.stock_ledger.extension".to_string()],
-                false,
-            ),
-            (
-                exposed_base(),
-                vec!["retail.stock_ledger.extension".to_string()],
-                true,
-            ),
-            (closed, vec!["unrelated.capability".to_string()], false),
+        let mut grants = base().scope_capabilities;
+        grants.push("read".into());
+        let both = grants.as_slice();
+        let exposed = Some(point.extension_point_id.as_str());
+        for (seal, requested, definition, caps, allowed) in [
+            (exposed_base(), exposed, &point, both, true),
+            (base(), exposed, &point, both, false),
+            (closed, exposed, &point, both, false),
+            (exposed_base(), None, &point, both, false),
+            (exposed_base(), Some("other"), &point, both, false),
+            (exposed_base(), exposed, &foreign, both, false),
+            (exposed_base(), exposed, &empty, both, false),
+            (exposed_base(), exposed, &point, &both[..1], false),
+            (exposed_base(), exposed, &point, &both[1..], false),
         ] {
-            let seals = [seal];
-            assert_eq!(
-                validate_runtime_capability_backstop(&seals[0].node_id, &seals, &capabilities).ok,
-                allowed
+            let result = validate_runtime_capability_backstop(
+                id,
+                requested,
+                &[seal],
+                std::slice::from_ref(definition),
+                caps,
             );
+            assert_eq!(result.ok, allowed);
         }
     }
     fn exposed_base() -> SealAnnotation {
@@ -756,7 +785,8 @@ mod tests {
             vec![sealed.clone(), unsealed.clone()],
             vec![unsealed.clone(), sealed.clone()],
         ] {
-            let runtime = validate_runtime_capability_backstop(&sealed.node_id, &seals, &[]);
+            let runtime =
+                validate_runtime_capability_backstop(&sealed.node_id, None, &seals, &[], &[]);
             assert_rejected(&runtime, "sealing.input.duplicate_seal");
 
             let overlay = validate_customization_overlay(&seals, &[], &[]);
@@ -789,11 +819,8 @@ mod tests {
             let result = validate_seal_upgrade(prior, &[next], &[], &[], &[]);
             assert_rejected(&result, "sealing.upgrade.monotonic_violation");
         }
-        let denied_result = validate_customization_overlay(
-            std::slice::from_ref(&denied),
-            &[],
-            std::slice::from_ref(&mutation),
-        );
+        let denied_result =
+            validate_customization_overlay(prior, &[], std::slice::from_ref(&mutation));
         assert!(!denied_result.ok);
 
         denied.allows_mutation = norn_ir::sealing::SealMutationPolicy::Allowed;
@@ -832,9 +859,7 @@ mod tests {
             "sealing.upgrade.monotonic_violation",
         );
         let mut extension_added = previous.clone();
-        extension_added
-            .extension_point_ids
-            .push("retail.StockLedger.unsafe".to_string());
+        extension_added.extension_point_ids.push("extra".into());
         let mut mutation_enabled = previous.clone();
         mutation_enabled.allows_mutation = norn_ir::sealing::SealMutationPolicy::Allowed;
 
@@ -871,27 +896,14 @@ mod tests {
             r#"{"type":"object","properties":{"min":{"type":"number"}},"required":["min"],"additionalProperties":false}"#,
         )
         .unwrap();
-        let point = extension_point(contract);
-        let seal = exposed_base();
-
-        let rejected = validate_customization_overlay(
-            std::slice::from_ref(&seal),
-            std::slice::from_ref(&point),
-            &[extension_mutation(BTreeMap::from([(
-                "min".to_string(),
-                JsonValue::String("not-a-number".to_string()),
-            )]))],
-        );
+        let points = [extension_point(contract)];
+        let seals = [exposed_base()];
+        let check = |value| {
+            let op = extension_mutation(BTreeMap::from([("min".into(), value)]));
+            validate_customization_overlay(&seals, &points, &[op])
+        };
+        let rejected = check(JsonValue::String("not-a-number".into()));
         assert_rejected(&rejected, "sealing.extension_point.contract_violation");
-
-        let accepted = validate_customization_overlay(
-            &[seal],
-            &[point],
-            &[extension_mutation(BTreeMap::from([(
-                "min".to_string(),
-                JsonValue::Number(0.0),
-            )]))],
-        );
-        assert!(accepted.ok, "{:?}", accepted.diagnostics);
+        assert!(check(JsonValue::Number(0.0)).ok);
     }
 }

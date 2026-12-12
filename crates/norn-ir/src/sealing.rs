@@ -172,6 +172,12 @@ pub enum SealInput {
     },
     RuntimeCapabilityBackstop {
         requested_node_id: String,
+        /// Omitted for direct access. Sealed nodes require an explicit point.
+        #[serde(default)]
+        requested_extension_point_id: Option<String>,
+        /// The host supplies definitions from the same trusted revision as the seals.
+        #[serde(default)]
+        extension_points: Vec<ExtensionPointDefinition>,
         seals: Vec<SealAnnotation>,
         capabilities: Vec<String>,
     },

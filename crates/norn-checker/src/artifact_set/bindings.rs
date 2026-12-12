@@ -136,6 +136,18 @@ pub(super) fn check(
     }
     for (owner, pointer, consumer) in declarations {
         let Some(contract) = contract_for(consumer) else {
+            for (alias, target) in &consumer.imports {
+                if contracts.contains_key(&target.pack.sha256) {
+                    findings.push(finding(
+                        "core.composition.review_binding",
+                        format!(
+                            "import {alias:?} has no reviewed effect requirement in this artifact set"
+                        ),
+                        owner,
+                        pointer,
+                    ));
+                }
+            }
             continue;
         };
         for alias in consumer
