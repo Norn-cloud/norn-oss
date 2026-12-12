@@ -599,6 +599,13 @@ impl LocalCell {
         query: &LabelsQuery,
         actor: Option<&LocalActor>,
     ) -> Result<NornLabelsCatalog, Refusal> {
+        self.admit_read(
+            &ScopeQuery {
+                org_id: query.org_id.clone(),
+                environment_id: query.environment_id.clone(),
+            },
+            actor,
+        )?;
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let (version, snapshot) = self.prepare_read()?;
         if snapshot.identity().is_none() {

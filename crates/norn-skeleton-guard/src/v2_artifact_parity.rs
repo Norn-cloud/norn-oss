@@ -101,7 +101,9 @@ const PARITY_MATRIX: &[ParitySpec] = &[
         envelope_token: "\"labels\"",
         http_route: "\"/v1/labels\"",
         dev_server_token: Some("LABELS_PATH"),
-        dispatch_token: Some("Some(Route::View | Route::Labels)"),
+        dispatch_token: Some(
+            "else if matches!(route_of, Some(Route::View | Route::Labels)) {\n        v2::read(host, actor, route_of, request)",
+        ),
     },
 ];
 
@@ -345,16 +347,17 @@ mod tests {
             .iter()
             .map(|spec| spec.compiler_builder.to_owned());
         let builders = builders.collect();
-        for (src, dispatch, refusals) in [
-            (wired.clone(), true, 1),
-            (wired.replace("lexicon,", ""), true, 2),
-            (wired.clone(), false, 2),
+        let no_dispatch = wired.replace("Some(Route::View | Route::Labels)", "Some(Route::View)");
+        let no_handler = wired.replace(
+            "v2::read(host, actor, route_of, request)",
+            "refuse_request()",
+        );
+        for (src, cell, refusals) in [
+            (wired.clone(), wired.clone(), 1),
+            (wired.replace("lexicon,", ""), wired.clone(), 2),
+            (wired.clone(), no_dispatch, 2),
+            (wired.clone(), no_handler, 2),
         ] {
-            let cell = if dispatch {
-                wired.clone()
-            } else {
-                wired.replace("Some(Route::View | Route::Labels)", "Some(Route::View)")
-            };
             let found = check_parity(&kinds, &builders, &src, &src, &src, &cell, &src);
             assert_eq!(found.len(), refusals, "{found:?}");
         }

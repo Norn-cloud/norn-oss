@@ -67,11 +67,56 @@ struct Token {
     kind: TokenKind,
 }
 
+#[derive(Default)]
+struct LexicalContext {
+    interpolations: Vec<usize>,
+    elements: usize,
+    braces: usize,
+    opening: Option<bool>,
+}
+
+impl LexicalContext {
+    fn quote(&mut self, ch: char, next: Option<char>) -> Option<char> {
+        if let Some(depth) = self.interpolations.last_mut() {
+            match ch {
+                '{' => *depth = depth.saturating_add(1),
+                '}' => *depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            if *depth == 0 {
+                self.interpolations.pop();
+                return Some('`');
+            }
+        }
+        match ch {
+            '<' if next.is_some_and(|c| c.is_ascii_alphabetic() || c == '/' || c == '>') => {
+                self.opening = Some(next != Some('/'));
+            }
+            '/' if next == Some('>') => self.opening = None,
+            '>' => match self.opening.take() {
+                Some(true) => self.elements = self.elements.saturating_add(1),
+                Some(false) => self.elements = self.elements.saturating_sub(1),
+                None => {}
+            },
+            '{' if self.elements > 0 => self.braces = self.braces.saturating_add(1),
+            '}' => self.braces = self.braces.saturating_sub(1),
+            '\'' if self.elements > 0
+                && self.opening.is_none()
+                && self.braces == 0
+                && self.interpolations.is_empty() => {}
+            '\'' | '"' | '`' => return Some(ch),
+            _ => {}
+        }
+        None
+    }
+}
+
 fn tokens(source: &str) -> Vec<Token> {
     let mut out = Vec::new();
     let mut chars = source.char_indices().peekable();
     let mut line = 1usize;
     let mut block_comment = false;
+    let mut context = LexicalContext::default();
     while let Some((at, ch)) = chars.next() {
         if ch == '\n' {
             line = line.saturating_add(1);
@@ -107,12 +152,11 @@ fn tokens(source: &str) -> Vec<Token> {
                 _ => {}
             }
         }
-        if matches!(ch, '\'' | '"' | '`') {
-            let quote = ch;
+        if let Some(quote) = context.quote(ch, chars.peek().map(|(_, c)| *c)) {
             let token_line = line;
             let mut value = String::new();
             let mut escaped = false;
-            for (_, next) in chars.by_ref() {
+            while let Some((_, next)) = chars.next() {
                 if next == '\n' {
                     line = line.saturating_add(1);
                 }
@@ -121,6 +165,10 @@ fn tokens(source: &str) -> Vec<Token> {
                     escaped = false;
                 } else if next == '\\' {
                     escaped = true;
+                } else if quote == '`' && next == '$' && chars.next_if(|(_, c)| *c == '{').is_some()
+                {
+                    context.interpolations.push(1);
+                    break;
                 } else if next == quote {
                     break;
                 } else {
@@ -312,6 +360,11 @@ const viewLabels = { en: 'a', ar: 'b' }"#;
             (SOURCE, &[1, 2, 8, 8][..]),
             (after_lexicon, &[2]),
             (layered, &[1, 7, 10, 11]),
+            ("const text = `${props.labelEn}`;", &[1]),
+            (
+                "const ui = <h1>Don't stop</h1>;\nconst labels = { labelEn: \"Invoice\" };",
+                &[2],
+            ),
         ] {
             let lines: Vec<usize> = super::scan_source("apps/studio/src/view.tsx", source)
                 .into_iter()

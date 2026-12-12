@@ -11,6 +11,7 @@ pub(super) struct Project {
     pub(super) scope: BTreeMap<String, String>,
     pub(super) roots: Vec<PathBuf>,
     pub(super) options: v2::Options,
+    pub(super) strict_anchoring: bool,
 }
 
 use crate::authoring::{ExplicitScope, InvocationBudget, TrustedDir, base_packs};
@@ -32,7 +33,7 @@ pub(super) fn check_context(source: &Path) -> Result<Project, String> {
         .as_ref()
         .map_or(&start, |matched| matched.as_dir(&start));
     let mut budget = InvocationBudget::new();
-    let (manifest_base_packs, _) =
+    let (manifest_base_packs, strict_anchoring) =
         base_packs::read_manifest_check_options_from_dir(app_root, &mut budget)?;
     let manifest = crate::authoring::read_norn_manifest_from_dir(app_root, &mut budget)?;
     let org = manifest.as_ref().and_then(|value| value.org_id.as_deref());
@@ -81,5 +82,6 @@ pub(super) fn check_context(source: &Path) -> Result<Project, String> {
         scope,
         roots,
         options,
+        strict_anchoring,
     })
 }

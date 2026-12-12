@@ -363,7 +363,13 @@ fn canonical(path: &Path) -> Result<PathBuf, String> {
 fn compile_v2_source_tree(source: &Path, catalog: Option<&Path>) -> Result<CompiledV2Tree, String> {
     let resolved = canonical(source)?;
     let source = resolved.as_path();
-    let project = context::check_context(source)?;
+    let mut project = context::check_context(source)?;
+    if source.is_dir() {
+        let default_catalog = source.join("lexicon.ts");
+        if default_catalog.is_file() && !project.roots.contains(&default_catalog) {
+            project.roots.push(default_catalog);
+        }
+    }
     let mut ts_files = Vec::new();
     for dir in &project.roots {
         ts_files.extend(collect_files(dir, false)?);
@@ -759,8 +765,18 @@ fn check_synced_pack(
     let artifacts_json = serde_json::to_string(&artifacts).map_err(|err| err.to_string())?;
     let artifacts_json =
         crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(&artifacts_json, context)?;
-    let report = norn_checker_wasm::check_artifact_set_json(&artifacts_json, context)
-        .map_err(|err| err.to_string())?;
+    let scope = crate::authoring::ExplicitScope {
+        org: compiled.project.scope.get("orgId").map(String::as_str),
+        env: compiled
+            .project
+            .scope
+            .get("environmentId")
+            .map(String::as_str),
+    };
+    let report = crate::red_team::CheckPolicy::default()
+        .with_manifest(compiled.project.strict_anchoring)
+        .check(&artifacts_json, context, &scope)?
+        .stdout;
     let mut parsed: serde_json::Value =
         serde_json::from_str(&report).map_err(|err| err.to_string())?;
     let admitted = parsed.get("admitted").and_then(serde_json::Value::as_bool) == Some(true);
@@ -869,17 +885,17 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let ui = include_str!("../../tests/fixtures/i18n/messages.tsx");
         let sites = scan_t_call_sites(ui, "default");
-        assert_eq!(sites.len(), 1);
-        let site = sites.first().ok_or("missing message")?;
-        assert_eq!(site.namespace, "good");
-        assert_eq!(site.content_hash, "real");
-        assert_eq!(site.text, "Hello");
+        let actual = sites
+            .iter()
+            .map(|s| (&*s.namespace, &*s.content_hash, &*s.text));
+        assert!(actual.eq([("nested", "save", "(Save)"), ("good", "real", "Hello")]));
         for code in ["ambiguous_alias", "glossary_violation"] {
             let dir = tempfile::tempdir()?;
             let sales = root.join("../../fixtures/authoring_v2/sales/sales.ts");
             std::fs::copy(sales, dir.path().join("sales.ts"))?;
             let lexicon = root.join(format!("tests/fixtures/i18n/{code}.ts"));
-            let path = dir.path().join("lex.ts");
+            std::fs::write(dir.path().join("norn.json"), r#"{"sources":["sales.ts"]}"#)?;
+            let path = dir.path().join("lexicon.ts");
             std::fs::copy(lexicon, &path)?;
             let mut envs = Vec::new();
             for (_, output) in &compile_v2_source_tree(dir.path(), None)?.outputs {

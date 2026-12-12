@@ -705,7 +705,20 @@ fn lint_lexicon(
     catalogs: &[(&ArtifactEnvelope, LabelCatalogRoot)],
     findings: &mut Vec<Diagnostic>,
 ) {
-    let layers = || installed.iter().chain(catalogs).map(|(_, root)| root);
+    let mut ordered: Vec<_> = installed
+        .iter()
+        .chain(catalogs)
+        .map(|(artifact, root)| {
+            (
+                root.layer_rank(),
+                &artifact.artifact_id,
+                &artifact.version,
+                root,
+            )
+        })
+        .collect();
+    ordered.sort_by(|left, right| (&left.0, left.1, left.2).cmp(&(&right.0, right.1, right.2)));
+    let layers = || ordered.iter().map(|(_, _, _, root)| *root);
     if !layers().any(|root| {
         !root.glossary.is_empty() || root.entries.iter().any(|entry| !entry.aliases.is_empty())
     }) {
