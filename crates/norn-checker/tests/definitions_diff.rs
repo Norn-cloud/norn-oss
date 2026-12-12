@@ -73,21 +73,21 @@ fn scoped_composition_imports_report_changes_and_removals() {
     for case in fixture["cases"].as_array().unwrap() {
         let after = composition_pack(base, &case["after"], case["reverse"].as_bool().unwrap());
         for reverse in [false, true] {
-            let before = composition_pack(base, &case["before"], reverse);
-            let diff = diff_definition_sets(&[before], std::slice::from_ref(&after));
-            let changes = diff
-                .narrowing
-                .iter()
-                .filter(|n| n.kind == "composition_binding_changed");
-            let actual = changes
-                .map(|n| json!({"artifactId": n.artifact_id, "property": n.property, "ids": n.ids}))
-                .collect::<Vec<_>>();
-            assert_eq!(
-                Value::Array(actual),
-                case["expected"],
-                "{}: {diff:?}",
-                case["name"]
-            );
+            let baseline = [composition_pack(base, &case["before"], reverse)];
+            let retained = std::slice::from_ref(&after);
+            let candidates = [Some(retained), case["after"].is_null().then_some(&[])];
+            for next in candidates.into_iter().flatten() {
+                let diff = diff_definition_sets(&baseline, next);
+                let actual = diff.narrowing.iter().filter(|n| n.kind == "composition_binding_changed")
+                    .map(|n| json!({"artifactId": n.artifact_id, "property": n.property, "ids": n.ids}))
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    Value::Array(actual),
+                    case["expected"],
+                    "{}: {diff:?}",
+                    case["name"]
+                );
+            }
         }
     }
 }
