@@ -214,6 +214,27 @@ impl CompositionPackRoot {
     }
 }
 
+/// Keys of requirements are import aliases. Keys of offers are provided capabilities.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PackBindings {
+    pub requires: BTreeMap<String, EffectContract>,
+    pub offers: BTreeMap<String, EffectContract>,
+}
+
+/// Exact semantic identities. Compatibility never grants execution authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EffectContract {
+    pub capability: String,
+    pub subject_type: String,
+    pub unit: String,
+    pub effective_date: String,
+    pub authority: String,
+    pub retry_key: String,
+    pub compensation: String,
+}
+
 /// PACK-PIN-1: an opaque instance identity, pinned separately from its release.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use norn_ir::business_pack::{EffectContract, PackBindings};
 use norn_ir::{ArtifactEnvelope, ArtifactPayload, JsonValue, PackInstance};
 
 use super::finding;
@@ -11,27 +12,6 @@ use crate::entity_scopes::scope_key;
 /// Admission metadata only. The checker reads the declaration from a pinned
 /// composition envelope. No runtime operation or permission is produced.
 const BINDINGS_SLOT: &str = "norn.bindings/1.0.0";
-
-/// Keys of requirements are import aliases. Keys of offers are provided capabilities.
-#[derive(PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PackBindings {
-    requires: BTreeMap<String, EffectContract>,
-    offers: BTreeMap<String, EffectContract>,
-}
-
-/// Exact semantic identities. Compatibility never grants execution authority.
-#[derive(PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct EffectContract {
-    capability: String,
-    subject_type: String,
-    unit: String,
-    effective_date: String,
-    authority: String,
-    retry_key: String,
-    compensation: String,
-}
 
 fn complete(effect: &EffectContract) -> bool {
     [
