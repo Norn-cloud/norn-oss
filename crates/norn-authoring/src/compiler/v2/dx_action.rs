@@ -361,7 +361,11 @@ fn lower(
 }
 
 /// The declared type a value of type `ty` is stored as, or why it does not fit.
-fn fit(ty: &CoreType, output: Option<CoreType>, at: P<Node>) -> Result<CoreType, CompileError> {
+pub(super) fn fit(
+    ty: &CoreType,
+    output: Option<CoreType>,
+    at: P<Node>,
+) -> Result<CoreType, CompileError> {
     if let Some(declared) = &output
         && let Some((from, to)) = core_ty::rescaled(ty, declared)
     {

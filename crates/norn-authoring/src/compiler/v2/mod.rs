@@ -179,7 +179,7 @@ pub struct Output {
     pub definitions: Vec<Definition>,
     /// Source spans keyed by `<file>#<binding>[.<member>]`, never hashed.
     pub origins: OriginMap,
-    /// The structured core program of every lambda-derived rule, by rule id.
+    /// The structured core program of every compiled rule, by rule id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub core_programs: BTreeMap<String, CoreProgram>,
     /// The file of a module graph that declared each definition, by id;
@@ -424,14 +424,27 @@ impl Session {
                     &mut self.output.origins,
                 )
             } else {
-                defs::lower(scope, builder, &binding, call, &mut self.output.origins).map(
-                    |(kind, id, payload)| dx::Declared {
-                        kind,
-                        id,
-                        payload,
-                        cores: Vec::new(),
-                    },
+                defs::lower(
+                    scope,
+                    &self.registry,
+                    builder,
+                    &binding,
+                    call,
+                    &mut self.output.origins,
                 )
+                .map(|(kind, id, payload)| dx::Declared {
+                    kind,
+                    id,
+                    cores: match &payload {
+                        Payload::Rule(rule) => rule
+                            .program
+                            .iter()
+                            .map(|program| (rule.rule_id.clone(), program.clone()))
+                            .collect(),
+                        _ => Vec::new(),
+                    },
+                    payload,
+                })
             };
             let declared = match lowered {
                 Ok(declared) => declared,

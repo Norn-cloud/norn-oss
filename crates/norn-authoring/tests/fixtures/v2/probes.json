@@ -1,5 +1,13 @@
 [
   { "file": "accepted.ts", "golden": "accepted.json" },
+  { "file": "core-refused.ts", "probes": {
+    "/diagnostics/0/code": "NORN-V2-LITERAL",
+    "/diagnostics/1/code": "NORN-V2-LITERAL",
+    "/diagnostics/2/code": "NORN-V2-NAME",
+    "/diagnostics/3/code": "NORN-V2-DECLASSIFY",
+    "/diagnostics/4/code": "NORN-V2-TYPE",
+    "/diagnostics/5": null
+  } },
   { "file": "dx/catalog.ts", "probes": {
     "/envelopes/0/payload/extensions/norn.v2~11.0.0/object/catalog/qa": {"tier":"config","action":"ops.save","fields":{"name":"QA","active":true}},
     "/definitions/2/payload/catalog": null

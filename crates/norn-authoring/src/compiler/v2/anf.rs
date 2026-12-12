@@ -180,7 +180,17 @@ impl<'a> Core<'a> {
             return self.path(unwrapped);
         }
         let node = self.scope.deref(unwrapped);
-        if Scope::numeric(node).is_some() {
+        if let Some((negative, text)) = Scope::numeric(node) {
+            if text.contains(['.', 'e', 'E']) {
+                let sign = if negative { "-" } else { "" };
+                return Err(CompileError::new(
+                    "NORN-V2-NUMERIC",
+                    format!(
+                        "{sign}{text} is an imprecise binary float; write E.dec(\"{sign}{text}\")"
+                    ),
+                    node,
+                ));
+            }
             let value = self.scope.integer(node)?;
             let ty = CoreType::Int(IntRange {
                 lo: value,
@@ -443,11 +453,26 @@ impl<'a> Core<'a> {
                 let alias_name = self.scope.string(*alias)?;
                 let mut segments = Vec::new();
                 for &segment in path {
-                    segments.push(self.scope.string(segment)?);
+                    let id = self.scope.string(segment)?;
+                    if !is_member_id(id) {
+                        return Err(CompileError::new(
+                            "NORN-V2-NAME",
+                            format!("{id:?} is not a link or property id"),
+                            segment,
+                        ));
+                    }
+                    segments.push(id);
                 }
                 self.read(alias_name, &segments, call, name == "exists")
             }
-            ("bool" | "int", [value]) => self.lower(*value, depth),
+            ("bool", [value]) => {
+                self.scope.boolean(*value)?;
+                self.lower(*value, depth)
+            }
+            ("int", [value]) => {
+                self.scope.integer(*value)?;
+                self.lower(*value, depth)
+            }
             ("dec", [value]) => self.decimal(*value),
             ("text" | "date", [value]) => self.text_or_date(name, *value),
             ("neg", [value]) => self.unary(UnOp::Neg, *value, call, depth),
@@ -460,6 +485,7 @@ impl<'a> Core<'a> {
             }
             ("div", [num, den, spec]) => self.divide(*num, *den, *spec, call, depth),
             ("round", [value, scale, mode]) => self.round(*value, *scale, *mode, call, depth),
+            ("dateAddMonths", [_, _]) => Err(super::expr::missing_overflow_mode(call)),
             ("dateAddMonths", [date, months, mode]) => {
                 self.date_add_months(*date, *months, *mode, call, depth)
             }
@@ -738,6 +764,13 @@ impl<'a> Core<'a> {
                 call,
             ));
         };
+        if super::expr::is_constant(self.scope, *value) {
+            return Err(CompileError::new(
+                "NORN-V2-DECLASSIFY",
+                "declassifying a constant releases nothing; declassify a parameter or a read",
+                *value,
+            ));
+        }
         let marking_id = self.scope.string(*marking)?;
         let purpose_id = self.scope.string(*purpose)?;
         if !is_dotted_id(marking_id, 1) || !is_member_id(purpose_id) {

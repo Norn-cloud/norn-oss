@@ -1,4 +1,253 @@
 {
+  "corePrograms": {
+    "lending.bureau_band": {
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "op": {
+              "kind": "param",
+              "param": 0
+            },
+            "ty": {
+              "hi": 1000,
+              "kind": "int",
+              "lo": 0
+            }
+          },
+          {
+            "id": 1,
+            "op": {
+              "kind": "declassify",
+              "rule": "credit.bureau/underwriting",
+              "value": 0
+            },
+            "ty": {
+              "hi": 1000,
+              "kind": "int",
+              "lo": 0
+            }
+          },
+          {
+            "id": 2,
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "int",
+                "value": 600
+              }
+            },
+            "ty": {
+              "hi": 600,
+              "kind": "int",
+              "lo": 600
+            }
+          },
+          {
+            "id": 3,
+            "op": {
+              "fun": "gt",
+              "kind": "bin",
+              "lhs": 1,
+              "rhs": 2
+            },
+            "ty": {
+              "kind": "bool"
+            }
+          }
+        ],
+        "result": 3
+      },
+      "params": [
+        {
+          "name": "score",
+          "ty": {
+            "hi": 1000,
+            "kind": "int",
+            "lo": 0
+          }
+        }
+      ]
+    },
+    "lending.due_after_term": {
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "op": {
+              "kind": "param",
+              "param": 0
+            },
+            "ty": {
+              "kind": "date"
+            }
+          },
+          {
+            "id": 1,
+            "op": {
+              "kind": "param",
+              "param": 1
+            },
+            "ty": {
+              "kind": "date"
+            }
+          },
+          {
+            "id": 2,
+            "op": {
+              "kind": "param",
+              "param": 2
+            },
+            "ty": {
+              "hi": 360,
+              "kind": "int",
+              "lo": 1
+            }
+          },
+          {
+            "id": 3,
+            "op": {
+              "date": 1,
+              "kind": "date-add-months",
+              "mode": "clamp",
+              "months": 2
+            },
+            "ty": {
+              "kind": "date"
+            }
+          },
+          {
+            "id": 4,
+            "op": {
+              "fun": "ge",
+              "kind": "bin",
+              "lhs": 0,
+              "rhs": 3
+            },
+            "ty": {
+              "kind": "bool"
+            }
+          }
+        ],
+        "result": 4
+      },
+      "params": [
+        {
+          "name": "due",
+          "ty": {
+            "kind": "date"
+          }
+        },
+        {
+          "name": "issued",
+          "ty": {
+            "kind": "date"
+          }
+        },
+        {
+          "name": "termMonths",
+          "ty": {
+            "hi": 360,
+            "kind": "int",
+            "lo": 1
+          }
+        }
+      ]
+    },
+    "lending.late_fee": {
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "op": {
+              "kind": "param",
+              "param": 0
+            },
+            "ty": {
+              "hi": "1000000.00",
+              "kind": "decimal",
+              "lo": "0",
+              "scale": 2
+            }
+          },
+          {
+            "id": 1,
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "decimal",
+                "value": "0.05"
+              }
+            },
+            "ty": {
+              "hi": "0.05",
+              "kind": "decimal",
+              "lo": "0.05",
+              "scale": 2
+            }
+          },
+          {
+            "id": 2,
+            "op": {
+              "fun": "mul",
+              "kind": "bin",
+              "lhs": 0,
+              "rhs": 1
+            },
+            "ty": {
+              "hi": "7922816251426433759354395.0335",
+              "kind": "decimal",
+              "lo": "-7922816251426433759354395.0335",
+              "scale": 4
+            }
+          },
+          {
+            "id": 3,
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "int",
+                "value": 12
+              }
+            },
+            "ty": {
+              "hi": 12,
+              "kind": "int",
+              "lo": 12
+            }
+          },
+          {
+            "id": 4,
+            "op": {
+              "den": 3,
+              "kind": "div",
+              "num": 2,
+              "rounding": "half_even",
+              "scale": 2
+            },
+            "ty": {
+              "hi": "792281625142643375935439503.35",
+              "kind": "decimal",
+              "lo": "-792281625142643375935439503.35",
+              "scale": 2
+            }
+          }
+        ],
+        "result": 4
+      },
+      "params": [
+        {
+          "name": "balance",
+          "ty": {
+            "hi": "1000000.00",
+            "kind": "decimal",
+            "lo": "0",
+            "scale": 2
+          }
+        }
+      ]
+    }
+  },
   "definitions": [
     {
       "binding": "closeLot",
@@ -29,7 +278,6 @@
       "binding": "lateFee",
       "kind": "rule",
       "payload": {
-        "body": "divRound((balance * 0.05), 12, 2, \"half_even\")",
         "output": {
           "hi": "100000.00",
           "kind": "decimal",
@@ -44,6 +292,99 @@
             "lo": "0",
             "scale": 2
           }
+        },
+        "program": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "param",
+                  "param": 0
+                },
+                "ty": {
+                  "hi": "1000000.00",
+                  "kind": "decimal",
+                  "lo": "0",
+                  "scale": 2
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "decimal",
+                    "value": "0.05"
+                  }
+                },
+                "ty": {
+                  "hi": "0.05",
+                  "kind": "decimal",
+                  "lo": "0.05",
+                  "scale": 2
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "mul",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "hi": "7922816251426433759354395.0335",
+                  "kind": "decimal",
+                  "lo": "-7922816251426433759354395.0335",
+                  "scale": 4
+                }
+              },
+              {
+                "id": 3,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "int",
+                    "value": 12
+                  }
+                },
+                "ty": {
+                  "hi": 12,
+                  "kind": "int",
+                  "lo": 12
+                }
+              },
+              {
+                "id": 4,
+                "op": {
+                  "den": 3,
+                  "kind": "div",
+                  "num": 2,
+                  "rounding": "half_even",
+                  "scale": 2
+                },
+                "ty": {
+                  "hi": "792281625142643375935439503.35",
+                  "kind": "decimal",
+                  "lo": "-792281625142643375935439503.35",
+                  "scale": 2
+                }
+              }
+            ],
+            "result": 4
+          },
+          "params": [
+            {
+              "name": "balance",
+              "ty": {
+                "hi": "1000000.00",
+                "kind": "decimal",
+                "lo": "0",
+                "scale": 2
+              }
+            }
+          ]
         },
         "ruleId": "lending.late_fee",
         "ruleVersion": "3",
@@ -60,7 +401,6 @@
       "binding": "dueAfterTerm",
       "kind": "law",
       "payload": {
-        "body": "(due >= dateAddMonths(issued, termMonths, \"clamp\"))",
         "output": {
           "kind": "bool"
         },
@@ -77,6 +417,91 @@
             "lo": 1
           }
         },
+        "program": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "param",
+                  "param": 0
+                },
+                "ty": {
+                  "kind": "date"
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "param",
+                  "param": 1
+                },
+                "ty": {
+                  "kind": "date"
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "kind": "param",
+                  "param": 2
+                },
+                "ty": {
+                  "hi": 360,
+                  "kind": "int",
+                  "lo": 1
+                }
+              },
+              {
+                "id": 3,
+                "op": {
+                  "date": 1,
+                  "kind": "date-add-months",
+                  "mode": "clamp",
+                  "months": 2
+                },
+                "ty": {
+                  "kind": "date"
+                }
+              },
+              {
+                "id": 4,
+                "op": {
+                  "fun": "ge",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 3
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              }
+            ],
+            "result": 4
+          },
+          "params": [
+            {
+              "name": "due",
+              "ty": {
+                "kind": "date"
+              }
+            },
+            {
+              "name": "issued",
+              "ty": {
+                "kind": "date"
+              }
+            },
+            {
+              "name": "termMonths",
+              "ty": {
+                "hi": 360,
+                "kind": "int",
+                "lo": 1
+              }
+            }
+          ]
+        },
         "ruleId": "lending.due_after_term",
         "ruleVersion": "3"
       }
@@ -85,7 +510,6 @@
       "binding": "bureauBand",
       "kind": "rule",
       "payload": {
-        "body": "(declassify(score, \"credit.bureau\", \"underwriting\") > 600)",
         "output": {
           "kind": "bool"
         },
@@ -95,6 +519,75 @@
             "kind": "int",
             "lo": 0
           }
+        },
+        "program": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "param",
+                  "param": 0
+                },
+                "ty": {
+                  "hi": 1000,
+                  "kind": "int",
+                  "lo": 0
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "declassify",
+                  "rule": "credit.bureau/underwriting",
+                  "value": 0
+                },
+                "ty": {
+                  "hi": 1000,
+                  "kind": "int",
+                  "lo": 0
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "int",
+                    "value": 600
+                  }
+                },
+                "ty": {
+                  "hi": 600,
+                  "kind": "int",
+                  "lo": 600
+                }
+              },
+              {
+                "id": 3,
+                "op": {
+                  "fun": "gt",
+                  "kind": "bin",
+                  "lhs": 1,
+                  "rhs": 2
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              }
+            ],
+            "result": 3
+          },
+          "params": [
+            {
+              "name": "score",
+              "ty": {
+                "hi": 1000,
+                "kind": "int",
+                "lo": 0
+              }
+            }
+          ]
         },
         "ruleId": "lending.bureau_band",
         "ruleVersion": "3"
