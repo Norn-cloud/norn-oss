@@ -411,10 +411,10 @@ mod tests {
             if ok { result.map_err(|e| e.message)?; } else { assert_eq!(result.err().ok_or("unsigned change installed")?.code, "defs.sealed"); }
             assert_eq!(host.pack_seal_deviations().map_err(|e| e.message)?.ok_or("no seal")?, if ok { vec!["cache.Item.entity", "cache.Unit.entity"] } else { vec![] });
         }
-        let replay = host.install_definitions(model(&original)?, def_input(original.clone(), "v3", 3), Some(2));
-        assert_eq!(replay.err().ok_or("replay installed")?.code, "defs.sealed");
-        let host = host.with_pack_seal(policy()?);
-        assert_eq!([1, 2, 3].map(|v| host.audit_pack_seal(v).ok()), [Some(None), Some(Some(reason.to_owned())), None]);
+        let replay = host.install_definitions(model(&original)?, def_input(original.clone(), "v3", 3), Some(2)); assert_eq!(replay.err().ok_or("replay installed")?.code, "defs.sealed");
+        assert_eq!([1, 2, 3].map(|v| host.audit_pack_seal(v).ok()), [Some(None), Some(Some(reason.to_owned())), None]); let base = serde_json::from_str::<Vec<_>>(&original)?; let packs = crate::local_cell::LocalCellPacks { base_artifacts: &base, app_artifacts: &[] }; let raw = NativeEngine::open(&dir.path().join("sealed.sqlite"), StoreOptions::default())?;
+        raw.definition_writes(|| raw.execute("UPDATE \"_norn_export_journal\" SET \"record\" = '{}' WHERE \"commit_seq\" = (SELECT \"commit_seq\" FROM \"_norn_definition_version\" WHERE \"version\" = 2)", &[]))?;
+        assert!(crate::local_cell::LocalCell::open_sealed_wal_file(&dir.path().join("sealed.sqlite"), scope.clone(), 3, &packs, policy()?).is_err(), "sealed startup must replay every retained transition");
         Ok(())
     }
 
