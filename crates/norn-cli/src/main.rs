@@ -885,17 +885,7 @@ mod tests {
 mod test_support {
     use std::path::{Path, PathBuf};
 
-    pub(crate) const TICKET_TS: &str = r#"import { Schema } from "effect"
-import { Norn } from "@norn/authoring"
-
-export const Ticket = Norn.type({
-  name: "ops.Ticket",
-  title: "Ticket",
-  version: "0.1.0",
-  properties: Schema.Struct({ ticket_id: Schema.String }),
-  identity: [{ name: "primary", properties: ["ticket_id"] }],
-})
-"#;
+    pub(crate) const TICKET_TS: &str = include_str!("../tests/fixtures/ticket.ts");
 
     pub(crate) struct TempWorkspace {
         _directory: tempfile::TempDir,
