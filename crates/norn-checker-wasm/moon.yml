@@ -123,6 +123,7 @@ tasks:
       - "$NORN_PARITY_PROFILE"
       # Only Rust tests generate the oracle files.
       - "!/crates/norn-cell-wasm/tests/parity/**/*.mjs"
+      - "!/crates/norn-cell-wasm/tests/parity/demo.ts"
     deps:
       - "rust:refresh"
     outputs:
@@ -164,20 +165,31 @@ tasks:
       - "!/crates/norn-checker-wasm/tests/**/*"
       - "!/crates/norn-cell-wasm/tests/parity/**/*.mjs"
     deps:
-      - "~:checker"
       - "~:cell"
       - "~:cell-oracle"
       - "~:demo-build"
     options:
       runFromWorkspaceRoot: true
       runDepsInParallel: true
+  # Keep the complete direct command. CI selects the two consumers
+  # independently so a Bun client edit needs only the live cell exchange.
   parity:
+    command: "noop"
+    deps: ["~:demo", "~:compare"]
+    options:
+      cache: false
+      runDepsInParallel: true
+  compare:
     command: "bash scripts/ci/wasm-parity.sh --compare"
     inputs:
       - "group://wasm-shared"
       - "group://crates-parity"
       - "group://wasm-parity-inputs"
       - "group://wasm-package-options"
+      - "!/crates/norn-cell-wasm/tests/parity/demo.ts"
+      - "!/tools/norn-ts/src/client/**/*"
+      - "!/tools/norn-ts/src/v2/brand.ts"
+      - "!/tools/norn-ts/src/v2/hooks.ts"
     deps:
       - "~:checker"
       - "~:engine"
@@ -185,6 +197,5 @@ tasks:
       - "~:cell-conformance"
       - "~:checker-oracle"
       - "~:cell-oracle"
-      - "~:demo"
     options:
       runFromWorkspaceRoot: true

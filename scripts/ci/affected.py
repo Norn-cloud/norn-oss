@@ -210,7 +210,7 @@ class Plan:
             targets = self.targets("checks")
             if CHECKS_LINT.issuperset(targets):
                 groups[groups.index("checks")] = "checks-lint"
-            elif "wasm:target" in targets and {"wasm:parity", "authoring:suite", "authoring:dev-host"}.intersection(targets):
+            elif "wasm:target" in targets and {"wasm:demo", "wasm:compare", "authoring:suite", "authoring:dev-host"}.intersection(targets):
                 groups.remove("checks")
                 groups.extend(("checks-runtime", "checks-lint"))
         return groups

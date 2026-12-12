@@ -172,7 +172,8 @@ tasks:
     deps:
       - "authoring:suite"
       - "authoring:dev-host"
-      - "wasm:parity"
+      - "wasm:demo"
+      - "wasm:compare"
       - "~:clients"
       - "rust:clippy"
       - "guard:clippy"

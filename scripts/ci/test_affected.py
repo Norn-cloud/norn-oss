@@ -229,10 +229,11 @@ class AffectedTests(unittest.TestCase):
                 self.assertEqual(shard, [name for name in subset if name in shard])
             if subset and affected.CHECKS_LINT.issuperset(subset):
                 self.assertEqual(groups, ["checks-lint"])
-            if "wasm:target" in subset and "wasm:parity" in subset:
+            parity = {"wasm:demo", "wasm:compare"}.intersection(subset)
+            if "wasm:target" in subset and parity:
                 self.assertEqual(groups, ["checks-runtime", "checks-lint"])
                 self.assertIn("wasm:target", selected[1])
-                self.assertIn("wasm:parity", selected[0])
+                self.assertTrue(parity.issubset(selected[0]))
         full = affected.Plan(tasks, self.projects, None, None, root=self.root)
         self.assertEqual(full.groups(split_checks=True), full.groups())
 
@@ -706,7 +707,7 @@ cargo() {
         def tasks(file):
             return yaml.safe_load((affected.REPO / file).read_text())["tasks"]
         wasm = tasks("crates/norn-checker-wasm/moon.yml")
-        fixture = {name: wasm[name] for name in ("checker", "cell", "checker-oracle", "cell-oracle", "demo", "parity")}
+        fixture = {name: wasm[name] for name in ("checker", "cell", "checker-oracle", "cell-oracle", "demo", "compare")}
         rust = tasks("moon.yml")
         fixture["native"] = rust["native"]
         fixture["rivet"] = tasks("crates/norn-cell-rivet/moon.yml")["check"]
@@ -728,9 +729,12 @@ cargo() {
         binary_users = native_tests | {"fixtures", "smoke", "clients"}
         cases = {
             "tools/norn-ts/bun.lock": dependencies,
-            "tools/norn-ts/package.json": dependencies | {"demo", "parity"},
-            "tools/norn-ts/tsconfig.json": source | {"demo", "parity"},
-            "tools/norn-ts/src/v2/brand.ts": source | {"demo", "parity"},
+            "tools/norn-ts/package.json": dependencies | {"demo", "compare"},
+            "tools/norn-ts/tsconfig.json": source | {"demo", "compare"},
+            "tools/norn-ts/src/v2/brand.ts": source | {"demo"},
+            "tools/norn-ts/src/v2/hooks.ts": source | {"demo"},
+            "tools/norn-ts/src/client/index.ts": source | {"demo"},
+            "crates/norn-cell-wasm/tests/parity/demo.ts": {"demo"},
             ".config/nextest.toml": {"shared", "tests-1", "tests-2", "features", "clippy", "runnable-status"},
             "fixtures/authoring_v2/treasury/treasury.ts": {
                 "cli-fixtures", "authoring", "dev-host", "tests-1", "tests-2", "clippy", "features", "fixtures", "smoke"},
@@ -748,25 +752,25 @@ cargo() {
             "tools/norn-ts/corpus/sample.ts": {"authoring", *consumers},
             "scripts/ci/authoring.sh": {"authoring", "fixtures"},
             "scripts/ci/authoring-tests.sh": {"authoring", "dev-host", "smoke"},
-            "scripts/ci/wasm-parity.sh": {"checker-oracle", "cell-oracle", "demo", "parity"},
+            "scripts/ci/wasm-parity.sh": {"checker-oracle", "cell-oracle", "demo", "compare"},
             "scripts/importers/erpnext_runtime.py": {"authoring", "dev-host", *consumers},
             "scripts/importers/erpnext-runtime.lock.json": {"authoring", "dev-host", *consumers},
             "crates/norn-cli/cli.contract.json": {"authoring", "dev-host", "clients", "tests-1", "tests-2", "clippy", "fixtures", "smoke"},
-            "crates/norn-checker-wasm/tests/parity/parity.mjs": {"parity"},
-            "crates/norn-cell-wasm/tests/parity/parity.mjs": {"parity"},
+            "crates/norn-checker-wasm/tests/parity/parity.mjs": {"compare"},
+            "crates/norn-cell-wasm/tests/parity/parity.mjs": {"compare"},
             "crates/norn-cell-do/tests/v2_dev_host.ts": {"dev-host"},
             "crates/norn-cli/src/main.rs": binary_users | {"native", "authoring", "dev-host"},
             "crates/norn-cell/tests/fixtures/engine-storage-v1.json": release_tests | {"rivet"},
             "crates/norn-cell/tests/suites.rs": release_tests,
-            "crates/norn-testkit/src/lib.rs": release_tests | {"demo", "parity"},
-            "crates/norn-checker-wasm/tests/parity/cases.json": native_tests | {"checker-oracle", "parity"},
-            "crates/norn-cell-wasm/tests/local_cell.rs": native_tests | {"features", "cell-oracle", "demo", "parity"},
-            "crates/norn-cell-do/tests/support/hosted.rs": native_tests | {"features", "demo", "parity"},
+            "crates/norn-testkit/src/lib.rs": release_tests | {"demo", "compare"},
+            "crates/norn-checker-wasm/tests/parity/cases.json": native_tests | {"checker-oracle", "compare"},
+            "crates/norn-cell-wasm/tests/local_cell.rs": native_tests | {"features", "cell-oracle", "demo", "compare"},
+            "crates/norn-cell-do/tests/support/hosted.rs": native_tests | {"features", "demo", "compare"},
             "crates/norn-cell-wasm/src/lib.rs": (rust_fixture - {"checker", "checker-oracle"}) | binary_users | {"features"},
             "crates/norn-checker-wasm/src/lib.rs": (rust_fixture - {"cell", "cell-oracle", "rivet"}) | binary_users,
             "crates/norn-ir/src/lib.rs": rust_fixture | binary_users | release_tests,
-            "NORN_WASM_OPT": {"checker", "cell", "demo", "parity", "authoring", "dev-host"},
-            "NORN_PARITY_PROFILE": {"checker-oracle", "cell-oracle", "demo", "parity"},
+            "NORN_WASM_OPT": {"checker", "cell", "demo", "compare", "authoring", "dev-host"},
+            "NORN_PARITY_PROFILE": {"checker-oracle", "cell-oracle", "demo", "compare"},
         }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "workspace"
@@ -856,7 +860,7 @@ cargo() {
         for package in ("checker", "engine", "cell", "cell-conformance"):
             mutex = "wasm-cell-cargo" if package.startswith("cell") else "wasm-cargo"
             self.assertEqual(wasm[package]["options"]["mutex"], mutex)
-            self.assertIn(f"~:{package}", wasm["parity"]["deps"])
+            self.assertIn(f"~:{package}", wasm["compare"]["deps"])
         self.assertEqual(tasks["smoke"]["deps"], ["rust:native"])
         self.assertIn("authoring-tests.sh --smoke", tasks["smoke"]["script"])
 
@@ -1319,12 +1323,13 @@ show
         self.assertEqual(tasks["cell-oracle"]["options"]["priority"], "high")
         for task in ("checker", "engine", "cell", "cell-conformance"):
             self.assertIn("/crates/norn-checker-wasm/scripts/build-pkg.sh", tasks[task]["inputs"])
-        for name in ("demo", "parity"):
+        self.assertEqual(set(tasks["parity"]["deps"]), {"~:demo", "~:compare"})
+        for name in ("demo", "compare"):
             self.assertIn("group://crates-parity", tasks[name]["inputs"])
             self.assertIn("group://wasm-parity-inputs", tasks[name]["inputs"])
-        self.assertEqual(set(tasks["demo"]["deps"]), {"~:checker", "~:cell", "~:cell-oracle", "~:demo-build"})
-        self.assertEqual(set(tasks["parity"]["deps"]), {
-            "~:checker", "~:engine", "~:cell", "~:cell-conformance", "~:checker-oracle", "~:cell-oracle", "~:demo"})
+        self.assertEqual(set(tasks["demo"]["deps"]), {"~:cell", "~:cell-oracle", "~:demo-build"})
+        self.assertEqual(set(tasks["compare"]["deps"]), {
+            "~:checker", "~:engine", "~:cell", "~:cell-conformance", "~:checker-oracle", "~:cell-oracle"})
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "scripts/ci").mkdir(parents=True)
@@ -1349,7 +1354,7 @@ show
                 stub.chmod(0o755)
             env = dict(PATH=tmp + os.pathsep + os.defpath, RUNNER_TEMP=tmp, HOME=tmp)
             checker, cell, build, demo, compare = (
-                tasks[name]["command"].split() for name in ("checker-oracle", "cell-oracle", "demo-build", "demo", "parity"))
+                tasks[name]["command"].split() for name in ("checker-oracle", "cell-oracle", "demo-build", "demo", "compare"))
             for command in (checker, cell, build, demo):
                 subprocess.run(command, cwd=root, env=env, check=True)
             trace = root / "trace"
@@ -1509,7 +1514,7 @@ exit "${FAIL:-0}"
     def test_docs_and_full_features_run_in_nightly_not_pr_checks(self):
         scripts_tasks = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text(encoding="utf-8"))["tasks"]
         checks_deps = scripts_tasks["checks"]["deps"]
-        for target in ("rust:clippy", "guard:clippy", "wasm:target", "wasm:parity", "authoring:suite", "authoring:dev-host", "~:clients"):
+        for target in ("rust:clippy", "guard:clippy", "wasm:target", "wasm:demo", "wasm:compare", "authoring:suite", "authoring:dev-host", "~:clients"):
             self.assertIn(target, checks_deps)
         for target in ("rust:doc", "guard:doc", "rust:doctest", "guard:doctest"):
             self.assertNotIn(target, checks_deps)

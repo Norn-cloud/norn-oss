@@ -162,6 +162,7 @@ tasks:
       - "/.config/nextest.toml"
       - "group://crates-features"
       - "!/crates/norn-cell-wasm/tests/parity/**/*.mjs"
+      - "!/crates/norn-cell-wasm/tests/parity/demo.ts"
       - "!/crates/norn-cell-do/tests/v2_dev_host.ts"
       - "/scripts/ci/features.sh"
       - "$NORN_CI_CRATES"
