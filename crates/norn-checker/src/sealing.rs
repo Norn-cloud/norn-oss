@@ -240,6 +240,18 @@ fn validate_additive(
         unreachable!("validate_additive only accepts additive operations")
     };
 
+    if let Some(existing) = seals.get(node_id.as_str()) {
+        let code = if existing.sealed {
+            "sealing.overlay.sealed_mutation"
+        } else {
+            "sealing.overlay.base_mutation_denied"
+        };
+        diagnostics.push(diag(
+            code,
+            "an additive contribution cannot replace an existing base node",
+            format!("operations[{index}].nodeId"),
+        ));
+    }
     if tenant_namespace.trim().is_empty() {
         diagnostics.push(diag(
             "sealing.overlay.tenant_namespace_required",
@@ -610,29 +622,39 @@ mod tests {
         }
     }
     #[test]
-    fn allows_additive_tenant_customization() {
-        let x = seal(SealInput::CustomizationOverlay {
-            base_seals: vec![base()],
-            extension_points: vec![],
-            operations: vec![tenant_add("tenant.batch")],
-        })
-        .unwrap();
-        assert!(x.ok);
+    fn additive_nodes_must_be_new_and_tenant_scoped() {
+        let mut existing = base();
+        existing.node_id = "tenant.quantity".to_owned();
+        for (id, expected) in [
+            ("tenant.batch", None),
+            ("tenant.quantity", Some("sealing.overlay.sealed_mutation")),
+            (
+                "retail.StockLedger.shadow",
+                Some("sealing.overlay.tenant_namespace_mismatch"),
+            ),
+        ] {
+            let input = SealInput::CustomizationOverlay {
+                base_seals: vec![existing.clone()],
+                extension_points: vec![],
+                operations: vec![tenant_add(id)],
+            };
+            let result = seal(input).unwrap();
+            assert_eq!(result.ok, expected.is_none());
+            let actual = result.diagnostics.first().map(|d| d.code.as_str());
+            assert_eq!(actual, expected);
+        }
     }
     #[test]
     fn denies_unseal_and_runtime_without_capability() {
-        let x = validate_customization_overlay(
-            &[base()],
-            &[],
-            &[CustomizationOverlayOperation::Unseal {
-                base_node_id: "retail.StockLedger.quantity".to_string(),
-                requested_by: "tenant".to_string(),
-            }],
-        );
+        let seals = [base()];
+        let id = &seals[0].node_id;
+        let unseal = CustomizationOverlayOperation::Unseal {
+            base_node_id: id.clone(),
+            requested_by: "tenant".to_owned(),
+        };
+        let x = validate_customization_overlay(&seals, &[], &[unseal]);
         assert_eq!(x.diagnostics[0].code, "sealing.monotonic.unseal_forbidden");
-        assert!(
-            !validate_runtime_capability_backstop("retail.StockLedger.quantity", &[base()], &[]).ok
-        );
+        assert!(!validate_runtime_capability_backstop(id, &seals, &[]).ok);
     }
     fn exposed_base() -> SealAnnotation {
         let mut seal = base();
@@ -694,14 +716,6 @@ mod tests {
                 "sealing.upgrade.monotonic_violation",
             );
         }
-    }
-
-    #[test]
-    fn rejects_additive_node_outside_declared_tenant_namespace() {
-        let result =
-            validate_customization_overlay(&[], &[], &[tenant_add("retail.StockLedger.shadow")]);
-
-        assert_rejected(&result, "sealing.overlay.tenant_namespace_mismatch");
     }
 
     #[test]
