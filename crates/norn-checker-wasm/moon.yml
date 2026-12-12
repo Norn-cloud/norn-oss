@@ -31,7 +31,7 @@ tasks:
       - "group://wasm-package-options"
       - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
       - "group://wasm-shared"
-      - "group://crates-wasm-pkg"
+      - "group://crates-wasm-checker"
       - "/scripts/ci/wasm-build.sh"
     deps:
       - "rust:refresh"
@@ -47,7 +47,7 @@ tasks:
       - "group://wasm-package-options"
       - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
       - "group://wasm-shared"
-      - "group://crates-wasm-pkg"
+      - "group://crates-wasm-checker"
       - "/scripts/ci/wasm-build.sh"
     deps:
       - "rust:refresh"
@@ -64,7 +64,7 @@ tasks:
       - "group://wasm-package-options"
       - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
       - "group://wasm-shared"
-      - "group://crates-wasm-pkg"
+      - "group://crates-wasm-cell"
       - "/scripts/ci/wasm-build.sh"
     deps:
       - "rust:refresh"
@@ -81,7 +81,7 @@ tasks:
       - "group://wasm-package-options"
       - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
       - "group://wasm-shared"
-      - "group://crates-wasm-pkg"
+      - "group://crates-wasm-cell"
       - "/scripts/ci/wasm-build.sh"
     deps:
       - "rust:refresh"

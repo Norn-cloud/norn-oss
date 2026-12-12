@@ -566,7 +566,7 @@ cargo() { record "$1"; }
         def tasks(file):
             return yaml.safe_load((affected.REPO / file).read_text())["tasks"]
         wasm = tasks("crates/norn-checker-wasm/moon.yml")
-        fixture = {name: wasm[name] for name in ("checker", "native-parity", "parity")}
+        fixture = {name: wasm[name] for name in ("checker", "cell", "native-parity", "parity")}
         fixture["native"] = tasks("moon.yml")["native"]
         fixture["authoring"] = tasks("tools/norn-ts/moon.yml")["test"]
         cases = {
@@ -578,8 +578,10 @@ cargo() { record "$1"; }
             "crates/norn-cell-wasm/tests/local_cell.rs": {"native-parity", "parity"},
             "crates/norn-cell-do/tests/support/hosted.rs": {"parity"},
             "crates/norn-cell-do/tests/v2_dev_host.ts": {"authoring", "parity"},
-            "crates/norn-cell-wasm/src/lib.rs": set(fixture),
-            "NORN_WASM_OPT": {"checker", "parity", "authoring"},
+            "crates/norn-cell-wasm/src/lib.rs": set(fixture) - {"checker"},
+            "crates/norn-checker-wasm/src/lib.rs": set(fixture) - {"cell"},
+            "crates/norn-ir/src/lib.rs": set(fixture),
+            "NORN_WASM_OPT": {"checker", "cell", "parity", "authoring"},
         }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "workspace"

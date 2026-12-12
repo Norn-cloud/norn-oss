@@ -70,8 +70,13 @@ CRATE_FILE_GROUPS: dict[str, tuple[tuple[str, ...], bool, tuple[str, ...]]] = {
         False,
         (),
     ),
-    "crates-wasm-pkg": (
-        ("norn-checker-wasm", "norn-cell-wasm"),
+    "crates-wasm-checker": (
+        ("norn-checker-wasm",),
+        False,
+        (),
+    ),
+    "crates-wasm-cell": (
+        ("norn-cell-wasm",),
         False,
         (),
     ),

@@ -70,8 +70,14 @@ const CRATE_FILE_GROUPS: &[FileGroupSpec] = &[
         extra: &[],
     },
     FileGroupSpec {
-        name: "crates-wasm-pkg",
-        roots: &["norn-checker-wasm", "norn-cell-wasm"],
+        name: "crates-wasm-checker",
+        roots: &["norn-checker-wasm"],
+        include_root_dev: false,
+        extra: &[],
+    },
+    FileGroupSpec {
+        name: "crates-wasm-cell",
+        roots: &["norn-cell-wasm"],
         include_root_dev: false,
         extra: &[],
     },
