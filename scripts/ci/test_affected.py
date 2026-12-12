@@ -678,6 +678,7 @@ cargo() {
         fixture = {name: wasm[name] for name in ("checker", "cell", "checker-oracle", "cell-oracle", "demo", "parity")}
         rust = tasks("moon.yml")
         fixture["native"] = rust["native"]
+        fixture["rivet"] = tasks("crates/norn-cell-rivet/moon.yml")["check"]
         fixture["authoring"] = tasks("tools/norn-ts/moon.yml")["test"]
         scripts = tasks("scripts/moon.yml")
         consumers = {name: rust[name] for name in ("shared", "tests-1", "tests-2", "features", "clippy")}
@@ -696,16 +697,19 @@ cargo() {
             "scripts/ci/wasm-parity.sh": {"checker-oracle", "cell-oracle", "demo", "parity"},
             "scripts/importers/erpnext_runtime.py": {"authoring", *consumers},
             "scripts/importers/erpnext-runtime.lock.json": {"authoring", *consumers},
-            "crates/norn-cli/cli.contract.json": {"authoring", "demo", "parity", "clients", "tests-1", "tests-2", "clippy", "fixtures", "smoke"},
-            "crates/norn-cli/src/main.rs": {"native", "authoring", "demo", "parity"},
-            "crates/norn-checker-wasm/tests/parity/cases.json": {"checker-oracle", "parity"},
+            "crates/norn-cli/cli.contract.json": {"authoring", "clients", "tests-1", "tests-2", "clippy", "fixtures", "smoke"},
             "crates/norn-checker-wasm/tests/parity/parity.mjs": {"parity"},
-            "crates/norn-cell-wasm/tests/local_cell.rs": {"cell-oracle", "demo", "parity"},
             "crates/norn-cell-wasm/tests/parity/parity.mjs": {"parity"},
+            "crates/norn-cell-do/tests/v2_dev_host.ts": {"authoring"},
+            "crates/norn-cli/src/main.rs": {"native", "authoring"},
+            "crates/norn-cell/tests/fixtures/engine-storage-v1.json": {"rivet"},
+            "crates/norn-cell/tests/suites.rs": set(),
+            "crates/norn-testkit/src/lib.rs": {"demo", "parity"},
+            "crates/norn-checker-wasm/tests/parity/cases.json": {"checker-oracle", "parity"},
+            "crates/norn-cell-wasm/tests/local_cell.rs": {"cell-oracle", "demo", "parity"},
             "crates/norn-cell-do/tests/support/hosted.rs": {"demo", "parity"},
-            "crates/norn-cell-do/tests/v2_dev_host.ts": {"authoring", "demo", "parity"},
             "crates/norn-cell-wasm/src/lib.rs": set(fixture) - {"checker", "checker-oracle"},
-            "crates/norn-checker-wasm/src/lib.rs": set(fixture) - {"cell", "cell-oracle"},
+            "crates/norn-checker-wasm/src/lib.rs": set(fixture) - {"cell", "cell-oracle", "rivet"},
             "crates/norn-ir/src/lib.rs": set(fixture),
             "NORN_WASM_OPT": {"checker", "cell", "demo", "parity", "authoring"},
             "NORN_PARITY_PROFILE": {"checker-oracle", "cell-oracle", "demo", "parity"},
@@ -735,7 +739,7 @@ cargo() {
                     env[name] = "0"
                 run("git", "add", "moon.yml", "tools", "crates", "scripts")
                 run("git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "commit", "-qm", "change", "--allow-empty")
-                shared = not name or name.startswith(("tools/norn-ts/", "scripts/")) or name.endswith("cli.contract.json")
+                shared = not name or name.startswith(("tools/norn-ts/", "scripts/")) or name.endswith(("cli.contract.json", ".mjs", "v2_dev_host.ts"))
                 if not name:
                     expected = set(probes)
                 run("moon", "run", *(f"rust:{task}" for task in (probes if shared else fixture)))
@@ -1575,8 +1579,9 @@ class MoonCratesTests(unittest.TestCase):
             '  crates-rivet:\n'
             '    - "/crates/norn-cell-rivet/**/*"\n'
             '    - "/crates/norn-cell/**/*"\n'
+            '    - "/crates/norn-cell/tests/**/*"\n'
             '    - "/crates/norn-ir/**/*"\n'
-            '    - "!/crates/norn-cell/tests/**/*"\n'
+            '    - "!/crates/norn-cell/tests/**/*.rs"\n'
             '    - "!/crates/norn-ir/tests/**/*"',
             tasks_all,
         )

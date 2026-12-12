@@ -96,16 +96,17 @@ const CRATE_FILE_GROUPS: &[FileGroupSpec] = &[
     FileGroupSpec {
         name: "crates-parity",
         roots: &[
-            "norn-cli",
             "norn-cell-do",
             "norn-checker-wasm",
             "norn-cell-wasm",
+            "norn-testkit",
         ],
         include_root_dev: false,
         extra: &[
             "/crates/norn-checker-wasm/tests/**/*",
             "/crates/norn-cell-wasm/tests/**/*",
             "/crates/norn-cell-do/tests/**/*",
+            "!/crates/norn-cell-do/tests/v2_dev_host.ts",
         ],
     },
     FileGroupSpec {
@@ -138,7 +139,11 @@ const CRATE_FILE_GROUPS: &[FileGroupSpec] = &[
         name: "crates-rivet",
         roots: &["norn-api", "norn-cell", "norn-cell-do"],
         include_root_dev: false,
-        extra: &["/crates/norn-cell-rivet/**/*"],
+        extra: &[
+            "/crates/norn-cell-rivet/**/*",
+            "/crates/norn-cell/tests/**/*",
+            "!/crates/norn-cell/tests/**/*.rs",
+        ],
     },
 ];
 
@@ -592,7 +597,7 @@ mod tests {
         );
         assert!(cell.contains("tags: [rust-crate]\ndependsOn:\n  - norn-ir\nproject:\n  devDependsOn:\n    - cli\n") && cli.ends_with("\ntasks:\n  x:\n    command: noop\n"));
         assert!(tasks.contains("  crates-duckdb:\n    - \"/crates/norn-cell/**/*\"\n    - \"/crates/norn-cli/**/*\"\n    - \"/crates/norn-ir/**/*\""));
-        assert!(tasks.contains("  crates-rivet:\n    - \"/crates/norn-cell-rivet/**/*\"\n    - \"/crates/norn-cell/**/*\"\n    - \"/crates/norn-ir/**/*\"\n    - \"!/crates/norn-cell/tests/**/*\""));
+        assert!(tasks.contains("  crates-rivet:\n    - \"/crates/norn-cell-rivet/**/*\"\n    - \"/crates/norn-cell/**/*\"\n    - \"/crates/norn-cell/tests/**/*\"\n    - \"/crates/norn-ir/**/*\"\n    - \"!/crates/norn-cell/tests/**/*.rs\""));
         std::fs::write(r.join("crates/norn-cell/moon.yml"), cell.replace(END, "")).ok();
         assert!(run(r, false).is_err());
     }
