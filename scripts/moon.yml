@@ -25,6 +25,7 @@ tasks:
     options:
       cache: false
       runFromWorkspaceRoot: true
+      outputStyle: stream
   interop-fixtures:
     command: "bash scripts/ci/fixtures.sh --interop-only"
     inputs: []

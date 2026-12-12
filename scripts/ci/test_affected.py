@@ -323,6 +323,18 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("bash scripts/ci/secret-scan.sh", run_scripts)
         self.assertIn("--no-cargo", run_scripts)
 
+    def test_guard_and_clippy_feedback_arrives_during_the_run(self):
+        for path, task in (("moon.yml", "clippy"), ("crates/norn-skeleton-guard/moon.yml", "clippy"),
+                           ("scripts/moon.yml", "guard-suite")):
+            with self.subTest(path=path):
+                config = yaml.safe_load((affected.REPO / path).read_text(encoding="utf-8"))["tasks"][task]
+                self.assertEqual(config["options"]["outputStyle"], "stream")
+                if path == "moon.yml":
+                    cargo, flags = config["script"].split("cargo clippy ", 1)[1].split(" -- ", 1)
+                    self.assertIn("--keep-going", cargo.split())
+                    self.assertIn("--all-targets", cargo.split())
+                    self.assertIn("-D warnings", flags)
+
     def test_features_mode_inputs_isolate_pr_and_full_cache_keys(self):
         root_moon = yaml.safe_load((affected.REPO / "moon.yml").read_text(encoding="utf-8"))
         inputs = root_moon["tasks"]["features"]["inputs"]
