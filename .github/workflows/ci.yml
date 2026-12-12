@@ -276,7 +276,7 @@ jobs:
       id-token: write # Exchange GitHub OIDC for scoped remote compiler cache credentials.
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' }}
-      max-parallel: 5
+      max-parallel: 6
       matrix:
         task: ${{ fromJSON(needs.plan.outputs.groups) }}
     env:
@@ -301,7 +301,7 @@ jobs:
       NORN_CI_FEATURES_MODE: pr
       NORN_CI_TASK: ${{ matrix.task }}
       # Keep the lint key outside the checks- prefix used for runtime restores.
-      NORN_CACHE_GROUP: ${{ matrix.task == 'checks-lint' && 'lint' || matrix.task == 'checks-runtime' && 'checks' || (matrix.task == 'native-tests' || matrix.task == 'native-aux') && 'native-2' || matrix.task }}
+      NORN_CACHE_GROUP: ${{ matrix.task == 'checks-lint' && 'lint' || startsWith(matrix.task, 'checks-') && 'checks' || (matrix.task == 'native-tests' || matrix.task == 'native-aux') && 'native-2' || matrix.task }}
       MOON_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'read-write' || 'read' }}
     steps:
       - name: Start the matrix worker clock

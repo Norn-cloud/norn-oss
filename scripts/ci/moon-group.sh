@@ -17,7 +17,7 @@ cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)
 selection_args=(selection "$group")
 # PR shards read the full group cache written on main.
 case $group in
-  checks-lint|checks-runtime) group=checks ;;
+  checks-lint|checks-runtime|checks-cell) group=checks ;;
   native-tests|native-aux) group=native-2 ;;
 esac
 isolate_authoring=false

@@ -41,9 +41,19 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 GROUPS = ("native-1", "native-2", "checks")
-# Keep the package producers together with every consumer. Only separate
-# independent checks, so a new Moon dependency defaults to the runtime job.
+# New checks default to the runtime worker.
 CHECKS_LINT = frozenset({"rust:clippy", "guard:clippy", "wasm:target", "norn-ref:check"})
+CHECKS_CELL = frozenset({"wasm:demo", "wasm:compare-cell"})
+
+
+def split_cell(targets: list[str]) -> bool:
+    # Separate competing native-cargo and oracle-cargo builds. Avoid a
+    # second cell package for dev-host unless both locks would serialize.
+    demo = "wasm:demo" in targets and bool({"authoring:suite", "scripts:clients", "authoring:dev-host"}.intersection(targets))
+    oracles = "wasm:compare-checker" in targets and bool(CHECKS_CELL.intersection(targets))
+    return (demo and oracles) if "authoring:dev-host" in targets else (demo or oracles)
+
+
 # Task groups invoked explicitly (for example by nightly.yml) but excluded from PR matrices.
 EXPLICIT_GROUPS = ("duckdb", "docs")
 ALWAYS = {"core": ("scripts:secrets", "scripts:guards")}
@@ -130,15 +140,19 @@ class Plan:
         return sorted(crates[project] for project in tested)
 
     def targets(self, group: str, *, expand_checks: bool = False) -> list[str]:
-        if group in ("native-tests", "native-aux", "checks-lint", "checks-runtime"):
+        if group in ("native-tests", "native-aux", "checks-lint", "checks-runtime", "checks-cell"):
             if self.full:
                 raise SystemExit("PR shards require affected scope")
             if group.startswith("native-"):
                 primary = group == "native-tests"
                 shard = [target for target in self.targets("native-2") if (target == "rust:tests-2") == primary]
             else:
-                lint = group == "checks-lint"
-                shard = [target for target in self.targets("checks") if (target in CHECKS_LINT) == lint]
+                checks = self.targets("checks")
+                cell = split_cell(checks)
+                shard = [target for target in checks if group == (
+                    "checks-lint" if target in CHECKS_LINT else
+                    "checks-cell" if cell and target in CHECKS_CELL else "checks-runtime"
+                )]
             if not shard:
                 raise SystemExit(f"planned shard {group} has no selected targets")
             return shard
@@ -210,6 +224,11 @@ class Plan:
             targets = self.targets("checks")
             if CHECKS_LINT.issuperset(targets):
                 groups[groups.index("checks")] = "checks-lint"
+            elif split_cell(targets):
+                groups.remove("checks")
+                groups.extend(("checks-runtime", "checks-cell"))
+                if CHECKS_LINT.intersection(targets):
+                    groups.append("checks-lint")
             elif "wasm:target" in targets and {
                 "wasm:demo", "wasm:compare-checker", "wasm:compare-engine", "wasm:compare-cell",
                 "authoring:suite", "authoring:dev-host",

@@ -231,9 +231,20 @@ class AffectedTests(unittest.TestCase):
                 self.assertEqual(groups, ["checks-lint"])
             parity = {"wasm:demo", "wasm:compare-checker", "wasm:compare-engine", "wasm:compare-cell"}.intersection(subset)
             if "wasm:target" in subset and parity:
-                self.assertEqual(groups, ["checks-runtime", "checks-lint"])
-                self.assertIn("wasm:target", selected[1])
-                self.assertTrue(parity.issubset(selected[0]))
+                self.assertIn("wasm:target", plan.targets("checks-lint"))
+                self.assertTrue(parity.issubset(set(subset) - set(plan.targets("checks-lint"))))
+            cell = {"wasm:demo", "wasm:compare-cell"}.intersection(subset)
+            if "authoring:dev-host" in subset:
+                split = {"wasm:demo", "wasm:compare-checker"}.issubset(subset)
+            else:
+                split = bool(cell and "wasm:compare-checker" in subset) or (
+                    "wasm:demo" in subset and bool({"scripts:clients", "authoring:suite"}.intersection(subset)))
+            self.assertEqual("checks-cell" in groups, split)
+            if split:
+                self.assertEqual(set(plan.targets("checks-cell")), cell)
+                self.assertIn("checks-runtime", groups)
+            if subset == members:
+                self.assertEqual(groups, ["checks-runtime", "checks-cell", "checks-lint"])
         full = affected.Plan(tasks, self.projects, None, None, root=self.root)
         self.assertEqual(full.groups(split_checks=True), full.groups())
 
@@ -411,7 +422,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(native_2["options"]["runDepsInParallel"])
         worker = self.jobs["test"]
         steps = {step.get("id"): step for step in worker["steps"]}
-        self.assertGreaterEqual(worker["strategy"]["max-parallel"], 5)
+        self.assertGreaterEqual(worker["strategy"]["max-parallel"], 6)
+        self.assertIn("startsWith(matrix.task, 'checks-') && 'checks'", worker["env"]["NORN_CACHE_GROUP"])
         self.assertIn("(matrix.task == 'native-tests' || matrix.task == 'native-aux') && 'native-2'",
                       worker["env"]["NORN_CACHE_GROUP"])
         self.assertIn("matrix.task == 'native-aux'", steps["native-gate"]["if"])
@@ -1077,7 +1089,7 @@ tasks:
                 output = subprocess.check_output(["bash", "scripts/ci/moon-group.sh", shard],
                                                  cwd=affected.REPO, env=dict(env, CPUS="8"), text=True)
                 self.assertIn("norn-oss-native-2 read-only", output)
-            for shard in ("checks-lint", "checks-runtime"):
+            for shard in ("checks-lint", "checks-runtime", "checks-cell"):
                 output = subprocess.check_output(["bash", "scripts/ci/moon-group.sh", shard],
                                                  cwd=affected.REPO, env=dict(env, CPUS="8"), text=True)
                 self.assertIn("norn-oss-checks read-only", output)
