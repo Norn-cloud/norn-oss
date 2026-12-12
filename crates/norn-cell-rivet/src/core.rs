@@ -673,14 +673,14 @@ impl CellCore {
     /// cell thread. Network work must happen after this method returns.
     pub(crate) fn prepare_federation_dispatch(
         &mut self,
-        now_ms: u64,
         after: u64,
-    ) -> Result<Vec<DispatchRequest>, String> {
+        through: Option<u64>,
+    ) -> Result<(Vec<DispatchRequest>, Option<u64>), String> {
         let Some(actor) = self.tenant.federation() else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         };
         actor
-            .prepare_dispatch(now_ms, after)
+            .prepare_sweep(after, through)
             .map_err(|error| error.to_string())
     }
 

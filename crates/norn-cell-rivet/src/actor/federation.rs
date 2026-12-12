@@ -33,7 +33,7 @@ pub trait FederationHost: FederationPeerClient {
     ) -> std::result::Result<(), String>;
 }
 
-const CURSOR_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS _norn_host_federation_cursor (identity TEXT PRIMARY KEY, after_seq INTEGER NOT NULL CHECK (after_seq >= 0))";
+const CURSOR_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS _norn_host_federation_sweep (identity TEXT PRIMARY KEY, after_seq INTEGER NOT NULL CHECK (after_seq >= 0), through_seq INTEGER NOT NULL CHECK (through_seq >= after_seq))";
 
 fn cursor_value(value: Option<&ColumnValue>) -> Option<i64> {
     match value {
@@ -45,30 +45,47 @@ fn cursor_value(value: Option<&ColumnValue>) -> Option<i64> {
     }
 }
 
-async fn load_cursor<A: rivetkit::Actor>(ctx: &Ctx<A>, identity: &str) -> Result<u64> {
+async fn load_cursor<A: rivetkit::Actor>(
+    ctx: &Ctx<A>,
+    identity: &str,
+) -> Result<(u64, Option<u64>)> {
     ctx.sql().exec(CURSOR_SCHEMA).await?;
     let rows = ctx
         .sql()
         .query(
-            "SELECT after_seq FROM _norn_host_federation_cursor WHERE identity = ?1",
+            "SELECT after_seq, through_seq FROM _norn_host_federation_sweep WHERE identity = ?1",
             Some(vec![BindParam::Text(identity.to_owned())]),
         )
         .await?;
-    let Some(value) = cursor_value(rows.rows.first().and_then(|row| row.first())) else {
-        return Ok(0);
+    let Some(row) = rows.rows.first() else {
+        return Ok((0, None));
     };
-    u64::try_from(value).context("the persisted federation cursor is negative")
+    let sequence = |value| -> Result<u64> {
+        u64::try_from(cursor_value(value).context("invalid federation sweep")?)
+            .context("negative federation sequence")
+    };
+    let after = sequence(row.first())?;
+    let through = sequence(row.get(1))?;
+    Ok((after, (after != 0).then_some(through)))
 }
 
-async fn save_cursor<A: rivetkit::Actor>(ctx: &Ctx<A>, identity: &str, after: u64) -> Result<()> {
+async fn save_cursor<A: rivetkit::Actor>(
+    ctx: &Ctx<A>,
+    identity: &str,
+    after: u64,
+    through: Option<u64>,
+) -> Result<()> {
+    let (after, bound) = through.map_or((0, 0), |bound| (after, bound));
+    let bound =
+        i64::try_from(bound).context("the federation frontier exceeds host cursor range")?;
     let after =
         i64::try_from(after).context("the federation sequence exceeds host cursor range")?;
     ctx.sql()
         .run(
-            "INSERT INTO _norn_host_federation_cursor (identity, after_seq) VALUES (?1, ?2) ON CONFLICT (identity) DO UPDATE SET after_seq = excluded.after_seq",
+            "INSERT INTO _norn_host_federation_sweep (identity, after_seq, through_seq) VALUES (?1, ?2, ?3) ON CONFLICT (identity) DO UPDATE SET after_seq = excluded.after_seq, through_seq = excluded.through_seq",
             Some(vec![
                 BindParam::Text(identity.to_owned()),
-                BindParam::Integer(after),
+                BindParam::Integer(after), BindParam::Integer(bound),
             ]),
         )
         .await?;
@@ -161,20 +178,17 @@ impl CellActor {
         let Some(identity) = identity else {
             return Ok((Sweep::default(), false));
         };
-        let cursor = load_cursor(ctx, &identity).await?;
-        let requests = self
+        let (cursor, through) = load_cursor(ctx, &identity).await?;
+        let (requests, resume) = self
             .cell
             .call(move |slot| {
                 slot.core
                     .as_mut()
-                    .map(|core| core.prepare_federation_dispatch(now, cursor))
+                    .map(|core| core.prepare_federation_dispatch(cursor, through))
             })
             .await?
             .context("the cell closed")?
             .map_err(|error| anyhow!(error))?;
-        let page_size = usize::try_from(norn_cell_do::federation::PAGE_SIZE)
-            .context("the federation page size does not fit usize")?;
-        let full_page = requests.len() == page_size;
         let mut sweep = Sweep {
             attempted: u32::try_from(requests.len()).unwrap_or(u32::MAX),
             ..Sweep::default()
@@ -204,23 +218,7 @@ impl CellActor {
                 sweep.acknowledged = sweep.acknowledged.saturating_add(1);
             }
         }
-        let has_more = if full_page {
-            let remaining = self
-                .cell
-                .call(move |slot| {
-                    slot.core
-                        .as_mut()
-                        .map(|core| core.prepare_federation_dispatch(now, after))
-                })
-                .await?
-                .context("the cell closed")?
-                .map_err(|error| anyhow!(error))?;
-            !remaining.is_empty()
-        } else {
-            false
-        };
-        let unfinished_sweep = cursor != 0;
-        save_cursor(ctx, &identity, if has_more { after } else { 0 }).await?;
-        Ok((sweep, has_more || unfinished_sweep))
+        save_cursor(ctx, &identity, after, resume).await?;
+        Ok((sweep, resume.is_some() || cursor != 0))
     }
 }

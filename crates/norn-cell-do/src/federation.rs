@@ -481,10 +481,35 @@ impl<E: SqlEngine> HostedActor<E> {
         _now: u64,
         after: u64,
     ) -> Result<Vec<DispatchRequest>, FederationError> {
-        self.actor
-            .outbox(after, PAGE)?
+        self.prepare_sweep(after, None).map(|(page, _)| page)
+    }
+
+    /// Start a finite outbox sweep or continue through its initial commit frontier.
+    /// Persist the returned bound together with the last sequence after attempting
+    /// the page. A missing bound ends the sweep. Restart at zero to retry missed
+    /// acknowledgements even if later commits continuously fill new pages.
+    /// # Errors
+    /// Same as [`Self::prepare_dispatch`], or a missing local frontier.
+    pub fn prepare_sweep(
+        &self,
+        after: u64,
+        through: Option<u64>,
+    ) -> Result<(Vec<DispatchRequest>, Option<u64>), FederationError> {
+        let pending = self.actor.outbox(after, PAGE + 1)?;
+        let head = pending
+            .frontier
+            .sequences()
+            .get(&self.actor.ownership().cell)
+            .copied()
+            .ok_or(FederationError::Placement)?;
+        let bound = through.unwrap_or(head).min(head);
+        let mut messages = pending
             .value
             .into_iter()
+            .take_while(|message| message.sender_commit_seq <= bound);
+        let requests = messages
+            .by_ref()
+            .take(usize::try_from(PAGE).map_err(|_| FederationError::Placement)?)
             .map(|message| {
                 let recipient = message.recipient().clone();
                 let (generation, _) = self
@@ -516,7 +541,8 @@ impl<E: SqlEngine> HostedActor<E> {
                     body,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, FederationError>>()?;
+        Ok((requests, messages.next().map(|_| bound)))
     }
 
     /// Verify a response to a prepared request and retire its outbox row only

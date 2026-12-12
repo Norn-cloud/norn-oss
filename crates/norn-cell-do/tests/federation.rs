@@ -61,8 +61,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
             let engine = Engine::new(db, faults.clone());
             HostStore::from_engine_bound(engine, model.clone(), &owner.cell)
         };
-        let copy = store(&format!("{file}.native"))?;
-        let db = store(file)?;
+        let (copy, db) = (store(&format!("{file}.native"))?, store(file)?);
         let peers = BTreeMap::from([a, b]);
         let native = NornCell::open(copy, tenant.scope().key(), owner.clone(), topology.clone())?;
         let approval = TopologyApproval {
@@ -101,8 +100,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     let [id, other] = &ids;
     let check = |step: &str, x: &Cell, a: &mut Host, y: &Cell, b: &mut Host| -> Result {
         let project = |cell: &Cell| -> Result<_> {
-            let quota = cell.allocation(budget)?;
-            let owner = cell.ownership();
+            let (quota, owner) = (cell.allocation(budget)?, cell.ownership());
             let head = quota.frontier.sequences().get(&owner.cell);
             let out = cell.outbox(0, 3)?.value;
             let pending: Vec<_> = out.iter().map(|m| m.sender_commit_seq).collect();
@@ -147,6 +145,8 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     check("reserve", &x, &mut a, &y, &mut b)?;
     let prepared = actor(&mut a)?.prepare_dispatch(3, 0)?;
     let packets: Vec<_> = prepared.iter().map(DispatchRequest::body).collect();
+    let (earlier, resume) = actor(&mut a)?.prepare_sweep(0, Some(first.commit_seq))?;
+    assert_eq!((earlier.len(), resume), (1, None));
     let [one, two] = <&[_; 2]>::try_from(packets.as_slice())?;
     for (file, generation, env) in [("foreign", 0, "prod"), ("stale", 1, "dev")] {
         let mut bad = mount(file, 2, generation, env, Current)?.1;
