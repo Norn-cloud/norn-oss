@@ -145,11 +145,12 @@ mod tests {
     #[test]
     fn exact_rational_fraction_operations() {
         let (a, b) = (q(1, 2), q(1, 3));
-        assert_eq!(a.checked_add(b), Some(q(5, 6)));
-        assert_eq!(a.checked_sub(b), Some(q(1, 6)));
-        assert_eq!(a.checked_mul(b), Some(q(1, 6)));
-        assert_eq!(a.checked_div(b), Some(q(3, 2)));
-        assert_eq!(a.checked_neg(), Some(q(-1, 2)));
+        let parts = |r: Option<Rational>| r.map(|x| (x.numerator, x.denominator));
+        assert_eq!(parts(a.checked_add(b)), Some((5, 6)));
+        assert_eq!(parts(a.checked_sub(b)), Some((1, 6)));
+        assert_eq!(parts(a.checked_mul(b)), Some((1, 6)));
+        assert_eq!(parts(a.checked_div(b)), Some((3, 2)));
+        assert_eq!(parts(a.checked_neg()), Some((-1, 2)));
         assert_eq!(a.cmp(b), Some(Ordering::Greater));
         assert_eq!(q(-1, 2).cmp(q(-2, 3)), Some(Ordering::Greater));
         assert_eq!(Rational::normalize(6, -12), Some(q(-1, 2)));

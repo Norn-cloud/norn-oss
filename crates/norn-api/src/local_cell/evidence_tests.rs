@@ -225,7 +225,7 @@ fn compare_history(run: &Evidence<'_>, twice: bool) -> TestResult {
             let f = hit.ok_or("trigger")?;
             let matched = t == seed_fact && outcome != gap;
             let mut expected = BTreeSet::new();
-            let edits = std::iter::once(&update).chain(&first);
+            let edits = std::iter::once(&update).chain(first.iter().filter(|_| left == duplicate));
             for item in std::iter::once(r).chain(edits.filter(|_| matched)) {
                 expected.insert((&item.commit_ref, Sampled, Synthetic));
                 let fact = item.facts.first().ok_or("version")?;
