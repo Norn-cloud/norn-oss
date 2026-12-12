@@ -1,0 +1,86 @@
+// Same requests and durable fields as commit-admission.qnt. Two owners and
+// four keys are structural. Step properties read the pre-state directly.
+// No liveness or fairness assumption. Run with spock prove, not a depth cap.
+type Owner = 0..2;
+type Key = 0..4;
+type Outcome = | Init | Replay | Conflict | Stale | Rollback | LostAck | Commit
+
+struct Row { version: Int, value: Int }
+struct Receipt { input: Int, owner: Int, expected: Int }
+struct Durable {
+    a: Row, b: Row,
+    k0: Receipt, k1: Receipt, k2: Receipt, k3: Receipt,
+    commits: Int, events: Int, effects: Int,
+}
+struct Request { owner: Int, expected: Int, key: Int, input: Int, seam: Int }
+struct State { data: Durable, request: Request, outcome: Outcome }
+
+fn count(r: Receipt) -> Int { if r.input != 0 { 1 } else { 0 } }
+fn row(d: Durable, owner: Int) -> Row { if owner == 0 { d.a } else { d.b } }
+fn receipt(d: Durable, key: Int) -> Receipt {
+    if key == 0 { d.k0 } else if key == 1 { d.k1 } else if key == 2 { d.k2 } else { d.k3 }
+}
+fn accepted(outcome: Outcome) -> Bool { outcome == Commit || outcome == LostAck }
+
+impl State {
+    action init() -> State {
+        let empty = Receipt { input: 0, owner: 0, expected: 0 };
+        let zero = Row { version: 0, value: 0 };
+        State { data: Durable {
+            a: zero, b: zero, k0: empty, k1: empty, k2: empty, k3: empty,
+            commits: 0, events: 0, effects: 0,
+        }, request: Request { owner: 0, expected: 0, key: 0, input: 1, seam: 0 }, outcome: Init }
+    }
+
+    action submit(self, owner: Owner, expected: 0..5, key: Key, input: 1..3, seam: 0..7) -> State {
+        let d = self.data;
+        let old = receipt(d, key);
+        let request = Receipt { input, owner, expected };
+        let current = row(d, owner);
+        let outcome = if old.input != 0 {
+            if old == request { Replay } else { Conflict }
+        } else if expected != current.version { Stale }
+        else if seam > 0 && seam < 6 { Rollback }
+        else if seam == 6 { LostAck } else { Commit };
+        let updated = Row { version: current.version + 1, value: input };
+        let data = if accepted(outcome) {
+            Durable {
+                a: if owner == 0 { updated } else { d.a },
+                b: if owner == 1 { updated } else { d.b },
+                k0: if key == 0 { request } else { d.k0 },
+                k1: if key == 1 { request } else { d.k1 },
+                k2: if key == 2 { request } else { d.k2 },
+                k3: if key == 3 { request } else { d.k3 },
+                commits: d.commits + 1, events: d.events + 1, effects: d.effects + 1,
+            }
+        } else { d };
+        State { data, request: Request { owner, expected, key, input, seam }, outcome }
+    }
+    action next(self) -> State {
+        any o: Owner { any e: 0..5 { any k: Key { any i: 1..3 { any s: 0..7 {
+            self.submit(o, e, k, i, s)
+        } } } } }
+    }
+    fn atomicity(self) -> Bool {
+        let d = self.data;
+        d.commits == d.events && d.events == d.effects && d.a.version + d.b.version == d.commits
+    }
+    fn receipts_once(self) -> Bool {
+        let d = self.data;
+        count(d.k0) + count(d.k1) + count(d.k2) + count(d.k3) == d.commits
+    }
+    fn refusal_transparent(self, next: State) -> Bool {
+        !accepted(next.outcome) ==> self.data == next.data
+    }
+    fn cas_safe(self, next: State) -> Bool {
+        accepted(next.outcome) ==> next.request.expected == row(self.data, next.request.owner).version
+    }
+}
+model admission {
+    init = State::init;
+    next = State::next;
+    invariants = [State::atomicity, State::receipts_once];
+    inductive = [State::atomicity, State::receipts_once];
+    step_properties = [State::refusal_transparent, State::cas_safe];
+    deadlock = false;
+}

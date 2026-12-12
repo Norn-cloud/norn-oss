@@ -211,6 +211,7 @@ jobs:
             jq -es 'length == 1 and (.[0] | .model == "transfer" and .outcome.kind == "proved"
               and .obligations == 51 and .proved == .obligations and .failed == 0
               and .unknown == 0 and .unchecked == [] and .passed == true)'
+          node verification/kernel-v2/admission.mjs "$dir/spock"
 
   verus-proofs:
     name: nightly (verus-proofs)
