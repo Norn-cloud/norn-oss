@@ -7,6 +7,13 @@ symbol = "checked_next_version"
 sha256 = "f8ba330ae0ce6ecbe34d2a97857553dcdebe22bdf49f0d67e088673832525314"
 required = ["version.checked_add(1)"]
 
+# Changed production modules are selected from this manifest for Verus.
+[verus]
+manifest = "crates/norn-skeleton-guard/verus-manifest.json"
+postcondition = "successor(version, r)"
+success = "Some(next) => next as int == version as int + 1"
+exhaustion = "None => version == u64::MAX"
+
 [formal]
 path = "verification/kernel-l1/VersionProof.lean"
 theorem = "version_correspondence"
@@ -35,5 +42,5 @@ boundaryCases = ["0", "1", "MAX-2", "MAX-1", "MAX"]
 
 [evidence]
 grade = "structural with sampled boundary values. Lean execution remains unconfirmed"
-negativeControl = "wrapping_add must fail the source pin and the compile-time MAX assertion"
+negativeControl = "version_contract_rejects_drift checks detached or weakened postconditions, wrapping, and missing Verus selection independently of the source hash. Wrapping must also fail the compile-time MAX assertion."
 retirement = "retain VersionProof.lean until an executable replacement checks the same theorem and failure semantics"
