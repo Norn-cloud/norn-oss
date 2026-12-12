@@ -63,11 +63,19 @@ tasks:
     command: "noop"
     deps:
       - "~:secrets"
+      - "~:core-parallel"
+    options:
+      cache: false
+      runDepsInParallel: false
+  # Match PR scheduling after the checkout-wide scan on full runs.
+  core-parallel:
+    command: "noop"
+    deps:
       - "~:guards"
       - "~:core-checks"
     options:
       cache: false
-      runDepsInParallel: false
+      runDepsInParallel: true
   guards:
     command: "noop"
     deps:

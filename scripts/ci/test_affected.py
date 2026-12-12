@@ -345,6 +345,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(native_2["deps"], ["rust:tests-2", "rivet-rust:check", "rust:features"])
         self.assertTrue(native_2["options"]["runDepsInParallel"])
 
+    def test_full_core_scans_before_parallel_guards_and_checks(self):
+        tasks = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text())["tasks"]
+        self.assertEqual(tasks["core"]["deps"], ["~:secrets", "~:core-parallel"])
+        self.assertFalse(tasks["core"]["options"]["runDepsInParallel"])
+        parallel = tasks["core-parallel"]
+        self.assertEqual(parallel["deps"], ["~:guards", "~:core-checks"])
+        self.assertTrue(parallel["options"]["runDepsInParallel"])
+        self.assertFalse(tasks["secrets"]["options"]["cache"])
+
     def test_core_and_matrix_depend_on_plan(self):
         test = self.jobs["test"]
         self.assertEqual(self.jobs["core"]["needs"], ["plan"])
