@@ -261,6 +261,7 @@ pub enum BindingReason {
     ReviewRequired,
     AmbiguousProvider,
     IncompatibleSelection,
+    CyclicSelection,
     StalePin,
 }
 

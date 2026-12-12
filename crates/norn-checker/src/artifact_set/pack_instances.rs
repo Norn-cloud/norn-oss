@@ -190,8 +190,28 @@ pub fn review_pack_bindings(
             }
         }
     }
-    let (_, blocked) = topological_order(&edges, |index| index);
-    for group in cycle_groups(&edges, &blocked) {
+    let blocked = report_cycles(&edges, &declarations, &mut findings);
+    let obligations = super::bindings::discover(
+        &releases,
+        &declarations,
+        &valid,
+        &edges,
+        &blocked,
+        &mut findings,
+    );
+    BindingReview {
+        findings,
+        obligations,
+    }
+}
+
+fn report_cycles(
+    edges: &BTreeMap<usize, BTreeSet<usize>>,
+    declarations: &[(&ArtifactEnvelope, String, PackInstance)],
+    findings: &mut Vec<Diagnostic>,
+) -> BTreeSet<usize> {
+    let (_, blocked) = topological_order(edges, |index| index);
+    for group in cycle_groups(edges, &blocked) {
         if let Some((owner, pointer, _)) = group.first().and_then(|index| declarations.get(*index))
         {
             findings.push(finding(
@@ -202,10 +222,5 @@ pub fn review_pack_bindings(
             ));
         }
     }
-    let obligations =
-        super::bindings::discover(&releases, &declarations, &valid, &edges, &mut findings);
-    BindingReview {
-        findings,
-        obligations,
-    }
+    blocked
 }

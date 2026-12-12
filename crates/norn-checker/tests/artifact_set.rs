@@ -190,22 +190,19 @@ proptest::proptest! {
 fn reconcile_scoped_instances_before_admission() {
     let contract = json!({"capability":"retail.replenishment","subjectType":"retail.Sku","unit":"each",
         "effectiveDate":"orderedAt","authority":"inventory","retryKey":"orderLine","compensation":"release"});
-    let cases: Vec<(usize, bool, String, String)> =
+    let cases: Vec<(usize, Option<usize>, &str, &str)> =
         serde_json::from_str(include_str!("fixtures/composition-bindings.json"))
             .expect("binding cases");
-    for (count, selected, scenario, expected) in cases {
-        let mismatch = scenario.as_str();
+    for (count, selected, mismatch, expected) in cases {
         let mut case = instance_case(false, "contracts");
         let entries = case["artifacts"].as_array_mut().expect("artifacts");
         let template = entries.last().expect("leaf").clone();
-        let mut instances = Vec::new();
-        let mut proposals = Vec::new();
+        let (mut instances, mut proposals) = (Vec::new(), Vec::new());
         let mut effect = contract.clone();
         if contract.get(mismatch).is_some() {
             effect[mismatch] = json!("other");
         }
-        let mut import = json!({});
-        let mut children = Vec::new();
+        let (mut import, mut children) = (json!({}), Vec::new());
         for i in std::iter::once(0).chain((1..=count).rev()) {
             let mut entry = template.clone();
             let id = format!("retail.pack.node{i}");
@@ -241,7 +238,7 @@ fn reconcile_scoped_instances_before_admission() {
             if matches!(mismatch, "upstream" | "alternative") {
                 children = vec![target.clone()];
             }
-            if selected && i == usize::from(mismatch != "self") {
+            if selected == Some(i) {
                 import["reserve"] = target.clone();
                 if mismatch == "extra" {
                     import["unreviewed"] = target;
@@ -269,16 +266,19 @@ fn reconcile_scoped_instances_before_admission() {
         assert_eq!(items, review(&[], &set).obligations);
         if matches!(mismatch, "dependency" | "legacy" | "alternative") {
             let proposal = &items[0].proposals[0];
-            let offered = serde_json::to_value(&proposal.effect).expect("effect");
-            assert_eq!(offered, contract);
+            assert_eq!(json!(proposal.effect), contract);
             assert_eq!(proposal.provider.instance_id, "retail.pack.node1");
             assert_eq!(items[0].required.is_some(), mismatch == "alternative");
+        }
+        if expected == "instance_cycle" {
+            assert_eq!(json!(items[0].reason), "cyclic_selection");
+            assert_eq!(items[0].proposal_count, u64::from(mismatch != "self"));
         }
         let codes: Vec<_> = findings.iter().map(|d| d.code.as_str()).collect();
         let wanted = (!expected.is_empty()).then(|| format!("core.composition.{expected}"));
         assert_eq!(codes, wanted.as_slice(), "{mismatch}: {findings:?}");
         assert!(!expected.is_empty() || items.is_empty());
-        if mismatch.is_empty() && count > 0 && !selected {
+        if mismatch.is_empty() && count > 0 && selected.is_none() {
             assert_eq!(items[0].proposals.len(), count.min(8));
             let message = &findings[0].message;
             proposals.sort_unstable();

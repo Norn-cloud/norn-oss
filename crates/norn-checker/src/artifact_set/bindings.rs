@@ -193,7 +193,12 @@ fn obligation<'a>(
     }
 }
 
-fn diagnostic(item: &BindingObligation, owner: &ArtifactEnvelope, pointer: &str) -> Diagnostic {
+/// Pin resolution and graph checks already emit diagnostics for stale and cyclic selections.
+fn diagnostic(
+    item: &BindingObligation,
+    owner: &ArtifactEnvelope,
+    pointer: &str,
+) -> Option<Diagnostic> {
     let (code, reason) = match item.reason {
         BindingReason::MissingProvider => (
             "core.composition.missing_provider",
@@ -215,10 +220,7 @@ fn diagnostic(item: &BindingObligation, owner: &ArtifactEnvelope, pointer: &str)
             "core.composition.incompatible_binding",
             "selected import conflicts with the pinned requirements",
         ),
-        BindingReason::StalePin => (
-            "core.composition.unresolved_pin",
-            "review the stale instance pin",
-        ),
+        BindingReason::CyclicSelection | BindingReason::StalePin => return None,
     };
     let mut candidates = item
         .proposals
@@ -248,7 +250,7 @@ fn diagnostic(item: &BindingObligation, owner: &ArtifactEnvelope, pointer: &str)
     let capability = item.required.as_ref().map_or_else(String::new, |effect| {
         format!(" for {:?}", effect.capability)
     });
-    finding(
+    Some(finding(
         code,
         format!(
             "instance {:?} {source}{capability}: {reason}: {candidates}",
@@ -256,7 +258,7 @@ fn diagnostic(item: &BindingObligation, owner: &ArtifactEnvelope, pointer: &str)
         ),
         owner,
         pointer,
-    )
+    ))
 }
 
 type ScopeKey = crate::entity_scopes::ScopeKey;
@@ -325,6 +327,7 @@ pub(super) fn discover(
     declarations: &[(&ArtifactEnvelope, String, PackInstance)],
     valid: &BTreeSet<usize>,
     edges: &BTreeMap<usize, BTreeSet<usize>>,
+    blocked: &BTreeSet<usize>,
     findings: &mut Vec<Diagnostic>,
 ) -> Vec<BindingObligation> {
     let index = DiscoveryIndex::new(releases, declarations, valid);
@@ -340,9 +343,7 @@ pub(super) fn discover(
         let scope = scope_key(&consumer.scope);
         let contract = releases.contracts.get(&consumer.pack.sha256);
         let mut report = |item: BindingObligation| {
-            if item.reason != BindingReason::StalePin {
-                findings.push(diagnostic(&item, owner, pointer));
-            }
+            findings.extend(diagnostic(&item, owner, pointer));
             obligations.push(item);
         };
         let upstream = std::cell::LazyCell::new(|| {
@@ -358,7 +359,15 @@ pub(super) fn discover(
         let eligible =
             |provider: &PackInstance| !BTreeSet::contains(&upstream, provider.instance_id.as_str());
         let imported = check_imports(consumer, &scope, contract, &index, &eligible, &mut report);
-        check_requirements(consumer, &scope, contract, &index, &eligible, &mut report);
+        check_requirements(
+            consumer,
+            &scope,
+            contract,
+            &index,
+            &eligible,
+            BTreeSet::contains(blocked, &n),
+            &mut report,
+        );
         for item in dependency_obligations(releases, consumer, &scope, &imported, &index, &eligible)
         {
             report(item);
@@ -423,6 +432,7 @@ fn check_requirements(
     contract: Option<&PackBindings>,
     index: &DiscoveryIndex<'_>,
     eligible: &impl Fn(&PackInstance) -> bool,
+    blocked: bool,
     report: &mut impl FnMut(BindingObligation),
 ) {
     for (alias, expected) in contract.into_iter().flat_map(|c| &c.requires) {
@@ -430,13 +440,13 @@ fn check_requirements(
             .capabilities
             .get(&(scope.clone(), expected.capability.as_str()));
         let selected = consumer.imports.get(alias);
-        if selected.is_some_and(|target| {
-            candidates
-                .and_then(|map| map.get(target.instance_id.as_str()))
-                .is_some_and(|(instance, effect)| {
-                    instance.pack == target.pack && *effect == expected
-                })
-        }) {
+        let matched = selected.and_then(|target| {
+            candidates?
+                .get(target.instance_id.as_str())
+                .copied()
+                .filter(|(instance, effect)| instance.pack == target.pack && *effect == expected)
+        });
+        if matched.is_some_and(|(provider, _)| !blocked || eligible(provider)) {
             continue;
         }
         let mut item = obligation(
@@ -448,7 +458,9 @@ fn check_requirements(
                 .flat_map(|map| map.values().copied())
                 .filter(|(provider, _)| eligible(provider)),
         );
-        if let Some(target) = selected {
+        if matched.is_some() {
+            item.reason = BindingReason::CyclicSelection;
+        } else if let Some(target) = selected {
             item.reason = if index
                 .instances
                 .get(&(scope.clone(), target.instance_id.as_str()))
