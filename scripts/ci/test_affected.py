@@ -542,25 +542,46 @@ cargo-public-api() { :; }
 git() { if [[ $1 == merge-base ]]; then echo base; else echo "$CHANGES"; fi; }
 record() { echo "$1" >> trace; if [[ $FAIL == "$1" ]]; then return 19; fi; }
 rustup() { record rustup; }
-gate() { record "$1"; }
-cargo() { record "$1"; }
-""" + suite[suite.index("public_api_boundary() {"):]
+gate() {
+  if [[ $1 == zen-dependency-tree ]]; then read -r ready < policy; fi
+  record "$1"
+}
+replay_gate_failures() { record replay; }
+cargo() {
+  if [[ $1 == fetch ]]; then echo ready > rendezvous; fi
+  if [[ $1 == build ]]; then read -r ready < rendezvous; fi
+  if [[ $1 == deny && $2 == --locked && $3 == check ]]; then echo ready > policy; fi
+  record "$1"
+}
+""" + suite[suite.index("prepare_guard() {"):]
         with tempfile.TemporaryDirectory() as tmp:
             trace = Path(tmp) / "trace"
-            for failure in ("", "rustup", "public-api-boundary", "deny", "check", "test"):
+            os.mkfifo(Path(tmp) / "rendezvous")
+            os.mkfifo(Path(tmp) / "policy")
+            prepare = ["build", "replay", "fetch"]
+            reports = ["zen-dependency-tree", "moon-crates", "size-budget", "report"]
+            checks = ["rustup", "public-api-boundary", "check", "test"]
+            for failure in ("", *prepare, *reports, "deny", *checks):
                 result = subprocess.run(["bash", "-c", script], cwd=tmp, capture_output=True, text=True,
-                                        env=dict(SCOPE="full", FAIL=failure, CHANGES=""))
+                                        env=dict(SCOPE="full", FAIL=failure, CHANGES=""), timeout=10)
                 self.assertEqual(result.returncode, 19 if failure else 0, (failure, result.stderr))
                 calls = trace.read_text().splitlines()
-                self.assertIn("test", calls)
-                self.assertIn("rustup", calls)
-                self.assertEqual(calls.count("deny"), 1 if failure == "deny" else 2)
-                self.assertEqual("public-api-boundary" in calls, failure != "rustup")
-                self.assertEqual("check" in calls, failure != "deny")
+                initial = [step for step in prepare if step != "replay" or failure != "build"]
+                self.assertCountEqual(calls[:len(initial)], initial, failure)
+                if failure in prepare:
+                    self.assertCountEqual(calls, initial)
+                else:
+                    expected = reports[:reports.index(failure) + 1] if failure in reports else reports
+                    self.assertEqual([call for call in calls if call in reports], expected)
+                    self.assertIn("test", calls)
+                    self.assertIn("rustup", calls)
+                    self.assertEqual(calls.count("deny"), 1 if failure == "deny" else 2)
+                    self.assertEqual("public-api-boundary" in calls, failure != "rustup")
+                    self.assertEqual("check" in calls, failure not in [*reports, "deny"])
                 trace.unlink()
             subprocess.run(["bash", "-c", script], cwd=tmp, env=dict(SCOPE="affected", FAIL="", CHANGES=""),
-                           check=True, capture_output=True)
-            self.assertEqual(trace.read_text().splitlines(), ["deny", "deny", "check"])
+                           check=True, capture_output=True, timeout=10)
+            self.assertCountEqual(trace.read_text().splitlines(), prepare + reports + ["deny", "deny", "check"])
 
     def test_guard_and_clippy_feedback_arrives_during_the_run(self):
         for path, task in (("moon.yml", "clippy"), ("crates/norn-skeleton-guard/moon.yml", "clippy"),

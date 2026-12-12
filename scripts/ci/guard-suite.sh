@@ -130,15 +130,6 @@ if [[ ${1:-} == --replay ]]; then
   replay_gate_failures "${NORN_GATE_BIN:-$norn_guard}"
   exit 0
 fi
-# A matching cache key binds the executable to the guard sources and toolchain.
-# A prefix restore only warms dependencies and must rebuild the check.
-if [[ ${NORN_GUARD_CACHE_HIT:-false} != true || ! -x $norn_guard ]]; then
-  cargo build --locked --release "${guard[@]}" "${guard_target[@]}" --bin norn-gate
-fi
-replay_gate_failures "$norn_guard"
-"$norn_guard" zen-dependency-tree --root "$PWD"
-"$norn_guard" moon-crates --root "$PWD" --check
-"$norn_guard" size-budget --root "$PWD"
 if [[ ${CI:-} == true || ${GITHUB_ACTIONS:-} == true ]]; then
   : "${NORN_CI_BASE:?guards: NORN_CI_BASE must be set in CI}"
 fi
@@ -152,10 +143,28 @@ if [[ $base_sha == "$head_sha" ]]; then
   printf 'guards: comparison base %s resolves to HEAD (%s); refusing self-comparison\n' "$base_ref" "$head_sha" >&2
   exit 1
 fi
-"$norn_guard" report --root "$PWD" --base "$base_sha" --tests
-cargo fetch --locked
 scope=${NORN_CI_SCOPE:-full}
-# Each branch uses its own build outputs. Join all three even after a failure.
+
+prepare_guard() {
+  # A matching cache key binds the executable to the guard sources and toolchain.
+  # A prefix restore only warms dependencies and must rebuild the check.
+  if [[ ${NORN_GUARD_CACHE_HIT:-false} != true || ! -x $norn_guard ]]; then
+    cargo build --locked --release "${guard[@]}" "${guard_target[@]}" --bin norn-gate
+  fi
+  replay_gate_failures "$norn_guard"
+}
+
+locked_fetch() {
+  cargo fetch --locked
+}
+
+source_reports() {
+  "$norn_guard" zen-dependency-tree --root "$PWD"
+  "$norn_guard" moon-crates --root "$PWD" --check
+  "$norn_guard" size-budget --root "$PWD"
+  "$norn_guard" report --root "$PWD" --base "$base_sha" --tests
+}
+
 public_api_boundary() {
   public_api_changes=
   if [[ $scope == affected ]]; then
@@ -176,10 +185,14 @@ public_api_boundary() {
   fi
 }
 
-workspace_checks() {
+dependency_policy() {
   ensure_tool cargo-deny 0.22.2 cargo-deny
   cargo deny --locked check
   cargo deny --locked --config "$PWD/deny.toml" "${guard[@]}" check
+}
+
+workspace_checks() {
+  run_parallel source_reports dependency_policy
   "$norn_guard" check --root "$PWD" --base "$base_sha"
 }
 
@@ -198,14 +211,22 @@ guard_tests() {
   cargo test --locked --no-fail-fast "${guard[@]}" "${guard_target[@]}" -- --skip workspace_guards
 }
 
-public_api_boundary &
-api_pid=$!
-workspace_checks &
-workspace_pid=$!
-guard_tests &
-tests_pid=$!
-status=0
-for pid in "$api_pid" "$workspace_pid" "$tests_pid"; do
-  wait "$pid" || status=$?
-done
-exit "$status"
+# Run each function in its own errexit shell and reap all siblings even
+# after a failure. Only the join handles nonzero statuses.
+run_parallel() {
+  local branch pid status=0
+  local -a pids=()
+  for branch in "$@"; do
+    "$branch" &
+    pids+=("$!")
+  done
+  for pid in "${pids[@]}"; do
+    wait "$pid" || status=$?
+  done
+  return "$status"
+}
+
+# Keep Cargo metadata and the public API build behind the locked fetch.
+# A policy failure must not suppress the API or guard test results.
+run_parallel prepare_guard locked_fetch
+run_parallel public_api_boundary workspace_checks guard_tests
