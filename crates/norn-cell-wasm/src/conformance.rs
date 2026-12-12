@@ -147,16 +147,35 @@ fn typed_rule() -> Option<Json> {
         budget: FUEL_BUDGET,
         ..CoreEnv::default()
     };
-    for key in ["missing", "extra", "type", "duplicate", "reordered"] {
+    for pointer in [
+        "/params/active",
+        "/params",
+        "/params/base/lo",
+        "/program/params/1/name",
+        "/program/params",
+    ] {
         let mut invalid = wire.clone();
-        match key {
-            "missing" => {
-                invalid["params"].as_object_mut()?.remove("active");
+        let target = invalid.pointer_mut(pointer)?;
+        match pointer {
+            "/params/active" => {
+                invalid
+                    .get_mut("params")?
+                    .as_object_mut()?
+                    .remove("active")?;
             }
-            "extra" => invalid["params"]["unknown"] = json!({"kind":"bool"}),
-            "type" => invalid["params"]["base"]["lo"] = json!(0),
-            "duplicate" => invalid["program"]["params"][1]["name"] = json!("active"),
-            _ => invalid["program"]["params"].as_array_mut()?.swap(0, 1),
+            "/params" => {
+                target
+                    .as_object_mut()?
+                    .insert("unknown".into(), json!({"kind":"bool"}));
+            }
+            "/params/base/lo" => *target = json!(0),
+            "/program/params/1/name" => *target = json!("active"),
+            _ => {
+                let [first, second, ..] = target.as_array_mut()?.as_mut_slice() else {
+                    return None;
+                };
+                std::mem::swap(first, second);
+            }
         }
         let raw: RulePayloadV3 = serde_json::from_value(invalid.clone()).ok()?;
         if RulePayloadV3::decode(invalid).is_ok() || ProgramFacts::admit_rule(&raw, &env).is_ok() {
