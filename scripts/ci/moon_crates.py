@@ -95,12 +95,6 @@ CRATE_FILE_GROUPS: dict[str, tuple[tuple[str, ...], bool, tuple[str, ...]]] = {
         True,
         (),
     ),
-    "crates-parity": (
-        ("norn-cell-do", "norn-checker-wasm", "norn-cell-wasm", "norn-testkit"),
-        False,
-        ("/crates/norn-checker-wasm/tests/**/*", "/crates/norn-cell-wasm/tests/**/*", "/crates/norn-cell-do/tests/**/*",
-         "!/crates/norn-cell-do/tests/v2_dev_host.ts"),
-    ),
     "crates-authoring": (
         ("norn-cli", "norn-cell-do", "norn-checker-wasm", "norn-cell-wasm"),
         False,

@@ -105,10 +105,9 @@ tasks:
       - "$NORN_PARITY_PROFILE"
       # Only Rust tests generate the oracle files.
       - "!/crates/norn-checker-wasm/tests/parity/**/*.mjs"
+      - "!/crates/norn-checker-wasm/tests/parity/engine-corpus.json"
     deps:
-      # Both oracles share one Cargo lock. Cell unlocks the demo, so let
-      # the checker run alongside the demo instead of delaying its inputs.
-      - "~:cell-oracle"
+      - "rust:refresh"
     outputs:
       - "/target/moon/native-parity/checker/**/*"
     options:
@@ -158,11 +157,16 @@ tasks:
     command: "bash scripts/ci/wasm-parity.sh --demo"
     inputs:
       - "group://wasm-shared"
-      - "group://crates-parity"
+      - "group://crates-demo"
       - "group://wasm-parity-inputs"
       - "group://wasm-package-options"
       # The demo consumes the cell cases and runs its own Bun client.
-      - "!/crates/norn-checker-wasm/tests/**/*"
+      - "/tools/norn-ts/src/client/**/*"
+      - "/tools/norn-ts/src/v2/brand.ts"
+      - "/tools/norn-ts/src/v2/hooks.ts"
+      - "/tools/norn-ts/package.json"
+      - "/tools/norn-ts/tsconfig.json"
+      - "!/crates/norn-cell-do/tests/v2_dev_host.ts"
       - "!/crates/norn-cell-wasm/tests/parity/**/*.mjs"
     deps:
       - "~:cell"
@@ -171,31 +175,52 @@ tasks:
     options:
       runFromWorkspaceRoot: true
       runDepsInParallel: true
-  # Keep the complete direct command. CI selects the two consumers
-  # independently so a Bun client edit needs only the live cell exchange.
   parity:
     command: "noop"
-    deps: ["~:demo", "~:compare"]
+    deps: ["~:demo", "~:compare-checker", "~:compare-engine", "~:compare-cell"]
     options:
       cache: false
       runDepsInParallel: true
-  compare:
-    command: "bash scripts/ci/wasm-parity.sh --compare"
+  compare-checker:
+    command: "bash scripts/ci/wasm-parity.sh --compare-checker"
     inputs:
       - "group://wasm-shared"
-      - "group://crates-parity"
+      - "group://crates-checker-oracle"
       - "group://wasm-parity-inputs"
       - "group://wasm-package-options"
-      - "!/crates/norn-cell-wasm/tests/parity/demo.ts"
-      - "!/tools/norn-ts/src/client/**/*"
-      - "!/tools/norn-ts/src/v2/brand.ts"
-      - "!/tools/norn-ts/src/v2/hooks.ts"
+      - "!/crates/norn-checker-wasm/tests/parity/engine-parity.mjs"
+      - "!/crates/norn-checker-wasm/tests/parity/engine-corpus.json"
+    deps:
+      - "~:checker"
+      - "~:checker-oracle"
+    options:
+      runFromWorkspaceRoot: true
+  compare-engine:
+    command: "bash scripts/ci/wasm-parity.sh --compare-engine"
+    inputs:
+      - "group://wasm-shared"
+      - "group://crates-checker-oracle"
+      - "group://wasm-parity-inputs"
+      - "group://wasm-package-options"
+      - "!/crates/norn-checker-wasm/tests/**/*.rs"
+      - "!/crates/norn-checker-wasm/tests/parity/parity.mjs"
+      - "!/crates/norn-checker-wasm/tests/parity/cases.json"
     deps:
       - "~:checker"
       - "~:engine"
+    options:
+      runFromWorkspaceRoot: true
+  compare-cell:
+    command: "bash scripts/ci/wasm-parity.sh --compare-cell"
+    inputs:
+      - "group://wasm-shared"
+      - "group://crates-cell-oracle"
+      - "group://wasm-parity-inputs"
+      - "group://wasm-package-options"
+      - "!/crates/norn-cell-wasm/tests/parity/demo.ts"
+    deps:
       - "~:cell"
       - "~:cell-conformance"
-      - "~:checker-oracle"
       - "~:cell-oracle"
     options:
       runFromWorkspaceRoot: true

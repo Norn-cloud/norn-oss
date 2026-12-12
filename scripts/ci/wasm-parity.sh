@@ -10,9 +10,9 @@ export CI=true
 profile=${NORN_PARITY_PROFILE:-test}
 mode=${1:-all}
 case $mode in
-  --checker|--cell|--build-demo|--demo|--compare) out="$PWD/target/moon/native-parity" ;;
+  --checker|--cell|--build-demo|--demo|--compare-checker|--compare-engine|--compare-cell) out="$PWD/target/moon/native-parity" ;;
   all) out=$upstream ;;
-  *) echo "expected --checker, --cell, --build-demo, --demo or --compare" >&2; exit 2 ;;
+  *) echo "expected --checker, --cell, --build-demo, --demo or --compare-{checker,engine,cell}" >&2; exit 2 ;;
 esac
 host="$out/host/suites"
 if [[ $mode == --build-demo ]]; then
@@ -52,9 +52,13 @@ if [[ $mode == all || $mode == --cell ]]; then
   with_checks_cache cell cargo test --locked --profile "$profile" -p norn-cell-wasm
 fi
 export NORN_CHECKER_WASM_PKG="$PWD/target/moon/wasm/checker"
-if [[ $mode == all || $mode == --compare ]]; then
+if [[ $mode == all || $mode == --compare-checker ]]; then
   node crates/norn-checker-wasm/tests/parity/parity.mjs "$NORN_CHECKER_WASM_PKG" "$NORN_CHECKER_WASM_PARITY_OUT"
+fi
+if [[ $mode == all || $mode == --compare-engine ]]; then
   node crates/norn-checker-wasm/tests/parity/engine-parity.mjs "$NORN_CHECKER_WASM_PKG" "$PWD/target/moon/wasm/engine"
+fi
+if [[ $mode == all || $mode == --compare-cell ]]; then
   node crates/norn-cell-wasm/tests/parity/parity.mjs "$PWD/target/moon/wasm/cell" "$NORN_CELL_WASM_PARITY_OUT" "$PWD/target/moon/wasm/cell-conformance"
 fi
 if [[ $mode == all || $mode == --demo ]]; then

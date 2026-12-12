@@ -100,22 +100,6 @@ const CRATE_FILE_GROUPS: &[FileGroupSpec] = &[
         extra: &[],
     },
     FileGroupSpec {
-        name: "crates-parity",
-        roots: &[
-            "norn-cell-do",
-            "norn-checker-wasm",
-            "norn-cell-wasm",
-            "norn-testkit",
-        ],
-        include_root_dev: false,
-        extra: &[
-            "/crates/norn-checker-wasm/tests/**/*",
-            "/crates/norn-cell-wasm/tests/**/*",
-            "/crates/norn-cell-do/tests/**/*",
-            "!/crates/norn-cell-do/tests/v2_dev_host.ts",
-        ],
-    },
-    FileGroupSpec {
         name: "crates-authoring",
         roots: &[
             "norn-cli",
