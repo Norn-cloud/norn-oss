@@ -2,10 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::ScopeRef;
 use norn_ir::cell_id::CellId;
-use serde::{Deserialize, Serialize};
 
 /// Kind of real-world authority that can own a partition.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AuthorityKind {
     /// Retail location.
     Store,
@@ -20,7 +19,7 @@ pub enum AuthorityKind {
 }
 
 /// A named instance of an organizational authority.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AuthorityBoundary {
     /// The kind of organizational scope.
     pub kind: AuthorityKind,
@@ -28,8 +27,21 @@ pub struct AuthorityBoundary {
     pub scope: String,
 }
 
+impl AuthorityBoundary {
+    pub(super) fn digest_key(&self) -> (&'static str, &str) {
+        let kind = match self.kind {
+            AuthorityKind::Store => "store",
+            AuthorityKind::Branch => "branch",
+            AuthorityKind::Warehouse => "warehouse",
+            AuthorityKind::OrgUnit => "org_unit",
+            AuthorityKind::LegalEntity => "legal_entity",
+        };
+        (kind, &self.scope)
+    }
+}
+
 /// One placement and its hard constraints.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PartitionPlacement {
     /// The cell hosting the entire authority boundary.
     pub cell: CellId,
@@ -40,7 +52,7 @@ pub struct PartitionPlacement {
 }
 
 /// A complete candidate assignment of authority boundaries to cells.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PartitionTopology {
     placements: BTreeMap<AuthorityBoundary, PartitionPlacement>,
 }
@@ -72,7 +84,18 @@ impl PartitionTopology {
     /// Stable content digest used to bind a reviewed placement to its exact
     /// candidate. The digest includes every authority boundary and cell id.
     pub fn digest(&self) -> Result<String, String> {
-        let placements: Vec<_> = self.placements.iter().collect();
+        let placements: Vec<_> = self
+            .placements
+            .iter()
+            .map(|(boundary, placement)| {
+                (
+                    boundary.digest_key(),
+                    &placement.cell,
+                    &placement.offline_pinned,
+                    placement.local_only,
+                )
+            })
+            .collect();
         norn_ir::canonical::domain_hash_hex(b"norn.cell.partition-topology.v1\0", &placements)
             .map_err(|error| error.to_string())
     }
@@ -114,8 +137,7 @@ impl PartitionTopology {
 ///
 /// The caller must load this record from its authenticated approval store. This
 /// type checks freshness and scope binding, but it does not authenticate a signer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopologyApproval {
     /// Organization, tenant, environment and optional narrower scope of review.
     pub scope: ScopeRef,

@@ -6,7 +6,7 @@ use crate::{
     workspace_policy,
 };
 use cargo_metadata::DependencyKind;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Checks direct manifest dependency declarations without resolving the graph.
@@ -128,4 +128,66 @@ fn manifest_dependencies(
         }
     }
     Ok(out)
+}
+
+/// Match direct top-level imports in production modules against dependency
+/// aliases. Any normal target declaration defers platform resolution to Cargo.
+pub(crate) fn dev_imports(
+    root: &Path,
+    graph: &crate::production_ast::ModuleGraph<'_>,
+) -> Result<Vec<Violation>, String> {
+    let mut manifests = BTreeMap::new();
+    let mut findings = Vec::new();
+    for &path in graph.production_files().keys() {
+        let Some(file) = graph.file(path) else {
+            continue;
+        };
+        if file.facts.imports.is_empty() {
+            continue;
+        }
+        let Some(krate) = crate::production_ast::source_crate(path) else {
+            continue;
+        };
+        let aliases = match manifests.entry(krate) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let manifest = root.join("crates").join(krate).join("Cargo.toml");
+                if !manifest.is_file() {
+                    continue;
+                }
+                entry.insert(dev_only_aliases(&workspace_policy::manifest(&manifest)?))
+            }
+        };
+        for name in &file.facts.imports {
+            if aliases.contains(name) {
+                findings.push(violation(
+                    "dev-only-import",
+                    format!(
+                        "{}: production code imports test-only dependency {name}",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(findings)
+}
+
+fn dev_only_aliases(manifest: &toml::Value) -> BTreeSet<String> {
+    let mut normal = BTreeSet::new();
+    let mut dev = BTreeSet::new();
+    let targets = manifest.get("target").and_then(toml::Value::as_table);
+    for group in std::iter::once(manifest).chain(targets.into_iter().flat_map(toml::Table::values))
+    {
+        for (section, names) in [
+            ("dependencies", &mut normal),
+            ("dev-dependencies", &mut dev),
+        ] {
+            if let Some(table) = group.get(section).and_then(toml::Value::as_table) {
+                names.extend(table.keys().map(|name| name.replace('-', "_")));
+            }
+        }
+    }
+    dev.retain(|name| !normal.contains(name));
+    dev
 }

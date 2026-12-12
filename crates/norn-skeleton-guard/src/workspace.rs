@@ -98,6 +98,8 @@ guards! {
     SpecLinks, "spec-links";
     TomlFirst, "toml-first", WorkspaceFiles;
     SharedFixture, crate::shared_fixture::GUARD, FullScan;
+    GateFunctionLength, "guard-function-length", FullScan;
+    DevOnlyImport, "dev-only-import", FullScan;
     DiagnosticRegistry, "diagnostic-registry", WorkspaceFiles;
     RouteAuthz, "route-authz-coverage", FullScan;
     V2RuntimeReachability, crate::v2_reachability::GUARD, FullScan;
@@ -292,6 +294,7 @@ impl Workspace<'_> {
                 | "verus-manifest"
                 | "v2-artifact-parity"
                 | "no-hardcoded-locale-maps"
+                | "guard-function-length"
                 | "rust-format"
                 | "diagnostic-registry"
                 | "spec-links"
@@ -497,6 +500,10 @@ impl Workspace<'_> {
             }
             Guard::IrValidators => Ok(Vec::new()),
             Guard::Laws => crate::laws::check(self.root, inputs.summaries),
+            Guard::DevOnlyImport => {
+                crate::dependency_manifest::dev_imports(self.root, inputs.graph())
+            }
+            Guard::GateFunctionLength => Ok(crate::ci::lint::gate_lengths(inputs.summaries)),
             Guard::Quality => crate::quality::check(self.root, inputs.graph()),
             Guard::RuntimeReachability => crate::runtime_reachability::check(
                 self.root,
@@ -557,6 +564,10 @@ impl Workspace<'_> {
         let metadata = inputs.metadata;
         let global = |path: &str| selected(Path::new(path));
         let mut skipped = None;
+        let mut record = |(findings, reason)| {
+            skipped = reason;
+            findings
+        };
         let findings = if spec.inputs.contains(&Input::SourceMetrics)
             && let Some(out) =
                 self.check_source_guard(spec.id, &guard, &baseline, inputs.metrics(root)?)?
@@ -565,14 +576,10 @@ impl Workspace<'_> {
         } else {
             match spec.id {
                 Guard::ScriptHygiene | Guard::BaselineShrink | Guard::RustFormat => {
-                    let (out, skip) = self.check_repo_guard(spec.id, inputs.files)?;
-                    skipped = skip;
-                    out
+                    record(self.check_repo_guard(spec.id, inputs.files)?)
                 }
                 Guard::SkeletonDependencies | Guard::AscentNoClock | Guard::Ring0Io => {
-                    let (out, skip) = check_dependencies(spec.id, metadata, root)?;
-                    skipped = skip;
-                    out
+                    record(check_dependencies(spec.id, metadata, root)?)
                 }
                 Guard::BoundaryFiles => policy::check_member_layout(root, inputs.members, selected),
                 Guard::MarkdownBudget => self.check_markdown_budget(inputs.files)?,
@@ -591,9 +598,7 @@ impl Workspace<'_> {
                     crate::tzdb_pin::check_tzdb_bundles(root)
                 }
                 Guard::ZenPin | Guard::ZenProvenance => {
-                    let (out, skip) = check_zen_guard(spec.id, root, inputs)?;
-                    skipped = skip;
-                    out
+                    record(check_zen_guard(spec.id, root, inputs)?)
                 }
                 Guard::FrozenAllowlists => policy::allowlists(&baseline()?)?,
                 Guard::CiProfile
@@ -615,6 +620,8 @@ impl Workspace<'_> {
                 }
                 Guard::FixtureByteBudget => crate::ci::size_budget::check_directories(root)?,
                 Guard::Laws
+                | Guard::DevOnlyImport
+                | Guard::GateFunctionLength
                 | Guard::IrValidators
                 | Guard::Quality
                 | Guard::RuntimeReachability
@@ -631,11 +638,7 @@ impl Workspace<'_> {
                 | Guard::RouteAuthz
                 | Guard::V2RuntimeReachability
                 | Guard::TomlFirst => self.check_cached(spec, inputs)?,
-                Guard::Ring0Boundary => {
-                    let (out, skip) = self.check_ring0_boundary(inputs, &baseline()?)?;
-                    skipped = skip;
-                    out
-                }
+                Guard::Ring0Boundary => record(self.check_ring0_boundary(inputs, &baseline()?)?),
                 Guard::NonDocComments
                 | Guard::Ring0WasmTargets
                 | Guard::JiffClockBans

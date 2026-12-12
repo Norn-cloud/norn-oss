@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::ObjectTypeName;
 use norn_ir::cell_id::CellId;
 use norn_ir::verification::{LawModality, LawResponse};
-use serde::Serialize;
 
 use super::{
     AuthorityBoundary, LawFootprint, PartitionGraph, PartitionTopology, TopologyApproval,
@@ -27,7 +26,7 @@ pub enum LawClass {
 /// The producer must prove the lowering, including that all mutation paths
 /// consume rights before increasing usage. The scorer rechecks its exact
 /// law pin, declared writer coverage, boundary coverage and allocation bound.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EscrowWitness {
     /// Claimed law content pin, as returned by the graph.
     pub law_digest: String,
@@ -40,7 +39,7 @@ pub struct EscrowWitness {
 }
 
 /// Deployment assumptions, admitted lowering evidence and optional live rates.
-#[derive(Debug, Default, Clone, Serialize)]
+#[derive(Debug, Default, Clone)]
 pub struct PartitionConstraints {
     /// All authority scopes that can contain each object type.
     pub subjects: BTreeMap<ObjectTypeName, BTreeSet<AuthorityBoundary>>,
@@ -110,6 +109,19 @@ impl PartitionConstraints {
     /// to classify a topology. Any changed flow, escrow or scope declaration
     /// invalidates an earlier topology approval.
     pub fn digest(&self) -> Result<String, String> {
+        let subjects: Vec<_> = self
+            .subjects
+            .iter()
+            .map(|(subject, boundaries)| {
+                (
+                    subject,
+                    boundaries
+                        .iter()
+                        .map(AuthorityBoundary::digest_key)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
         let escrow: Vec<_> = self
             .escrow
             .iter()
@@ -119,12 +131,16 @@ impl PartitionConstraints {
                     &witness.law_digest,
                     &witness.metered_actions,
                     witness.cap,
-                    witness.allocations.iter().collect::<Vec<_>>(),
+                    witness
+                        .allocations
+                        .iter()
+                        .map(|(boundary, amount)| (boundary.digest_key(), amount))
+                        .collect::<Vec<_>>(),
                 )
             })
             .collect();
         let reviewed = (
-            &self.subjects,
+            subjects,
             &self.action_weights,
             &self.law_weights,
             escrow,

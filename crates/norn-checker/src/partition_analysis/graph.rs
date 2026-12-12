@@ -3,10 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::rule::RuleRoot;
 use norn_ir::verification::{LawIR, LawModality, LawResponse};
 use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactPayload, ObjectTypeDef, ObjectTypeName};
-use serde::Serialize;
 
 /// Typed action hyperedge. All declared read and write subjects compose one edge.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct ActionFootprint {
     /// Object types read by the action or its pinned synchronous rule.
     pub reads: BTreeSet<ObjectTypeName>,
@@ -23,7 +22,7 @@ impl ActionFootprint {
 }
 
 /// Typed law hyperedge, including the subjects of a referenced action.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct LawFootprint {
     /// Stable source definition.
     pub law: LawIR,
@@ -181,9 +180,19 @@ impl PartitionGraph {
     /// dependencies and law footprints. Topology approvals bind to this digest
     /// so a changed dependency closure invalidates an earlier review.
     pub fn digest(&self) -> Result<String, String> {
+        let actions: Vec<_> = self
+            .actions
+            .iter()
+            .map(|(id, action)| (id, &action.reads, &action.writes, action.complete))
+            .collect();
+        let laws: Vec<_> = self
+            .laws
+            .iter()
+            .map(|(id, law)| (id, &law.digest, &law.subjects, &law.writers, law.complete))
+            .collect();
         norn_ir::canonical::domain_hash_hex(
             b"norn.cell.partition-graph.v1\0",
-            &(&self.objects, &self.actions, &self.laws),
+            &(&self.objects, actions, laws),
         )
         .map_err(|error| error.to_string())
     }
