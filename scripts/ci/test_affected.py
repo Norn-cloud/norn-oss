@@ -720,13 +720,20 @@ cargo() {
         fixture["reference"] = tasks("tools/norn-ref/moon.yml")["check"]
         rust_fixture = set(fixture) - {"cli-fixtures", "reference"}
         fixture["registry-sources"] = tasks("crates/norn-checker/moon.yml")["fixture-inputs"]
+        fixture["effect-declarations"] = tasks("crates/norn-authoring/moon.yml")["fixture-inputs"]
+        source = {"authoring", "dev-host", "registry-sources", *consumers} - {"shared"}
+        dependencies = source | {"cli-fixtures", "effect-declarations"}
         cases = {
+            "tools/norn-ts/bun.lock": dependencies,
+            "tools/norn-ts/package.json": dependencies | {"demo", "parity"},
+            "tools/norn-ts/tsconfig.json": source | {"demo", "parity"},
+            "tools/norn-ts/src/v2/brand.ts": source | {"demo", "parity"},
             ".config/nextest.toml": {"shared", "tests-1", "tests-2", "features", "clippy", "runnable-status"},
             "fixtures/authoring_v2/treasury/treasury.ts": {
                 "cli-fixtures", "authoring", "dev-host", "tests-1", "tests-2", "clippy", "features", "fixtures", "smoke"},
             "fixtures/authoring_v2/treasury/compiled.json": rust_fixture | {"reference"} | set(consumers),
             "fixtures/authoring_v2/sample/compiled.json": rust_fixture | {"reference"} | set(consumers),
-            "tools/norn-ts/src/sample.ts": {"authoring", "dev-host", "registry-sources", *consumers} - {"shared"},
+            "tools/norn-ts/src/sample.ts": source,
             "tools/norn-ts/src/builder/fixtures/example.json": {"authoring", "dev-host", *consumers},
             "tools/norn-ts/test/dev-harness.ts": {"authoring"},
             "tools/norn-ts/test/existing-cli-pins.json": {"authoring"},

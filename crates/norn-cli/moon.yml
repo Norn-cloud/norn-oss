@@ -16,5 +16,6 @@ tasks:
     command: "noop"
     inputs:
       - "/fixtures/authoring_v2/**/*.ts"
+      - "group://authoring-dependencies"
     options:
       cache: false

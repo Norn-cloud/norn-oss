@@ -7,6 +7,9 @@ tasks:
       - "!/fixtures/authoring_v2/**/*.ts"
       # The checker scans TypeScript sources for diagnostics. Keep JSON
       # vectors shared because other Rust suites embed them.
+      - "!/tools/norn-ts/bun.lock"
+      - "!/tools/norn-ts/package.json"
+      - "!/tools/norn-ts/tsconfig.json"
       - "!/tools/norn-ts/src/**/*.ts"
       - "!/tools/norn-ts/test/**/*"
     options:
@@ -71,6 +74,9 @@ tasks:
       # Both binaries embed the Rust dependency graph. Keep the embedded
       # authoring profile, but hash runtime data and scripts at their consumers.
       - "!/fixtures/authoring_v2/**/*.ts"
+      - "!/tools/norn-ts/bun.lock"
+      - "!/tools/norn-ts/package.json"
+      - "!/tools/norn-ts/tsconfig.json"
       - "!/tools/norn-ts/src/**/*"
       - "!/tools/norn-ts/test/**/*"
       - "!/tools/norn-ts/corpus/**/*"
