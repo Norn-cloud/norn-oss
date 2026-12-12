@@ -2,11 +2,35 @@
 
 use std::collections::BTreeMap;
 
-use norn_ir::business_pack::{BINDINGS_SLOT, EffectContract, PackBindings};
 use norn_ir::{ArtifactEnvelope, ArtifactPayload, Diagnostic, JsonValue, PackInstance};
 
 use super::finding;
 use crate::entity_scopes::scope_key;
+
+/// Admission metadata only. The checker reads the declaration from a pinned
+/// composition envelope. No runtime operation or permission is produced.
+const BINDINGS_SLOT: &str = "norn.bindings/1.0.0";
+
+/// Keys of requirements are import aliases. Keys of offers are provided capabilities.
+#[derive(PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PackBindings {
+    requires: BTreeMap<String, EffectContract>,
+    offers: BTreeMap<String, EffectContract>,
+}
+
+/// Exact semantic identities. Compatibility never grants execution authority.
+#[derive(PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EffectContract {
+    capability: String,
+    subject_type: String,
+    unit: String,
+    effective_date: String,
+    authority: String,
+    retry_key: String,
+    compensation: String,
+}
 
 fn complete(effect: &EffectContract) -> bool {
     [
@@ -60,11 +84,22 @@ pub(super) fn check(
         let ArtifactPayload::BusinessPack(payload) = &artifact.payload else {
             continue;
         };
-        let Some(raw) = payload
-            .extensions
-            .as_ref()
-            .and_then(|slots| slots.get(BINDINGS_SLOT))
-        else {
+        let Some(slots) = &payload.extensions else {
+            continue;
+        };
+        if slots
+            .keys()
+            .any(|key| key.starts_with("norn.bindings/") && key != BINDINGS_SLOT)
+        {
+            findings.push(finding(
+                "core.composition.invalid_contract",
+                "unsupported binding contract version".into(),
+                artifact,
+                "/payload/extensions",
+            ));
+            continue;
+        }
+        let Some(raw) = slots.get(BINDINGS_SLOT) else {
             continue;
         };
         if let Some(contract) = decode(payload, raw) {

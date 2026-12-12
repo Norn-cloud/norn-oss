@@ -219,6 +219,7 @@ fn reconcile_scoped_instances_before_admission() {
         "effectiveDate":"orderedAt","authority":"inventory","retryKey":"orderLine","compensation":"release"});
     for (count, selected, mismatch, expected) in [
         (0, false, "", "missing_provider"),
+        (0, false, "version", "invalid_contract"),
         (1, false, "", "review_binding"),
         (2, false, "", "ambiguous_provider"),
         (2, true, "", ""),
@@ -233,7 +234,7 @@ fn reconcile_scoped_instances_before_admission() {
         let entries = case["artifacts"].as_array_mut().expect("artifacts");
         let mut instances = Vec::new();
         let mut effect = contract.clone();
-        if !mismatch.is_empty() {
+        if !mismatch.is_empty() && mismatch != "version" {
             effect[mismatch] = json!("other");
         }
         let mut import = json!({});
@@ -242,7 +243,9 @@ fn reconcile_scoped_instances_before_admission() {
             let id = format!("retail.pack.node{i}");
             let payload = &mut entry["patch"]["payload"];
             payload["packId"] = json!(id);
-            payload["extensions"] = if i == 0 {
+            payload["extensions"] = if mismatch == "version" {
+                json!({"norn.bindings/2.0.0":{"requires":{"reserve":contract},"offers":{}}})
+            } else if i == 0 {
                 json!({"norn.bindings/1.0.0":{"requires":{"reserve":contract},"offers":{}}})
             } else {
                 json!({"norn.bindings/1.0.0":{"requires":{},"offers":{"retail.replenishment":effect}}})
