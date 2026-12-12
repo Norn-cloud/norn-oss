@@ -14,7 +14,7 @@ use norn_projections::sqlite_ddl::{
 use crate::codec::decode;
 use crate::engine::{SqlEngine, SqlValue, params};
 use crate::read::read_projection;
-use crate::{CellError, StoreReader};
+use crate::{CellError, HostReader};
 
 use self::subtype::{KeyRows, missing_column};
 
@@ -74,7 +74,7 @@ fn keys(object: &EffectiveObjectType) -> impl Iterator<Item = &EffectiveKey> {
 }
 
 /// A complete scan is required. Scope/world belong to stored rows, never business fields.
-pub(crate) fn validate<E: SqlEngine>(reader: &StoreReader<'_, E>) -> Result<(), CellError> {
+pub(crate) fn validate<E: SqlEngine>(reader: &HostReader<'_, E>) -> Result<(), CellError> {
     let mut rows = MAX_ROWS;
     let mut keys_left = MAX_ROWS;
     let mut bytes = MAX_BYTES;

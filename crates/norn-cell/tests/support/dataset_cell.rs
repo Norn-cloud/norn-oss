@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_cell::{CellStore, InstalledDefinitionInput, Model, SqliteCell, StoreOptions};
+use norn_cell::{HostStore, InstalledDefinitionInput, Model, SqliteCell, StoreOptions};
 use norn_checker::{ArtifactRef, EntityArtifactSetContext};
 use norn_ir::{ArtifactEnvelope, ResourceLimitProfile, RuntimeValue as Value};
 use serde_json::json;
@@ -232,7 +232,7 @@ pub fn cell_from_artifacts(
     let directory = tempfile::tempdir().expect("temporary cell");
     let database = directory.path().join("rows.sqlite");
     let mut store =
-        CellStore::open(&database, model.clone(), StoreOptions::default()).expect("SQLite");
+        HostStore::open(&database, model.clone(), StoreOptions::default()).expect("SQLite");
     store
         .install_definitions(
             model.clone(),
@@ -255,7 +255,7 @@ pub fn cell_from_artifacts(
         .expect("install");
     drop(store);
     let cell = Cell::new(
-        CellStore::open(&database, model, StoreOptions::default()).expect("cell connection"),
+        HostStore::open(&database, model, StoreOptions::default()).expect("cell connection"),
         "org_demo/dev",
         |_| BTreeMap::new(),
     )

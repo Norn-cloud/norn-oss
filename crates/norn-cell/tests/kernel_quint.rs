@@ -17,8 +17,8 @@ use std::sync::OnceLock;
 
 use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::{
-    CellError, CellStore, CommitBatch, CommitOutcome, CommitPoint, Consumption, EffectRow,
-    GuardedError, Model, OutboxCommand, StoreOptions, StoreReader,
+    CellError, CommitBatch, CommitOutcome, CommitPoint, Consumption, EffectRow, GuardedError,
+    HostReader, HostStore, Model, OutboxCommand, StoreOptions,
 };
 use norn_ir::quantity_ledger::QuantityRequest;
 use norn_ir::{ObjectTypeName, RuntimeValue};
@@ -97,7 +97,7 @@ fn traces(name: &str) -> Vec<(PathBuf, Vec<Value>)> {
         .collect()
 }
 
-struct View<'a, 'b>(&'a StoreReader<'b>);
+struct View<'a, 'b>(&'a HostReader<'b>);
 impl CommitView for View<'_, '_> {
     type Error = CellError;
     fn pending(&self, _: &Consumed) -> Result<bool, CellError> {
@@ -141,7 +141,7 @@ fn replay_admission(trace_files: Vec<(PathBuf, Vec<Value>)>) -> BTreeSet<String>
         let dir = tempfile::tempdir().expect("temporary cell");
         let db = dir.path().join("cell.sqlite");
         let definitions = model();
-        let mut store = CellStore::open(&db, model(), StoreOptions::default()).expect("cell");
+        let mut store = HostStore::open(&db, model(), StoreOptions::default()).expect("cell");
         store.bind("scope", "tenant/proof").expect("bind");
         let catalog = TypeCatalog::new(definitions.object_types());
         let commit_model = CommitModel::new(&catalog);
@@ -331,7 +331,7 @@ fn replay_admission(trace_files: Vec<(PathBuf, Vec<Value>)>) -> BTreeSet<String>
                 .expect("verified chain and receipts");
             drop(store);
             store =
-                CellStore::open(&db, model(), StoreOptions::default()).expect("reopen every turn");
+                HostStore::open(&db, model(), StoreOptions::default()).expect("reopen every turn");
         }
     }
     covered
@@ -452,17 +452,17 @@ fn quantity_seed() -> &'static SeededStore {
     SEED.get_or_init(|| SeededStore::capture(initialize))
 }
 
-fn initialized(db: &Path) -> CellStore {
+fn initialized(db: &Path) -> HostStore {
     quantity_seed().open(db)
 }
 
-fn initialize(db: &Path) -> CellStore {
+fn initialize(db: &Path) -> HostStore {
     assert_eq!(
         norn_ir::quantity_ledger::QUANTITY_CELL_VERSION,
         "norn.quantity.commit/2",
         "v2 conformance needs an isolated build target"
     );
-    let mut store = CellStore::open(db, model(), StoreOptions::default()).expect("cell");
+    let mut store = HostStore::open(db, model(), StoreOptions::default()).expect("cell");
     store.bind("scope", "tenant/proof").expect("scope");
     commit_quantity(
         &mut store,
@@ -495,7 +495,7 @@ fn initialize(db: &Path) -> CellStore {
     store
 }
 fn commit_quantity(
-    store: &mut CellStore,
+    store: &mut HostStore,
     quantity: QuantityRequest,
     key: &str,
     now: u64,
@@ -697,7 +697,7 @@ fn quantity_v2_quint_traces() {
         "typed conformance mismatches (all state comparisons still enforced): {mismatches:#?}"
     );
 }
-fn assert_quantity_state(store: &CellStore, expected: &Value, engine: &NativeEngine) {
+fn assert_quantity_state(store: &HostStore, expected: &Value, engine: &NativeEngine) {
     let (floor, sequence): (i64, i64) = engine
         .query_row(
             "SELECT logical_time,commit_seq FROM _norn_clock WHERE id=1",
@@ -869,7 +869,7 @@ fn projection_trust_quint_traces() {
                         let history = engine.query("SELECT posted, held, version FROM _norn_quantity_history WHERE account='lot0' AND unit='u0' AND layer='l0' ORDER BY version DESC LIMIT 1", &[]).expect("forged history");
                         assert_eq!(balance, history, "both forged mutable caches agree");
                     }
-                    let result = CellStore::open(&db, model(), StoreOptions::default());
+                    let result = HostStore::open(&db, model(), StoreOptions::default());
                     assert_eq!(
                         result.is_ok(),
                         text(&state["outcome"]) == "open",

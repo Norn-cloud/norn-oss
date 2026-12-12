@@ -1,5 +1,5 @@
 //! SOURCE-CAPTURE-1: host-side durable lease acquisition, atomic complete-page
-//! source capture over [`CellStore::capture_source_page`], and post-capture
+//! source capture over [`HostStore::capture_source_page`], and post-capture
 //! inbox processing / crash recovery.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -227,7 +227,7 @@ impl<E: SqlEngine> DevHost<E> {
     pub fn source_mapping_binding(&self, connection_id: &str) -> Result<Option<String>, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
-        cell.store()
+        cell.owner()
             .read()
             .source_mapping_binding(connection_id)
             .map_err(Refusal::host)
@@ -241,7 +241,7 @@ impl<E: SqlEngine> DevHost<E> {
     pub fn active_mapping_binding(&self, mapping_id: &str) -> Result<Option<String>, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
-        cell.store()
+        cell.owner()
             .read()
             .active_mapping_binding(mapping_id)
             .map_err(Refusal::host)
@@ -261,7 +261,7 @@ impl<E: SqlEngine> DevHost<E> {
     ) -> Result<bool, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
-        cell.store()
+        cell.owner()
             .read()
             .legacy_cursors_match_mapping_binding(
                 norn_cell::MAIN_WORLD,
@@ -285,7 +285,7 @@ impl<E: SqlEngine> DevHost<E> {
     ) -> Result<std::collections::BTreeSet<String>, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
-        cell.store()
+        cell.owner()
             .read()
             .unresolved_quarantined_datasets(mapping_id, connection_id)
             .map_err(Refusal::host)
@@ -301,7 +301,7 @@ impl<E: SqlEngine> DevHost<E> {
     ) -> Result<BTreeMap<String, SourceCursorRecord>, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
-        cell.store()
+        cell.owner()
             .read()
             .source_cursors(connection_id)
             .map_err(Refusal::host)
@@ -314,7 +314,7 @@ impl<E: SqlEngine> DevHost<E> {
     pub fn source_lease(&self, connection_id: &str) -> Result<Option<SourceLease>, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
-        cell.store()
+        cell.owner()
             .read()
             .source_lease(connection_id)
             .map_err(Refusal::host)
@@ -331,7 +331,7 @@ impl<E: SqlEngine> DevHost<E> {
     ) -> Result<Vec<PendingSourceCapture>, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
-        cell.store()
+        cell.owner()
             .read()
             .pending_source_captures(connection_id)
             .map_err(Refusal::host)
@@ -386,7 +386,7 @@ impl<E: SqlEngine> DevHost<E> {
             return Ok(());
         };
         let current = cell
-            .store()
+            .owner()
             .read()
             .active_mapping_binding(mapping_id)?
             .unwrap_or_else(|| mapping_id.to_owned());
@@ -427,7 +427,7 @@ impl<E: SqlEngine> DevHost<E> {
                 lease.map(|(c, l, g, _)| (c, l, g)),
             )?;
             if let Some((connection_id, lease_id, generation, now_ms)) = lease {
-                let active = cell.store().read().source_lease(connection_id)?;
+                let active = cell.owner().read().source_lease(connection_id)?;
                 if !active.is_some_and(|current| {
                     current.lease_id == lease_id
                         && current.generation == generation
@@ -443,10 +443,10 @@ impl<E: SqlEngine> DevHost<E> {
             let Some((_, first_input)) = rows.first() else {
                 return Ok(());
             };
-            if !cell.store().model().has_type("source.Connection")
-                || !cell.store().model().has_type("source.SyncRun")
+            if !cell.owner().model().has_type("source.Connection")
+                || !cell.owner().model().has_type("source.SyncRun")
                 || cell
-                    .store()
+                    .owner()
                     .read()
                     .active_mapping_binding(&first_input.mapping)?
                     .is_none()
@@ -934,7 +934,7 @@ impl<E: SqlEngine> DevHost<E> {
 
     fn inbox_observation_exists(&self, observation_id: &str) -> Result<bool, Refusal> {
         let cell = self.cell()?;
-        cell.store()
+        cell.owner()
             .read()
             .inbox_observation_exists(observation_id)
             .map_err(Refusal::host)
@@ -942,7 +942,7 @@ impl<E: SqlEngine> DevHost<E> {
 
     fn pending_page_member_ids(&self, page_id: &str) -> Result<Option<Vec<String>>, Refusal> {
         let cell = self.cell()?;
-        cell.store()
+        cell.owner()
             .read()
             .pending_page_member_ids(page_id)
             .map_err(Refusal::host)

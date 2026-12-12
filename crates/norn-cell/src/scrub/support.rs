@@ -10,9 +10,9 @@ use crate::engine::SqlEngine;
 use crate::export::ExportRecord;
 use crate::history::IndexedReceipt;
 use crate::payload_storage::ExportDecodeCursor;
-use crate::read::StoreReader;
+use crate::read::HostReader;
 use crate::store::InstalledDefinitionSet;
-use crate::{CellError, CellStore};
+use crate::{CellError, HostStore};
 
 /// Closed phase state of [`DefInstallCursor`] (`D5`): eliminates parallel
 /// `Option<ExportDecodeCursor>` / `Option<Arc<ExportRecord>>` states.
@@ -48,8 +48,8 @@ impl DefInstallCursor {
 
     pub(super) fn step<E: SqlEngine>(
         &mut self,
-        store: &CellStore<E>,
-        reader: &StoreReader<'_, E>,
+        store: &HostStore<E>,
+        reader: &HostReader<'_, E>,
         versions: &[InstalledDefinitionSet],
         budget: &mut RowBudget,
     ) -> Result<bool, CellError> {
@@ -132,7 +132,7 @@ impl DefInstallCursor {
             }
             *event_index = event_index.saturating_add(1);
         }
-        CellStore::<E>::verify_definition_install(
+        HostStore::<E>::verify_definition_install(
             versions,
             self.version_index,
             self.receipt.receipt(),
@@ -161,7 +161,7 @@ pub(super) struct SeedDefsCursor {
 impl SeedDefsCursor {
     pub(super) fn step<E: SqlEngine>(
         mut self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         target_commits: u64,
     ) -> Result<SeedDefsStep, CellError> {
         let mut digest = match self.digest.take() {

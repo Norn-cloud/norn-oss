@@ -149,7 +149,7 @@ impl LocalCell {
     }
 
     fn anchor(cell: &Cell, head: u64) -> Option<String> {
-        let store = cell.store();
+        let store = cell.owner();
         let id = store.cell_id().ok()??;
         let receipt = store.read().receipt_at(head).ok()??;
         Some(format!("{}:{}", String::from(id), receipt.hash))
@@ -199,7 +199,7 @@ impl Evidence<'_> {
         }
         with_authority(Some(&self.actor), &local.policies, &snapshot, || {
             let cell = local.host.cell().ok()?;
-            let store = cell.store();
+            let store = cell.owner();
             let reader = store.read();
             if reader.snapshot_version().ok()? != version
                 || LocalCell::anchor(&cell, self.first.checked_sub(1)?)? != self.anchor
@@ -273,7 +273,7 @@ impl Evidence<'_> {
         for row in &body.written {
             if self.policy.reviews(&row.object_type) {
                 let proof = cell
-                    .store()
+                    .owner()
                     .read()
                     .fact_version_evidence(MAIN_WORLD, &row.object_type, &row.key, row.version)
                     .ok()?;
@@ -309,7 +309,7 @@ impl Evidence<'_> {
     #[must_use]
     pub fn original(&self, action: &str, key: &str) -> Option<OriginalReceipt> {
         self.inspect(|cell, head| {
-            let receipt = crate::actions::original_receipt(cell.store(), action, key).ok()?;
+            let receipt = crate::actions::original_receipt(cell.owner(), action, key).ok()?;
             let call_key = format!("{action}/{key}");
             let call = receipt
                 .body
@@ -317,7 +317,7 @@ impl Evidence<'_> {
                 .iter()
                 .find(|row| row.object_type == ACTION_CALL_TYPE && row.key == call_key)?;
             let retained = cell
-                .store()
+                .owner()
                 .read()
                 .object_at_version(MAIN_WORLD, ACTION_CALL_TYPE, &call_key, call.version)
                 .ok()??;
@@ -354,7 +354,7 @@ impl Evidence<'_> {
             let mut retained = BTreeSet::new();
             let mut chain = self.run_ref.clone();
             for seq in self.first..=self.policy.deadline_commit {
-                let receipt = cell.store().read().receipt_at(seq).ok()??;
+                let receipt = cell.owner().read().receipt_at(seq).ok()??;
                 let (written, linked) = self.versions(cell, &receipt)?;
                 retained.extend(written.into_iter().chain(linked).map(|v| v.evidence_ref));
                 chain = self.reference(&("window", chain, seq, receipt.hash))?;

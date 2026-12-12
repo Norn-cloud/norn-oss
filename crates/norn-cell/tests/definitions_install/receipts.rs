@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_evidence() {
     let original = model(false);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
+    let mut store = HostStore::open_in_memory(original.clone()).expect("store opens");
     let (old_receipt, old_hash) = admission_receipt("0.1.0", "norn-zen/4");
     let mut first_input = install_input("v1", 1, &original);
     first_input.receipt_sha256 = old_hash.clone();
@@ -107,7 +107,7 @@ async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_d
     use norn_kernel::{CellCommit, FactKey, FactMutation, FactVersion, FactWrite, LogicalTime};
     let original = quantity_retry_model("first-default");
     let mut cell = RetryCell::new(
-        CellStore::open_in_memory(original.clone()).expect("store"),
+        HostStore::open_in_memory(original.clone()).expect("store"),
         SCOPE,
         |_| "ok".into(),
     )
@@ -118,7 +118,7 @@ async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_d
         .expect("define quantity");
     let mut quantity = quantity_v2_support::post(0, "fund", "fund", 20);
     quantity.balance_versions = cell
-        .store()
+        .owner()
         .read()
         .quantity_balance_versions("main", &quantity)
         .expect("fences");
@@ -134,7 +134,7 @@ async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_d
         .commit_with_partition_postings(commit.clone(), std::slice::from_ref(&quantity), "first")
         .expect("combined first commit");
     let pinned = cell
-        .store()
+        .owner()
         .read()
         .receipt_by_idempotency_key("main", "first")
         .expect("receipt")
@@ -142,7 +142,7 @@ async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_d
     assert_eq!(pinned.body.definitions_version, 1);
     let mut held = quantity_v2_support::reserve(0, "later-hold", 5, 100);
     held.balance_versions = cell
-        .store()
+        .owner()
         .read()
         .quantity_balance_versions("main", &held)
         .expect("hold fences");
@@ -152,14 +152,14 @@ async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_d
     let candidate = quantity_retry_model("later-default");
     install_quantity_retry_definition(&mut cell, candidate.clone(), 3, 'b', 1);
     cell.advance_to(LogicalTime::from_millis(4));
-    let before = cell.store().read().dump().expect("dump");
+    let before = cell.owner().read().dump().expect("dump");
     let qref = std::slice::from_ref(&quantity);
     assert_eq!(
         cell.commit_with_partition_postings(commit.clone(), qref, "first")
             .expect("old input replays before defaults"),
         first
     );
-    assert_eq!(before, cell.store().read().dump().expect("no mutation"));
+    assert_eq!(before, cell.owner().read().dump().expect("no mutation"));
     for changed_version in [false, true] {
         let mut changed = commit.clone();
         let write = &mut changed.writes[0];
@@ -175,7 +175,7 @@ async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_d
             ))
         ));
     }
-    let (_directory, mut restored) = restore_quantity_cell(cell.store(), candidate).await;
+    let (_directory, mut restored) = restore_quantity_cell(cell.owner(), candidate).await;
     assert_eq!(
         restored
             .commit_with_partition_postings(commit, qref, "first")
@@ -185,7 +185,7 @@ async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_d
     for selected in [&cell, &restored] {
         assert_eq!(
             selected
-                .store()
+                .owner()
                 .read()
                 .receipt_by_idempotency_key("main", "first")
                 .expect("receipt"),
@@ -217,7 +217,7 @@ fn install_quantity_retry_definition(
 }
 
 async fn restore_quantity_cell(
-    store: &CellStore,
+    store: &HostStore,
     candidate: Model,
 ) -> (tempfile::TempDir, RetryCell) {
     let dir = tempfile::tempdir().expect("directory");
@@ -238,7 +238,7 @@ async fn restore_quantity_cell(
     .await
     .expect("restore recomputes original fingerprint");
     let restored = norn_cell::SqliteCell::new(
-        CellStore::open(&restored_path, candidate, StoreOptions::default())
+        HostStore::open(&restored_path, candidate, StoreOptions::default())
             .expect("restored store"),
         "org_demo/dev",
         |_| "ok".into(),

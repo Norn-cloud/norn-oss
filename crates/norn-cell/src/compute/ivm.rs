@@ -18,7 +18,7 @@ use super::{
     finish, refused, subject_contributions,
 };
 use crate::{
-    CellError, CellStore, ObjectRecord,
+    CellError, HostStore, ObjectRecord,
     engine::SqlEngine,
     reactive::{BudgetedRead, DecodeBudget, ReactiveLimits},
 };
@@ -47,7 +47,7 @@ impl IncrementalQuestion {
     /// # Errors
     /// Returns the same admission, completeness and scope refusals as cell evaluation.
     pub fn rebuild<E: SqlEngine>(
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         plan: &QuestionPlan,
         context: QueryContext,
         mut visible: impl FnMut(&ObjectRecord) -> Result<bool, CellError>,
@@ -59,7 +59,7 @@ impl IncrementalQuestion {
     /// # Errors
     /// Returns the same admission, completeness and scope refusals as cell evaluation.
     pub fn rebuild_with_role<E: SqlEngine>(
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         plan: &QuestionPlan,
         context: QueryContext,
         mut visible: impl FnMut(&ObjectRecord, RowVisibilityRole) -> Result<bool, CellError>,
@@ -70,7 +70,7 @@ impl IncrementalQuestion {
     /// # Errors
     /// The same scope, interpretation and budget refusals as historical evaluation.
     pub fn rebuild_known_at<E: SqlEngine>(
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         plan: &QuestionPlan,
         context: QueryContext,
         cutoff: crate::KnowledgeCutoff,
@@ -83,7 +83,7 @@ impl IncrementalQuestion {
     /// # Errors
     /// The same scope, interpretation and budget refusals as historical evaluation.
     pub fn rebuild_known_at_with_role<E: SqlEngine>(
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         plan: &QuestionPlan,
         context: QueryContext,
         cutoff: crate::KnowledgeCutoff,
@@ -92,7 +92,7 @@ impl IncrementalQuestion {
         Self::rebuild_at(store, plan, context, Some(cutoff), &mut visible)
     }
     fn rebuild_at<E: SqlEngine>(
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         plan: &QuestionPlan,
         context: QueryContext,
         knowledge: Option<crate::KnowledgeCutoff>,
@@ -154,7 +154,7 @@ impl IncrementalQuestion {
     /// Refusal leaves the previous generation intact.
     pub fn advance<E: SqlEngine>(
         &mut self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         context: QueryContext,
         mut visible: impl FnMut(&ObjectRecord) -> Result<bool, CellError>,
     ) -> Result<&QueryResult, CellError> {
@@ -167,7 +167,7 @@ impl IncrementalQuestion {
     /// As [`Self::advance`].
     pub fn advance_with_role<E: SqlEngine>(
         &mut self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         context: QueryContext,
         mut visible: impl FnMut(&ObjectRecord, RowVisibilityRole) -> Result<bool, CellError>,
     ) -> Result<&QueryResult, CellError> {
@@ -192,7 +192,7 @@ impl IncrementalQuestion {
     /// Backward/skipped frontiers, changed authority/interpretation or any source refusal.
     pub fn advance_known_at<E: SqlEngine>(
         &mut self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         context: QueryContext,
         cutoff: crate::KnowledgeCutoff,
         mut visible: impl FnMut(&ObjectRecord) -> Result<bool, CellError>,
@@ -206,7 +206,7 @@ impl IncrementalQuestion {
     /// As [`Self::advance_known_at`].
     pub fn advance_known_at_with_role<E: SqlEngine>(
         &mut self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         context: QueryContext,
         cutoff: crate::KnowledgeCutoff,
         mut visible: impl FnMut(&ObjectRecord, RowVisibilityRole) -> Result<bool, CellError>,
@@ -238,7 +238,7 @@ impl IncrementalQuestion {
 
     fn check_binding<E: SqlEngine>(
         &self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         context: &QueryContext,
     ) -> Result<String, CellError> {
         store.check_question_scope(&context.scope)?;
@@ -279,7 +279,7 @@ impl IncrementalQuestion {
 
     fn changed_keys<E: SqlEngine>(
         &self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         context: &QueryContext,
         target_frontier: u64,
         budget: &mut DecodeBudget,
@@ -335,7 +335,7 @@ impl IncrementalQuestion {
 
     fn collect_receipt_changes<E: SqlEngine>(
         &self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         context: &QueryContext,
         receipt: &crate::Receipt,
         budget: &mut DecodeBudget,
@@ -409,7 +409,7 @@ impl IncrementalQuestion {
     )]
     fn apply<E: SqlEngine>(
         &mut self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         context: QueryContext,
         visible: VisibilityGate<'_, '_>,
     ) -> Result<(), CellError> {
@@ -573,7 +573,7 @@ impl IncrementalQuestion {
 /// against `budget` and refusing immediately without scanning if an atomic span
 /// extends past `max_frontier`.
 pub(super) fn peek_next_visible_step<E: SqlEngine>(
-    reader: &crate::StoreReader<'_, E>,
+    reader: &crate::HostReader<'_, E>,
     prior_frontier: u64,
     max_frontier: u64,
     budget: &mut DecodeBudget,

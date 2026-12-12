@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use super::{FactSnapshot, VERIFIED_RECEIPTS, unproven_snapshot};
 use crate::codec::hash_json;
 use crate::engine::SqlEngine;
-use crate::read::StoreReader;
+use crate::read::HostReader;
 use crate::{CellError, Receipt};
 
 type WriteIdentity<'a> = (Cow<'a, str>, u64, Cow<'a, str>);
@@ -151,7 +151,7 @@ impl<'r> ProofReceipt<'r> {
     }
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// The receipt at `commit`, its body hash checked. A commit that writes
     /// many facts is read once per fact proven from it; the check is reused
     /// while the connection's read revision is unchanged (no write between),

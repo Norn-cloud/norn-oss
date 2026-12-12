@@ -21,7 +21,7 @@ use crate::compute::{Engine, Member, QueryContext, QueryResult, QueryRow, decima
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::read::LedgerHead;
 use crate::system::LEDGER;
-use crate::{CellError, CellStore};
+use crate::{CellError, HostStore};
 
 /// MANIFEST-MARK-1: a question over a dataset's marked column refuses.
 const MARKED_COLUMN: &str = "privacy.marked_column";
@@ -93,7 +93,7 @@ impl Prepared {
     }
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// Prepare `plan` for the tenant's engine at the verified head. Every
     /// row of the grain is visible to the caller (the host decided the
     /// population gate for the whole type); open findings exclude their

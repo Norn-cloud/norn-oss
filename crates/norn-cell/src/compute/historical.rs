@@ -2,7 +2,7 @@
 use super::{QueryContext, QueryResult, RowVisibilityRole, refused};
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::reactive::{BudgetedRead, DecodeBudget};
-use crate::{CellError, CellStore, HistoricalEvidence, KnowledgeCutoff, ObjectRecord, StoreReader};
+use crate::{CellError, HistoricalEvidence, HostReader, HostStore, KnowledgeCutoff, ObjectRecord};
 use norn_checker::metric::compute::{QuestionPlan, UNSUPPORTED_ENGINE};
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +17,7 @@ pub struct HistoricalQuestionResult {
     /// Existing exact query result, including effective cutoff and versioned members.
     pub result: QueryResult,
 }
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// ASOF-KNOWLEDGE-1: evaluate a pinned history slice using the admitted query plan.
     /// Source freshness is evaluated at the historical clock; authorization is current.
     /// # Errors
@@ -109,7 +109,7 @@ pub(super) fn historical_record<E: SqlEngine>(
 /// writes). Falls back to [`historical_record`] whenever a cross-root or
 /// same-commit ambiguity could allow another root to supersede the candidate.
 pub(super) fn historical_connection_record<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     history: &mut crate::history::HistoryRead<'_, '_, E>,
     world: &str,
     id: &str,
@@ -176,7 +176,7 @@ pub(super) fn historical_connection_record<E: SqlEngine>(
 /// # Errors
 /// More such subjects than the question budget allows, or a store error.
 pub(super) fn foreign_model_deletions<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     kind: &str,
     frontier: u64,
@@ -203,7 +203,7 @@ pub(super) fn foreign_model_deletions<E: SqlEngine>(
         .collect()
 }
 pub(super) fn history_ids<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     kind: &str,
     frontier: u64,
@@ -269,7 +269,7 @@ pub(super) fn query_pin(
     }
 }
 pub(crate) fn frame<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     cutoff: KnowledgeCutoff,
     now: u64,
     budget: &mut DecodeBudget,

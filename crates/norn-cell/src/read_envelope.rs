@@ -34,7 +34,7 @@ where
                 "read authority resource does not match the question".to_owned(),
             ));
         }
-        self.store().snapshot::<Main, _>(|snapshot| {
+        self.owner().snapshot::<Main, _>(|snapshot| {
             let pin = snapshot.pin();
             let value = self.load(key)?;
             Ok(ReadEnvelope {

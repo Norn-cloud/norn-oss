@@ -14,7 +14,7 @@ use norn_ir::{FactRef, ObjectTypeName};
 use norn_kernel::FactKey;
 use norn_kernel::governing_laws::{LawEvaluationError, LinkTargets, LinkedTarget};
 
-use crate::StoreReader;
+use crate::HostReader;
 use crate::engine::SqlEngine;
 
 fn unreadable(link: &str, error: impl std::fmt::Display) -> LawEvaluationError {
@@ -25,7 +25,7 @@ fn unreadable(link: &str, error: impl std::fmt::Display) -> LawEvaluationError {
 
 /// A subject's live link targets in `world`, as the store holds them now.
 pub(crate) struct CurrentLinks<'r, 'c, S: SqlEngine> {
-    pub(crate) reader: &'r StoreReader<'c, S>,
+    pub(crate) reader: &'r HostReader<'c, S>,
     pub(crate) world: &'r str,
     pub(crate) subject: FactKey,
 }
@@ -131,7 +131,7 @@ impl<S: SqlEngine> LinkTargets for CurrentLinks<'_, '_, S> {
 
 /// The exact target versions a retained finding pinned, by link id.
 pub(crate) struct PinnedLinks<'r, 'c, S: SqlEngine> {
-    pub(crate) reader: &'r StoreReader<'c, S>,
+    pub(crate) reader: &'r HostReader<'c, S>,
     pub(crate) world: &'r str,
     pub(crate) links: BTreeMap<String, FactRef>,
 }
@@ -253,7 +253,7 @@ pub(crate) fn pinned_links(finding: &norn_ir::DataQualityFinding) -> BTreeMap<St
     finding.links.clone()
 }
 
-impl<S: SqlEngine> StoreReader<'_, S> {
+impl<S: SqlEngine> HostReader<'_, S> {
     /// LAW-LINK-1 / LAW-LINK-MANY-1 over stored rows: evaluate the governing
     /// laws `catalog` retains for `subject` on `values`, reading each link a
     /// law reads from the links stored in `world` now (a to-one target, or an

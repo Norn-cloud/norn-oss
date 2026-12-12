@@ -45,7 +45,7 @@ use lower::{Lowered, Pairing, SOURCE, Spec, name, qualified};
 use norn_cell::compute::transform::{RowAccess, TransformResult, eval_refusal};
 use norn_cell::compute::{Engine, refused};
 use norn_cell::engine::SqlEngine;
-use norn_cell::{CellError, CellStore, ObjectRecord};
+use norn_cell::{CellError, HostStore, ObjectRecord};
 use table::{Back, Table, engine, materialize};
 
 /// The memory one evaluation's session may hold.
@@ -54,14 +54,14 @@ const MEMORY: usize = 256 << 20;
 const RANK: &str = "__rn";
 
 /// VIEW-ENGINE-1: evaluate an admitted transform on `DataFusion` over the
-/// authorized snapshot [`CellStore::evaluate_transform`] reads; the envelope
+/// authorized snapshot [`HostStore::evaluate_transform`] reads; the envelope
 /// differs only in its engine label.
 ///
 /// # Errors
-/// As [`CellStore::evaluate_transform`], and `core.compute.unsupported_engine`
+/// As [`HostStore::evaluate_transform`], and `core.compute.unsupported_engine`
 /// for a plan outside the lowered subset (before anything is read).
 pub fn evaluate_transform_datafusion<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     plan: &TransformPlan,
     world: &str,
     scope: &str,

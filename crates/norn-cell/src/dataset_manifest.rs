@@ -37,7 +37,7 @@ use crate::analytics::{
 };
 use crate::engine::{SqlEngine, params};
 use crate::system::{LEDGER, META};
-use crate::{CellError, CellStore, Receipt, StoreReader};
+use crate::{CellError, HostReader, HostStore, Receipt};
 
 /// The ledger event type of a committed manifest.
 pub const MANIFEST_EVENT: &str = "dataset.manifest";
@@ -319,7 +319,7 @@ fn counts_reconcile(manifest: &DatasetManifest) -> bool {
         && source_total == manifest.counts.source
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// MANIFEST-PIN-1: the pin of every law and invariant that governs
     /// `object_type` under the current definitions.
     ///
@@ -548,7 +548,7 @@ impl<E: SqlEngine> CellStore<E> {
     }
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Live-safe O(1) presence check for whether `object_type` in `world` has a
     /// committed dataset manifest. Checks the live `_norn_meta` marker first
     /// (without requiring completed history scrub), and falls back to the
@@ -685,7 +685,7 @@ mod tests {
         DatasetManifest, MANIFEST_EVENT, MANIFEST_VERSION, ManifestCounts, ManifestFile,
         ManifestPins, ManifestSource, counts_reconcile,
     };
-    use crate::CellStore;
+    use crate::HostStore;
     use crate::analytics::{FileFormat, RuleCount, TableSchema, dataset_cache_id};
     use crate::engine::{SqlEngine as _, params};
     use crate::system::LEDGER;
@@ -778,7 +778,7 @@ mod tests {
         }))
         .expect("object def");
         let mut store =
-            CellStore::open_in_memory(crate::Model::from_definitions(&[def], &[]).expect("model"))
+            HostStore::open_in_memory(crate::Model::from_definitions(&[def], &[]).expect("model"))
                 .expect("store");
         assert!(
             !store

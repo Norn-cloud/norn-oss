@@ -9,7 +9,7 @@ use norn_api::optimize_routes::{OptimizeRequest, run_optimization};
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, Model};
+use norn_cell::{HostStore, Model};
 
 struct AllowReaders;
 
@@ -28,7 +28,7 @@ fn demo_host() -> Result<(DevHost<NativeEngine>, ScopeQuery), Box<dyn std::error
         org_id: "org_demo".into(),
         environment_id: "dev".into(),
     };
-    let store = CellStore::open_in_memory(Model::from_definitions(&[], &[])?)?;
+    let store = HostStore::open_in_memory(Model::from_definitions(&[], &[])?)?;
     let host = DevHost::from_store(store, scope.clone(), |_cmd| BTreeMap::new())
         .map_err(|err| format!("{err:?}"))?
         .with_authorizer(AllowReaders);

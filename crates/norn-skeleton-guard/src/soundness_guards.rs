@@ -16,7 +16,7 @@ use crate::workspace_files::Entry;
 use crate::workspace_policy::read;
 use crate::{Violation, violation};
 
-/// Forbids raw `StoreReader` link reads in actor-facing `norn-api` modules outside
+/// Forbids raw `HostReader` link reads in actor-facing `norn-api` modules outside
 /// `object_links.rs` and `privacy/`.
 pub(crate) const ACTOR_LINK_READ_GUARD: &str = "actor-link-read-boundary";
 

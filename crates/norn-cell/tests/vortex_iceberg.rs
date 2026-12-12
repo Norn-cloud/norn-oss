@@ -18,17 +18,17 @@ use norn_cell::analytics::{FileFormat, ValidRange, dataset_cache_id};
 use norn_cell::dataset_manifest::{
     DatasetManifest, MANIFEST_VERSION, ManifestCounts, ManifestFile, ManifestSource,
 };
-use norn_cell::{CellError, CellStore, MAIN_WORLD, Model};
+use norn_cell::{CellError, HostStore, MAIN_WORLD, Model};
 use norn_ir::ObjectTypeDef;
 use serde_json::json;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn open_sale_store() -> TestResult<CellStore> {
+fn open_sale_store() -> TestResult<HostStore> {
     let def: ObjectTypeDef = serde_json::from_str(
         r#"{"name":"shop.Sale","properties":[{"id":"sku","type":{"kind":"text"},"constraints":{"nullable":false}},{"id":"region","type":{"kind":"text"},"constraints":{"nullable":false}},{"id":"amount","type":{"kind":"decimal","scale":2},"constraints":{"nullable":false}},{"id":"qty","type":{"kind":"integer"},"constraints":{"nullable":false}},{"id":"settled","type":{"kind":"boolean"},"constraints":{"nullable":false}},{"id":"saleDate","type":{"kind":"date"},"constraints":{"nullable":true}},{"id":"recordedAt","type":{"kind":"timestamp","timezone":"utc"},"constraints":{"nullable":true}}]}"#,
     )?;
-    Ok(CellStore::open_in_memory(Model::from_definitions(
+    Ok(HostStore::open_in_memory(Model::from_definitions(
         &[def],
         &[],
     )?)?)
@@ -47,7 +47,7 @@ fn valid_range(from: &str, to: &str) -> Vec<ValidRange> {
 }
 
 fn build_manifest(
-    store: &CellStore,
+    store: &HostStore,
     data: ManifestFile,
     held: ManifestFile,
     valid_time: Vec<ValidRange>,
@@ -86,7 +86,7 @@ fn build_manifest(
     })
 }
 
-fn commit_sale(store: &mut CellStore, ts: u64, m: &DatasetManifest) -> Result<String, CellError> {
+fn commit_sale(store: &mut HostStore, ts: u64, m: &DatasetManifest) -> Result<String, CellError> {
     store
         .commit_dataset_manifest(MAIN_WORLD, "org_demo/dev", ts, m, None)
         .map(|(h, _)| h)
@@ -227,7 +227,7 @@ fn vortex_container_adaptive_encodings_projection_and_fail_closed_verification()
 
 type SaleFixture = (DatasetManifest, String, ManifestFile, Vec<ValidRange>);
 
-fn committed_vortex_sale_manifest(store: &mut CellStore) -> TestResult<SaleFixture> {
+fn committed_vortex_sale_manifest(store: &mut HostStore) -> TestResult<SaleFixture> {
     let data = vf("s3://lake/shop_sale/data/part-000.vortex", "33", 10, 4096);
     let held = vf("s3://lake/shop_sale/held/empty.vortex", "44", 0, 64);
     let vt = valid_range("2026-01-01", "2026-01-31");

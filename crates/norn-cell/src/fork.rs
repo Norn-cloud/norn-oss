@@ -2,20 +2,20 @@
 //! lifecycle and isolation).
 //!
 //! A fork is a separate store instance, never rows in its parent's database.
-//! [`CellStore::fork`] pins it to the parent's verified head and the parent's
+//! [`HostStore::fork`] pins it to the parent's verified head and the parent's
 //! world, and the fork inherits the parent's cell identity and bindings
 //! unchanged: they are part of the copied contents. The pin is durable in the
 //! fork's own metadata, so reopening a fork keeps it a fork.
 //!
 //! A fork never performs: claiming a command and recording a performed result
 //! refuse `core.world.perform_forbidden` before anything is written. A fork
-//! records simulated results instead ([`CellStore::record_simulated`]); main
+//! records simulated results instead ([`HostStore::record_simulated`]); main
 //! refuses them (`core.world.simulation_forbidden`).
 //!
 //! Inside a fork, the row `world` label and receipts keep the label of the
 //! timeline the fork inherited: relabelling the inherited rows would copy them.
 //! The pin carries the fork's world, so every world-boundary decision reads
-//! [`CellStore::world`], never a row label. Rows and receipts a fork mints are
+//! [`HostStore::world`], never a row label. Rows and receipts a fork mints are
 //! not yet bound to its pin, so a fork refuses to export them or its receipt
 //! log as evidence (FORK-EVIDENCE-1, `core.world.fork_evidence_forbidden`)
 //! until a versioned store format binds the pin into what a fork writes.
@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 use crate::read::LedgerHead;
-use crate::store::{CellStore, MAIN_WORLD};
+use crate::store::{HostStore, MAIN_WORLD};
 use crate::system::META;
 
 const WORLD_KEY: &str = "fork:world";
@@ -320,7 +320,7 @@ pub(crate) fn write_pin<E: SqlEngine>(conn: &E, pin: &ForkPin) -> Result<(), Cel
     Ok(())
 }
 
-impl<E: ForkEngine> CellStore<E> {
+impl<E: ForkEngine> HostStore<E> {
     pub fn fork_bytes(&self) -> Result<u64, CellError> {
         self.conn.fork_bytes()
     }
@@ -359,7 +359,7 @@ impl<E: ForkEngine> CellStore<E> {
 }
 
 #[cfg(feature = "native")]
-impl CellStore<crate::engine::NativeEngine> {
+impl HostStore<crate::engine::NativeEngine> {
     /// Copy this committed store to a standalone SQLite snapshot file at `dest`.
     ///
     /// # Errors
@@ -369,7 +369,7 @@ impl CellStore<crate::engine::NativeEngine> {
     }
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     pub fn fork_pin_for(&self, world: &str, base: &LedgerHead) -> Result<ForkPin, CellError> {
         self.persist_pending_fence();
         self.scrub.borrow().refuse_fenced()?;
@@ -444,7 +444,7 @@ pub(crate) fn copied_head<E: SqlEngine>(
     engine: &E,
     model: &crate::Model,
 ) -> Result<(u64, String), CellError> {
-    let reader = crate::StoreReader::new(engine, model);
+    let reader = crate::HostReader::new(engine, model);
     let commits = reader.next_commit_seq()?.saturating_sub(1);
     if commits == 0 {
         return Ok((0, crate::system::GENESIS_HASH.to_owned()));
@@ -461,7 +461,7 @@ pub(crate) fn copied_head<E: SqlEngine>(
     Ok((commits, hash))
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// The pin of a forked store; `None` for a store that is not a fork.
     #[must_use]
     pub const fn fork_pin(&self) -> Option<&ForkPin> {
@@ -718,7 +718,7 @@ mod tests {
 
     use super::ForkEngine;
     use crate::engine::{NativeEngine, SqlEngine, SqlValue};
-    use crate::{CellError, CellStore, CommitBatch, MAIN_WORLD, Model, StoreOptions};
+    use crate::{CellError, CommitBatch, HostStore, MAIN_WORLD, Model, StoreOptions};
 
     /// A file engine whose fork first lets another handle commit: the race
     /// between the parent's head check and the copy, made deterministic.
@@ -766,7 +766,7 @@ mod tests {
 
         fn fork_engine(&self) -> Result<Self, CellError> {
             let mut other =
-                CellStore::open(&self.path, self.model.clone(), StoreOptions::default())?;
+                HostStore::open(&self.path, self.model.clone(), StoreOptions::default())?;
             other.commit(&CommitBatch {
                 world: MAIN_WORLD.to_owned(),
                 scope: "s".to_owned(),
@@ -790,12 +790,12 @@ mod tests {
         })?;
         let dir = tempfile::tempdir().map_err(|error| CellError::Engine(error.to_string()))?;
         let path = dir.path().join("cell.sqlite");
-        drop(CellStore::open(
+        drop(HostStore::open(
             &path,
             model.clone(),
             StoreOptions::default(),
         )?);
-        let store = CellStore::from_engine(
+        let store = HostStore::from_engine(
             Racing {
                 native: NativeEngine::open(&path, StoreOptions::default())?,
                 path: path.clone(),
@@ -830,14 +830,14 @@ mod tests {
             scope: "s".to_owned(),
             ..CommitBatch::default()
         };
-        let mut main = CellStore::open_in_memory(model.clone())?;
+        let mut main = HostStore::open_in_memory(model.clone())?;
         main.commit(&empty())?;
         let base = main.verified_head()?;
         let oracle = main.fork("what-if", &base)?;
         let pin = main.fork_pin_for("what-if", &base)?;
         let copy = main.conn.fork_engine()?;
         super::adopt_fork(&copy, &pin)?;
-        let adopted = CellStore::from_engine(copy, model)?;
+        let adopted = HostStore::from_engine(copy, model)?;
         assert_eq!(adopted.fork_pin(), Some(&pin));
         assert_eq!(adopted.image()?, oracle.image()?);
         main.commit(&empty())?;
@@ -861,7 +861,7 @@ mod tests {
             ..CommitBatch::default()
         };
         let missing = || CellError::Engine("expected a record".to_owned());
-        let mut main = CellStore::open_in_memory(model)?;
+        let mut main = HostStore::open_in_memory(model)?;
         main.commit(&empty())?;
         main.commit(&empty())?;
         let id = main.cell_id()?.ok_or_else(missing)?;
@@ -889,7 +889,7 @@ mod tests {
             Err(CellError::ForkEvidenceForbidden)
         ));
 
-        let rebuilt = CellStore::rebuild_export_history(
+        let rebuilt = HostStore::rebuild_export_history(
             NativeEngine::open_in_memory()?,
             &records,
             &records.last().ok_or_else(missing)?.hash()?,
@@ -932,7 +932,7 @@ mod tests {
         };
         let dir = tempfile::tempdir().map_err(|error| CellError::Engine(error.to_string()))?;
         let main_path = dir.path().join("main.sqlite");
-        let mut main = CellStore::open(&main_path, model.clone(), opts())?;
+        let mut main = HostStore::open(&main_path, model.clone(), opts())?;
         main.commit(&with_event())?;
         let id = main
             .cell_id()?
@@ -944,7 +944,7 @@ mod tests {
         fork.conn.backup_to_file(&fork_path)?;
         drop(fork);
 
-        let reopened_fork = CellStore::open_bound(&fork_path, model.clone(), opts(), &id)?;
+        let reopened_fork = HostStore::open_bound(&fork_path, model.clone(), opts(), &id)?;
         let fork_head = reopened_fork.verified_head()?;
         reopened_fork.record_open_checkpoint(
             None,
@@ -971,7 +971,7 @@ mod tests {
         )?;
         drop(raw);
         assert!(matches!(
-            CellStore::open_bound(&tampered_path, model, opts(), &id),
+            HostStore::open_bound(&tampered_path, model, opts(), &id),
             Err(CellError::ForkEvidenceForbidden)
         ));
         Ok(())

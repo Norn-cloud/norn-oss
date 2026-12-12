@@ -8,7 +8,7 @@ use std::path::Path;
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::export::Exporter;
 use norn_cell::outbox_outcome_digest as outcome_digest;
-use norn_cell::{CellStore, ClaimOutcome, JournalMode, RestoreReport, StoreOptions};
+use norn_cell::{ClaimOutcome, HostStore, JournalMode, RestoreReport, StoreOptions};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::world::outbox::{OutboxState, Queue};
 use norn_kernel::world::outbox_ledger::{
@@ -27,10 +27,10 @@ async fn export_cell(
     cell: &Cell,
     export_dir: &Path,
 ) -> Result<(Exporter, BTreeMap<String, String>), Box<dyn std::error::Error>> {
-    let cell_id = String::from(cell.store().cell_id()?.ok_or("missing cell_id")?);
+    let cell_id = String::from(cell.owner().cell_id()?.ok_or("missing cell_id")?);
     let mut exporter = Exporter::local(export_dir)?;
-    for seq in 1..=cell.store().export_commit_count()? {
-        if let Some(record) = cell.store().export_record(seq)? {
+    for seq in 1..=cell.owner().export_commit_count()? {
+        if let Some(record) = cell.owner().export_record(seq)? {
             exporter.append(&record).await?;
         }
     }
@@ -53,7 +53,7 @@ async fn restore_cell(
     bindings: &BTreeMap<String, String>,
     options: StoreOptions,
 ) -> Result<RestoreReport, Box<dyn std::error::Error>> {
-    Ok(CellStore::restore_from(exporter, target, test_model()?, SCOPE, bindings, options).await?)
+    Ok(HostStore::restore_from(exporter, target, test_model()?, SCOPE, bindings, options).await?)
 }
 
 async fn export_claimed_pair(
@@ -350,7 +350,7 @@ fn v11_refuses_queue_change_and_v10_upgrade_preserves_prior_epoch_queue() -> Tes
     drop(raw);
 
     let upgraded = open_cell(&path)?;
-    let records = upgraded.store().read().outbox_records("qflip-1")?;
+    let records = upgraded.owner().read().outbox_records("qflip-1")?;
     assert!(records.iter().any(|r| {
         r.generation == 0
             && matches!(

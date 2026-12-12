@@ -16,7 +16,7 @@ use super::common;
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 
-use norn_cell::{CellError, CellStore, CommitBatch, MAIN_WORLD, StoreOptions};
+use norn_cell::{CellError, CommitBatch, HostStore, MAIN_WORLD, StoreOptions};
 use norn_ir::{FactChange, RuntimeValue};
 
 /// A ledger event with numbers beyond `f64`.
@@ -36,7 +36,7 @@ fn line(unit_price: &str) -> FactChange {
 
 #[test]
 fn a_decimal_beyond_the_engine_range_is_refused_never_rounded() {
-    let mut store = CellStore::open_in_memory(common::corpus_model()).expect("opens");
+    let mut store = HostStore::open_in_memory(common::corpus_model()).expect("opens");
     let mut values = BTreeMap::new();
     values.insert("order_number".to_owned(), RuntimeValue::from("SO-1"));
     values.insert("line_number".to_owned(), exact("1"));
@@ -87,8 +87,8 @@ fn val_round_store_defaults_sets_and_record_members_use_the_declared_site() {
         norn_cell::Model::from_definitions(&[definition], &[]).expect("trusted projection fixture");
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("round.sqlite");
-    let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("open");
-    let commit = |store: &mut CellStore, fact| {
+    let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).expect("open");
+    let commit = |store: &mut HostStore, fact| {
         store.commit(&CommitBatch {
             world: MAIN_WORLD.into(),
             scope: "round/proof".into(),
@@ -98,7 +98,7 @@ fn val_round_store_defaults_sets_and_record_members_use_the_declared_site() {
     };
     let create: FactChange = serde_json::from_str(r#"{"op":"create","objectType":"value.Sample","key":"one","values":{"detail":{"amount":1.005}}}"#).expect("create");
     commit(&mut store, create).expect("default and nested rounding");
-    let check = |store: &CellStore, amount: &str| {
+    let check = |store: &HostStore, amount: &str| {
         let row = store
             .read()
             .object(MAIN_WORLD, "value.Sample", "one")
@@ -116,6 +116,6 @@ fn val_round_store_defaults_sets_and_record_members_use_the_declared_site() {
     check(&store, "-1.01");
     store.read().verify_ledger().expect("ledger");
     drop(store);
-    let store = CellStore::open(&path, model, StoreOptions::default()).expect("reopen");
+    let store = HostStore::open(&path, model, StoreOptions::default()).expect("reopen");
     check(&store, "-1.01");
 }

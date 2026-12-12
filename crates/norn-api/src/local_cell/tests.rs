@@ -284,10 +284,10 @@ fn install_under_fenced_commit(
     let fenced = prep.with_definitions_version(expected, |p| -> TestResult {
         first.apply_definitions(&scope_query(), Some(&owner), body).map_err(rerr)?;
         advance_to_floor(p)?;
-        let before = p.store().read().head_commit_seq()?;
+        let before = p.owner().read().head_commit_seq()?;
         let err = norn_kernel::CellHost::commit(p, norn_kernel::CellCommit::empty());
         assert!(matches!(err, Err(norn_kernel::CommitError::Host(norn_cell::CellError::DefinitionVersionConflict { expected: Some(pin), actual: Some(actual) })) if pin == expected && actual == expected.saturating_add(1)));
-        assert_eq!(p.store().read().head_commit_seq()?, before);
+        assert_eq!(p.owner().read().head_commit_seq()?, before);
         Ok(())
     })?;
     fenced?;
@@ -302,7 +302,7 @@ fn install_under_fenced_commit(
 fn advance_to_floor(
     cell: &mut crate::host::ActionCell<norn_cell::engine::NativeEngine>,
 ) -> TestResult {
-    let floor = cell.store().read().clock_floor()?;
+    let floor = cell.owner().read().clock_floor()?;
     let now = cell.now().max(norn_kernel::LogicalTime::from_millis(floor));
     cell.advance_to(now);
     Ok(())
@@ -598,7 +598,7 @@ fn local_action_link_and_patch_lineage() -> TestResult {
             NativeEngine::open(&path, norn_cell::StoreOptions::default())?.execute(sql, &[])?;
         }
         let img = || -> Result<_, Box<dyn Error>> {
-            Ok(cell.host.cell().map_err(rerr)?.store().image()?)
+            Ok(cell.host.cell().map_err(rerr)?.owner().image()?)
         };
         let before = img()?;
         let child = json!({"item_id":"child","active":true,"parent_id":"person"});
@@ -636,8 +636,8 @@ fn verify_restored_patch(cell: &LocalCell, dir: &std::path::Path, email: &str) -
     let held = cell.host.cell().map_err(rerr)?;
     let (dst, opts) = (dir.join("restored.db"), norn_cell::StoreOptions::default());
     let (src, jrnl) = (dir.join("cell.db"), dir.join("journal"));
-    norn_cell::CellStore::restore_proven_prefix_sync(&src, &dst, &jrnl, None, opts)?;
-    let restored = norn_cell::CellStore::open(&dst, held.store().model().clone(), opts)?;
+    norn_cell::HostStore::restore_proven_prefix_sync(&src, &dst, &jrnl, None, opts)?;
+    let restored = norn_cell::HostStore::open(&dst, held.owner().model().clone(), opts)?;
     let rd = restored.read();
     let marks = rd.effective_markings("main", "demo.Item", "person", Some(2))?;
     let marks = marks.ok_or("snap")?;
@@ -796,11 +796,11 @@ fn seed_approval_gate(cell: &LocalCell, id: &str, action: &str) -> TestResult {
     let canonical = json!({"action":action,"decider":{"roles":["admin"]},"question":"Approve this synthetic call?","risk":"high"}).to_string();
     let mut held = cell.host.cell().map_err(rerr)?;
     let active = held
-        .store()
+        .owner()
         .read()
         .installed_definitions(None)?
         .ok_or("installed")?;
-    let model = held.store().model().clone();
+    let model = held.owner().model().clone();
     let input = norn_cell::InstalledDefinitionInput {
         canonical_set: active.canonical_set,
         registry: active.registry,
@@ -982,10 +982,10 @@ fn a_receipt_cell_installed_before_function_commands_reopens_and_then_accepts_a_
     let reopened = open_scoped_file(&path, &set)?;
     assert!(reopened.host.serving().map_err(rerr)?.function_commands);
     let eng = NativeEngine::open(&path, norn_cell::StoreOptions::default())?;
-    let active = norn_cell::CellStore::read_active_definitions(&eng)?.ok_or("installed")?;
+    let active = norn_cell::HostStore::read_active_definitions(&eng)?.ok_or("installed")?;
     let ret = crate::kernel_set::retained_artifacts(&active.canonical_set)?;
     let model = crate::kernel_set::serving_model_installed(&ret, &active.model_hash)?;
-    let store = norn_cell::CellStore::from_engine(eng, model)?;
+    let store = norn_cell::HostStore::from_engine(eng, model)?;
     let tenant = demo_scope().key();
     let d = dispatched_week(&tenant)?;
     let rc = receipt_of(&d)?;
@@ -1332,7 +1332,7 @@ fn reveal_survives_integer_literal_policy_and_cleared_update_link_gates_reads() 
         call_in(&cell, &clr, "demo.link", &format!("l-{i:02}"), inp).map_err(rerr)?;
     }
     let held = cell.host.cell().map_err(rerr)?;
-    let rd = held.store().read();
+    let rd = held.owner().read();
     let prow = rd.object("main", "demo.Item", "parent")?.ok_or("parent")?;
     let m_ch = rd.link_markings("main", "demo.Item", "parent", "child", "parent")?;
     let m_pb = rd.link_markings("main", "demo.Item", "parent", "pub-00", "parent")?;

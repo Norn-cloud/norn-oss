@@ -12,8 +12,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use norn_cell::{
-    AdmittedDefinitions, CellError, CellStore, ForkActionCall, ForkMergeRefusalReason,
-    ForkScenario, ForkState, MAIN_WORLD, SqliteCell, execute_action_in_fork, promote_decision_fork,
+    AdmittedDefinitions, CellError, ForkActionCall, ForkMergeRefusalReason, ForkScenario,
+    ForkState, HostStore, MAIN_WORLD, SqliteCell, execute_action_in_fork, promote_decision_fork,
 };
 use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use norn_kernel::cell_host::{FactKey, JsonObject};
@@ -84,7 +84,7 @@ impl ActionAuthorizer for DenyActor {
 }
 
 fn open_seeded_main(defs: &AdmittedDefinitions) -> TestResult<Cell> {
-    let store = CellStore::open_in_memory(defs.model().clone())?;
+    let store = HostStore::open_in_memory(defs.model().clone())?;
     let mut cell = Cell::new(store, SCOPE_STR, |cmd| cmd.payload.clone())?;
     cell.advance_to(LogicalTime::from_millis(BASE_CLOCK_MS));
     advance(&mut cell, 1_000);
@@ -124,7 +124,7 @@ fn commit_main_action(
         turn: DecisionTurn {
             id: key.to_owned(),
             now: cell.now(),
-            world: cell.store().world(),
+            world: cell.owner().world(),
             consumes: None,
         },
         trace: None,
@@ -134,8 +134,8 @@ fn commit_main_action(
 
 fn fork_cell(parent: &Cell, world: &str) -> TestResult<Cell> {
     let fork_store = parent
-        .store()
-        .fork(world, &parent.store().verified_head()?)?;
+        .owner()
+        .fork(world, &parent.owner().verified_head()?)?;
     let mut fork = Cell::new(fork_store, SCOPE_STR, |cmd| cmd.payload.clone())?;
     fork.advance_to(parent.now());
     Ok(fork)
@@ -181,7 +181,7 @@ fn execute(
 }
 
 fn org(cell: &Cell, key: &str) -> Result<Option<norn_cell::ObjectRecord>, CellError> {
-    cell.store()
+    cell.owner()
         .read()
         .object(MAIN_WORLD, "cloud.Organization", key)
 }
@@ -211,7 +211,7 @@ fn assert_refused(err: CellError, check: impl FnOnce(&ForkMergeRefusalReason) ->
 
 fn fork_receipt_hash(cell: &Cell, seq: u64) -> TestResult<String> {
     Ok(cell
-        .store()
+        .owner()
         .read()
         .receipts_after(seq.saturating_sub(1), 1)?
         .first()
@@ -321,8 +321,8 @@ fn promote_refuses_when_read_version_moved_and_material_outcome_changed() -> Tes
         "main-close-org-base",
         json!({ "org_id": "org-base" }),
     )?;
-    let head_before = main.store().verified_head()?;
-    let dump_before = main.store().read().dump()?;
+    let head_before = main.owner().verified_head()?;
+    let dump_before = main.owner().read().dump()?;
 
     let err = promote_decision_fork(&mut main, &mut fork, &defs, &AllowAll, &[cmd1, cmd2])
         .expect_err("stale read version must refuse promotion");
@@ -335,8 +335,8 @@ fn promote_refuses_when_read_version_moved_and_material_outcome_changed() -> Tes
                     && moved_reads.iter().any(|e| e.contains("org-base"))
         )
     });
-    assert_eq!(main.store().verified_head()?, head_before);
-    assert_eq!(main.store().read().dump()?, dump_before);
+    assert_eq!(main.owner().verified_head()?, head_before);
+    assert_eq!(main.owner().read().dump()?, dump_before);
     assert_eq!(fork.fork_state()?, Some(ForkState::Open));
     Ok(())
 }
@@ -377,7 +377,7 @@ fn promote_refuses_revoked_principal_fail_closed_with_zero_main_writes() -> Test
     advance(&mut fork, 10_000);
     let cmd = org_create_call("org-revoked", "planner:amal", "d4-revoked-1")?;
     execute(&mut fork, &defs, &cmd)?;
-    let head_before = main.store().verified_head()?;
+    let head_before = main.owner().verified_head()?;
 
     for denial in [
         ActionDenial::Forbidden {
@@ -401,7 +401,7 @@ fn promote_refuses_revoked_principal_fail_closed_with_zero_main_writes() -> Test
             err,
             |r| matches!(r, ForkMergeRefusalReason::AuthorizationDenied { actor, .. } if actor == "planner:amal"),
         );
-        assert_eq!(main.store().verified_head()?, head_before);
+        assert_eq!(main.owner().verified_head()?, head_before);
     }
     Ok(())
 }
@@ -415,7 +415,7 @@ fn open_installed_cloud_main(
     envelopes: &[ArtifactEnvelope],
     defs: &AdmittedDefinitions,
 ) -> TestResult<Cell> {
-    let mut store = CellStore::open_in_memory(defs.model().clone())?;
+    let mut store = HostStore::open_in_memory(defs.model().clone())?;
     store.install_definitions(
         defs.model().clone(),
         install_input(
@@ -539,12 +539,12 @@ fn discarded_fork_refuses_read_commit_fork_and_scenario_open() -> TestResult {
     assert_eq!(discarded.fork_state()?, Some(ForkState::Discarded));
     assert_fork_closed(&discarded.discard_fork(), "D_DISCARD", "discarded");
     assert_fork_closed(&org(&discarded, "org-base"), "D_DISCARD", "discarded");
-    assert_fork_closed(&discarded.store().verified_head(), "D_DISCARD", "discarded");
+    assert_fork_closed(&discarded.owner().verified_head(), "D_DISCARD", "discarded");
     let cmd = org_create_call("org-closed", "planner:amal", "closed-key")?;
     assert_action_fork_closed(&mut discarded, &defs, &cmd, "D_DISCARD", "discarded");
-    let base = main.store().verified_head()?;
+    let base = main.owner().verified_head()?;
     assert_fork_closed(
-        &discarded.store().fork("S_AFTER_DISCARD", &base),
+        &discarded.owner().fork("S_AFTER_DISCARD", &base),
         "D_DISCARD",
         "discarded",
     );

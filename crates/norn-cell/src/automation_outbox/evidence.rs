@@ -9,7 +9,7 @@ use super::capture::action_calls_in_batch;
 use crate::codec::canonical_json;
 use crate::engine::SqlEngine;
 use crate::error::CellError;
-use crate::read::StoreReader;
+use crate::read::HostReader;
 use crate::store::{CommitBatch, WrittenRow};
 
 /// Export-only evidence of the inline candidates a paused commit recorded
@@ -28,7 +28,7 @@ pub struct AutomationInlineEvidence {
 }
 
 pub(super) fn inline_evidence<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     commit_seq: u64,
 ) -> Result<AutomationInlineEvidence, CellError> {

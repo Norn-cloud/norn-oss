@@ -11,14 +11,14 @@
 use super::query_support;
 use super::query_support::*;
 use norn_cell::compute::lineage::{ContributionSource, LineageDisclosure};
-use norn_cell::{CellStore, MAIN_WORLD};
+use norn_cell::{HostStore, MAIN_WORLD};
 #[path = "support/query_lineage.rs"]
 mod lineage_support;
 use lineage_support::*;
 #[test]
 fn scrap_yield_drills_from_294_over_300_to_exact_authorized_source_rows_and_documents() {
     let (cell, plan, context, raws, _directory) = loaded();
-    let store = cell.store();
+    let store = cell.owner();
     let result = store
         .evaluate_question(&plan, context.clone(), |_| Ok(true))
         .expect("exact");
@@ -120,7 +120,7 @@ fn scrap_yield_drills_from_294_over_300_to_exact_authorized_source_rows_and_docu
 #[test]
 fn source_disclosure_is_independent_of_canonical_values_and_numeric_membership() {
     let (cell, plan, context, _, _directory) = loaded();
-    let store = cell.store();
+    let store = cell.owner();
     let result = store
         .evaluate_question(&plan, context.clone(), |_| Ok(true))
         .expect("exact");
@@ -188,11 +188,11 @@ fn source_disclosure_is_independent_of_canonical_values_and_numeric_membership()
 fn value_derived_source_digests_follow_the_values_grant_not_the_sources_grant() {
     let (cell, plan, context, _, _directory) = loaded();
     let result = cell
-        .store()
+        .owner()
         .evaluate_question(&plan, context.clone(), |_| Ok(true))
         .expect("exact");
     let trace_with = |values_allowed: bool| {
-        cell.store()
+        cell.owner()
             .trace_question(
                 &plan,
                 context.clone(),
@@ -245,11 +245,11 @@ fn value_derived_source_digests_follow_the_values_grant_not_the_sources_grant() 
 fn source_grants_apply_to_each_canonical_contribution_identity() {
     let (cell, plan, context, _, _directory) = loaded();
     let result = cell
-        .store()
+        .owner()
         .evaluate_question(&plan, context.clone(), |_| Ok(true))
         .expect("exact");
     let trace = cell
-        .store()
+        .owner()
         .trace_question(
             &plan,
             context,
@@ -286,11 +286,11 @@ fn source_grants_apply_to_each_canonical_contribution_identity() {
 fn source_bundle_edge_survives_redelivery_and_real_cell_restart() {
     let (cell, plan, context, _, directory) = loaded();
     let result = cell
-        .store()
+        .owner()
         .evaluate_question(&plan, context.clone(), |_| Ok(true))
         .expect("exact");
     let first = cell
-        .store()
+        .owner()
         .trace_question(
             &plan,
             context.clone(),
@@ -303,9 +303,9 @@ fn source_bundle_edge_survives_redelivery_and_real_cell_restart() {
             },
         )
         .expect("source trace");
-    let model = cell.store().model().clone();
+    let model = cell.owner().model().clone();
     drop(cell);
-    let store = CellStore::open(
+    let store = HostStore::open(
         &directory.path().join("cell.sqlite"),
         model,
         norn_cell::StoreOptions::default(),
@@ -333,11 +333,11 @@ fn source_bundle_edge_survives_redelivery_and_real_cell_restart() {
 fn source_budget_exhaustion_refuses_instead_of_returning_a_partial_trace() {
     let (cell, plan, context, _, _directory) = loaded_with_extra_source_bytes(500_000);
     let result = cell
-        .store()
+        .owner()
         .evaluate_question(&plan, context.clone(), |_| Ok(true))
         .expect("numeric result");
     let hidden = cell
-        .store()
+        .owner()
         .trace_question(
             &plan,
             context.clone(),
@@ -352,7 +352,7 @@ fn source_budget_exhaustion_refuses_instead_of_returning_a_partial_trace() {
         .expect("restricted source requires no document decode");
     assert_eq!(hidden.result, result);
     assert!(matches!(
-        cell.store().trace_question(
+        cell.owner().trace_question(
             &plan,
             context,
             &result.lineage_ref,
@@ -371,7 +371,7 @@ fn source_budget_exhaustion_refuses_instead_of_returning_a_partial_trace() {
 #[test]
 fn corrupt_source_journal_refuses_while_numeric_membership_remains_pinned() {
     let (cell, plan, context, _, directory) = loaded();
-    let store = cell.store();
+    let store = cell.owner();
     let result = store
         .evaluate_question(&plan, context.clone(), |_| Ok(true))
         .expect("exact");

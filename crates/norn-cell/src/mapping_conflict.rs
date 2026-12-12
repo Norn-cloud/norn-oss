@@ -1,6 +1,6 @@
 //! FEED-CURSOR-1 / OBS-EVIDENCE-1: preserve immutable source-event conflicts.
 use crate::{
-    CellError, CellStore, StoreReader,
+    CellError, HostReader, HostStore,
     engine::{SqlEngine, params},
     mapping_bundle::MappingBundle,
     system::INBOX,
@@ -141,7 +141,7 @@ pub(crate) fn classify_source_event_with(
     Ok(SourceEventCapture::Fresh)
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     fn source_event_bundles(
         &self,
         incoming: &MappingBundle,
@@ -284,7 +284,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
 
 /// FEED-CURSOR-1: comparison and evidence capture share the caller's write transaction.
 pub(crate) fn capture<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     raw: &Observed<RuntimeValue>,
     bundle: &MappingBundle,
 ) -> Result<(String, bool), CellError> {
@@ -360,7 +360,7 @@ impl SourceDisputeIndex {
     }
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     fn build_source_dispute_index(&self) -> Result<SourceDisputeIndex, CellError> {
         for _attempt in 0..3 {
             let revision = self.conn.read_cache_revision()?;
@@ -783,7 +783,7 @@ fn decode_evidence_bundle(id: &str, encoded: &str) -> Option<MappingBundle> {
 }
 
 pub(crate) fn verify_mapping_binding_in_tx<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     expected_binding: Option<(&str, &str)>,
     lease: Option<(&str, &str, u64)>,
 ) -> Result<(), CellError> {
@@ -808,7 +808,7 @@ pub(crate) fn verify_mapping_binding_in_tx<E: SqlEngine>(
 }
 
 pub(crate) fn verify_source_fence_in_tx<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     fence: crate::source_cursor::SourceReportFence<'_>,
 ) -> Result<(), CellError> {
     verify_mapping_binding_in_tx(
@@ -884,7 +884,7 @@ mod tests {
 
     fn open_installed_store(
         artifacts: &[ArtifactEnvelope],
-    ) -> CellStore<crate::engine::NativeEngine> {
+    ) -> HostStore<crate::engine::NativeEngine> {
         let (mut types, mut interfaces, mut properties) = (
             Vec::<ObjectTypeDef>::new(),
             Vec::<InterfaceDef>::new(),
@@ -911,7 +911,7 @@ mod tests {
                 .expect("model")
                 .with_governing_laws(artifacts)
                 .expect("laws");
-        let mut store = CellStore::open_in_memory(model.clone()).expect("store");
+        let mut store = HostStore::open_in_memory(model.clone()).expect("store");
         store.bind("scope", "org_demo/dev").expect("scope");
         store
             .install_definitions(
@@ -945,7 +945,7 @@ mod tests {
         reason = "json! literals in test fixture helper"
     )]
     fn derive_holding_obs(
-        store: &CellStore<crate::engine::NativeEngine>,
+        store: &HostStore<crate::engine::NativeEngine>,
         source_version: &str,
         event_id: &str,
         recorded_at: &str,

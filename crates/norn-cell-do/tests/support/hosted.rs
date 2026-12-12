@@ -8,7 +8,7 @@ use norn_api::definition_routes::DefinitionKinds;
 use norn_api::host::DevHost;
 use norn_api::scope::CellScope;
 use norn_cell::engine::{NativeEngine, SqlEngine};
-use norn_cell::{CellStore, StoreOptions};
+use norn_cell::{HostStore, StoreOptions};
 use norn_cell_do::analytics::{self, DemoQuestions};
 use norn_cell_do::base;
 use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
@@ -184,7 +184,7 @@ pub(crate) fn submission(artifacts: &[Value]) -> Result<Value, String> {
 }
 
 pub(crate) fn fixture_host<E: SqlEngine>(
-    store: CellStore<E>,
+    store: HostStore<E>,
     scope: CellScope,
     fixtures: &'static [(&'static str, &'static [&'static str])],
 ) -> Result<(DevHost<E>, FixturePrincipals), String> {
@@ -243,7 +243,7 @@ impl<E: SqlEngine> AnalyticsCell<E> {
         fixtures: &'static [(&'static str, &'static [&'static str])],
         kinds: DefinitionKinds,
         key: &[u8],
-        seed: impl FnOnce(&mut CellStore<E>, &str),
+        seed: impl FnOnce(&mut HostStore<E>, &str),
     ) -> Result<Self, String> {
         let scope = analytics::analytics_scope();
         let mut opened = analytics::provision(engine, &scope).map_err(|error| error.to_string())?;

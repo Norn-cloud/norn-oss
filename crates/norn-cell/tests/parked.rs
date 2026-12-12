@@ -138,7 +138,7 @@ fn a_result_recorded_apart_is_final_and_consumed_once() {
     let path = dir.path().join("cell.sqlite");
     dispatch(&mut open_at(&path), vec![command("ask", decision())]);
     {
-        let mut store = norn_cell::CellStore::open(
+        let mut store = norn_cell::HostStore::open(
             &path,
             Model::from_definitions(&[], &[]).unwrap(),
             StoreOptions::default(),
@@ -153,7 +153,7 @@ fn a_result_recorded_apart_is_final_and_consumed_once() {
             not_pending(&settle(&mut cell, "ask", 1, answer("reject"))),
             "the recorded result is final across restart"
         );
-        let parked = cell.store().read().parked_commands().unwrap();
+        let parked = cell.owner().read().parked_commands().unwrap();
         assert_eq!(
             parked[0].result,
             Some(RuntimeValue::Object(answer("approve")))
@@ -173,8 +173,8 @@ fn a_result_recorded_apart_is_final_and_consumed_once() {
         not_pending(&consume(&mut cell, "ask")),
         "a retried delivery is refused"
     );
-    assert_eq!(cell.store().read().parked_commands().unwrap(), []);
-    cell.store().verified_head().unwrap();
+    assert_eq!(cell.owner().read().parked_commands().unwrap(), []);
+    cell.owner().verified_head().unwrap();
 }
 
 /// A refused settled commit records nothing: no result row outlives its
@@ -193,8 +193,8 @@ fn a_refused_settlement_records_no_result() {
         mismatched,
         Err(CommitError::Host(CellError::Encoding(_)))
     ));
-    assert_eq!(cell.store().read().runs("ask").unwrap().len(), 0);
-    let parked = cell.store().read().parked_commands().unwrap();
+    assert_eq!(cell.owner().read().runs("ask").unwrap().len(), 0);
+    let parked = cell.owner().read().parked_commands().unwrap();
     assert_eq!(parked[0].result, None, "nothing recorded");
     settle(&mut cell, "ask", 1, answer("approve")).unwrap();
 }
@@ -249,14 +249,14 @@ fn racing_connections_resolve_and_consume_a_parked_command_once() {
         "exactly one resolution is recorded: {decided:?} {expired:?}"
     );
     let cell = open_at(&path);
-    assert_eq!(cell.store().read().parked_commands().unwrap(), []);
+    assert_eq!(cell.owner().read().parked_commands().unwrap(), []);
     assert_eq!(
-        cell.store().read().runs("ask").unwrap().len(),
+        cell.owner().read().runs("ask").unwrap().len(),
         1,
         "one run attempt"
     );
     let consuming = cell
-        .store()
+        .owner()
         .read()
         .receipts()
         .unwrap()
@@ -266,7 +266,7 @@ fn racing_connections_resolve_and_consume_a_parked_command_once() {
         })
         .count();
     assert_eq!(consuming, 1, "one consuming commit");
-    cell.store().verified_head().unwrap();
+    cell.owner().verified_head().unwrap();
 }
 
 /// One step of an arbitrary interleaving.
@@ -355,14 +355,14 @@ fn a_claim_on_a_parked_command_is_refused_by_name() {
     let mut cell = fresh();
     dispatch(&mut cell, vec![command("ask", decision())]);
     let mut store =
-        norn_cell::CellStore::open_in_memory(Model::from_definitions(&[], &[]).unwrap()).unwrap();
+        norn_cell::HostStore::open_in_memory(Model::from_definitions(&[], &[]).unwrap()).unwrap();
     store.bind("scope", "org_demo/dev").unwrap();
     let enqueue = norn_cell::CommitBatch {
         world: "main".into(),
         scope: "org_demo/dev".into(),
         logical_time: 1,
         effects: vec![norn_cell::EffectRow::Enqueue {
-            command: cell.store().read().parked_commands().unwrap()[0]
+            command: cell.owner().read().parked_commands().unwrap()[0]
                 .command
                 .clone(),
         }],
@@ -413,7 +413,7 @@ fn queue_progress_never_decodes_unrelated_parked_results() {
     dispatch(&mut cell, commands);
     drop(cell);
     {
-        let mut store = norn_cell::CellStore::open(
+        let mut store = norn_cell::HostStore::open(
             &path,
             Model::from_definitions(&[], &[]).unwrap(),
             StoreOptions::default(),
@@ -438,7 +438,7 @@ fn queue_progress_never_decodes_unrelated_parked_results() {
         .unwrap();
     assert_eq!(corrupted, 8);
     drop(raw);
-    assert!(cell.store().read().parked_commands().is_err());
+    assert!(cell.owner().read().parked_commands().is_err());
     let performed = cell.perform().unwrap().expect("the tool call is the head");
     assert_eq!(performed.command.0, "notify");
     consume(&mut cell, "notify").unwrap();
@@ -447,7 +447,7 @@ fn queue_progress_never_decodes_unrelated_parked_results() {
 }
 
 fn queues(cell: &Cell) -> Vec<(String, Queue)> {
-    cell.store()
+    cell.owner()
         .read()
         .pending_commands()
         .unwrap()
@@ -513,7 +513,7 @@ fn the_queue_is_stored_at_enqueue_and_a_reissue_never_moves_or_rewrites_it() {
 
     let cell = open_at(&path);
     assert_eq!(queues(&cell), stored);
-    let head = cell.store().read().head_command().unwrap().unwrap();
+    let head = cell.owner().read().head_command().unwrap().unwrap();
     assert_eq!(
         (head.command.command_id.as_str(), head.command.generation),
         ("notify", 1)
@@ -593,5 +593,5 @@ fn a_fenced_head_is_not_an_empty_queue_and_only_its_reconciled_generation_is_cla
             .unwrap(),
         ClaimOutcome::Fresh(next)
     );
-    assert!(cell.store().read().perform_claimed("notify", 2).unwrap());
+    assert!(cell.owner().read().perform_claimed("notify", 2).unwrap());
 }

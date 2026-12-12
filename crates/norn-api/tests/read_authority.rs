@@ -8,7 +8,7 @@ use norn_api::{
     refusal::Refusal,
     scope::{CellScope, ScopeQuery},
 };
-use norn_cell::{CellStore, Model};
+use norn_cell::{HostStore, Model};
 use norn_kernel::authz::{
     AccessRequest as PdpRequest, ActorKind, Binding, ResourceInput, ScopeKey, UnboundProfile,
     VerifiedPrincipal,
@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const CAPS: [ReadCapability; 3] = [Population, Values, Sources];
 
 fn host(scope: CellScope) -> DevHost<norn_cell::engine::NativeEngine> {
-    let store = CellStore::open_in_memory(Model::from_definitions(&[], &[]).expect("empty model"))
+    let store = HostStore::open_in_memory(Model::from_definitions(&[], &[]).expect("empty model"))
         .expect("store");
     DevHost::from_store(store, scope, |_| BTreeMap::new()).expect("host")
 }

@@ -11,7 +11,7 @@ use norn_cell::compute::{ForkQuestionResult, QueryContext, QueryResult};
 use norn_cell::engine::NativeEngine;
 use norn_cell::export::{ExportError, ExportManifest, ExportRecord};
 use norn_cell::{
-    CellError, CellStore, ComparisonBaseline, ForkCommitEvidence, MAIN_WORLD, Model,
+    CellError, ComparisonBaseline, ForkCommitEvidence, HostStore, MAIN_WORLD, Model,
     SimulatedDecisionCardEvidence, SqliteCell, verify_fork_commit_evidence,
     verify_main_export_record, verify_main_receipt,
 };
@@ -68,7 +68,7 @@ fn plan_and_model() -> TestResult<(Model, QuestionPlan)> {
     Ok((model, plan))
 }
 
-fn open_sim_cell(store: CellStore) -> Result<SimCell, CellError> {
+fn open_sim_cell(store: HostStore) -> Result<SimCell, CellError> {
     let mut cell = SqliteCell::new(store, SCOPE, |cmd: &norn_kernel::Command<SimCommand>| {
         SimInput {
             key: cmd.payload.key.clone(),
@@ -90,7 +90,7 @@ fn main_context() -> QueryContext {
 
 fn commit_conversion(cell: &mut SimCell, key: &str, recovered_mg: i64, time_ms: u64) -> TestResult {
     cell.advance_to(LogicalTime::from_millis(time_ms));
-    let expected = FactVersion(cell.store().read().version(
+    let expected = FactVersion(cell.owner().read().version(
         MAIN_WORLD,
         query_support::TYPE,
         key,
@@ -120,7 +120,7 @@ fn commit_conversion(cell: &mut SimCell, key: &str, recovered_mg: i64, time_ms: 
 
 fn fork_ev(cell: &SimCell, seq: u64) -> TestResult<ForkCommitEvidence> {
     Ok(cell
-        .store()
+        .owner()
         .export_fork_commit_evidence(seq)?
         .ok_or("missing fork evidence")?)
 }
@@ -136,27 +136,27 @@ struct SeededForks {
 }
 
 fn seed_nested_forks(model: Model) -> TestResult<SeededForks> {
-    let mut main = open_sim_cell(CellStore::open_in_memory(model)?)?;
+    let mut main = open_sim_cell(HostStore::open_in_memory(model)?)?;
     commit_conversion(&mut main, "lot-main", 100_000, CLOCK)?;
-    verify_main_receipt(&main.store().read().receipt_at(1)?.ok_or("main receipt 1")?)?;
-    let cell_id = main.store().cell_id()?.ok_or("main cell id missing")?;
+    verify_main_receipt(&main.owner().read().receipt_at(1)?.ok_or("main receipt 1")?)?;
+    let cell_id = main.owner().cell_id()?.ok_or("main cell id missing")?;
     let main_export = main
-        .store()
+        .owner()
         .export_record(1)?
         .ok_or("main export 1 missing")?;
     verify_main_export_record(&main_export)?;
 
     let mut d1 = open_sim_cell(
-        main.store()
-            .fork("decision-1", &main.store().verified_head()?)?,
+        main.owner()
+            .fork("decision-1", &main.owner().verified_head()?)?,
     )?;
     commit_conversion(&mut d1, "lot-d1-a", 40_000, CLOCK + 1)?;
     commit_conversion(&mut d1, "lot-d1-b", 15_000, CLOCK + 2)?;
     let d1_ev = fork_ev(&d1, 2)?;
 
     let mut s1 = open_sim_cell(
-        d1.store()
-            .fork("scenario-1", &d1.store().verified_head()?)?,
+        d1.owner()
+            .fork("scenario-1", &d1.owner().verified_head()?)?,
     )?;
     commit_conversion(&mut s1, "lot-s1", 25_000, CLOCK + 3)?;
     let s1_ev = fork_ev(&s1, 4)?;
@@ -182,19 +182,19 @@ struct CardScenario {
 
 fn seed_card_scenario() -> TestResult<CardScenario> {
     let (model, plan) = plan_and_model()?;
-    let mut main = open_sim_cell(CellStore::open_in_memory(model)?)?;
+    let mut main = open_sim_cell(HostStore::open_in_memory(model)?)?;
     commit_conversion(&mut main, "lot-main", 100_000, CLOCK)?;
-    let cell_id = main.store().cell_id()?.ok_or("main cell id missing")?;
+    let cell_id = main.owner().cell_id()?.ok_or("main cell id missing")?;
     let main_answer = main
-        .store()
+        .owner()
         .evaluate_question(&plan, main_context(), |_| Ok(true))?;
     let mut d1 = open_sim_cell(
-        main.store()
-            .fork("decision-1", &main.store().verified_head()?)?,
+        main.owner()
+            .fork("decision-1", &main.owner().verified_head()?)?,
     )?;
     commit_conversion(&mut d1, "lot-d1", 50_000, CLOCK + 1)?;
     let d1_answer = d1
-        .store()
+        .owner()
         .evaluate_question_in_fork(&plan, main_context(), |_| Ok(true))?;
     let commit_ev = fork_ev(&d1, 2)?;
     Ok(CardScenario {
@@ -211,8 +211,8 @@ fn seed_card_scenario() -> TestResult<CardScenario> {
 fn pin_bound_fork_writes_tag_receipts_rows_and_entries_across_nesting_depths() -> TestResult {
     let (model, _plan) = plan_and_model()?;
     let seeded = seed_nested_forks(model)?;
-    let d1_pin = seeded.d1.store().fork_pin().cloned().ok_or("d1 pin")?;
-    let s1_pin = seeded.s1.store().fork_pin().cloned().ok_or("s1 pin")?;
+    let d1_pin = seeded.d1.owner().fork_pin().cloned().ok_or("d1 pin")?;
+    let s1_pin = seeded.s1.owner().fork_pin().cloned().ok_or("s1 pin")?;
     assert_eq!(
         (
             d1_pin.main_horizon,
@@ -224,7 +224,7 @@ fn pin_bound_fork_writes_tag_receipts_rows_and_entries_across_nesting_depths() -
 
     let main_receipt = seeded
         .main
-        .store()
+        .owner()
         .read()
         .receipt_at(1)?
         .ok_or("main receipt 1")?;
@@ -289,13 +289,13 @@ fn pin_bound_fork_writes_tag_receipts_rows_and_entries_across_nesting_depths() -
     verify_fork_commit_evidence(&tip, &seeded.cell_id)?;
     assert_eq!(tip.lineage_chain, Vec::new());
 
-    assert!(seeded.s1.store().export_record(1)?.is_some());
+    assert!(seeded.s1.owner().export_record(1)?.is_some());
     assert!(matches!(
-        seeded.s1.store().export_record(2),
+        seeded.s1.owner().export_record(2),
         Err(CellError::ForkEvidenceForbidden)
     ));
     assert!(matches!(
-        seeded.s1.store().export_record(4),
+        seeded.s1.owner().export_record(4),
         Err(CellError::ForkEvidenceForbidden)
     ));
     Ok(())
@@ -306,11 +306,11 @@ fn lemma_l6_refuses_fork_evidence_as_main_at_depths_one_and_two() -> TestResult 
     let (model, _plan) = plan_and_model()?;
     let seeded = seed_nested_forks(model)?;
     assert!(matches!(
-        seeded.main.store().export_fork_commit_evidence(1),
+        seeded.main.owner().export_fork_commit_evidence(1),
         Err(CellError::WorldSimulationForbidden)
     ));
     assert!(matches!(
-        seeded.d1.store().export_fork_commit_evidence(1),
+        seeded.d1.owner().export_fork_commit_evidence(1),
         Err(CellError::ForkInvalidWorld)
     ));
 
@@ -346,7 +346,7 @@ fn lemma_l6_refuses_fork_evidence_as_main_at_depths_one_and_two() -> TestResult 
         let chain = [seeded.main_export.clone(), ev.record.clone()];
         let tip = ev.record.hash()?;
         assert!(matches!(
-            CellStore::rebuild_export_history(NativeEngine::open_in_memory()?, &chain, &tip),
+            HostStore::rebuild_export_history(NativeEngine::open_in_memory()?, &chain, &tip),
             Err(CellError::ForkEvidenceForbidden)
         ));
     }
@@ -361,8 +361,8 @@ fn same_world_id_sibling_commit_cannot_pose_as_inherited_ancestry() -> TestResul
     let mut alt_d1 = open_sim_cell(
         seeded
             .main
-            .store()
-            .fork("decision-1", &seeded.main.store().verified_head()?)?,
+            .owner()
+            .fork("decision-1", &seeded.main.owner().verified_head()?)?,
     )?;
     commit_conversion(&mut alt_d1, "lot-evil", 99_000, CLOCK + 1)?;
     let alt_ev = fork_ev(&alt_d1, 2)?;
@@ -406,17 +406,17 @@ fn simulated_decision_card_evidence_persists_on_main_and_outlives_discarded_fork
 
     sc.d1.discard_fork()?;
     assert!(matches!(
-        sc.d1.store().verified_head(),
+        sc.d1.owner().verified_head(),
         Err(CellError::ForkClosed { .. })
     ));
     assert!(matches!(
-        sc.d1.store().export_fork_commit_evidence(2),
+        sc.d1.owner().export_fork_commit_evidence(2),
         Err(CellError::ForkClosed { .. })
     ));
 
     let stored = sc
         .main
-        .store()
+        .owner()
         .read()
         .object(MAIN_WORLD, CARD_TYPE, "card-1")?
         .ok_or("missing card")?;

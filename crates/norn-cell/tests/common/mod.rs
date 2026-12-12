@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use norn_cell::Model;
 #[cfg(feature = "native")]
-use norn_cell::{CellStore, StoreOptions};
+use norn_cell::{HostStore, StoreOptions};
 use norn_ir::{ObjectTypeDef, PropertyTypeDef};
 use norn_projections::SqliteDdlInput;
 
@@ -128,11 +128,11 @@ pub(crate) struct SeededStore {
 
 #[cfg(feature = "native")]
 impl SeededStore {
-    pub(crate) fn capture(install: impl FnOnce(&Path) -> CellStore) -> Self {
+    pub(crate) fn capture(install: impl FnOnce(&Path) -> HostStore) -> Self {
         Self::capture_with(|path| (install(path), ())).0
     }
 
-    pub(crate) fn capture_with<T>(install: impl FnOnce(&Path) -> (CellStore, T)) -> (Self, T) {
+    pub(crate) fn capture_with<T>(install: impl FnOnce(&Path) -> (HostStore, T)) -> (Self, T) {
         let dir = tempfile::tempdir().expect("seed directory");
         let path = dir.path().join("seed.sqlite");
         let (store, evidence) = install(&path);
@@ -142,13 +142,13 @@ impl SeededStore {
         (Self { model, sqlite }, evidence)
     }
 
-    pub(crate) fn open(&self, path: &Path) -> CellStore {
+    pub(crate) fn open(&self, path: &Path) -> HostStore {
         self.copy_to(path);
-        CellStore::open(path, self.model.clone(), StoreOptions::default())
+        HostStore::open(path, self.model.clone(), StoreOptions::default())
             .expect("open installed seed")
     }
 
-    pub(crate) fn open_unsynced(&self, path: &Path) -> CellStore {
+    pub(crate) fn open_unsynced(&self, path: &Path) -> HostStore {
         self.copy_to(path);
         open_unsynced_store(path, self.model.clone())
     }
@@ -164,10 +164,10 @@ impl SeededStore {
 
 /// Open a file for tests that exercise transaction rollback or orderly reopen.
 #[cfg(feature = "native")]
-pub(crate) fn open_unsynced_store(path: &Path, model: Model) -> CellStore {
+pub(crate) fn open_unsynced_store(path: &Path, model: Model) -> HostStore {
     let engine = norn_cell::engine::NativeEngine::open_unsynced(path, StoreOptions::default())
         .expect("open test database");
-    CellStore::from_engine(engine, model).expect("admit test database")
+    HostStore::from_engine(engine, model).expect("admit test database")
 }
 
 /// Copy the store file at `from` (with its `-wal` and `-journal` siblings,
@@ -183,7 +183,7 @@ pub fn crash_image(from: &Path, to: &Path) {
 
 /// Append every commit after the verified export frontier.
 #[cfg(feature = "native")]
-pub(crate) async fn export_all(store: &CellStore, exporter: &mut norn_cell::export::Exporter) {
+pub(crate) async fn export_all(store: &HostStore, exporter: &mut norn_cell::export::Exporter) {
     let manifest = exporter.verify().await.expect("verify");
     let start = manifest.head_commit_seq.saturating_add(1);
     for seq in start..=store.export_commit_count().expect("count") {
@@ -211,7 +211,7 @@ pub async fn restore_with_source_identity(
             source.bindings.get(key).expect("binding").clone(),
         )
     }));
-    norn_cell::CellStore::restore_from(
+    norn_cell::HostStore::restore_from(
         exporter,
         target,
         model,

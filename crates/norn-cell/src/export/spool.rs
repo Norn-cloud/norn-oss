@@ -163,7 +163,7 @@ mod tests {
 
     use super::super::{ExportStorage, MANIFEST_PATH, StorageExporter};
     use crate::test_door::TestCommit as _;
-    use crate::{CellStore, CommitBatch, Model};
+    use crate::{CommitBatch, HostStore, Model};
 
     #[derive(Clone, Default)]
     struct CountingStorage {
@@ -200,7 +200,7 @@ mod tests {
             serde_json::json!({"name": "spool.Item", "properties": [{"id": "note", "type": {"kind": "text"}}]}),
         )
         .expect("def");
-        let mut store = CellStore::open_in_memory(Model::from_definitions(&[def], &[]).expect("m"))
+        let mut store = HostStore::open_in_memory(Model::from_definitions(&[def], &[]).expect("m"))
             .expect("store");
         let payload = "x".repeat(2_048);
         let storage = CountingStorage::default();

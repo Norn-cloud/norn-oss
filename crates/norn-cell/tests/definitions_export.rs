@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use norn_cell::engine::NativeEngine;
 use norn_cell::export::{ExportError, Exporter};
 use norn_cell::{
-    CellStore, CommitBatch, DefinitionReadmission, InstalledDefinitionInput, Model, RestoreError,
+    CommitBatch, DefinitionReadmission, HostStore, InstalledDefinitionInput, Model, RestoreError,
     StoreOptions,
 };
 use norn_ir::{ObjectTypeDef, RuntimeValue};
@@ -68,7 +68,7 @@ fn input(canonical_set: String, at: u64) -> InstalledDefinitionInput {
 #[test]
 fn modified_before_after_migration_uses_pinned_model_without_changing_commitments() {
     let (base, canonical) = definitions(false);
-    let mut store = CellStore::open_in_memory(base.clone()).expect("store");
+    let mut store = HostStore::open_in_memory(base.clone()).expect("store");
     store
         .install_definitions(base, input(canonical, 1), Some(0), SCOPE)
         .expect("base definitions");
@@ -186,7 +186,7 @@ fn modified_before_after_migration_uses_pinned_model_without_changing_commitment
         .map(|seq| store.export_record(seq).expect("export").expect("record"))
         .collect::<Vec<_>>();
     let hash = records.last().expect("last record").hash().expect("hash");
-    CellStore::rebuild_export_history(
+    HostStore::rebuild_export_history(
         NativeEngine::open_in_memory().expect("replay engine"),
         &records,
         &hash,
@@ -199,7 +199,7 @@ fn modified_before_replays_schema_cycles_with_equal_endpoint_hashes() {
     let (model_a, canonical_a) = definitions_with_fields(&[("note", Some("declared"))]);
     let (model_b, canonical_b) = definitions(false);
     let original_hash = model_a.model_hash().to_owned();
-    let mut store = CellStore::open_in_memory(model_a.clone()).expect("store");
+    let mut store = HostStore::open_in_memory(model_a.clone()).expect("store");
     store
         .install_definitions(
             model_a.clone(),
@@ -265,7 +265,7 @@ fn modified_before_replays_schema_cycles_with_equal_endpoint_hashes() {
         .map(|seq| store.export_record(seq).expect("export").expect("record"))
         .collect::<Vec<_>>();
     let hash = records.last().expect("last record").hash().expect("hash");
-    let rebuilt = CellStore::rebuild_export_history(
+    let rebuilt = HostStore::rebuild_export_history(
         NativeEngine::open_in_memory().expect("replay engine"),
         &records,
         &hash,
@@ -335,7 +335,7 @@ fn batch(time: u64, values: Value) -> CommitBatch {
 async fn readmission_export_restores_the_receipt_and_original_prefix_exactly() {
     let directory = tempfile::tempdir().expect("directory");
     let (model, canonical) = definitions(false);
-    let mut store = CellStore::open_in_memory(model.clone()).expect("store");
+    let mut store = HostStore::open_in_memory(model.clone()).expect("store");
     store.bind("scope", SCOPE).expect("bind");
 
     let old_hash = "a".repeat(64);
@@ -374,7 +374,7 @@ async fn readmission_export_restores_the_receipt_and_original_prefix_exactly() {
     super::common::restore_with_source_identity(&mut exporter, &target, model.clone(), SCOPE)
         .await
         .expect("restore readmission");
-    let restored = CellStore::open(&target, model, StoreOptions::default()).expect("reopen");
+    let restored = HostStore::open(&target, model, StoreOptions::default()).expect("reopen");
     assert_eq!(
         restored
             .read()
@@ -398,7 +398,7 @@ async fn typed_install_tampering_version_jumps_and_untyped_schema_changes_fail_i
     let directory = tempfile::tempdir().expect("directory");
     let (v1, json1) = definitions(false);
     let (v2, json2) = definitions(true);
-    let mut store = CellStore::open_in_memory(v1.clone()).expect("store");
+    let mut store = HostStore::open_in_memory(v1.clone()).expect("store");
     store.bind("scope", SCOPE).expect("bind");
     store
         .install_definitions(v1, input(json1, 10), Some(0), SCOPE)

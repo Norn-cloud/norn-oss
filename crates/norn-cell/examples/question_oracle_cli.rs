@@ -1,13 +1,13 @@
 //! JSON CLI harness driving `SqliteCell`, `norn_checker::metric::compute::admit`,
-//! `CellStore::evaluate_question`, `CellStore::evaluate_question_known_at`, and
-//! `StoreReader::verify_ledger` for differential metric and typed-question benchmarks.
+//! `HostStore::evaluate_question`, `HostStore::evaluate_question_known_at`, and
+//! `HostReader::verify_ledger` for differential metric and typed-question benchmarks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read as _, Write as _};
 use std::process::ExitCode;
 
 use norn_cell::compute::{QueryContext, QueryResult, Watermark};
-use norn_cell::{CellStore, KnowledgeCutoff, MAIN_WORLD, Model, ObjectRecord, SqliteCell};
+use norn_cell::{HostStore, KnowledgeCutoff, MAIN_WORLD, Model, ObjectRecord, SqliteCell};
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::metric::compute::admit;
 use norn_ir::{
@@ -54,7 +54,7 @@ fn run() -> Result<String, String> {
     let artifacts = build_entity_artifacts(&object_types, scope)?;
     let catalog = ScopedView::uniform(&artifacts, &BTreeSet::new()).into_catalog();
     let model = Model::from_definitions(&object_types, &[]).map_err(|err| err.to_string())?;
-    let store = CellStore::open_in_memory(model).map_err(|err| err.to_string())?;
+    let store = HostStore::open_in_memory(model).map_err(|err| err.to_string())?;
     let mut cell = GovernedCell::new(store, scope.to_owned(), |command| command.payload.clone())
         .map_err(|err| err.to_string())?;
 
@@ -70,7 +70,7 @@ fn run() -> Result<String, String> {
         commit_batch(&mut cell, batch, clock_ms)?;
         if let Some(tag) = batch.get("tag").and_then(Value::as_str) {
             let head = cell
-                .store()
+                .owner()
                 .verified_head()
                 .map_err(|err| err.to_string())?;
             frontiers.insert(tag.to_owned(), (clock_ms, head.commits));
@@ -78,7 +78,7 @@ fn run() -> Result<String, String> {
     }
 
     let ledger_head = cell
-        .store()
+        .owner()
         .read()
         .verify_ledger()
         .map_err(|err| format!("verify_ledger failed: {err}"))?;
@@ -89,7 +89,7 @@ fn run() -> Result<String, String> {
     let mut answers = Vec::with_capacity(questions.len());
     for entry in questions {
         let result = eval_one(
-            cell.store(),
+            cell.owner(),
             &catalog,
             &metrics,
             scope,
@@ -153,7 +153,7 @@ fn commit_batch(cell: &mut GovernedCell, batch: &Value, clock_ms: u64) -> Result
     let mut writes = Vec::new();
     let mut events = Vec::new();
     if let Some(objects) = batch.get("objects").and_then(Value::as_array) {
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         for item in objects {
             let object_type = req_str(item, "type")?;
             let key = req_str(item, "key")?;
@@ -185,7 +185,7 @@ fn commit_batch(cell: &mut GovernedCell, batch: &Value, clock_ms: u64) -> Result
 
     let mut links = Vec::new();
     if let Some(link_items) = batch.get("links").and_then(Value::as_array) {
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         for item in link_items {
             let object_type = req_str(item, "objectType")?;
             let link = req_str(item, "link")?;
@@ -221,7 +221,7 @@ fn commit_batch(cell: &mut GovernedCell, batch: &Value, clock_ms: u64) -> Result
 }
 
 fn eval_one(
-    store: &CellStore,
+    store: &HostStore,
     catalog: &norn_checker::EffectiveCatalog,
     metrics: &[MetricDefinition],
     scope: &str,

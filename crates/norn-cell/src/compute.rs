@@ -30,7 +30,7 @@ pub use freshness::{RequiredSources, SourceFreshnessSnapshot, mapping_binding_ke
 pub use historical::HistoricalQuestionResult;
 
 use crate::{
-    CellError, CellStore, LedgerHead, ObjectRecord,
+    CellError, HostStore, LedgerHead, ObjectRecord,
     engine::SqlEngine,
     reactive::{BudgetedRead, DecodeBudget, ReactiveLimits},
 };
@@ -93,7 +93,7 @@ pub(crate) type VisibilityGate<'a, 'g> =
 impl QueryContext {
     fn include_record<E: SqlEngine>(
         &self,
-        reader: &crate::StoreReader<'_, E>,
+        reader: &crate::HostReader<'_, E>,
         record: &ObjectRecord,
         exclusions: &mut BTreeMap<String, String>,
         finding_members: &mut BTreeSet<String>,
@@ -346,7 +346,7 @@ pub(crate) fn decimal(n: i128) -> Result<Decimal, CellError> {
     Decimal::parse(&format!("{n}e-6")).map_err(CellError::Value)
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// QUERY-FRESH-1: the bound scope must agree even for an empty population.
     pub(crate) fn check_question_scope(&self, scope: &str) -> Result<(), CellError> {
         let bound = self.conn.query_optional(
@@ -752,7 +752,7 @@ fn null_counts(counts: Option<&Vec<u64>>) -> Vec<u64> {
 }
 
 fn collect_live_members<E: SqlEngine>(
-    reader: &crate::read::StoreReader<'_, E>,
+    reader: &crate::read::HostReader<'_, E>,
     plan: &QuestionPlan,
     context: &QueryContext,
     max: usize,
@@ -801,7 +801,7 @@ fn collect_live_members<E: SqlEngine>(
 /// its row's at its linked object's time (METRIC-GRAIN-LINK-1); `true` when
 /// the row would count but its optional time link is absent.
 pub(crate) fn subject_contributions<E: SqlEngine>(
-    reader: &crate::read::StoreReader<'_, E>,
+    reader: &crate::read::HostReader<'_, E>,
     plan: &QuestionPlan,
     context: &QueryContext,
     (id, record): (&str, &ObjectRecord),

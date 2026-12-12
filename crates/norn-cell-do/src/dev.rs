@@ -56,7 +56,7 @@ use clap::Parser;
 use norn_api::host::DevHost;
 use norn_api::scope::CellScope;
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, InstalledDefinitionSet};
+use norn_cell::{HostStore, InstalledDefinitionSet};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -947,7 +947,7 @@ impl Session<'_> {
         let prepared = {
             let scratch = NativeEngine::open_in_memory()
                 .and_then(|engine| {
-                    CellStore::provision_definitions(
+                    HostStore::provision_definitions(
                         engine,
                         admitted.model.clone(),
                         &admitted.input,
@@ -974,7 +974,7 @@ impl Session<'_> {
         };
         let engine = NativeEngine::open(cell_path, checkpoint_key::dev_store_options(cell_path))
             .map_err(|error| refused(error.to_string()))?;
-        let store = CellStore::provision_definitions_riding(
+        let store = HostStore::provision_definitions_riding(
             engine,
             admitted.model,
             &admitted.input,

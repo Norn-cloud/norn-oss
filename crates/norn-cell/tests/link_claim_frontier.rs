@@ -11,7 +11,7 @@ use norn_cell::engine_release::{EngineStamp, STAMP_FORMAT, STAMP_KEY, STORAGE_VE
 use norn_cell::mapping_bundle::MappingInput;
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    CellError, CellStore, DisputeDecision, DisputeResolutionInput, DisputeResolutionOutcome,
+    CellError, DisputeDecision, DisputeResolutionInput, DisputeResolutionOutcome, HostStore,
     MAIN_WORLD, MappingOutcome, SqliteCell, StoreOptions,
 };
 use norn_ir::{ArtifactEnvelope, RuntimeObject, RuntimeValue};
@@ -29,7 +29,7 @@ const MAPPING: &str = "erpnext.three.mapping";
 const SCOPE: &str = "org_demo/dev";
 const ORDER_KEY: &str = "demo/order/1/line/1";
 type Model = norn_cell::Model;
-type Store = CellStore<NativeEngine>;
+type Store = HostStore<NativeEngine>;
 type Export = norn_cell::export::ExportRecord;
 type Capture = (Observed<RuntimeValue>, MappingInput);
 type InboxRow = (i64, String, String);
@@ -83,11 +83,11 @@ mod fixture {
     pub(super) fn sqlite(path: &Path) -> Connection { Connection::open(path).expect("SQLite connection") }
     pub(super) fn query<T: rusqlite::types::FromSql>(db: &Connection, sql: &str, params: impl rusqlite::Params) -> T { db.query_row(sql, params, |row| row.get(0)).expect(sql) }
     pub(super) fn execute(db: &Connection, sql: &str, params: impl rusqlite::Params) -> usize { db.execute(sql, params).expect(sql) }
-    pub(super) fn open(path: &Path, model: Model) -> Result<Store, CellError> { CellStore::open(path, model, StoreOptions::default()) }
+    pub(super) fn open(path: &Path, model: Model) -> Result<Store, CellError> { HostStore::open(path, model, StoreOptions::default()) }
     pub(super) fn wrap(store: Store) -> Cell { SqliteCell::new(store, SCOPE, |_| BTreeMap::new()).expect("mapping cell") }
     pub(super) fn is_pend(store: &Store, id: &str) -> bool { store.read().pending_observation(id).expect("inbox").is_some() }
     pub(super) fn corrupt<T: std::fmt::Debug>(result: Result<T, CellError>) { assert!(matches!(result.expect_err("corrupt store"), CellError::LedgerCorrupt { .. })); }
-    pub(super) fn rebuild_mem(records: &[Export], head: &str) -> Store { CellStore::rebuild_export_history(NativeEngine::open_in_memory().expect("memory store"), records, head).expect("replay") }
+    pub(super) fn rebuild_mem(records: &[Export], head: &str) -> Store { HostStore::rebuild_export_history(NativeEngine::open_in_memory().expect("memory store"), records, head).expect("replay") }
     pub(super) fn rewrite_inbox(path: &Path, id: &str, before: &str, after: &str) {
         let db = sqlite(path); let original: String = query(&db, "SELECT observed FROM _norn_inbox WHERE observation_id=?1", [id]);
         let changed = original.replace(before, after); assert_ne!(changed, original);
@@ -117,21 +117,21 @@ mod fixture {
             Self { c: wrap(mapped_cell::store(&path, |arts| edit(arts))), p: path, dir: Some(dir) }
         }
         pub(super) fn open(p: PathBuf, model: Model) -> Self { Self { c: wrap(open(&p, model).expect("reopen cell")), p, dir: None } }
-        pub(super) fn read(&self) -> norn_cell::StoreReader<'_, NativeEngine> { self.c.store().read() }
+        pub(super) fn read(&self) -> norn_cell::HostReader<'_, NativeEngine> { self.c.owner().read() }
         pub(super) fn db(&self) -> Connection { sqlite(&self.p) }
         pub(super) fn reopen(self, edit: impl FnOnce(&Connection)) -> Result<Self, CellError> {
             let (p, model, dir) = self.close();
             edit(&sqlite(&p));
             Ok(Self { c: wrap(open(&p, model)?), p, dir })
         }
-        pub(super) fn close(self) -> (PathBuf, Model, Option<tempfile::TempDir>) { (self.p, self.c.store().model().clone(), self.dir) }
+        pub(super) fn close(self) -> (PathBuf, Model, Option<tempfile::TempDir>) { (self.p, self.c.owner().model().clone(), self.dir) }
         pub(super) fn raw(&self, row: &Value, event: &str, version: &str, kind: &str, partition: &str) -> Capture {
             let record = &row["record"];
             let alias = record.get("name").or_else(|| record.get("id")).expect("source identifier")
                 .as_str().map_or_else(|| record["id"].to_string(), str::to_owned);
             let payload = RuntimeValue::from_json(record.clone()).expect("payload");
             let digest = norn_ir::canonical::HashProfile::Norn1.hash_json(serde_json::to_string(&payload).expect("JSON")).expect("payload digest");
-            let (seq, source) = (self.c.store().export_commit_count().expect("export count"), "synthetic-erpnext");
+            let (seq, source) = (self.c.owner().export_commit_count().expect("export count"), "synthetic-erpnext");
             (Observed {
                 id: ObservationId(format!("delivery-{kind}-{event}-{seq}")),
                 provenance: norn_kernel::Provenance {
@@ -193,7 +193,7 @@ mod fixture {
         }
         pub(super) fn equiv(&self) { self.read().verify_frontier_equivalence().expect("live frontier"); }
         pub(super) fn export(&self) -> (Vec<Export>, String) {
-            let store = self.c.store();
+            let store = self.c.owner();
             let records: Vec<_> = (1..=store.export_commit_count().expect("export count"))
                 .map(|seq| store.export_record(seq).expect("export lookup").expect("export record")).collect();
             let head = records.last().expect("export head").hash().expect("record hash"); (records, head)
@@ -225,7 +225,7 @@ mod fixture {
             db.query_row("SELECT position, observation_id, observed FROM _norn_inbox WHERE observation_id=?1", [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).expect("inbox row")
         ).collect();
         let seqs: Vec<_> = consume.iter().map(|id| {
-            let consume = norn_cell::CommitBatch { consumes: Some(norn_cell::Consumption::Observation { observation_id: (*id).into() }), ..batch(harness.c.store()) };
+            let consume = norn_cell::CommitBatch { consumes: Some(norn_cell::Consumption::Observation { observation_id: (*id).into() }), ..batch(harness.c.owner()) };
             harness.c.store_mut().commit(&consume).expect("consume observation").receipt().body.commit_seq
         }).collect();
         let (mut records, _) = harness.export(); let (path, model, dir) = harness.close();
@@ -236,7 +236,7 @@ mod fixture {
             head = rec.hash().expect("export hash");
         }
         let upgraded = path.with_extension("upgraded.sqlite"); let destination = NativeEngine::open(&upgraded, StoreOptions::default()).expect("replay database");
-        drop(CellStore::rebuild_export_history(destination, &records, &head).expect("legacy replay"));
+        drop(HostStore::rebuild_export_history(destination, &records, &head).expect("legacy replay"));
         let db = sqlite(&upgraded);
         for (pos, id, observed) in rows { execute(&db, "INSERT OR IGNORE INTO _norn_inbox (position,observation_id,observed,consumed_commit_seq) VALUES (?1,?2,?3,NULL)", params![pos, id, observed]); }
         (Harness { dir, ..Harness::open(upgraded, model) }, seqs)
@@ -474,7 +474,7 @@ frontier_cases! {
         let accept = cell.bad("e", "E2", None, "ee", "1"); let (mut cell, _) = legacy_replay(cell, &[], &[&a, &d], &[&correct, &reject, &accept]);
         assert!(!cell.read().unresolved_quarantined_datasets(MAPPING, None).expect("quarantine").is_empty());
         for (id, decision) in [(&correct, AcceptSecondAsCorrection), (&reject, Reject), (&accept, AcceptFirst)] { cell.res(id, decision); }
-        for id in [&a, &d] { assert!(!is_pend(cell.c.store(), id) && !cell.c.process_mapping_bundle(id).expect("retired inbox item")); }
+        for id in [&a, &d] { assert!(!is_pend(cell.c.owner(), id) && !cell.c.process_mapping_bundle(id).expect("retired inbox item")); }
         assert!(cell.read().unresolved_quarantined_datasets(MAPPING, None).expect("quarantine").is_empty());
         cell.refers("a", &["c"]); cell.equiv();
     }
@@ -520,7 +520,7 @@ frontier_cases! {
             }
             let (prior_conflict, resolved) = (attributed.then(|| cell.bad("a", "Prior", None, "e1", "1")), cell.res(&conflict, decision));
             let later_conflict = (!attributed).then(|| {
-                assert!(!is_pend(cell.c.store(), &first));
+                assert!(!is_pend(cell.c.owner(), &first));
                 let id = cell.bad("a", "Third", None, "e1", "1"); cell.res(&id, Reject);
                 id
             });
@@ -542,7 +542,7 @@ frontier_cases! {
         assert!(cell.c.attributed(vec![event.clone()], |host| norn_kernel::CellHost::commit(host, norn_kernel::CellCommit::empty())).is_err());
         let resolution = DisputeResolutionInput { dispute_id: d.clone(), decision: AcceptFirst, actor: "ops:ravi".into(), reason: "legitimate resolution".into() };
         assert!(cell.c.attributed(vec![event.clone()], |host| host.resolve_mapping_dispute(resolution)).is_err());
-        let batch = norn_cell::CommitBatch { events: vec![event], ..batch(cell.c.store()) }; assert!(matches!(cell.c.store_mut().commit(&batch), Err(CellError::UnsupportedMappingProfile)));
+        let batch = norn_cell::CommitBatch { events: vec![event], ..batch(cell.c.owner()) }; assert!(matches!(cell.c.store_mut().commit(&batch), Err(CellError::UnsupportedMappingProfile)));
         let reader = cell.read();
         for id in [&a, &d] { assert!(reader.dispute_resolution(id).expect("resolution").is_none()); }
         assert!(reader.pending_observation(&first).expect("inbox").is_some()); assert!(!reader.unresolved_quarantined_datasets(MAPPING, None).expect("quarantine").is_empty());
@@ -608,7 +608,7 @@ frontier_cases! {
     reopened_frontier_preserves_verbatim_link_evidence(h6: referring["b", "c"]) {
         let oa = h6.cap(&prow("P-Caf\u{00e9}", "a", "A NFD", Some("b")), "e1", "1", "upsert", "p1"); h6.refers("a", &["b"]);
         let cn6 = h6.db(); let cid6: String = query(&cn6, "SELECT \"claim_id\" FROM \"_norn_link_claim_frontier\" WHERE \"observation_id\"=?1", params![&oa]);
-        let cty = norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE; let tbl = h6.c.store().model().tables(cty).expect("t")[0];
+        let cty = norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE; let tbl = h6.c.owner().model().tables(cty).expect("t")[0];
         let (ltbl, icol) = (tbl.table.clone(), norn_projections::sqlite_ddl::quote_identifier(norn_projections::sqlite_ddl::ID_COLUMN));
         let ecol = norn_projections::sqlite_ddl::quote_identifier(tbl.columns.iter().find(|c| c.property.as_str() == "evidence").and_then(|c| c.column.as_deref()).expect("e"));
         let nfc: String = cn6.query_row(&format!("SELECT {ecol} FROM \"{ltbl}\" WHERE {icol}=?1"), params![&cid6], |r| r.get(0)).expect("e");

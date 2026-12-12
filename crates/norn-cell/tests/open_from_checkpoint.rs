@@ -9,7 +9,7 @@ use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    CellError, CellStore, CommitBatch, KnowledgeCutoff, MAIN_WORLD as WORLD, ScrubStatus,
+    CellError, CommitBatch, HostStore, KnowledgeCutoff, MAIN_WORLD as WORLD, ScrubStatus,
     StoreOptions,
 };
 use norn_ir::{RuntimeValue, quantity_ledger::QuantityRequest, runtime_object};
@@ -29,11 +29,11 @@ fn keyed() -> StoreOptions {
         ..StoreOptions::default()
     }
 }
-fn open(path: &Path) -> Result<CellStore, CellError> {
-    CellStore::open(path, engine_fixture::model(), keyed())
+fn open(path: &Path) -> Result<HostStore, CellError> {
+    HostStore::open(path, engine_fixture::model(), keyed())
 }
-fn genesis(path: &Path) -> Result<CellStore, CellError> {
-    CellStore::open(path, engine_fixture::model(), StoreOptions::default())
+fn genesis(path: &Path) -> Result<HostStore, CellError> {
+    HostStore::open(path, engine_fixture::model(), StoreOptions::default())
 }
 fn raw(path: &Path) -> NativeEngine {
     NativeEngine::open(path, StoreOptions::default()).expect("SQLite")
@@ -76,12 +76,12 @@ fn batch(n: u64, width: u64) -> CommitBatch {
         ..CommitBatch::default()
     }
 }
-fn append(store: &mut CellStore, from: u64, to: u64) {
+fn append(store: &mut HostStore, from: u64, to: u64) {
     for n in from..to {
         store.commit(&batch(n, 1)).expect("append");
     }
 }
-fn quantity<E: SqlEngine>(store: &mut CellStore<E>, n: u64, mut request: QuantityRequest) {
+fn quantity<E: SqlEngine>(store: &mut HostStore<E>, n: u64, mut request: QuantityRequest) {
     request.balance_versions = store
         .read()
         .quantity_balance_versions(WORLD, &request)
@@ -137,7 +137,7 @@ fn status<T>(result: Result<T, CellError>) -> &'static str {
         Err(error) => panic!("unexpected refusal: {error:?}"),
     }
 }
-fn until<E: SqlEngine>(store: &CellStore<E>, ready: impl Fn(&ScrubStatus) -> bool) {
+fn until<E: SqlEngine>(store: &HostStore<E>, ready: impl Fn(&ScrubStatus) -> bool) {
     for _ in 0..128 {
         let phase = store.scrub_step();
         if ready(&phase) {
@@ -504,7 +504,7 @@ impl SqlEngine for ObservedEngine {
         }
     }
 }
-fn observe(path: &Path) -> (CellStore<ObservedEngine>, Rc<Probe>) {
+fn observe(path: &Path) -> (HostStore<ObservedEngine>, Rc<Probe>) {
     let probe = Rc::new(Probe::default());
     let inner = NativeEngine::open(path, keyed()).expect("SQLite");
     let engine = ObservedEngine {
@@ -512,7 +512,7 @@ fn observe(path: &Path) -> (CellStore<ObservedEngine>, Rc<Probe>) {
         path: path.into(),
         probe: Rc::clone(&probe),
     };
-    let store = CellStore::from_engine(engine, engine_fixture::model()).expect("observed open");
+    let store = HostStore::from_engine(engine, engine_fixture::model()).expect("observed open");
     (store, probe)
 }
 #[test]
@@ -568,7 +568,7 @@ fn scrub_transactions_retry_and_bind_rechecks_the_fence() {
         0
     );
 }
-fn bounded_scrub(store: &CellStore<ObservedEngine>, probe: &Probe) {
+fn bounded_scrub(store: &HostStore<ObservedEngine>, probe: &Probe) {
     for _ in 0..128 {
         probe.rows.set(0);
         let phase = store.scrub_step();

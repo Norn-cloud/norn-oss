@@ -1,7 +1,7 @@
 //! OBS-LINK-CONVERGE-1 / OBS-LINK-CONTRIBUTION-1 / OBS-LINK-PENDING-1:
 //! durable indexed link-claim frontier (`_norn_link_claim_frontier`, #1028).
 use crate::{
-    CellError, MAIN_WORLD, StoreReader,
+    CellError, HostReader, MAIN_WORLD,
     engine::SqlEngine,
     host::GuardView,
     link_claim_frontier::FrontierRow,
@@ -141,7 +141,7 @@ fn standings(group: &[&Entry], target: impl Fn(&Entry) -> Option<FactKey>) -> Ve
         .collect()
 }
 
-impl<S: SqlEngine> StoreReader<'_, S> {
+impl<S: SqlEngine> HostReader<'_, S> {
     /// Immutable source claims published by committed mapping bundles and
     /// dispute resolutions, ordered deterministically by claim identity.
     ///

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use norn_api::host::DevHost;
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
-use norn_cell::{CellError, CellStore, InstalledDefinitionInput, Model, StoreOptions};
+use norn_cell::{CellError, HostStore, InstalledDefinitionInput, Model, StoreOptions};
 
 use super::rest::cell_scope;
 
@@ -131,7 +131,7 @@ pub(crate) fn faultable_host(
         fail_ledger_write: Arc::clone(&fail_ledger_write),
         one_shot_count: None,
     };
-    let mut store = CellStore::from_engine(engine, model.clone()).map_err(|e| e.to_string())?;
+    let mut store = HostStore::from_engine(engine, model.clone()).map_err(|e| e.to_string())?;
     let scope = cell_scope();
     if let Some(input) = input {
         store

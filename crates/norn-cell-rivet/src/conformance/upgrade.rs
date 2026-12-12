@@ -4,7 +4,7 @@
 //!
 //! - The storage version 1, 2 and 3 fixtures (`crates/norn-cell/tests/fixtures`,
 //!   written by those engines) are loaded into a fresh actor's database
-//!   through [`RivetEngine`]. Each opens through `CellStore`, upgrades in
+//!   through [`RivetEngine`]. Each opens through `HostStore`, upgrades in
 //!   place to this engine's storage version, and keeps its ledger and receipts
 //!   row for row. A reopen writes nothing, and the cell commits again.
 //! - A cell stamped by a newer engine, or with a stamp this engine cannot
@@ -14,7 +14,7 @@ use norn_cell::engine::{SqlEngine, SqlValue};
 use norn_cell::engine_release::{
     self, Admission, EngineStamp, STAMP_FORMAT, STAMP_KEY, STORAGE_VERSION,
 };
-use norn_cell::{CellError, CellStore, Model};
+use norn_cell::{CellError, HostStore, Model};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -259,7 +259,7 @@ pub(super) fn set_stamp<E: SqlEngine>(engine: &E, stamp: &str) -> Result<(), Cel
 
 /// The ledger head (commit count and hash) and receipt count after a full
 /// verification, as JSON.
-fn opened(store: &CellStore<RivetEngine>) -> Result<Value, CellError> {
+fn opened(store: &HostStore<RivetEngine>) -> Result<Value, CellError> {
     let head = store.read().verify_ledger()?;
     let receipts = store.read().receipts()?;
     Ok(json!({"commits": head.commits, "hash": head.hash, "receipts": receipts.len()}))
@@ -288,7 +288,7 @@ fn upgrade(fresh: &dyn Fn() -> RivetEngine, fixture: &str, from: u32) -> Result<
     let evidence = digest(&raw, Some(EVIDENCE))?;
     drop(raw);
 
-    let store = CellStore::from_engine(fresh(), model()?)?;
+    let store = HostStore::from_engine(fresh(), model()?)?;
     let head = opened(&store)?;
     drop(store);
     let raw = fresh();
@@ -307,7 +307,7 @@ fn upgrade(fresh: &dyn Fn() -> RivetEngine, fixture: &str, from: u32) -> Result<
     let upgraded = digest(&raw, None)?;
     drop(raw);
 
-    let store = CellStore::from_engine(fresh(), model()?)?;
+    let store = HostStore::from_engine(fresh(), model()?)?;
     let reopened = opened(&store)?;
     drop(store);
     let unchanged = digest(&fresh(), None)? == upgraded;
@@ -341,7 +341,7 @@ fn refusal(
     }
     set_stamp(&fresh(), stamp)?;
     let before = digest(&fresh(), None)?;
-    let refused = CellStore::from_engine(fresh(), model()?).err();
+    let refused = HostStore::from_engine(fresh(), model()?).err();
     let unchanged = digest(&fresh(), None)? == before;
     let matched = refused.as_ref().is_some_and(expected);
     Ok(json!({

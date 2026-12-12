@@ -18,7 +18,7 @@
 //!   [`kernel_set::admit_kernel_set`] trusts reserved names and is for
 //!   compiled-in seeds and the local dev host only; this path never calls it.
 //! - **The write is atomic** ([`provision_cell`](crate::provision::provision_cell)): HOST-PROVISION-ATOMIC,
-//!   `CellStore::provision_definitions`. A failure leaves a fresh engine.
+//!   `HostStore::provision_definitions`. A failure leaves a fresh engine.
 //! - **A retry** of a provisioned cell is answered from its first installed
 //!   revision ([`replay`](crate::provision::replay)): the same submission replays without writing, a
 //!   different one refuses.
@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
 use http::StatusCode;
-use norn_cell::{CellError, CellStore, InstalledDefinitionInput, engine::SqlEngine};
+use norn_cell::{CellError, HostStore, InstalledDefinitionInput, engine::SqlEngine};
 use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -510,7 +510,7 @@ pub fn install_input(admitted: &AdmittedSet, installed_at: u64) -> InstalledDefi
 }
 
 fn receipt<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     base: &TrustedBase,
     outcome: ProvisionOutcome,
 ) -> Result<ProvisionReceipt, Refusal> {
@@ -551,14 +551,14 @@ pub fn provision_cell<E: SqlEngine>(
     base: &TrustedBase,
     admitted: &AdmittedSet,
     now_ms: u64,
-) -> Result<(CellStore<E>, ProvisionReceipt), Refusal> {
+) -> Result<(HostStore<E>, ProvisionReceipt), Refusal> {
     let input = install_input(admitted, now_ms);
     let model = crate::host::reopen_model(
         &input.canonical_set,
         crate::action_admission::Serving::ACTIONS,
     )?;
     let store =
-        CellStore::provision_definitions(engine, model, &input, &scope.key()).map_err(|error| {
+        HostStore::provision_definitions(engine, model, &input, &scope.key()).map_err(|error| {
             if matches!(error, CellError::IdempotencyConflict(_)) {
                 conflict()
             } else {
@@ -581,7 +581,7 @@ pub fn first_revision_base<E: SqlEngine>(host: &DevHost<E>) -> Result<TrustedBas
     let _epoch = host.definition_read()?;
     let cell = host.cell()?;
     let first = cell
-        .store()
+        .owner()
         .read()
         .installed_definitions(Some(1))
         .map_err(Refusal::host)?
@@ -624,7 +624,7 @@ pub fn replay<E: SqlEngine>(
 ) -> Result<ProvisionReceipt, Refusal> {
     let _epoch = host.definition_read()?;
     let cell = host.cell()?;
-    let store = cell.store();
+    let store = cell.owner();
     let first = store
         .read()
         .installed_definitions(Some(1))

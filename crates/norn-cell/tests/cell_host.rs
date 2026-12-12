@@ -15,7 +15,7 @@ use norn_cell::engine::{
     FaultEngine, FaultSwitch, NativeEngine, SqlEngine, SqlValue, Thrown, Transact,
     validate_bindings, validate_value,
 };
-use norn_cell::{CellError, CellStore, ClaimOutcome, Model, SqliteCell, StoreOptions};
+use norn_cell::{CellError, ClaimOutcome, HostStore, Model, SqliteCell, StoreOptions};
 use norn_ir::{ActionRoot, ArtifactEnvelope, DataQualityOutcome, DecisionOutput, ObjectTypeDef};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::world::outbox_ledger::ReconciliationDecision;
@@ -84,18 +84,18 @@ mod harness {
     pub fn sim_dir() -> tempfile::TempDir { Path::new("/dev/shm").is_dir().then(|| tempfile::tempdir_in("/dev/shm").ok()).flatten().unwrap_or_else(|| tempfile::tempdir().expect("tmp")) }
     pub fn hegel(test: impl Fn(TestCase) + Send + Sync + 'static) { Hegel::new(test).settings(HegelSettings::new().test_cases(64).derandomize(true).database(None)).run(); }
     pub fn consume(c: &mut LawNative, p: &Performed<WireInput>) { c.commit(CellCommit::empty().consuming(Consumed::Result { command: p.command.clone(), generation: p.generation })).expect("cons"); }
-    pub fn jcell<S: SqlEngine>(st: CellStore<S>) -> JsonHost<S> { SqliteCell::new(st, "org_demo/dev", |c: &Command<JsonObject>| c.payload.clone()).expect("c") }
-    pub fn mem(m: Model) -> JsonHost { jcell(CellStore::open_in_memory(m).expect("s")) }
+    pub fn jcell<S: SqlEngine>(st: HostStore<S>) -> JsonHost<S> { SqliteCell::new(st, "org_demo/dev", |c: &Command<JsonObject>| c.payload.clone()).expect("c") }
+    pub fn mem(m: Model) -> JsonHost { jcell(HostStore::open_in_memory(m).expect("s")) }
     pub fn fact<S: SqlEngine>(c: &mut JsonHost<S>, ty: &str, id: &str, v: JVal) { let k = FactKey::new(ty, id); let ver = c.load(&k).expect("r").version; c.commit(CellCommit { writes: vec![fw_put(k, ver, dec(v))], ..CellCommit::empty() }).expect("put"); }
     pub fn edge(s: (&str, &str), n: &str, t: (&str, &str)) -> LinkKey { LinkKey::new(FactKey::new(s.0, s.1), n, FactKey::new(t.0, t.1)) }
     pub fn lk(key: LinkKey, e: u64, add: bool, v: JVal) -> LinkWrite { LinkWrite { key, expected: FactVersion(e), mutation: if add { LinkMutation::Add { values: dec(v) } } else { LinkMutation::Remove } } }
-    pub fn refuse<S: SqlEngine>(c: &mut JsonHost<S>, cm: CellCommit<FactEvent, JsonObject, JsonObject>) -> CommitError<CellError> { let bef = c.store().image().expect("b"); let err = c.commit(cm).expect_err("refuse"); assert_eq!(c.store().image().expect("a"), bef); err }
+    pub fn refuse<S: SqlEngine>(c: &mut JsonHost<S>, cm: CellCommit<FactEvent, JsonObject, JsonObject>) -> CommitError<CellError> { let bef = c.owner().image().expect("b"); let err = c.commit(cm).expect_err("refuse"); assert_eq!(c.owner().image().expect("a"), bef); err }
     pub fn pred(ty: &str, mut f: JVal) -> PredicateQuery { f["objectType"] = json!(ty); dec(f) }
     pub fn mems<S: SqlEngine>(c: &JsonHost<S>, q: &PredicateQuery) -> Vec<PredicateReadMember> { c.read_predicate(q, 16, u64::MAX).expect("r").expect("f").iter().map(PredicateObject::member).collect() }
     pub fn ppin(q: &PredicateQuery, m: Vec<PredicateReadMember>) -> PredicateReadExpectation { PredicateReadExpectation { predicate: q.clone(), members: m } }
     pub fn turn(id: &str) -> DecisionTurn { DecisionTurn { id: id.into(), now: LogicalTime::from_millis(1000), world: World::Main, consumes: None } }
-    pub fn em(c: &JsonHost, ty: &str, id: &str) -> BTreeMap<String, Vec<String>> { c.store().read().effective_markings("main", ty, id, None).expect("l").expect("c") }
-    pub fn law_cell<S: LawEngine>(e: S) -> Result<LawCell<S>, CellError> { SqliteCell::new(CellStore::from_engine(e, law_model())?, "law", law_resp) }
+    pub fn em(c: &JsonHost, ty: &str, id: &str) -> BTreeMap<String, Vec<String>> { c.owner().read().effective_markings("main", ty, id, None).expect("l").expect("c") }
+    pub fn law_cell<S: LawEngine>(e: S) -> Result<LawCell<S>, CellError> { SqliteCell::new(HostStore::from_engine(e, law_model())?, "law", law_resp) }
     pub fn wire_commit(c: CellCommit<LawEvent, LawCommand, LawInput>) -> CellCommit<LawEvent, LawCommand, WireInput> {
         let effects = c.effects.into_iter().map(|e| match e { Effect::Perform(cmd) => Effect::Perform(cmd), Effect::Schedule(t) => Effect::Schedule(Timer { id: t.id, due: t.due, payload: WireInput::from(&t.payload) }), Effect::CancelTimer(id) => Effect::CancelTimer(id) }).collect();
         CellCommit { consumes: c.consumes, reads: c.reads, writes: c.writes, events: c.events, effects, links: c.links, link_reads: c.link_reads, predicate_reads: c.predicate_reads }
@@ -227,7 +227,7 @@ mod harness {
         fn sim_advance_to(&mut self, now: LogicalTime) { self.cell.advance_to(now); }
         fn sim_inject(&mut self, o: Observed<LawInput>) { self.cell.inject(&Observed { id: o.id, provenance: o.provenance, input: WireInput::from(&o.input) }).expect("inj"); self.after(); }
         fn sim_executions(&self) -> u64 { self.cell.executions().expect("cnt").saturating_add(self.extra) }
-        fn sim_prior_outcomes(&self) -> Vec<(CommandId, Vec<u64>)> { self.cell.store().read().outbox_prior_outcomes().expect("po").into_iter().map(|(id, g)| (CommandId(id), g)).collect() }
+        fn sim_prior_outcomes(&self) -> Vec<(CommandId, Vec<u64>)> { self.cell.owner().read().outbox_prior_outcomes().expect("po").into_iter().map(|(id, g)| (CommandId(id), g)).collect() }
         fn sim_outbox(&self) -> Vec<Command<LawCommand>> { self.cell.pending_commands().expect("ob") }
         fn sim_timers(&self) -> Vec<DueTimer<LawInput>> { self.cell.pending_timers().expect("tm").into_iter().map(law_due).collect() }
         fn sim_ledger(&self) -> Vec<LedgerEntry<LawEvent>> { self.cell.commits().expect("lg").into_iter().map(|c| LedgerEntry { seq: c.seq, consumed: c.consumed, written: c.written, linked: c.linked, events: c.events }).collect() }
@@ -252,10 +252,10 @@ mod harness {
         let der = if stamped { json!([{"field":"created_by","expression":"actor.subjectId","inputRequired":false}]) } else { json!([]) };
         let lks = if mk_lk { json!([{"link":"employee","targetType":"hr.Employee","targetIdField":"employee_id"}]) } else { json!([]) };
         let act: ActionRoot = dec(json!({"actionId":"hr.submit_leave","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"},"employee_id":{"type":"string"},"days":{"type":"integer"},"created_by":{"type":"string"}},"required":req_f},"outputSchema":{"type":"object","additionalProperties":false,"properties":{}},"derive":der,"slice":slices,"aggregates":aggs,"preconditions":conds,"createLinks":lks,"writes":[{"entityKind":"hr.LeaveRequest","change":"created"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"id","objectKind":"hr.LeaveRequest","entityArtifactId":"hr.LeaveRequest.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}}}));
-        let bef = c.store().image().expect("b");
+        let bef = c.owner().image().expect("b");
         let req = ActionCall { action: &act, action_artifact_id: "hr.submit_leave.action", action_version: "1.0.0", scope: BTreeMap::from([("orgId".into(), "org_demo".into()), ("environmentId".into(), "dev".into())]), actor: "employee-1".into(), approved_intent: None, input: dec(json!({"id":id,"employee_id":emp,"days":2})), idempotency_key: id.into(), object_type: None, turn: turn(id), trace: None };
         let out = commit_action(c, cat, &req, &ReadAll(proj));
-        if out.is_err() { assert_eq!(c.store().image().expect("a"), bef); }
+        if out.is_err() { assert_eq!(c.owner().image().expect("a"), bef); }
         match out { Ok(ActionOutcome::Committed { .. }) => "committed", Err(ActionRefusal::TargetNotFound) => "concealed", Err(ActionRefusal::Decision(DecisionRefusal::ClassifiedLinkMutation)) => "classified", o => panic!("{o:?}") }
     }
 }
@@ -372,7 +372,7 @@ fn forks_never_interfere_with_main_or_each_other() {
     use Op::*;
     let id = CellId::try_from("00112233445566778899aabbccddeeff".to_owned()).expect("id");
     let put = |c: &mut LawNative, w: FP| {
-        let (k, g) = (law_key(w.k), c.store().verified_head().expect("h").commits);
+        let (k, g) = (law_key(w.k), c.owner().verified_head().expect("h").commits);
         let exp = c.load(&k).expect("ld").version;
         let effects = w.enq.then(|| law_command(w.k, g, w.v)).map(Effect::Perform).into_iter().collect();
         format!("{:?}", c.commit(CellCommit { writes: vec![fw_put(k, exp, law_values(w.v))], events: vec![w.v], effects, ..CellCommit::empty() }))
@@ -380,7 +380,7 @@ fn forks_never_interfere_with_main_or_each_other() {
     let counting = |st, ctr: &Arc<AtomicU64>| { let c = Arc::clone(ctr); SqliteCell::new(st, "law", move |cmd| { c.fetch_add(1, SeqCst); law_resp(cmd) }).expect("c") };
     hegel(move |tc| {
         let (ex, aex, esc) = (Arc::default(), Arc::default(), Arc::default());
-        let mk = || CellStore::from_engine_bound(NativeEngine::open_in_memory().expect("o"), law_model(), &id).expect("s");
+        let mk = || HostStore::from_engine_bound(NativeEngine::open_in_memory().expect("o"), law_model(), &id).expect("s");
         let (mut main, mut alone) = (counting(mk(), &ex), counting(mk(), &aex));
         let (mut forks, mut hors): (BTreeMap<u8, LawNative>, BTreeMap<u8, u64>) = (BTreeMap::new(), BTreeMap::new());
         let slot = || tc.draw(gs::integers::<u8>().max_value(2));
@@ -391,7 +391,7 @@ fn forks_never_interfere_with_main_or_each_other() {
             tc.draw(gs::sampled_from(&[Main(w), MPerf, MClaim, MComp, MSim, Mk(p, f), Stale(f), Bad(f, w.enq), Put(p, w), Perf(p), Deliv(p, v), Ev(p), Sim(p, v), Drop(p)][..]))
         }).collect();
         let pre = [Main(FP { k: 0, v: 3, enq: true }), Mk(0, None), Perf(0), Deliv(0, 7), Sim(0, 7), Ev(0), Mk(1, Some(0)), MPerf];
-        let snap = |m: &LawNative, fs: &BTreeMap<u8, LawNative>| { let mut mp = BTreeMap::from([(None, m.store().image().expect("i"))]); for (&s, f) in fs { mp.insert(Some(s), f.store().image().expect("i")); } mp };
+        let snap = |m: &LawNative, fs: &BTreeMap<u8, LawNative>| { let mut mp = BTreeMap::from([(None, m.owner().image().expect("i"))]); for (&s, f) in fs { mp.insert(Some(s), f.owner().image().expect("i")); } mp };
         let mut imgs = snap(&main, &forks);
         for op in pre.into_iter().chain(ops) {
             let hit: Option<Option<u8>> = match op {
@@ -402,26 +402,26 @@ fn forks_never_interfere_with_main_or_each_other() {
                 MSim => { assert!(matches!(main.simulate_perform(|_| WireInput::Result(0)), Err(CellError::WorldSimulationForbidden))); None }
                 Mk(s, from) if !forks.contains_key(&s) => {
                     let par = from.and_then(|f| forks.get(&f)).unwrap_or(&main);
-                    let (pw, base) = (par.store().fork_pin().map_or_else(|| "main".to_owned(), |p| p.world.clone()), par.store().verified_head().expect("h"));
+                    let (pw, base) = (par.owner().fork_pin().map_or_else(|| "main".to_owned(), |p| p.world.clone()), par.owner().verified_head().expect("h"));
                     let hor = from.and_then(|f| hors.get(&f).copied()).unwrap_or(base.commits);
-                    let (w, st) = (format!("fork-{s}"), par.store().fork(&format!("fork-{s}"), &base).expect("fk"));
-                    assert_eq!(st.image().expect("i").without_fork_pin(), par.store().image().expect("i").without_fork_pin());
+                    let (w, st) = (format!("fork-{s}"), par.owner().fork(&format!("fork-{s}"), &base).expect("fk"));
+                    assert_eq!(st.image().expect("i").without_fork_pin(), par.owner().image().expect("i").without_fork_pin());
                     assert_eq!(st.fork_pin().map(|p| (&p.world, &p.parent, &p.base)), Some((&w, &pw, &base)));
                     forks.insert(s, counting(st, &esc)); hors.insert(s, hor); Some(Some(s))
                 }
-                Stale(from) => { let par = from.and_then(|f| forks.get(&f)).unwrap_or(&main); let mut b = par.store().verified_head().expect("h"); b.commits += 1; assert!(matches!(par.store().fork("stale", &b), Err(CellError::ForkStaleBase { .. }))); None }
-                Bad(from, own) => { let par = from.and_then(|f| forks.get(&f)).unwrap_or(&main); let w = match (own, par.store().fork_pin()) { (true, Some(p)) => p.world.clone(), (true, None) => "main".into(), (false, _) => String::new() }; assert!(matches!(par.store().fork(&w, &par.store().verified_head().expect("h")), Err(CellError::ForkInvalidWorld))); None }
+                Stale(from) => { let par = from.and_then(|f| forks.get(&f)).unwrap_or(&main); let mut b = par.owner().verified_head().expect("h"); b.commits += 1; assert!(matches!(par.owner().fork("stale", &b), Err(CellError::ForkStaleBase { .. }))); None }
+                Bad(from, own) => { let par = from.and_then(|f| forks.get(&f)).unwrap_or(&main); let w = match (own, par.owner().fork_pin()) { (true, Some(p)) => p.world.clone(), (true, None) => "main".into(), (false, _) => String::new() }; assert!(matches!(par.owner().fork(&w, &par.owner().verified_head().expect("h")), Err(CellError::ForkInvalidWorld))); None }
                 Put(s, w) => forks.get_mut(&s).map(|f| { put(f, w); Some(s) }),
-                Perf(s) => forks.get_mut(&s).map(|f| { let (pend, bef) = (!f.pending_commands().expect("o").is_empty(), f.store().image().expect("i")); match f.perform() { Err(CellError::WorldPerformForbidden) => assert!(pend && f.store().image().expect("i") == bef), Ok(Some(p)) => consume(f, &p), Ok(None) => assert!(!pend), Err(e) => panic!("{e}") } Some(s) }),
+                Perf(s) => forks.get_mut(&s).map(|f| { let (pend, bef) = (!f.pending_commands().expect("o").is_empty(), f.owner().image().expect("i")); match f.perform() { Err(CellError::WorldPerformForbidden) => assert!(pend && f.owner().image().expect("i") == bef), Ok(Some(p)) => consume(f, &p), Ok(None) => assert!(!pend), Err(e) => panic!("{e}") } Some(s) }),
                 Deliv(s, v) => { if let Some(f) = forks.get_mut(&s) { assert!(matches!(f.complete_perform(&law_command(0, 0, v), WireInput::Result(v)), Err(CellError::WorldPerformForbidden))); } None }
-                Ev(s) => { if let Some(f) = forks.get(&s) { let (st, hor) = (f.store(), hors.get(&s).copied()); assert_eq!(st.world(), World::Fork { id: WorldId(format!("fork-{s}")) }); for seq in 1..=st.export_commit_count().expect("h") { assert!(if hor.is_some_and(|h| seq > h) { matches!(st.export_record(seq), Err(CellError::ForkEvidenceForbidden)) } else { matches!(st.export_record(seq), Ok(Some(_))) }); } assert!(matches!(st.transparency_checkpoint(), Err(CellError::ForkEvidenceForbidden))); } None }
+                Ev(s) => { if let Some(f) = forks.get(&s) { let (st, hor) = (f.owner(), hors.get(&s).copied()); assert_eq!(st.world(), World::Fork { id: WorldId(format!("fork-{s}")) }); for seq in 1..=st.export_commit_count().expect("h") { assert!(if hor.is_some_and(|h| seq > h) { matches!(st.export_record(seq), Err(CellError::ForkEvidenceForbidden)) } else { matches!(st.export_record(seq), Ok(Some(_))) }); } assert!(matches!(st.transparency_checkpoint(), Err(CellError::ForkEvidenceForbidden))); } None }
                 Sim(s, v) => forks.get_mut(&s).map(|f| { if let Some(p) = f.simulate_perform(|_| WireInput::Result(v)).expect("s") { consume(f, &p); } Some(s) }),
                 Drop(s) => { forks.remove(&s); hors.remove(&s); None }
                 Mk(..) => None,
             };
             let after = snap(&main, &forks);
             for (i, img) in &after { if hit != Some(*i) && let Some(prev) = imgs.get(i) { assert_eq!(img, prev, "{op:?}"); } }
-            assert!(after[&None] == alone.store().image().expect("i") && ex.load(SeqCst) == aex.load(SeqCst) && esc.load(SeqCst) == 0);
+            assert!(after[&None] == alone.owner().image().expect("i") && ex.load(SeqCst) == aex.load(SeqCst) && esc.load(SeqCst) == 0);
             imgs = after;
         }
     });
@@ -450,7 +450,7 @@ fn effective_values_used_by_invariants_match_persisted_numbers_and_nulls() {
         );
         let mut c = mem(Model::from_definitions(&[def], std::slice::from_ref(&amt)).expect("m"));
         let k = FactKey::new("test.Row", "key");
-        let bef = c.store().image().expect("b");
+        let bef = c.owner().image().expect("b");
         let r = c.commit(CellCommit {
             writes: vec![fw_put(k.clone(), FactVersion::ABSENT, parse(inp))],
             ..CellCommit::empty()
@@ -463,7 +463,7 @@ fn effective_values_used_by_invariants_match_persisted_numbers_and_nulls() {
                     id.as_str() == "amount_check"
                         && (matches!(*outcome, DataQualityOutcome::NotSatisfied)
                             || !n.ends_with("-string"))
-                        && c.store().image().expect("a") == bef
+                        && c.owner().image().expect("a") == bef
                 );
                 "commit.invariant_violation"
             }
@@ -552,7 +552,7 @@ fn interface_and_temporal_links_enforce_cas_and_narrowed_contracts() {
     hegel(move |tc| {
         let dir = sim_dir();
         let path = dir.path().join("cell.sqlite");
-        let open = || jcell(CellStore::open(&path, im.clone(), StoreOptions::default()).expect("s"));
+        let open = || jcell(HostStore::open(&path, im.clone(), StoreOptions::default()).expect("s"));
         let mut c = open();
         for (ty, id) in [("iface.Node", "s"), ("iface.Child", "k"), ("iface.B", "k"), ("iface.B", "other")] { fact(&mut c, ty, id, json!({})); }
         let a = edge(("iface.Node", "s"), "rel", ("iface.Child", "k"));
@@ -688,7 +688,7 @@ fn predicate_reference_law_and_decision_ifc_enforce_link_classification() {
             for r in ["r1", "r2"] { fact(&mut c, "ifc.Record", r, json!({"status":"open","tag":"pub","ssn":"t","day":"2026-01-15"})); }
             c.commit(CellCommit { reads: vec![FactExpectation { key: FactKey::new("ifc.Record", "r1"), expected: FactVersion(1) }], writes: vec![fw_put(FactKey::new("ifc.Record", "r2"), FactVersion(1), parse(r#"{"status":"open","tag":"der","ssn":"t","day":"2026-01-15"}"#))], ..CellCommit::empty() }).expect("ok");
             let ls = em(&c, "ifc.Record", "r2");
-            assert!(ls["status"].is_empty() && ls["tag"].contains(&"pii.ssn".to_owned()) && c.store().read().fact_occurrence_markings("main", "ifc.Record", "r2", None).expect("o").expect("c").is_empty());
+            assert!(ls["status"].is_empty() && ls["tag"].contains(&"pii.ssn".to_owned()) && c.owner().read().fact_occurrence_markings("main", "ifc.Record", "r2", None).expect("o").expect("c").is_empty());
         }
         let q = pred("ifc.Record", fields);
         assert_eq!(mems(&c, &q), []);
@@ -750,8 +750,8 @@ fn predicate_reference_law_and_decision_ifc_enforce_link_classification() {
         if op == "remove" { commit_decision(&mut dc, &dcat, &psl, &turn("pub-add"), &dout("add", "s", "t", false)).expect("ok"); }
         let sl = load_slice(&dc, [FactKey::new("ifc.Secret", "secret"), FactKey::new("ifc.Public", s), FactKey::new("ifc.Public", t)]).expect("s");
         let tn = DecisionTurn { consumes: sp.then(|| Consumed::Observation { id: spf.clone() }), ..turn(id) };
-        let bef = dc.store().image().expect("b");
-        assert!(matches!(commit_decision(&mut dc, &dcat, &sl, &tn, &dout(op, s, t, cr)), Err(DecisionRefusal::ClassifiedLinkMutation)) && dc.store().image().expect("a") == bef);
+        let bef = dc.owner().image().expect("b");
+        assert!(matches!(commit_decision(&mut dc, &dcat, &sl, &tn, &dout(op, s, t, cr)), Err(DecisionRefusal::ClassifiedLinkMutation)) && dc.owner().image().expect("a") == bef);
     }
     let q = pred("ifc.Secret", json!({}));
     let pin = ppin(&q, mems(&dc, &q));
@@ -766,7 +766,7 @@ fn deterministic_replays_preserve_the_ledger_and_delivered_result_on_reopen() {
         let d = sim_dir();
         let path = d.path().join("cell.sqlite");
         let open = || law_cell(NativeEngine::open_unsynced(&path, StoreOptions::default()).expect("e")).expect("r");
-        let st = CellStore::open_bound(&path, law_model(), StoreOptions::default(), &id).expect("b");
+        let st = HostStore::open_bound(&path, law_model(), StoreOptions::default(), &id).expect("b");
         let mut c = SqliteCell::new(st, "law", law_resp).expect("h");
         c.commit(CellCommit { effects: vec![Effect::Perform(law_command(0, 0, p))], events: vec![p], writes: vec![fw_put(law_key(0), FactVersion::ABSENT, law_values(p))], ..CellCommit::empty() }).expect("enq");
         let ClaimOutcome::Fresh(cmd) = c.claim_perform().expect("cl") else { panic!("fresh") };
@@ -778,10 +778,10 @@ fn deterministic_replays_preserve_the_ledger_and_delivered_result_on_reopen() {
         let mut c = open();
         assert_eq!(c.perform().expect("redel"), Some(del.clone()));
         consume(&mut c, &del);
-        let res = c.store().image().expect("img");
+        let res = c.owner().image().expect("img");
         drop(c);
         let mut c = open();
-        assert!(c.perform().expect("none").is_none() && c.store().image().expect("re") == res);
+        assert!(c.perform().expect("none").is_none() && c.owner().image().expect("re") == res);
         res
     };
     hegel(move |tc| { let p = tc.draw(gs::integers::<u8>()); assert_eq!(run(p), run(p)); });

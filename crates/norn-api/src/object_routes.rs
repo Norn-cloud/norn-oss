@@ -36,7 +36,7 @@ use crate::{
     refusal::Refusal,
     scope::{CellScope, ScopeQuery},
 };
-use norn_cell::{MAIN_WORLD, ObjectRecord, StoreReader, engine::SqlEngine};
+use norn_cell::{HostReader, MAIN_WORLD, ObjectRecord, engine::SqlEngine};
 
 /// Largest page a caller may ask for.
 pub const MAX_PAGE: usize = 100;
@@ -182,7 +182,7 @@ pub(crate) fn question_sources_permitted<E: SqlEngine>(
 /// clearance and read rows share one sealed snapshot version.
 pub(crate) fn inherited_type_permitted<E: SqlEngine>(
     host: &DevHost<E>,
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     access: &dyn ObjectAccess,
     actor: Option<&str>,
     object_type: &str,
@@ -207,7 +207,7 @@ pub(crate) fn inherited_type_permitted<E: SqlEngine>(
 /// settlement evidence (never the current type-wide union).
 pub(crate) fn inherited_run_permitted<E: SqlEngine>(
     host: &DevHost<E>,
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     access: &dyn ObjectAccess,
     actor: Option<&str>,
     object_type: &str,
@@ -238,7 +238,7 @@ pub(crate) fn effective_properties<E: SqlEngine>(
     object_type: &str,
 ) -> Result<Option<EffectiveProperties>, Refusal> {
     let cell = host.cell()?;
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     if !reader.model().has_type(object_type) {
         return Ok(None);
     }
@@ -343,7 +343,7 @@ pub(crate) type HeldAndMarked = (
 
 pub(crate) fn held_and_marked<E: SqlEngine>(
     host: &DevHost<E>,
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     rows: &[(bool, ObjectRecord)],
 ) -> Result<HeldAndMarked, Refusal> {
     let readable: Vec<_> = rows
@@ -506,7 +506,7 @@ pub fn get_object<E: SqlEngine>(
 ) -> Result<DisclosedObject, Refusal> {
     let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
     let cell = host.cell()?;
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     if !reader.model().has_type(object_type) {
         return Err(not_found());
     }
@@ -529,7 +529,7 @@ pub fn get_object<E: SqlEngine>(
     let catalog = host.marking_catalog(&reader)?;
     let markings = privacy::row_markings(&reader, &catalog, &row)?;
     let key = (row.object_type.as_str(), row.id.as_str());
-    if markings.is_some() && !object_disclosed(host, cell.store(), &actor, &catalog, key) {
+    if markings.is_some() && !object_disclosed(host, cell.owner(), &actor, &catalog, key) {
         return Err(not_found());
     }
     Ok(project_object(
@@ -623,7 +623,7 @@ pub(crate) fn held_marked_disclosed<E: SqlEngine>(
 pub(crate) type RowWithSources = (ObjectRecord, Vec<norn_cell::flow_run::RunQuestionSource>);
 
 pub(crate) fn rows_with_sources<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     rows: Result<Vec<ObjectRecord>, norn_cell::CellError>,
 ) -> Result<Vec<RowWithSources>, Refusal> {
     let rows = rows.map_err(Refusal::host)?;

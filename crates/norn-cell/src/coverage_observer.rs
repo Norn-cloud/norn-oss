@@ -402,7 +402,7 @@ impl<E, C, I, S: SqlEngine> ObservedSqliteCell<E, C, I, S> {
         commit_seq: u64,
     ) -> BTreeSet<(String, String, String)> {
         let mut violated = BTreeSet::new();
-        let reader = self.inner.store().read();
+        let reader = self.inner.owner().read();
         let Ok(Some(receipt)) = reader.receipt_at(commit_seq) else {
             return violated;
         };
@@ -526,8 +526,8 @@ impl<E, C, I, S: SqlEngine> ObservedSqliteCell<E, C, I, S> {
         is_observed: bool,
         finding_violated: &BTreeSet<(String, String, String)>,
     ) {
-        let model = self.inner.store().model();
-        let reader = self.inner.store().read();
+        let model = self.inner.owner().model();
+        let reader = self.inner.owner().read();
         let ctx = SubjectHoldCtx {
             model,
             reader: &reader,
@@ -689,7 +689,7 @@ impl<E, C, I, S: SqlEngine> ObservedSqliteCell<E, C, I, S> {
 }
 
 fn resolve_concrete_key<S: SqlEngine>(
-    reader: &crate::read::StoreReader<'_, S>,
+    reader: &crate::read::HostReader<'_, S>,
     key: FactKey,
 ) -> FactKey {
     reader
@@ -703,14 +703,14 @@ fn resolve_concrete_key<S: SqlEngine>(
 
 struct SubjectHoldCtx<'a, S: SqlEngine> {
     model: &'a crate::model::Model,
-    reader: &'a crate::read::StoreReader<'a, S>,
+    reader: &'a crate::read::HostReader<'a, S>,
     is_observed: bool,
     finding_violated: &'a BTreeSet<(String, String, String)>,
 }
 
 fn eval_single_law<S: SqlEngine>(
     model: &crate::model::Model,
-    reader: &crate::read::StoreReader<'_, S>,
+    reader: &crate::read::HostReader<'_, S>,
     artifact: &norn_ir::ArtifactEnvelope,
     key: &FactKey,
     effective_values: &JsonObject,
@@ -738,7 +738,7 @@ fn eval_single_law<S: SqlEngine>(
 
 fn evaluate_single_law_hold<S: SqlEngine>(
     model: &crate::model::Model,
-    reader: &crate::read::StoreReader<'_, S>,
+    reader: &crate::read::HostReader<'_, S>,
     artifact: &norn_ir::ArtifactEnvelope,
     law: &LawIR,
     key: &FactKey,
@@ -764,7 +764,7 @@ fn evaluate_single_law_hold<S: SqlEngine>(
 
 fn linked_law_condition_active<S: SqlEngine>(
     model: &crate::model::Model,
-    reader: &crate::read::StoreReader<'_, S>,
+    reader: &crate::read::HostReader<'_, S>,
     artifact: &norn_ir::ArtifactEnvelope,
     law: &LawIR,
     key: &FactKey,

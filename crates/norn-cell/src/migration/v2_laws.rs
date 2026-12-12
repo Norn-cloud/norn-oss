@@ -28,7 +28,7 @@ use crate::engine::{SqlEngine, SqlRow};
 use crate::error::{CellError, DefinitionLawFinding};
 use crate::link_laws::CurrentLinks;
 use crate::model::Model;
-use crate::read::StoreReader;
+use crate::read::HostReader;
 
 pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
     engine: &E,
@@ -56,7 +56,7 @@ pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
             .cloned()
     };
     let active_model = if post_backfill { candidate } else { previous };
-    let reader = StoreReader::new(engine, active_model);
+    let reader = HostReader::new(engine, active_model);
     let (mut checked, mut findings) = (0_u64, Vec::new());
     for (object_type, laws) in after {
         let name = object_type.as_str().to_owned();

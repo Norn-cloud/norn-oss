@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 
 use norn_cell::mapping_bundle::MappingInput;
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
-use norn_cell::{CellError, CellStore, LedgerEntry, MAIN_WORLD, SqliteCell, StoreOptions};
+use norn_cell::{CellError, HostStore, LedgerEntry, MAIN_WORLD, SqliteCell, StoreOptions};
 use norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE;
 use norn_ir::{ArtifactEnvelope, FactRef, ResourceLimitProfile, RuntimeObject, RuntimeValue};
 use norn_kernel::{LogicalTime, ObservationEvent, ObservationId, Observed, Provenance};
@@ -35,7 +35,7 @@ const CUSTOMER: &str = "demo/party/customer";
 
 const SCOPE: &str = "org_demo/dev";
 const OWNER: &str = "demo/party/owner";
-fn setup_store(open: impl FnOnce() -> CellStore) -> Cell {
+fn setup_store(open: impl FnOnce() -> HostStore) -> Cell {
     let cell = SqliteCell::new(open(), SCOPE, |_| BTreeMap::new()).expect("cell");
     norn_cell::check_link_plans_against_wide_scope(true);
     cell
@@ -170,7 +170,7 @@ pub(crate) fn retain_in(
     partition: &str,
 ) -> String {
     let delivery = cell
-        .store()
+        .owner()
         .export_commit_count()
         .expect("delivery sequence");
     let (raw, input) = observed_row(system, row, event, partition, Some(delivery));
@@ -188,18 +188,18 @@ fn raw_of(row: &Value, event: &str) -> (Observed<RuntimeValue>, MappingInput) {
 }
 
 fn claims(cell: &Cell) -> Vec<norn_ir::mapping::ObservedLinkClaim> {
-    cell.store()
+    cell.owner()
         .read()
         .observed_link_claims()
         .expect("link claims")
 }
 
 fn commit_count(cell: &Cell) -> u64 {
-    cell.store().export_commit_count().expect("commit count")
+    cell.owner().export_commit_count().expect("commit count")
 }
 
 fn graph(cell: &Cell) -> BTreeSet<Edge> {
-    let rd = cell.store().read();
+    let rd = cell.owner().read();
     let mut g = BTreeSet::new();
     for c in rd.observed_link_claims().expect("claims") {
         for l in rd
@@ -213,7 +213,7 @@ fn graph(cell: &Cell) -> BTreeSet<Edge> {
 }
 
 fn count_snapshot(cell: &Cell) -> (usize, usize) {
-    let rd = cell.store().read();
+    let rd = cell.owner().read();
     [
         "canon.Item",
         "canon.Party",
@@ -234,11 +234,11 @@ fn count_snapshot(cell: &Cell) -> (usize, usize) {
 }
 
 fn ledger(cell: &Cell) -> Vec<LedgerEntry> {
-    cell.store().read().ledger(0).expect("ledger")
+    cell.owner().read().ledger(0).expect("ledger")
 }
 
 fn end_state(cell: &Cell, entries: &[LedgerEntry]) -> Vec<String> {
-    let rd = cell.store().read();
+    let rd = cell.owner().read();
     let mut st = Vec::new();
     let lim = ReactiveLimits {
         max_scan: 10_000,
@@ -458,14 +458,14 @@ async fn obs_page_commits_export_and_restore_with_their_members() {
     }
     let mut exp = norn_cell::export::Exporter::local(&dir.path().join("export")).expect("exp");
     for seq in 1..=commit_count(&cell) {
-        exp.append(&cell.store().export_record(seq).expect("j").expect("r"))
+        exp.append(&cell.owner().export_record(seq).expect("j").expect("r"))
             .await
             .expect("a");
     }
     let manifest = exp.verify().await.expect("v");
     let target = dir.path().join("restored.sqlite");
-    let model = cell.store().model().clone();
-    CellStore::restore_from(
+    let model = cell.owner().model().clone();
+    HostStore::restore_from(
         &mut exp,
         &target,
         model.clone(),
@@ -476,7 +476,7 @@ async fn obs_page_commits_export_and_restore_with_their_members() {
     .await
     .expect("res");
     let restored = SqliteCell::new(
-        CellStore::open(&target, model, StoreOptions::default()).expect("o"),
+        HostStore::open(&target, model, StoreOptions::default()).expect("o"),
         SCOPE,
         |_| BTreeMap::new(),
     )
@@ -486,8 +486,8 @@ async fn obs_page_commits_export_and_restore_with_their_members() {
         end_state(&cell, &ledger(&cell))
     );
     assert_eq!(
-        restored.store().read().dump().expect("d"),
-        cell.store().read().dump().expect("d")
+        restored.owner().read().dump().expect("d"),
+        cell.owner().read().dump().expect("d")
     );
 }
 
@@ -519,7 +519,7 @@ fn obs_page_members_trace_under_the_default_budget() {
     {
         cell.process_mapping_page(&id).expect("p");
     }
-    let rd = cell.store().read();
+    let rd = cell.owner().read();
     let obj = rd
         .object(MAIN_WORLD, "canon.OrderLine", "demo/order/00042/line/1")
         .expect("r")

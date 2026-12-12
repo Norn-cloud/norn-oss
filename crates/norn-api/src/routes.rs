@@ -185,7 +185,7 @@ pub fn get_defs<E: SqlEngine>(
     )?;
     let installed = host
         .cell()?
-        .store()
+        .owner()
         .read()
         .installed_definitions(query.version)
         .map_err(Refusal::host)?
@@ -236,7 +236,7 @@ pub fn object_counts<E: SqlEngine>(
 ) -> BTreeMap<String, NornQueryTotal> {
     let types: Vec<String> = match host.cell() {
         Ok(cell) => cell
-            .store()
+            .owner()
             .read()
             .model()
             .object_types()
@@ -469,7 +469,7 @@ mod tests {
         authz::{AccessRequest, Authorizer},
         scope::CellScope,
     };
-    use norn_cell::{CellStore, InstalledDefinitionInput, Model, engine::NativeEngine};
+    use norn_cell::{HostStore, InstalledDefinitionInput, Model, engine::NativeEngine};
     use norn_checker::{EntityArtifactSetContext, ReceiptSources};
     use norn_ir::ResourceLimitProfile;
     use norn_ui_checker::check_artifact_set_with_receipt;
@@ -511,12 +511,12 @@ mod tests {
         };
         let eng = NativeEngine::open_in_memory().unwrap();
         let m = Model::from_definitions(&[], &[]).unwrap();
-        let store = CellStore::provision_definitions(eng, m, &input, &scope.key()).unwrap();
+        let store = HostStore::provision_definitions(eng, m, &input, &scope.key()).unwrap();
         DevHost::from_store(store, scope, |c| c.payload.clone()).unwrap()
     }
     fn installed(host: &DevHost<NativeEngine>) -> InstalledDefinitionSet {
         let cell = host.cell().unwrap();
-        cell.store()
+        cell.owner()
             .read()
             .installed_definitions(None)
             .unwrap()
@@ -633,7 +633,7 @@ mod tests {
     #[test]
     fn admitted_document_and_missing_version_preserve_cell_state() {
         let (actor, host) = (Some("reviewer@demo"), host().with_authorizer(Fixture));
-        let before = host.cell().unwrap().store().verified_head().unwrap();
+        let before = host.cell().unwrap().owner().verified_head().unwrap();
         let res = get_defs(&host, &query(), actor).unwrap();
         assert!(res.admitted && res.artifacts.len() == 1);
         assert_eq!(res.artifacts.first().unwrap().get(), SOURCE.trim());
@@ -647,7 +647,7 @@ mod tests {
         let mut absent = query();
         absent.version = Some(999);
         assert_eq!(get_defs(&host, &absent, actor).unwrap_err().status, 404);
-        let after = host.cell().unwrap().store().verified_head().unwrap();
+        let after = host.cell().unwrap().owner().verified_head().unwrap();
         assert_eq!(before, after);
     }
     struct OverBase {

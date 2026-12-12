@@ -12,7 +12,7 @@ use norn_cell::engine::SqlEngine as _;
 use norn_cell::export::ExportRecord;
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    CellError, CellStore, CommitBatch, FactWriteRow, InstalledDefinitionInput, LinkChange,
+    CellError, CommitBatch, FactWriteRow, HostStore, InstalledDefinitionInput, LinkChange,
     MAIN_WORLD, Model, StoreOptions,
 };
 use norn_ir::{ObjectTypeDef, RuntimeValue};
@@ -81,8 +81,8 @@ fn event(kind: &str) -> RuntimeValue {
 /// A bound in-memory cell with three steady-state commits after its first:
 /// a multi-fact create, links between them, and a large text value.
 #[allow(clippy::expect_used, reason = "test fixture")]
-fn steady_store() -> CellStore {
-    let mut store = CellStore::open_in_memory(model()).expect("store");
+fn steady_store() -> HostStore {
+    let mut store = HostStore::open_in_memory(model()).expect("store");
     store.bind("scope", SCOPE).expect("scope");
     let mut first = batch(100, "first");
     first.events.push(event("residue.first"));
@@ -101,7 +101,7 @@ fn steady_store() -> CellStore {
 }
 
 #[allow(clippy::expect_used, reason = "test helper")]
-fn journal_row(store: &CellStore, seq: u64) -> (String, String) {
+fn journal_row(store: &HostStore, seq: u64) -> (String, String) {
     store
         .conn
         .query_row(
@@ -115,7 +115,7 @@ fn journal_row(store: &CellStore, seq: u64) -> (String, String) {
 }
 
 #[allow(clippy::expect_used, reason = "test helper")]
-fn count(store: &CellStore, table: &str) -> i64 {
+fn count(store: &HostStore, table: &str) -> i64 {
     store
         .conn
         .query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), &[], |row| {
@@ -128,7 +128,7 @@ fn count(store: &CellStore, table: &str) -> i64 {
 /// stored hash is the Norn1 hash of the complete record's canonical bytes,
 /// and its receipt and entries are the commit's own rows.
 #[allow(clippy::expect_used, reason = "test assertion helper")]
-fn assert_exact(store: &CellStore, seq: u64, residue: bool) -> ExportRecord {
+fn assert_exact(store: &HostStore, seq: u64, residue: bool) -> ExportRecord {
     let (hash, raw) = journal_row(store, seq);
     assert_eq!(raw.starts_with(RESIDUE), residue, "commit {seq}: {raw:.80}");
     assert_eq!(raw.starts_with(PACKED), !residue, "commit {seq}: {raw:.80}");
@@ -197,7 +197,7 @@ fn steady_main_commits_store_residues_that_rebuild_their_hashed_records() {
 #[allow(clippy::expect_used, reason = "test")]
 fn a_batch_command_result_and_another_world_keep_the_packed_encoding() {
     let dir = tempfile::tempdir().expect("directory");
-    let mut store = CellStore::open(
+    let mut store = HostStore::open(
         &dir.path().join("cell.sqlite"),
         model(),
         StoreOptions::default(),
@@ -255,7 +255,7 @@ fn install_input() -> (Model, InstalledDefinitionInput) {
 #[allow(clippy::expect_used, reason = "test")]
 fn records_before_and_after_an_install_rebuild_their_own_model() {
     let before = Model::from_definitions(&[], &[]).expect("empty model");
-    let mut store = CellStore::open_in_memory(before.clone()).expect("store");
+    let mut store = HostStore::open_in_memory(before.clone()).expect("store");
     store.bind("scope", SCOPE).expect("scope");
     let mut first = batch(100, "first");
     first.events.push(event("residue.first"));
@@ -281,7 +281,7 @@ fn records_before_and_after_an_install_rebuild_their_own_model() {
     assert_eq!(count(&store, "_norn_export_context"), 2);
 }
 
-fn refuses(store: &CellStore, seq: u64, what: &str) {
+fn refuses(store: &HostStore, seq: u64, what: &str) {
     assert!(
         matches!(
             store.local_export_record(seq),

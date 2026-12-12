@@ -461,7 +461,7 @@ impl<E: SqlEngine> norn_api::question_routes::QuestionRuntime<E> for ScopedQuest
     }
     fn snapshot(
         &self,
-        store: &norn_cell::CellStore<E>,
+        store: &norn_cell::HostStore<E>,
         plan: &norn_checker::metric::compute::QuestionPlan,
         actor: &str,
     ) -> Result<norn_api::question_routes::QuestionSnapshot, Refusal> {
@@ -469,7 +469,7 @@ impl<E: SqlEngine> norn_api::question_routes::QuestionRuntime<E> for ScopedQuest
     }
     fn snapshot_at(
         &self,
-        store: &norn_cell::CellStore<E>,
+        store: &norn_cell::HostStore<E>,
         plan: &norn_checker::metric::compute::QuestionPlan,
         actor: &str,
         answered: Option<(u64, u64)>,
@@ -504,7 +504,7 @@ impl<E: SqlEngine> norn_api::question_routes::QuestionRuntime<E> for ScopedQuest
     }
     fn evaluate(
         &self,
-        store: &norn_cell::CellStore<E>,
+        store: &norn_cell::HostStore<E>,
         plan: &norn_checker::metric::compute::QuestionPlan,
         context: norn_cell::compute::QueryContext,
         visible: &mut dyn FnMut(
@@ -516,7 +516,7 @@ impl<E: SqlEngine> norn_api::question_routes::QuestionRuntime<E> for ScopedQuest
     }
     fn evaluate_known_at(
         &self,
-        store: &norn_cell::CellStore<E>,
+        store: &norn_cell::HostStore<E>,
         plan: &norn_checker::metric::compute::QuestionPlan,
         context: norn_cell::compute::QueryContext,
         cutoff: norn_cell::KnowledgeCutoff,
@@ -530,7 +530,7 @@ impl<E: SqlEngine> norn_api::question_routes::QuestionRuntime<E> for ScopedQuest
     }
     fn evaluate_in_fork(
         &self,
-        store: &norn_cell::CellStore<E>,
+        store: &norn_cell::HostStore<E>,
         plan: &norn_checker::metric::compute::QuestionPlan,
         context: norn_cell::compute::QueryContext,
         visible: &mut dyn FnMut(

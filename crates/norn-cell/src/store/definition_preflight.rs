@@ -1,8 +1,8 @@
 //! Preflight for activating a retained definition set.
 
 use super::{
-    Arc, CellError, CommitBatch, DefinitionInstallContext, DefinitionPreflight,
-    InstalledDefinitionSet, MAIN_WORLD, Model, SqlEngine, StoreReader, definition_by_version,
+    Arc, CellError, CommitBatch, DefinitionInstallContext, DefinitionPreflight, HostReader,
+    InstalledDefinitionSet, MAIN_WORLD, Model, SqlEngine, definition_by_version,
     preflight_marking_definition_changes, preflight_mask_policy_changes, preflight_retained,
     preflight_riding, preflight_source_marking_changes, resolve_layout_snapshot,
     validate_readmission, verify_admission_receipt,
@@ -113,7 +113,7 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         .unwrap_or(0)
         .checked_add(1)
         .ok_or(CellError::OutOfRange("definitions version"))?;
-    let commit_seq = StoreReader::new(engine, previous_model).next_commit_seq()?;
+    let commit_seq = HostReader::new(engine, previous_model).next_commit_seq()?;
     Ok(DefinitionPreflight {
         quantity,
         installed: InstalledDefinitionSet {

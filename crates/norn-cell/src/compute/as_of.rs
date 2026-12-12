@@ -2,7 +2,7 @@
 //!
 //! [`AsOfReader`] is constructed only from an authenticated [`KnowledgeCutoff`]
 //! and a seeded [`crate::history::HistoryRead`] under the caller's single store
-//! transaction. It intentionally does not implement `Deref<Target = StoreReader>`
+//! transaction. It intentionally does not implement `Deref<Target = HostReader>`
 //! or expose its underlying reader, so historical evaluation helpers cannot
 //! accidentally reach live-world state, live links, or `CurrentLinks`.
 
@@ -17,7 +17,7 @@ use norn_ir::DataQualityFinding;
 use super::{Contributions, QueryContext, RowVisibilityRole, VisibilityGate, historical, refused};
 use crate::engine::SqlEngine;
 use crate::reactive::{BudgetedRead, DecodeBudget};
-use crate::{CellError, KnowledgeCutoff, LedgerHead, ObjectRecord, StoreReader};
+use crate::{CellError, HostReader, KnowledgeCutoff, LedgerHead, ObjectRecord};
 
 /// Collected membership, exclusions, and contributions for one snapshot scan.
 #[derive(Default)]
@@ -32,7 +32,7 @@ pub(crate) struct CollectedMembers {
 
 /// Cutoff-bound historical reader scoped to one authenticated frontier.
 pub(crate) struct AsOfReader<'r, 'c, E: SqlEngine> {
-    reader: &'r StoreReader<'c, E>,
+    reader: &'r HostReader<'c, E>,
     history: crate::history::HistoryRead<'r, 'c, E>,
     cutoff: KnowledgeCutoff,
     revision: LedgerHead,
@@ -44,7 +44,7 @@ impl<'r, 'c, E: SqlEngine> AsOfReader<'r, 'c, E> {
     /// Authenticate `cutoff` at `now_ms` and seed one bounded historical reader
     /// under the caller's transaction snapshot.
     pub(crate) fn open(
-        reader: &'r StoreReader<'c, E>,
+        reader: &'r HostReader<'c, E>,
         cutoff: KnowledgeCutoff,
         now_ms: u64,
         budget: &mut DecodeBudget,
@@ -334,7 +334,7 @@ fn charge_distinct_ids(
 }
 
 fn load_authenticated_connection<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     hist_world: &str,
     conn_id: &str,
     ver: i64,
@@ -365,7 +365,7 @@ fn str_field<'a>(rec: &'a ObjectRecord, key: &str) -> Option<&'a str> {
 }
 
 fn verify_all_connection_versions<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     hist_world: &str,
     conn_id: &str,
     max_ver: i64,
@@ -403,7 +403,7 @@ fn verify_all_connection_versions<E: SqlEngine>(
 }
 
 fn next_indexed_text<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     index: &str,
     expr: &str,
     extra_where: &str,
@@ -428,7 +428,7 @@ fn next_indexed_text<E: SqlEngine>(
 }
 
 fn scan_foreign_mapping_in_range<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     hist_world: &str,
     conn_id: &str,
     (after_seq, max_ver): (i64, i64),
@@ -452,7 +452,7 @@ fn scan_foreign_mapping_in_range<E: SqlEngine>(
 /// back to the PK-bounded scan after `MAX_SKIP_SCAN_STEPS` distinct keys so
 /// arbitrary post-pin distinct mappings keep work strictly flat.
 fn latest_foreign_connection_version<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     hist_world: &str,
     conn_id: &str,
     max_ver: i64,
@@ -523,7 +523,7 @@ fn latest_foreign_connection_version<E: SqlEngine>(
 /// subset of `active` dataset keys carried by any foreign `failed` report
 /// (`None` means a skipped version was invalid/non-failed or exceeded bounds).
 fn verify_failed_gap<'a, E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     hist_world: &str,
     conn_id: &str,
     (v_before, v_first): (Option<i64>, i64),
@@ -577,7 +577,7 @@ fn verify_failed_gap<'a, E: SqlEngine>(
 }
 
 fn apply_rewind_witness<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     hist_world: &str,
     conn_id: &str,
     witness_ver: i64,
@@ -603,7 +603,7 @@ fn apply_rewind_witness<E: SqlEngine>(
 }
 
 fn scan_rewind_in_range<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     hist_world: &str,
     conn_id: &str,
     (lower, upper): (i64, i64),
@@ -655,7 +655,7 @@ fn scan_rewind_in_range<E: SqlEngine>(
 }
 
 fn prove_rewind_in_range<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     hist_world: &str,
     conn_id: &str,
     (lower, upper): (i64, i64),
@@ -731,7 +731,7 @@ fn prove_rewind_in_range<E: SqlEngine>(
 }
 
 fn first_run_version_valid<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     hist_world: &str,
     conn_id: &str,
     v_first: i64,
@@ -753,7 +753,7 @@ fn first_run_version_valid<E: SqlEngine>(
 }
 
 fn indexed_run_bounds<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     hist_world: &str,
     conn_id: &str,
     cur_wm: &str,
@@ -788,7 +788,7 @@ fn indexed_run_bounds<E: SqlEngine>(
 }
 
 fn prove_cursor_runs<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     hist_world: &str,
     conn_id: &str,
     bv: Option<i64>,
@@ -883,7 +883,7 @@ fn prove_cursor_runs<E: SqlEngine>(
 }
 
 pub(super) fn connection_history_proves_cursors_at<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     conn: &ObjectRecord,
     binding: (&str, &str),
@@ -968,11 +968,11 @@ mod tests {
     use crate::test_door::TestCommit as _;
     use norn_ir::RuntimeValue;
 
-    fn open_conn_store() -> (crate::CellStore<crate::engine::NativeEngine>, String) {
+    fn open_conn_store() -> (crate::HostStore<crate::engine::NativeEngine>, String) {
         let obj_raw = r#"{"name":"source.Connection","properties":[{"id":"status","type":{"kind":"text"}},{"id":"mapping_id","type":{"kind":"text"}},{"id":"watermark","type":{"kind":"text"}}]}"#;
         let def: norn_ir::ObjectTypeDef = serde_json::from_str(obj_raw).expect("connection type");
         let model = crate::Model::from_definitions(&[def], &[]).expect("model");
-        let mut store = crate::CellStore::open_in_memory(model.clone()).expect("store");
+        let mut store = crate::HostStore::open_in_memory(model.clone()).expect("store");
         let entity: norn_ir::ArtifactEnvelope = serde_json::from_str(&format!(
             r#"{{"irVersion":"0.1","artifactId":"source.Connection.entity","kind":"entity","name":"Connection","namespace":"source","version":"1.0.0","lifecycle":"active","dependencies":[],"scope":{{}},"provenance":{{"source":"system","sourcePath":"source.Connection.entity.json"}},"payload":{{"entityVersion":"2.0","objectType":{obj_raw}}}}}"#
         ))
@@ -1000,7 +1000,7 @@ mod tests {
     }
 
     fn put_conn(
-        store: &mut crate::CellStore<crate::engine::NativeEngine>,
+        store: &mut crate::HostStore<crate::engine::NativeEngine>,
         mapping_id: &str,
         status: &str,
         watermark: &str,
@@ -1032,7 +1032,7 @@ mod tests {
     }
 
     fn proves_both(
-        store: &crate::CellStore<crate::engine::NativeEngine>,
+        store: &crate::HostStore<crate::engine::NativeEngine>,
         binding: &str,
         first: &str,
         second: &str,

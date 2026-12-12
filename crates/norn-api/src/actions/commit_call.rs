@@ -32,7 +32,7 @@ pub(super) fn commit_call<E: SqlEngine>(
         .as_ref()
         .map(|observer| catalog.clone().with_decision_observer(observer.as_ref()));
     let catalog = observed_catalog.as_ref().unwrap_or(catalog);
-    let retained = host.retained(&cell.store().read())?;
+    let retained = host.retained(&cell.owner().read())?;
     let v2 = retained.as_ref().map(|(_, actions)| &actions.v2);
     let kernel_authorizer = KernelAuthorizer(host.authorizer.as_ref(), host.scope(), v2);
     let commit = |cell: &mut crate::host::ActionCell<E>| {

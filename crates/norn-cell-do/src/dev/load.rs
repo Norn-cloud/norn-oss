@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, MappingOutcome, SqliteCell};
+use norn_cell::{HostStore, MappingOutcome, SqliteCell};
 use norn_ir::{RuntimeObject, RuntimeValue};
 use norn_kernel::{ObservationEvent, Observed};
 use serde_json::Value;
@@ -62,10 +62,10 @@ fn snapshot(path: &Path) -> Result<Snapshot, String> {
 /// Load every snapshot into `store` through the mapping path and give the
 /// store back, ready to be served.
 pub(crate) fn load(
-    store: CellStore<NativeEngine>,
+    store: HostStore<NativeEngine>,
     scope: &str,
     paths: &[PathBuf],
-) -> Result<(CellStore<NativeEngine>, Loaded), String> {
+) -> Result<(HostStore<NativeEngine>, Loaded), String> {
     let snapshots = paths
         .iter()
         .map(|path| snapshot(path))
@@ -317,7 +317,7 @@ mod tests {
         )
         .unwrap();
         let store =
-            CellStore::provision_definitions(engine, admitted.model, &admitted.input, scope)
+            HostStore::provision_definitions(engine, admitted.model, &admitted.input, scope)
                 .unwrap();
         let paths: Vec<PathBuf> = names(&template()["data"])
             .iter()

@@ -21,7 +21,7 @@ pub(crate) use maintain::{
 };
 
 use super::{
-    CellError, FACT_VALUES, HistoryRead, KnowledgeCutoff, SqlEngine, SqlRow, StoreReader, params,
+    CellError, FACT_VALUES, HistoryRead, HostReader, KnowledgeCutoff, SqlEngine, SqlRow, params,
     to_i64, to_u64, unproven_snapshot,
 };
 use crate::reactive::{BudgetedRead, DecodeBudget};
@@ -45,7 +45,7 @@ impl Candidate {
     }
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Distinct subject IDs across `kind`'s root type subtree committed on or
     /// before `frontier`, read strictly from the partial `version = 1` covering
     /// index so objects with >10,000 revisions scan one row per distinct ID.

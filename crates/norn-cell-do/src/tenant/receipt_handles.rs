@@ -6,7 +6,7 @@ use norn_api::question_routes::{AdHocQuestions, QuestionRuntime, QuestionSnapsho
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_cell::engine::SqlEngine;
-use norn_cell::{CellStore, ObjectRecord};
+use norn_cell::{HostStore, ObjectRecord};
 use norn_checker::EffectiveCatalog;
 use norn_checker::metric::compute::QuestionPlan;
 use norn_ir::MetricDefinition;
@@ -24,7 +24,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for ReceiptHandles {
     }
     fn snapshot(
         &self,
-        _store: &CellStore<E>,
+        _store: &HostStore<E>,
         _plan: &QuestionPlan,
         _actor: &str,
     ) -> Result<QuestionSnapshot, Refusal> {

@@ -22,7 +22,7 @@ use norn_checker::transform::{
 use norn_ir::metric::TimeGrain;
 use norn_ir::{AggregateFn, Decimal, DedupeKeep, JoinKind, RuntimeValue, SortDirection, WindowFn};
 
-use super::{CellError, CellStore, Engine, SqlEngine, UNSUPPORTED_ENGINE, refused};
+use super::{CellError, Engine, HostStore, SqlEngine, UNSUPPORTED_ENGINE, refused};
 use crate::ObjectRecord;
 use crate::compute::transform::{RowAccess, TransformResult, eval_refusal};
 
@@ -37,7 +37,7 @@ fn unsupported<T>() -> Result<T, CellError> {
     Err(refused(UNSUPPORTED_ENGINE))
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// VIEW-ENGINE-1: evaluate an admitted transform in embedded `DuckDB` over
     /// the authorized snapshot [`Self::evaluate_transform`] reads; the
     /// envelope differs only in its engine label.

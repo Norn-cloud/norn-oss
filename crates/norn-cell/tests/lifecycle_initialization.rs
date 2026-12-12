@@ -65,8 +65,8 @@ fn snapshot<E: serde::Serialize + 'static>(
     cell: &SqliteCell<E, JsonObject, JsonObject>,
     key: &FactKey,
 ) -> (String, String, FactVersion) {
-    let head = cell.store().verified_head().expect("verified head");
-    let dump = cell.store().read().dump().expect("dump");
+    let head = cell.owner().verified_head().expect("verified head");
+    let dump = cell.owner().read().dump().expect("dump");
     let state = cell.load(key).expect("loads");
     assert!(state.values.is_none(), "{key} must not exist");
     (format!("{head:?}"), format!("{dump:?}"), state.version)
@@ -111,7 +111,7 @@ fn create_and_publish(pages: u64) -> DecisionOutput {
 }
 #[allow(clippy::expect_used, reason = "test fixture setup")]
 fn prepared_create_and_publish(cell: &Cell, pages: u64) -> Commit {
-    let model = cell.store().model().clone();
+    let model = cell.owner().model().clone();
     let catalog = model.type_catalog();
     let slice = load_slice(cell, [document()]).expect("slice");
     decision_cell_commit_with_host(
@@ -135,7 +135,7 @@ fn status(cell: &Cell, key: &FactKey) -> Option<String> {
 #[test]
 fn a_legal_create_and_transition_in_one_commit_is_admitted() {
     let mut cell = cell();
-    let model = cell.store().model().clone();
+    let model = cell.owner().model().clone();
     let catalog = model.type_catalog();
     let slice = load_slice(&cell, [document()]).expect("slice");
     let output = create_and_publish(3);
@@ -163,7 +163,7 @@ fn observe_document(
     CellCommit<ObservationEvent, JsonObject, JsonObject>,
     ObservationAuthorization,
 ) {
-    let model = cell.store().model().clone();
+    let model = cell.owner().model().clone();
     let catalog = model.type_catalog();
     let key = document();
     let slice = load_slice(cell, [key.clone()]).expect("slice");

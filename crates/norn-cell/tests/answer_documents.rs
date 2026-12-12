@@ -13,7 +13,7 @@ use norn_kernel::LogicalTime;
 
 /// [`query_support::load_batch`], committed raw (this suite is compiled in
 /// the crate).
-fn load(store: &mut norn_cell::CellStore) {
+fn load(store: &mut norn_cell::HostStore) {
     store.commit(&load_batch()).expect("native fixture commit");
 }
 
@@ -51,11 +51,11 @@ fn scrap_yield_answers_are_the_evaluators_exact_documents() {
     let (mut host, quarantine_plan, quarantine_context) = quality_fixture();
     capture_quality(&mut host, 80_000, "bad-source");
     let excluded = host
-        .store()
+        .owner()
         .evaluate_question(&quarantine_plan, quarantine_context.clone(), |_| Ok(true))
         .expect("engine-owned quarantine answer");
     let finding = host
-        .store()
+        .owner()
         .read()
         .observation_findings(&quarantine_context.world, TYPE, "SYN-MELT-15-1")
         .expect("finding")

@@ -12,7 +12,7 @@ use crate::{
     refusal::Refusal,
     scope::ScopeQuery,
 };
-use norn_cell::{CellError, CellStore, MAIN_WORLD, ObjectRecord, engine::SqlEngine};
+use norn_cell::{CellError, HostStore, MAIN_WORLD, ObjectRecord, engine::SqlEngine};
 use norn_checker::metric::compute::QuestionPlan;
 
 /// PRIVACY-4 / S2: refuse any grouped or filtered path
@@ -21,7 +21,7 @@ use norn_checker::metric::compute::QuestionPlan;
 /// complete.
 pub(super) fn refuse_labeled_paths_on<E: SqlEngine>(
     host: &DevHost<E>,
-    reader: &norn_cell::StoreReader<'_, E>,
+    reader: &norn_cell::HostReader<'_, E>,
     plan: &QuestionPlan,
     world: &str,
     historical: bool,
@@ -78,7 +78,7 @@ pub(super) enum FrontierCheck {
 /// snapshot. Surfaces any newly introduced marking refusal first.
 pub(super) fn verify_checked_snapshot<E: SqlEngine>(
     host: &DevHost<E>,
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     plan: &QuestionPlan,
     snapshot: &CheckedSnapshot<'_>,
 ) -> Result<(), Refusal> {
@@ -139,11 +139,11 @@ fn fork_answer_plan<E: SqlEngine>(
     key: &[u8],
 ) -> Result<DisclosedForkAnswer, Refusal> {
     let cell = host.cell()?;
-    if cell.store().fork_pin().is_none() {
+    if cell.owner().fork_pin().is_none() {
         return Err(Refusal::from_compute(CellError::WorldSimulationForbidden));
     }
-    let checked_version = crate::object_routes::version_of(&cell.store().read())?;
-    let snapshot = runtime.snapshot(cell.store(), plan, actor)?;
+    let checked_version = crate::object_routes::version_of(&cell.owner().read())?;
+    let snapshot = runtime.snapshot(cell.owner(), plan, actor)?;
     if snapshot.context.scope != host.scope().key() {
         return Err(read_denied());
     }
@@ -151,22 +151,22 @@ fn fork_answer_plan<E: SqlEngine>(
         return Err(Refusal::from_compute(CellError::ForkInvalidWorld));
     }
     let historical = plan.as_of();
-    refuse_labeled_paths_on(host, &cell.store().read(), plan, MAIN_WORLD, historical)?;
+    refuse_labeled_paths_on(host, &cell.owner().read(), plan, MAIN_WORLD, historical)?;
     let mut disclosure = crate::flow_question::RowDisclosureState::default();
     let mut visible = |row: &ObjectRecord, role| {
         crate::privacy::source_grants::row_visible(
-            (host, runtime, cell.store()),
+            (host, runtime, cell.owner()),
             (actor, question, MAIN_WORLD),
             row,
             role,
             &mut disclosure,
         )
     };
-    let outcome = runtime.evaluate_in_fork(cell.store(), plan, snapshot.context, &mut visible);
+    let outcome = runtime.evaluate_in_fork(cell.owner(), plan, snapshot.context, &mut visible);
     let evaluated_frontier = outcome.as_ref().ok().map(|fork| fork.result.known_as_of);
     let disclosed = outcome.map(|fork| {
         project_fork_answer(
-            (host, runtime, cell.store()),
+            (host, runtime, cell.owner()),
             (actor, question, key, plan),
             &disclosure,
             fork,
@@ -174,7 +174,7 @@ fn fork_answer_plan<E: SqlEngine>(
     });
     verify_checked_snapshot(
         host,
-        cell.store(),
+        cell.owner(),
         plan,
         &CheckedSnapshot {
             world: MAIN_WORLD,
@@ -220,7 +220,7 @@ fn admit_world_question<'h, 'a, 'r, E: SqlEngine>(
     let retained = {
         let _epoch = host.definition_read()?;
         let cell = host.cell()?;
-        cell.store()
+        cell.owner()
             .read()
             .retained_definition(question, None)
             .map_err(Refusal::host)?

@@ -9,7 +9,7 @@ use std::fmt::Display;
 use norn_cell::engine::SqlEngine;
 use norn_cell::flow_run::QuestionStepPin;
 use norn_cell::retained::{RetainedDefinitionRecord, RetainedLifecycle};
-use norn_cell::{InstalledDefinitionSet, StoreReader};
+use norn_cell::{HostReader, InstalledDefinitionSet};
 use norn_checker::ArtifactRef;
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::metric::compute::{QuestionPlan, admit as admit_declared_plan};
@@ -74,7 +74,7 @@ fn check_explicit_pin(
 }
 
 fn check_inactive_retained_on<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     question_id: &str,
     run_definitions_version: Option<u64>,
     explicit: Option<&QuestionStepPin>,
@@ -98,7 +98,7 @@ fn check_inactive_retained_on<E: SqlEngine>(
 }
 
 /// Verification coordinates for a retained `"question"` definition checked
-/// atomically inside the answer's held `StoreReader` snapshot.
+/// atomically inside the answer's held `HostReader` snapshot.
 pub(crate) struct RetainedPinTarget<'a> {
     pub(crate) initial: &'a RetainedDefinitionRecord,
     pub(crate) initial_version: Option<u64>,
@@ -111,7 +111,7 @@ pub(crate) struct RetainedPinTarget<'a> {
 }
 
 fn check_same_version_bindings<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     scope: &CellScope,
     question_id: &str,
     plan: &QuestionPlan,
@@ -145,7 +145,7 @@ fn check_same_version_bindings<E: SqlEngine>(
 /// `reader` (zero gap between pin verification and answer evaluation).
 pub(crate) fn verify_retained_pin_on<E: SqlEngine>(
     scope: &CellScope,
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     target: &RetainedPinTarget<'_>,
 ) -> Result<(), Refusal> {
     let record = reader
@@ -214,7 +214,7 @@ pub(crate) fn verify_retained_pin_on<E: SqlEngine>(
 
 fn verify_retained_cross_version<E: SqlEngine>(
     scope: &CellScope,
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     (record, started_version, start_conn_map, active_digest): (
         &RetainedDefinitionRecord,
         u64,
@@ -260,7 +260,7 @@ fn verify_retained_cross_version<E: SqlEngine>(
 }
 
 /// Verification coordinates for a pre-admitted named question checked
-/// atomically inside the answer's held `StoreReader` snapshot.
+/// atomically inside the answer's held `HostReader` snapshot.
 pub(crate) struct NamedPinTarget<'a> {
     pub(crate) question_id: &'a str,
     pub(crate) plan: &'a QuestionPlan,
@@ -320,7 +320,7 @@ fn plans_equivalent(left: &QuestionPlan, right: &QuestionPlan) -> Result<bool, R
 /// pre-admitted named question on the answer's held snapshot `reader`.
 pub(crate) fn verify_named_pin_on<E: SqlEngine>(
     scope: &CellScope,
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     target: &NamedPinTarget<'_>,
 ) -> Result<(), Refusal> {
     let static_pinned = match target.run_named_question_pin {
@@ -472,7 +472,7 @@ fn derive_space(scope: &CellScope, artifacts: &[ArtifactEnvelope]) -> Result<Met
 /// Canonical 64-hex digest of the effective question, its resolved plan, and
 /// its full typed dependency closure in `set`.
 pub(crate) fn effective_closure_digest<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     scope: &CellScope,
     question_id: &str,
     plan: &QuestionPlan,
@@ -1004,7 +1004,7 @@ mod tests {
     use crate::flow_question::question_step_codes;
     use norn_cell::engine::NativeEngine;
     use norn_cell::flow_run::ConnectionBindingPin;
-    use norn_cell::{CellStore, MAIN_WORLD, Model, SqliteCell};
+    use norn_cell::{HostStore, MAIN_WORLD, Model, SqliteCell};
     use norn_ir::RuntimeValue;
     use norn_kernel::cell_host::JsonObject;
     use norn_kernel::{
@@ -1027,7 +1027,7 @@ mod tests {
     }
 
     fn open_connection_cell() -> TestCell {
-        let store = CellStore::open_in_memory(connection_model()).unwrap();
+        let store = HostStore::open_in_memory(connection_model()).unwrap();
         SqliteCell::new(
             store,
             "org_demo/dev".to_owned(),
@@ -1044,7 +1044,7 @@ mod tests {
         at_ms: u64,
     ) {
         let expected = FactVersion(
-            cell.store()
+            cell.owner()
                 .read()
                 .version(MAIN_WORLD, "source.Connection", id)
                 .unwrap(),
@@ -1093,7 +1093,7 @@ mod tests {
 
         let empty_configured = BTreeSet::new();
         let bindings =
-            effective_connection_bindings_within(&cell.store().read(), &empty_configured, 10)
+            effective_connection_bindings_within(&cell.owner().read(), &empty_configured, 10)
                 .unwrap();
         assert_eq!(
             bindings,
@@ -1111,7 +1111,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            capture_run_start_bindings(&cell.store().read(), &empty_configured).unwrap(),
+            capture_run_start_bindings(&cell.owner().read(), &empty_configured).unwrap(),
             Some(bindings.clone())
         );
 
@@ -1123,7 +1123,7 @@ mod tests {
             3_000,
         );
         let with_second =
-            effective_connection_bindings_within(&cell.store().read(), &empty_configured, 10)
+            effective_connection_bindings_within(&cell.owner().read(), &empty_configured, 10)
                 .unwrap();
         assert_ne!(with_second, bindings);
         assert!(with_second.contains(&ConnectionBindingPin {
@@ -1145,7 +1145,7 @@ mod tests {
             },
         ]);
         let with_configured =
-            effective_connection_bindings_within(&cell.store().read(), &configured, 10).unwrap();
+            effective_connection_bindings_within(&cell.owner().read(), &configured, 10).unwrap();
         assert!(with_configured.contains(&ConnectionBindingPin {
             connection_id: "cfg-only".to_owned(),
             mapping_id: "erpnext.rest.mapping".to_owned(),
@@ -1157,7 +1157,7 @@ mod tests {
             connector_id: Some("erpnext.bound.connector".to_owned()),
         }));
 
-        let err = effective_connection_bindings_within(&cell.store().read(), &empty_configured, 1)
+        let err = effective_connection_bindings_within(&cell.owner().read(), &empty_configured, 1)
             .expect_err("truncated connection scan must fail closed");
         assert_eq!(err.code, question_step_codes::PIN_UNAVAILABLE);
     }

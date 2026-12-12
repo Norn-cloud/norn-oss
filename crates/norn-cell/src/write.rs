@@ -19,7 +19,7 @@ use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 use crate::model::{ColumnRef, Model};
 use crate::read::{
-    LedgerEntry, ObjectRecord, StoreReader, column_list, next, placeholders, to_i64, to_u64,
+    HostReader, LedgerEntry, ObjectRecord, column_list, next, placeholders, to_i64, to_u64,
 };
 use crate::store::{
     CommitBatch, Consumption, EffectRow, FactWriteRow, LinkChange, LinkedRow, OutboxCommand,
@@ -256,8 +256,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         self
     }
 
-    pub(crate) const fn reader(&self) -> StoreReader<'_, E> {
-        let reader = StoreReader::new(self.conn, self.model)
+    pub(crate) const fn reader(&self) -> HostReader<'_, E> {
+        let reader = HostReader::new(self.conn, self.model)
             .with_pending_digests(self.commit_seq, &self.pending_snapshot_digests);
         match self.mapping_plans {
             Some(plans) => reader.with_mapping_plans(plans),

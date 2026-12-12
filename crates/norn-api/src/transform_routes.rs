@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use http::StatusCode;
 use norn_cell::compute::materialize::{MaterializationState, Served};
 use norn_cell::compute::transform::RowAccess;
-use norn_cell::{CellStore, MAIN_WORLD, ObjectRecord, engine::SqlEngine};
+use norn_cell::{HostStore, MAIN_WORLD, ObjectRecord, engine::SqlEngine};
 use norn_checker::transform::{Column, Materialization, NodeSchema, Step, TransformPlan, admit};
 use norn_ir::{ArtifactEnvelope, PropertyAdditivity, PropertyTypeName, RuntimeValue};
 use norn_kernel::LogicalTime;
@@ -320,7 +320,7 @@ fn row_not_found() -> Refusal {
 
 /// Admit `transform` against the cell's installed definitions.
 fn installed_plan<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     transform: &str,
 ) -> Result<TransformPlan, Refusal> {
     let installed = store
@@ -385,7 +385,7 @@ fn row_access<E: SqlEngine>(
 /// evaluates or refreshes the transform.
 fn check_inherited_inputs<E: SqlEngine>(
     host: &DevHost<E>,
-    reader: &norn_cell::StoreReader<'_, E>,
+    reader: &norn_cell::HostReader<'_, E>,
     access: &dyn ObjectAccess,
     actor: &str,
     plan: &TransformPlan,
@@ -425,7 +425,7 @@ fn evaluate<E: SqlEngine>(
 ) -> Result<EvaluatedTransform, Refusal> {
     let (_epoch, actor) = transform_gate(host, scope, actor)?;
     let cell = host.cell()?;
-    let store = cell.store();
+    let store = cell.owner();
     let eval_defs = store
         .read()
         .active_definitions_identity()
@@ -734,7 +734,7 @@ pub fn get_transform_plan<E: SqlEngine>(
 ) -> Result<NornTransformPlan, Refusal> {
     let (_epoch, actor) = transform_gate(host, scope, actor)?;
     let cell = host.cell()?;
-    let plan = installed_plan(cell.store(), transform)?;
+    let plan = installed_plan(cell.owner(), transform)?;
     input_gates(host, access, &actor, &plan)?;
     Ok(plan_document(&plan))
 }
@@ -840,7 +840,7 @@ pub fn compile_transform<E: SqlEngine>(
     )?;
     let cell = host.cell()?;
     let installed = cell
-        .store()
+        .owner()
         .read()
         .installed_definitions(None)
         .map_err(Refusal::host)?
@@ -923,7 +923,7 @@ pub fn refresh_transform<E: SqlEngine>(
 ) -> Result<NornMaterialization, Refusal> {
     let (_epoch, actor) = transform_gate(host, scope, actor)?;
     let cell = host.cell()?;
-    let store = cell.store();
+    let store = cell.owner();
     let eval_defs = store
         .read()
         .active_definitions_identity()

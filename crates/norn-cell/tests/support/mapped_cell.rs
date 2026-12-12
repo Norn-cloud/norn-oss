@@ -7,7 +7,7 @@
     reason = "shared test fixture; each user takes what it needs"
 )]
 
-use norn_cell::{CellStore, InstalledDefinitionInput, Model, StoreOptions};
+use norn_cell::{HostStore, InstalledDefinitionInput, Model, StoreOptions};
 use norn_ir::{ArtifactEnvelope, InterfaceDef, ObjectTypeDef, PropertyTypeDef};
 use serde_json::json;
 use std::{
@@ -60,7 +60,7 @@ pub(crate) fn fixture_artifacts() -> Vec<ArtifactEnvelope> {
 }
 
 /// A store at `path` with the artifacts installed after `edit`, its scope bound.
-pub(crate) fn store(path: &Path, edit: impl FnOnce(&mut Vec<ArtifactEnvelope>)) -> CellStore {
+pub(crate) fn store(path: &Path, edit: impl FnOnce(&mut Vec<ArtifactEnvelope>)) -> HostStore {
     Fixture::new(edit).open(path)
 }
 
@@ -143,17 +143,17 @@ impl Fixture {
         }
     }
 
-    pub(crate) fn open(&self, path: &Path) -> CellStore {
+    pub(crate) fn open(&self, path: &Path) -> HostStore {
         self.open_with(path, |path, model| {
-            CellStore::open(path, model, StoreOptions::default()).expect("store")
+            HostStore::open(path, model, StoreOptions::default()).expect("store")
         })
     }
 
     pub(crate) fn open_with(
         &self,
         path: &Path,
-        open: impl FnOnce(&Path, Model) -> CellStore,
-    ) -> CellStore {
+        open: impl FnOnce(&Path, Model) -> HostStore,
+    ) -> HostStore {
         let mut store = open(path, self.model.clone());
         store.bind("scope", "org_demo/dev").expect("scope");
         store

@@ -9,7 +9,7 @@
 use super::builders::put_row;
 use super::common;
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{CellError, CellStore, CommitBatch, FactWriteRow, Model, SqliteCell, StoreOptions};
+use norn_cell::{CellError, CommitBatch, FactWriteRow, HostStore, Model, SqliteCell, StoreOptions};
 use norn_ir::{
     ComponentNormalization, IdentityRule, KeyName, KeySpec, Normalization, ObjectTypeDef,
     ObjectTypeName, PropertyId, PropertyType, RuntimeValue,
@@ -112,17 +112,17 @@ fn authored_identity_reuse_refuses_before_writes_and_after_reopen() {
         .expect("create");
     cell.commit(identity_proposal(&cell, None)).expect("delete");
     let proposal = identity_proposal(&cell, Some("changed business key"));
-    let before = cell.store().read().dump().expect("before");
+    let before = cell.owner().read().dump().expect("before");
     for _ in 0..2 {
         let refusal = cell.commit(proposal.clone()).expect_err("restore required");
         assert_eq!(refusal.code(), norn_checker::IDENTITY_REUSE);
         assert_eq!(refusal.to_string(), norn_checker::IDENTITY_REUSE_MESSAGE);
-        assert_eq!(cell.store().read().dump().expect("unchanged"), before);
+        assert_eq!(cell.owner().read().dump().expect("unchanged"), before);
         drop(cell);
         cell = identity_cell(&path);
     }
     drop(cell);
-    let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("raw store");
+    let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("raw store");
     let mut canonical = batch("org_a", "main", Vec::new());
     canonical.facts = ["fresh", "stable"]
         .into_iter()
@@ -145,20 +145,20 @@ fn authored_identity_reuse_refuses_before_writes_and_after_reopen() {
         .collect::<Vec<_>>();
     let engine = norn_cell::engine::NativeEngine::open_in_memory().expect("engine");
     let head = records[2].hash().expect("retained head");
-    let rebuilt = CellStore::rebuild_export_history(engine, &records, &head).expect("rebuild");
+    let rebuilt = HostStore::rebuild_export_history(engine, &records, &head).expect("rebuild");
     assert_eq!(rebuilt.read().dump().expect("replayed"), committed);
     let mut rebuilt = IdentityCell::new(rebuilt, "org_a", |_| JsonObject::new()).expect("host");
     rebuilt
         .commit(identity_proposal(&rebuilt, None))
         .expect("new authored delete");
-    let replayed = rebuilt.store().read().dump().expect("after delete");
+    let replayed = rebuilt.owner().read().dump().expect("after delete");
     let refusal = rebuilt
         .commit(identity_proposal(&rebuilt, Some("new")))
         .expect_err("reuse");
     assert_eq!(refusal.code(), norn_checker::IDENTITY_REUSE);
-    assert_eq!(rebuilt.store().read().dump().expect("unchanged"), replayed);
+    assert_eq!(rebuilt.owner().read().dump().expect("unchanged"), replayed);
     drop(store);
-    let store = CellStore::open(&path, model(), StoreOptions::default()).expect("reopen raw");
+    let store = HostStore::open(&path, model(), StoreOptions::default()).expect("reopen raw");
     assert_eq!(store.read().dump().expect("raw semantics"), committed);
 }
 
@@ -261,13 +261,13 @@ fn post_identity_reference(cell: &mut IdentityCell) -> norn_cell::export::Export
             .expect("committed typed link")
             .exists()
     );
-    cell.store()
+    cell.owner()
         .export_record(2)
         .expect("export")
         .expect("posted record")
 }
 
-fn assert_original_identity_reference(store: &CellStore, posted: &norn_cell::export::ExportRecord) {
+fn assert_original_identity_reference(store: &HostStore, posted: &norn_cell::export::ExportRecord) {
     use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
     let retained = store
         .export_record(2)
@@ -361,7 +361,7 @@ fn rename_identity_and_reuse_business_key(cell: &mut IdentityCell) {
     cell.commit(rename)
         .expect("rename A and release its business key to B");
     let replacement = cell
-        .store()
+        .owner()
         .read()
         .object("main", "identity.Sibling", "replacement")
         .expect("read B")
@@ -386,13 +386,13 @@ fn rename_identity_and_reuse_business_key(cell: &mut IdentityCell) {
 fn delete_identity_retaining_reference(cell: &mut IdentityCell) {
     use norn_kernel::{LinkKey, LinkMutation, LinkWrite};
     let mut delete = identity_proposal(cell, None);
-    let before = cell.store().read().dump().expect("before dangling refusal");
+    let before = cell.owner().read().dump().expect("before dangling refusal");
     let refusal = cell
         .commit(delete.clone())
         .expect_err("live reference cannot dangle");
     assert_eq!(refusal.code(), "commit.dangling_link");
     assert_eq!(
-        cell.store().read().dump().expect("atomic dangling refusal"),
+        cell.owner().read().dump().expect("atomic dangling refusal"),
         before
     );
     let link = LinkKey::new(
@@ -426,13 +426,13 @@ fn id_rename_retains_scoped_reference_after_tombstone_reopen_and_replay() {
     let deleted = cell.load(&key).expect("deleted identity");
     assert!(!deleted.exists());
     for _ in 0..2 {
-        assert_original_identity_reference(cell.store(), &posted);
-        let before = cell.store().read().dump().expect("before refusal");
+        assert_original_identity_reference(cell.owner(), &posted);
+        let before = cell.owner().read().dump().expect("before refusal");
         let refusal = cell
             .commit(identity_proposal(&cell, Some("new identity spelling")))
             .expect_err("authored reuse");
         assert_eq!(refusal.code(), norn_checker::IDENTITY_REUSE);
-        assert_eq!(cell.store().read().dump().expect("atomic refusal"), before);
+        assert_eq!(cell.owner().read().dump().expect("atomic refusal"), before);
         drop(cell);
         let foreign = IdentityCell::open(
             &path,
@@ -444,30 +444,30 @@ fn id_rename_retains_scoped_reference_after_tombstone_reopen_and_replay() {
         assert!(matches!(foreign, Err(CellError::BindingMismatch { .. })));
         cell = identity_history_cell(&path);
         assert_eq!(
-            cell.store().read().dump().expect("unchanged scope binding"),
+            cell.owner().read().dump().expect("unchanged scope binding"),
             before
         );
     }
     assert!(matches!(
-        cell.store()
+        cell.owner()
             .read()
             .object_at_version("main", "identity.Sibling", "stable", 1),
         Err(CellError::HistoricalValueUnproven(_))
     ));
     assert!(matches!(
-        cell.store()
+        cell.owner()
             .read()
             .object_at_version("foreign", "identity.Child", "stable", 1),
         Err(CellError::HistoricalValueUnproven(_))
     ));
     let (commit, authority) = identity_observation(&cell, "history-reappearance").into_parts();
-    let before = cell.store().read().dump().expect("before unsealed write");
+    let before = cell.owner().read().dump().expect("before unsealed write");
     let refusal = cell
         .commit(commit.clone())
         .expect_err("unsealed reappearance");
     assert_eq!(refusal.code(), norn_checker::IDENTITY_REUSE);
     assert_eq!(
-        cell.store().read().dump().expect("unsealed refusal"),
+        cell.owner().read().dump().expect("unsealed refusal"),
         before
     );
     cell.commit_observed(commit, authority)
@@ -475,7 +475,7 @@ fn id_rename_retains_scoped_reference_after_tombstone_reopen_and_replay() {
     let live = cell.load(&key).expect("same stable identity");
     assert!(live.exists());
     assert!(live.version > deleted.version);
-    assert_original_identity_reference(cell.store(), &posted);
+    assert_original_identity_reference(cell.owner(), &posted);
     assert_eq!(posted.hash().expect("unchanged reference"), posted_hash);
     assert_replayed_identity_reference(&cell, &posted);
 }
@@ -484,10 +484,10 @@ fn assert_replayed_identity_reference(
     cell: &IdentityCell,
     posted: &norn_cell::export::ExportRecord,
 ) {
-    let head = cell.store().read().verify_ledger().expect("ledger");
+    let head = cell.owner().read().verify_ledger().expect("ledger");
     let records = (1..=head.commits)
         .map(|seq| {
-            cell.store()
+            cell.owner()
                 .export_record(seq)
                 .expect("export")
                 .expect("record")
@@ -500,10 +500,10 @@ fn assert_replayed_identity_reference(
         .expect("head");
     let engine = norn_cell::engine::NativeEngine::open_in_memory().expect("engine");
     let rebuilt =
-        CellStore::rebuild_export_history(engine, &records, &final_hash).expect("verified rebuild");
+        HostStore::rebuild_export_history(engine, &records, &final_hash).expect("verified rebuild");
     assert_eq!(
         rebuilt.read().dump().expect("replay"),
-        cell.store().read().dump().expect("live")
+        cell.owner().read().dump().expect("live")
     );
     assert_original_identity_reference(&rebuilt, posted);
 }
@@ -521,7 +521,7 @@ proptest! {
 }
 #[test]
 fn id_collision_between_sibling_types_rolls_back_the_complete_commit() {
-    let mut store = CellStore::open_in_memory(model()).expect("store");
+    let mut store = HostStore::open_in_memory(model()).expect("store");
     store
         .commit(&batch(
             "org_a",
@@ -562,7 +562,7 @@ fn id_collision_between_sibling_types_rolls_back_the_complete_commit() {
 }
 #[test]
 fn identity_key_changes_keep_ids_and_remain_scoped_and_world_bound() {
-    let mut store = CellStore::open_in_memory(model()).expect("store");
+    let mut store = HostStore::open_in_memory(model()).expect("store");
     for (scope, world, id) in [
         ("org_a", "main", "a"),
         ("org_b", "main", "b"),
@@ -610,14 +610,14 @@ fn identity_key_changes_keep_ids_and_remain_scoped_and_world_bound() {
 fn concurrent_normalized_creates_have_one_winner_and_reopen_keeps_it() {
     let directory = tempfile::tempdir().expect("tempdir");
     let path = directory.path().join("identity.sqlite");
-    drop(CellStore::open(&path, model(), StoreOptions::default()).expect("initialize"));
+    drop(HostStore::open(&path, model(), StoreOptions::default()).expect("initialize"));
     let barrier = Arc::new(Barrier::new(2));
     let workers = [("a", " abc "), ("b", "ABC")].map(|(id, code)| {
         let path = path.clone();
         let barrier = Arc::clone(&barrier);
         std::thread::spawn(move || {
             let mut store =
-                CellStore::open(&path, model(), StoreOptions::default()).expect("open writer");
+                HostStore::open(&path, model(), StoreOptions::default()).expect("open writer");
             barrier.wait();
             store.commit(&batch(
                 "org_a",
@@ -637,7 +637,7 @@ fn concurrent_normalized_creates_have_one_winner_and_reopen_keeps_it() {
             .filter_map(|outcome| outcome.as_ref().err())
             .all(|error| matches!(error, CellError::IdentityCollision { .. }))
     );
-    let store = CellStore::open(&path, model(), StoreOptions::default()).expect("reopen");
+    let store = HostStore::open(&path, model(), StoreOptions::default()).expect("reopen");
     let (rows, complete) = store
         .read()
         .root_rows("main", "identity.Root", 10)
@@ -647,7 +647,7 @@ fn concurrent_normalized_creates_have_one_winner_and_reopen_keeps_it() {
 }
 #[test]
 fn normalized_scan_row_limit_refuses_atomically() {
-    let mut store = CellStore::open_in_memory(model()).expect("store");
+    let mut store = HostStore::open_in_memory(model()).expect("store");
     let before = store.read().dump().expect("before");
     let writes = (0..4097)
         .map(|n| put("identity.Child", &format!("id{n}"), &format!("code{n}")))
@@ -678,7 +678,7 @@ fn unrelated_key_domains_cannot_commit_beyond_the_reopen_budget() {
     let model = Model::from_definitions(&defs, &[]).expect("two identity domains");
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("budget.sqlite");
-    let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
+    let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
     let writes = (0..33)
         .map(|n| put("identity.Root", &format!("a{n}"), &format!("A{n}")))
         .collect();
@@ -695,7 +695,7 @@ fn unrelated_key_domains_cannot_commit_beyond_the_reopen_budget() {
     ));
     assert_eq!(store.read().dump().expect("after"), before);
     drop(store);
-    let store = CellStore::open(&path, model, StoreOptions::default())
+    let store = HostStore::open(&path, model, StoreOptions::default())
         .expect("accepted commits always reopen");
     assert_eq!(store.read().dump().expect("reopen"), before);
 }
@@ -709,7 +709,7 @@ fn normalized_composite_keys_keep_typed_tuple_boundaries() {
         .properties
         .push(PropertyId("suffix".into()));
     let mut store =
-        CellStore::open_in_memory(Model::from_definitions(&defs, &[]).expect("composite model"))
+        HostStore::open_in_memory(Model::from_definitions(&defs, &[]).expect("composite model"))
             .expect("store");
     let composite = |id: &str, code: &str, suffix: &str| {
         let mut row = put("identity.Child", id, code);
@@ -734,7 +734,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
     #[test]
     fn generated_normalized_variants_never_commit_a_duplicate(word in "[a-z]{1,24}", padding in 0usize..8) {
-        let mut store = CellStore::open_in_memory(model()).expect("store");
+        let mut store = HostStore::open_in_memory(model()).expect("store");
         let padded = format!("{}{}{}", " ".repeat(padding), word, " ".repeat(padding));
         prop_assert_eq!(norn_checker::normalize_text(&padded, &[Normalization::Trim, Normalization::Uppercase]), word.to_ascii_uppercase());
         store.commit(&batch("org_a", "main", vec![put("identity.Child", "a", &padded)])).expect("first");
@@ -757,7 +757,7 @@ fn normalized_composite_integer_key_keeps_values_beyond_binary64_precision() {
     defs[0].identity[0]
         .properties
         .push(PropertyId("ordinal".into()));
-    let mut store = CellStore::open_in_memory(Model::from_definitions(&defs, &[]).expect("model"))
+    let mut store = HostStore::open_in_memory(Model::from_definitions(&defs, &[]).expect("model"))
         .expect("store");
     let row = |id: &str, code: &str, ordinal: i64| {
         let mut row = put("identity.Child", id, code);

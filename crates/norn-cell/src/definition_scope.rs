@@ -12,7 +12,7 @@ use norn_ir::{
 use crate::engine::{SqlEngine, params};
 use crate::error::CellError;
 use crate::model::Model;
-use crate::store::{CellStore, InstalledDefinitionInput, InstalledDefinitionSet};
+use crate::store::{HostStore, InstalledDefinitionInput, InstalledDefinitionSet};
 use crate::system::META;
 
 fn refused(reason: String) -> CellError {
@@ -520,7 +520,7 @@ fn bind_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Result<(), CellE
     Ok(())
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// Check a definition candidate against the current version and live
     /// values, under the cell's bound scope, returning the exact version/layout
     /// preview installation would retain. This performs SQL reads only.

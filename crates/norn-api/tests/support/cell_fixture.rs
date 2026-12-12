@@ -1,6 +1,6 @@
 use norn_api::scope::ScopeQuery;
 use norn_cell::engine::SqlEngine;
-use norn_cell::{CellError, CellStore, Model};
+use norn_cell::{CellError, HostStore, Model};
 use norn_cell::{CommitBatch, FactWriteRow, InstalledDefinitionInput, MAIN_WORLD};
 
 /// A test-only retained set with a synthetic receipt pin.
@@ -49,7 +49,7 @@ pub(crate) fn demo_query() -> ScopeQuery {
 }
 
 pub(crate) fn install_fixture<E: SqlEngine>(
-    store: &mut CellStore<E>,
+    store: &mut HostStore<E>,
     model: &Model,
     scope: &str,
     canonical_set: String,

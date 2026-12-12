@@ -1,8 +1,8 @@
 //! Domain-agnostic read-only multi-cell combined management view (`READ-LOCAL-1`).
 //!
-//! Projects multiple independent [`CellStore`] instances side-by-side at pinned
+//! Projects multiple independent [`HostStore`] instances side-by-side at pinned
 //! local cuts without commingling ledgers, currencies, or write authority.
-//! Each cell snapshot fences the entire read with [`crate::StoreReader::snapshot_version`],
+//! Each cell snapshot fences the entire read with [`crate::HostReader::snapshot_version`],
 //! verifies a single stable ledger head, definition pin, durable source cursor
 //! table, live feed frontier, and pending-observation identity set across all
 //! evaluated questions and declared coverage gates, and fails closed
@@ -36,7 +36,7 @@ use crate::error::CellError;
 use crate::read::{LedgerHead, ObjectRecord};
 use crate::snapshot::Main;
 use crate::source_cursor::PendingSourceCapture;
-use crate::store::CellStore;
+use crate::store::HostStore;
 use crate::system::GENESIS_HASH;
 
 use self::gates::{
@@ -161,7 +161,7 @@ pub enum CombinedViewKind {
 /// Read-only specification for evaluating one cell's slice of a combined view.
 pub struct CellViewInput<'a, E: SqlEngine> {
     /// Cell store to inspect at a single verified read cut.
-    pub store: &'a CellStore<E>,
+    pub store: &'a HostStore<E>,
     /// Anchor object key covered by `authority` for `READ-LOCAL-1` pinning.
     pub anchor_key: &'a FactKey,
     /// Authorized PDP binding pinning this cell's read cut (`READ-LOCAL-1`).
