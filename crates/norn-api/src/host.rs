@@ -11,7 +11,7 @@ use crate::{
     scope::{CellScope, ScopeQuery},
 };
 use norn_cell::{
-    CellError, CellStore, InstalledDefinitionInput, InstalledDefinitionSet, Model,
+    CellError, HostStore, InstalledDefinitionInput, InstalledDefinitionSet, Model,
     engine::SqlEngine,
 };
 use norn_ir::{RuntimeObject, RuntimeValue};
@@ -190,7 +190,7 @@ impl<E: SqlEngine> DevHost<E> {
     /// # Errors
     /// Blank scope or a store bound to a different tenant refuses.
     pub fn from_store(
-        store: CellStore<E>,
+        store: HostStore<E>,
         scope: CellScope,
         responder: impl FnMut(&Command<RuntimeObject>) -> RuntimeObject + Send + 'static,
     ) -> Result<Self, Refusal> {
@@ -280,7 +280,7 @@ impl<E: SqlEngine> DevHost<E> {
     /// # Errors
     /// The cell is unavailable or its ledger does not verify.
     pub fn verified_head(&self) -> Result<norn_cell::LedgerHead, Refusal> {
-        self.cell()?.store().verified_head().map_err(Refusal::host)
+        self.cell()?.owner().verified_head().map_err(Refusal::host)
     }
     /// Hold the epoch through authorization and projection.
     /// # Errors
@@ -353,7 +353,7 @@ impl<E: SqlEngine> DevHost<E> {
         let cell = guard
             .as_ref()
             .ok_or_else(|| Refusal::host("the cell is unavailable"))?;
-        Refusal::check_scrub(cell.store().scrub_status())?;
+        Refusal::check_scrub(cell.owner().scrub_status())?;
         Ok(CellGuard(guard))
     }
 
@@ -613,7 +613,7 @@ impl<E: SqlEngine> DevHost<E> {
         let footprints = self.observing_raw(|cell| {
             inputs
                 .iter()
-                .map(|input| cell.store().read().mapping_footprint(input))
+                .map(|input| cell.owner().read().mapping_footprint(input))
                 .collect::<Result<Vec<_>, _>>()
         })?;
         let Ok(footprints) = footprints else {
@@ -753,7 +753,7 @@ impl<E: SqlEngine> DevHost<E> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
         Ok(cell
-            .store()
+            .owner()
             .model()
             .object_types()
             .any(|declared| declared.name.as_str() == name))
@@ -793,7 +793,7 @@ impl<E: SqlEngine> DevHost<E> {
     ) -> Result<Option<RuntimeObject>, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
-        cell.store()
+        cell.owner()
             .read()
             .object(norn_cell::MAIN_WORLD, object_type, key)
             .map(|row| row.map(|row| row.values))
@@ -808,7 +808,7 @@ impl<E: SqlEngine> DevHost<E> {
     pub fn object_type_names(&self) -> Result<Vec<String>, Refusal> {
         let cell = self.cell()?;
         Ok(cell
-            .store()
+            .owner()
             .model()
             .object_types()
             .map(|object_type| object_type.name.as_str().to_owned())
@@ -822,7 +822,7 @@ impl<E: SqlEngine> DevHost<E> {
     /// Poisoned synchronization or a type the engine cannot lower refuses.
     pub fn analytics_tables(&self) -> Result<Vec<norn_cell::analytics::TableSchema>, Refusal> {
         self.cell()?
-            .store()
+            .owner()
             .analytics_tables()
             .map_err(Refusal::host)
     }
@@ -839,7 +839,7 @@ impl<E: SqlEngine> DevHost<E> {
     ) -> Result<Option<norn_cell::retained::RetainedDefinitionRecord>, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
-        cell.store()
+        cell.owner()
             .read()
             .retained_definition(id, None)
             .map_err(Refusal::host)
@@ -852,7 +852,7 @@ impl<E: SqlEngine> DevHost<E> {
     pub fn active_definitions_version(&self) -> Result<Option<u64>, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
-        cell.store()
+        cell.owner()
             .read()
             .active_definitions_version()
             .map_err(Refusal::host)
@@ -865,7 +865,7 @@ impl<E: SqlEngine> DevHost<E> {
     pub fn active_definitions(&self) -> Result<Option<InstalledDefinitionSet>, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
-        cell.store()
+        cell.owner()
             .read()
             .installed_definitions(None)
             .map_err(Refusal::host)
@@ -902,7 +902,7 @@ impl<E: SqlEngine> DevHost<E> {
         candidate_model: Model,
         input: InstalledDefinitionInput,
         expected_version: Option<u64>,
-        check: impl FnOnce(&CellStore<E>) -> Result<(), Refusal>,
+        check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
     ) -> Result<InstalledDefinitionSet, Refusal> {
         self.install_definitions_with(Some(candidate_model), input, expected_version, check, &[])
     }
@@ -934,7 +934,7 @@ impl<E: SqlEngine> DevHost<E> {
         candidate_model: Option<Model>,
         input: InstalledDefinitionInput,
         expected_version: Option<u64>,
-        check: impl FnOnce(&CellStore<E>) -> Result<(), Refusal>,
+        check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
         riding: &[norn_cell::retained::RetainedDefinitionChange],
     ) -> Result<InstalledDefinitionSet, Refusal> {
         self.install_with_model(
@@ -959,7 +959,7 @@ impl<E: SqlEngine> DevHost<E> {
         model: Model,
         input: InstalledDefinitionInput,
         expected_version: u64,
-        check: impl FnOnce(&CellStore<E>) -> Result<(), Refusal>,
+        check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
         riding: &[norn_cell::retained::RetainedDefinitionChange],
     ) -> Result<InstalledDefinitionSet, Refusal> {
         self.install_with_model(input, Some(expected_version), check, riding, |_, _| {
@@ -971,14 +971,14 @@ impl<E: SqlEngine> DevHost<E> {
         &self,
         input: InstalledDefinitionInput,
         expected_version: Option<u64>,
-        check: impl FnOnce(&CellStore<E>) -> Result<(), Refusal>,
+        check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
         riding: &[norn_cell::retained::RetainedDefinitionChange],
         model: impl FnOnce(&str, Serving) -> Result<Model, Refusal>,
     ) -> Result<InstalledDefinitionSet, Refusal> {
         let _epoch = self.definition_write()?;
         let mut cell = self.cell()?;
-        check(cell.store())?;
-        let candidate_model = model(&input.canonical_set, serves_actions(cell.store().model()))?;
+        check(cell.owner())?;
+        let candidate_model = model(&input.canonical_set, serves_actions(cell.owner().model()))?;
         let installed = if riding.is_empty() {
             cell.install_definitions(candidate_model, input, expected_version)
         } else {
@@ -1009,7 +1009,7 @@ impl<E: SqlEngine> DevHost<E> {
             Err(poisoned) => poisoned.into_inner().clear(),
         }
         let types: Vec<norn_ir::ObjectTypeDef> =
-            cell.store().model().object_types().cloned().collect();
+            cell.owner().model().object_types().cloned().collect();
         self.authorizer.model_changed(&types);
     }
 }

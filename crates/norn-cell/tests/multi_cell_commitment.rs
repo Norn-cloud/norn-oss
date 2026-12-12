@@ -13,7 +13,7 @@ use norn_cell::federation::{
     CellSplitHandoff as Handoff, FederationError as Fe, NornCell, PartitionPlacement,
     PartitionTopology,
 };
-use norn_cell::{CellStore, Model, StoreOptions};
+use norn_cell::{HostStore, Model, StoreOptions};
 use norn_checker::partition_analysis::{
     EscrowWitness, LawClass, PartitionConstraints, PartitionGraph, evaluate, natural_cuts,
     pareto_frontier,
@@ -53,7 +53,7 @@ fn topology() -> TestResult<(AuthorityBoundary, AuthorityBoundary, PartitionTopo
 
 fn open(path: &Path, owner: CellOwnership, topo: &PartitionTopology) -> Result<NornCell, Fe> {
     let model = Model::from_definitions(&[], &[])?;
-    let store = CellStore::open_bound(path, model, StoreOptions::default(), &owner.cell)?;
+    let store = HostStore::open_bound(path, model, StoreOptions::default(), &owner.cell)?;
     NornCell::open(store, SCOPE.to_owned(), owner, topo.clone())
 }
 
@@ -119,7 +119,7 @@ fn transfer(
 async fn restore_portable(source: &Path, target: &Path, owner: &CellOwnership) -> TestResult {
     let model = Model::from_definitions(&[], &[])?;
     let opts = StoreOptions::default();
-    let store = CellStore::open_bound(source, model.clone(), opts, &owner.cell)?;
+    let store = HostStore::open_bound(source, model.clone(), opts, &owner.cell)?;
     let mut exporter = Exporter::local(&target.with_extension("export"))?;
     let mut seq = 1_u64;
     while let Some(record) = store.export_record(seq)? {
@@ -131,7 +131,7 @@ async fn restore_portable(source: &Path, target: &Path, owner: &CellOwnership) -
         ("cell_id".to_owned(), owner.cell.as_str().to_owned()),
         ("cell_identity_format".to_owned(), CELL_ID_FORMAT.to_owned()),
     ]);
-    CellStore::restore_from(&mut exporter, target, model, SCOPE, &bindings, opts).await?;
+    HostStore::restore_from(&mut exporter, target, model, SCOPE, &bindings, opts).await?;
     Ok(())
 }
 

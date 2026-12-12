@@ -12,7 +12,7 @@ use base64::Engine as _;
 use norn_api::authz::{AccessRequest, Authorizer, Operation};
 use norn_api::{host::DevHost, refusal::Refusal, scope::CellScope};
 use norn_cell::engine::{NativeEngine, SqlEngine as _, SqlValue};
-use norn_cell::{CellStore, Model, StoreOptions};
+use norn_cell::{HostStore, Model, StoreOptions};
 use norn_cell_do::connections::egress::{Egress, EgressError as EE, Lookup, MAX_LOOKUPS, Timeouts};
 use norn_cell_do::connections::providers::{self, ClientAuth, Provider};
 use norn_cell_do::connections::service::{
@@ -211,7 +211,7 @@ impl Drv {
     fn open(port: u16, any_mgr: bool) -> Self {
         let (d, opens) = (tempfile::tempdir().expect("create route fixture directory"), Arc::new(AtomicUsize::new(0)));
         let p = d.path().join("c.sqlite");
-        let st = CellStore::from_engine(eng(&p), Model::from_definitions(&[], &[]).expect("build fixture model")).expect("build fixture store");
+        let st = HostStore::from_engine(eng(&p), Model::from_definitions(&[], &[]).expect("build fixture model")).expect("build fixture store");
         let sc = CellScope { org_id: "org_demo".into(), environment_id: "dev".into() };
         let h = DevHost::from_store(st, sc, |_| BTreeMap::new()).expect("build fixture host").with_authorizer(TestAz(any_mgr));
         let (p2, o2) = (p.clone(), Arc::clone(&opens));

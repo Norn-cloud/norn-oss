@@ -25,7 +25,7 @@ use norn_cell::engine::{NativeEngine, SqlEngine as _, SqlRow, SqlValue};
 use norn_cell::mapping_bundle::MappingInput;
 use norn_cell::source_cursor::CursorAdvanceSpec;
 use norn_cell::{
-    CellStore, CommitBatch, FactWriteRow, InstalledDefinitionInput, LinkChange, MAIN_WORLD,
+    CommitBatch, FactWriteRow, HostStore, InstalledDefinitionInput, LinkChange, MAIN_WORLD,
     MappingOutcome, Model, StoreOptions,
 };
 use norn_cell_do::connect::Connect;
@@ -143,7 +143,7 @@ pub(crate) fn sync_erpnext_host(
 
 #[allow(clippy::unwrap_used, reason = "fixed source fixture")]
 pub(crate) fn commit_order_line(
-    s: &mut CellStore<NativeEngine>,
+    s: &mut HostStore<NativeEngine>,
     sc: &CellScope,
     t: u64,
     key: &str,
@@ -209,7 +209,7 @@ struct Env {
 }
 impl Env {
     #[allow(clippy::unwrap_used, reason = "fixed source fixture")]
-    fn from(s: CellStore<NativeEngine>, sc: CellScope) -> Self {
+    fn from(s: HostStore<NativeEngine>, sc: CellScope) -> Self {
         let (h, p) = fixture_host(s, sc.clone(), FIX).unwrap();
         Self {
             h,
@@ -295,7 +295,7 @@ impl Env {
 }
 
 #[allow(clippy::unwrap_used, reason = "fixed source fixture")]
-fn open_store(sys: &[&str], path: Option<&Path>) -> (CellStore<NativeEngine>, CellScope) {
+fn open_store(sys: &[&str], path: Option<&Path>) -> (HostStore<NativeEngine>, CellScope) {
     static ERP: OnceLock<(Model, InstalledDefinitionInput)> = OnceLock::new();
     let (m, i) = if sys == ["erpnext"] {
         ERP.get_or_init(|| admit_and_build_install(&catalog_artifacts(sys), 1))
@@ -305,8 +305,8 @@ fn open_store(sys: &[&str], path: Option<&Path>) -> (CellStore<NativeEngine>, Ce
     };
     let sc = rest::cell_scope();
     let mut s = match path {
-        Some(db) => CellStore::open(db, m.clone(), StoreOptions::default()).unwrap(),
-        None => CellStore::open_in_memory(m.clone()).unwrap(),
+        Some(db) => HostStore::open(db, m.clone(), StoreOptions::default()).unwrap(),
+        None => HostStore::open_in_memory(m.clone()).unwrap(),
     };
     s.install_definitions(m, i, Some(0), &sc.key()).unwrap();
     (s, sc)
@@ -394,11 +394,11 @@ fn cbatch(sc: &CellScope, id: &str, map: &str, st: &str, wm: &str, ts: u64) -> C
 }
 #[allow(clippy::unwrap_used, reason = "fixed source fixture")]
 fn polls(
-    s: &mut CellStore<NativeEngine>,
+    s: &mut HostStore<NativeEngine>,
     sc: &CellScope,
     bs: impl IntoIterator<Item = CommitBatch>,
 ) {
-    let ph = CellStore::open_in_memory(s.model().clone()).unwrap();
+    let ph = HostStore::open_in_memory(s.model().clone()).unwrap();
     let mut cell =
         Governed::new(std::mem::replace(s, ph), sc.key(), |c| c.payload.clone()).unwrap();
     for b in bs {
@@ -407,7 +407,7 @@ fn polls(
     *s = cell.into_store();
 }
 #[allow(clippy::unwrap_used, reason = "fixed source fixture")]
-fn seed_cur(s: &mut CellStore<NativeEngine>, conn: &str, cur: &str, now: u64) {
+fn seed_cur(s: &mut HostStore<NativeEngine>, conn: &str, cur: &str, now: u64) {
     let bind = s.read().active_mapping_binding(MAP).unwrap().unwrap();
     let lease = s.acquire_source_lease(conn, "seed", now, 60_000).unwrap();
     s.seed_source_cursors(
@@ -916,7 +916,7 @@ fn deep_poll_history_rebind_rewind_and_tamper_laws() {
     assert_eq!(ans["freshness"], "exact");
     e.trace(ADMIN, 0, &q, &ans, true);
     drop(e);
-    let mut re = CellStore::open(db.path(), model, StoreOptions::default()).unwrap();
+    let mut re = HostStore::open(db.path(), model, StoreOptions::default()).unwrap();
     polls(
         &mut re,
         &sc,

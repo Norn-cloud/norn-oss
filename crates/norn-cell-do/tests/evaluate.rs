@@ -16,7 +16,7 @@ use norn_api::question_routes::{AdHocQuestions, QuestionRuntime, QuestionSnapsho
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, ObjectRecord};
+use norn_cell::{HostStore, ObjectRecord};
 use norn_cell_do::analytics::{self, DemoQuestions};
 use norn_cell_do::principal::FixturePrincipals;
 use norn_cell_do::server::{self, Response};
@@ -47,7 +47,7 @@ impl QuestionRuntime<NativeEngine> for Bounded {
     }
     fn snapshot(
         &self,
-        store: &CellStore<NativeEngine>,
+        store: &HostStore<NativeEngine>,
         plan: &QuestionPlan,
         actor: &str,
     ) -> Result<QuestionSnapshot, Refusal> {

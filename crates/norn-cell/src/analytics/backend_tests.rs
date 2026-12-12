@@ -6,9 +6,9 @@ use norn_ir::{MetricDefinition, ObjectTypeDef, QuestionIR};
 
 use super::*;
 use crate::compute::{Engine as ComputeEngine, QueryContext};
-use crate::{CellError, CellStore, MAIN_WORLD, Model};
+use crate::{CellError, HostStore, MAIN_WORLD, Model};
 
-type Fixture = (CellStore, QuestionPlan, TenantId);
+type Fixture = (HostStore, QuestionPlan, TenantId);
 
 fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     let object: ObjectTypeDef = serde_json::from_str(
@@ -27,7 +27,7 @@ fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     let catalog = ScopedView::uniform(&[entity], &BTreeSet::new()).into_catalog();
     let plan = norn_checker::metric::compute::admit(&[metric], &question, &catalog, 100)
         .map_err(|diags| format!("{diags:?}"))?;
-    let store = CellStore::open_in_memory(Model::from_definitions(&[object], &[])?)?;
+    let store = HostStore::open_in_memory(Model::from_definitions(&[object], &[])?)?;
     Ok((store, plan, TenantId::of_scope("org_demo/dev")))
 }
 

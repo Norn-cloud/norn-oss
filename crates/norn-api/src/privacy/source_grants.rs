@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use norn_cell::compute::QueryResult;
 use norn_cell::compute::lineage::keyed_cursor_handle;
-use norn_cell::{CellStore, MAIN_WORLD, ObjectRecord, StoreReader, engine::SqlEngine};
+use norn_cell::{HostReader, HostStore, MAIN_WORLD, ObjectRecord, engine::SqlEngine};
 use norn_checker::metric::compute::QuestionPlan;
 
 use crate::authz::{ReadCapability::Sources, ReadRequest};
@@ -19,7 +19,7 @@ use crate::refusal::Refusal;
 pub(crate) fn plan_sources<E: SqlEngine>(
     host: &DevHost<E>,
     runtime: &dyn QuestionRuntime<E>,
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     actor: &str,
     plan: &QuestionPlan,
 ) -> bool {
@@ -69,7 +69,7 @@ pub(crate) fn plan_sources<E: SqlEngine>(
 /// evaluated grain member (`METRIC-GRAIN-LINK-1`). Fails closed on historical
 /// linked targets or unreadable/ambiguous links.
 fn linked_time_target_sources_granted<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     plan: &QuestionPlan,
     member_id: &str,
@@ -107,7 +107,7 @@ fn linked_time_target_sources_granted<E: SqlEngine>(
 pub(crate) fn result_sources_granted<E: SqlEngine>(
     host: &DevHost<E>,
     runtime: &dyn QuestionRuntime<E>,
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     (actor, question, plan): (&str, &str, &QuestionPlan),
     (result, historical): (&QueryResult, Option<(u64, u64)>),
 ) -> Result<bool, Refusal> {
@@ -154,7 +154,7 @@ pub(crate) fn result_sources_granted<E: SqlEngine>(
 }
 
 fn rows_sources_granted<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     storage_world: &str,
     plan: &QuestionPlan,
     result: &QueryResult,
@@ -202,7 +202,7 @@ fn rows_sources_granted<E: SqlEngine>(
 pub(crate) fn step_sources_granted<E: SqlEngine>(
     host: &DevHost<E>,
     runtime: &dyn QuestionRuntime<E>,
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     (actor, question, plan): (&str, &str, &QuestionPlan),
     (result, required, historical): (
         &QueryResult,
@@ -271,7 +271,7 @@ pub(crate) fn step_sources_granted<E: SqlEngine>(
 /// QUESTION-STEP-1 / PRIVACY-3: concrete-row question authorization that also
 /// enforces inherited `RunQuestionRead` permissions for `(row.object_type, row.id)`.
 pub(crate) fn row_allowed<E: SqlEngine>(
-    (host, runtime, store): (&DevHost<E>, &dyn QuestionRuntime<E>, &CellStore<E>),
+    (host, runtime, store): (&DevHost<E>, &dyn QuestionRuntime<E>, &HostStore<E>),
     (actor, question, world): (&str, &str, &str),
     row: &ObjectRecord,
     capability: crate::authz::ReadCapability,
@@ -347,7 +347,7 @@ fn type_read_unconditional<E: SqlEngine>(
 }
 
 fn inherited_sources_unconditional<E: SqlEngine>(
-    (host, runtime, store): (&DevHost<E>, &dyn QuestionRuntime<E>, &CellStore<E>),
+    (host, runtime, store): (&DevHost<E>, &dyn QuestionRuntime<E>, &HostStore<E>),
     (actor, question, world): (&str, &str, &str),
     object_type: &str,
 ) -> Result<bool, norn_cell::CellError> {
@@ -388,7 +388,7 @@ fn inherited_sources_unconditional<E: SqlEngine>(
 /// cannot satisfy synthetic `ALL_MEMBERS` probes without concrete per-row
 /// verification.
 pub(crate) fn whole_type_unconditional<E: SqlEngine>(
-    cell: (&DevHost<E>, &dyn QuestionRuntime<E>, &CellStore<E>),
+    cell: (&DevHost<E>, &dyn QuestionRuntime<E>, &HostStore<E>),
     ctx: (&str, &str, &str),
     row: &ObjectRecord,
 ) -> Result<bool, norn_cell::CellError> {
@@ -417,7 +417,7 @@ pub(crate) fn whole_type_unconditional<E: SqlEngine>(
 /// real record's ID is literally `ALL_MEMBERS`) always use per-row
 /// inherited-source lookup via `flow_question::visible_with_linked`.
 pub(crate) fn row_visible<E: SqlEngine>(
-    cell: (&DevHost<E>, &dyn QuestionRuntime<E>, &CellStore<E>),
+    cell: (&DevHost<E>, &dyn QuestionRuntime<E>, &HostStore<E>),
     ctx: (&str, &str, &str),
     row: &ObjectRecord,
     role: norn_cell::compute::RowVisibilityRole,

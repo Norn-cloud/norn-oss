@@ -4,7 +4,7 @@ use super::{FINDING_PAGE, findings_quarantine, unproven_snapshot};
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::read::{batch_binding, evidence_budget_binding, read_batched};
 use crate::system::LEDGER;
-use crate::{CellError, MAIN_WORLD, ObjectRecord, StoreReader};
+use crate::{CellError, HostReader, MAIN_WORLD, ObjectRecord};
 use norn_ir::{DataQualityFinding, DataQualityFindingStatus};
 
 type Findings = Vec<DataQualityFinding>;
@@ -30,7 +30,7 @@ fn append_open_source_findings(findings: &mut Findings, source: &[(bool, DataQua
     }
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Open findings for held-back records of one inbox batch, in input order.
     /// The batch admits bounded proof preimages and finding sequence pages.
     /// Actual findings are still authenticated and evaluated against the current row.

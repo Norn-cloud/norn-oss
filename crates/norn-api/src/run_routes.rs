@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
 use norn_cell::flow_run::{FlowRef, RunRow, RunStart, RunStarter};
-use norn_cell::{CellStore, MAIN_WORLD};
+use norn_cell::{HostStore, MAIN_WORLD};
 use norn_ir::{RuleRoot, RuntimeValue};
 use norn_kernel::{DecisionTurn, EnvelopeLimits, FactKey, LogicalTime, World};
 use serde::{Deserialize, Serialize};
@@ -284,7 +284,7 @@ fn valid_run_id(id: &str) -> bool {
 
 pub(crate) fn readable<E: SqlEngine>(
     host: &DevHost<E>,
-    reader: &norn_cell::StoreReader<'_, E>,
+    reader: &norn_cell::HostReader<'_, E>,
     access: ReadAccess<'_>,
     row: &RunRow,
 ) -> Result<bool, Refusal> {
@@ -358,7 +358,7 @@ fn text<'v>(value: &'v Value, pointer: &str) -> Option<&'v str> {
 /// The flow `flow` as the cell's active definitions install it. A retired
 /// flow, or one that is not a flow, is not found.
 pub(crate) fn installed_flow<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     flow: &str,
 ) -> Result<InstalledFlow, Refusal> {
     let reader = store.read();
@@ -449,7 +449,7 @@ fn find_artifact<'a>(artifacts: &'a [Value], id: &str, kind: &str) -> Option<&'a
 /// `run.flow_not_found` for a retired flow; a host failure when the pin is
 /// unavailable.
 pub(crate) fn pinned_flow<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     row: &norn_cell::flow_run::RunRow,
 ) -> Result<InstalledFlow, Refusal> {
     let active = installed_flow(store, &row.flow.id)?;
@@ -552,17 +552,17 @@ pub fn start_run<E: SqlEngine>(
         ));
     }
     let mut cell = host.cell()?;
-    let flow = installed_flow(cell.store(), &body.flow)?;
+    let flow = installed_flow(cell.owner(), &body.flow)?;
     if let Some(row) = cell
-        .store()
+        .owner()
         .read()
         .flow_run(MAIN_WORLD, &body.run_id)
         .map_err(Refusal::host)?
     {
-        return if row.flow.id == body.flow && readable(host, &cell.store().read(), access, &row)? {
+        return if row.flow.id == body.flow && readable(host, &cell.owner().read(), access, &row)? {
             Ok((
                 StatusCode::OK,
-                document(host, actor, cell.store(), &flow.view, row)?,
+                document(host, actor, cell.owner(), &flow.view, row)?,
             ))
         } else {
             Err(run_exists())
@@ -571,14 +571,14 @@ pub fn start_run<E: SqlEngine>(
     let now = crate::actions::turn_clock(&mut cell, now)?;
     commit_start(&mut cell, &flow, &body.run_id, now, starter, step_pins)?;
     let row = cell
-        .store()
+        .owner()
         .read()
         .flow_run(MAIN_WORLD, &body.run_id)
         .map_err(Refusal::host)?
         .ok_or_else(|| Refusal::host("a committed run start left no ledger row"))?;
     Ok((
         StatusCode::CREATED,
-        document(host, actor, cell.store(), &flow.view, row)?,
+        document(host, actor, cell.owner(), &flow.view, row)?,
     ))
 }
 
@@ -607,7 +607,7 @@ fn commit_start<E: SqlEngine>(
 ) -> Result<(), Refusal> {
     let output = norn_kernel::flow_turn::start(&flow.rule, &flow.environment_hash, run_id)
         .map_err(|error| turn_refused(error.code(), "the flow refused to start"))?;
-    let model = cell.store().model().clone();
+    let model = cell.owner().model().clone();
     let catalog = model
         .type_catalog()
         .with_governing_laws(model.law_artifacts());
@@ -639,7 +639,7 @@ fn commit_start<E: SqlEngine>(
     let (connection_bindings, named_question_pins) = if has_question_step {
         (
             crate::flow_question::capture_run_start_bindings(
-                &cell.store().read(),
+                &cell.owner().read(),
                 configured_connections,
             )?,
             (!named_question_pins.is_empty()).then(|| named_question_pins.clone()),
@@ -700,7 +700,7 @@ pub fn get_run<E: SqlEngine>(
     }
     let cell = host.cell()?;
     let row = {
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         let Some(row) = reader.flow_run(MAIN_WORLD, id).map_err(Refusal::host)? else {
             return Err(run_not_found());
         };
@@ -709,14 +709,14 @@ pub fn get_run<E: SqlEngine>(
         }
         row
     };
-    let flow = run_flow(cell.store(), &row)?;
-    document(host, actor, cell.store(), &flow, row)
+    let flow = run_flow(cell.owner(), &row)?;
+    document(host, actor, cell.owner(), &flow, row)
 }
 
 /// The view of the flow a started run runs: the installed flow's while it is
 /// active, otherwise its pinned identity with no display words (its runs
 /// stay readable after the flow is retired).
-fn run_flow<E: SqlEngine>(store: &CellStore<E>, row: &RunRow) -> Result<FlowView, Refusal> {
+fn run_flow<E: SqlEngine>(store: &HostStore<E>, row: &RunRow) -> Result<FlowView, Refusal> {
     match installed_flow(store, &row.flow.id) {
         Ok(flow) => Ok(flow.view),
         Err(refusal) if refusal.code == run_codes::FLOW_NOT_FOUND => {
@@ -738,7 +738,7 @@ fn run_flow<E: SqlEngine>(store: &CellStore<E>, row: &RunRow) -> Result<FlowView
 fn document<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     flow: &FlowView,
     row: RunRow,
 ) -> Result<RunDocument, Refusal> {
@@ -773,7 +773,7 @@ fn document<E: SqlEngine>(
 
 /// Whether the run has ended: its object is deleted, or its state is
 /// terminal.
-fn terminal_state_of<E: SqlEngine>(store: &CellStore<E>, row: &RunRow) -> bool {
+fn terminal_state_of<E: SqlEngine>(store: &HostStore<E>, row: &RunRow) -> bool {
     row.state
         .as_deref()
         .is_none_or(|state| terminal_state(store, &row.object_type, state))
@@ -782,7 +782,7 @@ fn terminal_state_of<E: SqlEngine>(store: &CellStore<E>, row: &RunRow) -> bool {
 /// Whether `state` is a terminal state of a lifecycle of `object_type`. A
 /// Run type the model no longer declares is not terminal (fail closed: the
 /// run may still change once it is declared again).
-fn terminal_state<E: SqlEngine>(store: &CellStore<E>, object_type: &str, state: &str) -> bool {
+fn terminal_state<E: SqlEngine>(store: &HostStore<E>, object_type: &str, state: &str) -> bool {
     store
         .model()
         .object_types()
@@ -840,7 +840,7 @@ fn phase(state: &str) -> Option<Phase<'_>> {
 
 /// The run's steps, from the states its committed versions passed through.
 fn timeline<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     flow: &FlowView,
     row: &RunRow,
     terminal: bool,

@@ -368,7 +368,7 @@ pub(crate) fn decode_row(
 
 pub(crate) type PendingDigests = BTreeMap<(String, String, u64), String>;
 
-/// Cache attachment on a [`StoreReader`]: absent, shared across reads with
+/// Cache attachment on a [`HostReader`]: absent, shared across reads with
 /// revision checking, or scoped to one read-only transaction pass.
 #[derive(Debug)]
 pub(crate) enum ScopedCache<'a, T> {
@@ -398,7 +398,7 @@ impl<'a, T> ScopedCache<'a, T> {
     }
 }
 
-/// Live fence and fork handles attached to a served [`StoreReader`].
+/// Live fence and fork handles attached to a served [`HostReader`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ReaderLiveness<'a> {
     /// S12: live scrub reference so even an already-acquired served reader
@@ -414,7 +414,7 @@ pub(crate) struct ReaderLiveness<'a> {
 /// Committed-state reads over one engine, including its active commit
 /// transaction when called during a commit.
 #[derive(Debug, Clone, Copy)]
-pub struct StoreReader<'a, E: SqlEngine = DefaultEngine> {
+pub struct HostReader<'a, E: SqlEngine = DefaultEngine> {
     pub(crate) conn: &'a E,
     model: &'a Model,
     quantity_boundary: Option<crate::quantity::FormatBoundary>,
@@ -431,7 +431,7 @@ pub struct StoreReader<'a, E: SqlEngine = DefaultEngine> {
     pub(crate) liveness: ReaderLiveness<'a>,
 }
 
-impl<'a, E: SqlEngine> StoreReader<'a, E> {
+impl<'a, E: SqlEngine> HostReader<'a, E> {
     pub(crate) const fn new(conn: &'a E, model: &'a Model) -> Self {
         Self {
             conn,

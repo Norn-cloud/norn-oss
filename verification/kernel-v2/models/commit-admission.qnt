@@ -1,4 +1,4 @@
-// CellStore::commit + SqliteCell::commit/check_commit. No UPE/process state.
+// HostStore::commit_guarded_inner + SqliteCell::commit/check_commit. No UPE/process state.
 module commit_admission {
   type Durable = { versions: List[int], values: List[int], inputs: List[int],
     owners: List[int], expected: List[int], commits: int, events: int, effects: int }

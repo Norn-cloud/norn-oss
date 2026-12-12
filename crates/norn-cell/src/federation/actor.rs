@@ -10,7 +10,7 @@ use super::{
 use crate::engine::{DefaultEngine, SqlEngine};
 use crate::host::GuardView;
 use crate::store::{GuardedError, MAIN_WORLD};
-use crate::{CellError, CellStore, CommitBatch, StoreReader};
+use crate::{CellError, CommitBatch, HostReader, HostStore};
 
 /// The commitment actor over an admitted, identity-bound SQLite cell.
 ///
@@ -18,7 +18,7 @@ use crate::{CellError, CellStore, CommitBatch, StoreReader};
 /// A restored physical snapshot must be opened under a token from the lease authority;
 /// an old copy cannot determine that a newer copy has been activated elsewhere.
 pub struct NornCell<E: SqlEngine = DefaultEngine> {
-    store: CellStore<E>,
+    store: HostStore<E>,
     scope: String,
     owner: CellOwnership,
     topology: PartitionTopology,
@@ -29,7 +29,7 @@ impl<E: SqlEngine> NornCell<E> {
     /// must match the owner. An export replay can reconstruct federation indexes
     /// from the same ledger events as a native SQLite snapshot.
     pub fn open(
-        mut store: CellStore<E>,
+        mut store: HostStore<E>,
         scope: String,
         owner: CellOwnership,
         topology: PartitionTopology,
@@ -95,7 +95,7 @@ impl<E: SqlEngine> NornCell<E> {
     /// Read cell facts and their exact commit frontier from one SQLite snapshot.
     pub fn read<T>(
         &self,
-        query: impl FnOnce(&StoreReader<'_, E>) -> Result<T, CellError>,
+        query: impl FnOnce(&HostReader<'_, E>) -> Result<T, CellError>,
     ) -> Result<FrontierRead<T>, FederationError> {
         self.observe(|reader| query(reader).map_err(FederationError::Store))
     }
@@ -137,7 +137,7 @@ impl<E: SqlEngine> NornCell<E> {
 
     fn observe<T>(
         &self,
-        query: impl FnOnce(&StoreReader<'_, E>) -> Result<T, FederationError>,
+        query: impl FnOnce(&HostReader<'_, E>) -> Result<T, FederationError>,
     ) -> Result<FrontierRead<T>, FederationError> {
         self.store.conn.read_snapshot(|| {
             let reader = self.store.read();
@@ -269,7 +269,7 @@ fn check_owner(lease: &Lease, owner: &CellOwnership) -> Result<(), FederationErr
 }
 
 fn load_for_request<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     owner: &CellOwnership,
     request: &Request<'_>,
 ) -> Result<Lease, FederationError> {

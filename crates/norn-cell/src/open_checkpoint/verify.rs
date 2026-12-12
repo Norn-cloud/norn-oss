@@ -1,5 +1,5 @@
 //! OPEN-CHECKPOINT-1: open-time history verification, definition walk,
-//! value-history range verification, and checkpoint advancement on [`CellStore`].
+//! value-history range verification, and checkpoint advancement on [`HostStore`].
 
 use std::cell::RefCell;
 
@@ -8,8 +8,8 @@ use crate::error::CellError;
 use crate::history::{decode_snapshot, unproven_snapshot};
 use crate::open_checkpoint::{self, Loaded, OpenCheckpoint};
 use crate::quantity::FormatBoundary;
-use crate::read::{LedgerHead, StoreReader, active_definition_version, to_i64, to_u64};
-use crate::store::{CellStore, InstalledDefinitionSet, Receipt};
+use crate::read::{HostReader, LedgerHead, active_definition_version, to_i64, to_u64};
+use crate::store::{HostStore, InstalledDefinitionSet, Receipt};
 use crate::system::{FACT_VALUES, GENESIS_HASH, RECEIPT};
 use crate::transparency::ReceiptLog;
 
@@ -51,7 +51,7 @@ impl DefinitionWalk {
     }
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Every value version written after `commits` matches its receipt's
     /// digest (OPEN-CHECKPOINT-1: `commits` is the open checkpoint's, or 0).
     pub(crate) fn verify_value_history_after(&self, commits: u64) -> Result<(), CellError> {
@@ -131,7 +131,7 @@ enum CheckpointAdvance {
     NeedsGenesisScrub,
 }
 
-/// What [`CellStore::verify_history`] admits and caches on open.
+/// What [`HostStore::verify_history`] admits and caches on open.
 pub(crate) struct VerifiedHistory {
     pub(crate) head: LedgerHead,
     pub(crate) boundary: Option<FormatBoundary>,
@@ -140,7 +140,7 @@ pub(crate) struct VerifiedHistory {
     pub(crate) data_version: Option<u64>,
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// S12: retry any pending fence persistence and fail closed
     /// on either a local or durable fence (sibling handle), or a closed fork
     /// (FORK-LIFE-1).
@@ -198,7 +198,7 @@ impl<E: SqlEngine> CellStore<E> {
 
     /// Served reader carrying the history gate, live fence tracking,
     /// and live fork-state gate (FORK-LIFE-1).
-    pub(crate) fn served_reader(&self) -> StoreReader<'_, E> {
+    pub(crate) fn served_reader(&self) -> HostReader<'_, E> {
         self.verifier()
             .with_history_gate(self.served_gate())
             .with_live_scrub(&self.scrub)
@@ -701,7 +701,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// every advancement (S3, S6, S9).
     pub(crate) fn definitions_at_checkpoint(
         &self,
-        reader: &StoreReader<'_, E>,
+        reader: &HostReader<'_, E>,
         versions: &[InstalledDefinitionSet],
         checkpoint: &OpenCheckpoint,
     ) -> Result<DefinitionWalk, CellError> {
@@ -762,7 +762,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// receipt names the version in force.
     pub(crate) fn definition_walk_step(
         &self,
-        reader: &StoreReader<'_, E>,
+        reader: &HostReader<'_, E>,
         versions: &[InstalledDefinitionSet],
         walk: &mut DefinitionWalk,
         receipt: &Receipt,
@@ -793,7 +793,7 @@ impl<E: SqlEngine> CellStore<E> {
 
     fn verify_definition_install_live(
         &self,
-        reader: &StoreReader<'_, E>,
+        reader: &HostReader<'_, E>,
         versions: &[InstalledDefinitionSet],
         version_index: usize,
         receipt: &Receipt,

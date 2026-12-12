@@ -34,7 +34,7 @@ use std::sync::{Arc, RwLock};
 
 use http::StatusCode;
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, InstalledDefinitionInput, StoreOptions};
+use norn_cell::{HostStore, InstalledDefinitionInput, StoreOptions};
 use norn_ir::{ArtifactEnvelope, RuntimeObject};
 use norn_kernel::Command;
 use serde_json::value::RawValue;
@@ -152,7 +152,7 @@ fn provision_fresh_store(
     scope: &CellScope,
     base: &[ArtifactEnvelope],
     clock_ms: u64,
-) -> Result<CellStore<NativeEngine>, Refusal> {
+) -> Result<HostStore<NativeEngine>, Refusal> {
     for artifact in base {
         if norn_checker::scope_conflict(&scope.as_scope_ref(), &artifact.scope).is_some() {
             return Err(Refusal::invalid(format!(
@@ -177,7 +177,7 @@ fn provision_fresh_store(
         installed_at: clock_ms,
         layout: None,
     };
-    CellStore::provision_definitions(engine, model, &input, &scope.key()).map_err(Refusal::host)
+    HostStore::provision_definitions(engine, model, &input, &scope.key()).map_err(Refusal::host)
 }
 
 fn open_or_provision_store(
@@ -185,13 +185,13 @@ fn open_or_provision_store(
     scope: &CellScope,
     base: &[ArtifactEnvelope],
     clock_ms: u64,
-) -> Result<CellStore<NativeEngine>, Refusal> {
-    if let Some(active) = CellStore::read_active_definitions(&engine).map_err(Refusal::host)? {
+) -> Result<HostStore<NativeEngine>, Refusal> {
+    if let Some(active) = HostStore::read_active_definitions(&engine).map_err(Refusal::host)? {
         let retained =
             kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
         let model = kernel_set::serving_model_installed(&retained, &active.model_hash)
             .map_err(Refusal::host)?;
-        return CellStore::from_engine(engine, model).map_err(Refusal::host);
+        return HostStore::from_engine(engine, model).map_err(Refusal::host);
     }
     provision_fresh_store(engine, scope, base, clock_ms)
 }
@@ -255,7 +255,7 @@ impl LocalCell {
     ) -> Result<Self, Refusal> {
         Self::validate_scope(&scope)?;
         let engine = NativeEngine::open_in_memory_from_file(src).map_err(Refusal::host)?;
-        let Some(active) = CellStore::read_active_definitions(&engine).map_err(Refusal::host)?
+        let Some(active) = HostStore::read_active_definitions(&engine).map_err(Refusal::host)?
         else {
             return Err(Refusal::host(
                 "cached scenario snapshot has no active definitions",
@@ -265,7 +265,7 @@ impl LocalCell {
             kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
         let model = kernel_set::serving_model_installed(&retained, &active.model_hash)
             .map_err(Refusal::host)?;
-        let store = CellStore::from_engine(engine, model).map_err(Refusal::host)?;
+        let store = HostStore::from_engine(engine, model).map_err(Refusal::host)?;
         let host = DevHost::from_store(store, scope, responder)?;
         Self::from_host(host, clock_ms)
     }
@@ -453,7 +453,7 @@ impl LocalCell {
 
     fn capture_authority(&self, verify_receipt: bool) -> Result<ReadAuthority, Refusal> {
         let cell = self.host.cell()?;
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         let version = crate::object_routes::version_of(&reader)?;
         let foreign = version.1.map(|(_local, foreign)| foreign);
         let identity = reader

@@ -929,7 +929,7 @@ mod tests {
     )]
     use super::*;
     use crate::test_door::TestCommit as _;
-    use crate::{CellStore, CommitBatch, Consumption, EffectRow, MAIN_WORLD, Model, OutboxCommand};
+    use crate::{CommitBatch, Consumption, EffectRow, HostStore, MAIN_WORLD, Model, OutboxCommand};
 
     fn batch(key: &str) -> CommitBatch {
         CommitBatch {
@@ -941,9 +941,9 @@ mod tests {
         }
     }
 
-    fn result_store() -> (CellStore, Value) {
+    fn result_store() -> (HostStore, Value) {
         let mut store =
-            CellStore::open_in_memory(Model::from_definitions(&[], &[]).expect("model"))
+            HostStore::open_in_memory(Model::from_definitions(&[], &[]).expect("model"))
                 .expect("store");
         store.bind("scope", "org_demo/dev").expect("binding");
         let mut enqueue = batch("enqueue");
@@ -1178,7 +1178,7 @@ mod tests {
     #[test]
     fn local_reference_envelopes_preserve_the_admitted_json_nesting_depth() {
         let mut store =
-            CellStore::open_in_memory(Model::from_definitions(&[], &[]).expect("model"))
+            HostStore::open_in_memory(Model::from_definitions(&[], &[]).expect("model"))
                 .expect("store");
         let mut nested = Value::Bool(true);
         for _ in 0..70 {
@@ -1203,7 +1203,7 @@ mod tests {
         let records = (1..=2)
             .map(|seq| store.export_record(seq).expect("export").expect("record"))
             .collect::<Vec<_>>();
-        let rebuilt = CellStore::rebuild_export_history(
+        let rebuilt = HostStore::rebuild_export_history(
             crate::engine::NativeEngine::open_in_memory().expect("engine"),
             &records,
             &records[1].hash().expect("head hash"),
@@ -1237,7 +1237,7 @@ mod tests {
     #[test]
     fn decomposed_scope_preserves_the_existing_nfc_journal_behavior() {
         let mut store =
-            CellStore::open_in_memory(Model::from_definitions(&[], &[]).expect("model"))
+            HostStore::open_in_memory(Model::from_definitions(&[], &[]).expect("model"))
                 .expect("store");
         let scope = "org_e\u{301}/dev";
         store.bind("scope", scope).expect("binding");
@@ -1268,7 +1268,7 @@ mod tests {
             .expect("remove fixture index");
         assert!(store.read().ledger(0).is_err());
         let mut legacy =
-            CellStore::open_in_memory(Model::from_definitions(&[], &[]).expect("model"))
+            HostStore::open_in_memory(Model::from_definitions(&[], &[]).expect("model"))
                 .expect("store");
         let mut input = batch("literal-marker");
         input.events.push(norn_ir::runtime_object! { "type" => "command.result", "result" => norn_ir::runtime_object! { "$nornPayload" => "literal-user-data" } });
@@ -1285,7 +1285,7 @@ mod tests {
     #[test]
     fn scoped_payloads_refuse_a_foreign_batch_without_partial_writes() {
         let mut store =
-            CellStore::open_in_memory(Model::from_definitions(&[], &[]).expect("model"))
+            HostStore::open_in_memory(Model::from_definitions(&[], &[]).expect("model"))
                 .expect("store");
         store.bind("scope", "org_demo/dev").expect("binding");
         let mut input = batch("foreign-scope");

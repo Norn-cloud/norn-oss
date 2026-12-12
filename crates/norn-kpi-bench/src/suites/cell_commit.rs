@@ -162,7 +162,7 @@ pub fn run(config: &SuiteConfig, scratch: &Path) -> Result<Vec<BenchmarkKpi>, Kp
 
 fn measure_wal(config: &SuiteConfig, path: &Path) -> Result<BenchmarkKpi, KpiError> {
     let mut cell = open(path, JournalMode::Wal)?;
-    let durability = cell.store().durability().map_err(fail(SUITE))?;
+    let durability = cell.owner().durability().map_err(fail(SUITE))?;
     let metrics = durable(&durability, true)?;
     let name = "cell_commit.single_durable_full";
     let single = single_commits(&mut cell, config.samples.max(1), name)?;
@@ -171,13 +171,13 @@ fn measure_wal(config: &SuiteConfig, path: &Path) -> Result<BenchmarkKpi, KpiErr
 
 fn measure(config: &SuiteConfig, path: &Path) -> Result<Vec<BenchmarkKpi>, KpiError> {
     let mut cell = open(path, JournalMode::Delete)?;
-    let durability = cell.store().durability().map_err(fail(SUITE))?;
+    let durability = cell.owner().durability().map_err(fail(SUITE))?;
     let metrics = durable(&durability, false)?;
     let samples = config.samples.max(1);
     let rows = config.n.max(1);
     let single = single_commits(&mut cell, samples, "cell_commit.single")?;
     let batch = batch_commits(&mut cell, rows)?;
-    let head = cell.store().verified_head().map_err(fail(SUITE))?;
+    let head = cell.owner().verified_head().map_err(fail(SUITE))?;
     let commits = usize_to_u64(samples.saturating_add(BATCHES));
     if head.commits < commits {
         let detail = format!("ledger holds {} commits, made {commits}", head.commits);

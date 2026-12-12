@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
-use crate::read::{PendingTimer, StoreReader, to_i64, to_u64};
-use crate::store::{CellStore, TimerEntry};
+use crate::read::{HostReader, PendingTimer, to_i64, to_u64};
+use crate::store::{HostStore, TimerEntry};
 
 pub(crate) const DUE_RETRY: &str = "_norn_due_retry";
 
@@ -84,7 +84,7 @@ const QUANTITY: &str =
 const ORDINARY: &str =
     r#"(t."timer_id"<'norn.quantity.expiry/' OR t."timer_id">='norn.quantity.expiry0')"#;
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// TIMER-RETRY-1: up to `limit` timers due at `now` and eligible to be
     /// tried (no retry record for their incarnation, or one whose backoff has
     /// passed), earliest first, ties by id: host-owned quantity expiries when
@@ -193,7 +193,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// TIMER-RETRY-1: record that `item` at `incarnation` was due at `now`
     /// and could not be handled. It may be tried again after the backoff of
     /// its failures at this incarnation ([`backoff`] over `base_ms` and

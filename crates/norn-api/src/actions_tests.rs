@@ -9,7 +9,7 @@ use crate::authz::{Authorizer, DenyAll, ReadRequest, read_denied};
 use crate::scope::CellScope;
 use crate::test_disclosure::Disclosure;
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
-use norn_cell::{CellError, CellStore, CheckpointKey, Model, ScrubStatus, StoreOptions};
+use norn_cell::{CellError, CheckpointKey, HostStore, Model, ScrubStatus, StoreOptions};
 use norn_kernel::*;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -91,7 +91,7 @@ fn raw(p: &Path) -> NativeEngine {
 fn t_ms(ms: u64) -> LogicalTime {
     LogicalTime::from_millis(ms)
 }
-fn host_of(st: CellStore<NativeEngine>) -> Host {
+fn host_of(st: HostStore<NativeEngine>) -> Host {
     mk_host(st, false)
 }
 fn host_w(w: &str) -> Host {
@@ -100,7 +100,7 @@ fn host_w(w: &str) -> Host {
 fn w_host(d: &[Value]) -> Host {
     mk_host(admitted_store(d, prep), true)
 }
-fn mk_host(st: CellStore<NativeEngine>, w: bool) -> Host {
+fn mk_host(st: HostStore<NativeEngine>, w: bool) -> Host {
     let h = DevHost::from_store(st, scope(), |c| c.payload.clone()).unwrap();
     h.with_authorizer(Policy(w))
 }
@@ -138,7 +138,7 @@ fn op<E: SqlEngine>(h: &DevHost<E>, c: &str, bo: &str) -> Res {
     call(h, &scoped("org_demo"), Some(OP), c, bo)
 }
 fn dump(h: &Host) -> BTreeMap<String, Vec<String>> {
-    h.cell().unwrap().store().read().dump().unwrap()
+    h.cell().unwrap().owner().read().dump().unwrap()
 }
 
 #[allow(clippy::indexing_slicing, reason = "")]
@@ -199,7 +199,7 @@ fn tamper_triggers_and_install_invalidation() {
     let next_b = mb("melt-2", "12", "10", "two");
     let reprov = |p: &Path| {
         let (m, i) = action_cell::melt_install(DL, prep, 1);
-        CellStore::provision_definitions(raw(p), m, &i, "org_demo/dev").map(host_of)
+        HostStore::provision_definitions(raw(p), m, &i, "org_demo/dev").map(host_of)
     };
     let chk_tamper = |mut f: Box<dyn FnMut(&Path)>, must_500: bool| {
         let (_d, a, b) = twins(DL);
@@ -345,7 +345,7 @@ impl SqlEngine for HookEngine {
         if let HookMode::Race(p, m, o) = &self.3
             && self.1.swap(false, Ordering::AcqRel)
         {
-            let sh = host_of(CellStore::open(p, m.clone(), *o)?);
+            let sh = host_of(HostStore::open(p, m.clone(), *o)?);
             let sb = ob("order-1|1|sibling-upd", r#"{"title":"sibling-updated"}"#);
             op(&sh, OE, &sb).map_err(|e| CellError::Engine(format!("{e:?}")))?;
             self.2.store(true, Ordering::Release);
@@ -358,7 +358,7 @@ fn hook_host(s: &Seed, mode: HookMode) -> (DevHost<HookEngine>, BoolArc, BoolArc
     let (a, f) = (fl(), fl());
     let inner = NativeEngine::open(&s.1, s.3).unwrap();
     let eng = HookEngine(inner, Arc::clone(&a), Arc::clone(&f), mode);
-    let st = CellStore::from_engine(eng, s.2.clone()).unwrap();
+    let st = HostStore::from_engine(eng, s.2.clone()).unwrap();
     let h = DevHost::from_store(st, scope(), |c| c.payload.clone()).unwrap();
     (h.with_authorizer(Policy(false)), a, f)
 }
@@ -388,7 +388,7 @@ fn open_checkpoint_refusals_scrub_fenced_timers_retry_and_sibling_race() {
     }
     let is_v = |st: &ScrubStatus, ph: &str| matches!(st, Ver { phase, history_ready: false, .. } if *phase == ph);
     let s1 = seed_rows();
-    let reopened = CellStore::open(&s1.1, s1.2.clone(), s1.3).unwrap();
+    let reopened = HostStore::open(&s1.1, s1.2.clone(), s1.3).unwrap();
     assert!(is_v(&reopened.scrub_status(), "receipts"));
     let h = host_of(reopened);
     let mut cell = h.cell().unwrap();
@@ -397,7 +397,7 @@ fn open_checkpoint_refusals_scrub_fenced_timers_retry_and_sibling_race() {
     let er = Refusal::from_commit_host_error(&ce.unwrap_err());
     e503(&er, codes::CELL_VERIFYING, true);
     loop {
-        let st = h.cell().unwrap().store().scrub_step();
+        let st = h.cell().unwrap().owner().scrub_step();
         if is_v(&st, "history") {
             break;
         }
@@ -408,7 +408,7 @@ fn open_checkpoint_refusals_scrub_fenced_timers_retry_and_sibling_race() {
     let np = op(&h, OE, &nb).unwrap();
     assert!(np.outcome == ACO::Committed && np.object_id == "order-1" && np.version == v1);
     e503(&op(&h, OE, &nb).unwrap_err(), codes::CELL_VERIFYING, true);
-    assert_eq!(h.cell().unwrap().store().scrub_to_end(), ScrubStatus::Idle);
+    assert_eq!(h.cell().unwrap().owner().scrub_to_end(), ScrubStatus::Idle);
     let rp = op(&h, OE, &nb).unwrap();
     assert!(rp.outcome == ACO::Replayed && rp.object_id == "order-1" && rp.version == v1);
     let seed_corrupt = || {
@@ -419,7 +419,7 @@ fn open_checkpoint_refusals_scrub_fenced_timers_retry_and_sibling_race() {
     };
     let now = t_ms(1_800_000_000_000);
     let s2 = seed_corrupt();
-    let fh = host_of(CellStore::open(&s2.1, s2.2, s2.3).unwrap());
+    let fh = host_of(HostStore::open(&s2.1, s2.2, s2.3).unwrap());
     assert!(!run_until_fenced(&fh, now));
     let w2 = tm::run_due(&fh, now).unwrap();
     assert!(w2.next.is_none() && w2.failed.iter().any(|s| s.contains("fenced")));
@@ -436,19 +436,19 @@ fn open_checkpoint_refusals_scrub_fenced_timers_retry_and_sibling_race() {
     assert!(!tm::is_fence_persist_pending(&fhost) && done.next.is_none());
     assert_eq!(tm::next_due(&fhost).unwrap(), None);
     drop(fhost);
-    let rf = CellStore::open(&s3.1, s3.2, s3.3);
+    let rf = HostStore::open(&s3.1, s3.2, s3.3);
     assert!(matches!(rf, Err(CellError::Fenced(_))));
     let s4 = seed_rows();
     let rm = HookMode::Race(s4.1.clone(), s4.2.clone(), s4.3);
     let (rhost, armed, raced) = hook_host(&s4, rm);
-    let st4 = rhost.cell().unwrap().store().scrub_to_end();
+    let st4 = rhost.cell().unwrap().owner().scrub_to_end();
     assert_eq!(st4, ScrubStatus::Idle);
     let rb = ob(&format!("order-1|{}|noop-sibling", s4.4.version), "{}");
     armed.store(true, Ordering::Release);
     let fresh = op(&rhost, OE, &rb).unwrap();
     let c = rhost.cell().unwrap();
     let v_after = c
-        .store()
+        .owner()
         .read()
         .version(MAIN_WORLD, "test.Order", "order-1")
         .unwrap();
@@ -479,9 +479,9 @@ fn clock_deriving_actions_refuse_approval_gates_and_conditional_when_matches() {
     };
     let seed_gate = |h: &Host, id: &str, payload: &Value| {
         let (canon, mut c) = (serde_json::to_string(payload).unwrap(), h.cell().unwrap());
-        let ro = c.store().read();
+        let ro = c.owner().read();
         let a = ro.installed_definitions(None).unwrap().unwrap();
-        let (model, t) = (c.store().model().clone(), a.installed_at.saturating_add(1));
+        let (model, t) = (c.owner().model().clone(), a.installed_at.saturating_add(1));
         let input = norn_cell::InstalledDefinitionInput {
             canonical_set: a.canonical_set,
             registry: a.registry,
@@ -555,7 +555,7 @@ fn receipts_denials_refusals_body_decoding_and_internal_names() {
         assert!(cm.version == 1 && cm.receipt.recorded_at_ms == 1_700_000_000_000);
         let c = h.cell().unwrap();
         let raw_h = c
-            .store()
+            .owner()
             .read()
             .receipt_at(cm.receipt.commit_seq)
             .unwrap()
@@ -615,7 +615,7 @@ fn receipts_denials_refusals_body_decoding_and_internal_names() {
     ref_eq(call(&h, &pin(99), Some(OP), MA, &sb), 409, "defs.stale");
     assert_eq!(dump(&h), before);
     let c = h.cell().unwrap();
-    let ro = c.store().read();
+    let ro = c.owner().read();
     let ver = ro.active_definitions_version().unwrap().unwrap();
     drop(c);
     let ok = call(&h, &pin(ver), Some(OP), MA, &sb).unwrap();
@@ -624,6 +624,6 @@ fn receipts_denials_refusals_body_decoding_and_internal_names() {
 
 fn ro_obj(h: &Host, ty: &str, id: &str) -> norn_cell::ObjectRecord {
     let c = h.cell().unwrap();
-    let ro = c.store().read();
+    let ro = c.owner().read();
     ro.object(MAIN_WORLD, ty, id).unwrap().unwrap()
 }

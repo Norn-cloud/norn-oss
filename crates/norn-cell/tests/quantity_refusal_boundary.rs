@@ -9,7 +9,7 @@ use super::quantity_support;
 
 use super::quantity_support::{define, post, request, reserve};
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{CellError, CellStore, CommitBatch, CommitOutcome, Model, StoreOptions};
+use norn_cell::{CellError, CommitBatch, CommitOutcome, HostStore, Model, StoreOptions};
 use norn_ir::quantity_ledger::{
     LedgerFundingPolicy, QuantityBalanceVersion, QuantityOperation, QuantityRequest,
     QuantityResolution, QuantitySlice,
@@ -23,7 +23,7 @@ fn model() -> Model {
 }
 
 fn commit(
-    store: &mut CellStore,
+    store: &mut HostStore,
     quantity: &QuantityRequest,
     key: &str,
     now: u64,
@@ -38,7 +38,7 @@ fn commit(
     })
 }
 
-fn fenced(store: &mut CellStore, quantity: &QuantityRequest, key: &str, now: u64) -> CommitOutcome {
+fn fenced(store: &mut HostStore, quantity: &QuantityRequest, key: &str, now: u64) -> CommitOutcome {
     let mut quantity = quantity.clone();
     quantity.balance_versions = store
         .read()
@@ -47,10 +47,10 @@ fn fenced(store: &mut CellStore, quantity: &QuantityRequest, key: &str, now: u64
     commit(store, &quantity, key, now).expect("fixture commit")
 }
 
-fn open_seeded(path: Option<&std::path::Path>, def: &QuantityRequest, fund: i128) -> CellStore {
+fn open_seeded(path: Option<&std::path::Path>, def: &QuantityRequest, fund: i128) -> HostStore {
     let mut store = match path {
-        Some(p) => CellStore::open(p, model(), StoreOptions::default()).expect("store"),
-        None => CellStore::open_in_memory(model()).expect("store"),
+        Some(p) => HostStore::open(p, model(), StoreOptions::default()).expect("store"),
+        None => HostStore::open_in_memory(model()).expect("store"),
     };
     store.bind("scope", "tenant/dev").expect("scope");
     fenced(&mut store, def, "define", 0);
@@ -58,7 +58,7 @@ fn open_seeded(path: Option<&std::path::Path>, def: &QuantityRequest, fund: i128
     store
 }
 
-fn initialized() -> CellStore {
+fn initialized() -> HostStore {
     open_seeded(None, &define(), 10)
 }
 
@@ -92,7 +92,7 @@ fn resolution_operation(kind: &str, resolution: QuantityResolution) -> QuantityO
     }
 }
 
-fn pure_state(store: &CellStore, quantity: &QuantityRequest) -> QuantityState {
+fn pure_state(store: &HostStore, quantity: &QuantityRequest) -> QuantityState {
     let (res_id, post_id) = match &quantity.operation {
         QuantityOperation::PostReservation {
             reservation_id,
@@ -126,7 +126,7 @@ fn assert_qty_err(result: &Result<CommitOutcome, CellError>, expected: &Quantity
     );
 }
 
-fn assert_v_err(store: &CellStore, quantity: &QuantityRequest, expected: &QuantityError) {
+fn assert_v_err(store: &HostStore, quantity: &QuantityRequest, expected: &QuantityError) {
     let res = store.read().quantity_balance_versions("main", quantity);
     assert!(
         matches!(&res, Err(CellError::Quantity(e)) if e == expected),
@@ -135,7 +135,7 @@ fn assert_v_err(store: &CellStore, quantity: &QuantityRequest, expected: &Quanti
 }
 
 fn assert_refusal(
-    store: &mut CellStore,
+    store: &mut HostStore,
     quantity: &QuantityRequest,
     now: u64,
     expected: &QuantityError,
@@ -520,7 +520,7 @@ fn terminal_refusal_preserves_marked_facts_and_quantity_history_rebuild() {
     }))
     .expect("marked definition");
     let model = Model::from_definitions(&[definition], &[]).expect("marked model");
-    let mut store = CellStore::open_in_memory(model).expect("store");
+    let mut store = HostStore::open_in_memory(model).expect("store");
     store.bind("scope", "tenant/dev").expect("scope");
     for (k, req) in [
         ("define", define()),
@@ -565,7 +565,7 @@ fn terminal_refusal_preserves_marked_facts_and_quantity_history_rebuild() {
     let records = (1..=4)
         .map(|seq| store.export_record(seq).expect("record").expect("present"))
         .collect::<Vec<_>>();
-    let restored = CellStore::rebuild_export_history(
+    let restored = HostStore::rebuild_export_history(
         NativeEngine::open_in_memory().expect("engine"),
         &records,
         &records.last().expect("head").hash().expect("hash"),

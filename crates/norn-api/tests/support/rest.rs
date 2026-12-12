@@ -139,9 +139,9 @@ pub(crate) fn installed_host(
     scope: CellScope,
 ) -> FixtureResult<norn_api::host::DevHost<norn_cell::engine::NativeEngine>> {
     use norn_api::host::DevHost;
-    use norn_cell::CellStore;
+    use norn_cell::HostStore;
 
-    let mut store = CellStore::open_in_memory(model.clone()).map_err(|error| error.to_string())?;
+    let mut store = HostStore::open_in_memory(model.clone()).map_err(|error| error.to_string())?;
     store
         .install_definitions(model, input, Some(0), &scope.key())
         .map_err(|error| error.to_string())?;

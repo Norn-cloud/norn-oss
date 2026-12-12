@@ -41,7 +41,7 @@ impl<E: SqlEngine> DevHost<E> {
         check_reopens(
             &candidate_model,
             &input.canonical_set,
-            serves_actions(cell.store().model()),
+            serves_actions(cell.owner().model()),
         )?;
         let candidate_types: Vec<norn_ir::ObjectTypeDef> =
             candidate_model.object_types().cloned().collect();

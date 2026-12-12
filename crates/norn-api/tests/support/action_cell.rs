@@ -10,7 +10,7 @@
 )]
 use std::collections::BTreeSet;
 
-use norn_cell::{CellStore, InstalledDefinitionInput, Model, engine::NativeEngine};
+use norn_cell::{HostStore, InstalledDefinitionInput, Model, engine::NativeEngine};
 use serde_json::Value;
 
 /// The admitted action identity.
@@ -39,29 +39,29 @@ fn documents(set: &str) -> Vec<Value> {
 /// receipt-verified definitions are the fixture's `set`. `prepare` registers the
 /// kernel's own action types in the model (the API's `prepare_action_model`).
 #[rustfmt::skip]
-pub(crate) fn melt_store<X: std::fmt::Debug>(set: &str, prepare: impl FnOnce(&Model) -> Result<Model, X>) -> CellStore<NativeEngine> {
+pub(crate) fn melt_store<X: std::fmt::Debug>(set: &str, prepare: impl FnOnce(&Model) -> Result<Model, X>) -> HostStore<NativeEngine> {
     admitted_store(&documents(set), prepare)
 }
 
 /// A provisioned in-memory store for `org_demo/dev` whose installed,
 /// receipt-verified definitions are `documents`, admitted by the checker.
 #[rustfmt::skip]
-pub(crate) fn admitted_store<X: std::fmt::Debug>(documents: &[Value], prepare: impl FnOnce(&Model) -> Result<Model, X>) -> CellStore<NativeEngine> {
+pub(crate) fn admitted_store<X: std::fmt::Debug>(documents: &[Value], prepare: impl FnOnce(&Model) -> Result<Model, X>) -> HostStore<NativeEngine> {
     admitted_store_on(NativeEngine::open_in_memory().unwrap(), documents, prepare)
 }
 
 /// [`melt_store`] on `engine`: a file reopened this way keeps its ledger.
 #[allow(dead_code, reason = "only the crash tests open a melt cell on a file")]
 #[rustfmt::skip]
-pub(crate) fn melt_store_on<E: norn_cell::engine::SqlEngine, X: std::fmt::Debug>(engine: E, set: &str, prepare: impl FnOnce(&Model) -> Result<Model, X>) -> CellStore<E> {
+pub(crate) fn melt_store_on<E: norn_cell::engine::SqlEngine, X: std::fmt::Debug>(engine: E, set: &str, prepare: impl FnOnce(&Model) -> Result<Model, X>) -> HostStore<E> {
     admitted_store_on(engine, &documents(set), prepare)
 }
 
 /// [`admitted_store`] on `engine`.
 #[rustfmt::skip]
-pub(crate) fn admitted_store_on<E: norn_cell::engine::SqlEngine, X: std::fmt::Debug>(engine: E, documents: &[Value], prepare: impl FnOnce(&Model) -> Result<Model, X>) -> CellStore<E> {
+pub(crate) fn admitted_store_on<E: norn_cell::engine::SqlEngine, X: std::fmt::Debug>(engine: E, documents: &[Value], prepare: impl FnOnce(&Model) -> Result<Model, X>) -> HostStore<E> {
     let (model, input) = admitted_install(documents, prepare, 1);
-    CellStore::provision_definitions(engine, model, &input, "org_demo/dev").unwrap()
+    HostStore::provision_definitions(engine, model, &input, "org_demo/dev").unwrap()
 }
 
 /// The model and install input of the fixture's `set`, admitted by the

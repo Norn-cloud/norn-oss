@@ -16,7 +16,7 @@ use norn_cell::compute::{
     ForkQuestionResult, QueryContext, QueryResult, WorldCompareResult, compare_forks,
     compare_main_and_fork, main_result_pin,
 };
-use norn_cell::{CellError, CellStore, KnowledgeCutoff, MAIN_WORLD, Model, SqliteCell};
+use norn_cell::{CellError, HostStore, KnowledgeCutoff, MAIN_WORLD, Model, SqliteCell};
 use norn_checker::metric::compute::{QuestionPlan, admit};
 use norn_ir::{Decimal, RuntimeValue as V};
 use norn_kernel::{
@@ -104,7 +104,7 @@ fn conversion_values(
     ]))
 }
 
-fn open_sim_cell(store: CellStore, dispatches: Arc<AtomicU64>) -> Result<SimCell, CellError> {
+fn open_sim_cell(store: HostStore, dispatches: Arc<AtomicU64>) -> Result<SimCell, CellError> {
     SqliteCell::new(store, SCOPE, move |cmd: &Command<SimCommand>| {
         dispatches.fetch_add(1, Ordering::SeqCst);
         SimInput {
@@ -122,7 +122,7 @@ fn commit_conversion(
     recovered: i64,
     at: &str,
 ) -> TestResult {
-    let expected = FactVersion(cell.store().read().version(
+    let expected = FactVersion(cell.owner().read().version(
         MAIN_WORLD,
         query_support::TYPE,
         key,
@@ -144,7 +144,7 @@ fn commit_conversion(
 }
 
 fn seeded(
-    store: CellStore,
+    store: HostStore,
     lots: &[(&str, i64, i64, &str)],
 ) -> Result<SimCell, Box<dyn std::error::Error>> {
     let mut cell = open_sim_cell(store, Arc::new(AtomicU64::new(0)))?;
@@ -198,12 +198,12 @@ fn simulate_and_consume_fork_outbox(
     d1_cell: &mut SimCell,
     fork_dispatches: &AtomicU64,
 ) -> TestResult {
-    let d1_image_pre_perform = d1_cell.store().image()?;
+    let d1_image_pre_perform = d1_cell.owner().image()?;
     assert!(matches!(
         d1_cell.perform(),
         Err(CellError::WorldPerformForbidden)
     ));
-    assert_eq!(d1_cell.store().image()?, d1_image_pre_perform);
+    assert_eq!(d1_cell.owner().image()?, d1_image_pre_perform);
     assert_eq!(d1_cell.pending_commands()?.len(), 1);
     assert_eq!(fork_dispatches.load(Ordering::SeqCst), 0);
 
@@ -257,9 +257,9 @@ fn qualify_nested_scenario_fork(
     plan: &QuestionPlan,
     ctx: &QueryContext,
 ) -> TestResult {
-    let d1_head = d1_cell.store().verified_head()?;
-    let d1_image_before_s1 = d1_cell.store().image()?;
-    let s1_store = d1_cell.store().fork("scenario-s1", &d1_head)?;
+    let d1_head = d1_cell.owner().verified_head()?;
+    let d1_image_before_s1 = d1_cell.owner().image()?;
+    let s1_store = d1_cell.owner().fork("scenario-s1", &d1_head)?;
     assert_eq!(
         s1_store.fork_pin().map(|p| p.main_horizon),
         Some(main_horizon)
@@ -273,19 +273,19 @@ fn qualify_nested_scenario_fork(
         &[("lot-s1", 30_000, 15_000, "2026-07-10T00:00:00Z")],
     )?;
     let s1_answer = s1_cell
-        .store()
+        .owner()
         .evaluate_question_in_fork(plan, ctx.clone(), |_| Ok(true))?;
     assert_ne!(s1_answer.fork_query_pin, d1_answer.fork_query_pin);
     assert_ne!(s1_answer.result.lineage_ref, d1_answer.result.lineage_ref);
     assert!(matches!(
-        s1_cell.store().transparency_checkpoint(),
+        s1_cell.owner().transparency_checkpoint(),
         Err(CellError::ForkEvidenceForbidden)
     ));
     assert_deltas(
         &compare_forks(d1_answer, &s1_answer)?,
         &[("\"2026-07-06\"", "15.000000")],
     )?;
-    assert_eq!(d1_cell.store().image()?, d1_image_before_s1);
+    assert_eq!(d1_cell.owner().image()?, d1_image_before_s1);
     Ok(())
 }
 
@@ -303,7 +303,7 @@ fn assert_fork_world_pin_isolated(
     assert!(fork_all.simulated);
     assert_eq!(fork_all.base_query_pin, main_all.query_pin);
     assert_eq!(fork_all.result.context.world, "port-strike");
-    assert_eq!(Some(&fork_all.pin), fork_cell.store().fork_pin());
+    assert_eq!(Some(&fork_all.pin), fork_cell.owner().fork_pin());
     assert_ne!(fork_all.fork_query_pin, main_all.query_pin);
     assert_ne!(fork_all.result.query_pin, main_all.query_pin);
     assert_ne!(fork_all.result.lineage_ref, main_all.lineage_ref);
@@ -315,7 +315,7 @@ fn assert_fork_world_pin_isolated(
 fn fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp() -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
     let main_cell = seeded(
-        CellStore::open_in_memory(model)?,
+        HostStore::open_in_memory(model)?,
         &[
             ("lot-1", 100_000, 80_000, "2026-07-08T00:00:00Z"),
             ("lot-2", 50_000, 40_000, "2026-07-09T00:00:00Z"),
@@ -326,16 +326,16 @@ fn fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp() -> T
     let ctx = main_context();
     assert!(matches!(
         main_cell
-            .store()
+            .owner()
             .evaluate_question_in_fork(&plan, ctx.clone(), |_| Ok(true)),
         Err(CellError::WorldSimulationForbidden)
     ));
 
     let main_all = main_cell
-        .store()
+        .owner()
         .evaluate_question(&plan, ctx.clone(), |_| Ok(true))?;
-    let base = main_cell.store().verified_head()?;
-    let fork_store = main_cell.store().fork("port-strike", &base)?;
+    let base = main_cell.owner().verified_head()?;
+    let fork_store = main_cell.owner().fork("port-strike", &base)?;
     let fork_cell = seeded(
         fork_store,
         &[("lot-4", 60_000, 50_000, "2026-07-11T00:00:00Z")],
@@ -343,7 +343,7 @@ fn fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp() -> T
 
     assert!(matches!(
         fork_cell
-            .store()
+            .owner()
             .evaluate_question(&plan, ctx.clone(), |_| Ok(true)),
         Err(CellError::ForkInvalidWorld)
     ));
@@ -352,7 +352,7 @@ fn fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp() -> T
     wrong_ctx.world = "unrelated-world".to_owned();
     assert!(matches!(
         fork_cell
-            .store()
+            .owner()
             .evaluate_question_in_fork(&plan, wrong_ctx, |_| Ok(true)),
         Err(CellError::ForkInvalidWorld)
     ));
@@ -360,7 +360,7 @@ fn fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp() -> T
     let mut fork_ctx = ctx.clone();
     fork_ctx.world = "port-strike".to_owned();
     let fork_all = fork_cell
-        .store()
+        .owner()
         .evaluate_question_in_fork(&plan, fork_ctx.clone(), |_| Ok(true))?;
     assert_fork_world_pin_isolated(&main_all, &fork_cell, &fork_all)?;
 
@@ -376,10 +376,10 @@ fn assert_fork_pdp_and_withholding(
     fork_ctx: QueryContext,
 ) -> TestResult {
     let main_filtered = main_cell
-        .store()
+        .owner()
         .evaluate_question(plan, ctx, |rec| Ok(rec.id != "lot-secret"))?;
     let fork_filtered = fork_cell
-        .store()
+        .owner()
         .evaluate_question_in_fork(plan, fork_ctx, |rec| Ok(rec.id != "lot-secret"))?;
     let week_key = "\"2026-07-06\"";
     assert_eq!(
@@ -423,7 +423,7 @@ fn assert_fork_pdp_and_withholding(
 fn host_compare_composition_returns_frontiers_pins_and_exact_deltas() -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
     let main_cell = seeded(
-        CellStore::open_in_memory(model)?,
+        HostStore::open_in_memory(model)?,
         &[
             ("w1-a", 100_000, 80_000, "2026-07-08T00:00:00Z"),
             ("w2-a", 50_000, 40_000, "2026-07-15T00:00:00Z"),
@@ -432,27 +432,27 @@ fn host_compare_composition_returns_frontiers_pins_and_exact_deltas() -> TestRes
 
     let ctx = main_context();
     let main_ans = main_cell
-        .store()
+        .owner()
         .evaluate_question(&plan, ctx.clone(), |_| Ok(true))?;
-    let base = main_cell.store().verified_head()?;
+    let base = main_cell.owner().verified_head()?;
 
     let fork_a = seeded(
-        main_cell.store().fork("option-a", &base)?,
+        main_cell.owner().fork("option-a", &base)?,
         &[
             ("w1-b", 40_000, 25_000, "2026-07-09T00:00:00Z"),
             ("w3-a", 40_000, 30_000, "2026-07-22T00:00:00Z"),
         ],
     )?;
     let ans_a = fork_a
-        .store()
+        .owner()
         .evaluate_question_in_fork(&plan, ctx.clone(), |_| Ok(true))?;
 
     let fork_b = seeded(
-        main_cell.store().fork("option-b", &base)?,
+        main_cell.owner().fork("option-b", &base)?,
         &[("w1-a", 100_000, 70_000, "2026-07-08T00:00:00Z")],
     )?;
     let ans_b = fork_b
-        .store()
+        .owner()
         .evaluate_question_in_fork(&plan, ctx, |_| Ok(true))?;
 
     let main_vs_a = compare_main_and_fork(&main_ans, &ans_a)?;
@@ -504,7 +504,7 @@ fn host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins() -> 
         sum_plan_with_window("demo.recovered_total", "recovered", "2026-07-13T00:00:00Z")?;
 
     let main_cell = seeded(
-        CellStore::open_in_memory(model)?,
+        HostStore::open_in_memory(model)?,
         &[
             ("w1-a", 100_000, 80_000, "2026-07-08T00:00:00Z"),
             ("w2-a", 50_000, 40_000, "2026-07-15T00:00:00Z"),
@@ -514,10 +514,10 @@ fn host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins() -> 
     let ctx = main_context();
     let main_recovered =
         main_cell
-            .store()
+            .owner()
             .evaluate_question(&recovered_plan, ctx.clone(), |_| Ok(true))?;
-    let base = main_cell.store().verified_head()?;
-    let fork_store = main_cell.store().fork("option-check", &base)?;
+    let base = main_cell.owner().verified_head()?;
+    let fork_store = main_cell.owner().fork("option-check", &base)?;
 
     let fork_input =
         fork_store.evaluate_question_in_fork(&input_plan, ctx.clone(), |_| Ok(true))?;
@@ -569,15 +569,15 @@ fn host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins() -> 
 fn main_only_compute_boundaries_refuse_forked_stores() -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
     let main_cell = seeded(
-        CellStore::open_in_memory(model)?,
+        HostStore::open_in_memory(model)?,
         &[("lot-1", 100_000, 80_000, "2026-07-08T00:00:00Z")],
     )?;
     let ctx = main_context();
     let main_ans = main_cell
-        .store()
+        .owner()
         .evaluate_question(&plan, ctx.clone(), |_| Ok(true))?;
-    let base = main_cell.store().verified_head()?;
-    let fork_store = main_cell.store().fork("boundary-check", &base)?;
+    let base = main_cell.owner().verified_head()?;
+    let fork_store = main_cell.owner().fork("boundary-check", &base)?;
 
     let cutoff = KnowledgeCutoff {
         recorded_at: norn_kernel::LogicalTime::from_millis(CLOCK),
@@ -592,7 +592,7 @@ fn main_only_compute_boundaries_refuse_forked_stores() -> TestResult {
         Err(CellError::ForkInvalidWorld)
     ));
     let mut main_ivm =
-        IncrementalQuestion::rebuild(main_cell.store(), &plan, ctx.clone(), |_| Ok(true))?;
+        IncrementalQuestion::rebuild(main_cell.owner(), &plan, ctx.clone(), |_| Ok(true))?;
     assert!(matches!(
         main_ivm.advance(&fork_store, ctx.clone(), |_| Ok(true)),
         Err(CellError::ForkInvalidWorld)
@@ -620,16 +620,16 @@ fn main_only_compute_boundaries_refuse_forked_stores() -> TestResult {
 #[test]
 fn nonempty_simulated_outbox_fork_isolation_and_noninterference() -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
-    let main_store = CellStore::open_in_memory(model)?;
+    let main_store = HostStore::open_in_memory(model)?;
     let main_dispatches = Arc::new(AtomicU64::new(0));
     let mut main_cell = open_sim_cell(main_store, Arc::clone(&main_dispatches))?;
     seed_main_with_outbox_command(&mut main_cell)?;
 
     let ctx = main_context();
-    let main_image_before = main_cell.store().image()?;
-    let main_head_before = main_cell.store().verified_head()?;
+    let main_image_before = main_cell.owner().image()?;
+    let main_head_before = main_cell.owner().verified_head()?;
     let main_answer_before = main_cell
-        .store()
+        .owner()
         .evaluate_question(&plan, ctx.clone(), |_| Ok(true))?;
     assert_eq!(main_cell.pending_commands()?.len(), 1);
 
@@ -643,12 +643,12 @@ fn nonempty_simulated_outbox_fork_isolation_and_noninterference() -> TestResult 
     ));
 
     let fork_dispatches = Arc::new(AtomicU64::new(0));
-    let d1_store = main_cell.store().fork("decision-d1", &main_head_before)?;
+    let d1_store = main_cell.owner().fork("decision-d1", &main_head_before)?;
     let mut d1_cell = open_sim_cell(d1_store, Arc::clone(&fork_dispatches))?;
     simulate_and_consume_fork_outbox(&mut d1_cell, &fork_dispatches)?;
 
     let d1_answer = d1_cell
-        .store()
+        .owner()
         .evaluate_question_in_fork(&plan, ctx.clone(), |_| Ok(true))?;
     assert_deltas(
         &compare_main_and_fork(&main_answer_before, &d1_answer)?,
@@ -657,17 +657,17 @@ fn nonempty_simulated_outbox_fork_isolation_and_noninterference() -> TestResult 
 
     qualify_nested_scenario_fork(&d1_cell, &d1_answer, main_head_before.commits, &plan, &ctx)?;
 
-    assert_eq!(main_cell.store().image()?, main_image_before);
-    assert_eq!(main_cell.store().verified_head()?, main_head_before);
+    assert_eq!(main_cell.owner().image()?, main_image_before);
+    assert_eq!(main_cell.owner().verified_head()?, main_head_before);
     assert_eq!(main_cell.pending_commands()?.len(), 1);
     assert_eq!(main_dispatches.load(Ordering::SeqCst), 0);
     assert_eq!(
         main_cell
-            .store()
+            .owner()
             .evaluate_question(&plan, ctx, |_| Ok(true))?,
         main_answer_before
     );
-    main_cell.store().read().verify_ledger()?;
+    main_cell.owner().read().verify_ledger()?;
 
     Ok(())
 }

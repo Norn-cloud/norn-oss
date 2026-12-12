@@ -30,7 +30,7 @@ use norn_cell::analytics::{
 };
 use norn_cell::engine::{NativeEngine, SqlEngine};
 
-use norn_cell::{CellStore, InstalledDefinitionInput, Model};
+use norn_cell::{HostStore, InstalledDefinitionInput, Model};
 
 use norn_ir::{ArtifactEnvelope, RuntimeObject, RuntimeValue};
 use serde_json::{Value, json};
@@ -1001,7 +1001,7 @@ fn a_mid_page_ingest_failure_preserves_cursors_and_recovers_captured_rows() {
     let model = norn_api::kernel_set::serving_model(&artifacts).unwrap();
     let input = admitted_input(&artifacts).unwrap();
     let scope = cell_scope();
-    let mut store = CellStore::from_engine(engine, model.clone()).unwrap();
+    let mut store = HostStore::from_engine(engine, model.clone()).unwrap();
     store
         .install_definitions(model, input, Some(0), &scope.key())
         .unwrap();

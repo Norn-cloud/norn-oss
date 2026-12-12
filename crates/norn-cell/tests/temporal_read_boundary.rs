@@ -13,7 +13,7 @@ use std::convert::Infallible;
 
 use norn_cell::reactive::{BudgetedRead, DecodeBudget, ReactiveLimits};
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{CellStore, CommitBatch, LinkChange, MAIN_WORLD, Model, StoreOptions};
+use norn_cell::{CommitBatch, HostStore, LinkChange, MAIN_WORLD, Model, StoreOptions};
 use norn_ir::{
     DecisionOutput, FactChange, ObjectTypeDef, ObjectTypeName, PropertyTypeDef, RuntimeValue,
 };
@@ -84,7 +84,7 @@ fn legacy_rows_are_canonical_at_every_object_read_boundary() {
     let model = Model::from_definitions(&object_types, &property_types).expect("model");
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("cell.sqlite");
-    let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("opens");
+    let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).expect("opens");
     let offset_ts = "2024-02-29T12:00:00+02:00";
     let record_values = serde_json::from_str(SEED_RECORD_JSON).expect("record values");
     let wide_values = BTreeMap::from([("tail_at".into(), RuntimeValue::String(offset_ts.into()))]);
@@ -197,7 +197,7 @@ fn legacy_rows_are_canonical_at_every_object_read_boundary() {
     .expect("writes legacy inherited link spelling");
     drop(raw);
 
-    let store = CellStore::open(&path, model, StoreOptions::default()).expect("reopens");
+    let store = HostStore::open(&path, model, StoreOptions::default()).expect("reopens");
     let expected = RuntimeValue::String("2024-02-29T10:00:00Z".into());
     let reader = store.read();
     let record = reader

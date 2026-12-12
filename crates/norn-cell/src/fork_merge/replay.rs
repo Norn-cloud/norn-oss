@@ -52,7 +52,7 @@ pub(super) fn authenticate_fork_commands<'a, S: SqlEngine>(
             .checked_add(1)
             .and_then(|start| start.checked_add(offset_u64))
             .ok_or(CellError::OutOfRange("fork promotion commit seq"))?;
-        let Some(export) = fork.store().local_export_record(seq)? else {
+        let Some(export) = fork.owner().local_export_record(seq)? else {
             return Err(merge_refused(
                 ForkMergeRefusalReason::UnauthenticatedForkHistory {
                     commit_seq: seq,
@@ -194,7 +194,7 @@ pub(super) fn stage_replay<S: ForkEngine>(
     start_time_ms: u64,
 ) -> Result<Vec<Vec<String>>, CellError> {
     let staging_world = format!("__norn_promote_stage:{}", pin.world);
-    let staging_store = main.store().fork(&staging_world, main_head)?;
+    let staging_store = main.owner().fork(&staging_world, main_head)?;
     let mut staging: SqliteCell<FactEvent, JsonObject, JsonObject, S> = SqliteCell::new(
         staging_store,
         &main.scope,
@@ -216,7 +216,7 @@ pub(super) fn stage_replay<S: ForkEngine>(
             turn_time,
             &moved_reads,
         )?;
-        let fork_world = staging.store().world();
+        let fork_world = staging.owner().world();
         let outcome = run_replay_call(
             &mut staging,
             definitions,
@@ -301,9 +301,9 @@ fn with_commit_precondition<S: SqlEngine, T>(
     precondition: CommitPrecondition,
     act: impl FnOnce(&mut SqliteCell<FactEvent, JsonObject, JsonObject, S>) -> T,
 ) -> T {
-    main.store().commit_precondition.replace(Some(precondition));
+    main.owner().commit_precondition.replace(Some(precondition));
     let output = act(main);
-    main.store().commit_precondition.replace(None);
+    main.owner().commit_precondition.replace(None);
     output
 }
 
@@ -405,7 +405,7 @@ pub(super) fn replay_into_main<S: SqlEngine>(
             target_version: target_version.0,
             moved_reads,
         });
-        expected_head = match main.store().verified_head() {
+        expected_head = match main.owner().verified_head() {
             Ok(head) => head,
             Err(error) => {
                 return Err(merge_refused(ForkMergeRefusalReason::PartialMainReplay {
@@ -534,7 +534,7 @@ fn verify_staged_material_outcome<S: SqlEngine>(
             detail: "idempotency key was already committed on main before promotion".to_owned(),
         }));
     };
-    let Some(replayed_export) = staging_cell.store().local_export_record(receipt.seq.0)? else {
+    let Some(replayed_export) = staging_cell.owner().local_export_record(receipt.seq.0)? else {
         return Err(CellError::Engine(
             "staged commit lacks its local export record".to_owned(),
         ));
@@ -621,7 +621,7 @@ fn receipt_hash_at<S: SqlEngine>(
     commit_seq: u64,
 ) -> Result<String, CellError> {
     let receipts = main
-        .store()
+        .owner()
         .read()
         .receipts_after(commit_seq.saturating_sub(1), 1)?;
     receipts

@@ -253,13 +253,13 @@ impl Fixture {
         if outcome.is_ok() {
             let reopened = open(&cell.path, self);
             assert_eq!(
-                reopened.store().read().dump().unwrap(),
-                cell.store().read().dump().unwrap(),
+                reopened.owner().read().dump().unwrap(),
+                cell.owner().read().dump().unwrap(),
                 "{name}: complete durable state after commit/replay"
             );
             assert_eq!(
-                reopened.store().read().verify_ledger().unwrap(),
-                cell.store().read().verify_ledger().unwrap()
+                reopened.owner().read().verify_ledger().unwrap(),
+                cell.owner().read().verify_ledger().unwrap()
             );
             *cell = reopened;
         }
@@ -531,8 +531,8 @@ fn refuses(
     actor: &str,
     operation: &str,
 ) -> norn_kernel::ActionRefusal<norn_cell::CellError> {
-    let before = cell.store().read().dump().unwrap();
-    let head = cell.store().read().verify_ledger().unwrap();
+    let before = cell.owner().read().dump().unwrap();
+    let head = cell.owner().read().verify_ledger().unwrap();
     let error = fixture
         .invoke(cell, name, input, actor, operation)
         .unwrap_err();
@@ -540,11 +540,11 @@ fn refuses(
     if operation.contains("overdraw") {
         assert_eq!(error.code(), "decision.guard_false");
     }
-    assert_eq!(cell.store().read().dump().unwrap(), before);
-    assert_eq!(cell.store().read().verify_ledger().unwrap(), head);
+    assert_eq!(cell.owner().read().dump().unwrap(), before);
+    assert_eq!(cell.owner().read().verify_ledger().unwrap(), head);
     let reopened = open(&cell.path, fixture);
-    assert_eq!(reopened.store().read().dump().unwrap(), before);
-    assert_eq!(reopened.store().read().verify_ledger().unwrap(), head);
+    assert_eq!(reopened.owner().read().dump().unwrap(), before);
+    assert_eq!(reopened.owner().read().verify_ledger().unwrap(), head);
     *error
 }
 fn refused(
@@ -606,7 +606,7 @@ fn scaled(value: &JsonValue, places: usize) -> i128 {
 }
 fn rows(cell: &Cell, kind: &str) -> Vec<JsonObject> {
     let (rows, complete) = cell
-        .store()
+        .owner()
         .read()
         .root_rows("main", &format!("{PREFIX}{kind}"), 256)
         .unwrap();
@@ -620,7 +620,7 @@ fn checkpoint(cell: &Cell, scenario: &str, objects: &[(&str, &str)]) {
         .iter()
         .map(|(kind, id)| (format!("{kind}/{id}"), values(cell, kind, id)))
         .collect();
-    let dump = serde_json::to_vec(&cell.store().read().dump().unwrap()).unwrap();
+    let dump = serde_json::to_vec(&cell.owner().read().dump().unwrap()).unwrap();
     eprintln!(
         "{scenario} dump_sha256={:x} objects={}",
         Sha256::digest(dump),
@@ -760,18 +760,18 @@ fn cp1(
         "0",
         "1",
     );
-    assert_eq!(cell.store().read().pending_commands().unwrap(), []);
-    let before = cell.store().read().dump().unwrap();
-    let head = cell.store().read().verify_ledger().unwrap();
+    assert_eq!(cell.owner().read().pending_commands().unwrap(), []);
+    let before = cell.owner().read().dump().unwrap();
+    let head = cell.owner().read().verify_ledger().unwrap();
     drop(cell);
     let mut cell = open(&path, &fixture);
-    assert_eq!(cell.store().read().dump().unwrap(), before);
-    assert_eq!(cell.store().read().verify_ledger().unwrap(), head);
+    assert_eq!(cell.owner().read().dump().unwrap(), before);
+    assert_eq!(cell.owner().read().verify_ledger().unwrap(), head);
     assert!(matches!(
         fixture.operate(&mut cell, "deliver", deliver(), "deliver"),
         ActionOutcome::Replayed { .. }
     ));
-    assert_eq!(cell.store().read().dump().unwrap(), before);
+    assert_eq!(cell.owner().read().dump().unwrap(), before);
 }
 #[test]
 fn inv_cp1_fifo_60_20_declared_actions_and_reopen() {
@@ -833,15 +833,15 @@ fn inv_one_lot_fifo_delivery_has_no_placeholder_and_reopens() {
         key("Holding", "R1"),
     );
     assert!(linked(&cell, source, "source", target));
-    let dump = cell.store().read().dump().unwrap();
+    let dump = cell.owner().read().dump().unwrap();
     drop(cell);
     let mut cell = open(&path, &fixture);
-    assert_eq!(cell.store().read().dump().unwrap(), dump);
+    assert_eq!(cell.owner().read().dump().unwrap(), dump);
     assert!(matches!(
         fixture.operate(&mut cell, "deliver_single", input.clone(), "deliver"),
         ActionOutcome::Replayed { .. }
     ));
-    assert_eq!(cell.store().read().dump().unwrap(), dump);
+    assert_eq!(cell.owner().read().dump().unwrap(), dump);
     let changed = with(input, "quantity", json!(4));
     let code = refused(&fixture, &mut cell, "deliver_single", changed, "deliver");
     assert_eq!(code, "action.idempotency_conflict");
@@ -854,7 +854,7 @@ fn inv_stock_scope_and_principal_are_authoritative() {
     let directory = tempfile::tempdir().unwrap();
     let mut cell = open(&directory.path().join("scope.sqlite"), &fixture);
     seed_book(&mut cell);
-    let before = cell.store().read().dump().unwrap();
+    let before = cell.owner().read().dump().unwrap();
     refuses(
         &fixture,
         &mut cell,
@@ -877,9 +877,9 @@ fn inv_stock_scope_and_principal_are_authoritative() {
         )
         .unwrap_err();
     assert_eq!(error.code(), "action.permission_denied");
-    assert_eq!(cell.store().read().dump().unwrap(), before);
+    assert_eq!(cell.owner().read().dump().unwrap(), before);
     let reopened = open(&cell.path, &fixture);
-    assert_eq!(reopened.store().read().dump().unwrap(), before);
+    assert_eq!(reopened.owner().read().dump().unwrap(), before);
 }
 
 /// INV-TRANSFER / INV-CP1 / INV-OVERDRAW / INV-REOPEN: one real stock workflow.
@@ -953,21 +953,21 @@ fn inv_receive_transfer_fifo_sell_refuses_over_delivery_and_reopens() {
     }
     state(&cell, "Transfer", "MOVE", "posted");
     let moved_export = cell
-        .store()
+        .owner()
         .export_record(moved_receipt.seq.0)
         .unwrap()
         .unwrap();
-    let moved = cell.store().read().dump().unwrap();
+    let moved = cell.owner().read().dump().unwrap();
     drop(cell);
     let mut cell = open(&path, &fixture);
-    assert_eq!(cell.store().read().dump().unwrap(), moved);
+    assert_eq!(cell.owner().read().dump().unwrap(), moved);
     assert_eq!(
         fixture.operate(&mut cell, "transfer", movement, "move"),
         ActionOutcome::Replayed {
             record: moved_record
         }
     );
-    assert_eq!(cell.store().read().dump().unwrap(), moved);
+    assert_eq!(cell.owner().read().dump().unwrap(), moved);
     fixture.draft(&mut cell, "createexchange", "DELIVERY", "draft-sale");
     let sale = with(deliver(), "first", json!("ZZZ-R1"));
     let excessive = with(sale.clone(), "quantity", json!(6));
@@ -992,15 +992,15 @@ fn inv_receive_transfer_fifo_sell_refuses_over_delivery_and_reopens() {
             ("COGS", "60"),
         ],
     );
-    assert_eq!(cell.store().read().pending_commands().unwrap(), []);
-    let final_dump = cell.store().read().dump().unwrap();
-    let head = cell.store().read().verify_ledger().unwrap();
+    assert_eq!(cell.owner().read().pending_commands().unwrap(), []);
+    let final_dump = cell.owner().read().dump().unwrap();
+    let head = cell.owner().read().verify_ledger().unwrap();
     drop(cell);
     let mut cell = open(&path, &fixture);
-    assert_eq!(cell.store().read().dump().unwrap(), final_dump);
-    assert_eq!(cell.store().read().verify_ledger().unwrap(), head);
+    assert_eq!(cell.owner().read().dump().unwrap(), final_dump);
+    assert_eq!(cell.owner().read().verify_ledger().unwrap(), head);
     assert_eq!(
-        cell.store()
+        cell.owner()
             .export_record(moved_receipt.seq.0)
             .unwrap()
             .unwrap(),
@@ -1012,7 +1012,7 @@ fn inv_receive_transfer_fifo_sell_refuses_over_delivery_and_reopens() {
             record: sold_record
         }
     );
-    assert_eq!(cell.store().read().dump().unwrap(), final_dump);
+    assert_eq!(cell.owner().read().dump().unwrap(), final_dump);
     let changed = with(sale, "quantity", json!(3));
     let code = refused(&fixture, &mut cell, "sell", changed, "sell");
     assert_eq!(code, "action.idempotency_conflict");

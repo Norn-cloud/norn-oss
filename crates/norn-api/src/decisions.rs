@@ -32,7 +32,7 @@ use norn_cell::decision_ledger::{
 use norn_cell::engine::SqlEngine;
 use norn_cell::flow_run::RunStarter;
 use norn_cell::read::PendingCommand;
-use norn_cell::{CellStore, MAIN_WORLD, Settlement};
+use norn_cell::{HostStore, MAIN_WORLD, Settlement};
 use norn_ir::{RuntimeObject, RuntimeValue};
 use norn_kernel::flow_turn::StepOutcome;
 use norn_kernel::{CommandId, Generation, LogicalTime};
@@ -465,7 +465,7 @@ fn text<'v>(value: &'v RuntimeValue, member: &str) -> Option<&'v str> {
 /// that is not a flow's well-formed ask or a well-formed parked call (it
 /// never lists and never decides).
 pub(crate) fn open_decision<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     pending: &PendingCommand,
 ) -> Result<Option<OpenDecision>, Refusal> {
     if pending.result.is_some() {
@@ -477,7 +477,7 @@ pub(crate) fn open_decision<E: SqlEngine>(
 /// The decision a parked command is, whether or not a result is recorded
 /// for it yet; `None` for a parked command that is not a decision.
 fn parked_decision<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     pending: &PendingCommand,
 ) -> Result<Option<OpenDecision>, Refusal> {
     let Some(payload) = pending
@@ -536,7 +536,7 @@ fn parked_decision<E: SqlEngine>(
 }
 
 fn find_open_decision<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     mut candidate: impl FnMut(&PendingCommand) -> Result<bool, Refusal>,
     mut accept: impl FnMut(&OpenDecision) -> bool,
 ) -> Result<Option<OpenDecision>, Refusal> {
@@ -563,7 +563,7 @@ fn find_open_decision<E: SqlEngine>(
 
 /// Every open decision, oldest command first.
 pub(crate) fn open_decisions<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
 ) -> Result<Vec<OpenDecision>, Refusal> {
     let commands = store.read().parked_commands().map_err(Refusal::host)?;
     commands
@@ -578,7 +578,7 @@ pub(crate) fn open_decisions<E: SqlEngine>(
 /// open decision, answered, expired, invisible to the caller or no decision at
 /// all. The flag is `true` when the budget ran out with commands left unread.
 pub(crate) fn scan_open_decisions<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     budget: usize,
 ) -> Result<(Vec<OpenDecision>, bool), Refusal> {
     let (mut open, mut left, mut after) = (Vec::new(), budget, 0_u64);
@@ -619,7 +619,7 @@ fn expired_failure() -> RuntimeObject {
 /// lists or decides it; the host's wake resumes exactly the recorded result
 /// ([`expire`]) until the resolution commits.
 pub(crate) fn stalled_expiries<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
 ) -> Result<Vec<OpenDecision>, Refusal> {
     let expired = RuntimeValue::Object(expired_failure());
     let mut stalled = Vec::new();
@@ -637,7 +637,7 @@ pub(crate) fn stalled_expiries<E: SqlEngine>(
 /// Whether the parked command of `decision` holds exactly the expiry as its
 /// recorded result, awaiting the commit that consumes it.
 fn expiry_recorded<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     decision: &OpenDecision,
 ) -> Result<bool, Refusal> {
     Ok(store
@@ -716,7 +716,7 @@ fn options(request: &DecisionRequest) -> Vec<DecisionOptionDocument> {
 /// before the decision still names its run; else the parked call's own id,
 /// which is not a run.
 fn call_run<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     decision: &OpenDecision,
     call: &HeldCall,
 ) -> Result<DecisionRun, Refusal> {
@@ -773,7 +773,7 @@ fn build_document(
 
 /// An approval's document: the parked call in place of a flow's ask.
 fn call_document<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     decision: &OpenDecision,
     call: &HeldCall,
 ) -> Result<DecisionDocument, Refusal> {
@@ -796,7 +796,7 @@ fn call_document<E: SqlEngine>(
 }
 
 fn document<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     decision: &OpenDecision,
     flows: &mut BTreeMap<String, Option<InstalledFlow>>,
 ) -> Result<Option<DecisionDocument>, Refusal> {
@@ -899,12 +899,12 @@ pub fn list_decisions<E: SqlEngine>(
     let now_ms = now.as_millis().max(cell.now().as_millis());
     let mut flows = BTreeMap::new();
     let mut visible = Vec::new();
-    let (open, capped) = scan_open_decisions(cell.store(), MAX_DECISION_SCAN)?;
+    let (open, capped) = scan_open_decisions(cell.owner(), MAX_DECISION_SCAN)?;
     for decision in open {
         if decision.expires_at_ms <= now_ms || !may_decide(host, actor, &decision) {
             continue;
         }
-        let Some(document) = document(cell.store(), &decision, &mut flows)? else {
+        let Some(document) = document(cell.owner(), &decision, &mut flows)? else {
             continue;
         };
         if query
@@ -1051,7 +1051,7 @@ pub struct RequestedPage {
 /// [`crate::approvals::is_requester`]); a flow step's call is its run's,
 /// and the run's retry drives it.
 fn requested_by<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     held: &HeldCall,
     principal: &RunStarter,
 ) -> Result<bool, Refusal> {
@@ -1099,17 +1099,17 @@ fn requested_document(
 /// The parked call `command_id` (at `generation`, decision `decision_id`)
 /// as its requester `principal` sees it; `None` when it is not a direct call
 /// of theirs, or no longer the call that id names. Its payload is loaded
-/// only here, for a row [`StoreReader::parked_calls_of`] already found to be
+/// only here, for a row [`HostReader::parked_calls_of`] already found to be
 /// the principal's own.
 ///
-/// [`StoreReader::parked_calls_of`]: norn_cell::read::StoreReader::parked_calls_of
+/// [`HostReader::parked_calls_of`]: norn_cell::read::HostReader::parked_calls_of
 fn requested_call<E: SqlEngine>(
     cell: &ActionCell<E>,
     (command_id, generation, decision_id): (&str, u64, &str),
     principal: &RunStarter,
     now_ms: u64,
 ) -> Result<Option<RequestedDecision>, Refusal> {
-    let store = cell.store();
+    let store = cell.owner();
     let Some(pending) = store
         .read()
         .outbox_entry(command_id)
@@ -1220,7 +1220,7 @@ pub fn requested_decisions<E: SqlEngine>(
     let mut capped = false;
     if let Some(principal) = host.authorizer.verified_principal(actor) {
         let own = cell
-            .store()
+            .owner()
             .read()
             .parked_calls_of(
                 MAIN_WORLD,
@@ -1347,7 +1347,7 @@ fn decide_held<E: SqlEngine>(
     let mut cell = host.cell()?;
     let matches_id =
         |p: &PendingCommand| Ok(decision_id(&p.command.command_id, p.command.generation)? == id);
-    let Some(decision) = find_open_decision(cell.store(), matches_id, |_| true)? else {
+    let Some(decision) = find_open_decision(cell.owner(), matches_id, |_| true)? else {
         return resolved_answer(&reader, &cell, id, body);
     };
     if !may_decide(host, actor, &decision) {
@@ -1407,7 +1407,7 @@ fn run_approved<E: SqlEngine>(
             return Ok(Some(DecidedCall::of(&state, None)));
         }
         let command = cell
-            .store()
+            .owner()
             .read()
             .approved_call(MAIN_WORLD, decision_id)
             .map_err(Refusal::host)?
@@ -1484,12 +1484,12 @@ fn record<E: SqlEngine>(
     now: LogicalTime,
 ) -> Result<bool, Refusal> {
     let row = cell
-        .store()
+        .owner()
         .read()
         .flow_run(MAIN_WORLD, &decision.run_id)
         .map_err(Refusal::host)?
         .ok_or_else(not_found)?;
-    let flow = installed_flow(cell.store(), &row.flow.id).map_err(|_retired| not_found())?;
+    let flow = installed_flow(cell.owner(), &row.flow.id).map_err(|_retired| not_found())?;
     let output = decision_output(body);
     let commit = result_turn(
         cell,
@@ -1620,7 +1620,7 @@ fn record_call<E: SqlEngine>(
     actor: &str,
 ) -> Result<bool, Refusal> {
     let output = decision_output(body);
-    let run_id = call_run(cell.store(), decision, held)?.id;
+    let run_id = call_run(cell.owner(), decision, held)?.id;
     let resolved = decided_resolution(decision, run_id, body, actor)?;
     resolve_call(cell, decision, output, &resolved)
 }
@@ -1634,7 +1634,7 @@ fn resolve_call<E: SqlEngine>(
     resolved: &DecisionResolved,
 ) -> Result<bool, Refusal> {
     let resumed =
-        resolved.resolution == Resolution::Expired && expiry_recorded(cell.store(), decision)?;
+        resolved.resolution == Resolution::Expired && expiry_recorded(cell.owner(), decision)?;
     let settlement = if resumed {
         Settlement::Recorded
     } else {
@@ -1663,19 +1663,19 @@ pub(crate) fn expire<E: SqlEngine>(
 ) -> Result<(), Refusal> {
     if let Some(held) = &decision.call {
         let failure = expired_failure();
-        let resolved = expired_resolution(decision, call_run(cell.store(), decision, held)?.id);
+        let resolved = expired_resolution(decision, call_run(cell.owner(), decision, held)?.id);
         resolve_call(cell, decision, failure, &resolved)?;
         return Ok(());
     }
     let Some(row) = cell
-        .store()
+        .owner()
         .read()
         .flow_run(MAIN_WORLD, &decision.run_id)
         .map_err(Refusal::host)?
     else {
         return Ok(());
     };
-    let Ok(flow) = installed_flow(cell.store(), &row.flow.id) else {
+    let Ok(flow) = installed_flow(cell.owner(), &row.flow.id) else {
         return Ok(());
     };
     let failure = expired_failure();
@@ -1685,7 +1685,7 @@ pub(crate) fn expire<E: SqlEngine>(
         decision_delivery(decision, StepOutcome::Failure(failure.clone())),
         now,
     )?;
-    let settlement = if expiry_recorded(cell.store(), decision)? {
+    let settlement = if expiry_recorded(cell.owner(), decision)? {
         Settlement::Recorded
     } else {
         Settlement::Record(failure)
@@ -1711,7 +1711,7 @@ struct Reader<'a, E: SqlEngine> {
 impl<E: SqlEngine> Reader<'_, E> {
     /// Whether the caller may read the run's values and inherited sources.
     fn reads_run(&self, cell: &ActionCell<E>, run_id: &str) -> Result<bool, Refusal> {
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         let Some(row) = reader.flow_run(MAIN_WORLD, run_id).map_err(Refusal::host)? else {
             return Ok(false);
         };
@@ -1720,7 +1720,7 @@ impl<E: SqlEngine> Reader<'_, E> {
 
     /// The receipt hash the caller may see: raw only with whole-world Values,
     /// else its keyed handle.
-    fn receipt_hash(&self, store: &CellStore<E>, receipt: &norn_cell::Receipt) -> String {
+    fn receipt_hash(&self, store: &HostStore<E>, receipt: &norn_cell::Receipt) -> String {
         if world_values(self.host, self.disclosure, store, self.actor) {
             receipt.hash.clone()
         } else {
@@ -1739,7 +1739,7 @@ fn resolved_answer<E: SqlEngine>(
     body: &DecideRequest,
 ) -> Result<(Decided, Option<String>), Box<DecideRefusal>> {
     let Some(row) = cell
-        .store()
+        .owner()
         .read()
         .decision_resolution(MAIN_WORLD, id)
         .map_err(Refusal::host)?
@@ -1804,13 +1804,13 @@ fn answer<E: SqlEngine>(
     outcome: DecideOutcome,
 ) -> Result<Decided, Refusal> {
     let row = cell
-        .store()
+        .owner()
         .read()
         .decision_resolution(MAIN_WORLD, id)
         .map_err(Refusal::host)?
         .ok_or_else(|| Refusal::host("a recorded decision has no ledger row"))?;
     let receipt = cell
-        .store()
+        .owner()
         .read()
         .receipt_at(row.commit_seq)
         .map_err(Refusal::host)?
@@ -1825,14 +1825,14 @@ fn answer<E: SqlEngine>(
             decided_at_ms: row.resolved_at_ms,
         },
         receipt: DecidedReceipt {
-            receipt_hash: reader.receipt_hash(cell.store(), &receipt),
+            receipt_hash: reader.receipt_hash(cell.owner(), &receipt),
             commit_seq: row.commit_seq,
             recorded_at_ms: receipt.body.logical_time,
         },
         run: DecidedRun {
             id: row.resolved.run_id.clone(),
             state: if reader.reads_run(cell, &row.resolved.run_id)? {
-                cell.store()
+                cell.owner()
                     .read()
                     .flow_run(MAIN_WORLD, &row.resolved.run_id)
                     .map_err(Refusal::host)?
@@ -1851,7 +1851,7 @@ fn answer<E: SqlEngine>(
 /// A host failure.
 pub(crate) fn run_decision<E: SqlEngine>(
     host: &DevHost<E>,
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     actor: &str,
     run_id: &str,
 ) -> Result<Option<crate::run_routes::RunDecision>, Refusal> {

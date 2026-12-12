@@ -2,7 +2,7 @@
 
 use norn_cell::analytics::TenantId;
 use norn_cell::engine::SqlEngine;
-use norn_cell::{CellError, CellStore};
+use norn_cell::{CellError, HostStore};
 
 use crate::host::DevHost;
 use crate::refusal::Refusal;
@@ -15,7 +15,7 @@ pub fn mirror_head<E: SqlEngine>(
     host: &DevHost<E>,
 ) -> Result<(norn_cell::analytics::FrontierRequest, u64), Refusal> {
     let guard = host.cell()?;
-    let store = guard.store();
+    let store = guard.owner();
     let tenant = TenantId::of_scope(&host.scope().key());
     let world = mirror_world_name(store)?;
     let frontier = store
@@ -31,7 +31,7 @@ pub fn mirror_batch<E: SqlEngine>(
     after: u64,
 ) -> Result<norn_cell::analytics::SyncRequest, Refusal> {
     let guard = host.cell()?;
-    let store = guard.store();
+    let store = guard.owner();
     let tenant = TenantId::of_scope(&host.scope().key());
     let world = mirror_world_name(store)?;
     store
@@ -40,7 +40,7 @@ pub fn mirror_batch<E: SqlEngine>(
         .map_err(engine_failure)
 }
 
-fn mirror_world_name<E: SqlEngine>(store: &CellStore<E>) -> Result<String, Refusal> {
+fn mirror_world_name<E: SqlEngine>(store: &HostStore<E>) -> Result<String, Refusal> {
     match store.world() {
         norn_kernel::World::Main => Ok(norn_cell::MAIN_WORLD.to_owned()),
         norn_kernel::World::Fork { id } => Ok(id.0),

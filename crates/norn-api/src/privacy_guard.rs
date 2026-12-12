@@ -34,7 +34,7 @@ use event::{Entry, Guarded, GuardedField};
 
 use std::collections::BTreeMap;
 
-use norn_cell::{MAIN_WORLD, ObjectRecord, StoreReader, engine::SqlEngine};
+use norn_cell::{HostReader, MAIN_WORLD, ObjectRecord, engine::SqlEngine};
 use norn_ir::RuntimeValue;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -251,7 +251,7 @@ fn text_of(value: &RuntimeValue) -> Option<String> {
 
 /// The marked text fields of `row` for free-text scanning.
 fn marked_fields<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     catalog: &MarkingCatalog,
     row: &ObjectRecord,
 ) -> Result<Vec<Candidate>, Refusal> {
@@ -403,7 +403,7 @@ fn read_candidates<E: SqlEngine>(
     request: &NornGuardRequest,
 ) -> Result<Candidates, Refusal> {
     let cell = host.cell()?;
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     let catalog = host.marking_catalog(&reader)?;
     let mut context = Vec::new();
     for reference in &request.context {
@@ -767,7 +767,7 @@ pub fn guard<E: SqlEngine>(
 
 /// The `privacy.guarded` event committed at `guard_id`.
 fn guarded_at<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     guard_id: u64,
 ) -> Result<Option<Guarded>, Refusal> {
     let entry_at = |seq: u64| -> Result<Option<norn_cell::LedgerEntry>, Refusal> {
@@ -869,7 +869,7 @@ pub fn restore<E: SqlEngine>(
     scope_gate(host, scope, actor)?;
     let (event, catalog) = {
         let cell = host.cell()?;
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         (
             guarded_at(&reader, guard_id)?.ok_or_else(guard_not_found)?,
             host.marking_catalog(&reader)?,
@@ -973,7 +973,7 @@ fn restore_one<E: SqlEngine>(
             };
             let read = {
                 let cell = host.cell()?;
-                let reader = cell.store().read();
+                let reader = cell.owner().read();
                 match reader
                     .object(MAIN_WORLD, object_type, id)
                     .map_err(Refusal::host)?

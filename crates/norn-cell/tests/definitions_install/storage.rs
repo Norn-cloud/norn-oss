@@ -17,7 +17,7 @@ fn failed_migration_rolls_back_new_table_pointer_receipt_and_ddl() {
         .expect("new type table")
         .table
         .clone();
-    let mut store = CellStore::from_engine(
+    let mut store = HostStore::from_engine(
         NativeEngine::open(&path, StoreOptions::default()).expect("engine opens"),
         original.clone(),
     )
@@ -47,7 +47,7 @@ fn tampered_definition_history_fails_closed_on_reopen() {
     let directory = tempfile::tempdir().expect("temp directory");
     let path = directory.path().join("cell.sqlite");
     let original = model(false);
-    let mut store = CellStore::from_engine(
+    let mut store = HostStore::from_engine(
         NativeEngine::open(&path, StoreOptions::default()).expect("engine opens"),
         original.clone(),
     )
@@ -67,7 +67,7 @@ fn tampered_definition_history_fails_closed_on_reopen() {
     drop(tamper);
 
     assert!(matches!(
-        CellStore::from_engine(
+        HostStore::from_engine(
             NativeEngine::open(&path, StoreOptions::default()).expect("reopen engine"),
             original,
         ),
@@ -224,7 +224,7 @@ fn added_identity_index_uses_a_rowid_bounded_query_without_sorting_before_limit(
         inner: NativeEngine::open_in_memory().expect("engine opens"),
         grouped_query: grouped_query.clone(),
     };
-    let mut store = CellStore::from_engine(engine, original.clone()).expect("store opens");
+    let mut store = HostStore::from_engine(engine, original.clone()).expect("store opens");
     store.inst(&original, "identity-plan-v1", 1, Some(0));
 
     store
@@ -260,7 +260,7 @@ fn reserved_value(id: &str, generation: u32) -> Value {
     Value::String(format!("{id}-{generation}"))
 }
 
-fn binding_lookups(store: &CellStore, key: &[(String, Value)], sort_property: &str) {
+fn binding_lookups(store: &HostStore, key: &[(String, Value)], sort_property: &str) {
     let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
     let mut budget = DecodeBudget::new(&limits);
     let (rows, complete) = store
@@ -327,7 +327,7 @@ fn mixed_or_incomplete_property_column_layouts_are_refused_and_left_untouched() 
     ];
     for (case, edits) in cases {
         let path = directory.path().join(format!("{case}.sqlite"));
-        drop(CellStore::open(&path, model.clone(), StoreOptions::default()).expect("creates"));
+        drop(HostStore::open(&path, model.clone(), StoreOptions::default()).expect("creates"));
         let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine opens");
         for edit in edits {
             engine.execute_batch(edit).expect("edits the layout");
@@ -338,7 +338,7 @@ fn mixed_or_incomplete_property_column_layouts_are_refused_and_left_untouched() 
         let before = table_columns(&engine, "o:defs.Item");
         drop(engine);
 
-        let refused = CellStore::open(&path, model.clone(), StoreOptions::default());
+        let refused = HostStore::open(&path, model.clone(), StoreOptions::default());
         assert!(
             matches!(refused, Err(CellError::SchemaMismatch { .. })),
             "{case}: {:?}",
@@ -370,9 +370,9 @@ fn active_definition_pointer_and_latest_version_share_one_snapshot_during_instal
         inner: NativeEngine::open(&path, StoreOptions::default()).expect("reader engine"),
         counter: counter.clone(),
     };
-    let mut reader = CellStore::from_engine(engine, initial.clone()).expect("reader store");
+    let mut reader = HostStore::from_engine(engine, initial.clone()).expect("reader store");
     reader.inst(&initial, "v1", 1, Some(0));
-    let mut writer = CellStore::from_engine(
+    let mut writer = HostStore::from_engine(
         NativeEngine::open(&path, StoreOptions::default()).expect("writer engine"),
         initial.clone(),
     )
@@ -401,7 +401,7 @@ fn check_is_read_only_even_at_engine_boundary() {
         inner: NativeEngine::open_in_memory().expect("engine"),
         counter: counter.clone(),
     };
-    let mut store = CellStore::from_engine(engine, original.clone()).expect("store");
+    let mut store = HostStore::from_engine(engine, original.clone()).expect("store");
     for (candidate, version, expected, at) in [
         (original.clone(), 0, "accepted", 1),
         (
@@ -563,7 +563,7 @@ fn sqlite_keywords_and_system_names_round_trip_through_columns_and_indexes() {
         let dir = tempfile::tempdir().expect("directory");
         let path = dir.path().join("columns.sqlite");
         let mut store =
-            CellStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
+            HostStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
         for generation in [1, 2] {
             store.put_at(
                 put_row(
@@ -577,7 +577,7 @@ fn sqlite_keywords_and_system_names_round_trip_through_columns_and_indexes() {
             );
         }
         drop(store);
-        let store = CellStore::open(&path, model, StoreOptions::default()).expect("reopen");
+        let store = HostStore::open(&path, model, StoreOptions::default()).expect("reopen");
         let row = store.obj(MAIN_WORLD, ITEM, "item-1").expect("row");
         for id in ids {
             assert_eq!(row.values.get(*id), Some(&reserved_value(id, 2)), "{id}");

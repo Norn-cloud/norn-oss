@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use norn_cell::{CellStore, Model, SqliteCell};
+use norn_cell::{HostStore, Model, SqliteCell};
 use norn_ir::{ActionRoot, ArtifactEnvelope, ObjectTypeDef, RuntimeObject};
 use norn_kernel::{
     ActionOutcome, CellCommit, CellHost, CommitError, FactEvent, FactKey, FactMutation,
@@ -39,7 +39,7 @@ fn put(ty: &str, id: &str, v: &Json) -> Result<Commit, serde_json::Error> {
 }
 
 fn open(m: Model) -> Result<Cell, Box<dyn std::error::Error>> {
-    let store = CellStore::open_in_memory(m)?;
+    let store = HostStore::open_in_memory(m)?;
     Ok(Cell::new(store, "org_demo/dev", |_| BTreeMap::new())?)
 }
 
@@ -133,7 +133,7 @@ fn wave3_spec_eq_app_runtime_end_to_end() -> TestResult {
             "{k}"
         );
         if ok {
-            let ls = cell.store().read().links("main", "w3.Order", "tags", oid)?;
+            let ls = cell.owner().read().links("main", "w3.Order", "tags", oid)?;
             assert_eq!(ls.len(), n);
         }
     }
@@ -142,7 +142,7 @@ fn wave3_spec_eq_app_runtime_end_to_end() -> TestResult {
         ("fund", quantity_support::post(0, "fund", "fund", 100)),
     ] {
         req.balance_versions = cell
-            .store()
+            .owner()
             .read()
             .quantity_balance_versions("main", &req)?;
         cell.commit_with_partition_postings(CellCommit::empty(), &[req], k)?;
@@ -170,7 +170,7 @@ fn wave3_spec_eq_app_runtime_end_to_end() -> TestResult {
             raw["quantityEffect"]["balanceVersionsField"] = json!("balanceVersions");
             let qreq = quantity_support::post(0, &pid, "ship", 15);
             let bv = cell
-                .store()
+                .owner()
                 .read()
                 .quantity_balance_versions("main", &qreq)?;
             inp["balanceVersions"] = serde_json::to_value(bv)?;

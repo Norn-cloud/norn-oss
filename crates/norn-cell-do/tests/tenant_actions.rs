@@ -29,7 +29,7 @@ use norn_api::cell_definitions::APPLY_PATH;
 use norn_api::provision::PROVISION_PATH;
 use norn_cell::engine::NativeEngine;
 use norn_cell::{
-    CellError, CellStore, CommitBatch, FactWriteRow, MAIN_WORLD, ScrubStatus, StoreOptions,
+    CellError, CommitBatch, FactWriteRow, HostStore, MAIN_WORLD, ScrubStatus, StoreOptions,
 };
 use norn_cell_do::actions::ActionPolicy;
 use norn_cell_do::base;
@@ -253,7 +253,7 @@ fn relationship_and_context_conditions_never_permit() {
     }
 }
 
-/// Table-driven proof that `CellStore::enforce_invariant` and
+/// Table-driven proof that `HostStore::enforce_invariant` and
 /// `norn_kernel::norn_invariant!` enforce invariants without panicking, fence
 /// only the violating cell (blocking subsequent commits and reopens), and leave
 /// sibling cells unaffected.
@@ -268,20 +268,20 @@ fn cell_store_enforce_invariant_fences_cell_and_refuses_subsequent_writes() {
     for (label, cond, id, detail) in [("ok", true, "CELL-INV-OK", "healthy"), ("violated", false, "CELL-INV-FAIL", "broken head")] {
         assert_eq!(check_kernel(cond).is_ok(), cond, "{label}");
         let path = dir.path().join(format!("{label}.sqlite"));
-        let store = CellStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
+        let store = HostStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
         let mut cell = crate::governed::Governed::new(store, scope().key(), |c| c.payload.clone()).unwrap();
-        let res = cell.store().enforce_invariant(cond, id, detail);
+        let res = cell.owner().enforce_invariant(cond, id, detail);
         if cond {
             assert!(res.is_ok(), "{label}: {res:?}");
-            assert_eq!(cell.store().scrub_status(), ScrubStatus::Idle, "{label}");
+            assert_eq!(cell.owner().scrub_status(), ScrubStatus::Idle, "{label}");
             assert!(cell.commit(CellCommit::empty()).is_ok(), "{label}");
         } else {
             assert!(matches!(res, Err(CellError::InvariantViolation { id: got, detail: ref d }) if got == id && d == detail), "{label}: {res:?}");
-            assert!(matches!(cell.store().scrub_status(), ScrubStatus::Fenced { ref finding } if finding.contains(id)), "{label}");
+            assert!(matches!(cell.owner().scrub_status(), ScrubStatus::Fenced { ref finding } if finding.contains(id)), "{label}");
             assert!(matches!(cell.commit(CellCommit::empty()), Err(CommitError::Host(CellError::Fenced(_)))), "{label}");
             drop(cell);
-            assert!(matches!(CellStore::open(&path, model.clone(), StoreOptions::default()), Err(CellError::Fenced(_))), "{label}");
-            let sib = CellStore::open(&dir.path().join("sibling.sqlite"), model.clone(), StoreOptions::default()).unwrap();
+            assert!(matches!(HostStore::open(&path, model.clone(), StoreOptions::default()), Err(CellError::Fenced(_))), "{label}");
+            let sib = HostStore::open(&dir.path().join("sibling.sqlite"), model.clone(), StoreOptions::default()).unwrap();
             let mut sib_cell = crate::governed::Governed::new(sib, scope().key(), |c| c.payload.clone()).unwrap();
             assert!(sib_cell.commit(CellCommit::empty()).is_ok(), "sibling unaffected");
         }
@@ -564,10 +564,10 @@ fn compiled_v2_actions_and_timers_run_end_to_end_on_a_real_tenant() {
     let db = dir.path().join("v2.sqlite");
     drop(provisioned(&db, &v2_pack()));
     let engine = NativeEngine::open(&db, StoreOptions::default()).unwrap();
-    let active = CellStore::read_active_definitions(&engine).unwrap().unwrap();
+    let active = HostStore::read_active_definitions(&engine).unwrap().unwrap();
     let retained = norn_api::kernel_set::retained_artifacts(&active.canonical_set).unwrap();
     let model = norn_api::kernel_set::serving_model_installed(&retained, &active.model_hash).unwrap();
-    let store = CellStore::from_engine(engine, model).unwrap();
+    let store = HostStore::from_engine(engine, model).unwrap();
     let floor = store.read().clock_floor().unwrap();
     let values: norn_ir::RuntimeObject = serde_json::from_value(json!({"confirmed": false, "status": "open"})).unwrap();
     let batch = CommitBatch { world: MAIN_WORLD.into(), scope: scope().key(), logical_time: floor.max(1),

@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::classification::ClassificationLabel;
-use norn_cell::disclosure::{AuthorityGrants, CallerAuthority, DisclosureRole};
-use norn_cell::{CellStore, MAIN_WORLD, StoreReader, engine::SqlEngine};
+use norn_cell::disclosure::{AuthorityGrants, CallerAuthority, DisclosureRole, GovernedReadView};
+use norn_cell::{HostReader, HostStore, MAIN_WORLD, engine::SqlEngine};
 
 use super::{MarkingCatalog, declares};
 use crate::host::DevHost;
@@ -30,7 +30,7 @@ fn actor_clearance<E: SqlEngine>(
 }
 
 fn issue_authority<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     scope_key: &str,
     principal: &str,
     role: DisclosureRole,
@@ -52,7 +52,7 @@ fn issue_authority<E: SqlEngine>(
 /// identity properties fail closed as absent.
 pub(crate) fn object_disclosed<E: SqlEngine>(
     host: &DevHost<E>,
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     actor: &str,
     catalog: &MarkingCatalog,
     (object_type, id): (&str, &str),
@@ -68,10 +68,11 @@ pub(crate) fn object_disclosed<E: SqlEngine>(
         DisclosureRole::Read,
         actor_clearance(host, actor, catalog),
     );
-    matches!(
-        store.governed(&authority).object(object_type, id),
-        Ok(Some(_))
-    )
+    visible(&store.caller_store().read(&authority), object_type, id)
+}
+
+fn visible<E: SqlEngine>(view: &GovernedReadView<'_, E>, object_type: &str, id: &str) -> bool {
+    matches!(view.object(object_type, id), Ok(Some(_)))
 }
 
 /// Check cell-owned disclosure for a queried/listed row when markings exist.
@@ -89,7 +90,7 @@ pub(crate) fn queried_row_disclosed<E: SqlEngine>(
         return Ok(true);
     };
     let cell = host.cell()?;
-    Ok(object_disclosed(host, cell.store(), actor, catalog, key))
+    Ok(object_disclosed(host, cell.owner(), actor, catalog, key))
 }
 
 /// Evaluate Cell-owned IFC disclosure for a batch of `(needed, object_type, id)`
@@ -97,7 +98,7 @@ pub(crate) fn queried_row_disclosed<E: SqlEngine>(
 /// minting `CallerAuthority` once for the batch instead of once per row.
 pub(crate) fn disclosed_batch<E: SqlEngine>(
     host: &DevHost<E>,
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     actor: &str,
     catalog: &MarkingCatalog,
     checks: &[(bool, &str, &str)],
@@ -113,12 +114,10 @@ pub(crate) fn disclosed_batch<E: SqlEngine>(
         DisclosureRole::Read,
         actor_clearance(host, actor, catalog),
     );
-    let governed = store.governed(&authority);
+    let governed = store.caller_store().read(&authority);
     checks
         .iter()
-        .map(|&(needed, object_type, id)| {
-            !needed || matches!(governed.object(object_type, id), Ok(Some(_)))
-        })
+        .map(|&(needed, object_type, id)| !needed || visible(&governed, object_type, id))
         .collect()
 }
 
@@ -126,8 +125,8 @@ pub(crate) fn disclosed_batch<E: SqlEngine>(
 /// public export disclosure boundary without withholding rows or fields
 /// (including `local_only`, classified occurrence/identity, and unknown lineage).
 pub(crate) fn export_ok<E: SqlEngine>(
-    store: &CellStore<E>,
-    reader: &StoreReader<'_, E>,
+    store: &HostStore<E>,
+    reader: &HostReader<'_, E>,
     scope_key: &str,
     actor: Option<&str>,
     object_type: &str,
@@ -145,7 +144,7 @@ pub(crate) fn export_ok<E: SqlEngine>(
         DisclosureRole::Export,
         ClassificationLabel::default(),
     );
-    let view = store.governed(&authority);
+    let view = store.caller_store().read(&authority);
     let mut cursor: Option<String> = None;
     loop {
         let raw_page = reader

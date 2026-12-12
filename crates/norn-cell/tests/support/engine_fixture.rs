@@ -4,7 +4,7 @@
 //! Only APIs that every storage version has are used here, so the recorder
 //! (`tests/engine_fixture_record.rs`) builds against the release whose
 //! storage version it records; on a release before the test door
-//! drop the `TestCommit` import, as `CellStore::commit` was public there. The image holds the catalog in creation
+//! drop the `TestCommit` import, as `HostStore::commit` was public there. The image holds the catalog in creation
 //! order and every table's rows by rowid, so loading it rebuilds the same
 //! logical database.
 
@@ -29,7 +29,7 @@ use norn_cell::decision_ledger::{DecisionAttribution, DecisionResolved, Resoluti
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    CellStore, CommitBatch, FactWriteRow, MAIN_WORLD, Model, SqliteCell, StoreOptions,
+    CommitBatch, FactWriteRow, HostStore, MAIN_WORLD, Model, SqliteCell, StoreOptions,
 };
 use norn_ir::{ObjectTypeDef, RuntimeValue, runtime_object};
 use norn_kernel::cell_host::JsonObject;
@@ -159,7 +159,7 @@ fn approval_payload() -> JsonObject {
 /// command's result, consumed by the commit that records the resolution
 /// (`norn-api` `decisions::resolve_call`). Only kernel-path APIs every
 /// storage version since DECISION-LEDGER-1 has.
-fn park_and_approve(store: CellStore<NativeEngine>) -> CellStore<NativeEngine> {
+fn park_and_approve(store: HostStore<NativeEngine>) -> HostStore<NativeEngine> {
     let mut cell: SqliteCell<FactEvent, JsonObject, JsonObject, NativeEngine> =
         SqliteCell::new(store, SCOPE, |_command: &Command<JsonObject>| {
             JsonObject::new()
@@ -212,7 +212,7 @@ fn park_and_approve(store: CellStore<NativeEngine>) -> CellStore<NativeEngine> {
 /// [`batches`], then a direct call that parks and is approved.
 pub fn write_cell(path: &Path) {
     let engine = NativeEngine::open(path, StoreOptions::default()).expect("engine");
-    let mut store = CellStore::from_engine_with_identity_source(engine, model(), |_| {
+    let mut store = HostStore::from_engine_with_identity_source(engine, model(), |_| {
         Ok(CellId::try_from(CELL_ID.to_owned()).expect("identity"))
     })
     .expect("new cell");
@@ -258,7 +258,7 @@ pub fn write_v7_marked_cell(path: &Path) -> Result<(), norn_cell::CellError> {
     let cell_id = CellId::try_from(CELL_ID.to_owned())
         .map_err(|error| norn_cell::CellError::Encoding(error.to_string()))?;
     let mut store =
-        CellStore::from_engine_with_identity_source(engine, v7_marked_model()?, |_| {
+        HostStore::from_engine_with_identity_source(engine, v7_marked_model()?, |_| {
             Ok(cell_id.clone())
         })?;
     store.bind("scope", SCOPE)?;

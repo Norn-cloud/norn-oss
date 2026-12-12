@@ -229,7 +229,7 @@ mod parity {
         object_query::ObjectQueryParams,
         scope::{CellScope, ScopeQuery},
     };
-    use norn_cell::{CellStore, SqliteCell, StoreOptions};
+    use norn_cell::{HostStore, SqliteCell, StoreOptions};
     use norn_ir::ActionRoot;
     use norn_ir::{RuntimeObject, RuntimeValue};
     use norn_kernel::{
@@ -284,7 +284,7 @@ mod parity {
             },
         )
         .map_err(|e| e.explanation)?;
-        let store = CellStore::open(&path, model, StoreOptions::default())?;
+        let store = HostStore::open(&path, model, StoreOptions::default())?;
         let mut writer = SqliteCell::<FactEvent, RuntimeObject, RuntimeObject, _>::new(
             store,
             scope.key(),
@@ -427,7 +427,7 @@ mod parity {
             mutation: LinkMutation::Remove,
         });
         writer.advance_to(norn_kernel::LogicalTime::from_millis(
-            writer.store().read().clock_floor()?,
+            writer.owner().read().clock_floor()?,
         ));
         writer.commit(remove)?;
         assert!(!point(&delegate, "own"));

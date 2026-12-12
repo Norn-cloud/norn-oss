@@ -7,7 +7,7 @@ use norn_api::actions::{ActionAnswer, ActionQuery, call_action, decode_action_re
 use norn_api::host::DevHost;
 use norn_api::timers::{STUCK_RETRY_MS, next_due, run_due};
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, CommitBatch, Consumption, FactWriteRow, MAIN_WORLD, StoreOptions};
+use norn_cell::{CommitBatch, Consumption, FactWriteRow, HostStore, MAIN_WORLD, StoreOptions};
 use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use norn_kernel::{ACTION_CALL_TYPE, LogicalTime};
 use serde_json::{Value, json};
@@ -139,7 +139,7 @@ fn assert_timer_disposition(confirm: bool) -> Checked {
         Some(if confirm { "settled" } else { "expired" })
     );
     drop(host);
-    let store = CellStore::open(db.path(), model, StoreOptions::default())?;
+    let store = HostStore::open(db.path(), model, StoreOptions::default())?;
     let receipt = store
         .read()
         .receipt_at(after.commits)?

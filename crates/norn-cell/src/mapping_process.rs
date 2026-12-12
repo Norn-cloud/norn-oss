@@ -2,7 +2,7 @@
 mod quarantine;
 pub use quarantine::{MappingOutcome, QuarantineFieldMismatch, QuarantineReason};
 
-use crate::{CellError, SqliteCell, StoreReader, engine::SqlEngine, mapping_bundle::MappingBundle};
+use crate::{CellError, HostReader, SqliteCell, engine::SqlEngine, mapping_bundle::MappingBundle};
 use norn_ir::{RuntimeObject, RuntimeValue};
 use norn_kernel::snapshot_observe::{ObservedSnapshot, prepare_observed_snapshot};
 use norn_kernel::{
@@ -29,7 +29,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
         observation_id: &str,
         source_fence: crate::source_cursor::SourceReportFence<'_>,
     ) -> Result<bool, CellError> {
-        let Some(pending) = self.store().read().pending_observation(observation_id)? else {
+        let Some(pending) = self.owner().read().pending_observation(observation_id)? else {
             return Ok(false);
         };
         if observation_id.starts_with("mapping-conflict:")
@@ -47,22 +47,22 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
         if observation_id != format!("mapping-bundle:{}", bundle.digest) {
             return Err(CellError::MappingBundleMismatch);
         }
-        let model = self.store().model();
+        let model = self.owner().model();
         let catalog = model
             .type_catalog()
             .with_governing_laws(model.law_artifacts());
         let turn = DecisionTurn {
             id: observation_id.to_owned(),
             now: self.now(),
-            world: self.store().world(),
+            world: self.owner().world(),
             consumes: Some(observed.consumed()),
         };
         let mut commit = CellCommit::empty().consuming(observed.consumed());
         let mut authorization = ObservationAuthorization::empty();
         let bundles = [bundle];
         {
-            let _pinned = crate::mapping_bundle::PinnedPlans::open(&self.store().mapping_plans);
-            let reader = self.store().read();
+            let _pinned = crate::mapping_bundle::PinnedPlans::open(&self.owner().mapping_plans);
+            let reader = self.owner().read();
             for bundle in &bundles {
                 reader.check_mapping_bundle(bundle)?;
                 reader.prepare_mapping_records(
@@ -101,7 +101,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
 }
 
 impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
-    /// See [`crate::CellStore::capture_source_page`].
+    /// See [`crate::HostStore::capture_source_page`].
     /// # Errors
     /// Lease fencing, cursor conflict, framing refusals, or store errors.
     pub fn capture_source_page(
@@ -116,7 +116,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             .capture_source_page(raws, input, advance, max_run_rows, expected_binding)
     }
 
-    /// See [`crate::CellStore::capture_source_dispute_row`].
+    /// See [`crate::HostStore::capture_source_dispute_row`].
     /// # Errors
     /// Lease fencing, cursor conflict, framing refusals, or store errors.
     pub fn capture_source_dispute_row(
@@ -136,7 +136,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         )
     }
 
-    /// See [`crate::CellStore::capture_source_report_checked`].
+    /// See [`crate::HostStore::capture_source_report_checked`].
     /// # Errors
     /// [`CellError::SourceLeaseFenced`], framing refusals, or store errors.
     pub fn capture_source_report_checked(
@@ -181,7 +181,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
         if observation_id.starts_with("mapping-conflict:")
             || observation_id.starts_with("mapping-identity:")
         {
-            let pending = self.store().read().pending_observation(observation_id)?;
+            let pending = self.owner().read().pending_observation(observation_id)?;
             return Ok(if pending.is_some() {
                 MappingOutcome::Quarantined(vec![QuarantineReason::coded(
                     "core.boundary.import_finding",
@@ -195,7 +195,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
                 MappingOutcome::AlreadyLanded
             });
         }
-        let Some(pending) = self.store().read().pending_observation(observation_id)? else {
+        let Some(pending) = self.owner().read().pending_observation(observation_id)? else {
             return Ok(MappingOutcome::AlreadyLanded);
         };
         let observed: Observed<RuntimeValue> =
@@ -324,7 +324,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
         &mut self,
         observation_id: &str,
     ) -> Result<MappingOutcome, CellError> {
-        let Some(pending) = self.store().read().pending_observation(observation_id)? else {
+        let Some(pending) = self.owner().read().pending_observation(observation_id)? else {
             return Ok(MappingOutcome::AlreadyLanded);
         };
         if !observation_id.starts_with("mapping-bundle:") {
@@ -332,7 +332,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
         }
         let observed: Observed<RuntimeValue> =
             norn_ir::runtime::decode(&pending.observed).map_err(CellError::Encoding)?;
-        let reader = self.store().read();
+        let reader = self.owner().read();
         let original = reader.inbox_bundle(observation_id)?;
         reader.recheck_mapping_bundle(&original)?;
         let target_derivation = crate::mapping_delete::target_derivation_for(&original.raw);
@@ -381,7 +381,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
     /// # Errors
     /// Store or decoding failures.
     pub fn mapping_findings(&self, observation_id: &str) -> Result<Vec<String>, CellError> {
-        let Some(pending) = self.store().read().pending_observation(observation_id)? else {
+        let Some(pending) = self.owner().read().pending_observation(observation_id)? else {
             return Ok(Vec::new());
         };
         let observed: Observed<RuntimeValue> =
@@ -404,7 +404,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
     }
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// The checks every mapped commit makes before preparing a bundle: the
     /// mapping recomputes to the retained bundle under the active pins, and
     /// the source event is neither in conflict nor disputed.
@@ -753,7 +753,7 @@ pub(crate) fn legacy_source_replay_allowed<E: SqlEngine>(
 }
 
 impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
-    /// See [`crate::CellStore::acquire_source_lease`].
+    /// See [`crate::HostStore::acquire_source_lease`].
     /// # Errors
     /// [`CellError::SourceLeaseFenced`] or store errors.
     pub fn acquire_source_lease(
@@ -767,7 +767,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             .acquire_source_lease(connection_id, lease_id, now_ms, ttl_ms)
     }
 
-    /// See [`crate::CellStore::release_source_lease`].
+    /// See [`crate::HostStore::release_source_lease`].
     /// # Errors
     /// Store errors.
     pub fn release_source_lease(
@@ -780,7 +780,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             .release_source_lease(connection_id, lease_id, generation)
     }
 
-    /// See [`crate::CellStore::seed_source_cursors`].
+    /// See [`crate::HostStore::seed_source_cursors`].
     /// # Errors
     /// Lease fencing or store errors.
     pub fn seed_source_cursors(
@@ -800,7 +800,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         )
     }
 
-    /// See [`crate::CellStore::commit_source_page_cursor`].
+    /// See [`crate::HostStore::commit_source_page_cursor`].
     /// # Errors
     /// Lease fencing, cursor conflict, or store errors.
     pub fn commit_source_page_cursor(
@@ -820,7 +820,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         )
     }
 
-    /// See [`crate::CellStore::complete_source_pending`].
+    /// See [`crate::HostStore::complete_source_pending`].
     /// # Errors
     /// Store errors.
     pub fn complete_source_pending(
@@ -833,7 +833,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             .complete_source_pending(connection_id, dataset, page_digest)
     }
 
-    /// See [`crate::CellStore::complete_source_pending_checked`].
+    /// See [`crate::HostStore::complete_source_pending_checked`].
     /// # Errors
     /// [`CellError::SourceLeaseFenced`] or store errors.
     pub fn complete_source_pending_checked(

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, ObjectRecord};
+use norn_cell::{HostStore, ObjectRecord};
 use norn_kernel::authz::{
     ActorKind, Binding, ResourceInput, ScopeKey, UnboundProfile, VerifiedPrincipal,
 };
@@ -728,7 +728,7 @@ impl ObjectAccess for LocalObjectAccess<'_> {
         let mut relations = BTreeSet::new();
         {
             let cell = self.host.cell()?;
-            let reader = cell.store().read();
+            let reader = cell.owner().read();
             if crate::object_routes::version_of(&reader)? != self.version {
                 return Err(crate::object_routes::snapshot_moved());
             }
@@ -803,7 +803,7 @@ impl QuestionRuntime<NativeEngine> for LocalDisclosure {
 
     fn snapshot(
         &self,
-        _store: &CellStore<NativeEngine>,
+        _store: &HostStore<NativeEngine>,
         _plan: &norn_checker::metric::compute::QuestionPlan,
         _actor: &str,
     ) -> Result<QuestionSnapshot, Refusal> {

@@ -1,7 +1,7 @@
 [[law]]
 id = "atomic-commit"
-statement = "CellStore commits all effects atomically, and each eligible input commits at most once."
-production_symbol = "norn_cell::CellStore::commit_guarded_inner"
+statement = "HostStore commits all effects atomically, and each eligible input commits at most once."
+production_symbol = "norn_cell::HostStore::commit_guarded_inner"
 enforced_by = [
   { path = "crates/norn-cell/tests/cell_host.rs", symbol = "faulted_hosts_refine_the_cell_model" },
   { path = "crates/norn-cell/tests/cell_host.rs", symbol = "deterministic_replays_preserve_the_ledger_and_delivered_result_on_reopen" },
@@ -43,7 +43,7 @@ max_escapes = 0
 [[law]]
 id = "trustworthy-reopen"
 statement = "A reopened cell serves only projections that match its verified immutable history."
-production_symbol = "norn_cell::CellStore::open"
+production_symbol = "norn_cell::HostStore::open"
 enforced_by = [
   { path = "crates/norn-cell/tests/recovery.rs", symbol = "out_of_band_ledger_and_receipt_edits_are_refused_on_reopen" },
   { path = "crates/norn-cell/tests/quantity_reservations.rs", symbol = "projection_damage_refuses_without_repairing_the_file" },
@@ -64,7 +64,7 @@ max_escapes = 0
 [[law]]
 id = "atomic-source-cursor"
 statement = "A source cursor advances if and only if its observations and receipt become durable with it."
-production_symbol = "norn_cell::CellStore::commit_source_page_cursor"
+production_symbol = "norn_cell::HostStore::commit_source_page_cursor"
 enforced_by = [
   { path = "crates/norn-api/tests/source_capture_atomicity.rs", symbol = "cursor_commit_fault_matrix_rolls_back_or_recovers_pending_rows" },
   { path = "crates/norn-api/tests/source_capture_atomicity.rs", symbol = "empty_terminal_page_advances_cursor_atomically" },
@@ -85,7 +85,7 @@ max_escapes = 0
 [[law]]
 id = "incremental-equals-full"
 statement = "Incremental queries, projections, and restatements give the same results as a full recomputation from the same history."
-production_symbol = "norn_cell::CellStore::prepare_restatement"
+production_symbol = "norn_cell::HostStore::prepare_restatement"
 enforced_by = [
   { path = "crates/norn-cell/tests/restatement_activation.rs", symbol = "clock_ahead_cutoff_survives_lower_receipts_and_failed_preparation_restart" },
   { path = "crates/norn-cell/tests/incremental_question.rs", symbol = "same_frontier_untrusted_source_evidence_refuses_atomically_like_recompute" },

@@ -1,7 +1,7 @@
 #![cfg(feature = "native")]
 //! CREATE-WRITER-1, ACTOR-STAMP-1, and ACTOR-INDEPENDENT-1 on the SQLite host.
 
-use norn_cell::{CellError, CellStore, Model, SqliteCell};
+use norn_cell::{CellError, HostStore, Model, SqliteCell};
 use norn_ir::{ActionRoot, ArtifactEnvelope, ObjectTypeDef};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
@@ -90,7 +90,7 @@ impl Definitions {
             .with_governing_laws(&self.artifacts)
             .unwrap();
         let mut cell = Cell::new(
-            CellStore::open_in_memory(model).unwrap(),
+            HostStore::open_in_memory(model).unwrap(),
             "org_demo/dev",
             |_| panic!("a governed create enqueues no command"),
         )
@@ -245,10 +245,10 @@ fn assert_refuse(
     code: &str,
     operation: impl FnOnce(&mut Cell) -> Outcome,
 ) -> String {
-    let before = cell.store().read().dump().unwrap();
+    let before = cell.owner().read().dump().unwrap();
     let err = operation(cell).unwrap_err();
     assert_eq!(err.code(), code, "{err}");
-    assert_eq!(cell.store().read().dump().unwrap(), before);
+    assert_eq!(cell.owner().read().dump().unwrap(), before);
     err.to_string()
 }
 
@@ -287,12 +287,12 @@ fn invoice_creation_approval_replay_and_laws() {
     insta::assert_snapshot!(format!("{numbers:?}"), @"[100, 5, 105, 105]");
     assert_eq!(invoice["status"], "submitted");
     assert_eq!(invoice["submitted_by"], SUBMITTER);
-    let before = cell.store().read().dump().unwrap();
+    let before = cell.owner().read().dump().unwrap();
     assert!(matches!(
         commit(&mut cell, &catalog, &first, &members).unwrap(),
         ActionOutcome::Replayed { .. }
     ));
-    assert_eq!(cell.store().read().dump().unwrap(), before);
+    assert_eq!(cell.owner().read().dump().unwrap(), before);
 
     for (id, tax, amount, code) in [
         ("INV-1", "STD", 900, "action.write_mode_failed"),

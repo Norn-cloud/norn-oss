@@ -23,7 +23,7 @@
 //!   law could be evaluated on, is a finding naming the object, and the set
 //!   is held back: it is never installed over data it would refuse.
 //! - **Apply** is compare-and-set on the planned `expectedVersion` and
-//!   installs atomically (`CellStore::install_definitions`: the version, its
+//!   installs atomically (`HostStore::install_definitions`: the version, its
 //!   receipt and the ledger event in one transaction) under the model a
 //!   restarted host rebuilds from the retained set (HOST-REOPEN-1). A set
 //!   that is already the active one installs nothing (`unchanged`).
@@ -418,7 +418,7 @@ fn candidate<E: SqlEngine>(
     });
     let (model, unchanged, new_object_types, next_version, checked_objects, disclosure_catalog) = {
         let cell = host.cell()?;
-        let store = cell.store();
+        let store = cell.owner();
         let disclosure_catalog = disclosure::disclosure_catalog(
             store,
             &host.scope().as_scope_ref(),
@@ -962,7 +962,7 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
         |store| kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref(), metrics),
         &changes,
     )?;
-    plan.checked_objects = host.cell()?.store().live_law_checked();
+    plan.checked_objects = host.cell()?.owner().live_law_checked();
     Ok(DefinitionsApplied {
         outcome: ApplyOutcome::Installed,
         definitions_version: installed.version,

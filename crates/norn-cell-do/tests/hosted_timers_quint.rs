@@ -29,7 +29,7 @@ use norn_api::host::DevHost;
 use norn_api::scope::CellScope;
 use norn_api::timers::{MAX_DUE_STEPS, STUCK_RETRY_MS, next_due, run_due};
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
-use norn_cell::{CellStore, Model, StoreOptions};
+use norn_cell::{HostStore, Model, StoreOptions};
 use norn_kernel::LogicalTime;
 use serde_json::{Value, json};
 
@@ -100,8 +100,8 @@ fn marker() -> Model {
     Model::from_definitions(&[def], &[]).unwrap()
 }
 
-fn store(path: &Path) -> CellStore<NativeEngine> {
-    CellStore::open(path, marker(), StoreOptions::default()).unwrap()
+fn store(path: &Path) -> HostStore<NativeEngine> {
+    HostStore::open(path, marker(), StoreOptions::default()).unwrap()
 }
 
 fn host(path: &Path) -> DevHost<NativeEngine> {

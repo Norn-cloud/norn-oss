@@ -17,8 +17,8 @@ use norn_cell::error::DefinitionInvariantBudget::{Fuel, Rows};
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    BindingIndexSpec, CellError, CellStore, CommitBatch, CommitOutcome, DefinitionReadmission,
-    FactWriteRow, HistoricalEvidence, InstalledDefinitionInput, InstalledDefinitionSet,
+    BindingIndexSpec, CellError, CommitBatch, CommitOutcome, DefinitionReadmission, FactWriteRow,
+    HistoricalEvidence, HostStore, InstalledDefinitionInput, InstalledDefinitionSet,
     KnowledgeCutoff, LedgerHead, LinkChange, MAIN_WORLD, Model, StoreOptions,
 };
 use norn_ir::{
@@ -69,8 +69,8 @@ fn null_text(id: &str) -> Json {
     p["id"] = json!(id);
     p
 }
-fn open_at(path: &Path, m: Model) -> CellStore {
-    CellStore::open(path, m, StoreOptions::default()).expect("store")
+fn open_at(path: &Path, m: Model) -> HostStore {
+    HostStore::open(path, m, StoreOptions::default()).expect("store")
 }
 fn set_fact(ty: &str, key: &str, prop: &str, val: &str, at: u64) -> CommitBatch {
     CommitBatch {
@@ -228,7 +228,7 @@ fn batch(write: FactWriteRow, logical_time: u64) -> CommitBatch {
     writes_batch(SCOPE, logical_time, vec![write])
 }
 
-fn seed_batch(s: &mut CellStore, at: u64, w: &str, ws: Vec<FactWriteRow>, ls: Vec<LinkChange>) {
+fn seed_batch(s: &mut HostStore, at: u64, w: &str, ws: Vec<FactWriteRow>, ls: Vec<LinkChange>) {
     let b = CommitBatch {
         world: w.into(),
         scope: SCOPE.into(),
@@ -251,7 +251,7 @@ trait StoreExt {
     fn obj(&self, world: &str, ty: &str, key: &str) -> Option<norn_cell::ObjectRecord>;
 }
 
-impl<E: SqlEngine> StoreExt for CellStore<E> {
+impl<E: SqlEngine> StoreExt for HostStore<E> {
     fn try_inst(&mut self, m: &Model, l: &str, at: u64, e: Option<u64>) -> DefRes {
         self.install_definitions(m.clone(), install_input(l, at, m), e, SCOPE)
     }
@@ -281,18 +281,18 @@ fn assert_mig_refused<T: std::fmt::Debug>(r: Result<T, CellError>) {
     assert_mig_msg(r, "");
 }
 
-fn assert_sqlite_err(s: &mut CellStore, w: FactWriteRow, at: u64) {
+fn assert_sqlite_err(s: &mut HostStore, w: FactWriteRow, at: u64) {
     assert!(matches!(s.commit(&batch(w, at)), Err(CellError::Sqlite(_))));
 }
 
-fn seeded(model: &Model, label: &str) -> CellStore {
-    let mut store = CellStore::open_in_memory(model.clone()).expect("store");
+fn seeded(model: &Model, label: &str) -> HostStore {
+    let mut store = HostStore::open_in_memory(model.clone()).expect("store");
     store.inst(model, label, 1, Some(0));
     store
 }
 
 fn check_and_install<E: SqlEngine>(
-    store: &mut CellStore<E>,
+    store: &mut HostStore<E>,
     cand: &Model,
     ver: u64,
     at: u64,
@@ -326,7 +326,7 @@ fn check_and_install<E: SqlEngine>(
     installed
 }
 
-fn assert_migration<E: SqlEngine>(s: &mut CellStore<E>, c: &Model, v: u64, at: u64, ok: bool) {
+fn assert_migration<E: SqlEngine>(s: &mut HostStore<E>, c: &Model, v: u64, at: u64, ok: bool) {
     let before = s.read().dump().expect("before");
     let res = check_and_install(s, c, v, at);
     if ok {
@@ -384,7 +384,7 @@ enum InstallStep {
     Reopen,
 }
 
-type FaultStore = CellStore<FaultEngine<NativeEngine>>;
+type FaultStore = HostStore<FaultEngine<NativeEngine>>;
 
 struct InstallHistory {
     versions: Vec<InstalledDefinitionSet>,
@@ -545,7 +545,7 @@ fn definition_history_matches_install_and_fact_transitions() {
     let open = |path: &Path, faults: &FaultSwitch, with_note| {
         let eng = NativeEngine::open(path, StoreOptions::default()).expect("db");
         let fe = FaultEngine::new(eng, faults.clone());
-        CellStore::from_engine(fe, model(with_note)).expect("reopen")
+        HostStore::from_engine(fe, model(with_note)).expect("reopen")
     };
     let cfg = hegel::Settings::new()
         .test_cases(24)
@@ -835,7 +835,7 @@ fn retained_law_history_rejects_substituted_models() {
     hegel::hegel(|tc| {
         let nums = gs::vecs(gs::integers::<u16>().max_value(999));
         let vals = tc.draw(nums.min_size(2).max_size(5));
-        let mut s = CellStore::open_in_memory(model(false)).expect("s");
+        let mut s = HostStore::open_in_memory(model(false)).expect("s");
         let mut retained = Vec::new();
         for (ver, val) in (1_u64..).zip(vals) {
             let expr = format!("self.name != 'bad-{ver}-{val}'");
@@ -906,7 +906,7 @@ fn law_scope_and_modality_are_checked_before_rows() {
         Err(CellError::UnsupportedLawScope { .. })
     ));
 
-    let mut s = CellStore::open_in_memory(base.clone()).expect("s");
+    let mut s = HostStore::open_in_memory(base.clone()).expect("s");
     s.install_definitions(base, base_in, Some(0), SCOPE)
         .expect("v1");
     let patches: [fn(&mut Json); 2] = [app_root, |l| {
@@ -965,7 +965,7 @@ fn historical_identity_survives_type_removal_and_reparenting() {
                 frontier: at,
             };
             s.put_at(delete_row("defs.Child", "same"), at.saturating_add(1));
-            let load_ev = |s: &CellStore, kind| {
+            let load_ev = |s: &HostStore, kind| {
                 let mut bud = DecodeBudget::new(&lim);
                 s.read()
                     .fact_evidence_known_at_with_budget(MAIN_WORLD, kind, "same", cut, &mut bud)
@@ -1010,7 +1010,7 @@ fn subtype_composite_keys_track_concrete_rows() {
             json!({"account_manager": mgr, "customer_number": num}),
         )
     };
-    let mut s = CellStore::open_in_memory(sub_m(true)).expect("s");
+    let mut s = HostStore::open_in_memory(sub_m(true)).expect("s");
     s.put_at(acc("test.Sub", "a", "Sam", "123"), 1);
     s.put_at(acc("test.Sub", "b", "Sam", "456"), 2);
     s.put_at(acc("crm.KeyAccount", "parent", "Sam", "123"), 3);
@@ -1136,7 +1136,7 @@ fn live_upgrade_preserves_rows_and_refuses_tightening_and_stale_callers() {
     for (time, key, total) in [(2, "one", 3), (3, "two", 7)] {
         store.put_at(total_fact(ITEM, key, total), time);
     }
-    let snapshot = |s: &CellStore| ["one", "two"].map(|key| s.obj(MAIN_WORLD, ITEM, key).expect("live row"));
+    let snapshot = |s: &HostStore| ["one", "two"].map(|key| s.obj(MAIN_WORLD, ITEM, key).expect("live row"));
     let before = snapshot(&store);
     let v2 = store.inst(&version(0), "v2", 4, Some(1));
     assert_eq!(v2.version, 2);
@@ -1153,7 +1153,7 @@ fn live_upgrade_preserves_rows_and_refuses_tightening_and_stale_callers() {
     let mut host = norn_cell::SqliteCell::<(), (), ()>::new(store, SCOPE, |_| ()).expect("host");
     let refused = host.with_definitions_version(1, |host| host.commit_host_events_idempotently("stale", vec![()])).expect("version pin");
     assert!(matches!(refused, Err(CellError::DefinitionVersionConflict { expected: Some(1), actual: Some(2) })));
-    assert_eq!(host.store().read().dump().expect("state"), state);
+    assert_eq!(host.owner().read().dump().expect("state"), state);
 }
 
 #[cfg(feature = "native")]
@@ -1167,9 +1167,9 @@ mod mitosis_split {
 
     use super::super::builders::{install_input, links_batch};
 
-    type Case = (bool, fn(&mut CellStore), &'static str);
+    type Case = (bool, fn(&mut HostStore), &'static str);
 
-    fn parent(identity: bool) -> (CellStore, SplitPlan) {
+    fn parent(identity: bool) -> (HostStore, SplitPlan) {
         let markings = if identity { "[]" } else { r#"["restricted"]"# };
         let mut def = item_type(vec![j(&format!(r#"{{"id":"name","type":{{"kind":"text"}},"markings":{markings}}}"#))]);
         def["links"] = json!([{"id":"children","target":ITEM,"cardinality":{"to":"many","from":"many"}}]);
@@ -1180,7 +1180,7 @@ mod mitosis_split {
         artifacts.as_array_mut().expect("artifacts").push(catalog);
         let (receipt, digest) = admission_receipt("0.1.0", "norn-zen/6");
         let input = InstalledDefinitionInput { admission_receipt: Some(receipt), ..install_input(canon_val(artifacts), digest, json!({}), 1) };
-        let mut parent = CellStore::provision_definitions(NativeEngine::open_in_memory().expect("engine"), model, &input, SCOPE).expect("provision");
+        let mut parent = HostStore::provision_definitions(NativeEngine::open_in_memory().expect("engine"), model, &input, SCOPE).expect("provision");
         let child = |id: &str| SplitChild { cell_id: CellId::try_from(id.repeat(32)).expect("child id"), scope: SCOPE.to_owned() };
         let (mut plan, mut batch) = (SplitPlan { left: child("a"), right: child("b"), command_owners: BTreeMap::new(), timer_owners: BTreeMap::new() }, writes_batch(SCOPE, 2, Vec::new()));
         for (from, to) in [("a-1", "a-2"), ("b-1", "b-2")] {
@@ -1194,7 +1194,7 @@ mod mitosis_split {
 
     fn command(id: &str, enqueue_position: Option<u64>) -> OutboxCommand { OutboxCommand { enqueue_position, command_id: id.to_owned(), generation: 0, idempotency_key: id.to_owned(), deadline: Some(50), command: Value::from(id) } }
     fn partition(key: &FactKey, _: &JsonObject) -> PartitionSide { if key.key.starts_with('a') { PartitionSide::Left } else { PartitionSide::Right } }
-    fn commit(parent: &mut CellStore, batch: &CommitBatch) { parent.commit(batch).expect("parent commit"); }
+    fn commit(parent: &mut HostStore, batch: &CommitBatch) { parent.commit(batch).expect("parent commit"); }
     fn touch() -> CommitBatch { writes_batch(SCOPE, 3, vec![put_type(ITEM, "a-1", "touched", None)]) }
 
     fn lineage(pairs: [(&str, &str); 2]) -> CommitBatch {
@@ -1204,7 +1204,7 @@ mod mitosis_split {
         CommitBatch { marking_write_reads: write_reads, marking_derived_properties: derived, marking_value_reads: value_reads, ..writes_batch(SCOPE, 3, writes) }
     }
 
-    type Forge = fn(&CellStore, &CellStore);
+    type Forge = fn(&HostStore, &HostStore);
     fn forged(forge: Forge) -> Result<(), CellError> {
         let (mut parent, plan) = parent(false); commit(&mut parent, &touch());
         let (left, right, proof) = mitosis(&parent, &plan, partition)?; forge(&parent, &left); verify_mitosis(&parent, &left, &right, &proof)
@@ -1227,16 +1227,16 @@ mod mitosis_split {
         }
         let (mut advanced, right_copy, _) = mitosis(&parent, &plan, partition).expect("partition"); advanced.put_at(put_type(ITEM, "a-1", "advanced", None), 4);
         assert!(verify_mitosis(&parent, &advanced, &right_copy, &proof).is_err(), "an advanced child no longer matches");
-        let edge = |p: &CellStore, l: &CellStore| for s in [p, l] { s.conn.execute_batch("INSERT INTO _norn_link_version SELECT world, link_table, source, 'b-2', link, source_type, target_type, 1 FROM _norn_link_version WHERE source = 'a-1'").expect("edge"); };
-        let dangling = |p: &CellStore, l: &CellStore| for s in [p, l] { s.conn.execute_batch("INSERT INTO _norn_link_version SELECT world, link_table, source, 'ghost', link, source_type, target_type, 1 FROM _norn_link_version WHERE source = 'a-1'").expect("dangling"); };
-        let retimed = |_: &CellStore, l: &CellStore| {
+        let edge = |p: &HostStore, l: &HostStore| for s in [p, l] { s.conn.execute_batch("INSERT INTO _norn_link_version SELECT world, link_table, source, 'b-2', link, source_type, target_type, 1 FROM _norn_link_version WHERE source = 'a-1'").expect("edge"); };
+        let dangling = |p: &HostStore, l: &HostStore| for s in [p, l] { s.conn.execute_batch("INSERT INTO _norn_link_version SELECT world, link_table, source, 'ghost', link, source_type, target_type, 1 FROM _norn_link_version WHERE source = 'a-1'").expect("dangling"); };
+        let retimed = |_: &HostStore, l: &HostStore| {
             let rec = serde_json::to_string(&l.export_record(2).expect("read").expect("record")).expect("text");
             l.conn.execute("UPDATE _norn_export_journal SET record = ?1 WHERE commit_seq = 2", &[SqlValue::Text(rec)]).expect("inline");
             let mut body = j(&l.conn.query_row("SELECT receipt FROM _norn_receipt WHERE commit_seq = 2", &[], |r| r.get::<String>(0)).expect("receipt")); body["logicalTime"] = json!(3);
             let bytes = norn_ir::canonical::canonical_json_of(&body).expect("canon"); let h = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes);
             l.conn.execute("UPDATE _norn_receipt SET receipt = ?1, receipt_hash = ?2 WHERE commit_seq = 2", &[SqlValue::Text(String::from_utf8(bytes).expect("utf8")), SqlValue::Text(h)]).expect("retime"); };
-        let asof_child = |_: &CellStore, l: &CellStore| { l.conn.execute_batch("UPDATE _norn_fact_time_state SET commit_seq = commit_seq + 1 WHERE id = 1").expect("asof"); };
-        let asof_parent = |p: &CellStore, _: &CellStore| { p.conn.execute_batch("UPDATE _norn_fact_time_state SET commit_seq = commit_seq + 1 WHERE id = 1").expect("asof"); };
+        let asof_child = |_: &HostStore, l: &HostStore| { l.conn.execute_batch("UPDATE _norn_fact_time_state SET commit_seq = commit_seq + 1 WHERE id = 1").expect("asof"); };
+        let asof_parent = |p: &HostStore, _: &HostStore| { p.conn.execute_batch("UPDATE _norn_fact_time_state SET commit_seq = commit_seq + 1 WHERE id = 1").expect("asof"); };
         let forges: [(Forge, &str); 5] = [(edge, "mitosis.cross_boundary_link"), (dangling, "mitosis.fact_owner_missing"), (retimed, "mitosis.journal_mismatch"), (asof_child, "mitosis.receipt_mismatch"), (asof_parent, "mitosis.receipt_mismatch")];
         for (forge, code) in forges { assert!(matches!(forged(forge), Err(CellError::ComputeRefused(got)) if got == code), "{code}: {:?}", forged(forge)); }
         for (mut child, id) in [(left, "a-1"), (right, "b-1")] {

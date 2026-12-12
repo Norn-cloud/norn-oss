@@ -516,7 +516,7 @@ fn held_back<E: SqlEngine>(
 ) -> Result<HeldBack, Refusal> {
     let types: Vec<String> = {
         let cell = host.cell()?;
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         reader
             .model()
             .object_types()

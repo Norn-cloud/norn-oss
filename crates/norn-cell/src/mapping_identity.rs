@@ -1,6 +1,6 @@
 //! OBS-EVIDENCE-1: NFC storage buckets never establish opaque source identity.
 use crate::{
-    CellError, CellStore, StoreReader,
+    CellError, HostReader, HostStore,
     engine::{SqlEngine, params},
     mapping_bundle::{MappingBundle, MappingInput},
     system::INBOX,
@@ -84,7 +84,7 @@ fn finding(
 
 /// Capture non-NFC spelling before the inbox serializes text; refuse promotion, never merge.
 pub(crate) fn capture<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     raw: &Observed<RuntimeValue>,
     input: &MappingInput,
     version: u64,
@@ -131,7 +131,7 @@ pub(crate) fn capture<E: SqlEngine>(
     Ok(Some((id, inserted)))
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// OBS-EVIDENCE-1: governed reads cannot consume disputed source subjects.
     pub(crate) fn refuse_disputed_subject(
         &self,

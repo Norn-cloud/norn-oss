@@ -1,7 +1,7 @@
 //! PATH-EQ-1 identity and atomicity regressions over the actual SQLite commit seam.
 #![cfg(feature = "native")]
 use super::builders::install_input;
-use norn_cell::{CellError, CellStore, InstalledDefinitionInput, Model, SqliteCell, StoreOptions};
+use norn_cell::{CellError, HostStore, InstalledDefinitionInput, Model, SqliteCell, StoreOptions};
 use norn_ir::{ArtifactEnvelope, ObjectTypeDef};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
@@ -124,7 +124,7 @@ fn same_display_name_different_identity_refuses_without_partial_commit() {
     let restored = Model::from_snapshot(&initial.definitions_snapshot()).expect("restore");
     assert_eq!(initial.model_hash(), restored.model_hash());
     let mut cell = Cell::new(
-        CellStore::open_in_memory(restored).expect("store"),
+        HostStore::open_in_memory(restored).expect("store"),
         "org_demo/dev",
         |c| c.payload.clone(),
     )
@@ -139,7 +139,7 @@ fn same_display_name_different_identity_refuses_without_partial_commit() {
     seed.links = vec![buys("a", false), settled(), pays("a", false)];
     cell.commit(seed)
         .expect("valid same-transaction graph and inherited equation");
-    let before = cell.store().read().receipts().expect("receipts").len();
+    let before = cell.owner().read().receipts().expect("receipts").len();
     let mut bad = CellCommit::empty();
     bad.writes = vec![put("test.Party", "partial")];
     bad.links = vec![pays("a", true), pays("b", false)];
@@ -148,11 +148,11 @@ fn same_display_name_different_identity_refuses_without_partial_commit() {
         .expect_err("indirect target mutation must refuse");
     assert_eq!(error.code(), "core.graph.invalid_link");
     assert_eq!(
-        cell.store().read().receipts().expect("receipts").len(),
+        cell.owner().read().receipts().expect("receipts").len(),
         before
     );
     assert!(
-        cell.store()
+        cell.owner()
             .read()
             .object(norn_cell::MAIN_WORLD, "test.Party", "partial")
             .expect("read")
@@ -177,7 +177,7 @@ fn same_display_name_different_identity_refuses_without_partial_commit() {
 fn new_mismatched_graph_refuses_and_optional_missing_path_is_valid() {
     type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
     let mut cell = Cell::new(
-        CellStore::open_in_memory(model()).expect("store"),
+        HostStore::open_in_memory(model()).expect("store"),
         "org_demo/dev",
         |c| c.payload.clone(),
     )
@@ -299,7 +299,7 @@ fn violating_graph() -> (Cell, Model, InstalledDefinitionInput) {
     let plain = Model::from_definitions(&types(), &[]).expect("model");
     let (v1, input) = install(&plain, false, 1);
     let mut cell = Cell::new(
-        CellStore::open_in_memory(v1.clone()).expect("store"),
+        HostStore::open_in_memory(v1.clone()).expect("store"),
         SCOPE,
         |c| c.payload.clone(),
     )
@@ -333,7 +333,7 @@ fn install_refuses_an_equation_the_live_graph_already_violates() {
     assert!(!finding.unchecked, "{finding:?}");
     assert!(finding.message.contains("core.graph.invalid_link"));
     assert_eq!(
-        cell.store()
+        cell.owner()
             .read()
             .active_definitions_version()
             .expect("version"),
@@ -390,7 +390,7 @@ fn stale_graph_handles() -> (tempfile::TempDir, Model, Cell, Cell) {
 )]
 fn sibling_handle_with_a_stale_model_cannot_commit_under_new_definitions() {
     let (_directory, _plain, mut first, mut stale) = stale_graph_handles();
-    let receipts = first.store().read().receipts().expect("receipts").len();
+    let receipts = first.owner().read().receipts().expect("receipts").len();
     stale.advance_to(LogicalTime::from_millis(10));
     let error = stale
         .commit(repay("a", "b"))
@@ -404,7 +404,7 @@ fn sibling_handle_with_a_stale_model_cannot_commit_under_new_definitions() {
         "{error:?}"
     );
     assert_eq!(
-        stale.store().read().receipts().expect("receipts").len(),
+        stale.owner().read().receipts().expect("receipts").len(),
         receipts,
         "the stale handle committed nothing"
     );
@@ -451,7 +451,7 @@ fn backfill_install_refuses_an_equation_a_remaining_row_violates() {
     );
     assert_eq!(finding.law.as_deref(), Some("test.Invoice.payer_is_buyer"));
     assert_eq!(
-        cell.store()
+        cell.owner()
             .read()
             .active_definitions_version()
             .expect("version"),
@@ -483,7 +483,7 @@ fn stale_handle_backfill_install_is_refused_inside_its_transaction() {
     );
     assert_eq!(
         first
-            .store()
+            .owner()
             .read()
             .active_definitions_version()
             .expect("version"),

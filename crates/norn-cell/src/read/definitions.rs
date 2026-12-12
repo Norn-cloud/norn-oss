@@ -1,8 +1,8 @@
-//! Retained definition version reads on [`StoreReader`].
+//! Retained definition version reads on [`HostReader`].
 
 use std::collections::BTreeMap;
 
-use super::{StoreReader, to_i64, to_u64};
+use super::{HostReader, to_i64, to_u64};
 use crate::codec::hash_json;
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
@@ -315,7 +315,7 @@ fn definition_from_row(row: &SqlRow) -> Result<InstalledDefinitionSet, CellError
     })
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// The active retained definition version without loading its payload.
     ///
     /// # Errors
@@ -639,7 +639,7 @@ fn decode_definition_rows(
     Ok(out)
 }
 
-/// Whether [`StoreReader::check_question_markings`] inspects only live values
+/// Whether [`HostReader::check_question_markings`] inspects only live values
 /// or also retained historical and deleted versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuestionMarkingScope {
@@ -678,7 +678,7 @@ impl From<bool> for MarkingCatalogHint {
     }
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// PRIVACY-4 / S2: verify that no grouped, filtered, measure
     /// or time path of `plan` (including every lowered sum's metric default
     /// filters) reads marked or unclassified values in `world`. When

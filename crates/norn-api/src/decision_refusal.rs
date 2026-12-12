@@ -137,7 +137,7 @@ fn law_pin<E: SqlEngine>(
     cell: &ActionCell<E>,
     law_id: &str,
 ) -> Option<norn_ir::DataQualityRuleRef> {
-    cell.store()
+    cell.owner()
         .model()
         .law_artifacts()
         .iter()
@@ -163,7 +163,7 @@ mod tests {
     use norn_cell::decision_ledger::DecisionRequest;
     use norn_cell::engine::NativeEngine;
     use norn_cell::flow_run::RunStarter;
-    use norn_cell::{CellStore, Model};
+    use norn_cell::{HostStore, Model};
     use norn_ir::RuntimeValue;
     use norn_kernel::{CommandId, Generation};
 
@@ -193,7 +193,7 @@ mod tests {
 
     fn host_with(allowed: &[&str]) -> (DevHost<NativeEngine>, Arc<Mutex<Vec<String>>>) {
         let model = Model::from_definitions(&[], &[]).unwrap();
-        let store = CellStore::open_in_memory(model).unwrap();
+        let store = HostStore::open_in_memory(model).unwrap();
         let queried = Arc::new(Mutex::new(Vec::new()));
         let authorizer = RecordingAuthorizer {
             allowed: allowed.iter().map(|s| (*s).to_owned()).collect(),

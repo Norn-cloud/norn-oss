@@ -241,7 +241,7 @@ impl SqlEngine for PlatformTables {
 
 #[test]
 fn platform_tables_leave_an_engine_fresh_but_foreign_tables_do_not() {
-    use norn_cell::CellStore;
+    use norn_cell::HostStore;
     let engine = PlatformTables(NativeEngine::open_in_memory().expect("engine"));
     engine
         .execute_batch("CREATE TABLE \"_cf_KV\" (key TEXT PRIMARY KEY, value BLOB)")
@@ -252,12 +252,12 @@ fn platform_tables_leave_an_engine_fresh_but_foreign_tables_do_not() {
     engine
         .execute_batch("CREATE INDEX \"kv_lookup\" ON \"__cf_kv\" (value)")
         .expect("platform index with its own name");
-    assert!(CellStore::engine_is_fresh(&engine).expect("fresh"));
-    assert!(!CellStore::engine_is_fresh(&engine.0).expect("native"));
+    assert!(HostStore::engine_is_fresh(&engine).expect("fresh"));
+    assert!(!HostStore::engine_is_fresh(&engine.0).expect("native"));
     engine
         .execute_batch("CREATE TABLE \"other\" (id INTEGER)")
         .expect("foreign table");
-    assert!(!CellStore::engine_is_fresh(&engine).expect("not fresh"));
+    assert!(!HostStore::engine_is_fresh(&engine).expect("not fresh"));
 }
 
 /// A read cached under the engine's revision, as the cell's read caches are.

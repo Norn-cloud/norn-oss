@@ -7,11 +7,11 @@ use super::{Assigned, Owners, PartitionSide, refuse};
 use crate::engine::NativeEngine;
 use crate::export::ExportRecord;
 use crate::{
-    CellError, CellStore, CommitBatch, EffectRow, LinkChange, PendingCommand, PendingTimer,
+    CellError, CommitBatch, EffectRow, HostStore, LinkChange, PendingCommand, PendingTimer,
 };
 
 fn owner(
-    store: &CellStore<NativeEngine>,
+    store: &HostStore<NativeEngine>,
     owners: &Owners,
     ty: &str,
     key: &str,
@@ -24,7 +24,7 @@ fn owner(
 }
 
 fn link_owner(
-    store: &CellStore<NativeEngine>,
+    store: &HostStore<NativeEngine>,
     owners: &Owners,
     change: &LinkChange,
 ) -> Result<PartitionSide, CellError> {
@@ -79,7 +79,7 @@ fn retain<T>(
 /// Ledger event payloads have no typed partition owner. Replay creates new
 /// authenticated receipts without copying opaque event payloads.
 pub(super) fn replay(
-    child: &mut CellStore<NativeEngine>,
+    child: &mut HostStore<NativeEngine>,
     mut record: ExportRecord,
     side: PartitionSide,
     owners: &Owners,
@@ -172,7 +172,7 @@ pub(super) fn replay(
 /// operands must share its destination's side. A value pin names only its
 /// own written destination, so pins on the other side's writes drop out.
 fn retain_lineage(
-    child: &CellStore<NativeEngine>,
+    child: &HostStore<NativeEngine>,
     owners: &Owners,
     batch: &mut CommitBatch,
     side: PartitionSide,
@@ -201,7 +201,7 @@ fn retain_lineage(
 }
 
 fn check_read_owners(
-    child: &CellStore<NativeEngine>,
+    child: &HostStore<NativeEngine>,
     owners: &Owners,
     batch: &CommitBatch,
     side: PartitionSide,

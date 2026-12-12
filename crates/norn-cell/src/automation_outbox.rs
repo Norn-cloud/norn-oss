@@ -84,7 +84,7 @@ use crate::Model;
 use crate::codec::canonical_json;
 use crate::engine::{SqlEngine, params};
 use crate::error::CellError;
-use crate::read::{ObjectRecord, StoreReader, to_i64};
+use crate::read::{HostReader, ObjectRecord, to_i64};
 use crate::store::{CommitBatch, WrittenRow};
 
 use capture::{
@@ -399,7 +399,7 @@ struct ActionTargetCtx<'a> {
 }
 
 fn emit_candidate<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     rule: &WatchedRule,
     ctx: &CandidateEmit<'_>,
     before_lazy: &mut LazySnapshot<'_>,
@@ -445,7 +445,7 @@ pub(crate) struct RecordedAutomation {
 /// refused with [`CellError::AutomationMatcherUnreplayable`] before the
 /// restore writes its file.
 pub(crate) fn record<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     batch: &CommitBatch,
     written: &[WrittenRow],
     commit_seq: u64,
@@ -534,7 +534,7 @@ pub(crate) fn record<E: SqlEngine>(
 /// The batch's committed action calls, from the same fold
 /// [`capture_before`] keyed its preimages by ([`action_calls_in_batch`]).
 fn committed_action_calls<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     batch: &CommitBatch,
 ) -> BTreeMap<String, ActionCallMeta> {
     action_calls_in_batch(batch)
@@ -546,7 +546,7 @@ fn committed_action_calls<E: SqlEngine>(
 }
 
 fn record_inline<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     batch: &CommitBatch,
     written: &[WrittenRow],
     commit_seq: u64,
@@ -592,7 +592,7 @@ fn record_inline<E: SqlEngine>(
 }
 
 fn record_row_triggers<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     ctx: &RecordContext<'_>,
     budget: &mut MatchBudget,
 ) -> Result<Option<AutomationContinuationCursor>, CellError> {
@@ -669,7 +669,7 @@ fn record_row_triggers<E: SqlEngine>(
 }
 
 fn match_row_rules_for_ancestor<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     target: &mut RowTargetCtx<'_>,
     ancestor: &str,
     first_page: RulePage,
@@ -728,7 +728,7 @@ fn match_row_rules_for_ancestor<E: SqlEngine>(
 }
 
 fn record_action_triggers<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     ctx: &RecordContext<'_>,
     budget: &mut MatchBudget,
 ) -> Result<Option<AutomationContinuationCursor>, CellError> {
@@ -805,7 +805,7 @@ fn record_action_triggers<E: SqlEngine>(
 }
 
 fn match_action_rules_for_call<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     target: &mut ActionTargetCtx<'_>,
     first_page: RulePage,
     budget: &mut MatchBudget,
@@ -907,7 +907,7 @@ mod tests {
     };
     use crate::store::FactWriteRow;
     use crate::store::{
-        CellStore, CommitOutcome, CommitPoint, InstalledDefinitionInput, MAIN_WORLD, StoreOptions,
+        CommitOutcome, CommitPoint, HostStore, InstalledDefinitionInput, MAIN_WORLD, StoreOptions,
     };
     use crate::test_door::TestCommit as _;
 
@@ -1058,7 +1058,7 @@ mod tests {
     }
 
     fn install_automation_for(
-        store: &mut CellStore,
+        store: &mut HostStore,
         model: &Model,
         canonical_set: &str,
         expected_defs_version: u64,
@@ -1118,7 +1118,7 @@ mod tests {
     }
 
     fn retire_automation(
-        store: &mut CellStore,
+        store: &mut HostStore,
         model: &Model,
         canonical_set: &str,
         expected_defs_version: u64,
@@ -1151,9 +1151,9 @@ mod tests {
 
     fn open_with_ticket_automations(
         path: &std::path::Path,
-    ) -> TestResult<(CellStore, Model, String)> {
+    ) -> TestResult<(HostStore, Model, String)> {
         let (model, canonical) = sample_model()?;
-        let mut store = CellStore::open(path, model.clone(), StoreOptions::default())?;
+        let mut store = HostStore::open(path, model.clone(), StoreOptions::default())?;
         store.bind("scope", SCOPE)?;
         store.install_definitions(model.clone(), install_input(&canonical, 10), Some(0), SCOPE)?;
         install_automation_for(
@@ -1248,7 +1248,7 @@ mod tests {
         assert!(post_crash.is_err());
         drop(store);
 
-        let reopened = CellStore::open(&path, model, StoreOptions::default())?;
+        let reopened = HostStore::open(&path, model, StoreOptions::default())?;
         let pending = reopened
             .read()
             .pending_automation_triggers(MAIN_WORLD, 10)?;
@@ -1428,7 +1428,7 @@ mod tests {
         Ok(())
     }
 
-    fn assert_unrelated_write_skips_outbox(store: &mut CellStore) -> TestResult {
+    fn assert_unrelated_write_skips_outbox(store: &mut HostStore) -> TestResult {
         let unrelated = CommitBatch {
             world: MAIN_WORLD.to_owned(),
             scope: SCOPE.to_owned(),
@@ -1494,7 +1494,7 @@ mod tests {
     }
 
     fn assert_overflow_rolls_back(
-        store: &mut CellStore,
+        store: &mut HostStore,
         overflow_batch: &CommitBatch,
     ) -> TestResult {
         let aborted = store.commit_probed(overflow_batch, &mut |point| {
@@ -1538,7 +1538,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("hotpath.sqlite");
         let (model, canonical) = sample_model()?;
-        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default())?;
+        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default())?;
         store.bind("scope", SCOPE)?;
         store.install_definitions(model.clone(), install_input(&canonical, 10), Some(0), SCOPE)?;
         install_automation_for(
@@ -1615,7 +1615,7 @@ mod tests {
     }
 
     fn assert_overflow_replays(
-        store: &mut CellStore,
+        store: &mut HostStore,
         overflow_batch: &CommitBatch,
         cont: &AutomationOutboxContinuation,
     ) -> TestResult {
@@ -1643,7 +1643,7 @@ mod tests {
         commit_seq: u64,
         cont: AutomationOutboxContinuation,
     ) -> TestResult {
-        let reopened = CellStore::open(path, model.clone(), StoreOptions::default())?;
+        let reopened = HostStore::open(path, model.clone(), StoreOptions::default())?;
         assert_eq!(
             reopened
                 .read()
@@ -1692,7 +1692,7 @@ mod tests {
             }
             exporter.append(&record).await?;
             let target = path.with_file_name(format!("restored-{case}.sqlite"));
-            let result = CellStore::restore_from(
+            let result = HostStore::restore_from(
                 &mut exporter,
                 &target,
                 model.clone(),
@@ -1712,7 +1712,7 @@ mod tests {
                 assert!(!target.exists());
             } else if REPLAYABLE_MATCHER_VERSIONS.contains(&matcher_version) {
                 result?;
-                let restored = CellStore::open(&target, model.clone(), StoreOptions::default())?;
+                let restored = HostStore::open(&target, model.clone(), StoreOptions::default())?;
                 assert_eq!(
                     restored
                         .read()
@@ -1774,7 +1774,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("keyset.sqlite");
         let (model, canonical) = sample_model()?;
-        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default())?;
+        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default())?;
         store.bind("scope", SCOPE)?;
         store.install_definitions(model.clone(), install_input(&canonical, 10), Some(0), SCOPE)?;
         for (idx, id) in ["ops.r1", "ops.r2", "ops.r3"].into_iter().enumerate() {
@@ -1856,7 +1856,7 @@ mod tests {
     /// Republish `last` as the final record after `source`'s earlier records
     /// and restore the chain into `target`.
     async fn restore_with_last(
-        source: &CellStore,
+        source: &HostStore,
         model: &Model,
         last: &crate::export::ExportRecord,
         target: &std::path::Path,
@@ -1869,7 +1869,7 @@ mod tests {
             exporter.append(&prior).await?;
         }
         exporter.append(last).await?;
-        Ok(CellStore::restore_from(
+        Ok(HostStore::restore_from(
             &mut exporter,
             target,
             model.clone(),
@@ -1903,7 +1903,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("preimages.sqlite");
         let (model, canonical) = sample_model()?;
-        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default())?;
+        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default())?;
         store.bind("scope", SCOPE)?;
         store.install_definitions(model.clone(), install_input(&canonical, 10), Some(0), SCOPE)?;
         install_automation_for(
@@ -1967,7 +1967,7 @@ mod tests {
         let record = store.export_record(commit_seq)?.ok_or("missing record")?;
         let target = dir.path().join("restored.sqlite");
         restore_with_last(&store, &model, &record, &target).await??;
-        let restored = CellStore::open(&target, model.clone(), StoreOptions::default())?;
+        let restored = HostStore::open(&target, model.clone(), StoreOptions::default())?;
         assert_eq!(
             restored.read().automation_outbox_continuation(commit_seq)?,
             Some(continuation)
@@ -1984,7 +1984,7 @@ mod tests {
         pre_1704.automation_inline = crate::export::ExportAutomationInline::None;
         let v1_target = dir.path().join("restored-v1.sqlite");
         restore_with_last(&store, &model, &pre_1704, &v1_target).await??;
-        let restored = CellStore::open(&v1_target, model.clone(), StoreOptions::default())?;
+        let restored = HostStore::open(&v1_target, model.clone(), StoreOptions::default())?;
         assert_eq!(
             restored.read().automation_outbox_continuation(commit_seq)?,
             None
@@ -2005,7 +2005,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("action-preimages.sqlite");
         let (model, canonical) = sample_model()?;
-        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default())?;
+        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default())?;
         store.bind("scope", SCOPE)?;
         store.install_definitions(model.clone(), install_input(&canonical, 10), Some(0), SCOPE)?;
         install_automation_for(

@@ -1,7 +1,7 @@
 //! LABEL-LOCALE-1: installing label catalogs changes no model
 //! identity. Over the admitted three-systems set, arbitrary valid catalogs
 //! (an installed upstream layer plus a downstream overlay) are admitted, and
-//! the set carrying them installs through `CellStore::install_definitions`
+//! the set carrying them installs through `HostStore::install_definitions`
 //! with the same recorded model hash, DDL hash and governing laws as the
 //! label-free install; the installed catalog still reads.
 //!
@@ -19,7 +19,7 @@
     reason = "property test over the retained three-systems set"
 )]
 use norn_cell::CatalogSnapshot;
-use norn_cell::{CellStore, InstalledDefinitionInput, Model};
+use norn_cell::{HostStore, InstalledDefinitionInput, Model};
 use norn_checker::{
     EntityArtifactSetContext,
     receipt::{ReceiptSources, check_artifact_set_with_receipt},
@@ -95,7 +95,7 @@ fn admit_and_install(artifacts: &[ArtifactEnvelope]) -> (Vec<String>, BTreeMap<S
         installed_at: 1,
         layout: None,
     };
-    let mut store = CellStore::open_in_memory(model.clone()).expect("store");
+    let mut store = HostStore::open_in_memory(model.clone()).expect("store");
     store
         .install_definitions(model, input, Some(0), "org_demo/dev")
         .expect("installed");

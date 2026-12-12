@@ -17,7 +17,7 @@ use super::transform_backend::{ENGINE, evaluate};
 use crate::suites::builders::put_row;
 use norn_cell::compute::Engine;
 use norn_cell::compute::transform::{RowAccess, TransformResult};
-use norn_cell::{CellError, CellStore, CommitBatch, FactWriteRow, LinkChange, Model};
+use norn_cell::{CellError, CommitBatch, FactWriteRow, HostStore, LinkChange, Model};
 use norn_checker::transform::{TransformPlan, admit};
 use norn_ir::{ArtifactEnvelope, Decimal, ObjectTypeDef, RuntimeValue as V};
 use proptest::prelude::*;
@@ -98,15 +98,15 @@ fn plans() -> Vec<TransformPlan> {
         plan("by_note", BY_NOTE_NODES),
     ]
 }
-fn open_store(defs: [Value; 2]) -> CellStore {
+fn open_store(defs: [Value; 2]) -> HostStore {
     let objects: Vec<ObjectTypeDef> = defs
         .into_iter()
         .map(|v| serde_json::from_value(v).expect("type"))
         .collect();
     let model = Model::from_definitions(&objects, &[]).expect("model");
-    CellStore::open_in_memory(model).expect("store")
+    HostStore::open_in_memory(model).expect("store")
 }
-fn store() -> CellStore {
+fn store() -> HostStore {
     open_store(types())
 }
 fn put(object_type: &str, key: &str, values: Vec<(&str, V)>) -> FactWriteRow {
@@ -119,7 +119,7 @@ fn put(object_type: &str, key: &str, values: Vec<(&str, V)>) -> FactWriteRow {
 
 type Order = (i64, i64, u32, u32, Option<u8>, Option<usize>);
 
-fn load(store: &mut CellStore, customers: &[(u8, bool)], orders: &[Order]) {
+fn load(store: &mut HostStore, customers: &[(u8, bool)], orders: &[Order]) {
     let regions = ["north", "south", "east"];
     let notes = ["skip", "gift", "rush"];
     let mut writes: Vec<_> = customers

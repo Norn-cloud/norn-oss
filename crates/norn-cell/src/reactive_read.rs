@@ -12,7 +12,7 @@ use crate::reactive::{
     BudgetedIdentityRead, BudgetedLinksRead, BudgetedRead, DecodeBudget, Dependency,
 };
 use crate::read::{
-    BindingSortValue, BindingSortedCandidate, BindingSortedPosition, ObjectRecord, StoreReader,
+    BindingSortValue, BindingSortedCandidate, BindingSortedPosition, HostReader, ObjectRecord,
     binding_sort_sql_value, decode_binding_sort_value, query_expressions, read_projection, to_u64,
 };
 use crate::system::{LINK_VERSIONS, VERSIONS};
@@ -205,7 +205,7 @@ fn charge_row(budget: &mut DecodeBudget) -> bool {
     true
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Read one candidate in declared-property order using its covering
     /// index. Nullable values occupy a final ascending-id phase in both
     /// directions; the returned boundary is a snapshot, so deleting the last
@@ -1598,7 +1598,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         }))
     }
 
-    /// Like [`StoreReader::list_after`], but every candidate is read through
+    /// Like [`HostReader::list_after`], but every candidate is read through
     /// `budget`, so stored bytes are charged before they are decoded.
     /// `None` means the budget ran out before every candidate was read.
     ///
@@ -1783,7 +1783,7 @@ mod binding_read_tests {
 
     use crate::engine::{SqlEngine, SqlRow, SqlValue};
     use crate::reactive::{DecodeBudget, ReactiveLimits};
-    use crate::{BindingIndexSpec, CellStore, CommitBatch, FactWriteRow, MAIN_WORLD, Model};
+    use crate::{BindingIndexSpec, CommitBatch, FactWriteRow, HostStore, MAIN_WORLD, Model};
 
     fn model() -> Model {
         let types = [
@@ -1838,8 +1838,8 @@ mod binding_read_tests {
         }
     }
 
-    fn seeded_store() -> CellStore {
-        let mut store = CellStore::open_in_memory(model()).expect("store");
+    fn seeded_store() -> HostStore {
+        let mut store = HostStore::open_in_memory(model()).expect("store");
         store
             .commit(&CommitBatch {
                 world: MAIN_WORLD.to_owned(),
@@ -1856,7 +1856,7 @@ mod binding_read_tests {
         store
     }
 
-    fn sorted_customer_ids(store: &CellStore, descending: bool) -> Vec<String> {
+    fn sorted_customer_ids(store: &HostStore, descending: bool) -> Vec<String> {
         let mut after = None;
         let mut result = Vec::new();
         loop {
@@ -1921,7 +1921,7 @@ mod binding_read_tests {
             .constraints
             .nullable = true;
         let sort_model = Model::from_snapshot(&definitions).expect("nonunique sort model");
-        let mut store = CellStore::open_in_memory(sort_model).expect("store");
+        let mut store = HostStore::open_in_memory(sort_model).expect("store");
         store
             .commit(&CommitBatch {
                 world: MAIN_WORLD.to_owned(),
@@ -2011,7 +2011,7 @@ mod binding_read_tests {
 
     #[test]
     fn binding_sorted_boundary_snapshot_survives_delete_and_update() {
-        let mut store = CellStore::open_in_memory(model()).expect("store");
+        let mut store = HostStore::open_in_memory(model()).expect("store");
         store
             .commit(&CommitBatch {
                 world: MAIN_WORLD.to_owned(),

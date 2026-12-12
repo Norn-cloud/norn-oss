@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::compute::{Frontier, QueryContext, QueryResult, Watermark};
 use crate::engine::SqlEngine;
 use crate::error::CellError;
-use crate::store::CellStore;
+use crate::store::HostStore;
 
 use super::{
     CellCutSnapshot, CellViewInput, CombinedViewKind, CombinedViewPosture, CombinedViewReport,
@@ -124,7 +124,7 @@ impl CellCoverageSpec {
 /// Bindings supplied by a host executing a pack-authored [`CellCoverageSpec`].
 pub struct SpecCellBinding<'a, E: SqlEngine> {
     /// Cell store to inspect.
-    pub store: &'a CellStore<E>,
+    pub store: &'a HostStore<E>,
     /// Anchor object key covered by `authority`.
     pub anchor_key: &'a FactKey,
     /// Authorized PDP binding pinning this cell's read cut.

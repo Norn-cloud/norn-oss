@@ -27,7 +27,7 @@ use crate::engine::{SqlEngine, params};
 use crate::error::CellError;
 use crate::host::SqliteCell;
 use crate::model::Model;
-use crate::read::{StoreReader, active_definition_version, to_i64};
+use crate::read::{HostReader, active_definition_version, to_i64};
 use crate::store::{
     CandidateValidator, CommitBatch, DefinitionInstallContext, DefinitionInstallRecord,
     InstalledDefinitionInput, InstalledDefinitionSet, MAIN_WORLD, Receipt, ReceiptBody,
@@ -475,7 +475,7 @@ fn write_definition_install_commit<S: SqlEngine>(
     ),
     backfill_count: u64,
 ) -> Result<(InstalledDefinitionSet, Receipt, Option<u64>), CellError> {
-    let reader = StoreReader::new(&cell.store.conn, candidate_model);
+    let reader = HostReader::new(&cell.store.conn, candidate_model);
     if input.installed_at < reader.clock_floor()? {
         return Err(CellError::Quantity(
             norn_kernel::quantity::QuantityError::ClockRegression,
@@ -861,7 +861,7 @@ impl AtomicRestoreSpan {
     /// new deferred span when `atomic_through` extends past `commit_seq`.
     pub(crate) fn begin_install<E: SqlEngine>(
         pending: Option<&Self>,
-        store: &crate::store::CellStore<E>,
+        store: &crate::store::HostStore<E>,
         record: &crate::export::ExportRecord,
         candidate_canonical_set: &str,
     ) -> Result<Option<Self>, CellError> {
@@ -914,7 +914,7 @@ impl AtomicRestoreSpan {
     /// post-backfill `HOST-INSTALL-LIVE-1` candidate-law scan.
     pub(crate) fn finish_if_closed<E: SqlEngine>(
         pending: &mut Option<Self>,
-        store: &crate::store::CellStore<E>,
+        store: &crate::store::HostStore<E>,
         seq: u64,
         scope: Option<&str>,
     ) -> Result<(), CellError> {
@@ -942,7 +942,7 @@ impl AtomicRestoreSpan {
     /// Run the end-of-span `HOST-INSTALL-LIVE-1` candidate-law verification.
     fn validate_laws<E: SqlEngine>(
         &self,
-        store: &crate::store::CellStore<E>,
+        store: &crate::store::HostStore<E>,
         scope: Option<&str>,
     ) -> Result<(), CellError> {
         let cell_scope = crate::definition_scope::effective_cell_scope(&store.conn, scope)?;

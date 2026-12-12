@@ -1,4 +1,4 @@
-//! Outbox-generation lifecycle orchestration on [`CellStore`] and [`Writer`],
+//! Outbox-generation lifecycle orchestration on [`HostStore`] and [`Writer`],
 //! plus export-restore replay for consumed result generations (`D1`, `D3`).
 
 use norn_ir::RuntimeValue as Value;
@@ -11,9 +11,9 @@ use crate::codec::canonical_json;
 use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlValue, params};
 use crate::error::CellError;
 use crate::export::ExportRecord;
-use crate::read::{StoreReader, to_i64, to_u64};
+use crate::read::{HostReader, to_i64, to_u64};
 use crate::store::{
-    At, CellStore, CommitOutcome, EffectRow, MAIN_WORLD, OutboxCommand, SystemWrite,
+    At, CommitOutcome, EffectRow, HostStore, MAIN_WORLD, OutboxCommand, SystemWrite,
 };
 use crate::system::{META, OUTBOX, PERFORM_CLAIM, RUN};
 use crate::write::Writer;
@@ -313,7 +313,7 @@ impl EffectRow {
     reason = "replays the decomposed ConsumedInput::Result fields from restore_input"
 )]
 pub(crate) fn restore_consumed_result<E: SqlEngine>(
-    store: &mut CellStore<E>,
+    store: &mut HostStore<E>,
     record: &ExportRecord,
     position: u64,
     commit_seq: u64,
@@ -379,7 +379,7 @@ pub(crate) fn restore_consumed_result<E: SqlEngine>(
     Ok(())
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// Durably attach an external outcome verified by `proof` to its original
     /// generation (`D1`), committing a zero-event `SystemWrite::RecordLateOutcome`
     /// so the evidence survives export and restore.
@@ -511,7 +511,7 @@ impl<E: SqlEngine> CellStore<E> {
         outcome: &Value,
     ) -> Result<bool, CellError> {
         self.write_tx(|| {
-            let Some(head) = StoreReader::new(&self.conn, &self.model)
+            let Some(head) = HostReader::new(&self.conn, &self.model)
                 .with_source_disputes(&self.source_disputes)
                 .head_command()?
                 .filter(|head| {
@@ -556,7 +556,7 @@ impl<E: SqlEngine> CellStore<E> {
         generation: u64,
         outcome: &Value,
     ) -> Result<bool, CellError> {
-        let Some(parked) = StoreReader::new(&self.conn, &self.model)
+        let Some(parked) = HostReader::new(&self.conn, &self.model)
             .with_source_disputes(&self.source_disputes)
             .pending_command(command_id)?
             .filter(|row| {
@@ -642,7 +642,7 @@ impl<E: SqlEngine> CellStore<E> {
 impl<E: SqlEngine> Writer<'_, E> {
     pub(crate) fn claim_perform(&self, command_id: &str, generation: u64) -> Result<(), CellError> {
         let generation_sql = to_i64(generation, "generation")?;
-        let reader = StoreReader::new(self.conn, self.model);
+        let reader = HostReader::new(self.conn, self.model);
         let row = match reader.head_command()? {
             Some(head)
                 if head.command.command_id == command_id
@@ -726,7 +726,7 @@ impl<E: SqlEngine> Writer<'_, E> {
         let request =
             ReconciliationRequest::validate(command_id, generation, decision, confirmed_outcome)?;
         if let ReconciliationRequest::ConfirmedStoredOrPrior { ok, outcome_digest } = request
-            && let Some(pending) = StoreReader::new(self.conn, self.model)
+            && let Some(pending) = HostReader::new(self.conn, self.model)
                 .pending_command(command_id)?
                 .filter(|row| row.command.generation == generation)
         {
@@ -793,7 +793,7 @@ impl<E: SqlEngine> Writer<'_, E> {
         generation: u64,
         outcome: &Value,
     ) -> Result<(), CellError> {
-        let Some(pending) = StoreReader::new(self.conn, self.model)
+        let Some(pending) = HostReader::new(self.conn, self.model)
             .pending_command(command_id)?
             .filter(|row| row.command.generation == generation && row.result.is_none())
         else {

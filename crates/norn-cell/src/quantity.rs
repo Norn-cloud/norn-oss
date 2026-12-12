@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 
 use crate::codec::{canonical_json, hash_json};
 use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
-use crate::read::{LedgerEntry, StoreReader, to_i64, to_u64};
+use crate::read::{HostReader, LedgerEntry, to_i64, to_u64};
 use crate::{CellError, CommitBatch, Model, Receipt, ReceiptBody};
 
 pub(crate) mod install;
@@ -320,7 +320,7 @@ pub(crate) fn admit_events<S: SqlEngine>(
         check_request(engine, batch, request)?;
     }
     let new_boundary = if boundary.is_none() {
-        let reader = StoreReader::new(engine, model);
+        let reader = HostReader::new(engine, model);
         Some(FormatBoundary {
             seq: reader
                 .ledger_tail()?

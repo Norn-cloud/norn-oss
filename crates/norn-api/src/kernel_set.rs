@@ -432,7 +432,7 @@ fn projected(artifacts: &[ArtifactEnvelope]) -> Result<Model, String> {
 /// # Errors
 /// As [`serving_model`].
 pub(crate) fn recorded_model<E: norn_cell::engine::SqlEngine>(
-    reader: &norn_cell::StoreReader<'_, E>,
+    reader: &norn_cell::HostReader<'_, E>,
     set: &norn_cell::InstalledDefinitionSet,
 ) -> Result<Model, norn_cell::CellError> {
     if reader.model().model_hash() == set.model_hash {
@@ -808,7 +808,7 @@ pub(crate) fn verification_advice(verification: Vec<serde_json::Value>) -> Vec<R
 }
 
 pub(crate) fn check_retained_disclosure<E: norn_cell::engine::SqlEngine>(
-    store: &norn_cell::store::CellStore<E>,
+    store: &norn_cell::store::HostStore<E>,
     catalog: Option<&norn_checker::EffectiveCatalog>,
     metrics: &[norn_ir::MetricDefinition],
 ) -> Result<(), crate::refusal::Refusal> {

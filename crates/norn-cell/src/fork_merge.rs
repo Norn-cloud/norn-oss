@@ -50,7 +50,7 @@ use crate::export::ExportRecord;
 use crate::fork::{ForkEngine, ForkPin};
 use crate::host::SqliteCell;
 use crate::read::LedgerHead;
-use crate::store::{CellStore, EffectRow, FactWriteRow, LinkChange, MAIN_WORLD, QuantityBatch};
+use crate::store::{EffectRow, FactWriteRow, HostStore, LinkChange, MAIN_WORLD, QuantityBatch};
 use replay::{authenticate_fork_commands, replay_into_main, stage_replay};
 
 const CMD_SCOPE_DOMAIN: &str = "norn.fork.command_scope/1";
@@ -412,17 +412,17 @@ pub fn execute_action_in_fork<S: SqlEngine>(
     command: &ForkActionCall,
     authorizer: &dyn ActionAuthorizer,
 ) -> Result<ActionOutcome, Box<ActionRefusal<CellError>>> {
-    if fork.store().fork_pin().is_none() {
+    if fork.owner().fork_pin().is_none() {
         return Err(Box::new(ActionRefusal::Decision(DecisionRefusal::Host(
             CellError::WorldSimulationForbidden,
         ))));
     }
-    if let Err(error) = fork.store().refuse_fork_write() {
+    if let Err(error) = fork.owner().refuse_fork_write() {
         return Err(Box::new(ActionRefusal::Decision(DecisionRefusal::Host(
             error,
         ))));
     }
-    if let Err(error) = verify_active_definitions(fork.store(), definitions) {
+    if let Err(error) = verify_active_definitions(fork.owner(), definitions) {
         return Err(Box::new(ActionRefusal::Decision(DecisionRefusal::Host(
             error,
         ))));
@@ -448,7 +448,7 @@ pub fn execute_action_in_fork<S: SqlEngine>(
         turn: DecisionTurn {
             id: command.idempotency_key.clone(),
             now: fork.now(),
-            world: fork.store().world(),
+            world: fork.owner().world(),
             consumes: None,
         },
         trace: command.trace.clone(),
@@ -488,7 +488,7 @@ pub fn promote_decision_fork<S: ForkEngine>(
     let start_time_ms = main
         .now()
         .as_millis()
-        .max(main.store().read().clock_floor()?);
+        .max(main.owner().read().clock_floor()?);
     let moved_reads = stage_replay(
         main,
         &pin,
@@ -546,7 +546,7 @@ fn is_partial_main_replay(error: &CellError) -> bool {
 }
 
 fn verify_active_definitions<S: SqlEngine>(
-    store: &CellStore<S>,
+    store: &HostStore<S>,
     definitions: &AdmittedDefinitions,
 ) -> Result<Option<u64>, CellError> {
     if definitions.model().model_hash() != store.model().model_hash()
@@ -559,7 +559,7 @@ fn verify_active_definitions<S: SqlEngine>(
             detail: "supplied admitted definitions do not match the cell's active model".to_owned(),
         }));
     }
-    if let Some(installed) = CellStore::read_active_definitions(&store.conn)? {
+    if let Some(installed) = HostStore::read_active_definitions(&store.conn)? {
         let envelopes: Vec<ArtifactEnvelope> = serde_json::from_str(&installed.canonical_set)?;
         let active = AdmittedDefinitions::from_envelopes(&envelopes)?;
         if definitions.model().model_hash() != active.model().model_hash()
@@ -587,17 +587,17 @@ fn validate_promotion_stores<S: SqlEngine>(
     fork: &SqliteCell<FactEvent, JsonObject, JsonObject, S>,
     definitions: &AdmittedDefinitions,
 ) -> Result<(ForkPin, LedgerHead, LedgerHead, Option<u64>), CellError> {
-    if main.store().fork_pin().is_some() {
+    if main.owner().fork_pin().is_some() {
         return Err(merge_refused(ForkMergeRefusalReason::NotDecisionFork {
             detail: "promotion target must be main, not a fork".to_owned(),
         }));
     }
-    let Some(pin) = fork.store().fork_pin().cloned() else {
+    let Some(pin) = fork.owner().fork_pin().cloned() else {
         return Err(merge_refused(ForkMergeRefusalReason::NotDecisionFork {
             detail: "promotion source must be a decision fork, not main".to_owned(),
         }));
     };
-    fork.store().refuse_fork_write()?;
+    fork.owner().refuse_fork_write()?;
     if pin.parent != MAIN_WORLD {
         return Err(merge_refused(ForkMergeRefusalReason::NestedForkForbidden {
             world: pin.world,
@@ -614,8 +614,8 @@ fn validate_promotion_stores<S: SqlEngine>(
             },
         ));
     }
-    let main_id = main.store().cell_id()?;
-    let fork_id = fork.store().cell_id()?;
+    let main_id = main.owner().cell_id()?;
+    let fork_id = fork.owner().cell_id()?;
     if main_id.is_none() || main_id != fork_id {
         return Err(merge_refused(
             ForkMergeRefusalReason::CellIdentityMismatch {
@@ -623,10 +623,10 @@ fn validate_promotion_stores<S: SqlEngine>(
             },
         ));
     }
-    let main_defs_version = verify_active_definitions(main.store(), definitions)?;
-    let main_head = main.store().verified_head()?;
+    let main_defs_version = verify_active_definitions(main.owner(), definitions)?;
+    let main_head = main.owner().verified_head()?;
     verify_fork_base_on_main(main, &pin, &main_head)?;
-    let fork_head = fork.store().verified_head()?;
+    let fork_head = fork.owner().verified_head()?;
     if fork_head.commits <= pin.base.commits {
         return Err(merge_refused(ForkMergeRefusalReason::NoCommandsToPromote {
             world: pin.world,
@@ -661,7 +661,7 @@ fn verify_fork_base_on_main<S: SqlEngine>(
         return Ok(());
     }
     let base_receipts = main
-        .store()
+        .owner()
         .read()
         .receipts_after(pin.base.commits.saturating_sub(1), 1)?;
     let matched = base_receipts.first().is_some_and(|receipt| {

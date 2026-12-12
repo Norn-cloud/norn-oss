@@ -9,7 +9,7 @@
 //! writes and fact changes, link changes, ledger events, outbox and timer
 //! effects, and the receipt either all land or none do. A crash anywhere
 //! before the transaction commits leaves the store as it was; reopening verifies the ledger
-//! hash chain and every receipt ([`StoreReader::verify_ledger`]).
+//! hash chain and every receipt ([`HostReader::verify_ledger`]).
 //!
 //! The store makes no durability claim; its host engine owns those guarantees.
 
@@ -44,8 +44,8 @@ use crate::error::CellError;
 use crate::export_journal;
 use crate::model::{Model, ModelDefinitionSnapshot};
 use crate::read::{
-    LedgerHead, StoreReader, active_definition_version, definition_by_version, next,
-    receipt_by_key, to_i64, to_u64, validate_active_definition_pointer,
+    HostReader, LedgerHead, active_definition_version, definition_by_version, next, receipt_by_key,
+    to_i64, to_u64, validate_active_definition_pointer,
 };
 use crate::system::{
     DEFINITION_ACTIVE, DEFINITION_ADMISSION_RECEIPT, DEFINITION_LAYOUT, DEFINITION_REGISTRY,
@@ -259,7 +259,7 @@ fn backfill_computed_markings<E: SqlEngine>(
             "computed marking backfill exceeds retained snapshot budget".to_owned(),
         ));
     }
-    let reader = StoreReader::new(engine, candidate);
+    let reader = HostReader::new(engine, candidate);
     for raw in rows {
         let row = crate::engine::SqlRow(raw);
         let world: String = row.get(0)?;
@@ -1698,7 +1698,7 @@ impl CommitOutcome {
     }
 }
 
-/// Where a commit is when a fault probe runs (`CellStore::commit_probed_unchecked`).
+/// Where a commit is when a fault probe runs (`HostStore::commit_probed_unchecked`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CommitPoint {
     /// The transaction began; nothing written.
@@ -1754,7 +1754,7 @@ impl<X> From<rusqlite::Error> for GuardedError<X> {
 }
 
 pub(crate) type CandidateValidator<E> =
-    fn(&StoreReader<'_, E>, &CommitBatch, bool) -> Result<(), CellError>;
+    fn(&HostReader<'_, E>, &CommitBatch, bool) -> Result<(), CellError>;
 
 /// In-transaction head and definitions-version fence for `FORK-MERGE-1` replay.
 #[derive(Debug, Clone)]
@@ -1765,7 +1765,7 @@ pub(crate) struct CommitPrecondition {
 
 /// The normalized store of one tenant cell over a SQLite-format database.
 #[derive(Debug)]
-pub struct CellStore<E: SqlEngine = DefaultEngine> {
+pub struct HostStore<E: SqlEngine = DefaultEngine> {
     pub(crate) conn: E,
     pub(crate) transparency: RefCell<crate::transparency::ReceiptLog>,
     pub(crate) instance_identity: Arc<()>,
@@ -1947,7 +1947,7 @@ fn resolve_layout_snapshot(
 }
 
 #[cfg(feature = "native")]
-impl CellStore<NativeEngine> {
+impl HostStore<NativeEngine> {
     /// Open (or create) the store file at `path` for `model`.
     ///
     /// Creates the system tables and the model's tables if absent, checks
@@ -1999,7 +1999,7 @@ fn validate_store_format<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
     Ok(())
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// Whether the tenant engine has no application schema or persisted state.
     ///
     /// # Errors
@@ -2056,7 +2056,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// ID-UNIQUE-1: no reconstructed writable cell escapes without current admission.
     pub(crate) fn admit_reconstructed_model(&mut self) -> Result<(), CellError> {
         let model = Model::from_snapshot(&self.model.definitions_snapshot())?;
-        crate::identity::validate(&StoreReader::new(&self.conn, &model))?;
+        crate::identity::validate(&HostReader::new(&self.conn, &model))?;
         self.model = model;
         *self.disclosure_catalog.borrow_mut() = None;
         self.verified_receipts.borrow_mut().model_hashes.clear();
@@ -2315,7 +2315,7 @@ impl<E: SqlEngine> CellStore<E> {
         let plans = RefCell::default();
         let _pinned = crate::mapping_bundle::PinnedPlans::open(&plans);
         plans.borrow_mut().enable_one_pass_backfill();
-        let reader = StoreReader::new(conn, model).with_mapping_plans(&plans);
+        let reader = HostReader::new(conn, model).with_mapping_plans(&plans);
         let mut after: Option<String> = None;
         loop {
             let (cmp, bound) = match after.as_deref() {
@@ -2563,16 +2563,16 @@ impl<E: SqlEngine> CellStore<E> {
         &self.model
     }
 
-    /// Committed-state reads.
+    /// Privileged committed-state reads for host operations. Lend callers [`Self::caller_store`].
     #[must_use]
-    pub fn read(&self) -> StoreReader<'_, E> {
+    pub fn read(&self) -> HostReader<'_, E> {
         self.served_reader()
     }
 
     /// [`Self::read`] without the scrub's history gate: for the
     /// verification passes themselves.
-    pub(crate) fn verifier(&self) -> StoreReader<'_, E> {
-        StoreReader::new(&self.conn, &self.model)
+    pub(crate) fn verifier(&self) -> HostReader<'_, E> {
+        HostReader::new(&self.conn, &self.model)
             .with_source_disputes(&self.source_disputes)
             .with_mapping_plans(&self.mapping_plans)
             .with_verified_receipts(&self.verified_receipts)
@@ -2588,7 +2588,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// The verified ledger head, verifying only what was committed since the
     /// last verification: the whole file is verified at open, and
     /// each call extends the remembered head over the new suffix with
-    /// [`StoreReader::verify_ledger_from`], so a reader that reports the head
+    /// [`HostReader::verify_ledger_from`], so a reader that reports the head
     /// on every page does not re-read the whole ledger.
     ///
     /// When the remembered head no longer anchors the file (for example a
@@ -2640,7 +2640,7 @@ impl<E: SqlEngine> CellStore<E> {
     pub(crate) fn commit_guarded_unchecked<T: Default, X>(
         &mut self,
         batch: &CommitBatch,
-        guard: impl FnOnce(&StoreReader<'_, E>) -> Result<T, X>,
+        guard: impl FnOnce(&HostReader<'_, E>) -> Result<T, X>,
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<(T, CommitOutcome), GuardedError<X>> {
         self.commit_guarded_inner(
@@ -2664,7 +2664,7 @@ impl<E: SqlEngine> CellStore<E> {
         submitted: Option<&Value>,
         settlement: Option<&ParkedSettlement>,
         guard: impl FnOnce(
-            &StoreReader<'_, E>,
+            &HostReader<'_, E>,
         ) -> Result<
             (
                 norn_kernel::CommitSeal,
@@ -2698,7 +2698,7 @@ impl<E: SqlEngine> CellStore<E> {
         auto_fence: bool,
         link_context: crate::link_lineage::HostLinkContext<'_>,
         guard: impl FnOnce(
-            &StoreReader<'_, E>,
+            &HostReader<'_, E>,
         ) -> Result<
             (
                 norn_kernel::CommitSeal,
@@ -2709,7 +2709,7 @@ impl<E: SqlEngine> CellStore<E> {
         >,
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<(T, CommitOutcome), GuardedError<X>> {
-        let guard = |reader: &StoreReader<'_, E>| {
+        let guard = |reader: &HostReader<'_, E>| {
             guard(reader).map(|(_seal, admitted, proof)| (admitted, proof))
         };
         let origin = CommitOrigin::Host {
@@ -2981,7 +2981,7 @@ impl<E: SqlEngine> CellStore<E> {
         submitted: Option<&Value>,
         origin: CommitOrigin<'_>,
         guard: impl FnOnce(
-            &StoreReader<'_, E>,
+            &HostReader<'_, E>,
         ) -> Result<(T, Option<crate::link_guard::VerifiedMappingProof>), X>,
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<(T, CommitOutcome), GuardedError<X>> {
@@ -3230,7 +3230,7 @@ impl<E: SqlEngine> CellStore<E> {
             )?;
             admitted_boundary.set(boundary.or(new_boundary));
             let quality_disputes = RefCell::default();
-            let quality_reader = StoreReader::new(&self.conn, &self.model)
+            let quality_reader = HostReader::new(&self.conn, &self.model)
                 .with_mapping_plans(&self.mapping_plans).with_transaction_source_disputes(&quality_disputes);
             let quality_cutoff = prior_receipt.as_ref().map_or_else(|| quality_reader.next_commit_seq(), |receipt| Ok(receipt.body.commit_seq))?;
             crate::observation_quality::deduplicate(&quality_reader, &mut quantity_batch, quality_cutoff)?;
@@ -3251,7 +3251,7 @@ impl<E: SqlEngine> CellStore<E> {
             let commit_model = installation
                 .as_ref()
                 .map_or(&self.model, |install| install.candidate_model);
-            let reader = StoreReader::new(&self.conn, commit_model)
+            let reader = HostReader::new(&self.conn, commit_model)
                 .with_mapping_plans(&self.mapping_plans)
                 .with_transaction_source_disputes(&transaction_disputes)
                 .with_live_scrub(&self.scrub);
@@ -3642,7 +3642,7 @@ pub(crate) fn inject_observation<E: SqlEngine>(
 )]
 mod identity_history_tests {
     use super::{
-        CellError, CellStore, CommitBatch, FactWriteRow, InstalledDefinitionInput, MAIN_WORLD,
+        CellError, CommitBatch, FactWriteRow, HostStore, InstalledDefinitionInput, MAIN_WORLD,
         Model, NativeEngine, StoreOptions, Value,
     };
     use crate::model::ModelDefinitionSnapshot;
@@ -3706,16 +3706,16 @@ mod identity_history_tests {
         }
     }
 
-    fn legacy_fixture(path: &Path, steps: usize) -> (CellStore, Model) {
+    fn legacy_fixture(path: &Path, steps: usize) -> (HostStore, Model) {
         let current = Model::from_snapshot(&snapshot(1)).expect("current model");
-        let mut template = CellStore::open_in_memory(current.clone()).expect("template");
+        let mut template = HostStore::open_in_memory(current.clone()).expect("template");
         template.commit(&batch(vec![])).expect("template receipt");
         let cell_id = template.cell_id().expect("cell id").expect("bound cell id");
         let template = template.export_record(1).expect("export").expect("record");
         let retained =
             Model::from_retained_snapshot(&snapshot(steps)).expect("retained projection");
         assert_eq!(retained.definitions_snapshot(), snapshot(steps));
-        let mut store = CellStore::from_retained_engine(
+        let mut store = HostStore::from_retained_engine(
             NativeEngine::open(path, StoreOptions::default()).expect("engine"),
             retained,
             &cell_id,
@@ -3752,7 +3752,7 @@ mod identity_history_tests {
     fn a_fork_reopened_through_provisioning_keeps_its_pin() {
         let current = Model::from_snapshot(&snapshot(1)).expect("current model");
         let input = definition_input(&current);
-        let main = CellStore::provision_definitions(
+        let main = HostStore::provision_definitions(
             NativeEngine::open_in_memory().expect("engine"),
             current.clone(),
             &input,
@@ -3763,7 +3763,7 @@ mod identity_history_tests {
         let fork = main.fork("what-if", &base).expect("forks");
         let pin = fork.fork_pin().cloned();
         let mut reopened =
-            CellStore::provision_definitions(fork.conn, current, &input, "s").expect("reopens");
+            HostStore::provision_definitions(fork.conn, current, &input, "s").expect("reopens");
         assert_eq!(reopened.fork_pin(), pin.as_ref());
         assert!(pin.is_some());
         assert!(matches!(
@@ -3778,7 +3778,7 @@ mod identity_history_tests {
     fn provisioning_refuses_a_fork_pinned_past_its_head() {
         let current = Model::from_snapshot(&snapshot(1)).expect("current model");
         let input = definition_input(&current);
-        let main = CellStore::provision_definitions(
+        let main = HostStore::provision_definitions(
             NativeEngine::open_in_memory().expect("engine"),
             current.clone(),
             &input,
@@ -3791,7 +3791,7 @@ mod identity_history_tests {
         pin.base.commits += 1;
         crate::fork::write_pin(&fork.conn, &pin).expect("rewrites the pin");
         assert!(matches!(
-            CellStore::provision_definitions(fork.conn, current, &input, "s"),
+            HostStore::provision_definitions(fork.conn, current, &input, "s"),
             Err(CellError::Encoding(message)) if message.contains("past the store's head")
         ));
     }
@@ -3802,7 +3802,7 @@ mod identity_history_tests {
         let path = dir.path().join("provisioned.sqlite");
         let current = Model::from_snapshot(&snapshot(1)).expect("current model");
         let input = definition_input(&current);
-        let mut store = CellStore::provision_definitions(
+        let mut store = HostStore::provision_definitions(
             NativeEngine::open(&path, StoreOptions::default()).expect("engine"),
             current.clone(),
             &input,
@@ -3859,7 +3859,7 @@ mod identity_history_tests {
         );
         let expected = store.read().dump().expect("before retry");
         drop(store);
-        let retried = CellStore::provision_definitions(
+        let retried = HostStore::provision_definitions(
             NativeEngine::open(&path, StoreOptions::default()).expect("engine"),
             current.clone(),
             &input,
@@ -3924,11 +3924,11 @@ mod identity_history_tests {
                 .collect::<Vec<_>>();
             let expected = store.read().dump().expect("source state");
             drop(store);
-            let store = CellStore::open(&path, current.clone(), StoreOptions::default())
+            let store = HostStore::open(&path, current.clone(), StoreOptions::default())
                 .expect("inactive legacy metadata reopens");
             assert_eq!(store.read().dump().expect("reopen state"), expected);
             let head = records[2].hash().expect("head");
-            let mut rebuilt = CellStore::rebuild_export_history(
+            let mut rebuilt = HostStore::rebuild_export_history(
                 NativeEngine::open_in_memory().expect("engine"),
                 &records,
                 &head,
@@ -3948,7 +3948,7 @@ mod identity_history_tests {
                 exporter.append(record).await.expect("publish record");
             }
             let target = dir.path().join("restored.sqlite");
-            CellStore::restore_from(
+            HostStore::restore_from(
                 &mut exporter,
                 &target,
                 current.clone(),
@@ -3965,10 +3965,10 @@ mod identity_history_tests {
             )
             .await
             .expect("verified file restore");
-            let restored = CellStore::open(&target, current, StoreOptions::default())
+            let restored = HostStore::open(&target, current, StoreOptions::default())
                 .expect("restored cell opens");
             assert_eq!(restored.read().dump().expect("restored state"), expected);
-            let incomplete = CellStore::rebuild_export_history(
+            let incomplete = HostStore::rebuild_export_history(
                 NativeEngine::open_in_memory().expect("engine"),
                 &records[..1],
                 &records[0].hash().expect("prefix hash"),
@@ -3997,20 +3997,20 @@ mod identity_history_tests {
 )]
 mod journal_proof_tests {
     use super::{
-        CellError, CellStore, CommitBatch, CommitOrigin, CommitPoint, FactWriteRow, MAIN_WORLD,
+        CellError, CommitBatch, CommitOrigin, CommitPoint, FactWriteRow, HostStore, MAIN_WORLD,
         Model, Value,
     };
     use crate::engine::{SqlEngine as _, SqlRow, params};
     use crate::history::FactSnapshot;
     use std::collections::BTreeMap;
 
-    fn store() -> CellStore {
+    fn store() -> HostStore {
         let item = serde_json::from_value(serde_json::json!({
             "name": "proof.Item",
             "properties": [{"id": "value", "type": {"kind": "text"}}]
         }))
         .expect("definition");
-        CellStore::open_in_memory(Model::from_definitions(&[item], &[]).expect("model"))
+        HostStore::open_in_memory(Model::from_definitions(&[item], &[]).expect("model"))
             .expect("store")
     }
 

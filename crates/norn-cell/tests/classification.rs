@@ -9,7 +9,7 @@ use norn_cell::classification::{ClassificationError, evaluate};
 use norn_cell::reactive::{Dependency, VisibleItem};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    CellStore, CommitBatch, InstalledDefinitionInput, MAIN_WORLD, Model, StoreOptions,
+    CommitBatch, HostStore, InstalledDefinitionInput, MAIN_WORLD, Model, StoreOptions,
 };
 use norn_checker::{EntityArtifactSetContext, classification::Classifier};
 use norn_ir::{ArtifactEnvelope, ResourceLimitProfile, RuntimeValue};
@@ -93,7 +93,7 @@ fn put(amount: i64) -> CommitBatch {
 #[test]
 fn graph_classify_changes_membership_without_events_or_obligation_changes() {
     let (model, input, class) = fixture(10);
-    let mut store = CellStore::open_in_memory(model.clone()).expect("cell");
+    let mut store = HostStore::open_in_memory(model.clone()).expect("cell");
     store
         .install_definitions(model, input, Some(0), "test")
         .expect("install");
@@ -145,7 +145,7 @@ fn graph_classify_changes_membership_without_events_or_obligation_changes() {
 #[test]
 fn graph_classify_refuses_uninstalled_and_exhausted_reads_and_captures_hidden_rows() {
     let (model, input, class) = fixture(10);
-    let mut store = CellStore::open_in_memory(model.clone()).expect("cell");
+    let mut store = HostStore::open_in_memory(model.clone()).expect("cell");
     assert!(matches!(
         evaluate(&store, &class, MAIN_WORLD, &mut |_, _| VisibleItem::Visible),
         Err(ClassificationError::Incomplete)
@@ -183,13 +183,13 @@ fn graph_classify_refuses_a_commit_during_visibility() {
     let (model, input, class) = fixture(10);
     let dir = tempfile::tempdir().expect("temporary cell");
     let path = dir.path().join("cell.sqlite");
-    let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("cell");
+    let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).expect("cell");
     store
         .install_definitions(model.clone(), input, Some(0), "test")
         .expect("install");
     store.commit(&put(101)).expect("base");
     let mut writer =
-        CellStore::open(&path, model, StoreOptions::default()).expect("concurrent writer");
+        HostStore::open(&path, model, StoreOptions::default()).expect("concurrent writer");
     assert!(matches!(
         evaluate(&store, &class, MAIN_WORLD, &mut |_, _| {
             writer.commit(&put(99)).expect("concurrent reconciliation");
@@ -256,7 +256,7 @@ fn graph_catalog_reads_exact_member_ids_through_slice_and_kernel_pdp() {
     use norn_cell::reactive::{ReactiveLimits, SliceQuery};
     use norn_ir::definition_catalog::{Member, MemberRef};
     let (model, input, _) = fixture(10);
-    let mut store = CellStore::open_in_memory(model.clone()).expect("cell");
+    let mut store = HostStore::open_in_memory(model.clone()).expect("cell");
     store
         .install_definitions(model, input, Some(0), "test")
         .expect("install");

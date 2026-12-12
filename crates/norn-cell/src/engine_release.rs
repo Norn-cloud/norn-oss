@@ -23,7 +23,7 @@
 //! fails later (a schema mismatch, a ledger that does not verify) rolls the
 //! upgrade back with it. It lives below the host seam: the native host, the
 //! Durable Object host and the Rivet host all open through
-//! [`CellStore`](crate::CellStore), which calls it.
+//! [`HostStore`](crate::HostStore), which calls it.
 
 use serde::{Deserialize, Serialize};
 
@@ -345,7 +345,7 @@ pub fn durability<E: SqlEngine>(engine: &E) -> Result<Durability, CellError> {
     })
 }
 
-impl<E: SqlEngine> crate::CellStore<E> {
+impl<E: SqlEngine> crate::HostStore<E> {
     /// The [`Durability`] of this store's connection.
     ///
     /// # Errors
