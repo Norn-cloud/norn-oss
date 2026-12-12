@@ -170,17 +170,51 @@ fn validate_decision(
     {
         return Err(actor_corrupt(seq));
     }
-    if let Mutation::Reservation { record, .. } = &decision.mutation {
-        if record.reserve.validate().is_err() {
+    if let Mutation::Reservation { record, peer, .. } = &decision.mutation {
+        if record.reserve.state != CommitmentState::Reserved || record.reserve.validate().is_err() {
             return Err(actor_corrupt(seq));
         }
-        if let Some(message) = &decision.receipt.outgoing
-            && (message.commitment != record.reserve.commitment || message.state != record.state)
+        let incoming;
+        let message = match (&decision.receipt.outgoing, peer) {
+            (Some(message), None) if !decision.key.starts_with("inbox/") => message,
+            (None, Some((sender, generation))) => {
+                incoming = validate_incoming(decision, sender, *generation)?;
+                &incoming
+            }
+            _ => return Err(actor_corrupt(seq)),
+        };
+        if message.commitment != record.reserve.commitment
+            || message.state != record.state
+            || message.decided_at < record.reserve.decided_at
+            || (!message.state.is_terminal() && message != &record.reserve)
         {
             return Err(actor_corrupt(seq));
         }
+    } else if decision.key.starts_with("inbox/") {
+        return Err(actor_corrupt(seq));
     }
     Ok(())
+}
+
+// Bind the rebuilt inbox to the same canonical bytes as a live retry.
+fn validate_incoming(
+    decision: &Decision,
+    sender: &super::CellId,
+    generation: OwnershipGeneration,
+) -> Result<CommitmentEnvelope, CellError> {
+    let seq = decision.receipt.commit_seq;
+    let message: CommitmentEnvelope = decode(&decision.input).map_err(|_| actor_corrupt(seq))?;
+    let (key, input) = super::decision::Request::Incoming(&message).identity()?;
+    if key != decision.key
+        || input != decision.input
+        || message.validate().is_err()
+        || message.recipient() != &decision.receipt.owner.cell
+        || message.sender() != sender
+        || message.sender_generation != generation
+    {
+        return Err(actor_corrupt(seq));
+    }
+    Ok(message)
 }
 
 fn actor_corrupt(seq: u64) -> CellError {

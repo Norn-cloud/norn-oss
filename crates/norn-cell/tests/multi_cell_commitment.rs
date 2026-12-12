@@ -13,23 +13,26 @@ use norn_cell::federation::{
     CellSplitHandoff as Handoff, FederationError as Fe, NornCell, PartitionPlacement,
     PartitionTopology,
 };
-use norn_cell::{HostStore, Model, StoreOptions};
+use norn_cell::{CellError::LedgerCorrupt, HostStore, Model, StoreOptions};
 use norn_checker::partition_analysis::{
     EscrowWitness, LawClass, PartitionConstraints, PartitionGraph, evaluate, natural_cuts,
     pareto_frontier,
 };
-use norn_ir::{ArtifactEnvelope, ObjectTypeDef, ObjectTypeName};
+use norn_ir::{ArtifactEnvelope, ObjectTypeDef, ObjectTypeName, RuntimeValue};
 use norn_kernel::cell_commitment::{CommitmentEnvelope, CommitmentError, CommitmentState as State};
-use norn_kernel::escrow::{EscrowBudget, EscrowError, EscrowId};
+use norn_kernel::escrow::{
+    EscrowBudget,
+    EscrowError::{InsufficientSlack, ZeroAmount},
+    EscrowId,
+};
 use serde_json::{Value, json};
 
 const SCOPE: &str = "org/network";
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 fn owner(digit: char, generation: u64) -> TestResult<CellOwnership> {
-    let hex: String = std::iter::repeat_n(digit, 32).collect();
     Ok(CellOwnership {
-        cell: CellId::try_from(hex)?,
+        cell: CellId::try_from(digit.to_string().repeat(32))?,
         generation: OwnershipGeneration(generation),
     })
 }
@@ -78,29 +81,24 @@ fn transfer(
     let bytes = msg.canonical_json()?;
     assert_eq!(CommitmentEnvelope::from_canonical_json(&bytes)?, msg);
     let resolve = Cmd::Resolve { id, state };
-    assert!(matches!(
-        wh.submit(time, time, resolve.clone()),
-        Err(Fe::UnknownCommitment)
-    ));
+    let early = wh.submit(time, time, resolve.clone());
+    assert!(matches!(early, Err(Fe::UnknownCommitment)));
     assert_eq!(store.outbox(0, 10)?.value, vec![msg.clone()]);
-    assert!(matches!(
-        wh.receive(time, &owner('a', msg.sender_generation.0 ^ 1)?, &msg),
-        Err(Fe::StaleSender)
-    ));
+    let stale = owner('a', msg.sender_generation.0 ^ 1)?;
+    let invalid = wh.receive(time, &stale, &msg);
+    assert!(matches!(invalid, Err(Fe::StaleSender)));
     let delivered = wh.receive(time, store.ownership(), &msg)?;
     assert_eq!(wh.receive(time, store.ownership(), &msg)?, delivered);
     let next = time.saturating_add(1);
-    let decided = if state == State::Expired {
-        expires_at
-    } else {
-        next
+    let decided = match state {
+        State::Expired => expires_at,
+        State::Accepted | State::Released | State::Reserved => next,
     };
     let done = wh.submit(time, decided, resolve)?;
     let outcome = done.outgoing.ok_or("no terminal message")?;
     assert_eq!(wh.receive(decided, store.ownership(), &msg)?, delivered);
-    let fence = Cmd::Fence {
-        destination: &target,
-    };
+    let destination = &target;
+    let fence = Cmd::Fence { destination };
     for cmd in [Cmd::Rotate, fence] {
         let rejected = store.submit(next, decided, cmd);
         assert!(matches!(rejected, Err(Fe::InFlight)));
@@ -109,10 +107,9 @@ fn transfer(
     assert_eq!(store.receive(decided, wh.ownership(), &outcome)?, settled);
     assert_eq!(store.commitment(id)?.value, Some(state));
     let ack = time.saturating_add(2);
-    let commit_seq = reserved.commit_seq;
-    store.submit(ack, decided, Cmd::Acknowledge { commit_seq })?;
-    let commit_seq = outcome.sender_commit_seq;
-    wh.submit(ack, decided, Cmd::Acknowledge { commit_seq })?;
+    let acknowledge = |commit_seq| Cmd::Acknowledge { commit_seq };
+    store.submit(ack, decided, acknowledge(reserved.commit_seq))?;
+    wh.submit(ack, decided, acknowledge(outcome.sender_commit_seq))?;
     Ok((msg, delivered))
 }
 
@@ -147,23 +144,16 @@ async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> Tes
         (wh.ownership().cell.clone(), 40),
     ]);
     let genesis = EscrowBudget::new("stock-limit".to_owned(), 100, shares)?;
-    let quota = genesis.id()?;
-    let budget = &quota;
+    let budget = &genesis.id()?;
     store.submit(1, 1, Cmd::Install(&genesis))?;
     wh.submit(1, 1, Cmd::Install(&genesis))?;
     let spend = |amount| Cmd::Spend { budget, amount };
     let spent = store.submit(2, 2, spend(25))?;
     assert_eq!(store.submit(2, 3, spend(25))?, spent);
     wh.submit(2, 2, spend(30))?;
-    assert!(matches!(
-        store.submit(3, 3, spend(0)),
-        Err(Fe::Escrow(EscrowError::ZeroAmount))
-    ));
-    let over = store.submit(3, 3, spend(36));
-    assert!(matches!(
-        over,
-        Err(Fe::Escrow(EscrowError::InsufficientSlack))
-    ));
+    for (amount, error) in [(0, ZeroAmount), (36, InsufficientSlack)] {
+        assert!(matches!(store.submit(3, 3, spend(amount)), Err(Fe::Escrow(e)) if e == error));
+    }
     let front = store.allocation(budget)?.frontier;
     let seq = front.sequences().get(&store.ownership().cell);
     assert_eq!(seq, Some(&spent.commit_seq));
@@ -175,10 +165,27 @@ async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> Tes
     let (rel, rec) = transfer(&mut store, &mut wh, budget, 30, State::Released)?;
     let wh_backup = dir.path().join("warehouse-restored.sqlite");
     wh.backup_to_file(&wh_backup)?;
-    let mut wh = open(&wh_backup, owner('b', 0)?, &split)?;
-    assert_eq!(wh.receive(35, store.ownership(), &rel)?, rec);
-    let east = store.allocation(budget)?;
+    let mut conflict = rel.clone();
+    conflict.commitment.amount = 11;
+    let input = RuntimeValue::String(String::from_utf8(conflict.canonical_json()?)?);
+    let cell = &rec.owner.cell;
+    let model = Model::from_definitions(&[], &[])?;
+    let snapshot = HostStore::open_bound(&wh_backup, model, StoreOptions::default(), cell)?;
+    let mut record = snapshot.export_record(rec.commit_seq)?.ok_or("delivery")?;
+    let verify = |r: &_| norn_cell::federation::verify_export_record(r, Some(cell));
+    verify(&record)?;
+    let [RuntimeValue::Object(event)] = record.batch.events.as_mut_slice() else {
+        return Err("expected one actor decision".into());
+    };
+    event.insert("input".to_owned(), input);
+    assert!(matches!(verify(&record), Err(LedgerCorrupt { .. })));
+    let mut wh = NornCell::open(snapshot, SCOPE.to_owned(), rec.owner.clone(), split.clone())?;
     let north = wh.allocation(budget)?;
+    let retry = wh.receive(35, store.ownership(), &conflict);
+    assert!(matches!(retry, Err(Fe::ConflictingRetry)));
+    assert_eq!(wh.receive(35, store.ownership(), &rel)?, rec);
+    assert_eq!(wh.allocation(budget)?, north);
+    let east = store.allocation(budget)?;
     assert_eq!((east.value.allocated(), east.value.used()), (50, 25));
     assert_eq!((north.value.allocated(), north.value.used()), (50, 30));
     assert!(genesis.conserves([&east.value, &north.value], 0));
@@ -263,10 +270,7 @@ fn weighted_cuts_preserve_laws_only_with_bound_escrow() -> TestResult {
             "target": "demo.Warehouse", "cardinality": {"from": "one", "to": "one"}}]}),
         json!({"name": "demo.Warehouse", "properties": &prop}),
     ];
-    let types: Vec<ObjectTypeDef> = raw
-        .into_iter()
-        .map(serde_json::from_value)
-        .collect::<Result<_, _>>()?;
+    let types: Vec<ObjectTypeDef> = serde_json::from_value(Value::Array(raw.into()))?;
     let artifacts = [
         action("demo.store.spend", "demo.Store")?,
         action("demo.warehouse.spend", "demo.Warehouse")?,
@@ -283,10 +287,8 @@ fn weighted_cuts_preserve_laws_only_with_bound_escrow() -> TestResult {
         ..PartitionConstraints::default()
     };
     let refused = evaluate(&graph, &split, &constraints);
-    assert_eq!(
-        refused.laws.get("demo.cap"),
-        Some(&LawClass::RequiresCoordinatorOrCommitment)
-    );
+    let required = LawClass::RequiresCoordinatorOrCommitment;
+    assert_eq!(refused.laws.get("demo.cap"), Some(&required));
     assert_eq!(refused.violations.len(), 1);
     let cap = graph.laws().get("demo.cap").ok_or("missing cap law")?;
     let witness = EscrowWitness {
@@ -298,17 +300,12 @@ fn weighted_cuts_preserve_laws_only_with_bound_escrow() -> TestResult {
     constraints.escrow.insert(cap.law.id.clone(), witness);
     let cuts = natural_cuts(&graph, &constraints, split);
     let frontier = pareto_frontier(&graph, &constraints, cuts.iter().cloned());
-    assert_eq!(
-        frontier,
-        pareto_frontier(&graph, &constraints, cuts.into_iter().rev())
-    );
+    let reversed = pareto_frontier(&graph, &constraints, cuts.into_iter().rev());
+    assert_eq!(frontier, reversed);
     assert_eq!(frontier.len(), 2);
     assert!(frontier.iter().all(|p| p.violations.is_empty()));
     assert!(frontier.iter().all(|p| p.local_write_ratio.weight == 2));
-    let cut = frontier
-        .iter()
-        .find(|p| p.cell_count == 2)
-        .ok_or("missing split")?;
+    let cut = frontier.iter().find(|p| p.cell_count == 2).ok_or("split")?;
     assert_eq!(cut.laws.get("demo.local"), Some(&LawClass::SingleCellLocal));
     assert_eq!(cut.laws.get("demo.cap"), Some(&LawClass::Escrowable));
     assert_eq!((cut.max_cell_load, cut.escrowed_law_count), (1, 1));
