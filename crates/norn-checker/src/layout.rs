@@ -1113,28 +1113,8 @@ mod tests {
     };
 
     fn raw_rule() -> RuntimeValue {
-        RuntimeValue::from_json_text(
-            r#"{
-              "irVersion":"0.1","artifactId":"rule.test","kind":"rule",
-              "namespace":"test","name":"Test","version":"0.1.0","lifecycle":"draft",
-              "scope":{"orgId":"org","environmentId":"dev"},"dependencies":[],
-              "provenance":{"source":"authoring_sdk","sourcePath":"test.ts"},
-              "payload":{"ruleId":"test.rule","ruleVersion":"2.0","graph":{
-                "settings":{"grid":{"enabled":true,"step":0.1234567890123456789012345678},"extra":null},
-                "viewport":{"x":-3.125,"y":0.5,"zoom":0.75},
-                "nodes":[{"id":"table","type":"decisionTableNode","name":"Table",
-                  "position":{"x":12345678901234567890.12345,"y":-0.0000000000000000000000000001},
-                  "description":null,"folded":false,
-                  "content":{"inputs":[{"id":"folded","name":"Flag","field":"flag","width":240.5}],
-                    "outputs":[{"id":"result","name":"Result","field":"result","width":null}],
-                    "rules":[{"_id":"row-1","_description":"meaning stays semantic",
-                      "folded":"input.flag == true","result":"output.result"}]}}],
-                "edges":[{"id":"edge-1","sourceId":"table","targetId":"table",
-                  "type":"edge","name":null,"targetHandle":"target"}]
-              }}
-            }"#,
-        )
-        .expect("raw rule should be valid JSON")
+        RuntimeValue::from_json_text(include_str!("../tests/fixtures/layout_rule.json"))
+            .expect("raw rule should be valid JSON")
     }
 
     #[test]
@@ -1230,15 +1210,9 @@ mod tests {
 
     #[test]
     fn empty_geometry_does_not_create_a_layout_artifact() {
-        let mut artifact = RuntimeValue::from_json_text(
-            r#"{
-                "artifactId":"rule.empty","kind":"rule",
-                "payload":{"ruleVersion":"2.0","graph":{
-                    "nodes":[{"id":"node","name":"Node","type":"inputNode"}],"edges":[]
-                }}
-            }"#,
-        )
-        .expect("empty rule");
+        let mut artifact =
+            RuntimeValue::from_json_text(include_str!("../tests/fixtures/layout_empty.json"))
+                .expect("empty rule");
         let original = artifact.clone();
         let sidecar = extract_inline_layout(&mut artifact).expect("empty extraction");
         assert_eq!(sidecar.artifacts.len(), 0);

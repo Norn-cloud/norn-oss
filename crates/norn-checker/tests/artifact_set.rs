@@ -276,19 +276,10 @@ fn reconcile_scoped_instances_before_admission() {
             if matches!(expected, "review_binding" | "ambiguous_provider") {
                 let message = &findings[0].message;
                 proposals.sort_unstable();
-                let mut previous = 0;
-                for proposal in proposals.iter().take(8) {
-                    let position = message
-                        .find(proposal.as_str())
-                        .expect("exact candidate pin");
-                    assert!(
-                        position >= previous,
-                        "candidate order should be deterministic"
-                    );
-                    previous = position;
-                }
                 assert_eq!(proposals.len(), count);
+                assert!(message.contains(&proposals[..count.min(8)].join(", ")));
                 if count > 8 {
+                    assert!(!message.contains(&proposals[8]));
                     assert!(message.contains("showing first 8 of 10 compatible candidates"));
                 }
             }
