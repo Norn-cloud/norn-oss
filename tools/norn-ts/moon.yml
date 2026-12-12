@@ -72,6 +72,10 @@ tasks:
       - "group://rust-shared"
       - "group://crates-authoring"
       - "group://wasm-package-options"
+      # The host runs the native CLI with the treasury fixture and the TS client.
+      - "!/tools/norn-ts/src/cli.ts"
+      - "!/tools/norn-ts/corpus/**/*"
+      - "!/tools/norn-ts/fixtures/**/*"
       - "!/tools/norn-ts/test/**/*"
       - "/scripts/ci/authoring-tests.sh"
       - "/scripts/ci/wasm-build.sh"
