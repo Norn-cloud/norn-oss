@@ -58,6 +58,11 @@ fn check_run(cell: &LocalCell, path: &Path, pins: &RunPolicy, twice: bool) -> Te
     let start = |a: &LocalActor| cell.evidence(&sq, a, pins);
     let run = start(who).ok_or("run")?;
     let wrong = start(&actor("other", &["admin", "member"])).ok_or("other")?;
+    let reader_batch = run.original_batch(&[]).ok_or("reader batch")?;
+    let other_batch = wrong.original_batch(&[]).ok_or("other batch")?;
+    let (a, b) = (&reader_batch["pins"], &other_batch["pins"]);
+    assert_eq!(a["scopeRef"], b["scopeRef"]);
+    assert_ne!(a["runRef"], b["runRef"]);
     let mut empty = pins.clone();
     empty.sources = BTreeSet::from(["demo.Other".into()]);
     let unobserved = cell.evidence(&sq, who, &empty).ok_or("empty")?;
