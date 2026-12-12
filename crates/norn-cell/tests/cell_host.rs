@@ -331,7 +331,7 @@ fn admission_trace<S: LawEngine>(requests: &[u64]) -> Vec<u64> {
             let result = host.commit(put_version(expected));
             if expected == version {
                 result.expect("fresh");
-                version += 1;
+                version = version.checked_add(1).expect("bounded trace");
             } else {
                 assert!(
                     matches!(result, Err(CommitError::Conflict { key, expected: e, current })

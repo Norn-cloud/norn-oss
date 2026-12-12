@@ -13,6 +13,30 @@
 //! `divRound` carries its result scale and [`Rounding`], `dateAddMonths` its
 //! [`DateOverflowMode`], and `declassify` its rule name; none has a default.
 //! Every other construct returns an explicit [`Unsupported`].
+//!
+//! # Core migration inventory (issue 467)
+//!
+//! V2 authoring in `compiler/v2/anf.rs` emits `CoreProgram` for lambdas.
+//! Kernel `v2_rules.rs`, `v2_row_laws.rs` and API `view_routes.rs` consume
+//! typed programs. `RulePayloadV3` also accepts historical rule bodies.
+//!
+//! [`lower_core_source`] preserves read provenance for literals, columns,
+//! addition, subtraction, multiplication, comparisons, Boolean operators,
+//! coalescing and conditionals. Its `row_tree.rs` projection excludes division,
+//! calls, closures, intervals, templates, assignments and dynamic or nested
+//! member access. On refusal retain the full dependency or skip optimization.
+//! The diagnostic covers the full expression until the parser supplies node
+//! spans. Programmatic input has no authored byte range.
+//!
+//! Legacy consumers still require the following migration work.
+//!
+//! - Version and replay `ZenExpression` in V1 rules, preconditions, derivations,
+//!   invariants, lifecycle guards, computed properties and UI expressions.
+//! - Migrate the builder in `compiler/expr.rs`, kernel action inputs,
+//!   preconditions and governing laws, and checker interval anchoring.
+//! - Replace parser dependencies in `check.rs` and `reads.rs` and the
+//!   `run_compiled` path in `expression.rs` after native and WebAssembly
+//!   differential checks. Guard dependency and dispatch edges before removal.
 
 use std::collections::BTreeMap;
 use std::fmt;
