@@ -120,7 +120,7 @@ pub(super) fn capture(seed: u8) -> Run<Vec<Value>> {
             ])),
         }];
         let plan = registry.plan(registry.invalidated(&model, &changes));
-        assert_eq!(plan.stale, [] as [norn_cell::reactive::QueryKey; 0]);
+        assert_eq!(plan.stale, Vec::<norn_cell::reactive::QueryKey>::new());
         if !plan.evaluate.is_empty() {
             assert_eq!(plan.evaluate, vec![key.clone()]);
             record_result(&mut registry, &key, &cell, watched)?;
@@ -140,7 +140,7 @@ pub(super) fn capture(seed: u8) -> Run<Vec<Value>> {
     registry.unsubscribe(id);
     assert_eq!(
         registry.subscribers(&key),
-        [] as [norn_cell::reactive::SubscriptionId; 0]
+        Vec::<norn_cell::reactive::SubscriptionId>::new()
     );
     *sub.get_mut("active").ok_or("missing subscription")? = json!(false);
     emit(
