@@ -67,141 +67,23 @@ impl PartitionGraph {
         objects: impl IntoIterator<Item = ObjectTypeDef>,
         artifacts: &[ArtifactEnvelope],
     ) -> Result<Self, String> {
-        let mut types = BTreeMap::new();
-        for object in objects {
-            let name = object.name.clone();
-            if types.insert(name.clone(), object).is_some() {
-                return Err(format!("duplicate object type {}", name.as_str()));
-            }
-        }
-        let mut actions = BTreeMap::new();
-        let mut rules = BTreeMap::new();
-        let mut laws = Vec::new();
-        let mut artifact_pins = Vec::new();
-        let mut scopes = Vec::new();
-        let mut required_dimensions = BTreeSet::new();
-        let mut revisions = BTreeMap::<_, Vec<_>>::new();
+        let types = object_types(objects)?;
+        let revisions = revisions(artifacts);
+        let mut inputs = ArtifactInputs::default();
         for artifact in artifacts {
-            revisions
-                .entry((artifact.kind(), &artifact.artifact_id))
-                .or_default()
-                .push(artifact);
+            collect_artifact(artifact, &revisions, &mut inputs)?;
         }
-        for artifact in artifacts {
-            if matches!(
-                artifact.payload,
-                ArtifactPayload::Action(_) | ArtifactPayload::Rule(_) | ArtifactPayload::Law(_)
-            ) {
-                scopes.push(artifact.scope.clone());
-                artifact_pins.push(artifact_pin(artifact)?);
-                for dep in artifact.dependencies.iter().filter(|dep| {
-                    dep.required
-                        && matches!(
-                            dep.kind,
-                            norn_ir::ArtifactKind::Action
-                                | norn_ir::ArtifactKind::Rule
-                                | norn_ir::ArtifactKind::Law
-                        )
-                }) {
-                    let targets = revisions.get(&(dep.kind.clone(), &dep.artifact_id));
-                    let mut visible = targets.into_iter().flatten().filter(|target| {
-                        dep.version.as_ref().is_none_or(|v| v == &target.version)
-                            && crate::entity_scopes::scope_visible(&artifact.scope, &target.scope)
-                    });
-                    if visible.next().is_none() || visible.next().is_some() {
-                        return Err(format!(
-                            "unresolved partition dependency {} of {}",
-                            dep.artifact_id, artifact.artifact_id
-                        ));
-                    }
-                }
-            }
-            match &artifact.payload {
-                ArtifactPayload::Action(payload) => {
-                    let action: ActionRoot = payload.to_json_value().decode()?;
-                    required_dimensions.extend(action.scope_required.iter().cloned());
-                    if actions
-                        .insert(artifact.artifact_id.clone(), action)
-                        .is_some()
-                    {
-                        return Err(format!(
-                            "duplicate action artifact {}",
-                            artifact.artifact_id
-                        ));
-                    }
-                }
-                ArtifactPayload::Rule(payload) => {
-                    let rule: RuleRoot = payload.to_json_value().decode()?;
-                    if !rule.source_commands.is_empty() {
-                        return Err(format!(
-                            "unmodeled source commands in rule {}",
-                            artifact.artifact_id
-                        ));
-                    }
-                    required_dimensions.extend(rule.scope_required.iter().cloned());
-                    if rules
-                        .insert(
-                            (artifact.artifact_id.clone(), artifact.version.clone()),
-                            rule,
-                        )
-                        .is_some()
-                    {
-                        return Err(format!("duplicate rule revision {}", artifact.artifact_id));
-                    }
-                }
-                ArtifactPayload::Law(payload) => {
-                    laws.push(payload.to_json_value().decode::<LawIR>()?);
-                }
-                ArtifactPayload::Entity(_)
-                | ArtifactPayload::Relation(_)
-                | ArtifactPayload::Connector(_)
-                | ArtifactPayload::Widget(_)
-                | ArtifactPayload::Customization(_)
-                | ArtifactPayload::Setting(_)
-                | ArtifactPayload::BusinessPack(_)
-                | ArtifactPayload::Policy(_)
-                | ArtifactPayload::Derived(_)
-                | ArtifactPayload::SourceSchema(_)
-                | ArtifactPayload::Mapping(_)
-                | ArtifactPayload::DefinedConcept(_)
-                | ArtifactPayload::Labels(_)
-                | ArtifactPayload::Model(_) => {}
-            }
-        }
-        let actions: BTreeMap<_, _> = actions
-            .into_iter()
-            .map(|(id, action)| {
-                let rule = action
-                    .synchronous_rule
-                    .as_ref()
-                    .and_then(|pin| rules.get(&(pin.artifact_id.clone(), pin.version.clone())));
-                let mut footprint = action_footprint(&action, rule, &types);
-                let resolved = footprint
-                    .subjects()
-                    .all(|subject| types.contains_key(subject));
-                footprint.complete &= resolved;
-                (id, footprint)
-            })
-            .collect();
-        let paths = super::paths::PathCatalog::new(&types);
-        let mut edges = BTreeMap::new();
-        for law in laws {
-            let id = law.id.clone();
-            if edges
-                .insert(id.clone(), law_footprint(law, &types, &paths, &actions)?)
-                .is_some()
-            {
-                return Err(format!("duplicate law {id}"));
-            }
-        }
+        let actions = action_footprints(inputs.actions, &inputs.rules, &types);
+        let laws = law_footprints(inputs.laws, &types, &actions)?;
+        let mut artifact_pins = inputs.artifact_pins;
         artifact_pins.sort_unstable();
         Ok(Self {
             objects: types,
             actions,
-            laws: edges,
+            laws,
             artifact_pins,
-            scopes,
-            required_dimensions,
+            scopes: inputs.scopes,
+            required_dimensions: inputs.required_dimensions,
         })
     }
 
@@ -275,6 +157,188 @@ impl PartitionGraph {
                     .any(|property| !property.markings.is_empty())
         })
     }
+}
+
+type Revisions<'a> = BTreeMap<(norn_ir::ArtifactKind, &'a str), Vec<&'a ArtifactEnvelope>>;
+
+#[derive(Default)]
+struct ArtifactInputs {
+    actions: BTreeMap<String, ActionRoot>,
+    rules: BTreeMap<(String, String), RuleRoot>,
+    laws: Vec<LawIR>,
+    artifact_pins: Vec<String>,
+    scopes: Vec<norn_ir::ScopeRef>,
+    required_dimensions: BTreeSet<String>,
+}
+
+fn object_types(
+    objects: impl IntoIterator<Item = ObjectTypeDef>,
+) -> Result<BTreeMap<ObjectTypeName, ObjectTypeDef>, String> {
+    let mut types = BTreeMap::new();
+    for object in objects {
+        let name = object.name.clone();
+        if types.insert(name.clone(), object).is_some() {
+            return Err(format!("duplicate object type {}", name.as_str()));
+        }
+    }
+    Ok(types)
+}
+
+fn revisions(artifacts: &[ArtifactEnvelope]) -> Revisions<'_> {
+    let mut revisions = BTreeMap::new();
+    for artifact in artifacts {
+        revisions
+            .entry((artifact.kind(), artifact.artifact_id.as_str()))
+            .or_insert_with(Vec::new)
+            .push(artifact);
+    }
+    revisions
+}
+
+fn collect_artifact(
+    artifact: &ArtifactEnvelope,
+    revisions: &Revisions<'_>,
+    inputs: &mut ArtifactInputs,
+) -> Result<(), String> {
+    if matches!(
+        artifact.payload,
+        ArtifactPayload::Action(_) | ArtifactPayload::Rule(_) | ArtifactPayload::Law(_)
+    ) {
+        inputs.scopes.push(artifact.scope.clone());
+        inputs.artifact_pins.push(artifact_pin(artifact)?);
+        validate_dependencies(artifact, revisions)?;
+    }
+    collect_payload(artifact, inputs)
+}
+
+fn validate_dependencies(
+    artifact: &ArtifactEnvelope,
+    revisions: &Revisions<'_>,
+) -> Result<(), String> {
+    for dep in artifact.dependencies.iter().filter(|dep| {
+        dep.required
+            && matches!(
+                dep.kind,
+                norn_ir::ArtifactKind::Action
+                    | norn_ir::ArtifactKind::Rule
+                    | norn_ir::ArtifactKind::Law
+            )
+    }) {
+        let targets = revisions.get(&(dep.kind.clone(), dep.artifact_id.as_str()));
+        let mut visible = targets.into_iter().flatten().filter(|target| {
+            dep.version.as_ref().is_none_or(|v| v == &target.version)
+                && crate::entity_scopes::scope_visible(&artifact.scope, &target.scope)
+        });
+        if visible.next().is_none() || visible.next().is_some() {
+            return Err(format!(
+                "unresolved partition dependency {} of {}",
+                dep.artifact_id, artifact.artifact_id
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn collect_payload(artifact: &ArtifactEnvelope, inputs: &mut ArtifactInputs) -> Result<(), String> {
+    match &artifact.payload {
+        ArtifactPayload::Action(payload) => {
+            let action: ActionRoot = payload.to_json_value().decode()?;
+            inputs
+                .required_dimensions
+                .extend(action.scope_required.iter().cloned());
+            if inputs
+                .actions
+                .insert(artifact.artifact_id.clone(), action)
+                .is_some()
+            {
+                return Err(format!(
+                    "duplicate action artifact {}",
+                    artifact.artifact_id
+                ));
+            }
+        }
+        ArtifactPayload::Rule(payload) => {
+            let rule: RuleRoot = payload.to_json_value().decode()?;
+            if !rule.source_commands.is_empty() {
+                return Err(format!(
+                    "unmodeled source commands in rule {}",
+                    artifact.artifact_id
+                ));
+            }
+            inputs
+                .required_dimensions
+                .extend(rule.scope_required.iter().cloned());
+            if inputs
+                .rules
+                .insert(
+                    (artifact.artifact_id.clone(), artifact.version.clone()),
+                    rule,
+                )
+                .is_some()
+            {
+                return Err(format!("duplicate rule revision {}", artifact.artifact_id));
+            }
+        }
+        ArtifactPayload::Law(payload) => {
+            inputs.laws.push(payload.to_json_value().decode::<LawIR>()?);
+        }
+        ArtifactPayload::Entity(_)
+        | ArtifactPayload::Relation(_)
+        | ArtifactPayload::Connector(_)
+        | ArtifactPayload::Widget(_)
+        | ArtifactPayload::Customization(_)
+        | ArtifactPayload::Setting(_)
+        | ArtifactPayload::BusinessPack(_)
+        | ArtifactPayload::Policy(_)
+        | ArtifactPayload::Derived(_)
+        | ArtifactPayload::SourceSchema(_)
+        | ArtifactPayload::Mapping(_)
+        | ArtifactPayload::DefinedConcept(_)
+        | ArtifactPayload::Labels(_)
+        | ArtifactPayload::Model(_) => {}
+    }
+    Ok(())
+}
+
+fn action_footprints(
+    actions: BTreeMap<String, ActionRoot>,
+    rules: &BTreeMap<(String, String), RuleRoot>,
+    types: &BTreeMap<ObjectTypeName, ObjectTypeDef>,
+) -> BTreeMap<String, ActionFootprint> {
+    actions
+        .into_iter()
+        .map(|(id, action)| {
+            let rule = action
+                .synchronous_rule
+                .as_ref()
+                .and_then(|pin| rules.get(&(pin.artifact_id.clone(), pin.version.clone())));
+            let mut footprint = action_footprint(&action, rule, types);
+            let resolved = footprint
+                .subjects()
+                .all(|subject| types.contains_key(subject));
+            footprint.complete &= resolved;
+            (id, footprint)
+        })
+        .collect()
+}
+
+fn law_footprints(
+    laws: Vec<LawIR>,
+    types: &BTreeMap<ObjectTypeName, ObjectTypeDef>,
+    actions: &BTreeMap<String, ActionFootprint>,
+) -> Result<BTreeMap<String, LawFootprint>, String> {
+    let paths = super::paths::PathCatalog::new(types);
+    let mut footprints = BTreeMap::new();
+    for law in laws {
+        let id = law.id.clone();
+        if footprints
+            .insert(id.clone(), law_footprint(law, types, &paths, actions)?)
+            .is_some()
+        {
+            return Err(format!("duplicate law {id}"));
+        }
+    }
+    Ok(footprints)
 }
 
 fn artifact_pin(artifact: &ArtifactEnvelope) -> Result<String, String> {
