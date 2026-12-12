@@ -186,6 +186,19 @@
       "verification/hosted-timers-v1/models/ApprovalFencingProofs.lean": "a6a8e71e8c7b0e6bf1a236f5e619d733223650ace788a07d5d82c9be46c9f1c2"
     }
   },
+  "timerRetryCorrespondence": {
+    "scope": "Checked arithmetic steps, bounded kernel scheduling and sampled hosted retries. Hosted progress and fairness remain separate obligations.",
+    "sha256": {
+      "crates/norn-kernel/src/timer_schedule.rs": "bc94eb3e0869d9a11cb5a4b684415d3ff15963027fb3b4bc987845e118727007",
+      "crates/norn-cell/src/due_retry.rs": "ca48c4ea45af49d5709ad356e93c8f0cfe546b27a478d04a1a1093f2270c7c7b",
+      "crates/norn-api/src/timers.rs": "69527df0533cf9166ca5545b1daffe1303f10b4bce7502a2371f5c874c48c851",
+      "crates/norn-cell-do/tests/timers.rs": "aaf8858f3a2d2b4fdb5b83da273c2d8b2d1628b38a8c1cb82563f48d7d0e6e45",
+      "crates/norn-kernel/tests/stateright_timer_overlay.rs": "43ed371ee18870036b389836f39c94ec760478eea4c7c196e1ad0dabd750b694",
+      "verification/hosted-timers-v1/models/hosted-timers.qnt": "829767785e79771dd90f5174f0d2a3aba401ce0bcdaed87ddaadf82846f8bf38",
+      "verification/hosted-timers-v1/models/HostedTimersProofs.lean": "5f23764096a8188ad41df48c2ada07e8adfe2116523b0631aff1b2388c46860c",
+      "verification/hosted-timers-v1/models/HostedTimersProgressProofs.lean": "530b477bfa005d6e6e38a7bfb5002c93517cd457b9ec47c3eb2f39fa38022f55"
+    }
+  },
   "retainedLeanClaims": {
     "kernel-l1/VersionProof.lean": "Norn.KernelL1.version_correspondence projects a successful Aeneas result to nextVersion, including successful None at MAX. See kernel-l1/version-contract.toml. Verus successor injectivity alone cannot establish that projection.",
     "hosted-timers-v1/models/HostedTimersProofs.lean": "typeOk_holds, wakeCovers_holds, expiryRecoverable_holds, expiryAtomic_holds and timerRunsPinnedRule_holds remain hosted obligations. Production next_wake and eligible share timer_schedule::retry_deadline for decisions, approvals and questions. The earliest fold covers supplied deadlines. These contracts assume accurate inputs. They do not prove that SQL returns all live timers, retries survive a crash, or alarms are durably armed. Kernel next_due only selects ready timers.",

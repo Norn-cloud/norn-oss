@@ -423,6 +423,7 @@ fn check_admission_contract(
     let manifest: serde_json::Value = serde_json::from_str(&read(&root.join(MANIFEST))?)
         .map_err(|error| format!("{MANIFEST}: {error}"))?;
     check_approval_contract(root, &manifest, findings)?;
+    check_timer_contract(root, &manifest, modules, findings)?;
     let contract = manifest
         .get("commitAdmissionCorrespondence")
         .ok_or_else(|| format!("{MANIFEST}: missing commit admission correspondence"))?;
@@ -494,6 +495,77 @@ fn check_admission_contract(
     Ok(())
 }
 
+fn check_contract_pins(
+    root: &Path,
+    contract: &serde_json::Value,
+    label: &str,
+    paths: &[&str],
+    findings: &mut Vec<Violation>,
+) -> Result<(), String> {
+    use sha2::{Digest as _, Sha256};
+    let pins = contract
+        .get("sha256")
+        .ok_or_else(|| format!("missing {label} pins"))?;
+    for &path in paths {
+        let digest = format!("{:x}", Sha256::digest(read(&root.join(path))?.as_bytes()));
+        if pins.get(path).and_then(serde_json::Value::as_str) != Some(digest.as_str()) {
+            findings.push(violation(
+                VERUS_MANIFEST_GUARD,
+                format!(
+                    "{path}: review {label} correspondence in verification/kernel-v2/manifest.json"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_timer_contract(
+    root: &Path,
+    manifest: &serde_json::Value,
+    modules: &[String],
+    findings: &mut Vec<Violation>,
+) -> Result<(), String> {
+    const SCHEDULE: &str = "crates/norn-kernel/src/timer_schedule.rs";
+    let contract = manifest
+        .get("timerRetryCorrespondence")
+        .ok_or_else(|| "missing timer retry correspondence".to_owned())?;
+    check_contract_pins(
+        root,
+        contract,
+        "timer retry",
+        &[
+            SCHEDULE,
+            "crates/norn-cell/src/due_retry.rs",
+            "crates/norn-api/src/timers.rs",
+            "crates/norn-cell-do/tests/timers.rs",
+            "crates/norn-kernel/tests/stateright_timer_overlay.rs",
+            "verification/hosted-timers-v1/models/hosted-timers.qnt",
+            "verification/hosted-timers-v1/models/HostedTimersProofs.lean",
+            "verification/hosted-timers-v1/models/HostedTimersProgressProofs.lean",
+        ],
+        findings,
+    )?;
+    if !modules.iter().any(|entry| entry == SCHEDULE)
+        || !contains_tokens(
+            &read(&root.join("crates/norn-kernel/tests/suites.rs"))?,
+            r#"#[cfg(not(target_arch = "wasm32"))]
+            #[path = "stateright_timer_overlay.rs"] mod stateright_timer_overlay;"#,
+        )
+        || !contains_tokens(
+            &read(&root.join("crates/norn-cell-do/tests/suites.rs"))?,
+            r#"#[path = "timers.rs"] mod timers;"#,
+        )
+    {
+        findings.push(violation(
+            VERUS_MANIFEST_GUARD,
+            "review timer proof selection and native kernel and hosted suite registration"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// The hosted proof remains required. Pin its sources alongside the narrower
 /// native kernel model and check both levels of suite registration.
 fn check_approval_contract(
@@ -501,31 +573,25 @@ fn check_approval_contract(
     manifest: &serde_json::Value,
     findings: &mut Vec<Violation>,
 ) -> Result<(), String> {
-    use sha2::{Digest as _, Sha256};
-
     const COMMAND_REPLAY: &str = "cargo test --locked -p norn-api --features native --lib approvals::tests::a_parked_call_reads_back_its_exact_input_or_none -- --exact";
     const REPLAY: &str = "cargo test --locked -p norn-kernel --test suites action_commit::stateright_approval::stateright_approval -- --exact";
     let contract = manifest
         .get("approvalFencingCorrespondence")
         .ok_or_else(|| "missing approval fencing correspondence".to_owned())?;
-    let pins = contract
-        .get("sha256")
-        .ok_or_else(|| "missing approval pins".to_owned())?;
-    for path in [
-        "crates/norn-kernel/src/action_commit/approval.rs",
-        "crates/norn-api/src/approvals.rs",
-        "crates/norn-api/tests/fixtures/parked-approval.json",
-        "crates/norn-kernel/tests/stateright_approval.rs",
-        "verification/hosted-timers-v1/models/approval-fencing.qnt",
-        "verification/hosted-timers-v1/models/ApprovalFencingProofs.lean",
-    ] {
-        let digest = format!("{:x}", Sha256::digest(read(&root.join(path))?.as_bytes()));
-        if pins.get(path).and_then(serde_json::Value::as_str) != Some(digest.as_str()) {
-            findings.push(violation(VERUS_MANIFEST_GUARD, format!(
-                "{path}: review approval fencing correspondence in verification/kernel-v2/manifest.json"
-            )));
-        }
-    }
+    check_contract_pins(
+        root,
+        contract,
+        "approval fencing",
+        &[
+            "crates/norn-kernel/src/action_commit/approval.rs",
+            "crates/norn-api/src/approvals.rs",
+            "crates/norn-api/tests/fixtures/parked-approval.json",
+            "crates/norn-kernel/tests/stateright_approval.rs",
+            "verification/hosted-timers-v1/models/approval-fencing.qnt",
+            "verification/hosted-timers-v1/models/ApprovalFencingProofs.lean",
+        ],
+        findings,
+    )?;
     let tests = root.join("crates/norn-kernel/tests");
     if contract
         .get("nativeReplay")
