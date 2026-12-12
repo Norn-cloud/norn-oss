@@ -30,6 +30,7 @@ tasks:
       - "/.github/workflows/**/*"
     options:
       mutex: guard-cargo
+      outputStyle: stream
   doc:
     script: |
       set -euo pipefail
