@@ -39,6 +39,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 GROUPS = ("native-1", "native-2", "checks")
+# Keep the package producers together with every consumer. Only separate
+# independent checks, so a new Moon dependency defaults to the runtime job.
+CHECKS_LINT = frozenset({"rust:clippy", "guard:clippy", "wasm:target", "norn-ref:check"})
 # Task groups invoked explicitly (for example by nightly.yml) but excluded from PR matrices.
 EXPLICIT_GROUPS = ("duckdb", "docs")
 ALWAYS = {"core": ("scripts:secrets", "scripts:guards")}
@@ -111,6 +114,14 @@ class Plan:
         return sorted(crates[project] for project in tested)
 
     def targets(self, group: str, *, expand_checks: bool = False) -> list[str]:
+        if group in ("checks-lint", "checks-runtime"):
+            if self.full:
+                raise SystemExit("checks shards require affected scope")
+            lint = group == "checks-lint"
+            shard = [target for target in self.targets("checks") if (target in CHECKS_LINT) == lint]
+            if not shard:
+                raise SystemExit(f"planned shard {group} has no selected targets")
+            return shard
         if group == "core":
             members = self.deps(CORE_GROUP)
         elif group in GROUPS or group in EXPLICIT_GROUPS:
@@ -138,8 +149,14 @@ class Plan:
         entry = self.tasks[project][task]
         return bool(entry.get("inputFiles") or entry.get("inputGlobs"))
 
-    def groups(self) -> list[str]:
-        return [group for group in GROUPS if self.targets(group)]
+    def groups(self, *, split_checks: bool = False) -> list[str]:
+        groups = [group for group in GROUPS if self.targets(group)]
+        if split_checks and not self.full and "checks" in groups:
+            targets = self.targets("checks")
+            if "wasm:target" in targets and ("wasm:parity" in targets or "authoring:test" in targets):
+                groups.remove("checks")
+                groups.extend(("checks-runtime", "checks-lint"))
+        return groups
 
 
 def _moon(*args: str, env: dict[str, str]) -> dict:
@@ -247,10 +264,11 @@ def cargo_args(selected: str, root: Path = REPO, shard: str = "all") -> list[str
     return args
 
 
-def report(plan: Plan) -> str:
+def report(plan: Plan, *, split_checks: bool = False) -> str:
     crates = plan.crates()
     lines = ["| group | targets |", "|---|---|"]
-    for group in ("core", *GROUPS):
+    groups = plan.groups(split_checks=True) if split_checks else GROUPS
+    for group in ("core", *groups):
         targets = plan.targets(group)
         lines.append(f"| {group} | {' '.join(f'`{t}`' for t in targets) or '(skipped)'} |")
     lines.append("")
@@ -261,7 +279,9 @@ def report(plan: Plan) -> str:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("groups").add_argument("--summary", type=Path)
+    groups = sub.add_parser("groups")
+    groups.add_argument("--summary", type=Path)
+    groups.add_argument("--split-checks", action="store_true")
     sub.add_parser("docs-only")
     sub.add_parser("targets").add_argument("group")
     selection = sub.add_parser("selection")
@@ -283,10 +303,10 @@ def main(argv=None) -> int:
         return 0
     plan = load()
     if args.command == "groups":
-        print(json.dumps(plan.groups()))
+        print(json.dumps(plan.groups(split_checks=args.split_checks)))
         if args.summary:
             with args.summary.open("a", encoding="utf-8") as summary:
-                print(report(plan), file=summary)
+                print(report(plan, split_checks=args.split_checks), file=summary)
     elif args.command in {"targets", "selection"}:
         if args.command == "selection":
             crates = plan.crates()

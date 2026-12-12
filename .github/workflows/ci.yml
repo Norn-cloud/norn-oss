@@ -35,7 +35,7 @@ jobs:
         id: plan
         run: |
           set -euo pipefail
-          groups=$(python3 -I scripts/ci/affected.py groups --summary "$GITHUB_STEP_SUMMARY")
+          groups=$(python3 -I scripts/ci/affected.py groups --split-checks --summary "$GITHUB_STEP_SUMMARY")
           docs_only=$(python3 -I scripts/ci/affected.py docs-only)
           echo "groups=$groups" >> "$GITHUB_OUTPUT"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
@@ -208,7 +208,7 @@ jobs:
       id-token: write # Exchange GitHub OIDC for scoped remote compiler cache credentials.
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' }}
-      max-parallel: 3
+      max-parallel: 4
       matrix:
         task: ${{ fromJSON(needs.plan.outputs.groups) }}
     env:
@@ -228,10 +228,12 @@ jobs:
       NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
       NORN_CI_FEATURES_MODE: pr
       NORN_CI_TASK: ${{ matrix.task }}
+      # Only PRs split checks. Both shards consume the unsplit main cache.
+      NORN_CACHE_GROUP: ${{ startsWith(matrix.task, 'checks-') && 'checks' || matrix.task }}
       MOON_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'read-write' || 'read' }}
     steps:
       - name: Reclaim runner disk space
-        if: ${{ runner.environment == 'github-hosted' && (startsWith(matrix.task, 'native-') || matrix.task == 'checks') }}
+        if: ${{ runner.environment == 'github-hosted' && (startsWith(matrix.task, 'native-') || startsWith(matrix.task, 'checks')) }}
         run: |
           set -euo pipefail
           sudo rm -rf /usr/share/dotnet &
@@ -278,8 +280,8 @@ jobs:
           path: |
             .moon/cache/hashes
             .moon/cache/outputs
-          key: moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-${{ matrix.task }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-${{ matrix.task }}-
+          key: moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-${{ env.NORN_CACHE_GROUP }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-${{ env.NORN_CACHE_GROUP }}-
       - name: Run the task group
         env:
           NORN_MBX_BUCKET: ${{ steps.cache-creds.outputs.norn_sccache_bucket }}

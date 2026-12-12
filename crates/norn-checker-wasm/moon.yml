@@ -83,12 +83,27 @@ tasks:
     options:
       mutex: wasm-cargo
       runFromWorkspaceRoot: true
-  parity:
-    command: "bash scripts/ci/wasm-parity.sh"
+  native-parity:
+    command: "bash scripts/ci/wasm-parity.sh --native"
     inputs:
       - "group://wasm-shared"
       - "group://crates-wasm-pkg"
       - "/scripts/ci/wasm-parity.sh"
+    deps:
+      - "rust:refresh"
+    outputs:
+      - "/target/moon/native-parity/**/*"
+    options:
+      mutex: native-cargo
+      runFromWorkspaceRoot: true
+  parity:
+    command: "bash scripts/ci/wasm-parity.sh --compare"
+    inputs:
+      - "group://wasm-shared"
+      - "group://crates-wasm-pkg"
+      - "/scripts/ci/wasm-parity.sh"
+      - "/crates/norn-cell-do/tests/v2_routes.rs"
+      - "/crates/norn-cell-do/tests/suites.rs"
       - "/packages/norn-demo-ui/src/**/*"
       - "/packages/norn-demo-ui/test/**/*"
       - "/packages/norn-demo-ui/package.json"
@@ -101,5 +116,7 @@ tasks:
       - "~:engine"
       - "~:cell"
       - "~:cell-conformance"
+      - "~:native-parity"
     options:
+      mutex: native-cargo
       runFromWorkspaceRoot: true

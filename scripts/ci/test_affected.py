@@ -153,6 +153,30 @@ class AffectedTests(unittest.TestCase):
         self.assertEqual(plan.groups(), ["checks"])
         self.assertEqual(plan.targets("checks"), ["rust:clippy", "wasm:target"])
 
+    def test_checks_shards_partition_every_affected_subset(self):
+        checks = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text())["tasks"]["checks"]
+        members = [name.replace("~:", "scripts:") for name in checks["deps"]]
+        tasks = {project: entries.copy() for project, entries in TASKS.items()}
+        tasks["scripts"]["checks"] = task(*members)
+        for target in members:
+            project, name = target.split(":")
+            tasks.setdefault(project, {})[name] = task()
+        for mask in range(1 << len(members)):
+            subset = [name for i, name in enumerate(members) if mask & (1 << i)]
+            plan = affected.Plan(tasks, self.projects, set(subset), {"base"}, root=self.root)
+            groups = plan.groups(split_checks=True)
+            selected = [plan.targets(group) for group in groups]
+            self.assertTrue(all(selected))
+            self.assertCountEqual([name for shard in selected for name in shard], subset)
+            for shard in selected:
+                self.assertEqual(shard, [name for name in subset if name in shard])
+            if "wasm:target" in subset and "wasm:parity" in subset:
+                self.assertEqual(groups, ["checks-runtime", "checks-lint"])
+                self.assertIn("wasm:target", selected[1])
+                self.assertIn("wasm:parity", selected[0])
+        full = affected.Plan(tasks, self.projects, None, None, root=self.root)
+        self.assertEqual(full.groups(split_checks=True), full.groups())
+
     def test_a_task_without_file_inputs_always_runs(self):
         tasks = {**TASKS, "sdk": {"test": task(files=False)}}
         plan = affected.Plan(tasks, self.projects, set(), set(), root=self.root)
@@ -454,13 +478,21 @@ tasks:
                         f"RUN {limits} norn-ir read-only run {group} --summary detailed" for group in groups])
             # A baked standalone worker has no runner label or remote secrets.
             stub(".local/bin/.norn-ci-warm", "")
-            (Path(tmp) / ".cache/mbx").mkdir(parents=True)
+            store = Path(tmp) / ".local/share/norn-ci/mbx"
+            store.mkdir(parents=True)
+            stub("mbx", 'test "$MBX_CACHE_DIR" = "$HOME/.local/share/norn-ci/mbx"')
             stub("python3", 'if [ "$1" != -c ]; then printf "%s\\n" norn-ir rust:tests-2 rust:features; fi')
             stub("moon", 'echo "RUN $MOON_CONCURRENCY $NORN_CI_AUX_JOBS $MBX_GC_MAX_SIZE ${MBX_REMOTE_URL:-local} $*"')
             standalone = dict(PATH=env["PATH"], HOME=tmp, RUNNER_TEMP=tmp, CPUS="4", NORN_CI_SCOPE="affected")
             output = subprocess.check_output(["bash", "scripts/ci/moon-group.sh", "native-2"],
                                              cwd=affected.REPO, env=standalone, text=True)
             self.assertIn("RUN 2 2 24GiB local run rust:tests-2 rust:features", output)
+            self.assertIn(f"pre-warmed dir={store}", output)
+            stub("moon", 'echo "$MBX_REMOTE_NAMESPACE $MBX_REMOTE_MODE"')
+            for shard in ("checks-lint", "checks-runtime"):
+                output = subprocess.check_output(["bash", "scripts/ci/moon-group.sh", shard],
+                                                 cwd=affected.REPO, env=dict(env, CPUS="8"), text=True)
+                self.assertIn("norn-oss-checks read-only", output)
 
             stub("python3", 'if [ "$1" != -c ]; then printf "%s\\n" norn-ir rust:clippy authoring:test; fi')
             stub("moon", 'echo "$*"; exit 19')
@@ -493,12 +525,50 @@ tasks:
                     else:
                         self.assertIn("clippy::similar_names", args[7:])
 
+    def test_native_parity_can_start_before_wasm_and_still_runs_all_consumers(self):
+        tasks = yaml.safe_load((affected.REPO / "crates/norn-checker-wasm/moon.yml").read_text())["tasks"]
+        self.assertEqual(tasks["native-parity"]["deps"], ["rust:refresh"])
+        self.assertEqual(tasks["native-parity"]["options"]["mutex"], "native-cargo")
+        self.assertEqual(set(tasks["parity"]["deps"]), {
+            "~:checker", "~:engine", "~:cell", "~:cell-conformance", "~:native-parity"})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts/ci").mkdir(parents=True)
+            for name in ("wasm-parity.sh", "task-env.sh"):
+                shutil.copyfile(affected.REPO / "scripts/ci" / name, root / "scripts/ci" / name)
+            for name, body in {
+                "wasm-bindgen": "echo wasm-bindgen 0.2.129",
+                "cargo": 'echo "cargo $* ${NORN_CELL_WASM_DEMO:-}" >> trace',
+                "node": 'echo "node $1" >> trace; exit "${NODE_STATUS:-0}"',
+            }.items():
+                stub = root / name
+                stub.write_text("#!/bin/sh\n" + body + "\n")
+                stub.chmod(0o755)
+            env = dict(PATH=tmp + os.pathsep + os.defpath, RUNNER_TEMP=tmp, HOME=tmp)
+            native, compare = (tasks[name]["command"].split() for name in ("native-parity", "parity"))
+            subprocess.run(native, cwd=root, env=env, check=True)
+            trace = root / "trace"
+            self.assertEqual(trace.read_text().splitlines(), [
+                "cargo test --locked -p norn-checker-wasm --test parity -- --test-threads=1 ",
+                "cargo test --locked -p norn-cell-wasm ",
+                "cargo test --locked -p norn-cell-do --test suites --no-run "])
+            trace.unlink()
+            subprocess.run(compare, cwd=root, env=env, check=True)
+            self.assertEqual(trace.read_text().splitlines(), [
+                "node crates/norn-checker-wasm/tests/parity/parity.mjs",
+                "node crates/norn-checker-wasm/tests/parity/engine-parity.mjs",
+                "node crates/norn-cell-wasm/tests/parity/parity.mjs",
+                f"cargo test --locked -p norn-cell-do --test suites v2_routes:: -- --nocapture {root}/target/moon/wasm/cell"])
+            failed = subprocess.run(compare, cwd=root, env=dict(env, NODE_STATUS="19"))
+            self.assertEqual(failed.returncode, 19)
+
     def test_warm_cache_matches_ci_producers(self):
         bake = (affected.REPO / "scripts/ci/bake-warm-image.sh").read_text()
         native = yaml.safe_load((affected.REPO / "moon.yml").read_text())["tasks"]["native"]["script"]
         build = next(line.strip() for line in native.splitlines() if "cargo build" in line)
         self.assertLess(bake.index('MBX_REMOTE_NAMESPACE="norn-oss-checks"'), bake.index(build))
         self.assertLess(bake.index(build), bake.index('MBX_REMOTE_NAMESPACE="norn-oss-native-2"'))
+        self.assertIn('MBX_CACHE_DIR="$HOME/.local/share/norn-ci/mbx"', bake)
         self.assertIn('MBX_REMOTE_MODE="read-only"', bake)
         self.assertNotIn('MBX_REMOTE_MODE="read-write"', bake)
 

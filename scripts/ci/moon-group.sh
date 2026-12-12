@@ -15,6 +15,10 @@ shift
 cd "$(git rev-parse --show-toplevel)"
 cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)
 selection_args=(selection "$group")
+# Both PR shards read the same main-produced compiler cache.
+case $group in
+  checks-lint|checks-runtime) group=checks ;;
+esac
 isolate_authoring=false
 if [[ $group == checks && $cpus =~ ^[1-4]$ ]]; then
   isolate_authoring=true
@@ -73,7 +77,10 @@ fi
 # Activate mbx compiler cache when an R2/S3 remote is configured OR when a
 # pre-warmed local mbx artifact cache already exists on the runner image.
 mbx_data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/mbx"
-mbx_cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/mbx"
+if [[ -z ${MBX_CACHE_DIR:-} && -d $HOME/.local/share/norn-ci/mbx ]]; then
+  export MBX_CACHE_DIR="$HOME/.local/share/norn-ci/mbx"
+fi
+mbx_cache_dir="${MBX_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mbx}"
 mbx_has_remote=0
 if [[ -n ${NORN_MBX_BUCKET:-} && -n ${NORN_MBX_ENDPOINT:-} && -n ${AWS_ACCESS_KEY_ID:-} && -n ${AWS_SECRET_ACCESS_KEY:-} ]]; then
   mbx_has_remote=1

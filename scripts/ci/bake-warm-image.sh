@@ -139,6 +139,8 @@ done
 
 if ((warm_mbx)); then
   (
+    # The snapshot excludes ~/.cache. Keep the compiler store on saved disk.
+    export MBX_CACHE_DIR="$HOME/.local/share/norn-ci/mbx"
     export MBX_TARGET_VIEWS="false"
     export MBX_GC_MAX_SIZE="24GiB"
     export MBX_GC_MIN_FREE_SIZE="4GiB"
@@ -212,7 +214,7 @@ share_cache "${CARGO_HOME:-$HOME/.cargo}" "$runner_home/.cargo"
 share_cache "${RUSTUP_HOME:-$HOME/.rustup}" "$runner_home/.rustup"
 share_cache "$HOME/.local/bin" "$runner_home/.local/bin"
 share_cache "${XDG_DATA_HOME:-$HOME/.local/share}/mbx" "$runner_home/.local/share/mbx"
-share_cache "${XDG_CACHE_HOME:-$HOME/.cache}/mbx" "$runner_home/.cache/mbx"
+share_cache "$HOME/.local/share/norn-ci/mbx" "$runner_home/.local/share/norn-ci/mbx"
 share_cache "$HOME/.bun" "$runner_home/.bun"
 share_cache "$HOME/.cache/uv" "$runner_home/.cache/uv"
 if [[ -d $HOME/norn-verification-tools ]]; then
@@ -245,7 +247,7 @@ touch "$bin/.norn-ci-warm"
 
 # Drop unpacked crate sources so snapshot lower-layer copy-up does not change
 # ctime/ino mid-compile (which causes mbx to discard compilation results).
-# Keep $HOME/.cargo/registry/cache (.crate tarballs), $HOME/.cache/mbx
+# Keep $HOME/.cargo/registry/cache (.crate tarballs), $HOME/.local/share/norn-ci/mbx
 # (compiled artifact cache), $HOME/.local/share/mbx (Cargo shims),
 # $HOME/.bun, $HOME/.cache/uv, and pre-installed toolchains.
 rm -rf -- "$HOME/.cargo/registry/src" "$HOME/.cargo/.package-cache" "$HOME/.cargo/.package-cache-mutate"

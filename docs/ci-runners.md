@@ -12,10 +12,9 @@ for self-hosted jobs and baked VMs, and `local` elsewhere. Override with
 | Pull request | `norn-pr` | `NORN_PR_RUNNER` | heavy `test` groups of same-repository pull requests by maintainers | 2, at most 3 |
 | Main | `norn-main` | `NORN_MAIN_RUNNER` | heavy `test` groups of merge groups, pushes to `main`, and `nightly` | 1, at most 2 |
 
-The pools share no VMs and use at most four runners in total.
-`plan`, `core`, the `cache` job, the `ci` and `nightly` verdicts, `cla` and the
-name gate always run on GitHub-hosted runners, so fast checks never spin up a
-dedicated VM and required checks still report when no runner VM can start.
+The pools share no VMs and use at most four runners in total. Only test
+groups use them. PRs split checks into lint and runtime when WASM target
+checks coincide with parity or authoring. Both read the main checks cache.
 
 ### Who reaches a pool
 
@@ -48,8 +47,9 @@ only after maintainer approval ([settings](repo-settings.toml)).
   half the CPUs when parallel (1–8 jobs). Set `MOON_CONCURRENCY` and
   `NORN_CI_AUX_JOBS` to override.
 - Warm workers retain 24 GiB with a 4 GiB GC free-space floor. Bake with
-  `--warm-mbx` to seed native builds. In mbx 2.0, `MBX_GC_MAX_SIZE` also
-  caps session downloads. Prefetch stops halfway to reserve restores.
+  `--warm-mbx` to seed `~/.local/share/norn-ci/mbx` outside the excluded
+  cache directory. In mbx 2.0, `MBX_GC_MAX_SIZE` also caps downloads per
+  session. Prefetch stops halfway to reserve restores.
 
 ## Prebuilt tools
 
