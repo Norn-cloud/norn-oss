@@ -27,5 +27,6 @@
   [1, 1, "stale", "unresolved_pin"],
   [1, 1, "removed", "unresolved_pin"],
   [2, 1, "conflict", "review_binding"],
-  [2, 2, "alternative", "instance_cycle"]
+  [2, 2, "alternative", "instance_cycle"],
+  [1, 1, "downstream", "instance_cycle"]
 ]

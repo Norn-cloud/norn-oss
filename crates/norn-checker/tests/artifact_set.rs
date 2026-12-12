@@ -194,11 +194,10 @@ fn reconcile_scoped_instances_before_admission() {
         serde_json::from_str(include_str!("fixtures/composition-bindings.json"))
             .expect("binding cases");
     for (count, selected, mismatch, expected) in cases {
-        let mut case = instance_case(false, "contracts");
+        let (mut case, mut effect) = (instance_case(false, "contracts"), contract.clone());
         let entries = case["artifacts"].as_array_mut().expect("artifacts");
         let template = entries.last().expect("leaf").clone();
         let (mut instances, mut proposals) = (Vec::new(), Vec::new());
-        let mut effect = contract.clone();
         if contract.get(mismatch).is_some() {
             effect[mismatch] = json!("other");
         }
@@ -250,6 +249,7 @@ fn reconcile_scoped_instances_before_admission() {
             "tenant" => instances[1]["scope"]["tenantId"] = json!("foreign"),
             "stale" => import["reserve"]["pack"]["sha256"] = json!("a".repeat(64)),
             "removed" => instances.truncate(1),
+            "downstream" => instances[1]["instances"] = json!([import["reserve"]]),
             _ => {}
         }
         instances[0]["imports"] = import;
@@ -270,14 +270,14 @@ fn reconcile_scoped_instances_before_admission() {
             assert_eq!(proposal.provider.instance_id, "retail.pack.node1");
             assert_eq!(items[0].required.is_some(), mismatch == "alternative");
         }
-        if expected == "instance_cycle" {
+        if expected == "instance_cycle" && mismatch != "downstream" {
             assert_eq!(json!(items[0].reason), "cyclic_selection");
             assert_eq!(items[0].proposal_count, u64::from(mismatch != "self"));
         }
         let codes: Vec<_> = findings.iter().map(|d| d.code.as_str()).collect();
         let wanted = (!expected.is_empty()).then(|| format!("core.composition.{expected}"));
         assert_eq!(codes, wanted.as_slice(), "{mismatch}: {findings:?}");
-        assert!(!expected.is_empty() || items.is_empty());
+        assert!((!expected.is_empty() && mismatch != "downstream") || items.is_empty());
         if mismatch.is_empty() && count > 0 && selected.is_none() {
             assert_eq!(items[0].proposals.len(), count.min(8));
             let message = &findings[0].message;
