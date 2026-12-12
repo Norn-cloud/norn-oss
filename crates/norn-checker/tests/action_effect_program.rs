@@ -14,7 +14,9 @@ fn action_artifact(effect_program: serde_json::Value) -> ArtifactEnvelope {
     let mut value: Value =
         serde_json::from_str(include_str!("fixtures/action_effect_program.json"))
             .expect("effect program fixture");
-    value["payload"]["effectProgram"] = effect_program;
+    *value
+        .pointer_mut("/payload/effectProgram")
+        .expect("effect program slot") = effect_program;
     serde_json::from_value(value).expect("Action envelope should convert to Norn IR")
 }
 

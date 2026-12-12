@@ -2,7 +2,7 @@ use crate::{checker_fixture::check_set, ir_fixture as ir};
 
 use norn_checker::ArtifactValidation;
 use norn_ir::ArtifactEnvelope;
-use serde::de::DeserializeOwned;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[allow(clippy::expect_used, reason = "fixture decode")]
@@ -10,39 +10,37 @@ fn decode<T>(input: serde_json::Result<T>) -> T {
     input.expect("typed interval fixture")
 }
 
-fn fixture<T: DeserializeOwned>(key: &str) -> T {
-    let source = include_str!("fixtures/action_interval.json");
-    let value: Value = decode(serde_json::from_str(source));
-    decode(serde_json::from_value(value[key].clone()))
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Fixture {
+    entity: ArtifactEnvelope,
+    action_payload: serde_json::Map<String, Value>,
 }
 
-fn shift_entity() -> ArtifactEnvelope {
-    fixture("entity")
+fn fixture() -> Fixture {
+    decode(serde_json::from_str(include_str!(
+        "fixtures/action_interval.json"
+    )))
 }
 
 fn reschedule_payload(interval: &Value) -> Value {
-    let mut payload: Value = fixture("actionPayload");
-    payload["interval"] = interval.clone();
-    payload
+    let mut fields = fixture().action_payload;
+    fields.insert("interval".into(), interval.clone());
+    Value::Object(fields)
 }
 
 fn action(payload: &Value) -> ArtifactEnvelope {
+    let id = "test.shift.reschedule.action";
     decode(serde_json::from_value(
-        ir::Envelope::draft(
-            "test.shift.reschedule.action",
-            "action",
-            "test",
-            "Reschedule shift",
-            "1.0.0",
-        )
-        .scoped(ir::scope("org_test", "dev"))
-        .authored(Some("test/interval.ts"))
-        .payload(payload.clone()),
+        ir::Envelope::draft(id, "action", "test", "Reschedule shift", "1.0.0")
+            .scoped(ir::scope("org_test", "dev"))
+            .authored(Some("test/interval.ts"))
+            .payload(payload.clone()),
     ))
 }
 
 fn set_findings(payload: &Value) -> Vec<String> {
-    check_set(&[shift_entity(), action(payload)], &[])
+    check_set(&[fixture().entity, action(payload)], &[])
         .into_iter()
         .map(|d| format!("{}: {}", d.code.as_str(), d.message))
         .collect()
