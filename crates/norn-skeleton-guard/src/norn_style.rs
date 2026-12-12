@@ -1,4 +1,4 @@
-//! Bind the NornStyle contract to the live guard registry and workspace settings.
+//! Bind the `NornStyle` contract to the live guard registry and workspace settings.
 
 use std::collections::BTreeSet;
 use std::path::Path;

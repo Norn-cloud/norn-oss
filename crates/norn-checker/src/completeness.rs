@@ -79,7 +79,6 @@ pub fn compare_client(reference: &Report, exercise: &ClientExercise) -> ClientPa
             } else if matches!(citation.grade, Grade::Sampled | Grade::RuntimeEnforced) {
                 ParityVerdict::Match
             } else {
-                // A proof about a policy does not witness a client exercising that policy.
                 ParityVerdict::Unknown
             }
         }
