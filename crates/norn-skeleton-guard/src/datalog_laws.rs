@@ -14,11 +14,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
 
 use datafox::{InMemoryStorage, Value, parse_program};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use syn::visit::{self, Visit};
 use syn::{Expr, Item, Pat, Type};
 use walkdir::WalkDir;
@@ -366,16 +365,22 @@ fn collect_helper_variants(
     fn_variants
 }
 
-fn extract_state_machines_from_file(
-    rel_path: &str,
-    source: &str,
-    storage: &mut InMemoryStorage,
-) -> Result<(), String> {
-    if !source.contains("fn is_terminal") {
-        return Ok(());
-    }
-    let file = syn::parse_file(source).map_err(|err| format!("parse {rel_path}: {err}"))?;
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct SourceFacts {
+    machines: Vec<Machine>,
+    writes_outbox: bool,
+    reads_env: bool,
+}
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+struct Machine {
+    name: String,
+    states: Vec<String>,
+    terminals: BTreeSet<String>,
+    edges: BTreeSet<(String, String)>,
+}
+
+fn state_machines(file: &syn::File) -> Vec<Machine> {
     let mut enums: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for item in &file.items {
         if let Item::Enum(en) = item
@@ -422,28 +427,13 @@ fn extract_state_machines_from_file(
         }
     }
 
+    let mut result = Vec::new();
     for (name, terminals) in machines {
         let Some(var_list) = enums.get(&name) else {
             continue;
         };
         let variants: BTreeSet<String> = var_list.iter().cloned().collect();
-        let machine = Value::string(format!("{rel_path}::{name}"));
-        for v in var_list {
-            storage.insert("sm_state", vec![machine.clone(), Value::string(v.as_str())]);
-        }
-        if let Some(first) = var_list.first() {
-            storage.insert(
-                "sm_initial",
-                vec![machine.clone(), Value::string(first.as_str())],
-            );
-        }
-        for t in &terminals {
-            storage.insert(
-                "sm_terminal",
-                vec![machine.clone(), Value::string(t.as_str())],
-            );
-        }
-        let fn_variants = collect_helper_variants(&file, &name, &variants);
+        let fn_variants = collect_helper_variants(file, &name, &variants);
         let mut walker = EdgeWalker {
             enum_name: &name,
             variants: &variants,
@@ -451,15 +441,70 @@ fn extract_state_machines_from_file(
             enclosing_tos: BTreeSet::new(),
             edges: BTreeSet::new(),
         };
-        walker.visit_file(&file);
-        for (from, to) in walker.edges {
-            storage.insert(
-                "sm_edge",
-                vec![machine.clone(), Value::string(from), Value::string(to)],
-            );
+        walker.visit_file(file);
+        result.push(Machine {
+            edges: walker.edges,
+            name,
+            states: var_list.clone(),
+            terminals,
+        });
+    }
+    result
+}
+
+impl SourceFacts {
+    /// Keep facts independent of file names. A moved file can reuse the same content hash.
+    pub(crate) fn scan(source: &str, file: &syn::File) -> Self {
+        Self {
+            machines: if source.contains("fn is_terminal") {
+                state_machines(file)
+            } else {
+                Vec::new()
+            },
+            writes_outbox: has_outbox_sql_write(source, file),
+            reads_env: has_ambient_env_read(source, file),
         }
     }
-    Ok(())
+
+    fn insert(&self, path: &str, storage: &mut InMemoryStorage) {
+        if self.writes_outbox {
+            storage.insert("outbox_sql_write", vec![Value::string(path)]);
+        }
+        if self.reads_env {
+            storage.insert("ambient_env_read", vec![Value::string(path)]);
+        }
+        for facts in &self.machines {
+            let machine = Value::string(format!("{path}::{}", facts.name));
+            for state in &facts.states {
+                storage.insert(
+                    "sm_state",
+                    vec![machine.clone(), Value::string(state.as_str())],
+                );
+            }
+            if let Some(first) = facts.states.first() {
+                storage.insert(
+                    "sm_initial",
+                    vec![machine.clone(), Value::string(first.as_str())],
+                );
+            }
+            for state in &facts.terminals {
+                storage.insert(
+                    "sm_terminal",
+                    vec![machine.clone(), Value::string(state.as_str())],
+                );
+            }
+            for (from, to) in &facts.edges {
+                storage.insert(
+                    "sm_edge",
+                    vec![
+                        machine.clone(),
+                        Value::string(from.as_str()),
+                        Value::string(to.as_str()),
+                    ],
+                );
+            }
+        }
+    }
 }
 
 fn is_outbox_sql_write(lit: &str) -> bool {
@@ -488,14 +533,13 @@ impl<'ast> Visit<'ast> for OutboxSqlVisitor {
     }
 }
 
-fn has_outbox_sql_write(rel_path: &str, source: &str) -> Result<bool, String> {
+fn has_outbox_sql_write(source: &str, file: &syn::File) -> bool {
     if !source.contains("_norn_outbox") && !source.contains("{OUTBOX}") {
-        return Ok(false);
+        return false;
     }
-    let file = syn::parse_file(source).map_err(|err| format!("parse {rel_path}: {err}"))?;
     let mut visitor = OutboxSqlVisitor { found: false };
-    visitor.visit_file(&file);
-    Ok(visitor.found)
+    visitor.visit_file(file);
+    visitor.found
 }
 
 #[derive(Default)]
@@ -559,138 +603,84 @@ impl<'ast> Visit<'ast> for AmbientEnvVisitor {
     }
 }
 
-fn has_ambient_env_read(rel_path: &str, source: &str) -> Result<bool, String> {
+fn has_ambient_env_read(source: &str, file: &syn::File) -> bool {
     if !source.contains("env") || (!source.contains("var") && !source.contains("env::*")) {
-        return Ok(false);
+        return false;
     }
-    let file = syn::parse_file(source).map_err(|err| format!("parse {rel_path}: {err}"))?;
     let mut visitor = AmbientEnvVisitor::default();
-    visitor.visit_file(&file);
-    Ok(visitor.found)
+    visitor.visit_file(file);
+    visitor.found
 }
 
-#[derive(Default)]
-struct FileScanResult {
-    sm_sources: Vec<(String, String)>,
-    outbox_sql_writes: Vec<String>,
-    ambient_env: Vec<String>,
-    used_deps: BTreeSet<(String, String)>,
-}
-
-fn scan_source_file(
-    rel_str: &str,
-    path: &Path,
-    normal_deps: &BTreeMap<String, Vec<String>>,
-    out: &mut FileScanResult,
-) -> Result<(), String> {
-    let source = read(path)?;
-    if let Some(crate_dir) = rel_str
-        .strip_prefix("crates/")
-        .and_then(|rest| rest.split('/').next())
-        && let Some(deps) = normal_deps.get(crate_dir)
-    {
-        for dep in deps {
-            let ident = dep.replace('-', "_");
-            if contains_ident(&source, &ident) {
-                out.used_deps.insert((crate_dir.to_owned(), dep.clone()));
-            }
-            if dep == "hegeltest" && contains_ident(&source, "hegel") {
-                out.used_deps
-                    .insert((crate_dir.to_owned(), "hegel".to_owned()));
-            }
-        }
-    }
-    if rel_str.contains("/src/")
-        && !rel_str.starts_with("crates/norn-skeleton-guard/")
-        && !rel_str.ends_with("_tests.rs")
-        && !rel_str.ends_with("_test.rs")
-        && !rel_str.ends_with("/tests.rs")
-    {
-        if source.contains("fn is_terminal") {
-            out.sm_sources.push((rel_str.to_owned(), source.clone()));
-        }
-        if has_outbox_sql_write(rel_str, &source)? {
-            out.outbox_sql_writes.push(rel_str.to_owned());
-        }
-        if has_ambient_env_read(rel_str, &source)? {
-            out.ambient_env.push(rel_str.to_owned());
-        }
-    }
-    Ok(())
-}
-
+/// Read declarations on every run so a manifest edit cannot reuse stale dependency facts.
+/// A crate reference is existential. Once found, later files cannot change that tuple.
 fn load_source_facts(
     root: &Path,
-    normal_deps: &BTreeMap<String, Vec<String>>,
+    normal_deps: BTreeMap<String, Vec<String>>,
+    summaries: &crate::ci::cache::Summaries,
     storage: &mut InMemoryStorage,
 ) -> Result<(), String> {
-    let crates_dir = root.join("crates");
-    let mut files: Vec<(String, PathBuf)> = Vec::new();
-    for entry in WalkDir::new(&crates_dir).into_iter().filter_map(Result::ok) {
+    let mut remaining: BTreeMap<_, Vec<_>> = normal_deps
+        .into_iter()
+        .map(|(name, mut deps)| {
+            if deps.iter().any(|key| key == "hegeltest") {
+                deps.push("hegel".to_owned());
+            }
+            let names = deps
+                .into_iter()
+                .map(|key| (key.replace('-', "_"), key))
+                .collect();
+            (name, names)
+        })
+        .collect();
+    for entry in WalkDir::new(root.join("crates")).sort_by_file_name() {
+        let entry = entry.map_err(|err| err.to_string())?;
         let path = entry.path();
-        if !path.is_file() || path.extension().is_none_or(|ext| ext != "rs") {
+        if path.extension().is_none_or(|ext| ext != "rs") || !path.is_file() {
             continue;
         }
-        let Ok(rel) = path.strip_prefix(root) else {
-            continue;
-        };
+        let rel = path.strip_prefix(root).map_err(|err| err.to_string())?;
         let rel_str = rel.display().to_string();
-        if rel_str.contains("/src/") || rel_str.ends_with("/build.rs") {
-            files.push((rel_str, path.to_path_buf()));
+        if !rel_str.contains("/src/") && !rel_str.ends_with("/build.rs") {
+            continue;
         }
-    }
-
-    let workers = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(files.len().max(1));
-    let next_idx = AtomicUsize::new(0);
-    let results: Result<Vec<FileScanResult>, String> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                scope.spawn(|| -> Result<FileScanResult, String> {
-                    let mut local = FileScanResult::default();
-                    loop {
-                        let start = next_idx.fetch_add(32, Ordering::Relaxed);
-                        if start >= files.len() {
-                            break;
-                        }
-                        let end = start.saturating_add(32).min(files.len());
-                        for (rel_str, path) in files.get(start..end).unwrap_or_default() {
-                            scan_source_file(rel_str, path, normal_deps, &mut local)?;
-                        }
-                    }
-                    Ok(local)
-                })
-            })
-            .collect();
-        let mut all = Vec::with_capacity(handles.len());
-        for handle in handles {
-            let chunk = handle
-                .join()
-                .map_err(|_panic| "datalog_laws worker panicked".to_owned())??;
-            all.push(chunk);
+        let mut source = None;
+        if let Some(krate) = rel_str
+            .strip_prefix("crates/")
+            .and_then(|rest| rest.split('/').next())
+            && let Some(deps) = remaining.get_mut(krate)
+            && !deps.is_empty()
+        {
+            let text = read(path)?;
+            deps.retain(|(ident, dep)| {
+                if !contains_ident(&text, ident) {
+                    return true;
+                }
+                storage.insert(
+                    "crate_ident_ref",
+                    vec![Value::string(krate), Value::string(dep.as_str())],
+                );
+                false
+            });
+            source = Some(text);
         }
-        Ok(all)
-    });
-
-    for chunk in results? {
-        for (rel_str, source) in chunk.sm_sources {
-            extract_state_machines_from_file(&rel_str, &source, storage)?;
+        if !rel_str.contains("/src/")
+            || rel_str.starts_with("crates/norn-skeleton-guard/")
+            || rel_str.ends_with("_tests.rs")
+            || rel_str.ends_with("_test.rs")
+            || rel_str.ends_with("/tests.rs")
+        {
+            continue;
         }
-        for file in chunk.outbox_sql_writes {
-            storage.insert("outbox_sql_write", vec![Value::string(file.as_str())]);
-        }
-        for file in chunk.ambient_env {
-            storage.insert("ambient_env_read", vec![Value::string(file.as_str())]);
-        }
-        for (crate_name, ident) in chunk.used_deps {
-            storage.insert(
-                "crate_ident_ref",
-                vec![
-                    Value::string(crate_name.as_str()),
-                    Value::string(ident.as_str()),
-                ],
-            );
+        if let Some(summary) = summaries.get(rel) {
+            summary.facts.datalog.insert(&rel_str, storage);
+        } else {
+            let text = match source {
+                Some(text) => text,
+                None => read(path)?,
+            };
+            let syntax = syn::parse_file(&text).map_err(|err| format!("parse {rel_str}: {err}"))?;
+            SourceFacts::scan(&text, &syntax).insert(&rel_str, storage);
         }
     }
     Ok(())
@@ -732,13 +722,17 @@ fn leak_rule_name(rule: &str) -> &'static str {
 /// # Errors
 ///
 /// Returns an error if `LAWS.toml`, a manifest, or a Datalog program fails to parse/evaluate.
-pub(crate) fn check(root: &Path, graph: &ModuleGraph<'_>) -> Result<Vec<Violation>, String> {
+pub(crate) fn check(
+    root: &Path,
+    graph: &ModuleGraph<'_>,
+    summaries: &crate::ci::cache::Summaries,
+) -> Result<Vec<Violation>, String> {
     let manifest: Manifest =
         toml::from_str(&read(&root.join(MANIFEST))?).map_err(|err| format!("{MANIFEST}: {err}"))?;
 
     let mut storage = InMemoryStorage::new();
     let normal_deps = load_crate_facts(root, &mut storage)?;
-    load_source_facts(root, &normal_deps, &mut storage)?;
+    load_source_facts(root, normal_deps, summaries, &mut storage)?;
     crate::datalog_wiring::load(graph, &mut storage);
     evaluate(&manifest, &storage)
 }
@@ -787,7 +781,7 @@ mod tests {
             ("#[cfg(test)] use std::env::var as v; fn f() {}", false),
         ];
         for (src, want) in cases {
-            assert_eq!(super::has_ambient_env_read("test.rs", src)?, want, "{src}");
+            assert_eq!(super::SourceFacts::scan(src, &syn::parse_file(src).map_err(|err| err.to_string())?).reads_env, want, "{src}");
         }
         Ok(())
     }

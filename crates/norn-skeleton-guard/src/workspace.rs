@@ -557,7 +557,9 @@ impl Workspace<'_> {
                 policy::guard_workspace(guard, inputs.members, inputs.metadata)
             }
             Guard::MachineBoundaries => Ok(policy::machine_boundaries(self.root)),
-            Guard::DatalogLaws => crate::datalog_laws::check(self.root, inputs.graph()),
+            Guard::DatalogLaws => {
+                crate::datalog_laws::check(self.root, inputs.graph(), inputs.summaries)
+            }
             _ => Ok(Vec::new()),
         }
     }

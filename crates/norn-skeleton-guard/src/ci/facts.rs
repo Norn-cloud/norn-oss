@@ -23,6 +23,7 @@ pub(crate) struct FileFacts {
     #[serde(default)]
     pub(crate) constructed_variants: constructed_variants::FileConstructed,
     pub(crate) laws: laws::LawFacts,
+    pub(crate) datalog: crate::datalog_laws::SourceFacts,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) imports: Vec<String>,
     pub(crate) lint: Vec<lint::Hit>,
@@ -71,6 +72,7 @@ impl FileFacts {
         let mut facts = Self {
             production: production(&syntax.attrs),
             laws: laws::summarize(text, syntax),
+            datalog: crate::datalog_laws::SourceFacts::scan(text, syntax),
             lint: lint::summarize(text, syntax, source_crate(path) == Some(GUARD_CRATE)),
             proof: lint::proof(syntax),
             sealed_idents: crate::ring0_boundary::sealed_idents(text),
