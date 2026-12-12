@@ -14,7 +14,9 @@ Use `norn completeness --clients matrix.json` to compare independently collected
 client results. The input has a `probe` and an array of `exercises`. Each exercise
 names one `surface` (cli, hosted, web or native), an `expectedAccess` (allowed
 or denied) and an `outcome`. Supply a `projection` containing the complete report
-or a `deniedRead` with its citation and pins. Omitted surfaces remain unknown.
+or a `deniedRead` with its citation and pins. Denial requires a sampled or
+runtime-enforced observation from the client. A policy proof alone leaves that
+surface unknown, as does omitting it. Conflicting pins still fail comparison.
 Repeating a surface is an error. All four must match and the reference must pass.
 The comparator does not authenticate the supplied evidence or contact a client.
 

@@ -69,17 +69,18 @@ pub fn compare_client(reference: &Report, exercise: &ClientExercise) -> ClientPa
     let verdict = match &exercise.outcome {
         ClientOutcome::Untested => ParityVerdict::Unknown,
         ClientOutcome::DeniedRead { citation, pins } => {
-            let valid = validate_pins(pins).is_ok();
-            if exercise.expected_access == AccessExpectation::Denied
-                && valid
-                && citation.origin == pins.origin
-                && citation.grade != Grade::Unknown
-                && !citation.reference.trim().is_empty()
-                && same_report_pins(reference, pins)
+            if exercise.expected_access != AccessExpectation::Denied
+                || validate_pins(pins).is_err()
+                || citation.origin != pins.origin
+                || citation.reference.trim().is_empty()
+                || !same_report_pins(reference, pins)
             {
+                ParityVerdict::Mismatch
+            } else if matches!(citation.grade, Grade::Sampled | Grade::RuntimeEnforced) {
                 ParityVerdict::Match
             } else {
-                ParityVerdict::Mismatch
+                // A proof about a policy does not witness a client exercising that policy.
+                ParityVerdict::Unknown
             }
         }
         ClientOutcome::Projection(_) if exercise.expected_access != AccessExpectation::Allowed => {

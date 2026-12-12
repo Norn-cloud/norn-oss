@@ -122,6 +122,15 @@ try {
   assert.equal(deniedResult.verdict, "match");
   assert.equal(deniedResult.evidenceCount, 1);
   assert.deepEqual(deniedResult.evidenceGrades, ["runtime-enforced"]);
+  for (const grade of ["sampled", "structural", "bounded", "exhaustive-finite", "checked-proof", "unknown"]) {
+    const input = structuredClone(denied);
+    input.deniedRead.citation.grade = grade;
+    const restricted = exercise("native", "denied", input);
+    const expected = grade === "sampled" ? "match" : "unknown";
+    assert.equal(result(restricted).verdict, expected);
+    assert.equal(batch([restricted]).clients.find(c => c.surface === "native").verdict, expected);
+    assert.equal(result(exercise("native", "allowed", input)).verdict, "mismatch");
+  }
   pins.scopeRef = "foreign-scope";
   assert.equal(result(exercise("native", "denied", denied)).verdict, "mismatch");
   console.log("ok   completeness client parity controls");
