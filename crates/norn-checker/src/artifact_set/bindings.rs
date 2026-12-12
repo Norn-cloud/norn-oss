@@ -65,12 +65,17 @@ fn conflicts(expected: &EffectContract, offered: Option<&EffectContract>) -> Vec
 }
 
 fn decode(payload: &norn_ir::BusinessPackPayload, raw: &JsonValue) -> Option<PackBindings> {
-    let contract: PackBindings = serde_json::from_value(serde_json::to_value(raw).ok()?).ok()?;
-    let provided = payload
+    let bytes = norn_canonical::canonical_json_of(raw).ok()?;
+    let contract: PackBindings = serde_json::from_slice(&bytes).ok()?;
+    let provided: BTreeSet<String> = payload
         .provides
         .as_value()
         .and_then(JsonValue::as_array)
-        .unwrap_or_default();
+        .into_iter()
+        .flatten()
+        .filter_map(JsonValue::as_string)
+        .map(norn_canonical::nfc)
+        .collect();
     if payload
         .pack_kind
         .as_value()
@@ -79,11 +84,7 @@ fn decode(payload: &norn_ir::BusinessPackPayload, raw: &JsonValue) -> Option<Pac
             alias.trim().is_empty() || alias.trim() != alias || !complete(effect)
         })
         || contract.offers.iter().any(|(name, effect)| {
-            name != &effect.capability
-                || !complete(effect)
-                || !provided
-                    .iter()
-                    .any(|item| item.as_string() == Some(name.as_str()))
+            name != &effect.capability || !complete(effect) || !provided.contains(name)
         })
     {
         return None;
@@ -175,14 +176,28 @@ pub(super) fn index_releases<'a>(
     releases
 }
 
+type ImportIndex<'a> = BTreeMap<String, Option<&'a norn_ir::PackInstanceRef>>;
+
+fn import_index(consumer: &PackInstance) -> ImportIndex<'_> {
+    let mut imports = BTreeMap::new();
+    for (alias, target) in &consumer.imports {
+        imports
+            .entry(norn_canonical::nfc(alias))
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(target));
+    }
+    imports
+}
+
 fn obligation<'a>(
     consumer: &PackInstance,
+    imports: &ImportIndex<'_>,
     source: BindingSource,
     required: Option<&EffectContract>,
     offers: impl Iterator<Item = (&'a PackInstance, &'a EffectContract)>,
 ) -> BindingObligation {
     let selected = match &source {
-        BindingSource::Import(key) => consumer.imports.get(key).cloned(),
+        BindingSource::Import(key) => imports.get(key).copied().flatten().cloned(),
         BindingSource::Instance
         | BindingSource::UnresolvedDependency { .. }
         | BindingSource::Dependency { .. } => None,
@@ -373,8 +388,15 @@ pub(super) fn discover(
     let dependents = crate::graph::dependents(edges);
     let mut obligations = Vec::new();
     for (n, (owner, pointer, consumer)) in declarations.iter().enumerate() {
+        let imports = import_index(consumer);
         if valid.get(&n).is_none() {
-            let mut item = obligation(consumer, BindingSource::Instance, None, std::iter::empty());
+            let mut item = obligation(
+                consumer,
+                &imports,
+                BindingSource::Instance,
+                None,
+                std::iter::empty(),
+            );
             item.reason = BindingReason::StalePin;
             obligations.push(item);
             continue;
@@ -397,9 +419,17 @@ pub(super) fn discover(
         });
         let eligible =
             |provider: &PackInstance| !BTreeSet::contains(&upstream, provider.instance_id.as_str());
-        let imported = check_imports(consumer, &scope, contract, &index, &eligible, &mut report);
-        check_requirements(
+        let imported = check_imports(
             consumer,
+            &imports,
+            &scope,
+            contract,
+            &index,
+            &eligible,
+            &mut report,
+        );
+        check_requirements(
+            (consumer, &imports),
             &scope,
             contract,
             &index,
@@ -407,8 +437,9 @@ pub(super) fn discover(
             BTreeSet::contains(blocked, &n),
             &mut report,
         );
-        for item in dependency_obligations(releases, consumer, &scope, &imported, &index, &eligible)
-        {
+        for item in dependency_obligations(
+            releases, consumer, &imports, &scope, &imported, &index, &eligible,
+        ) {
             report(item);
         }
     }
@@ -424,6 +455,7 @@ pub(super) fn discover(
 
 fn check_imports<'a>(
     consumer: &'a PackInstance,
+    imports: &ImportIndex<'a>,
     scope: &ScopeKey,
     contract: Option<&PackBindings>,
     index: &DiscoveryIndex<'_>,
@@ -431,7 +463,10 @@ fn check_imports<'a>(
     report: &mut impl FnMut(BindingObligation),
 ) -> BTreeSet<&'a str> {
     let mut imported = BTreeSet::new();
-    for (alias, target) in &consumer.imports {
+    for (alias, target) in imports {
+        let Some(target) = target else {
+            continue;
+        };
         let instance = index
             .instances
             .get(&(scope.clone(), target.instance_id.as_str()))
@@ -452,7 +487,13 @@ fn check_imports<'a>(
             .into_iter()
             .zip(provider)
             .flat_map(|(instance, c)| c.offers.values().map(move |effect| (instance, effect)));
-        let mut item = obligation(consumer, BindingSource::Import(alias.clone()), None, offers);
+        let mut item = obligation(
+            consumer,
+            imports,
+            BindingSource::Import(alias.clone()),
+            None,
+            offers,
+        );
         item.reason = if instance.is_none_or(|instance| instance.pack != target.pack) {
             BindingReason::StalePin
         } else if contract.is_some() {
@@ -466,7 +507,7 @@ fn check_imports<'a>(
 }
 
 fn check_requirements(
-    consumer: &PackInstance,
+    consumer_and_imports: (&PackInstance, &ImportIndex<'_>),
     scope: &ScopeKey,
     contract: Option<&PackBindings>,
     index: &DiscoveryIndex<'_>,
@@ -474,11 +515,12 @@ fn check_requirements(
     blocked: bool,
     report: &mut impl FnMut(BindingObligation),
 ) {
+    let (consumer, imports) = consumer_and_imports;
     for (alias, expected) in contract.into_iter().flat_map(|c| &c.requires) {
         let candidates = index
             .capabilities
             .get(&(scope.clone(), expected.capability.as_str()));
-        let selected = consumer.imports.get(alias);
+        let selected = imports.get(alias).copied().flatten();
         let matched = selected.and_then(|target| {
             candidates?
                 .get(target.instance_id.as_str())
@@ -490,6 +532,7 @@ fn check_requirements(
         }
         let mut item = obligation(
             consumer,
+            imports,
             BindingSource::Import(alias.clone()),
             Some(expected),
             candidates
@@ -519,6 +562,7 @@ fn check_requirements(
 fn dependency_obligations(
     releases: &Releases<'_>,
     consumer: &PackInstance,
+    imports: &ImportIndex<'_>,
     scope: &ScopeKey,
     imported: &BTreeSet<&str>,
     index: &DiscoveryIndex<'_>,
@@ -549,6 +593,7 @@ fn dependency_obligations(
         let Some(hash) = resolved else {
             result.push(obligation(
                 consumer,
+                imports,
                 BindingSource::UnresolvedDependency {
                     artifact_id: key.0,
                     version: key.1,
@@ -578,7 +623,7 @@ fn dependency_obligations(
             .into_iter()
             .flat_map(|map| map.values().copied())
             .filter(|(provider, _)| eligible(provider));
-        result.push(obligation(consumer, dependency, None, offers));
+        result.push(obligation(consumer, imports, dependency, None, offers));
     }
     result
 }

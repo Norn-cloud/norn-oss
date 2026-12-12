@@ -161,11 +161,17 @@ pub fn review_pack_bindings(
         {
             valid.insert(index);
         }
-        if instance.imports.keys().any(|alias| alias.trim().is_empty()) {
+        let mut aliases = BTreeSet::new();
+        if instance
+            .imports
+            .keys()
+            .any(|alias| alias.trim().is_empty() || !aliases.insert(norn_canonical::nfc(alias)))
+        {
             reject(
                 "core.composition.unresolved_pin",
-                "instance import aliases must be non-empty",
+                "instance import aliases must be non-empty and canonically unique",
             );
+            valid.remove(&index);
         }
         let targets = edges.entry(index).or_insert_with(BTreeSet::new);
         for reference in instance.imports.values().chain(&instance.instances) {

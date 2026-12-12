@@ -197,25 +197,25 @@ fn reconcile_scoped_instances_before_admission() {
         let (mut instances, mut proposals) = (Vec::new(), Vec::new());
         let keys = mismatch.split('+').filter(|k| contract.get(*k).is_some());
         for key in keys.clone() {
-            effect[key] = json!("other");
+            effect[key] = ["cafe\u{0301}", "other"][usize::from(mismatch != "authority")].into();
         }
         let (mut import, mut children) = (json!({}), Vec::new());
         for i in std::iter::once(0).chain((1..=count).rev()) {
             let mut entry = template.clone();
             let id = format!("retail.pack.node{i}");
             let payload = &mut entry["patch"]["payload"];
-            payload["packId"] = json!(id);
+            (payload["packId"], payload["provides"]) = (json!(id), json!(["p.e\u{0301}"]));
             payload["extensions"] = if mismatch == "version" {
-                json!({"norn.bindings/2.0.0":{"requires":{"reserve":contract},"offers":{}}})
+                json!({"norn.bindings/2.0.0":{"requires":{"réserve":contract},"offers":{}}})
             } else if (matches!(mismatch, "legacy" | "dependency") && i == 0)
                 || (mismatch == "unrelated" && i < 2)
             {
                 json!({})
             } else if i == 0 {
-                json!({"norn.bindings/1.0.0":{"requires":{"reserve":effect},
-                    "offers":if mismatch == "self" {json!({"retail.replenishment":contract})} else {json!({})}}})
+                json!({"norn.bindings/1.0.0":{"requires":{"réserve":effect},
+                    "offers":if mismatch == "self" {json!({"p.é":contract})} else {json!({})}}})
             } else {
-                json!({"norn.bindings/1.0.0":{"requires":{},"offers":{"retail.replenishment":contract}}})
+                json!({"norn.bindings/1.0.0":{"requires":{},"offers":{"p.é":contract}}})
             };
             entry["patch"]["artifactId"] = json!(id);
             if i == 0 && matches!(mismatch, "dependency" | "reviewed" | "conflict") {
@@ -236,17 +236,17 @@ fn reconcile_scoped_instances_before_admission() {
                 children = vec![target.clone()];
             }
             match (selected == Some(i), mismatch) {
-                (true, "extra") => import = json!({"reserve":target,"unreviewed":target}),
-                (true, _) => import = json!({"reserve":target}),
+                (true, "extra") => import = json!({"re\u{0301}serve":target,"unreviewed":target}),
+                (true, _) => import = json!({"re\u{0301}serve":target}),
                 _ => {}
             }
             entries.push(entry);
         }
         match mismatch {
             "tenant" => instances[1]["scope"]["tenantId"] = json!("foreign"),
-            "stale" => import["reserve"]["pack"]["sha256"] = json!("a".repeat(64)),
+            "stale" => import["re\u{0301}serve"]["pack"]["sha256"] = json!("a".repeat(64)),
             "removed" => instances.truncate(1),
-            "downstream" => instances[1]["instances"] = json!([import["reserve"]]),
+            "downstream" => instances[1]["instances"] = json!([import["re\u{0301}serve"]]),
             _ => {}
         }
         instances[0]["imports"] = import;
@@ -262,7 +262,7 @@ fn reconcile_scoped_instances_before_admission() {
         set.reverse();
         assert_eq!(items, review(&[], &set).obligations);
         let fields = items.iter().flat_map(|i| &i.conflicting_fields);
-        assert!(fields.map(String::as_str).eq(keys), "{mismatch}");
+        assert!(mismatch == "authority" || fields.map(String::as_str).eq(keys));
         if matches!(mismatch, "dependency" | "legacy" | "alternative") {
             let proposal = &items[0].proposals[0];
             assert_eq!(json!(proposal.effect), contract);

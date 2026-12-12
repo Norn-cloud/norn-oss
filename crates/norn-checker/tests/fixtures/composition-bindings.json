@@ -1,6 +1,6 @@
 [
-  {"capability":"retail.replenishment","subjectType":"retail.Sku","unit":"each",
-   "effectiveDate":"orderedAt","authority":"inventory","retryKey":"orderLine","compensation":"release"},
+  {"capability":"p.é","subjectType":"retail.Sku","unit":"each",
+   "effectiveDate":"orderedAt","authority":"caf\u00e9","retryKey":"orderLine","compensation":"release"},
 [
   [0, null, "", "missing_provider"],
   [0, null, "version", "invalid_contract"],
