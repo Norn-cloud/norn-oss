@@ -491,16 +491,21 @@ fn guard_detects_unlisted_ring0_third_party_dependency() {
 }
 
 #[test]
-fn manifest_fast_path_checks_direct_and_dev_edges() {
-    let dir = tempfile::tempdir().expect("fixture");
+fn manifest_fast_path_checks_direct_and_dev_edges() -> FixtureResult {
+    let dir = tempfile::tempdir()?;
     let member = dir.path().join("crates/norn-checker");
-    std::fs::create_dir_all(&member).expect("member");
-    std::fs::write(dir.path().join("Cargo.toml"), "[workspace]\nmembers=[\"crates/norn-checker\"]\n[workspace.dependencies]\nrenamed-serde={package=\"serde\",version=\"1\"}").expect("root");
-    std::fs::write(member.join("Cargo.toml"), "[package]\nname=\"norn-checker\"\nversion=\"0.1.0\"\n[dependencies]\nrenamed-serde={workspace=true}\n[dev-dependencies]\nserde_json=\"1\"").expect("member");
-    let findings = check_declared_dependencies(dir.path()).expect("manifests");
-    assert!(
-        matches!(findings.as_slice(), [f] if f.rule == "ring0-unlisted" && f.message.contains("serde") && f.message.contains("normal"))
-    );
+    std::fs::create_dir_all(&member)?;
+    let root = "[workspace]\nmembers=['crates/norn-checker']\n[workspace.dependencies]\nalias={package='serde',version='1'}";
+    std::fs::write(dir.path().join("Cargo.toml"), root)?;
+    let package = "[package]\nname='norn-checker'\nversion='0.1.0'";
+    for (prefix, denied) in [("", true), ("build-", true), ("dev-", false)] {
+        let manifest = format!("{package}\n[{prefix}dependencies]\nalias={{workspace=true}}");
+        std::fs::write(member.join("Cargo.toml"), manifest)?;
+        let findings = check_declared_dependencies(dir.path())?;
+        let expected = denied.then_some("ring0-unlisted");
+        assert_eq!(rules_of(&findings), expected.as_slice());
+    }
+    Ok(())
 }
 
 #[test]
@@ -1062,16 +1067,12 @@ fn guard_detects_allowlist_and_validator_drift() {
 #[test]
 fn guard_detects_dependency_on_unscoped_or_tooling_crates() {
     assert_dep_rule("norn-kernel", "norn-analytics-duckdb", "ring0-unlisted");
+    let check = |from: &str, to: &str, kind: Option<&str>, rule: &str| {
+        let v = check_dependencies(&with_dep_as(from, to, kind, None));
+        assert_eq!(rules_of(&v), [rule], "{from} -> {to}: {kind:?}");
+    };
     for kind in [None, Some("dev"), Some("build")] {
-        assert_eq!(
-            rules_of(&check_dependencies(&with_dep_as(
-                "norn-cli",
-                "norn-skeleton-guard",
-                kind,
-                None
-            ))),
-            ["guard-dependency"]
-        );
+        check("norn-cli", "norn-skeleton-guard", kind, "guard-dependency");
     }
     for (from, to, rule) in [
         ("norn-kernel", "norn-testkit", "test-support-dev-only"),
@@ -1079,10 +1080,7 @@ fn guard_detects_dependency_on_unscoped_or_tooling_crates() {
         ("norn-testkit", "norn-cell", "norn-dev-only-edge"),
     ] {
         for kind in [None, Some("build")] {
-            assert_eq!(
-                rules_of(&check_dependencies(&with_dep_as(from, to, kind, None))),
-                [rule]
-            );
+            check(from, to, kind, rule);
         }
     }
     for (from, to) in [

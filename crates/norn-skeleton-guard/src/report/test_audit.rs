@@ -475,13 +475,6 @@ impl TestAudit {
         for (paradigm, count) in &self.by_paradigm {
             writeln!(out, "  {paradigm:?}: {count}")?;
         }
-        for finding in self
-            .disallowed_tests
-            .iter()
-            .take(budget.take(self.disallowed_tests.len()))
-        {
-            writeln!(out, "  {}", finding.location)?;
-        }
         for growth in self
             .ratchet_growth
             .iter()
@@ -492,6 +485,13 @@ impl TestAudit {
                 "  {}  findings increased from {} to {}",
                 growth.file, growth.base_findings, growth.current_findings
             )?;
+        }
+        for finding in self
+            .disallowed_tests
+            .iter()
+            .take(budget.take(self.disallowed_tests.len()))
+        {
+            writeln!(out, "  {}", finding.location)?;
         }
         Ok(())
     }
