@@ -277,8 +277,7 @@ async fn actor_jobs_keep_fifo_and_use_only_the_shared_workers() -> anyhow::Resul
     }
     let mut workers = std::collections::HashSet::new();
     for reply in replies {
-        let timeout = std::time::Duration::from_secs(5);
-        workers.insert(tokio::time::timeout(timeout, reply).await???);
+        workers.insert(tokio::time::timeout(std::time::Duration::from_secs(5), reply).await???);
     }
     assert!(workers.len() == WORKERS && !rpc.is_finished());
     anyhow::ensure!(release.send(()).is_ok(), "cancelled");

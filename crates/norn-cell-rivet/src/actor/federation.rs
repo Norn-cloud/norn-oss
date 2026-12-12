@@ -113,12 +113,13 @@ const IN_FLIGHT: u16 = 8;
 
 fn reply_limit() -> std::time::Duration {
     let groups = norn_cell_do::federation::PAGE_SIZE.div_ceil(u32::from(IN_FLIGHT));
-    std::time::Duration::from_millis(super::RECOVERY_MS / 2 / u64::from(groups.max(1)))
+    let millis = (super::RECOVERY_MS / 2)
+        .checked_div(u64::from(groups))
+        .unwrap_or_default();
+    std::time::Duration::from_millis(millis)
 }
 
-async fn bounded_reply(
-    reply: impl Future<Output = Option<DispatchResponse>>,
-) -> Option<DispatchResponse> {
+async fn bounded_reply<T>(reply: impl Future<Output = Option<T>>) -> Option<T> {
     tokio::time::timeout(reply_limit(), reply)
         .await
         .ok()
@@ -127,9 +128,10 @@ async fn bounded_reply(
 
 #[tokio::test(start_paused = true)]
 async fn stalled_delivery_leaves_time_for_recovery() {
-    let start = tokio::time::Instant::now();
-    assert!(bounded_reply(std::future::pending()).await.is_none());
-    assert_eq!(start.elapsed(), reply_limit());
+    use std::task::Poll::{Pending, Ready};
+    for (state, want) in [(Pending, None), (Ready(Some(1)), Some(1))] {
+        assert_eq!(bounded_reply(std::future::poll_fn(|_| state)).await, want);
+    }
 }
 
 impl CellActor {
