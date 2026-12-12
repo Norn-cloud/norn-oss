@@ -70,6 +70,7 @@ pub fn compare_client(reference: &Report, exercise: &ClientExercise) -> ClientPa
     };
     let verdict = match &exercise.outcome {
         ClientOutcome::Untested => ParityVerdict::Unknown,
+        _ if !valid_reference(reference) => ParityVerdict::Mismatch,
         ClientOutcome::DeniedRead { citation, pins } => {
             if exercise.expected_access != AccessExpectation::Denied
                 || validate_pins(pins).is_err()
@@ -103,14 +104,41 @@ pub fn compare_client(reference: &Report, exercise: &ClientExercise) -> ClientPa
     }
 }
 
+/// Single-client callers supply their own reference. Equality alone would
+/// accept two copies of a malformed report.
+fn valid_reference(report: &Report) -> bool {
+    report_pins(report).iter().all(|pin| !pin.trim().is_empty())
+        && report
+            .findings
+            .iter()
+            .flat_map(|f| &f.evidence)
+            .all(|c| c.origin == report.origin && !c.reference.trim().is_empty())
+}
+
+fn report_pins(r: &Report) -> [&str; 6] {
+    [
+        &r.profile_revision,
+        &r.definition_revision,
+        &r.binding_revision,
+        &r.run_ref,
+        &r.scope_ref,
+        &r.window_ref,
+    ]
+}
+
+fn projection_pins(p: &Pins) -> [&str; 6] {
+    [
+        &p.profile_revision,
+        &p.definition_revision,
+        &p.binding_revision,
+        &p.run_ref,
+        &p.scope_ref,
+        &p.window_ref,
+    ]
+}
+
 fn same_report_pins(report: &Report, pins: &Pins) -> bool {
-    report.profile_revision == pins.profile_revision
-        && report.binding_revision == pins.binding_revision
-        && report.definition_revision == pins.definition_revision
-        && report.scope_ref == pins.scope_ref
-        && report.run_ref == pins.run_ref
-        && report.window_ref == pins.window_ref
-        && report.origin == pins.origin
+    report.origin == pins.origin && report_pins(report) == projection_pins(pins)
 }
 
 /// Both sides must bind the same nonempty roles without aliasing properties.
@@ -324,17 +352,7 @@ fn covers(w: &Window, a: &Assertion) -> bool {
 }
 
 fn validate_pins(p: &Pins) -> Result<(), &'static str> {
-    if [
-        &p.profile_revision,
-        &p.definition_revision,
-        &p.binding_revision,
-        &p.run_ref,
-        &p.scope_ref,
-        &p.window_ref,
-    ]
-    .iter()
-    .any(|s| s.trim().is_empty())
-    {
+    if projection_pins(p).iter().any(|s| s.trim().is_empty()) {
         return Err("empty projection pin");
     }
     Ok(())
@@ -436,6 +454,9 @@ fn observations<'a>(probe: &'a Probe) -> Result<Observations<'a>, &'static str> 
         }
         if e.instance_ref.trim().is_empty() || e.commit_ref.trim().is_empty() {
             return Err("empty observation identity");
+        }
+        if e.version_refs.iter().any(|r| r.trim().is_empty()) {
+            return Err("empty observation version reference");
         }
         if index
             .instances

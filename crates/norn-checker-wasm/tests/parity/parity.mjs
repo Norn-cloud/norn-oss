@@ -133,8 +133,25 @@ try {
     assert.equal(batch([restricted]).clients.find(c => c.surface === "native").verdict, expected);
     assert.equal(result(exercise("native", "allowed", input)).verdict, "mismatch");
   }
-  pins.scopeRef = "foreign-scope";
-  assert.equal(result(exercise("native", "denied", denied)).verdict, "mismatch");
+  for (const key of Object.keys(pins)) {
+    const input = structuredClone(denied);
+    input.deniedRead.pins[key] = key === "origin" ? "live" : `other-${key}`;
+    input.deniedRead.citation.origin = input.deniedRead.pins.origin;
+    assert.equal(result(exercise("native", "denied", input)).verdict, "mismatch", key);
+  }
+  for (const key of [...Object.keys(pins), "citation"]) {
+    const invalid = structuredClone(reference);
+    if (key === "origin") invalid.origin = "live";
+    else if (key === "citation") invalid.findings.flatMap(f => f.evidence)[0].ref = " ";
+    else invalid[key] = " ";
+    const same = exercise("web", "allowed", { projection: invalid });
+    const check = outcome => JSON.parse(abi.compareClient(JSON.stringify(invalid), JSON.stringify(outcome)));
+    assert.equal(check(same).verdict, "mismatch", key);
+    assert.equal(check(exercise("web", "allowed", "untested")).verdict, "unknown", key);
+  }
+  const emptyRef = structuredClone(probe);
+  emptyRef.evidence[0].observations[0].versionRefs.push(" ");
+  assert.throws(() => abi.compareCompleteness(JSON.stringify(emptyRef)), /empty observation version reference/);
   for (const journey of ["operations", "publication"]) {
     const fixture = suffix => JSON.parse(read(`fixtures/completeness/${journey}${suffix}.json`));
     const base = fixture("");

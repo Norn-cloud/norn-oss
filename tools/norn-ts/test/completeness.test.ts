@@ -43,11 +43,20 @@ test.each(["commerce", "operations", "publication"])("%s report agrees across th
     const result = cli(paired)
     expect(result).toEqual(JSON.parse(compareClients(paired)))
     expect(result.clients.map((c: { verdict: string }) => c.verdict)).toEqual(["match", "unknown", "match", "unknown"])
-    const stale = { ...web.reference, definitionRevision: "stale" }
-    const drift = JSON.stringify({ probe, policy, exercises: [exercises[0], { surface: "web", expectedAccess: "allowed", outcome: { projection: stale } }] })
-    const changed = cli(drift)
-    expect(changed).toEqual(JSON.parse(compareClients(drift)))
-    expect(changed.clients[2]).toMatchObject({ surface: "web", verdict: "mismatch" })
+    // Synthetic denial and projection must both belong to the same reviewed run.
+    for (const key of [undefined, ...Object.keys(probe.pins)]) {
+      const pins = { ...probe.pins }
+      if (key) pins[key] = key === "origin" ? "live" : `other-${key}`
+      const citation = { ref: "denial", origin: pins.origin, grade: "runtime-enforced" }
+      const input = JSON.stringify({ probe, policy, exercises: [
+        { surface: "cli", expectedAccess: "denied", outcome: { deniedRead: { pins, citation } } },
+        { surface: "web", expectedAccess: "allowed", outcome: { projection: { ...web.reference, ...pins } } },
+      ] })
+      const compared = cli(input)
+      expect(compared).toEqual(JSON.parse(compareClients(input)))
+      const expected = key ? "mismatch" : "match"
+      expect(compared.clients.map((c: { verdict: string }) => c.verdict)).toEqual([expected, "unknown", expected, "unknown"])
+    }
     const duplicate = paired.replace('"pins":', '"pins":{},"pins":')
     expect(cli(duplicate)).toMatchObject({ code: "cli.error", message: expect.stringContaining("duplicate JSON key") })
     expect(() => compareClients(duplicate)).toThrow("duplicate JSON key")
