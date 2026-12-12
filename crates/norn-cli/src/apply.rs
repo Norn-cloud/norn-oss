@@ -685,6 +685,17 @@ impl TierReport {
                 .and_then(|index| index.parse::<usize>().ok())
                 .and_then(|index| manifest.resources.get(index))
                 .ok_or_else(|| format!("invalid seed pointer for {}", diagnostic.code))?;
+            // The checker also infers seeds for unknown names and resolves .entity
+            // aliases. Apply admits only exact names in the sorted inventory.
+            // Leave all other names to the planner's transactional fallback.
+            if self
+                .cardinality
+                .inferences
+                .binary_search_by(|entry| entry.object_type.cmp(&resource.object_type))
+                .is_err()
+            {
+                continue;
+            }
             return Ok(Some(ApplyError::CardinalityRefused {
                 object_type: resource.object_type.clone(),
                 key: resource.key.clone(),
@@ -892,10 +903,17 @@ mod tests {
         let state_path = write("state.json", state(&[(STORE, "a", json!({"name": "A"})), (STORE, "z", json!({}))]));
         let classes_path = write("classes.json", json!({"ops.Role": "config"}).to_string());
         let artifacts_path = write("artifacts.json", "[]".to_owned());
-        let master_manifest = write("master.json", manifest(&[res("ops.Person", "alice", "master", &json!({"id":"alice"}))]));
-        let person = |identity: Value| json!([{"irVersion":"0.1","artifactId":"ops.Person.entity","kind":"entity","namespace":"ops","name":"Person","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"ops.Person","implements":["party.Person"],"properties":[{"id":"id","type":{"kind":"text"}}],"identity":identity}}}]).to_string();
-        for (file, identity, code, exit) in [("unkeyed", json!([]), "cardinality.master.missing_identity_key", 1), ("keyed", json!([{"name":"primary","properties":["id"]}]), "apply.plan/1", 0)] {
-            let output = execute(&ApplyArgs { manifest: master_manifest.clone(), state: None, classes: None, artifacts: Some(write(&format!("{file}.json"), person(identity))), drift: DriftArgs { strict_drift: false }, json: true });
+        let person = |anchors: Value, identity: Value| json!([{"irVersion":"0.1","artifactId":"ops.Person.entity","kind":"entity","namespace":"ops","name":"Person","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"ops.Person","implements":anchors,"properties":[{"id":"id","type":{"kind":"text"}}],"identity":identity}}}]).to_string();
+        let keyed = json!([{"name":"primary","properties":["id"]}]);
+        for (object_type, tier, artifacts, code, exit) in [
+            ("ops.Person", "master", person(json!(["party.Person"]), json!([])), "cardinality.master.missing_identity_key", 1),
+            ("ops.Person", "master", person(json!(["party.Person"]), keyed.clone()), "apply.plan/1", 0),
+            ("ops.Person.entity", "master", person(json!(["party.Person"]), keyed), "apply.transactional_forbidden", 1),
+            ("ops.Person.entity", "master", person(json!(["party.Person"]), json!([])), "apply.transactional_forbidden", 1),
+            ("ops.Person", "config", person(json!([]), json!([])), "cardinality.config.unanchored_spec", 1),
+        ] {
+            let seed = write("seed.json", manifest(&[res(object_type, "alice", tier, &json!({"id":"alice"}))]));
+            let output = execute(&ApplyArgs { manifest: seed, state: None, classes: None, artifacts: Some(write("person.json", artifacts)), drift: DriftArgs { strict_drift: false }, json: true });
             assert_eq!(output.exit_code, exit, "{output:?}"); assert!(output.stdout.contains(code), "{output:?}");
         }
         let args = |state: bool, classes: bool, strict_drift: bool, json: bool| ApplyArgs { manifest: manifest_path.clone(), state: state.then(|| state_path.clone()), classes: classes.then(|| classes_path.clone()), artifacts: None, drift: DriftArgs { strict_drift }, json };
