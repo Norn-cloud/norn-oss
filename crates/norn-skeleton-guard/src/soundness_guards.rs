@@ -864,9 +864,11 @@ mod tests {
         let pin = doc.get_mut("approvalFencingCorrespondence").ok_or("pin")?;
         let check = approval_correspondence_matches;
         assert!(check(pin, &source));
-        assert!(!check(pin, &source.replace("DropDigest", "NoDigest")));
-        let key = "/correspondence/controls";
-        *pin.pointer_mut(key).ok_or("controls")? = "AllowSelf and DropDigest".into();
+        for name in ["AllowSelf", "DropDigest"] {
+            assert!(!check(pin, &source.replace(name, "Missing")));
+        }
+        *pin.pointer_mut("/correspondence/controls")
+            .ok_or("controls")? = "AllowSelf and DropDigest".into();
         assert!(!check(pin, &source));
         assert!(!check(&serde_json::Value::Null, &source));
         Ok(())
