@@ -64,6 +64,7 @@ impl<E: SqlEngine> DevHost<E> {
             self.enforce_pack_seal(cell.owner(), &mut checked, expected_version)?;
             &checked
         } else {
+            Self::check_seal_fields(input)?;
             input
         };
         let installed = cell

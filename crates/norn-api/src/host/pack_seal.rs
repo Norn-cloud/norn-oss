@@ -204,12 +204,22 @@ impl<E: SqlEngine> DevHost<E> {
         Ok(())
     }
 
+    pub(super) fn check_seal_fields(input: &InstalledDefinitionInput) -> Result<(), Refusal> {
+        if input.diff.get("packSealOverride").is_some()
+            || input.diff.get("packSealPolicy").is_some()
+        {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
     pub(crate) fn enforce_pack_seal(
         &self,
         store: &HostStore<E>,
         input: &mut InstalledDefinitionInput,
         expected: Option<u64>,
     ) -> Result<(), Refusal> {
+        Self::check_seal_fields(input)?;
         let Some(policy) = &self.pack_seal else {
             return Ok(());
         };
@@ -227,9 +237,6 @@ impl<E: SqlEngine> DevHost<E> {
         }
         let audit = policy.review(self.scope(), active.as_ref(), &input.canonical_set)?;
         let diff = input.diff.as_object_mut().ok_or_else(denied)?;
-        if diff.contains_key("packSealOverride") || diff.contains_key("packSealPolicy") {
-            return Err(denied());
-        }
         diff.insert("packSealPolicy".into(), policy.fingerprint()?.into());
         if let Some(receipt) = audit {
             diff.insert("packSealOverride".into(), receipt);
