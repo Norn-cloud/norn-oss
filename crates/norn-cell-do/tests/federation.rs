@@ -279,10 +279,11 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     }
     check("lost", &x, &mut a, &y, &mut b)?;
     let destination = &target;
-    let fence = Cmd::Fence { destination };
-    for cmd in [Cmd::Rotate, fence] {
-        let result = actor(&mut a)?.submit(4, 11, cmd);
-        assert!(matches!(result, Err(Fe::InFlight)));
+    for cmd in [Cmd::Rotate, Cmd::Fence { destination }] {
+        assert!(matches!(
+            actor(&mut a)?.submit(4, 11, cmd),
+            Err(Fe::InFlight)
+        ));
     }
     drop((x, a, y, b));
     let ((mut x, mut a), (mut y, mut b)) = (open("a", 1)?, open("restored", 2)?);

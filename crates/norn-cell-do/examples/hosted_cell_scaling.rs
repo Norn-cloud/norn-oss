@@ -404,14 +404,18 @@ fn run(count: usize, name: &str, pattern: &[usize]) -> Run<Value> {
     }))
 }
 
+fn sample(count: usize) -> Run<[Value; 2]> {
+    Ok([
+        run(count, "balanced", &[0, 1, 2, 3, 0, 1, 2, 3])?,
+        run(count, "hot", &[0, 1, 0, 2, 0, 3, 0, 0])?,
+    ])
+}
+
 fn main() -> Run<()> {
     let mut output = std::io::stdout().lock();
-    for (name, pattern) in [
-        ("balanced", [0, 1, 2, 3, 0, 1, 2, 3]),
-        ("hot", [0, 1, 0, 2, 0, 3, 0, 0]),
-    ] {
-        for count in [1, 2, 4] {
-            writeln!(output, "{}", run(count, name, &pattern)?)?;
+    for count in [1, 2, 4] {
+        for row in sample(count)? {
+            writeln!(output, "{row}")?;
         }
     }
     Ok(())
@@ -419,5 +423,7 @@ fn main() -> Run<()> {
 
 #[test]
 fn hosted_scaling_runs() {
-    assert_eq!(main().map_err(|error| error.to_string()), Ok(()));
+    for count in [1, 2, 4] {
+        assert_eq!(sample(count).map(|_| ()).map_err(|e| e.to_string()), Ok(()));
+    }
 }
