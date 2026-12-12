@@ -107,6 +107,33 @@ jobs:
         env:
           NORN_GUARD_CACHE_HIT: ${{ steps.guard-cache.outputs.cache-hit }}
         run: bash scripts/ci/moon-group.sh core --summary detailed
+      - name: Record the tested gate checksum
+        id: gate
+        if: needs.plan.outputs.docs_only != 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+        run: |
+          cd crates/norn-skeleton-guard/target/release
+          test -x norn-gate
+          sha256sum norn-gate > norn-gate.sha256
+          cat norn-gate.sha256
+          {
+            echo '### Install the Linux x86-64 gate from a trusted run'
+            echo "Download and extract norn-gate-linux-x86_64-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT."
+            echo 'Check that the digest below matches the extracted checksum file.'
+            echo '```sh'
+            sed "s/^/# /" norn-gate.sha256
+            echo 'sha256sum -c norn-gate.sha256 && install -Dm755 norn-gate "$HOME/.local/bin/norn-gate"'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish the tested Linux x86-64 gate
+        if: steps.gate.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: norn-gate-linux-x86_64-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            crates/norn-skeleton-guard/target/release/norn-gate
+            crates/norn-skeleton-guard/target/release/norn-gate.sha256
+          retention-days: 7
+          if-no-files-found: error
       - name: Restore the skeleton guard binary for docs-only PR
         if: ${{ needs.plan.outputs.docs_only == 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
