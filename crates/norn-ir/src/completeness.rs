@@ -342,11 +342,29 @@ pub struct ClientParity {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActorSeparation {
-    pub binding_revision: String,
     pub requirement_id: String,
     pub assertion_id: String,
     pub trigger_actor_key: String,
     pub effect_actor_key: String,
+}
+
+/// Require one specific decision before the effect on the same trigger.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DecisionGate {
+    pub requirement_id: String,
+    pub decision_assertion: String,
+    pub effect_assertion: String,
+    pub required_keys: Keys,
+}
+
+/// Additional obligations supplied alongside the reviewed binding.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ComparisonPolicy {
+    pub binding_revision: String,
+    pub separations: Vec<ActorSeparation>,
+    pub decisions: Vec<DecisionGate>,
 }
 
 /// Reviewed reference inputs and independently authorized client observations.
@@ -355,8 +373,8 @@ pub struct ActorSeparation {
 pub struct ClientComparison {
     pub probe: Probe,
     pub exercises: Vec<ClientExercise>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub separations: Vec<ActorSeparation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<ComparisonPolicy>,
 }
 
 /// Keep the reference visible even when all clients agree with a counterexample.

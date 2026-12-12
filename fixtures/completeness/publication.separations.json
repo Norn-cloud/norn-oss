@@ -1,9 +1,0 @@
-[
-  {
-    "bindingRevision": "publication-map-1",
-    "requirementId": "publication",
-    "assertionId": "review",
-    "triggerActorKey": "author",
-    "effectActorKey": "reviewer"
-  }
-]

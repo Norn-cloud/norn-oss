@@ -1,4 +1,23 @@
 {
+  "coordinated budget denial": {
+    "assertion": "deploy-promote",
+    "trigger": "ops-2",
+    "verdict": "counterexample",
+    "reason": "key_mismatch",
+    "set": {
+      "/evidence/0/observations/1/keys/budget": "deny",
+      "/evidence/0/observations/5/keys/budget": "deny"
+    }
+  },
+  "budget after promotion": {
+    "assertion": "deploy-promote",
+    "trigger": "ops-2",
+    "verdict": "counterexample",
+    "reason": "unlinked_effect",
+    "set": {
+      "/evidence/0/observations/5/commitSeq": 7
+    }
+  },
   "release-deploy": {
     "assertion": "release-deploy",
     "trigger": "ops-1",

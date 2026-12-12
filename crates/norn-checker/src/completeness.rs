@@ -1,6 +1,8 @@
 //! Deterministic comparison of reviewed assertions against already authorized projections.
 //! Never resolves receipts, queries a cell or interprets display text.
 
+mod precedence;
+
 use norn_ir::completeness::{
     Analysis, Applicability, Assertion, Binding, BindingStatus, Capability, Cardinality, Citation,
     Finding, Grade, Kind, Observation, Pins, Probe, Reason, Report, RowPair, SchemaVersion,
@@ -10,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub use norn_ir::completeness::{
     AccessExpectation, ActorSeparation, ClientComparison, ClientExercise, ClientOutcome,
-    ClientParity, ClientReport, ClientSurface, ParityVerdict,
+    ClientParity, ClientReport, ClientSurface, ComparisonPolicy, ParityVerdict,
 };
 
 /// Recompute the reference from the authorized probe and cover every client surface.
@@ -20,7 +22,7 @@ pub use norn_ir::completeness::{
 /// Invalid probes and duplicate exercises for one surface are ambiguous.
 pub fn compare_clients(input: &ClientComparison) -> Result<ClientReport, &'static str> {
     use ClientSurface::{Cli, Hosted, Native, Web};
-    let reference = compare_with_separations(&input.probe, &input.separations)?;
+    let reference = compare_reviewed(&input.probe, input.policy.as_ref())?;
     let mut results = BTreeMap::new();
     for exercise in &input.exercises {
         let result = compare_client(&reference, exercise);
@@ -142,17 +144,17 @@ pub fn reviewed_rows(pair: &RowPair, sources: &BTreeSet<String>) -> bool {
 /// Reject missing pins, invalid assertions and ambiguous identities instead
 /// of selecting whichever record arrived first.
 pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
-    compare_with_separations(probe, &[])
+    compare_reviewed(probe, None)
 }
 
-/// Compare with reviewed role constraints at the pinned binding revision.
+/// Compare with reviewed role and decision constraints at the pinned binding revision.
 /// The adapter must supply authenticated principal IDs in one identity space.
 ///
 /// # Errors
 /// Reject stale, ambiguous or unknown role constraints and invalid probes.
-pub fn compare_with_separations(
+pub fn compare_reviewed(
     probe: &Probe,
-    separations: &[ActorSeparation],
+    policy: Option<&ComparisonPolicy>,
 ) -> Result<Report, &'static str> {
     let p = &probe.pins;
     validate_pins(p)?;
@@ -166,7 +168,13 @@ pub fn compare_with_separations(
         }
     }
     let assertions = reviewed(probe)?;
-    let rules = actor_rules(p, &assertions, separations)?;
+    if policy.is_some_and(|policy| policy.binding_revision != p.binding_revision) {
+        return Err("stale comparison policy");
+    }
+    let rules = actor_rules(
+        &assertions,
+        policy.map_or(&[], |v| v.separations.as_slice()),
+    )?;
     let events = observations(probe)?;
     let windows = candidate_windows(probe);
     let mut findings = Vec::new();
@@ -174,7 +182,7 @@ pub fn compare_with_separations(
         .values()
         .filter(|a| a.applicability == Applicability::Applicable)
         .count();
-    for (id, a) in assertions {
+    for (&id, &a) in &assertions {
         let binding = bindings.get(&id).copied();
         let base = baseline(a, binding);
         if a.applicability != Applicability::Applicable {
@@ -238,6 +246,9 @@ pub fn compare_with_separations(
             findings.push(f);
         }
     }
+    if let Some(policy) = policy {
+        precedence::apply(&assertions, &policy.decisions, &events, &mut findings)?;
+    }
     Ok(Report {
         schema: SchemaVersion::V1,
         profile_revision: p.profile_revision.clone(),
@@ -256,15 +267,13 @@ pub fn compare_with_separations(
 type ActorRules<'a> = BTreeMap<(&'a String, &'a String), &'a ActorSeparation>;
 
 fn actor_rules<'a>(
-    p: &Pins,
     assertions: &Assertions<'_>,
     separations: &'a [ActorSeparation],
 ) -> Result<ActorRules<'a>, &'static str> {
     let mut rules = BTreeMap::new();
     for rule in separations {
         let id = (&rule.requirement_id, &rule.assertion_id);
-        if rule.binding_revision != p.binding_revision
-            || rule.trigger_actor_key.trim().is_empty()
+        if rule.trigger_actor_key.trim().is_empty()
             || rule.effect_actor_key.trim().is_empty()
             || !assertions.contains_key(&id)
             || rules.insert(id, rule).is_some()

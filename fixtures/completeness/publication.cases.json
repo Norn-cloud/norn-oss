@@ -1,4 +1,49 @@
 {
+  "coordinated revoked role": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "counterexample",
+    "reason": "key_mismatch",
+    "set": {
+      "/evidence/0/observations/2/keys/role": "revoked",
+      "/evidence/0/observations/3/keys/role": "revoked"
+    }
+  },
+  "publication without permission coverage": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "set": {
+      "/evidence/3/window": null
+    },
+    "remove": 3
+  },
+  "publication without permission": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "counterexample",
+    "reason": "unlinked_effect",
+    "remove": 3
+  },
+  "permission in same commit position": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "counterexample",
+    "reason": "unlinked_effect",
+    "set": {
+      "/evidence/0/observations/3/commitSeq": 5
+    }
+  },
+  "review after publication request": {
+    "assertion": "request",
+    "trigger": "doc-1",
+    "verdict": "counterexample",
+    "reason": "unlinked_effect",
+    "set": {
+      "/evidence/0/observations/1/commitSeq": 6
+    }
+  },
   "review": {
     "assertion": "review",
     "trigger": "doc-1",

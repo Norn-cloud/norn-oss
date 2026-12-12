@@ -134,12 +134,12 @@ try {
   pins.scopeRef = "foreign-scope";
   assert.equal(result(exercise("native", "denied", denied)).verdict, "mismatch");
   const doc = JSON.parse(read("fixtures/completeness/publication.json"));
-  const separations = JSON.parse(read("fixtures/completeness/publication.separations.json"));
+  const policy = JSON.parse(read("fixtures/completeness/publication.policy.json"));
   for (const window of JSON.parse(read("fixtures/completeness/publication.windows.json"))) {
     doc.evidence.push({ pins: doc.pins, observations: [], window });
   }
   const checkReview = () => JSON.parse(abi.compareClients(JSON.stringify({
-    probe: doc, exercises: [], separations,
+    probe: doc, exercises: [], policy,
   }))).reference.findings.find(f => f.assertionId === "review").verdict;
   const [submitted, approved, requested] = doc.evidence[0].observations;
   assert.equal(checkReview(), "satisfied");
@@ -149,8 +149,22 @@ try {
   assert.equal(checkReview(), "counterexample");
   delete submitted.keys.author;
   assert.equal(checkReview(), "missing_evidence");
-  separations[0].bindingRevision = "stale";
-  assert.throws(checkReview, /invalid actor separation/);
+  submitted.keys.author = "other";
+  const permission = doc.evidence[0].observations[3];
+  const publication = () => JSON.parse(abi.compareClients(JSON.stringify({
+    probe: doc, exercises: [], policy,
+  }))).reference.findings.find(f => f.assertionId === "publication");
+  assert.equal(publication().verdict, "satisfied");
+  permission.commitSeq = 6;
+  assert.equal(publication().verdict, "counterexample");
+  assert.ok(publication().evidence.some(c => c.ref === permission.commitRef));
+  doc.evidence[0].observations.reverse();
+  assert.equal(publication().verdict, "counterexample");
+  policy.decisions.push(policy.decisions[0]);
+  assert.throws(publication, /invalid decision gate/);
+  policy.decisions.pop();
+  policy.bindingRevision = "stale";
+  assert.throws(checkReview, /stale comparison policy/);
   console.log("ok   completeness client parity controls");
 } catch (error) {
   failures += 1;

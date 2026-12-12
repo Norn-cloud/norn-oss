@@ -1,5 +1,5 @@
 //! Synthetic projection controls, keyed by assertion and trigger instance.
-use norn_checker::completeness::{compare, compare_with_separations};
+use norn_checker::completeness::{compare, compare_reviewed};
 use norn_ir::completeness::{
     Analysis, Applicability, Batch, Cardinality, Finding, Grade, Kind, Origin, Probe, Reason,
     Report, Verdict,
@@ -68,9 +68,8 @@ fn assembled_journeys_and_controls() -> Result<(), Box<dyn std::error::Error>> {
         };
         let complete = with_windows(serde_json::from_str(&read("")?)?, &read(".windows")?);
         assert_eq!(complete.pins.origin, Origin::Synthetic);
-        let mut rules = Vec::new();
+        let policy = serde_json::from_str(&read(".policy")?)?;
         if name == "publication" {
-            rules = serde_json::from_str(&read(".separations")?)?;
             let keys = &complete.evidence[0].observations[0].keys;
             assert_eq!([&keys["author"], &keys["reviewer"]], ["writer", "editor"]);
         }
@@ -90,7 +89,7 @@ fn assembled_journeys_and_controls() -> Result<(), Box<dyn std::error::Error>> {
                 *value.pointer_mut(&path).ok_or(path)? = replacement;
             }
             let probe = serde_json::from_value(value)?;
-            let report = compare_with_separations(&probe, &rules)?;
+            let report = compare_reviewed(&probe, Some(&policy))?;
             let f = finding(report, &c.assertion, c.trigger.as_deref(), c.verdict);
             assert_eq!(f.reason, c.reason, "{name}: {label}");
         }
