@@ -626,7 +626,11 @@ pub(crate) fn check_label_set<'a>(
             .filter_map(|artifact| decode(&artifact.payload).ok().map(|root| (artifact, root)))
             .collect();
         catalogs.sort_by(|a, b| {
-            (&a.0.artifact_id, &a.0.version).cmp(&(&b.0.artifact_id, &b.0.version))
+            (a.1.layer_rank(), &a.0.artifact_id, &a.0.version).cmp(&(
+                b.1.layer_rank(),
+                &b.0.artifact_id,
+                &b.0.version,
+            ))
         });
         catalogs
     };
@@ -642,7 +646,7 @@ pub(crate) fn check_label_set<'a>(
     let declared = declared_targets(artifacts.iter());
     let mut findings = missing_labels(&declared, &installed, &catalogs);
     lint_lexicon(&installed, &catalogs, &mut findings);
-    let mut owners: BTreeMap<(&LabelTarget, String), &str> = BTreeMap::new();
+    let mut owners: BTreeMap<(u8, &LabelTarget, String), &str> = BTreeMap::new();
     for (artifact, root) in &catalogs {
         let visible = declared_targets(views.known(artifact).pool().iter().copied());
         for (index, entry) in root.entries.iter().enumerate() {
@@ -660,7 +664,7 @@ pub(crate) fn check_label_set<'a>(
                 ));
             }
             for tag in entry.label.0.keys() {
-                let slot = (&entry.target, tag.to_ascii_lowercase());
+                let slot = (root.layer_rank(), &entry.target, tag.to_ascii_lowercase());
                 match owners.get(&slot) {
                     Some(owner) if *owner != artifact.artifact_id => findings.push(finding(
                         CONFLICTING_LABEL,

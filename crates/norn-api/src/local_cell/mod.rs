@@ -600,8 +600,19 @@ impl LocalCell {
         actor: Option<&LocalActor>,
     ) -> Result<NornLabelsCatalog, Refusal> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let (version, snapshot) = self.prepare_read()?;
+        if snapshot.identity().is_none() {
+            return Err(crate::authz::read_denied());
+        }
         let actor_id = actor.map(|caller| caller.user_id.as_str());
-        with_actor(actor, || get_labels(&self.host, query, actor_id))
+        let catalog = with_authority(actor, &self.policies, &snapshot, || {
+            get_labels(&self.host, query, actor_id)
+        })?;
+        let cell = self.host.cell()?;
+        if crate::object_routes::version_of(&cell.store().read())? != version {
+            return Err(crate::object_routes::snapshot_moved());
+        }
+        Ok(catalog)
     }
 
     /// Plan a definitions change (`POST /v1/cell/definitions:plan`).

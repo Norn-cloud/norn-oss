@@ -525,11 +525,7 @@ impl CellActor {
         } else {
             None
         };
-        let if_none_match = req
-            .headers()
-            .get("if-none-match")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
+        let if_none_match = labels::joined_if_none_match(req.headers());
         let call = Call {
             method: req.method().as_str().to_owned(),
             path: path.clone(),

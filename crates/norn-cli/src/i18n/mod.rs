@@ -9,6 +9,7 @@
 //!   checking the resulting pack in memory before the lexicon file is written:
 //!   a refused lexicon is never written.
 
+mod context;
 mod render;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -90,8 +91,8 @@ pub(crate) struct ExtractArgs {
     #[arg(long, default_value = "en")]
     pub(crate) default_locale: String,
     /// Lexicon layer (`base`, `industry`, or `tenant`).
-    #[arg(long, default_value = "base")]
-    pub(crate) layer: String,
+    #[arg(long)]
+    pub(crate) layer: Option<String>,
     /// Preview generated TypeScript without writing to disk.
     #[arg(long)]
     pub(crate) dry_run: bool,
@@ -140,8 +141,18 @@ fn run_extract(args: &ExtractArgs) -> Result<(String, bool), String> {
             args.default_locale
         ));
     }
-    let layer = parse_layer_flag(&args.layer)?;
-    let compiled = compile_v2_source_tree(&args.source)?;
+    let layer = args.layer.as_deref().map(parse_layer_flag).transpose()?;
+    let out_path = resolve_extract_output(&args.source, args.target.out.as_deref());
+    let existing = out_path.try_exists().map_err(|err| err.to_string())?;
+    let compiled = compile_v2_source_tree(&args.source, existing.then_some(&out_path))?;
+    let selected = if existing {
+        Some(locate_lexicon(&compiled, Some(&out_path))?)
+    } else {
+        None
+    };
+    let expected = selected
+        .as_ref()
+        .and_then(|(path, _)| compiled.sources.get(path));
     let ui_root = args.ui.as_deref().unwrap_or(&args.source);
     let ui_files = collect_files(ui_root, true)?;
     let mut decl = build_extracted_lexicon(
@@ -150,10 +161,17 @@ fn run_extract(args: &ExtractArgs) -> Result<(String, bool), String> {
         &args.default_locale,
         args.target.id.as_deref(),
         layer,
+        selected.map(|(_, decl)| decl),
     )?;
     decl.entries.sort_by_key(|entry| entry.target.key());
     let rendered = render_lexicon_ts(&decl);
-    let out_path = resolve_extract_output(&args.source, args.target.out.as_deref());
+    if !matches!(
+        v2::compile_source("/lexicon.ts", &rendered, &v2::Options::default())
+            .map_err(|err| err.to_string())?,
+        v2::Outcome::Ok(_)
+    ) {
+        return Err(format!("cannot compile extracted lexicon {:?}", decl.id));
+    }
     if !args.dry_run {
         if let Some(parent) = out_path.parent()
             && !parent.as_os_str().is_empty()
@@ -161,8 +179,7 @@ fn run_extract(args: &ExtractArgs) -> Result<(String, bool), String> {
             std::fs::create_dir_all(parent)
                 .map_err(|err| format!("create {}: {err}", parent.display()))?;
         }
-        std::fs::write(&out_path, &rendered)
-            .map_err(|err| format!("write {}: {err}", out_path.display()))?;
+        write_catalog(&out_path, expected.map(String::as_str), &rendered)?;
     }
     if args.output.json {
         let doc = json!({
@@ -207,7 +224,7 @@ fn run_sync_with_provider(
             return Err(format!("{locale:?} is not a valid BCP 47 locale tag"));
         }
     }
-    let compiled = compile_v2_source_tree(&args.source)?;
+    let compiled = compile_v2_source_tree(&args.source, args.lexicon.as_deref())?;
     let (lexicon_vpath, mut decl) = locate_lexicon(&compiled, args.lexicon.as_deref())?;
     let target_locales: Vec<String> = if args.locale.is_empty() {
         decl.required_locales.clone()
@@ -265,17 +282,19 @@ fn run_sync_with_provider(
     }
     decl.entries.sort_by_key(|entry| entry.target.key());
     let rendered = render_lexicon_ts(&decl);
-    let out_path = args
-        .lexicon
-        .clone()
-        .or_else(|| compiled.real_paths.get(&lexicon_vpath).cloned())
-        .unwrap_or_else(|| resolve_extract_output(&args.source, None));
+    let out_path = compiled
+        .real_paths
+        .get(&lexicon_vpath)
+        .ok_or("missing lexicon path")?;
+    let expected = compiled
+        .sources
+        .get(&lexicon_vpath)
+        .ok_or("missing lexicon source")?;
     let (check_admitted, check_diagnostics) =
         check_synced_pack(&compiled, &lexicon_vpath, &rendered)?;
     let written = check_admitted && !args.dry_run;
     if written {
-        std::fs::write(&out_path, &rendered)
-            .map_err(|err| format!("write {}: {err}", out_path.display()))?;
+        write_catalog(out_path, Some(expected), &rendered)?;
     }
     if args.output.json {
         let doc = json!({
@@ -315,13 +334,51 @@ fn run_sync_with_provider(
 }
 
 struct CompiledV2Tree {
+    project: context::Project,
     sources: BTreeMap<String, String>,
     real_paths: BTreeMap<String, PathBuf>,
     outputs: Vec<(String, Output)>,
 }
 
-fn compile_v2_source_tree(source: &Path) -> Result<CompiledV2Tree, String> {
-    let ts_files = collect_files(source, false)?;
+fn write_catalog(path: &Path, expected: Option<&str>, rendered: &str) -> Result<(), String> {
+    let current = match std::fs::read_to_string(path) {
+        Ok(content) => Some(content),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(format!("read {}: {err}", path.display())),
+    };
+    if current.as_deref() != expected {
+        return Err(format!(
+            "{} changed during translation; retry with the updated file",
+            path.display()
+        ));
+    }
+    crate::authoring::write_file_atomic(path, rendered)
+}
+
+fn canonical(path: &Path) -> Result<PathBuf, String> {
+    path.canonicalize()
+        .map_err(|err| format!("resolve {}: {err}", path.display()))
+}
+
+fn compile_v2_source_tree(source: &Path, catalog: Option<&Path>) -> Result<CompiledV2Tree, String> {
+    let resolved = canonical(source)?;
+    let source = resolved.as_path();
+    let project = context::check_context(source)?;
+    let mut ts_files = Vec::new();
+    for dir in &project.roots {
+        ts_files.extend(collect_files(dir, false)?);
+    }
+    ts_files.sort();
+    ts_files.dedup();
+    if ts_files.len() > MAX_SCAN_FILES {
+        return Err(format!("scan exceeds {MAX_SCAN_FILES} files"));
+    }
+    if let Some(path) = catalog {
+        let file = canonical(path)?;
+        if !ts_files.contains(&file) {
+            ts_files.push(file);
+        }
+    }
     if ts_files.is_empty() {
         return Err(format!("no .ts files found under {}", source.display()));
     }
@@ -337,7 +394,9 @@ fn compile_v2_source_tree(source: &Path) -> Result<CompiledV2Tree, String> {
     for file in ts_files {
         let text = std::fs::read_to_string(&file)
             .map_err(|err| format!("read {}: {err}", file.display()))?;
-        let rel = file.strip_prefix(base_dir).unwrap_or(&file);
+        let rel = file
+            .strip_prefix(base_dir)
+            .unwrap_or_else(|_| Path::new("__external_lexicon.ts"));
         let vpath_raw = format!("/{}", rel.to_string_lossy().replace('\\', "/"));
         let vpath = vfs
             .add_file(&vpath_raw, &text)
@@ -359,14 +418,14 @@ fn compile_v2_source_tree(source: &Path) -> Result<CompiledV2Tree, String> {
             source.display()
         ));
     }
-    let opts = v2::Options::default();
+    let opts = &project.options;
     let mut outputs = Vec::new();
     for group in v2::module_groups(&program, &v2_roots).map_err(|err| err.to_string())? {
         let files: Vec<&str> = group.iter().map(String::as_str).collect();
         let first = files.first().copied().unwrap_or_default().to_owned();
         let outcome = match files.as_slice() {
-            [only] => v2::compile_program(&program, only, &opts),
-            _ => v2::compile_program_graph(&program, &files, &opts),
+            [only] => v2::compile_program(&program, only, opts),
+            _ => v2::compile_program_graph(&program, &files, opts),
         }
         .map_err(|err| err.to_string())?;
         match outcome {
@@ -382,6 +441,7 @@ fn compile_v2_source_tree(source: &Path) -> Result<CompiledV2Tree, String> {
         }
     }
     Ok(CompiledV2Tree {
+        project,
         sources,
         real_paths,
         outputs,
@@ -393,9 +453,9 @@ fn build_extracted_lexicon(
     ui_files: &[PathBuf],
     default_locale: &str,
     id_override: Option<&str>,
-    layer: LexiconLayer,
+    layer: Option<LexiconLayer>,
+    existing_lexicon: Option<LexiconDecl>,
 ) -> Result<LexiconDecl, String> {
-    let mut existing_lexicon: Option<LexiconDecl> = None;
     let mut first_namespace: Option<String> = None;
     let mut first_version: Option<String> = None;
     let mut extracted_defaults: BTreeMap<LabelTarget, String> = BTreeMap::new();
@@ -480,12 +540,8 @@ fn build_extracted_lexicon(
                         humanize_identifier(&refusal.code),
                     );
                 }
-                Payload::Lexicon(lexicon) => {
-                    if existing_lexicon.is_none() {
-                        existing_lexicon = Some((**lexicon).clone());
-                    }
-                }
-                Payload::Rule(_)
+                Payload::Lexicon(_)
+                | Payload::Rule(_)
                 | Payload::Setting(_)
                 | Payload::Ledger(_)
                 | Payload::Access(_)
@@ -542,7 +598,7 @@ fn build_extracted_lexicon(
         id: format!("{namespace}.lexicon"),
         title: format!("{namespace}.lexicon"),
         version: first_version.unwrap_or_else(|| "0.1.0".to_owned()),
-        layer,
+        layer: LexiconLayer::Base,
         entries: Vec::new(),
         required_locales: vec![default_locale.to_owned()],
         glossary: Vec::new(),
@@ -559,7 +615,7 @@ fn build_extracted_lexicon(
         id,
         title,
         version: base.version,
-        layer,
+        layer: layer.unwrap_or(base.layer),
         entries: by_target.into_values().collect(),
         required_locales: base.required_locales,
         glossary: base.glossary,
@@ -619,57 +675,36 @@ fn locate_lexicon(
     compiled: &CompiledV2Tree,
     explicit: Option<&Path>,
 ) -> Result<(String, LexiconDecl), String> {
-    if let Some(path) = explicit {
-        let text = std::fs::read_to_string(path)
-            .map_err(|err| format!("read {}: {err}", path.display()))?;
-        let outcome = v2::compile_source("/lexicon.ts", &text, &v2::Options::default())
-            .map_err(|err| err.to_string())?;
-        let v2::Outcome::Ok(output) = outcome else {
-            return Err(format!("failed to compile lexicon {}", path.display()));
-        };
-        let Some(decl) = output
-            .definitions
-            .into_iter()
-            .find_map(|def| match def.payload {
-                Payload::Lexicon(lex) => Some(*lex),
-                Payload::Rule(_)
-                | Payload::Action(_)
-                | Payload::Domain(_)
-                | Payload::Object(_)
-                | Payload::Refusal(_)
-                | Payload::ActionDecl(_)
-                | Payload::Setting(_)
-                | Payload::Ledger(_)
-                | Payload::Access(_)
-                | Payload::NoOverlap(_)
-                | Payload::View(_) => None,
-            })
-        else {
-            return Err(format!(
-                "{} declares no Norn.lexicon(...) definition",
-                path.display()
-            ));
-        };
-        let vpath = compiled
-            .real_paths
-            .iter()
-            .find(|(_, real)| real.as_path() == path)
-            .map_or_else(|| "/lexicon.ts".to_owned(), |(vp, _)| vp.clone());
-        return Ok((vpath, decl));
-    }
+    let requested = explicit.map(canonical).transpose()?;
+    let mut selected = None;
     for (vpath, output) in &compiled.outputs {
         for def in &output.definitions {
             if let Payload::Lexicon(lex) = &def.payload {
-                let owner = output
-                    .modules
-                    .get(&lex.id)
-                    .cloned()
-                    .unwrap_or_else(|| vpath.clone());
-                return Ok((owner, (**lex).clone()));
+                let owner = output.modules.get(&lex.id).unwrap_or(vpath);
+                if requested.is_some() && compiled.real_paths.get(owner) != requested.as_ref() {
+                    continue;
+                }
+                let mixed = if output.modules.is_empty() {
+                    output.definitions.len() != 1
+                } else {
+                    output
+                        .modules
+                        .values()
+                        .filter(|file| *file == owner)
+                        .count()
+                        != 1
+                };
+                if mixed || selected.is_some() {
+                    return Err(
+                        "select a dedicated module with exactly one Norn.lexicon declaration"
+                            .to_owned(),
+                    );
+                }
+                selected = Some((owner.clone(), (**lex).clone()));
             }
         }
     }
-    Err("no Norn.lexicon(...) found; run `norn i18n extract` first".to_owned())
+    selected.ok_or_else(|| "no Norn.lexicon(...) found in the selected source".to_owned())
 }
 
 fn check_synced_pack(
@@ -677,6 +712,7 @@ fn check_synced_pack(
     lexicon_vpath: &str,
     rendered_lexicon: &str,
 ) -> Result<(bool, serde_json::Value), String> {
+    let context = &compiled.project.context;
     let mut updated_sources = compiled.sources.clone();
     updated_sources.insert(lexicon_vpath.to_owned(), rendered_lexicon.to_owned());
     let mut vfs = BoundedVfs::default();
@@ -692,17 +728,18 @@ fn check_synced_pack(
         .filter(|path| v2::is_v2_module(&program, path))
         .collect();
     let mut artifacts = Vec::new();
-    let opts = v2::Options::default();
+    let opts = &compiled.project.options;
     for group in v2::module_groups(&program, &v2_roots).map_err(|err| err.to_string())? {
         let files: Vec<&str> = group.iter().map(String::as_str).collect();
         let outcome = match files.as_slice() {
-            [only] => v2::compile_program(&program, only, &opts),
-            _ => v2::compile_program_graph(&program, &files, &opts),
+            [only] => v2::compile_program(&program, only, opts),
+            _ => v2::compile_program_graph(&program, &files, opts),
         }
         .map_err(|err| err.to_string())?;
         match outcome {
             v2::Outcome::Ok(output) => {
                 let env_opts = EnvelopeOptions {
+                    scope: compiled.project.scope.clone(),
                     source_path: files
                         .first()
                         .map_or_else(String::new, |path| path.trim_start_matches('/').to_owned()),
@@ -720,7 +757,9 @@ fn check_synced_pack(
         }
     }
     let artifacts_json = serde_json::to_string(&artifacts).map_err(|err| err.to_string())?;
-    let report = norn_checker_wasm::check_artifact_set_json(&artifacts_json, "{}")
+    let artifacts_json =
+        crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(&artifacts_json, context)?;
+    let report = norn_checker_wasm::check_artifact_set_json(&artifacts_json, context)
         .map_err(|err| err.to_string())?;
     let mut parsed: serde_json::Value =
         serde_json::from_str(&report).map_err(|err| err.to_string())?;
@@ -775,34 +814,38 @@ fn walk_dir(
     visited: &mut BTreeSet<PathBuf>,
     out: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
-    if depth > MAX_SCAN_DEPTH || !visited.insert(dir.to_path_buf()) {
+    if depth > MAX_SCAN_DEPTH {
+        return Err(format!(
+            "scan depth exceeds {MAX_SCAN_DEPTH} at {}",
+            dir.display()
+        ));
+    }
+    if !visited.insert(dir.to_path_buf()) {
         return Ok(());
     }
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|err| format!("read {}: {err}", dir.display()))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .collect();
+        .map(|entry| entry.map(|file| file.path()))
+        .collect::<Result<_, _>>()
+        .map_err(|err| err.to_string())?;
     entries.sort();
     for path in entries {
-        if out.len() >= MAX_SCAN_FILES {
-            break;
-        }
         let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str) else {
             continue;
         };
         if name.starts_with('.') || matches!(name, "node_modules" | "target" | "dist") {
             continue;
         }
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
+        let meta = std::fs::symlink_metadata(&path).map_err(|err| err.to_string())?;
         if meta.file_type().is_symlink() {
             continue;
         }
         if meta.is_dir() {
             walk_dir(&path, depth.saturating_add(1), include_tsx, visited, out)?;
         } else if meta.is_file() && is_matching_ext(&path, include_tsx) {
+            if out.len() >= MAX_SCAN_FILES {
+                return Err(format!("scan exceeds {MAX_SCAN_FILES} files"));
+            }
             out.push(path);
         }
     }
@@ -824,20 +867,27 @@ mod tests {
     fn checker_lints_lexicons_and_sync_refuses_a_translation_that_drops_a_locked_term()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let ui = include_str!("../../tests/fixtures/i18n/messages.tsx");
+        let sites = scan_t_call_sites(ui, "default");
+        assert_eq!(sites.len(), 1);
+        let site = sites.first().ok_or("missing message")?;
+        assert_eq!(site.namespace, "good");
+        assert_eq!(site.content_hash, "real");
+        assert_eq!(site.text, "Hello");
         for code in ["ambiguous_alias", "glossary_violation"] {
             let dir = tempfile::tempdir()?;
             let sales = root.join("../../fixtures/authoring_v2/sales/sales.ts");
             std::fs::copy(sales, dir.path().join("sales.ts"))?;
             let lexicon = root.join(format!("tests/fixtures/i18n/{code}.ts"));
-            std::fs::copy(lexicon, dir.path().join("lex.ts"))?;
+            let path = dir.path().join("lex.ts");
+            std::fs::copy(lexicon, &path)?;
             let mut envs = Vec::new();
-            for (_, output) in &compile_v2_source_tree(dir.path())?.outputs {
+            for (_, output) in &compile_v2_source_tree(dir.path(), None)?.outputs {
                 envs.extend(v2::envelopes(output, &EnvelopeOptions::default())?);
             }
             let envs = serde_json::to_string(&envs)?;
             let report = norn_checker_wasm::check_artifact_set_json(&envs, "{}")?;
-            let lint = format!("lexicon.lint.{code}");
-            assert!(report.contains(&lint), "{code}: {report}");
+            assert!(report.contains(&format!("lexicon.lint.{code}")), "{report}");
             let sync = SyncArgs {
                 source: dir.path().to_path_buf(),
                 lexicon: None,
@@ -847,6 +897,9 @@ mod tests {
                 output: I18nOutputArgs::default(),
             };
             let refused = run_sync_with_provider(&sync, &BrokenProvider).is_err();
+            std::fs::write(&path, "edited")?;
+            assert!(write_catalog(&path, Some("original"), "overwrite").is_err());
+            assert_eq!(std::fs::read_to_string(path)?, "edited");
             assert_eq!(refused, code == "glossary_violation", "{code}");
         }
         Ok(())

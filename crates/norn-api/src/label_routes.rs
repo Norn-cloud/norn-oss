@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
 use norn_ir::{
-    GlossaryMode, JsonValue, LabelCatalogRoot, LabelReview, LabelTarget, PluralForms,
+    GlossaryMode, LabelCatalogRoot, LabelReview, LabelTarget, PluralForms,
     labels::{is_valid_locale_tag, resolve, resolve_glossary},
 };
 use serde::{Deserialize, Serialize};
@@ -25,8 +25,6 @@ use crate::routes::admit_definition_read;
 
 /// Canonical HTTP path for the resolved label catalog route.
 pub const LABELS_PATH: &str = "/v1/labels";
-
-const V2_EXTENSION_KEY: &str = "norn.v2/1.0.0";
 
 const RTL_PRIMARY_SUBTAGS: [&str; 12] = [
     "ar", "dv", "fa", "he", "ku", "ps", "sd", "syc", "syr", "ug", "ur", "yi",
@@ -172,14 +170,28 @@ pub fn etag_matches(if_none_match: Option<&str>, etag: &str) -> bool {
     let Some(header) = if_none_match else {
         return false;
     };
+    if header.trim() == "*" {
+        return true;
+    }
     let expected = strip_weak(etag.trim());
-    for candidate in header.split(',') {
-        let trimmed = candidate.trim();
-        if trimmed == "*" || strip_weak(trimmed) == expected {
-            return true;
+    let mut start = 0;
+    let mut quoted = false;
+    for (index, byte) in header.bytes().enumerate() {
+        if byte == b'"' {
+            quoted = !quoted;
+        } else if byte == b',' && !quoted {
+            if matches_etag(&header[start..index], expected) {
+                return true;
+            }
+            start = index + 1;
         }
     }
-    false
+    matches_etag(&header[start..], expected)
+}
+
+fn matches_etag(candidate: &str, expected: &str) -> bool {
+    let trimmed = candidate.trim();
+    trimmed != "*" && strip_weak(trimmed) == expected
 }
 
 fn strip_weak(tag: &str) -> &str {
@@ -296,7 +308,7 @@ pub(crate) fn resolve_from_canonical_set(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let rank = layer_rank(&root);
+        let rank = root.layer_rank();
         layers.push((rank, artifact_id, version, root));
     }
     layers.sort_by(|a, b| (&a.0, &a.1, &a.2).cmp(&(&b.0, &b.1, &b.2)));
@@ -381,34 +393,6 @@ pub(crate) fn resolve_from_canonical_set(
     })
 }
 
-fn layer_rank(root: &LabelCatalogRoot) -> u8 {
-    let layer = root
-        .extensions
-        .as_ref()
-        .and_then(|ext| ext.get(V2_EXTENSION_KEY))
-        .and_then(|v2| match v2 {
-            JsonValue::Object(map) => map.get("layer"),
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::String(_)
-            | JsonValue::Array(_) => None,
-        })
-        .and_then(|val| match val {
-            JsonValue::String(name) => Some(name.as_str()),
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::Array(_)
-            | JsonValue::Object(_) => None,
-        });
-    match layer {
-        Some("industry") => 1,
-        Some("tenant") => 2,
-        Some(_) | None => 0,
-    }
-}
-
 fn select_locale<'a, V>(
     map: &'a BTreeMap<String, V>,
     locale: &str,
@@ -459,6 +443,13 @@ mod tests {
         for (asked, locale, cached, matched) in [
             ("ar-eg", "ar-EG", "W/\"labels-v7-ar-EG\", \"x\"", true),
             ("EN", "en", "*", true),
+            ("ar-EG", "ar-EG", "\"unrelated,*,opaque\"", false),
+            (
+                "ar-EG",
+                "ar-EG",
+                "\"unrelated,*,opaque\", W/\"labels-v7-ar-EG\"",
+                true,
+            ),
             (
                 "zh-hant-tw",
                 "zh-Hant-TW",
@@ -474,6 +465,17 @@ mod tests {
             }
             assert_eq!(super::etag_matches(Some(cached), &catalog.etag), matched);
         }
+        let mut reversed = fixture["canonicalSet"].as_array().unwrap().clone();
+        reversed.reverse();
+        assert_eq!(
+            super::resolve_from_canonical_set(
+                7,
+                &serde_json::to_string(&reversed).unwrap(),
+                "ar-EG"
+            )
+            .unwrap(),
+            super::resolve_from_canonical_set(7, &set, "ar-EG").unwrap()
+        );
         for malformed in fixture["malformed"].as_array().unwrap() {
             let set = malformed.as_str().unwrap();
             assert!(

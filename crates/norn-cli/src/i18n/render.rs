@@ -171,33 +171,26 @@ pub(crate) struct ExtractedUiString {
 pub(crate) fn scan_t_call_sites(source: &str, default_namespace: &str) -> Vec<ExtractedUiString> {
     let mut out = Vec::new();
     let mut cursor = 0usize;
-    while let Some(rest) = source.get(cursor..) {
-        let Some(start_offset) = rest.find("<T") else {
-            break;
-        };
-        let tag_start = cursor.saturating_add(start_offset);
+    while let Some(tag_start) = next_t_tag(source, cursor) {
         let after_t = tag_start.saturating_add(2);
-        let next_char = source.get(after_t..).and_then(|s| s.chars().next());
-        if !matches!(next_char, Some('>' | ' ' | '\t' | '\n' | '\r')) {
+        let Some(open_end) = find_tag_end(source, after_t) else {
             cursor = after_t;
             continue;
-        }
-        let Some(open_end_offset) = source.get(after_t..).and_then(|s| s.find('>')) else {
-            break;
         };
-        let open_end = after_t.saturating_add(open_end_offset);
         let attrs = source.get(after_t..open_end).unwrap_or_default();
-        if attrs.trim_end().ends_with('/') {
+        if is_generic_parameter(source, tag_start, open_end, attrs)
+            || attrs.trim_end().ends_with('/')
+        {
             cursor = open_end.saturating_add(1);
             continue;
         }
         let content_start = open_end.saturating_add(1);
         let Some(close_offset) = source.get(content_start..).and_then(|s| s.find("</T>")) else {
-            break;
+            cursor = content_start;
+            continue;
         };
         let content_end = content_start.saturating_add(close_offset);
-        let raw_text = source.get(content_start..content_end).unwrap_or_default();
-        let text = normalize_whitespace(raw_text);
+        let text = normalize_whitespace(source.get(content_start..content_end).unwrap_or_default());
         if !text.is_empty() {
             let namespace = extract_attr(attrs, "ns")
                 .or_else(|| extract_attr(attrs, "namespace"))
@@ -218,26 +211,189 @@ pub(crate) fn scan_t_call_sites(source: &str, default_namespace: &str) -> Vec<Ex
     out
 }
 
+fn next_t_tag(source: &str, start: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut index = start;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'/' if bytes.get(index + 1) == Some(&b'/') => {
+                index = skip_line_comment(bytes, index + 2)
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                index = skip_block_comment(bytes, index + 2)
+            }
+            b'\'' | b'"' | b'`' => index = skip_string(bytes, index, bytes[index]),
+            b'<' if bytes.get(index + 1) == Some(&b'T')
+                && matches!(
+                    bytes.get(index + 2),
+                    Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')
+                ) =>
+            {
+                return Some(index);
+            }
+            _ => index = index.saturating_add(1),
+        }
+    }
+    None
+}
+
+fn skip_line_comment(bytes: &[u8], mut index: usize) -> usize {
+    while index < bytes.len() && bytes[index] != b'\n' {
+        index = index.saturating_add(1);
+    }
+    index
+}
+
+fn skip_block_comment(bytes: &[u8], mut index: usize) -> usize {
+    while index + 1 < bytes.len() {
+        if bytes[index] == b'*' && bytes[index + 1] == b'/' {
+            return index.saturating_add(2);
+        }
+        index = index.saturating_add(1);
+    }
+    bytes.len()
+}
+
+fn skip_string(bytes: &[u8], start: usize, quote: u8) -> usize {
+    let mut index = start.saturating_add(1);
+    while index < bytes.len() {
+        if bytes[index] == b'\\' {
+            index = index.saturating_add(2);
+        } else if bytes[index] == quote {
+            return index.saturating_add(1);
+        } else {
+            index = index.saturating_add(1);
+        }
+    }
+    bytes.len()
+}
+
+fn find_tag_end(source: &str, start: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let (mut index, mut quote, mut braces) = (start, None, 0usize);
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if let Some(active) = quote {
+            if byte == b'\\' {
+                index = index.saturating_add(2);
+                continue;
+            }
+            if byte == active {
+                quote = None;
+            }
+        } else {
+            match byte {
+                b'\'' | b'"' => quote = Some(byte),
+                b'{' => braces = braces.saturating_add(1),
+                b'}' => braces = braces.saturating_sub(1),
+                b'>' if braces == 0 => return Some(index),
+                _ => {}
+            }
+        }
+        index = index.saturating_add(1);
+    }
+    None
+}
+
+fn is_generic_parameter(source: &str, start: usize, end: usize, attrs: &str) -> bool {
+    let attrs = attrs.trim_start();
+    if attrs.starts_with("extends ") || attrs.starts_with('=') || attrs.starts_with(',') {
+        return true;
+    }
+    let next = source
+        .get(end.saturating_add(1)..)
+        .and_then(|tail| tail.trim_start().chars().next());
+    let previous = source
+        .get(..start)
+        .and_then(|head| head.chars().next_back());
+    matches!(next, Some('(' | '='))
+        || previous.is_some_and(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | ']' | ')'))
+}
+
 fn normalize_whitespace(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn extract_attr(attrs: &str, name: &str) -> Option<String> {
-    let double_key = format!("{name}=\"");
-    if let Some(pos) = attrs.find(&double_key) {
-        let start = pos.saturating_add(double_key.len());
-        let rest = attrs.get(start..)?;
-        let end = rest.find('"')?;
-        return rest.get(..end).map(str::to_owned);
-    }
-    let single_key = format!("{name}='");
-    if let Some(pos) = attrs.find(&single_key) {
-        let start = pos.saturating_add(single_key.len());
-        let rest = attrs.get(start..)?;
-        let end = rest.find('\'')?;
-        return rest.get(..end).map(str::to_owned);
+fn extract_attr(attrs: &str, wanted: &str) -> Option<String> {
+    let bytes = attrs.as_bytes();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'{' => index = skip_braced_expression(bytes, index),
+            b'\'' | b'"' | b'`' => index = skip_string(bytes, index, bytes[index]),
+            byte if is_attr_name_start(byte) => {
+                let begin = index;
+                index = index.saturating_add(1);
+                while bytes
+                    .get(index)
+                    .is_some_and(|byte| is_attr_name_continue(*byte))
+                {
+                    index = index.saturating_add(1);
+                }
+                let name = attrs.get(begin..index)?;
+                let mut value_start = index;
+                while bytes.get(value_start).is_some_and(u8::is_ascii_whitespace) {
+                    value_start = value_start.saturating_add(1);
+                }
+                if bytes.get(value_start) == Some(&b'=') {
+                    value_start = value_start.saturating_add(1);
+                    while bytes.get(value_start).is_some_and(u8::is_ascii_whitespace) {
+                        value_start = value_start.saturating_add(1);
+                    }
+                    if bytes
+                        .get(value_start)
+                        .is_some_and(|byte| matches!(byte, b'\'' | b'"'))
+                    {
+                        let quote = bytes[value_start];
+                        let value_end = skip_string(bytes, value_start, quote);
+                        if name == wanted {
+                            return attrs.get(value_start + 1..value_end - 1).map(str::to_owned);
+                        }
+                        index = value_end;
+                        continue;
+                    }
+                }
+                if name == wanted {
+                    return None;
+                }
+            }
+            _ => index = index.saturating_add(1),
+        }
     }
     None
+}
+
+fn is_attr_name_start(byte: u8) -> bool {
+    byte.is_ascii_alphabetic() || matches!(byte, b'_' | b'$')
+}
+fn is_attr_name_continue(byte: u8) -> bool {
+    is_attr_name_start(byte) || byte.is_ascii_digit() || matches!(byte, b'-' | b':' | b'.')
+}
+
+fn skip_braced_expression(bytes: &[u8], start: usize) -> usize {
+    let mut index = start.saturating_add(1);
+    let mut depth = 1usize;
+    while index < bytes.len() && depth > 0 {
+        match bytes[index] {
+            b'\'' | b'"' | b'`' => index = skip_string(bytes, index, bytes[index]),
+            b'/' if bytes.get(index + 1) == Some(&b'/') => {
+                index = skip_line_comment(bytes, index + 2)
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                index = skip_block_comment(bytes, index + 2)
+            }
+            b'{' => {
+                depth = depth.saturating_add(1);
+                index = index.saturating_add(1);
+            }
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                index = index.saturating_add(1);
+            }
+            _ => index = index.saturating_add(1),
+        }
+    }
+    index
 }
 
 /// Convert a `snake_case`, `PascalCase`, or dotted identifier into a readable default label.

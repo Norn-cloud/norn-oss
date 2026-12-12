@@ -18,8 +18,6 @@ pub(crate) const GUARD: &str = "no-hardcoded-locale-maps";
 /// locale maps. Currently drained to zero; new entries may never be added.
 pub(crate) const KNOWN_LEGACY_LOCALE_MAPS: &[&str] = &[];
 
-const LEXICON_CALL: &str = "Norn.lexicon(";
-
 const FORBIDDEN_IDENTIFIERS: [&str; 10] = [
     "labelEn",
     "labelAr",
@@ -56,59 +54,155 @@ fn is_ui_surface_file(path: &str) -> bool {
         .is_some_and(|ext| matches!(ext, "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "json"))
 }
 
-fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$'
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TokenKind {
+    Identifier(String),
+    String(String),
+    Punct(char),
 }
 
-fn contains_identifier(line: &str, ident: &str) -> bool {
-    let bytes = line.as_bytes();
-    let mut offset = 0usize;
-    while let Some(pos) = line.get(offset..).and_then(|slice| slice.find(ident)) {
-        let start = offset.saturating_add(pos);
-        let end = start.saturating_add(ident.len());
-        let left_ok = start == 0
-            || bytes
-                .get(start.saturating_sub(1))
-                .is_none_or(|b| !is_ident_byte(*b));
-        let right_ok = bytes.get(end).is_none_or(|b| !is_ident_byte(*b));
-        if left_ok && right_ok {
-            return true;
+#[derive(Clone, Debug)]
+struct Token {
+    line: usize,
+    kind: TokenKind,
+}
+
+fn tokens(source: &str) -> Vec<Token> {
+    let mut out = Vec::new();
+    let mut chars = source.char_indices().peekable();
+    let mut line = 1usize;
+    let mut block_comment = false;
+    while let Some((at, ch)) = chars.next() {
+        if ch == '\n' {
+            line = line.saturating_add(1);
+            continue;
         }
-        offset = end;
+        if block_comment {
+            if ch == '*' && chars.peek().is_some_and(|(_, next)| *next == '/') {
+                chars.next();
+                block_comment = false;
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            continue;
+        }
+        if ch == '/' {
+            match chars.peek().map(|(_, next)| *next) {
+                Some('/') => {
+                    chars.next();
+                    for (_, next) in chars.by_ref() {
+                        if next == '\n' {
+                            line = line.saturating_add(1);
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Some('*') => {
+                    chars.next();
+                    block_comment = true;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if matches!(ch, '\'' | '"' | '`') {
+            let quote = ch;
+            let token_line = line;
+            let mut value = String::new();
+            let mut escaped = false;
+            for (_, next) in chars.by_ref() {
+                if next == '\n' {
+                    line = line.saturating_add(1);
+                }
+                if escaped {
+                    value.push(next);
+                    escaped = false;
+                } else if next == '\\' {
+                    escaped = true;
+                } else if next == quote {
+                    break;
+                } else {
+                    value.push(next);
+                }
+            }
+            out.push(Token {
+                line: token_line,
+                kind: TokenKind::String(value),
+            });
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || matches!(ch, '_' | '$') {
+            let mut end = at.saturating_add(ch.len_utf8());
+            while let Some((next_at, next)) = chars.peek().copied() {
+                if next.is_ascii_alphanumeric() || matches!(next, '_' | '$') {
+                    chars.next();
+                    end = next_at.saturating_add(next.len_utf8());
+                } else {
+                    break;
+                }
+            }
+            out.push(Token {
+                line,
+                kind: TokenKind::Identifier(source.get(at..end).unwrap_or_default().to_owned()),
+            });
+            continue;
+        }
+        out.push(Token {
+            line,
+            kind: TokenKind::Punct(ch),
+        });
     }
-    false
+    out
 }
 
-fn is_key_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$')
+fn is_forbidden(ident: &str) -> bool {
+    FORBIDDEN_IDENTIFIERS.contains(&ident)
 }
 
-/// The object keys on `line`: a bare or quoted name directly before a `:`,
-/// itself after `{`, `,` or the start of the line. `hidden:` is the key
-/// `hidden`, so it never reads as `en`, and a ternary's `? en :` is no key.
-fn object_keys(line: &str) -> impl Iterator<Item = &str> {
-    line.match_indices(':').filter_map(move |(colon, _)| {
-        let before = line.get(..colon)?.trim_end();
-        let last = before.chars().next_back()?;
-        let (key, lead) = if matches!(last, '"' | '\'') {
-            let inner = before.strip_suffix(last)?;
-            let open = inner.rfind(last)?;
-            (inner.get(open.saturating_add(1)..)?, inner.get(..open)?)
-        } else {
-            let start = before
-                .char_indices()
-                .rev()
-                .find(|(_, ch)| !is_key_char(*ch))
-                .map_or(0, |(at, ch)| at.saturating_add(ch.len_utf8()));
-            (before.get(start..)?, before.get(..start)?)
-        };
-        let opened = lead
-            .trim_end()
-            .chars()
-            .next_back()
-            .is_none_or(|ch| matches!(ch, '{' | ','));
-        (opened && !key.is_empty()).then_some(key)
-    })
+fn lexicon_exemptions(tokens: &[Token]) -> BTreeSet<usize> {
+    let mut exempt = BTreeSet::new();
+    let mut index = 0usize;
+    while index + 3 < tokens.len() {
+        let is_call = matches!(&tokens[index].kind, TokenKind::Identifier(name) if name == "Norn")
+            && matches!(
+                tokens.get(index + 1).map(|token| &token.kind),
+                Some(TokenKind::Punct('.'))
+            )
+            && matches!(tokens.get(index + 2).map(|token| &token.kind), Some(TokenKind::Identifier(name)) if name == "lexicon")
+            && matches!(
+                tokens.get(index + 3).map(|token| &token.kind),
+                Some(TokenKind::Punct('('))
+            );
+        if !is_call {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        let mut depth = 1usize;
+        index += 4;
+        while index < tokens.len() {
+            match &tokens[index].kind {
+                TokenKind::Punct('(') => depth = depth.saturating_add(1),
+                TokenKind::Punct(')') => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            index += 1;
+            if depth == 0 {
+                break;
+            }
+        }
+        exempt.extend(start..index);
+    }
+    exempt
+}
+
+fn token_name(token: &Token) -> Option<&str> {
+    match &token.kind {
+        TokenKind::Identifier(name) | TokenKind::String(name) => Some(name),
+        TokenKind::Punct(_) => None,
+    }
 }
 
 fn is_locale_key(key: &str, language: &str) -> bool {
@@ -119,91 +213,71 @@ fn is_locale_key(key: &str, language: &str) -> bool {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
 }
 
-fn has_inline_bilingual_map(line: &str) -> bool {
-    let (mut en, mut ar) = (false, false);
-    for key in object_keys(line) {
-        en |= is_locale_key(key, "en");
-        ar |= is_locale_key(key, "ar");
-    }
-    en && ar
-}
-
-/// Parenthesis depth after `line` inside a `Norn.lexicon(...)` call, given the
-/// depth before it; quoted text is skipped.
-fn lexicon_depth_after(line: &str, depth: usize) -> usize {
-    let scanned = if depth > 0 {
-        line
-    } else if let Some(at) = line.find(LEXICON_CALL) {
-        line.get(at.saturating_add(LEXICON_CALL.len()).saturating_sub(1)..)
-            .unwrap_or_default()
-    } else {
-        return 0;
-    };
-    let (mut depth, mut quote, mut escaped) = (depth, None::<char>, false);
-    for ch in scanned.chars() {
-        if let Some(open) = quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == open {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '"' | '\'' | '`' => quote = Some(ch),
-            '(' => depth = depth.saturating_add(1),
-            ')' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        if depth == 0 {
-            break;
-        }
-    }
-    depth
-}
-
-fn strip_line_comment(line: &str) -> &str {
-    let trimmed = line.trim();
-    if trimmed.starts_with("//") || trimmed.starts_with('*') || trimmed.starts_with("/*") {
-        ""
-    } else {
-        trimmed
-    }
-}
-
-/// Scan a single UI, Studio or `OpenUI` source file for hardcoded per-locale
-/// maps. Only the lines of a `Norn.lexicon(...)` call are exempt.
+/// Scan source tokens so object keys can span lines without mixing nested objects.
 #[must_use]
 pub(crate) fn scan_source(path: &str, text: &str) -> Vec<Violation> {
+    let all = tokens(text);
+    let exempt = lexicon_exemptions(&all);
+    let tokens: Vec<&Token> = all
+        .iter()
+        .enumerate()
+        .filter_map(|(index, token)| (!exempt.contains(&index)).then_some(token))
+        .collect();
     let mut findings = Vec::new();
-    let mut lexicon_depth = 0;
-    for (idx, raw_line) in text.lines().enumerate() {
-        let code = strip_line_comment(raw_line);
-        let in_lexicon = lexicon_depth > 0 || code.contains(LEXICON_CALL);
-        lexicon_depth = lexicon_depth_after(code, lexicon_depth);
-        if code.is_empty() || in_lexicon {
-            continue;
-        }
-        let line_no = idx.saturating_add(1);
-        for ident in FORBIDDEN_IDENTIFIERS {
-            if contains_identifier(code, ident) {
-                findings.push(violation(
-                    GUARD,
-                    format!(
-                        "{path}:{line_no}: hardcoded locale map identifier `{ident}`; resolve labels from GET /v1/labels?locale=... (LEXICON-1) or <T>"
-                    ),
-                ));
+    let mut emitted = BTreeSet::new();
+    let mut objects: Vec<(bool, bool, usize)> = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let previous = index.checked_sub(1).and_then(|i| tokens.get(i)).copied();
+        let before_previous = index.checked_sub(2).and_then(|i| tokens.get(i)).copied();
+        match &token.kind {
+            TokenKind::Punct('{') => objects.push((false, false, token.line)),
+            TokenKind::Punct('}') => {
+                if let Some((en, ar, line)) = objects.pop()
+                    && en
+                    && ar
+                    && emitted.insert((line, "map"))
+                {
+                    findings.push(violation(GUARD, format!(
+                        "{path}:{line}: hardcoded inline bilingual locale map; resolve labels from GET /v1/labels?locale=... (LEXICON-1) or <T>"
+                    )));
+                }
             }
-        }
-        if has_inline_bilingual_map(code) {
-            findings.push(violation(
-                GUARD,
-                format!(
-                    "{path}:{line_no}: hardcoded inline bilingual locale map; resolve labels from GET /v1/labels?locale=... (LEXICON-1) or <T>"
-                ),
-            ));
+            TokenKind::Punct(':') => {
+                let valid_key = previous.and_then(token_name).is_some()
+                    && before_previous
+                        .is_some_and(|token| matches!(&token.kind, TokenKind::Punct('{' | ',')));
+                if valid_key {
+                    if let (Some(key), Some((en, ar, _))) =
+                        (previous.and_then(token_name), objects.last_mut())
+                    {
+                        *en |= is_locale_key(key, "en");
+                        *ar |= is_locale_key(key, "ar");
+                    }
+                }
+            }
+            TokenKind::Identifier(ref ident) if is_forbidden(ident) => {
+                if emitted.insert((token.line, ident.as_str())) {
+                    findings.push(violation(GUARD, format!(
+                        "{path}:{}: hardcoded locale map identifier `{ident}`; resolve labels from GET /v1/labels?locale=... (LEXICON-1) or <T>", token.line
+                    )));
+                }
+            }
+            TokenKind::String(ref key)
+                if is_forbidden(key)
+                    && previous.is_some_and(|token| {
+                        matches!(&token.kind, TokenKind::Punct('{' | ','))
+                    })
+                    && tokens
+                        .get(index + 1)
+                        .is_some_and(|token| matches!(&token.kind, TokenKind::Punct(':'))) =>
+            {
+                if emitted.insert((token.line, key.as_str())) {
+                    findings.push(violation(GUARD, format!(
+                        "{path}:{}: hardcoded locale map identifier `{key}`; resolve labels from GET /v1/labels?locale=... (LEXICON-1) or <T>", token.line
+                    )));
+                }
+            }
+            _ => {}
         }
     }
     findings
@@ -246,13 +320,18 @@ const viewLabels = { en: 'a', ar: 'b' }"#;
 
     #[test]
     fn locale_maps_are_flagged_by_key_outside_lexicon_calls_only() {
-        let after_lexicon = "Norn.lexicon({ en: 1 })\nconst m = { en: 'a', ar: 'b' }";
-        for (source, flagged) in [(SOURCE, &["1", "2", "8", "8"][..]), (after_lexicon, &["2"])] {
-            let lines: Vec<String> = super::scan_source("apps/studio/src/view.tsx", source)
+        let layered = "const multiline = {\n  en: \"Invoice\",\n  \"ar-EG\": \"فاتورة\",\n}\nconst unrelated = { en: enabled, nested: { ar: archived } }\nconst hint = \"labelEn\"\nconst quoted = { \"labelEn\": \"Invoice\" }\nconst x = Norn.lexicon ({\n  entries: [{ label: { en: \"A (1)\", ar: \"أ\" } }], // ( keeps no depth\n}); const after = { labelAr: \"Invoice\" }\nconst tail = { labelEn: \"Invoice\" } // labelEn is ignored\nconst commentOnly = { en: 1, /* ar: 2 */ }\n";
+        let after_lexicon = "Norn.lexicon ({ en: 1 })\nconst m = { en: 'a', ar: 'b' }";
+        for (source, expected) in [
+            (SOURCE, &[1, 2, 8, 8][..]),
+            (after_lexicon, &[2]),
+            (layered, &[1, 7, 9, 10]),
+        ] {
+            let lines: Vec<usize> = super::scan_source("apps/studio/src/view.tsx", source)
                 .into_iter()
-                .filter_map(|found| Some(found.message.split(':').nth(1)?.to_owned()))
+                .filter_map(|finding| finding.message.split(':').nth(1)?.parse().ok())
                 .collect();
-            assert_eq!(lines, flagged);
+            assert_eq!(lines, expected);
         }
     }
 }

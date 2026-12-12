@@ -345,8 +345,13 @@ fn i18n_extract_sync_and_check_then_dev_serves_rtl_labels_with_etag() -> TestRes
         };
         Ok(crate::i18n::execute(&args)?)
     };
+    let catalog = repo_root().join("crates/norn-cli/tests/fixtures/i18n/layered.ts");
+    std::fs::copy(catalog, &lexicon)?;
+    let preview = ["--lexicon", &lex_arg, "--locale", "ar-EG", "--dry-run"];
+    assert!(i18n("sync", &preview)?.1);
     assert!(i18n("extract", &["--out", &lex_arg])?.1);
     let extracted = std::fs::read_to_string(&lexicon)?;
+    assert!(extracted.contains("حفظ") && extracted.contains("tenant"));
     for dry_run in [true, false] {
         let mut sync = vec!["--lexicon", &lex_arg, "--locale", "ar-EG", "--json"];
         sync.extend(dry_run.then_some("--dry-run"));

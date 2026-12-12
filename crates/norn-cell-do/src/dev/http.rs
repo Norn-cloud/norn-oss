@@ -286,9 +286,11 @@ fn encode_response(
         || "cache-control: no-store\r\n".to_owned(),
         |etag| format!("cache-control: no-cache\r\netag: {etag}\r\n"),
     );
+    let length = (status != 304)
+        .then(|| format!("content-length: {}\r\n", body.len()))
+        .unwrap_or_default();
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\n{caching}content-length: {}\r\nconnection: {}\r\n\r\n",
-        body.len(),
+        "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\n{caching}{length}connection: {}\r\n\r\n",
         if open { "keep-alive" } else { "close" },
     );
     let mut bytes = Vec::with_capacity(head.len().saturating_add(body.len()));

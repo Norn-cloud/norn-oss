@@ -36,6 +36,7 @@ struct ParitySpec {
     envelope_token: &'static str,
     http_route: &'static str,
     dev_server_token: Option<&'static str>,
+    dispatch_token: Option<&'static str>,
 }
 
 const PARITY_MATRIX: &[ParitySpec] = &[
@@ -46,6 +47,7 @@ const PARITY_MATRIX: &[ParitySpec] = &[
         envelope_token: "\"entity\"",
         http_route: "\"/v1/objects/{type}\"",
         dev_server_token: Some("\"/v1/objects/\""),
+        dispatch_token: None,
     },
     ParitySpec {
         variant: "Action",
@@ -54,6 +56,7 @@ const PARITY_MATRIX: &[ParitySpec] = &[
         envelope_token: "\"action\"",
         http_route: "\"/v1/actions\"",
         dev_server_token: Some("\"/v1/actions\""),
+        dispatch_token: None,
     },
     ParitySpec {
         variant: "Rule",
@@ -62,6 +65,7 @@ const PARITY_MATRIX: &[ParitySpec] = &[
         envelope_token: "\"rule\"",
         http_route: "\"/v1/definitions\"",
         dev_server_token: Some("\"/v1/definitions\""),
+        dispatch_token: None,
     },
     ParitySpec {
         variant: "Law",
@@ -70,6 +74,7 @@ const PARITY_MATRIX: &[ParitySpec] = &[
         envelope_token: "\"law\"",
         http_route: "\"/v1/definitions\"",
         dev_server_token: Some("\"/v1/definitions\""),
+        dispatch_token: None,
     },
     ParitySpec {
         variant: "Setting",
@@ -78,6 +83,7 @@ const PARITY_MATRIX: &[ParitySpec] = &[
         envelope_token: "\"setting\"",
         http_route: "\"/v1/definitions\"",
         dev_server_token: Some("\"/v1/definitions\""),
+        dispatch_token: None,
     },
     ParitySpec {
         variant: "Policy",
@@ -86,6 +92,7 @@ const PARITY_MATRIX: &[ParitySpec] = &[
         envelope_token: "\"policy\"",
         http_route: "\"/v1/access\"",
         dev_server_token: None,
+        dispatch_token: None,
     },
     ParitySpec {
         variant: "Labels",
@@ -94,6 +101,7 @@ const PARITY_MATRIX: &[ParitySpec] = &[
         envelope_token: "\"labels\"",
         http_route: "\"/v1/labels\"",
         dev_server_token: Some("LABELS_PATH"),
+        dispatch_token: Some("Some(Route::View | Route::Labels)"),
     },
 ];
 
@@ -213,15 +221,15 @@ fn check_parity(
         if !artifact_kinds.contains(*name) {
             findings.push(violation(
                 GUARD,
-                format!(
-                    "stale exempt ArtifactKind::{name} no longer exists in {ARTIFACT_KIND_FILE}"
-                ),
+                format!("{ARTIFACT_KIND_FILE}: stale exempt ArtifactKind::{name} no longer exists"),
             ));
         }
         if reason.trim().is_empty() {
             findings.push(violation(
                 GUARD,
-                format!("exempt ArtifactKind::{name} must state an audit reason"),
+                format!(
+                    "{ARTIFACT_KIND_FILE}: exempt ArtifactKind::{name} must state an audit reason"
+                ),
             ));
         }
     }
@@ -231,7 +239,7 @@ fn check_parity(
             findings.push(violation(
                 GUARD,
                 format!(
-                    "stale parity entry ArtifactKind::{} no longer exists",
+                    "{ARTIFACT_KIND_FILE}: stale parity entry ArtifactKind::{} no longer exists",
                     spec.variant
                 ),
             ));
@@ -282,6 +290,17 @@ fn check_parity(
                 ),
             ));
         }
+        if let Some(dispatch) = spec.dispatch_token
+            && !cell_server_src.contains(dispatch)
+        {
+            findings.push(violation(
+                GUARD,
+                format!(
+                    "{CELL_SERVER_FILE}: ArtifactKind::{} is missing cell dispatch `{dispatch}` to v2::read",
+                    spec.variant
+                ),
+            ));
+        }
         if let Some(dev_token) = spec.dev_server_token
             && !dev_server_src.contains(dev_token)
         {
@@ -310,6 +329,7 @@ mod tests {
                 spec.envelope_token,
                 spec.http_route,
                 dev,
+                spec.dispatch_token.unwrap_or_default(),
             ]
         });
         let wired = wired.collect::<Vec<_>>().join(" ");
@@ -320,9 +340,38 @@ mod tests {
             .iter()
             .map(|spec| spec.compiler_builder.to_owned());
         let builders = builders.collect();
-        for (src, refusals) in [(wired.clone(), 1), (wired.replace("lexicon,", ""), 2)] {
-            let found = check_parity(&kinds, &builders, &src, &src, &src, &src, &src);
+        for (src, dispatch, refusals) in [
+            (wired.clone(), true, 1),
+            (wired.replace("lexicon,", ""), true, 2),
+            (wired.clone(), false, 2),
+        ] {
+            let cell = if dispatch {
+                wired.clone()
+            } else {
+                wired.replace("Some(Route::View | Route::Labels)", "Some(Route::View)")
+            };
+            let found = check_parity(&kinds, &builders, &src, &src, &src, &cell, &src);
             assert_eq!(found.len(), refusals, "{found:?}");
         }
+        let without_model: BTreeSet<String> = kinds
+            .iter()
+            .filter(|kind| *kind != "Model")
+            .cloned()
+            .collect();
+        let stale = check_parity(
+            &without_model,
+            &builders,
+            &wired,
+            &wired,
+            &wired,
+            &wired,
+            &wired,
+        );
+        assert!(
+            stale.iter().any(|finding| finding.message.starts_with(
+                "crates/norn-ir/src/artifact_governance.rs: stale exempt ArtifactKind::Model"
+            )),
+            "{stale:?}"
+        );
     }
 }

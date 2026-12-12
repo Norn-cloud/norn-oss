@@ -30,9 +30,7 @@ fn run_one(scratch: &TempWorkspace, scenario: &Value) -> Result<String, Box<dyn 
     Ok(output.stderr)
 }
 
-const TICKET_TS: &str = r#"import { Schema } from "effect"; import { Norn } from "@norn/authoring"
-export const Ticket = Norn.type({ name: "ops.Ticket", title: "Ticket", version: "0.1.0", properties: Schema.Struct({ ticket_id: Schema.String }), identity: [{ name: "primary", properties: ["ticket_id"] }] })
-"#;
+use crate::test_support::TICKET_TS;
 
 #[test]
 fn scenario_upload_ingests_verified_csv_through_admitted_mapping() -> TestResult {
@@ -206,12 +204,7 @@ fn observation_capture_quarantine_and_replay_use_the_authoritative_cell() -> Tes
     Ok(())
 }
 
-const LEAVE_PACK_WITHOUT_LAW_TS: &str = r#"import { Schema } from "effect"; import { Norn } from "@norn/authoring"
-export const Request = Norn.type({ name: "leave.Request", title: "Leave request", version: "1.0.0", properties: Schema.Struct({ id: Schema.String, days: Schema.Int }), identity: [{ name: "primary", properties: ["id"] }] })
-const Input = Schema.Struct({ id: Schema.String, days: Schema.Int })
-export const Submit = Norn.action({ id: "leave.submit", title: "Submit a leave request", version: "1.0.0", scopeRequired: ["orgId", "environmentId"], input: Input, output: Schema.Struct({ id: Schema.String }), idempotent: true, ledgered: true, effect: { kind: "upsert_input_object", type: Request, objectIdField: "id", writeMode: { kind: "create_only" } }, writes: [{ type: Request, change: "created" }] })
-export const LeavePack = Norn.pack({ id: "leave.pack", title: "Leave", version: "1.0.0", artifacts: [Request, Submit] })
-"#;
+const LEAVE_PACK_WITHOUT_LAW_TS: &str = include_str!("../../tests/fixtures/leave_without_law.ts");
 
 #[rustfmt::skip]
 fn exploration_result(replies: &[Value], index: usize) -> Result<&Value, Box<dyn Error>> {

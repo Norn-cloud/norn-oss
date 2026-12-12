@@ -577,14 +577,16 @@ fn route_labels(cell: &LocalCell, req: &HttpRequest, actor: Option<&LocalActor>)
         locale: query_map.get("locale").cloned().unwrap_or_default(),
         version,
     };
-    let if_none_match = req
-        .headers
-        .get("if-none-match")
-        .and_then(|vals| vals.first())
-        .map(String::as_str);
+    let if_none_match = req.headers.get("if-none-match").map(|values| {
+        values
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    });
     match cell.get_labels(&query, actor) {
         Ok(catalog) => {
-            if norn_api::label_routes::etag_matches(if_none_match, &catalog.etag) {
+            if norn_api::label_routes::etag_matches(if_none_match.as_deref(), &catalog.etag) {
                 return HttpResponse::with_etag(304, String::new(), catalog.etag);
             }
             match serde_json::to_string(&catalog) {

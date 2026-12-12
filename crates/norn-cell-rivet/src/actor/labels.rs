@@ -4,6 +4,17 @@
 use rivetkit::{ActorHttpResponse, Response};
 use serde_json::Value;
 
+/// Join repeated validators as the comma-separated list RFC 9110 defines.
+pub(super) fn joined_if_none_match(headers: &http::HeaderMap) -> Option<String> {
+    let value = headers
+        .get_all("if-none-match")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect::<Vec<_>>()
+        .join(", ");
+    (!value.is_empty()).then_some(value)
+}
+
 /// Attach the deterministic `ETag` header to `200 OK` `/v1/labels` responses
 /// and convert matching `If-None-Match` requests into `304 Not Modified`.
 /// A response that cannot be rebuilt with the header is a `500` refusal.

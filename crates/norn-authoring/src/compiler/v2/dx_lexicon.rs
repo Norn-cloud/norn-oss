@@ -148,6 +148,13 @@ fn lexicon_id(
                 Err(name_error(node, raw))
             }
         }
+        Some(domain)
+            if !stripped
+                .strip_prefix(&domain.namespace)
+                .is_some_and(|suffix| suffix.starts_with('.')) =>
+        {
+            Err(name_error(node, raw))
+        }
         Some(_) | None => {
             if is_dotted_id(stripped, 2) {
                 Ok(stripped.to_owned())
@@ -246,7 +253,12 @@ fn build_label_entry(
     if let Some(node) = record.get("review") {
         for (tag, value, _) in scope.entries(node)? {
             let status = parse_review(scope, value)?;
-            review.insert(tag.to_owned(), status);
+            let canonical = label
+                .0
+                .keys()
+                .find(|key| key.eq_ignore_ascii_case(tag))
+                .map_or(tag, String::as_str);
+            review.insert(canonical.to_owned(), status);
         }
     }
     let aliases = match record.get("aliases") {

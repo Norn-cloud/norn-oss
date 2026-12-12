@@ -103,19 +103,28 @@ export interface LexiconDef<Id extends string = string> {
   readonly glossary: ReadonlyArray<GlossaryLock>
 }
 
+type CatalogId<Id extends string> = Id extends `${infer Name}.labels` ? Name : Id
+type QualifiedId<NS extends string, Id extends string> =
+  Id extends `${NS}.${string}` ? Id : Id extends `${string}.${string}` ? never : `${NS}.${Id}`
+
+function catalogId(id: string): string {
+  return id.endsWith(".labels") ? id.slice(0, -7) : id
+}
+
 /** `Norn.lexicon(spec)` (standalone overlay) or `Norn.lexicon(domain, spec)` (domain-bound). */
-export function lexicon<const Id extends string>(spec: LexiconSpec<Id>): LexiconDef<Id>
+export function lexicon<const Id extends string>(spec: LexiconSpec<Id>): LexiconDef<CatalogId<Id>>
 export function lexicon<const NS extends string, const Id extends string>(
   domain: DomainDef<NS>,
   spec: LexiconSpec<Id>,
-): LexiconDef<`${NS}.${Id}`>
+): LexiconDef<QualifiedId<NS, CatalogId<Id>>>
 export function lexicon(first: unknown, second?: unknown): LexiconDef {
   if (second === undefined) {
     const spec = mint<LexiconSpec>(first)
+    const id = catalogId(spec.id)
     return {
       kind: "lexicon",
-      id: spec.id,
-      title: spec.title ?? spec.id,
+      id,
+      title: spec.title ?? id,
       version: spec.version ?? "0.1.0",
       layer: spec.layer ?? "base",
       requiredLocales: spec.requiredLocales ?? [],
@@ -128,7 +137,11 @@ export function lexicon(first: unknown, second?: unknown): LexiconDef {
   }
   const domain = mint<DomainDef>(first)
   const spec = mint<LexiconSpec>(second)
-  const qualified = spec.id.includes(".") ? spec.id : `${domain.namespace}.${spec.id}`
+  const id = catalogId(spec.id)
+  if (id.includes(".") && !id.startsWith(`${domain.namespace}.`)) {
+    throw new Error("Lexicon ID must belong to its domain namespace")
+  }
+  const qualified = id.includes(".") ? id : `${domain.namespace}.${id}`
   return {
     kind: "lexicon",
     id: qualified,

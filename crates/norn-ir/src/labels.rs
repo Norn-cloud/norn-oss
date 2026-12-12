@@ -13,7 +13,7 @@
 //! Catalogs layer: a downstream pack (a tenant or locale pack) may add or
 //! replace labels for upstream definitions without touching them. For one
 //! target and locale, a candidate catalog's label replaces the installed
-//! base's; two candidate catalogs that both label the same target and locale
+//! base's; two candidate catalogs in the same layer that label the same target and locale
 //! are refused (`norn-checker`), never resolved by order.
 use crate::i18n::LocaleText;
 use schemars::JsonSchema;
@@ -220,6 +220,24 @@ pub struct LabelCatalogRoot {
     )]
     #[schemars(with = "crate::JsonObject")]
     pub extensions: Option<crate::JsonObject>,
+}
+
+impl LabelCatalogRoot {
+    /// Precedence shared by label admission and presentation. Legacy catalogs are base.
+    #[must_use]
+    pub fn layer_rank(&self) -> u8 {
+        if let Some(ext) = &self.extensions
+            && let Some(crate::JsonValue::Object(meta)) = ext.get("norn.v2/1.0.0")
+            && let Some(crate::JsonValue::String(layer)) = meta.get("layer")
+        {
+            return match layer.as_str() {
+                "tenant" => 2,
+                "industry" => 1,
+                _ => 0,
+            };
+        }
+        0
+    }
 }
 
 /// Whether `tag` is a well-formed BCP 47 language tag (RFC 5646 syntax, not

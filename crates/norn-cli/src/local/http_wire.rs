@@ -417,10 +417,12 @@ pub(super) fn write_http_response(
     } else {
         response.body.as_str()
     };
+    let length = (response.status != 304)
+        .then(|| format!("content-length: {}\r\n", body_bytes.len()))
+        .unwrap_or_default();
     let head = format!(
-        "HTTP/1.1 {} {reason}\r\ncontent-type: application/json\r\ncache-control: no-store\r\n{etag_line}content-length: {}\r\nconnection: close\r\n\r\n",
-        response.status,
-        body_bytes.len()
+        "HTTP/1.1 {} {reason}\r\ncontent-type: application/json\r\ncache-control: no-store\r\n{etag_line}{length}connection: close\r\n\r\n",
+        response.status
     );
     let mut wire = Vec::with_capacity(head.len().saturating_add(body_bytes.len()));
     wire.extend_from_slice(head.as_bytes());
