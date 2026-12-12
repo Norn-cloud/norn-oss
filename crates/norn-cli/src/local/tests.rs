@@ -206,18 +206,20 @@ fn scenario_assert_preserves_exact_decimals_and_distinguishes_numeric_strings() 
 #[test]
 fn load_packs_preserves_layers_refuses_duplicate_base_and_shares_budget() -> TestResult {
     let scratch = TempWorkspace::new("pack-layers")?;
-    let base_a = scratch.write("base-a.json", &json!([{ "artifactId": "core.a.entity" }]).to_string())?;
-    let base_b = scratch.write("base-b.json", &json!([{ "artifactId": "core.b.entity" }]).to_string())?;
-    let app_spoof = scratch.write("app-spoof.json", &json!([{ "artifactId": "core.a.entity" }]).to_string())?;
+    let pack = |path, id: &str| scratch.write(path, &json!([{ "artifactId": id }]).to_string());
+    let (base_a, base_b, app_spoof) = (pack("base-a.json","core.a.entity")?, pack("base-b.json","core.b.entity")?, pack("app-spoof.json","core.a.entity")?);
+    let public = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, std::array::from_fn::<_, 32, _>(|i| if i == 0 { 88_u8 } else { 102 }));
+    for (id, valid) in [("rev.labels.entity", true), ("missing.entity", false)] {
+        let config = format!(r#"{{"rootPublicKey":"{public}","protected":["{id}"],"baseline":{REVEAL_ROUTE_PACK}}}"#);
+        assert_eq!(super::serve_seal::load(&scratch.write("seal.json", &config)?).is_ok(), valid);
+    }
     let load_error = |err| match err { super::pack::PackLoadError::Diagnostics(doc) => format!("load_packs diagnostics: {doc}"), super::pack::PackLoadError::Io(msg) => format!("load_packs io error: {msg}") };
     let loaded = load_packs(std::slice::from_ref(&base_a), Some(&PackInput::Artifacts(app_spoof)), "org_demo", "dev").map_err(load_error)?;
     assert_eq!((loaded.base.artifacts.len(), loaded.app_artifacts.len()), (1, 1));
     assert!(load_packs(&[base_a.clone(), base_a.clone()], None, "org_demo", "dev").is_err(), "duplicate base artifactId must fail closed");
     let combined_cap = std::fs::metadata(&base_a)?.len().saturating_add(10);
     let limited = load_packs_with_budget(std::slice::from_ref(&base_a), None, "org_demo", "dev", combined_cap).map_err(load_error)?;
-    let candidate = PackInput::Artifacts(base_b.clone());
-    assert!(limited.base.replacement(&candidate, "org_demo", "dev", None).is_err());
-    assert!(loaded.base.replacement(&candidate, "org_demo", "dev", None).is_ok());
+    assert_eq!([&limited.base, &loaded.base].map(|base| base.replacement(&PackInput::Artifacts(base_b.clone()), "org_demo", "dev", None).is_ok()), [false, true]);
     assert!(load_packs_with_budget(&[base_a, base_b], None, "org_demo", "dev", combined_cap).is_err(), "combined packs exceeding aggregate budget must fail closed");
     Ok(())
 }

@@ -373,7 +373,7 @@ mod tests {
         let original = item_set(&["cache.Item", "cache.Unit"]).replacen(r#""dependencies":[]"#, r#""dependencies":[{"artifactId":"cache.Unit.entity","version":"1.0.0","kind":"entity","required":true}]"#, 1);
         let drift = original.replace(r#""name":"cache.Unit","namespace""#, r#""name":"Updated Unit","namespace""#);
         let changed = drift.replace(r#""name":"cache.Item","namespace""#, r#""name":"Updated Item","namespace""#);
-        let model = |set| reopen_model(set, Serving::ACTIONS).map_err(|e| e.message);
+        let model = |set: &str| reopen_model(set, Serving::ACTIONS).map_err(|e| e.message);
         let store = HostStore::open(&dir.path().join("sealed.sqlite"), model(&original)?, StoreOptions::default())?;
         let mut host = DevHost::from_store(store, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?;
         let active = host.install_definitions(model(&original)?, def_input(original.clone(), "v1", 1), None).map_err(|e| e.message)?;
