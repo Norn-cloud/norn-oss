@@ -138,7 +138,7 @@ fn typed_rule() -> Option<Json> {
     }
     for body in [Json::Null, json!("true")] {
         let mut mixed = wire.clone();
-        mixed["body"] = body;
+        mixed.as_object_mut()?.insert("body".into(), body);
         if RulePayloadV3::decode(mixed).is_ok() {
             return None;
         }
