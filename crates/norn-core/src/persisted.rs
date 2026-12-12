@@ -11,7 +11,7 @@ use norn_ir::v2::ty::CoreType;
 const NANOS_PER_SEC: i128 = 1_000_000_000;
 const SECS_PER_DAY: i128 = 86_400;
 
-/// Convert a persisted [`RuntimeValue`] into a [`Value`] of `ty`, returning
+/// Convert a persisted [`RuntimeValue`] into a [`Value`] of `ty`.
 /// Returns `None` for unsupported representations. Range checks belong to [`crate::ValidatedInputs`].
 #[must_use]
 pub fn core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
@@ -90,7 +90,7 @@ pub fn core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
     }
 }
 
-/// `number` at `scale` decimal places, exactly; `None` when it has more.
+/// Rescale exactly. Return `None` on overflow or loss of precision.
 #[must_use]
 pub fn rescale(number: Dec, scale: u8) -> Option<Dec> {
     if number.scale() == scale {
