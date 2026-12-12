@@ -31,6 +31,7 @@ pub mod aggregate_input;
 pub mod business_pack;
 pub mod calendar;
 pub mod cell_id;
+pub mod completeness;
 pub mod connector;
 pub mod customization;
 pub mod data_quality;
@@ -281,11 +282,8 @@ pub use widget_ux::{
     WidgetVersionConflictBinding, WidgetView, WidgetViewKind, WidgetViewSubject, ZenCondition,
 };
 
-/// Representation-independent JSON number classification, re-exported for downstream kernel crates.
-pub use norn_canonical::{JsonNumber, JsonNumberKind, json_tree_from_value};
-
-/// Deterministic per-thread work counters, re-exported without a direct `norn-canonical` edge.
-pub use norn_canonical::counters;
+/// Representation-independent JSON numbers and deterministic per-thread work counters.
+pub use norn_canonical::{JsonNumber, JsonNumberKind, counters, json_tree_from_value};
 
 /// Norn1 canonical JSON and hash profiles for ring-0 crates without a direct `norn-canonical` edge.
 pub mod canonical {

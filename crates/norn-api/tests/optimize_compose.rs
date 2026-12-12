@@ -7,7 +7,7 @@ use norn_api::compose_routes::{ComposeHttpRequest, compose_questions};
 use norn_api::host::DevHost;
 use norn_api::optimize_routes::{OptimizeRequest, run_optimization};
 use norn_api::refusal::Refusal;
-use norn_api::scope::{CellScope, ScopeQuery};
+use norn_api::scope::ScopeQuery;
 use norn_cell::engine::NativeEngine;
 use norn_cell::{HostStore, Model};
 
@@ -24,19 +24,12 @@ impl Authorizer for AllowReaders {
 }
 
 fn demo_host() -> Result<(DevHost<NativeEngine>, ScopeQuery), Box<dyn std::error::Error>> {
-    let scope = CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    };
+    let scope = crate::cell_fixture::demo_scope();
     let store = HostStore::open_in_memory(Model::from_definitions(&[], &[])?)?;
-    let host = DevHost::from_store(store, scope.clone(), |_cmd| BTreeMap::new())
+    let host = DevHost::from_store(store, scope, |_cmd| BTreeMap::new())
         .map_err(|err| format!("{err:?}"))?
         .with_authorizer(AllowReaders);
-    let query = ScopeQuery {
-        org_id: Some(scope.org_id),
-        environment_id: Some(scope.environment_id),
-    };
-    Ok((host, query))
+    Ok((host, crate::cell_fixture::demo_query()))
 }
 
 fn ref_pair<T>(res: Result<T, Refusal>) -> Option<(u16, String)> {

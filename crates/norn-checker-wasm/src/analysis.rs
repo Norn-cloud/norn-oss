@@ -6,6 +6,16 @@ use crate::checker::{AbiError, TenantInput, envelopes_or_invalid, parse_array};
 use norn_checker::TenantLayer;
 use norn_ir::PropertyTypeName;
 
+/// Compare a reviewed probe without reading a cell or granting access.
+///
+/// # Errors
+/// Returns an error for malformed probes or ambiguous identities.
+pub fn compare_completeness_json(probe_json: &str) -> Result<String, String> {
+    let probe = serde_json::from_str(probe_json).map_err(|error| error.to_string())?;
+    let report = norn_checker::completeness::compare(&probe)?;
+    serde_json::to_string(&report).map_err(|error| error.to_string())
+}
+
 #[derive(Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProofContextInput {

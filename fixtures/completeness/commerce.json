@@ -1,0 +1,419 @@
+{
+  "pins": {
+    "profileRevision": "commerce-1",
+    "bindingRevision": "mapping-1",
+    "definitionRevision": "model-1",
+    "scopeRef": "scope-1",
+    "runRef": "synthetic-1",
+    "windowRef": "window-1",
+    "origin": "synthetic"
+  },
+  "firstCommit": 1,
+  "assertions": [
+    {
+      "requirementId": "inventory",
+      "assertionId": "reserve",
+      "source": {
+        "locator": "fixture/inventory",
+        "revision": "1",
+        "license": "Apache-2.0"
+      },
+      "applicability": "applicable",
+      "rationale": "Reviewed synthetic control",
+      "analysis": "transaction_effect",
+      "trigger": "confirm@1",
+      "effect": "reserve@1",
+      "keys": [
+        "line",
+        "order",
+        "quantity",
+        "unit"
+      ],
+      "cardinality": "exactly_one",
+      "sources": [
+        "reserve@1",
+        "confirm@1"
+      ],
+      "deadlineCommit": 10,
+      "remediation": "Link exactly one reservation to the confirmed line."
+    },
+    {
+      "requirementId": "inventory",
+      "assertionId": "release",
+      "source": {
+        "locator": "fixture/inventory",
+        "revision": "1",
+        "license": "Apache-2.0"
+      },
+      "applicability": "applicable",
+      "rationale": "Reviewed synthetic control",
+      "analysis": "compensation",
+      "trigger": "cancel-confirmed@1",
+      "effect": "release@1",
+      "keys": [
+        "line",
+        "order",
+        "quantity",
+        "unit"
+      ],
+      "cardinality": "exactly_one",
+      "sources": [
+        "release@1",
+        "cancel-confirmed@1"
+      ],
+      "deadlineCommit": 10,
+      "remediation": "Link a release to the cancelled reservation."
+    },
+    {
+      "requirementId": "payment",
+      "assertionId": "hold",
+      "source": {
+        "locator": "fixture/payment",
+        "revision": "1",
+        "license": "Apache-2.0"
+      },
+      "applicability": "applicable",
+      "rationale": "Reviewed synthetic control",
+      "analysis": "decision",
+      "trigger": "report@1",
+      "effect": "hold@1",
+      "keys": [
+        "amount",
+        "currency",
+        "order"
+      ],
+      "cardinality": "exactly_one",
+      "sources": [
+        "hold@1",
+        "report@1"
+      ],
+      "deadlineCommit": 10,
+      "remediation": "Keep unconfirmed transfers on hold."
+    },
+    {
+      "requirementId": "payment",
+      "assertionId": "settlement",
+      "source": {
+        "locator": "fixture/payment",
+        "revision": "1",
+        "license": "Apache-2.0"
+      },
+      "applicability": "applicable",
+      "rationale": "Reviewed synthetic control",
+      "analysis": "attribution",
+      "trigger": "report@1",
+      "effect": "settle@1",
+      "keys": [
+        "amount",
+        "currency",
+        "order"
+      ],
+      "cardinality": "exactly_one",
+      "sources": [
+        "settle@1",
+        "report@1"
+      ],
+      "deadlineCommit": 10,
+      "remediation": "Resolve the independent settlement receipt."
+    },
+    {
+      "requirementId": "payment",
+      "assertionId": "measure",
+      "source": {
+        "locator": "fixture/payment",
+        "revision": "1",
+        "license": "Apache-2.0"
+      },
+      "applicability": "applicable",
+      "rationale": "Reviewed synthetic control",
+      "analysis": "measurement",
+      "trigger": "settle@1",
+      "effect": "balance@1",
+      "keys": [
+        "amount",
+        "currency",
+        "order"
+      ],
+      "cardinality": "exactly_one",
+      "sources": [
+        "balance@1",
+        "settle@1"
+      ],
+      "deadlineCommit": 10,
+      "remediation": "Read the linked balance."
+    }
+  ],
+  "bindings": [
+    {
+      "requirementId": "inventory",
+      "assertionId": "reserve",
+      "implementationIds": [
+        "confirm@1",
+        "reserve@1"
+      ],
+      "missingBindings": [],
+      "pathRefs": [
+        "reserve-path"
+      ],
+      "guardRefs": [],
+      "policyRefs": [
+        "policy-1"
+      ],
+      "opaqueEdges": []
+    },
+    {
+      "requirementId": "inventory",
+      "assertionId": "release",
+      "implementationIds": [
+        "cancel-confirmed@1",
+        "release@1"
+      ],
+      "missingBindings": [],
+      "pathRefs": [
+        "release-path"
+      ],
+      "guardRefs": [],
+      "policyRefs": [
+        "policy-1"
+      ],
+      "opaqueEdges": []
+    },
+    {
+      "requirementId": "payment",
+      "assertionId": "hold",
+      "implementationIds": [
+        "report@1",
+        "hold@1"
+      ],
+      "missingBindings": [],
+      "pathRefs": [
+        "hold-path"
+      ],
+      "guardRefs": [],
+      "policyRefs": [
+        "policy-1"
+      ],
+      "opaqueEdges": []
+    },
+    {
+      "requirementId": "payment",
+      "assertionId": "settlement",
+      "implementationIds": [
+        "report@1",
+        "settle@1"
+      ],
+      "missingBindings": [],
+      "pathRefs": [
+        "settlement-path"
+      ],
+      "guardRefs": [],
+      "policyRefs": [
+        "policy-1"
+      ],
+      "opaqueEdges": []
+    },
+    {
+      "requirementId": "payment",
+      "assertionId": "measure",
+      "implementationIds": [
+        "settle@1",
+        "balance@1"
+      ],
+      "missingBindings": [],
+      "pathRefs": [
+        "measure-path"
+      ],
+      "guardRefs": [],
+      "policyRefs": [
+        "policy-1"
+      ],
+      "opaqueEdges": []
+    }
+  ],
+  "evidence": [
+    {
+      "pins": {
+        "profileRevision": "commerce-1",
+        "bindingRevision": "mapping-1",
+        "definitionRevision": "model-1",
+        "scopeRef": "scope-1",
+        "runRef": "synthetic-1",
+        "windowRef": "window-1",
+        "origin": "synthetic"
+      },
+      "observations": [
+        {
+          "action": "confirm@1",
+          "instanceRef": "instance-1",
+          "kind": "original",
+          "commitRef": "commit-1",
+          "commitSeq": 1,
+          "versionRefs": [
+            "version-1"
+          ],
+          "keys": {
+            "order": "o1",
+            "line": "l1",
+            "quantity": "2",
+            "unit": "ea"
+          },
+          "grade": "sampled"
+        },
+        {
+          "action": "reserve@1",
+          "instanceRef": "instance-2",
+          "kind": "original",
+          "commitRef": "commit-2",
+          "commitSeq": 2,
+          "versionRefs": [
+            "version-2"
+          ],
+          "keys": {
+            "order": "o1",
+            "line": "l1",
+            "quantity": "2",
+            "unit": "ea"
+          },
+          "grade": "sampled",
+          "triggerRef": "instance-1"
+        },
+        {
+          "action": "cancel-confirmed@1",
+          "instanceRef": "instance-3",
+          "kind": "original",
+          "commitRef": "commit-3",
+          "commitSeq": 3,
+          "versionRefs": [
+            "version-3"
+          ],
+          "keys": {
+            "order": "o1",
+            "line": "l1",
+            "quantity": "2",
+            "unit": "ea"
+          },
+          "grade": "sampled",
+          "triggerRef": "instance-2"
+        },
+        {
+          "action": "release@1",
+          "instanceRef": "instance-4",
+          "kind": "original",
+          "commitRef": "commit-4",
+          "commitSeq": 4,
+          "versionRefs": [
+            "version-4"
+          ],
+          "keys": {
+            "order": "o1",
+            "line": "l1",
+            "quantity": "2",
+            "unit": "ea"
+          },
+          "grade": "sampled",
+          "triggerRef": "instance-3"
+        },
+        {
+          "action": "report@1",
+          "instanceRef": "instance-5",
+          "kind": "original",
+          "commitRef": "commit-5",
+          "commitSeq": 5,
+          "versionRefs": [
+            "version-5"
+          ],
+          "keys": {
+            "order": "o1",
+            "amount": "1200",
+            "currency": "USD"
+          },
+          "grade": "sampled"
+        },
+        {
+          "action": "hold@1",
+          "instanceRef": "instance-6",
+          "kind": "decision",
+          "commitRef": "commit-6",
+          "commitSeq": 6,
+          "versionRefs": [
+            "version-6"
+          ],
+          "keys": {
+            "order": "o1",
+            "amount": "1200",
+            "currency": "USD"
+          },
+          "grade": "sampled",
+          "triggerRef": "instance-5"
+        },
+        {
+          "action": "settle@1",
+          "instanceRef": "instance-7",
+          "kind": "original",
+          "commitRef": "commit-7",
+          "commitSeq": 7,
+          "versionRefs": [
+            "version-7"
+          ],
+          "keys": {
+            "order": "o1",
+            "amount": "1200",
+            "currency": "USD"
+          },
+          "grade": "sampled",
+          "triggerRef": "instance-5"
+        },
+        {
+          "action": "balance@1",
+          "instanceRef": "instance-8",
+          "kind": "point",
+          "commitRef": "commit-8",
+          "commitSeq": 8,
+          "versionRefs": [
+            "version-8"
+          ],
+          "keys": {
+            "order": "o1",
+            "amount": "1200",
+            "currency": "USD"
+          },
+          "grade": "sampled",
+          "triggerRef": "instance-7"
+        },
+        {
+          "action": "report@1",
+          "instanceRef": "instance-9",
+          "kind": "original",
+          "commitRef": "commit-9",
+          "commitSeq": 9,
+          "versionRefs": [
+            "version-9"
+          ],
+          "keys": {
+            "order": "o2",
+            "amount": "1200",
+            "currency": "USD"
+          },
+          "grade": "sampled"
+        },
+        {
+          "action": "hold@1",
+          "instanceRef": "instance-10",
+          "kind": "decision",
+          "commitRef": "commit-10",
+          "commitSeq": 10,
+          "versionRefs": [
+            "version-10"
+          ],
+          "keys": {
+            "order": "o2",
+            "amount": "1200",
+            "currency": "USD"
+          },
+          "grade": "sampled",
+          "triggerRef": "instance-9"
+        }
+      ]
+    }
+  ]
+}

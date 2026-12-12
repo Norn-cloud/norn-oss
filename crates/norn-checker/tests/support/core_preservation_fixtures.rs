@@ -1,4 +1,4 @@
-//! Shared fixture loaders and builders for `tests/core_preservation.rs`.
+//! Shared fixture loaders and builders for registry pack tests.
 
 use crate::checker_fixture::check_set;
 use crate::ir_fixture as ir;
@@ -50,58 +50,61 @@ pub(crate) fn load_pack_values(pack: &str) -> Vec<Value> {
     paths.iter().map(|path| read_json(path)).collect()
 }
 
-pub(crate) fn core_base_values() -> Vec<Value> {
-    let core = repo_root().join("registry/core/artifacts");
+pub(crate) fn registry_base(extra_rea: &[&str], extra_core: &[&str]) -> Vec<Value> {
     let rea = repo_root().join("registry/packs/rea/artifacts");
-    let mut values: Vec<Value> = [
-        (&rea, "core.Agent.interface.json"),
-        (&rea, "core.AgentRole.interface.json"),
-        (&rea, "core.Resource.interface.json"),
-        (&rea, "core.Commitment.interface.json"),
-        (&rea, "core.Hold.interface.json"),
-        (&rea, "core.EconomicEvent.interface.json"),
-        (&rea, "core.LedgerEffect.interface.json"),
-        (&rea, "core.Claim.interface.json"),
-        (&rea, "core.HoldableResource.interface.json"),
-        (&rea, "core.ValuedEvent.interface.json"),
-        (&rea, "core.ValuedLedgerEffect.interface.json"),
-        (&rea, "core.ReversibleEvent.interface.json"),
-        (
-            &rea,
-            "core.EconomicEvent.reversal_matches_original.law.json",
-        ),
-        (&rea, "core.Hold.measure_matches_resource.law.json"),
-        (
-            &rea,
-            "core.HoldableResource.open_holds_within_quantity.law.json",
-        ),
-        (
-            &rea,
-            "core.ReversibleEvent.no_reversal_of_reversal.law.json",
-        ),
-        (
-            &rea,
-            "core.ReversibleEvent.reversal_flag_requires_link.law.json",
-        ),
-        (&rea, "core.ValuedEvent.effects_balance.law.json"),
-        (
-            &rea,
-            "core.ValuedLedgerEffect.currency_matches_event.law.json",
-        ),
-        (&rea, "rea.profile.json"),
-        (&core, "core.TimeInterval.interface.json"),
-        (&core, "core.value_types.entity.json"),
-        (&core, "std.value_types.entity.json"),
-        (&core, "core.units.json"),
-        (&core, "core.time.json"),
-        (&core, "core.profile.json"),
-    ]
-    .iter()
-    .map(|(dir, name)| read_json(&dir.join(name)))
-    .collect();
+    let core = repo_root().join("registry/core/artifacts");
+    let interfaces = [
+        "core.Agent.interface.json",
+        "core.AgentRole.interface.json",
+        "core.Resource.interface.json",
+        "core.Commitment.interface.json",
+        "core.Hold.interface.json",
+        "core.EconomicEvent.interface.json",
+        "core.LedgerEffect.interface.json",
+        "core.Claim.interface.json",
+    ];
+    let catalogs = [
+        "core.value_types.entity.json",
+        "std.value_types.entity.json",
+        "core.units.json",
+        "core.time.json",
+        "core.profile.json",
+    ];
+    let mut values: Vec<_> = interfaces
+        .iter()
+        .chain(extra_rea)
+        .map(|name| read_json(&rea.join(name)))
+        .chain(
+            extra_core
+                .iter()
+                .chain(&catalogs)
+                .map(|name| read_json(&core.join(name))),
+        )
+        .collect();
     values.push(read_json(
         &repo_root().join("registry/privacy/artifacts/privacy.markings.entity.json"),
     ));
+    values
+}
+
+fn core_base_values() -> Vec<Value> {
+    let mut values = registry_base(
+        &[
+            "core.HoldableResource.interface.json",
+            "core.ValuedEvent.interface.json",
+            "core.ValuedLedgerEffect.interface.json",
+            "core.ReversibleEvent.interface.json",
+            "core.EconomicEvent.reversal_matches_original.law.json",
+            "core.Hold.measure_matches_resource.law.json",
+            "core.HoldableResource.open_holds_within_quantity.law.json",
+            "core.ReversibleEvent.no_reversal_of_reversal.law.json",
+            "core.ReversibleEvent.reversal_flag_requires_link.law.json",
+            "core.ValuedEvent.effects_balance.law.json",
+            "core.ValuedLedgerEffect.currency_matches_event.law.json",
+            "rea.profile.json",
+        ],
+        &["core.TimeInterval.interface.json"],
+    );
     values.push(
         ir::Envelope::draft(
             "core.extra_markings.entity",

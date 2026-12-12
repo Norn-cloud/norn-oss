@@ -117,74 +117,49 @@ fn missing_widened_incompatible_and_dangling_core_links_emit_core_link_witness()
     reason = "test fails with full findings when expected diagnostic is absent"
 )]
 fn constitutional_core_law_defeat_and_shadowing_are_refused_with_witness() {
-    let mut shadow = read_json(
-        &repo_root()
-            .join("registry/packs/rea/artifacts/core.Hold.measure_matches_resource.law.json"),
-    );
-    shadow["artifactId"] = json!("acme.shadow_hold.law");
-    shadow["namespace"] = json!("acme");
-    shadow["payload"]["owner"] = json!("acme");
-    shadow["payload"]["response"]["expression"] = json!("true");
-    let findings = check_over_core(vec![shadow]);
-    let diag = findings
-        .iter()
-        .find(|d| d.code == core_codes::CONSTITUTIONAL_DEFEAT)
-        .unwrap_or_else(|| panic!("expected constitutional_defeat, got {findings:#?}"));
-    assert!(matches!(
-        diag.witness
-            .as_ref()
-            .and_then(|w| w.counterexample.as_deref()),
-        Some(CounterexampleWitness::CoreLawWeakening {
-            offending_artifact,
-            core_law_id,
-            ..
-        }) if offending_artifact == "acme.shadow_hold.law"
-            && core_law_id == "core.Hold.measure_matches_resource"
-    ));
-
-    let mut except_core = read_json(
-        &repo_root()
-            .join("registry/packs/rea/artifacts/core.Hold.measure_matches_resource.law.json"),
-    );
-    except_core["artifactId"] = json!("acme.relax_hold.law");
-    except_core["namespace"] = json!("acme");
-    except_core["payload"]["id"] = json!("acme.relax_hold");
-    except_core["payload"]["owner"] = json!("acme");
-    except_core["payload"]["exceptions"] = json!([
-        {
-            "id": "acme.allow_mismatch",
-            "overrides": "core.Hold.measure_matches_resource",
-            "condition": "true",
-            "rationale": "attempt to bypass core measure law",
-            "source": {
-                "artifactId": "acme.relax_hold.law",
-                "pointer": "/payload/exceptions/0"
+    let hold = "core.Hold.measure_matches_resource";
+    let reversal = "core.ReversibleEvent.reversal_flag_requires_link";
+    for (id, law) in [
+        ("acme.shadow_hold", hold),
+        ("acme.relax_hold", hold),
+        ("acme.contradict_reversal", reversal),
+    ] {
+        let path = format!("registry/packs/rea/artifacts/{law}.law.json");
+        let mut candidate = read_json(&repo_root().join(path));
+        let artifact = format!("{id}.law");
+        candidate["artifactId"] = json!(artifact);
+        candidate["namespace"] = json!("acme");
+        let payload = &mut candidate["payload"];
+        payload["owner"] = json!("acme");
+        if id == "acme.shadow_hold" {
+            payload["response"]["expression"] = json!("true");
+        } else {
+            payload["id"] = json!(id);
+            if id == "acme.relax_hold" {
+                payload["exceptions"] = json!([{
+                    "id": "acme.allow_mismatch", "overrides": hold, "condition": "true",
+                    "rationale": "attempt to bypass core measure law",
+                    "source": {"artifactId": artifact, "pointer": "/payload/exceptions/0"}
+                }]);
+            } else {
+                payload["modality"] = json!({"kind": "never"});
             }
         }
-    ]);
-    let findings = check_over_core(vec![except_core]);
-    assert!(
-        findings
+        let findings = check_over_core(vec![candidate]);
+        let diag = findings
             .iter()
-            .any(|d| d.code == core_codes::CONSTITUTIONAL_DEFEAT),
-        "expected constitutional_defeat for exception overriding core law: {findings:#?}"
-    );
-
-    let mut contradict = read_json(&repo_root().join(
-        "registry/packs/rea/artifacts/core.ReversibleEvent.reversal_flag_requires_link.law.json",
-    ));
-    contradict["artifactId"] = json!("acme.contradict_reversal.law");
-    contradict["namespace"] = json!("acme");
-    contradict["payload"]["id"] = json!("acme.contradict_reversal");
-    contradict["payload"]["owner"] = json!("acme");
-    contradict["payload"]["modality"] = json!({ "kind": "never" });
-    let findings = check_over_core(vec![contradict]);
-    assert!(
-        findings
-            .iter()
-            .any(|d| d.code == core_codes::CONSTITUTIONAL_DEFEAT),
-        "expected constitutional_defeat for contradicting core law: {findings:#?}"
-    );
+            .find(|d| d.code == core_codes::CONSTITUTIONAL_DEFEAT)
+            .unwrap_or_else(|| {
+                panic!("expected constitutional_defeat for {id}, got {findings:#?}")
+            });
+        if id == "acme.shadow_hold" {
+            assert!(matches!(
+                diag.witness.as_ref().and_then(|w| w.counterexample.as_deref()),
+                Some(CounterexampleWitness::CoreLawWeakening { offending_artifact, core_law_id, .. })
+                    if offending_artifact == "acme.shadow_hold.law" && core_law_id == hold
+            ));
+        }
+    }
 }
 
 #[test]
@@ -194,80 +169,62 @@ fn constitutional_core_law_defeat_and_shadowing_are_refused_with_witness() {
     reason = "test asserts attached witness fields and fails with full diagnostics"
 )]
 fn action_derive_and_fire_transition_violations_emit_counterexample_witnesses() {
-    let mut pack = load_pack_values("compute-units");
-    let create = find_mut(&mut pack, "compute.capacity_commitment.create.action");
-    create["payload"]["derive"] = json!([
-        {
-            "field": "quantity",
-            "expression": "0",
-            "inputRequired": false
+    for (action, field, subject, law) in [
+        (
+            "compute.capacity_commitment.create",
+            "quantity",
+            "compute.CapacityCommitment",
+            "core.Commitment.positive_quantity",
+        ),
+        (
+            "compute.quota_hold.release",
+            "bad_quantity",
+            "compute.QuotaHold",
+            "core.Hold.positive_quantity",
+        ),
+    ] {
+        let mut pack = load_pack_values("compute-units");
+        let payload = &mut find_mut(&mut pack, &format!("{action}.action"))["payload"];
+        payload["derive"] = json!([{"field": field, "expression": "0", "inputRequired": false}]);
+        if field == "bad_quantity" {
+            payload["inputSchema"]["properties"][field] = json!({"type": "number"});
+            payload["effectProgram"]["setFields"] = json!({"quantity": field});
         }
-    ]);
-    let findings = check_over_core(pack);
-    let diag = findings
-        .iter()
-        .find(|d| d.code == core_codes::PRESERVATION_VIOLATED)
-        .unwrap_or_else(|| panic!("expected preservation_violated, got {findings:#?}"));
-    let cx = diag
-        .witness
-        .as_ref()
-        .and_then(|w| w.counterexample.as_deref());
-    let Some(CounterexampleWitness::CoreLawViolation {
-        action_id,
-        writer_id,
-        subject_type,
-        core_law_id,
-        state_assignment,
-        ..
-    }) = cx
-    else {
-        panic!("expected CoreLawViolation witness, got {cx:#?}");
-    };
-    assert_eq!(action_id, "compute.capacity_commitment.create");
-    assert_eq!(writer_id, "derive:quantity");
-    assert_eq!(subject_type, "compute.CapacityCommitment");
-    assert_eq!(core_law_id, "core.Commitment.positive_quantity");
-    assert_eq!(
-        state_assignment.get("quantity").map(String::as_str),
-        Some("0")
-    );
-
-    let mut pack = load_pack_values("compute-units");
-    let release = find_mut(&mut pack, "compute.quota_hold.release.action");
-    release["payload"]["inputSchema"]["properties"]["bad_quantity"] = json!({ "type": "number" });
-    release["payload"]["derive"] = json!([
-        {
-            "field": "bad_quantity",
-            "expression": "0",
-            "inputRequired": false
-        }
-    ]);
-    release["payload"]["effectProgram"]["setFields"] = json!({ "quantity": "bad_quantity" });
-    let findings = check_over_core(pack);
-    let diag = findings
-        .iter()
-        .find(|d| d.code == core_codes::PRESERVATION_VIOLATED)
-        .unwrap_or_else(|| panic!("expected preservation_violated, got {findings:#?}"));
-    let witness = diag.witness.as_ref().expect("witness attached");
-    assert_eq!(witness.steps.len(), 1);
-    let first_move = witness
-        .steps
-        .first()
-        .and_then(|step| step.moves.first())
-        .expect("backend witness move");
-    assert_eq!(first_move.side, WitnessSide::Backend);
-    assert_eq!(first_move.label, "release");
-    assert!(matches!(
-        witness.counterexample.as_deref(),
-        Some(CounterexampleWitness::CoreLawViolation {
+        let findings = check_over_core(pack);
+        let diag = findings
+            .iter()
+            .find(|d| d.code == core_codes::PRESERVATION_VIOLATED)
+            .unwrap_or_else(|| panic!("expected preservation_violated, got {findings:#?}"));
+        let witness = diag.witness.as_ref().expect("witness attached");
+        let Some(CounterexampleWitness::CoreLawViolation {
             action_id,
+            writer_id,
             subject_type,
             core_law_id,
             state_assignment,
             ..
-        }) if action_id == "compute.quota_hold.release"
-            && subject_type == "compute.QuotaHold"
-            && core_law_id == "core.Hold.positive_quantity"
-            && state_assignment.get("quantity").map(String::as_str) == Some("0")
-    ));
+        }) = witness.counterexample.as_deref()
+        else {
+            panic!("expected CoreLawViolation witness, got {witness:#?}");
+        };
+        assert_eq!(action_id, action);
+        assert_eq!(subject_type, subject);
+        assert_eq!(core_law_id, law);
+        assert_eq!(
+            state_assignment.get("quantity").map(String::as_str),
+            Some("0")
+        );
+        if field == "quantity" {
+            assert_eq!(writer_id, "derive:quantity");
+            continue;
+        }
+        assert_eq!(witness.steps.len(), 1);
+        let first_move = witness
+            .steps
+            .first()
+            .and_then(|step| step.moves.first())
+            .expect("backend witness move");
+        assert_eq!(first_move.side, WitnessSide::Backend);
+        assert_eq!(first_move.label, "release");
+    }
 }
