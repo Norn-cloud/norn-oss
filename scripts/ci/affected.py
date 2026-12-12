@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import tomllib
 from functools import cached_property
@@ -291,11 +292,59 @@ def report(plan: Plan, *, split_checks: bool = False) -> str:
     return "\n".join(lines)
 
 
+def worker_plan(plan: Plan, groups: list[str]) -> str:
+    """Transport only the selections for this PR, never cache them across runs."""
+    crates = plan.crates()
+    return json.dumps({
+        "head": os.environ["GITHUB_SHA"], "base": os.environ["NORN_CI_BASE"],
+        "crates": "" if crates is None else " ".join(crates) or "none",
+        "targets": {group: plan.targets(group) for group in ("core", *groups)},
+    }, separators=(",", ":"))
+
+
+def planned_selection(group: str) -> list[str] | None:
+    raw = os.environ.get("NORN_CI_SELECTION")
+    if not raw or os.environ.get("NORN_CI_SCOPE") != "affected":
+        return None
+    data = json.loads(raw)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
+    if data["head"] != head or data["base"] != os.environ["NORN_CI_BASE"]:
+        raise SystemExit("CI plan does not match this checkout")
+    targets = data["targets"][group]
+    crates = data["crates"]
+    if (not isinstance(targets, list) or not targets
+            or any(not re.fullmatch(r"[\w][\w.-]*:[\w][\w.-]*", t) for t in targets)
+            or not re.fullmatch(r"[\w -]*", crates)
+            or not set(ALWAYS.get(group, ())).issubset(targets)):
+        raise SystemExit("invalid CI selection")
+    return [crates, *targets]
+
+
+def task_times(path: Path) -> str:
+    """Report each pass separately because Moon overwrites its report on every run."""
+    data = json.loads(path.read_bytes())
+    rows = []
+    for action in data["actions"]:
+        node = action["node"]
+        if node["action"] != "run-task" or not action.get("duration"):
+            continue
+        name, status = node["params"]["target"], action["status"]
+        if re.fullmatch(r"[\w.-]+:[\w.-]+", name) and re.fullmatch(r"[\w-]+", status):
+            rows.append((action["duration"]["secs"], name, status))
+    cached = sum(status.startswith("cached") for _, _, status in rows)
+    lines = [f'Moon pass took {data["duration"]["secs"]}s. {cached}/{len(rows)} tasks cached.',
+             "", "| Slowest tasks | Seconds | Result |", "|---|---:|---|"]
+    lines.extend(f"| `{name}` | {secs} | {status} |" for secs, name, status in sorted(rows, reverse=True)[:5])
+    return "\n".join(lines) + "\n"
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     groups = sub.add_parser("groups")
     groups.add_argument("--summary", type=Path)
+    groups.add_argument("--output", type=Path)
+    sub.add_parser("task-times")
     groups.add_argument("--split-checks", action="store_true")
     sub.add_parser("docs-only")
     sub.add_parser("targets").add_argument("group")
@@ -316,9 +365,21 @@ def main(argv=None) -> int:
     if args.command == "docs-only":
         print("true" if docs_only() else "false")
         return 0
+    if args.command == "task-times":
+        print(task_times(REPO / ".moon/cache/runReport.json"))
+        return 0
+    if args.command == "selection":
+        selected = planned_selection(args.group)
+        if selected is not None:
+            print("\n".join(selected))
+            return 0
     plan = load()
     if args.command == "groups":
-        print(json.dumps(plan.groups(split_checks=args.split_checks)))
+        selected_groups = plan.groups(split_checks=args.split_checks)
+        print(json.dumps(selected_groups))
+        if args.output and not plan.full:
+            with args.output.open("a", encoding="utf-8") as output:
+                print("selection=" + worker_plan(plan, selected_groups), file=output)
         if args.summary:
             with args.summary.open("a", encoding="utf-8") as summary:
                 print(report(plan, split_checks=args.split_checks), file=summary)

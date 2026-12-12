@@ -25,6 +25,7 @@ if [[ $group == checks && $cpus =~ ^[1-4]$ ]]; then
   selection_args+=(--expand-checks)
 fi
 selection=$(python3 scripts/ci/affected.py "${selection_args[@]}")
+unset NORN_CI_SELECTION
 mapfile -t selection_lines <<< "$selection"
 targets=("${selection_lines[@]:1}")
 if [[ ${NORN_CI_SCOPE:-full} == affected ]]; then
@@ -141,14 +142,24 @@ if { ((mbx_has_remote)) || [[ -d $mbx_cache_dir ]]; } && command -v mbx > /dev/n
     fi
   fi
 fi
+run_moon() {
+  local result=0
+  moon run "$@" || result=$?
+  if [[ -n ${GITHUB_STEP_SUMMARY:-} && -f .moon/cache/runReport.json ]]; then
+    python3 -I scripts/ci/affected.py task-times >> "$GITHUB_STEP_SUMMARY" ||
+      echo "::notice::Moon timing report unavailable"
+  fi
+  return "$result"
+}
 # The release matrix needs every documented package even on an affected run.
 # Run the producer first so the consumer reads the freshly restored or written report.
 if [[ $group == native-1 && " ${targets[*]} " == *" scripts:runnable-status "* ]]; then
   if [[ -n ${NORN_CI_CRATES:-} ]]; then
     export NORN_CI_CRATES="${NORN_CI_CRATES#none} norn-cell norn-checker norn-ir"
   fi
-  moon run rust:tests-1 "$@"
-  exec moon run scripts:runnable-status "$@"
+  run_moon rust:tests-1 "$@"
+  run_moon scripts:runnable-status "$@"
+  exit
 fi
 # On low-core runners, running authoring:test alongside heavy Rust/Wasm builds
 # in `checks` starves subprocess-heavy authoring hooks (such as pack compilation).
@@ -161,7 +172,8 @@ if [[ $isolate_authoring == true && " ${targets[*]} " == *" authoring:test "* &&
   # Share native and WASM producers with parity and clients, even on a cold
   # read-only cache. Only the test body runs alone. Never reuse a result
   # hashed without its dependencies or publish one under that reduced key.
-  moon run "${other_targets[@]}" authoring:prepare "$@"
-  exec moon run authoring:test --upstream none --cache off "$@"
+  run_moon "${other_targets[@]}" authoring:prepare "$@"
+  run_moon authoring:test --upstream none --cache off "$@"
+  exit
 fi
-exec moon run "${targets[@]}" "$@"
+run_moon "${targets[@]}" "$@"

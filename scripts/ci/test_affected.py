@@ -125,6 +125,22 @@ class AffectedTests(unittest.TestCase):
         self.assertIsNone(plan.crates())
         self.assertEqual(plan.targets("native-1"), ["rust:tests-1"])
 
+    def test_workers_reuse_only_the_matching_pr_selection(self):
+        plan = self.plan(["rust:tests-2", "rust:clippy"], ["mid"])
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=affected.REPO, text=True).strip()
+        with mock.patch.dict(os.environ, NORN_CI_SCOPE="affected", GITHUB_SHA=head, NORN_CI_BASE="base"):
+            os.environ["NORN_CI_SELECTION"] = affected.worker_plan(plan, plan.groups())
+            for group in ("core", *plan.groups()):
+                self.assertEqual(affected.planned_selection(group), [" ".join(plan.crates()), *plan.targets(group)])
+            os.environ["NORN_CI_SELECTION"] = os.environ["NORN_CI_SELECTION"].replace("scripts:guards", "--skip")
+            with self.assertRaises(SystemExit):
+                affected.planned_selection("core")
+            os.environ["NORN_CI_BASE"] = "other"
+            with self.assertRaises(SystemExit):
+                affected.planned_selection("checks")
+            os.environ["NORN_CI_SCOPE"] = "full"
+            self.assertIsNone(affected.planned_selection("checks"))
+
     def test_shared_change_needs_only_task_queries(self):
         changed = {"rust": {name: {"target": f"rust:{name}"} for name in ("shared", "tests-1", "tests-2")}}
         with mock.patch.dict(os.environ, NORN_CI_SCOPE="affected", NORN_CI_BASE="HEAD"), \
@@ -419,6 +435,7 @@ class WorkflowTests(unittest.TestCase):
             if moon is None:
                 self.fail("the pinned Moon binary is required for scheduler checks")
             env["REAL_MOON"] = moon
+            env["GITHUB_STEP_SUMMARY"] = str(Path(tmp) / "summary")
             (Path(tmp) / "moon").write_text('#!/bin/sh\necho "$*" >> calls\nexec "$REAL_MOON" "$@"\n')
             (Path(tmp) / "moon").chmod(0o755)
             (root / "scripts/ci").mkdir(parents=True)
@@ -455,6 +472,10 @@ tasks:
                             ["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "commit", "-qm", "base"],
                             ["bash", "scripts/ci/moon-group.sh", "checks", "--summary", "detailed"]):
                 subprocess.run(command, cwd=root, env=env, check=True, stdout=subprocess.PIPE)
+            summary = (Path(tmp) / "summary").read_text()
+            self.assertEqual(summary.count("Moon pass took"), 2)
+            self.assertIn("`scripts:clients`", summary)
+            self.assertIn("`authoring:test`", summary)
             self.assertEqual((root / "calls").read_text().splitlines(), [
                 "query tasks", "run scripts:clients authoring:prepare --summary detailed",
                 "run authoring:test --upstream none --cache off --summary detailed"])
@@ -703,6 +724,25 @@ tasks:
         self.assertEqual(rust_tasks["tests-1"]["deps"], ["~:refresh", "scripts:interop-fixtures"])
         report = scripts_tasks["runnable-status"]["command"].split()[-1]
         self.assertEqual(rust_tasks["tests-1"]["outputs"], [report])
+
+    def test_duration_notice_excludes_partial_reruns_and_respects_budget(self):
+        step = self.jobs["ci"]["steps"][-1]
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary"
+            for attempt, seconds in (("1", 120), ("1", 121), ("2", 500)):
+                summary.write_text("")
+                result = subprocess.run(
+                    ["bash", "-eu", "-c", 'date() { echo "$NOW"; }\n' + step["run"]],
+                    env=dict(STARTED="1-1800000000", NOW=str(1800000000 + seconds),
+                             GITHUB_RUN_ATTEMPT=attempt, GITHUB_STEP_SUMMARY=str(summary)),
+                    check=True, capture_output=True, text=True)
+                self.assertEqual("::notice" in result.stdout, attempt == "1" and seconds > 120)
+                self.assertEqual(f"{seconds}s" in summary.read_text(), attempt == "1")
+            worker = self.jobs["test"]["steps"][-1]
+            subprocess.run(["bash", "-eu", "-c", 'date() { echo 1800000075; }\n' + worker["run"]],
+                           env=dict(STARTED="1800000000", RUNNER_ENVIRONMENT="self-hosted",
+                                    GITHUB_STEP_SUMMARY=str(summary)), check=True)
+            self.assertIn("75s on self-hosted", summary.read_text())
 
     def test_summary_accepts_only_the_expected_matrix_skip(self):
         step = self.jobs["ci"]["steps"][0]

@@ -18,11 +18,16 @@ jobs:
     permissions: { contents: read }
     outputs:
       groups: ${{ steps.plan.outputs.groups }}
+      selection: ${{ steps.plan.outputs.selection }}
+      started: ${{ steps.clock.outputs.started }}
       docs_only: ${{ steps.plan.outputs.docs_only }}
     env:
       NORN_CI_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || format('{0}^', github.sha) }}
       NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
     steps:
+      - name: Start the plan-to-gate clock
+        id: clock
+        run: echo "started=$GITHUB_RUN_ATTEMPT-$(date +%s)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -35,7 +40,7 @@ jobs:
         id: plan
         run: |
           set -euo pipefail
-          groups=$(python3 -I scripts/ci/affected.py groups --split-checks --summary "$GITHUB_STEP_SUMMARY")
+          groups=$(python3 -I scripts/ci/affected.py groups --split-checks --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY")
           docs_only=$(python3 -I scripts/ci/affected.py docs-only)
           echo "groups=$groups" >> "$GITHUB_OUTPUT"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
@@ -105,6 +110,7 @@ jobs:
       - name: Run the core task group
         if: ${{ needs.plan.outputs.docs_only != 'true' }}
         env:
+          NORN_CI_SELECTION: ${{ needs.plan.outputs.selection }}
           NORN_GUARD_CACHE_HIT: ${{ steps.guard-cache.outputs.cache-hit }}
         run: bash scripts/ci/moon-group.sh core --summary detailed
       - name: Record the tested gate checksum
@@ -232,6 +238,9 @@ jobs:
       NORN_CACHE_GROUP: ${{ startsWith(matrix.task, 'checks-') && 'checks' || matrix.task }}
       MOON_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'read-write' || 'read' }}
     steps:
+      - name: Start the matrix worker clock
+        id: worker
+        run: echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
       - name: Reclaim runner disk space
         if: ${{ runner.environment == 'github-hosted' && (startsWith(matrix.task, 'native-') || startsWith(matrix.task, 'checks')) }}
         run: |
@@ -284,6 +293,7 @@ jobs:
           restore-keys: moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-${{ env.NORN_CACHE_GROUP }}-
       - name: Run the task group
         env:
+          NORN_CI_SELECTION: ${{ needs.plan.outputs.selection }}
           NORN_MBX_BUCKET: ${{ steps.cache-creds.outputs.norn_sccache_bucket }}
           NORN_MBX_ENDPOINT: ${{ steps.cache-creds.outputs.norn_sccache_endpoint }}
           AWS_ACCESS_KEY_ID: ${{ steps.cache-creds.outputs.norn_sccache_key_id }}
@@ -307,6 +317,16 @@ jobs:
           path: ${{ runner.temp }}/moon-cache
           retention-days: 1
           if-no-files-found: error
+
+      - name: Report matrix worker time
+        if: ${{ always() }}
+        env:
+          STARTED: ${{ steps.worker.outputs.started }}
+        run: |
+          if [[ $STARTED =~ ^[0-9]{10}$ ]]; then
+            elapsed=$(( $(date +%s) - 10#$STARTED ))
+            echo "Worker steps: ${elapsed}s on $RUNNER_ENVIRONMENT ($(nproc) CPUs), excluding runner startup and cleanup." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   verus:
     name: verus
@@ -439,3 +459,16 @@ jobs:
           [ "$TEST" = success ] || { [ "$EVENT" = pull_request ] && [ "$TEST_GROUPS" = '[]' ] && [ "$TEST" = skipped ]; } || { echo "::error::test ended $TEST"; exit 1; }
           [ "$VERUS" = success ] || { echo "::error::verus ended $VERUS"; exit 1; }
           echo "Every task group passed"
+      - name: Report plan-to-gate time
+        if: ${{ always() }}
+        env:
+          STARTED: ${{ needs.plan.outputs.started }}
+        run: |
+          # A partial rerun inherits an earlier attempt's plan.
+          if [[ $STARTED =~ ^([0-9]+)-([0-9]{10})$ && ${BASH_REMATCH[1]} == "$GITHUB_RUN_ATTEMPT" ]]; then
+            elapsed=$(( $(date +%s) - 10#${BASH_REMATCH[2]} ))
+            echo "Plan to gate: ${elapsed}s (120s target, excludes initial queue)." >> "$GITHUB_STEP_SUMMARY"
+            if (( elapsed > 120 )); then
+              echo "::notice title=CI duration::$((elapsed - 120))s over target. Review the slowest tasks in the job summaries."
+            fi
+          fi
