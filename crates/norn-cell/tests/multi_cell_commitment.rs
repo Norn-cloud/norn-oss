@@ -189,10 +189,8 @@ async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> Tes
 
     let mut stale = open(&store_path, owner('a', 0)?, &split)?;
     store.submit(40, 40, Cmd::Rotate)?;
-    assert!(matches!(
-        stale.submit(41, 41, spend(25)),
-        Err(Fe::StaleOwnership)
-    ));
+    let after_rotation = stale.submit(41, 41, spend(25));
+    assert!(matches!(after_rotation, Err(Fe::StaleOwnership)));
     let backup = dir.path().join("store-restored.sqlite");
     restore_portable(&store_path, &backup, &owner('a', 1)?).await?;
     assert!(matches!(
@@ -209,6 +207,8 @@ async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> Tes
     assert!(matches!(early, Err(Fe::InvalidHandoff)));
     let dest = wh.ownership().cell.clone();
     active.submit(42, 42, Cmd::Fence { destination: &dest })?;
+    let after_fence = active.submit(43, 43, spend(1));
+    assert!(matches!(after_fence, Err(Fe::StaleOwnership)));
     let mut source = open(&store_path, owner('a', 2)?, &split)?;
     let snapshot_path = dir.path().join("snapshot.sqlite");
     source.backup_to_file(&snapshot_path)?;
@@ -216,12 +216,15 @@ async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> Tes
     assert_eq!(snapshot.handoff()?, Handoff::Fenced(dest.clone()));
     assert_eq!(source.handoff()?, snapshot.handoff()?);
     assert!(matches!(source.outbox(0, 1), Err(Fe::Fenced)));
+    assert!(matches!(source.submit(2, 43, spend(25)), Err(Fe::Fenced)));
     let blocked = snapshot.commitment(&rel.commitment.id);
     assert!(matches!(blocked, Err(Fe::Fenced)));
     source.submit(43, 43, Cmd::SnapshotCopied)?;
     assert_eq!(source.handoff()?, Handoff::SnapshotCopied(dest.clone()));
     source.submit(44, 44, Cmd::HandOff)?;
     assert!(matches!(source.outbox(0, 1), Err(Fe::Redirect(c)) if c == dest));
+    let retry = source.submit(2, 45, spend(25));
+    assert!(matches!(retry, Err(Fe::Redirect(c)) if c == dest));
     Ok(())
 }
 

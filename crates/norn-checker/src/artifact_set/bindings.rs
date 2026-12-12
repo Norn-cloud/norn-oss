@@ -130,6 +130,18 @@ pub(super) fn check(
         let Some(contract) = contract_for(consumer) else {
             continue;
         };
+        for alias in consumer
+            .imports
+            .keys()
+            .filter(|alias| !contract.requires.contains_key(*alias))
+        {
+            findings.push(finding(
+                "core.composition.incompatible_binding",
+                format!("import {alias:?} is absent from the pinned requirements"),
+                owner,
+                pointer,
+            ));
+        }
         for (alias, expected) in &contract.requires {
             let candidates =
                 providers.get(&(scope_key(&consumer.scope), expected.capability.as_str()));

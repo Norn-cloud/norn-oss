@@ -136,32 +136,23 @@ fn a_narrower_scope_sees_a_broader_one_but_not_the_reverse() {
         environment_id: Some("dev".to_owned()),
         ..ScopeRef::default()
     };
-    let tenant = ScopeRef {
-        tenant_id: Some("tenant_acme".to_owned()),
-        ..registry.clone()
-    };
-    let other_tenant = ScopeRef {
-        tenant_id: Some("tenant_beta".to_owned()),
-        ..registry.clone()
-    };
-    let other_org = ScopeRef {
-        org_id: Some("org_other".to_owned()),
-        ..registry.clone()
-    };
-    assert_eq!(scope_conflict(&tenant, &registry), None);
-    assert_eq!(scope_conflict(&registry, &registry), None);
-    assert_eq!(
-        scope_conflict(&registry, &tenant),
-        Some(("tenantId", "tenant_acme", None))
-    );
-    assert_eq!(
-        scope_conflict(&other_tenant, &tenant),
-        Some(("tenantId", "tenant_acme", Some("tenant_beta")))
-    );
-    assert_eq!(
-        scope_conflict(&tenant, &other_org),
-        Some(("orgId", "org_other", Some("org_demo")))
-    );
+    let mut tenant = registry.clone();
+    tenant.tenant_id = Some("tenant_acme".into());
+    let mut other_tenant = registry.clone();
+    other_tenant.tenant_id = Some("tenant_beta".into());
+    let mut other_org = registry.clone();
+    other_org.org_id = Some("org_other".into());
+    let mismatch = Some(("tenantId", "tenant_acme", Some("tenant_beta")));
+    let org_mismatch = Some(("orgId", "org_other", Some("org_demo")));
+    for (reader, target, expected) in [
+        (&tenant, &registry, None),
+        (&registry, &registry, None),
+        (&registry, &tenant, Some(("tenantId", "tenant_acme", None))),
+        (&other_tenant, &tenant, mismatch),
+        (&tenant, &other_org, org_mismatch),
+    ] {
+        assert_eq!(scope_conflict(reader, target), expected);
+    }
     assert!(scope_conflict(&ScopeRef::default(), &registry).is_some());
 }
 
@@ -183,12 +174,9 @@ fn instance_case(cycle: bool, suffix: &str) -> Value {
     ]);
     let mut payload = original["payload"].clone();
     payload["instances"] = declarations;
-    case["artifacts"][0] =
-        json!({"fixture":"ir/retail-core.business_pack.json","patch":{"payload":payload}});
-    case["artifacts"]
-        .as_array_mut()
-        .expect("artifacts")
-        .push(entry);
+    let entries = case["artifacts"].as_array_mut().expect("artifacts");
+    entries[0] = json!({"fixture":"ir/retail-core.business_pack.json","patch":{"payload":payload}});
+    entries.push(entry);
     case
 }
 
@@ -199,9 +187,7 @@ proptest::proptest! {
         proptest::prop_assert_eq!(findings.iter().any(|finding| finding[1] == "core.composition.instance_cycle"), cycle);
         if !cycle { proptest::prop_assert!(findings.is_empty()); }
     }
-}
 
-proptest::proptest! {
     #[test]
     fn param_exact_generated_active_set_is_unique(rows in proptest::collection::vec((0i64..100, proptest::option::of(0i64..100), 0u64..10), 0..8), at in 0i64..100, snapshot in 0u64..10) {
         use norn_checker::parameter::{ParameterWindow, ParameterError, unique_active};
@@ -223,6 +209,7 @@ fn reconcile_scoped_instances_before_admission() {
         (1, false, "", "review_binding"),
         (2, false, "", "ambiguous_provider"),
         (2, true, "", ""),
+        (1, true, "extra", "incompatible_binding"),
         (0, true, "self", "instance_cycle"),
         (1, true, "unit", "incompatible_binding"),
         (1, true, "authority", "incompatible_binding"),
@@ -235,7 +222,7 @@ fn reconcile_scoped_instances_before_admission() {
         let entries = case["artifacts"].as_array_mut().expect("artifacts");
         let mut instances = Vec::new();
         let mut effect = contract.clone();
-        if !mismatch.is_empty() && mismatch != "version" {
+        if !matches!(mismatch, "" | "version" | "extra" | "self") {
             effect[mismatch] = json!("other");
         }
         let mut import = json!({});
@@ -258,7 +245,11 @@ fn reconcile_scoped_instances_before_admission() {
             let endpoint = json!({"artifactId":id,"version":pin.version,"sha256":pin.sha256});
             instances.push(json!({"instanceId":id,"scope":pack.scope,"pack":endpoint,"imports":{},"instances":[]}));
             if selected && i == usize::from(mismatch != "self") {
-                import = json!({"reserve":{"instanceId":id,"pack":endpoint}});
+                let target = json!({"instanceId":id,"pack":endpoint});
+                import["reserve"] = target.clone();
+                if mismatch == "extra" {
+                    import["unreviewed"] = target;
+                }
             }
             entries.push(entry);
         }

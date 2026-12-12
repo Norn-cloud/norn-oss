@@ -177,6 +177,8 @@ pub enum SealInput {
         previous_base_seals: Vec<SealAnnotation>,
         upgraded_base_seals: Vec<SealAnnotation>,
         #[serde(default)]
+        previous_extension_points: Vec<ExtensionPointDefinition>,
+        #[serde(default)]
         extension_points: Vec<ExtensionPointDefinition>,
         overlay_operations: Vec<CustomizationOverlayOperation>,
     },

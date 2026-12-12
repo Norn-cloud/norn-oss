@@ -36,11 +36,13 @@ pub fn seal(input: SealInput) -> Result<SealOutcome, SealError> {
         SealInput::SealUpgrade {
             previous_base_seals,
             upgraded_base_seals,
+            previous_extension_points,
             extension_points,
             overlay_operations,
         } => validate_seal_upgrade(
             &previous_base_seals,
             &upgraded_base_seals,
+            &previous_extension_points,
             &extension_points,
             &overlay_operations,
         ),
@@ -164,17 +166,25 @@ pub fn validate_runtime_capability_backstop(
 }
 
 /// Validates that a base-seal upgrade is monotonic and revalidates downstream
-/// overlay operations against the upgraded seals.
+/// overlay operations against the upgraded seals. Callers must supply the
+/// trusted prior definitions for retained points. Missing history fails closed.
 #[must_use]
 pub fn validate_seal_upgrade(
     previous_base_seals: &[SealAnnotation],
     upgraded_base_seals: &[SealAnnotation],
+    previous_extension_points: &[ExtensionPointDefinition],
     extension_points: &[ExtensionPointDefinition],
     overlay_operations: &[CustomizationOverlayOperation],
 ) -> SealValidationResult {
     let mut diagnostics = Vec::new();
     let previous = index_seals(previous_base_seals, "previousBaseSeals", &mut diagnostics);
     let upgraded = index_seals(upgraded_base_seals, "upgradedBaseSeals", &mut diagnostics);
+    let prior_points = index_extension_points(
+        previous_extension_points,
+        "previousExtensionPoints",
+        &mut diagnostics,
+    );
+    let next_points = index_extension_points(extension_points, "extensionPoints", &mut diagnostics);
 
     for previous in previous.values() {
         let next = upgraded.get(previous.node_id.as_str());
@@ -187,10 +197,26 @@ pub fn validate_seal_upgrade(
                 format!("upgradedBaseSeals.{}", previous.node_id),
             ));
         }
+        for id in next.into_iter().flat_map(|next| &next.extension_point_ids) {
+            if !matches!(
+                (prior_points.get(id.as_str()), next_points.get(id.as_str())),
+                (Some(before), Some(after)) if before == after && before.owner_node_id == previous.node_id
+            ) {
+                diagnostics.push(diag(
+                    "sealing.upgrade.monotonic_violation",
+                    "base upgrades cannot change an exposed extension-point definition under the same seal version",
+                    format!("upgradedBaseSeals.{}.extensionPoints.{id}", previous.node_id),
+                ));
+            }
+        }
     }
 
-    let points = index_extension_points(extension_points, "extensionPoints", &mut diagnostics);
-    validate_overlay_operations(&upgraded, &points, overlay_operations, &mut diagnostics);
+    validate_overlay_operations(
+        &upgraded,
+        &next_points,
+        overlay_operations,
+        &mut diagnostics,
+    );
     seal_validation_result(diagnostics)
 }
 
@@ -656,15 +682,18 @@ mod tests {
 
     #[test]
     fn seal_upgrade_revalidates_with_extension_point_definitions() {
-        let seal = exposed_base();
-        let result = validate_seal_upgrade(
-            std::slice::from_ref(&seal),
-            std::slice::from_ref(&seal),
-            &[extension_point(object_contract())],
-            &[extension_mutation(BTreeMap::new())],
-        );
-
-        assert!(result.ok, "{:?}", result.diagnostics);
+        let seals = [exposed_base()];
+        let original = [extension_point(object_contract())];
+        let weakened = [extension_point(BTreeMap::new())];
+        let ops = [extension_mutation(BTreeMap::new())];
+        let check = |old: &[_], new: &[_]| validate_seal_upgrade(&seals, &seals, old, new, &ops);
+        assert!(check(&original, &original).ok);
+        for prior in [original.as_slice(), &[]] {
+            assert_rejected(
+                &check(prior, &weakened),
+                "sealing.upgrade.monotonic_violation",
+            );
+        }
     }
 
     #[test]
@@ -710,13 +739,13 @@ mod tests {
         let mut denied = base();
         denied.sealed = false;
         let prior = std::slice::from_ref(&denied);
-        assert!(validate_seal_upgrade(prior, prior, &[], &[]).ok);
+        assert!(validate_seal_upgrade(prior, prior, &[], &[], &[]).ok);
         let mut exposed = denied.clone();
         exposed.extension_point_ids.push("extra".into());
         let mut writable = denied.clone();
         writable.allows_mutation = norn_ir::sealing::SealMutationPolicy::Allowed;
         for next in [writable, exposed] {
-            let result = validate_seal_upgrade(prior, &[next], &[], &[]);
+            let result = validate_seal_upgrade(prior, &[next], &[], &[], &[]);
             assert_rejected(&result, "sealing.upgrade.monotonic_violation");
         }
         let denied_result = validate_customization_overlay(
@@ -772,7 +801,7 @@ mod tests {
             changed_version,
         ] {
             let result =
-                validate_seal_upgrade(std::slice::from_ref(&previous), &[candidate], &[], &[]);
+                validate_seal_upgrade(std::slice::from_ref(&previous), &[candidate], &[], &[], &[]);
             assert_rejected(&result, "sealing.upgrade.monotonic_violation");
         }
     }
