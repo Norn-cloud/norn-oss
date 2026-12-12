@@ -229,6 +229,8 @@ function selfTest(bin, requireSpock) {
     // Include expected counterexamples. A missing model must not silently pass.
     const models = suite.output.match(/(\d+) models: (\d+) passed, 0 failed/);
     const required = {
+      backup: ["backup (ok)", "partial_backup (invariant(State::consistent))",
+        "stale_reader (invariant(State::readable))", "replace_installed (step_property(State::monotone))"],
       cell_fork: ["fork (ok)", "fork_write_leak (step_property(State::monotonic_head))"],
       commit_reactivity: ["live (ok)", "lost_invalidation (invariant(State::no_lost_invalidations))"],
       commitment: ["transfer (ok)", "replay_credit (invariant(State::conservation))",
