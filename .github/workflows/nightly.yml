@@ -141,6 +141,27 @@ jobs:
             -p norn-cell --test suites \
             -E 'test(/^vopr::vopr_nightly_2000_seed_sweep$/)'
 
+  spock-protocols:
+    name: nightly (spock-protocols)
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Check protocol models and trace verdicts
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d "$RUNNER_TEMP/spock.XXXXXXXX")"
+          curl -fsSL --retry 3 https://github.com/leostera/spock/releases/download/v0.17.0/spock-x86_64-unknown-linux-musl.tar.gz -o "$dir/spock.tgz"
+          echo "aca0698b14b9d3db33cedf60f9babd191cc1ec5ba91b149e6b2bdf4467de8cdf  $dir/spock.tgz" | sha256sum -c -
+          tar -xzf "$dir/spock.tgz" -C "$dir" spock
+          node formal/spock/validate_traces.mjs --self-test --require-spock --spock "$dir/spock"
+
   verus-proofs:
     name: nightly (verus-proofs)
     if: ${{ github.ref == 'refs/heads/main' }}
@@ -273,7 +294,7 @@ jobs:
 
   nightly:
     name: nightly
-    needs: [group, deep-property-dst, verus-proofs, mutants-kernel-authz]
+    needs: [group, deep-property-dst, spock-protocols, verus-proofs, mutants-kernel-authz]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -283,6 +304,7 @@ jobs:
         env:
           GROUP_RESULT: ${{ needs.group.result }}
           DEEP_PROPERTY_DST_RESULT: ${{ needs.deep-property-dst.result }}
+          SPOCK_RESULT: ${{ needs.spock-protocols.result }}
           VERUS_PROOFS_RESULT: ${{ needs.verus-proofs.result }}
           MUTANTS_KERNEL_AUTHZ_RESULT: ${{ needs.mutants-kernel-authz.result }}
         run: |
@@ -291,6 +313,7 @@ jobs:
           for pair in \
             "group:$GROUP_RESULT" \
             "deep-property-dst:$DEEP_PROPERTY_DST_RESULT" \
+            "spock-protocols:$SPOCK_RESULT" \
             "verus-proofs:$VERUS_PROOFS_RESULT" \
             "mutants-kernel-authz:$MUTANTS_KERNEL_AUTHZ_RESULT"; do
             job="${pair%%:*}"

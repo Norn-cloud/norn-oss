@@ -225,10 +225,13 @@ function selfTest(bin, requireSpock) {
   let failures = 0;
   const seen = new Map(Object.keys(PROTOCOLS).map((p) => [p, { valid: 0, race: 0 }]));
   if (bin) {
-    const suite = runSpock(bin, ["test", HERE], "");
-    const ok = suite.status === 0;
+    const suite = runSpock(bin, ["check", HERE], "");
+    // Include expected counterexamples. A missing model must not silently pass.
+    const models = suite.output.match(/(\d+) models: (\d+) passed, 0 failed/);
+    const ok = suite.status === 0 && models && Number(models[1]) >= 11 && models[1] === models[2];
+    if (!ok) console.error(suite.output);
     failures += ok ? 0 : 1;
-    console.log(`${ok ? "PASS" : "FAIL"}  spock test: ${suite.output.trim().split("\n").at(-1)}`);
+    console.log(`${ok ? "PASS" : "FAIL"}  spock check: ${suite.output.trim().split("\n").at(-1)}`);
   }
   for (const file of fixtures) {
     const [protocol, label] = basename(file, ".ndjson").split(".");
@@ -244,9 +247,9 @@ function selfTest(bin, requireSpock) {
     console.log(`${ok ? "PASS" : "FAIL"}  ${file.padEnd(52)} expect=${expectValid ? "accept" : "reject"} ${verdict(oracle, spock)}`);
   }
   for (const [protocol, count] of seen) {
-    if (count.valid === 0 || count.race === 0) {
+    if (count.valid === 0 || count.race < 2) {
       failures += 1;
-      console.log(`FAIL  ${protocol}: needs at least one valid and one race fixture`);
+      console.log(`FAIL  ${protocol}: needs at least one valid and two race fixtures`);
     }
   }
   console.log(`${failures === 0 ? "ok" : "FAILED"}: ${fixtures.length} fixtures, ${Object.keys(PROTOCOLS).length} protocols, spock ${bin ? "checked" : "not found (oracle only)"}`);
