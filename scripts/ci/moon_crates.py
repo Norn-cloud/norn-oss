@@ -127,6 +127,64 @@ def _toml(path: Path) -> dict:
         return tomllib.load(source)
 
 
+def _dependency_tables(manifest: dict):
+    for section in (manifest, *manifest.get("target", {}).values()):
+        for kind in DEPENDENCY_TABLES:
+            yield kind, section.get(kind, {})
+
+
+def lock_drift(root: Path) -> list[str]:
+    """Compare local package edges without fetching crates or executing build scripts."""
+    packages = {}
+    workspaces = {}
+    for folder in (root, *root.glob("crates/*"), *root.glob("tools/*")):
+        path = folder / "Cargo.toml"
+        if not path.is_file():
+            continue
+        manifest = _toml(path)
+        if "workspace" not in manifest:
+            continue
+        workspace = manifest["workspace"]
+        members = set()
+        for member in workspace.get("members", []) + (["."] if "package" in manifest else []):
+            if not re.fullmatch(r"[A-Za-z0-9_./-]+", member) or ".." in Path(member).parts or Path(member).is_absolute():
+                raise Drift(f"unsupported workspace member {member!r}")
+            spec = _toml(folder / member / "Cargo.toml")
+            name = spec["package"]["name"]
+            members.add(name)
+            packages[name] = (spec, workspace.get("dependencies", {}))
+        workspaces[folder / "Cargo.lock"] = members
+
+    errors = []
+    for lock, members in workspaces.items():
+        local = {pkg["name"]: pkg for pkg in _toml(lock)["package"] if "source" not in pkg}
+        internal = packages.keys() | local.keys()
+        for name in sorted(members - local.keys()):
+            errors.append(f"{lock.relative_to(root)}: missing workspace member {name}")
+        for name in sorted(local.keys() & packages.keys()):
+            spec, shared = packages[name]
+            required, allowed = set(), set()
+            for kind, table in _dependency_tables(spec):
+                if kind == "dev-dependencies" and name not in members:
+                    continue
+                for alias, dep in table.items():
+                    if not isinstance(dep, dict):
+                        continue
+                    inherited = shared[alias] if dep.get("workspace") else dep
+                    if not isinstance(inherited, dict) or "path" not in inherited:
+                        continue
+                    target = inherited.get("package", alias)
+                    allowed.add(target)
+                    if target in packages and (name in members or not dep.get("optional", False)):
+                        required.add(target)
+            actual = {edge.partition(" ")[0] for edge in local[name].get("dependencies", [])
+                      if " (" not in edge} & internal
+            for reason, differing in (("stale", actual - allowed), ("missing", required - actual)):
+                for target in sorted(differing):
+                    errors.append(f"{lock.relative_to(root)}: {reason} path dependency {name} -> {target}")
+    return errors
+
+
 def crates(root: Path) -> dict[str, tuple[str, dict[str, str]]]:
     """Each `crates/*` workspace member: package name -> (directory, {workspace dependency: scope})."""
     members = _toml(root / "Cargo.toml")["workspace"]["members"]
@@ -138,11 +196,8 @@ def crates(root: Path) -> dict[str, tuple[str, dict[str, str]]]:
         if not re.fullmatch(r"crates/[A-Za-z0-9_-]+", member):
             continue
         manifest = _toml(root / member / "Cargo.toml")
-        tables = [(kind, manifest.get(kind, {})) for kind in DEPENDENCY_TABLES]
-        for target in manifest.get("target", {}).values():
-            tables += [(kind, target.get(kind, {})) for kind in DEPENDENCY_TABLES]
         found: dict[str, str] = {}
-        for kind, table in tables:
+        for kind, table in _dependency_tables(manifest):
             for key, spec in table.items():
                 package = spec.get("package", key) if isinstance(spec, dict) else key
                 if package != name and package in packages and packages[package].startswith("crates/"):
@@ -261,8 +316,14 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=REPO)
     parser.add_argument("--check", action="store_true", help="exit 1 if a generated block differs; write nothing")
+    parser.add_argument("--check-locks", action="store_true", help="check internal Cargo.lock edges only")
     args = parser.parse_args(argv)
     try:
+        if args.check_locks:
+            errors = lock_drift(args.root)
+            for error in errors:
+                print(error, file=sys.stderr)
+            return int(bool(errors))
         files = plan(args.root)
     except (Drift, OSError, KeyError, tomllib.TOMLDecodeError) as error:
         print(f"moon_crates: {error}", file=sys.stderr)

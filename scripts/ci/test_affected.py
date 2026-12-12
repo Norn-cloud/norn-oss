@@ -1734,6 +1734,28 @@ class MoonCratesTests(unittest.TestCase):
     def read(self, path):
         return (self.root / path).read_text()
 
+    def test_lock_edges_follow_the_resolving_workspace(self):
+        self.write("Cargo.toml", self.read("Cargo.toml") +
+                   '[workspace.dependencies]\nrenamed = { package = "a", path = "crates/a" }\n')
+        self.write("crates/b/Cargo.toml", '[package]\nname = "b"\n[dependencies]\nrenamed.workspace = true\n'
+                   'opt = { package = "z", path = "../../vendor/z", optional = true }\n'
+                   '[dev-dependencies]\nc = { path = "../c" }\n')
+        self.write("tools/probe/Cargo.toml", '[workspace]\n[package]\nname = "probe"\n'
+                   '[dependencies]\nb = { path = "../../crates/b" }\n')
+        def lock(edges):
+            return "".join(f'[[package]]\nname = "{name}"\ndependencies = {json.dumps(deps)}\n'
+                           for name, deps in edges.items())
+        main = dict(a=["z"], b=["a", "z", "c"], c=["a", "b"], z=[])
+        self.write("Cargo.lock", lock(main))
+        for deps, expected in [(["a 0.1.0"], []), (["a", "z"], []), (["a", "c 1.0.0 (registry+url)"], []),
+                               (["a", "c"], ["stale path dependency b -> c"]),
+                               ([], ["missing path dependency b -> a"])]:
+            self.write("tools/probe/Cargo.lock", lock(dict(probe=["b"], b=deps, a=["z"], z=[])))
+            self.assertEqual(moon_crates.lock_drift(self.root), ["tools/probe/Cargo.lock: " + e for e in expected])
+        self.write("tools/probe/Cargo.lock", lock(dict(probe=["b"], b=["a"], a=["z"], z=[])))
+        self.write("Cargo.lock", lock(dict(main, c=["b"])))
+        self.assertEqual(moon_crates.lock_drift(self.root), ["Cargo.lock: missing path dependency c -> a"])
+
     def test_writes_the_cargo_graph_and_then_needs_nothing(self):
         self.assertEqual(moon_crates.main(["--root", str(self.root), "--check"]), 1)
         self.assertEqual(moon_crates.main(["--root", str(self.root)]), 0)

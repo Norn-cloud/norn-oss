@@ -43,6 +43,7 @@ jobs:
           NORN_PR_TESTS_REQUIRED: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
         run: |
           set -euo pipefail
+          python3 -I scripts/ci/moon_crates.py --check-locks
           groups=$(python3 -I scripts/ci/affected.py groups --split-checks --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY")
           docs_only=$(python3 -I scripts/ci/affected.py docs-only)
           echo "groups=$groups" >> "$GITHUB_OUTPUT"
