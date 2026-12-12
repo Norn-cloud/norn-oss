@@ -319,7 +319,53 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ steps.cache-creds.outputs.norn_sccache_secret }}
           NORN_MBX_MODE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'read-write' || 'read-only' }}
           MBX_REMOTE_TRUST_WRITES: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'true' || 'false' }}
-        run: bash scripts/ci/moon-group.sh "$NORN_CI_TASK" --summary detailed
+        run: |
+          if [[ $NORN_CI_TASK == native-2 ]]; then
+            dir=$(mktemp -d "$RUNNER_TEMP/cli-contract.XXXXXX")
+            export NORN_CLI_CONTRACT_CANDIDATE="$dir/cli.contract.json"
+            echo "candidate=$NORN_CLI_CONTRACT_CANDIDATE" >> "$GITHUB_OUTPUT"
+          fi
+          bash scripts/ci/moon-group.sh "$NORN_CI_TASK" --summary detailed
+      - name: Check for a CLI contract mismatch
+        id: contract
+        if: failure() && matrix.task == 'native-2' && steps.tasks.outcome == 'failure'
+        env:
+          CANDIDATE: ${{ steps.tasks.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          [[ $CANDIDATE =~ ^"$RUNNER_TEMP"/cli-contract[.][[:alnum:]]{6}/cli[.]contract[.]json$ ]] || exit 0
+          [[ -f $CANDIDATE && ! -L $CANDIDATE && ! -L ${CANDIDATE%/*} ]] || exit 0
+          if cmp -s crates/norn-cli/cli.contract.json "$CANDIDATE"; then exit 0; fi
+          jq -se 'length == 1 and (.[0] | .format == "norn-cli-contract/1" and (.subcommands | type == "object"))' "$CANDIDATE" >/dev/null
+          digest=$(sha256sum "$CANDIDATE" | cut -d' ' -f1)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "candidate=$CANDIDATE" >> "$GITHUB_OUTPUT"
+      - name: Publish the CLI contract candidate for review
+        id: publish-contract
+        if: failure() && steps.contract.outcome == 'success' && steps.contract.outputs.candidate != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-contract-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ steps.contract.outputs.candidate }}
+          retention-days: 7
+          if-no-files-found: error
+      - name: Explain how to review the CLI contract candidate
+        if: failure() && steps.publish-contract.outcome == 'success'
+        env:
+          DIGEST: ${{ steps.contract.outputs.digest }}
+        run: |
+          {
+            echo '### CLI contract mismatch'
+            echo "Confirm the tested commit $GITHUB_SHA matches the intended change. Treat the download as untrusted data."
+            echo 'Download into a fresh directory, check the digest and review every difference.'
+            echo '```bash'
+            echo 'dir=$(mktemp -d) &&'
+            echo "gh run download $GITHUB_RUN_ID -R $GITHUB_REPOSITORY -n cli-contract-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT -D \"\$dir\" &&"
+            echo "echo \"$DIGEST  \$dir/cli.contract.json\" | sha256sum -c - &&"
+            echo 'git diff --no-index -- crates/norn-cli/cli.contract.json "$dir/cli.contract.json"'
+            echo '```'
+            echo 'Only after confirming the digest and intended additive changes, copy the JSON into crates/norn-cli/cli.contract.json and rerun CI.'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Pack the Moon task cache for the cache job
         env:
           TASK_RESULT: ${{ steps.tasks.outcome }}

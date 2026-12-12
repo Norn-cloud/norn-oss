@@ -1,8 +1,7 @@
 //! The CLI's commands and flags as a frozen, additive-only contract.
 //!
-//! `cli.contract.json` is generated from the clap definition and checked here;
-//! `scripts/ci/contract_diff.py` fails a change that removes or narrows
-//! anything in it. `NORN_BLESS=1` rewrites it; review the diff.
+//! CI exports the generated candidate on drift. Review the diff before
+//! updating `cli.contract.json` with the candidate or locally with `NORN_BLESS=1`.
 use std::collections::BTreeMap;
 
 use clap::{ArgAction, CommandFactory as _};
@@ -11,13 +10,8 @@ use serde_json::{Value, json};
 const SNAPSHOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/cli.contract.json");
 
 fn arg(arg: &clap::Arg) -> Value {
-    let mut aliases: Vec<String> = arg
-        .get_all_aliases()
-        .unwrap_or_default()
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    aliases.sort();
+    let mut aliases = arg.get_all_aliases().unwrap_or_default();
+    aliases.sort_unstable();
     let values: Vec<String> = arg
         .get_possible_values()
         .iter()
@@ -68,13 +62,18 @@ fn contract() -> String {
 #[test]
 fn the_cli_contract_matches_its_snapshot() {
     let current = contract();
-    if std::env::var("NORN_BLESS").as_deref() == Ok("1") {
+    let candidate = std::env::var_os("NORN_CLI_CONTRACT_CANDIDATE");
+    if candidate.is_none() && std::env::var("NORN_BLESS").as_deref() == Ok("1") {
         std::fs::write(SNAPSHOT, &current).unwrap_or_else(|error| panic!("{SNAPSHOT}: {error}"));
         return;
     }
-    let recorded = std::fs::read_to_string(SNAPSHOT).unwrap_or_default();
-    assert!(
-        recorded == current,
-        "cli.contract.json differs from the clap definition; rerun with NORN_BLESS=1 and review the diff"
+    if std::fs::read_to_string(SNAPSHOT).is_ok_and(|recorded| recorded == current) {
+        return;
+    }
+    if let Some(path) = candidate {
+        std::fs::write(path, current).unwrap_or_else(|error| panic!("CLI candidate: {error}"));
+    }
+    panic!(
+        "cli.contract.json differs from Clap. Review the CI candidate or rerun with NORN_BLESS=1"
     );
 }
