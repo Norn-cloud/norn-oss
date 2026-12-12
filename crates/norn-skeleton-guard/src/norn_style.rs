@@ -18,8 +18,6 @@ struct Style {
     toolchain: String,
     edition: String,
     minimum_test_mode: TestMode,
-    #[serde(default)] // The comparison base can predate the TypeScript audit.
-    typescript_tests: String,
     guards: Vec<String>,
     rustfmt: toml::Table,
     release: toml::Table,
@@ -88,7 +86,7 @@ pub(crate) fn monotonic(old: &str, current: &str) -> Findings {
     Ok(findings)
 }
 
-fn test_task(root: &Path, script: &str) -> Result<bool, String> {
+fn test_task(root: &Path) -> Result<bool, String> {
     use crate::ci::yaml::{self, Value};
     let project = yaml::parse(&read(&root.join("scripts/moon.yml"))?)?;
     let Some(tasks) = project.get("tasks") else {
@@ -113,8 +111,7 @@ fn test_task(root: &Path, script: &str) -> Result<bool, String> {
                 .any(|input| input.as_str() == Some(path))
         })
     };
-    Ok(script == "tools/norn-ts/test-policy.ts"
-        && root.join(script).is_file()
+    Ok(root.join("tools/norn-ts/test-policy.ts").is_file()
         && scheduled
         && covers("/tools/norn-ts/**/*")
         && covers("/packages/norn-sdk/**/*")
@@ -137,7 +134,7 @@ pub(crate) fn check(
     let mut findings = Vec::new();
     let mut reject =
         |detail: String| findings.push(violation(GUARD, format!("{MANIFEST}: {detail}")));
-    if !test_task(root, &style.typescript_tests)? {
+    if !test_task(root)? {
         reject("missing uncached TypeScript test audit for authoring and SDK".into());
     }
     for guard in required.difference(&actual) {
