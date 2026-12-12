@@ -15,8 +15,8 @@ tasks:
       export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}/wasm"
       cargo check --locked --target wasm32-unknown-unknown -p norn-canonical -p norn-ir -p norn-cert -p norn-core -p norn-expr -p norn-checker -p norn-ui-checker -p norn-datalog -p norn-authz -p norn-kernel -p norn-builtins -p norn-projections -p norn-match -p norn-mc -p norn-api
       cargo check --locked -p norn-cell --no-default-features --target wasm32-unknown-unknown
-      cargo clippy --locked -p norn-checker-wasm --target wasm32-unknown-unknown -- -D warnings
-      cargo clippy --locked -p norn-cell-wasm --target wasm32-unknown-unknown -- -D warnings --force-warn clippy::too_many_lines --force-warn clippy::similar_names --force-warn clippy::items_after_statements --force-warn clippy::match_wildcard_for_single_variants --force-warn clippy::wildcard_enum_match_arm
+      bash scripts/ci/task-env.sh clippy checker-wasm --locked -p norn-checker-wasm --target wasm32-unknown-unknown
+      bash scripts/ci/task-env.sh clippy cell-wasm --locked -p norn-cell-wasm --target wasm32-unknown-unknown
     inputs:
       - "group://wasm-shared"
       - "group://crates-wasm-target"

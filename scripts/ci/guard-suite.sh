@@ -96,7 +96,16 @@ for code in codes:
 support.write_text('fn physical_scope(_: &str, _: &str) {} fn cell_scope() { physical_scope("org_demo", "dev"); }')
 if any(run(0).values()):
     raise SystemExit("corrected inputs were rejected")
-print("norn-gate replay passed for four failure classes and their corrected controls")
+subprocess.run(["git", "-C", str(root), "-c", "user.name=Replay", "-c",
+                "user.email=replay@example.invalid", "commit", "-q", "--allow-empty", "-m", "base"],
+               check=True)
+for local, expected in [("score", 1), ("assessment", 0)]:
+    placement.write_text(f"fn evaluate(scope: u64) {{ let {local} = scope; }}")
+    report = json.loads(subprocess.check_output([binary, "lint", "--root", str(root), "--json"]))
+    hits = [w for w in report["warnings"] if w["rule"] == "similar-binding"]
+    if len(hits) != expected or not report["ok"]:
+        raise SystemExit(f"unexpected binding advisory for {local}: {report}")
+print("norn-gate replay passed for four failure classes, binding advisory and corrected controls")
 PYTHON
 }
 

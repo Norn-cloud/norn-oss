@@ -16,6 +16,7 @@ use crate::{Violation, violation};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Rule {
+    SimilarBinding,
     GateFunctionLength,
     AllowWithoutReason,
     UnsafeCode,
@@ -27,6 +28,7 @@ enum Rule {
 impl Rule {
     const fn label(self) -> &'static str {
         match self {
+            Self::SimilarBinding => "similar-binding",
             Self::GateFunctionLength => "guard-function-length",
             Self::AllowWithoutReason => "allow-without-reason",
             Self::UnsafeCode => "unsafe-code",
@@ -38,6 +40,9 @@ impl Rule {
 
     const fn detail(self) -> &'static str {
         match self {
+            Self::SimilarBinding => {
+                "local name differs from a parameter by one letter. Check clippy::similar_names"
+            }
             Self::GateFunctionLength => {
                 "guard function exceeds 100 nonblank body lines excluding line comments"
             }
@@ -76,7 +81,45 @@ struct Lints<'a> {
 }
 
 impl Lints<'_> {
-    fn check_length(&mut self, signature: &syn::Signature, body: &syn::Block) {
+    fn check_function(&mut self, signature: &syn::Signature, body: &syn::Block) {
+        let parameters: Vec<_> = signature
+            .inputs
+            .iter()
+            .filter_map(|arg| {
+                let syn::FnArg::Typed(arg) = arg else {
+                    return None;
+                };
+                let syn::Pat::Ident(id) = arg.pat.as_ref() else {
+                    return None;
+                };
+                Some(id.ident.to_string())
+            })
+            .collect();
+        for statement in &body.stmts {
+            let syn::Stmt::Local(local) = statement else {
+                continue;
+            };
+            let syn::Pat::Ident(id) = &local.pat else {
+                continue;
+            };
+            let name = id.ident.to_string();
+            if name.len() >= 5
+                && name.is_ascii()
+                && parameters.iter().any(|arg| {
+                    arg.len() == name.len()
+                        && arg
+                            .bytes()
+                            .zip(name.bytes())
+                            .filter(|(a, b)| a != b)
+                            .take(2)
+                            .count()
+                            == 1
+                })
+            {
+                self.hits
+                    .push(Hit::new(Rule::SimilarBinding, id.ident.span()));
+            }
+        }
         let Some(lines) = &self.gate_lines else {
             return;
         };
@@ -195,12 +238,12 @@ fn borrowed_format(expr: &Expr) -> bool {
 
 impl<'ast> Visit<'ast> for Lints<'_> {
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        self.check_length(&item.sig, &item.block);
+        self.check_function(&item.sig, &item.block);
         visit::visit_item_fn(self, item);
     }
 
     fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-        self.check_length(&item.sig, &item.block);
+        self.check_function(&item.sig, &item.block);
         visit::visit_impl_item_fn(self, item);
     }
 

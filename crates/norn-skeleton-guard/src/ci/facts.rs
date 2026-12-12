@@ -54,7 +54,7 @@ pub(crate) fn namespace(path: &Path) -> String {
         } else {
             "source"
         };
-        format!("{source}/{krate}/{target}/imports-v1")
+        format!("{source}/{krate}/{target}/imports-v2")
     } else if path.starts_with("crates/norn-ir/src") {
         "ir".to_owned()
     } else {

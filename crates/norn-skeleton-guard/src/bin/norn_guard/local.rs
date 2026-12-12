@@ -153,6 +153,7 @@ fn rust_paths(
 struct LocalReport {
     ok: bool,
     guards: Option<GuardReport>,
+    warnings: Vec<Violation>,
     violations: Vec<Violation>,
     timings: BTreeMap<&'static str, u128>,
 }
@@ -394,7 +395,9 @@ fn check_changed(
         .collect();
     if !local || args.mode == LocalMode::Fast {
         let stage = Instant::now();
-        report.violations = lint::rust(root, &rust, cache, args.jobs)?;
+        (report.warnings, report.violations) = lint::rust(root, &rust, cache, args.jobs)?
+            .into_iter()
+            .partition(|hit| hit.rule == "similar-binding");
         report.timings.insert("lint", stage.elapsed().as_millis());
     }
     let stage = Instant::now();
@@ -427,6 +430,7 @@ pub(super) fn run(
     let mut report = LocalReport {
         ok: true,
         guards: None,
+        warnings: Vec::new(),
         violations: Vec::new(),
         timings: BTreeMap::new(),
     };
@@ -486,6 +490,9 @@ pub(super) fn run(
         let top = args.workspace.top.unwrap_or(20);
         if let Some(guards) = &report.guards {
             render_human(guards, false, top, out)?;
+        }
+        for warning in &report.warnings {
+            writeln!(out, "warning: {warning}")?;
         }
         for finding in report
             .violations
