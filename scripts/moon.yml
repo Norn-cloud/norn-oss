@@ -47,6 +47,7 @@ tasks:
     command: "bash scripts/ci/clients.sh"
     inputs:
       - "group://rust-shared"
+      - "!/tools/norn-ts/test/*.test.ts"
       - "group://crates-native"
       - "/sdks/python/**/*"
       - "/packages/norn-sdk/src/generated/**/*"
@@ -92,6 +93,7 @@ tasks:
     command: "bash scripts/ci/task-env.sh gate runnable-status --junit target/nextest/ci-rest-1/junit.xml"
     inputs:
       - "group://rust-shared"
+      - "!/tools/norn-ts/test/*.test.ts"
       - "group://crates-runnable-status"
       - "/docs/authoring/runnable/status.md"
       - "/crates/norn-skeleton-guard/src/**/*"

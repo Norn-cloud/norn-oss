@@ -567,12 +567,17 @@ cargo() { record "$1"; }
             return yaml.safe_load((affected.REPO / file).read_text())["tasks"]
         wasm = tasks("crates/norn-checker-wasm/moon.yml")
         fixture = {name: wasm[name] for name in ("checker", "cell", "native-parity", "parity")}
-        fixture["native"] = tasks("moon.yml")["native"]
+        rust = tasks("moon.yml")
+        fixture["native"] = rust["native"]
         fixture["authoring"] = tasks("tools/norn-ts/moon.yml")["test"]
+        scripts = tasks("scripts/moon.yml")
+        consumers = {name: rust[name] for name in ("shared", "tests-1", "tests-2", "features", "clippy")}
+        consumers.update({name: scripts[name] for name in ("clients", "runnable-status")})
         cases = {
-            "tools/norn-ts/src/sample.ts": {"authoring"},
-            "tools/norn-ts/test/sample.ts": {"authoring"},
-            "tools/norn-ts/profile/sample.json": {"native", "authoring"},
+            "tools/norn-ts/src/sample.ts": {"authoring", *consumers},
+            "tools/norn-ts/test/sample.ts": {"authoring", *consumers},
+            "tools/norn-ts/test/sample.test.ts": {"authoring"},
+            "tools/norn-ts/profile/sample.json": {"native", "authoring", *consumers},
             "crates/norn-checker-wasm/tests/parity/cases.json": {"native-parity", "parity"},
             "crates/norn-checker-wasm/tests/parity/parity.mjs": {"parity"},
             "crates/norn-cell-wasm/tests/local_cell.rs": {"native-parity", "parity"},
@@ -588,7 +593,10 @@ cargo() { record "$1"; }
             (root / ".moon/tasks").mkdir(parents=True)
             (root / ".moon/workspace.yml").write_text("projects: {rust: '.'}\n")
             shutil.copyfile(affected.REPO / ".moon/tasks/all.yml", root / ".moon/tasks/all.yml")
-            probes = {name: dict(command=f"echo {name}", inputs=task["inputs"]) for name, task in fixture.items()}
+            # Probe the shared TypeScript inputs without changing what the
+            # package-specific Rust fixture cases below exercise.
+            probes = {name: dict(command=f"echo {name}", inputs=task["inputs"])
+                      for name, task in {**fixture, **consumers}.items()}
             (root / "moon.yml").write_text(yaml.safe_dump({"tasks": probes}))
             env = dict(PATH=os.environ["PATH"], HOME=tmp, MOON_CACHE="read-write", MOON_LOG="error")
             def run(*cmd):
@@ -605,7 +613,10 @@ cargo() { record "$1"; }
                     env[name] = "0"
                 run("git", "add", "moon.yml", "tools", "crates")
                 run("git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "commit", "-qm", "change", "--allow-empty")
-                run("moon", "run", *(f"rust:{task}" for task in fixture))
+                shared = not name or name.startswith("tools/norn-ts/")
+                if not name:
+                    expected = set(probes)
+                run("moon", "run", *(f"rust:{task}" for task in (probes if shared else fixture)))
                 report = json.loads((root / ".moon/cache/runReport.json").read_bytes())
                 ran = {action["node"]["params"]["target"].split(":")[1] for action in report["actions"]
                        if action["node"]["action"] == "run-task" and not action["status"].startswith("cached")}

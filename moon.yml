@@ -3,6 +3,8 @@ tasks:
     command: "noop"
     inputs:
       - "group://rust-shared"
+      # Only Bun consumes these entry points. Keep helpers, fixtures and source shared.
+      - "!/tools/norn-ts/test/*.test.ts"
     options:
       cache: false
   refresh:
@@ -141,6 +143,7 @@ tasks:
       CARGO_BUILD_JOBS: "${NORN_CI_AUX_JOBS:-8}"
     inputs:
       - "group://rust-shared"
+      - "!/tools/norn-ts/test/*.test.ts"
       - "group://crates-features"
       - "/scripts/ci/features.sh"
       - "$NORN_CI_CRATES"
