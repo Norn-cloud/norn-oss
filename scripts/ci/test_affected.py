@@ -1076,16 +1076,21 @@ echo "${MBX_STATS_REPORT:-unset}"
                 subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
                                 "commit", "-qm", "base", "--allow-empty"], cwd=root, check=True)
                 command = f'source {helper} --cache-functions\n' + """
-show() { echo "$MBX_REMOTE_NAMESPACE $MBX_REMOTE_MODE"; }
-with_checks_cache lint show
+nproc() { echo 8; }
+show() { echo "$MBX_REMOTE_NAMESPACE $MBX_REMOTE_MODE $CARGO_TARGET_DIR"; }
+for lane in lint cell checker demo; do with_checks_cache "$lane" show; done
 show
 """
                 output = subprocess.check_output(["bash", "-ec", command], cwd=root, text=True,
                                                  env=dict(NORN_CI_SCOPE="affected", NORN_CI_BASE="HEAD",
+                                                          CARGO_TARGET_DIR="target",
                                                           MBX_REMOTE_NAMESPACE="norn-oss-checks", MBX_REMOTE_MODE="read-only"))
-                prefix = "norn-oss-checks"
-                self.assertEqual(output.splitlines(), [
-                    (prefix + "/lint" if seeded else prefix) + " read-only", prefix + " read-only"])
+                expected = []
+                for lane in ("lint", "cell", "checker", "demo", ""):
+                    namespace = "norn-oss-checks" + (f"/{lane}" if seeded and lane else "")
+                    target = "target/ci-oracles" if lane in ("cell", "checker") else "target"
+                    expected.append(f"{namespace} read-only {target}")
+                self.assertEqual(output.splitlines(), expected)
 
     def test_native_auxiliary_cache_preserves_modes_commands_and_failures(self):
         with tempfile.TemporaryDirectory() as tmp:

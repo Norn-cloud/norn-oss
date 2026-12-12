@@ -14,6 +14,20 @@ with_checks_cache() {
   shift
   local MBX_STATS_REPORT=${MBX_STATS_REPORT:-}
   set_compiler_report "$lane"
+  if [[ ${MBX_REMOTE_NAMESPACE:-} != norn-oss-checks ]]; then
+    "$@"
+    return
+  fi
+  # The CLI and demo share the default build lock. Give the oracles a
+  # separate lock on larger workers even while reading the old namespace.
+  if [[ $lane == cell || $lane == checker ]]; then
+    local cpus
+    cpus=$(nproc 2>/dev/null || echo 1)
+    if [[ $cpus =~ ^[1-9][0-9]*$ ]] && (( cpus >= 8 )); then
+      local -x CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}/ci-oracles"
+      local -x CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-${NORN_CI_AUX_JOBS:-4}}"
+    fi
+  fi
   # A PR introducing this split can only read the original cache. Wait
   # for the base branch to carry the corresponding writer before switching.
   local writer=scripts/ci/task-env.sh marker='with_checks_cache() {'
@@ -24,25 +38,11 @@ with_checks_cache() {
     writer=scripts/ci/wasm-build.sh
     marker='with_checks_cache '
   fi
-  if [[ ${NORN_CI_SCOPE:-} == affected && ${MBX_REMOTE_NAMESPACE:-} == norn-oss-checks ]] &&
-    ! git grep -q -F "$marker" "${NORN_CI_BASE:?}" -- "$writer" 2>/dev/null; then
-    "$@"
-  elif [[ ${MBX_REMOTE_NAMESPACE:-} == norn-oss-checks ]]; then
-    # The native CLI and demo share a Cargo target. On larger workers,
-    # overlap their builds with the two oracles, which have different
-    # feature sets. Keep the common target on cold or smaller machines.
-    if [[ $lane == cell || $lane == checker ]]; then
-      local cpus
-      cpus=$(nproc 2>/dev/null || echo 1)
-      if [[ $cpus =~ ^[1-9][0-9]*$ ]] && (( cpus >= 8 )); then
-        local -x CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}/ci-oracles"
-        local -x CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-${NORN_CI_AUX_JOBS:-4}}"
-      fi
-    fi
-    MBX_REMOTE_NAMESPACE="norn-oss-checks/$lane" "$@"
-  else
-    "$@"
+  if [[ ${NORN_CI_SCOPE:-} != affected ]] ||
+    git grep -q -F "$marker" "${NORN_CI_BASE:?}" -- "$writer" 2>/dev/null; then
+    local -x MBX_REMOTE_NAMESPACE="norn-oss-checks/$lane"
   fi
+  "$@"
 }
 # mbx predictions ignore Cargo arguments. Separate auxiliary graphs from
 # the primary tests, which keep their existing cache in each workspace.
