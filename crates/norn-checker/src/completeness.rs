@@ -216,7 +216,7 @@ impl Observations<'_> {
             .is_some_and(|t| {
                 t.kind == Kind::Original
                     && t.action == a.trigger
-                    && t.commit_seq < e.commit_seq
+                    && follows(t, e)
                     && t.grade != Grade::Unknown
                     && linked(a, t)
             })
@@ -328,6 +328,10 @@ fn record(f: &mut Finding, p: &Pins, e: &Observation) {
         .extend(e.version_refs.iter().map(|r| cite(p, r, e.grade)));
 }
 
+fn follows(trigger: &Observation, effect: &Observation) -> bool {
+    trigger.commit_seq < effect.commit_seq && trigger.commit_ref != effect.commit_ref
+}
+
 fn linked(a: &Assertion, e: &Observation) -> bool {
     !e.version_refs.is_empty()
         && e.version_refs.iter().all(|r| !r.trim().is_empty())
@@ -362,11 +366,7 @@ fn evaluate<'a>(
         {
             continue;
         }
-        if e.kind == Kind::Collector
-            || e.grade == Grade::Unknown
-            || e.commit_seq < t.commit_seq
-            || !linked(a, e)
-            || e.commit_ref == t.commit_ref
+        if e.kind == Kind::Collector || e.grade == Grade::Unknown || !follows(t, e) || !linked(a, e)
         {
             uncertain = true;
             continue;

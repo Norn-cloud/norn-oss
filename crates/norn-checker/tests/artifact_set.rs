@@ -223,6 +223,7 @@ fn reconcile_scoped_instances_before_admission() {
         (1, false, "", "review_binding"),
         (2, false, "", "ambiguous_provider"),
         (2, true, "", ""),
+        (0, true, "self", "instance_cycle"),
         (1, true, "unit", "incompatible_binding"),
         (1, true, "authority", "incompatible_binding"),
         (1, true, "retryKey", "incompatible_binding"),
@@ -246,7 +247,8 @@ fn reconcile_scoped_instances_before_admission() {
             payload["extensions"] = if mismatch == "version" {
                 json!({"norn.bindings/2.0.0":{"requires":{"reserve":contract},"offers":{}}})
             } else if i == 0 {
-                json!({"norn.bindings/1.0.0":{"requires":{"reserve":contract},"offers":{}}})
+                json!({"norn.bindings/1.0.0":{"requires":{"reserve":contract},
+                    "offers":if mismatch == "self" {json!({"retail.replenishment":contract})} else {json!({})}}})
             } else {
                 json!({"norn.bindings/1.0.0":{"requires":{},"offers":{"retail.replenishment":effect}}})
             };
@@ -255,7 +257,7 @@ fn reconcile_scoped_instances_before_admission() {
             let pin = norn_checker::receipt::ArtifactRef::of(&pack).expect("pin");
             let endpoint = json!({"artifactId":id,"version":pin.version,"sha256":pin.sha256});
             instances.push(json!({"instanceId":id,"scope":pack.scope,"pack":endpoint,"imports":{},"instances":[]}));
-            if i == 1 && selected {
+            if selected && i == usize::from(mismatch != "self") {
                 import = json!({"reserve":{"instanceId":id,"pack":endpoint}});
             }
             entries.push(entry);

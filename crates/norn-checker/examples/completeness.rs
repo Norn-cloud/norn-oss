@@ -33,7 +33,8 @@
 //!   display text or raw records in references, keys, or remediation.
 //! - A trigger is an `original` for the reviewed trigger action. Reuse its
 //!   opaque `instanceRef` across retries, distinct per triggering version and
-//!   obligation. Only a causal link supplies an effect's `triggerRef`. Preserve
+//!   obligation. Only a causal link supplies an effect's `triggerRef`. An effect
+//!   must follow its trigger at a strictly later, distinct commit. Preserve
 //!   the original `commitRef`, `commitSeq` and authorized `versionRefs` for
 //!   all required objects and links. Mark unavailable roles in `missingBindings`.
 //!   Normalize each named key before comparison, including exact quantity and

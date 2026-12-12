@@ -203,6 +203,12 @@ fn receipt_and_interval_are_independent() {
         p.assertions[4].cardinality = Cardinality::AtLeastOne;
         p.assertions[4].analysis = analysis;
         assert_case(&p, "measure", 7, v);
+        for (seq, reference) in [(6, "commit-8"), (7, "commit-8"), (8, "commit-7")] {
+            let point = &mut p.evidence[0].observations[7];
+            point.commit_seq = seq;
+            point.commit_ref = reference.into();
+            assert_case(&p, "measure", 7, MissingEvidence);
+        }
         p.evidence[0].observations[6].kind = Kind::Collector;
         assert_case(&p, "settlement", 5, MissingEvidence);
         p.assertions[0].applicability = Applicability::Excluded;

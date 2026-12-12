@@ -634,6 +634,8 @@ mod approval_tests {
             }
             assert_eq!(review(Some(&stale)), Err(error));
         }
+        let changed = evaluate_reviewed(&graph, &topology(3), &to, &scope, &rules, Some(&approval));
+        assert_eq!(changed.unwrap_err(), Error::StaleSourceTopology);
         let escrow = EscrowWitness {
             law_digest: "law-digest".into(),
             metered_actions: BTreeSet::new(),

@@ -60,6 +60,13 @@ impl PartitionGraph {
         objects: impl IntoIterator<Item = ObjectTypeDef>,
         artifacts: &[ArtifactEnvelope],
     ) -> Result<Self, String> {
+        let mut types = BTreeMap::new();
+        for object in objects {
+            let name = object.name.clone();
+            if types.insert(name.clone(), object).is_some() {
+                return Err(format!("duplicate object type {}", name.as_str()));
+            }
+        }
         let mut actions = BTreeMap::new();
         let mut rules = BTreeMap::new();
         let mut laws = Vec::new();
@@ -108,35 +115,18 @@ impl PartitionGraph {
                 | ArtifactPayload::Model(_) => {}
             }
         }
-        let footprints = actions.iter().map(|(artifact_id, action)| {
-            let rule = action
-                .synchronous_rule
-                .as_ref()
-                .and_then(|pin| rules.get(&(pin.artifact_id.clone(), pin.version.clone())));
-            (artifact_id.clone(), action_footprint(action, rule))
-        });
-        Self::from_footprints(objects, footprints, laws)
-    }
-
-    fn from_footprints(
-        objects: impl IntoIterator<Item = ObjectTypeDef>,
-        actions: impl IntoIterator<Item = (String, ActionFootprint)>,
-        laws: impl IntoIterator<Item = LawIR>,
-    ) -> Result<Self, String> {
-        let mut types = BTreeMap::new();
-        for object in objects {
-            let name = object.name.clone();
-            if types.insert(name.clone(), object).is_some() {
-                return Err(format!("duplicate object type {}", name.as_str()));
-            }
-        }
         let actions: BTreeMap<_, _> = actions
             .into_iter()
-            .map(|(id, mut footprint)| {
-                let complete = footprint
+            .map(|(id, action)| {
+                let rule = action
+                    .synchronous_rule
+                    .as_ref()
+                    .and_then(|pin| rules.get(&(pin.artifact_id.clone(), pin.version.clone())));
+                let mut footprint = action_footprint(&action, rule, &types);
+                let resolved = footprint
                     .subjects()
                     .all(|subject| types.contains_key(subject));
-                footprint.complete &= complete;
+                footprint.complete &= resolved;
                 (id, footprint)
             })
             .collect();
@@ -213,7 +203,11 @@ impl PartitionGraph {
     }
 }
 
-fn action_footprint(action: &ActionRoot, synchronous_rule: Option<&RuleRoot>) -> ActionFootprint {
+fn action_footprint(
+    action: &ActionRoot,
+    synchronous_rule: Option<&RuleRoot>,
+    types: &BTreeMap<ObjectTypeName, ObjectTypeDef>,
+) -> ActionFootprint {
     let reads = action
         .slice
         .iter()
@@ -239,15 +233,32 @@ fn action_footprint(action: &ActionRoot, synchronous_rule: Option<&RuleRoot>) ->
         );
         writes.insert(ObjectTypeName(link.target_type.clone()));
     }
+    let mut complete = (action.synchronous_rule.is_none() || synchronous_rule.is_some())
+        && action.quantity_effect.is_none()
+        && action.commands.is_empty();
     if let Some(effect) = &action.effect_program {
         writes.insert(ObjectTypeName(effect.target().object_kind.to_owned()));
+        if let norn_ir::ActionEffectProgram::MutateParentWithRows {
+            object_kind,
+            collections,
+            ..
+        } = effect
+        {
+            let mut configured: BTreeSet<_> = collections.iter().map(|c| c.id.as_str()).collect();
+            complete &= !configured.is_empty() && configured.len() == collections.len();
+            if let Some(parent) = types.get(&ObjectTypeName(object_kind.clone())) {
+                for owned in &parent.owned_collections {
+                    complete &= configured.remove(owned.id.as_str());
+                    writes.insert(owned.child_type.clone());
+                }
+            }
+            complete &= configured.is_empty();
+        }
     }
     ActionFootprint {
         reads,
         writes,
-        complete: (action.synchronous_rule.is_none() || synchronous_rule.is_some())
-            && action.quantity_effect.is_none()
-            && action.commands.is_empty(),
+        complete,
     }
 }
 
