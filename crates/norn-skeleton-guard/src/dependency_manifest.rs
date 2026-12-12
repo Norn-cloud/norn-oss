@@ -173,9 +173,16 @@ pub(crate) fn dev_imports(
     Ok(findings)
 }
 
+/// Self-dependencies enable test features on a library already available to package binaries.
 fn dev_only_aliases(manifest: &toml::Value) -> BTreeSet<String> {
     let mut normal = BTreeSet::new();
     let mut dev = BTreeSet::new();
+    let library = manifest
+        .get("lib")
+        .and_then(|lib| lib.get("name"))
+        .or_else(|| manifest.get("package")?.get("name"))
+        .and_then(toml::Value::as_str)
+        .map(|name| name.replace('-', "_"));
     let targets = manifest.get("target").and_then(toml::Value::as_table);
     for group in std::iter::once(manifest).chain(targets.into_iter().flat_map(toml::Table::values))
     {
@@ -184,7 +191,15 @@ fn dev_only_aliases(manifest: &toml::Value) -> BTreeSet<String> {
             ("dev-dependencies", &mut dev),
         ] {
             if let Some(table) = group.get(section).and_then(toml::Value::as_table) {
-                names.extend(table.keys().map(|name| name.replace('-', "_")));
+                for (alias, spec) in table {
+                    let name = alias.replace('-', "_");
+                    if library.as_ref() == Some(&name)
+                        && spec.get("path").and_then(toml::Value::as_str) == Some(".")
+                    {
+                        continue;
+                    }
+                    names.insert(name);
+                }
             }
         }
     }

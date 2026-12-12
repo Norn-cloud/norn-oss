@@ -48,7 +48,12 @@ for code in codes:
     (root / registry / (code + ".json")).unlink()
 
 manifest = root / checker / "Cargo.toml"
-manifest.write_text('[dev-dependencies]\nserde = "1"\n')
+manifest.write_text('[package]\nname = "norn-checker"\n[dev-dependencies]\nserde = "1"\n'
+                    '[target."cfg(unix)".dev-dependencies]\nnorn-checker = { path = "." }\n')
+binary_src = root / checker / "src/bin"
+binary_src.mkdir()
+(binary_src / "restore.rs").write_text('use norn_checker::restore;')
+(root / checker / "src/tests.rs").write_text('#![cfg(test)]\nuse serde::Serialize;')
 placement = root / checker / "src/lib.rs"
 placement.write_text('use serde::Serialize;')
 dispatcher = root / "crates/norn-skeleton-guard/src/workspace.rs"
@@ -72,7 +77,8 @@ def run(expected):
     return checks
 
 broken = run(1)
-if len(broken["dev-only-import"]) != 1:
+imports = broken["dev-only-import"]
+if len(imports) != 1 or "src/lib.rs: production code imports test-only dependency serde" not in imports[0]["message"]:
     raise SystemExit("missed production use of a test dependency")
 placement.write_text('#[cfg(test)] use serde::Serialize;')
 if len(broken["guard-function-length"]) != 1:
