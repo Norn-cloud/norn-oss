@@ -49,7 +49,7 @@ impl Cluster {
             .zip(&self.keys)
             .map(|(id, key)| (id, (OwnershipGeneration(0), key.verifying_key())))
             .collect();
-        for (cell, key) in cells.iter().cloned().zip(&self.keys).take(count) {
+        for (cell, key) in cells.into_iter().zip(&self.keys).take(count) {
             let owner = CellOwnership {
                 cell: cell.clone(),
                 generation: OwnershipGeneration(0),
@@ -146,7 +146,7 @@ impl Cluster {
         now: u64,
         lose_reply: bool,
     ) -> Run<(u16, usize, usize, usize)> {
-        let (sender, receiver) = two_mut(&mut self.hosts, from, to)?;
+        let [sender, receiver] = self.hosts.get_disjoint_mut([from, to])?;
         let before = Instant::now();
         let mut request_bytes = 0_usize;
         let mut reply_bytes = 0_usize;
@@ -229,25 +229,6 @@ impl Cluster {
             "request_dispatch_ns": request_ns, "reply_dispatch_ns": reply_ns,
             "restart_retry_ns": recovery_ns, "duplicate_delivery_preserved": true
         }))
-    }
-}
-
-fn two_mut<T>(items: &mut [T], a: usize, b: usize) -> Run<(&mut T, &mut T)> {
-    if a == b {
-        return Err("dispatch requires distinct actors".into());
-    }
-    if a < b {
-        let (left, right) = items.split_at_mut(b);
-        Ok((
-            left.get_mut(a).ok_or("missing left actor")?,
-            right.first_mut().ok_or("missing right actor")?,
-        ))
-    } else {
-        let (left, right) = items.split_at_mut(a);
-        Ok((
-            right.first_mut().ok_or("missing right actor")?,
-            left.get_mut(b).ok_or("missing left actor")?,
-        ))
     }
 }
 
@@ -437,6 +418,6 @@ fn main() -> Run<()> {
 }
 
 #[test]
-fn hosted_scaling_runs() {
-    assert!(main().is_ok());
+fn hosted_scaling_runs() -> Run<()> {
+    main()
 }

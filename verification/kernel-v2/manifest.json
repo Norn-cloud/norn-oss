@@ -211,7 +211,7 @@
       "crates/norn-kernel/src/timer_schedule.rs": "bc94eb3e0869d9a11cb5a4b684415d3ff15963027fb3b4bc987845e118727007",
       "crates/norn-cell/src/due_retry.rs": "ca48c4ea45af49d5709ad356e93c8f0cfe546b27a478d04a1a1093f2270c7c7b",
       "crates/norn-api/src/timers.rs": "69527df0533cf9166ca5545b1daffe1303f10b4bce7502a2371f5c874c48c851",
-      "crates/norn-cell-do/tests/timers.rs": "56e82a4dea6914b66e5bae70c9d1a2bdd6480c5215ace588e36a250eb5a76d1a",
+      "crates/norn-cell-do/tests/timers.rs": "fa6b8e3444f6065bf13dea2cf8b17f301737dfbe7926e1e4099415e12559ba93",
       "crates/norn-kernel/tests/stateright_timer_overlay.rs": "4d70019ba811e02e793b8bc4f1879be4ef10932b20787507f8fc4412391dcb38",
       "verification/hosted-timers-v1/models/hosted-timers.qnt": "829767785e79771dd90f5174f0d2a3aba401ce0bcdaed87ddaadf82846f8bf38",
       "verification/hosted-timers-v1/models/HostedTimersProofs.lean": "5f23764096a8188ad41df48c2ada07e8adfe2116523b0631aff1b2388c46860c",

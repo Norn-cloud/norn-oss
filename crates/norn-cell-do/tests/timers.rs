@@ -91,12 +91,11 @@ fn reserve(path: &Path, expires: u64) {
     let mut cell: SqliteCell<String, String, String, NativeEngine> =
         SqliteCell::new(store(path), dev_scope().key(), |_| String::new()).unwrap();
     cell.advance_to(at(5));
-    for (key, request) in [
+    for (key, mut request) in [
         ("define", quantity_support::define()),
         ("fund", quantity_support::post(1, "fund", "fund", 100)),
         ("reserve", quantity_support::reserve(2, "hold", 70, expires)),
     ] {
-        let mut request = request;
         request.balance_versions = cell
             .owner()
             .read()
