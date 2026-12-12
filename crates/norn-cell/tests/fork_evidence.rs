@@ -193,7 +193,7 @@ fn pin_bound_fork_writes_tag_receipts_rows_and_entries_across_nesting_depths() -
         verify_fork_commit_evidence(ev, &seeded.cell_id)?;
         assert!(ev.record.receipt.is_fork_minted());
         assert_eq!((&ev.commit_pin, &ev.exporting_pin), (pin, pin));
-        assert_eq!(ev.lineage_chain.len(), 0);
+        assert_eq!(ev.lineage_chain, []);
         let entry = ev.record.entries.first().ok_or("missing entry")?;
         assert_eq!(entry.fork_pin.as_ref(), Some(pin));
     }

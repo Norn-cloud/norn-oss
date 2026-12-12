@@ -23,6 +23,9 @@ pub trait FederationHost: FederationPeerClient {
     /// responsibility. The provider must open its dedicated store from its
     /// own configured storage source; it must not reuse the tenant actor's SQL
     /// database.
+    /// # Errors
+    /// Return an error to abort startup if the reviewed configuration, dedicated
+    /// store, exclusive lease or recovery checkpoint cannot be established.
     fn mount(
         &self,
         scope: &norn_api::scope::CellScope,
@@ -105,7 +108,7 @@ impl CellActor {
                         &woken,
                         client
                             .as_deref()
-                            .map(|host| host as &dyn FederationPeerClient),
+                            .map(|host| -> &dyn FederationPeerClient { host }),
                     )
                     .await
             })

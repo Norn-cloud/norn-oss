@@ -323,7 +323,7 @@ fn put_version(expected: u64) -> CellCommit<LawEvent, LawCommand, LawInput> {
 /// One owner, fresh requests. The oracle counts successful writes independently.
 fn admission_trace<S: LawEngine>(requests: &[u64]) -> Vec<u64> {
     let mut host = LawSqlite::<false, S>::sim_new();
-    let mut version = 0;
+    let mut version = 0_u64;
     requests
         .iter()
         .map(|&expected| {
