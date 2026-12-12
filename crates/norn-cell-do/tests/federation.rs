@@ -32,7 +32,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     let path = |name: &str| dir.path().join(name);
     let [origin, target] = [1_u8, 2].map(|n| format!("{n:032x}"));
     let (origin, target) = (CellId::try_from(origin)?, CellId::try_from(target)?);
-    let mut placements = BTreeMap::new();
+    let (mut placements, constraints) = (BTreeMap::new(), PartitionConstraints::default());
     for cell in [&origin, &target] {
         let scope = cell.as_str().to_owned();
         let boundary = Boundary { kind: Store, scope };
@@ -46,7 +46,6 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     let topology = PartitionTopology::new(placements).map_err(|e| format!("{e:?}"))?;
     let model = Model::from_definitions(&[], &[])?;
     let graph = PartitionGraph::from_artifacts([], &[])?;
-    let constraints = PartitionConstraints::default();
     let mount = |file: &str, seed, gen_a, env: &str, source| -> Result<_> {
         let key = |n| SigningKey::from_bytes(&[n; 32]);
         let a = (origin.clone(), (Gen(gen_a), key(1).verifying_key()));
@@ -280,10 +279,8 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     check("lost", &x, &mut a, &y, &mut b)?;
     let destination = &target;
     for cmd in [Cmd::Rotate, Cmd::Fence { destination }] {
-        assert!(matches!(
-            actor(&mut a)?.submit(4, 11, cmd),
-            Err(Fe::InFlight)
-        ));
+        let result = actor(&mut a)?.submit(4, 11, cmd);
+        assert!(matches!(result, Err(Fe::InFlight)));
     }
     drop((x, a, y, b));
     let ((mut x, mut a), (mut y, mut b)) = (open("a", 1)?, open("restored", 2)?);
