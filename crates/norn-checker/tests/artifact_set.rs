@@ -205,6 +205,7 @@ fn reconcile_scoped_instances_before_admission() {
             effect[mismatch] = json!("other");
         }
         let mut import = json!({});
+        let mut children = Vec::new();
         for i in std::iter::once(0).chain((1..=count).rev()) {
             let mut entry = template.clone();
             let id = format!("retail.pack.node{i}");
@@ -234,9 +235,13 @@ fn reconcile_scoped_instances_before_admission() {
                 proposals.push(format!("{id:?}={name:?}@{version}#{hash}"));
             }
             let endpoint = json!({"artifactId":id,"version":pin.version,"sha256":pin.sha256});
-            instances.push(json!({"instanceId":id,"scope":pack.scope,"pack":endpoint,"imports":{},"instances":[]}));
+            let target = json!({"instanceId":id,"pack":endpoint});
+            instances.push(json!({"instanceId":id,"scope":pack.scope,"pack":endpoint,"imports":{},
+                "instances":if mismatch == "alternative" && i == 1 {&[][..]} else {children.as_slice()}}));
+            if matches!(mismatch, "upstream" | "alternative") {
+                children = vec![target.clone()];
+            }
             if selected && i == usize::from(mismatch != "self") {
-                let target = json!({"instanceId":id,"pack":endpoint});
                 import["reserve"] = target.clone();
                 if mismatch == "extra" {
                     import["unreviewed"] = target;
@@ -254,29 +259,25 @@ fn reconcile_scoped_instances_before_admission() {
         entries[0]["patch"]["payload"]["instances"] = json!(instances);
         let findings = diagnostics(&case);
         if mismatch == "legacy" {
-            case["artifacts"][0]["patch"]["payload"]["instances"]
-                .as_array_mut()
-                .expect("instances")
-                .push(json!({"instanceId":"broken"}));
+            instances.push(json!({"instanceId":"broken"}));
+            case["artifacts"][0]["patch"]["payload"]["instances"] = json!(instances);
         }
         let mut set = artifacts(&case, "artifacts");
         let review = norn_checker::artifact_set::review_pack_bindings;
         let items = review(&set, &[]).obligations;
         set.reverse();
         assert_eq!(items, review(&[], &set).obligations);
-        if matches!(mismatch, "dependency" | "legacy") {
+        if matches!(mismatch, "dependency" | "legacy" | "alternative") {
             let proposal = &items[0].proposals[0];
             let offered = serde_json::to_value(&proposal.effect).expect("effect");
             assert_eq!(offered, contract);
             assert_eq!(proposal.provider.instance_id, "retail.pack.node1");
-            assert!(items[0].required.is_none());
+            assert_eq!(items[0].required.is_some(), mismatch == "alternative");
         }
         let codes: Vec<_> = findings.iter().map(|d| d.code.as_str()).collect();
         let wanted = (!expected.is_empty()).then(|| format!("core.composition.{expected}"));
         assert_eq!(codes, wanted.as_slice(), "{mismatch}: {findings:?}");
-        if expected.is_empty() {
-            assert!(matches!(items.as_slice(), []));
-        }
+        assert!(!expected.is_empty() || items.is_empty());
         if mismatch.is_empty() && count > 0 && !selected {
             assert_eq!(items[0].proposals.len(), count.min(8));
             let message = &findings[0].message;

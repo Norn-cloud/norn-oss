@@ -9,6 +9,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Reverse dependency edges without changing the vertex identities.
+pub(crate) fn dependents(
+    requires: &BTreeMap<usize, BTreeSet<usize>>,
+) -> BTreeMap<usize, BTreeSet<usize>> {
+    let mut unlocks: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    for (&vertex, before) in requires {
+        for &first in before {
+            unlocks.entry(first).or_default().insert(vertex);
+        }
+    }
+    unlocks
+}
+
 /// Kahn's algorithm. `requires` maps every vertex (each vertex must be a key)
 /// to the vertices that must come before it. Returns the vertices in order —
 /// among the ready vertices, the smallest `key` first — and the vertices left
@@ -19,12 +32,7 @@ pub fn topological_order<K: Ord>(
     key: impl Fn(usize) -> K,
 ) -> (Vec<usize>, BTreeSet<usize>) {
     let mut pending: BTreeMap<usize, BTreeSet<usize>> = requires.clone();
-    let mut unlocks: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-    for (&vertex, before) in requires {
-        for &first in before {
-            unlocks.entry(first).or_default().insert(vertex);
-        }
-    }
+    let unlocks = dependents(requires);
     let mut ready: BTreeSet<(K, usize)> = pending
         .iter()
         .filter(|(_, before)| before.is_empty())

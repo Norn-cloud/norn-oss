@@ -314,16 +314,21 @@ impl<'a> DiscoveryIndex<'a> {
     }
 }
 
-/// Only uniquely pinned, same-scope endpoints may be proposed. A declared dependency determines
+/// Only propose uniquely pinned, same-scope endpoints that cannot close an
+/// import or containment cycle. Traverse reverse edges once per consumer
+/// with candidate offers, before counting or truncating proposals.
+/// A declared dependency determines
 /// a release, never an alias, effect or authority. Require a reviewed edge to
 /// that release, not every effect it happens to offer.
 pub(super) fn discover(
     releases: &Releases<'_>,
     declarations: &[(&ArtifactEnvelope, String, PackInstance)],
     valid: &BTreeSet<usize>,
+    edges: &BTreeMap<usize, BTreeSet<usize>>,
     findings: &mut Vec<Diagnostic>,
 ) -> Vec<BindingObligation> {
     let index = DiscoveryIndex::new(releases, declarations, valid);
+    let dependents = crate::graph::dependents(edges);
     let mut obligations = Vec::new();
     for (n, (owner, pointer, consumer)) in declarations.iter().enumerate() {
         if valid.get(&n).is_none() {
@@ -340,9 +345,22 @@ pub(super) fn discover(
             }
             obligations.push(item);
         };
-        let imported = check_imports(consumer, &scope, contract, &index, &mut report);
-        check_requirements(consumer, &scope, contract, &index, &mut report);
-        for item in dependency_obligations(releases, consumer, &scope, &imported, &index) {
+        let upstream = std::cell::LazyCell::new(|| {
+            crate::graph::reachable(n, &dependents, valid)
+                .into_iter()
+                .filter_map(|i| {
+                    declarations
+                        .get(i)
+                        .map(|(_, _, instance)| instance.instance_id.as_str())
+                })
+                .collect::<BTreeSet<_>>()
+        });
+        let eligible =
+            |provider: &PackInstance| !BTreeSet::contains(&upstream, provider.instance_id.as_str());
+        let imported = check_imports(consumer, &scope, contract, &index, &eligible, &mut report);
+        check_requirements(consumer, &scope, contract, &index, &eligible, &mut report);
+        for item in dependency_obligations(releases, consumer, &scope, &imported, &index, &eligible)
+        {
             report(item);
         }
     }
@@ -361,6 +379,7 @@ fn check_imports<'a>(
     scope: &ScopeKey,
     contract: Option<&PackBindings>,
     index: &DiscoveryIndex<'_>,
+    eligible: &impl Fn(&PackInstance) -> bool,
     report: &mut impl FnMut(BindingObligation),
 ) -> BTreeSet<&'a str> {
     let mut imported = BTreeSet::new();
@@ -381,6 +400,7 @@ fn check_imports<'a>(
             continue;
         }
         let offers = instance
+            .filter(|provider| eligible(provider))
             .into_iter()
             .zip(provider)
             .flat_map(|(instance, c)| c.offers.values().map(move |effect| (instance, effect)));
@@ -402,6 +422,7 @@ fn check_requirements(
     scope: &ScopeKey,
     contract: Option<&PackBindings>,
     index: &DiscoveryIndex<'_>,
+    eligible: &impl Fn(&PackInstance) -> bool,
     report: &mut impl FnMut(BindingObligation),
 ) {
     for (alias, expected) in contract.into_iter().flat_map(|c| &c.requires) {
@@ -422,7 +443,10 @@ fn check_requirements(
             consumer,
             BindingSource::Import(alias.clone()),
             Some(expected),
-            candidates.into_iter().flat_map(|map| map.values().copied()),
+            candidates
+                .into_iter()
+                .flat_map(|map| map.values().copied())
+                .filter(|(provider, _)| eligible(provider)),
         );
         if let Some(target) = selected {
             item.reason = if index
@@ -445,6 +469,7 @@ fn dependency_obligations(
     scope: &ScopeKey,
     imported: &BTreeSet<&str>,
     index: &DiscoveryIndex<'_>,
+    eligible: &impl Fn(&PackInstance) -> bool,
 ) -> Vec<BindingObligation> {
     let Some(Some(release)) = releases.by_digest.get(&consumer.pack.sha256) else {
         return Vec::new();
@@ -498,7 +523,8 @@ fn dependency_obligations(
             .by_release
             .get(&(scope.clone(), hash.as_str()))
             .into_iter()
-            .flat_map(|map| map.values().copied());
+            .flat_map(|map| map.values().copied())
+            .filter(|(provider, _)| eligible(provider));
         result.push(obligation(consumer, dependency, None, offers));
     }
     result

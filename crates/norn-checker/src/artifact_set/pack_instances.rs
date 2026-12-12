@@ -202,7 +202,8 @@ pub fn review_pack_bindings(
             ));
         }
     }
-    let obligations = super::bindings::discover(&releases, &declarations, &valid, &mut findings);
+    let obligations =
+        super::bindings::discover(&releases, &declarations, &valid, &edges, &mut findings);
     BindingReview {
         findings,
         obligations,
