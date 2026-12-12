@@ -356,7 +356,7 @@ fn admission_across_hosts() {
     };
     assert_eq!(compare(&[0, 0, 1, 3]), [1, 1, 2, 2]);
     assert_eq!(compare(&[0, 0]), [1, 1], "minimal stale retry");
-    for actual in 0..=4 {
+    for actual in [0, 1, 2, 3, 4] {
         for expected in 0..=4 {
             compare(&(0..actual).chain([expected]).collect::<Vec<_>>());
         }
@@ -396,10 +396,11 @@ fn admission_canary_replay() {
         }
         trace
     }
-    assert_eq!(replay(false), [("control", 0), ("control", 1)]);
-    let stopped = replay(true);
-    assert_eq!(stopped, [("stop:refusal-mutated", 1), ("control", 1)]);
-    assert_eq!(replay(true), stopped);
+    for (enabled, first) in [(false, ("control", 0)), (true, ("stop:refusal-mutated", 1))] {
+        let trace = replay(enabled);
+        assert_eq!(trace, [first, ("control", 1)]);
+        assert_eq!(replay(enabled), trace);
+    }
 }
 
 fn enqueue(id: u8, generation: u64, payload: u8) -> CellCommit<LawEvent, LawCommand, LawInput> {
