@@ -28,9 +28,8 @@ fn actor(host: &mut Host) -> Result<&mut HostedActor<Engine>> {
 #[test]
 fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     use StoreSource::{Current, Restore};
-    let dir = tempfile::tempdir()?;
+    let (dir, faults) = (tempfile::tempdir()?, FaultSwitch::default());
     let path = |name: &str| dir.path().join(name);
-    let faults = FaultSwitch::default();
     let [origin, target] = [1_u8, 2].map(|n| format!("{n:032x}"));
     let (origin, target) = (CellId::try_from(origin)?, CellId::try_from(target)?);
     let mut placements = BTreeMap::new();
@@ -112,16 +111,17 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
             let row = json!([head, owner.generation, rights, used, states, pending]);
             Ok((rights, row))
         };
-        for (native, host) in [(x, &*a), (y, &*b)] {
+        let due = |host: &Host| host.next_due_with_dispatch(20).map_err(|e| e.code);
+        let wakes = [due(a)?, due(b)?];
+        for (native, wake) in [x, y].into_iter().zip(wakes) {
             let retry = (!native.outbox(0, 1)?.value.is_empty()).then_some(20);
-            let expected = native.next_expiry()?.into_iter().chain(retry).min();
-            let wake = host.next_due_with_dispatch(20).map_err(|e| e.code)?;
-            assert_eq!(wake, expected, "{step}");
+            assert_eq!(wake, native.next_expiry()?.into_iter().chain(retry).min());
         }
         for (left, right) in [(x, y), (actor(a)?.actor(), actor(b)?.actor())] {
             let ((src, from), (dst, to)) = (project(left)?, project(right)?);
             let flight = 100u64.checked_sub(src.saturating_add(dst)).ok_or("cap")?;
-            assert_eq!(Some(&json!([from, to, flight])), model.get(step), "{step}");
+            let actual = json!([from, to, flight, wakes]);
+            assert_eq!(model.get(step), Some(&actual), "{step}");
         }
         Ok(())
     };

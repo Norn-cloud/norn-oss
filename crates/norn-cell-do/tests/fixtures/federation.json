@@ -4,19 +4,19 @@
     {"origin":"00000000000000000000000000000001","originCommitSeq":3}
   ],
   {
-    "schema": "Each row is [origin, target, rights in flight]. Each actor is [commit head, ownership generation, allocated, used, states for 7 and 5 units, unacknowledged sender sequences].",
+    "schema": "Each row is [origin, target, rights in flight, next wakes for origin and target]. Pending sends retry at 20, target reservations expire at 10 and null means idle. Each actor is [commit head, ownership generation, allocated, used, states for 7 and 5 units, unacknowledged sender sequences].",
     "safety": "One exclusive writer per cell, trusted current lease directory and keys, trusted logical time, atomic durable commits. Restore the current head only after retiring the old writer. The conflicting signer is an isolated rejection probe, never a successor.",
     "progress": "Requires eventual delivery, fair retries from cursor zero and target clock and alarm progress. A signed receipt attests only to durable inbox delivery. No external effect or progress during a permanent partition is inferred.",
     "accounting": "Start with 60 + 40. Reserving 7 and 5 removes 12 from the origin. Receipt and duplicate delivery move no rights. Acceptance credits 7 at the target. Expiry leaves 5 in transit until the origin receives the decision. Losing both replies keeps the messages pending without re-encumbering rights.",
-    "reserve": [[3,0,48,0,["reserved","reserved"],[2,3]],[1,0,40,0,[null,null],[]],12],
-    "partition": [[3,0,48,0,["reserved","reserved"],[2,3]],[1,0,40,0,[null,null],[]],12],
-    "reorder": [[3,0,48,0,["reserved","reserved"],[2,3]],[2,0,40,0,[null,"reserved"],[]],12],
-    "duplicate": [[3,0,48,0,["reserved","reserved"],[2,3]],[3,0,40,0,["reserved","reserved"],[]],12],
-    "restore": [[3,0,48,0,["reserved","reserved"],[2,3]],[4,0,47,0,["accepted","reserved"],[4]],5],
-    "expire": [[4,0,48,0,["reserved","reserved"],[2]],[5,0,47,0,["accepted","expired"],[4,5]],5],
-    "lost": [[6,0,53,0,["accepted","expired"],[2]],[5,0,47,0,["accepted","expired"],[4,5]],0],
-    "restart": [[6,0,53,0,["accepted","expired"],[2]],[5,0,47,0,["accepted","expired"],[4,5]],0],
-    "drain": [[7,0,53,0,["accepted","expired"],[]],[7,0,47,0,["accepted","expired"],[]],0],
-    "rotated": [[8,1,53,0,["accepted","expired"],[]],[7,0,47,0,["accepted","expired"],[]],0]
+    "reserve": [[3,0,48,0,["reserved","reserved"],[2,3]],[1,0,40,0,[null,null],[]],12,[20,null]],
+    "partition": [[3,0,48,0,["reserved","reserved"],[2,3]],[1,0,40,0,[null,null],[]],12,[20,null]],
+    "reorder": [[3,0,48,0,["reserved","reserved"],[2,3]],[2,0,40,0,[null,"reserved"],[]],12,[20,10]],
+    "duplicate": [[3,0,48,0,["reserved","reserved"],[2,3]],[3,0,40,0,["reserved","reserved"],[]],12,[20,10]],
+    "restore": [[3,0,48,0,["reserved","reserved"],[2,3]],[4,0,47,0,["accepted","reserved"],[4]],5,[20,10]],
+    "expire": [[4,0,48,0,["reserved","reserved"],[2]],[5,0,47,0,["accepted","expired"],[4,5]],5,[20,20]],
+    "lost": [[6,0,53,0,["accepted","expired"],[2]],[5,0,47,0,["accepted","expired"],[4,5]],0,[20,20]],
+    "restart": [[6,0,53,0,["accepted","expired"],[2]],[5,0,47,0,["accepted","expired"],[4,5]],0,[20,20]],
+    "drain": [[7,0,53,0,["accepted","expired"],[]],[7,0,47,0,["accepted","expired"],[]],0,[null,null]],
+    "rotated": [[8,1,53,0,["accepted","expired"],[]],[7,0,47,0,["accepted","expired"],[]],0,[null,null]]
   }
 ]
