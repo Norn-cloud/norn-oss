@@ -399,7 +399,7 @@ pub(super) fn discover(
                 report(obligation(consumer, source, None, std::iter::empty()));
                 continue;
             };
-            if imported.contains(hash.as_str()) {
+            if BTreeSet::contains(&imported, hash.as_str()) {
                 continue;
             }
             let Some(provider) = contracts.get(hash) else {
