@@ -25,11 +25,10 @@ pub fn compare_clients(input: &ClientComparison) -> Result<ClientReport, &'stati
     let reference = compare_reviewed(&input.probe, input.policy.as_ref())?;
     let mut results = BTreeMap::new();
     for exercise in &input.exercises {
-        let result = match &exercise.outcome {
-            ClientOutcome::Evidence(batches) => {
-                replay_client(input, &reference, exercise, batches)?
-            }
-            _ => compare_client(&reference, exercise),
+        let result = if let ClientOutcome::Evidence(batches) = &exercise.outcome {
+            replay_client(input, &reference, exercise, batches)?
+        } else {
+            compare_client(&reference, exercise)
         };
         if results.insert(exercise.surface, result).is_some() {
             return Err("duplicate client surface");
