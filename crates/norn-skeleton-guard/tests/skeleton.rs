@@ -19,9 +19,9 @@ use cargo_metadata::{Metadata, MetadataCommand};
 use norn_skeleton_guard::tzdb_pin::{PINNED_TZDB_BUNDLES, check_tzdb_bundles_against};
 use norn_skeleton_guard::{
     NON_CARGO_SURFACES, Violation, ZenPin, check_baseline, check_baseline_against,
-    check_dependencies, check_layout, check_norn_ir_validators, check_ring0_io_free,
-    check_validators_against, check_zen_lock, check_zen_packages, check_zen_vendor,
-    pub_validate_fns, raw_json_byte_calls,
+    check_declared_dependencies, check_dependencies, check_layout, check_norn_ir_validators,
+    check_ring0_io_free, check_validators_against, check_zen_lock, check_zen_packages,
+    check_zen_vendor, pub_validate_fns, raw_json_byte_calls,
 };
 use serde_json::{Value, json};
 
@@ -485,14 +485,22 @@ fn guard_detects_unlisted_ring0_third_party_dependency() {
     ] {
         for kind in [None, Some("build")] {
             let v = check_dependencies(&with_dep_as(krate, dep, kind, None));
-            assert_eq!(
-                rules_of(&v),
-                ["ring0-unlisted"],
-                "{krate}->{dep}: {}",
-                render(&v)
-            );
+            assert_eq!(rules_of(&v), ["ring0-unlisted"]);
         }
     }
+}
+
+#[test]
+fn manifest_fast_path_checks_direct_and_dev_edges() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let member = dir.path().join("crates/norn-checker");
+    std::fs::create_dir_all(&member).expect("member");
+    std::fs::write(dir.path().join("Cargo.toml"), "[workspace]\nmembers=[\"crates/norn-checker\"]\n[workspace.dependencies]\nrenamed-serde={package=\"serde\",version=\"1\"}").expect("root");
+    std::fs::write(member.join("Cargo.toml"), "[package]\nname=\"norn-checker\"\nversion=\"0.1.0\"\n[dependencies]\nrenamed-serde={workspace=true}\n[dev-dependencies]\nserde_json=\"1\"").expect("member");
+    let findings = check_declared_dependencies(dir.path()).expect("manifests");
+    assert!(
+        matches!(findings.as_slice(), [f] if f.rule == "ring0-unlisted" && f.message.contains("serde") && f.message.contains("normal"))
+    );
 }
 
 #[test]
@@ -505,15 +513,8 @@ fn guard_detects_dev_dependency_violations() {
         ("norn-kernel", "proptest", None),
     ] {
         let v = check_dependencies(&with_dep_as(from, to, Some("dev"), None));
-        assert_eq!(
-            rules_of(&v),
-            expected.as_slice(),
-            "{from} -> {to}: {}",
-            render(&v)
-        );
-        if expected == Some("norn-edge") {
-            assert!(v[0].message.contains("dev dependency"), "{}", render(&v));
-        }
+        assert_eq!(rules_of(&v), expected.as_slice());
+        assert!(expected != Some("norn-edge") || v[0].message.contains("dev dependency"));
     }
 }
 

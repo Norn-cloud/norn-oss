@@ -1114,68 +1114,6 @@ fn check_norn_edge_kind(
     ));
 }
 
-fn check_declared_third_party(
-    rule: &CrateRule,
-    dep_name: &str,
-    kind: DependencyKind,
-    seen: &mut BTreeSet<(&'static str, &'static str)>,
-    out: &mut Vec<Violation>,
-) {
-    let name = rule.name.as_str();
-    if let Some((_, owner)) = SINGLE_OWNER.iter().find(|(krate, _)| *krate == dep_name)
-        && *owner != name
-    {
-        out.push(violation(
-            "single-owner",
-            format!(
-                "only `{owner}` may depend on `{dep_name}`; found in `{name}` ({})",
-                kind_label(kind)
-            ),
-        ));
-    }
-    if rule.ring == Ring::TestSupport {
-        if kind != DependencyKind::Development && !lists(&rule.third_party, dep_name) {
-            out.push(violation(
-                "test-support-unlisted",
-                format!("test-support crate `{name}` depends on `{dep_name}` ({}), which SKELETON.md does not list; allowed third-party: {:?}", kind_label(kind), rule.third_party),
-            ));
-        }
-        return;
-    }
-    if rule.ring != Ring::Zero {
-        return;
-    }
-    if let Some(prefix) = RING0_FORBIDDEN_PREFIXES
-        .iter()
-        .find(|prefix| matches_prefix(dep_name, prefix))
-    {
-        out.push(violation(
-            "ring0-host",
-            format!("ring-0 crate `{name}` directly depends on host/runtime crate `{dep_name}` ({}; banned prefix `{prefix}`)", kind_label(kind)),
-        ));
-    }
-    if RING0_FORBIDDEN_EVALUATORS.contains(&dep_name) {
-        out.push(violation(
-            "ring0-evaluator",
-            format!("ring-0 crate `{name}` depends on evaluator `{dep_name}` ({}); only norn-core and zen-expression (through norn-expr) are admitted", kind_label(kind)),
-        ));
-    }
-    if kind == DependencyKind::Development || lists(&rule.third_party, dep_name) {
-        return;
-    }
-    if let Some((krate, known, _)) = KNOWN_THIRD_PARTY_VIOLATIONS
-        .iter()
-        .find(|(krate, known, _)| *krate == name && *known == dep_name)
-    {
-        seen.insert((krate, known));
-        return;
-    }
-    out.push(violation(
-        "ring0-unlisted",
-        format!("ring-0 crate `{name}` depends on `{dep_name}` ({} dependency), which SKELETON.md does not list; allowed third-party: {:?}", kind_label(kind), rule.third_party),
-    ));
-}
-
 fn check_third_party(
     rule: &CrateRule,
     dep: &Dependency,
@@ -1192,6 +1130,19 @@ fn check_third_party(
     {
         check_zen_dependency(name, dep, kind, pin, workspace_root, out);
     }
+    check_third_party_kind(rule, dep_name, dep.kind, pin.map(|(pin, _)| pin), seen, out);
+}
+
+fn check_third_party_kind(
+    rule: &CrateRule,
+    dep_name: &str,
+    dependency_kind: DependencyKind,
+    pin: Option<&ZenPin>,
+    seen: &mut BTreeSet<(&'static str, &'static str)>,
+    out: &mut Vec<Violation>,
+) {
+    let name = rule.name.as_str();
+    let kind = kind_label(dependency_kind);
     let intra_vendor = rule.ring == Ring::Vendored && is_zen_crate(dep_name);
     if let Some((_, owner)) = SINGLE_OWNER.iter().find(|(krate, _)| *krate == dep_name)
         && *owner != name
@@ -1203,11 +1154,11 @@ fn check_third_party(
         ));
     }
     if rule.ring == Ring::Vendored {
-        let banned = pin.is_some_and(|(pin, _)| {
+        let banned = pin.is_some_and(|pin| {
             pin.forbidden.iter().any(|krate| krate == dep_name)
                 || pin.forbidden_wasm32.iter().any(|krate| krate == dep_name)
         });
-        if dep.kind != DependencyKind::Development
+        if dependency_kind != DependencyKind::Development
             && (banned || RING0_FORBIDDEN_EVALUATORS.contains(&dep_name))
         {
             out.push(violation(
@@ -1220,7 +1171,7 @@ fn check_third_party(
         return;
     }
     if rule.ring == Ring::TestSupport {
-        if dep.kind != DependencyKind::Development && !lists(&rule.third_party, dep_name) {
+        if dependency_kind != DependencyKind::Development && !lists(&rule.third_party, dep_name) {
             out.push(violation(
                 "test-support-unlisted",
                 format!(
@@ -1253,7 +1204,7 @@ fn check_third_party(
             ),
         ));
     }
-    if dep.kind == DependencyKind::Development || lists(&rule.third_party, dep_name) {
+    if dependency_kind == DependencyKind::Development || lists(&rule.third_party, dep_name) {
         return;
     }
     if let Some((krate, known, _)) = KNOWN_THIRD_PARTY_VIOLATIONS

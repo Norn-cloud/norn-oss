@@ -10,21 +10,7 @@ fn run(dir: &Path, args: &[&str]) -> String {
 
 fn commit_all(dir: &Path, message: &str) -> String {
     run(dir, &["add", "-A"]);
-    run(
-        dir,
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "-m",
-            message,
-        ],
-    );
+    run(dir, &["commit", "--no-gpg-sign", "-q", "-m", message]);
     run(dir, &["rev-parse", "HEAD"])
 }
 
@@ -50,6 +36,8 @@ fn world() -> World {
     std::fs::create_dir_all(&upstream).unwrap();
     std::fs::create_dir_all(&project).unwrap();
     run(&upstream, &["init", "-q", "-b", "main"]);
+    run(&upstream, &["config", "user.name", "t"]);
+    run(&upstream, &["config", "user.email", "t@example.invalid"]);
     write(&upstream, "norn-packs.json", INDEX);
     write(&upstream, "packs/hr/hr.ts", "one\ntwo\nthree\nfour\nfive\n");
     write(&upstream, "packs/hr/notes.md", "keep\n");

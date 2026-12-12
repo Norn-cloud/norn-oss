@@ -1,10 +1,17 @@
 //! Fast direct dependency checks for environments where Cargo metadata is unavailable.
 
-use super::*;
+use crate::{
+    GUARD_CRATE, KNOWN_EDGE_VIOLATIONS, KNOWN_THIRD_PARTY_VIOLATIONS, Violation,
+    check_norn_edge_kind, check_third_party_kind, crate_rule, is_zen_crate, kind_label, violation,
+    workspace_policy,
+};
+use cargo_metadata::DependencyKind;
+use std::collections::BTreeSet;
+use std::path::Path;
 
 /// Checks direct manifest dependency declarations without resolving the graph.
 ///
-/// This covers the same direct-edge allowlists as [`check_dependencies`], so
+/// This covers the same direct-edge allowlists as [`crate::check_dependencies`], so
 /// `norn-guard check --no-cargo` can catch newly introduced manifest edges.
 /// Transitive dependencies and vendored source paths still require metadata.
 pub fn check_declared_dependencies(root: &Path) -> Result<Vec<Violation>, String> {
@@ -34,12 +41,6 @@ pub fn check_declared_dependencies(root: &Path) -> Result<Vec<Violation>, String
             if is_zen_crate(&dep_name) {
                 continue;
             }
-            let kind = match kind {
-                None => DependencyKind::Normal,
-                Some("dev") => DependencyKind::Development,
-                Some("build") => DependencyKind::Build,
-                Some(_) => return Err("invalid declared dependency kind".to_owned()),
-            };
             if dep_name == GUARD_CRATE {
                 out.push(violation(
                     "guard-dependency",
@@ -51,9 +52,9 @@ pub fn check_declared_dependencies(root: &Path) -> Result<Vec<Violation>, String
                 continue;
             }
             if member_names.contains(&dep_name) {
-                check_norn_edge_kind(&rule, &dep_name, kind, &mut seen_edges, &mut out);
+                check_norn_edge_kind(rule, &dep_name, kind, &mut seen_edges, &mut out);
             } else {
-                check_declared_third_party(&rule, &dep_name, kind, &mut seen_third, &mut out);
+                check_third_party_kind(rule, &dep_name, kind, None, &mut seen_third, &mut out);
             }
         }
     }
@@ -79,12 +80,12 @@ pub fn check_declared_dependencies(root: &Path) -> Result<Vec<Violation>, String
 fn manifest_dependencies(
     manifest: &toml::Value,
     workspace_dependencies: Option<&toml::Value>,
-) -> Result<Vec<(String, Option<&'static str>)>, String> {
+) -> Result<Vec<(String, DependencyKind)>, String> {
     fn add_table(
         table: Option<&toml::Value>,
-        kind: Option<&'static str>,
+        kind: DependencyKind,
         workspace: Option<&toml::Value>,
-        out: &mut Vec<(String, Option<&'static str>)>,
+        out: &mut Vec<(String, DependencyKind)>,
     ) -> Result<(), String> {
         let Some(table) = table.and_then(toml::Value::as_table) else {
             return Ok(());
@@ -115,27 +116,15 @@ fn manifest_dependencies(
     }
 
     let mut out = Vec::new();
-    for (section, kind) in [
-        ("dependencies", None),
-        ("build-dependencies", Some("build")),
-        ("dev-dependencies", Some("dev")),
-    ] {
-        add_table(
-            manifest.get(section),
-            kind,
-            workspace_dependencies,
-            &mut out,
-        )?;
-    }
-    if let Some(targets) = manifest.get("target").and_then(toml::Value::as_table) {
-        for target in targets.values() {
-            for (section, kind) in [
-                ("dependencies", None),
-                ("build-dependencies", Some("build")),
-                ("dev-dependencies", Some("dev")),
-            ] {
-                add_table(target.get(section), kind, workspace_dependencies, &mut out)?;
-            }
+    let targets = manifest.get("target").and_then(toml::Value::as_table);
+    for group in std::iter::once(manifest).chain(targets.into_iter().flat_map(toml::Table::values))
+    {
+        for (section, kind) in [
+            ("dependencies", DependencyKind::Normal),
+            ("build-dependencies", DependencyKind::Build),
+            ("dev-dependencies", DependencyKind::Development),
+        ] {
+            add_table(group.get(section), kind, workspace_dependencies, &mut out)?;
         }
     }
     Ok(out)
