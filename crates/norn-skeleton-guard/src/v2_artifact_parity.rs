@@ -193,15 +193,7 @@ pub(crate) fn check(root: &Path) -> Result<Vec<Violation>, String> {
     ))
 }
 
-fn check_parity(
-    artifact_kinds: &BTreeSet<String>,
-    v2_builders: &BTreeSet<String>,
-    ts_src: &str,
-    envelope_src: &str,
-    route_table_src: &str,
-    cell_server_src: &str,
-    dev_server_src: &str,
-) -> Vec<Violation> {
+fn check_kind_inventory(artifact_kinds: &BTreeSet<String>) -> Vec<Violation> {
     let mut findings = Vec::new();
     let parity_set: BTreeSet<&str> = PARITY_MATRIX.iter().map(|spec| spec.variant).collect();
     let exempt_set: BTreeSet<&str> = EXEMPT_KINDS.iter().map(|(name, _)| *name).collect();
@@ -234,6 +226,19 @@ fn check_parity(
         }
     }
 
+    findings
+}
+
+fn check_parity(
+    artifact_kinds: &BTreeSet<String>,
+    v2_builders: &BTreeSet<String>,
+    ts_src: &str,
+    envelope_src: &str,
+    route_table_src: &str,
+    cell_server_src: &str,
+    dev_server_src: &str,
+) -> Vec<Violation> {
+    let mut findings = check_kind_inventory(artifact_kinds);
     for spec in PARITY_MATRIX {
         if !artifact_kinds.contains(spec.variant) {
             findings.push(violation(

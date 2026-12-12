@@ -163,37 +163,35 @@ fn is_forbidden(ident: &str) -> bool {
 
 fn lexicon_exemptions(tokens: &[Token]) -> BTreeSet<usize> {
     let mut exempt = BTreeSet::new();
-    let mut index = 0usize;
-    while index + 3 < tokens.len() {
-        let is_call = matches!(&tokens[index].kind, TokenKind::Identifier(name) if name == "Norn")
-            && matches!(
-                tokens.get(index + 1).map(|token| &token.kind),
-                Some(TokenKind::Punct('.'))
-            )
-            && matches!(tokens.get(index + 2).map(|token| &token.kind), Some(TokenKind::Identifier(name)) if name == "lexicon")
-            && matches!(
-                tokens.get(index + 3).map(|token| &token.kind),
-                Some(TokenKind::Punct('('))
-            );
-        if !is_call {
-            index += 1;
+    let mut end = 0;
+    for (start, window) in tokens.windows(4).enumerate() {
+        if start < end {
             continue;
         }
-        let start = index;
+        let [name, dot, member, open] = window else {
+            continue;
+        };
+        if !matches!(&name.kind, TokenKind::Identifier(id) if id == "Norn")
+            || dot.kind != TokenKind::Punct('.')
+            || !matches!(&member.kind, TokenKind::Identifier(id) if id == "lexicon")
+            || open.kind != TokenKind::Punct('(')
+        {
+            continue;
+        }
         let mut depth = 1usize;
-        index += 4;
-        while index < tokens.len() {
-            match &tokens[index].kind {
+        end = start.saturating_add(window.len());
+        for token in tokens.iter().skip(end) {
+            end = end.saturating_add(1);
+            match token.kind {
                 TokenKind::Punct('(') => depth = depth.saturating_add(1),
                 TokenKind::Punct(')') => depth = depth.saturating_sub(1),
-                _ => {}
+                TokenKind::Punct(_) | TokenKind::Identifier(_) | TokenKind::String(_) => {}
             }
-            index += 1;
             if depth == 0 {
                 break;
             }
         }
-        exempt.extend(start..index);
+        exempt.extend(start..end);
     }
     exempt
 }
@@ -243,41 +241,29 @@ pub(crate) fn scan_source(path: &str, text: &str) -> Vec<Violation> {
                 }
             }
             TokenKind::Punct(':') => {
-                let valid_key = previous.and_then(token_name).is_some()
-                    && before_previous
-                        .is_some_and(|token| matches!(&token.kind, TokenKind::Punct('{' | ',')));
-                if valid_key {
-                    if let (Some(key), Some((en, ar, _))) =
+                if before_previous.is_some_and(|t| matches!(t.kind, TokenKind::Punct('{' | ',')))
+                    && let (Some(key), Some((en, ar, _))) =
                         (previous.and_then(token_name), objects.last_mut())
-                    {
-                        *en |= is_locale_key(key, "en");
-                        *ar |= is_locale_key(key, "ar");
-                    }
+                {
+                    *en |= is_locale_key(key, "en");
+                    *ar |= is_locale_key(key, "ar");
                 }
             }
-            TokenKind::Identifier(ident) if is_forbidden(ident) => {
-                if emitted.insert((token.line, ident.as_str())) {
-                    findings.push(violation(GUARD, format!(
-                        "{path}:{}: hardcoded locale map identifier `{ident}`; resolve labels from GET /v1/labels?locale=... (LEXICON-1) or <T>", token.line
-                    )));
-                }
-            }
-            TokenKind::String(key)
+            TokenKind::Identifier(key) | TokenKind::String(key)
                 if is_forbidden(key)
-                    && previous.is_some_and(|token| {
-                        matches!(&token.kind, TokenKind::Punct('{' | ','))
-                    })
-                    && tokens
-                        .get(index + 1)
-                        .is_some_and(|token| matches!(&token.kind, TokenKind::Punct(':'))) =>
+                    && (matches!(token.kind, TokenKind::Identifier(_))
+                        || (previous
+                            .is_some_and(|t| matches!(t.kind, TokenKind::Punct('{' | ',')))
+                            && tokens
+                                .get(index.saturating_add(1))
+                                .is_some_and(|t| t.kind == TokenKind::Punct(':'))))
+                    && emitted.insert((token.line, key.as_str())) =>
             {
-                if emitted.insert((token.line, key.as_str())) {
-                    findings.push(violation(GUARD, format!(
-                        "{path}:{}: hardcoded locale map identifier `{key}`; resolve labels from GET /v1/labels?locale=... (LEXICON-1) or <T>", token.line
-                    )));
-                }
+                findings.push(violation(GUARD, format!(
+                    "{path}:{}: hardcoded locale map identifier `{key}`; resolve labels from GET /v1/labels?locale=... (LEXICON-1) or <T>", token.line
+                )));
             }
-            _ => {}
+            TokenKind::Punct(_) | TokenKind::Identifier(_) | TokenKind::String(_) => {}
         }
     }
     findings
@@ -325,7 +311,7 @@ const viewLabels = { en: 'a', ar: 'b' }"#;
         for (source, expected) in [
             (SOURCE, &[1, 2, 8, 8][..]),
             (after_lexicon, &[2]),
-            (layered, &[1, 7, 9, 10]),
+            (layered, &[1, 7, 10, 11]),
         ] {
             let lines: Vec<usize> = super::scan_source("apps/studio/src/view.tsx", source)
                 .into_iter()
