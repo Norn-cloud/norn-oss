@@ -120,7 +120,9 @@ class Plan:
             return None
         crates = self.crate_projects
         reached = {project for project in affected_projects if project in crates}
-        tested = set(reached)
+        # Runtime fixtures outside crates affect their owning test package.
+        # Moon reports these as affected tasks but not affected projects.
+        tested = reached | {project for project in crates if f"{project}:fixture-inputs" in affected_tasks}
         for project_id in crates:
             metadata = (self.projects[project_id]["config"].get("project") or {}).get("metadata") or {}
             if reached.intersection(metadata.get("devDependsOn") or []):

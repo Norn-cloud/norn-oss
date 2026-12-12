@@ -126,6 +126,13 @@ class AffectedTests(unittest.TestCase):
         self.assertEqual(self.plan(["rust:tests-1"], ["base"]).crates(), ["pkg-base", "pkg-leaf", "pkg-mid", "pkg-tester"])
         self.assertEqual(self.plan(["rust:tests-1"], ["leaf"]).crates(), ["pkg-leaf"])
 
+    def test_external_fixtures_add_their_test_owner_to_mixed_edits(self):
+        for projects, expected in (([], ["pkg-mid"]), (["leaf"], ["pkg-leaf", "pkg-mid"])):
+            plan = self.plan(["mid:fixture-inputs", "rust:tests-2", "rust:clippy"], projects)
+            self.assertEqual(plan.crates(), expected)
+            self.assertEqual(plan.targets("native-2"), ["rust:tests-2"])
+            self.assertEqual(plan.targets("checks"), ["rust:clippy"])
+
     def test_a_shared_rust_input_selects_every_crate(self):
         plan = self.plan(["rust:shared", "rust:tests-1"], [])
         self.assertIsNone(plan.crates())
@@ -709,7 +716,14 @@ cargo() {
         authoring = tasks("tools/norn-ts/moon.yml")
         fixture.update({"authoring": authoring["suite"], "dev-host": authoring["dev-host"]})
         consumers.update({name: authoring[name] for name in ("fixtures", "smoke")})
+        fixture["cli-fixtures"] = tasks("crates/norn-cli/moon.yml")["fixture-inputs"]
+        fixture["reference"] = tasks("tools/norn-ref/moon.yml")["check"]
+        rust_fixture = set(fixture) - {"cli-fixtures", "reference"}
         cases = {
+            "fixtures/authoring_v2/treasury/treasury.ts": {
+                "cli-fixtures", "authoring", "dev-host", "tests-1", "tests-2", "clippy", "features", "fixtures", "smoke"},
+            "fixtures/authoring_v2/treasury/compiled.json": set(fixture) - {"cli-fixtures"} | set(consumers),
+            "fixtures/authoring_v2/sample/compiled.json": set(fixture) - {"cli-fixtures"} | set(consumers),
             "tools/norn-ts/src/sample.ts": {"authoring", "dev-host", *consumers},
             "tools/norn-ts/test/sample.ts": {"authoring", "dev-host", *consumers},
             "tools/norn-ts/test/sample.test.ts": {"authoring"},
@@ -732,9 +746,9 @@ cargo() {
             "crates/norn-checker-wasm/tests/parity/cases.json": {"checker-oracle", "parity"},
             "crates/norn-cell-wasm/tests/local_cell.rs": {"cell-oracle", "demo", "parity"},
             "crates/norn-cell-do/tests/support/hosted.rs": {"demo", "parity"},
-            "crates/norn-cell-wasm/src/lib.rs": set(fixture) - {"checker", "checker-oracle"},
-            "crates/norn-checker-wasm/src/lib.rs": set(fixture) - {"cell", "cell-oracle", "rivet"},
-            "crates/norn-ir/src/lib.rs": set(fixture),
+            "crates/norn-cell-wasm/src/lib.rs": rust_fixture - {"checker", "checker-oracle"},
+            "crates/norn-checker-wasm/src/lib.rs": rust_fixture - {"cell", "cell-oracle", "rivet"},
+            "crates/norn-ir/src/lib.rs": rust_fixture,
             "NORN_WASM_OPT": {"checker", "cell", "demo", "parity", "authoring", "dev-host"},
             "NORN_PARITY_PROFILE": {"checker-oracle", "cell-oracle", "demo", "parity"},
         }
@@ -761,9 +775,9 @@ cargo() {
                     (root / name).write_text("after")
                 elif name:
                     env[name] = "0"
-                run("git", "add", "moon.yml", "tools", "crates", "scripts")
+                run("git", "add", "moon.yml", "tools", "crates", "scripts", "fixtures")
                 run("git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "commit", "-qm", "change", "--allow-empty")
-                shared = not name or name.startswith(("tools/norn-ts/", "scripts/")) or name.endswith(("cli.contract.json", ".mjs", "v2_dev_host.ts"))
+                shared = not name or name.startswith(("tools/norn-ts/", "scripts/", "fixtures/")) or name.endswith(("cli.contract.json", ".mjs", "v2_dev_host.ts"))
                 if not name:
                     expected = set(probes)
                 run("moon", "run", *(f"rust:{task}" for task in (probes if shared else fixture)))

@@ -95,6 +95,8 @@ fileGroups:
     - "/third_party/**/*"
     - "/registry/core/**/*"
     - "/fixtures/**/*"
+    # Parity reads the compiled artifacts. Authoring and CLI tests read the sources.
+    - "!/fixtures/authoring_v2/**/*.ts"
     - "$RUSTFLAGS"
     - "$CARGO_ENCODED_RUSTFLAGS"
     - "$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"

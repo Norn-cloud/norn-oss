@@ -3,6 +3,7 @@ tasks:
     command: "noop"
     inputs:
       - "group://rust-shared"
+      - "!/fixtures/authoring_v2/**/*.ts"
       # Only Bun consumes these entry points. Keep helpers, fixtures and source shared.
       - "!/tools/norn-ts/test/*.test.ts"
     options:
@@ -66,6 +67,7 @@ tasks:
       - "group://crates-native"
       # Both binaries embed the Rust dependency graph. Keep the embedded
       # authoring profile, but hash runtime data and scripts at their consumers.
+      - "!/fixtures/authoring_v2/**/*.ts"
       - "!/tools/norn-ts/src/**/*"
       - "!/tools/norn-ts/test/**/*"
       - "!/tools/norn-ts/corpus/**/*"

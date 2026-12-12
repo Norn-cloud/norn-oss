@@ -48,6 +48,7 @@ tasks:
     inputs:
       - "group://rust-shared"
       - "!/tools/norn-ts/test/*.test.ts"
+      - "!/fixtures/authoring_v2/**/*.ts"
       - "group://crates-native"
       - "/sdks/python/**/*"
       - "/packages/norn-sdk/src/generated/**/*"
@@ -102,6 +103,7 @@ tasks:
     inputs:
       - "group://rust-shared"
       - "!/tools/norn-ts/test/*.test.ts"
+      - "!/fixtures/authoring_v2/**/*.ts"
       - "group://crates-runnable-status"
       - "/docs/authoring/runnable/status.md"
       - "/crates/norn-skeleton-guard/src/**/*"
