@@ -75,11 +75,11 @@ fn scoped_composition_imports_report_changes_and_removals() {
         if let Some(hash) = case.get("consumerHash") {
             candidate["payload"]["instances"][0]["pack"]["sha256"] = hash.clone();
         }
-        let after = composition_pack(
-            &candidate,
-            &case["after"],
-            case["reverse"].as_bool().unwrap(),
-        );
+        if let Some(scope) = case.get("moveConsumerTo") {
+            candidate["payload"]["instances"][0]["scope"] = scope.clone();
+        }
+        let reversed = case["reverse"].as_bool().unwrap();
+        let after = composition_pack(&candidate, &case["after"], reversed);
         for reverse in [false, true] {
             let baseline = [composition_pack(base, &case["before"], reverse)];
             let retained = std::slice::from_ref(&after);
