@@ -272,72 +272,55 @@ fn shell(
 }
 #[test]
 fn authorized_stage_orders_binding_protocol_time_then_authorization() {
+    use AuthorizedRejection as Reject;
+    use TransitionIdOwnership::{Authorized, Available};
     let request = |tag: &str, time| AuthorizedActionRequest {
         transition_id: "t".to_string(),
         binding: binding(tag),
         commit_logical_time: time,
     };
-    let recorded = AuthorizedActionState {
-        transition: TransitionIdOwnership::Authorized(binding("a")),
-        last_commit_logical_time: Some(100),
+    let authority = TransitionIdOwnership::AuthorityProtocol;
+    let legacy = TransitionIdOwnership::LegacyVersionedProtocol;
+    let rollback = || Err(Reject::LogicalTimeRollback);
+    let revocation = Err(Reject::Shell("revoked"));
+    let incompatible = Err(Reject::LegacyVersionedReceipt);
+    let replay = Ok(AuthorizedOutcome::Replay);
+    let proceed = Ok(AuthorizedOutcome::Proceed(1));
+    let integrity = Err(Reject::Shell("integrity"));
+    let recorded = || Authorized(binding("a"));
+    let ok = || shell(Ok(()), Ok(1));
+    let verify = &["verify"][..];
+    let both = &["verify", "authorize"][..];
+    let mismatch = Reject::BindingMismatch {
+        transition_id: "t".into(),
     };
-    let mut s = shell(Err("integrity"), Err("denied"));
-    assert_eq!(
-        decide_authorized(&recorded, &request("b", 50), &mut s),
-        Err(AuthorizedRejection::BindingMismatch {
-            transition_id: "t".to_string()
-        })
-    );
-    assert_eq!(s.log.len(), 0);
-    let mut s = shell(Err("integrity"), Ok(1));
-    assert_eq!(
-        decide_authorized(&recorded, &request("a", 150), &mut s),
-        Err(AuthorizedRejection::Shell("integrity"))
-    );
-    let mut s = shell(Ok(()), Ok(1));
-    assert_eq!(
-        decide_authorized(&recorded, &request("a", 50), &mut s),
-        Err(AuthorizedRejection::LogicalTimeRollback)
-    );
-    assert_eq!(s.log, ["verify"]);
-    let mut s = shell(Ok(()), Err("revoked"));
-    assert_eq!(
-        decide_authorized(&recorded, &request("a", 150), &mut s),
-        Err(AuthorizedRejection::Shell("revoked"))
-    );
-    let mut s = shell(Ok(()), Ok(1));
-    assert_eq!(
-        decide_authorized(&recorded, &request("a", 150), &mut s),
-        Ok(AuthorizedOutcome::Replay)
-    );
-    assert_eq!(s.log, ["verify", "authorize"]);
-    let mut fresh = AuthorizedActionState {
-        transition: TransitionIdOwnership::AuthorityProtocol,
-        last_commit_logical_time: recorded.last_commit_logical_time,
+    let used = Reject::UsedByAuthorityProtocol {
+        transition_id: "t".into(),
     };
-    let mut s = shell(Ok(()), Ok(1));
-    assert_eq!(
-        decide_authorized(&fresh, &request("a", 50), &mut s),
-        Err(AuthorizedRejection::UsedByAuthorityProtocol {
-            transition_id: "t".to_string()
-        })
-    );
-    fresh.transition = TransitionIdOwnership::LegacyVersionedProtocol;
-    assert_eq!(
-        decide_authorized(&fresh, &request("a", 50), &mut s),
-        Err(AuthorizedRejection::LegacyVersionedReceipt)
-    );
-    fresh.transition = TransitionIdOwnership::Available;
-    assert_eq!(
-        decide_authorized(&fresh, &request("a", 50), &mut s),
-        Err(AuthorizedRejection::LogicalTimeRollback)
-    );
-    assert_eq!(s.log.len(), 0);
-    assert_eq!(
-        decide_authorized(&fresh, &request("a", 100), &mut s),
-        Ok(AuthorizedOutcome::Proceed(1))
-    );
-    assert_eq!(s.log, ["authorize"]);
+    let denied = shell(Err("integrity"), Err("denied"));
+    let corrupt = shell(Err("integrity"), Ok(1));
+    let revoked = shell(Ok(()), Err("revoked"));
+    for (transition, tag, time, mut host, result, log) in [
+        (recorded(), "b", 50, denied, Err(mismatch), &[][..]),
+        (recorded(), "a", 150, corrupt, integrity, verify),
+        (recorded(), "a", 50, ok(), rollback(), verify),
+        (recorded(), "a", 150, revoked, revocation, both),
+        (recorded(), "a", 150, ok(), replay, both),
+        (authority, "a", 50, ok(), Err(used), &[]),
+        (legacy, "a", 50, ok(), incompatible, &[]),
+        (Available, "a", 50, ok(), rollback(), &[]),
+        (Available, "a", 100, ok(), proceed, &["authorize"]),
+    ] {
+        let state = AuthorizedActionState {
+            transition,
+            last_commit_logical_time: Some(100),
+        };
+        assert_eq!(
+            decide_authorized(&state, &request(tag, time), &mut host),
+            result
+        );
+        assert_eq!(host.log, log);
+    }
 }
 #[test]
 fn version_overflow_refuses_mutations_but_accepts_guard_only_reads() {

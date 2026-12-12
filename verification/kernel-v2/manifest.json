@@ -140,6 +140,36 @@
       ]
     }
   ],
+  "commitAdmissionCorrespondence": {
+    "theorem": "commit_admission.admission_holds",
+    "grade": "structural only pending Verus, native Stateright and rebuilt guard replay. Retain the Lean proof and existing host traces.",
+    "correspondence": {
+      "inv_init": "Durable::default is initial. None encodes an empty receipt. A populated receipt carries (owner, expected, input). Fixed arrays replace list_two and list_four.",
+      "inv_step": "Stateright rechecks each submit verdict before merging equal durable states. Request, before and outcome are edge-local. Two owners, four keys, expected 0..4 inclusive, inputs 1 and 2, seams 0..6 inclusive give 560 actions per state. With k occupied keys, choose and permute the keys, split the order between two owners and assign inputs. Sum P(4,k)*(k+1)*2^k over k=0..4 gives 2849 expected durable states.",
+      "casSafe": "commit/pre.rs check_versions uses first_conflict. compare_version and cas_safe cover one lookup for any u64: only equality continues, mismatch retains key and both versions, host failure retains the original error. The model uses a single write. Lookup ordering, error short-circuit across multiple keys, and snapshot consistency remain outside Verus. Native probes put an earlier read error or stale read before a failing write lookup and require the precise first outcome.",
+      "receiptsOnce": "action_commit/mod.rs recorded_call and replay use classify_replay_slot and decide_replay. disposition with replay_result and fresh_iff_vacant binds a matching replay to the exact record and refuses both mismatch and unreadable records. The model encodes owner as object and (expected,input) as input. Production identity comparison, decoding, and caller early return are trusted outside the disposition proof.",
+      "refusalTransparent": "Verdict and frame check compares replay, conflict, stale and five rollback seams to the complete pre-state. A rollback that writes must produce a counterexample.",
+      "atomicity": "Version sum, event count, effect count and commits agree. Seam 6 persists despite lost acknowledgment. Dropping its effect must produce a counterexample. Counters, persistence, rollback and lost acknowledgments are model transitions. No storage refinement or crash durability claim."
+    },
+    "trust": "Verus frontend, vstd, SMT solver, Rust compilation, faithful Quint transcription, Stateright scheduling and state fingerprinting. checked_next_version has its own kernel-l1 contract. Finite correspondence does not retire admission_holds.",
+    "nativeReplay": "cargo test --locked -p norn-kernel --test suites stateright_admission::stateright_admission -- --exact",
+    "sha256": {
+      "crates/norn-kernel/src/commit_versions.rs": "a507d3d6f0ddfa200e610a4fb2750a3299997113f554804f32392a5706d0bf7f",
+      "crates/norn-kernel/src/replay_decision.rs": "c9a4e7c5af871311e998c8b9737f15c304f2c81ded94a55a090c87653cd05f80",
+      "crates/norn-kernel/tests/stateright_admission.rs": "28fa2fbbd13e253b219b3f36bfa9539f97594d7521547af86538456bd5a7bfa0",
+      "verification/kernel-v2/models/commit-admission.qnt": "254faa48b6e76ac5d300d2dd302c1109d9c216ef4406ca242cff12d9f561a18a",
+      "verification/kernel-v2/models/CommitAdmissionProofs.lean": "5e2f37a3b13a1b6f283b4d8595d1fb8be8e2c431fea849daf37d742fadb3d212"
+    }
+  },
+  "retainedLeanClaims": {
+    "kernel-l1/VersionProof.lean": "Norn.KernelL1.version_correspondence projects a successful Aeneas result to nextVersion, including successful None at MAX. See kernel-l1/version-contract.toml. Verus successor injectivity alone cannot establish that projection.",
+    "hosted-timers-v1/models/HostedTimersProofs.lean": "typeOk_holds, wakeCovers_holds, expiryRecoverable_holds, expiryAtomic_holds and timerRunsPinnedRule_holds remain hosted obligations. nextDue_spec includes future live items and retry eligibility in norn-api/src/timers.rs next_wake. Kernel timer_schedule::next_due only selects ready timers.",
+    "hosted-timers-v1/models/HostedTimersProgressProofs.lean": "typeOk_holds, dueProgress_holds and healthyNotStarved_holds concern bounded faults, recovery, fairness and dispatch budget in run_due_in_cell. The two-slot kernel Stateright timer model has no such progress guarantee.",
+    "hosted-timers-v1/models/ApprovalFencingProofs.lean": "typeOk_holds and noStaleApprovedExecution_holds require hosted through_gate and approval_of, definition epochs and request-token authority. Kernel bind_approved_intent checks a prepared digest and refuses clock-dependent approval. It cannot replace those fences.",
+    "exact-arith-v1/DecimalProof.lean and LedgerProof.lean": "canonical_parts_correct, canonical_parts_unique, checked_pow10_correct, rescale_correct and checked_{add,sub,mul}_correct belong to norn-ir/src/quantity_ledger/decimal.rs. Preserve exact refusal variants including scale loss and alignment overflow.",
+    "exact-arith-v1/ScaledProof.lean and QuotientProof.lean": "to_decimal_correct, coefficient_correct, exact_result_scale_correct, rescale_correct, exact_compare_correct, exact_binary_correct, binary_correct, divide_correct, rounding_site_correct and rounded_quotient_correct target vendor/zen/core/expression/src/scaled.rs with decimal and core models.",
+    "exact-arith-v1/RationalProof.lean": "normalize_correct, new_correct, checked_{add,sub,mul,div,neg}_correct and cmp_correct target norn-checker/src/exact_rational.rs with checked intermediate arithmetic. No replacement by kernel ledger traces."
+  },
   "traceProfile": {
     "seeds": [
       1,

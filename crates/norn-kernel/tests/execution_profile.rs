@@ -5,6 +5,7 @@
 )]
 use crate::support::{commit_writes, delete_fact, jv};
 use norn_ir::ObjectTypeName;
+use norn_kernel::execution_profile::AtomicOwnership::{Foreign, Local, Unknown};
 use norn_kernel::execution_profile::{AtomicOwnership, supports_local};
 use norn_kernel::{
     CellCommit, CommitError, CommitModel, CommitView, Consumed, FactExpectation, FactKey,
@@ -12,7 +13,6 @@ use norn_kernel::{
     TypeCatalog, check_commit,
 };
 use norn_testkit::cell_host::{law_key, law_object_types};
-use norn_testkit::proptest::prelude::*;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -25,24 +25,15 @@ struct View {
 impl CommitView for View {
     type Error = Infallible;
     fn atomic_ownership(&self, key: &FactKey) -> Result<AtomicOwnership, Infallible> {
-        Ok(
-            if key.key == "foreign" || self.partition.as_ref() == Some(&key.object_type) {
-                self.ownership
-            } else {
-                AtomicOwnership::Local
-            },
-        )
+        let remote = key.key == "foreign" || self.partition.as_ref() == Some(&key.object_type);
+        Ok(if remote { self.ownership } else { Local })
     }
     fn consumed_ownership(&self, _: &Consumed) -> Result<AtomicOwnership, Infallible> {
         Ok(self.ownership)
     }
     fn pending(&self, _: &Consumed) -> Result<bool, Infallible> {
-        self.pending_calls.set(
-            self.pending_calls
-                .get()
-                .checked_add(1)
-                .expect("pending call count"),
-        );
+        let calls = &self.pending_calls;
+        calls.set(calls.get().checked_add(1).expect("pending call count"));
         Ok(true)
     }
     fn version(&self, _: &FactKey) -> Result<FactVersion, Infallible> {
@@ -62,15 +53,11 @@ impl CommitView for View {
         Ok(Some(Vec::new()))
     }
     fn links_of(&self, key: &FactKey) -> Result<Vec<LinkKey>, Infallible> {
-        Ok(if self.hidden {
-            vec![LinkKey::new(
-                key.clone(),
-                "next",
-                FactKey::new(key.object_type.as_str(), "foreign"),
-            )]
-        } else {
-            vec![]
-        })
+        let foreign = FactKey::new(key.object_type.as_str(), "foreign");
+        let edge = self
+            .hidden
+            .then(|| LinkKey::new(key.clone(), "next", foreign));
+        Ok(edge.into_iter().collect())
     }
 }
 fn view(ownership: AtomicOwnership, hidden: bool) -> View {
@@ -81,34 +68,40 @@ fn view(ownership: AtomicOwnership, hidden: bool) -> View {
         pending_calls: std::cell::Cell::default(),
     }
 }
+fn assert_boundary(commit: &CellCommit<(), (), ()>, model: &CommitModel<'_, '_>, boundary: &View) {
+    let result = check_commit(commit, model, boundary);
+    if boundary.ownership == Local {
+        assert!(result.is_ok(), "{result:?}");
+    } else {
+        assert!(
+            matches!(result, Err(CommitError::AtomicBoundary { .. })),
+            "{result:?}"
+        );
+    }
+}
+fn foreign_reads(count: usize) -> CellCommit<(), (), ()> {
+    let key = FactKey::new(law_key(1).object_type.as_str(), "foreign");
+    let read = FactExpectation {
+        key,
+        expected: FactVersion::ABSENT,
+    };
+    CellCommit {
+        reads: vec![read; count],
+        ..CellCommit::empty()
+    }
+}
 #[test]
 fn explicit_and_discovered_dependencies_must_be_owned_locally() {
     let types = law_object_types();
     let catalog = TypeCatalog::new(&types);
     let model = CommitModel::new(&catalog);
-    let foreign = FactKey::new(law_key(1).object_type.as_str(), "foreign");
-    let read = CellCommit::<(), (), ()> {
-        reads: vec![FactExpectation {
-            key: foreign,
-            expected: FactVersion::ABSENT,
-        }],
-        ..CellCommit::empty()
-    };
+    let read = foreign_reads(1);
     let delete = commit_writes::<(), (), ()>(vec![delete_fact(law_key(1), FactVersion::ABSENT)]);
-    for ownership in [
-        AtomicOwnership::Local,
-        AtomicOwnership::Foreign,
-        AtomicOwnership::Unknown,
-    ] {
-        let result = check_commit(&read, &model, &view(ownership, false));
-        assert_eq!(result.is_ok(), ownership == AtomicOwnership::Local);
-        if ownership != AtomicOwnership::Local {
-            assert!(matches!(result, Err(CommitError::AtomicBoundary { .. })));
-            let result = check_commit(&delete, &model, &view(ownership, true));
-            assert!(
-                matches!(result, Err(CommitError::AtomicBoundary { .. })),
-                "{result:?}"
-            );
+    for ownership in [Local, Foreign, Unknown] {
+        assert_eq!(supports_local(ownership), ownership == Local);
+        assert_boundary(&read, &model, &view(ownership, false));
+        if ownership != Local {
+            assert_boundary(&delete, &model, &view(ownership, true));
         }
     }
 }
@@ -131,33 +124,13 @@ fn predicate_partition_ownership_is_checked_even_with_zero_members() {
             }],
             ..CellCommit::empty()
         };
-        for ownership in [
-            AtomicOwnership::Local,
-            AtomicOwnership::Foreign,
-            AtomicOwnership::Unknown,
-        ] {
+        for ownership in [Local, Foreign, Unknown] {
             let boundary = View {
                 partition: Some(ty.clone()),
                 ..view(ownership, false)
             };
-            let result = check_commit(&proposal, &model, &boundary);
-            assert_eq!(
-                result.is_ok(),
-                ownership == AtomicOwnership::Local,
-                "{ty:?} {ownership:?}"
-            );
-            if ownership != AtomicOwnership::Local {
-                assert!(matches!(result, Err(CommitError::AtomicBoundary { .. })));
-            }
+            assert_boundary(&proposal, &model, &boundary);
         }
-    }
-}
-proptest! {
-    #[test]
-    fn unresolved_ownership_never_gains_support(foreign in any::<bool>()) {
-        let ownership = if foreign { AtomicOwnership::Foreign } else { AtomicOwnership::Unknown };
-        prop_assert!(!supports_local(ownership));
-        prop_assert!(supports_local(AtomicOwnership::Local));
     }
 }
 #[test]
@@ -179,11 +152,8 @@ fn foreign_delivery_and_shape_refusals_precede_pending_probes_and_keep_their_cod
         },
     ];
     for consumed in deliveries {
-        let proposal = CellCommit {
-            consumes: Some(consumed.clone()),
-            ..CellCommit::<(), (), ()>::empty()
-        };
-        for ownership in [AtomicOwnership::Foreign, AtomicOwnership::Unknown] {
+        let proposal = CellCommit::<(), (), ()>::empty().consuming(consumed.clone());
+        for ownership in [Foreign, Unknown] {
             let boundary = view(ownership, false);
             let result = check_commit(&proposal, &model, &boundary);
             assert!(
@@ -195,29 +165,12 @@ fn foreign_delivery_and_shape_refusals_precede_pending_probes_and_keep_their_cod
                 "core.txn.atomic_boundary"
             );
         }
-        let local = view(AtomicOwnership::Local, false);
+        let local = view(Local, false);
         check_commit(&proposal, &model, &local).expect("co-located delivery");
         assert_eq!(local.pending_calls.get(), 1);
     }
-    let foreign_key = FactKey::new(law_key(1).object_type.as_str(), "foreign");
-    let duplicate_proposal: CellCommit<(), (), ()> = CellCommit {
-        reads: vec![
-            FactExpectation {
-                key: foreign_key.clone(),
-                expected: FactVersion::ABSENT,
-            },
-            FactExpectation {
-                key: foreign_key,
-                expected: FactVersion::ABSENT,
-            },
-        ],
-        ..CellCommit::empty()
-    };
-    let result = check_commit(
-        &duplicate_proposal,
-        &model,
-        &view(AtomicOwnership::Foreign, false),
-    );
+    let boundary = view(Foreign, false);
+    let result = check_commit(&foreign_reads(2), &model, &boundary);
     assert!(
         matches!(result, Err(CommitError::DuplicateKey { .. })),
         "pre-storage shape refusal must not be overwritten by atomic_ownership, got {result:?}"

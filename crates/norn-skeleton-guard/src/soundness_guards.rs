@@ -330,6 +330,7 @@ pub(crate) fn check_verus_manifest(root: &Path, files: &[Entry]) -> Result<Vec<V
         serde_json::from_str(&raw).map_err(|err| format!("{VERUS_MANIFEST_PATH}: {err}"))?;
     let mut findings = Vec::new();
     check_version_contract(root, &doc.modules, &mut findings)?;
+    check_admission_contract(root, &doc.modules, &mut findings)?;
     if doc.modules.is_empty() {
         findings.push(violation(
             VERUS_MANIFEST_GUARD,
@@ -392,6 +393,104 @@ pub(crate) fn check_verus_manifest(root: &Path, files: &[Entry]) -> Result<Vec<V
         ));
     }
     Ok(findings)
+}
+
+fn admission_attached(source: &str, post: &str, symbol: &str, spec: &str) -> bool {
+    let implementation =
+        format!("#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures {post}, ))] fn {symbol}");
+    contains_tokens(source, &implementation)
+        && syn::parse_file(source).is_ok_and(|file| {
+            file.items.iter().any(|item| {
+                matches!(item, syn::Item::Macro(item) if item.mac.path.is_ident("verus")
+                && contains_tokens(&item.mac.tokens.to_string(), spec))
+            })
+        })
+}
+
+/// Pin both ends of the correspondence and the executable harness. A digest
+/// update cannot silently drop module selection or detach a postcondition.
+fn check_admission_contract(
+    root: &Path,
+    modules: &[String],
+    findings: &mut Vec<Violation>,
+) -> Result<(), String> {
+    use sha2::{Digest as _, Sha256};
+
+    const MANIFEST: &str = "verification/kernel-v2/manifest.json";
+    const CAS: &str = "crates/norn-kernel/src/commit_versions.rs";
+    const REPLAY: &str = "crates/norn-kernel/src/replay_decision.rs";
+    const TEST: &str = "crates/norn-kernel/tests/stateright_admission.rs";
+    let manifest: serde_json::Value = serde_json::from_str(&read(&root.join(MANIFEST))?)
+        .map_err(|error| format!("{MANIFEST}: {error}"))?;
+    let contract = manifest
+        .get("commitAdmissionCorrespondence")
+        .ok_or_else(|| format!("{MANIFEST}: missing commit admission correspondence"))?;
+    let pins = contract
+        .get("sha256")
+        .ok_or_else(|| format!("{MANIFEST}: missing admission pins"))?;
+    for path in [
+        CAS,
+        REPLAY,
+        TEST,
+        "verification/kernel-v2/models/commit-admission.qnt",
+        "verification/kernel-v2/models/CommitAdmissionProofs.lean",
+    ] {
+        let source = read(&root.join(path))?;
+        let digest = format!("{:x}", Sha256::digest(source.as_bytes()));
+        let attached = match path {
+            CAS => admission_attached(
+                &source,
+                "observation(key, expected, observed, r)",
+                "compare_version",
+                "spec fn observation<K, E>(
+                    key: K, expected: u64, observed: Result<u64, E>, result: Result<Option<(K, u64, u64)>, E>,
+                ) -> bool {
+                    match observed {
+                        Err(error) => result == Err(error),
+                        Ok(current) => if current == expected { result == Ok(None) }
+                            else { result == Ok(Some((key, expected, current))) },
+                    }
+                }",
+            ),
+            REPLAY => admission_attached(
+                &source,
+                "replay_result(recorded, same, r)",
+                "disposition",
+                "spec fn replay_result<R>(slot: Recorded<R>, same: bool, result: ReplayDecision<R>) -> bool {
+                    match slot {
+                        Recorded::Empty => result == ReplayDecision::Fresh,
+                        Recorded::Unreadable => result == ReplayDecision::Conflict,
+                        Recorded::Record(record) => if same { result == ReplayDecision::Replay(record) }
+                            else { result == ReplayDecision::Conflict },
+                    }
+                }",
+            ),
+            _ => true,
+        };
+        if pins.get(path).and_then(serde_json::Value::as_str) != Some(digest.as_str())
+            || !attached
+            || (matches!(path, CAS | REPLAY) && !modules.iter().any(|entry| entry == path))
+        {
+            findings.push(violation(VERUS_MANIFEST_GUARD, format!(
+                "{path}: review commit admission correspondence, refusal semantics and proof selection against {MANIFEST}"
+            )));
+        }
+    }
+    let suites = read(&root.join("crates/norn-kernel/tests/suites.rs"))?;
+    if contract.get("theorem").and_then(serde_json::Value::as_str)
+        != Some("commit_admission.admission_holds")
+        || !contains_tokens(
+            &suites,
+            r#"#[cfg(not(target_arch = "wasm32"))]
+            #[path = "stateright_admission.rs"] mod stateright_admission;"#,
+        )
+    {
+        findings.push(violation(
+            VERUS_MANIFEST_GUARD,
+            format!("{MANIFEST}: missing admission theorem or native Stateright suite"),
+        ));
+    }
+    Ok(())
 }
 
 const VERSION_SOURCE: &str = "crates/norn-kernel/src/version_check.rs";
