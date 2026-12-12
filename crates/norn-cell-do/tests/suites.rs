@@ -82,6 +82,8 @@ mod definitions;
 mod evaluate;
 #[path = "faults.rs"]
 mod faults;
+#[path = "federation.rs"]
+mod federation;
 #[path = "held_back.rs"]
 mod held_back;
 #[path = "hosted_install.rs"]

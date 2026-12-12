@@ -40,6 +40,7 @@ pub mod connections;
 mod connector_policy;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod dev;
+pub mod federation;
 #[cfg(all(
     any(feature = "native", feature = "datafusion", feature = "duckdb"),
     not(target_arch = "wasm32")

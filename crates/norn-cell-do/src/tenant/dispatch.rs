@@ -29,6 +29,11 @@ impl<E: SqlEngine> Tenant<E> {
             web.pending = None;
         }
         let clock_ms = request.now.saturating_mul(1_000);
+        if request.path == crate::federation::DELIVER_PATH
+            && let Some(actor) = self.federation()
+        {
+            return actor.handle(request, clock_ms);
+        }
         match self.outside(false).admit::<E>(principals, request) {
             Ok(Admitted::Member(caller)) => {
                 self.handle_admitted(principals, request, Some(caller), clock_ms, None, exchange)
@@ -67,7 +72,7 @@ impl<E: SqlEngine> Tenant<E> {
                     .host
                     .set_pseudonym_secret(self.disclosure.pseudonym_secret.as_deref());
             }
-            if let Some(remote) = &self.remote
+            if let Some(remote) = &self.peers.remote
                 && !serving.host.has_remote_worlds()
             {
                 serving.host.set_remote_worlds(Arc::clone(remote));

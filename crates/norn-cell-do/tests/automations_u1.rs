@@ -7,21 +7,17 @@ mod cases {
     use std::error::Error;
     use std::path::Path;
 
-    use crate::hosted::{NOW, PROD_SCOPE as TENANT_QUERY, bearer, file_tenant, prod_scope};
+    use crate::tenant_actions::{Cell as TenantCell, access, melt, provisioned, user};
     use norn_api::automation_definitions::{
         automation_approved_key, automation_run_key, automation_triggers_for_commit,
         pending_automation_continuation_count, pending_automation_trigger_count,
         pending_automation_triggers,
     };
-    use norn_api::provision::PROVISION_PATH;
     use norn_api::refusal::Refusal;
     use norn_cell::StoreOptions;
     use norn_cell::engine::{NativeEngine, SqlEngine};
     use norn_cell::retained::RetainedLifecycle;
-    use norn_cell_do::base;
-    use norn_cell_do::principal::TokenPrincipals;
     use norn_cell_do::server::Response;
-    use norn_cell_do::tenant::Tenant;
     use norn_ir::RuntimeValue;
     use serde_json::{Value, json};
 
@@ -33,57 +29,18 @@ mod cases {
     type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
     const POLICY: &str = "constitution.melt.access.policy";
-    const HANDLE_KEY: [u8; 32] = [7; 32];
 
     fn checked<T>(result: Result<T, Refusal>) -> Result<T, String> {
         result.map_err(|refusal| format!("{refusal:?}"))
     }
 
-    fn user_token(role: &str) -> String {
-        bearer(
-            "user",
-            "org_a",
-            role,
-            &format!("user-{role}-of-org_a"),
-            false,
-        )
-    }
-
-    fn melt_artifacts_with_policy(roles: &[&str]) -> TestResult<Vec<Value>> {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../norn-cell/tests/fixtures/constitution.json"
-        ))?;
-        let access = json!({ "artifactId": POLICY, "version": "1.0.0" });
-        let mut artifacts = fixture
-            .get("withLoss")
-            .and_then(Value::as_array)
-            .ok_or("missing withLoss artifacts")?
-            .clone();
-        for artifact in &mut artifacts {
-            let fields = artifact.as_object_mut().ok_or("invalid fixture artifact")?;
-            fields.insert(
-                "scope".into(),
-                json!({ "orgId": "org_a", "environmentId": "prod" }),
-            );
-            if fields.get("kind").and_then(Value::as_str) == Some("action") {
-                fields
-                    .get_mut("payload")
-                    .and_then(Value::as_object_mut)
-                    .ok_or("missing action payload")?
-                    .insert("access".into(), access.clone());
-            }
-        }
+    fn melt_artifacts_with_policy(roles: &[&str]) -> Vec<Value> {
+        let mut artifacts = melt(Some(&access()));
         artifacts.push(json!({
-            "artifactId": POLICY,
-            "dependencies": [],
-            "irVersion": "0.1",
-            "kind": "policy",
-            "lifecycle": "active",
-            "name": "Melt access",
-            "namespace": "constitution",
+            "artifactId": POLICY, "dependencies": [], "irVersion": "0.1", "kind": "policy",
+            "lifecycle": "active", "name": "Melt access", "namespace": "constitution",
             "payload": {
-                "accessVersion": "0.1",
-                "policyId": "constitution.melt.access",
+                "accessVersion": "0.1", "policyId": "constitution.melt.access",
                 "rules": [
                     policy_rule("callers", MELT_ACTION, MELT, roles),
                     policy_rule("read_melts", "norn.read", MELT, roles),
@@ -93,7 +50,7 @@ mod cases {
             "scope": { "orgId": "org_a", "environmentId": "prod" },
             "version": "1.0.0"
         }));
-        Ok(artifacts)
+        artifacts
     }
 
     fn policy_rule(id: &str, action: &str, resource: &str, roles: &[&str]) -> Value {
@@ -104,71 +61,46 @@ mod cases {
         })
     }
 
-    struct TenantCell {
-        tenant: Tenant<NativeEngine>,
-        tokens: TokenPrincipals,
-    }
-
     impl TenantCell {
-        fn call(&mut self, method: &str, path: &str, auth: Option<&str>, body: &str) -> Response {
-            self.tenant.handle(
-                &self.tokens,
-                &crate::hosted::request(method, path, TENANT_QUERY, auth, NOW, body),
-            )
+        fn definition(&mut self, op: &str, role: &str, body: &Value) -> Response {
+            let path = format!("/v1/definitions:{op}");
+            self.call("POST", &path, Some(&user(role)), &body.to_string())
+        }
+
+        fn host(&self) -> TestResult<&norn_api::host::DevHost<NativeEngine>> {
+            self.tenant
+                .serving_host()
+                .ok_or_else(|| "tenant has no serving host".into())
         }
 
         fn install_as_owner(&mut self, mut def: Value) -> TestResult {
-            let admit = self.call(
-                "POST",
-                "/v1/definitions:admit",
-                Some(&user_token("owner")),
-                &def.to_string(),
-            );
+            let admit = self.definition("admit", "owner", &def);
             assert_eq!(admit.status, 200, "{}", admit.body);
             let admitted = serde_json::from_str::<Value>(&admit.body)?;
             add_signoff(&mut def, &admitted)?;
-            let installed = self.call(
-                "POST",
-                "/v1/definitions:install",
-                Some(&user_token("owner")),
-                &def.to_string(),
-            );
+            let installed = self.definition("install", "owner", &def);
             assert_eq!(installed.status, 200, "{}", installed.body);
             Ok(())
         }
     }
 
-    fn provisioned_tenant(path: &Path, roles: &[&str]) -> TestResult<TenantCell> {
-        provisioned_tenant_with_artifacts(path, &melt_artifacts_with_policy(roles)?)
+    fn provisioned_tenant(path: &Path, roles: &[&str]) -> TenantCell {
+        provisioned(path, &melt_artifacts_with_policy(roles))
     }
 
-    fn provisioned_tenant_with_artifacts(
-        path: &Path,
-        artifacts: &[Value],
-    ) -> TestResult<TenantCell> {
-        let (tenant, tokens) = file_tenant(path, &prod_scope(), Some(&HANDLE_KEY))?;
-        let mut cell = TenantCell { tenant, tokens };
-        let body = json!({
-            "baseSha256": base::trusted_base()?.sha256(),
-            "artifacts": artifacts,
-        })
-        .to_string();
-        let response = cell.call("POST", PROVISION_PATH, Some(&user_token("owner")), &body);
-        assert_eq!(response.status, 200, "{}", response.body);
-        Ok(cell)
+    fn on_create(title: &str) -> Value {
+        automation_payload(title, &json!({ "kind": "event", "event": "created" }))
+    }
+
+    fn watch(id: &str, title: &str) -> Value {
+        json!({ "kind": "automation", "id": id, "payload": on_create(title) })
     }
 
     fn automation_payload(title: &str, when: &Value) -> Value {
         json!({
-            "title": title,
-            "enabled": true,
-            "objectType": MELT,
-            "when": when,
-            "then": {
-                "actionId": MELT_ACTION,
-                "mode": "auto",
-                "input": { "input_fine_g": "12", "output_fine_g": "10" }
-            }
+            "title": title, "enabled": true, "objectType": MELT, "when": when,
+            "then": { "actionId": MELT_ACTION, "mode": "auto",
+                "input": { "input_fine_g": "12", "output_fine_g": "10" } }
         })
     }
 
@@ -188,56 +120,33 @@ mod cases {
         mut body: Value,
         assert_admitted: bool,
     ) -> TestResult<Value> {
-        let (status, admitted) = call(
-            cell,
-            "POST",
-            "/v1/definitions:admit",
-            OPERATOR,
-            &body.to_string(),
-        );
-        assert_eq!(status, 200, "{admitted}");
+        let post = |op: &str, body: &Value| {
+            let path = format!("/v1/definitions:{op}");
+            let (status, result) = call(cell, "POST", &path, OPERATOR, &body.to_string());
+            assert_eq!(status, 200, "{result}");
+            result
+        };
+        let admitted = post("admit", &body);
         if assert_admitted {
-            assert_eq!(
-                admitted
-                    .get("admitted")
-                    .and_then(serde_json::Value::as_bool),
-                Some(true),
-                "{admitted}"
-            );
+            assert_eq!(admitted["admitted"], true, "{admitted}");
         }
         add_signoff(&mut body, &admitted)?;
-        let (status, installed) = call(
-            cell,
-            "POST",
-            "/v1/definitions:install",
-            OPERATOR,
-            &body.to_string(),
-        );
-        assert_eq!(status, 200, "{installed}");
+        let installed = post("install", &body);
         Ok(installed)
     }
 
     fn install_automation<E: SqlEngine>(cell: &Cell<E>, id: &str, payload: &Value) -> TestResult {
         let body = json!({ "kind": "automation", "id": id, "payload": payload });
         let installed = install_definition(cell, body, true)?;
-        assert_eq!(
-            installed.get("installed").and_then(Value::as_bool),
-            Some(true),
-            "{installed}"
-        );
+        assert_eq!(installed["installed"], true, "{installed}");
         Ok(())
     }
 
     fn install_approval<E: SqlEngine>(cell: &Cell<E>) -> TestResult {
         let body = json!({
-            "kind": "approval",
-            "id": "ops.melt_approval",
-            "payload": {
-                "action": MELT_ACTION,
-                "decider": { "roles": ["admin"] },
-                "question": "Approve melt conversion?",
-                "risk": "high"
-            }
+            "kind": "approval", "id": "ops.melt_approval",
+            "payload": { "action": MELT_ACTION, "decider": { "roles": ["admin"] },
+                "question": "Approve melt conversion?", "risk": "high" }
         });
         install_definition(cell, body, false)?;
         Ok(())
@@ -247,30 +156,21 @@ mod cases {
     #[test]
     fn trigger_recorded_in_same_commit_and_replay_dedupes() -> TestResult {
         let cell = cell();
-        install_automation(
-            &cell,
-            "ops.on_melt_created",
-            &automation_payload(
-                "On melt created",
-                &json!({ "kind": "event", "event": "created" }),
+        let action = json!({ "kind": "event", "event": "action", "actionId": MELT_ACTION });
+        let update = json!({ "kind": "event", "event": "updated" });
+        for (id, payload) in [
+            ("ops.on_melt_created", on_create("On melt created")),
+            (
+                "ops.on_melt_action",
+                automation_payload("On melt convert action", &action),
             ),
-        )?;
-        install_automation(
-            &cell,
-            "ops.on_melt_action",
-            &automation_payload(
-                "On melt convert action",
-                &json!({ "kind": "event", "event": "action", "actionId": MELT_ACTION }),
+            (
+                "ops.on_melt_updated",
+                automation_payload("On melt updated", &update),
             ),
-        )?;
-        install_automation(
-            &cell,
-            "ops.on_melt_updated",
-            &automation_payload(
-                "On melt updated",
-                &json!({ "kind": "event", "event": "updated" }),
-            ),
-        )?;
+        ] {
+            install_automation(&cell, id, &payload)?;
+        }
 
         let body = melt_body("melt-1", "12", "10", "k-direct-1");
         let (status, committed) = call_melt(&cell, OPERATOR, &body);
@@ -324,14 +224,7 @@ mod cases {
         let commit_seq = {
             let engine = NativeEngine::open(&path, StoreOptions::default())?;
             let cell = cell_on(engine, true);
-            install_automation(
-                &cell,
-                "ops.durable_watch",
-                &automation_payload(
-                    "Durable watch",
-                    &json!({ "kind": "event", "event": "created" }),
-                ),
-            )?;
+            install_automation(&cell, "ops.durable_watch", &on_create("Durable watch"))?;
 
             let (bad_status, bad_body) = call_melt(
                 &cell,
@@ -367,14 +260,7 @@ mod cases {
     fn approved_proposal_records_trigger_candidate_only_on_commit() -> TestResult {
         let cell = cell();
         install_approval(&cell)?;
-        install_automation(
-            &cell,
-            "ops.approval_watch",
-            &automation_payload(
-                "Watch approved",
-                &json!({ "kind": "event", "event": "created" }),
-            ),
-        )?;
+        install_automation(&cell, "ops.approval_watch", &on_create("Watch approved"))?;
 
         let body = melt_body("melt-7", "12", "10", "k-approved-1");
         let (status, parked) = call_melt(&cell, OPERATOR, &body);
@@ -419,30 +305,17 @@ mod cases {
     #[test]
     fn automation_authorship_requires_the_installers_own_action_grant() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let def = json!({
-            "kind": "automation", "id": "ops.owner_auto",
-            "payload": automation_payload("Owner automation", &json!({ "kind": "event", "event": "created" })),
-        });
-        let mut owner_only = provisioned_tenant(&dir.path().join("owner.sqlite"), &["owner"])?;
-        let mut member_only = provisioned_tenant(&dir.path().join("member.sqlite"), &["member"])?;
+        let def = watch("ops.owner_auto", "Owner automation");
+        let mut owner_only = provisioned_tenant(&dir.path().join("owner.sqlite"), &["owner"]);
+        let mut member_only = provisioned_tenant(&dir.path().join("member.sqlite"), &["member"]);
         for (cell, granted) in [(&mut owner_only, true), (&mut member_only, false)] {
             for role in ["owner", "admin"] {
-                let response = cell.call(
-                    "POST",
-                    "/v1/definitions:admit",
-                    Some(&user_token(role)),
-                    &def.to_string(),
-                );
+                let response = cell.definition("admit", role, &def);
                 let expected = if granted && role == "owner" { 200 } else { 403 };
                 assert_eq!(response.status, expected, "{role}: {}", response.body);
             }
         }
-        let admitted = owner_only.call(
-            "POST",
-            "/v1/definitions:admit",
-            Some(&user_token("owner")),
-            &def.to_string(),
-        );
+        let admitted = owner_only.definition("admit", "owner", &def);
         assert_eq!(admitted.status, 200, "{}", admitted.body);
         let admitted = crate::hosted::json_of(&admitted);
         assert_eq!(admitted["admitted"], true, "{admitted}");
@@ -453,19 +326,11 @@ mod cases {
             ("owner", &def, 422),
             ("owner", &signed, 200),
         ] {
-            let response = owner_only.call(
-                "POST",
-                "/v1/definitions:install",
-                Some(&user_token(role)),
-                &payload.to_string(),
-            );
+            let response = owner_only.definition("install", role, payload);
             assert_eq!(response.status, status, "{role}: {}", response.body);
         }
 
-        let host = owner_only
-            .tenant
-            .serving_host()
-            .ok_or("tenant has no serving host")?;
+        let host = owner_only.host()?;
         let stored = checked(host.retained_definition("ops.owner_auto"))?
             .ok_or("missing retained automation")?;
         let authority = stored
@@ -492,21 +357,14 @@ mod cases {
     fn trigger_actors_grant_is_never_used_and_retire_revokes_authority() -> TestResult {
         let dir = tempfile::tempdir()?;
         let mut shared =
-            provisioned_tenant(&dir.path().join("shared.sqlite"), &["owner", "member"])?;
-        let def = json!({
-            "kind": "automation",
-            "id": "ops.no_borrowing",
-            "payload": automation_payload(
-                "No borrowing",
-                &json!({ "kind": "event", "event": "created" }),
-            ),
-        });
+            provisioned_tenant(&dir.path().join("shared.sqlite"), &["owner", "member"]);
+        let def = watch("ops.no_borrowing", "No borrowing");
         shared.install_as_owner(def)?;
 
         let trigger_write = shared.call(
             "POST",
             &format!("/v1/actions/{MELT_ACTION}"),
-            Some(&user_token("member")),
+            Some(&user("member")),
             &melt_body("melt-by-member", "15", "12", "k-member-1"),
         );
         assert_eq!(trigger_write.status, 200, "{}", trigger_write.body);
@@ -515,10 +373,7 @@ mod cases {
                 .as_u64()
                 .ok_or("missing commit sequence")?;
 
-        let host = shared
-            .tenant
-            .serving_host()
-            .ok_or("tenant has no serving host")?;
+        let host = shared.host()?;
         let stored = checked(host.retained_definition("ops.no_borrowing"))?
             .ok_or("missing retained automation")?;
         assert_eq!(
@@ -535,7 +390,7 @@ mod cases {
         let retired = shared.call(
             "POST",
             "/v1/definitions/ops.no_borrowing:retire",
-            Some(&user_token("owner")),
+            Some(&user("owner")),
             &json!({ "expectedVersion": 1 }).to_string(),
         );
         assert_eq!(retired.status, 200, "{}", retired.body);
@@ -543,10 +398,7 @@ mod cases {
             .pointer("/receipt/commitSeq")
             .and_then(Value::as_u64)
             .ok_or("missing retirement commit sequence")?;
-        let host = shared
-            .tenant
-            .serving_host()
-            .ok_or("tenant has no serving host")?;
+        let host = shared.host()?;
         let after_retire = checked(host.retained_definition("ops.no_borrowing"))?
             .ok_or("missing retained automation")?;
         assert_eq!(
@@ -566,17 +418,12 @@ mod cases {
         let second_write = shared.call(
             "POST",
             &format!("/v1/actions/{MELT_ACTION}"),
-            Some(&user_token("member")),
+            Some(&user("member")),
             &melt_body("melt-after-retire", "15", "12", "k-member-2"),
         );
         assert_eq!(second_write.status, 200, "{}", second_write.body);
         assert_eq!(
-            checked(pending_automation_trigger_count(
-                shared
-                    .tenant
-                    .serving_host()
-                    .ok_or("tenant has no serving host")?
-            ))?,
+            checked(pending_automation_trigger_count(shared.host()?))?,
             0,
             "retired automation must neither keep pending candidates nor record new ones"
         );
@@ -589,7 +436,7 @@ mod cases {
     #[test]
     fn conditional_grant_is_refused_at_admission_without_role_fallback() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let mut artifacts = melt_artifacts_with_policy(&["owner"])?;
+        let mut artifacts = melt_artifacts_with_policy(&["owner"]);
         let policy = artifacts
             .iter_mut()
             .find(|artifact| artifact["kind"] == "policy")
@@ -598,22 +445,9 @@ mod cases {
             .as_array_mut()
             .ok_or("missing rule conditions")?
             .push(json!({ "resource": { "name": "id", "op": "eq", "value": "m" } }));
-        let mut cell =
-            provisioned_tenant_with_artifacts(&dir.path().join("conditional.sqlite"), &artifacts)?;
-        let body = json!({
-            "kind": "automation",
-            "id": "ops.conditional_denied",
-            "payload": automation_payload(
-                "Conditional denied",
-                &json!({ "kind": "event", "event": "created" }),
-            ),
-        });
-        let refused = cell.call(
-            "POST",
-            "/v1/definitions:admit",
-            Some(&user_token("owner")),
-            &body.to_string(),
-        );
+        let mut cell = provisioned(&dir.path().join("conditional.sqlite"), &artifacts);
+        let body = watch("ops.conditional_denied", "Conditional denied");
+        let refused = cell.definition("admit", "owner", &body);
         assert_eq!(
             refused.status, 403,
             "conditional rule must not bypass Cedar via role fallback: {}",
@@ -627,27 +461,13 @@ mod cases {
     fn special_melt_artifact() -> Value {
         json!({
             "artifactId": "constitution.SpecialMelt.entity",
-            "dependencies": [
-                {
-                    "artifactId": "constitution.Melt.entity",
-                    "kind": "entity",
-                    "required": true,
-                    "version": "1.0.0"
-                }
-            ],
-            "irVersion": "0.1",
-            "kind": "entity",
-            "lifecycle": "draft",
-            "name": "Special fine-metal conversion",
-            "namespace": "constitution",
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": SPECIAL_MELT,
-                    "extends": MELT,
-                    "properties": []
-                }
-            },
+            "dependencies": [{ "artifactId": "constitution.Melt.entity", "kind": "entity",
+                "required": true, "version": "1.0.0" }],
+            "irVersion": "0.1", "kind": "entity", "lifecycle": "draft",
+            "name": "Special fine-metal conversion", "namespace": "constitution",
+            "payload": { "entityVersion": "2.0", "objectType": {
+                "name": SPECIAL_MELT, "extends": MELT, "properties": []
+            } },
             "provenance": { "source": "authoring_sdk", "sourcePath": "tests/automations_u1.rs" },
             "scope": { "orgId": "org_a", "environmentId": "prod" },
             "version": "1.0.0"
@@ -661,33 +481,21 @@ mod cases {
     fn supertype_automation_requires_author_grant_on_every_subtype() -> TestResult {
         let dir = tempfile::tempdir()?;
         let special_entity = special_melt_artifact();
-        let mut parent_only_artifacts = melt_artifacts_with_policy(&["owner"])?;
+        let mut parent_only_artifacts = melt_artifacts_with_policy(&["owner"]);
         parent_only_artifacts.push(special_entity.clone());
-        let mut parent_only = provisioned_tenant_with_artifacts(
+        let mut parent_only = provisioned(
             &dir.path().join("parent-only.sqlite"),
             &parent_only_artifacts,
-        )?;
-        let watch_parent = json!({
-            "kind": "automation",
-            "id": "ops.watch_parent",
-            "payload": automation_payload(
-                "Watch parent",
-                &json!({ "kind": "event", "event": "created" }),
-            ),
-        });
-        let refused_parent = parent_only.call(
-            "POST",
-            "/v1/definitions:admit",
-            Some(&user_token("owner")),
-            &watch_parent.to_string(),
         );
+        let watch_parent = watch("ops.watch_parent", "Watch parent");
+        let refused_parent = parent_only.definition("admit", "owner", &watch_parent);
         assert_eq!(
             refused_parent.status, 403,
             "missing subtype grant must refuse supertype automation: {}",
             refused_parent.body
         );
 
-        let mut both_artifacts = melt_artifacts_with_policy(&["owner"])?;
+        let mut both_artifacts = melt_artifacts_with_policy(&["owner"]);
         both_artifacts.push(special_entity);
         let policy = both_artifacts
             .iter_mut()
@@ -699,41 +507,20 @@ mod cases {
             policy_rule("read_parent", "norn.read", MELT, &["owner"]),
             policy_rule("read_special", "norn.read", SPECIAL_MELT, &["owner"]),
         ]);
-        let mut both =
-            provisioned_tenant_with_artifacts(&dir.path().join("both.sqlite"), &both_artifacts)?;
+        let mut both = provisioned(&dir.path().join("both.sqlite"), &both_artifacts);
         both.install_as_owner(watch_parent)?;
-        let host = both
-            .tenant
-            .serving_host()
-            .ok_or("tenant has no serving host")?;
+        let host = both.host()?;
         let stored = checked(host.retained_definition("ops.watch_parent"))?
             .ok_or("missing retained automation")?;
         let authority = stored
             .definition
             .authority
             .ok_or("missing bound authority")?;
-        assert_eq!(
-            authority.parent_grant_ids.len(),
-            2,
-            "{:?}",
-            authority.parent_grant_ids
-        );
-        assert!(
-            authority
-                .parent_grant_ids
-                .iter()
-                .any(|id| id.contains("melt_parent")),
-            "{:?}",
-            authority.parent_grant_ids
-        );
-        assert!(
-            authority
-                .parent_grant_ids
-                .iter()
-                .any(|id| id.contains("melt_special")),
-            "{:?}",
-            authority.parent_grant_ids
-        );
+        let grants = authority.parent_grant_ids;
+        assert_eq!(grants.len(), 2, "{grants:?}");
+        for name in ["melt_parent", "melt_special"] {
+            assert!(grants.iter().any(|id| id.contains(name)), "{grants:?}");
+        }
         Ok(())
     }
 
@@ -742,11 +529,7 @@ mod cases {
     #[test]
     fn public_route_refuses_automation_namespace_idempotency_keys() -> TestResult {
         let cell = cell();
-        install_automation(
-            &cell,
-            "ops.key_watch",
-            &automation_payload("Key watch", &json!({ "kind": "event", "event": "created" })),
-        )?;
+        install_automation(&cell, "ops.key_watch", &on_create("Key watch"))?;
 
         assert_reserved_action_keys_refused(&cell)?;
         install_approval(&cell)?;
@@ -810,14 +593,7 @@ mod cases {
         let cell = cell_with_definition_blind_approver();
         let baseline = cell_with_definition_blind_approver();
         let id = "ops.hidden_watch";
-        install_automation(
-            &cell,
-            id,
-            &automation_payload(
-                "Hidden watch",
-                &json!({ "kind": "event", "event": "created" }),
-            ),
-        )?;
+        install_automation(&cell, id, &on_create("Hidden watch"))?;
 
         let (denied, _) = call(&cell, "GET", &format!("/v1/definitions/{id}"), APPROVER, "");
         assert_eq!(denied, 403);

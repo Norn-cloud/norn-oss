@@ -395,11 +395,16 @@ pub struct Tenant<E: SqlEngine> {
     kinds: DefinitionKinds,
     open: OpenEngine<E>,
     state: State<E>,
+    pub(crate) peers: TenantPeers<E>,
     disclosure: TenantDisclosure,
     /// The link to the tenant analytics engine, once the host has one.
     engine: Option<crate::olap::Exchange>,
     /// Studio's connector checks, decided by the PDP.
     connectors: crate::policy::ConnectorPolicy,
+}
+
+pub(crate) struct TenantPeers<E: SqlEngine> {
+    pub(crate) federation: Option<crate::federation::HostedActor<E>>,
     remote: Option<Arc<dyn norn_api::scenarios::RemoteWorlds>>,
 }
 
@@ -442,6 +447,10 @@ impl<E: SqlEngine> Tenant<E> {
             caller,
             open,
             state,
+            peers: TenantPeers {
+                federation: None,
+                remote: None,
+            },
             disclosure: TenantDisclosure {
                 handles: handles(handle_key)?,
                 derived,
@@ -449,7 +458,6 @@ impl<E: SqlEngine> Tenant<E> {
             },
             engine: None,
             connectors,
-            remote: None,
         })
     }
 
@@ -493,10 +501,13 @@ impl<E: SqlEngine> Tenant<E> {
             caller,
             open: Box::new(|| Err("a seeded cell is never provisioned again".to_owned())),
             state: State::Serving(Box::new(serving)),
+            peers: TenantPeers {
+                federation: None,
+                remote: None,
+            },
             disclosure: TenantDisclosure::default(),
             engine: None,
             connectors,
-            remote: None,
         })
     }
 
@@ -522,7 +533,7 @@ impl<E: SqlEngine> Tenant<E> {
     }
 
     pub fn set_remote_worlds(&mut self, remote: Arc<dyn norn_api::scenarios::RemoteWorlds>) {
-        self.remote = Some(remote);
+        self.peers.remote = Some(remote);
     }
 
     #[must_use]
@@ -545,8 +556,10 @@ impl<E: SqlEngine> Tenant<E> {
     /// # Errors
     /// A host failure reading the cell.
     pub fn next_due(&self) -> Result<Option<u64>, Refusal> {
-        self.serving_host()
-            .map_or(Ok(None), norn_api::timers::next_due)
+        let next = self
+            .serving_host()
+            .map_or(Ok(None), norn_api::timers::next_due)?;
+        self.next_with_federation(next)
     }
 
     /// TIMER-ALARM-1 / QUESTION-STEP-1: run due work at `now_ms`, including
@@ -567,7 +580,7 @@ impl<E: SqlEngine> Tenant<E> {
             return Ok(norn_api::timers::DueWork::default());
         };
         let configured = connect.map(Connect::configured_bindings);
-        self.with_questions(serving, now_ms, configured, |questions| {
+        let mut work = self.with_questions(serving, now_ms, configured, |questions| {
             crate::runs::run_due_with_runtime(
                 &serving.host,
                 &self.caller,
@@ -575,7 +588,9 @@ impl<E: SqlEngine> Tenant<E> {
                 questions,
                 now_ms,
             )
-        })
+        })?;
+        self.expire_federation(now_ms, &mut work)?;
+        Ok(work)
     }
 
     fn with_questions<R>(
@@ -722,6 +737,11 @@ impl<E: SqlEngine> Tenant<E> {
         request: &Request<'_>,
         now_ms: u64,
     ) -> Served {
+        if request.path == crate::federation::DELIVER_PATH
+            && let Some(actor) = self.federation()
+        {
+            return Served::Cell(actor.handle(request, now_ms));
+        }
         let admitted = self
             .outside(connect.is_some())
             .admit::<E>(principals, request);

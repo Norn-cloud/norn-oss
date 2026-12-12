@@ -26,6 +26,8 @@ name = "suites"
 path = "tests/suites.rs"
 
 [dependencies]
+# Signed peer deliveries and durable transport receipts.
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
 norn-api = { path = "../norn-api" }
 norn-cell = { path = "../norn-cell", default-features = false }
 norn-checker = { path = "../norn-checker" }
@@ -84,8 +86,6 @@ norn-cell-wasm = { path = "../norn-cell-wasm" }
 tempfile = "3.27.0"
 # Drives the export and restore of a cell in the approval recovery tests.
 tokio = { version = "1.53.1", features = ["rt"] }
-# Signs host tokens in the native correspondence tests.
-ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
 
 [features]
 default = ["native"]

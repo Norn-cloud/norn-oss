@@ -47,13 +47,13 @@ fn token(kind: &str, org: &str, role: &str) -> String {
     bearer(kind, org, role, &format!("{kind}-{role}-of-{org}"), false)
 }
 
-fn user(role: &str) -> String {
+pub(super) fn user(role: &str) -> String {
     token("user", "org_a", role)
 }
 
 /// The melt artifacts, re-scoped to the tenant, with the action's `access`
 /// set by `access` (or removed).
-fn melt(access: Option<&Value>) -> Vec<Value> {
+pub(super) fn melt(access: Option<&Value>) -> Vec<Value> {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../norn-cell/tests/fixtures/constitution.json"
     ))
@@ -96,17 +96,23 @@ fn policy(id: &str, actions: &[&str], roles: &[&str]) -> Value {
     })
 }
 
-fn access() -> Value {
+pub(super) fn access() -> Value {
     json!({ "artifactId": POLICY, "version": "1.0.0" })
 }
 
-struct Cell {
-    tenant: Tenant<NativeEngine>,
+pub(super) struct Cell {
+    pub(super) tenant: Tenant<NativeEngine>,
     tokens: TokenPrincipals,
 }
 
 impl Cell {
-    fn call(&mut self, method: &str, path: &str, auth: Option<&str>, body: &str) -> Response {
+    pub(super) fn call(
+        &mut self,
+        method: &str,
+        path: &str,
+        auth: Option<&str>,
+        body: &str,
+    ) -> Response {
         self.tenant.handle(
             &self.tokens,
             &http_request(method, path, QUERY, auth, NOW, body),
@@ -148,7 +154,7 @@ fn provision(path: &Path, artifacts: &[Value]) -> (Cell, Response) {
 }
 
 /// A tenant cell at `path` provisioned by its owner with `artifacts`.
-fn provisioned(path: &Path, artifacts: &[Value]) -> Cell {
+pub(super) fn provisioned(path: &Path, artifacts: &[Value]) -> Cell {
     let (cell, response) = provision(path, artifacts);
     assert_eq!(response.status, 200, "{}", response.body);
     cell

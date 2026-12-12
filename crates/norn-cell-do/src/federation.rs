@@ -1,0 +1,308 @@
+//! Opt-in peer transport for a provisioned tenant's dedicated commitment store.
+//!
+//! The trusted host supplies the approved topology, one distinct Ed25519 key per
+//! owner, current lease generations and an exclusive writer. Remount after a
+//! lease change. Never activate a stale snapshot without replay through the
+//! acknowledged head and fencing the old writer. A disconnected copy cannot
+//! discover revocation. No user bearer token grants peer or operator access.
+//!
+//! A signed reply attests only to a durable inbox commit. It never proves an
+//! external effect, acceptance or credit. Progress needs fair page retries,
+//! eventual connectivity and target clock/alarm progress. No network I/O runs
+//! inside a SQLite transaction. The host chooses routes, retry cadence and TLS.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
+use norn_api::{refusal::Refusal, scope::CellScope, timers::DueWork};
+use norn_cell::federation::{
+    ActorReceipt, CellCommand, FederationError, NornCell, PartitionTopology,
+};
+use norn_cell::{HostStore, engine::SqlEngine};
+use norn_kernel::cell_commitment::{
+    CellId, CellOwnership, CommitmentEnvelope, OwnershipGeneration,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::server::{Request, Response};
+use crate::tenant::Tenant;
+
+/// Private peer POST handled by a mounted tenant.
+pub const DELIVER_PATH: &str = "/internal/v1/commitments:deliver";
+const MAX_BODY: usize = 16 * 1024;
+const PAGE: u32 = 64;
+const SEND: &str = "norn.commitment.delivery/v1";
+const ACK: &str = "norn.commitment.received/v1";
+
+/// Trusted lease directory for this scope, including the local actor.
+pub type Directory = BTreeMap<CellId, (OwnershipGeneration, VerifyingKey)>;
+
+/// Authenticated side of a tenant's commitment channel.
+pub struct HostedActor<E: SqlEngine> {
+    actor: NornCell<E>,
+    scope: CellScope,
+    topology: String,
+    key: SigningKey,
+    directory: Directory,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Delivery {
+    scope: CellScope,
+    topology: String,
+    recipient: CellOwnership,
+    message: CommitmentEnvelope,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Packet {
+    delivery: Delivery,
+    signature: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reply {
+    received: u64,
+    signature: String,
+}
+
+fn signed_bytes(
+    domain: &str,
+    delivery: &Delivery,
+    received: Option<u64>,
+) -> Result<Vec<u8>, FederationError> {
+    norn_ir::canonical::canonical_json_exact_of(&(domain, delivery, received))
+        .map_err(|error| norn_cell::CellError::Encoding(error.to_string()).into())
+}
+
+fn authentic(key: &VerifyingKey, bytes: &[u8], signature: &str) -> bool {
+    URL_SAFE_NO_PAD
+        .decode(signature)
+        .ok()
+        .and_then(|raw| Signature::from_slice(&raw).ok())
+        .is_some_and(|sig| key.verify_strict(bytes, &sig).is_ok())
+}
+
+/// Page cursor is advisory. Restart from zero after a sweep or crash.
+/// Missing, invalid and lost replies leave their rows pending.
+#[derive(Default, Debug)]
+pub struct Sweep {
+    /// Last sequence attempted, for continuing past a partitioned peer.
+    pub after: Option<u64>,
+    /// Messages attempted.
+    pub attempted: u32,
+    /// Authenticated durable deliveries retired locally.
+    pub acknowledged: u32,
+}
+
+impl<E: SqlEngine> Tenant<E> {
+    /// Mount an already admitted, identity-bound actor store under this tenant.
+    /// The caller loads the topology and directory from trusted host configuration.
+    /// # Errors
+    /// Vacant scope, wrong store, duplicate key, incomplete or stale directory.
+    pub fn with_federation(
+        mut self,
+        store: HostStore<E>,
+        owner: CellOwnership,
+        topology: PartitionTopology,
+        key: SigningKey,
+        directory: Directory,
+    ) -> Result<Self, FederationError> {
+        let scope = self.scope().clone();
+        let cells = topology.cells();
+        let keys: BTreeSet<_> = directory.values().map(|(_, key)| key.to_bytes()).collect();
+        if !self.is_provisioned()
+            || self.peers.federation.is_some()
+            || scope.org_id.trim().is_empty()
+            || scope.environment_id.trim().is_empty()
+            || keys.len() != directory.len()
+            || !cells.into_iter().eq(directory.keys())
+            || directory.get(&owner.cell) != Some(&(owner.generation, key.verifying_key()))
+        {
+            return Err(FederationError::Placement);
+        }
+        let digest = topology.digest().map_err(norn_cell::CellError::Encoding)?;
+        let actor = NornCell::open(store, scope.key(), owner, topology)?;
+        self.peers.federation = Some(HostedActor {
+            actor,
+            scope,
+            topology: digest,
+            key,
+            directory,
+        });
+        Ok(self)
+    }
+
+    /// Trusted operator interface. No client route can submit local commands.
+    pub fn federation(&mut self) -> Option<&mut HostedActor<E>> {
+        self.peers.federation.as_mut()
+    }
+
+    pub(crate) fn next_with_federation(&self, next: Option<u64>) -> Result<Option<u64>, Refusal> {
+        let Some(host) = &self.peers.federation else {
+            return Ok(next);
+        };
+        let expiry = host.actor.next_expiry().map_err(Refusal::host)?;
+        Ok(next.into_iter().chain(expiry).min())
+    }
+
+    pub(crate) fn expire_federation(
+        &mut self,
+        now: u64,
+        work: &mut DueWork,
+    ) -> Result<(), Refusal> {
+        if let Some(host) = &mut self.peers.federation {
+            let count = host.actor.expire_due(now, PAGE).map_err(Refusal::host)?;
+            work.timers = work.timers.saturating_add(count);
+            work.next = self.next_with_federation(work.next)?;
+        }
+        Ok(())
+    }
+}
+
+impl<E: SqlEngine> HostedActor<E> {
+    /// Inspect committed state or back up the mounted native store.
+    #[must_use]
+    pub const fn actor(&self) -> &NornCell<E> {
+        &self.actor
+    }
+
+    /// Submit an authorized local operation. Only the authenticated dispatcher
+    /// can acknowledge an outbox message.
+    /// # Errors
+    /// Actor refusal or an attempted manual acknowledgement.
+    pub fn submit(
+        &mut self,
+        key: u64,
+        now: u64,
+        command: CellCommand<'_>,
+    ) -> Result<ActorReceipt, FederationError> {
+        if matches!(command, CellCommand::Acknowledge { .. }) {
+            return Err(FederationError::UnknownMessage);
+        }
+        self.actor.submit(key, now, command)
+    }
+
+    pub(crate) fn handle(&mut self, request: &Request<'_>, now: u64) -> Response {
+        let denied = Response {
+            status: 403,
+            body: "{}".to_owned(),
+        };
+        if request.method != "POST" || !request.query.is_empty() || request.body.len() > MAX_BODY {
+            return denied;
+        }
+        let Ok(packet) = serde_json::from_str::<Packet>(request.body) else {
+            return denied;
+        };
+        match self.receive(now, packet) {
+            Ok(body) => Response { status: 200, body },
+            Err(FederationError::StaleSender) => denied,
+            Err(_) => Response {
+                status: 409,
+                body: "{}".to_owned(),
+            },
+        }
+    }
+
+    fn receive(&mut self, now: u64, packet: Packet) -> Result<String, FederationError> {
+        let delivery = packet.delivery;
+        let message = &delivery.message;
+        let (generation, key) = self
+            .directory
+            .get(message.sender())
+            .ok_or(FederationError::StaleSender)?;
+        if self.scope != delivery.scope
+            || self.topology != delivery.topology
+            || self.actor.ownership() != &delivery.recipient
+            || message.sender_generation != *generation
+            || !authentic(
+                key,
+                &signed_bytes(SEND, &delivery, None)?,
+                &packet.signature,
+            )
+        {
+            return Err(FederationError::StaleSender);
+        }
+        let sender = CellOwnership {
+            cell: message.sender().clone(),
+            generation: *generation,
+        };
+        let received = self.actor.receive(now, &sender, message)?.commit_seq;
+        let signature = self
+            .key
+            .sign(&signed_bytes(ACK, &delivery, Some(received))?);
+        serde_json::to_string(&Reply {
+            received,
+            signature: URL_SAFE_NO_PAD.encode(signature.to_bytes()),
+        })
+        .map_err(|error| norn_cell::CellError::Encoding(error.to_string()).into())
+    }
+
+    /// Send up to 64 durable messages after the cursor. Return None from the
+    /// transport for a partition or lost reply. Resume from zero after restart.
+    /// # Errors
+    /// Local store or signing failure. Previously retired rows stay retired.
+    pub fn dispatch(
+        &mut self,
+        now: u64,
+        after: u64,
+        mut send: impl FnMut(&CellId, &Request<'_>) -> Option<Response>,
+    ) -> Result<Sweep, FederationError> {
+        let mut sweep = Sweep::default();
+        for message in self.actor.outbox(after, PAGE)?.value {
+            let cell = message.recipient().clone();
+            let (generation, key) = self
+                .directory
+                .get(&cell)
+                .ok_or(FederationError::Placement)?;
+            let delivery = Delivery {
+                scope: self.scope.clone(),
+                topology: self.topology.clone(),
+                recipient: CellOwnership {
+                    cell: cell.clone(),
+                    generation: *generation,
+                },
+                message,
+            };
+            let signature = self.key.sign(&signed_bytes(SEND, &delivery, None)?);
+            let packet = Packet {
+                delivery,
+                signature: URL_SAFE_NO_PAD.encode(signature.to_bytes()),
+            };
+            let body = serde_json::to_string(&packet)
+                .map_err(|error| norn_cell::CellError::Encoding(error.to_string()))?;
+            if body.len() > MAX_BODY {
+                return Err(FederationError::Placement);
+            }
+            sweep.after = Some(packet.delivery.message.sender_commit_seq);
+            sweep.attempted = sweep.attempted.saturating_add(1);
+            let request = Request {
+                method: "POST",
+                path: DELIVER_PATH,
+                query: "",
+                authorization: None,
+                now: now.div_euclid(1000),
+                body: &body,
+            };
+            if let Some(response) = send(&cell, &request)
+                && response.status == 200
+                && response.body.len() <= MAX_BODY
+                && let Ok(reply) = serde_json::from_str::<Reply>(&response.body)
+                && reply.received > 0
+                && authentic(
+                    key,
+                    &signed_bytes(ACK, &packet.delivery, Some(reply.received))?,
+                    &reply.signature,
+                )
+            {
+                self.actor.acknowledge(now, &packet.delivery.message)?;
+                sweep.acknowledged = sweep.acknowledged.saturating_add(1);
+            }
+        }
+        Ok(sweep)
+    }
+}

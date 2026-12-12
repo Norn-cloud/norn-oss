@@ -9,7 +9,10 @@ use crate::engine::SqlEngine;
 use crate::{CellError, HostReader};
 
 pub(super) enum Request<'a> {
-    Local { key: u64, command: CellCommand<'a> },
+    Local {
+        key: String,
+        command: CellCommand<'a>,
+    },
     Incoming(&'a CommitmentEnvelope),
 }
 
@@ -26,7 +29,7 @@ impl Request<'_> {
 
     pub(super) fn identity(&self) -> Result<(String, String), CellError> {
         match self {
-            Self::Local { key, command } => Ok((format!("local/{key}"), storage::encode(command)?)),
+            Self::Local { key, command } => Ok((key.clone(), storage::encode(command)?)),
             Self::Incoming(message) => {
                 let (id, state) = message.dedupe_key();
                 Ok((

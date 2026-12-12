@@ -67,7 +67,74 @@ impl<E: SqlEngine> NornCell<E> {
         now: u64,
         command: CellCommand<'_>,
     ) -> Result<ActorReceipt, FederationError> {
-        self.run(now, &Request::Local { key, command })
+        self.run(
+            now,
+            &Request::Local {
+                key: format!("local/{key}"),
+                command,
+            },
+        )
+    }
+
+    /// Retire exactly the durable envelope covered by a host-authenticated reply.
+    /// The immutable outbox and the transport retry namespace survive restore.
+    pub fn acknowledge(
+        &mut self,
+        now: u64,
+        message: &CommitmentEnvelope,
+    ) -> Result<ActorReceipt, FederationError> {
+        let commit_seq = message.sender_commit_seq;
+        self.observe(|reader| {
+            if storage::outgoing(reader.conn, commit_seq)?.as_ref() != Some(message) {
+                return Err(FederationError::ConflictingRetry);
+            }
+            Ok(())
+        })?;
+        self.run(
+            now,
+            &Request::Local {
+                key: format!("delivery/{commit_seq}"),
+                command: CellCommand::Acknowledge { commit_seq },
+            },
+        )
+    }
+
+    /// Earliest unresolved reservation for which this actor is the deciding target.
+    pub fn next_expiry(&self) -> Result<Option<u64>, FederationError> {
+        Ok(self
+            .expiring(1)?
+            .first()
+            .map(|message| message.commitment.expires_at))
+    }
+
+    fn expiring(&self, limit: u32) -> Result<Vec<CommitmentEnvelope>, FederationError> {
+        Ok(self
+            .observe(|reader| Ok(storage::expiring(reader.conn, &self.owner.cell, limit)?))?
+            .value)
+    }
+
+    /// Reconstruct target timers from committed reservations. Each expiry and
+    /// its return message are a single commit. A failed item stays due.
+    pub fn expire_due(&mut self, now: u64, limit: u32) -> Result<u32, FederationError> {
+        let mut count = 0_u32;
+        for message in self.expiring(limit)? {
+            if message.commitment.expires_at > now {
+                break;
+            }
+            let id = &message.commitment.id;
+            self.run(
+                now,
+                &Request::Local {
+                    key: format!("expiry/{id}"),
+                    command: CellCommand::Resolve {
+                        id,
+                        state: CommitmentState::Expired,
+                    },
+                },
+            )?;
+            count = count.saturating_add(1);
+        }
+        Ok(count)
     }
 
     /// Receive authenticated committed bytes from a peer's current owner. The

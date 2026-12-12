@@ -329,6 +329,36 @@ pub(super) fn pending(
     .collect()
 }
 
+pub(super) fn expiring(
+    sql: &impl SqlEngine,
+    target: &super::CellId,
+    limit: u32,
+) -> Result<Vec<CommitmentEnvelope>, CellError> {
+    sql.query(
+        "SELECT body FROM _norn_actor_reservation WHERE pending=1
+           AND json_extract(body, '$.reserve.commitment.target')=?1
+         ORDER BY json_extract(body, '$.reserve.commitment.expiresAt'), id LIMIT ?2",
+        params![target.as_str(), i64::from(limit)],
+    )?
+    .into_iter()
+    .map(|row| Ok(decode::<Reservation>(&SqlRow(row).get::<String>(0)?)?.reserve))
+    .collect()
+}
+
+pub(super) fn outgoing(
+    sql: &impl SqlEngine,
+    seq: u64,
+) -> Result<Option<CommitmentEnvelope>, CellError> {
+    sql.query_optional(
+        "SELECT body FROM _norn_actor_outbox WHERE seq=?1",
+        params![to_i64(seq, "outbox sequence")?],
+        |row| row.get::<String>(0),
+    )?
+    .as_deref()
+    .map(decode)
+    .transpose()
+}
+
 pub(super) fn outbox_exists(sql: &impl SqlEngine, seq: u64) -> Result<bool, CellError> {
     Ok(sql
         .query_optional(
