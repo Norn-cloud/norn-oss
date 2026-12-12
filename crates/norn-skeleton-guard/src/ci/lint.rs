@@ -23,6 +23,7 @@ enum Rule {
     BareDocUrl,
     FormatPushString,
     UncheckedCountSum,
+    DiscardedError,
     VerusAdmitOrAssumeFalse,
 }
 
@@ -36,6 +37,7 @@ impl Rule {
             Self::BareDocUrl => "bare-doc-url",
             Self::FormatPushString => "format-push-string",
             Self::UncheckedCountSum => "unchecked-count-sum",
+            Self::DiscardedError => "discarded-error",
             Self::VerusAdmitOrAssumeFalse => "verus-admit-or-assume-false",
         }
     }
@@ -52,6 +54,9 @@ impl Rule {
             Self::UnsafeCode => "unsafe Rust syntax",
             Self::BareDocUrl => "wrap the URL in angle brackets or use a Markdown link",
             Self::FormatPushString => "write formatted text directly to the string",
+            Self::DiscardedError => {
+                "map_err discards the source when constructing a replacement error"
+            }
             Self::UncheckedCountSum => {
                 "adding a length and iterator count requires explicit overflow handling"
             }
@@ -272,6 +277,14 @@ impl<'ast> Visit<'ast> for Lints<'_> {
         if call.method == "push_str" && call.args.first().is_some_and(borrowed_format) {
             self.hits
                 .push(Hit::new(Rule::FormatPushString, call.method.span()));
+        }
+        if call.method == "map_err"
+            && let Some(Expr::Closure(handler)) = call.args.first()
+            && matches!(handler.inputs.first(), Some(syn::Pat::Wild(_)))
+            && matches!(&*handler.body, Expr::Call(_) | Expr::Struct(_))
+        {
+            self.hits
+                .push(Hit::new(Rule::DiscardedError, call.method.span()));
         }
         visit::visit_expr_method_call(self, call);
     }

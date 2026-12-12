@@ -203,7 +203,15 @@ fn validate_incoming(
     generation: OwnershipGeneration,
 ) -> Result<CommitmentEnvelope, CellError> {
     let seq = decision.receipt.commit_seq;
-    let message: CommitmentEnvelope = decode(&decision.input).map_err(|_| actor_corrupt(seq))?;
+    let message: CommitmentEnvelope =
+        serde_json::from_str(&decision.input).map_err(|error| CellError::LedgerCorrupt {
+            seq,
+            reason: format!(
+                "invalid actor inbox at line {}, column {}",
+                error.line(),
+                error.column()
+            ),
+        })?;
     let (key, input) = super::decision::Request::Incoming(&message).identity()?;
     if key != decision.key
         || input != decision.input
