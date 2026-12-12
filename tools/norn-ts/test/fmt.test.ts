@@ -1,22 +1,14 @@
 import { expect, test } from "bun:test"
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { availableParallelism, tmpdir } from "node:os"
-import { join, relative, resolve } from "node:path"
+import { basename, join, relative, resolve } from "node:path"
 import { formatSource } from "../src/fmt.ts"
+import { resolveNornBin } from "../src/native-compiler.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 
 function sources(root: string): string[] {
   return ["corpus/accept", "fixtures"].flatMap(dir => readdirSync(join(root, dir), { recursive: true, encoding: "utf8" })
     .filter(path => path.endsWith(".ts")).map(path => join(root, dir, path)).sort())
-}
-
-function present(file: string): string | undefined {
-  try {
-    return readFileSync(file, "utf8")
-  } catch (error) {
-    if ((error as { code?: string }).code === "ENOENT") return undefined
-    throw error
-  }
 }
 
 // Native formatting depends only on basename and text. Always run the second pass.
@@ -29,12 +21,17 @@ function firstPass(root: string, file: string, text: string): string {
 }
 
 test("fmt_idempotent", () => {
-  for (const file of sources(TOOL_ROOT)) {
-    const text = present(file)
-    if (text === undefined) continue
-    const once = firstPass(TOOL_ROOT, file, text)
-    expect(formatSource(file, once), file).toBe(once)
-  }
+  const batch = mkdtempSync(join(tmpdir(), "norn-fmt-check-"))
+  try {
+    for (const file of sources(TOOL_ROOT)) {
+      const once = firstPass(TOOL_ROOT, file, readFileSync(file, "utf8"))
+      // The directory formatter ignores declarations. Preserve every basename in a separate directory.
+      if (/\.d\.ts$/i.test(file)) expect(formatSource(file, once), file).toBe(once)
+      else writeFileSync(join(mkdtempSync(join(batch, "case-")), basename(file)), once)
+    }
+    const check = Bun.spawnSync([resolveNornBin(), "fmt", "--check", batch])
+    expect(check.exitCode, check.stderr.toString() || check.stdout.toString()).toBe(0)
+  } finally { rmSync(batch, { recursive: true, force: true }) }
 }, 240000)
 
 test("fmt_preserves_semantics", async () => {
