@@ -11,13 +11,11 @@ use norn_ir::v2::proof::OriginMap;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
     ConsumptionMode, InterfaceName, MarkingId, ObjectTypeName, SliceDeclaration, SliceKey,
-    ZenExpression,
 };
 use tsrs_ast::{Kind, Node};
 use tsrs_core::P;
 
 use super::anf::{Core, Env, SettingConst, flatten};
-use super::core_zen;
 use super::lambda::lambda;
 use super::model::{
     CollaborativeDecl, DomainDecl, InheritedMembers, LifecycleDecl, LinkDecl, ObjectDecl,
@@ -927,35 +925,29 @@ pub(super) fn row_program(
         key: SliceKey::TriggerObject,
         optional: false,
     }];
-    let payload = rule_payload(rule_id, inputs, ty, slice, &core, row.node)?;
+    let payload = rule_payload(rule_id, inputs, ty, slice, &core);
     Ok((payload, core, row.result))
 }
 
-/// The `RuleIR` v3 payload whose ZEN body prints `core`.
+/// The `RuleIR` v3 payload carrying only the executable typed program.
 pub(super) fn rule_payload(
     rule_id: &str,
     params: BTreeMap<String, CoreType>,
     output: CoreType,
     slice: Vec<SliceDeclaration>,
     core: &CoreProgram,
-    at: P<Node>,
-) -> Result<RulePayloadV3, CompileError> {
-    let body = match core_zen::render(core) {
-        Ok(body) => Some(ZenExpression(body)),
-        Err(_) if core_zen::has_fold(core) => None,
-        Err(message) => return Err(CompileError::new("NORN-V2-LAMBDA", message, at)),
-    };
-    Ok(RulePayloadV3 {
+) -> RulePayloadV3 {
+    RulePayloadV3 {
         rule_id: rule_id.to_owned(),
         rule_version: RuleVersionV3::V3,
         params,
         output,
         slice,
         program: Some(core.clone()),
-        body,
+        body: None,
         bound: None,
         on_unknown: norn_ir::v2::closure::LawPolicy::ImplicitRefusal,
-    })
+    }
 }
 
 pub(super) fn is_version(text: &str) -> bool {

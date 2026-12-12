@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 pub struct CompiledV2Rule {
     /// The canonical named payload.
     pub payload: RulePayloadV3,
-    /// The typed A-normal-form program of `payload.body`.
+    /// The typed A-normal-form program carried by `payload.program`.
     pub core: CoreProgram,
 }
 

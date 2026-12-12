@@ -1176,7 +1176,6 @@
         ],
         "invariants": [
           {
-            "body": "(slice.drawer.expected_balance >= 0)",
             "output": {
               "kind": "bool"
             },
@@ -1334,7 +1333,6 @@
         ],
         "invariants": [
           {
-            "body": "(slice.count.counted >= 0)",
             "output": {
               "kind": "bool"
             },
@@ -1515,7 +1513,6 @@
           {
             "refusal": "treasury.shift_not_counting",
             "rule": {
-              "body": "(slice.shift.status != \"counting\")",
               "output": {
                 "kind": "bool"
               },
@@ -1615,7 +1612,6 @@
           {
             "payload": {
               "band": {
-                "body": "declassify(((abs((counted - slice.drawer.expected_balance)) >= 0.00 and abs((counted - slice.drawer.expected_balance)) <= 0.00) ? \"exact\" : ((abs((counted - slice.drawer.expected_balance)) >= 0.01 and abs((counted - slice.drawer.expected_balance)) <= 50.00) ? \"minor\" : (true ? \"major\" : null))), \"treasury.blind_count\", \"variance_review\")",
                 "output": {
                   "kind": "enum",
                   "values": [
@@ -1870,7 +1866,6 @@
             },
             "refusal": "treasury.variance_out_of_band",
             "rule": {
-              "body": "(declassify(((abs((counted - slice.drawer.expected_balance)) >= 0.00 and abs((counted - slice.drawer.expected_balance)) <= 0.00) ? \"exact\" : ((abs((counted - slice.drawer.expected_balance)) >= 0.01 and abs((counted - slice.drawer.expected_balance)) <= 50.00) ? \"minor\" : (true ? \"major\" : null))), \"treasury.blind_count\", \"variance_review\") == \"major\")",
               "output": {
                 "kind": "bool"
               },
@@ -2178,7 +2173,6 @@
             "objectType": "treasury.CashCount",
             "property": "counted",
             "rule": {
-              "body": "counted",
               "output": {
                 "hi": "1000000.00",
                 "kind": "decimal",
@@ -2250,7 +2244,6 @@
             "objectType": "treasury.CashCount",
             "property": "variance",
             "rule": {
-              "body": "(counted - slice.drawer.expected_balance)",
               "output": {
                 "hi": "1000000.00",
                 "kind": "decimal",
@@ -2353,7 +2346,6 @@
             "objectType": "treasury.CashCount",
             "property": "band",
             "rule": {
-              "body": "declassify(((abs((counted - slice.drawer.expected_balance)) >= 0.00 and abs((counted - slice.drawer.expected_balance)) <= 0.00) ? \"exact\" : ((abs((counted - slice.drawer.expected_balance)) >= 0.01 and abs((counted - slice.drawer.expected_balance)) <= 50.00) ? \"minor\" : (true ? \"major\" : null))), \"treasury.blind_count\", \"variance_review\")",
               "output": {
                 "kind": "enum",
                 "values": [
@@ -2611,7 +2603,6 @@
             "objectType": "treasury.CashShift",
             "property": "status",
             "rule": {
-              "body": "\"closed\"",
               "output": {
                 "kind": "enum",
                 "values": [
@@ -2690,7 +2681,6 @@
       "binding": "noMajorVariance",
       "kind": "law",
       "payload": {
-        "body": "(slice.count.band != \"major\")",
         "output": {
           "kind": "bool"
         },
@@ -2788,7 +2778,6 @@
           {
             "refusal": "treasury.shift_not_open",
             "rule": {
-              "body": "(slice.shift.status != \"open\")",
               "output": {
                 "kind": "bool"
               },
@@ -2879,7 +2868,6 @@
             "objectType": "treasury.CashShift",
             "property": "status",
             "rule": {
-              "body": "\"counting\"",
               "output": {
                 "kind": "enum",
                 "values": [
@@ -2965,7 +2953,6 @@
       "payload": {
         "id": "treasury.drawer_cash",
         "law": {
-          "body": "(slice.row.expected_balance >= 0)",
           "output": {
             "kind": "bool"
           },

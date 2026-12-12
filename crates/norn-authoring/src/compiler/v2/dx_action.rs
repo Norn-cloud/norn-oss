@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::{ActionContractV2, ActionVersionV2, BindingMode, ResourceBinding};
-use norn_ir::v2::core::{BinOp, Block, CoreProgram, Op, ReadPath, RulePayloadV3};
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Op, ReadPath};
 use norn_ir::v2::proof::OriginMap;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{ObjectTypeName, PropertyId, SliceDeclaration, SliceKey};
@@ -71,7 +71,6 @@ struct Pending {
     rule_id: String,
     output: CoreType,
     core: CoreProgram,
-    at: P<Node>,
 }
 
 type PendingGuard = (String, Pending, Vec<(String, Pending)>);
@@ -162,7 +161,7 @@ pub(super) fn action(
     };
     let commands = super::dx_effects::commands(scope, &record, &inputs, &bindings)?;
     let timers = super::dx_effects::timers(scope, registry, &record)?;
-    let finished = finish(lowered, &params, &slice)?;
+    let finished = finish(lowered, &params, &slice);
     let mut link_writes = bound;
     link_writes.extend(finished.links);
     link_writes.sort_by(|a, b| (&a.alias, &a.link).cmp(&(&b.alias, &b.link)));
@@ -193,7 +192,7 @@ pub(super) fn action(
     Ok((action_id, decl, finished.cores))
 }
 
-/// Every payload of one action, printed over its parameters and slice.
+/// Every payload of one action, bound over its parameters and slice.
 struct Finished {
     writes: Vec<WriteDecl>,
     preconditions: Vec<GuardDecl>,
@@ -202,24 +201,23 @@ struct Finished {
     cores: Vec<(String, CoreProgram)>,
 }
 
-/// Prints every pending program as a payload over the derived inputs and slice.
+/// Binds every pending program as a payload over the derived inputs and slice.
 fn finish(
     lowered: Lowered,
     inputs: &BTreeMap<String, CoreType>,
     slice: &[SliceDeclaration],
-) -> Result<Finished, CompileError> {
+) -> Finished {
     let mut cores = Vec::new();
-    let mut payload = |pending: Pending| -> Result<RulePayloadV3, CompileError> {
+    let mut payload = |pending: Pending| {
         let rule = rule_payload(
             &pending.rule_id,
             inputs.clone(),
             pending.output,
             slice.to_vec(),
             &pending.core,
-            pending.at,
-        )?;
+        );
         cores.push((pending.rule_id, pending.core));
-        Ok(rule)
+        rule
     };
     let mut writes = Vec::new();
     for (target, pending) in lowered.writes {
@@ -227,15 +225,15 @@ fn finish(
             binding: target.binding,
             object_type: target.object_type,
             property: PropertyId(target.property),
-            rule: payload(pending)?,
+            rule: payload(pending),
         });
     }
     let mut preconditions = Vec::new();
     for (refusal, when, fields) in lowered.guards {
-        let rule = payload(when)?;
+        let rule = payload(when);
         let mut operands = BTreeMap::new();
         for (field, pending) in fields {
-            operands.insert(field, payload(pending)?);
+            operands.insert(field, payload(pending));
         }
         preconditions.push(GuardDecl {
             refusal,
@@ -251,7 +249,7 @@ fn finish(
             link: target.property,
             target_type: target.link.unwrap_or_else(|| ObjectTypeName(String::new())),
             target_binding: None,
-            rule: Some(payload(pending)?),
+            rule: Some(payload(pending)),
         });
     }
     let mut transfers = Vec::new();
@@ -261,16 +259,16 @@ fn finish(
             from: transfer.from,
             to: transfer.to,
             property: PropertyId(transfer.property),
-            amount: payload(pending)?,
+            amount: payload(pending),
         });
     }
-    Ok(Finished {
+    Finished {
         writes,
         preconditions,
         links,
         transfers,
         cores,
-    })
+    }
 }
 
 impl Lowered {
@@ -302,7 +300,6 @@ fn lower(
                 rule_id,
                 output,
                 core,
-                at,
             })
         };
     let mut writes = Vec::new();
@@ -353,7 +350,6 @@ fn lower(
                     rule_id,
                     output,
                     core,
-                    at,
                 },
             ));
         }
