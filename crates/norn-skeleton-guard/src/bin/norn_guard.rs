@@ -36,6 +36,7 @@ const HELP: &str = "norn-guard [COMMAND] [OPTIONS]
   --no-cache --top N (0=all)
   check: --base REF --only NAME,... --verbose --no-cargo --cache-dir PATH --jobs N
   lint: --base REF --changed --fmt --no-fmt --jobs N --cache-dir PATH
+  local --merge --base REF [--with REF ...]  Check committed HEAD and optional branches together without building
   local --ci --base REF  Run affected core, checks and native groups on a clean committed merge on a build host
   local: --base REF --fast (alias --no-cargo) --clippy --test --all --jobs N --fmt --no-fmt --cache-dir PATH
   quality: --crate NAME
@@ -222,7 +223,7 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
             check.paths.push(PathBuf::from(arg));
             continue;
         }
-        if !seen.insert(flag.to_owned()) {
+        if flag != "--with" && !seen.insert(flag.to_owned()) {
             return Err(format!("{flag} can only be used once"));
         }
         if flag == "--config" && command.is_none() {

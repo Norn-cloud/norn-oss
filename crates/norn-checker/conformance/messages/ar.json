@@ -113,6 +113,10 @@
       "message": "نوع كائن النطاق {$object_type} يكرّر دورة حياة موافقة أو مراجعة دون تركيب gov.Approval أو gov.Inspection أو core.Commitment أو agree.Agreement",
       "review": "needs_review"
     },
+    "artifact_set.access.subtype_read_intersection": {
+      "message": "تتطلب قراءة `{$subtype}` إذنًا لكل نوع حاكم أيضًا. الأدوار التي تفتقر إلى الإذن: {$conflicts}",
+      "review": "needs_review"
+    },
     "artifact_set.action.compensation_cycle": {
       "message": "تعويض الإجراء يشكّل حلقة مغلقة: {$cycle}",
       "review": "needs_review"
@@ -147,6 +151,10 @@
     },
     "artifact_set.action.invalid_write_mode": {
       "message": "وضع الكتابة للإجراء غير صالح لدورة حياته الفعلية",
+      "review": "needs_review"
+    },
+    "artifact_set.action.missing_slice_read_policy": {
+      "message": "يقرأ الإجراء `{$actionId}` شريحة محكومة من النوع `{$objectType}` دون إذن بقراءة الشريحة أو القراءة المباشرة للأدوار التالية: {$roles}",
       "review": "needs_review"
     },
     "artifact_set.action.naming_series_target_mismatch": {
@@ -2625,6 +2633,34 @@
       "message": "أسئلة المقارنة يجب أن تكون موجودة وذات اختيارات متوافقة.",
       "review": "needs_review"
     },
+    "red_team.admission.analysis_incomplete": {
+      "message": "لم يكتمل تحليل السلامة الإلزامي RED-TEAM-1: {$reason}",
+      "review": "needs_review"
+    },
+    "red_team.admission.invalid_waiver": {
+      "message": "استثناء الإقرار norn.red_team/1 غير صالح: {$reason}",
+      "review": "needs_review"
+    },
+    "red_team.admission.missing_read_policy": {
+      "message": "يفتقر النوع المحكوم أو الحساس `{$objectType}` إلى سياسة `norn.read` صريحة ({$reasons})",
+      "review": "needs_review"
+    },
+    "red_team.admission.missing_write_policy": {
+      "message": "يعدّل الإجراء `{$actionId}` النوع المحكوم أو الحساس `{$objectType}` دون تغطية من سياسة وصول ({$reasons})",
+      "review": "needs_review"
+    },
+    "red_team.admission.scope_confinement": {
+      "message": "يحمل الدور المقيّد بنطاق `{$role}` إذنًا غير مقيّد `{$ruleId}` للإجراء `{$actionId}` على `{$resourceType}` دون `{$missingAttribute}`",
+      "review": "needs_review"
+    },
+    "red_team.admission.self_ratifiable_transition": {
+      "message": "يمكن للدور `{$role}` إنشاء `{$objectType}` وتنفيذ الانتقال الحساس `{$transitionId}` عبر `{$actionId}` دون فصل المهام",
+      "review": "needs_review"
+    },
+    "red_team.admission.unauthenticated_settlement": {
+      "message": "يفتقر انتقال التسوية الخارجية `{$objectType}.{$transitionId}` الذي ينفّذه `{$actionId}` إلى عقد `acceptReceipt`",
+      "review": "needs_review"
+    },
     "relation.validation.invalid_payload": {
       "message": "حمولة RelationIR غير صالحة عند {$path}: {$detail}",
       "review": "needs_review"
@@ -2941,6 +2977,30 @@
       "message": "{$type}: قد يبقى {$object} الخطي حياً دون خطوة تستطيع استهلاكه أبداً: {$trace}",
       "review": "needs_review"
     },
+    "verification.analysis.advisory": {
+      "message": "نتيجة التحقق الساكن: {$detail}",
+      "review": "needs_review"
+    },
+    "verification.analysis.refused": {
+      "message": "تعذّر إكمال خطوة تحقق إلزامية: {$detail}",
+      "review": "needs_review"
+    },
+    "verification.guard.ambiguous": {
+      "message": "قد تتداخل شروط الحماية: {$detail}",
+      "review": "needs_review"
+    },
+    "verification.guard.unsatisfiable": {
+      "message": "لا يمكن استيفاء شروط الحماية معًا: {$detail}",
+      "review": "needs_review"
+    },
+    "verification.upgrade.law_lock": {
+      "message": "يتعذّر على الإصدار المرشّح الحفاظ على قانون مثبّت: {$detail}",
+      "review": "needs_review"
+    },
+    "verification.upgrade.lifecycle": {
+      "message": "يتعذّر على الإصدار المرشّح محاكاة دورة حياة مثبّتة: {$detail}",
+      "review": "needs_review"
+    },
     "widget.binding.exact_value_unhandled": {
       "message": "خاصية عشرية دقيقة يعرضها مكوّن فهرس لا يصرّح بأنه يعالج القيم الدقيقة: {$detail}",
       "review": "needs_review"
@@ -2999,6 +3059,10 @@
     },
     "widget.interaction.dialog_no_restore_target": {
       "message": "مربع حوار ليس له هدف لاستعادة التركيز (عنصر تحكم إجراء بداخله، أو منطقة محيطة مسمّاة، أو صفحة): {$detail}",
+      "review": "needs_review"
+    },
+    "widget.interaction.evaluation_refused": {
+      "message": "تجاوزت علاقات التفاعل حدود التقييم المحدّدة: {$detail}",
       "review": "needs_review"
     },
     "widget.interaction.keyboard_unreachable_control": {

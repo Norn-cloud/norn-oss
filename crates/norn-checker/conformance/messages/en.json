@@ -86,6 +86,9 @@
     "anchoring.domain.workflow_wrapper_bloat": {
       "message": "domain object type {$object_type} duplicates an approval or review lifecycle without composing gov.Approval, gov.Inspection, core.Commitment, or agree.Agreement"
     },
+    "artifact_set.access.subtype_read_intersection": {
+      "message": "Read access granted on `{$subtype}` also requires a grant on each governing type. Missing roles: {$conflicts}"
+    },
     "artifact_set.action.compensation_cycle": {
       "message": "action compensation forms a cycle: {$cycle}"
     },
@@ -112,6 +115,9 @@
     },
     "artifact_set.action.invalid_write_mode": {
       "message": "the action write mode is not valid for its effective lifecycle"
+    },
+    "artifact_set.action.missing_slice_read_policy": {
+      "message": "action `{$actionId}` reads governed slice type `{$objectType}` without slice or direct read coverage for role(s): {$roles}"
     },
     "artifact_set.action.naming_series_target_mismatch": {
       "message": "the action input does not match the target key's naming-series create or update contract"
@@ -1970,6 +1976,27 @@
     "question.validation.unknown_comparison": {
       "message": "Comparison questions must exist and have compatible selections."
     },
+    "red_team.admission.analysis_incomplete": {
+      "message": "RED-TEAM-1 compulsory safety analysis did not complete: {$reason}"
+    },
+    "red_team.admission.invalid_waiver": {
+      "message": "Invalid norn.red_team/1 acknowledge waiver: {$reason}"
+    },
+    "red_team.admission.missing_read_policy": {
+      "message": "Governed or sensitive object type `{$objectType}` omits an explicit `norn.read` policy ({$reasons})"
+    },
+    "red_team.admission.missing_write_policy": {
+      "message": "Action `{$actionId}` mutates governed or sensitive object type `{$objectType}` without access policy coverage ({$reasons})"
+    },
+    "red_team.admission.scope_confinement": {
+      "message": "Scoped role `{$role}` holds unscoped grant `{$ruleId}` for `{$actionId}` on `{$resourceType}` without `{$missingAttribute}`"
+    },
+    "red_team.admission.self_ratifiable_transition": {
+      "message": "Role `{$role}` can both create `{$objectType}` and fire sensitive transition `{$transitionId}` via `{$actionId}` without separation of duties"
+    },
+    "red_team.admission.unauthenticated_settlement": {
+      "message": "External settlement transition `{$objectType}.{$transitionId}` fired by `{$actionId}` lacks an `acceptReceipt` contract"
+    },
     "relation.validation.invalid_payload": {
       "message": "RelationIR payload is invalid at {$path}: {$detail}"
     },
@@ -2207,6 +2234,24 @@
     "v2.mc.stranded_linear": {
       "message": "{$type}: linear {$object} can be left live with no step that can ever consume it: {$trace}"
     },
+    "verification.analysis.advisory": {
+      "message": "Static verification finding: {$detail}"
+    },
+    "verification.analysis.refused": {
+      "message": "A required verification pass could not complete: {$detail}"
+    },
+    "verification.guard.ambiguous": {
+      "message": "Guards potentially overlap: {$detail}"
+    },
+    "verification.guard.unsatisfiable": {
+      "message": "The guard conjunction has no solution: {$detail}"
+    },
+    "verification.upgrade.law_lock": {
+      "message": "The candidate cannot preserve an installed law: {$detail}"
+    },
+    "verification.upgrade.lifecycle": {
+      "message": "The candidate cannot simulate an installed lifecycle: {$detail}"
+    },
     "widget.binding.exact_value_unhandled": {
       "message": "an exact decimal property is rendered by a catalog component that does not declare it handles exact values: {$detail}"
     },
@@ -2251,6 +2296,9 @@
     },
     "widget.interaction.dialog_no_restore_target": {
       "message": "a dialog has no focus restore target (action control inside it, named enclosing region or page): {$detail}"
+    },
+    "widget.interaction.evaluation_refused": {
+      "message": "Interaction relations exceeded the evaluation profile: {$detail}"
     },
     "widget.interaction.keyboard_unreachable_control": {
       "message": "an interactive control is not keyboard reachable: {$detail}"

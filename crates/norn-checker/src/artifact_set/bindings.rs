@@ -54,13 +54,11 @@ fn decode(payload: &norn_ir::BusinessPackPayload, raw: &JsonValue) -> Option<Pac
     Some(contract)
 }
 
-/// The enclosing graph check establishes exact pin equality and cycle freedom.
-pub(super) fn check(
+fn pinned_contracts(
     pool: &[&ArtifactEnvelope],
-    declarations: &[(&ArtifactEnvelope, String, PackInstance)],
-) -> Vec<Diagnostic> {
+    findings: &mut Vec<Diagnostic>,
+) -> BTreeMap<String, PackBindings> {
     let mut contracts = BTreeMap::new();
-    let mut findings = Vec::new();
     for &artifact in pool {
         let ArtifactPayload::BusinessPack(payload) = &artifact.payload else {
             continue;
@@ -103,6 +101,16 @@ pub(super) fn check(
             ));
         }
     }
+    contracts
+}
+
+/// The enclosing graph check establishes exact pin equality and cycle freedom.
+pub(super) fn check(
+    pool: &[&ArtifactEnvelope],
+    declarations: &[(&ArtifactEnvelope, String, PackInstance)],
+) -> Vec<Diagnostic> {
+    let mut findings = Vec::new();
+    let contracts = pinned_contracts(pool, &mut findings);
     if contracts.is_empty() {
         return findings;
     }

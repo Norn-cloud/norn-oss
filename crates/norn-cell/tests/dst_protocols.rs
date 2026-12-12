@@ -872,8 +872,9 @@ impl EscrowCluster {
         let recipient = self.node_of(msg.recipient());
         let now = self.now;
         let first = checked("deliver", self.actor(recipient).receive(now, &sender, &msg))?;
+        self.reopen(recipient)?;
         let replay = checked("dedupe", self.actor(recipient).receive(now, &sender, &msg))?;
-        require("inbox dedupe returns same receipt", &replay, &first)?;
+        require("durable lost-reply replay matches receipt", &replay, &first)?;
         if msg.state.is_terminal() && msg.state != CommitmentState::Accepted {
             self.settled.insert(msg.commitment.id);
         }
