@@ -14,24 +14,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
+use ed25519_dalek::{Signature, Signer as _, VerifyingKey};
 use norn_api::{refusal::Refusal, scope::CellScope, timers::DueWork};
 use norn_cell::federation::{
     ActorReceipt, CellCommand, FederationError, NornCell, PartitionTopology,
 };
 use norn_cell::{HostStore, engine::SqlEngine};
-use norn_kernel::cell_commitment::{
-    CellId, CellOwnership, CommitmentEnvelope, OwnershipGeneration,
-};
+use norn_kernel::cell_commitment::{CommitmentEnvelope, OwnershipGeneration};
 use serde::{Deserialize, Serialize};
 
 use crate::server::{Request, Response};
 use crate::tenant::Tenant;
 
+pub use ed25519_dalek::SigningKey;
+pub use norn_kernel::cell_commitment::{CellId, CellOwnership};
+
 /// Private peer POST handled by a mounted tenant.
 pub const DELIVER_PATH: &str = "/internal/v1/commitments:deliver";
 const MAX_BODY: usize = 16 * 1024;
-const PAGE: u32 = 64;
+/// Maximum signed peer requests prepared or attempted in one dispatch page.
+pub const PAGE_SIZE: u32 = 64;
+const PAGE: u32 = PAGE_SIZE;
 const SEND: &str = "norn.commitment.delivery/v1";
 const ACK: &str = "norn.commitment.received/v1";
 
@@ -109,6 +112,45 @@ pub struct Sweep {
     pub acknowledged: u32,
 }
 
+/// One signed delivery prepared on the cell's serialized writer thread for an
+/// asynchronous host transport. Retain the value until its response is
+/// submitted to [`HostedActor::acknowledge_dispatch`].
+pub struct DispatchRequest {
+    recipient: CellId,
+    sequence: u64,
+    body: String,
+}
+
+impl DispatchRequest {
+    /// Destination selected by the authenticated topology directory.
+    #[must_use]
+    pub const fn recipient(&self) -> &CellId {
+        &self.recipient
+    }
+
+    /// Sender commit sequence used to continue a multi-page sweep.
+    #[must_use]
+    pub const fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    /// Signed bounded JSON request body. The transport must not add actor
+    /// credentials or alter the body.
+    #[must_use]
+    pub fn body(&self) -> &str {
+        &self.body
+    }
+}
+
+/// Minimal response data accepted by the federation acknowledgement verifier.
+#[derive(Clone, Debug)]
+pub struct DispatchResponse {
+    /// HTTP status.
+    pub status: u16,
+    /// Bounded response body.
+    pub body: String,
+}
+
 /// Evidence for the exact placement transition being mounted. The host
 /// authenticates the installed topology and approval independently.
 pub struct PlacementReview<'a> {
@@ -125,26 +167,20 @@ pub struct PlacementReview<'a> {
 }
 
 impl<E: SqlEngine> Tenant<E> {
-    /// Mount an actor only after the current hosted scope and candidate topology
-    /// pass the checker’s placement review. `installed` must be the authenticated
-    /// currently installed topology, and `approval` must come from the trusted
-    /// review store. A stale or incomplete review fails closed.
-    ///
-    /// This binds admission to the tenant identity and the exact proposed
-    /// topology before the actor is opened. The host still owns authentication
-    /// of the approval record and exclusive-writer fencing.
+    /// Admit and mount a reviewed topology into an existing tenant. The host
+    /// must authenticate `installed` and `approval` before calling this method.
     /// # Errors
     /// Incomplete or stale placement review, invalid directory, wrong store,
     /// vacant scope, or failed restore verification.
-    pub fn with_reviewed_federation(
-        self,
+    pub fn mount_reviewed_federation(
+        &mut self,
         store: HostStore<E>,
         owner: CellOwnership,
         review: PlacementReview<'_>,
         key: SigningKey,
         directory: Directory,
         source: StoreSource<'_>,
-    ) -> Result<Self, FederationError> {
+    ) -> Result<(), FederationError> {
         let PlacementReview {
             installed,
             proposed,
@@ -160,9 +196,32 @@ impl<E: SqlEngine> Tenant<E> {
             constraints,
             Some(approval),
         )
-        .map_err(|_| FederationError::Placement)?;
+        .map_err(|_refusal| FederationError::Placement)?;
+        self.mount_federation(store, owner, proposed, key, directory, source)
+    }
 
-        self.with_federation(store, owner, proposed, key, directory, source)
+    /// Mount an actor only after the current hosted scope and candidate topology
+    /// pass the checker’s placement review. `installed` must be the authenticated
+    /// currently installed topology, and `approval` must come from the trusted
+    /// review store. A stale or incomplete review fails closed.
+    ///
+    /// This binds admission to the tenant identity and the exact proposed
+    /// topology before the actor is opened. The host still owns authentication
+    /// of the approval record and exclusive-writer fencing.
+    /// # Errors
+    /// Incomplete or stale placement review, invalid directory, wrong store,
+    /// vacant scope, or failed restore verification.
+    pub fn with_reviewed_federation(
+        mut self,
+        store: HostStore<E>,
+        owner: CellOwnership,
+        review: PlacementReview<'_>,
+        key: SigningKey,
+        directory: Directory,
+        source: StoreSource<'_>,
+    ) -> Result<Self, FederationError> {
+        self.mount_reviewed_federation(store, owner, review, key, directory, source)?;
+        Ok(self)
     }
 
     /// Mount an already admitted, identity-bound actor store under this tenant.
@@ -178,6 +237,26 @@ impl<E: SqlEngine> Tenant<E> {
         directory: Directory,
         source: StoreSource<'_>,
     ) -> Result<Self, FederationError> {
+        self.mount_federation(store, owner, topology, key, directory, source)?;
+        Ok(self)
+    }
+
+    /// Mount after an already admitted placement review. This mutable form
+    /// lets a hosted adapter mount its trusted operator configuration into an
+    /// existing `CellCore` without rebuilding the tenant or caller policy.
+    /// The caller remains responsible for authenticating review inputs and
+    /// exclusive-writer fencing.
+    /// # Errors
+    /// Vacant scope, wrong store, duplicate key, incomplete or stale directory.
+    pub fn mount_federation(
+        &mut self,
+        store: HostStore<E>,
+        owner: CellOwnership,
+        topology: PartitionTopology,
+        key: SigningKey,
+        directory: Directory,
+        source: StoreSource<'_>,
+    ) -> Result<(), FederationError> {
         let scope = self.scope().clone();
         let cells = topology.cells();
         let keys: BTreeSet<_> = directory.values().map(|(_, key)| key.to_bytes()).collect();
@@ -205,12 +284,22 @@ impl<E: SqlEngine> Tenant<E> {
             key,
             directory,
         });
-        Ok(self)
+        Ok(())
     }
 
     /// Trusted operator interface. No client route can submit local commands.
     pub fn federation(&mut self) -> Option<&mut HostedActor<E>> {
         self.peers.federation.as_mut()
+    }
+
+    /// Stable host cursor namespace for the mounted topology and ownership
+    /// generation. `None` means this tenant has no federation mount.
+    pub fn federation_dispatch_identity(&self) -> Result<Option<String>, FederationError> {
+        self.peers
+            .federation
+            .as_ref()
+            .map(HostedActor::dispatch_cursor_identity)
+            .transpose()
     }
 
     pub(crate) fn next_with_federation(&self, next: Option<u64>) -> Result<Option<u64>, Refusal> {
@@ -236,6 +325,18 @@ impl<E: SqlEngine> Tenant<E> {
 }
 
 impl<E: SqlEngine> HostedActor<E> {
+    /// Stable host cursor namespace for this exact mounted federation identity.
+    /// A topology, scope, owner or ownership-generation change starts a fresh
+    /// fair sweep rather than inheriting another lease's progress.
+    #[must_use]
+    pub fn dispatch_cursor_identity(&self) -> Result<String, FederationError> {
+        norn_ir::canonical::domain_hash_hex(
+            b"norn.hosted-federation-dispatch-cursor.v1\0",
+            &(&self.scope, &self.topology, self.actor.ownership()),
+        )
+        .map_err(|error| norn_cell::CellError::Encoding(error.to_string()).into())
+    }
+
     /// Inspect committed state or back up the mounted native store.
     #[must_use]
     pub const fn actor(&self) -> &NornCell<E> {
@@ -324,32 +425,8 @@ impl<E: SqlEngine> HostedActor<E> {
         mut send: impl FnMut(&CellId, &Request<'_>) -> Option<Response>,
     ) -> Result<Sweep, FederationError> {
         let mut sweep = Sweep::default();
-        for message in self.actor.outbox(after, PAGE)?.value {
-            let cell = message.recipient().clone();
-            let (generation, key) = self
-                .directory
-                .get(&cell)
-                .ok_or(FederationError::Placement)?;
-            let delivery = Delivery {
-                scope: self.scope.clone(),
-                topology: self.topology.clone(),
-                recipient: CellOwnership {
-                    cell: cell.clone(),
-                    generation: *generation,
-                },
-                message,
-            };
-            let signature = self.key.sign(&signed_bytes(SEND, &delivery, None)?);
-            let packet = Packet {
-                delivery,
-                signature: URL_SAFE_NO_PAD.encode(signature.to_bytes()),
-            };
-            let body = serde_json::to_string(&packet)
-                .map_err(|error| norn_cell::CellError::Encoding(error.to_string()))?;
-            if body.len() > MAX_BODY {
-                return Err(FederationError::Placement);
-            }
-            sweep.after = Some(packet.delivery.message.sender_commit_seq);
+        for pending in self.prepare_dispatch(now, after)? {
+            sweep.after = Some(pending.sequence);
             sweep.attempted = sweep.attempted.saturating_add(1);
             let request = Request {
                 method: "POST",
@@ -357,23 +434,124 @@ impl<E: SqlEngine> HostedActor<E> {
                 query: "",
                 authorization: None,
                 now: now.div_euclid(1000),
-                body: &body,
+                body: pending.body(),
             };
-            if let Some(response) = send(&cell, &request)
-                && response.status == 200
-                && response.body.len() <= MAX_BODY
-                && let Ok(reply) = serde_json::from_str::<Reply>(&response.body)
-                && reply.received > 0
-                && authentic(
-                    key,
-                    &signed_bytes(ACK, &packet.delivery, Some(reply.received))?,
-                    &reply.signature,
-                )
-            {
-                self.actor.acknowledge(now, &packet.delivery.message)?;
+            let response = send(pending.recipient(), &request).map(|response| DispatchResponse {
+                status: response.status,
+                body: response.body,
+            });
+            if self.acknowledge_dispatch(now, &pending, response)? {
                 sweep.acknowledged = sweep.acknowledged.saturating_add(1);
             }
         }
         Ok(sweep)
+    }
+
+    /// Build a page of signed requests while holding the actor's serialized
+    /// cell access. A host may send these asynchronously, then call
+    /// [`Self::acknowledge_dispatch`] with each response on the cell thread.
+    /// Unacknowledged outbox rows remain durable for later retries.
+    /// # Errors
+    /// Local store or signing failure, missing peer directory entry, or an
+    /// oversized signed packet.
+    pub fn prepare_dispatch(
+        &mut self,
+        _now: u64,
+        after: u64,
+    ) -> Result<Vec<DispatchRequest>, FederationError> {
+        self.actor
+            .outbox(after, PAGE)?
+            .value
+            .into_iter()
+            .map(|message| {
+                let recipient = message.recipient().clone();
+                let (generation, _) = self
+                    .directory
+                    .get(&recipient)
+                    .ok_or(FederationError::Placement)?;
+                let delivery = Delivery {
+                    scope: self.scope.clone(),
+                    topology: self.topology.clone(),
+                    recipient: CellOwnership {
+                        cell: recipient.clone(),
+                        generation: *generation,
+                    },
+                    message,
+                };
+                let sequence = delivery.message.sender_commit_seq;
+                let signature = self.key.sign(&signed_bytes(SEND, &delivery, None)?);
+                let body = serde_json::to_string(&Packet {
+                    delivery,
+                    signature: URL_SAFE_NO_PAD.encode(signature.to_bytes()),
+                })
+                .map_err(|error| norn_cell::CellError::Encoding(error.to_string()))?;
+                if body.len() > MAX_BODY {
+                    return Err(FederationError::Placement);
+                }
+                Ok(DispatchRequest {
+                    recipient,
+                    sequence,
+                    body,
+                })
+            })
+            .collect()
+    }
+
+    /// Verify a response to a prepared request and retire its outbox row only
+    /// after a valid signed durable-inbox acknowledgement. `None`, malformed,
+    /// oversized, or negative responses leave the row retryable.
+    /// # Errors
+    /// Local store or signature serialization failure.
+    pub fn acknowledge_dispatch(
+        &mut self,
+        now: u64,
+        request: &DispatchRequest,
+        response: Option<DispatchResponse>,
+    ) -> Result<bool, FederationError> {
+        let Some(response) =
+            response.filter(|response| response.status == 200 && response.body.len() <= MAX_BODY)
+        else {
+            return Ok(false);
+        };
+        let Ok(packet) = serde_json::from_str::<Packet>(&request.body) else {
+            return Ok(false);
+        };
+        if packet.delivery.message.sender_commit_seq != request.sequence
+            || packet.delivery.recipient.cell != request.recipient
+            || packet.delivery.message.recipient() != &request.recipient
+            || packet.delivery.scope != self.scope
+            || packet.delivery.topology != self.topology
+            || packet.delivery.message.sender() != &self.actor.ownership().cell
+            || packet.delivery.message.sender_generation != self.actor.ownership().generation
+        {
+            return Ok(false);
+        }
+        let (generation, key) = self
+            .directory
+            .get(&request.recipient)
+            .ok_or(FederationError::Placement)?;
+        if packet.delivery.recipient.generation != *generation
+            || !authentic(
+                &self.key.verifying_key(),
+                &signed_bytes(SEND, &packet.delivery, None)?,
+                &packet.signature,
+            )
+        {
+            return Ok(false);
+        }
+        let Ok(reply) = serde_json::from_str::<Reply>(&response.body) else {
+            return Ok(false);
+        };
+        if reply.received == 0
+            || !authentic(
+                key,
+                &signed_bytes(ACK, &packet.delivery, Some(reply.received))?,
+                &reply.signature,
+            )
+        {
+            return Ok(false);
+        }
+        self.actor.acknowledge(now, &packet.delivery.message)?;
+        Ok(true)
     }
 }
