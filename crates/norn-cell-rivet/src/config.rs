@@ -251,6 +251,8 @@ pub struct HostConfig {
     pub allowed_origins: Vec<String>,
     /// `NORN_SYNC_STEP_MS`, clamped to 250 ms .. 30 s.
     pub sync_step_ms: u64,
+    /// `NORN_WEB_FETCH_DOMAINS`: each cell's `norn_web_fetch` allowlist.
+    pub web_fetch: norn_api::web_fetch::WebFetchDomains,
     /// The conformance seams are served: a `conformance` build with
     /// `NORN_STAGE=test` and `NORN_CONFORMANCE=synthetic`.
     pub conformance: bool,
@@ -526,6 +528,7 @@ impl HostConfig {
                 .map(str::to_owned)
                 .collect(),
             sync_step_ms,
+            web_fetch: crate::web_fetch::domains(var("NORN_WEB_FETCH_DOMAINS").as_deref()),
             conformance,
         }
     }

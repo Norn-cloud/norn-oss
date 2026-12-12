@@ -44,15 +44,16 @@ pub fn artifacts(
     fields: &[Field],
     laws: &[(&str, &str, &str)],
 ) -> (Vec<ArtifactEnvelope>, Vec<ArtifactEnvelope>) {
-    artifacts_with(name, fields, laws, &[])
+    artifacts_with(name, fields, laws, &[], &[])
 }
 
-/// [`artifacts`], the type also declaring `invariants` (`(id, expression)`).
+/// [`artifacts`] with invariants and explicit text bounds for selected fields.
 pub fn artifacts_with(
     name: &str,
     fields: &[Field],
     laws: &[(&str, &str, &str)],
     invariants: &[(&str, &str)],
+    text_limits: &[(&str, u32)],
 ) -> (Vec<ArtifactEnvelope>, Vec<ArtifactEnvelope>) {
     let provenance =
         json!({"source":"system","sourcePath":"crates/norn-cell/tests/support/dataset_cell.rs"});
@@ -72,6 +73,9 @@ pub fn artifacts_with(
             let mut property = json!({"id":field.id,"type":field.kind});
             if !field.required {
                 property["constraints"] = json!({"nullable":true});
+            }
+            if let Some((_, limit)) = text_limits.iter().find(|(id, _)| *id == field.id) {
+                property["constraints"]["maxLength"] = json!(limit);
             }
             property
         })
@@ -180,17 +184,7 @@ pub fn cell(
     fields: &[Field],
     laws: &[(&str, &str, &str)],
 ) -> (tempfile::TempDir, Cell) {
-    cell_with(name, fields, laws, &[])
-}
-
-/// [`cell`], the type also declaring `invariants` (`(id, expression)`).
-pub fn cell_with(
-    name: &str,
-    fields: &[Field],
-    laws: &[(&str, &str, &str)],
-    invariants: &[(&str, &str)],
-) -> (tempfile::TempDir, Cell) {
-    let (artifacts, base) = artifacts_with(name, fields, laws, invariants);
+    let (artifacts, base) = artifacts(name, fields, laws);
     cell_from_artifacts(&artifacts, &base)
 }
 

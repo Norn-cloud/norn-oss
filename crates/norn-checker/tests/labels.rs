@@ -126,43 +126,20 @@ fn every_target_resolves_to_a_declared_definition() {
     }
 }
 
+#[rustfmt::skip]
 #[test]
 fn malformed_catalogs_refuse_with_stable_codes() {
     let t = json!({ "kind": "objectType", "objectType": "sales.Invoice" });
     let cases = [
-        (
-            entry_for(&json!({ "en_US": "Invoice" })),
-            "labels.validation.invalid_locale",
-        ),
-        (
-            entry_for(&json!({ "ar": "فاتورة", "AR": "فاتورة" })),
-            "labels.validation.duplicate_locale",
-        ),
+        (entry_for(&json!({ "en_US": "Invoice" })), "labels.validation.invalid_locale"),
+        (entry_for(&json!({ "ar": "فاتورة", "AR": "فاتورة" })), "labels.validation.duplicate_locale"),
         (entry_for(&json!({})), "labels.validation.blank_text"),
-        (
-            entry_for(&json!({ "ar": "  " })),
-            "labels.validation.blank_text",
-        ),
-        (
-            json!([{ "target": t, "label": { "en": "Invoice" }, "description": { "ar": "فاتورة" } }]),
-            "labels.validation.unlabelled_locale",
-        ),
-        (
-            json!([{ "target": t, "label": { "en": "Invoice" }, "review": { "ar": "needs_review" } }]),
-            "labels.validation.unlabelled_locale",
-        ),
-        (
-            json!([{ "target": t, "label": { "en": "A" } }, { "target": t, "label": { "ar": "ب" } }]),
-            "labels.validation.duplicate_target",
-        ),
-        (
-            json!([{ "target": { "kind": "type", "name": "sales.Invoice" }, "label": { "en": "Invoice" } }]),
-            "labels.validation.invalid_payload",
-        ),
-        (
-            json!([{ "target": t, "label": { "en": "Invoice" }, "note": "x" }]),
-            "labels.validation.invalid_payload",
-        ),
+        (entry_for(&json!({ "ar": "  " })), "labels.validation.blank_text"),
+        (json!([{ "target": t, "label": { "en": "Invoice" }, "description": { "ar": "فاتورة" } }]), "labels.validation.unlabelled_locale"),
+        (json!([{ "target": t, "label": { "en": "Invoice" }, "review": { "ar": "needs_review" } }]), "labels.validation.unlabelled_locale"),
+        (json!([{ "target": t, "label": { "en": "A" } }, { "target": t, "label": { "ar": "ب" } }]), "labels.validation.duplicate_target"),
+        (json!([{ "target": { "kind": "type", "name": "sales.Invoice" }, "label": { "en": "Invoice" } }]), "labels.validation.invalid_payload"),
+        (json!([{ "target": t, "label": { "en": "Invoice" }, "note": "x" }]), "labels.validation.invalid_payload"),
     ];
     for (entries, code) in cases {
         let c = labels("sales.labels", &entries);

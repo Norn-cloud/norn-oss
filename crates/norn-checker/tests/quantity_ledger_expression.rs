@@ -21,7 +21,7 @@
 use norn_checker::quantity_ledger::lower_ledger_amount_expression;
 use norn_ir::quantity_ledger::{
     LEDGER_AMOUNT_EXPRESSION_VERSION, LedgerAmountExpressionIr, LedgerAmountExpressionNode,
-    LedgerAmountLoweringErrorCode, LedgerParameterIr, LinearAmountIr,
+    LedgerAmountLoweringErrorCode as Code, LedgerParameterIr, LinearAmountIr,
 };
 use proptest::prelude::*;
 use serde_json::json;
@@ -101,10 +101,7 @@ fn nonlinear_multiplication_is_rejected_even_if_one_side_would_cancel() {
         &[parameter("x", 0), parameter("y", 0)],
     )
     .expect_err("two parameter-dependent operands must fail closed");
-    assert_eq!(
-        failure.code,
-        LedgerAmountLoweringErrorCode::NonlinearMultiplication
-    );
+    assert_eq!(failure.code, Code::NonlinearMultiplication);
     assert_eq!(failure.path, "expression");
 }
 
@@ -115,20 +112,14 @@ fn unknown_parameters_and_invalid_parameter_registries_are_rejected() {
         &[parameter("declared", 0)],
     )
     .expect_err("unknown parameters must not enter LinearAmountIr");
-    assert_eq!(
-        unknown.code,
-        LedgerAmountLoweringErrorCode::UnknownParameter
-    );
+    assert_eq!(unknown.code, Code::UnknownParameter);
 
     let duplicate = lower_ledger_amount_expression(
         &source(0, parameter_node("x")),
         &[parameter("x", 0), parameter("x", 0)],
     )
     .expect_err("ambiguous parameter metadata must fail closed");
-    assert_eq!(
-        duplicate.code,
-        LedgerAmountLoweringErrorCode::DuplicateParameter
-    );
+    assert_eq!(duplicate.code, Code::DuplicateParameter);
 }
 
 #[test]
@@ -144,7 +135,7 @@ fn scale_loss_and_every_lowering_overflow_path_fail_closed() {
         &[parameter("quantity", 2)],
     )
     .expect_err("a scale-three value cannot be represented at result scale two");
-    assert_eq!(scale_loss.code, LedgerAmountLoweringErrorCode::ScaleLoss);
+    assert_eq!(scale_loss.code, Code::ScaleLoss);
 
     let addition_overflow = lower_ledger_amount_expression(
         &source(
@@ -157,37 +148,25 @@ fn scale_loss_and_every_lowering_overflow_path_fail_closed() {
         &[],
     )
     .expect_err("source arithmetic must be checked");
-    assert_eq!(
-        addition_overflow.code,
-        LedgerAmountLoweringErrorCode::ArithmeticOverflow
-    );
+    assert_eq!(addition_overflow.code, Code::ArithmeticOverflow);
 
     let normalization_overflow =
         lower_ledger_amount_expression(&source(1, literal(&i128::MAX, 0)), &[])
             .expect_err("normalization to result scale must be checked");
-    assert_eq!(
-        normalization_overflow.code,
-        LedgerAmountLoweringErrorCode::ArithmeticOverflow
-    );
+    assert_eq!(normalization_overflow.code, Code::ArithmeticOverflow);
 }
 
 #[test]
 fn integer_encodings_versions_and_serde_surface_are_closed() {
     let noncanonical = lower_ledger_amount_expression(&source(0, literal(&"01", 0)), &[])
         .expect_err("noncanonical integers would permit multiple semantic encodings");
-    assert_eq!(
-        noncanonical.code,
-        LedgerAmountLoweringErrorCode::NonCanonicalInteger
-    );
+    assert_eq!(noncanonical.code, Code::NonCanonicalInteger);
 
     let mut wrong_version = source(0, literal(&1, 0));
     wrong_version.expression_version = "future".to_string();
     let version = lower_ledger_amount_expression(&wrong_version, &[])
         .expect_err("unknown language versions must fail closed");
-    assert_eq!(
-        version.code,
-        LedgerAmountLoweringErrorCode::UnsupportedExpressionVersion
-    );
+    assert_eq!(version.code, Code::UnsupportedExpressionVersion);
 
     for invalid in [
         json!({

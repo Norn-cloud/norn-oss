@@ -581,10 +581,8 @@ fn the_guard_tokenizes_marked_fields_and_detected_identifiers_and_restores_throu
         let segs = &res.segments;
         let text: String = segs.iter().map(|s| s.text.as_str()).collect();
         assert!(expected.iter().all(|part| text.contains(part)));
-        assert_eq!(
-            (res.complete, res.reveals.len()),
-            (complete, usize::from(complete))
-        );
+        assert_eq!(res.complete, complete);
+        assert_eq!(res.reveals.len(), usize::from(complete));
         if !complete {
             excludes(&text, &["ada@example.com"]);
         }

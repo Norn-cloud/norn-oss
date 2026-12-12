@@ -7,9 +7,10 @@
 //! resolve. A cell keeps only the connections of its own scope and only the
 //! secrets they bind ([`bind`]); one secret bound by connections of two
 //! scopes refuses the whole configuration. At sync time a connector's
-//! `secretRef` or `clientSecretRef` resolves only when the connection binds
-//! it ([`bound_secret`]), and a connection whose scope is not the cell's
-//! never starts ([`owns`]). Every other case fails closed.
+//! `secretRef` (and each `extraHeaders` one) or `clientSecretRef` resolves
+//! only when the connection binds it ([`bound_secret`]), and a connection
+//! whose scope is not the cell's never starts ([`owns`]). Every other case
+//! fails closed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -175,16 +176,24 @@ pub(super) fn auth_headers(
             )])
         }
         Some("api_key") if field("placement") == Some("header") => {
-            let reference = field("secretRef").unwrap_or_default();
-            let (name, value) = bound_secret(config, secrets, reference)?;
-            let secret = value.filter(|s| !s.is_empty()).ok_or_else(|| {
-                fail("source.secret_missing", format!("the server has no {name}"))
-            })?;
-            let header = field("name").unwrap_or("Authorization");
-            Ok(vec![(
-                header.to_owned(),
-                format!("{}{secret}", field("prefix").unwrap_or_default()),
-            )])
+            let extra = auth
+                .get("extraHeaders")
+                .and_then(serde_json::Value::as_array);
+            std::iter::once(&auth)
+                .chain(extra.into_iter().flatten())
+                .map(|header| {
+                    let text = |name: &str| header.get(name).and_then(serde_json::Value::as_str);
+                    let reference = text("secretRef").unwrap_or_default();
+                    let (name, value) = bound_secret(config, secrets, reference)?;
+                    let secret = value.filter(|s| !s.is_empty()).ok_or_else(|| {
+                        fail("source.secret_missing", format!("the server has no {name}"))
+                    })?;
+                    Ok((
+                        text("name").unwrap_or("Authorization").to_owned(),
+                        format!("{}{secret}", text("prefix").unwrap_or_default()),
+                    ))
+                })
+                .collect()
         }
         Some(_) | None => Err(fail(
             "source.auth_unsupported",

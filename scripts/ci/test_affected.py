@@ -344,6 +344,47 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("docs", nightly["group"]["strategy"]["matrix"]["task"])
         self.assertEqual(nightly["group"]["env"]["NORN_CI_FEATURES_MODE"], "full")
 
+    def test_nightly_sweeps_are_independent_and_required(self):
+        jobs = yaml.safe_load((affected.REPO / ".github/workflows/nightly.yml").read_text())["jobs"]
+        deep = jobs["deep-property-dst"]
+        self.assertFalse(deep["strategy"]["fail-fast"])
+        self.assertCountEqual(deep["strategy"]["matrix"]["suite"], ["deep-property-dst", "vopr"])
+        self.assertIn("deep-property-dst", jobs["nightly"]["needs"])
+        for suite, selector in (("deep-property-dst", "cell_host"), ("vopr", "vopr_nightly_2000_seed_sweep")):
+            step, = (s for s in deep["steps"] if selector in s.get("run", ""))
+            self.assertEqual(step["if"], f"matrix.suite == '{suite}'")
+            self.assertFalse(step.get("continue-on-error"))
+            self.assertIn("--no-tests fail", step["run"])
+        mutants = jobs["mutants-kernel-authz"]["steps"]
+        command, = (s["run"] for s in mutants if "cargo mutants" in s.get("run", ""))
+        for package in ("norn-kernel", "norn-cell", "norn-authz"):
+            self.assertIn(f"--test-package {package}", command)
+
+    def test_nightly_requires_both_constant_read_token_kills(self):
+        jobs = yaml.safe_load((affected.REPO / ".github/workflows/nightly.yml").read_text())["jobs"]
+        steps = jobs["mutants-kernel-authz"]["steps"]
+        check, = (s["run"] for s in steps if "caught.txt" in s.get("run", ""))
+        with tempfile.TemporaryDirectory() as root:
+            report = Path(root) / "mutants/mutants.out/caught.txt"
+            report.parent.mkdir(parents=True)
+            for values in ((), ("true",), ("false",), ("true", "false")):
+                report.write_text("".join(
+                    f"crates/norn-kernel/src/read_token_check.rs:104:5: replace validate_read_token -> bool with {v}\n"
+                    for v in values
+                ))
+                result = subprocess.run(["bash", "-c", check], env={"RUNNER_TEMP": root}, capture_output=True)
+                self.assertEqual(result.returncode, 0 if len(values) == 2 else 1, values)
+
+    def test_analytics_checks_target_the_engine_daemon_and_compatibility_suites(self):
+        script = (affected.REPO / "scripts/ci/duckdb.sh").read_text()
+        self.assertIn("-p norn-cell-do --features datafusion --bin norn-olapd", script)
+        engine, compatibility = script.split('"${nextest[@]}" run ')[1:]
+        self.assertIn("-p norn-olap-datafusion --lib", engine)
+        self.assertIn("test(/^datafusion::/)", engine)
+        self.assertIn("-p norn-cell --features duckdb --lib --test suites", compatibility)
+        for command in (engine, compatibility):
+            self.assertIn("--no-tests fail", command)
+
     def test_native_1_runs_runnable_status_after_tests_1(self):
         scripts_tasks = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text(encoding="utf-8"))["tasks"]
         rust_tasks = yaml.safe_load((affected.REPO / "moon.yml").read_text(encoding="utf-8"))["tasks"]

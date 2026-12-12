@@ -711,17 +711,14 @@ mod tests {
     #[test]
     fn retained_base_definitions_verify_and_are_listed() {
         let adm = OverBase::admit();
-        let mut exp = adm.base_ids.clone();
+        let (mut exp, mut rev) = (adm.base_ids.clone(), adm.artifacts.clone());
         exp.sort();
-        let mut listed = adm.verify(adm.artifacts.clone()).unwrap();
-        listed.sort();
-        assert_eq!(listed, exp);
-        assert_ne!(listed.len(), 0);
-        let mut rev = adm.artifacts.clone();
         rev.reverse();
-        let mut listed = adm.verify(rev).unwrap();
-        listed.sort();
-        assert_eq!(listed, exp);
+        for set in [adm.artifacts.clone(), rev] {
+            let mut listed = adm.verify(set).unwrap();
+            listed.sort();
+            assert!(!listed.is_empty() && listed == exp, "{listed:?}");
+        }
     }
     #[test]
     fn substituted_replayed_or_missing_base_artifacts_refuse() {
