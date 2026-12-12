@@ -323,6 +323,23 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("bash scripts/ci/secret-scan.sh", run_scripts)
         self.assertIn("--no-cargo", run_scripts)
 
+    def test_docs_gate_requires_exact_source_and_toolchain_match(self):
+        steps = self.jobs["core"]["steps"]
+        restore = next(step for step in steps if step.get("id") == "docs-gate")
+        config = restore["with"]
+        self.assertNotIn("restore-keys", config)
+        self.assertEqual(config["lookup-only"], "${{ github.event_name == 'push' }}")
+        self.assertEqual(config["path"], "crates/norn-skeleton-guard/target/release/norn-gate")
+        for value in ("env.RUSTUP_TOOLCHAIN", "crates/norn-skeleton-guard/**", "!crates/norn-skeleton-guard/target/**"):
+            self.assertIn(value, config["key"])
+        save = next(step for step in steps if step.get("with", {}).get("key") == "${{ steps.docs-gate.outputs.cache-primary-key }}")
+        self.assertEqual(save["with"]["path"], config["path"])
+        for condition in ("github.event_name == 'push'", "github.ref == 'refs/heads/main'", "steps.gate.outcome == 'success'"):
+            self.assertIn(condition, save["if"])
+        docs = next(step for step in steps if step.get("name") == "Run docs-only checks")
+        self.assertEqual(docs["env"]["DOCS_GATE_HIT"], "${{ steps.docs-gate.outputs.cache-hit }}")
+        self.assertIn("if [[ $DOCS_GATE_HIT != true || ! -x $norn_guard ]]; then", docs["run"])
+
     def test_guard_and_clippy_feedback_arrives_during_the_run(self):
         for path, task in (("moon.yml", "clippy"), ("crates/norn-skeleton-guard/moon.yml", "clippy"),
                            ("scripts/moon.yml", "guard-suite")):

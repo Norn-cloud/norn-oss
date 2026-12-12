@@ -134,16 +134,25 @@ jobs:
             crates/norn-skeleton-guard/target/release/norn-gate.sha256
           retention-days: 7
           if-no-files-found: error
-      - name: Restore the skeleton guard binary for docs-only PR
-        if: ${{ needs.plan.outputs.docs_only == 'true' }}
+      # Only main publishes this binary. Docs runs cannot fingerprint the full
+      # toolchain, so use a separate exact key and never restore a target tree.
+      - name: Locate the tested gate for docs-only checks
+        id: docs-gate
+        if: needs.plan.outputs.docs_only == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            crates/norn-skeleton-guard/target
-            ~/.cargo/registry/cache
-          key: skeleton-guard-docs-only-${{ hashFiles('crates/norn-skeleton-guard/Cargo.lock') }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**') }}
-          restore-keys: skeleton-guard-
+          lookup-only: ${{ github.event_name == 'push' }}
+          path: crates/norn-skeleton-guard/target/release/norn-gate
+          key: docs-gate-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', '.cargo/**', 'scripts/ci/guard-suite.sh') }}
+      - name: Cache the tested gate for docs-only checks
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gate.outcome == 'success' && steps.docs-gate.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: crates/norn-skeleton-guard/target/release/norn-gate
+          key: ${{ steps.docs-gate.outputs.cache-primary-key }}
       - name: Run docs-only checks
+        env:
+          DOCS_GATE_HIT: ${{ steps.docs-gate.outputs.cache-hit }}
         if: ${{ needs.plan.outputs.docs_only == 'true' }}
         run: |
           set -euo pipefail
@@ -155,7 +164,7 @@ jobs:
             exit 1
           fi
           norn_guard="$PWD/crates/norn-skeleton-guard/target/release/norn-gate"
-          if [[ ! -x $norn_guard ]]; then
+          if [[ $DOCS_GATE_HIT != true || ! -x $norn_guard ]]; then
             echo "::notice title=docs-only guard cache miss::building norn-gate from source"
             unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
             rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
