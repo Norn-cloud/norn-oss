@@ -18,6 +18,9 @@
   [1, false, "dependency", "review_binding"],
   [1, true, "reviewed", ""],
   [1, false, "tenant", "missing_provider"],
+  [1, true, "tenant", "unresolved_pin"],
+  [2, false, "tenant", "review_binding"],
+  [2, true, "tenant", ""],
   [1, true, "stale", "unresolved_pin"],
   [1, true, "removed", "unresolved_pin"],
   [2, true, "conflict", "review_binding"]
