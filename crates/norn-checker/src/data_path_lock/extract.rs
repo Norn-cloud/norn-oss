@@ -360,7 +360,15 @@ fn integer_refusal(rule: &JsonValue) -> Option<String> {
         BinOp::Lt => "<",
         BinOp::Ge => ">=",
         BinOp::Gt => ">",
-        _ => return None,
+        BinOp::Add
+        | BinOp::Sub
+        | BinOp::Mul
+        | BinOp::Min
+        | BinOp::Max
+        | BinOp::Eq
+        | BinOp::Ne
+        | BinOp::And
+        | BinOp::Or => return None,
     };
     norn_core::admit_core(
         program.clone(),
