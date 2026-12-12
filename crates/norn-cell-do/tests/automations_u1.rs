@@ -128,17 +128,16 @@ mod cases {
         };
         let admitted = post("admit", &body);
         if assert_admitted {
-            assert_eq!(admitted["admitted"], true, "{admitted}");
+            assert_eq!(admitted.get("admitted"), Some(&json!(true)), "{admitted}");
         }
         add_signoff(&mut body, &admitted)?;
-        let installed = post("install", &body);
-        Ok(installed)
+        Ok(post("install", &body))
     }
 
     fn install_automation<E: SqlEngine>(cell: &Cell<E>, id: &str, payload: &Value) -> TestResult {
         let body = json!({ "kind": "automation", "id": id, "payload": payload });
-        let installed = install_definition(cell, body, true)?;
-        assert_eq!(installed["installed"], true, "{installed}");
+        let ack = install_definition(cell, body, true)?;
+        assert_eq!(ack.get("installed"), Some(&json!(true)), "{ack}");
         Ok(())
     }
 
@@ -533,8 +532,7 @@ mod cases {
 
         assert_reserved_action_keys_refused(&cell)?;
         install_approval(&cell)?;
-        assert_reserved_action_keys_refused(&cell)?;
-        Ok(())
+        assert_reserved_action_keys_refused(&cell)
     }
 
     fn assert_reserved_action_keys_refused(cell: &Cell) -> TestResult {
@@ -552,9 +550,12 @@ mod cases {
                 &melt_body("melt-reserved", "12", "10", reserved),
             );
             assert_eq!(status, 400, "{reserved}: {refusal}");
-            assert_eq!(refusal["code"], "request.invalid", "{refusal}");
-            let span = &refusal["diagnostics"][0]["span"];
-            assert_eq!(span["pointer"], "/idempotencyKey", "{refusal}");
+            let field = |key| refusal.pointer(key).and_then(Value::as_str);
+            assert_eq!(field("/code"), Some("request.invalid"), "{refusal}");
+            assert_eq!(
+                field("/diagnostics/0/span/pointer"),
+                Some("/idempotencyKey")
+            );
         }
         let path = format!("/v1/objects/{MELT}/melt-reserved");
         let (get_status, _) = call(cell, "GET", &path, OPERATOR, "");

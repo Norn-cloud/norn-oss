@@ -7,8 +7,8 @@ use norn_cell::federation::{
     NornCell, PartitionPlacement as Place, PartitionTopology,
 };
 use norn_cell::{HostStore, Model, StoreOptions};
-use norn_cell_do::federation::DispatchResponse;
 use norn_cell_do::federation::{DELIVER_PATH, HostedActor, PlacementReview, StoreSource};
+use norn_cell_do::federation::{DispatchRequest, DispatchResponse};
 use norn_cell_do::tenant::{Served, Tenant};
 use norn_cell_do::{policy::DEMO_GRANTS, principal::NoPrincipals};
 use norn_checker::partition_analysis::{PartitionConstraints, PartitionGraph, TopologyApproval};
@@ -114,9 +114,9 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
             Ok((rights, row))
         };
         for (left, right) in [(x, y), (actor(a)?.actor(), actor(b)?.actor())] {
-            let ((l, p), (r, q)) = (project(left)?, project(right)?);
-            let flight = 100u64.checked_sub(l.saturating_add(r)).ok_or("cap")?;
-            assert_eq!(Some(&json!([p, q, flight])), model.get(step), "{step}");
+            let ((src, from), (dst, to)) = (project(left)?, project(right)?);
+            let flight = 100u64.checked_sub(src.saturating_add(dst)).ok_or("cap")?;
+            assert_eq!(Some(&json!([from, to, flight])), model.get(step), "{step}");
         }
         Ok(())
     };
@@ -141,7 +141,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     assert_eq!(actor(&mut a)?.submit(3, 3, reserve(5))?, next);
     check("reserve", &x, &mut a, &y, &mut b)?;
     let prepared = actor(&mut a)?.prepare_dispatch(3, 0)?;
-    let packets: Vec<_> = prepared.iter().map(|request| request.body()).collect();
+    let packets: Vec<_> = prepared.iter().map(DispatchRequest::body).collect();
     let [one, two] = <&[_; 2]>::try_from(packets.as_slice())?;
     for (file, generation, env) in [("foreign", 0, "prod"), ("stale", 1, "dev")] {
         let mut bad = mount(file, 2, generation, env, Current)?.1;
@@ -243,7 +243,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
         prepared.first().ok_or("missing")?,
         Some(DispatchResponse {
             status: reply.status,
-            body: reply.body.clone()
+            body: reply.body
         })
     )?);
     Ok(())
