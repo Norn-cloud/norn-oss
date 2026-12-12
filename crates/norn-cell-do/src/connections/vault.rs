@@ -117,7 +117,7 @@ impl Secret {
         &self.0
     }
 
-    /// The bytes as UTF-8 text, when they are.
+    /// The secret as UTF-8 text, if its bytes are valid UTF-8.
     #[must_use]
     pub fn expose_str(&self) -> Option<&str> {
         std::str::from_utf8(&self.0).ok()

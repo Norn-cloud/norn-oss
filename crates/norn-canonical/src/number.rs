@@ -57,9 +57,8 @@ pub enum JsonNumberKind {
 /// Compatibility note: this changes Legacy0 bytes for negative-zero inputs
 /// (`-0.0` used to render as `-0.0`). No tracked fixture contains one, but an
 /// external, pre-existing Legacy0 artifact with a negative zero would no
-/// longer re-hash to its stored identity and needs compatibility handling
-/// (verify against the stored hash with the pre-rendering) before it
-/// is re-verified (OPEN-DECISIONS ).
+/// longer re-hash to its stored identity and needs compatibility handling:
+/// verify the stored hash against the pre-rendering before re-verifying.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JsonNumber {
     kind: JsonNumberKind,

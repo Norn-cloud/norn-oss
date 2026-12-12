@@ -132,8 +132,8 @@ pub(super) fn next_record(
     })
 }
 
-/// NB5: the header record, of at most `max_fields` fields: a header
-/// of more is refused as a Parquet file declaring as many fields is.
+/// NB5: the header record has at most `max_fields` fields. A wider header
+/// is refused, as is a Parquet file that declares more fields than allowed.
 pub(super) fn next_header(
     reader: &mut impl BufRead,
     meter: &Meter,

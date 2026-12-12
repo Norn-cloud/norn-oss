@@ -36,8 +36,8 @@
 //! definition member) as `entity.validation.invalid_payload` at `/payload`;
 //! such an artifact takes no part in the model. v1 `entity` artifacts and
 //! other kinds are not part of the v2 model and are skipped; consumers read v1
-//! through [`crate::entity_lowering`], and making lowered v1
-//! types resolvable here is.
+//! through [`crate::entity_lowering`]; this check does not resolve them into
+//! the v2 model.
 //!
 //! **Recommended API:** [`check_entity_artifacts`] runs the per-artifact
 //! check ([`crate::check_artifact`]) of every artifact in the layer plus the

@@ -190,8 +190,8 @@ fn bounded_string_call(
 /// The count is **stateless**: it scans the raw source with no string,
 /// template, or escape tracking, so it cannot disagree with zen's lexer about
 /// what is code. Characters inside literals are over-counted, which is
-/// conservative. The proper fix, a depth guard inside the zen fork with
-/// bounded interval backtracking, is.
+/// conservative. A parser-level depth guard with bounded interval
+/// backtracking would provide a precise limit.
 pub(crate) fn lexical(source: &str, limits: &StructuralLimits, unary: bool) -> Option<Diagnostic> {
     if source.len() > as_usize(limits.max_source_bytes) {
         return Some(bound(

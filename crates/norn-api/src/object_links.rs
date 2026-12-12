@@ -584,8 +584,8 @@ pub(crate) fn visible_links_touching<E: SqlEngine>(
     Ok(ActorVisibleLinks { items, has_more })
 }
 
-/// The links of one candidate batch the caller may see, in cell order, each
-/// with the end of it the requested object `(object_type, id)` is.
+/// Links visible to the caller from one candidate batch, in cell order,
+/// after applying object and source access checks.
 fn visible_batch<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,

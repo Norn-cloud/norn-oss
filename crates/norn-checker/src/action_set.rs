@@ -1,5 +1,5 @@
-//! The `ActionIR` set check (declared write set ): what
-//! an action may write, checked over a resolved artifact set.
+//! The `ActionIR` declared-write-set check: what an action may write,
+//! checked over a resolved artifact set.
 //!
 //! [`check_action_set`] runs inside [`crate::check_artifact_set`] after
 //! resolution against the effective model of candidate and base entity types
@@ -34,8 +34,7 @@
 //! write set is its only declaration and is checked for existence, scope,
 //! and writability only.
 //!
-//! The ruling's "the whole declared set routes to the single scoped authority
-//! file" () holds by construction over this model:
+//! The whole declared set routes to one scoped authority file by construction:
 //! every target is visible from the action's scope and has generic mutation
 //! authority, so a write set cannot span scopes or authority owners.
 //!

@@ -213,7 +213,7 @@ pub fn find_unreachable(table: &MatchTable, budget: u64) -> Result<Vec<ArmId>, M
     })
 }
 
-/// Every pair of arms, earlier first, that some value matches both of.
+/// Every pair of arms, in source order, that match at least one common value.
 /// Guards are ignored: a guarded arm may hold.
 ///
 /// # Errors
