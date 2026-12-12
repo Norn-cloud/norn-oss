@@ -6,7 +6,7 @@ set_compiler_report() {
   fi
 }
 
-# mbx 2.0 groups prefetch predictions by lockfile and profile. Clippy, the
+# mbx 2.0 groups prefetch predictions by lockfile and platform. Clippy, the
 # CLI and native oracles share both, but consume different artifact graphs.
 # Keep the CLI in the existing namespace. Scope only the child command.
 with_checks_cache() {
@@ -30,6 +30,20 @@ with_checks_cache() {
     "$@"
   fi
 }
+# mbx predictions ignore Cargo arguments. Separate auxiliary graphs from
+# the primary tests, which keep their existing cache in each workspace.
+with_native_cache() (
+  local lane=$1 writer=features
+  shift
+  set_compiler_report "$lane"
+  if [[ $lane == rivet-* ]]; then writer=rivet; fi
+  if [[ ${MBX_REMOTE_NAMESPACE:-} == norn-oss-native-2 && $lane != rivet-test ]] &&
+    { [[ ${NORN_CI_SCOPE:-} != affected ]] ||
+      git grep -q -F "with_native_cache $lane " "${NORN_CI_BASE:?}" -- ":(top)scripts/ci/$writer.sh" 2>/dev/null; }; then
+    export MBX_REMOTE_NAMESPACE="norn-oss-native-2/$lane"
+  fi
+  "$@"
+)
 # Image preparation only needs the function, without a task directory or exit trap.
 if [[ ${BASH_SOURCE[0]} != "$0" && ${1:-} == --cache-functions ]]; then return 0; fi
 

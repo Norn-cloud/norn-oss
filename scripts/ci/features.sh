@@ -86,7 +86,7 @@ fi
 
 if [[ $run_datafusion == true ]]; then
   # Default pure-Rust OLAP engine (DataFusion) & daemon build check.
-  cargo check --locked -p norn-cell-do --features datafusion --bin norn-olapd
-  "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast \
+  with_native_cache datafusion-check cargo check --locked -p norn-cell-do --features datafusion --bin norn-olapd
+  with_native_cache datafusion-test "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast \
     -p norn-olap-datafusion --lib
 fi

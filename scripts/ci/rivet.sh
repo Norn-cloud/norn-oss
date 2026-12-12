@@ -17,17 +17,16 @@ ensure_tool cargo-deny 0.22.2 cargo-deny
   # crate and feature bans (GEO-1: `h3o/std`) are checked against this graph too.
   cargo deny --locked --config ../../deny.toml check bans
   cargo fmt --check
-  if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
-    # On PRs, check the superset `--features conformance` pass once; main pushes run both.
-    cargo clippy --locked --all-targets --features conformance -- -D warnings
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --features conformance
-    cargo test --locked --features conformance
-  else
-    cargo clippy --locked --all-targets -- -D warnings
-    cargo clippy --locked --all-targets --features conformance -- -D warnings
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --features conformance
-    cargo test --locked
-    cargo test --locked --features conformance
-  fi
+  # PRs run the conformance superset. Main also seeds default features.
+  run_action() {
+    case "$action" in
+      clippy) with_native_cache rivet-clippy cargo clippy --locked --all-targets "$@" -- -D warnings ;;
+      doc) RUSTDOCFLAGS="-D warnings" with_native_cache rivet-doc cargo doc --locked --no-deps "$@" ;;
+      test) with_native_cache rivet-test cargo test --locked "$@" ;;
+    esac
+  }
+  for action in clippy doc test; do
+    if [[ ${GITHUB_EVENT_NAME:-} != pull_request ]]; then run_action; fi
+    run_action --features conformance
+  done
 )

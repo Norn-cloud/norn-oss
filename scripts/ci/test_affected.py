@@ -967,6 +967,54 @@ show
                 self.assertEqual(output.splitlines(), [
                     (prefix + "/lint" if seeded else prefix) + " read-only", prefix + " read-only"])
 
+    def test_native_auxiliary_cache_preserves_modes_commands_and_failures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts/ci").mkdir(parents=True)
+            (root / "crates/norn-cell-rivet").mkdir(parents=True)
+            for name in ("features.sh", "rivet.sh", "task-env.sh"):
+                shutil.copyfile(affected.REPO / "scripts/ci" / name, root / "scripts/ci" / name)
+            for name, body in {"cargo-deny": "echo cargo-deny 0.22.2", "cargo": """
+case "$1 $2" in
+  'nextest --version') echo cargo-nextest 0.9.152 test; exit ;;
+  run*|fmt*|deny*) exit ;;
+esac
+echo "$MBX_REMOTE_NAMESPACE $MBX_REMOTE_MODE $MBX_STATS_REPORT $RUSTDOCFLAGS $*"
+if [ "$1" = "$FAIL" ]; then exit 19; fi
+"""}.items():
+                (root / name).write_text("#!/bin/sh\n" + body)
+                (root / name).chmod(0o755)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            for rev in ("old", "writer", "head"):
+                (root / "Cargo.lock").write_text(rev)
+                subprocess.run(["git", "add", "Cargo.lock" if rev == "old" else "."], cwd=root, check=True)
+                subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+                                "commit", "-qm", rev], cwd=root, check=True)
+            prefix = "norn-oss-native-2"
+            for base, namespace in [("HEAD~2", prefix), ("HEAD~1", prefix), ("HEAD~1", "custom"), ("", prefix)]:
+                mode = "read-only" if base else "read-write"
+                env = dict(PATH=f"{root}:/usr/bin:/bin", TMPDIR=tmp, NORN_CI_BASE=base, NORN_CI_CRATES="norn-cell",
+                           NORN_CI_SCOPE="affected" if base else "full", NORN_CI_FEATURES_MODE="pr",
+                           GITHUB_EVENT_NAME="pull_request" if base else "push", NORN_CI_MBX_REPORTS=tmp,
+                           MBX_REMOTE_NAMESPACE=namespace, MBX_REMOTE_MODE=mode)
+                for script, lanes in [("features", ["datafusion-check", "datafusion-test"]),
+                                      ("rivet", ["rivet-clippy", "rivet-doc", "rivet-test"])]:
+                    cmd = ["bash", f"scripts/ci/{script}.sh"]
+                    rows = subprocess.check_output(cmd, cwd=root, env=env, text=True).splitlines()
+                    if script == "rivet" and not base:
+                        lanes = [lane for lane in lanes for _ in range(2)]
+                    self.assertEqual(len(rows), len(lanes))
+                    self.assertEqual(len({row.split()[2] for row in rows}), len(rows))
+                    for i, (row, lane) in enumerate(zip(rows, lanes, strict=True)):
+                        scoped = namespace == prefix and base != "HEAD~2" and lane != "rivet-test"
+                        self.assertTrue(row.startswith(f"{namespace}{'/' + lane if scoped else ''} {mode} {tmp}/{lane}."))
+                        if script == "rivet":
+                            self.assertEqual("--features conformance" in row, bool(base or i % 2))
+                            self.assertEqual("-D warnings" in row, lane != "rivet-test")
+                    failed = subprocess.run(cmd, cwd=root, env=dict(env, FAIL="doc" if script == "rivet" else "check"),
+                                            capture_output=True)
+                    self.assertEqual(failed.returncode, 19)
+
     def test_wasm_target_prefetch_follows_the_base_writer_and_records_each_command(self):
         config = "crates/norn-checker-wasm/moon.yml"
         script = yaml.safe_load((affected.REPO / config).read_text())["tasks"]["target"]["script"]
