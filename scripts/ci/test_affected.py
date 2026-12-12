@@ -1053,8 +1053,9 @@ tasks:
                 ("none", "scripts:runnable-status", "unset"),
                 ("norn-cell norn-api", "rust:tests-1 scripts:runnable-status", "unset"),
                 ("norn-ir", "rust:tests-1", "norn-ir"),
+                ("", "rust:tests-1", "unset"),
             ):
-                settings = dict(env, CPUS="8", CRATES=crates, TARGETS=targets)
+                settings = dict(env, CPUS="8", CRATES=crates, TARGETS=targets, NORN_CI_CRATES="stale")
                 output = subprocess.check_output(native, cwd=affected.REPO, env=settings, text=True)
                 runs = [line for line in output.splitlines() if line.startswith("RUN ")]
                 wanted = [f"RUN {expected} run rust:tests-1"]

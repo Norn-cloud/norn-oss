@@ -30,8 +30,13 @@ unset NORN_CI_SELECTION
 mapfile -t selection_lines <<< "$selection"
 targets=("${selection_lines[@]:1}")
 if [[ ${NORN_CI_SCOPE:-full} == affected ]]; then
-  NORN_CI_CRATES=${selection_lines[0]}
-  export NORN_CI_CRATES
+  # Moon hashes an empty variable differently from an absent one. Match
+  # the main writer for workspace runs, preserving explicit scopes and none.
+  if [[ -n ${selection_lines[0]} ]]; then
+    export NORN_CI_CRATES="${selection_lines[0]}"
+  else
+    unset NORN_CI_CRATES
+  fi
   echo "::notice title=Affected $group::targets: ${targets[*]:-none}; crates: ${NORN_CI_CRATES:-all}"
 fi
 # Choose resource limits only. Selection, target order and cache permissions stay independent.
