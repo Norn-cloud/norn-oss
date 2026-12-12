@@ -738,6 +738,7 @@ cargo() {
             "fixtures/authoring_v2/sample/compiled.json": rust_fixture | {"reference"} | set(consumers),
             "tools/norn-ts/src/sample.ts": source,
             "tools/norn-ts/src/builder/fixtures/example.json": {"authoring", "dev-host", *consumers},
+            "tools/norn-ts/test-policy.ts": set(),
             "tools/norn-ts/test/dev-harness.ts": {"authoring"},
             "tools/norn-ts/test/existing-cli-pins.json": {"authoring"},
             "tools/norn-ts/test/sample.test.ts": {"authoring"},
@@ -773,6 +774,10 @@ cargo() {
             shutil.copyfile(affected.REPO / ".moon/tasks/all.yml", root / ".moon/tasks/all.yml")
             probes = {name: dict(command=f"echo {name}", inputs=task["inputs"])
                       for name, task in {**fixture, **consumers}.items()}
+            probes["test-policy"] = dict(command="echo policy", inputs=scripts["test-policy"]["inputs"])
+            for name, owners in cases.items():
+                if name.startswith(("tools/norn-ts/", "packages/norn-sdk/")):
+                    cases[name] = owners | {"test-policy"}
             (root / "moon.yml").write_text(yaml.safe_dump({"tasks": probes}))
             env = dict(PATH=os.environ["PATH"], HOME=tmp, MOON_CACHE="read-write", MOON_LOG="error")
             def run(*cmd):
