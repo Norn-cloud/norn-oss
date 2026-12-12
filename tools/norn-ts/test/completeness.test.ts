@@ -43,14 +43,15 @@ test.each(["commerce", "operations", "publication"])("%s report agrees across th
     assertParity(paired, ["match", "unknown", "match", "unknown"])
     // Replay independently supplied batches. Extra business facts change the
     // history even if no reviewed assertion uses the extra field.
-    const [replay, drift, foreign] = Array.from({ length: 3 }, () => structuredClone(probe.evidence))
+    const [replay, drift, foreign, wider] = Array.from({ length: 4 }, () => structuredClone(probe.evidence))
     replay[0].observations.reverse()
     replay.push(structuredClone(replay[0]))
     for (const batch of drift) for (const event of batch.observations) event.keys.extra = "changed"
     foreign[0].pins.scopeRef = "other-scope"
+    if (policy) wider[1].window.throughCommit++
     assertParity(compare({
-      cli: { evidence: replay }, web: { evidence: drift }, hosted: { evidence: foreign }, native: { evidence: [] },
-    }), ["match", "mismatch", "mismatch", "unknown"])
+      cli: { evidence: replay }, web: { evidence: drift }, hosted: { evidence: foreign }, native: { evidence: policy ? wider : [] },
+    }), ["match", "mismatch", "mismatch", policy ? "mismatch" : "unknown"])
     // Synthetic denial and projection must both belong to the same reviewed run.
     for (const key of [undefined, ...Object.keys(probe.pins)]) {
       const pins = { ...probe.pins }

@@ -72,7 +72,7 @@
 //! `{"projection": REPORT}` and `{"deniedRead":{"citation": CITATION,"pins": PINS}}`.
 //! For independent replay use `{"evidence":[BATCH,...]}` with the authorized
 //! batches from that client. The checker uses the reviewed bindings and policy,
-//! compares in-window facts ignoring exact duplicates and order, and rejects
+//! compares facts and coverage windows ignoring exact duplicates and order, and rejects
 //! foreign pins. Empty input stays unknown. This does not authenticate a client.
 //! Include the reviewed `policy` when independent actors or prior decisions
 //! are required (see `fixtures/completeness/publication.policy.json`).

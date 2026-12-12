@@ -56,6 +56,40 @@ fn in_scope<'a>(probe: &'a Probe, batches: &'a [Batch]) -> impl Iterator<Item = 
         .filter(|event| event.commit_seq >= probe.first_commit)
 }
 
+/// A wider interval or a different collector can yield identical verdicts.
+/// Keep coverage attached to its window so disjoint batches cannot be spliced.
+fn same_windows<'a>(probe: &'a Probe, batches: &'a [Batch]) -> bool {
+    let history = |input: &'a [Batch]| {
+        input
+            .iter()
+            .filter(|b| b.pins == probe.pins)
+            .filter_map(|b| b.window.as_ref())
+            .map(|w| {
+                let coverage = w
+                    .coverage
+                    .iter()
+                    .map(|c| {
+                        (
+                            &c.requirement_id,
+                            &c.assertion_id,
+                            c.kind,
+                            c.causal_links_complete,
+                        )
+                    })
+                    .collect::<BTreeSet<_>>();
+                (
+                    w.first_commit,
+                    w.through_commit,
+                    w.gap_free,
+                    &w.sources,
+                    coverage,
+                )
+            })
+            .collect::<BTreeSet<_>>()
+    };
+    history(batches) == history(&probe.evidence)
+}
+
 /// Compare exact authorized facts as well as conclusions. Ordering and repeated
 /// delivery of identical observations do not change the observed history.
 fn replay_client(
@@ -84,7 +118,9 @@ fn replay_client(
         outcome: ClientOutcome::Projection(report),
     };
     result = compare_client(reference, &projection);
-    if events != in_scope(probe, &probe.evidence).collect() {
+    if events != in_scope(probe, &probe.evidence).collect::<BTreeSet<_>>()
+        || !same_windows(probe, batches)
+    {
         result.verdict = ParityVerdict::Mismatch;
     }
     Ok(result)
