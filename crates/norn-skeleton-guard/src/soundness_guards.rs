@@ -541,6 +541,7 @@ fn check_federation_contract(
             "crates/norn-cell/src/federation/decision.rs",
             "crates/norn-cell/src/federation/storage.rs",
             "crates/norn-cell-do/src/federation.rs",
+            "crates/norn-cell-rivet/src/actor/federation.rs",
             "crates/norn-cell-do/tests/federation.rs",
             "crates/norn-cell-do/tests/fixtures/federation.json",
             "crates/norn-cell/examples/commitment_trace.rs",
@@ -553,10 +554,13 @@ fn check_federation_contract(
     if !contains_tokens(
         &read(&root.join("crates/norn-cell-do/tests/suites.rs"))?,
         r#"#[path = "federation.rs"] mod federation;"#,
+    ) || !contains_tokens(
+        &read(&root.join("crates/norn-cell-rivet/src/actor.rs"))?,
+        "mod federation;",
     ) {
         findings.push(violation(
             VERUS_MANIFEST_GUARD,
-            "restore the signed federation replay suite".to_owned(),
+            "restore the signed federation replay suite and hosted dispatch module".to_owned(),
         ));
     }
     Ok(())
