@@ -682,7 +682,7 @@ tasks:
     script: |
       source ci/task-env.sh --cache-functions
       report() {
-        echo '{"version":6,"session_duration_ns":1000000000,"hits":2,"misses":1,"unconsulted":0,"prefetched_actions":4,"downloaded_bytes":1048576}' > "$MBX_STATS_REPORT"
+        echo '{"version":6,"session_duration_ns":1000000000,"hits":2,"misses":1,"unconsulted":0,"prefetched_actions":4,"downloaded_bytes":1048576,"uploaded_bytes":0,"predictions_loaded":8,"remote_manifest_lookups":1,"remote_failures":0,"remote_skipped":0}' > "$MBX_STATS_REPORT"
       }
       with_checks_cache lint report
       echo "clients $CARGO_BUILD_JOBS" >> ../trace
@@ -831,7 +831,9 @@ with_checks_cache demo record
 echo "${MBX_STATS_REPORT:-unset}"
 """
             stats = dict(version=6, session_duration_ns=1_500_000_000, hits=95, misses=12,
-                         unconsulted=51, prefetched_actions=1079, downloaded_bytes=12 * 2**30)
+                         unconsulted=51, prefetched_actions=1079, downloaded_bytes=12 * 2**30,
+                         uploaded_bytes=2**21, predictions_loaded=1100, remote_manifest_lookups=1,
+                         remote_failures=0, remote_skipped=3)
             for _ in range(2):
                 path, parent = subprocess.check_output(["bash", "-ec", script], cwd=affected.REPO,
                                                        env=dict(NORN_CI_MBX_REPORTS=tmp), text=True).splitlines()
@@ -841,8 +843,12 @@ echo "${MBX_STATS_REPORT:-unset}"
             (root / "cell.2.json").write_text(json.dumps(dict(stats, hits="untrusted")))
             (root / "custom.3.json").write_text(json.dumps(stats))
             (root / "lint.4.json").symlink_to(path)
+            (root / "native.5.json").write_text(json.dumps(dict(stats, remote_failures=-1)))
+            (root / "shard-1.6.json").write_text(json.dumps(dict(stats, hits=0, predictions_loaded=0, remote_failures=1)))
             rows = affected.compiler_sessions(root)
-            self.assertEqual(rows[3:], ["| demo | 1.5 | 95 | 12 | 51 | 1079 | 12288.0 |"] * 2)
+            self.assertEqual(rows[3:], ["| demo | 1.5 | 95 | 12 | 51 | 1079 | 12288.0 | 2.0 | 1100 | 1 | 0 | 3 |"] * 2
+                             + ["| shard-1 | 1.5 | 0 | 12 | 51 | 1079 | 12288.0 | 2.0 | 0 | 1 | 1 | 3 |"])
+            self.assertTrue(all(row.count("|") == 13 for row in rows[1:]))
             self.assertEqual(affected.compiler_sessions(root / "empty"), [])
 
     def test_prefetch_split_waits_for_a_matching_base_writer(self):

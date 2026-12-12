@@ -153,7 +153,7 @@ fi
 run_moon() {
   local result=0
   local -x NORN_CI_MBX_REPORTS=""
-  if [[ $group == checks && -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+  if [[ -n ${GITHUB_STEP_SUMMARY:-} && ( $group == checks || $group == native-[12] ) ]]; then
     # Use a fresh directory per pass. Restored Moon logs contain the
     # original build's downloads, which do not belong to this run.
     NORN_CI_MBX_REPORTS=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-mbx.XXXXXX")

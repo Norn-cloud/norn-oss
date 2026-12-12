@@ -355,23 +355,26 @@ def compiler_sessions(directory: Path) -> list[str]:
     """Only numeric fields from mbx 2.0 session reports enter the job summary."""
     rows = []
     for path in sorted(directory.glob("*.json")):
-        match = re.fullmatch(r"(lint|checker|cell|demo)\.\d+\.json", path.name)
+        match = re.fullmatch(r"(lint|checker|cell|demo|native|shard-[12]|wasm-(?:checker|engine|cell|cell-conformance))\.\d+\.json", path.name)
         if not match or path.is_symlink() or not path.is_file():
             continue
         try:
             stats = json.loads(path.read_bytes())
         except (OSError, ValueError):
             continue
-        keys = ("session_duration_ns", "hits", "misses", "unconsulted", "prefetched_actions", "downloaded_bytes")
+        keys = ("session_duration_ns", "hits", "misses", "unconsulted", "prefetched_actions", "downloaded_bytes",
+                "uploaded_bytes", "predictions_loaded", "remote_manifest_lookups", "remote_failures", "remote_skipped")
         if not isinstance(stats, dict) or stats.get("version") != 6 or not all(
                 type(stats.get(k)) is int and 0 <= stats[k] < 2 ** 64 for k in keys):
             continue
-        ns, hits, misses, unknown, fetched, size = (stats[k] for k in keys)
-        rows.append(f"| {match[1]} | {ns / 1e9:.1f} | {hits} | {misses} | {unknown} | {fetched} | {size / 2**20:.1f} |")
+        ns, hits, misses, unknown, fetched, size, sent, predictions, manifests, errors, skipped = (stats[k] for k in keys)
+        rows.append(f"| {match[1]} | {ns / 1e9:.1f} | {hits} | {misses} | {unknown} | {fetched} | {size / 2**20:.1f} | "
+                    f"{sent / 2**20:.1f} | {predictions} | {manifests} | {errors} | {skipped} |")
     if not rows:
         return []
-    return ["", "| Compiler session | Seconds | Hits | Misses | No lookup | Prefetched | Download MiB |",
-            "|---|---:|---:|---:|---:|---:|---:|", *rows]
+    return ["", "| Compiler session | Seconds | Hits | Misses | No lookup | Prefetched | Download MiB | "
+            "Upload MiB | Predictions | Manifest lookups | Remote errors | Remote skipped |",
+            "|---|" + "---:|" * 11, *rows]
 
 
 def task_times(path: Path) -> str:

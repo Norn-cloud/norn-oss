@@ -52,6 +52,8 @@ tasks:
   native:
     script: |
       set -euo pipefail
+      source scripts/ci/task-env.sh --cache-functions
+      set_compiler_report native
       cargo build --locked -p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host
       mkdir -p target/moon/native
       # Only trim the exported CI copies. Keep Cargo's originals for diagnostics.
