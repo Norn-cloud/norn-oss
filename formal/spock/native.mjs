@@ -58,14 +58,31 @@ function check(protocol, seed, rows) {
   }
   if (protocol === "upload_worker") {
     const name = protocol + "." + seed;
-    assert.deepEqual(events.map((e) => e.action),
-      ["init", "launch", "launch", "deliver", "deliver", "restart", "deliver", "deliver"]);
-    assert.deepEqual(events.map((e) => e.outcome),
-      ["Ready", "Launched", "Launched", "Accepted", "Accepted", "Restarted", "Duplicate", "Duplicate"]);
+    const actions = ["init", "launch", "launch", "deliver", "deliver", "restart", "deliver", "deliver"];
+    const outcomes = ["Ready", "Launched", "Launched", "Accepted", "Accepted", "Restarted", "Duplicate", "Duplicate"];
+    if (seed === 2) {
+      actions.splice(4, 0, "restart");
+      outcomes.splice(4, 0, "Restarted");
+      const restart = events[4];
+      assert.deepEqual(restart.before.jobs[1].lease, { Held: 0 });
+      assert.deepEqual(restart.after.jobs, [
+        restart.before.jobs[0], { ...restart.before.jobs[1], lease: { Orphaned: 0 } },
+      ]);
+      assert.deepEqual(restart.after.network, restart.before.network);
+      assert.equal(restart.after.restarts, 1);
+      assert.deepEqual(events[5].args, [1, 1, 1]);
+      assert.deepEqual(events[5].after.jobs[1], { generation: 1, lease: "Free", receipt: 1, applied: 1 });
+      const overdue = structuredClone(events.slice(0, 5));
+      overdue.at(-1).after.jobs[1].lease.Orphaned = 3;
+      archive(name + ".overdue.ndjson", compare(protocol, overdue, "no_orphaned_lock"));
+    }
+    assert.deepEqual(events.map((e) => e.action), actions);
+    assert.deepEqual(events.map((e) => e.outcome), outcomes);
+    assert.equal(events.at(-1).after.restarts, seed);
     assert.deepEqual(events[1].args, [0, seed]);
     assert.equal(events[3].args[0], seed === 1 ? 1 : 0);
     archive(name + ".ndjson", compare(protocol, events));
-    const adverse = structuredClone(events.slice(0, 7));
+    const adverse = structuredClone(events.slice(0, -1));
     const last = adverse.at(-1);
     last.after.jobs[last.args[0]].applied = 2;
     archive(name + ".adverse.ndjson", compare(protocol, adverse, "single_effect"));

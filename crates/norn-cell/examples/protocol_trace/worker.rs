@@ -1,5 +1,6 @@
 //! A slot is one independent FIFO. Observe result consumption in the ledger.
-//! Held denotes a fresh dispatch. No orphan timeout or upload I/O is inferred.
+//! Held denotes a fresh dispatch. Orphaned(0) requires a durable unknown
+//! outcome after reopen. No elapsed time or external upload I/O is inferred.
 use super::{Cell, Run, open, rows};
 use norn_cell::{ClaimOutcome, HostStore, Model, StoreOptions};
 use norn_kernel::{
@@ -71,15 +72,26 @@ impl Slot {
         Ok("Accepted")
     }
 
-    fn observe(&self) -> Run<Value> {
+    fn observe(&mut self, reopened: bool) -> Run<Value> {
         let applied = rows(&self.cell)?;
         let pending = self.cell.owner().read().pending_command("job")?;
         let generation = self.dispatched.as_ref().map_or(0, |c| c.generation.0);
         let lease = if let Some(row) = pending {
             assert_eq!(row.command.generation, generation);
             assert!(row.result.is_none());
-            json!({"Held":0})
+            if reopened {
+                let ClaimOutcome::OutcomeUnknown(command) = self.cell.claim_perform()? else {
+                    return Err("restart lost a pending dispatch or permitted reissue".into());
+                };
+                assert_eq!(Some(&command), self.dispatched.as_ref());
+                json!({"Orphaned":0})
+            } else {
+                json!({"Held":0})
+            }
         } else {
+            if reopened {
+                assert_eq!(self.cell.claim_perform()?, ClaimOutcome::Empty);
+            }
             json!("Free")
         };
         Ok(
@@ -88,6 +100,8 @@ impl Slot {
     }
 }
 
+/// Both seeds reopen after consumption. Seed two also loses its process
+/// after the first result is consumed but before the second worker responds.
 pub(super) fn capture(seed: u8) -> Run<Vec<Value>> {
     let dir = tempfile::tempdir()?;
     let paths = [dir.path().join("a.db"), dir.path().join("b.db")];
@@ -96,7 +110,7 @@ pub(super) fn capture(seed: u8) -> Run<Vec<Value>> {
     let mut network = Vec::new();
     let mut restarts = 0;
     let (first, second, other) = if seed == 1 { (1, 0, 2) } else { (0, 1, 1) };
-    for (action, index) in [
+    let mut schedule = vec![
         ("init", 0),
         ("launch", 0),
         ("launch", 1),
@@ -105,7 +119,11 @@ pub(super) fn capture(seed: u8) -> Run<Vec<Value>> {
         ("restart", 0),
         ("deliver", first),
         ("deliver", second),
-    ] {
+    ];
+    if seed == 2 {
+        schedule.insert(4, ("restart", 0));
+    }
+    for (action, index) in schedule {
         let mut delivered = None;
         let mut actor = "cell";
         let slot = slots.get_mut(index).ok_or("invalid slot")?;
@@ -128,13 +146,16 @@ pub(super) fn capture(seed: u8) -> Run<Vec<Value>> {
                 for (slot, dispatch) in slots.iter_mut().zip(dispatches) {
                     slot.dispatched = dispatch;
                 }
-                restarts = 1;
+                restarts += 1;
                 (json!([]), "Restarted")
             }
             "init" => (json!([]), "Ready"),
             _ => return Err("unexpected worker action".into()),
         };
-        let jobs = slots.iter().map(Slot::observe).collect::<Run<Vec<_>>>()?;
+        let jobs = slots
+            .iter_mut()
+            .map(|slot| slot.observe(action == "restart"))
+            .collect::<Run<Vec<_>>>()?;
         history.push(json!({"actor":actor,"action":action,"args":args,"outcome":outcome,"after":{"jobs":jobs,"network":network,"restarts":restarts,"delivered":delivered}}));
     }
     Ok(history)
