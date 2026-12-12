@@ -98,33 +98,19 @@ fn diagnostics(case: &Value) -> Vec<norn_checker::Diagnostic> {
     check_artifact_set(&candidates, &context)
 }
 
-fn cases() -> Vec<(String, Value)> {
-    let dir = fixtures().join("ir/artifact-set");
-    let mut out: Vec<(String, Value)> = fs::read_dir(&dir)
-        .expect("case directory should be readable")
-        .map(|entry| entry.expect("directory entry").path())
-        .filter(|path| path.to_string_lossy().ends_with(".case.json"))
-        .map(|path| {
-            let name = path
-                .file_name()
-                .expect("file name")
-                .to_string_lossy()
-                .into_owned();
-            (name, read_json(&path))
-        })
-        .collect();
-    out.sort_by(|left, right| left.0.cmp(&right.0));
-    out
-}
-
 #[test]
 fn every_case_reports_exactly_its_expected_findings() {
-    let cases = cases();
-    assert!(cases.len() >= 12, "expected the artifact-set case fixtures");
-    for (name, case) in &cases {
+    let paths: BTreeSet<_> = fs::read_dir(fixtures().join("ir/artifact-set"))
+        .expect("case directory")
+        .map(|entry| entry.expect("directory entry").path())
+        .filter(|path| path.to_string_lossy().ends_with(".case.json"))
+        .collect();
+    assert!(paths.len() >= 12, "expected the artifact-set case fixtures");
+    for path in paths {
+        let case = read_json(&path);
         let expected: Vec<Vec<String>> =
             serde_json::from_value(case["expect"].clone()).expect("expect is a list of triples");
-        assert_eq!(run(case), expected, "{name}");
+        assert_eq!(run(&case), expected, "{path:?}");
     }
 }
 
@@ -204,44 +190,31 @@ proptest::proptest! {
 fn reconcile_scoped_instances_before_admission() {
     let contract = json!({"capability":"retail.replenishment","subjectType":"retail.Sku","unit":"each",
         "effectiveDate":"orderedAt","authority":"inventory","retryKey":"orderLine","compensation":"release"});
-    for (count, selected, mismatch, expected) in [
-        (0, false, "", "missing_provider"),
-        (0, false, "version", "invalid_contract"),
-        (1, false, "", "review_binding"),
-        (2, false, "", "ambiguous_provider"),
-        (10, false, "", "ambiguous_provider"),
-        (2, true, "", ""),
-        (1, true, "extra", "incompatible_binding"),
-        (0, true, "self", "instance_cycle"),
-        (1, true, "unit", "incompatible_binding"),
-        (1, true, "authority", "incompatible_binding"),
-        (1, true, "retryKey", "incompatible_binding"),
-        (1, true, "compensation", "incompatible_binding"),
-        (1, true, "legacy", "review_binding"),
-        (2, true, "unrelated", ""),
-        (1, true, "effectiveDate", "incompatible_binding"),
-        (1, true, "subjectType", "incompatible_binding"),
-    ] {
+    let cases: Vec<(usize, bool, String, String)> =
+        serde_json::from_str(include_str!("fixtures/composition-bindings.json"))
+            .expect("binding cases");
+    for (count, selected, scenario, expected) in cases {
+        let mismatch = scenario.as_str();
         let mut case = instance_case(false, "contracts");
         let entries = case["artifacts"].as_array_mut().expect("artifacts");
+        let template = entries.last().expect("leaf").clone();
         let mut instances = Vec::new();
         let mut proposals = Vec::new();
         let mut effect = contract.clone();
-        if !matches!(
-            mismatch,
-            "" | "version" | "extra" | "self" | "legacy" | "unrelated"
-        ) {
+        if contract.get(mismatch).is_some() {
             effect[mismatch] = json!("other");
         }
         let mut import = json!({});
         for i in std::iter::once(0).chain((1..=count).rev()) {
-            let mut entry = entries.last().expect("leaf").clone();
+            let mut entry = template.clone();
             let id = format!("retail.pack.node{i}");
             let payload = &mut entry["patch"]["payload"];
             payload["packId"] = json!(id);
             payload["extensions"] = if mismatch == "version" {
                 json!({"norn.bindings/2.0.0":{"requires":{"reserve":contract},"offers":{}}})
-            } else if (mismatch == "legacy" && i == 0) || (mismatch == "unrelated" && i < 2) {
+            } else if (matches!(mismatch, "legacy" | "dependency") && i == 0)
+                || (mismatch == "unrelated" && i < 2)
+            {
                 json!({})
             } else if i == 0 {
                 json!({"norn.bindings/1.0.0":{"requires":{"reserve":contract},
@@ -250,6 +223,10 @@ fn reconcile_scoped_instances_before_admission() {
                 json!({"norn.bindings/1.0.0":{"requires":{},"offers":{"retail.replenishment":effect}}})
             };
             entry["patch"]["artifactId"] = json!(id);
+            if i == 0 && matches!(mismatch, "dependency" | "reviewed" | "conflict") {
+                let target = if mismatch == "conflict" { 2 } else { 1 };
+                entry["patch"]["dependencies"] = json!([{"artifactId":format!("retail.pack.node{target}"), "kind":"business_pack","version":"0.1.0","required":true}]);
+            }
             let pack = artifact(&entry);
             let pin = norn_checker::receipt::ArtifactRef::of(&pack).expect("pin");
             if i > 0 && effect == contract {
@@ -269,26 +246,44 @@ fn reconcile_scoped_instances_before_admission() {
             }
             entries.push(entry);
         }
+        match mismatch {
+            "tenant" => instances[1]["scope"]["tenantId"] = json!("foreign"),
+            "stale" => import["reserve"]["pack"]["sha256"] = json!("a".repeat(64)),
+            "removed" => instances.truncate(1),
+            _ => {}
+        }
         instances[0]["imports"] = import;
         entries[0]["patch"]["payload"]["instances"] = json!(instances);
         let findings = diagnostics(&case);
-        if expected.is_empty() {
-            assert!(findings.is_empty(), "{findings:?}");
-        } else {
-            assert_eq!(findings.len(), 1, "{findings:?}");
+        let mut set = artifacts(&case, "artifacts");
+        let review = norn_checker::artifact_set::review_pack_bindings;
+        let items = review(&set, &[]).obligations;
+        set.reverse();
+        assert_eq!(items, review(&[], &set).obligations);
+        if mismatch == "dependency" {
+            let item = &items[0];
             assert_eq!(
-                findings[0].code.as_str(),
-                format!("core.composition.{expected}")
+                serde_json::to_value(&item.proposals[0].effect).expect("effect"),
+                contract
             );
-            if matches!(expected, "review_binding" | "ambiguous_provider") && mismatch != "legacy" {
-                let message = &findings[0].message;
-                proposals.sort_unstable();
-                assert_eq!(proposals.len(), count);
-                assert!(message.contains(&proposals[..count.min(8)].join(", ")));
-                if count > 8 {
-                    assert!(!message.contains(&proposals[8]));
-                    assert!(message.contains("showing first 8 of 10 compatible candidates"));
-                }
+            assert_eq!(item.proposals[0].provider.instance_id, "retail.pack.node1");
+            assert!(item.required.is_none());
+        }
+        let codes: Vec<_> = findings.iter().map(|d| d.code.as_str()).collect();
+        let wanted = (!expected.is_empty()).then(|| format!("core.composition.{expected}"));
+        assert_eq!(codes, wanted.as_slice(), "{mismatch}: {findings:?}");
+        if expected.is_empty() {
+            assert!(items.is_empty());
+        }
+        if mismatch.is_empty() && count > 0 && !selected {
+            assert_eq!(items[0].proposals.len(), count.min(8));
+            let message = &findings[0].message;
+            proposals.sort_unstable();
+            assert_eq!(proposals.len(), count);
+            assert!(message.contains(&proposals[..count.min(8)].join(", ")));
+            if count > 8 {
+                assert!(!message.contains(&proposals[8]));
+                assert!(message.contains("showing first 8 of 10 compatible candidates"));
             }
         }
     }

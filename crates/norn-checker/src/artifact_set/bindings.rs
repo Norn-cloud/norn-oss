@@ -1,11 +1,13 @@
 //! Reconcile reviewed import aliases against exact, same-scope provider instances.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::business_pack::{EffectContract, PackBindings};
-use norn_ir::{ArtifactEnvelope, ArtifactPayload, JsonValue, PackInstance};
+use norn_ir::business_pack::{
+    BindingObligation, BindingProposal, BindingReason, BindingSource, EffectContract, PackBindings,
+};
+use norn_ir::{ArtifactEnvelope, ArtifactKind, ArtifactPayload, JsonValue, PackInstance};
 
-use super::finding;
+use super::{finding, references, scope_conflict};
 use crate::Diagnostic;
 use crate::entity_scopes::scope_key;
 
@@ -14,7 +16,9 @@ use crate::entity_scopes::scope_key;
 const BINDINGS_SLOT: &str = "norn.bindings/1.0.0";
 const MAX_PROPOSALS: usize = 8;
 
-fn proposal(id: &str, instance: &PackInstance) -> String {
+fn proposal(item: &BindingProposal) -> String {
+    let instance = &item.provider;
+    let id = &instance.instance_id;
     format!(
         "{id:?}={:?}@{}#{}",
         instance.pack.artifact_id, instance.pack.version, instance.pack.sha256
@@ -62,15 +66,49 @@ fn decode(payload: &norn_ir::BusinessPackPayload, raw: &JsonValue) -> Option<Pac
     Some(contract)
 }
 
-fn pinned_contracts(
-    pool: &[&ArtifactEnvelope],
+/// Shared by graph admission and proposals. Duplicate release identities
+/// remain unresolved regardless of input order.
+#[derive(Default)]
+pub(super) struct Releases<'a> {
+    pub(super) by_digest: BTreeMap<String, Option<&'a ArtifactEnvelope>>,
+    by_version: BTreeMap<(String, String), Option<String>>,
+    contracts: BTreeMap<String, PackBindings>,
+}
+
+pub(super) fn index_releases<'a>(
+    pool: &[&'a ArtifactEnvelope],
+    has_instances: bool,
     findings: &mut Vec<Diagnostic>,
-) -> BTreeMap<String, PackBindings> {
-    let mut contracts = BTreeMap::new();
+) -> Releases<'a> {
+    let mut releases = Releases::default();
     for &artifact in pool {
         let ArtifactPayload::BusinessPack(payload) = &artifact.payload else {
             continue;
         };
+        let hash = if has_instances
+            || payload
+                .extensions
+                .as_ref()
+                .is_some_and(|slots| slots.contains_key(BINDINGS_SLOT))
+        {
+            crate::receipt::ArtifactRef::of(artifact)
+                .ok()
+                .map(|pin| pin.sha256)
+        } else {
+            None
+        };
+        if let Some(digest) = &hash {
+            releases
+                .by_digest
+                .entry(digest.clone())
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(artifact));
+            releases
+                .by_version
+                .entry((artifact.artifact_id.clone(), artifact.version.clone()))
+                .and_modify(|entry| *entry = None)
+                .or_insert_with(|| Some(digest.clone()));
+        }
         let Some(slots) = &payload.extensions else {
             continue;
         };
@@ -90,8 +128,8 @@ fn pinned_contracts(
             continue;
         };
         if let Some(contract) = decode(payload, raw) {
-            if let Ok(pin) = crate::receipt::ArtifactRef::of(artifact) {
-                contracts.insert(pin.sha256, contract);
+            if let Some(hash) = hash {
+                releases.contracts.insert(hash, contract);
             } else {
                 findings.push(finding(
                     "core.composition.invalid_contract",
@@ -109,120 +147,285 @@ fn pinned_contracts(
             ));
         }
     }
-    contracts
+    releases
 }
 
-/// The enclosing graph check establishes exact pin equality and cycle freedom.
-pub(super) fn check(
-    pool: &[&ArtifactEnvelope],
-    declarations: &[(&ArtifactEnvelope, String, PackInstance)],
-) -> Vec<Diagnostic> {
-    let mut findings = Vec::new();
-    let contracts = pinned_contracts(pool, &mut findings);
-    if contracts.is_empty() {
-        return findings;
+fn obligation<'a>(
+    consumer: &PackInstance,
+    source: BindingSource,
+    required: Option<&EffectContract>,
+    offers: impl Iterator<Item = (&'a PackInstance, &'a EffectContract)>,
+) -> BindingObligation {
+    let selected = match &source {
+        BindingSource::Import(key) => consumer.imports.get(key).cloned(),
+        BindingSource::Instance
+        | BindingSource::UnresolvedDependency { .. }
+        | BindingSource::Dependency { .. } => None,
+    };
+    let mut offers = offers.filter(|(instance, effect)| {
+        instance.instance_id != consumer.instance_id
+            && required.is_none_or(|expected| expected == *effect)
+    });
+    let proposals: Vec<_> = offers
+        .by_ref()
+        .take(MAX_PROPOSALS)
+        .map(|(instance, effect)| BindingProposal {
+            provider: instance.reference(),
+            effect: effect.clone(),
+        })
+        .collect();
+    let proposal_count = proposals.len().saturating_add(offers.count());
+    let reason = match proposal_count {
+        0 => BindingReason::MissingProvider,
+        1 if required.is_none() => BindingReason::MissingRequirement,
+        1 => BindingReason::ReviewRequired,
+        _ => BindingReason::AmbiguousProvider,
+    };
+    BindingObligation {
+        scope: consumer.scope.clone(),
+        consumer: consumer.reference(),
+        source,
+        required: required.cloned(),
+        selected,
+        reason,
+        proposals,
+        proposal_count: u64::try_from(proposal_count).unwrap_or(u64::MAX),
     }
-    let contract_for = |instance: &PackInstance| contracts.get(&instance.pack.sha256);
-    let mut providers = BTreeMap::new();
-    for (_, _, instance) in declarations {
-        if let Some(contract) = contract_for(instance) {
-            for (name, offer) in &contract.offers {
-                providers
-                    .entry((scope_key(&instance.scope), name.as_str()))
+}
+
+fn diagnostic(item: &BindingObligation, owner: &ArtifactEnvelope, pointer: &str) -> Diagnostic {
+    let (code, reason) = match item.reason {
+        BindingReason::MissingProvider => (
+            "core.composition.missing_provider",
+            "no compatible provider",
+        ),
+        BindingReason::ReviewRequired => (
+            "core.composition.review_binding",
+            "review and pin the proposed instance",
+        ),
+        BindingReason::MissingRequirement => (
+            "core.composition.review_binding",
+            "declare the reviewed effect requirement and pin its provider",
+        ),
+        BindingReason::AmbiguousProvider => (
+            "core.composition.ambiguous_provider",
+            "multiple compatible proposals require explicit selection",
+        ),
+        BindingReason::IncompatibleSelection => (
+            "core.composition.incompatible_binding",
+            "selected import conflicts with the pinned requirements",
+        ),
+        BindingReason::StalePin => (
+            "core.composition.unresolved_pin",
+            "review the stale instance pin",
+        ),
+    };
+    let mut candidates = item
+        .proposals
+        .iter()
+        .map(proposal)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if item.proposal_count > u64::try_from(MAX_PROPOSALS).unwrap_or(u64::MAX) {
+        candidates.push_str(&format!(
+            " (showing first {MAX_PROPOSALS} of {} compatible candidates)",
+            item.proposal_count
+        ));
+    }
+    let source = match &item.source {
+        BindingSource::Import(alias) => format!("import {alias:?}"),
+        BindingSource::Dependency {
+            artifact_id,
+            version,
+            sha256,
+        } => format!("dependency {artifact_id}@{version}#{sha256}"),
+        BindingSource::UnresolvedDependency {
+            artifact_id,
+            version,
+        } => format!("dependency {artifact_id}@{version}"),
+        BindingSource::Instance => "release".to_owned(),
+    };
+    let capability = item.required.as_ref().map_or_else(String::new, |effect| {
+        format!(" for {:?}", effect.capability)
+    });
+    finding(
+        code,
+        format!(
+            "instance {:?} {source}{capability}: {reason}: {candidates}",
+            item.consumer.instance_id
+        ),
+        owner,
+        pointer,
+    )
+}
+
+/// Only uniquely pinned, same-scope endpoints may be proposed. A declared dependency determines
+/// a release, never an alias, effect or authority. Require a reviewed edge to
+/// that release, not every effect it happens to offer.
+pub(super) fn discover(
+    releases: &Releases<'_>,
+    declarations: &[(&ArtifactEnvelope, String, PackInstance)],
+    valid: &BTreeSet<usize>,
+    findings: &mut Vec<Diagnostic>,
+) -> Vec<BindingObligation> {
+    let contracts = &releases.contracts;
+    let mut obligations = Vec::new();
+    let mut instances = BTreeMap::new();
+    let mut capabilities = BTreeMap::new();
+    let mut by_release = BTreeMap::new();
+    for (index, (_, _, instance)) in declarations.iter().enumerate() {
+        if valid.get(&index).is_none() {
+            continue;
+        }
+        let scope = scope_key(&instance.scope);
+        instances.insert((scope.clone(), instance.instance_id.as_str()), instance);
+        if let Some(contract) = contracts.get(&instance.pack.sha256) {
+            for (name, effect) in &contract.offers {
+                capabilities
+                    .entry((scope.clone(), name.as_str()))
                     .or_insert_with(BTreeMap::new)
-                    .insert(instance.instance_id.as_str(), (offer, instance));
+                    .insert(instance.instance_id.as_str(), (instance, effect));
+                by_release
+                    .entry((scope.clone(), instance.pack.sha256.as_str()))
+                    .or_insert_with(BTreeMap::new)
+                    .insert(
+                        (instance.instance_id.as_str(), name.as_str()),
+                        (instance, effect),
+                    );
             }
         }
     }
-    for (owner, pointer, consumer) in declarations {
-        let Some(contract) = contract_for(consumer) else {
-            for (alias, target) in &consumer.imports {
-                if contracts.contains_key(&target.pack.sha256) {
-                    findings.push(finding(
-                        "core.composition.review_binding",
-                        format!(
-                            "import {alias:?} has no reviewed effect requirement in this artifact set"
-                        ),
-                        owner,
-                        pointer,
-                    ));
-                }
+    for (index, (owner, pointer, consumer)) in declarations.iter().enumerate() {
+        let scope = scope_key(&consumer.scope);
+        let contract = contracts.get(&consumer.pack.sha256);
+        let mut report = |item: BindingObligation| {
+            if item.reason != BindingReason::StalePin {
+                findings.push(diagnostic(&item, owner, pointer));
             }
+            obligations.push(item);
+        };
+        if valid.get(&index).is_none() {
+            let mut item = obligation(consumer, BindingSource::Instance, None, std::iter::empty());
+            item.reason = BindingReason::StalePin;
+            report(item);
+            continue;
+        }
+        let mut imported = BTreeSet::new();
+        for (alias, target) in &consumer.imports {
+            let instance = instances
+                .get(&(scope.clone(), target.instance_id.as_str()))
+                .copied();
+            let provider = instance.and_then(|instance| contracts.get(&instance.pack.sha256));
+            if contract.is_none()
+                && provider.is_none()
+                && instance.is_some_and(|instance| instance.pack == target.pack)
+            {
+                continue;
+            }
+            imported.insert(target.pack.sha256.as_str());
+            if contract.is_some_and(|c| c.requires.contains_key(alias)) {
+                continue;
+            }
+            let offers = instance
+                .into_iter()
+                .zip(provider)
+                .flat_map(|(instance, c)| c.offers.values().map(move |effect| (instance, effect)));
+            let mut item = obligation(consumer, BindingSource::Import(alias.clone()), None, offers);
+            item.reason = if instance.is_none_or(|instance| instance.pack != target.pack) {
+                BindingReason::StalePin
+            } else if contract.is_some() {
+                BindingReason::IncompatibleSelection
+            } else {
+                BindingReason::MissingRequirement
+            };
+            report(item);
+        }
+        for (alias, expected) in contract.into_iter().flat_map(|c| &c.requires) {
+            let candidates = capabilities.get(&(scope.clone(), expected.capability.as_str()));
+            let selected = consumer.imports.get(alias);
+            if selected.is_some_and(|target| {
+                candidates
+                    .and_then(|map| map.get(target.instance_id.as_str()))
+                    .is_some_and(|(instance, effect)| {
+                        instance.pack == target.pack && *effect == expected
+                    })
+            }) {
+                continue;
+            }
+            let mut item = obligation(
+                consumer,
+                BindingSource::Import(alias.clone()),
+                Some(expected),
+                candidates.into_iter().flat_map(|map| map.values().copied()),
+            );
+            if let Some(target) = selected {
+                item.reason = if instances
+                    .get(&(scope.clone(), target.instance_id.as_str()))
+                    .is_none_or(|instance| instance.pack != target.pack)
+                {
+                    BindingReason::StalePin
+                } else {
+                    BindingReason::IncompatibleSelection
+                };
+            }
+            report(item);
+        }
+        let Some(Some(release)) = releases.by_digest.get(&consumer.pack.sha256) else {
             continue;
         };
-        for alias in consumer
-            .imports
-            .keys()
-            .filter(|alias| !contract.requires.contains_key(*alias))
-        {
-            findings.push(finding(
-                "core.composition.incompatible_binding",
-                format!("import {alias:?} is absent from the pinned requirements"),
-                owner,
-                pointer,
-            ));
-        }
-        for (alias, expected) in &contract.requires {
-            let candidates =
-                providers.get(&(scope_key(&consumer.scope), expected.capability.as_str()));
-            let (code, reason) = if let Some(selected) = consumer.imports.get(alias) {
-                if candidates
-                    .and_then(|offers| offers.get(selected.instance_id.as_str()))
-                    .map(|(offer, _)| *offer)
-                    == Some(expected)
-                {
-                    continue;
-                }
-                (
-                    "core.composition.incompatible_binding",
-                    "selected provider does not offer the exact effect contract".to_owned(),
-                )
-            } else {
-                let mut matches = candidates
-                    .into_iter()
-                    .flat_map(|offers| offers.iter())
-                    .map(|(id, (offer, instance))| (*id, *offer, *instance))
-                    .filter(|(id, offer, _)| {
-                        *id != consumer.instance_id.as_str() && *offer == expected
-                    });
-                let descriptions = matches
-                    .by_ref()
-                    .take(MAX_PROPOSALS)
-                    .map(|(id, _, instance)| proposal(id, instance))
-                    .collect::<Vec<_>>();
-                let count = descriptions.len().saturating_add(matches.count());
-                let candidates = if count == descriptions.len() {
-                    descriptions.join(", ")
-                } else {
-                    format!(
-                        "{} (showing first {MAX_PROPOSALS} of {count} compatible candidates)",
-                        descriptions.join(", ")
-                    )
+        let dependencies: BTreeSet<_> = references(release)
+            .into_iter()
+            .filter(|r| r.kind == ArtifactKind::BusinessPack && r.origin.is_required())
+            .map(|r| (r.artifact_id, r.version))
+            .collect();
+        for key in dependencies {
+            let resolved = releases
+                .by_version
+                .get(&key)
+                .and_then(Option::as_ref)
+                .filter(|hash| {
+                    releases
+                        .by_digest
+                        .get(*hash)
+                        .copied()
+                        .flatten()
+                        .is_some_and(|pack| scope_conflict(&release.scope, &pack.scope).is_none())
+                });
+            let Some(hash) = resolved else {
+                let source = BindingSource::UnresolvedDependency {
+                    artifact_id: key.0,
+                    version: key.1,
                 };
-                match count {
-                    0 => (
-                        "core.composition.missing_provider",
-                        "no compatible provider".to_owned(),
-                    ),
-                    1 => (
-                        "core.composition.review_binding",
-                        format!("review and pin the proposed instance: {candidates}"),
-                    ),
-                    _ => (
-                        "core.composition.ambiguous_provider",
-                        format!(
-                            "multiple compatible providers require explicit selection: {candidates}"
-                        ),
-                    ),
-                }
+                report(obligation(consumer, source, None, std::iter::empty()));
+                continue;
             };
-            findings.push(finding(
-                code,
-                format!("import {alias:?} for {:?}: {reason}", expected.capability),
-                owner,
-                pointer,
-            ));
+            if imported.get(hash.as_str()).is_some() {
+                continue;
+            }
+            let Some(provider) = contracts.get(hash) else {
+                continue;
+            };
+            if provider.offers.is_empty() {
+                continue;
+            }
+            let dependency = BindingSource::Dependency {
+                artifact_id: key.0,
+                version: key.1,
+                sha256: hash.clone(),
+            };
+            let offers = by_release
+                .get(&(scope.clone(), hash.as_str()))
+                .into_iter()
+                .flat_map(|map| map.values().copied());
+            report(obligation(consumer, dependency, None, offers));
         }
     }
-    findings
+    obligations.sort_by_cached_key(|item| {
+        (
+            scope_key(&item.scope),
+            item.consumer.instance_id.clone(),
+            item.source.clone(),
+        )
+    });
+    obligations
 }

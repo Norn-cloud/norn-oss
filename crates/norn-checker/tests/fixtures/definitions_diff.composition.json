@@ -267,6 +267,45 @@
       },
       "reverse": true,
       "expected": []
+    },
+    {
+      "name": "consumer release changed",
+      "before": {
+        "ledger": {
+          "instanceId": "finance.primary",
+          "pack": {
+            "artifactId": "commerce.ledger",
+            "version": "1.0.0",
+            "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        }
+      },
+      "after": {
+        "ledger": {
+          "instanceId": "finance.primary",
+          "pack": {
+            "artifactId": "commerce.ledger",
+            "version": "1.0.0",
+            "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        }
+      },
+      "reverse": true,
+      "expected": [
+        {
+          "artifactId": "commerce.application",
+          "property": "ledger",
+          "ids": [
+            "commerce.orders",
+            "ledger",
+            "finance.primary@commerce.ledger:1.0.0#cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "finance.primary@commerce.ledger:1.0.0#cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "commerce.orders@commerce.orders:1.0.0#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "commerce.orders@commerce.orders:1.0.0#dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          ]
+        }
+      ],
+      "consumerHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
     }
   ]
 }

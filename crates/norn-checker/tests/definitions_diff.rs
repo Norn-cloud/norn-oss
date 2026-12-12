@@ -71,7 +71,15 @@ fn scoped_composition_imports_report_changes_and_removals() {
         serde_json::from_str(include_str!("fixtures/definitions_diff.composition.json")).unwrap();
     let base = &fixture["base"];
     for case in fixture["cases"].as_array().unwrap() {
-        let after = composition_pack(base, &case["after"], case["reverse"].as_bool().unwrap());
+        let mut candidate = base.clone();
+        if let Some(hash) = case.get("consumerHash") {
+            candidate["payload"]["instances"][0]["pack"]["sha256"] = hash.clone();
+        }
+        let after = composition_pack(
+            &candidate,
+            &case["after"],
+            case["reverse"].as_bool().unwrap(),
+        );
         for reverse in [false, true] {
             let baseline = [composition_pack(base, &case["before"], reverse)];
             let retained = std::slice::from_ref(&after);
@@ -81,12 +89,7 @@ fn scoped_composition_imports_report_changes_and_removals() {
                 let actual = diff.narrowing.iter().filter(|n| n.kind == "composition_binding_changed")
                     .map(|n| json!({"artifactId": n.artifact_id, "property": n.property, "ids": n.ids}))
                     .collect::<Vec<_>>();
-                assert_eq!(
-                    Value::Array(actual),
-                    case["expected"],
-                    "{}: {diff:?}",
-                    case["name"]
-                );
+                assert_eq!(json!(actual), case["expected"], "{case}: {diff:?}");
             }
         }
     }

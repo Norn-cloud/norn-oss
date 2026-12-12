@@ -108,6 +108,7 @@ use crate::{Diagnostic, DiagnosticCode, Span};
 
 mod admission;
 mod bindings;
+pub use pack_instances::{BindingReview, review_pack_bindings};
 mod pack_instances;
 pub(crate) mod parallel;
 mod timing;

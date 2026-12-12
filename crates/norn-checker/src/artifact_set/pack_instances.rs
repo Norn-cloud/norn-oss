@@ -3,11 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{ArtifactEnvelope, ArtifactKind, ArtifactPayload, PackInstance};
+use norn_ir::{ArtifactEnvelope, ArtifactPayload, PackInstance};
 
 use super::{finding, scope_conflict};
 use crate::Diagnostic;
 use crate::graph::{cycle_groups, topological_order};
+use norn_ir::business_pack::BindingObligation;
 
 fn collect_pack_instance_declarations<'a>(
     pool: &[&'a ArtifactEnvelope],
@@ -29,39 +30,34 @@ fn collect_pack_instance_declarations<'a>(
     declarations
 }
 
-fn count_pack_pin_matches(
-    pool: &[&ArtifactEnvelope],
-    instance: &PackInstance,
-    pack_hashes: &mut BTreeMap<usize, Option<String>>,
-) -> usize {
-    pool.iter()
-        .enumerate()
-        .filter(|(pack_index, pack)| {
-            pack.kind() == ArtifactKind::BusinessPack
-                && pack.artifact_id == instance.pack.artifact_id
-                && pack.version == instance.pack.version
-                && scope_conflict(&instance.scope, &pack.scope).is_none()
-                && pack_hashes
-                    .entry(*pack_index)
-                    .or_insert_with(|| {
-                        crate::receipt::ArtifactRef::of(pack)
-                            .ok()
-                            .map(|pin| pin.sha256)
-                    })
-                    .as_deref()
-                    == Some(instance.pack.sha256.as_str())
-        })
-        .count()
-}
-
 /// PACK-PIN-1: unique scoped IDs, exact endpoints and an acyclic instance graph.
 pub(super) fn check_pack_instances(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> Vec<Diagnostic> {
+    review_pack_bindings(artifacts, base).findings
+}
+
+/// Instance graph findings and outstanding decisions. A clean review still
+/// requires ordinary artifact-set admission before installation.
+#[derive(Debug)]
+pub struct BindingReview {
+    /// Includes invalid contracts, dangling pins and graph cycles.
+    pub findings: Vec<Diagnostic>,
+    /// Stable scope, consumer, alias and dependency order.
+    pub obligations: Vec<BindingObligation>,
+}
+
+/// Discover bindings across candidates and the retained base without mutating either.
+#[must_use]
+pub fn review_pack_bindings(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> BindingReview {
     let pool: Vec<_> = base.iter().chain(artifacts).collect();
     let declarations = collect_pack_instance_declarations(&pool);
-    let mut findings = super::bindings::check(&pool, &declarations);
+    let mut findings = Vec::new();
+    let mut valid = BTreeSet::new();
     let mut edges = BTreeMap::new();
     let mut by_identity = BTreeMap::<(crate::entity_scopes::ScopeKey, &str), Vec<usize>>::new();
     for (index, (_, _, instance)) in declarations.iter().enumerate() {
@@ -74,7 +70,7 @@ pub(super) fn check_pack_instances(
             .push(index);
     }
     let mut seen_instances = BTreeSet::new();
-    let mut pack_hashes = BTreeMap::<usize, Option<String>>::new();
+    let releases = super::bindings::index_releases(&pool, !declarations.is_empty(), &mut findings);
     for (index, (owner, pointer, instance)) in declarations.iter().enumerate() {
         let mut reject =
             |code, reason: &str| findings.push(finding(code, reason.into(), owner, pointer));
@@ -87,12 +83,27 @@ pub(super) fn check_pack_instances(
                 "instance ID must be non-empty and unique in its scoped graph",
             );
         }
-        let matches = count_pack_pin_matches(&pool, instance, &mut pack_hashes);
-        if matches != 1 || scope_conflict(&instance.scope, &owner.scope).is_some() {
+        let pinned = releases
+            .by_digest
+            .get(&instance.pack.sha256)
+            .copied()
+            .flatten()
+            .is_some_and(|pack| {
+                pack.artifact_id == instance.pack.artifact_id
+                    && pack.version == instance.pack.version
+                    && scope_conflict(&instance.scope, &pack.scope).is_none()
+            });
+        if !pinned || scope_conflict(&instance.scope, &owner.scope).is_some() {
             reject(
                 "core.composition.unresolved_pin",
                 "instance pack must resolve uniquely by scope, exact version and semantic digest",
             );
+        } else if by_identity
+            .get(&(instance_scope.clone(), instance.instance_id.as_str()))
+            .is_some_and(|ids| ids.len() == 1)
+            && !instance.instance_id.trim().is_empty()
+        {
+            valid.insert(index);
         }
         if instance.imports.keys().any(|alias| alias.trim().is_empty()) {
             reject(
@@ -135,5 +146,9 @@ pub(super) fn check_pack_instances(
             ));
         }
     }
-    findings
+    let obligations = super::bindings::discover(&releases, &declarations, &valid, &mut findings);
+    BindingReview {
+        findings,
+        obligations,
+    }
 }
