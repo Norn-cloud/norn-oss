@@ -12,6 +12,7 @@
 //! forms and refusals; `wasm32` CI builds this crate, and the checker-wasm
 //! parity lane can replay the same corpus.
 
+use norn_ir::canonical::{canonical_json_of, canonicalize_json};
 use norn_ir::{Decimal, RuntimeObject, RuntimeValue, RuntimeValueError};
 use serde_json::Value;
 
@@ -45,6 +46,25 @@ fn golden_decimals_are_exact_and_canonical() {
     }
 }
 
+/// Replay `checked_pow10_correct` over the entire input domain.
+/// Parsing decimal digits gives an oracle independent of multiplication.
+#[test]
+fn ledger_alignment_all_exponents() {
+    use norn_ir::quantity_ledger::{canonical_parts, checked_pow10};
+    let mut digits = String::from("1");
+    for scale in 0..=u8::MAX {
+        let expected = digits.parse::<i128>().ok();
+        assert_eq!(checked_pow10(scale), expected, "scale {scale}");
+        if let Some(power) = expected {
+            for sign in [-1_i128, 1] {
+                let coefficient = power.checked_mul(sign).expect("signed power");
+                assert_eq!(canonical_parts(coefficient, scale), (sign, 0));
+            }
+        }
+        digits.push('0');
+    }
+}
+
 #[test]
 fn equality_and_order_are_numeric() {
     assert_eq!(dec("1.50"), dec("1.5"));
@@ -66,10 +86,8 @@ fn json_text_round_trips_exactly() {
         written,
         r#"{"amount":12.5,"big":9007199254740993,"list":[0.1,0],"name":"Café","nested":{"n":null,"t":true}}"#
     );
-    assert_eq!(
-        RuntimeValue::from_json_text(&written).expect("re-parses"),
-        value
-    );
+    let round_trip = RuntimeValue::from_json_text(&written).expect("re-parses");
+    assert_eq!(round_trip, value);
     let decomposed = RuntimeValue::from_json_text("\"Cafe\u{301}\"").expect("parses");
     assert_eq!(decomposed.as_str(), Some("Cafe\u{301}"));
 }
@@ -116,31 +134,16 @@ fn hashing_is_norn1_over_exact_decimals() {
         canonical,
         br#"{"a":"x","b":1.5,"c":0.3000000000000000000000000001}"#
     );
-    assert_eq!(
-        canonical,
-        norn_ir::canonical::canonicalize_json(text).expect("norn1")
-    );
-    assert_eq!(
-        canonical,
-        norn_ir::canonical::canonical_json_of(&value).expect("serde")
-    );
+    assert_eq!(canonical, canonicalize_json(text).expect("norn1"));
+    assert_eq!(canonical, canonical_json_of(&value).expect("serde"));
     let corpus = golden();
     let value = RuntimeValue::from_json_text(include_str!("golden/runtime-decimals-document.json"))
         .expect("parses");
     let canonical = value.canonical_json().expect("canonical");
-    assert_eq!(
-        canonical,
-        corpus["hashed"]["norn1Canonical"]
-            .as_str()
-            .expect("pinned bytes")
-            .as_bytes()
-    );
-    assert_eq!(
-        norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&canonical),
-        corpus["hashed"]["norn1Sha256"]
-            .as_str()
-            .expect("pinned hash")
-    );
+    let pinned = |key: &str| corpus["hashed"][key].as_str().expect("pinned field");
+    assert_eq!(canonical, pinned("norn1Canonical").as_bytes());
+    let hash = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&canonical);
+    assert_eq!(hash, pinned("norn1Sha256"));
 }
 
 #[test]
