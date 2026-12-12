@@ -379,6 +379,18 @@ mod tests {
         let root = SigningKey::from_bytes(&[7; 32]);
         let ids = BTreeSet::from(["cache.Item.entity".to_owned()]);
         let policy = || PackSeal::new(root.verifying_key().to_bytes(), &original, &ids).map_err(|e| e.message);
+        #[cfg(feature = "native")]
+        {
+            use crate::local_cell::{LocalCell, LocalCellPacks};
+            let path = dir.path().join("bootstrap.sqlite");
+            let base: Vec<_> = serde_json::from_str(&original)?;
+            for (base_artifacts, allowed) in [(&[][..], false), (&base[..], true), (&[][..], true)] {
+                let packs = LocalCellPacks { base_artifacts, app_artifacts: &[] };
+                let result = LocalCell::open_sealed_wal_file(&path, scope.clone(), 1, &packs, policy()?);
+                if allowed { assert_eq!(result.map_err(|e| e.message)?.pack_seal_deviations().map_err(|e| e.message)?, Some(vec![])); }
+                else { assert_eq!(result.err().ok_or("unprotected boot")?.code, "defs.sealed"); }
+            }
+        }
         let reason = "reviewed migration";
         let bytes = policy()?.review_bytes(&scope, &active, &changed, reason).map_err(|e| e.message)?;
         host = host.with_pack_seal(policy()?);

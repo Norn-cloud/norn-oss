@@ -480,10 +480,7 @@ mod tests {
         host_with(&[SOURCE])
     }
     fn host_with(texts: &[&str]) -> DevHost<NativeEngine> {
-        let scope = CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "dev".into(),
-        };
+        let scope: CellScope = serde_json::from_str(DEMO_SCOPE).unwrap();
         let empty = BTreeSet::new();
         let ctx = EntityArtifactSetContext {
             registry: &empty,
@@ -515,15 +512,11 @@ mod tests {
         DevHost::from_store(store, scope, |c| c.payload.clone()).unwrap()
     }
     fn installed(host: &DevHost<NativeEngine>) -> InstalledDefinitionSet {
-        let cell = host.cell().unwrap();
-        cell.owner()
-            .read()
-            .installed_definitions(None)
-            .unwrap()
-            .unwrap()
+        host.active_definitions().unwrap().unwrap()
     }
+    const DEMO_SCOPE: &str = r#"{"orgId":"org_demo","environmentId":"dev"}"#;
     fn query() -> DefinitionsQuery {
-        serde_json::from_str(r#"{"orgId":"org_demo","environmentId":"dev"}"#).unwrap()
+        serde_json::from_str(DEMO_SCOPE).unwrap()
     }
     struct Fixture;
     impl Authorizer for Fixture {
@@ -608,10 +601,8 @@ mod tests {
         let env: serde_json::Value = serde_json::from_str(page.artifact.get()).unwrap();
         assert_eq!(env["artifactId"], RECORD_PAGE_ID);
         assert_eq!(env["kind"], "widget");
-        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../registry/studio/artifacts/norn.studio.record.widget.json");
-        let txt = std::fs::read_to_string(p).unwrap();
-        let exp: serde_json::Value = serde_json::from_str(&txt).unwrap();
+        let txt = include_str!("../../../registry/studio/artifacts/norn.studio.record.widget.json");
+        let exp: serde_json::Value = serde_json::from_str(txt).unwrap();
         assert_eq!(env, exp);
         assert_eq!(page.sha256, crate::uploads::sha256_hex(txt.as_bytes()));
         assert_eq!(PAGES.len(), 1);
