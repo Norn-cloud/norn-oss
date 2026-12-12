@@ -32,6 +32,9 @@ pub struct Unsupported {
     /// The construct, as a stable slug.
     pub construct: &'static str,
     pub detail: String,
+    /// Byte range of the source expression when lowering authored source.
+    /// Programmatic [`RowExpr`] lowering has no source and leaves this empty.
+    pub source_span: Option<(u32, u32)>,
 }
 
 impl fmt::Display for Unsupported {
@@ -46,6 +49,7 @@ fn unsupported(construct: &'static str, detail: impl Into<String>) -> Unsupporte
     Unsupported {
         construct,
         detail: detail.into(),
+        source_span: None,
     }
 }
 
@@ -137,14 +141,19 @@ pub fn lower_core_source(
     root: &str,
     columns: &BTreeMap<String, CoreType>,
 ) -> Result<LoweredCore, Unsupported> {
-    match crate::row_expression(source, root) {
+    let span = (0, u32::try_from(source.len()).unwrap_or(u32::MAX));
+    let mut result = match crate::row_expression(source, root) {
         Ok(Some(expr)) => lower_core(&expr, root, columns),
         Ok(None) => Err(unsupported(
             "construct",
             "outside the row-expression subset",
         )),
         Err(error) => Err(unsupported("syntax", error.to_string())),
+    };
+    if let Err(error) = &mut result {
+        error.source_span = Some(span);
     }
+    result
 }
 
 const MAX_MANTISSA_DIGITS: &str = "79228162514264337593543950335";
@@ -599,5 +608,34 @@ impl Lower<'_> {
                 otherwise,
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lower_core_source;
+    use norn_ir::v2::ty::CoreType;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn unsupported_source_reports_authored_byte_ranges() {
+        use norn_ir::v2::ty::IntRange;
+
+        let columns = BTreeMap::from([(
+            "amount".to_owned(),
+            CoreType::Int(IntRange { lo: -100, hi: 100 }),
+        )]);
+        let cases = [
+            ("root.amount / 2", "construct"),
+            ("root.amount +", "syntax"),
+            ("root.amount + 'é' +", "syntax"),
+        ];
+        for (source, construct) in cases {
+            let end = u32::try_from(source.len()).unwrap_or(u32::MAX);
+            let error = lower_core_source(source, "root", &columns)
+                .expect_err("unsupported source must not fall back to ZEN evaluation");
+            assert_eq!(error.construct, construct, "source={source:?}");
+            assert_eq!(error.source_span, Some((0, end)), "source={source:?}",);
+        }
     }
 }
