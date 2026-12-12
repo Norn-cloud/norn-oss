@@ -304,7 +304,7 @@ fn check_emissions(
         .collect();
     for (code, locations) in source_codes(root, &non_codes)? {
         if !codes.contains_key(&code) {
-            let location = locations.iter().next().map(String::as_str).unwrap_or(CODES);
+            let location = locations.first().map_or(CODES, String::as_str);
             message(
                 findings,
                 location,
