@@ -352,7 +352,9 @@ impl Observations<'_> {
     }
 }
 
-fn observations(probe: &Probe) -> Result<Observations<'_>, &'static str> {
+/// Pick the first transport ID in sorted order per original and resolve every
+/// causal edge through that same identity, including retries of a trigger.
+fn observations<'a>(probe: &'a Probe) -> Result<Observations<'a>, &'static str> {
     let p = &probe.pins;
     let mut index = Observations::default();
     let mut originals = BTreeMap::new();
@@ -368,16 +370,6 @@ fn observations(probe: &Probe) -> Result<Observations<'_>, &'static str> {
         if e.instance_ref.trim().is_empty() || e.commit_ref.trim().is_empty() {
             return Err("empty observation identity");
         }
-        if e.kind == Kind::Original && !e.version_refs.is_empty() {
-            let identity = (&e.action, &e.commit_ref, &e.version_refs);
-            let attribution = (e.commit_seq, &e.trigger_ref, &e.keys);
-            if originals
-                .insert(identity, attribution)
-                .is_some_and(|prior| prior != attribution)
-            {
-                return Err("conflicting original attribution");
-            }
-        }
         if index
             .instances
             .insert(&e.instance_ref, e)
@@ -386,9 +378,31 @@ fn observations(probe: &Probe) -> Result<Observations<'_>, &'static str> {
             return Err("conflicting observation identity");
         }
     }
-    for &e in index.instances.values() {
+    let mut aliases = BTreeMap::new();
+    for (&id, &e) in &index.instances {
+        if e.kind == Kind::Original && !e.version_refs.is_empty() {
+            let identity = (&e.action, &e.commit_ref, &e.version_refs);
+            let first = *originals.entry(identity).or_insert(id);
+            if first != id {
+                aliases.insert(id, first);
+            }
+        }
+    }
+    let canonical = |id| aliases.get(&id).copied().unwrap_or(id);
+    let parent = |e: &'a Observation| e.trigger_ref.as_deref().map(canonical);
+    for (&id, &e) in &index.instances {
+        if let Some(first) = aliases.get(id).and_then(|key| index.instances.get(key)) {
+            if first.commit_seq != e.commit_seq
+                || first.keys != e.keys
+                || first.grade != e.grade
+                || parent(first) != parent(e)
+            {
+                return Err("conflicting original attribution");
+            }
+            continue;
+        }
         index.by_action.entry(&e.action).or_default().push(e);
-        if let Some(trigger) = e.trigger_ref.as_ref().filter(|r| !r.trim().is_empty()) {
+        if let Some(trigger) = parent(e).filter(|r| !r.trim().is_empty()) {
             index.effects.entry(trigger).or_default().push(e);
         }
     }

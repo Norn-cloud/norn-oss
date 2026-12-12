@@ -23,6 +23,27 @@
     "verdict": "satisfied",
     "reason": "matched"
   },
+  "publication cites a retried request": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "satisfied",
+    "reason": "matched",
+    "replay": 2,
+    "set": {
+      "/evidence/0/observations/5/instanceRef": "retry",
+      "/evidence/0/observations/4/triggerRef": "retry"
+    }
+  },
+  "request replay sorts before the first delivery": {
+    "assertion": "permission",
+    "trigger": "alias",
+    "verdict": "satisfied",
+    "reason": "matched",
+    "replay": 2,
+    "set": {
+      "/evidence/0/observations/5/instanceRef": "alias"
+    }
+  },
   "identical replay": {
     "assertion": "publication",
     "trigger": "doc-3",
