@@ -38,6 +38,16 @@ const ACK: &str = "norn.commitment.received/v1";
 /// Trusted lease directory for this scope, including the local actor.
 pub type Directory = BTreeMap<CellId, (OwnershipGeneration, VerifyingKey)>;
 
+/// The operator must explicitly distinguish the authoritative store from a
+/// restored copy. Only a trusted external checkpoint can qualify a restore.
+#[derive(Clone, Copy)]
+pub enum StoreSource<'a> {
+    /// Fresh or already authoritative under the current exclusive lease.
+    Current,
+    /// Snapshot candidate with a separately retained minimum acknowledged head.
+    Restore(&'a norn_cell::federation::RecoveryCheckpoint),
+}
+
 /// Authenticated side of a tenant's commitment channel.
 pub struct HostedActor<E: SqlEngine> {
     actor: NornCell<E>,
@@ -111,6 +121,7 @@ impl<E: SqlEngine> Tenant<E> {
         topology: PartitionTopology,
         key: SigningKey,
         directory: Directory,
+        source: StoreSource<'_>,
     ) -> Result<Self, FederationError> {
         let scope = self.scope().clone();
         let cells = topology.cells();
@@ -120,6 +131,7 @@ impl<E: SqlEngine> Tenant<E> {
             || scope.org_id.trim().is_empty()
             || scope.environment_id.trim().is_empty()
             || keys.len() != directory.len()
+            || directory.values().any(|(_, key)| key.is_weak())
             || !cells.into_iter().eq(directory.keys())
             || directory.get(&owner.cell) != Some(&(owner.generation, key.verifying_key()))
         {
@@ -127,6 +139,10 @@ impl<E: SqlEngine> Tenant<E> {
         }
         let digest = topology.digest().map_err(norn_cell::CellError::Encoding)?;
         let actor = NornCell::open(store, scope.key(), owner, topology)?;
+        match source {
+            StoreSource::Current => {}
+            StoreSource::Restore(checkpoint) => actor.verify_recovery(checkpoint)?,
+        }
         self.peers.federation = Some(HostedActor {
             actor,
             scope,

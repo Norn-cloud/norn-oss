@@ -7,7 +7,7 @@ use norn_cell::federation::{
     NornCell, PartitionPlacement as Place, PartitionTopology,
 };
 use norn_cell::{HostStore, Model, StoreOptions};
-use norn_cell_do::federation::{DELIVER_PATH, HostedActor};
+use norn_cell_do::federation::{DELIVER_PATH, HostedActor, StoreSource};
 use norn_cell_do::tenant::{Served, Tenant};
 use norn_cell_do::{policy::DEMO_GRANTS, principal::NoPrincipals};
 use norn_kernel::cell_commitment::{
@@ -25,11 +25,12 @@ fn actor(host: &mut Host) -> Result<&mut HostedActor<Engine>> {
 }
 #[test]
 fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
+    use StoreSource::{Current, Restore};
     let dir = tempfile::tempdir()?;
     let path = |name: &str| dir.path().join(name);
     let faults = FaultSwitch::default();
-    let origin = CellId::try_from(format!("{:032x}", 1))?;
-    let target = CellId::try_from(format!("{:032x}", 2))?;
+    let [origin, target] = [1_u8, 2].map(|n| format!("{n:032x}"));
+    let (origin, target) = (CellId::try_from(origin)?, CellId::try_from(target)?);
     let mut placements = BTreeMap::new();
     for cell in [&origin, &target] {
         let scope = cell.as_str().to_owned();
@@ -43,7 +44,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     }
     let topology = PartitionTopology::new(placements).map_err(|e| format!("{e:?}"))?;
     let model = Model::from_definitions(&[], &[])?;
-    let mount = |file: &str, seed, gen_a, env: &str| -> Result<_> {
+    let mount = |file: &str, seed, gen_a, env: &str, source| -> Result<_> {
         let key = |n| SigningKey::from_bytes(&[n; 32]);
         let a = (origin.clone(), (Gen(gen_a), key(1).verifying_key()));
         let b = (target.clone(), (Gen(0), key(2).verifying_key()));
@@ -61,13 +62,12 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
         let scope_key = scope("org", env).key();
         let db = store(file)?;
         let peers = BTreeMap::from([a, b]);
-        let host = tenant.with_federation(db, owner.clone(), topology.clone(), key(seed), peers)?;
-        let native = NornCell::open(copy, scope_key, owner, topology.clone())?;
+        let native = NornCell::open(copy, scope_key, owner.clone(), topology.clone())?;
+        let host = tenant.with_federation(db, owner, topology.clone(), key(seed), peers, source)?;
         Ok((native, host))
     };
-    let open = |file: &str, seed| mount(file, seed, 0, "dev");
-    let (mut x, mut a) = open("a", 1)?;
-    let (mut y, mut b) = open("b", 2)?;
+    let open = |file: &str, seed| mount(file, seed, 0, "dev", Current);
+    let ((mut x, mut a), (mut y, mut b)) = (open("a", 1)?, open("b", 2)?);
     let post = |host: &mut Host, body: &str, now| {
         let req = request("POST", DELIVER_PATH, "", None, 0, body);
         let principals = NoPrincipals(host.caller());
@@ -76,8 +76,8 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
         };
         response
     };
-    let shares = BTreeMap::from([(origin.clone(), 60), (target.clone(), 40)]);
-    let genesis = EscrowBudget::new("cap".into(), 100, shares)?;
+    let shares = [(origin.clone(), 60), (target.clone(), 40)];
+    let genesis = EscrowBudget::new("cap".into(), 100, shares.into())?;
     let budget = &genesis.id()?;
     let fixture = include_str!("fixtures/federation.json");
     let (ids, model): ([CommitmentId; 2], Value) = serde_json::from_str(fixture)?;
@@ -129,7 +129,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     assert_eq!((page.attempted, page.acknowledged), (2, 0));
     let [one, two] = <&[_; 2]>::try_from(packets.as_slice())?;
     for (file, generation, env) in [("foreign", 0, "prod"), ("stale", 1, "dev")] {
-        let mut bad = mount(file, 2, generation, env)?.1;
+        let mut bad = mount(file, 2, generation, env, Current)?.1;
         assert_eq!(post(&mut bad, one, 3).status, 403);
     }
     let altered = one.replace("\"amount\":7", "\"amount\":8");
@@ -168,13 +168,14 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     let cmd = Cmd::Resolve { id, state };
     let accepted = y.submit(2, 5, cmd.clone())?;
     assert_eq!(actor(&mut b)?.submit(2, 5, cmd)?, accepted);
+    let checkpoint = actor(&mut b)?.actor().recovery_checkpoint()?;
     drop((a, b, x, y));
     for name in ["b", "b.native"] {
         let db = NativeEngine::open(&path(name), StoreOptions::default())?;
         db.backup_to_file(&path(&name.replace('b', "restored")))?;
     }
     let (mut x, mut a) = open("a", 1)?;
-    let (mut y, mut b) = open("restored", 2)?;
+    let (mut y, mut b) = mount("restored", 2, 0, "dev", Restore(&checkpoint))?;
     assert_eq!(post(&mut b, one, 6), reply);
     check("restore", &x, &mut a, &y, &mut b)?;
     let swapped = actor(&mut a)?.dispatch(6, 0, |_, _| Some(second.clone()))?;
@@ -206,8 +207,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
         assert!(matches!(result, Err(Fe::InFlight)));
     }
     drop((x, a, y, b));
-    let (mut x, mut a) = open("a", 1)?;
-    let (mut y, mut b) = open("restored", 2)?;
+    let ((mut x, mut a), (mut y, mut b)) = (open("a", 1)?, open("restored", 2)?);
     check("restart", &x, &mut a, &y, &mut b)?;
     assert_eq!(pump(&mut b, &mut a, false)?, 2);
     for msg in y.outbox(0, 2)?.value {
@@ -221,7 +221,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     actor(&mut a)?.submit(4, 12, Cmd::Rotate)?;
     drop((x, a));
     assert!(open("a", 1).is_err());
-    let (x, mut a) = mount("a", 1, 1, "dev")?;
+    let (x, mut a) = mount("a", 1, 1, "dev", Current)?;
     check("rotated", &x, &mut a, &y, &mut b)?;
     Ok(())
 }
