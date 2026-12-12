@@ -59,6 +59,7 @@ fn analyze(
     candidates: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
     pool: &[ArtifactEnvelope],
+    anchoring: &crate::AnchoringReport,
     registry: &BTreeSet<PropertyTypeName>,
 ) -> Value {
     let coverage = crate::mapping::collect_mapping_coverage(candidates, base);
@@ -77,7 +78,7 @@ fn analyze(
         "structural": crate::structural::analyze_structural_with_base(candidates, base).to_json_value(),
         "ontologyLint": {"format":"norn-checker/ontology-lint@1","count":findings.len(),"findings":findings},
         "ontologyHygiene": hygiene.to_json_value(),
-        "anchoring": crate::anchoring::analyze_anchoring(candidates, base).to_json_value(),
+        "anchoring": anchoring.to_json_value(),
         "derivedChecks": crate::grades::derived_checks(pool, registry)
     })
 }
@@ -97,6 +98,7 @@ pub fn scope_reports(
         let candidates: Vec<_> = view.candidates().iter().map(|a| (**a).clone()).collect();
         let installed: Vec<_> = view.installed().iter().map(|a| (**a).clone()).collect();
         let pool: Vec<_> = view.pool().iter().map(|artifact| (**artifact).clone()).collect();
-        json!({"scope":artifact.scope,"checks":analyze(&candidates, &installed, &pool, registry)})
+        let anchoring = crate::anchoring::analyze_scope(view, &artifact.scope);
+        json!({"scope":artifact.scope,"checks":analyze(&candidates, &installed, &pool, &anchoring, registry)})
     }).collect()
 }
