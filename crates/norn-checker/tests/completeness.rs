@@ -243,22 +243,22 @@ fn one_valid_point_cannot_cover_an_unresolved_interval_point() {
 
 #[test]
 fn only_closed_transitions_support_a_model_gap() {
-    for (witness, opaque) in [(true, false), (true, true), (false, false)] {
+    for case in ["closed", "opaque", "missing", "partial"] {
         let mut p = commerce();
         p.evidence[0].observations.remove(1);
         let b = &mut p.bindings[0];
         b.path_refs.clear();
-        b.closed_transition_ref = witness.then(|| "transition-set".into());
-        if opaque {
+        b.closed_transition_ref = (case != "missing").then(|| "transition-set".into());
+        if case == "opaque" {
             b.opaque_edges.insert("opaque".into());
         }
-        let r = compare(&p).expect("report");
-        let mut findings = r.findings.iter();
-        let model = findings.find(|f| f.analysis == Analysis::CapabilityGap);
-        assert_eq!(
-            model.map(|f| f.verdict),
-            (witness && !opaque).then_some(ProvenAbsence)
-        );
+        if case == "partial" {
+            assert!(b.implementation_ids.remove("reserve@1"));
+        }
+        let mut rows = compare(&p).expect("report").findings.into_iter();
+        let gap = rows.find(|f| f.analysis == Analysis::CapabilityGap);
+        let expected = (case == "closed").then_some(ProvenAbsence);
+        assert_eq!(gap.map(|f| f.verdict), expected, "{case}");
         assert_case(&p, "reserve", 1, MissingEvidence);
     }
 }

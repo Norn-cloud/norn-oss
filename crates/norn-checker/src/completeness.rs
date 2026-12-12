@@ -169,6 +169,7 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
             continue;
         }
         if let Some(reference) = binding
+            .filter(|_| base.binding_status == BindingStatus::Complete)
             .filter(|b| b.opaque_edges.is_empty() && b.path_refs.is_empty())
             .and_then(|b| b.closed_transition_ref.as_ref())
             .filter(|r| !r.trim().is_empty())
