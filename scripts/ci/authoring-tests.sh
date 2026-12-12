@@ -5,15 +5,20 @@ domain_smoke() (
   cli=${NORN_BIN:-norn}
   examples=fixtures/authoring_v2/domain_examples
   study=fixtures/authoring_v2/study
+  fitness=fixtures/authoring_v2/fitness
+  process=registry/packs/rea/artifacts/core.Process.interface.json
   catalog=registry/packs/canon/artifacts/canon.Catalog.interface.json
   check_source() {
     "$cli" check --no-cache --org org_demo --env dev --source "$1" --base "$catalog" "${@:2}"
   }
   check_source "$examples/store.ts" --strict-anchoring
   check_source "$examples/review.ts" --strict-anchoring --base "$examples/submission.ts"
-  bases=(--base registry/packs/rea/artifacts/core.Process.interface.json --base "$study/assessment.ts")
+  bases=(--base "$process" --base "$study/assessment.ts")
   check_source "$study/study.ts" "${bases[@]}"
   "$cli" test --no-cache --source "$study/study.ts" --base "$catalog" "${bases[@]}" "$study/study.scenario.json"
+  bases=(--base "$process" --base "$fitness/interfaces.ts")
+  "$cli" check --no-cache --org org_demo --env dev --source "$fitness/fitness.ts" "${bases[@]}"
+  "$cli" test --no-cache --source "$fitness/fitness.ts" "${bases[@]}" "$fitness/fitness.scenario.json"
 )
 if [[ ${1:-} == --smoke ]]; then
   domain_smoke

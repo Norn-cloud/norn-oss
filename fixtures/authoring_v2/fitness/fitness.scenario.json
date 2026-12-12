@@ -1,0 +1,112 @@
+{
+  "name": "fitness equipment conflicts and exact mass conversion",
+  "org": "org_demo",
+  "env": "dev",
+  "steps": [
+    {
+      "op": "action",
+      "actionId": "fitness.book_equipment",
+      "idempotencyKey": "rower-morning",
+      "actor": { "userId": "athlete-1", "roles": ["athlete"] },
+      "input": {
+        "ids": { "booking": "rower-morning" },
+        "input": {
+          "booking_id": "rower-morning-id",
+          "equipment": "rower-1",
+          "starts_at": "2026-12-10T09:00:00Z",
+          "ends_at": "2026-12-10T10:00:00Z"
+        }
+      },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "fitness.book_equipment",
+      "idempotencyKey": "rower-overlap",
+      "actor": { "userId": "athlete-2", "roles": ["athlete"] },
+      "input": {
+        "ids": { "booking": "rower-overlap" },
+        "input": {
+          "booking_id": "rower-overlap-id",
+          "equipment": "rower-1",
+          "starts_at": "2026-12-10T09:30:00Z",
+          "ends_at": "2026-12-10T10:30:00Z"
+        }
+      },
+      "expect": { "refusalCode": "v2.no_overlap" }
+    },
+    {
+      "op": "action",
+      "actionId": "fitness.book_equipment",
+      "idempotencyKey": "bike-same-time",
+      "actor": { "userId": "athlete-2", "roles": ["athlete"] },
+      "input": {
+        "ids": { "booking": "bike-same-time" },
+        "input": {
+          "booking_id": "bike-same-time-id",
+          "equipment": "bike-1",
+          "starts_at": "2026-12-10T09:30:00Z",
+          "ends_at": "2026-12-10T10:30:00Z"
+        }
+      },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "fitness.book_equipment",
+      "idempotencyKey": "invalid-window",
+      "actor": { "userId": "athlete-1", "roles": ["athlete"] },
+      "input": {
+        "ids": { "booking": "invalid-window" },
+        "input": {
+          "booking_id": "invalid-window-id",
+          "equipment": "rower-2",
+          "starts_at": "2026-12-10T10:00:00Z",
+          "ends_at": "2026-12-10T10:00:00Z"
+        }
+      },
+      "expect": { "refusalCode": "fitness.bad_equipment_window" }
+    },
+    {
+      "op": "action",
+      "actionId": "fitness.record_set",
+      "idempotencyKey": "set-72kg",
+      "actor": { "userId": "athlete-1", "roles": ["athlete"] },
+      "input": {
+        "ids": { "set": "set-1" },
+        "input": {
+          "set_id": "set-1",
+          "exercise": "deadlift",
+          "payload_digest": "sha256:workout-set-1-source-payload",
+          "load_kg": 72
+        }
+      },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "get_object",
+      "type": "fitness.WorkoutSet",
+      "id": "set-1",
+      "actor": { "userId": "athlete-1", "roles": ["athlete"] },
+      "expect": {
+        "fields": { "id": "set-1", "code": "set-1", "label": "deadlift", "exercise": "deadlift", "payload_digest": "sha256:workout-set-1-source-payload", "load_kg": 72, "load_g": 72000 }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "fitness.record_set",
+      "idempotencyKey": "set-out-of-range",
+      "actor": { "userId": "athlete-1", "roles": ["athlete"] },
+      "input": {
+        "ids": { "set": "set-2" },
+        "input": {
+          "set_id": "set-2",
+          "exercise": "squat",
+          "payload_digest": "sha256:workout-set-2-source-payload",
+          "load_kg": 1001
+        }
+      },
+      "expect": { "refusalCode": "action.invalid_input" }
+    }
+  ]
+}
