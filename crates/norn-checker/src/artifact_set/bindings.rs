@@ -227,10 +227,10 @@ fn diagnostic(item: &BindingObligation, owner: &ArtifactEnvelope, pointer: &str)
         .collect::<Vec<_>>()
         .join(", ");
     if item.proposal_count > u64::try_from(MAX_PROPOSALS).unwrap_or(u64::MAX) {
-        candidates.push_str(&format!(
-            " (showing first {MAX_PROPOSALS} of {} compatible candidates)",
+        candidates = format!(
+            "{candidates} (showing first {MAX_PROPOSALS} of {} compatible candidates)",
             item.proposal_count
-        ));
+        );
     }
     let source = match &item.source {
         BindingSource::Import(alias) => format!("import {alias:?}"),

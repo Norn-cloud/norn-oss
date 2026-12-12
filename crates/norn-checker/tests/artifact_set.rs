@@ -224,7 +224,7 @@ fn reconcile_scoped_instances_before_admission() {
             };
             entry["patch"]["artifactId"] = json!(id);
             if i == 0 && matches!(mismatch, "dependency" | "reviewed" | "conflict") {
-                let target = if mismatch == "conflict" { 2 } else { 1 };
+                let target = if mismatch == "conflict" { "2" } else { "1" };
                 entry["patch"]["dependencies"] = json!([{"artifactId":format!("retail.pack.node{target}"), "kind":"business_pack","version":"0.1.0","required":true}]);
             }
             let pack = artifact(&entry);
