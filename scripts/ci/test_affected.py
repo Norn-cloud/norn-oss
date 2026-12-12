@@ -354,9 +354,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("needs.plan.outputs.groups != '[]'", test["if"])
         self.assertNotIn("always()", test["if"])
 
-    def test_priority_runner_is_inside_the_pr_trust_checks(self):
+    def test_pr_runner_requires_all_trust_checks(self):
         routing = self.jobs["test"]["runs-on"]
-        override = "(matrix.task == vars.NORN_PR_PRIORITY_TASK && vars.NORN_PR_PRIORITY_RUNNER || vars.NORN_PR_RUNNER)"
+        override = "vars.NORN_PR_RUNNER"
         self.assertTrue(routing.endswith(override + " || 'ubuntu-24.04' }}"))
         pr = routing.split("|| vars.NORN_PR_RUNNER != '' && ")[1].split(override)[0]
         self.assertNotIn(" || ", pr.replace("vars.NORN_FAST_RUNNER_USERS || '[]'", "users"))
@@ -468,6 +468,28 @@ class WorkflowTests(unittest.TestCase):
         docs = next(step for step in steps if step.get("name") == "Run docs-only checks")
         self.assertEqual(docs["env"]["DOCS_GATE_HIT"], "${{ steps.docs-gate.outputs.cache-hit }}")
         self.assertIn("if [[ $DOCS_GATE_HIT != true || ! -x $norn_guard ]]; then", docs["run"])
+
+    def test_native_gate_reuses_only_an_exact_working_binary_and_preserves_failure(self):
+        restore = next(step for step in self.jobs["test"]["steps"] if step.get("id") == "native-gate")
+        docs = next(step for step in self.jobs["core"]["steps"] if step.get("id") == "docs-gate")
+        self.assertEqual(restore["with"], {key: docs["with"][key] for key in ("path", "key")})
+        for target in ("scripts:runnable-status", "rivet-rust:check"):
+            self.assertIn(f"contains(needs.plan.outputs.selection, '{target}')", restore["if"])
+        with tempfile.TemporaryDirectory() as tmp:
+            gate = Path(tmp) / restore["with"]["path"]
+            gate.parent.mkdir(parents=True)
+            gate.write_text('#!/bin/sh\nif [ "$1" = --help ]; then exit "$PROBE"; fi\necho "$*"; exit 19\n')
+            gate.chmod(0o755)
+            cargo = Path(tmp) / "cargo"
+            cargo.write_text('#!/bin/sh\necho "$*"\n')
+            cargo.chmod(0o755)
+            for hit, probe, status in (("true", "0", 19), ("true", "1", 0), ("false", "0", 0), ("", "0", 0)):
+                result = subprocess.run(["bash", str(affected.REPO / "scripts/ci/task-env.sh"), "gate",
+                                         "rivetkit-channel", "--require-lock"], cwd=tmp, capture_output=True, text=True,
+                                        env=dict(PATH=tmp + os.pathsep + os.defpath, NORN_NATIVE_GATE_HIT=hit, PROBE=probe))
+                self.assertEqual(result.returncode, status)
+                self.assertEqual(result.stdout.startswith("run --locked --release"), status == 0)
+                self.assertTrue(result.stdout.strip().endswith("rivetkit-channel --require-lock"))
 
     def test_guard_and_clippy_feedback_arrives_during_the_run(self):
         for path, task in (("moon.yml", "clippy"), ("crates/norn-skeleton-guard/moon.yml", "clippy"),
@@ -597,6 +619,10 @@ tasks:
                                              cwd=affected.REPO, env=standalone, text=True)
             self.assertIn("RUN 2 2 24GiB local run rust:tests-2 rust:features", output)
             self.assertIn(f"pre-warmed dir={store}", output)
+            stub("python3", 'if [ "$1" != -c ]; then printf "%s\n" norn-ir rust:clippy; fi')
+            solo = subprocess.check_output(cmd, cwd=affected.REPO, env=dict(env, CPUS="8", RUNNER_ENVIRONMENT="self-hosted",
+                                                                            MOON_CONCURRENCY="3"), text=True)
+            self.assertIn("RUN 3 8 24GiB", solo)
             stub("moon", 'echo "$MBX_REMOTE_NAMESPACE $MBX_REMOTE_MODE"')
             for shard in ("checks-lint", "checks-runtime"):
                 output = subprocess.check_output(["bash", "scripts/ci/moon-group.sh", shard],
@@ -724,6 +750,34 @@ tasks:
         knobs = {key for key in self.jobs["test"]["env"] if key.startswith(("CARGO_PROFILE_WASM_", "NORN_WASM_"))}
         self.assertIn("NORN_WASM_OPT", knobs)
         self.assertTrue({"$" + key for key in knobs}.issubset(groups["wasm-shared"]))
+
+    def test_feature_planning_skips_only_empty_pr_work(self):
+        plan_step = next(step for step in self.jobs["plan"]["steps"] if step.get("id") == "plan")
+        self.assertEqual(plan_step["env"]["NORN_CI_FEATURES_MODE"], self.jobs["test"]["env"]["NORN_CI_FEATURES_MODE"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts/ci").mkdir(parents=True)
+            shutil.copyfile(affected.REPO / "scripts/ci/features.sh", root / "scripts/ci/features.sh")
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+                                                *args], cwd=root, text=True).strip()
+            git("init", "-q")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            for path, crates, expected in (("other.rs", None, False), ("Cargo.lock", None, True),
+                                           ("Cargo.lock", ["norn-ir"], False),
+                                           ("crates/norn-cell/src/analytics/a.rs", ["norn-cell"], True)):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(str(crates))
+                git("add", ".")
+                git("commit", "-qm", "change")
+                plan = affected.Plan(TASKS, [], {"rust:features"}, set(), root=root)
+                with mock.patch.dict(os.environ, NORN_CI_FEATURES_MODE="pr", NORN_CI_BASE=base), \
+                        mock.patch.object(plan, "crates", return_value=crates):
+                    plan.prune_empty_features()
+                    self.assertEqual(plan.groups(), ["native-2"] if expected else [])
+                base = git("rev-parse", "HEAD")
 
     def test_features_mode_inputs_isolate_pr_and_full_cache_keys(self):
         root_moon = yaml.safe_load((affected.REPO / "moon.yml").read_text(encoding="utf-8"))

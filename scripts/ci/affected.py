@@ -162,6 +162,20 @@ class Plan:
                   and not (target in CRATE_SCOPED and crates == [])]
         return fixed + chosen
 
+    def prune_empty_features(self) -> None:
+        if self.affected_tasks is None or "rust:features" not in self.affected_tasks:
+            return
+        crates = self.crates()
+        selection = "" if crates is None else " ".join(crates) or "none"
+        decision = subprocess.check_output(
+            ["bash", "scripts/ci/features.sh", "--plan"], cwd=self.root, text=True,
+            env={**os.environ, "NORN_CI_CRATES": selection},
+        ).strip()
+        if decision == "skip":
+            self.affected_tasks.remove("rust:features")
+        elif decision != "run":
+            raise SystemExit("invalid feature plan")
+
     def has_file_inputs(self, target: str) -> bool:
         """A task without file inputs is never affected, so a pull request always runs it."""
         project, task = target.split(":", 1)
@@ -397,6 +411,8 @@ def main(argv=None) -> int:
             return 0
     plan = load()
     if args.command == "groups":
+        if os.environ.get("NORN_CI_FEATURES_MODE") == "pr":
+            plan.prune_empty_features()
         selected_groups = plan.groups(split_checks=args.split_checks)
         print(json.dumps(selected_groups))
         if args.output and not plan.full:

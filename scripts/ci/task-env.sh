@@ -1,4 +1,15 @@
 #!/usr/bin/env bash
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == gate ]]; then
+  shift
+  set -euo pipefail
+  dir=crates/norn-skeleton-guard
+  binary=$dir/target/release/norn-gate
+  # The hosted binary may require a newer libc than the worker provides.
+  if [[ ${NORN_NATIVE_GATE_HIT:-} == true && -x $binary ]] && "$binary" --help >/dev/null 2>&1; then
+    exec "$binary" "$@"
+  fi
+  exec cargo run --locked --release --manifest-path "$dir/Cargo.toml" --target-dir "$dir/target" --bin norn-gate -- "$@"
+fi
 if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == clippy ]]; then
   shift
   set -euo pipefail

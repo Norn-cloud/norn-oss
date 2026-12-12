@@ -56,6 +56,11 @@ case $profile in
         export MOON_CONCURRENCY="${MOON_CONCURRENCY:-2}"
       fi
       aux_jobs=$((cpus < 2 ? 1 : cpus / 2))
+      # A lone Cargo task has no competing build. Its refresh dependency
+      # only touches source timestamps.
+      case "${targets[*]}" in
+        rust:clippy|rust:features|rivet-rust:check|norn-ref:check) aux_jobs=$cpus ;;
+      esac
       if [[ ${MOON_CONCURRENCY:-} == 1 ]]; then aux_jobs=$cpus; fi
       export NORN_CI_AUX_JOBS="${NORN_CI_AUX_JOBS:-$((aux_jobs > 8 ? 8 : aux_jobs))}"
     fi

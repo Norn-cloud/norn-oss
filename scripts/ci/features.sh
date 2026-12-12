@@ -1,13 +1,5 @@
 #!/usr/bin/env bash
-export PYTHONSAFEPATH=1
-export PYTHONDONTWRITEBYTECODE=1
-export PYTHONPYCACHEPREFIX="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-pycache.XXXXXX")"
-python3 -c 'import sys; sys.exit(0 if sys.flags.safe_path and sys.dont_write_bytecode and sys.pycache_prefix else 1)' || { echo "Python isolation not honoured" >&2; exit 1; }
 set -euo pipefail
-source scripts/ci/task-env.sh
-export NORN_UPSTREAM_FIXTURE_DIR="${NORN_UPSTREAM_FIXTURE_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-upstream-fixtures}"
-ensure_nextest
-
 crates=" ${NORN_CI_CRATES:-} "
 run_canonical=false
 run_datafusion=false
@@ -32,7 +24,7 @@ fi
 if [[ -n ${NORN_CI_FEATURES_MODE:-} ]]; then
   features_mode=$NORN_CI_FEATURES_MODE
 elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
-  features_mode=pr
+  features_mode="pr"
 else
   features_mode=full
 fi
@@ -46,7 +38,7 @@ esac
 
 if [[ $features_mode != full ]]; then
   if [[ $run_canonical == true ]]; then
-    echo "Skipping non-default canonical feature matrix in ${features_mode} mode (covered in nightly.yml)"
+    echo "Skipping non-default canonical feature matrix in ${features_mode} mode (covered in nightly.yml)" >&2
     run_canonical=false
   fi
   if [[ -n ${NORN_CI_BASE:-} && $run_datafusion == true ]]; then
@@ -61,12 +53,27 @@ if [[ $features_mode != full ]]; then
         crates/norn-cell-do/src/lib.rs crates/norn-cell-do/Cargo.toml \
         Cargo.toml Cargo.lock scripts/ci/features.sh)"
       if [[ -z $datafusion_diff ]]; then
-        echo "DataFusion feature inputs unchanged; skipping datafusion feature matrix"
+        echo "DataFusion feature inputs unchanged; skipping datafusion feature matrix" >&2
         run_datafusion=false
       fi
     fi
   fi
 fi
+
+# The PR planner uses the same decision before allocating any worker.
+if [[ ${1:-} == --plan ]]; then
+  if [[ $run_canonical == true || $run_datafusion == true ]]; then echo run; else echo skip; fi
+  exit 0
+fi
+
+export PYTHONSAFEPATH=1
+export PYTHONDONTWRITEBYTECODE=1
+PYTHONPYCACHEPREFIX="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-pycache.XXXXXX")"
+export PYTHONPYCACHEPREFIX
+python3 -c 'import sys; sys.exit(0 if sys.flags.safe_path and sys.dont_write_bytecode and sys.pycache_prefix else 1)' || { echo "Python isolation not honoured" >&2; exit 1; }
+source scripts/ci/task-env.sh
+export NORN_UPSTREAM_FIXTURE_DIR="${NORN_UPSTREAM_FIXTURE_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-upstream-fixtures}"
+ensure_nextest
 
 if [[ $run_canonical == true ]]; then
   # Default-feature tests for these crates already run in native-1..2; only run

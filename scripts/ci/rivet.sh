@@ -1,18 +1,13 @@
 #!/usr/bin/env bash
 export PYTHONSAFEPATH=1
 export PYTHONDONTWRITEBYTECODE=1
-export PYTHONPYCACHEPREFIX="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-pycache.XXXXXX")"
-python3 -c 'import sys; sys.exit(0 if sys.flags.safe_path and sys.dont_write_bytecode and sys.pycache_prefix else 1)' || { echo "Python isolation not honoured" >&2; exit 1; }
 set -euo pipefail
+PYTHONPYCACHEPREFIX="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-pycache.XXXXXX")"
+export PYTHONPYCACHEPREFIX
+python3 -c 'import sys; sys.exit(0 if sys.flags.safe_path and sys.dont_write_bytecode and sys.pycache_prefix else 1)' || { echo "Python isolation not honoured" >&2; exit 1; }
 source scripts/ci/task-env.sh
 export NORN_UPSTREAM_FIXTURE_DIR="${NORN_UPSTREAM_FIXTURE_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-upstream-fixtures}"
-guard_dir="$PWD/crates/norn-skeleton-guard"
-guard_target=(--target-dir "$guard_dir/target")
-norn_guard="$guard_dir/target/release/norn-gate"
-if [[ ! -x $norn_guard ]]; then
-  cargo build --locked --release "${guard[@]}" "${guard_target[@]}" --bin norn-gate
-fi
-"$norn_guard" rivetkit-channel --root "$PWD" --base "${NORN_CI_BASE:-origin/main}" --require-lock
+bash scripts/ci/task-env.sh gate rivetkit-channel --root "$PWD" --base "${NORN_CI_BASE:-origin/main}" --require-lock
 ensure_tool cargo-deny 0.22.2 cargo-deny
 (
   cd crates/norn-cell-rivet

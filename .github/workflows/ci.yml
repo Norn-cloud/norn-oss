@@ -38,6 +38,8 @@ jobs:
           echo "$RUNNER_TEMP/moon-bin" >> "$GITHUB_PATH"
       - name: Plan the task groups
         id: plan
+        env:
+          NORN_CI_FEATURES_MODE: pr
         run: |
           set -euo pipefail
           groups=$(python3 -I scripts/ci/affected.py groups --split-checks --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY")
@@ -207,7 +209,7 @@ jobs:
     needs: [plan]
     if: ${{ needs.plan.result == 'success' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.plan.outputs.groups != '[]' }}
     environment: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-writer' || '' }}
-    runs-on: ${{ vars.NORN_MAIN_RUNNER != '' && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && vars.NORN_MAIN_RUNNER || vars.NORN_PR_RUNNER != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && (matrix.task == vars.NORN_PR_PRIORITY_TASK && vars.NORN_PR_PRIORITY_RUNNER || vars.NORN_PR_RUNNER) || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.NORN_MAIN_RUNNER != '' && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && vars.NORN_MAIN_RUNNER || vars.NORN_PR_RUNNER != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && vars.NORN_PR_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 90
     permissions:
       contents: read # Check out this commit with its history.
@@ -294,8 +296,18 @@ jobs:
             .moon/cache/outputs
           key: moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-${{ env.NORN_CACHE_GROUP }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-${{ env.NORN_CACHE_GROUP }}-
+      - name: Restore the tested gate for native checks
+        id: native-gate
+        if: >-
+          (matrix.task == 'native-1' && (needs.plan.outputs.selection == '' || contains(needs.plan.outputs.selection, 'scripts:runnable-status'))) ||
+          (matrix.task == 'native-2' && (needs.plan.outputs.selection == '' || contains(needs.plan.outputs.selection, 'rivet-rust:check')))
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: crates/norn-skeleton-guard/target/release/norn-gate
+          key: docs-gate-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', '.cargo/**', 'scripts/ci/guard-suite.sh') }}
       - name: Run the task group
         env:
+          NORN_NATIVE_GATE_HIT: ${{ steps.native-gate.outputs.cache-hit }}
           NORN_CI_SELECTION: ${{ needs.plan.outputs.selection }}
           NORN_MBX_BUCKET: ${{ steps.cache-creds.outputs.norn_sccache_bucket }}
           NORN_MBX_ENDPOINT: ${{ steps.cache-creds.outputs.norn_sccache_endpoint }}

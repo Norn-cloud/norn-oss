@@ -12,9 +12,8 @@ for self-hosted jobs and baked VMs, and `local` elsewhere. Override with
 | Pull request | `norn-pr` | `NORN_PR_RUNNER` | heavy `test` groups of same-repository pull requests by maintainers | 2, at most 3 |
 | Main | `norn-main` | `NORN_MAIN_RUNNER` | heavy `test` groups of merge groups, pushes to `main`, and `nightly` | 1, at most 2 |
 
-Pools share no VMs and use at most four runners total. Eligible PRs can
-route one matrix task to a faster runner via `NORN_PR_PRIORITY_TASK` and
-`NORN_PR_PRIORITY_RUNNER`. Unset either to use the PR default. When WASM
+Each pool uses one runner size. Native workers reuse the tested main gate
+on an exact match and build it locally on a miss. When WASM
 target checks coincide with parity or authoring, `checks-lint` restores
 only lint archives and `checks-runtime` uses the full main checks cache.
 
