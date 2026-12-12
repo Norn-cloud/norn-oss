@@ -107,21 +107,25 @@ impl PackSeal {
         self
     }
 
+    pub(crate) fn check_initial(&self, proposed: &str) -> Result<(), Refusal> {
+        if pins(proposed, &self.baseline.keys().cloned().collect())? != self.baseline {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
     fn review(
         &self,
         scope: &CellScope,
         active: Option<&InstalledDefinitionSet>,
         proposed: &str,
     ) -> Result<Option<serde_json::Value>, Refusal> {
+        let Some(active) = active else {
+            self.check_initial(proposed)?;
+            return Ok(None);
+        };
         let ids = self.baseline.keys().cloned().collect();
         let next = pins(proposed, &ids)?;
-        let Some(active) = active else {
-            return if next == self.baseline {
-                Ok(None)
-            } else {
-                Err(denied())
-            };
-        };
         let prior = pins(&active.canonical_set, &ids)?;
         if prior == next {
             return Ok(None);

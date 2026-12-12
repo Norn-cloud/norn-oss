@@ -45,7 +45,7 @@ use crate::cell_definitions::{
 };
 use crate::clock::{Clock as _, ManualClock};
 use crate::definition_routes::{DefinitionKinds, checker_restatement};
-use crate::host::DevHost;
+use crate::host::{DevHost, PackSeal};
 use crate::kernel_set::{self, AdmittedSet, KernelRefusal};
 use crate::label_routes::{LabelsQuery, NornLabelsCatalog, get_labels};
 use crate::object_query::ObjectQueryParams;
@@ -150,6 +150,7 @@ fn kernel_refusal_to_refusal(refusal: KernelRefusal) -> Refusal {
 
 fn provision_fresh_store(
     engine: NativeEngine,
+    seal: Option<&PackSeal>,
     scope: &CellScope,
     base: &[ArtifactEnvelope],
     clock_ms: u64,
@@ -164,6 +165,9 @@ fn provision_fresh_store(
     }
     let admitted: AdmittedSet =
         kernel_set::admit_initial_base(base).map_err(kernel_refusal_to_refusal)?;
+    if let Some(policy) = seal {
+        policy.check_initial(&admitted.canonical_set)?;
+    }
     let model = crate::host::reopen_model(
         &admitted.canonical_set,
         crate::action_admission::Serving::ACTIONS,
@@ -183,6 +187,7 @@ fn provision_fresh_store(
 
 fn open_or_provision_store(
     engine: NativeEngine,
+    seal: Option<&PackSeal>,
     scope: &CellScope,
     base: &[ArtifactEnvelope],
     clock_ms: u64,
@@ -194,7 +199,7 @@ fn open_or_provision_store(
             .map_err(Refusal::host)?;
         return HostStore::from_engine(engine, model).map_err(Refusal::host);
     }
-    provision_fresh_store(engine, scope, base, clock_ms)
+    provision_fresh_store(engine, seal, scope, base, clock_ms)
 }
 
 fn encode_apply_body(artifacts: &[Box<RawValue>], expected_version: u64) -> String {
@@ -233,7 +238,7 @@ impl LocalCell {
         packs: &LocalCellPacks<'_>,
     ) -> Result<Self, Refusal> {
         let engine = NativeEngine::open_in_memory().map_err(Refusal::host)?;
-        Self::open_engine(engine, scope, clock_ms, packs, echo_payload, true)
+        Self::open_engine(engine, scope, clock_ms, packs, echo_payload, true, None)
     }
 
     #[cfg(feature = "scenario-harness")]
@@ -244,7 +249,7 @@ impl LocalCell {
         responder: impl FnMut(&Command<RuntimeObject>) -> RuntimeObject + Send + 'static,
     ) -> Result<Self, Refusal> {
         let engine = NativeEngine::open_in_memory().map_err(Refusal::host)?;
-        Self::open_engine(engine, scope, clock_ms, packs, responder, true)
+        Self::open_engine(engine, scope, clock_ms, packs, responder, true, None)
     }
 
     #[cfg(feature = "scenario-harness")]
@@ -287,7 +292,7 @@ impl LocalCell {
         packs: &LocalCellPacks<'_>,
     ) -> Result<Self, Refusal> {
         let engine = NativeEngine::open(db_path, StoreOptions::default()).map_err(Refusal::host)?;
-        Self::open_engine(engine, scope, clock_ms, packs, echo_payload, false)
+        Self::open_engine(engine, scope, clock_ms, packs, echo_payload, false, None)
     }
 
     /// A fresh memory engine stays private through startup, so the policy can
@@ -299,11 +304,16 @@ impl LocalCell {
         packs: &LocalCellPacks<'_>,
         responder: impl FnMut(&Command<RuntimeObject>) -> RuntimeObject + Send + 'static,
         fresh_in_memory: bool,
+        seal: Option<PackSeal>,
     ) -> Result<Self, Refusal> {
         Self::validate_scope(&scope)?;
         let base = decode_base_artifacts(packs.base_artifacts)?;
-        let store = open_or_provision_store(engine, &scope, &base, clock_ms)?;
+        let store = open_or_provision_store(engine, seal.as_ref(), &scope, &base, clock_ms)?;
         let host = DevHost::from_store(store, scope.clone(), responder)?;
+        let host = match seal {
+            Some(policy) => host.with_pack_seal(policy),
+            None => host,
+        };
         let cell = Self::new(host, clock_ms, Arc::default());
         cell.capture_authority(!fresh_in_memory)?;
         if !packs.app_artifacts.is_empty() {

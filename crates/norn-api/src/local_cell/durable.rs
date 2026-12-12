@@ -28,12 +28,45 @@ impl LocalCell {
         clock_ms: u64,
         packs: &LocalCellPacks<'_>,
     ) -> Result<Self, Refusal> {
+        Self::open_wal_with_policy(db_path, scope, clock_ms, packs, None)
+    }
+
+    /// Enforce an operator seal before provisioning and on every subsequent install.
+    /// The initial base must contain the protected release. Supply the policy on
+    /// every writer and reopen. A prior authorized deviation survives restart.
+    ///
+    /// # Errors
+    /// As [`Self::open_wal_file`], including refusal of a mismatched base.
+    pub fn open_sealed_wal_file(
+        db_path: &Path,
+        scope: CellScope,
+        clock_ms: u64,
+        packs: &LocalCellPacks<'_>,
+        policy: crate::host::PackSeal,
+    ) -> Result<Self, Refusal> {
+        Self::open_wal_with_policy(db_path, scope, clock_ms, packs, Some(policy))
+    }
+
+    /// Protected IDs diverging from the configured baseline, or no seal.
+    /// # Errors
+    /// Missing or unreadable installed definitions.
+    pub fn pack_seal_deviations(&self) -> Result<Option<Vec<String>>, Refusal> {
+        self.host.pack_seal_deviations()
+    }
+
+    fn open_wal_with_policy(
+        db_path: &Path,
+        scope: CellScope,
+        clock_ms: u64,
+        packs: &LocalCellPacks<'_>,
+        policy: Option<crate::host::PackSeal>,
+    ) -> Result<Self, Refusal> {
         let options = StoreOptions {
             journal_mode: JournalMode::Wal,
             ..StoreOptions::default()
         };
         let engine = NativeEngine::open(db_path, options).map_err(Refusal::host)?;
-        Self::open_engine(engine, scope, clock_ms, packs, echo_payload, false)
+        Self::open_engine(engine, scope, clock_ms, packs, echo_payload, false, policy)
     }
 
     /// Serve one `/v1/definitions:stage*` request through the shared governed
