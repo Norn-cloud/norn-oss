@@ -88,7 +88,8 @@ impl PackSeal {
 
     /// Build the exact scope, cell, version, and set bytes for offline root
     /// review. Sign only after reviewing both admitted sets. The host needs no
-    /// signing secret.
+    /// signing secret. Version 2 binds raw UTF-8 digests alongside the NFC
+    /// display text. Earlier approvals must be signed again.
     /// # Errors
     /// Missing scope, empty or oversized rationale, or encoding failure.
     pub fn review_bytes(
@@ -106,16 +107,19 @@ impl PackSeal {
         {
             return Err(denied());
         }
+        let scope_key = scope.key();
         norn_ir::canonical::canonical_json_of(&(
-            "norn.pack-seal.override/v1",
+            "norn.pack-seal.override/v2",
             "I acknowledge loss of inherited guarantees",
-            scope.key(),
+            &scope_key,
+            sha256_hex(scope_key.as_bytes()),
             cell_id.as_str(),
             active.version.to_string(),
             sha256_hex(active.canonical_set.as_bytes()),
             sha256_hex(proposed.as_bytes()),
             &self.baseline,
             reason,
+            sha256_hex(reason.as_bytes()),
         ))
         .map_err(Refusal::host)
     }

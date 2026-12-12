@@ -378,7 +378,7 @@ mod tests {
         let mut initial = def_input(original.clone(), "v1", 1);
         initial.diff["packSealPolicy"] = policy()?.fingerprint().map_err(|e| e.message)?.into();
         let store = HostStore::provision_definitions(NativeEngine::open(&dir.path().join("sealed.sqlite"), StoreOptions::default())?, model(&original)?, &initial, &scope.key())?;
-        let (cell_id, reason) = (store.cell_id()?.ok_or("missing cell ID")?, "reviewed migration");
+        let (cell_id, reason) = (store.cell_id()?.ok_or("missing cell ID")?, "reviewed caf\u{e9}");
         let mut host = DevHost::from_store(store, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?; let active = host.active_definitions().map_err(|e| e.message)?.ok_or("missing active definitions")?;
         #[cfg(feature = "native")]
         {
@@ -398,8 +398,10 @@ mod tests {
         host = host.with_pack_seal(policy()?);
         let unsigned = host.install_definitions(model(&drift)?, def_input(drift, "v2", 2), Some(1)); assert_eq!(unsigned.err().ok_or("missing approval accepted")?.code, "defs.sealed");
         let (foreign, other_cell) = (CellScope { environment_id: "other".into(), ..scope.clone() }, norn_ir::cell_id::CellId::try_from("f".repeat(32))?);
+        let review_at = |env: &str| policy()?.review_bytes(&CellScope { environment_id: env.into(), ..scope.clone() }, &cell_id, &active, &changed, reason).map_err(|e| e.message);
+        assert_ne!(review_at("caf\u{e9}")?, review_at("cafe\u{301}")?);
         for (key, rationale, signed_scope, signed_cell, proposal, ok) in [
-            (8, reason, &scope, &cell_id, &changed, false), (7, "different", &scope, &cell_id, &changed, false),
+            (8, reason, &scope, &cell_id, &changed, false), (7, "different", &scope, &cell_id, &changed, false), (7, "reviewed cafe\u{301}", &scope, &cell_id, &changed, false),
             (7, reason, &foreign, &cell_id, &changed, false), (7, reason, &scope, &other_cell, &changed, false),
             (7, reason, &scope, &cell_id, &original, false), (7, reason, &scope, &cell_id, &changed, true),
         ] {
