@@ -637,7 +637,7 @@ cargo() { record "$1"; }
             (Path(tmp) / "moon").write_text('#!/bin/sh\necho "$*" >> calls\nexec "$REAL_MOON" "$@"\n')
             (Path(tmp) / "moon").chmod(0o755)
             (root / "scripts/ci").mkdir(parents=True)
-            for name in ("moon-group.sh", "affected.py"):
+            for name in ("moon-group.sh", "affected.py", "checks-cache.sh"):
                 shutil.copyfile(affected.REPO / "scripts/ci" / name, root / "scripts/ci" / name)
             (root / ".moon").mkdir()
             (root / ".moon/workspace.yml").write_text("projects: {scripts: scripts, authoring: authoring}\n")
@@ -648,7 +648,13 @@ tasks:
     command: noop
     deps: ["authoring:test", "~:clients"]
   clients:
-    script: echo "clients $CARGO_BUILD_JOBS" >> ../trace
+    script: |
+      source ci/checks-cache.sh
+      report() {
+        echo '{"version":6,"session_duration_ns":1000000000,"hits":2,"misses":1,"unconsulted":0,"prefetched_actions":4,"downloaded_bytes":1048576}' > "$MBX_STATS_REPORT"
+      }
+      with_checks_cache lint report
+      echo "clients $CARGO_BUILD_JOBS" >> ../trace
     env:
       CARGO_BUILD_JOBS: "${NORN_CI_AUX_JOBS:-8}"
     deps: ["authoring:install"]
@@ -672,6 +678,8 @@ tasks:
                 subprocess.run(command, cwd=root, env=env, check=True, stdout=subprocess.PIPE)
             summary = (Path(tmp) / "summary").read_text()
             self.assertEqual(summary.count("Moon pass took"), 2)
+            self.assertEqual(summary.count("| lint | 1.0 | 2 | 1 | 0 | 4 | 1.0 |"), 1)
+            self.assertFalse(list(Path(tmp).glob("norn-mbx.*")))
             self.assertIn("`scripts:clients`", summary)
             self.assertIn("`authoring:test`", summary)
             self.assertEqual((root / "calls").read_text().splitlines(), [
@@ -782,6 +790,29 @@ tasks:
                         self.assertEqual(args[7:], [])
                     else:
                         self.assertIn("clippy::similar_names", args[7:])
+
+    def test_compiler_sessions_keep_both_demo_invocations_and_ignore_invalid_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = """source scripts/ci/checks-cache.sh
+record() { echo "$MBX_STATS_REPORT"; }
+with_checks_cache demo record
+echo "${MBX_STATS_REPORT:-unset}"
+"""
+            stats = dict(version=6, session_duration_ns=1_500_000_000, hits=95, misses=12,
+                         unconsulted=51, prefetched_actions=1079, downloaded_bytes=12 * 2**30)
+            for _ in range(2):
+                path, parent = subprocess.check_output(["bash", "-ec", script], cwd=affected.REPO,
+                                                       env=dict(NORN_CI_MBX_REPORTS=tmp), text=True).splitlines()
+                self.assertEqual(parent, "unset")
+                Path(path).write_text(json.dumps(stats))
+            (root / "checker.1.json").write_text("truncated")
+            (root / "cell.2.json").write_text(json.dumps(dict(stats, hits="untrusted")))
+            (root / "custom.3.json").write_text(json.dumps(stats))
+            (root / "lint.4.json").symlink_to(path)
+            rows = affected.compiler_sessions(root)
+            self.assertEqual(rows[3:], ["| demo | 1.5 | 95 | 12 | 51 | 1079 | 12288.0 |"] * 2)
+            self.assertEqual(affected.compiler_sessions(root / "empty"), [])
 
     def test_prefetch_split_waits_for_a_matching_base_writer(self):
         with tempfile.TemporaryDirectory() as tmp:

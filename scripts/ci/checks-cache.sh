@@ -5,6 +5,10 @@
 with_checks_cache() {
   local lane=$1
   shift
+  if [[ -n ${NORN_CI_MBX_REPORTS:-} && -z ${MBX_STATS_REPORT:-} ]]; then
+    # The demo is built once and executed later. Keep both sessions.
+    local -x MBX_STATS_REPORT="$NORN_CI_MBX_REPORTS/$lane.$BASHPID.json"
+  fi
   # A PR introducing this split can only read the original cache. Wait
   # for the base branch to carry the corresponding writer before switching.
   if [[ ${NORN_CI_SCOPE:-} == affected && ${MBX_REMOTE_NAMESPACE:-} == norn-oss-checks ]] &&

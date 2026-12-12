@@ -351,6 +351,29 @@ def lint_archives(cache: Path) -> list[str]:
     return archives
 
 
+def compiler_sessions(directory: Path) -> list[str]:
+    """Only numeric fields from mbx 2.0 session reports enter the job summary."""
+    rows = []
+    for path in sorted(directory.glob("*.json")):
+        match = re.fullmatch(r"(lint|checker|cell|demo)\.\d+\.json", path.name)
+        if not match or path.is_symlink() or not path.is_file():
+            continue
+        try:
+            stats = json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            continue
+        keys = ("session_duration_ns", "hits", "misses", "unconsulted", "prefetched_actions", "downloaded_bytes")
+        if not isinstance(stats, dict) or stats.get("version") != 6 or not all(
+                type(stats.get(k)) is int and 0 <= stats[k] < 2 ** 64 for k in keys):
+            continue
+        ns, hits, misses, unknown, fetched, size = (stats[k] for k in keys)
+        rows.append(f"| {match[1]} | {ns / 1e9:.1f} | {hits} | {misses} | {unknown} | {fetched} | {size / 2**20:.1f} |")
+    if not rows:
+        return []
+    return ["", "| Compiler session | Seconds | Hits | Misses | No lookup | Prefetched | Download MiB |",
+            "|---|---:|---:|---:|---:|---:|---:|", *rows]
+
+
 def task_times(path: Path) -> str:
     """Report each pass separately because Moon overwrites its report on every run."""
     data = json.loads(path.read_bytes())
@@ -366,6 +389,8 @@ def task_times(path: Path) -> str:
     lines = [f'Moon pass took {data["duration"]["secs"]}s. {cached}/{len(rows)} tasks cached.',
              "", "| Slowest tasks | Seconds | Result |", "|---|---:|---|"]
     lines.extend(f"| `{name}` | {secs} | {status} |" for secs, name, status in sorted(rows, reverse=True)[:5])
+    if directory := os.environ.get("NORN_CI_MBX_REPORTS"):
+        lines.extend(compiler_sessions(Path(directory)))
     return "\n".join(lines) + "\n"
 
 

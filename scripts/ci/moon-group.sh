@@ -152,6 +152,12 @@ if { ((mbx_has_remote)) || [[ -d $mbx_cache_dir ]]; } && command -v mbx > /dev/n
 fi
 run_moon() {
   local result=0
+  local -x NORN_CI_MBX_REPORTS=""
+  if [[ $group == checks && -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+    # Use a fresh directory per pass. Restored Moon logs contain the
+    # original build's downloads, which do not belong to this run.
+    NORN_CI_MBX_REPORTS=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-mbx.XXXXXX")
+  fi
   if [[ ${selection_args[1]} == checks-lint && -n ${GITHUB_ACTIONS:-} ]]; then
     # Keep streaming warnings, but repeat the first errors after parallel output.
     moon run "$@" 2>&1 | awk '
@@ -167,6 +173,7 @@ run_moon() {
     python3 -I scripts/ci/affected.py task-times >> "$GITHUB_STEP_SUMMARY" ||
       echo "::notice::Moon timing report unavailable"
   fi
+  if [[ -n $NORN_CI_MBX_REPORTS ]]; then rm -rf -- "$NORN_CI_MBX_REPORTS"; fi
   return "$result"
 }
 # The release matrix needs every documented package even on an affected run.
