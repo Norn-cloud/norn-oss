@@ -78,6 +78,49 @@ pub struct TimerDeadline<'a> {
     pub id: &'a str,
 }
 
+/// A failure counts against this incarnation only. A saturated count never wraps.
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r >= 1,
+    match previous {
+        None => r == 1,
+        Some((generation, count)) => {
+            if generation != incarnation { r == 1 }
+            else if count == u32::MAX { r == u32::MAX }
+            else { r as int == count as int + 1 }
+        },
+    },
+))]
+pub const fn retry_attempt(incarnation: u64, previous: Option<(u64, u32)>) -> u32 {
+    match previous {
+        Some((generation, count)) if generation == incarnation => {
+            let Some(next) = count.checked_add(1) else {
+                return u32::MAX;
+            };
+            next
+        }
+        None | Some(_) => 1,
+    }
+}
+
+/// One exponential retry step, capped even if the mathematical sum overflows.
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r <= cap,
+    delay <= cap ==> r >= delay,
+    if (delay as int + delay as int) < cap as int {
+        r as int == delay as int + delay as int
+    } else {
+        r == cap
+    },
+))]
+pub const fn double_backoff(delay: u64, cap: u64) -> u64 {
+    match delay.checked_add(delay) {
+        Some(sum) if sum < cap => sum,
+        None | Some(_) => cap,
+    }
+}
+
 /// A retry defers precisely the incarnation that failed. A stale record
 /// cannot postpone a new item that reused its key.
 #[must_use]

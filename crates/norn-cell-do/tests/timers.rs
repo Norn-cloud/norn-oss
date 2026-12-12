@@ -27,6 +27,7 @@ use norn_api::definition_routes::DefinitionKinds;
 use norn_api::host::DevHost;
 use norn_api::scope::CellScope;
 use norn_api::timers::{DueWork, next_due, run_due};
+use norn_cell::due_retry::backoff;
 use norn_cell::engine::{
     EngineFault, EngineFaultKind, FaultEngine, FaultSwitch, NativeEngine, SqlEngine,
 };
@@ -257,37 +258,36 @@ fn failing_items_never_starve_a_healthy_one() {
     drop(other);
     assert_eq!(next_due(&cell.host).unwrap(), Some(deadline - 1_000));
 
-    let first = run_due(&cell.host, at(deadline)).unwrap();
-    assert_eq!(first.decisions, 0, "{first:?}");
-    assert_eq!(first.failed.len(), 64, "every try counts toward the budget");
-    assert_eq!(
-        first.next,
-        Some(deadline),
-        "work was left for the next wake"
-    );
-
-    let second = run_due(&cell.host, at(deadline)).unwrap();
-    assert_eq!(second.decisions, 1, "{second:?}");
-    assert_eq!(second.failed.len(), 1, "only the stuck timer not tried yet");
-    assert_eq!(state(&cell), json!("failed_expired"));
-    let retry = deadline + norn_api::timers::STUCK_RETRY_MS;
-    assert_eq!(second.next, Some(retry));
-    assert_eq!(next_due(&cell.host).unwrap(), Some(retry));
-    assert_eq!(
-        run_due(&cell.host, at(retry - 1)).unwrap(),
-        DueWork {
-            next: Some(retry),
+    let mut now = deadline;
+    for minutes in [1_u64, 2, 4, 8, 16, 32, 60, 60] {
+        let first = run_due(&cell.host, at(now)).unwrap();
+        assert_eq!(
+            (first.decisions, first.failed.len(), first.next),
+            (0, 64, Some(now))
+        );
+        let second = run_due(&cell.host, at(now)).unwrap();
+        assert_eq!(second.decisions, u32::from(now == deadline));
+        assert_eq!(second.failed.len(), 1);
+        assert_eq!(state(&cell), json!("failed_expired"));
+        let delay = minutes.checked_mul(60_000).unwrap();
+        now = now.checked_add(delay).unwrap();
+        assert_eq!(second.next, Some(now));
+        assert_eq!(next_due(&cell.host).unwrap(), Some(now));
+        let idle = DueWork {
+            next: Some(now),
             ..DueWork::default()
-        }
-    );
-    let retried = run_due(&cell.host, at(retry)).unwrap();
-    assert_eq!(retried.failed.len(), 64, "{retried:?}");
-    let doubled = run_due(&cell.host, at(retry)).unwrap();
-    assert_eq!(doubled.failed.len(), 1, "{doubled:?}");
-    assert_eq!(
-        doubled.next,
-        Some(retry + 2 * norn_api::timers::STUCK_RETRY_MS)
-    );
+        };
+        assert_eq!(run_due(&cell.host, at(now - 1)).unwrap(), idle);
+    }
+    for (attempts, expected) in [
+        (0, 1),
+        (34, 1_u64 << 33),
+        (64, 1_u64 << 63),
+        (65, u64::MAX),
+        (u32::MAX, u64::MAX),
+    ] {
+        assert_eq!(backoff(attempts, 1, u64::MAX), expected);
+    }
 }
 
 /// DECISION-TERMINAL-1: an expiry records the step's `Expired` result in
