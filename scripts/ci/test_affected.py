@@ -632,6 +632,8 @@ cargo() {
         scripts = tasks("scripts/moon.yml")
         consumers = {name: rust[name] for name in ("shared", "tests-1", "tests-2", "features", "clippy")}
         consumers.update({name: scripts[name] for name in ("clients", "runnable-status")})
+        authoring = tasks("tools/norn-ts/moon.yml")
+        consumers.update({name: authoring[name] for name in ("fixtures", "smoke")})
         cases = {
             "tools/norn-ts/src/sample.ts": {"authoring", *consumers},
             "tools/norn-ts/test/sample.ts": {"authoring", *consumers},
@@ -639,12 +641,12 @@ cargo() {
             "tools/norn-ts/profile/sample.json": {"native", "authoring", *consumers},
             "tools/norn-ts/fixtures/sample.ts": {"authoring", *consumers},
             "tools/norn-ts/corpus/sample.ts": {"authoring", *consumers},
-            "scripts/ci/authoring.sh": {"authoring", *consumers},
-            "scripts/ci/authoring-tests.sh": {"authoring", *consumers},
-            "scripts/ci/wasm-parity.sh": {"authoring", "checker-oracle", "cell-oracle", "demo", "parity", *consumers},
+            "scripts/ci/authoring.sh": {"authoring", "fixtures"},
+            "scripts/ci/authoring-tests.sh": {"authoring", "smoke"},
+            "scripts/ci/wasm-parity.sh": {"checker-oracle", "cell-oracle", "demo", "parity"},
             "scripts/importers/erpnext_runtime.py": {"authoring", *consumers},
             "scripts/importers/erpnext-runtime.lock.json": {"authoring", *consumers},
-            "crates/norn-cli/cli.contract.json": {"authoring", "demo", "parity", "clients", "tests-1", "tests-2", "clippy"},
+            "crates/norn-cli/cli.contract.json": {"authoring", "demo", "parity", "clients", "tests-1", "tests-2", "clippy", "fixtures", "smoke"},
             "crates/norn-cli/src/main.rs": {"native", "authoring", "demo", "parity"},
             "crates/norn-checker-wasm/tests/parity/cases.json": {"checker-oracle", "parity"},
             "crates/norn-checker-wasm/tests/parity/parity.mjs": {"parity"},
