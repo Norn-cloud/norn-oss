@@ -196,8 +196,9 @@ fn reconcile_scoped_instances_before_admission() {
         let template = entries.last().expect("leaf").clone();
         let (mut instances, mut proposals) = (Vec::new(), Vec::new());
         let keys = mismatch.split('+').filter(|k| contract.get(*k).is_some());
+        effect["authority"] = json!("cafe\u{0301}");
         for key in keys.clone() {
-            effect[key] = ["cafe\u{0301}", "other"][usize::from(mismatch != "authority")].into();
+            effect[key] = json!("other");
         }
         let (mut import, mut children) = (json!({}), Vec::new());
         for i in std::iter::once(0).chain((1..=count).rev()) {
@@ -224,7 +225,7 @@ fn reconcile_scoped_instances_before_admission() {
             }
             let pack = artifact(&entry);
             let pin = norn_checker::receipt::ArtifactRef::of(&pack).expect("pin");
-            if i > 0 && effect == contract {
+            if i > 0 && mismatch.is_empty() {
                 let (name, version, hash) = (&pin.artifact_id, &pin.version, &pin.sha256);
                 proposals.push(format!("{id:?}={name:?}@{version}#{hash}"));
             }
@@ -261,8 +262,7 @@ fn reconcile_scoped_instances_before_admission() {
         let items = review(&set, &[]).obligations;
         set.reverse();
         assert_eq!(items, review(&[], &set).obligations);
-        let fields = items.iter().flat_map(|i| &i.conflicting_fields);
-        assert!(mismatch == "authority" || fields.map(String::as_str).eq(keys));
+        assert!(items.iter().flat_map(|i| &i.conflicting_fields).eq(keys));
         if matches!(mismatch, "dependency" | "legacy" | "alternative") {
             let proposal = &items[0].proposals[0];
             assert_eq!(json!(proposal.effect), contract);
