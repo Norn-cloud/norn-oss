@@ -116,9 +116,24 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     }
     let (page, bound) = actor(&mut src)?.prepare_sweep(0, None)?;
     assert_eq!((page.len(), bound), (64, Some(66)));
-    let lost = page.first().ok_or("empty page")?.body();
-    let received = post(&mut dst, lost, 3);
+    let lost = page.first().ok_or("empty page")?;
+    let received = post(&mut dst, lost.body(), 3);
     assert_eq!(received.status, 200);
+    let crash = || {
+        faults.arm(EngineFault {
+            transaction: 1,
+            at_statement: u32::MAX,
+            kind: EngineFaultKind::Crash,
+        })
+    };
+    let reply = DispatchResponse {
+        status: received.status,
+        body: received.body.clone(),
+    };
+    crash();
+    let interrupted = actor(&mut src)?.acknowledge_dispatch(3, lost, Some(reply.clone()));
+    assert!(interrupted.is_err());
+    assert!(faults.disarm());
     drop(src);
     let mut src = open("src", 1)?.1;
     actor(&mut src)?.submit(67, 4, reservation(&page_budget, 1))?;
@@ -127,10 +142,19 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     assert_eq!((tail.len(), resume), (1, None));
     let (retry, next_bound) = actor(&mut src)?.prepare_sweep(0, resume)?;
     assert_eq!(next_bound, Some(67));
-    assert_eq!(
-        post(&mut dst, retry.first().ok_or("no retry")?.body(), 5),
-        received
-    );
+    let retried = retry.first().ok_or("no retry")?;
+    assert_eq!(post(&mut dst, retried.body(), 5), received);
+    let sender = actor(&mut src)?;
+    assert!(matches!(
+        sender.submit(68, 3, reservation(&page_budget, 1)),
+        Err(Fe::ClockRegression)
+    ));
+    for request in [lost, retried] {
+        assert!(sender.acknowledge_dispatch(3, request, Some(reply.clone()))?);
+        let pending = sender.actor().outbox(0, 1)?;
+        assert_eq!(pending.value.first().map(|m| m.sender_commit_seq), Some(3));
+        assert_eq!(pending.frontier.sequences().get(&origin), Some(&68));
+    }
     let shares = [(origin.clone(), 60), (target.clone(), 40)];
     let genesis = EscrowBudget::new("cap".into(), 100, shares.into())?;
     let budget = &genesis.id()?;
@@ -192,11 +216,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     }
     let altered = one.replace("\"amount\":7", "\"amount\":8");
     assert_eq!(post(&mut b, &altered, 3).status, 403);
-    faults.arm(EngineFault {
-        transaction: 1,
-        at_statement: u32::MAX,
-        kind: EngineFaultKind::Crash,
-    });
+    crash();
     assert_eq!(post(&mut b, two, 3).status, 409);
     assert!(faults.fired());
     drop((y, b));

@@ -561,7 +561,9 @@ impl<E: SqlEngine> HostedActor<E> {
 
     /// Verify a response to a prepared request and retire its outbox row only
     /// after a valid signed durable-inbox acknowledgement. `None`, malformed,
-    /// oversized, or negative responses leave the row retryable.
+    /// oversized, or negative responses leave the row retryable. If another
+    /// command advanced local time during delivery, retry only this authenticated
+    /// transport receipt at the durable floor. Never take time from the peer.
     /// # Errors
     /// Local store or signature serialization failure.
     pub fn acknowledge_dispatch(
@@ -613,7 +615,15 @@ impl<E: SqlEngine> HostedActor<E> {
         {
             return Ok(false);
         }
-        self.actor.acknowledge(now, &packet.delivery.message)?;
+        let message = &packet.delivery.message;
+        match self.actor.acknowledge(now, message) {
+            Ok(_) => {}
+            Err(FederationError::ClockRegression) => {
+                let floor = self.actor.read(|reader| reader.clock_floor())?.value;
+                self.actor.acknowledge(floor.max(now), message)?;
+            }
+            Err(error) => return Err(error),
+        }
         Ok(true)
     }
 }

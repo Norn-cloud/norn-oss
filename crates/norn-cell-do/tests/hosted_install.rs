@@ -719,47 +719,27 @@ fn principal_inputs_survive_a_rollback_and_a_restart() {
 
     cell.applied(&plain, base + 2);
     assert_eq!(cell.approve("r4", "member", "a4")["outcome"], "committed");
-    let replayed = cell.act(APPROVE, "member", &json!({ "id": "r1" }), "a1");
-    assert_eq!(
-        json_of(&replayed)["outcome"],
-        "replayed",
-        "{}",
-        replayed.body
-    );
-    assert_eq!(
-        cell.stored(calls, "a2")["values"]["principalInputs"],
-        recorded
-    );
-
+    let replay = |cell: &mut Cell, id: &str, role: &str, key: &str| {
+        let response = cell.act(APPROVE, role, &json!({ "id": id }), key);
+        let body = json_of(&response);
+        assert_eq!(body["outcome"], "replayed", "{body}");
+    };
+    let retained = |cell: &mut Cell| {
+        let call = cell.stored(calls, "a2");
+        assert_eq!(call["values"]["principalInputs"], recorded);
+    };
+    replay(&mut cell, "r1", "member", "a1");
+    retained(&mut cell);
     drop(cell);
     let mut cell = Cell::opened(&path);
     assert_eq!(cell.version(), base + 3);
-    assert_eq!(
-        cell.stored(calls, "a2")["values"]["principalInputs"],
-        recorded
-    );
-    let replayed = cell.act(APPROVE, "member", &json!({ "id": "r4" }), "a4");
-    assert_eq!(
-        json_of(&replayed)["outcome"],
-        "replayed",
-        "{}",
-        replayed.body
-    );
-
+    retained(&mut cell);
+    replay(&mut cell, "r4", "member", "a4");
     cell.applied(&ruled, base + 3);
     for (id, role, key) in [("r2", "admin", "a2"), ("r3", "member", "a3")] {
-        let replayed = cell.act(APPROVE, role, &json!({ "id": id }), key);
-        assert_eq!(
-            json_of(&replayed)["outcome"],
-            "replayed",
-            "{}",
-            replayed.body
-        );
+        replay(&mut cell, id, role, key);
     }
-    assert_eq!(
-        cell.stored(calls, "a2")["values"]["principalInputs"],
-        recorded
-    );
+    retained(&mut cell);
 }
 
 /// S3: a request never supplies the principal. Both routes that take a
