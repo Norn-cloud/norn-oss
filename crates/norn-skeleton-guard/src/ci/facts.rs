@@ -76,12 +76,24 @@ impl FileFacts {
             laws: laws::summarize(text, syntax),
             datalog: crate::datalog_laws::SourceFacts::scan(text, syntax),
             lint: lint::summarize(text, syntax, source_crate(path) == Some(GUARD_CRATE)),
-            proof: lint::proof(syntax),
             sealed_idents: crate::ring0_boundary::sealed_idents(text),
             validators: validators.found,
             ..Self::default()
         };
+        let mut findings = lint::ProductionLints::default();
+        if facts.production {
+            findings.visit_file(syntax);
+            facts.proof = findings.escapes;
+        }
         if let Some(krate) = source_crate(path).filter(|_| facts.production) {
+            // Changed-file lint can see a test module without its cfg-gated parent.
+            if !path
+                .file_stem()
+                .and_then(std::ffi::OsStr::to_str)
+                .is_some_and(|stem| stem == "tests" || stem.ends_with("_tests"))
+            {
+                facts.lint.extend(findings.writes);
+            }
             for item in &syntax.items {
                 if let syn::Item::Use(import) = item
                     && production(&import.attrs)

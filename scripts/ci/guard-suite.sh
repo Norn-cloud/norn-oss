@@ -264,6 +264,12 @@ for local, expected in [("score", 1), ("assessment", 0)]:
     if len(hits) != expected or not report["ok"]:
         raise SystemExit(f"unexpected binding advisory for {local}: {report}")
 for rule, expression, expected in [
+    ("string-index-write", 'mixed["body"] = body', 1),
+    ("string-index-write", 'outer["nested"][r"key"] = value', 1),
+    ("string-index-write", '{ #[cfg(test)] mod cases { fn helper() { x["body"] = y; } } '
+                           '#[test] fn probe() { x["body"] = y; } '
+                           'values[0] = 1; map[key] = v; x.as_object_mut()?.insert("body".into(), body); '
+                           'x["body"] == body }', 0),
     ("unchecked-count-sum", "descriptions.len() + matches.count()", 1),
     ("unchecked-count-sum", "matches.count() + descriptions.len()", 1),
     ("unchecked-count-sum", "descriptions.len().saturating_add(matches.count())", 0),

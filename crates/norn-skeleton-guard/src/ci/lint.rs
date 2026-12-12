@@ -23,6 +23,7 @@ enum Rule {
     BareDocUrl,
     FormatPushString,
     UncheckedCountSum,
+    StringIndexWrite,
     DiscardedError,
     VerusAdmitOrAssumeFalse,
 }
@@ -37,6 +38,7 @@ impl Rule {
             Self::BareDocUrl => "bare-doc-url",
             Self::FormatPushString => "format-push-string",
             Self::UncheckedCountSum => "unchecked-count-sum",
+            Self::StringIndexWrite => "string-index-write",
             Self::DiscardedError => "discarded-error",
             Self::VerusAdmitOrAssumeFalse => "verus-admit-or-assume-false",
         }
@@ -56,6 +58,9 @@ impl Rule {
             Self::FormatPushString => "write formatted text directly to the string",
             Self::DiscardedError => {
                 "map_err discards the source when constructing a replacement error"
+            }
+            Self::StringIndexWrite => {
+                "use checked mutation such as as_object_mut()?.insert(...) instead of string indexing (clippy::indexing_slicing)"
             }
             Self::UncheckedCountSum => {
                 "adding a length and iterator count requires explicit overflow handling"
@@ -268,9 +273,9 @@ impl<'ast> Visit<'ast> for Lints<'_> {
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        let mut proof = Proof::default();
+        let mut proof = ProductionLints::default();
         proof.visit_macro(mac);
-        self.hits.append(&mut proof.0);
+        self.hits.append(&mut proof.escapes);
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
@@ -312,9 +317,12 @@ impl<'ast> Visit<'ast> for Lints<'_> {
 }
 
 #[derive(Default)]
-struct Proof(Vec<Hit>);
+pub(crate) struct ProductionLints {
+    pub(crate) escapes: Vec<Hit>,
+    pub(crate) writes: Vec<Hit>,
+}
 
-impl Proof {
+impl ProductionLints {
     fn tokens(&mut self, tokens: TokenStream) {
         let mut tokens = tokens.into_iter().peekable();
         while let Some(token) = tokens.next() {
@@ -338,7 +346,7 @@ impl Proof {
                                 }
                         };
                         if escape {
-                            self.0
+                            self.escapes
                                 .push(Hit::new(Rule::VerusAdmitOrAssumeFalse, ident.span()));
                         }
                     }
@@ -349,10 +357,23 @@ impl Proof {
     }
 }
 
-impl<'ast> Visit<'ast> for Proof {
+impl<'ast> Visit<'ast> for ProductionLints {
     production_node!(visit_item, Item);
     production_node!(visit_expr, Expr);
     production_members!();
+
+    fn visit_expr_assign(&mut self, assign: &'ast syn::ExprAssign) {
+        if let Expr::Index(place) = &*assign.left
+            && let Expr::Lit(key) = &*place.index
+            && matches!(key.lit, syn::Lit::Str(_))
+        {
+            self.writes.push(Hit::new(
+                Rule::StringIndexWrite,
+                place.bracket_token.span.open(),
+            ));
+        }
+        visit::visit_expr_assign(self, assign);
+    }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
         if mac
@@ -364,14 +385,6 @@ impl<'ast> Visit<'ast> for Proof {
             self.tokens(mac.tokens.clone());
         }
     }
-}
-
-pub(crate) fn proof(syntax: &syn::File) -> Vec<Hit> {
-    let mut proof = Proof::default();
-    if crate::production_ast::production(&syntax.attrs) {
-        proof.visit_file(syntax);
-    }
-    proof.0
 }
 
 pub(crate) fn gate_lengths(files: &crate::ci::cache::Summaries) -> Vec<Violation> {
