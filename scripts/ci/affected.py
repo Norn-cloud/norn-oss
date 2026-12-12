@@ -13,7 +13,8 @@ is a Moon project tagged `rust-crate` whose `dependsOn` mirrors Cargo
 their downstream dependents (`moon query projects --affected --downstream deep`), plus the
 crates whose dev-dependencies (`project.devDependsOn`) include one of those. A change to a
 shared Rust input outside the crates (the lockfile, Cargo config, vendored or patched
-sources, fixtures, generators: `rust:shared`) selects every crate.
+sources, fixtures, generators: `rust:shared`) selects every crate. An isolated change to
+a private integration test module targets its package like a test-only fixture.
 
     affected.py groups          JSON list of the task groups that have work, for the matrix
     affected.py docs-only       "true" iff NORN_CI_SCOPE=affected and every changed file is a Markdown doc
@@ -96,12 +97,13 @@ class Plan:
     """The affected tasks and crates of one change, read from Moon once."""
 
     def __init__(self, tasks: dict, projects: list, affected_tasks: set[str] | None,
-                 affected_projects: set[str] | None, root: Path = REPO):
+                 affected_projects: set[str] | None, root: Path = REPO, *, test_owner: str | None = None):
         self.root = root
         self.tasks = tasks
         self.projects = {project["id"]: project for project in projects}
         self.affected_tasks = affected_tasks
         self.affected_projects = affected_projects
+        self.test_owner = test_owner
 
     @property
     def full(self) -> bool:
@@ -139,6 +141,8 @@ class Plan:
         # Runtime fixtures outside crates affect their owning test package.
         # Moon reports these as affected tasks but not affected projects.
         tested = reached | {project for project in crates if f"{project}:fixture-inputs" in affected_tasks}
+        if self.test_owner is not None:
+            tested.add(self.test_owner)
         for project_id in crates:
             metadata = (self.projects[project_id]["config"].get("project") or {}).get("metadata") or {}
             if reached.intersection(metadata.get("devDependsOn") or []):
@@ -258,6 +262,33 @@ def affected_query_env(environ, tasks: dict) -> dict[str, str]:
     return {key: value for key, value in environ.items() if key not in inputs}
 
 
+def private_suite_owner(base: str, projects: list, root: Path = REPO) -> str | None:
+    """Only narrow edits to one existing direct module of a Cargo integration suite."""
+    diff = subprocess.check_output(
+        ["git", "diff", "--raw", "--no-renames", "-z", base, "HEAD"], cwd=root)
+    match = re.fullmatch(rb":100644 100644 [0-9a-f]+ [0-9a-f]+ M\x00(crates/[\w-]+)/tests/(\w+)\.rs\x00", diff)
+    if not match:
+        return None
+    directory, module = (part.decode("ascii") for part in match.groups())
+    owner = next((p for p in projects if p["source"] == directory and
+                  CRATE_TAG in (p["config"].get("tags") or [])), None)
+    if not owner or module == "suites":
+        return None
+    suite = root / directory / "tests/suites.rs"
+    if not suite.is_file() or suite.is_symlink() or f"mod {module};" not in suite.read_text().splitlines():
+        return None
+    manifest = tomllib.loads((root / directory / "Cargo.toml").read_text())
+    if not any(test.get("path") == "tests/suites.rs" for test in manifest.get("test", [])):
+        return None
+    # Some crates compile other packages' tests via #[path] or include!.
+    # Even comments count as a possible reference. Fall back on grep errors.
+    result = subprocess.run([
+        "git", "grep", "-q", "-F", "-e", f"{module}.rs", "-e", f"{Path(directory).name}/tests/suites.rs",
+        "HEAD", "--", "*.rs", "*Cargo.toml", f":!{directory}/tests/suites.rs",
+    ], cwd=root)
+    return owner["id"] if result.returncode == 1 else None
+
+
 def load() -> Plan:
     scope = os.environ.get("NORN_CI_SCOPE", "full")
     if scope not in {"full", "affected"}:
@@ -281,6 +312,11 @@ def load() -> Plan:
         # Shared inputs select the workspace regardless of the project graph.
         return Plan(tasks, [], affected_tasks, set())
     projects = _moon("projects", env=env)["projects"]
+    owner = private_suite_owner(merge_base, projects)
+    if owner:
+        # Keep every selected task and fixture consumer. A private test
+        # module cannot change the library linked by downstream crates.
+        return Plan(tasks, projects, affected_tasks, set(), test_owner=owner)
     affected_projects = {project["id"] for project in
                          _moon("projects", "--affected", "--downstream", "deep", env=env)["projects"]}
     return Plan(tasks, projects, affected_tasks, affected_projects)

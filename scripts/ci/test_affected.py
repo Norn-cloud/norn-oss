@@ -126,6 +126,33 @@ class AffectedTests(unittest.TestCase):
         self.assertEqual(self.plan(["rust:tests-1"], ["base"]).crates(), ["pkg-base", "pkg-leaf", "pkg-mid", "pkg-tester"])
         self.assertEqual(self.plan(["rust:tests-1"], ["leaf"]).crates(), ["pkg-leaf"])
 
+    def test_private_suite_keeps_shared_and_mixed_changes_broad(self):
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", *args],
+                           cwd=self.root, check=True)
+
+        tests = self.root / "crates/mid/tests"
+        tests.mkdir()
+        (tests.parent / "Cargo.toml").write_text('[package]\nname="pkg-mid"\n[[test]]\npath="tests/suites.rs"\n')
+        (tests / "suites.rs").write_text("mod events;\n")
+        module = tests / "events.rs"
+        module.write_text("// before")
+        consumer = self.root / "crates/leaf/lib.rs"
+        git("init", "-q")
+        for shared in (False, True):
+            consumer.write_text('#[path = "../mid/tests/events.rs"] mod events;' if shared else "")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            module.write_text(f"// {shared}")
+            git("commit", "-qam", "test")
+            owner = affected.private_suite_owner("HEAD^", self.projects, self.root)
+            self.assertEqual(owner, None if shared else "mid")
+            self.assertIsNone(affected.private_suite_owner("HEAD^", [], self.root))
+        self.assertIsNone(affected.private_suite_owner("HEAD^^", self.projects, self.root))
+        plan = affected.Plan(TASKS, self.projects, {"leaf:fixture-inputs", "rust:tests-2"}, set(),
+                             root=self.root, test_owner="mid")
+        self.assertEqual(plan.crates(), ["pkg-leaf", "pkg-mid"])
+
     def test_external_fixtures_add_their_test_owner_to_mixed_edits(self):
         for projects, expected in (([], ["pkg-mid"]), (["leaf"], ["pkg-leaf", "pkg-mid"])):
             plan = self.plan(["mid:fixture-inputs", "rust:tests-2", "rust:clippy"], projects)
