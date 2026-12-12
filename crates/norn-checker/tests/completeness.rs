@@ -184,11 +184,16 @@ fn compensation_and_coverage() {
     p.evidence[0].observations[2].action = "cancel-confirmed@1".into();
     release.kind = Kind::Outstanding;
     release.commit_seq = 11;
-    p.evidence[0].observations.push(release);
-    assert_case(&p, "release", 3, Counterexample);
-    let events = &mut p.evidence[0].observations;
-    events.last_mut().expect("outstanding").trigger_ref = Some("missing".into());
-    assert_case(&p, "release", 3, MissingEvidence);
+    for (link, verdict) in [
+        (Some("instance-3"), Counterexample),
+        (Some("missing"), MissingEvidence),
+        (None, MissingEvidence),
+    ] {
+        let mut case = p.clone();
+        release.trigger_ref = link.map(str::to_owned);
+        case.evidence[0].observations.push(release.clone());
+        assert_case(&case, "release", 3, verdict);
+    }
 }
 
 #[test]
