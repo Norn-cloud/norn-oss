@@ -230,6 +230,9 @@ jobs:
       CARGO_PROFILE_WASM_RELEASE_LTO: "false"
       CARGO_PROFILE_WASM_RELEASE_CODEGEN_UNITS: "16"
       NORN_WASM_OPT: "0"
+      # Share the CLI build's dependency profile for the short native oracles.
+      # Nextest and nightly parity keep the normal test profile.
+      NORN_PARITY_PROFILE: dev
       CARGO_TERM_COLOR: never
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
       NORN_CI_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || format('{0}^', github.sha) }}

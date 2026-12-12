@@ -182,9 +182,9 @@ if ((warm_mbx)); then
     # from cargo check alone cannot satisfy a native build.
     (cd "$source_root" && cargo build --locked -p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host)
     # Seed the three native parity builds. CI still executes every test.
-    (cd "$source_root" && cargo test --locked -p norn-checker-wasm --test parity --no-run)
-    (cd "$source_root" && cargo test --locked -p norn-cell-wasm --no-run)
-    (cd "$source_root" && cargo test --locked -p norn-cell-do --test suites --no-run)
+    (cd "$source_root" && cargo test --locked --profile dev -p norn-checker-wasm --test parity --no-run)
+    (cd "$source_root" && cargo test --locked --profile dev -p norn-cell-wasm --no-run)
+    (cd "$source_root" && cargo test --locked --profile dev -p norn-cell-do --test suites --no-run)
     if [[ -n ${MBX_REMOTE_URL:-} ]]; then
       export MBX_REMOTE_NAMESPACE="norn-oss-native-2"
     fi

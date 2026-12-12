@@ -28,6 +28,7 @@ tasks:
   checker:
     command: "bash scripts/ci/wasm-build.sh checker"
     inputs:
+      - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
       - "group://wasm-shared"
       - "group://crates-wasm-pkg"
       - "/scripts/ci/wasm-build.sh"
@@ -42,6 +43,7 @@ tasks:
   engine:
     command: "bash scripts/ci/wasm-build.sh engine"
     inputs:
+      - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
       - "group://wasm-shared"
       - "group://crates-wasm-pkg"
       - "/scripts/ci/wasm-build.sh"
@@ -57,6 +59,7 @@ tasks:
   cell:
     command: "bash scripts/ci/wasm-build.sh cell"
     inputs:
+      - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
       - "group://wasm-shared"
       - "group://crates-wasm-pkg"
       - "/scripts/ci/wasm-build.sh"
@@ -72,6 +75,7 @@ tasks:
   cell-conformance:
     command: "bash scripts/ci/wasm-build.sh cell-conformance"
     inputs:
+      - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
       - "group://wasm-shared"
       - "group://crates-wasm-pkg"
       - "/scripts/ci/wasm-build.sh"
@@ -89,6 +93,9 @@ tasks:
       - "group://wasm-shared"
       - "group://crates-wasm-pkg"
       - "/scripts/ci/wasm-parity.sh"
+      - "$NORN_PARITY_PROFILE"
+      # local_cell uses the native cell through a dev dependency.
+      - "group://crates-wasm-target"
     deps:
       - "rust:refresh"
     outputs:
@@ -102,6 +109,10 @@ tasks:
       - "group://wasm-shared"
       - "group://crates-wasm-pkg"
       - "/scripts/ci/wasm-parity.sh"
+      - "$NORN_PARITY_PROFILE"
+      # The demo exercises the real host, including its request helpers.
+      - "group://crates-native"
+      - "/crates/norn-cell-do/tests/support/hosted.rs"
       - "/crates/norn-cell-do/tests/v2_routes.rs"
       - "/crates/norn-cell-do/tests/suites.rs"
       - "/packages/norn-demo-ui/src/**/*"

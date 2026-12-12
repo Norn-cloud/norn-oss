@@ -20,7 +20,7 @@ elif [[ "${NORN_WASM_TARGET:-checker}" == "cell-conformance" ]]; then
 elif [[ "${engine}" == "1" ]]; then
   name="norn_engine_wasm" package="@norn/checker-engine" features=(--no-default-features)
   description="The ZEN engine alone: the checker ABI evaluateExpression, the same function as @norn/checker-wasm"
-  stamp_name=engine-clean
+  stamp_name="engine-clean"
   out="${1:-${target_dir}/norn-checker-wasm/engine}"
 else
   name="norn_checker_wasm" package="@norn/checker-wasm" features=()
@@ -114,9 +114,12 @@ if [[ "${NORN_WASM_OPT:-1}" != "0" ]]; then
     "${bg}" -o "${bg}.opt"
   mv "${bg}.opt" "${bg}"
   wasm_opt="binaryen 132.0.0 wasm-opt -Oz"
+  raw_bytes="$(wc -c < "${bg}" | tr -d ' ')"
+  gzip_bytes="$(gzip -9 -n -c "${bg}" | wc -c | tr -d ' ')"
+else
+  raw_bytes=$bindgen_bytes
+  gzip_bytes=$bindgen_gzip_bytes
 fi
-raw_bytes="$(wc -c < "${bg}" | tr -d ' ')"
-gzip_bytes="$(gzip -9 -n -c "${bg}" | wc -c | tr -d ' ')"
 js_bytes="$(wc -c < "${out}/${name}.js" | tr -d ' ')"
 raw_sha256="$(sha256sum < "${wasm}" | cut -d' ' -f1)"
 bg_sha256="$(sha256sum < "${bg}" | cut -d' ' -f1)"

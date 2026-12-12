@@ -670,6 +670,14 @@ tasks:
 
     def test_native_parity_can_start_before_wasm_and_still_runs_all_consumers(self):
         tasks = yaml.safe_load((affected.REPO / "crates/norn-checker-wasm/moon.yml").read_text())["tasks"]
+        profile = self.jobs["test"]["env"]["NORN_PARITY_PROFILE"]
+        self.assertEqual(profile, "dev")
+        for task in ("native-parity", "parity"):
+            self.assertIn("$NORN_PARITY_PROFILE", tasks[task]["inputs"])
+        for task in ("checker", "engine", "cell", "cell-conformance"):
+            self.assertIn("/crates/norn-checker-wasm/scripts/build-pkg.sh", tasks[task]["inputs"])
+        self.assertIn("group://crates-native", tasks["parity"]["inputs"])
+        self.assertIn("group://crates-wasm-target", tasks["native-parity"]["inputs"])
         self.assertEqual(tasks["native-parity"]["deps"], ["rust:refresh"])
         self.assertEqual(tasks["native-parity"]["options"]["mutex"], "native-cargo")
         self.assertEqual(set(tasks["parity"]["deps"]), {
@@ -691,17 +699,21 @@ tasks:
             native, compare = (tasks[name]["command"].split() for name in ("native-parity", "parity"))
             subprocess.run(native, cwd=root, env=env, check=True)
             trace = root / "trace"
+            self.assertEqual(trace.read_text().count("--profile test "), 3)
+            trace.unlink()
+            env["NORN_PARITY_PROFILE"] = profile
+            subprocess.run(native, cwd=root, env=env, check=True)
             self.assertEqual(trace.read_text().splitlines(), [
-                "cargo test --locked -p norn-checker-wasm --test parity -- --test-threads=1 ",
-                "cargo test --locked -p norn-cell-wasm ",
-                "cargo test --locked -p norn-cell-do --test suites --no-run "])
+                "cargo test --locked --profile dev -p norn-checker-wasm --test parity -- --test-threads=1 ",
+                "cargo test --locked --profile dev -p norn-cell-wasm ",
+                "cargo test --locked --profile dev -p norn-cell-do --test suites --no-run "])
             trace.unlink()
             subprocess.run(compare, cwd=root, env=env, check=True)
             self.assertEqual(trace.read_text().splitlines(), [
                 "node crates/norn-checker-wasm/tests/parity/parity.mjs",
                 "node crates/norn-checker-wasm/tests/parity/engine-parity.mjs",
                 "node crates/norn-cell-wasm/tests/parity/parity.mjs",
-                f"cargo test --locked -p norn-cell-do --test suites v2_routes:: -- --nocapture {root}/target/moon/wasm/cell"])
+                f"cargo test --locked --profile dev -p norn-cell-do --test suites v2_routes:: -- --nocapture {root}/target/moon/wasm/cell"])
             failed = subprocess.run(compare, cwd=root, env=dict(env, NODE_STATUS="19"))
             self.assertEqual(failed.returncode, 19)
 
@@ -722,6 +734,7 @@ tasks:
         for line in parity.splitlines():
             if line.strip().startswith("cargo test "):
                 command = line.strip().split(" -- ")[0].removesuffix(" --no-run")
+                command = command.replace('"$profile"', self.jobs["test"]["env"]["NORN_PARITY_PROFILE"])
                 self.assertIn(f'(cd "$source_root" && {command} --no-run)', bake)
         self.assertIn('MBX_REMOTE_MODE="read-only"', bake)
         self.assertNotIn('MBX_REMOTE_MODE="read-write"', bake)
