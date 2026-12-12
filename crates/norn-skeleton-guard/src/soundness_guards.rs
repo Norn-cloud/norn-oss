@@ -402,6 +402,9 @@ const VERSION_CONTRACT: &str = "verification/kernel-l1/version-contract.toml";
 fn version_contract_matches(contract: &toml::Value, modules: &[String], source: &str) -> bool {
     const SYMBOL: &str = "checked_next_version";
     const POST: &str = "successor(version, r)";
+    const UNIQUENESS: &str = "proof fn successor_injective(left: u64, right: u64, next: u64)
+        requires successor(left, Some(next)), successor(right, Some(next)),
+        ensures left == right,";
     const SUCCESS: &str = "Some(next) => next as int == version as int + 1";
     const EXHAUSTION: &str = "None => version == u64::MAX";
     let field = |section: &str, key: &str| contract.get(section)?.get(key)?.as_str();
@@ -436,7 +439,8 @@ fn version_contract_matches(contract: &toml::Value, modules: &[String], source: 
     contains_tokens(source, &implementation)
         && file.items.iter().any(|item| {
             matches!(item, syn::Item::Macro(item) if item.mac.path.is_ident("verus")
-            && contains_tokens(&item.mac.tokens.to_string(), &specification))
+            && contains_tokens(&item.mac.tokens.to_string(), &specification)
+            && contains_tokens(&item.mac.tokens.to_string(), UNIQUENESS))
         })
 }
 
@@ -525,6 +529,7 @@ mod tests {
         for (original, mutation) in [
             ("checked_next_version", "other_symbol"),
             ("successor(version, r)", "true"),
+            ("left == right", "true"),
             ("next as int == version as int + 1", "next > version"),
             ("version == u64::MAX", "true"),
             ("version.checked_add(1)", "Some(version.wrapping_add(1))"),
