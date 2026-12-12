@@ -174,19 +174,15 @@ pub fn etag_matches(if_none_match: Option<&str>, etag: &str) -> bool {
         return true;
     }
     let expected = strip_weak(etag.trim());
-    let mut start = 0;
     let mut quoted = false;
-    for (index, byte) in header.bytes().enumerate() {
-        if byte == b'"' {
-            quoted = !quoted;
-        } else if byte == b',' && !quoted {
-            if matches_etag(&header[start..index], expected) {
-                return true;
+    header
+        .split(|ch| {
+            if ch == '"' {
+                quoted = !quoted;
             }
-            start = index + 1;
-        }
-    }
-    matches_etag(&header[start..], expected)
+            ch == ',' && !quoted
+        })
+        .any(|candidate| matches_etag(candidate, expected))
 }
 
 fn matches_etag(candidate: &str, expected: &str) -> bool {
@@ -443,6 +439,7 @@ mod tests {
         for (asked, locale, cached, matched) in [
             ("ar-eg", "ar-EG", "W/\"labels-v7-ar-EG\", \"x\"", true),
             ("EN", "en", "*", true),
+            ("en", "en", r#""فاتورة,*,α", W/"labels-v7-en""#, true),
             ("ar-EG", "ar-EG", "\"unrelated,*,opaque\"", false),
             (
                 "ar-EG",
