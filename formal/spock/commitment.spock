@@ -1,0 +1,116 @@
+// One two-cell transfer of one right. Only the source outbox is in scope.
+// A fenced source hides its quota and reservation from the observation API.
+const DOUBLE_CREDIT: Bool;
+const EARLY_FENCE: Bool;
+type Status = | Empty | Reserved | Accepted | Released | Expired | Hidden
+type Phase = | Active | Fenced | Copied | Retired
+type Outcome = | Ready | Applied | Duplicate | Stale | TooEarly | Pending | Closed | Redirected
+
+struct State {
+    source: Status, target: Status,
+    left: Int, right: Int,
+    pending: Bool, phase: Phase, epoch: Int, outcome: Outcome,
+}
+
+fn terminal(s: Status) -> Bool { s == Accepted || s == Released || s == Expired }
+
+impl State {
+    action init() -> State {
+        State { source: Empty, target: Empty, left: 2, right: 1,
+                pending: false, phase: Active, epoch: 0, outcome: Ready }
+    }
+    action reserve(self) -> State {
+        require self.source == Empty;
+        Self { ..self, source: Reserved, left: self.left - 1, pending: true, outcome: Applied }
+    }
+    action premature(self) -> State {
+        require self.source == Reserved && self.target == Empty;
+        Self { ..self, outcome: TooEarly }
+    }
+    action stale_sender(self) -> State {
+        require self.source == Reserved && self.target == Empty;
+        Self { ..self, outcome: Stale }
+    }
+    action deliver(self) -> State {
+        require self.source == Reserved;
+        if self.target == Empty { Self { ..self, target: Reserved, outcome: Applied } }
+        else { Self { ..self, outcome: Duplicate } }
+    }
+    action resolve(self, result: Status) -> State {
+        require self.target == Reserved && terminal(result);
+        Self { ..self, target: result, right: if result == Accepted { self.right + 1 } else { self.right }, outcome: Applied }
+    }
+    action settle(self) -> State {
+        require self.phase == Active && terminal(self.target);
+        if self.source == Reserved {
+            Self { ..self, source: self.target, left: if self.target == Accepted { self.left } else { self.left + 1 }, outcome: Applied }
+        } else {
+            Self { ..self, left: if DOUBLE_CREDIT { self.left + 1 } else { self.left }, outcome: Duplicate }
+        }
+    }
+    action ack(self) -> State {
+        require self.pending;
+        Self { ..self, pending: false, outcome: Applied }
+    }
+    action fence(self) -> State {
+        require self.phase == Active && self.source != Empty;
+        if (self.pending || self.source == Reserved) && !EARLY_FENCE { Self { ..self, outcome: Pending } }
+        else { Self { ..self, source: Hidden, left: -1, phase: Fenced, epoch: 1, outcome: Applied } }
+    }
+    action old_owner(self) -> State {
+        require self.phase == Fenced;
+        Self { ..self, outcome: Stale }
+    }
+    action spend(self) -> State {
+        require self.phase != Active;
+        Self { ..self, outcome: if self.phase == Retired { Redirected } else { Closed } }
+    }
+    action copy_snapshot(self) -> State {
+        require self.phase == Fenced;
+        Self { ..self, phase: Copied, outcome: Applied }
+    }
+    action publish(self) -> State {
+        require self.phase == Copied;
+        Self { ..self, phase: Retired, outcome: Applied }
+    }
+    action next(self) -> State {
+        any {
+            self.reserve(), self.premature(), self.stale_sender(), self.deliver(),
+            any x in {Accepted, Released, Expired} { self.resolve(x) },
+            self.settle(), self.ack(), self.fence(), self.old_owner(), self.spend(),
+            self.copy_snapshot(), self.publish(),
+        }
+    }
+    fn conservation(self) -> Bool {
+        let transit = if self.source == Reserved && self.target != Accepted { 1 } else { 0 };
+        self.phase == Active ==> self.left + self.right + transit == 3
+    }
+    fn drained(self, next: State) -> Bool {
+        (self.phase == Active && next.phase == Fenced) ==>
+            (!self.pending && terminal(self.source) && self.source == self.target)
+    }
+    fn fenced(self, next: State) -> Bool {
+        self.phase != Active ==> (next.epoch == self.epoch && next.source == Hidden
+            && next.left == -1 && next.right == self.right && next.target == self.target)
+    }
+}
+
+model transfer {
+    const DOUBLE_CREDIT = false;
+    const EARLY_FENCE = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::conservation];
+    step_properties = [State::drained, State::fenced];
+    deadlock = false;
+}
+model replay_credit {
+    ..transfer;
+    const DOUBLE_CREDIT = true;
+    expect = invariant(State::conservation);
+}
+model undrained_fence {
+    ..transfer;
+    const EARLY_FENCE = true;
+    expect = step_property(State::drained);
+}

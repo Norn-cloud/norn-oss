@@ -228,7 +228,7 @@ function selfTest(bin, requireSpock) {
     const suite = runSpock(bin, ["check", HERE], "");
     // Include expected counterexamples. A missing model must not silently pass.
     const models = suite.output.match(/(\d+) models: (\d+) passed, 0 failed/);
-    const ok = suite.status === 0 && models && Number(models[1]) >= 11 && models[1] === models[2];
+    const ok = suite.status === 0 && models && Number(models[1]) >= 14 && models[1] === models[2];
     if (!ok) console.error(suite.output);
     failures += ok ? 0 : 1;
     console.log(`${ok ? "PASS" : "FAIL"}  spock check: ${suite.output.trim().split("\n").at(-1)}`);
@@ -256,11 +256,55 @@ function selfTest(bin, requireSpock) {
   return failures === 0 ? 0 : 1;
 }
 
+// Native SQLite histories are already in Spock JSONL step shape.
+// Reject truncated scenarios and wildcard observations before matching.
+function nativeTransfer(bin, file) {
+  if (!bin || !file) throw new Error("native transfer needs Spock and a history file");
+  const histories = JSON.parse(readFileSync(file, "utf8"));
+  const spec = join(HERE, "commitment.spock");
+  const replay = (steps) => runSpock(bin, ["trace", spec, "-", "--model", "transfer"],
+    steps.map((step) => JSON.stringify(step)).join("\n") + "\n");
+  for (const result of ["Accepted", "Expired", "Released"]) {
+    const steps = histories[result];
+    if (!Array.isArray(steps) || steps.length === 0 || steps.at(-1)?.state?.outcome !== "Redirected") {
+      throw new Error(`incomplete ${result} handoff`);
+    }
+    for (const [i, { action, args, state }] of steps.entries()) {
+      if (!eq(Object.keys(state).sort(), ["epoch", "left", "outcome", "pending", "phase", "right", "source", "target"])
+          || Object.values(state).some((v) => v == null || v === "_")
+          || (i === 0 ? action !== undefined : typeof action !== "string" || !Array.isArray(args))) {
+        throw new Error(`partial ${result} observation at step ${i}`);
+      }
+    }
+    const required = ["premature", "stale_sender", "old_owner", "copy_snapshot", "publish"];
+    const blocked = steps.filter((s) => s.action === "fence" && s.state.outcome === "Pending");
+    if (required.some((name) => !steps.some((s) => s.action === name))
+        || !blocked.some(({state}) => result === "Released"
+          ? !state.pending && state.source === "Reserved"
+          : state.pending && state.source === result)) {
+      throw new Error(`missing ${result} handoff control`);
+    }
+    const original = replay(steps);
+    if (original.status !== 0) throw new Error(original.output);
+    const retry = steps.findIndex((s) => s.action === "settle" && s.state.outcome === "Duplicate");
+    if (retry < 0 || steps[retry].state.source !== result) throw new Error(`missing ${result} retry`);
+    const changed = structuredClone(steps.slice(0, retry + 1));
+    changed[retry].state.left += 1;
+    const mutant = replay(changed);
+    if (mutant.status !== 14 || !mutant.output.includes(`line ${retry + 1} of`)) {
+      throw new Error(`expected duplicate credit rejection on line ${retry + 1}: ${mutant.output}`);
+    }
+    console.log(`PASS  native transfer ${result}, ${steps.length} observations, rejected duplicate credit`);
+  }
+  return 0;
+}
+
 function main(argv) {
   const flags = { spock: null, requireSpock: false, selfTest: false, jsonl: false, files: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--spock") flags.spock = argv[(i += 1)];
+    else if (arg === "--native-transfer") flags.nativeTransfer = true;
     else if (arg === "--require-spock") flags.requireSpock = true;
     else if (arg === "--self-test") flags.selfTest = true;
     else if (arg === "--spock-jsonl") flags.jsonl = true;
@@ -268,9 +312,10 @@ function main(argv) {
     else flags.files.push(arg);
   }
   const bin = findSpock(flags.spock);
+  if (flags.nativeTransfer) return nativeTransfer(bin, flags.files[0]);
   if (flags.selfTest) return selfTest(bin, flags.requireSpock);
   if (flags.files.length === 0) {
-    console.error("usage: validate_traces.mjs [--spock PATH] [--require-spock] (--self-test | [--spock-jsonl] TRACE.ndjson...)");
+    console.error("usage: validate_traces.mjs [--spock PATH] [--require-spock] (--self-test | --native-transfer FILE | [--spock-jsonl] TRACE.ndjson...)");
     return 2;
   }
   if (flags.jsonl) {
