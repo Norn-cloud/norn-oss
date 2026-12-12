@@ -56,7 +56,6 @@ tasks:
       - "/target/moon/wasm/engine/**/*"
     options:
       mutex: wasm-cargo
-      priority: high
       runFromWorkspaceRoot: true
   cell:
     command: "bash scripts/ci/wasm-build.sh cell"
@@ -66,9 +65,9 @@ tasks:
       - "group://wasm-shared"
       - "group://crates-wasm-cell"
       - "/scripts/ci/wasm-build.sh"
+    # Authoring uses checker and cell. Only parity needs the engine.
     deps:
       - "rust:refresh"
-      - "~:engine"
     outputs:
       - "/target/moon/wasm/cell/**/*"
     options:

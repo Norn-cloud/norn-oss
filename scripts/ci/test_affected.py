@@ -641,6 +641,13 @@ cargo() { record "$1"; }
         self.assertIn("/crates/norn-cell-do/tests/v2_dev_host.ts", tasks["test"]["inputs"])
         self.assertEqual(set(tasks["prepare"]["deps"]), {
             "~:install", "~:typecheck", "~:fixtures", "~:smoke", "rust:native", "wasm:checker", "wasm:cell"})
+        wasm = yaml.safe_load((affected.REPO / "crates/norn-checker-wasm/moon.yml").read_text())["tasks"]
+        for package in ("checker", "cell"):
+            self.assertEqual(wasm[package]["deps"], ["rust:refresh"])
+            self.assertEqual(wasm[package]["options"]["priority"], "high")
+        for package in ("checker", "engine", "cell", "cell-conformance"):
+            self.assertEqual(wasm[package]["options"]["mutex"], "wasm-cargo")
+            self.assertIn(f"~:{package}", wasm["parity"]["deps"])
         self.assertEqual(tasks["smoke"]["deps"], ["rust:native"])
         self.assertIn("authoring-tests.sh --smoke", tasks["smoke"]["script"])
 
