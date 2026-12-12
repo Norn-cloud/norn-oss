@@ -1,11 +1,9 @@
 # CI runners
 
-This is the design for the self-hosted runner pools. They are not provisioned
-yet: until the repository variables below are set, every job runs on
-GitHub-hosted `ubuntu-24.04`.
-
-The private repository freezes at the cutover; from then on the norn-oss copies
-of the skeleton guard and the CI scripts are the originals and change only here.
+Unset pool labels route jobs to GitHub-hosted `ubuntu-24.04`.
+`scripts/ci/moon-group.sh` selects `hosted` for GitHub-hosted jobs, `warm`
+for self-hosted jobs and `local` elsewhere. Use `NORN_CI_PROFILE=warm` on
+a standalone baked VM. Profiles never change tests or cache permissions.
 
 ## Pools
 
@@ -38,28 +36,21 @@ only after maintainer approval ([settings](repo-settings.toml)).
 
 ### Runner lifecycle
 
-- **Image**: every runner VM starts from `norn-ci-warm` (below), so no job
-  installs a toolchain or builds a tool.
-- **Start on demand**: the runner controller starts a stopped VM of the right
-  pool when a job is queued for its label, up to the pool's maximum, and
-  registers it as an ephemeral runner (`--ephemeral`): it takes one job, then
-  deregisters.
-- **Idle stop**: a VM with no job for 7 minutes (between 5 and 10) stops, and
-  a stopped VM costs no compute.
-- **Clean checkout**: `actions/checkout` runs with `clean: true` (the default)
-  in every job, and the controller wipes the runner's work directory between
-  jobs, so no job sees another job's tree.
-- **Stale artifacts**: at job start, before checkout, the runner's job-started
-  hook (`ACTIONS_RUNNER_HOOK_JOB_STARTED`) deletes `target/`, `.moon/cache/`,
-  `node_modules/` and `$RUNNER_TEMP` left in the work directory, and any
-  build output older than the image. Moon task outputs come only from the
-  restored Actions cache.
-- **Daily recycling**: each VM is deleted and recreated from the current
-  `norn-ci-warm` once a day, after the image refresh, so no VM lives longer
-  than 24 hours or runs an older image.
-- **No secrets on the VM**: the runners hold only their registration token.
-  The workflows need no repository secret, and the runner group admits only
-  this repository.
+- Start ephemeral workers from `norn-ci-warm` when queued. Deregister after
+  one job, stop after seven idle minutes and recycle daily after image refresh.
+- Use a clean checkout and wipe the work directory between jobs. Before
+  checkout, use `ACTIONS_RUNNER_HOOK_JOB_STARTED` to remove `target/`,
+  `.moon/cache/`, `node_modules/`, `$RUNNER_TEMP` and outputs older than the
+  image. Restore Moon outputs from Actions only.
+- Restrict the runner group to this repository. Keep only the registration
+  token on the VM. Use short-lived credentials for remote cache access.
+- Hosted checks on up to four CPUs run at most two Moon tasks by default.
+  Warm workers retain the baked 24 GiB mbx budget with a 4 GiB free-space
+  floor and serialize heavy groups internally on one or two CPUs.
+  `MOON_CONCURRENCY` and `MBX_GC_MAX_SIZE` override these defaults.
+  Use `--warm-mbx` when baking to populate the compiler cache. Retention
+  limits do not control remote prefetch. Compare timings and mbx summaries
+  on identical revisions before tuning.
 
 ## Prebuilt tools
 
@@ -77,7 +68,7 @@ task with the version it needs (`scripts/ci/task-env.sh`).
 | mold | 3.0.0 | `taiki-e/install-action`, no fallback |
 | cargo-public-api | 0.52.0 | `scripts/ci/install-public-api.sh`, sha256-pinned |
 | Moon | 2.6.8 | `scripts/ci/install-moon.sh`, sha256-pinned |
-| mbx | 1.32.0 | `scripts/ci/install-mbx.sh`, sha256-pinned |
+| mbx | 2.0.0 | `scripts/ci/install-mbx.sh`, sha256-pinned |
 | ruff, ty | 0.17.6, 1.0.0 | `scripts/ci/install-python-tools.sh`, sha256-pinned |
 | libduckdb | 2.0.1 | `scripts/ci/install-libduckdb.sh`, sha256-pinned |
 | Bun | 1.4.5 | `oven-sh/setup-bun` |
@@ -92,7 +83,7 @@ from its `cargo-quickinstall` release archive, checked against a pinned sha256.
 
 ### Remote Rust compiler cache (`mbx` + S3/R2 over GitHub OIDC)
 
-Heavy `test` jobs install checksum-pinned `mbx` 1.32.0 and fetch scoped S3/R2
+Heavy `test` jobs install checksum-pinned `mbx` 2.0.0 and fetch scoped S3/R2
 credentials from the configured external secret store (`NORN_OIDC_VAULT_API`)
 over GitHub OIDC (`scripts/ci/oidc-secrets.sh`):
 
@@ -105,7 +96,7 @@ over GitHub OIDC (`scripts/ci/oidc-secrets.sh`):
   with repository-level `NORN_CACHE_READER_{IDENTITY,PROJECT}_ID` and
   runs `mbx` with `MBX_REMOTE_MODE=read-only`.
 - **Fork pull requests or unconfigured runs:** receive no OIDC credentials and
-  skip the `mbx` shim cleanly so ephemeral builds never pay cold-store overhead.
+  use only a prewarmed local cache if present. Otherwise they skip the shim.
 
 ### Moon task cache
 

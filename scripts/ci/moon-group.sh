@@ -21,6 +21,32 @@ if [[ ${NORN_CI_SCOPE:-full} == affected ]]; then
   echo "::notice title=Affected $group::targets: ${targets[*]:-none}; crates: ${NORN_CI_CRATES:-all}"
 fi
 cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)
+# Choose resource limits only. Selection, target order and cache permissions stay independent.
+profile=${NORN_CI_PROFILE:-auto}
+if [[ $profile == auto ]]; then
+  case ${RUNNER_ENVIRONMENT:-} in
+    github-hosted) profile=hosted ;;
+    self-hosted) profile=warm ;;
+    *) profile=local ;;
+  esac
+fi
+case $profile in
+  hosted)
+    # Bound simultaneous Cargo invocations on small, network-backed runners.
+    if [[ $group == checks && $cpus =~ ^[1-4]$ ]]; then
+      export MOON_CONCURRENCY="${MOON_CONCURRENCY:-$((cpus < 2 ? 1 : 2))}"
+    fi
+    ;;
+  warm)
+    # A small VM can still be memory bound even with a populated compiler cache.
+    if [[ $cpus =~ ^[12]$ && $group != core ]]; then
+      export MOON_CONCURRENCY="${MOON_CONCURRENCY:-1}"
+    fi
+    ;;
+  local) ;;
+  *) echo "NORN_CI_PROFILE must be auto, hosted, warm or local" >&2; exit 2 ;;
+esac
+echo "CI profile=$profile group=$group cpus=$cpus moon_concurrency=${MOON_CONCURRENCY:-auto}"
 if [[ $group == checks && ${#targets[@]} -eq 1 && ${targets[0]:-} == scripts:checks && $cpus =~ ^[0-9]+$ ]] && (( cpus <= 4 )); then
   checks_deps=$(moon query tasks | python3 -c 'import json, sys; print("\n".join(dep["target"] for dep in json.load(sys.stdin)["tasks"]["scripts"]["checks"]["deps"]))')
   if [[ -n $checks_deps ]]; then
@@ -59,13 +85,16 @@ if { ((mbx_has_remote)) || [[ -d $mbx_cache_dir ]]; } && command -v mbx > /dev/n
   export MBX_TARGET_VIEWS="false"
   unset CARGO_INCREMENTAL
   export MBX_GC_MIN_FREE_SIZE="4GiB"
-  # Scope cache size per task group so each runner only prefetches artifacts
-  # for its own targets instead of pulling the full workspace (~12GiB).
-  case "$group" in
-    native-1) export MBX_GC_MAX_SIZE="12GiB" ;;
-    checks) export MBX_GC_MAX_SIZE="16GiB" ;;
-    *) export MBX_GC_MAX_SIZE="20GiB" ;;
+  # Retention is separate from the remote prefetch budget. Preserve the baked
+  # cache across task groups on warm workers, with the same free-space floor.
+  case "$profile:$group" in
+    warm:*) cache_limit=24GiB ;;
+    *:native-1) cache_limit=12GiB ;;
+    *:checks) cache_limit=16GiB ;;
+    *) cache_limit=20GiB ;;
   esac
+  export MBX_GC_MAX_SIZE="${MBX_GC_MAX_SIZE:-$cache_limit}"
+  echo "mbx retention=$MBX_GC_MAX_SIZE min_free=$MBX_GC_MIN_FREE_SIZE"
   export MBX_DISPLAY="plain"
   export MBX_SUMMARY="short"
   # mbx treats `-C linker-features=-lld` as an unmodeled codegen flag and

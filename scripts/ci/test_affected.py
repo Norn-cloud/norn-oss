@@ -334,6 +334,44 @@ class WorkflowTests(unittest.TestCase):
                     self.assertIn("--keep-going", config["script"].split())
                     self.assertIn("--all-targets", config["script"].split())
 
+    def test_runner_profiles_preserve_affected_tasks_and_cache_authority(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def stub(name, script):
+                path = Path(tmp) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("#!/bin/sh\n" + script + "\n")
+                path.chmod(0o755)
+
+            stub("nproc", 'echo "$CPUS"')
+            stub("python3", 'if [ "$1" != -c ]; then printf "%s\\n" norn-ir rust:clippy wasm:parity authoring:test; fi')
+            stub("mbx", 'test "$1" = setup')
+            stub(".local/share/mbx/bin/cargo", "exit 1")
+            stub("moon", 'echo "RUN ${MOON_CONCURRENCY:-auto} $MBX_GC_MAX_SIZE $NORN_CI_CRATES $MBX_REMOTE_MODE $*"')
+            env = dict(PATH=os.pathsep.join([tmp, os.defpath]), HOME=tmp, RUNNER_TEMP=tmp,
+                       NORN_CI_SCOPE="affected", NORN_MBX_BUCKET="stub", NORN_MBX_ENDPOINT="stub",
+                       AWS_ACCESS_KEY_ID="stub", AWS_SECRET_ACCESS_KEY="stub")
+            cmd = ["bash", "scripts/ci/moon-group.sh", "checks", "--summary", "detailed"]
+            for runner, cpus, overrides, limits in (
+                ("github-hosted", 4, {}, "2 16GiB"),
+                ("github-hosted", 1, {}, "1 16GiB"),
+                ("self-hosted", 2, {}, "1 24GiB"),
+                ("self-hosted", 8, {}, "auto 24GiB"),
+                ("", 4, {}, "auto 16GiB"),
+                ("", 4, {"NORN_CI_PROFILE": "warm"}, "auto 24GiB"),
+                ("github-hosted", 4, {"MOON_CONCURRENCY": "3", "MBX_GC_MAX_SIZE": "9GiB"}, "3 9GiB"),
+            ):
+                with self.subTest(runner=runner, cpus=cpus, overrides=overrides):
+                    settings = dict(env, RUNNER_ENVIRONMENT=runner, CPUS=str(cpus), **overrides)
+                    output = subprocess.check_output(cmd, cwd=affected.REPO, env=settings, text=True)
+                    runs = [line for line in output.splitlines() if line.startswith("RUN ")]
+                    groups = ["rust:clippy wasm:parity", "authoring:test"] if cpus <= 4 else [
+                        "rust:clippy wasm:parity authoring:test"]
+                    self.assertEqual(runs, [
+                        f"RUN {limits} norn-ir read-only run {group} --summary detailed" for group in groups])
+            bad = subprocess.run(cmd, cwd=affected.REPO, env=dict(env, NORN_CI_PROFILE="typo"), capture_output=True)
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn(b"NORN_CI_PROFILE", bad.stderr)
+
     def test_clippy_profiles_forward_cargo_arguments_and_keep_checker_strict(self):
         wasm = yaml.safe_load((affected.REPO / "crates/norn-checker-wasm/moon.yml").read_text())
         script = wasm["tasks"]["target"]["script"]
