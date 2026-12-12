@@ -687,7 +687,11 @@ fn locate_lexicon(
         for def in &output.definitions {
             if let Payload::Lexicon(lex) = &def.payload {
                 let owner = output.modules.get(&lex.id).unwrap_or(vpath);
-                if requested.is_some() && compiled.real_paths.get(owner) != requested.as_ref() {
+                let catalog_path =
+                    norn_authoring::normalize_virtual_path(owner).map_err(|err| err.to_string())?;
+                if requested.is_some()
+                    && compiled.real_paths.get(&catalog_path) != requested.as_ref()
+                {
                     continue;
                 }
                 let mixed = if output.modules.is_empty() {
@@ -706,7 +710,7 @@ fn locate_lexicon(
                             .to_owned(),
                     );
                 }
-                selected = Some((owner.clone(), (**lex).clone()));
+                selected = Some((catalog_path, (**lex).clone()));
             }
         }
     }
