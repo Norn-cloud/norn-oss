@@ -205,7 +205,10 @@ fn held_rows_and_chunks_stay_within_the_batch_bound() {
     let rows = [held(1, 40), held(2, 40), held(3, 40), held(4, 99)];
     let slices = |input: &[HeldRow]| held_slices(input, 100);
     assert_eq!(slices(&rows).expect("slices"), [0..2, 2..3, 3..4]);
-    assert!(slices(&[]).expect("none").is_empty());
+    assert_eq!(
+        slices(&[]).expect("none"),
+        Vec::<std::ops::Range<usize>>::new()
+    );
     assert_eq!(slices(&[held(1, 100)]).expect_err("past").code, EXHAUSTED);
     assert_eq!(
         (Caps::of(64 << 30).flush, Caps::of(1 << 20).flush),
