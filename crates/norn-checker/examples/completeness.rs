@@ -57,6 +57,9 @@
 //!   assertions also require gap-free coverage through the deadline. Without
 //!   that witness, a single match retains its citations and stays incomplete.
 //!   Two distinct original commits already contradict exactly-one.
+//!   Retries of one decision receipt for a trigger must agree on position,
+//!   versions, keys and grade. A conflicting retry across the deadline also
+//!   prevents that decision from authorizing the effect.
 //!
 //! The output is ordered by requirement, assertion, then opaque trigger identity.
 //! A structural capability gap is a separate finding. Missing or unknown

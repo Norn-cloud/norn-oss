@@ -1,4 +1,94 @@
 {
+  "deployment-budget decision retry same receipt": {
+    "assertion": "deployment-budget",
+    "trigger": "ops-2",
+    "verdict": "satisfied",
+    "reason": "matched",
+    "replay": 5,
+    "set": {
+      "/evidence/0/observations/6/instanceRef": "retry-of-decision"
+    }
+  },
+  "deploy-promote decision retry same receipt": {
+    "assertion": "deploy-promote",
+    "trigger": "ops-2",
+    "verdict": "satisfied",
+    "reason": "matched",
+    "replay": 5,
+    "set": {
+      "/evidence/0/observations/6/instanceRef": "retry-of-decision"
+    }
+  },
+  "deployment-budget decision retry conflicting version": {
+    "assertion": "deployment-budget",
+    "trigger": "ops-2",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 5,
+    "set": {
+      "/evidence/0/observations/6/instanceRef": "retry-of-decision",
+      "/evidence/0/observations/6/versionRefs": [
+        "different-version"
+      ]
+    }
+  },
+  "deploy-promote decision retry conflicting version": {
+    "assertion": "deploy-promote",
+    "trigger": "ops-2",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 5,
+    "set": {
+      "/evidence/0/observations/6/instanceRef": "retry-of-decision",
+      "/evidence/0/observations/6/versionRefs": [
+        "different-version"
+      ]
+    }
+  },
+  "deployment-budget decision retry conflicting grade": {
+    "assertion": "deployment-budget",
+    "trigger": "ops-2",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 5,
+    "set": {
+      "/evidence/0/observations/6/instanceRef": "retry-of-decision",
+      "/evidence/0/observations/6/grade": "runtime-enforced"
+    }
+  },
+  "deploy-promote decision retry conflicting grade": {
+    "assertion": "deploy-promote",
+    "trigger": "ops-2",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 5,
+    "set": {
+      "/evidence/0/observations/6/instanceRef": "retry-of-decision",
+      "/evidence/0/observations/6/grade": "runtime-enforced"
+    }
+  },
+  "deployment-budget decision retry moved beyond deadline": {
+    "assertion": "deployment-budget",
+    "trigger": "ops-2",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 5,
+    "set": {
+      "/evidence/0/observations/6/instanceRef": "retry-of-decision",
+      "/evidence/0/observations/6/commitSeq": 11
+    }
+  },
+  "deploy-promote decision retry moved beyond deadline": {
+    "assertion": "deploy-promote",
+    "trigger": "ops-2",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 5,
+    "set": {
+      "/evidence/0/observations/6/instanceRef": "retry-of-decision",
+      "/evidence/0/observations/6/commitSeq": 11
+    }
+  },
   "coordinated budget denial": {
     "assertion": "deploy-promote",
     "trigger": "ops-2",

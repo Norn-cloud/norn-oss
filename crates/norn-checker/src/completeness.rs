@@ -579,8 +579,22 @@ fn evaluate<'a>(
         return result(f, Verdict::MissingEvidence, Reason::UnknownCapability);
     };
     let mut commits = BTreeSet::new();
+    let mut decisions = BTreeMap::new();
+    let mut conflicting_decision = false;
     let mut uncertain = false;
-    for e in events.filter(|e| e.action == a.effect && relevant(a, e, expected)) {
+    for e in events.filter(|e| e.action == a.effect) {
+        if expected == Kind::Decision && e.kind == Kind::Decision {
+            let identity = (e.commit_seq, &e.version_refs, &e.keys, e.grade);
+            if let Some(prior) = decisions.insert(&e.commit_ref, identity)
+                && prior != identity
+                && prior.0.min(e.commit_seq) <= a.deadline_commit
+            {
+                conflicting_decision = true;
+            }
+        }
+        if !relevant(a, e, expected) {
+            continue;
+        }
         if e.kind == Kind::Collector || e.grade == Grade::Unknown || !follows(t, e) || !linked(a, e)
         {
             uncertain = true;
@@ -615,6 +629,9 @@ fn evaluate<'a>(
         return result(f, Verdict::Counterexample, Reason::DuplicateCommit);
     }
     let needs_window = a.analysis == Analysis::Interval || a.cardinality == Cardinality::ExactlyOne;
+    if conflicting_decision {
+        return result(f, Verdict::MissingEvidence, Reason::UnlinkedEffect);
+    }
     if !commits.is_empty() && needs_window && !complete {
         return result(f, Verdict::MissingEvidence, Reason::IncompleteWindow);
     }

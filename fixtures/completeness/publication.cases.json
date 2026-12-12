@@ -1,4 +1,94 @@
 {
+  "permission decision retry same receipt": {
+    "assertion": "permission",
+    "trigger": "doc-3",
+    "verdict": "satisfied",
+    "reason": "matched",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/5/instanceRef": "retry-of-decision"
+    }
+  },
+  "publication decision retry same receipt": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "satisfied",
+    "reason": "matched",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/5/instanceRef": "retry-of-decision"
+    }
+  },
+  "permission decision retry conflicting version": {
+    "assertion": "permission",
+    "trigger": "doc-3",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/5/instanceRef": "retry-of-decision",
+      "/evidence/0/observations/5/versionRefs": [
+        "different-version"
+      ]
+    }
+  },
+  "publication decision retry conflicting version": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/5/instanceRef": "retry-of-decision",
+      "/evidence/0/observations/5/versionRefs": [
+        "different-version"
+      ]
+    }
+  },
+  "permission decision retry conflicting grade": {
+    "assertion": "permission",
+    "trigger": "doc-3",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/5/instanceRef": "retry-of-decision",
+      "/evidence/0/observations/5/grade": "runtime-enforced"
+    }
+  },
+  "publication decision retry conflicting grade": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/5/instanceRef": "retry-of-decision",
+      "/evidence/0/observations/5/grade": "runtime-enforced"
+    }
+  },
+  "permission decision retry moved beyond deadline": {
+    "assertion": "permission",
+    "trigger": "doc-3",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/5/instanceRef": "retry-of-decision",
+      "/evidence/0/observations/5/commitSeq": 11
+    }
+  },
+  "publication decision retry moved beyond deadline": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/5/instanceRef": "retry-of-decision",
+      "/evidence/0/observations/5/commitSeq": 11
+    }
+  },
   "coordinated revoked role": {
     "assertion": "publication",
     "trigger": "doc-3",
