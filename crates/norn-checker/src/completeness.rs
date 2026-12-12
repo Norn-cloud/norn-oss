@@ -455,9 +455,6 @@ fn observations<'a>(probe: &'a Probe) -> Result<Observations<'a>, &'static str> 
         if e.instance_ref.trim().is_empty() || e.commit_ref.trim().is_empty() {
             return Err("empty observation identity");
         }
-        if e.version_refs.iter().any(|r| r.trim().is_empty()) {
-            return Err("empty observation version reference");
-        }
         if index
             .instances
             .insert(&e.instance_ref, e)
@@ -465,6 +462,14 @@ fn observations<'a>(probe: &'a Probe) -> Result<Observations<'a>, &'static str> 
         {
             return Err("conflicting observation identity");
         }
+    }
+    if index
+        .instances
+        .values()
+        .flat_map(|e| &e.version_refs)
+        .any(|r| r.trim().is_empty())
+    {
+        return Err("empty observation version reference");
     }
     let mut aliases = BTreeMap::new();
     for (&id, &e) in &index.instances {
@@ -576,7 +581,6 @@ fn follows(trigger: &Observation, effect: &Observation) -> bool {
 
 fn linked(a: &Assertion, e: &Observation) -> bool {
     !e.version_refs.is_empty()
-        && e.version_refs.iter().all(|r| !r.trim().is_empty())
         && a.keys
             .iter()
             .all(|k| e.keys.get(k).is_some_and(|v| !v.trim().is_empty()))
