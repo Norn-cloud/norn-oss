@@ -25,6 +25,7 @@ export type {
   Actor,
   ActionDef,
   Cardinality,
+  Catalog,
   Collaborative,
   CollaborativeOptions,
   Command,

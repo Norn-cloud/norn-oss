@@ -75,6 +75,7 @@ impl BaseObjectSchema {
             lifecycle: self.lifecycle.clone(),
             markings: self.markings.clone(),
             extends: self.extends.clone(),
+            catalog: BTreeMap::new(),
             unique: self.unique.clone(),
             invariants: self.invariants.clone(),
             version: "0.1.0".to_owned(),

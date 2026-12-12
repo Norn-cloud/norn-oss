@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ProjectError, parseProject } from "../src/project.ts"
-import { readSeed, seed, seedSession } from "../src/seed.ts"
+import { plannedCalls, readSeed, seed, seedSession } from "../src/seed.ts"
 
 // `norn seed` reads its session from `.norn/dev.json` and sends each call as its actor. A token
 // file is read only from inside the project, symlinks resolved; a malformed descriptor or seed
@@ -137,16 +137,10 @@ test("seed_session_refuses_a_missing_or_directory_token_file_as_a_project_error"
 test("read_seed_refuses_a_corrupt_or_malformed_document_as_a_project_error", () => {
   const call = { actor: "clerk:hana", action: "supply.movement.record", idempotencyKey: "k1", input: {} }
   const malformed: string[] = [
-    "not json",
-    "null",
-    "[]",
-    "7",
+    "not json", "null", "[]", "7",
     JSON.stringify({ format: "norn-calls/2", calls: [] }),
     JSON.stringify({ format: "norn-calls/1", calls: {} }),
-    JSON.stringify({ format: "norn-calls/1", calls: [null] }),
-    JSON.stringify({ format: "norn-calls/1", calls: [{ ...call, actor: 7 }] }),
-    JSON.stringify({ format: "norn-calls/1", calls: [{ ...call, idempotencyKey: "" }] }),
-    JSON.stringify({ format: "norn-calls/1", calls: [{ ...call, input: [] }] }),
+    ...[null, { ...call, actor: 7 }, { ...call, idempotencyKey: "" }, { ...call, input: [] }].map(item => JSON.stringify({ format: "norn-calls/1", calls: [item] })),
   ]
   for (const document of malformed) {
     const lab = project()
@@ -164,6 +158,12 @@ test("read_seed_refuses_a_corrupt_or_malformed_document_as_a_project_error", () 
   } finally { lab.done() }
 })
 
+test("catalog dispatch preserves admitted commitments and refuses drift or transactions", () => {
+  const row = { objectType: "ops.Role", key: "qa" }, call = { action: "ops.save", idempotencyKey: "k", input: { ...row, fields: { label: "QA" } } }
+  const plan = (op: string, tier = "config") => ({ format: "norn.apply.plan/1", steps: [{ op: "noop", tier }, { ...row, op, tier, call }] })
+  for (const op of ["create", "update"]) expect(plannedCalls(plan(op), "owner")).toEqual([{ ...call, actor: "owner" }])
+  for (const bad of [plan("uncontrolledDrift"), plan("create", "transactional")]) expect(() => plannedCalls(bad, "owner")).toThrow(ProjectError)
+})
 test("seed_reports_a_call_parked_for_a_decision_and_goes_on", async () => {
   const lab = project()
   try {

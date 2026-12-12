@@ -258,6 +258,7 @@ pub fn analyze_anchoring(
 /// Resolve through the consumer's visible pool, but emit only for this scope's owners.
 pub(crate) fn analyze_scope(view: &ScopedView<'_>, scope: &norn_ir::ScopeRef) -> AnchoringReport {
     let index = TypeIndex::build(view);
+    let mut catalogs = Vec::new();
     let mut findings = Vec::new();
     for artifact in view
         .candidates()
@@ -266,7 +267,9 @@ pub(crate) fn analyze_scope(view: &ScopedView<'_>, scope: &norn_ir::ScopeRef) ->
         .filter(|a| &a.scope == scope)
     {
         match &artifact.payload {
-            ArtifactPayload::Entity(_) => check_entity_artifact(artifact, &index, &mut findings),
+            ArtifactPayload::Entity(_) => {
+                check_entity_artifact(artifact, &index, &mut findings, &mut catalogs)
+            }
             ArtifactPayload::Mapping(_) => check_mapping_ingest(artifact, &index, &mut findings),
             ArtifactPayload::Action(_) => check_action_artifact(artifact, &index, &mut findings),
             ArtifactPayload::Law(_) => {
@@ -291,6 +294,7 @@ pub(crate) fn analyze_scope(view: &ScopedView<'_>, scope: &norn_ir::ScopeRef) ->
             | ArtifactPayload::Model(_) => {}
         }
     }
+    crate::cardinality::check_catalog_anchors(view.pool(), &catalogs, &mut findings);
     findings.sort_by(|left, right| {
         (
             &left.artifact_id,
@@ -584,6 +588,7 @@ fn check_entity_artifact(
     artifact: &ArtifactEnvelope,
     index: &TypeIndex,
     out: &mut Vec<AnchoringFinding>,
+    catalogs: &mut Vec<crate::cardinality::SeedDeclaration>,
 ) {
     let Decoded::Root(root) = decode_v2(artifact) else {
         return;
@@ -592,6 +597,21 @@ fn check_entity_artifact(
         EntityRoot::V2(entity) => {
             let def = &entity.object_type;
             let name = def.name.as_str();
+            if entity
+                .extensions
+                .as_ref()
+                .and_then(|ext| ext.get("norn.v2/1.0.0"))
+                .and_then(norn_ir::JsonValue::as_object)
+                .and_then(|v2| v2.get("object"))
+                .and_then(norn_ir::JsonValue::as_object)
+                .is_some_and(|obj| obj.contains_key("catalog"))
+            {
+                catalogs.push(crate::cardinality::SeedDeclaration {
+                    source: artifact.artifact_id.clone(),
+                    pointer: "/payload/extensions/norn.v2~11.0.0/object/catalog".to_owned(),
+                    object_type: name.to_owned(),
+                });
+            }
             if def.accounting_leg.is_some() && !index.object_satisfies_any(name, REA_ANCESTORS) {
                 push_ledger(
                     out,

@@ -577,7 +577,7 @@ pub(crate) fn execute(args: &ApplyArgs) -> CommandOutput {
 }
 
 fn load_and_plan(args: &ApplyArgs) -> Result<Result<ApplyPlan, ApplyError>, String> {
-    let manifest = parse_manifest(&read_input(&args.manifest, "manifest")?)?;
+    let mut manifest = parse_manifest(&read_input(&args.manifest, "manifest")?)?;
     let live = match &args.state {
         Some(path) => parse_state(&read_input(path, "state snapshot")?)?,
         None => Vec::new(),
@@ -585,7 +585,8 @@ fn load_and_plan(args: &ApplyArgs) -> Result<Result<ApplyPlan, ApplyError>, Stri
     let classes: Option<BTreeMap<String, ResourceTier>> = match (&args.classes, &args.artifacts) {
         (None, Some(path)) => {
             let artifacts = read_input(path, "artifact set")?;
-            let report = analyze_seeds(&artifacts, &args.manifest, &manifest)
+            append_catalogs(&artifacts, &mut manifest)?;
+            let report = analyze_seeds(&artifacts, &args.manifest, &manifest, &live)
                 .map_err(|error| format!("{}: invalid artifact set: {error}", path.display()))?;
             if let Some(refusal) = report.seed_refusal(&manifest)? {
                 return Ok(Err(refusal));
@@ -650,6 +651,14 @@ struct TierInference {
 struct TierReport {
     cardinality: TierInventory,
     diagnostics: Vec<SeedDiagnostic>,
+    #[serde(rename = "valueRefusal")]
+    value_refusal: Option<ValueRefusal>,
+}
+
+#[derive(Deserialize)]
+struct ValueRefusal {
+    index: usize,
+    reason: String,
 }
 
 #[derive(Deserialize)]
@@ -700,14 +709,68 @@ impl TierReport {
                 reason: diagnostic.message.clone(),
             }));
         }
+        if let Some(refusal) = &self.value_refusal {
+            let resource = manifest
+                .resources
+                .get(refusal.index)
+                .ok_or("invalid seed index")?;
+            return Ok(Some(ApplyError::CardinalityRefused {
+                object_type: resource.object_type.clone(),
+                key: resource.key.clone(),
+                diagnostic_code: "apply.invalid_seed_values".to_owned(),
+                reason: refusal.reason.clone(),
+            }));
+        }
         Ok(None)
     }
+}
+
+/// Bind each embedded row to its declaring entity before shared admission.
+fn append_catalogs(artifacts: &str, manifest: &mut XaCManifest) -> Result<(), String> {
+    parse_json(artifacts).map_err(|error| error.to_string())?;
+    let envelopes: Vec<serde_json::Value> =
+        serde_json::from_str(artifacts).map_err(|error| error.to_string())?;
+    for envelope in envelopes {
+        let Some(rows) = envelope.pointer("/payload/extensions/norn.v2~11.0.0/object/catalog")
+        else {
+            continue;
+        };
+        let owner = envelope
+            .pointer("/payload/objectType/name")
+            .and_then(serde_json::Value::as_str)
+            .filter(|_| envelope.get("kind").and_then(serde_json::Value::as_str) == Some("entity"))
+            .ok_or("catalog needs an entity owner")?;
+        let rows = rows
+            .as_object()
+            .filter(|rows| !rows.is_empty())
+            .ok_or("catalog needs keyed rows")?;
+        for (key, row) in rows {
+            let mut resource = row.clone();
+            let fields = resource
+                .as_object_mut()
+                .ok_or("catalog row must be an object")?;
+            if fields.contains_key("objectType")
+                || fields.contains_key("key")
+                || !fields.contains_key("fields")
+            {
+                return Err(format!("invalid catalog row {owner}/{key}"));
+            }
+            fields.insert("objectType".to_owned(), json!(owner));
+            fields.insert("key".to_owned(), json!(key));
+            manifest.resources.push(
+                serde_json::from_str(&resource.to_string())
+                    .map_err(|error| format!("{owner}/{key}: {error}"))?,
+            );
+        }
+    }
+    Ok(())
 }
 
 fn analyze_seeds(
     artifacts: &str,
     path: &Path,
     manifest: &XaCManifest,
+    live: &[LiveObject],
 ) -> Result<TierReport, String> {
     let source = path.to_string_lossy();
     let seeds: Vec<_> = manifest
@@ -722,7 +785,16 @@ fn analyze_seeds(
             })
         })
         .collect();
-    let context = json!({ "seeds": seeds }).to_string();
+    let desired: Vec<_> = manifest
+        .resources
+        .iter()
+        .map(|r| json!({"objectType":r.object_type,"key":r.key,"fields":r.fields}))
+        .collect();
+    let live: Vec<_> = live
+        .iter()
+        .map(|r| json!({"objectType":r.object_type,"key":r.key,"fields":r.fields}))
+        .collect();
+    let context = json!({ "seeds": seeds, "desired":desired, "live":live }).to_string();
     let report = norn_checker_wasm::analyze_cardinality_json(artifacts, &context)
         .map_err(|error| error.to_string())?;
     serde_json::from_str(&report).map_err(|error| error.to_string())
@@ -790,9 +862,7 @@ mod tests {
     type Live<'a> = Vec<(&'a str, &'a str, Value)>;
     type Case<'a> = (&'a str, Vec<Value>, Live<'a>, &'a [(&'a str, ResourceTier)], bool, Result<Vec<&'a str>, &'a str>);
 
-    fn res(object_type: &str, key: &str, tier: &str, fields: &Value) -> Value {
-        json!({"objectType": object_type, "key": key, "tier": tier, "action": format!("{object_type}.upsert"), "fields": fields})
-    }
+    fn res(object_type: &str, key: &str, tier: &str, fields: &Value) -> Value { json!({"objectType": object_type, "key": key, "tier": tier, "action": format!("{object_type}.upsert"), "fields": fields}) }
 
     fn store(key: &str, fields: &Value) -> Value { res(STORE, key, "config", fields) }
 
@@ -882,13 +952,7 @@ mod tests {
             (json!({"format": "norn.apply/2", "resources": []}).to_string(), Some("format must be `norn.apply/1`")),
             (r#"{"format":"norn.apply/1","resources":[{"objectType":"ops.Store","key":"a","tier":"config","action":"ops.Store.upsert","fields":{"r":1,"r":2}}]}"#.to_owned(), Some("duplicate")),
         ];
-        for (text, refusal) in cases {
-            match (parse_manifest(&text), refusal) {
-                (Ok(_), None) => {}
-                (Err(error), Some(needle)) => assert!(error.contains(needle), "{error}"),
-                (other, _) => panic!("{text}: {other:?}"),
-            }
-        }
+        for (text, refusal) in cases { let result = parse_manifest(&text); assert!(match refusal { None => result.is_ok(), Some(needle) => result.as_ref().is_err_and(|e| e.contains(needle)) }, "{text}: {result:?}"); }
         for (text, needle) in [(state_with(json!("config")), "unknown field `tier`"), (json!({"format": "norn.apply/1", "objects": []}).to_string(), "format must be `norn.apply.state/1`")] {
             assert!(parse_state(&text).unwrap_err().contains(needle), "{text}");
         }
@@ -902,6 +966,13 @@ mod tests {
         let artifacts_path = write("artifacts.json", "[]".to_owned());
         let person = |anchors: Value, identity: Value| json!([{"irVersion":"0.1","artifactId":"ops.Person.entity","kind":"entity","namespace":"ops","name":"Person","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"ops.Person","implements":anchors,"properties":[{"id":"id","type":{"kind":"text"}}],"identity":identity}}}]).to_string();
         let keyed = json!([{"name":"primary","properties":["id"]}]);
+        let alice = json!({"id":"alice"}); let generated = json!([{"name":"number","properties":["id"],"namingSeries":{"pattern":"N-{#####}","timezone":"UTC","resetPolicy":"never","gapPolicy":"allow_gaps"}}]);
+        for (anchor,identity,fields,extra,needle) in [("party.Person",keyed.clone(),alice.clone(),false,"create"),("party.Person",keyed.clone(),json!({}),false,"missing or invalid identity"),("party.Person",keyed.clone(),json!({"id":7}),false,"field id"),("party.Person",keyed.clone(),json!({"id":"bob"}),false,"differs"),("party.Person",keyed.clone(),alice.clone(),true,"duplicate_resource"),("core.Occurrence",keyed.clone(),alice.clone(),false,"transactional_forbidden"),("party.Person",generated,json!({}),false,"create")] {
+            let mut docs:Value = serde_json::from_str(&person(json!([anchor]),identity)).unwrap(); docs[0]["payload"]["extensions"]=json!({"norn.v2/1.0.0":{"object":{"catalog":{"alice":{"tier":"master","action":"ops.upsert","fields":fields}}}}});
+            let rows=if extra {vec![res("ops.Person","alice","master",&alice)]} else {vec![]};
+            let output=execute(&ApplyArgs { manifest:write("catalog.json",manifest(&rows)),state:None, classes:None, artifacts:Some(write("catalog-set.json",docs.to_string())),drift:DriftArgs{strict_drift:false},json:true });
+            assert!(output.stdout.contains(needle),"{needle}: {output:?}"); assert_eq!(output.exit_code,if needle=="create"{0}else{1});
+        }
         for (object_type, tier, artifacts, code, exit) in [
             ("ops.Person", "master", person(json!(["party.Person"]), json!([])), "cardinality.master.missing_identity_key", 1),
             ("ops.Person", "master", person(json!(["party.Person"]), keyed.clone()), "apply.plan/1", 0),

@@ -8,13 +8,9 @@ Install the exact dependencies with `bun install --frozen-lockfile`.
 
 ## Fast local setup (no Rust build)
 
-Download the verified prebuilt runtime (`norn-checker-wasm`, `norn-dev-host`, and `norn`) once into `$XDG_CACHE_HOME/norn/runtime/`:
-
-```bash
-bun src/cli.ts setup                  # or from repo root: scripts/dev/fetch-local-runtime.sh
-```
-
-Once cached, `norn check`, `norn explain`, and `norn dev` auto-discover `$XDG_CACHE_HOME/norn/runtime/` with zero extra environment variables (respecting `XDG_CACHE_HOME` and `NORN_CACHE_DIR`). Override with `NORN_CHECKER_WASM_PKG` or `NORN_DEV_HOST_BIN` whenever testing a local Rust build (for example from `crates/norn-checker-wasm/scripts/build-pkg.sh`).
+Run `bun src/cli.ts setup` here or `scripts/dev/fetch-local-runtime.sh` from the repo root.
+Commands discover the runtime via `XDG_CACHE_HOME` or `NORN_CACHE_DIR`.
+For local builds set `NORN_CHECKER_WASM_PKG`, `NORN_DEV_HOST_BIN` or `NORN_BIN`.
 
 ## Which CLI (`norn` vs `norn-ts`)
 
@@ -50,9 +46,16 @@ The native Rust CLI is `norn`. See the [checked recipes](../../docs/authoring/ag
   (`--password-env VAR` with `--email`, or `--token-env VAR`).
 - `explain <action|law|concept> <id> [--json]` explains a declaration of the project: what it reads and writes, the laws that apply, and refusals as code frames.
 
-The [quickstart](../../QUICK_START.md) walks through setup and local development.
-`bun run typecheck` and `bun test` exercise the profile, compiler,
-builders and native/WASM checker contracts.
+See the [quickstart](../../QUICK_START.md). Run `bun run typecheck` and `bun test`.
+
+### Embedded rows
+
+Preview [typed catalogs](../../crates/norn-authoring/tests/fixtures/v2/dx/catalog.ts) with
+`norn apply --artifacts set.json --manifest rows.json --state live.json`.
+Use `{"format":"norn.apply/1","resources":[]}` for embedded rows alone.
+Run `bunx norn-ts seed` with the same flags to send changes to local dev
+governed actions taking `{objectType,key,fields}`. Include inherited keys, omit
+generated IDs, and refresh the snapshot after writes.
 
 ### Typed catalog workflows
 

@@ -269,6 +269,28 @@ struct CardinalityContextInput {
     base: Vec<serde_json::Value>,
     #[serde(default)]
     seeds: Vec<SeedInput>,
+    #[serde(default)]
+    desired: Vec<RowInput>,
+    #[serde(default)]
+    live: Vec<RowInput>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RowInput {
+    object_type: String,
+    key: String,
+    fields: serde_json::Map<String, serde_json::Value>,
+}
+
+fn seed_values(rows: Vec<RowInput>) -> Vec<norn_checker::cardinality::SeedValues> {
+    rows.into_iter()
+        .map(|row| norn_checker::cardinality::SeedValues {
+            object_type: row.object_type,
+            key: row.key,
+            fields: row.fields,
+        })
+        .collect()
 }
 
 #[derive(serde::Deserialize)]
@@ -283,6 +305,8 @@ struct SeedInput {
 /// object type in `artifacts_json` and the optional `base` array in
 /// `context_json`, and check the optional `seeds` declarations there
 /// (`{source, pointer, objectType}`) against those tiers (`cardinality.*`).
+/// Optional `desired` and `live` rows (`{objectType,key,fields}`) also produce
+/// `valueRefusal` with a desired row index and reason on a value conflict.
 ///
 /// # Errors
 ///
@@ -316,10 +340,25 @@ pub fn analyze_cardinality_json(
         .iter()
         .map(norn_checker::Diagnostic::to_json)
         .collect();
-    let report = serde_json::json!({
+    let mut report = serde_json::json!({
         "cardinality": cardinality.to_json_value(),
         "diagnostics": diagnostics,
     });
+    if !context.desired.is_empty() {
+        let mut pool = base_envelopes;
+        pool.extend(candidate_envelopes);
+        if let Err((index, reason)) = norn_checker::cardinality::check_seed_values(
+            &pool,
+            &seed_values(context.desired),
+            &seed_values(context.live),
+        ) && let Some(fields) = report.as_object_mut()
+        {
+            fields.insert(
+                "valueRefusal".to_owned(),
+                serde_json::json!({"index": index, "reason": reason}),
+            );
+        }
+    }
     serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
 }
 

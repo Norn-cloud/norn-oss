@@ -181,7 +181,7 @@ export function resolveNornBin(): string {
   )
 }
 
-function runNorn(args: ReadonlyArray<string>, cwd?: string): { readonly exitCode: number; readonly stdout: string; readonly stderr: string } {
+export function runNorn(args: ReadonlyArray<string>, cwd?: string): { readonly exitCode: number; readonly stdout: string; readonly stderr: string } {
   const bin = resolveNornBin()
   const result = Bun.spawnSync([bin, ...args], {
     cwd: cwd ?? process.cwd(),

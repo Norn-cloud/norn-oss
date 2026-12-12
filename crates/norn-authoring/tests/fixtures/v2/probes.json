@@ -1,5 +1,12 @@
 [
   { "file": "accepted.ts", "golden": "accepted.json" },
+  { "file": "dx/catalog.ts", "probes": {
+    "/envelopes/0/payload/extensions/norn.v2~11.0.0/object/catalog/qa": {"tier":"config","action":"ops.save","fields":{"name":"QA","active":true}},
+    "/definitions/2/payload/catalog": null
+  } },
+  { "file": "dx/catalog-refused.ts", "probes": {
+    "/diagnostics/0/code": "NORN-V2-LITERAL", "/diagnostics/1/code": "NORN-V2-LITERAL", "/diagnostics/2/code": "NORN-V2-LITERAL"
+  } },
   { "file": "forgery.ts", "golden": "forgery.json" },
   { "file": "refused.ts", "golden": "refused.json" },
   {

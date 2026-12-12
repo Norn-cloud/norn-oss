@@ -33,7 +33,8 @@ use crate::compiler::types::{CompileError, is_string_literal_like};
 
 const DOMAIN_REQUIRED: [&str; 4] = ["namespace", "version", "scope", "access"];
 const DOMAIN_MEMBERS: [&str; 5] = ["namespace", "version", "scope", "access", "timezone"];
-const OBJECT_MEMBERS: [&str; 13] = [
+const OBJECT_MEMBERS: [&str; 14] = [
+    "catalog",
     "name",
     "namingSeries",
     "ownedRows",
@@ -349,6 +350,7 @@ fn object(
         lifecycle: None,
         markings,
         extends: None,
+        catalog: BTreeMap::new(),
         unique: Vec::new(),
         invariants: Vec::new(),
         version: domain.version.clone(),
@@ -365,6 +367,9 @@ fn object(
     let inherited = super::dx_object::inherit(&mut decl, parent, record.get("consumption"), spec)?;
     super::dx_rows::object_rows(scope, registry, &mut decl, rows, &record)?;
     super::dx_object::unique(scope, &mut decl, record.get("unique"))?;
+    if let Some(node) = record.get("catalog") {
+        decl.catalog = super::dx_catalog::lower(scope, &decl, node)?;
+    }
     let object_type = decl.name.clone();
     registry.objects.insert(type_name.clone(), decl);
     registry

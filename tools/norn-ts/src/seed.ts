@@ -1,3 +1,4 @@
+import { parseArtifactJson } from "./canonical.ts"
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import { ProjectError, readProject } from "./project.ts"
@@ -131,12 +132,56 @@ export async function seed(session: SeedSession, calls: readonly SeedCall[], fet
   return { ok: true, calls: calls.length, parked }
 }
 
-/** `norn seed [--json]`, run in the project while its `norn dev` serves. */
+/** Preserve the native planner's exact action and commitment. Validate the entire plan before dispatch. */
+export function plannedCalls(plan: unknown, actor: string): SeedCall[] {
+  const invalid = () => new ProjectError("cli.project.invalid_manifest", "Expected an admitted norn.apply.plan/1 without drift.")
+  if (!isRecord(plan) || plan["format"] !== "norn.apply.plan/1" || !Array.isArray(plan["steps"])) throw invalid()
+  const calls: SeedCall[] = []
+  for (const step of plan["steps"]) {
+    if (!isRecord(step) || (step["tier"] !== "config" && step["tier"] !== "master")) throw invalid()
+    if (step["op"] === "noop") continue
+    const call = step["call"]
+    if ((step["op"] !== "create" && step["op"] !== "update") || !isRecord(call)) throw invalid()
+    const { action, input, idempotencyKey } = call
+    if (typeof action !== "string" || typeof idempotencyKey !== "string" || !isRecord(input)
+      || input["objectType"] !== step["objectType"] || input["key"] !== step["key"] || !isRecord(input["fields"])) throw invalid()
+    calls.push({ actor, action, input, idempotencyKey })
+  }
+  return calls
+}
+
+async function catalogCalls(args: readonly string[], session: SeedSession): Promise<SeedCall[]> {
+  const usage = () => new ProjectError("cli.project.usage", "Usage: norn-ts seed --artifacts FILE --manifest FILE [--state FILE] [--strict-drift] [--actor ID] [--json]", 2)
+  const options = new Map<string, string>()
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i]
+    if (flag === "--strict-drift") continue
+    const value = args[++i]
+    if (!flag || !["--artifacts", "--manifest", "--state", "--actor"].includes(flag) || options.has(flag) || !value || value.startsWith("--")) throw usage()
+    options.set(flag, value)
+  }
+  if (!options.has("--artifacts") || !options.has("--manifest")) throw usage()
+  const actor = options.get("--actor") ?? session.developer
+  options.delete("--actor")
+  const command = ["apply", "--json", ...Array.from(options.entries()).flat()]
+  if (args.includes("--strict-drift")) command.push("--strict-drift")
+  try {
+    const { runNorn } = await import("./native-compiler.ts")
+    const result = runNorn(command)
+    if (result.exitCode !== 0) throw new ProjectError("cli.project.invalid_manifest", result.stdout || result.stderr || "Native apply refused the plan.")
+    return plannedCalls(parseArtifactJson(result.stdout), actor)
+  } catch (error) {
+    if (error instanceof ProjectError) throw error
+    throw new ProjectError("cli.project.io", `Cannot run native norn apply: ${String(error)}`, 3)
+  }
+}
+
+/** Run in the project while its `norn dev` serves. Catalog mode never replays unrelated seed calls. */
 export async function seedCli(args: readonly string[]): Promise<number> {
-  const unknown = args.filter((arg) => arg !== "--json")
-  if (unknown.length > 0) throw new ProjectError("cli.project.usage", "Usage: norn seed [--json], in a project whose norn dev is running.", 2)
+  const options = args.filter((arg) => arg !== "--json")
   const { root } = readProject()
-  const result = await seed(seedSession(root), readSeed(root))
+  const session = seedSession(root)
+  const result = await seed(session, options.length ? await catalogCalls(options, session) : readSeed(root))
   if (args.includes("--json")) process.stdout.write(`${JSON.stringify(result)}\n`)
   else if (result.ok) {
     process.stdout.write(`seeded ${result.calls} call(s)${result.parked.length > 0 ? `, ${result.parked.length} parked for a decision` : ""}\n`)

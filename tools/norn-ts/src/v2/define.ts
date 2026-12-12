@@ -5,7 +5,7 @@
  * (`decide`, invariants, laws) are pure; the native compiler lowers their source to structured core
  * programs and derives each action's input schema, slice, writes and claim contract from them.
  */
-import { type CalendarDate, type Decimal, type DecimalString, type ObjectTypeName, type QualifiedId, mint } from "./brand.ts"
+import { type CalendarDate, type Currency, type IsoDate, type Decimal, type DecimalString, type ObjectTypeName, type QualifiedId, mint } from "./brand.ts"
 import type { Expr, Native, Operand, TypeSpec, UnknownPolicy } from "./builders.ts"
 import type { RefusalCategory } from "./hooks.ts"
 
@@ -104,6 +104,19 @@ export interface Lifecycle<State extends string> {
   readonly initial: NoInfer<State>
 }
 
+type CatalogValue<V> = V extends Decimal ? DecimalString : V extends CalendarDate ? IsoDate : V extends Currency<infer C> ? C : V
+type CatalogRow<Props> = {
+  readonly key: string
+  readonly fields: { readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> ? never : K]?: CatalogValue<Unmarked<Props[K]>> }
+}
+
+/** Literal rows managed by a governed upsert accepting { objectType, key, fields }. */
+export interface Catalog<Props> {
+  readonly tier: "config" | "master"
+  readonly action: QualifiedId
+  readonly rows: readonly [CatalogRow<Props>, ...CatalogRow<Props>[]]
+}
+
 /** `Norn.object`: an anchored object type. */
 export interface ObjectDef<
   Type extends string = string,
@@ -121,6 +134,7 @@ export interface ObjectDef<
   readonly markings: ReadonlyArray<string>
   readonly extends: ObjectDef | null
   readonly unique: ReadonlyArray<ReadonlyArray<string>>
+  readonly catalog?: Catalog<Props>
   readonly namingSeries: NamingSeries | null
   readonly ownedRows: Readonly<Record<string, OwnedRows>>
 }
@@ -410,6 +424,7 @@ export const Define = {
       readonly lifecycle?: Lifecycle<State>
       readonly markings?: ReadonlyArray<string>
       readonly unique?: ReadonlyArray<readonly [keyof Merged<BaseProps<Base>, Props> & string, ...(keyof Merged<BaseProps<Base>, Props> & string)[]]>
+      readonly catalog?: Catalog<NoInfer<Merged<BaseProps<Base>, Props>>>
       readonly namingSeries?: NamingSeries
       readonly ownedRows?: Readonly<Record<string, OwnedRows>>
       readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
@@ -431,6 +446,7 @@ export const Define = {
     markings: [...(spec.extends?.markings ?? []), ...(spec.markings ?? [])],
     extends: spec.extends ?? null,
     unique: spec.unique ?? [],
+    ...(spec.catalog === undefined ? {} : { catalog: spec.catalog }),
     namingSeries: spec.namingSeries ?? spec.extends?.namingSeries ?? null,
     ownedRows: { ...spec.extends?.ownedRows, ...spec.ownedRows },
   }),

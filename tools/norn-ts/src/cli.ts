@@ -13,7 +13,7 @@ const commandFlags: Readonly<Record<string, readonly string[]>> = {
   codegen: ["--ts", "--check", "--out", "--org", "--env", "--base"],
   setup: ["--version", "--base-url", "--cache-dir", "--repo", "--help", "-h"],
   init: ["--namespace", "--org", "--env", "--template", "--no-install", "--json"],
-  fmt: ["--check", "--json"], seed: ["--json"], explain: ["--wording", "--locale", "--json"],
+  fmt: ["--check", "--json"], seed: ["--json", "--artifacts", "--manifest", "--state", "--strict-drift", "--actor"], explain: ["--wording", "--locale", "--json"],
   plan: ["--url", "--org", "--env", "--email", "--password-env", "--token-env", "--expected-version", "--json"],
 }
 const subcommand = process.argv[2] ?? ""

@@ -153,6 +153,9 @@ pub struct ObjectDecl {
     /// The supertype whose members were merged in at compile time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extends: Option<ObjectTypeName>,
+    /// Local catalog, keyed by stable resource id. Subtypes inherit schema only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub catalog: BTreeMap<String, serde_json::Value>,
     /// Unique keys, each an ordered list of stored scalar properties.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unique: Vec<Vec<PropertyId>>,

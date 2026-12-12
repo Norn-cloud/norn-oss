@@ -30,6 +30,7 @@ mod defs;
 mod dx;
 mod dx_abac;
 mod dx_action;
+mod dx_catalog;
 mod dx_effects;
 mod dx_lexicon;
 mod dx_object;
