@@ -65,19 +65,18 @@ export const AttemptNotSubmitted = Norn.refusal(learning, {
 export const addPrerequisite = Norn.action(learning, {
   id: "add_prerequisite",
   produces: { edge: Prerequisite },
+  pins: { course: Course, requires: Course },
   input: {
     code: T.text({ maxBytes: 128 }),
     label: T.text({ maxBytes: 240 }),
-    course_id: T.text({ maxBytes: 128 }),
-    requires_id: T.text({ maxBytes: 128 }),
   },
   decide: (ctx) => ({
     write: {
       edge: {
         code: ctx.input.code,
         label: ctx.input.label,
-        course: ctx.input.course_id,
-        requires: ctx.input.requires_id,
+        course: ctx.course,
+        requires: ctx.requires,
       },
     },
   }),

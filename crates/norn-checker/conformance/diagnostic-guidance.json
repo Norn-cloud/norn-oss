@@ -604,16 +604,32 @@
     "fix": "Add a transition and wire an action, rule, or timer/event trigger so every reachable non-terminal state of a linear object type reaches a terminal state."
   },
   {
+    "code": "core.composition.ambiguous_provider",
+    "fix": "Choose the intended provider in this scope and pin its instance and release in the import."
+  },
+  {
     "code": "core.composition.duplicate_instance",
     "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "core.composition.incompatible_binding",
+    "fix": "Compare the selected offer with the required effect and pin a compatible provider in the same scope."
   },
   {
     "code": "core.composition.instance_cycle",
     "fix": "Remove the reported cyclic dependency or reference; declare an acyclic graph and recheck the complete definition set."
   },
   {
+    "code": "core.composition.invalid_contract",
+    "fix": "Use a supported binding version, complete every effect field and list each offered capability in provides."
+  },
+  {
     "code": "core.composition.mapping_gap",
     "fix": "Map every retained source member exactly once to a unique compatible target member."
+  },
+  {
+    "code": "core.composition.missing_provider",
+    "fix": "Declare a provider with the required effect in this scope and pin it in the import."
   },
   {
     "code": "core.composition.parameter_ambiguous",
@@ -622,6 +638,10 @@
   {
     "code": "core.composition.parameter_missing",
     "fix": "Declare an effective candidate for the parameter or an explicit default."
+  },
+  {
+    "code": "core.composition.review_binding",
+    "fix": "Review the proposed instance and pin its identity, version and digest in the import."
   },
   {
     "code": "core.composition.unresolved_pin",

@@ -1,0 +1,7 @@
+{
+  "code": "core.composition.invalid_contract",
+  "message": "The binding contract is invalid or unsupported.",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

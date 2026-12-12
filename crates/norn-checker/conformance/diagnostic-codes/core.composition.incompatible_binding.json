@@ -1,0 +1,7 @@
+{
+  "code": "core.composition.incompatible_binding",
+  "message": "The selected provider does not offer the required effect in this scope.",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

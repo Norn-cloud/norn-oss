@@ -597,16 +597,32 @@
       "message": "نوع كائن خطي {$object_type} في دورة حياة {$lifecycle} عند الحالة {$state} لا يملك مسار خروج صالحًا إلى حالة نهائية",
       "review": "needs_review"
     },
+    "core.composition.ambiguous_provider": {
+      "message": "يطابق أكثر من مزوّد الأثر المطلوب.",
+      "review": "needs_review"
+    },
     "core.composition.duplicate_instance": {
       "message": "معرّف النسخة يجب أن يكون فريدًا في المخطط المحفوظ ذي النطاق",
+      "review": "needs_review"
+    },
+    "core.composition.incompatible_binding": {
+      "message": "لا يقدّم المزوّد المحدّد الأثر المطلوب في هذا النطاق.",
       "review": "needs_review"
     },
     "core.composition.instance_cycle": {
       "message": "استيرادات النسخ واحتواؤها يجب أن تكون بلا دورات",
       "review": "needs_review"
     },
+    "core.composition.invalid_contract": {
+      "message": "عقد الربط غير صالح أو غير مدعوم.",
+      "review": "needs_review"
+    },
     "core.composition.mapping_gap": {
       "message": "التفسير يجب أن يغطي عقد المصدر المحفوظ بالضبط بأعضاء هدف فريدة متوافقة",
+      "review": "needs_review"
+    },
+    "core.composition.missing_provider": {
+      "message": "لا يوجد مزوّد يطابق الأثر المطلوب في هذا النطاق.",
       "review": "needs_review"
     },
     "core.composition.parameter_ambiguous": {
@@ -615,6 +631,10 @@
     },
     "core.composition.parameter_missing": {
       "message": "لا يوجد مرشح فعلي ولا قيمة افتراضية صريحة",
+      "review": "needs_review"
+    },
+    "core.composition.review_binding": {
+      "message": "يجب اختيار المزوّد المتوافق صراحةً.",
       "review": "needs_review"
     },
     "core.composition.unresolved_pin": {

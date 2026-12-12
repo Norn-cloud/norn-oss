@@ -1209,11 +1209,27 @@
       "no_fix": null
     },
     {
+      "code": "core.composition.ambiguous_provider",
+      "tier": "T3",
+      "severity": "error",
+      "message": "Multiple providers match the required effect.",
+      "fix": "Choose the intended provider in this scope and pin its instance and release in the import.",
+      "no_fix": null
+    },
+    {
       "code": "core.composition.duplicate_instance",
       "tier": "T3",
       "severity": "error",
       "message": "instance ID must be unique in the retained scoped graph",
       "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path.",
+      "no_fix": null
+    },
+    {
+      "code": "core.composition.incompatible_binding",
+      "tier": "T3",
+      "severity": "error",
+      "message": "The selected provider does not offer the required effect in this scope.",
+      "fix": "Compare the selected offer with the required effect and pin a compatible provider in the same scope.",
       "no_fix": null
     },
     {
@@ -1225,11 +1241,27 @@
       "no_fix": null
     },
     {
+      "code": "core.composition.invalid_contract",
+      "tier": "T3",
+      "severity": "error",
+      "message": "The binding contract is invalid or unsupported.",
+      "fix": "Use a supported binding version, complete every effect field and list each offered capability in provides.",
+      "no_fix": null
+    },
+    {
       "code": "core.composition.mapping_gap",
       "tier": "T3",
       "severity": "error",
       "message": "interpretation must cover the retained source contract exactly with unique compatible target members",
       "fix": "Map every retained source member exactly once to a unique compatible target member.",
+      "no_fix": null
+    },
+    {
+      "code": "core.composition.missing_provider",
+      "tier": "T3",
+      "severity": "error",
+      "message": "No provider in this scope matches the required effect.",
+      "fix": "Declare a provider with the required effect in this scope and pin it in the import.",
       "no_fix": null
     },
     {
@@ -1246,6 +1278,14 @@
       "severity": "error",
       "message": "no effective candidate or explicit default",
       "fix": "Declare an effective candidate for the parameter or an explicit default.",
+      "no_fix": null
+    },
+    {
+      "code": "core.composition.review_binding",
+      "tier": "T3",
+      "severity": "error",
+      "message": "A compatible provider requires explicit selection.",
+      "fix": "Review the proposed instance and pin its identity, version and digest in the import.",
       "no_fix": null
     },
     {

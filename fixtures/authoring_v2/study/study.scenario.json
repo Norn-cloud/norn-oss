@@ -45,13 +45,13 @@
       },
       "input": {
         "ids": {
-          "edge": "edge-b-a"
+          "edge": "edge-b-a",
+          "course": "course-b",
+          "requires": "course-a"
         },
         "input": {
           "code": "B-requires-A",
-          "label": "Methods requires Foundations",
-          "course_id": "course-b",
-          "requires_id": "course-a"
+          "label": "Methods requires Foundations"
         }
       },
       "expect": {
@@ -70,13 +70,13 @@
       },
       "input": {
         "ids": {
-          "edge": "edge-c-b"
+          "edge": "edge-c-b",
+          "course": "course-c",
+          "requires": "course-b"
         },
         "input": {
           "code": "C-requires-B",
-          "label": "Research requires Methods",
-          "course_id": "course-c",
-          "requires_id": "course-b"
+          "label": "Research requires Methods"
         }
       },
       "expect": {
@@ -95,13 +95,13 @@
       },
       "input": {
         "ids": {
-          "edge": "edge-a-c"
+          "edge": "edge-a-c",
+          "course": "course-a",
+          "requires": "course-c"
         },
         "input": {
           "code": "A-requires-C",
-          "label": "Foundations requires Research",
-          "course_id": "course-a",
-          "requires_id": "course-c"
+          "label": "Foundations requires Research"
         }
       },
       "expect": {

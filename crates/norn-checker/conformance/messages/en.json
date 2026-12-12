@@ -449,20 +449,35 @@
     "consumption.linear.stranded_state": {
       "message": "linear object type {$object_type} lifecycle {$lifecycle} state {$state} has no valid exit path to a terminal state"
     },
+    "core.composition.ambiguous_provider": {
+      "message": "Multiple providers match the required effect."
+    },
     "core.composition.duplicate_instance": {
       "message": "instance ID must be unique in the retained scoped graph"
+    },
+    "core.composition.incompatible_binding": {
+      "message": "The selected provider does not offer the required effect in this scope."
     },
     "core.composition.instance_cycle": {
       "message": "instance imports and containment must be acyclic"
     },
+    "core.composition.invalid_contract": {
+      "message": "The binding contract is invalid or unsupported."
+    },
     "core.composition.mapping_gap": {
       "message": "interpretation must cover the retained source contract exactly with unique compatible target members"
+    },
+    "core.composition.missing_provider": {
+      "message": "No provider in this scope matches the required effect."
     },
     "core.composition.parameter_ambiguous": {
       "message": "multiple effective candidates at equal scope precedence"
     },
     "core.composition.parameter_missing": {
       "message": "no effective candidate or explicit default"
+    },
+    "core.composition.review_binding": {
+      "message": "A compatible provider requires explicit selection."
     },
     "core.composition.unresolved_pin": {
       "message": "instance reference must resolve to an exact scoped pack pin"

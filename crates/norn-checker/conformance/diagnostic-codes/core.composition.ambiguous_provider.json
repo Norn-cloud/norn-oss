@@ -1,0 +1,7 @@
+{
+  "code": "core.composition.ambiguous_provider",
+  "message": "Multiple providers match the required effect.",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}
