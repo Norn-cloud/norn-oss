@@ -37,6 +37,7 @@ struct UnsupportedRow {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Builtin {
+    PureSourceV3,
     FirstMatch {
         score: i64,
     },
@@ -119,9 +120,55 @@ fn first_match(score: i64) -> Option<Json> {
     )
 }
 
+// Exercise the persisted replacement, including parameter order, across
+// both targets. The offline converter separately compares the old evaluator.
+fn pure_source_v3() -> Option<Json> {
+    use norn_checker::ifc::v2::admission::ProgramFacts;
+    use norn_ir::v2::core::RulePayloadV3;
+    let bytes = include_bytes!("../../../fixtures/v2_conformance/pure-source-v3.json");
+    let mut rule: RulePayloadV3 = serde_json::from_slice(bytes).ok()?;
+    rule.program = Some(
+        norn_expr::lower_core::lower_pure_source(&rule)
+            .ok()?
+            .program,
+    );
+    rule.body = None;
+    let replay = RulePayloadV3::decode(serde_json::to_value(&rule).ok()?).ok()?;
+    if replay != rule || norn_expr::lower_core::lower_pure_source(&replay).is_ok() {
+        return None;
+    }
+    let facts = ProgramFacts::admit_rule(
+        &replay,
+        &CoreEnv {
+            budget: FUEL_BUDGET,
+            ..CoreEnv::default()
+        },
+    )
+    .ok()?;
+    let core = facts.admitted();
+    if !facts.total() || core.footprints().prefetch != norn_core::ReadSet::default() {
+        return None;
+    }
+    let mut outputs = Vec::new();
+    for active in [false, true] {
+        for base in 1..=2 {
+            for delta in -1..=1 {
+                let args = vec![Value::Bool(active), Value::Int(base), Value::Int(delta)];
+                let inputs = ValidatedInputs::new(core, args, BTreeMap::new()).ok()?;
+                let EvalExit::Value(Value::Int(value)) = eval(core, &inputs).ok()?.exit else {
+                    return None;
+                };
+                outputs.push(value);
+            }
+        }
+    }
+    Some(json!({"value":outputs,"programJson":serde_json::to_string(core.program()).ok()?}))
+}
+
 impl Builtin {
     fn observe(&self) -> Option<Json> {
         let (call, ty, left, right) = match self {
+            Self::PureSourceV3 => return pure_source_v3(),
             Self::FirstMatch { score } => return first_match(*score),
             Self::DateAddMonths {
                 start,

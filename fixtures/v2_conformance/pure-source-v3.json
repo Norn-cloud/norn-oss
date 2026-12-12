@@ -1,0 +1,13 @@
+{
+  "ruleVersion": "3",
+  "ruleId": "replay.adjust",
+  "params": {
+    "delta": { "kind": "int", "lo": -1, "hi": 1 },
+    "base": { "kind": "int", "lo": 1, "hi": 2 },
+    "active": { "kind": "bool" }
+  },
+  "body": "input.active ? input.base + input.delta : input.base",
+  "output": { "kind": "int", "lo": 0, "hi": 3 },
+  "bound": { "kind": "non_negative" },
+  "onUnknown": "require_approval"
+}

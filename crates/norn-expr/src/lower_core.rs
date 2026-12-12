@@ -4,7 +4,8 @@
 //!
 //! A `root.<column>` read becomes an [`Op::Read`] of the [`ReadPath`]
 //! `<alias>.<column>`, typed by the caller's column map, never a public
-//! parameter: the read keeps its provenance, so information-flow and
+//! parameter. Only [`lower_pure_source`] binds declared inputs of a pure rule
+//! to parameters. Row reads keep their provenance, so information-flow and
 //! footprint analyses see the object property it came from. Arithmetic
 //! results take the widest refinement of their kind
 //! (`i64`, or a 96-bit decimal at the result scale), so range, overflow and
@@ -42,9 +43,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use norn_ir::v2::core::{
-    BinOp, Block, CoreProgram, DateOverflowMode, Let, Literal, Op, ReadPath, UnOp,
+    BinOp, Block, CoreProgram, DateOverflowMode, Let, Literal, Op, Param, ReadPath, UnOp,
 };
-use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+use norn_ir::v2::idx::{Idx, IdxVec, ParamId, ValueId};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
 use norn_ir::{DecimalLiteral, PropertyId, Rounding, UnitRef};
 
@@ -112,7 +113,7 @@ pub fn lower_core(
     alias: &str,
     columns: &BTreeMap<String, CoreType>,
 ) -> Result<LoweredCore, Unsupported> {
-    lower_with(alias, columns, |lower| lower.lower(expr))
+    lower_with(Origin::Row(alias), columns, |lower| lower.lower(expr))
 }
 
 /// Lower a [`CoreExpr`]: [`lower_core`] plus the explicit builtins.
@@ -126,17 +127,22 @@ pub fn lower_core_expr(
     alias: &str,
     columns: &BTreeMap<String, CoreType>,
 ) -> Result<LoweredCore, Unsupported> {
-    lower_with(alias, columns, |lower| lower.core(expr))
+    lower_with(Origin::Row(alias), columns, |lower| lower.core(expr))
+}
+
+enum Origin<'a> {
+    Row(&'a str),
+    Inputs(BTreeMap<&'a str, ParamId>),
 }
 
 fn lower_with(
-    alias: &str,
+    origin: Origin<'_>,
     columns: &BTreeMap<String, CoreType>,
     root: impl FnOnce(&mut Lower<'_>) -> Result<Lowered, Unsupported>,
 ) -> Result<LoweredCore, Unsupported> {
     let mut lower = Lower {
         columns,
-        alias,
+        origin,
         next: 0,
         lets: Vec::new(),
     };
@@ -165,9 +171,61 @@ pub fn lower_core_source(
     root: &str,
     columns: &BTreeMap<String, CoreType>,
 ) -> Result<LoweredCore, Unsupported> {
+    project_source(source, root, |expr| lower_core(expr, root, columns))
+}
+
+/// Compile the historical body of a pure, slice-free `RuleIR` v3 rule.
+/// Unlike row projection, this creates real parameters in canonical name
+/// order, including unused declarations. Never apply this to object reads.
+///
+/// # Errors
+/// Refuses mixed representations, object slices, missing source and any
+/// unsupported expression. Admission and output checks remain mandatory.
+pub fn lower_pure_source(
+    rule: &norn_ir::v2::core::RulePayloadV3,
+) -> Result<LoweredCore, Unsupported> {
+    if rule.program.is_some() {
+        return Err(unsupported(
+            "compiled-rule",
+            "retain the existing compiled program",
+        ));
+    }
+    if !rule.slice.is_empty() {
+        return Err(unsupported(
+            "slice",
+            "preserve object read provenance with a typed rule",
+        ));
+    }
+    let body = rule
+        .body
+        .as_ref()
+        .ok_or_else(|| unsupported("missing-body", "supply a source-only v3 rule"))?;
+    project_source(body.as_str(), "input", |expr| {
+        let mut params = IdxVec::new();
+        let mut ids = BTreeMap::new();
+        for (name, ty) in &rule.params {
+            let id = params
+                .push(Param {
+                    name: name.clone(),
+                    ty: ty.clone(),
+                })
+                .map_err(|_capacity| unsupported("size", "parameter ids exhausted"))?;
+            ids.insert(name.as_str(), id);
+        }
+        let mut lowered = lower_with(Origin::Inputs(ids), &rule.params, |lower| lower.lower(expr))?;
+        lowered.program.params = params;
+        Ok(lowered)
+    })
+}
+
+fn project_source(
+    source: &str,
+    root: &str,
+    lower: impl FnOnce(&RowExpr) -> Result<LoweredCore, Unsupported>,
+) -> Result<LoweredCore, Unsupported> {
     let span = (0, u32::try_from(source.len()).unwrap_or(u32::MAX));
     let mut result = match crate::row_expression(source, root) {
-        Ok(Some(expr)) => lower_core(&expr, root, columns),
+        Ok(Some(expr)) => lower(&expr),
         Ok(None) => Err(unsupported(
             "construct",
             "outside the row-expression subset",
@@ -288,7 +346,7 @@ fn join_ty(a: &CoreType, b: &CoreType) -> Result<CoreType, Unsupported> {
 
 struct Lower<'c> {
     columns: &'c BTreeMap<String, CoreType>,
-    alias: &'c str,
+    origin: Origin<'c>,
     next: u32,
     lets: Vec<Let>,
 }
@@ -388,12 +446,21 @@ impl Lower<'_> {
                 let Some(ty) = self.columns.get(name) else {
                     return Err(unsupported("column", format!("unknown column `{name}`")));
                 };
-                let path = ReadPath {
-                    alias: self.alias.to_owned(),
-                    hops: Vec::new(),
-                    property: PropertyId(name.clone()),
+                let op = match &self.origin {
+                    Origin::Row(alias) => Op::Read {
+                        path: ReadPath {
+                            alias: (*alias).to_owned(),
+                            hops: Vec::new(),
+                            property: PropertyId(name.clone()),
+                        },
+                    },
+                    Origin::Inputs(ids) => Op::Param {
+                        param: *ids
+                            .get(name.as_str())
+                            .ok_or_else(|| unsupported("parameter", name))?,
+                    },
                 };
-                self.bind(ty.clone(), Op::Read { path })
+                self.bind(ty.clone(), op)
             }
             RowExpr::Not(inner) => {
                 let (arg, ty) = self.lower(inner)?;
