@@ -186,7 +186,9 @@ class Plan:
         groups = [group for group in GROUPS if self.targets(group)]
         if split_checks and not self.full and "checks" in groups:
             targets = self.targets("checks")
-            if "wasm:target" in targets and ("wasm:parity" in targets or "authoring:test" in targets):
+            if CHECKS_LINT.issuperset(targets):
+                groups[groups.index("checks")] = "checks-lint"
+            elif "wasm:target" in targets and ("wasm:parity" in targets or "authoring:test" in targets):
                 groups.remove("checks")
                 groups.extend(("checks-runtime", "checks-lint"))
         return groups
@@ -334,21 +336,31 @@ def planned_selection(group: str) -> list[str] | None:
     return [crates, *targets]
 
 
-def lint_archives(cache: Path) -> list[str]:
-    """Moon 2.6.8 records the current task hash even for restored results."""
-    archives = []
-    for target in sorted(CHECKS_LINT):
-        state = cache.joinpath("states", *target.split(":"), "lastRun.json")
-        if not state.is_file():
+def task_archives(cache: Path, *, lint: bool = False) -> list[str]:
+    """Only outputs and hashes are restored. Moon creates fresh states, even on a hit."""
+    archives = set()
+    for state in (cache / "states").glob("*/*/lastRun.json"):
+        target = f"{state.parent.parent.name}:{state.parent.name}"
+        if (lint and target not in CHECKS_LINT) or state.is_symlink() or not state.is_file():
             continue
-        result = json.loads(state.read_bytes())
-        digest = result.get("hash") or ""
-        if result.get("exitCode") != 0 or result.get("target") != target or not re.fullmatch("[0-9a-f]{64}", digest):
+        try:
+            result = json.loads(state.read_bytes())
+        except (OSError, ValueError):
+            result = None
+        if not isinstance(result, dict):
+            # Leave the full bundle intact if the state cannot be read.
+            if lint:
+                continue
+            return []
+        digest = result.get("hash")
+        if result.get("exitCode") != 0 or result.get("target") != target:
+            continue
+        if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
             continue
         archive = cache / "outputs" / f"{digest}.tar.gz"
-        if archive.is_file():
-            archives.append(archive.name)
-    return archives
+        if not archive.is_symlink() and archive.is_file():
+            archives.add(archive.name)
+    return sorted(archives)
 
 
 def compiler_sessions(directory: Path) -> list[str]:
@@ -404,7 +416,7 @@ def main(argv=None) -> int:
     groups.add_argument("--summary", type=Path)
     groups.add_argument("--output", type=Path)
     sub.add_parser("task-times")
-    sub.add_parser("lint-archives")
+    sub.add_parser("task-archives").add_argument("--lint", action="store_true")
     groups.add_argument("--split-checks", action="store_true")
     sub.add_parser("docs-only")
     sub.add_parser("targets").add_argument("group")
@@ -425,9 +437,9 @@ def main(argv=None) -> int:
     if args.command == "docs-only":
         print("true" if docs_only() else "false")
         return 0
-    if args.command == "lint-archives":
-        for archive in lint_archives(REPO / ".moon/cache"):
-            print(archive)
+    if args.command == "task-archives":
+        for archive in task_archives(REPO / ".moon/cache", lint=args.lint):
+            print(archive if args.lint else f".moon/cache/outputs/{archive}")
         return 0
     if args.command == "task-times":
         print(task_times(REPO / ".moon/cache/runReport.json"))

@@ -201,6 +201,8 @@ class AffectedTests(unittest.TestCase):
             self.assertCountEqual([name for shard in selected for name in shard], subset)
             for shard in selected:
                 self.assertEqual(shard, [name for name in subset if name in shard])
+            if subset and affected.CHECKS_LINT.issuperset(subset):
+                self.assertEqual(groups, ["checks-lint"])
             if "wasm:target" in subset and "wasm:parity" in subset:
                 self.assertEqual(groups, ["checks-runtime", "checks-lint"])
                 self.assertIn("wasm:target", selected[1])
@@ -391,6 +393,8 @@ class WorkflowTests(unittest.TestCase):
             cache.mkdir(parents=True)
             (root / ".moon/workspace.yml").write_text("projects: {rust: rust}\n")
             (root / "rust").mkdir()
+            (root / "scripts/ci").mkdir(parents=True)
+            shutil.copyfile(affected.REPO / "scripts/ci/affected.py", root / "scripts/ci/affected.py")
             (root / "rust/moon.yml").write_text(
                 "tasks:\n  clippy: {command: echo lint}\n  native: {command: echo binary}\n")
             env = dict(PATH=os.environ["PATH"], HOME=tmp, RUNNER_TEMP=tmp, MOON_CACHE="read-write",
@@ -399,12 +403,33 @@ class WorkflowTests(unittest.TestCase):
                             ["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "commit", "-qm", "base"],
                             ["moon", "run", "rust:clippy", "rust:native"]):
                 subprocess.run(command, cwd=root, env=env, check=True, stdout=subprocess.PIPE)
-            archives = affected.lint_archives(cache)
+            archives = affected.task_archives(cache, lint=True)
             self.assertEqual(len(archives), 1)
-            self.assertEqual(len(list((cache / "outputs").glob("*.tar.gz"))), 2)
+            current = affected.task_archives(cache)
+            self.assertEqual(len(current), 2)
+            stale = "a" * 64 + ".tar.gz"
+            shutil.copyfile(cache / "outputs" / current[0], cache / "outputs" / stale)
+            pack = next(step for step in self.jobs["test"]["steps"] if step.get("name", "").startswith("Pack the Moon"))
             manifest = Path(tmp) / "moon-cache/lint-archives"
-            manifest.parent.mkdir()
-            manifest.write_text(archives[0] + "\n")
+            bundle = manifest.with_name("cache.tar")
+            corrupt = cache / "states/rust/other/lastRun.json"
+            corrupt.parent.mkdir()
+            for outcome, damaged in (("failure", False), ("success", True), ("success", False)):
+                if damaged:
+                    corrupt.write_text("{")
+                else:
+                    corrupt.unlink(missing_ok=True)
+                expected = current if outcome == "success" and not damaged else [*current, stale]
+                subprocess.run(["bash", "-c", pack["run"]], cwd=root, check=True, stdout=subprocess.PIPE,
+                               env=dict(env, NORN_CI_TASK="checks", NORN_CI_TOOLCHAIN="abc", TASK_RESULT=outcome))
+                files = subprocess.check_output(["tar", "-tf", bundle], text=True).splitlines()
+                self.assertCountEqual([Path(f).name for f in files if f.endswith(".tar.gz")], expected)
+                self.assertEqual(manifest.read_text().splitlines(), archives)
+            shutil.rmtree(cache)
+            subprocess.run(["tar", "-xf", bundle], cwd=root, check=True)
+            subprocess.run(["moon", "run", "rust:clippy", "rust:native"], cwd=root,
+                           env=dict(env, MOON_CACHE="read"), check=True, stdout=subprocess.PIPE)
+            self.assertIn("2/2 tasks cached", affected.task_times(cache / "runReport.json"))
             subprocess.run(["bash", "-c", select["run"]], cwd=root, env=env, check=True)
             self.assertEqual([path.name for path in (cache / "outputs").iterdir()], archives)
             self.assertEqual((root / "output").read_text().strip(), "ready=true")

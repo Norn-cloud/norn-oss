@@ -309,6 +309,7 @@ jobs:
           path: crates/norn-skeleton-guard/target/release/norn-gate
           key: docs-gate-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', '.cargo/**', 'scripts/ci/guard-suite.sh') }}
       - name: Run the task group
+        id: tasks
         env:
           NORN_NATIVE_GATE_HIT: ${{ steps.native-gate.outputs.cache-hit }}
           NORN_CI_SELECTION: ${{ needs.plan.outputs.selection }}
@@ -320,21 +321,34 @@ jobs:
           MBX_REMOTE_TRUST_WRITES: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'true' || 'false' }}
         run: bash scripts/ci/moon-group.sh "$NORN_CI_TASK" --summary detailed
       - name: Pack the Moon task cache for the cache job
+        env:
+          TASK_RESULT: ${{ steps.tasks.outcome }}
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           set -euo pipefail
           moon clean --lifetime "1 day" || true
           mkdir -p "$RUNNER_TEMP/moon-cache" .moon/cache/hashes .moon/cache/outputs
           printf '%s\n' "$NORN_CI_TOOLCHAIN" > "$RUNNER_TEMP/moon-cache/toolchain"
-          tar -cf "$RUNNER_TEMP/moon-cache/cache.tar" .moon/cache/hashes .moon/cache/outputs
+          outputs=(.moon/cache/outputs)
           if [[ $NORN_CI_TASK == checks ]]; then
-            python3 -I scripts/ci/affected.py lint-archives > "$RUNNER_TEMP/moon-cache/lint-archives"
+            python3 -I scripts/ci/affected.py task-archives --lint > "$RUNNER_TEMP/moon-cache/lint-archives"
+            # A failed run can lack states for tasks that never started.
+            # Keep the previous cache in that case, or if no states were found.
+            if [[ $TASK_RESULT == success ]]; then
+              python3 -I scripts/ci/affected.py task-archives > "$RUNNER_TEMP/current-archives"
+              if [[ -s $RUNNER_TEMP/current-archives ]]; then
+                mapfile -t outputs < "$RUNNER_TEMP/current-archives"
+              fi
+            fi
           fi
+          tar -cf "$RUNNER_TEMP/moon-cache/cache.tar" .moon/cache/hashes "${outputs[@]}"
       - name: Hand the Moon task cache to the cache job
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: moon-cache-${{ matrix.task }}
+          # The large task outputs are already gzip archives.
+          compression-level: 0
           path: ${{ runner.temp }}/moon-cache
           retention-days: 1
           if-no-files-found: error
