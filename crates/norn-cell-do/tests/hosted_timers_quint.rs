@@ -13,6 +13,13 @@
 //! tries them (the failures `run_due` reports and the timers its commits
 //! consume, each in sequence), each failed slot's persisted retry record,
 //! and the wake the pass returns.
+//!
+//! This replay is the production-side correspondence for the retained
+//! `HostedTimersProgressProofs` obligations: bounded due-work budget, retry
+//! persistence, and a healthy deadline progressing behind failed items. It
+//! exercises `norn_api::timers::{run_due,next_due}` against generated model
+//! traces. The kernel `timer_schedule` theorem only covers ready-item
+//! selection, so it does not discharge these hosted scheduling obligations.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
