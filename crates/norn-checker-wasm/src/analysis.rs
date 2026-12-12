@@ -6,12 +6,18 @@ use crate::checker::{AbiError, TenantInput, envelopes_or_invalid, parse_array};
 use norn_checker::TenantLayer;
 use norn_ir::PropertyTypeName;
 
+// Serde maps otherwise retain only the last occurrence of a business key.
+fn decode_evidence<T: serde::de::DeserializeOwned>(input: &str) -> Result<T, String> {
+    norn_ir::canonical::parse_json(input).map_err(|error| error.to_string())?;
+    serde_json::from_str(input).map_err(|error| error.to_string())
+}
+
 /// Compare a reviewed probe without reading a cell or granting access.
 ///
 /// # Errors
 /// Returns an error for malformed probes or ambiguous identities.
 pub fn compare_completeness_json(probe_json: &str) -> Result<String, String> {
-    let probe = serde_json::from_str(probe_json).map_err(|error| error.to_string())?;
+    let probe = decode_evidence(probe_json)?;
     let report = norn_checker::completeness::compare(&probe)?;
     serde_json::to_string(&report).map_err(|error| error.to_string())
 }
@@ -21,7 +27,7 @@ pub fn compare_completeness_json(probe_json: &str) -> Result<String, String> {
 /// # Errors
 /// Reject malformed probes, duplicate client surfaces and invalid evidence.
 pub fn compare_clients_json(input: &str) -> Result<String, String> {
-    let comparison = serde_json::from_str(input).map_err(|error| error.to_string())?;
+    let comparison = decode_evidence(input)?;
     let result = norn_checker::completeness::compare_clients(&comparison)?;
     serde_json::to_string(&result).map_err(|error| error.to_string())
 }
@@ -31,14 +37,13 @@ pub fn compare_clients_json(input: &str) -> Result<String, String> {
 /// # Errors
 /// Returns an error if either input is malformed or the comparison cannot be encoded.
 pub fn compare_client_json(reference_json: &str, exercise_json: &str) -> Result<String, AbiError> {
-    let reference =
-        serde_json::from_str(reference_json).map_err(|error| AbiError::InvalidInput {
-            argument: "reference",
-            detail: error.to_string(),
-        })?;
-    let exercise = serde_json::from_str(exercise_json).map_err(|error| AbiError::InvalidInput {
+    let reference = decode_evidence(reference_json).map_err(|detail| AbiError::InvalidInput {
+        argument: "reference",
+        detail,
+    })?;
+    let exercise = decode_evidence(exercise_json).map_err(|detail| AbiError::InvalidInput {
         argument: "exercise",
-        detail: error.to_string(),
+        detail,
     })?;
     let result = norn_checker::completeness::compare_client(&reference, &exercise);
     serde_json::to_string(&result).map_err(|error| AbiError::Receipt(error.to_string()))

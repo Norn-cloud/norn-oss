@@ -103,6 +103,9 @@ try {
   const probe = JSON.parse(read("fixtures/completeness/commerce.json"));
   const batch = (exercises) => JSON.parse(abi.compareClients(JSON.stringify({ probe, exercises })));
   const web = exercise("web", "allowed", { projection: reference });
+  const ambiguous = JSON.stringify(probe).replace('"order":"o1"', '"order":"other","order":"o1"');
+  assert.throws(() => abi.compareCompleteness(ambiguous), /duplicate JSON key/);
+  assert.throws(() => abi.compareClients(`{"probe":${ambiguous},"exercises":[]}`), /duplicate JSON key/);
   const matrix = batch([web]);
   assert.deepEqual(matrix.reference, reference);
   assert.deepEqual(matrix.clients.map(({surface, verdict}) => [surface, verdict]), [

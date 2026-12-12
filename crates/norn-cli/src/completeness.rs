@@ -22,7 +22,6 @@ pub(super) fn execute(path: &Path, clients: bool) -> Result<(String, bool), Stri
         crate::MAX_TREE_BYTES,
         "64 MiB evidence limit",
     )?;
-    norn_ir::canonical::parse_json(&raw).map_err(|error| error.to_string())?;
     if clients {
         let json = norn_checker_wasm::compare_clients_json(&raw)?;
         let result: ClientReport =
