@@ -6,6 +6,9 @@ mod scan;
 mod shape;
 mod test_audit;
 
+pub(crate) use scan::parsed_tests;
+pub(crate) use test_audit::TestFunction;
+
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;

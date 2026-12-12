@@ -16,6 +16,7 @@ use super::lint;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) struct FileFacts {
     pub(crate) production: bool,
+    pub(crate) tests: Vec<crate::report::TestFunction>,
     pub(crate) quality: Vec<quality::Hotspot>,
     pub(crate) occurrences: source_guards::FileOccurrences,
     pub(crate) reachability: runtime_reachability::Reachability,
@@ -71,6 +72,7 @@ impl FileFacts {
         }
         let mut facts = Self {
             production: production(&syntax.attrs),
+            tests: crate::report::parsed_tests(text, syntax),
             laws: laws::summarize(text, syntax),
             datalog: crate::datalog_laws::SourceFacts::scan(text, syntax),
             lint: lint::summarize(text, syntax, source_crate(path) == Some(GUARD_CRATE)),

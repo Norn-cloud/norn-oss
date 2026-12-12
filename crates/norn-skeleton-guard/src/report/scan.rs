@@ -137,7 +137,10 @@ impl<'ast> Visit<'ast> for Functions<'_> {
 }
 
 pub(super) fn test_functions(source: &str) -> syn::Result<Vec<TestFunction>> {
-    let file = syn::parse_file(source)?;
+    Ok(parsed_tests(source, &syn::parse_file(source)?))
+}
+
+pub(crate) fn parsed_tests(source: &str, file: &syn::File) -> Vec<TestFunction> {
     let mut visitor = Functions::new(
         source,
         Sections {
@@ -145,11 +148,11 @@ pub(super) fn test_functions(source: &str) -> syn::Result<Vec<TestFunction>> {
             ..Sections::default()
         },
     );
-    visitor.visit_file(&file);
-    Ok(visitor.tests)
+    visitor.visit_file(file);
+    visitor.tests
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 pub(super) struct FileSummary {
     pub(super) non_test_loc: usize,
     pub(super) comments: Vec<CommentHit>,
@@ -209,11 +212,35 @@ pub(super) struct Scan {
 }
 
 impl Scan {
+    /// Share test facts with workspace checks, keeping policy and the Git base out of the cache.
     pub(super) fn run(
         root: &Path,
         cache: Option<&Path>,
         sections: Sections,
     ) -> Result<Self, ScanError> {
+        if cache.is_some()
+            && sections.tests
+            && !(sections.shape || sections.clones || sections.complexity)
+        {
+            let (summaries, stats) = crate::ci::cache::scan_summaries(root, cache, None, None)?;
+            let files = summaries
+                .into_iter()
+                .map(|(path, summary)| {
+                    (
+                        path,
+                        FileSummary {
+                            tests: summary.facts.tests,
+                            ..FileSummary::default()
+                        },
+                    )
+                })
+                .collect();
+            return Ok(Self {
+                files,
+                test_only: BTreeSet::new(),
+                stats,
+            });
+        }
         let mode = format!(
             "{}-{}-{}-{}",
             sections.clones, sections.complexity, sections.shape, sections.tests

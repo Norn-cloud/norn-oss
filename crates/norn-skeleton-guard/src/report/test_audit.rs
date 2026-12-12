@@ -215,8 +215,8 @@ impl<'ast> Visit<'ast> for Markers {
     fn visit_item_fn(&mut self, _item: &'ast syn::ItemFn) {}
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-pub(super) struct TestFunction {
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub(crate) struct TestFunction {
     pub(super) name: String,
     pub(super) line: usize,
     paradigms: BTreeSet<Paradigm>,
@@ -522,42 +522,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detects_markers_and_distinguishes_example_loops() -> syn::Result<()> {
-        let syntax = syn::parse_str::<syn::ItemFn>(
-            r#"fn patterns() {
-            hegel::Hegel::new(check).run();
-            proptest::proptest!(|(x in 0..10)| { assert!(x < 10); });
-            insta::allow_duplicates! { insta::assert_snapshot!(output, @"snapshot"); }
-            DporExplorer::default().explore();
-            stateright::Checker::check_bfs(model);
-            verus! { proof fn sample() {} }
-            let cases: [_; 2] = [(1, 2), (3, 4)];
-            for (input, expected) in cases.iter() { assert_eq!(calculate(input), expected); }
-        }"#,
-        )?;
-        let structured = TestFunction::measure(&syntax.sig, &syntax.block);
+    fn detects_markers_and_distinguishes_example_loops() -> Result<(), Box<dyn std::error::Error>> {
+        let cases = super::super::scan::test_functions(include_str!(
+            "../../tests/fixtures/test_markers.rs.txt"
+        ))?;
+        let [structured, plain] = cases.as_slice() else {
+            return Err("expected two cases".into());
+        };
         assert_eq!(structured.paradigms, Paradigm::ALL.into_iter().collect());
         assert!(structured.is_allowed(&Tests {
             allowed_paradigms: vec![Paradigm::Dpor],
             ..Tests::default()
         }));
-        let syntax = syn::parse_str::<syn::ItemFn>(
-            r#"fn example() {
-            let model = Model::retail();
-            let checker = Checker::new(model);
-            let cases = [1];
-            { let cases = 0..5; for n in cases { assert!(n < 5); } }
-            assert_eq!("DporExplorer hegel assert_snapshot! verus proptest stateright", message(checker));
-        }"#,
-        )?;
-        let plain = TestFunction::measure(&syntax.sig, &syntax.block);
         assert!(plain.paradigms.is_empty());
         assert!(!plain.is_allowed(&Tests::default()));
         Ok(())
     }
 
     #[test]
-    fn detects_verus_proptest_stateright_insta_and_table_across_file() -> syn::Result<()> {
+    fn shared_scan_preserves_test_paradigms() -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::{Sections, scan};
         let source = concat!(
             "verus! { spec fn h(x: int) -> int { x } proof fn a() {} broadcast proof fn b() {} }\n",
             "verus! { spec fn s() -> bool { true } }\n",
@@ -568,20 +552,33 @@ mod tests {
             "#[test] fn snap() { insta::assert_snapshot!(render(), @\"ok\"); }\n",
             "#[test] fn tbl() { for (i, e) in [(1, 2), (2, 3)] { assert_eq!(i + 1, e); } }\n",
         );
-        let mut audit = TestAudit::new();
-        audit.record(
-            Path::new("crates/demo/src/lib.rs"),
-            super::super::scan::test_functions(source)?,
-            &Tests::default(),
-        );
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let cache = root.join("cache");
+        let path = Path::new("crates/demo/src/lib.rs");
+        std::fs::create_dir_all(root.join("crates/demo/src"))?;
+        std::fs::write(root.join(path), source)?;
+        let sections = Sections {
+            tests: true,
+            ..Sections::default()
+        };
+        let mut report = scan::Scan::run(root, Some(&cache), sections)?;
+        let tests = report.files.remove(path).ok_or("missing test file")?.tests;
+        assert_eq!(tests, scan::test_functions(source)?);
+        let (_, stats) = crate::ci::cache::scan_summaries(root, Some(&cache), None, None)?;
+        assert_eq!((stats.cache_hits, stats.cache_misses), (1, 0));
+        std::fs::write(root.join(path), "#[test] fn changed() {}")?;
+        let changed = scan::Scan::run(root, Some(&cache), sections)?;
+        assert_eq!(changed.stats.cache_misses, 1);
         assert_eq!(
-            (
-                audit.total_tests,
-                audit.plain_examples,
-                audit.disallowed_tests.len()
-            ),
-            (9, 0, 0)
+            changed.files.get(path).ok_or("missing edit")?.tests.len(),
+            1
         );
+        let mut audit = TestAudit::new();
+        audit.record(path, tests, &Tests::default());
+        assert_eq!(audit.total_tests, 9);
+        assert_eq!(audit.plain_examples, 0);
+        assert!(audit.disallowed_tests.is_empty());
         for (p, n) in [
             (Paradigm::Verus, 3),
             (Paradigm::Proptest, 2),
