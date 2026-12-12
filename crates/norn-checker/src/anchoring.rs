@@ -268,7 +268,7 @@ pub(crate) fn analyze_scope(view: &ScopedView<'_>, scope: &norn_ir::ScopeRef) ->
     {
         match &artifact.payload {
             ArtifactPayload::Entity(_) => {
-                check_entity_artifact(artifact, &index, &mut findings, &mut catalogs)
+                check_entity_artifact(artifact, &index, &mut findings, &mut catalogs);
             }
             ArtifactPayload::Mapping(_) => check_mapping_ingest(artifact, &index, &mut findings),
             ArtifactPayload::Action(_) => check_action_artifact(artifact, &index, &mut findings),
