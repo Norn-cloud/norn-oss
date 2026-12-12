@@ -13,7 +13,7 @@ use norn_cell_do::tenant::{Served, Tenant};
 use norn_cell_do::{policy::DEMO_GRANTS, principal::NoPrincipals};
 use norn_checker::partition_analysis::{PartitionConstraints, PartitionGraph, TopologyApproval};
 use norn_kernel::cell_commitment::{
-    CellId, CellOwnership, CommitmentId, CommitmentState::Accepted, OwnershipGeneration as Gen,
+    CellId, CellOwnership, CommitmentId, CommitmentState as State, OwnershipGeneration as Gen,
 };
 use norn_kernel::escrow::EscrowBudget;
 use serde_json::{Value, json};
@@ -146,7 +146,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
             let states = [cell.commitment(id)?.value, cell.commitment(other)?.value];
             let (rights, used) = (quota.value.allocated(), quota.value.used());
             let row = json!([head, owner.generation, rights, used, states, pending]);
-            Ok((rights, row))
+            Ok((rights, states, row))
         };
         let due = |host: &Host| host.next_due_with_dispatch(20).map_err(|e| e.code);
         let wakes = [due(a)?, due(b)?];
@@ -155,8 +155,13 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
             assert_eq!(wake, native.next_expiry()?.into_iter().chain(retry).min());
         }
         for (left, right) in [(x, y), (actor(a)?.actor(), actor(b)?.actor())] {
-            let ((src, from), (dst, to)) = (project(left)?, project(right)?);
-            let flight = 100u64.checked_sub(src.saturating_add(dst)).ok_or("cap")?;
+            let ((src, sent, from), (dst, seen, to)) = (project(left)?, project(right)?);
+            let owed = |(a, b)| a == Some(State::Reserved) && b != Some(State::Accepted);
+            let amounts = sent.into_iter().zip(seen).zip([7_u64, 5]);
+            let flight: u64 = amounts
+                .filter_map(|(pair, n)| owed(pair).then_some(n))
+                .sum();
+            assert_eq!(src.checked_add(dst), 100_u64.checked_sub(flight), "{step}");
             let actual = json!([from, to, flight, wakes]);
             assert_eq!(model.get(step), Some(&actual), "{step}");
         }
@@ -217,7 +222,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
         None
     })?;
     check("duplicate", &x, &mut a, &y, &mut b)?;
-    let state = Accepted;
+    let state = State::Accepted;
     let cmd = Cmd::Resolve { id, state };
     let accepted = y.submit(2, 5, cmd.clone())?;
     assert_eq!(actor(&mut b)?.submit(2, 5, cmd)?, accepted);

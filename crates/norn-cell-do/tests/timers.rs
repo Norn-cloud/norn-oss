@@ -279,15 +279,8 @@ fn failing_items_never_starve_a_healthy_one() {
         };
         assert_eq!(run_due(&cell.host, at(now - 1)).unwrap(), idle);
     }
-    for (attempts, expected) in [
-        (0, 1),
-        (34, 1_u64 << 33),
-        (64, 1_u64 << 63),
-        (65, u64::MAX),
-        (u32::MAX, u64::MAX),
-    ] {
-        assert_eq!(backoff(attempts, 1, u64::MAX), expected);
-    }
+    let delays = [0, 34, 64, 65, u32::MAX].map(|n| backoff(n, 1, u64::MAX));
+    assert_eq!(delays, [1, 1_u64 << 33, 1_u64 << 63, u64::MAX, u64::MAX]);
 }
 
 /// DECISION-TERMINAL-1: an expiry records the step's `Expired` result in
