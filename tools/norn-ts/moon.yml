@@ -24,7 +24,7 @@ tasks:
     inputs:
       - "group://rust-shared"
       - "group://crates-native"
-      - "!/tools/norn-ts/test/*.test.ts"
+      - "!/tools/norn-ts/test/**/*"
       - "/scripts/ci/authoring.sh"
     deps:
       - "~:install"
@@ -39,7 +39,7 @@ tasks:
     inputs:
       - "group://rust-shared"
       - "group://crates-native"
-      - "!/tools/norn-ts/test/*.test.ts"
+      - "!/tools/norn-ts/test/**/*"
       - "/fixtures/authoring_v2/domain_examples/**/*"
       - "/scripts/ci/authoring-tests.sh"
       - "/registry/packs/canon/artifacts/canon.Catalog.interface.json"
@@ -72,7 +72,7 @@ tasks:
       - "group://rust-shared"
       - "group://crates-authoring"
       - "group://wasm-package-options"
-      - "!/tools/norn-ts/test/*.test.ts"
+      - "!/tools/norn-ts/test/**/*"
       - "/scripts/ci/authoring-tests.sh"
       - "/scripts/ci/wasm-build.sh"
       - "/crates/norn-checker-wasm/scripts/build-pkg.sh"

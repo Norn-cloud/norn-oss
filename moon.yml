@@ -4,8 +4,10 @@ tasks:
     inputs:
       - "group://rust-shared"
       - "!/fixtures/authoring_v2/**/*.ts"
-      # Only Bun consumes these entry points. Keep helpers, fixtures and source shared.
-      - "!/tools/norn-ts/test/*.test.ts"
+      # The checker scans TypeScript sources for diagnostics. Keep JSON
+      # vectors shared because other Rust suites embed them.
+      - "!/tools/norn-ts/src/**/*.ts"
+      - "!/tools/norn-ts/test/**/*"
     options:
       cache: false
   refresh:
@@ -149,7 +151,7 @@ tasks:
       CARGO_BUILD_JOBS: "${NORN_CI_AUX_JOBS:-8}"
     inputs:
       - "group://rust-shared"
-      - "!/tools/norn-ts/test/*.test.ts"
+      - "!/tools/norn-ts/test/**/*"
       - "group://crates-features"
       - "!/crates/norn-cell-wasm/tests/parity/**/*.mjs"
       - "!/crates/norn-cell-do/tests/v2_dev_host.ts"

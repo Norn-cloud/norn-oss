@@ -69,7 +69,7 @@ fileGroups:
     - "/crates/norn-checker/tests/fixtures/quantity-ledger.json"
     - "/docs/platform/structured-physics.tsv"
     - "/tools/norn-ts/**/*"
-    - "!/tools/norn-ts/test/*.test.ts"
+    - "!/tools/norn-ts/test/**/*"
     - "/apps/studio/test/fixtures/**/*"
     - "/sdks/openapi/norn-api.openapi.json"
     - "/scripts/importers/erpnext_runtime.py"
