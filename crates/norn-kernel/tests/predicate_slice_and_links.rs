@@ -7,9 +7,9 @@ use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome,
     ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, CellHost, DecisionBinding,
-    DecisionRefusal, EnvelopeKind, EnvelopeLimits, FactState, FactVersion, LinkKey, Prepared,
+    DecisionRefusal, EnvelopeKind, EnvelopeLimits, FactState, FactVersion, LinkKey,
     SynchronousRule, TurnEnvelopeLimits, TurnEnvelopeMeter, TypeCatalog, commit_action,
-    commit_action_with_meter, commit_decision, load_slice, prepare_action_intent,
+    commit_action_with_meter, commit_decision, load_slice,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -677,22 +677,10 @@ fn approved_intent_binds_predicate_membership() {
     let rules = [batch_rule(1, false)];
     let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
     let action = action(50, true, false);
-    let request = standard_call(&action);
+    let mut request = standard_call(&action);
     let mut cell = seeded(&types);
-    let Prepared::Commit(granted) =
-        prepare_action_intent(&cell, &catalog, &request, &ALLOW).unwrap()
-    else {
-        panic!("prepared intent")
-    };
+    crate::support::grant(&cell, &catalog, &mut request, &ALLOW);
     put_item(&mut cell, "C9", "2026-11-23", "14:00", "15:00", 0);
-    let request = ActionCall {
-        approved_intent: Some(granted.digest),
-        ..request
-    };
-    assert_eq!(
-        commit_action(&mut cell, &catalog, &request, &ALLOW)
-            .unwrap_err()
-            .code(),
-        "action.approved_intent_changed"
-    );
+    let err = commit_action(&mut cell, &catalog, &request, &ALLOW).unwrap_err();
+    assert_eq!(err.code(), "action.approved_intent_changed");
 }

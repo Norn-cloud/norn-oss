@@ -34,6 +34,10 @@ use norn_testkit::hegel::{self, generators as gs};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "stateright_approval.rs"]
+mod stateright_approval;
+const CHANGED: &str = "action.approved_intent_changed";
 const ORDER: &str = "commerce.SalesOrder";
 const NAMED: &str = "commerce.NamedOrder";
 const CHILD: &str = "commerce.OwnedSeriesLine";
@@ -986,88 +990,29 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
             .evidence_kind,
         EvidenceKind::Unknown
     );
-    let ids = [
-        None,
-        Some(""),
-        Some(" person:alice"),
-        Some("person:e\u{301}"),
-        Some("person:\u{202e}x"),
-        Some("person:alice"),
-        Some("person:bob"),
-    ];
-    assert_eq!(
-        ids.iter()
-            .filter(|p| validate_accountable_person(**p).is_some())
-            .count(),
-        2
-    );
-    for a in ids {
-        for b in ids {
-            let ind = validate_accountable_person(a).is_some()
-                && validate_accountable_person(b).is_some()
-                && a != b;
-            assert_eq!(independent_accountable_people(a, b), ind);
-            assert_eq!(retained_person_matches(a, b), a.is_none() || a == b);
-        }
-    }
-    let idig = |c: &Cell, ct: &Cat<'_>, cl: &Req<'_>| match prepare_action_intent(
-        c,
-        ct,
-        cl,
-        &AllowWithNamingSeries,
-    ) {
-        Ok(Prepared::Commit(i)) => Some(i.digest),
-        _ => None,
-    };
-    let (mut ic, itgt) = draft_order("SO-1");
+    let (mut ic, _) = draft_order("SO-1");
     let iact = approve_cmd("input.so_number");
-    let gr = call(&iact, "SO-1", "a1");
-    let dig = idig(&ic, &cat, &gr);
-    assert!(dig.is_some() && ic.ledger().len() == 1);
-    let mut o1 = gr.clone();
-    (o1.approved_intent, o1.turn.id) = (dig.clone(), "other".into());
-    assert_refused(&mut ic, &cat, &o1, "action.approved_intent_changed");
-    ic.commit(put_commit(
-        itgt,
-        FV(1),
-        j(r#"{"so_number":"SO-1","status":"draft"}"#),
-    ))
-    .unwrap();
-    let mut o2 = gr.clone();
-    o2.approved_intent = dig.clone();
-    assert_refused(&mut ic, &cat, &o2, "action.approved_intent_changed");
-    let reg = idig(&ic, &cat, &gr);
-    assert!(reg.is_some() && reg != dig);
-    let mut o3 = gr;
-    o3.approved_intent = reg;
-    assert!(matches!(ca(&mut ic, &cat, &o3), AO::Committed { .. }));
+    let mut gr = call(&iact, "SO-1", "a1");
+    grant(&ic, &cat, &mut gr, &AllowWithNamingSeries);
+    gr.turn.id = "other".into();
+    assert_refused(&mut ic, &cat, &gr, CHANGED);
     let (mut uc, _) = draft_order("SO-1");
     let guarded = approve_guarded("input.modified", "input.owner", "input.rows");
     let mut comp = gcall(&guarded, "ao");
     comp.input.insert("owner".into(), "caf\u{e9}".into());
-    let approved = idig(&uc, &cat, &comp);
+    grant(&uc, &cat, &mut comp, &AllowWithNamingSeries);
     comp.input.insert("owner".into(), "cafe\u{301}".into());
-    assert!(approved.is_some() && approved != idig(&uc, &cat, &comp));
-    comp.approved_intent = approved;
-    assert_refused(&mut uc, &cat, &comp, "action.approved_intent_changed");
+    assert_refused(&mut uc, &cat, &comp, CHANGED);
+    let old = comp.approved_intent.take();
+    grant(&uc, &cat, &mut comp, &AllowWithNamingSeries);
+    assert_ne!(old, comp.approved_intent);
     let (nts, mut nc) = (ns_types("gapless_within_commit", "year"), new_cell());
-    let (na, ncat) = (
-        ns_act("commerce.named_order.create", NAMED),
-        TypeCatalog::new(&nts),
-    );
+    let na = ns_act("commerce.named_order.create", NAMED);
+    let ncat = TypeCatalog::new(&nts);
     let (mut f1, f2) = (ncall(&na, "ACME", "c1", T25), ncall(&na, "ACME", "c2", T25));
-    let Ok(Prepared::Commit(gc)) = prepare_action_intent(&nc, &ncat, &f1, &AllowAction) else {
-        panic!()
-    };
+    grant(&nc, &ncat, &mut f1, &AllowAction);
     commit_action(&mut nc, &ncat, &f2, &AllowAction).unwrap();
-    f1.approved_intent = Some(gc.digest);
-    bad(
-        &mut nc,
-        &ncat,
-        &f1,
-        &AllowAction,
-        "action.approved_intent_changed",
-    );
+    bad(&mut nc, &ncat, &f1, &AllowAction, CHANGED);
     let del_all = |c: &mut Cell, ks: &[FK]| {
         let ws = ks
             .iter()

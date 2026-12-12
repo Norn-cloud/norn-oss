@@ -120,22 +120,10 @@ fn approved_intent_binds_each_piece_of_decision_evidence() {
     )
     .expect("action");
     let call = ActionCall {
-        action: &action,
-        action_artifact_id: "test.bind.action",
-        action_version: "1.0.0",
-        scope: BTreeMap::new(),
-        actor: "operator".into(),
-        approved_intent: None,
-        input: JsonObject::new(),
-        idempotency_key: "bind-1".into(),
-        object_type: None,
-        turn: DecisionTurn {
-            id: "turn-bind".into(),
-            now: LogicalTime::from_millis(1000),
-            world: World::Main,
-            consumes: None,
-        },
-        trace: None,
+        action: &action, action_artifact_id: "test.bind.action", action_version: "1.0.0",
+        scope: BTreeMap::new(), actor: "operator".into(), approved_intent: None,
+        input: JsonObject::new(), idempotency_key: "bind-1".into(), object_type: None, trace: None,
+        turn: DecisionTurn { id: "turn-bind".into(), now: LogicalTime::from_millis(1000), world: World::Main, consumes: None },
     };
     let setting = FactKey::new("test.Setting", "S-1");
     let target = FactKey::new("test.Order", "O-1");

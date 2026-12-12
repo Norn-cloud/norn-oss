@@ -161,6 +161,22 @@
       "verification/kernel-v2/models/CommitAdmissionProofs.lean": "5e2f37a3b13a1b6f283b4d8595d1fb8be8e2c431fea849daf37d742fadb3d212"
     }
   },
+  "approvalFencingCorrespondence": {
+    "grade": "Structural only. Native Stateright, adverse controls and rebuilt guard await replay.",
+    "correspondence": {
+      "decision": "49 parked pairs from two valid people, absence, empty, padded, non-NFC and bidi identities. Check independent_accountable_people, validation and retained_person_matches before collapsing independent grants to one state. Only retry invokes commit_action.",
+      "retry": "Reconstruct the parked sales order with prepare_action_intent. Retry unchanged or rewrite identical values at a new fact version. The latter must return ApprovedIntentChanged with unchanged ledger length before a distinct fresh digest commits. Expected clean frontier is 49 parked + one granted + one executed + one renewed.",
+      "controls": "AllowSelf accepts matching valid people and must violate independent. DropDigest retries without the grant and must violate current on a rewritten row. Both require an actual committed outcome."
+    },
+    "limits": "Kernel projection only. The test composes the identity helper with commit admission and simulates grant storage and renewal. It trusts fixture reconstruction, host authentication, digest construction and Stateright scheduling and fingerprints. It does not establish hosted command binding, definition epochs, request-token authority or clock handling. Retain typeOk_holds and noStaleApprovedExecution_holds.",
+    "nativeReplay": "cargo test --locked -p norn-kernel --test suites action_commit::stateright_approval::stateright_approval -- --exact",
+    "sha256": {
+      "crates/norn-kernel/src/action_commit/approval.rs": "5d5a576393c8af2f0dec633e45cb2847ac194410363e8c2de59cbd3ae9843d1a",
+      "crates/norn-kernel/tests/stateright_approval.rs": "b649a7f3871b7a7a569bbfb062e4b2e744444cdbb89fb417d4ad29b51fe085f1",
+      "verification/hosted-timers-v1/models/approval-fencing.qnt": "c047e4b5a96e293c24afc7a7e933a4c88ac87b60c5b8158066e65f4800d0d5f4",
+      "verification/hosted-timers-v1/models/ApprovalFencingProofs.lean": "a6a8e71e8c7b0e6bf1a236f5e619d733223650ace788a07d5d82c9be46c9f1c2"
+    }
+  },
   "retainedLeanClaims": {
     "kernel-l1/VersionProof.lean": "Norn.KernelL1.version_correspondence projects a successful Aeneas result to nextVersion, including successful None at MAX. See kernel-l1/version-contract.toml. Verus successor injectivity alone cannot establish that projection.",
     "hosted-timers-v1/models/HostedTimersProofs.lean": "typeOk_holds, wakeCovers_holds, expiryRecoverable_holds, expiryAtomic_holds and timerRunsPinnedRule_holds remain hosted obligations. nextDue_spec includes future live items and retry eligibility in norn-api/src/timers.rs next_wake. Kernel timer_schedule::next_due only selects ready timers.",

@@ -422,6 +422,7 @@ fn check_admission_contract(
     const TEST: &str = "crates/norn-kernel/tests/stateright_admission.rs";
     let manifest: serde_json::Value = serde_json::from_str(&read(&root.join(MANIFEST))?)
         .map_err(|error| format!("{MANIFEST}: {error}"))?;
+    check_approval_contract(root, &manifest, findings)?;
     let contract = manifest
         .get("commitAdmissionCorrespondence")
         .ok_or_else(|| format!("{MANIFEST}: missing commit admission correspondence"))?;
@@ -489,6 +490,69 @@ fn check_admission_contract(
             VERUS_MANIFEST_GUARD,
             format!("{MANIFEST}: missing admission theorem or native Stateright suite"),
         ));
+    }
+    Ok(())
+}
+
+/// The hosted proof remains required. Pin its sources alongside the narrower
+/// native kernel model and check both levels of suite registration.
+fn check_approval_contract(
+    root: &Path,
+    manifest: &serde_json::Value,
+    findings: &mut Vec<Violation>,
+) -> Result<(), String> {
+    use sha2::{Digest as _, Sha256};
+
+    const REPLAY: &str = "cargo test --locked -p norn-kernel --test suites action_commit::stateright_approval::stateright_approval -- --exact";
+    let contract = manifest
+        .get("approvalFencingCorrespondence")
+        .ok_or_else(|| "missing approval fencing correspondence".to_owned())?;
+    let pins = contract
+        .get("sha256")
+        .ok_or_else(|| "missing approval pins".to_owned())?;
+    for path in [
+        "crates/norn-kernel/src/action_commit/approval.rs",
+        "crates/norn-kernel/tests/stateright_approval.rs",
+        "verification/hosted-timers-v1/models/approval-fencing.qnt",
+        "verification/hosted-timers-v1/models/ApprovalFencingProofs.lean",
+    ] {
+        let digest = format!("{:x}", Sha256::digest(read(&root.join(path))?.as_bytes()));
+        if pins.get(path).and_then(serde_json::Value::as_str) != Some(digest.as_str()) {
+            findings.push(violation(VERUS_MANIFEST_GUARD, format!(
+                "{path}: review approval fencing correspondence in verification/kernel-v2/manifest.json"
+            )));
+        }
+    }
+    let tests = root.join("crates/norn-kernel/tests");
+    if contract
+        .get("nativeReplay")
+        .and_then(serde_json::Value::as_str)
+        != Some(REPLAY)
+        || !contains_tokens(
+            &read(&tests.join("suites.rs"))?,
+            r#"#[path = "action_commit.rs"] mod action_commit;"#,
+        )
+        || !contains_tokens(
+            &read(&tests.join("action_commit.rs"))?,
+            r#"#[cfg(not(target_arch = "wasm32"))]
+            #[path = "stateright_approval.rs"] mod stateright_approval;"#,
+        )
+        || !contains_tokens(
+            &read(&tests.join("support.rs"))?,
+            r#"fn grant(
+            c: &Cell, cat: &norn_kernel::TypeCatalog<'_>, req: &mut norn_kernel::ActionCall<'_>, auth: &dyn ActionAuthorizer,
+        ) -> Vec<FactWrite> {
+            use norn_kernel::{Prepared, prepare_action_intent};
+            let Ok(Prepared::Commit(i)) = prepare_action_intent(c, cat, req, auth) else {
+                unreachable!("expected prepared commit")
+            };
+            req.approved_intent = Some(i.digest);
+            i.writes
+        }"#,
+        )
+    {
+        findings.push(violation(VERUS_MANIFEST_GUARD,
+            "review native approval suite registration, replay command and production grant binding".to_owned()));
     }
     Ok(())
 }

@@ -30,6 +30,19 @@ pub(crate) fn rec(value: Value) -> JsonObject {
     jv(value)
 }
 pub(crate) type Cell = MemoryCell<FactEvent, JsonObject, JsonObject>;
+pub(crate) fn grant(
+    c: &Cell,
+    cat: &norn_kernel::TypeCatalog<'_>,
+    req: &mut norn_kernel::ActionCall<'_>,
+    auth: &dyn ActionAuthorizer,
+) -> Vec<FactWrite> {
+    use norn_kernel::{Prepared, prepare_action_intent};
+    let Ok(Prepared::Commit(i)) = prepare_action_intent(c, cat, req, auth) else {
+        unreachable!("expected prepared commit")
+    };
+    req.approved_intent = Some(i.digest);
+    i.writes
+}
 pub(crate) fn new_cell() -> Cell {
     MemoryCell::new(|command: &Command<JsonObject>| command.payload.clone())
 }

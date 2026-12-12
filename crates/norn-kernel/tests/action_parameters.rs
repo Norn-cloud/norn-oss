@@ -355,17 +355,10 @@ fn omitted_parent_keeps_type_authorization_and_intent_binds_parameter_version() 
     let action = action(false);
     let mut store = seeded(&["approved"]);
     let mut call = request(&action, "approved", JUNE_END);
-    let norn_kernel::Prepared::Commit(granted) =
-        norn_kernel::prepare_action_intent(&store, &catalog, &call, &Allow).unwrap()
-    else {
-        panic!("action must prepare a commit")
-    };
+    crate::support::grant(&store, &catalog, &mut call, &Allow);
     setting(&mut store, "june", "0.10", JUNE, Some(JULY), "approved");
-    call.approved_intent = Some(granted.digest);
-    assert!(matches!(
-        commit_action(&mut store, &catalog, &call, &Allow),
-        Err(ActionRefusal::ApprovedIntentChanged)
-    ));
+    let result = commit_action(&mut store, &catalog, &call, &Allow);
+    assert!(matches!(result, Err(ActionRefusal::ApprovedIntentChanged)));
     assert_eq!(
         fact_values(&store, &FactKey::new(INVOICE, "approved"))["tax"],
         decimal("0")

@@ -252,7 +252,7 @@ fn payout_actions() -> (Vec<ObjectTypeDef>, [ActionRoot; 4]) {
 #[test]
 fn clock_and_slice_derivations_are_owned_by_the_action_turn() {
     use crate::support::{AllowAll, fact_value, fk, new_cell, rec};
-    use norn_kernel::{ActionOutcome as AO, ActionRefusal as AR, Prepared, prepare_action_intent};
+    use norn_kernel::{ActionOutcome as AO, ActionRefusal as AR};
     let (types, [create, fail, retry, tamper]) = payout_actions();
     let req = |action, id: &str, input| ActionCall {
         idempotency_key: id.into(),
@@ -263,15 +263,11 @@ fn clock_and_slice_derivations_are_owned_by_the_action_turn() {
     let mut host = new_cell();
     let mut create_call = req(&create, "create", json!({"id":"p","payslip":"s"}));
     let key = fk(PAYOUT, "p");
-    let Prepared::Commit(intent) =
-        prepare_action_intent(&host, &catalog, &create_call, &AllowAll).unwrap()
-    else {
-        panic!("clock action prepares its writes")
-    };
-    assert!(intent.writes.iter().any(|write| write.key == key));
-    create_call.approved_intent = Some(intent.digest);
+    let writes = crate::support::grant(&host, &catalog, &mut create_call, &AllowAll);
+    assert!(writes.iter().any(|write| write.key == key));
+    let run = |h: &mut Cell, r: &ActionCall<'_>| commit_action(h, &catalog, r, &AllowAll);
     assert!(matches!(
-        commit_action(&mut host, &catalog, &create_call, &AllowAll),
+        run(&mut host, &create_call),
         Err(AR::UnsupportedEffect { .. })
     ));
     create_call.approved_intent = None;
@@ -281,67 +277,45 @@ fn clock_and_slice_derivations_are_owned_by_the_action_turn() {
         json!({"id":"p","payslip":"s","stamped_at":"2020-01-01T00:00:00Z"}),
     );
     assert!(
-        matches!(commit_action(&mut host, &catalog, &spoof, &AllowAll), Err(AR::InvalidInput { field }) if field == "stamped_at")
+        matches!(run(&mut host, &spoof), Err(AR::InvalidInput { field }) if field == "stamped_at")
     );
-    assert!(
-        host.ledger().is_empty()
-            && matches!(
-                commit_action(&mut host, &catalog, &create_call, &AllowAll).unwrap(),
-                AO::Committed { .. }
-            )
-    );
-    assert_eq!(
-        (
-            fact_value(&host, &key, "stamped_at"),
-            fact_value(&host, &key, "generation")
-        ),
-        (Some("2025-11-26T00:00:00Z".into()), Some(1_i64.into()))
-    );
-    let change = req(&tamper, "tamper", json!({"id":"p","payslip":"other"}));
-    assert!(
-        format!(
-            "{:?}",
-            commit_action(&mut host, &catalog, &change, &AllowAll).unwrap_err()
-        )
-        .contains("immutableAfterCreate")
-    );
-    let invalid = rec(json!({"id":"p","extra":"unrecognized"}));
+    assert!(host.ledger().is_empty());
     assert!(matches!(
-        prepare_action_input_for_call::<Infallible>(
-            &retry,
-            &invalid,
-            "test.payout.retry.action",
-            "1.0.0",
-            "user"
-        ),
-        Err(AR::InvalidInput { .. })
+        run(&mut host, &create_call),
+        Ok(AO::Committed { .. })
     ));
+    let value = |h: &Cell, field: &str| fact_value(h, &key, field);
+    assert_eq!(
+        value(&host, "stamped_at"),
+        Some("2025-11-26T00:00:00Z".into())
+    );
+    assert_eq!(value(&host, "generation"), Some(1_i64.into()));
+    let change = req(&tamper, "tamper", json!({"id":"p","payslip":"other"}));
+    let err = run(&mut host, &change).unwrap_err();
+    assert!(format!("{err:?}").contains("immutableAfterCreate"));
+    let invalid = rec(json!({"id":"p","extra":"unrecognized"}));
+    let prepare = prepare_action_input_for_call::<Infallible>;
+    let result = prepare(
+        &retry,
+        &invalid,
+        "test.payout.retry.action",
+        "1.0.0",
+        "user",
+    );
+    assert!(matches!(result, Err(AR::InvalidInput { .. })));
     let forged = req(&retry, "forged", json!({"id":"p","next_generation":99}));
     assert!(
-        matches!(commit_action(&mut host, &catalog, &forged, &AllowAll), Err(AR::InvalidInput { field }) if field == "next_generation")
+        matches!(run(&mut host, &forged), Err(AR::InvalidInput { field }) if field == "next_generation")
     );
     assert_eq!(host.ledger().len(), 1);
     for (action, id, expected, generation) in [
         (&fail, "fail", "failed", 1_i64),
         (&retry, "retry", "requested", 2),
     ] {
-        assert!(matches!(
-            commit_action(
-                &mut host,
-                &catalog,
-                &req(action, id, json!({"id":"p"})),
-                &AllowAll
-            )
-            .unwrap(),
-            AO::Committed { .. }
-        ));
-        assert_eq!(
-            (
-                fact_value(&host, &key, "state"),
-                fact_value(&host, &key, "generation")
-            ),
-            (Some(expected.into()), Some(generation.into()))
-        );
+        let next = req(action, id, json!({"id":"p"}));
+        assert!(matches!(run(&mut host, &next), Ok(AO::Committed { .. })));
+        assert_eq!(value(&host, "state"), Some(expected.into()));
+        assert_eq!(value(&host, "generation"), Some(generation.into()));
     }
     assert_eq!(host.ledger().len(), 3);
 }
