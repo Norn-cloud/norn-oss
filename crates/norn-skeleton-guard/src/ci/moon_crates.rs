@@ -73,9 +73,50 @@ const CRATE_FILE_GROUPS: &[FileGroupSpec] = &[
         name: "crates-wasm-pkg",
         roots: &["norn-checker-wasm", "norn-cell-wasm"],
         include_root_dev: false,
+        extra: &[],
+    },
+    FileGroupSpec {
+        name: "crates-wasm-oracles",
+        roots: &[
+            "norn-checker-wasm",
+            "norn-cell-wasm",
+            "norn-cell",
+            "norn-api",
+            "norn-builtins",
+        ],
+        include_root_dev: false,
         extra: &[
             "/crates/norn-checker-wasm/tests/**/*",
             "/crates/norn-cell-wasm/tests/**/*",
+        ],
+    },
+    FileGroupSpec {
+        name: "crates-parity",
+        roots: &[
+            "norn-cli",
+            "norn-cell-do",
+            "norn-checker-wasm",
+            "norn-cell-wasm",
+        ],
+        include_root_dev: false,
+        extra: &[
+            "/crates/norn-checker-wasm/tests/**/*",
+            "/crates/norn-cell-wasm/tests/**/*",
+            "/crates/norn-cell-do/tests/**/*",
+        ],
+    },
+    FileGroupSpec {
+        name: "crates-authoring",
+        roots: &[
+            "norn-cli",
+            "norn-cell-do",
+            "norn-checker-wasm",
+            "norn-cell-wasm",
+        ],
+        include_root_dev: false,
+        extra: &[
+            "/crates/norn-cell-do/tests/**/*",
+            "!/crates/norn-cell-do/tests/**/*.rs",
         ],
     },
     FileGroupSpec {
@@ -335,18 +376,10 @@ fn file_group_lines(graph: &CrateGraph) -> Vec<String> {
                 positives.insert(glob.to_owned());
             }
         }
-        let overrides: Vec<String> = spec
-            .extra
-            .iter()
-            .filter(|glob| !glob.starts_with('!') && negatives.contains(&format!("!{glob}")))
-            .map(|glob| (*glob).to_owned())
-            .collect();
-        let mut globs: Vec<String> = positives
-            .into_iter()
-            .filter(|glob| !overrides.contains(glob))
-            .collect();
+        // A later positive glob cannot override a Moon exclusion.
+        negatives.retain(|glob| !positives.contains(glob.trim_start_matches('!')));
+        let mut globs: Vec<String> = positives.into_iter().collect();
         globs.extend(negatives);
-        globs.extend(overrides);
         if globs.is_empty() {
             continue;
         }

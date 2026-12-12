@@ -28,6 +28,7 @@ tasks:
   checker:
     command: "bash scripts/ci/wasm-build.sh checker"
     inputs:
+      - "group://wasm-package-options"
       - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
       - "group://wasm-shared"
       - "group://crates-wasm-pkg"
@@ -43,6 +44,7 @@ tasks:
   engine:
     command: "bash scripts/ci/wasm-build.sh engine"
     inputs:
+      - "group://wasm-package-options"
       - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
       - "group://wasm-shared"
       - "group://crates-wasm-pkg"
@@ -59,6 +61,7 @@ tasks:
   cell:
     command: "bash scripts/ci/wasm-build.sh cell"
     inputs:
+      - "group://wasm-package-options"
       - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
       - "group://wasm-shared"
       - "group://crates-wasm-pkg"
@@ -75,6 +78,7 @@ tasks:
   cell-conformance:
     command: "bash scripts/ci/wasm-build.sh cell-conformance"
     inputs:
+      - "group://wasm-package-options"
       - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
       - "group://wasm-shared"
       - "group://crates-wasm-pkg"
@@ -91,11 +95,12 @@ tasks:
     command: "bash scripts/ci/wasm-parity.sh --native"
     inputs:
       - "group://wasm-shared"
-      - "group://crates-wasm-pkg"
+      - "group://crates-wasm-oracles"
       - "/scripts/ci/wasm-parity.sh"
       - "$NORN_PARITY_PROFILE"
-      # local_cell uses the native cell through a dev dependency.
-      - "group://crates-wasm-target"
+      # Only Rust tests generate the oracle files.
+      - "!/crates/norn-checker-wasm/tests/parity/**/*.mjs"
+      - "!/crates/norn-cell-wasm/tests/parity/**/*.mjs"
     deps:
       - "rust:refresh"
     outputs:
@@ -107,14 +112,13 @@ tasks:
     command: "bash scripts/ci/wasm-parity.sh --compare"
     inputs:
       - "group://wasm-shared"
-      - "group://crates-wasm-pkg"
+      - "group://crates-parity"
       - "/scripts/ci/wasm-parity.sh"
       - "$NORN_PARITY_PROFILE"
-      # The demo exercises the real host, including its request helpers.
-      - "group://crates-native"
-      - "/crates/norn-cell-do/tests/support/hosted.rs"
-      - "/crates/norn-cell-do/tests/v2_routes.rs"
-      - "/crates/norn-cell-do/tests/suites.rs"
+      - "group://wasm-package-options"
+      - "/scripts/ci/wasm-build.sh"
+      - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
+      - "/registry/**/*"
       - "/packages/norn-demo-ui/src/**/*"
       - "/packages/norn-demo-ui/test/**/*"
       - "/packages/norn-demo-ui/package.json"

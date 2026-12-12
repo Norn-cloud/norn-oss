@@ -73,7 +73,22 @@ CRATE_FILE_GROUPS: dict[str, tuple[tuple[str, ...], bool, tuple[str, ...]]] = {
     "crates-wasm-pkg": (
         ("norn-checker-wasm", "norn-cell-wasm"),
         False,
+        (),
+    ),
+    "crates-wasm-oracles": (
+        ("norn-checker-wasm", "norn-cell-wasm", "norn-cell", "norn-api", "norn-builtins"),
+        False,
         ("/crates/norn-checker-wasm/tests/**/*", "/crates/norn-cell-wasm/tests/**/*"),
+    ),
+    "crates-parity": (
+        ("norn-cli", "norn-cell-do", "norn-checker-wasm", "norn-cell-wasm"),
+        False,
+        ("/crates/norn-checker-wasm/tests/**/*", "/crates/norn-cell-wasm/tests/**/*", "/crates/norn-cell-do/tests/**/*"),
+    ),
+    "crates-authoring": (
+        ("norn-cli", "norn-cell-do", "norn-checker-wasm", "norn-cell-wasm"),
+        False,
+        ("/crates/norn-cell-do/tests/**/*", "!/crates/norn-cell-do/tests/**/*.rs"),
     ),
     "crates-cli": (
         ("norn-cli",),
@@ -189,9 +204,9 @@ def _file_group_lines(graph: dict[str, tuple[str, dict[str, str]]]) -> list[str]
         closure = _closure(graph, roots, include_root_dev=include_root_dev)
         positives = sorted({*(g for g in closure if not g.startswith("!")), *(g for g in extra if not g.startswith("!"))})
         negatives = sorted({*(g for g in closure if g.startswith("!")), *(g for g in extra if g.startswith("!"))})
-        # Re-include any explicit positive override after negatives (e.g. norn-checker-wasm/tests).
-        overrides = [g for g in extra if not g.startswith("!") and f"!{g}" in negatives]
-        globs = [g for g in positives if g not in overrides] + negatives + overrides
+        # Moon exclusions win regardless of order. Remove the conflicting
+        # exclusion when a consumer explicitly needs the integration tests.
+        globs = positives + [g for g in negatives if g[1:] not in positives]
         if not globs:
             continue
         lines.append(f"  {group}:")

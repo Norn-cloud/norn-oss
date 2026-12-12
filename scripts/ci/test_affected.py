@@ -7,6 +7,7 @@ production dependencies downstream and one dev-dependency hop, and a shared Rust
 selects every crate.
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -559,37 +560,54 @@ cargo() { record "$1"; }
                     self.assertIn("--keep-going", config["script"].split())
                     self.assertIn("--all-targets", config["script"].split())
 
-    def test_native_cache_survives_typescript_edits_but_rebuilds_for_embedded_profiles(self):
-        tasks = yaml.safe_load((affected.REPO / "moon.yml").read_text())["tasks"]
+    def test_moon_cache_keys_follow_production_inputs_across_edits(self):
+        # Exercise Moon's glob semantics. Exclusions override explicit paths
+        # even when the path is listed last or comes from another file group.
+        def tasks(file):
+            return yaml.safe_load((affected.REPO / file).read_text())["tasks"]
+        wasm = tasks("crates/norn-checker-wasm/moon.yml")
+        fixture = {name: wasm[name] for name in ("checker", "native-parity", "parity")}
+        fixture["native"] = tasks("moon.yml")["native"]
+        fixture["authoring"] = tasks("tools/norn-ts/moon.yml")["test"]
+        cases = {
+            "tools/norn-ts/src/sample.ts": {"authoring"},
+            "tools/norn-ts/test/sample.ts": {"authoring"},
+            "tools/norn-ts/profile/sample.json": {"native", "authoring"},
+            "crates/norn-checker-wasm/tests/parity/cases.json": {"native-parity", "parity"},
+            "crates/norn-checker-wasm/tests/parity/parity.mjs": {"parity"},
+            "crates/norn-cell-wasm/tests/local_cell.rs": {"native-parity", "parity"},
+            "crates/norn-cell-do/tests/support/hosted.rs": {"parity"},
+            "crates/norn-cell-do/tests/v2_dev_host.ts": {"authoring", "parity"},
+            "crates/norn-cell-wasm/src/lib.rs": set(fixture),
+            "NORN_WASM_OPT": {"checker", "parity", "authoring"},
+        }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "workspace"
             (root / ".moon/tasks").mkdir(parents=True)
             (root / ".moon/workspace.yml").write_text("projects: {rust: '.'}\n")
             shutil.copyfile(affected.REPO / ".moon/tasks/all.yml", root / ".moon/tasks/all.yml")
-            fixture = {"refresh": dict(command="echo refresh", options=tasks["refresh"]["options"]),
-                       "native": dict(command="echo binary", inputs=tasks["native"]["inputs"], deps=["~:refresh"]),
-                       "consumer": dict(command="echo test", inputs=["group://rust-shared"], deps=["~:native"])}
-            (root / "moon.yml").write_text(yaml.safe_dump({"tasks": fixture}))
+            probes = {name: dict(command=f"echo {name}", inputs=task["inputs"]) for name, task in fixture.items()}
+            (root / "moon.yml").write_text(yaml.safe_dump({"tasks": probes}))
             env = dict(PATH=os.environ["PATH"], HOME=tmp, MOON_CACHE="read-write", MOON_LOG="error")
             def run(*cmd):
                 subprocess.run(cmd, cwd=root, env=env, check=True, stdout=subprocess.PIPE)
             run("git", "init", "-q", "-b", "main")
-            for part in ("src", "test", "profile"):
-                path = root / "tools/norn-ts" / part / "sample.ts"
-                path.parent.mkdir(parents=True)
-                path.write_text("before")
-            for part in ("", "src", "test", "profile"):
-                if part:
-                    (root / "tools/norn-ts" / part / "sample.ts").write_text("after")
-                run("git", "add", "moon.yml", "tools")
-                run("git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "commit", "-qm", "change")
-                run("moon", "run", "rust:consumer")
-                report = affected.task_times(root / ".moon/cache/runReport.json")
-                self.assertEqual("1/3 tasks cached" in report, part in ("src", "test"), (part, report))
-                if part in ("src", "test"):
-                    self.assertRegex(report, r"\| `rust:native` \| \d+ \| cached \|")
-                if part == "profile":
-                    self.assertIn("0/3 tasks cached", report)
+            for name in cases:
+                if "/" in name:
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / name).write_text("before")
+            for name, expected in [("", set(fixture)), *cases.items()]:
+                if "/" in name:
+                    (root / name).write_text("after")
+                elif name:
+                    env[name] = "0"
+                run("git", "add", "moon.yml", "tools", "crates")
+                run("git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "commit", "-qm", "change", "--allow-empty")
+                run("moon", "run", *(f"rust:{task}" for task in fixture))
+                report = json.loads((root / ".moon/cache/runReport.json").read_bytes())
+                ran = {action["node"]["params"]["target"].split(":")[1] for action in report["actions"]
+                       if action["node"]["action"] == "run-task" and not action["status"].startswith("cached")}
+                self.assertEqual(ran, expected, name)
 
     def test_isolated_authoring_runs_every_dependency_in_the_shared_pass(self):
         tasks = yaml.safe_load((affected.REPO / "tools/norn-ts/moon.yml").read_text())["tasks"]
@@ -771,8 +789,8 @@ tasks:
             self.assertIn("$NORN_PARITY_PROFILE", tasks[task]["inputs"])
         for task in ("checker", "engine", "cell", "cell-conformance"):
             self.assertIn("/crates/norn-checker-wasm/scripts/build-pkg.sh", tasks[task]["inputs"])
-        self.assertIn("group://crates-native", tasks["parity"]["inputs"])
-        self.assertIn("group://crates-wasm-target", tasks["native-parity"]["inputs"])
+        self.assertIn("group://crates-parity", tasks["parity"]["inputs"])
+        self.assertIn("group://crates-wasm-oracles", tasks["native-parity"]["inputs"])
         self.assertEqual(tasks["native-parity"]["deps"], ["rust:refresh"])
         self.assertEqual(tasks["native-parity"]["options"]["mutex"], "native-cargo")
         self.assertEqual(set(tasks["parity"]["deps"]), {
@@ -860,7 +878,7 @@ tasks:
         groups = yaml.safe_load((affected.REPO / ".moon/tasks/all.yml").read_text())["fileGroups"]
         knobs = {key for key in self.jobs["test"]["env"] if key.startswith(("CARGO_PROFILE_WASM_", "NORN_WASM_"))}
         self.assertIn("NORN_WASM_OPT", knobs)
-        self.assertTrue({"$" + key for key in knobs}.issubset(groups["wasm-shared"]))
+        self.assertTrue({"$" + key for key in knobs}.issubset(groups["wasm-package-options"]))
 
     def test_feature_planning_skips_only_empty_pr_work(self):
         plan_step = next(step for step in self.jobs["plan"]["steps"] if step.get("id") == "plan")
