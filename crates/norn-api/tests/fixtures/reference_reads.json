@@ -1,0 +1,95 @@
+[
+  {
+    "name": "independent denial",
+    "rules": [
+      {"ruleId": "read", "actions": ["norn.read"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["other"]}}]}
+    ],
+    "eligible": true, "direct": [false, false], "slice": [false, false]
+  },
+  {
+    "name": "row predicate",
+    "rules": [
+      {"ruleId": "read", "actions": ["norn.read"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}, {"resource": {"name": "tier", "op": "eq", "value": "gold"}}]}
+    ],
+    "eligible": false, "direct": [true, false], "slice": [true, false]
+  },
+  {
+    "name": "stricter scope cannot cover",
+    "rules": [
+      {"ruleId": "read", "actions": ["norn.read"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}, {"resource": {"name": "tier", "op": "eq", "value": "gold"}}]},
+      {"ruleId": "grant", "actions": ["norn.read.slice"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment", "tenant"]}, "allOf": [{"role": {"anyOf": ["member"]}}]}
+    ],
+    "eligible": false, "direct": [true, false], "slice": [true, false]
+  },
+  {
+    "name": "slice grant covers direct predicate only in slice",
+    "rules": [
+      {"ruleId": "read", "actions": ["norn.read"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}, {"resource": {"name": "tier", "op": "eq", "value": "gold"}}]},
+      {"ruleId": "grant", "actions": ["norn.read.slice"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}]}
+    ],
+    "eligible": true, "direct": [true, false], "slice": [true, true]
+  },
+  {
+    "name": "partial role coverage",
+    "rules": [
+      {"ruleId": "read", "actions": ["norn.read"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member", "other"]}}, {"resource": {"name": "tier", "op": "eq", "value": "gold"}}]},
+      {"ruleId": "grant", "actions": ["norn.read.slice"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}]}
+    ],
+    "eligible": false, "direct": [true, false], "slice": [true, true]
+  },
+  {
+    "name": "ambiguous coverage across role clauses",
+    "rules": [
+      {"ruleId": "read", "actions": ["norn.read"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}, {"resource": {"name": "tier", "op": "eq", "value": "gold"}}, {"role": {"anyOf": ["other"]}}]},
+      {"ruleId": "grant", "actions": ["norn.read.slice"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}, {"role": {"anyOf": ["other"]}}]}
+    ],
+    "eligible": false, "direct": [false, false], "slice": [false, false]
+  },
+  {
+    "name": "unknown entitlement",
+    "rules": [
+      {"ruleId": "read", "actions": ["norn.read"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}, {"entitlement": {"kind": "none"}}]}
+    ],
+    "eligible": false, "direct": [false, false], "slice": [false, false]
+  },
+  {
+    "name": "unavailable context",
+    "rules": [
+      {"ruleId": "read", "actions": ["norn.read"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}, {"context": {"name": "active", "op": "eq", "value": true}}]}
+    ],
+    "eligible": false, "direct": [false, false], "slice": [false, false]
+  },
+  {
+    "name": "child predicate survives parent grant", "target": "demo.SpecialItem",
+    "rules": [
+      {"ruleId": "parent", "actions": ["norn.read"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}]},
+      {"ruleId": "child", "actions": ["norn.read"], "resourceType": "demo.SpecialItem", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}, {"resource": {"name": "tier", "op": "eq", "value": "gold"}}]}
+    ],
+    "eligible": false, "direct": [true, false], "slice": [true, false]
+  },
+  {
+    "name": "parent predicate survives child grant", "target": "demo.SpecialItem",
+    "rules": [
+      {"ruleId": "parent", "actions": ["norn.read"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}, {"resource": {"name": "tier", "op": "eq", "value": "gold"}}]},
+      {"ruleId": "child", "actions": ["norn.read"], "resourceType": "demo.SpecialItem", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}]}
+    ],
+    "eligible": false, "direct": [true, false], "slice": [true, false]
+  },
+  {
+    "name": "independent governor predicates intersect", "target": "demo.SpecialItem",
+    "rules": [
+      {"ruleId": "parent", "actions": ["norn.read"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}, {"resource": {"name": "tier", "op": "eq", "value": "gold"}}]},
+      {"ruleId": "child", "actions": ["norn.read"], "resourceType": "demo.SpecialItem", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}, {"resource": {"name": "tier", "op": "eq", "value": "silver"}}]}
+    ],
+    "eligible": false, "direct": [false, false], "slice": [false, false]
+  },
+  {
+    "name": "interface predicate survives parent and child grants", "target": "demo.SpecialItem",
+    "rules": [
+      {"ruleId": "parent", "actions": ["norn.read"], "resourceType": "demo.Item", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}]},
+      {"ruleId": "child", "actions": ["norn.read"], "resourceType": "demo.SpecialItem", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}]},
+      {"ruleId": "tag", "actions": ["norn.read"], "resourceType": "demo.Tagged", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}, {"resource": {"name": "tier", "op": "eq", "value": "gold"}}]}
+    ],
+    "eligible": false, "direct": [true, false], "slice": [true, false]
+  }
+]
