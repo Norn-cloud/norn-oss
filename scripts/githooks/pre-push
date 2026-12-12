@@ -108,6 +108,18 @@ check_candidate() (
   fi
   result=0
   "$bin" local --fast --root "$PWD" --base "$pin" || result=1
+  # Use trusted hook code against the prospective merge, without a Rust build.
+  affected=$(git diff --name-only "$pin" HEAD -- fixtures/authoring_v2/study \
+    fixtures/authoring_v2/domain_examples tools/norn-ts/test/domain-examples.test.ts \
+    scripts/ci/authoring-tests.sh registry/packs/canon/artifacts/canon.Catalog.interface.json \
+    registry/packs/rea/artifacts/core.Process.interface.json)
+  if [[ -n $affected ]]; then
+    if [[ -n ${NORN_BIN:-} ]] || command -v norn >/dev/null; then
+      bash "$root/scripts/ci/authoring-tests.sh" --smoke || result=1
+    else
+      echo "pre-push: SKIP domain scenarios (install norn or set NORN_BIN)" >&2
+    fi
+  fi
   "$bin" report --tests --root "$PWD" --base "$pin" --top 1 || result=1
   python3 -I "$root/scripts/ci/name_gate.py" changed --base "$pin" || result=1
   if [[ $(git rev-parse HEAD) != "$candidate" || -n $(git status --porcelain --untracked-files=normal) ]]; then

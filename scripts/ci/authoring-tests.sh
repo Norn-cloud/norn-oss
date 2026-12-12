@@ -1,4 +1,24 @@
 #!/usr/bin/env bash
+# Keep fast admission and replay independent of Bun and the build environment.
+domain_smoke() (
+  set -euo pipefail
+  cli=${NORN_BIN:-norn}
+  examples=fixtures/authoring_v2/domain_examples
+  study=fixtures/authoring_v2/study
+  catalog=registry/packs/canon/artifacts/canon.Catalog.interface.json
+  check_source() {
+    "$cli" check --no-cache --org org_demo --env dev --source "$1" --base "$catalog" "${@:2}"
+  }
+  check_source "$examples/store.ts" --strict-anchoring
+  check_source "$examples/review.ts" --strict-anchoring --base "$examples/submission.ts"
+  bases=(--base registry/packs/rea/artifacts/core.Process.interface.json --base "$study/assessment.ts")
+  check_source "$study/study.ts" "${bases[@]}"
+  "$cli" test --no-cache --source "$study/study.ts" --base "$catalog" "${bases[@]}" "$study/study.scenario.json"
+)
+if [[ ${1:-} == --smoke ]]; then
+  domain_smoke
+  exit $?
+fi
 export PYTHONSAFEPATH=1
 export PYTHONDONTWRITEBYTECODE=1
 export PYTHONPYCACHEPREFIX="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-pycache.XXXXXX")"
@@ -10,6 +30,7 @@ export NORN_CHECKER_WASM_PKG="$PWD/target/moon/wasm/checker"
 # Runnable status tests compile Rust test targets; in CI they run as
 # scripts:runnable-status in native-1 where target/ is already warm.
 export NORN_SKIP_RUNNABLE_STATUS="${NORN_SKIP_RUNNABLE_STATUS:-1}"
+domain_smoke
 run_authoring_tests() (
   cd tools/norn-ts
   export LC_ALL=C
