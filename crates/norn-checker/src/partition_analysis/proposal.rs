@@ -11,7 +11,7 @@ use super::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlacementReport {
     /// Hard-valid layouts, including the installed layout when valid. Pass any
-    /// chosen change to [super::evaluate_reviewed] before promotion.
+    /// chosen change to [`super::evaluate_reviewed`] before promotion.
     pub proposals: Vec<PartitionScore>,
     /// Failed layouts retained for diagnosis, including per-law verdicts.
     pub rejected: Vec<PartitionScore>,
@@ -47,7 +47,8 @@ pub fn propose_placements(
     for cell in spare_cells.difference(&used) {
         let mut counts = BTreeMap::<_, usize>::new();
         for placement in current.placements().values() {
-            *counts.entry(&placement.cell).or_default() += 1;
+            let count = counts.entry(&placement.cell).or_default();
+            *count = count.saturating_add(1);
         }
         let next = bound
             .iter()

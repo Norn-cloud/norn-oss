@@ -81,7 +81,7 @@ pub fn check_artifact_set_json(
         && checked
             .diagnostics
             .iter()
-            .any(|finding| finding.code.starts_with("core.composition."))
+            .any(|finding| finding.code.as_str().starts_with("core.composition."))
     {
         let review = norn_checker::artifact_set::review_pack_bindings(
             sources.artifacts(),
