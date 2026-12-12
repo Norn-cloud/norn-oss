@@ -418,6 +418,6 @@ fn main() -> Run<()> {
 }
 
 #[test]
-fn hosted_scaling_runs() -> Run<()> {
-    main()
+fn hosted_scaling_runs() {
+    assert_eq!(main().map_err(|error| error.to_string()), Ok(()));
 }
