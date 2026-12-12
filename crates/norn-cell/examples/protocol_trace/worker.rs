@@ -108,7 +108,7 @@ pub(super) fn capture(seed: u8) -> Run<Vec<Value>> {
     let mut slots = [Slot::new(&paths[0])?, Slot::new(&paths[1])?];
     let mut history = Vec::new();
     let mut network = Vec::new();
-    let mut restarts = 0;
+    let mut restarts = 0_u8;
     let (first, second, other) = if seed == 1 { (1, 0, 2) } else { (0, 1, 1) };
     let mut schedule = vec![
         ("init", 0),
@@ -146,7 +146,7 @@ pub(super) fn capture(seed: u8) -> Run<Vec<Value>> {
                 for (slot, dispatch) in slots.iter_mut().zip(dispatches) {
                     slot.dispatched = dispatch;
                 }
-                restarts += 1;
+                restarts = restarts.checked_add(1).ok_or("restart count overflow")?;
                 (json!([]), "Restarted")
             }
             "init" => (json!([]), "Ready"),
