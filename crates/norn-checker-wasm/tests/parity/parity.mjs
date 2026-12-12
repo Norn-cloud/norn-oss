@@ -133,6 +133,24 @@ try {
   }
   pins.scopeRef = "foreign-scope";
   assert.equal(result(exercise("native", "denied", denied)).verdict, "mismatch");
+  const doc = JSON.parse(read("fixtures/completeness/publication.json"));
+  const separations = JSON.parse(read("fixtures/completeness/publication.separations.json"));
+  for (const window of JSON.parse(read("fixtures/completeness/publication.windows.json"))) {
+    doc.evidence.push({ pins: doc.pins, observations: [], window });
+  }
+  const checkReview = () => JSON.parse(abi.compareClients(JSON.stringify({
+    probe: doc, exercises: [], separations,
+  }))).reference.findings.find(f => f.assertionId === "review").verdict;
+  const [submitted, approved, requested] = doc.evidence[0].observations;
+  assert.equal(checkReview(), "satisfied");
+  for (const event of [submitted, approved, requested]) event.keys.reviewer = "writer";
+  assert.equal(checkReview(), "counterexample");
+  doc.evidence[0].observations.push({ ...approved, instanceRef: "replayed-approval" });
+  assert.equal(checkReview(), "counterexample");
+  delete submitted.keys.author;
+  assert.equal(checkReview(), "missing_evidence");
+  separations[0].bindingRevision = "stale";
+  assert.throws(checkReview, /invalid actor separation/);
   console.log("ok   completeness client parity controls");
 } catch (error) {
   failures += 1;

@@ -9,8 +9,8 @@ use norn_ir::completeness::{
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use norn_ir::completeness::{
-    AccessExpectation, ClientComparison, ClientExercise, ClientOutcome, ClientParity, ClientReport,
-    ClientSurface, ParityVerdict,
+    AccessExpectation, ActorSeparation, ClientComparison, ClientExercise, ClientOutcome,
+    ClientParity, ClientReport, ClientSurface, ParityVerdict,
 };
 
 /// Recompute the reference from the authorized probe and cover every client surface.
@@ -20,7 +20,7 @@ pub use norn_ir::completeness::{
 /// Invalid probes and duplicate exercises for one surface are ambiguous.
 pub fn compare_clients(input: &ClientComparison) -> Result<ClientReport, &'static str> {
     use ClientSurface::{Cli, Hosted, Native, Web};
-    let reference = compare(&input.probe)?;
+    let reference = compare_with_separations(&input.probe, &input.separations)?;
     let mut results = BTreeMap::new();
     for exercise in &input.exercises {
         let result = compare_client(&reference, exercise);
@@ -142,6 +142,18 @@ pub fn reviewed_rows(pair: &RowPair, sources: &BTreeSet<String>) -> bool {
 /// Reject missing pins, invalid assertions and ambiguous identities instead
 /// of selecting whichever record arrived first.
 pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
+    compare_with_separations(probe, &[])
+}
+
+/// Compare with reviewed role constraints at the pinned binding revision.
+/// The adapter must supply authenticated principal IDs in one identity space.
+///
+/// # Errors
+/// Reject stale, ambiguous or unknown role constraints and invalid probes.
+pub fn compare_with_separations(
+    probe: &Probe,
+    separations: &[ActorSeparation],
+) -> Result<Report, &'static str> {
     let p = &probe.pins;
     validate_pins(p)?;
     let mut bindings = BTreeMap::new();
@@ -154,6 +166,7 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
         }
     }
     let assertions = reviewed(probe)?;
+    let rules = actor_rules(p, &assertions, separations)?;
     let events = observations(probe)?;
     let windows = candidate_windows(probe);
     let mut findings = Vec::new();
@@ -206,7 +219,15 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
                 .flatten()
                 .copied();
             let unlinked = last_unlinked.is_some_and(|seq| seq >= t.commit_seq);
-            findings.push(evaluate(f, p, a, t, effects, complete && !unlinked));
+            findings.push(evaluate(
+                f,
+                p,
+                a,
+                t,
+                effects,
+                complete && !unlinked,
+                rules.get(&id).copied(),
+            ));
         }
         if !triggered {
             let mut f = base;
@@ -230,6 +251,28 @@ pub fn compare(probe: &Probe) -> Result<Report, &'static str> {
             .map_err(|_overflow| "assertion count overflow")?,
         findings,
     })
+}
+
+type ActorRules<'a> = BTreeMap<(&'a String, &'a String), &'a ActorSeparation>;
+
+fn actor_rules<'a>(
+    p: &Pins,
+    assertions: &Assertions<'_>,
+    separations: &'a [ActorSeparation],
+) -> Result<ActorRules<'a>, &'static str> {
+    let mut rules = BTreeMap::new();
+    for rule in separations {
+        let id = (&rule.requirement_id, &rule.assertion_id);
+        if rule.binding_revision != p.binding_revision
+            || rule.trigger_actor_key.trim().is_empty()
+            || rule.effect_actor_key.trim().is_empty()
+            || !assertions.contains_key(&id)
+            || rules.insert(id, rule).is_some()
+        {
+            return Err("invalid actor separation");
+        }
+    }
+    Ok(rules)
 }
 
 fn candidate_windows(probe: &Probe) -> Vec<&Window> {
@@ -506,6 +549,7 @@ fn evaluate<'a>(
     t: &Observation,
     events: impl Iterator<Item = &'a Observation>,
     complete: bool,
+    separation: Option<&ActorSeparation>,
 ) -> Finding {
     if f.binding_status != BindingStatus::Complete || !linked(a, t) || t.grade == Grade::Unknown {
         return result(f, Verdict::MissingEvidence, Reason::UnlinkedEffect);
@@ -536,6 +580,21 @@ fn evaluate<'a>(
         }
         if outstanding {
             return result(f, Verdict::Counterexample, Reason::OutstandingPastDeadline);
+        }
+        if let Some(rule) = separation {
+            let pair = t
+                .keys
+                .get(&rule.trigger_actor_key)
+                .zip(e.keys.get(&rule.effect_actor_key));
+            let Some((actor, peer)) =
+                pair.filter(|(x, y)| !x.trim().is_empty() && !y.trim().is_empty())
+            else {
+                uncertain = true;
+                continue;
+            };
+            if actor.trim() == peer.trim() {
+                return result(f, Verdict::Counterexample, Reason::KeyMismatch);
+            }
         }
         let versions = (e.kind == Kind::Original).then_some(&e.version_refs);
         commits.insert((&e.commit_ref, versions));

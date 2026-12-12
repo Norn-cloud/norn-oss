@@ -1,8 +1,8 @@
 //! Synthetic projection controls, keyed by assertion and trigger instance.
-use norn_checker::completeness::compare;
+use norn_checker::completeness::{compare, compare_with_separations};
 use norn_ir::completeness::{
     Analysis, Applicability, Batch, Cardinality, Finding, Grade, Kind, Origin, Probe, Reason,
-    Verdict,
+    Report, Verdict,
     Verdict::{Counterexample, MissingEvidence, NotTriggered, ProvenAbsence, Satisfied},
     Window, probe_schema, report_schema,
 };
@@ -14,14 +14,14 @@ fn commerce() -> Probe {
         .expect("probe")
 }
 
+#[allow(clippy::expect_used, reason = "fixed fixture")]
 fn assert_case(p: &Probe, id: &str, trigger: u8, v: Verdict) -> Finding {
     let key = (trigger != 0).then(|| format!("instance-{trigger}"));
-    finding(p, id, key.as_deref(), v)
+    finding(compare(p).expect("comparison"), id, key.as_deref(), v)
 }
 
 #[allow(clippy::expect_used, reason = "fixed fixture")]
-fn finding(p: &Probe, id: &str, key: Option<&str>, v: Verdict) -> Finding {
-    let r = compare(p).expect("comparison");
+fn finding(r: Report, id: &str, key: Option<&str>, v: Verdict) -> Finding {
     let mut cases = r.findings.into_iter();
     let f = cases
         .find(|f| f.assertion_id == id && f.trigger_ref.as_deref() == key)
@@ -38,8 +38,9 @@ fn covered() -> Probe {
 #[allow(clippy::expect_used, reason = "fixed batch")]
 fn with_windows(mut p: Probe, input: &str) -> Probe {
     for w in serde_json::from_str::<Vec<Window>>(input).expect("windows") {
+        let pins = p.pins.clone();
         p.evidence.push(Batch {
-            pins: p.pins.clone(),
+            pins,
             observations: vec![],
             window: Some(w),
         });
@@ -68,7 +69,9 @@ fn assembled_journeys_and_controls() -> Result<(), Box<dyn std::error::Error>> {
         };
         let complete = with_windows(serde_json::from_str(&read("")?)?, &read(".windows")?);
         assert_eq!(complete.pins.origin, Origin::Synthetic);
+        let mut rules = Vec::new();
         if name == "publication" {
+            rules = serde_json::from_str(&read(".separations")?)?;
             let keys = &complete.evidence[0].observations[0].keys;
             assert_ne!(keys["author"], keys["reviewer"]);
             assert_eq!(keys["author"], "writer");
@@ -89,7 +92,8 @@ fn assembled_journeys_and_controls() -> Result<(), Box<dyn std::error::Error>> {
                 *value.pointer_mut(&path).ok_or(path)? = replacement;
             }
             let probe = serde_json::from_value(value)?;
-            let f = finding(&probe, &c.assertion, c.trigger.as_deref(), c.verdict);
+            let report = compare_with_separations(&probe, &rules)?;
+            let f = finding(report, &c.assertion, c.trigger.as_deref(), c.verdict);
             assert_eq!(f.reason, c.reason, "{name}: {label}");
         }
     }
@@ -168,19 +172,13 @@ fn compensation_and_coverage() {
     let mut release = p.evidence[0].observations.remove(3);
     let full = p.evidence[2].window.take();
     assert_case(&p, "release", 3, MissingEvidence);
-    for (path, value) in [
-        ("/firstCommit", json!(2)),
-        ("/throughCommit", json!(9)),
-        ("/gapFree", json!(false)),
-        ("/sources", json!([])),
-        ("/coverage", json!([])),
-        ("/coverage/0/requirementId", json!("other")),
-        ("/coverage/0/assertionId", json!("other")),
-        ("/coverage/0/kind", json!("point")),
-        ("/coverage/0/causalLinksComplete", json!(false)),
-    ] {
+    let inputs = include_str!("../../../fixtures/completeness/incomplete-windows.json");
+    let mutations: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(inputs).expect("window mutations");
+    assert_eq!(mutations.len(), 9);
+    for (path, value) in mutations {
         let mut w = json!(full);
-        *w.pointer_mut(path).expect("field") = value;
+        *w.pointer_mut(&path).expect("field") = value;
         p.evidence[2].window = serde_json::from_value(w).expect("window");
         assert_case(&p, "release", 3, MissingEvidence);
     }

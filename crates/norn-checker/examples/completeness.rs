@@ -67,6 +67,10 @@
 //! web, native), with `expectedAccess` from the reviewed policy (allowed or
 //! denied) and `outcome` from an authorized adapter. Examples of outcomes are
 //! `{"projection": REPORT}` and `{"deniedRead":{"citation": CITATION,"pins": PINS}}`.
+//! Include reviewed `separations` from the binding when independent actors are
+//! required (see `fixtures/completeness/publication.separations.json`). Use
+//! stable, authorized principal references in one namespace across both steps.
+//! Each rule binds one assertion. A bare probe checks correlation only.
 //! Missing surfaces remain unknown. Matching a synthetic report establishes
 //! projection agreement only. Authenticate and redact evidence before export.
 use norn_ir::completeness::{probe_schema, report_schema};

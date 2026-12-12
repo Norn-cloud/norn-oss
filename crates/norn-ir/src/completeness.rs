@@ -337,12 +337,26 @@ pub struct ClientParity {
     pub evidence_grades: BTreeSet<Grade>,
 }
 
+/// A reviewed separation of duties between trigger and effect principals.
+/// Keys identify normalized, equally scoped principal references in the projection.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActorSeparation {
+    pub binding_revision: String,
+    pub requirement_id: String,
+    pub assertion_id: String,
+    pub trigger_actor_key: String,
+    pub effect_actor_key: String,
+}
+
 /// Reviewed reference inputs and independently authorized client observations.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClientComparison {
     pub probe: Probe,
     pub exercises: Vec<ClientExercise>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub separations: Vec<ActorSeparation>,
 }
 
 /// Keep the reference visible even when all clients agree with a counterexample.
