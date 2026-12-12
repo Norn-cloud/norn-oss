@@ -316,22 +316,21 @@ impl LocalCell {
         Self::validate_scope(&scope)?;
         let base = decode_base_artifacts(packs.base_artifacts)?;
         let store = open_or_provision_store(engine, seal.as_ref(), &scope, &base, clock_ms)?;
-        let sealed = seal.is_some();
-        let host = DevHost::from_store(store, scope.clone(), responder)?;
-        let host = match seal {
-            Some(policy) => host.with_pack_seal(policy),
-            None => host,
-        };
-        if sealed {
-            let active = host.active_definitions()?.ok_or_else(|| {
-                Refusal::new(
-                    http::StatusCode::FORBIDDEN,
-                    "defs.sealed",
-                    "the change affects a protected pack",
-                    "the retained definition history could not be audited",
-                )
-            })?;
-            for version in 1..=active.version {
+        let mut host = DevHost::from_store(store, scope.clone(), responder)?;
+        if let Some(policy) = seal {
+            host = host.with_pack_seal(policy);
+            let active = host
+                .active_definitions_version()?
+                .filter(|v| *v > 0)
+                .ok_or_else(|| {
+                    Refusal::new(
+                        http::StatusCode::FORBIDDEN,
+                        "defs.sealed",
+                        "the change affects a protected pack",
+                        "the retained definition history could not be audited",
+                    )
+                })?;
+            for version in 1..=active {
                 host.audit_pack_seal(version)?;
             }
         }

@@ -373,8 +373,7 @@ mod tests {
         let model = |set: &str| reopen_model(set, Serving::ACTIONS).map_err(|e| e.message);
         let (root, ids) = (SigningKey::from_bytes(&[7; 32]), BTreeSet::from(["cache.Item.entity".to_owned()]));
         let policy = || PackSeal::new(root.verifying_key().to_bytes(), &original, &ids).map_err(|e| e.message);
-        let mut initial = def_input(original.clone(), "v1", 1);
-        initial.diff["packSealPolicy"] = policy()?.fingerprint().map_err(|e| e.message)?.into();
+        let initial = InstalledDefinitionInput { diff: serde_json::json!({"packSealPolicy":policy()?.fingerprint().map_err(|e| e.message)?}), ..def_input(original.clone(), "v1", 1) };
         let store = HostStore::provision_definitions(NativeEngine::open(&dir.path().join("sealed.sqlite"), StoreOptions::default())?, model(&original)?, &initial, &scope.key())?;
         let (cell_id, reason) = (store.cell_id()?.ok_or("missing cell ID")?, "reviewed cafe\u{301}");
         let mut host = DevHost::from_store(store, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?; let active = host.active_definitions().map_err(|e| e.message)?.ok_or("missing active definitions")?;
@@ -390,6 +389,9 @@ mod tests {
                 if allowed { assert_eq!(result.map_err(|e| e.message)?.pack_seal_deviations().map_err(|e| e.message)?, Some(vec![])); }
                 else { assert_eq!(result.err().ok_or("unprotected boot")?.code, "defs.sealed"); }
             }
+            NativeEngine::open(&path, StoreOptions { journal_mode: norn_cell::JournalMode::Wal, ..StoreOptions::default() }).and_then(|raw|
+                raw.definition_writes(|| raw.execute(r#"UPDATE "_norn_export_journal" SET "record" = '{}' WHERE "commit_seq" IN (SELECT "commit_seq" FROM "_norn_definition_version")"#, &[])))?;
+            assert!(LocalCell::open_sealed_wal_file(&path, scope.clone(), 2, &LocalCellPacks { base_artifacts: &[], app_artifacts: &[] }, policy()?).is_err());
         }
         let late = DevHost::from_store(HostStore::provision_definitions(NativeEngine::open(&dir.path().join("late.sqlite"), StoreOptions::default())?, model(&original)?, &def_input(original.clone(), "late", 1), &scope.key())?, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?.with_pack_seal(policy()?);
         assert_eq!(late.install_definitions(model(&original)?, def_input(original.clone(), "late2", 2), Some(1)).err().ok_or("late seal accepted")?.code, "defs.migration_refused");
@@ -404,17 +406,15 @@ mod tests {
             (7, reason, &scope, &cell_id, &original, false), (7, reason, &scope, &cell_id, &changed, true),
         ] {
             let review = policy()?.review_bytes(signed_scope, signed_cell, &active, proposal, reason).map_err(|e| e.message)?;
-            let signature = SigningKey::from_bytes(&[key; 32]).sign(&review).to_bytes();
-            host = host.with_pack_seal(policy()?.with_approval(rationale.into(), signature));
+            host = host.with_pack_seal(policy()?.with_approval(rationale.into(), SigningKey::from_bytes(&[key; 32]).sign(&review).to_bytes()));
             assert_eq!(host.check_pack_seal(&active, &changed).is_ok(), ok);
             let result = host.install_definitions(model(&changed)?, def_input(changed.clone(), "v2", 2), Some(1));
             if ok { result.map_err(|e| e.message)?; } else { assert_eq!(result.err().ok_or("unsigned change installed")?.code, "defs.sealed"); }
             assert_eq!(host.pack_seal_deviations().map_err(|e| e.message)?.ok_or("no seal")?, if ok { vec!["cache.Item.entity", "cache.Unit.entity"] } else { vec![] });
         }
-        let replay = host.install_definitions(model(&original)?, def_input(original.clone(), "v3", 3), Some(2)); assert_eq!(replay.err().ok_or("replay installed")?.code, "defs.sealed");
-        assert_eq!([1, 2, 3].map(|v| host.audit_pack_seal(v).ok()), [Some(None), Some(Some(reason.to_owned())), None]); let base = serde_json::from_str::<Vec<_>>(&original)?; let packs = crate::local_cell::LocalCellPacks { base_artifacts: &base, app_artifacts: &[] }; let raw = NativeEngine::open(&dir.path().join("sealed.sqlite"), StoreOptions::default())?;
-        raw.definition_writes(|| raw.execute("UPDATE \"_norn_export_journal\" SET \"record\" = '{}' WHERE \"commit_seq\" = (SELECT \"commit_seq\" FROM \"_norn_definition_version\" WHERE \"version\" = 2)", &[]))?;
-        assert!(crate::local_cell::LocalCell::open_sealed_wal_file(&dir.path().join("sealed.sqlite"), scope.clone(), 3, &packs, policy()?).is_err(), "sealed startup must replay every retained transition");
+        assert_eq!(host.install_definitions(model(&original)?, def_input(original.clone(), "v3", 3), Some(2)).err().ok_or("replay installed")?.code, "defs.sealed");
+        let host = host.with_pack_seal(policy()?);
+        assert_eq!([1, 2, 3].map(|v| host.audit_pack_seal(v).ok()), [Some(None), Some(Some(reason.to_owned())), None]);
         Ok(())
     }
 
