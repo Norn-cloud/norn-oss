@@ -218,6 +218,22 @@ fn receipt_and_interval_are_independent() {
 }
 
 #[test]
+fn one_valid_point_cannot_cover_an_unresolved_interval_point() {
+    let mut p = covered();
+    p.assertions[4].cardinality = Cardinality::AtLeastOne;
+    let mut point = p.evidence[0].observations[7].clone();
+    point.instance_ref = "extra-point".into();
+    point.commit_ref = "extra-commit".into();
+    point.commit_seq = 9;
+    point.version_refs.clear();
+    p.evidence[0].observations.push(point);
+    assert_case(&p, "measure", 7, Satisfied);
+    p.assertions[4].analysis = Analysis::Interval;
+    let f = assert_case(&p, "measure", 7, MissingEvidence);
+    assert_eq!(f.reason, Reason::UnlinkedEffect);
+}
+
+#[test]
 fn only_closed_transitions_support_a_model_gap() {
     for (witness, opaque) in [(true, false), (true, true), (false, false)] {
         let mut p = commerce();

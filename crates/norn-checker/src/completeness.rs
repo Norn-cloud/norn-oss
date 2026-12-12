@@ -387,7 +387,7 @@ fn evaluate<'a>(
     if !commits.is_empty() && needs_window && !complete {
         return result(f, Verdict::MissingEvidence, Reason::IncompleteWindow);
     }
-    if uncertain && (commits.is_empty() || a.cardinality == Cardinality::ExactlyOne) {
+    if uncertain && (commits.is_empty() || needs_window) {
         return result(f, Verdict::MissingEvidence, Reason::UnlinkedEffect);
     }
     if complete && (commits.is_empty() || needs_window) {
