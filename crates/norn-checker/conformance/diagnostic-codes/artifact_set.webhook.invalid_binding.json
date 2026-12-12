@@ -1,0 +1,7 @@
+{
+  "code": "artifact_set.webhook.invalid_binding",
+  "message": "a norn.webhook/1 binding does not resolve to a webhook resource, mapping and dataset of its connector: {detail}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

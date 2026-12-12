@@ -314,6 +314,54 @@ fn law_types_and_absent_bindings_fail_closed() {
     }
 }
 
+/// A to-one read of a linked lifecycle (in a response or an `until` stop)
+/// warns at its pointer; own, non-lifecycle and to-many reads do not. An
+/// interface law's warnings keep its inherited checks (a nullable interface
+/// `note` an implementor requires stays comparable to null); errors refuse.
+#[rustfmt::skip]
+#[test]
+fn cross_entity_deadlock_warnings_point_at_reads_and_keep_interface_checks() {
+    let (definitions, base) = (laws(), entities());
+    let (own, status) = ("self.amount != self.approved_amount", "self.request.status == 'requested'");
+    let (response, stop) = (Some("/payload/response/expression"), Some("/payload/modality/predicate"));
+    for (target, to, read, until, warns) in [
+        ("erpnext.Request", "one", status, false, response), ("erpnext.Request", "one", status, true, stop),
+        ("erpnext.Request", "one", own, false, None), ("erpnext.SalesOrder", "one", "self.request.paid == true", false, None),
+        ("erpnext.Request", "many", status, false, None),
+    ] {
+        let mut linked = base.clone();
+        let link = json!([{"id": "request", "target": target, "cardinality": {"to": to, "from": "many", "required": true}}]);
+        linked[1] = decode(mutate(&json!(linked[1]), "/payload/objectType/links", link));
+        let modality = if until { json!({"kind": "until", "predicate": read}) } else { definitions[1]["payload"]["modality"].clone() };
+        let law = mutate(&mutate(&definitions[1], "/payload/modality", modality), "/payload/response/expression", if until { own } else { read });
+        let found = diagnostics(vec![law], &linked);
+        let at = found.iter().find(|d| d.code == codes::CROSS_ENTITY_DEADLOCK).map(|d| format!("{:?}", d.span));
+        assert_eq!(at.is_some(), warns.is_some(), "{target} {to} {read}: {found:#?}");
+        assert!(warns.zip(at).is_none_or(|(pointer, at)| at.contains(pointer)), "{read}");
+    }
+    let (law, mut base) = membership_case();
+    let state = json!({"id": "status", "type": {"kind": "enum", "values": [{"value": "draft"}, {"value": "active"}]}});
+    let lifecycle = json!([{"property": "status", "initial": ["draft"], "terminal": ["active"], "transitions": [{"id": "activate", "from": ["draft"], "to": "active"}]}]);
+    let (interface, object) = ("/payload/interface", "/payload/objectType");
+    for (index, at, property) in [(1, interface, state.clone()), (4, object, state), (3, object, json!({"id": "note", "type": {"kind": "text"}})),
+        (0, interface, json!({"id": "note", "type": {"kind": "text"}, "constraints": {"nullable": true}}))] {
+        let mut value = json!(base[index]);
+        value.pointer_mut(&format!("{at}/properties")).and_then(Value::as_array_mut).expect("properties").push(property);
+        if index == 4 { value.pointer_mut(at).expect("object type")["lifecycles"] = lifecycle.clone(); }
+        base[index] = decode(value);
+    }
+    let mut definition: LawIR = root(&law);
+    definition.condition = Some(norn_ir::ZenExpression("self.note != null".into()));
+    for (read, refused) in [("self.counterparty.status == 'active'", false), ("self.counterparty.status == 1", true)] {
+        definition.response = norn_ir::LawResponse::Predicate { expression: norn_ir::ZenExpression(read.into()) };
+        let mut artifact = law.clone();
+        artifact.payload = payload(&ArtifactKind::Law, &definition);
+        let found = check_set(&[artifact], &base);
+        assert!(found.iter().any(|d| d.code == codes::CROSS_ENTITY_DEADLOCK), "{found:#?}");
+        assert_eq!(found.iter().any(|d| d.severity == norn_ir::DiagnosticSeverity::Error), refused, "{read}: {found:#?}");
+    }
+}
+
 fn shipped(object_type: &str) -> LawWriter {
     LawWriter::Transition {
         object_type: object_type.into(),

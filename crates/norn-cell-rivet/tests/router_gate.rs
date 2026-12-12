@@ -133,13 +133,15 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
     let before = n(&h.1.0);
     let res = req(&h, SCOPED, Some(&tok), Some("{}"), None).await;
     assert!(up.status() == 101 && hit.is_ok() && res.status() == 503 && n(&h.1.0) > before);
-    let url = format!("http://localhost:{}/jwks", h.4);
-    let local_policy = P::with_reach(P::new(["localhost"]).unwrap(), WebFetchReach::LocalStub);
-    for (cap, want) in [(65_536, "{\"keys\""), (8, "TooLarge")] {
-        let fetcher = WebFetcher::new(local_policy.clone().with_caps(cap, 1_000)).unwrap();
-        let got = fetcher.fetch(&url, 9).await;
-        let text = got.map_or_else(|refusal| format!("{refusal:?}"), |page| page.text);
-        assert!(text.starts_with(want), "{text}");
+    let u = format!("http://localhost:{}/jwks", h.4);
+    let local = P::with_reach(P::new(["localhost"]).unwrap(), WebFetchReach::LocalStub);
+    let wf = |cap| WebFetcher::new(local.clone().with_caps(cap, 1_000)).unwrap();
+    let sha = |text: &str| norn_api::uploads::sha256_hex(text.as_bytes());
+    for (cap, want) in [(8, "\"too_large\""), (65_536, "\"untrusted\"")] {
+        let r = norn_cell_rivet::web_fetch::answer(&json!(4), Some(&u), Some(&wf(cap)), 9).await;
+        let (out, text) = (&r["result"]["structuredContent"], r.to_string());
+        let ok = out["text"].as_str().map(sha).as_deref() == out["sha256"].as_str();
+        assert!(ok && text.contains(want), "{text}");
     }
     let srv = host(config::HostProfile::Standard, false, "dev").await;
     srv.3.1.store(false, Ordering::SeqCst);
@@ -172,11 +174,10 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
         assert_eq!(got, (403, "authz.denied".into()));
     }
     assert_eq!(n(&cz_h.1.0), 0);
-    let (k1, k2) = (
+    for (k, r, a) in [
         ("service", "cloud.reconciler", "api_key"),
         ("user", "cloud.viewer", "password"),
-    );
-    for (k, r, a) in [k1, k2] {
+    ] {
         let (before, auth) = (n(&cz_h.1.0), jwt(c, k, r, a, 10, 3));
         let st = req(&cz_h, &cz, Some(&auth), None, None).await.status();
         assert!(st == 503 && n(&cz_h.1.0) > before);

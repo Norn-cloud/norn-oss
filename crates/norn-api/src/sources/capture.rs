@@ -948,6 +948,7 @@ pub(super) fn begin<E: SqlEngine>(
         None
     } else {
         let mut pull = Pull::resume(profile, cursors, identity, Limits::default());
+        pull.bind_origin(&config.base_url);
         let request = pull.next_request();
         run.pull = Some(pull);
         request

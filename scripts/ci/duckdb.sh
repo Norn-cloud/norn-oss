@@ -23,10 +23,10 @@ export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_UN
 # Verify the default pure-Rust DataFusion analytics engine and daemon first.
 cargo check --locked -p norn-cell-do --features datafusion --bin norn-olapd
 "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast \
-  -p norn-cell --features datafusion --lib \
-  -E 'test(/^analytics::datafusion::/)'
+  -p norn-olap-datafusion --lib --no-tests fail \
+  -E 'test(/^datafusion::/)'
 
 # Verify DuckDB compatibility suites against prebuilt libduckdb.so.
 "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast \
-  -p norn-cell --features duckdb --lib --test suites \
+  -p norn-cell --features duckdb --lib --test suites --no-tests fail \
   -E '(binary_id(norn-cell) & (test(/^suites::analytics_engine::/) | test(/^suites::duckdb_transform::/) | test(/^analytics::engine::tests::/))) | (binary_id(norn-cell::suites) & test(/^dataset_laws::/))'
