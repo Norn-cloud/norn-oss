@@ -34,7 +34,7 @@ tasks:
       cache: false
       runFromWorkspaceRoot: true
   fixtures:
-    command: "bash scripts/ci/fixtures.sh"
+    command: "bash scripts/ci/fixtures.sh --core-only"
     inputs: []
     deps:
       - "~:interop-fixtures"

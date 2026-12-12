@@ -7,12 +7,16 @@ production dependencies downstream and one dev-dependency hop, and a shared Rust
 selects every crate.
 """
 
+import hashlib
+import io
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -333,7 +337,7 @@ class WorkflowTests(unittest.TestCase):
         rust_tasks = yaml.safe_load((affected.REPO / "moon.yml").read_text(encoding="utf-8"))["tasks"]
         self.assertEqual(rust_tasks["tests-2"]["command"], "bash scripts/ci/rust-nextest.sh shard-2")
         self.assertEqual(rust_tasks["tests-2"]["deps"], ["~:refresh", "authoring:install", "scripts:interop-fixtures"])
-        self.assertEqual(rust_tasks["features"]["deps"], ["~:refresh"])
+        self.assertEqual(rust_tasks["features"]["deps"], ["~:refresh", "scripts:interop-fixtures"])
         for task_name in ("features", "clippy", "doc", "doctest"):
             self.assertEqual(rust_tasks[task_name]["env"]["CARGO_BUILD_JOBS"], "${NORN_CI_AUX_JOBS:-8}")
         self.assertEqual(rust_tasks["native"]["deps"], ["~:refresh"])
@@ -1069,6 +1073,53 @@ show
         self.assertIn("-p norn-cell --features duckdb --lib --test suites", compatibility)
         for command in (engine, compatibility):
             self.assertIn("--no-tests fail", command)
+
+    def test_interop_overlaps_downloads_and_checks_cached_and_extracted_bytes(self):
+        importer = _sibling("erpnext_runtime", affected.REPO / "scripts/importers")
+        tasks = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text())["tasks"]
+        self.assertIn("~:interop-fixtures", tasks["fixtures"]["deps"])
+        self.assertEqual(tasks["fixtures"]["command"], "bash scripts/ci/fixtures.sh --core-only")
+        self.assertFalse(tasks["interop-fixtures"]["options"]["cache"])
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("member", b"fixture")
+        data = {"one.ttl": b"schema", "two.zip": archive.getvalue()}
+        members = {"member": hashlib.sha256(b"fixture").hexdigest()}
+        pins = {
+            "one.ttl": {"url": "one.ttl", "sha256": hashlib.sha256(data["one.ttl"]).hexdigest()},
+            "two.zip": {"url": "two.zip", "sha256": hashlib.sha256(data["two.zip"]).hexdigest(),
+                        "extractTo": "corpus", "members": members},
+        }
+        barrier = threading.Barrier(2)
+
+        def fetch(name, accept):
+            self.assertEqual(accept == "text/turtle", name.endswith(".ttl"))
+            barrier.wait(timeout=5)
+            return data[name]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            lock = repo / "scripts/importers/erpnext-runtime.lock.json"
+            lock.parent.mkdir(parents=True)
+            lock.write_text(json.dumps({"interop": pins}))
+            cache = root / "cache"
+            with mock.patch.object(importer, "ROOT", repo), \
+                    mock.patch.dict(os.environ, NORN_INTEROP_CACHE=str(cache)):
+                with mock.patch.object(importer, "fetch", side_effect=fetch):
+                    importer.acquire_interop(root)
+                self.assertEqual((root / "corpus/member").read_bytes(), b"fixture")
+                with mock.patch.object(importer, "fetch", side_effect=AssertionError("unexpected download")):
+                    importer.acquire_interop(root)
+                    members["member"] = "0" * 64
+                    lock.write_text(json.dumps({"interop": pins}))
+                    with self.assertRaisesRegex(ValueError, "member digest mismatch"):
+                        importer.acquire_interop(root)
+                (cache / "one.ttl").write_bytes(b"corrupt")
+                with mock.patch.object(importer, "fetch", return_value=b"wrong"):
+                    with self.assertRaisesRegex(ValueError, "interop digest mismatch"):
+                        importer.acquire_interop(root)
+                self.assertEqual((root / "one.ttl").read_bytes(), b"schema")
 
     def test_native_1_runs_runnable_status_after_tests_1(self):
         scripts_tasks = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text(encoding="utf-8"))["tasks"]

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Acquire checksum-pinned interoperability test schemas outside the source tree."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.client
 import io
@@ -15,17 +16,25 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def acquire_interop(output):
     lock = json.loads((ROOT / "scripts/importers/erpnext-runtime.lock.json").read_text())
-    for name, pin in lock["interop"].items():
+    # Bound simultaneous requests across the independent schema hosts.
+    # Publish and extract in lockfile order, propagating each worker error.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for name, pin, raw in pool.map(load_pin, lock["interop"].items()):
+            (output / name).write_bytes(raw)
+            if "members" in pin:
+                extract(raw, pin, output / pin["extractTo"])
+
+
+def load_pin(item):
+    name, pin = item
+    raw = cached(name, pin["sha256"])
+    if raw is None:
         accept = "text/turtle" if name.endswith(".ttl") else "application/json, application/rdf+xml;q=0.9, */*;q=0.1"
-        raw = cached(name, pin["sha256"])
-        if raw is None:
-            raw = fetch(pin["url"], accept)
-            if hashlib.sha256(raw).hexdigest() != pin["sha256"]:
-                raise ValueError(f"pinned interop digest mismatch: {name}")
-            store(name, raw)
-        (output / name).write_bytes(raw)
-        if "members" in pin:
-            extract(raw, pin, output / pin["extractTo"])
+        raw = fetch(pin["url"], accept)
+        if hashlib.sha256(raw).hexdigest() != pin["sha256"]:
+            raise ValueError(f"pinned interop digest mismatch: {name}")
+        store(name, raw)
+    return name, pin, raw
 
 
 # An archive pin lists the members tests read, each with its own digest; only

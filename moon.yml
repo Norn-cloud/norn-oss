@@ -152,6 +152,8 @@ tasks:
       - "$GITHUB_EVENT_NAME"
     deps:
       - "~:refresh"
+      # The full feature matrix also runs norn-ir's decimal corpus.
+      - "scripts:interop-fixtures"
     options:
       runFromWorkspaceRoot: true
   duckdb:
