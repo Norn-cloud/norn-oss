@@ -81,6 +81,15 @@ impl State {
             self.copy_snapshot(), self.publish(),
         }
     }
+    fn coherent(self) -> Bool {
+        if self.phase == Active {
+            (self.source == Empty && self.target == Empty)
+            || self.source == Reserved
+            || (terminal(self.source) && self.source == self.target)
+        } else {
+            self.source == Hidden && terminal(self.target) && self.left == -1
+        }
+    }
     fn conservation(self) -> Bool {
         let transit = if self.source == Reserved && self.target != Accepted { 1 } else { 0 };
         self.phase == Active ==> self.left + self.right + transit == 3
@@ -100,6 +109,7 @@ model transfer {
     const EARLY_FENCE = false;
     init = State::init;
     next = State::next;
+    inductive = [State::conservation, State::coherent];
     invariants = [State::conservation];
     step_properties = [State::drained, State::fenced];
     deadlock = false;
@@ -111,6 +121,9 @@ model replay_credit {
 }
 model undrained_fence {
     ..transfer;
+    // Keep the original transition as the counterexample. An early fence
+    // also violates the auxiliary predicate in the destination state.
+    inductive = [State::conservation];
     const EARLY_FENCE = true;
     expect = step_property(State::drained);
 }
