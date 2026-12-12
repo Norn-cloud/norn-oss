@@ -504,6 +504,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("crates/norn-skeleton-guard/target", cache_paths)
         self.assertIn("~/.cargo/registry/cache", cache_paths)
 
+    def test_only_main_shares_portable_guard_facts_for_the_exact_scanner(self):
+        steps = self.jobs["core"]["steps"]
+        restore = next(step for step in steps if step.get("id") == "guard-facts")
+        self.assertIn("matrix.part != 'checks'", restore["if"])
+        self.assertEqual(restore["with"]["key"], "facts-${{ steps.guard-cache.outputs.cache-primary-key }}")
+        self.assertNotIn("restore-keys", restore["with"])
+        self.assertEqual(set(restore["with"]["path"].splitlines()), {
+            ".git/norn-guard-cache/v4/" + name for name in ("source", "route-source", "gate-length-v1", "ir", "other")})
+        save = next(step for step in steps if step.get("with", {}).get("key") == "${{ steps.guard-facts.outputs.cache-primary-key }}")
+        self.assertEqual(save["with"]["path"], restore["with"]["path"])
+        for condition in ("github.event_name == 'push'", "github.ref == 'refs/heads/main'", "steps.gate.outcome == 'success'"):
+            self.assertIn(condition, save["if"])
+
     def test_docs_only_fast_path_skips_heavy_core_steps(self):
         self.assertEqual(self.jobs["plan"]["outputs"]["docs_only"], "${{ steps.plan.outputs.docs_only }}")
         steps = self.jobs["core"]["steps"]
