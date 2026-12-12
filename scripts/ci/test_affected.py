@@ -272,11 +272,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(rust_tasks["tests-2"]["command"], "bash scripts/ci/rust-nextest.sh shard-2")
         self.assertEqual(rust_tasks["tests-2"]["deps"], ["~:refresh", "authoring:install", "scripts:interop-fixtures"])
         self.assertEqual(rust_tasks["features"]["deps"], ["~:refresh"])
-        self.assertEqual(rust_tasks["features"]["env"]["CARGO_BUILD_JOBS"], "8")
+        for task_name in ("features", "clippy", "doc", "doctest"):
+            self.assertEqual(rust_tasks[task_name]["env"]["CARGO_BUILD_JOBS"], "${NORN_CI_AUX_JOBS:-8}")
         self.assertEqual(rust_tasks["native"]["deps"], ["~:refresh"])
         self.assertIn("-p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host", rust_tasks["native"]["script"])
         rivet_tasks = yaml.safe_load((affected.REPO / "crates/norn-cell-rivet/moon.yml").read_text(encoding="utf-8"))["tasks"]
-        self.assertEqual(rivet_tasks["check"]["env"]["CARGO_BUILD_JOBS"], "8")
+        self.assertEqual(rivet_tasks["check"]["env"]["CARGO_BUILD_JOBS"], "${NORN_CI_AUX_JOBS:-8}")
         scripts_tasks = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text(encoding="utf-8"))["tasks"]
         native_2 = scripts_tasks["native-2"]
         self.assertEqual(native_2["deps"], ["rust:tests-2", "rivet-rust:check", "rust:features"])
@@ -387,7 +388,9 @@ tasks:
     command: noop
     deps: ["authoring:test", "~:clients"]
   clients:
-    script: echo clients >> ../trace
+    script: echo "clients $CARGO_BUILD_JOBS" >> ../trace
+    env:
+      CARGO_BUILD_JOBS: "${NORN_CI_AUX_JOBS:-8}"
     deps: ["authoring:install"]
 """)
             (root / "authoring/moon.yml").write_text("""
@@ -410,7 +413,7 @@ tasks:
             self.assertEqual((root / "calls").read_text().splitlines(), [
                 "query tasks", "run scripts:clients authoring:prepare --summary detailed",
                 "run authoring:test --upstream none --cache off --summary detailed"])
-            self.assertEqual((root / "trace").read_text().splitlines(), ["install", "clients", "test"])
+            self.assertEqual((root / "trace").read_text().splitlines(), ["install", "clients 2", "test"])
 
     def test_runner_profiles_preserve_affected_tasks_and_cache_authority(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -424,19 +427,21 @@ tasks:
             stub("python3", 'if [ "$1" != -c ]; then printf "%s\\n" norn-ir rust:clippy wasm:parity authoring:test; fi')
             stub("mbx", 'test "$1" = setup')
             stub(".local/share/mbx/bin/cargo", "exit 1")
-            stub("moon", 'echo "RUN ${MOON_CONCURRENCY:-auto} $MBX_GC_MAX_SIZE $NORN_CI_CRATES $MBX_REMOTE_MODE $*"')
+            stub("moon", 'echo "RUN ${MOON_CONCURRENCY:-auto} ${NORN_CI_AUX_JOBS:-8} $MBX_GC_MAX_SIZE $NORN_CI_CRATES $MBX_REMOTE_MODE $*"')
             env = dict(PATH=os.pathsep.join([tmp, os.defpath]), HOME=tmp, RUNNER_TEMP=tmp,
                        NORN_CI_SCOPE="affected", NORN_MBX_BUCKET="stub", NORN_MBX_ENDPOINT="stub",
                        AWS_ACCESS_KEY_ID="stub", AWS_SECRET_ACCESS_KEY="stub")
             cmd = ["bash", "scripts/ci/moon-group.sh", "checks", "--summary", "detailed"]
             for runner, cpus, overrides, limits in (
-                ("github-hosted", 4, {}, "2 16GiB"),
-                ("github-hosted", 1, {}, "1 16GiB"),
-                ("self-hosted", 2, {}, "1 24GiB"),
-                ("self-hosted", 8, {}, "auto 24GiB"),
-                ("", 4, {}, "auto 16GiB"),
-                ("", 4, {"NORN_CI_PROFILE": "warm"}, "auto 24GiB"),
-                ("github-hosted", 4, {"MOON_CONCURRENCY": "3", "MBX_GC_MAX_SIZE": "9GiB"}, "3 9GiB"),
+                ("github-hosted", 4, {}, "2 2 16GiB"),
+                ("github-hosted", 1, {}, "1 1 16GiB"),
+                ("self-hosted", 2, {}, "1 2 24GiB"),
+                ("self-hosted", 8, {}, "auto 4 24GiB"),
+                ("self-hosted", 32, {}, "auto 8 24GiB"),
+                ("", 4, {}, "auto 8 16GiB"),
+                ("", 4, {"NORN_CI_PROFILE": "warm"}, "2 2 24GiB"),
+                ("github-hosted", 4, {"MOON_CONCURRENCY": "3", "MBX_GC_MAX_SIZE": "9GiB",
+                                     "NORN_CI_AUX_JOBS": "1"}, "3 1 9GiB"),
             ):
                 with self.subTest(runner=runner, cpus=cpus, overrides=overrides):
                     settings = dict(env, RUNNER_ENVIRONMENT=runner, CPUS=str(cpus), **overrides)
@@ -447,6 +452,17 @@ tasks:
                         "rust:clippy wasm:parity authoring:test"]
                     self.assertEqual(runs, [
                         f"RUN {limits} norn-ir read-only run {group} --summary detailed" for group in groups])
+            # A baked standalone worker has no runner label or remote secrets.
+            stub(".local/bin/.norn-ci-warm", "")
+            (Path(tmp) / ".cache/mbx").mkdir(parents=True)
+            stub("python3", 'if [ "$1" != -c ]; then printf "%s\\n" norn-ir rust:tests-2 rust:features; fi')
+            stub("moon", 'echo "RUN $MOON_CONCURRENCY $NORN_CI_AUX_JOBS $MBX_GC_MAX_SIZE ${MBX_REMOTE_URL:-local} $*"')
+            standalone = dict(PATH=env["PATH"], HOME=tmp, RUNNER_TEMP=tmp, CPUS="4", NORN_CI_SCOPE="affected")
+            output = subprocess.check_output(["bash", "scripts/ci/moon-group.sh", "native-2"],
+                                             cwd=affected.REPO, env=standalone, text=True)
+            self.assertIn("RUN 2 2 24GiB local run rust:tests-2 rust:features", output)
+
+            stub("python3", 'if [ "$1" != -c ]; then printf "%s\\n" norn-ir rust:clippy authoring:test; fi')
             stub("moon", 'echo "$*"; exit 19')
             failed = subprocess.run(cmd, cwd=affected.REPO, env=dict(env, CPUS="4"), capture_output=True, text=True)
             self.assertEqual(failed.returncode, 19)
@@ -476,6 +492,40 @@ tasks:
                         self.assertEqual(args[7:], [])
                     else:
                         self.assertIn("clippy::similar_names", args[7:])
+
+    def test_warm_cache_matches_ci_producers(self):
+        bake = (affected.REPO / "scripts/ci/bake-warm-image.sh").read_text()
+        native = yaml.safe_load((affected.REPO / "moon.yml").read_text())["tasks"]["native"]["script"]
+        build = next(line.strip() for line in native.splitlines() if "cargo build" in line)
+        self.assertLess(bake.index('MBX_REMOTE_NAMESPACE="norn-oss-checks"'), bake.index(build))
+        self.assertLess(bake.index(build), bake.index('MBX_REMOTE_NAMESPACE="norn-oss-native-2"'))
+        self.assertIn('MBX_REMOTE_MODE="read-only"', bake)
+        self.assertNotIn('MBX_REMOTE_MODE="read-write"', bake)
+
+    def test_untrusted_preinstalled_tools_fall_back_to_pinned_download(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            baked = home / ".local/bin"
+            baked.mkdir(parents=True)
+            curl = home / "curl"
+            curl.write_text("#!/bin/sh\nexit 33\n")
+            curl.chmod(0o755)
+            for tool in ("moon", "mbx"):
+                with self.subTest(tool=tool):
+                    candidate = baked / tool
+                    candidate.write_text("#!/bin/sh\ntouch \"$HOME/executed\"\n")
+                    candidate.chmod(0o755)
+                    result = subprocess.run(["bash", f"scripts/ci/install-{tool}.sh", str(home / "out")],
+                                            cwd=affected.REPO, env=dict(HOME=tmp, TMPDIR=tmp, PATH=tmp + os.pathsep + os.defpath))
+                    self.assertEqual(result.returncode, 33)
+                    self.assertFalse((home / "executed").exists())
+                    self.assertFalse((home / "out" / tool).exists())
+
+    def test_wasm_package_cache_distinguishes_ci_optimization_settings(self):
+        groups = yaml.safe_load((affected.REPO / ".moon/tasks/all.yml").read_text())["fileGroups"]
+        knobs = {key for key in self.jobs["test"]["env"] if key.startswith(("CARGO_PROFILE_WASM_", "NORN_WASM_"))}
+        self.assertIn("NORN_WASM_OPT", knobs)
+        self.assertTrue({"$" + key for key in knobs}.issubset(groups["wasm-shared"]))
 
     def test_features_mode_inputs_isolate_pr_and_full_cache_keys(self):
         root_moon = yaml.safe_load((affected.REPO / "moon.yml").read_text(encoding="utf-8"))

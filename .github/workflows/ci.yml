@@ -255,8 +255,10 @@ jobs:
           fallback: none
       - name: Install checksum-pinned Moon and mbx
         run: |
-          bash scripts/ci/install-moon.sh "$RUNNER_TEMP/moon-bin"
+          bash scripts/ci/install-moon.sh "$RUNNER_TEMP/moon-bin" &
+          moon_pid=$!
           bash scripts/ci/install-mbx.sh "$RUNNER_TEMP/moon-bin"
+          wait "$moon_pid"
           echo "$RUNNER_TEMP/moon-bin" >> "$GITHUB_PATH"
       - name: Fingerprint the native toolchain
         run: |

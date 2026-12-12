@@ -2,8 +2,8 @@
 
 Unset pool labels route jobs to GitHub-hosted `ubuntu-24.04`.
 `scripts/ci/moon-group.sh` selects `hosted` for GitHub-hosted jobs, `warm`
-for self-hosted jobs and `local` elsewhere. Use `NORN_CI_PROFILE=warm` on
-a standalone baked VM. Profiles never change tests or cache permissions.
+for self-hosted jobs and baked VMs, and `local` elsewhere. Override with
+`NORN_CI_PROFILE`. Tests and cache permissions stay the same.
 
 ## Pools
 
@@ -12,8 +12,7 @@ a standalone baked VM. Profiles never change tests or cache permissions.
 | Pull request | `norn-pr` | `NORN_PR_RUNNER` | heavy `test` groups of same-repository pull requests by maintainers | 2, at most 3 |
 | Main | `norn-main` | `NORN_MAIN_RUNNER` | heavy `test` groups of merge groups, pushes to `main`, and `nightly` | 1, at most 2 |
 
-The two pools never share a VM, so a pull request head never runs where
-`main`'s jobs and their artifacts run. Together they stay within 4 runners.
+The pools share no VMs and use at most four runners in total.
 `plan`, `core`, the `cache` job, the `ci` and `nightly` verdicts, `cla` and the
 name gate always run on GitHub-hosted runners, so fast checks never spin up a
 dedicated VM and required checks still report when no runner VM can start.
@@ -44,13 +43,13 @@ only after maintainer approval ([settings](repo-settings.toml)).
   image. Restore Moon outputs from Actions only.
 - Restrict the runner group to this repository. Keep only the registration
   token on the VM. Use short-lived credentials for remote cache access.
-- Hosted checks on up to four CPUs run at most two Moon tasks by default.
-  Warm workers retain the baked 24 GiB mbx budget with a 4 GiB free-space
-  floor and serialize heavy groups internally on one or two CPUs.
-  `MOON_CONCURRENCY` and `MBX_GC_MAX_SIZE` override these defaults.
-  Use `--warm-mbx` when baking to populate the compiler cache. Retention
-  limits do not control remote prefetch. Compare timings and mbx summaries
-  on identical revisions before tuning.
+- Hosted and warm workers serialize non-core groups internally on 1–2 CPUs.
+  On 3–4 CPUs, checks and native-2 allow two tasks. Secondary Cargo uses
+  half the CPUs when parallel (1–8 jobs). Set `MOON_CONCURRENCY` and
+  `NORN_CI_AUX_JOBS` to override.
+- Warm workers retain 24 GiB with a 4 GiB GC free-space floor. Bake with
+  `--warm-mbx` to seed native builds. In mbx 2.0, `MBX_GC_MAX_SIZE` also
+  caps session downloads. Prefetch stops halfway to reserve restores.
 
 ## Prebuilt tools
 

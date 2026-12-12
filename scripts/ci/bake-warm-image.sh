@@ -84,6 +84,7 @@ rm -f -- "$here/src.tar.gz"
 rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown --no-self-update
 rustup toolchain install nightly-2026-08-18 --profile minimal --no-self-update
 rustup default 1.100.0
+export RUSTUP_TOOLCHAIN=1.100.0
 
 fetch() {
   local archive=$work/$1 url=$2 digest=$3
@@ -148,7 +149,7 @@ if ((warm_mbx)); then
     unset CARGO_INCREMENTAL CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
     if [[ -n $warm_mbx_bucket && -n $warm_mbx_endpoint && -n $warm_aws_key_id && -n $warm_aws_secret ]]; then
       export MBX_REMOTE_URL="s3://${warm_mbx_bucket}/mbx-oss"
-      export MBX_REMOTE_NAMESPACE="norn-oss"
+      export MBX_REMOTE_NAMESPACE="norn-oss-checks"
       export MBX_REMOTE_MODE="read-only"
       export MBX_REMOTE_S3_ENDPOINT="${warm_mbx_endpoint}"
       export MBX_REMOTE_S3_REGION="auto"
@@ -166,6 +167,12 @@ if ((warm_mbx)); then
     export CARGO="$mbx_shim_dir/cargo"
     (cd "$here/src" && cargo check --locked --workspace --all-targets)
     (cd "$here/src" && cargo check --locked -p norn-checker-wasm --target wasm32-unknown-unknown)
+    # Match the checks producer's feature set and code generation. Metadata
+    # from cargo check alone cannot satisfy a native build.
+    (cd "$here/src" && cargo build --locked -p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host)
+    if [[ -n ${MBX_REMOTE_URL:-} ]]; then
+      export MBX_REMOTE_NAMESPACE="norn-oss-native-2"
+    fi
     (cd "$here/src" && cargo build --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --bin norn-gate)
   )
 fi
@@ -232,6 +239,9 @@ mbx --version
 cargo-public-api --version
 rustc +1.100.0 --version
 rustc +nightly-2026-08-18 --version
+# Standalone images have no Actions runner environment. Share the marker
+# through the same bin directory as the pinned tools for both runner users.
+touch "$bin/.norn-ci-warm"
 
 # Drop unpacked crate sources so snapshot lower-layer copy-up does not change
 # ctime/ino mid-compile (which causes mbx to discard compilation results).

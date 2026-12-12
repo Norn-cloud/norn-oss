@@ -114,7 +114,7 @@ tasks:
       cargo test --locked "${scope[@]}" --doc
     env:
       CARGO_TARGET_DIR: "target/ci-doc"
-      CARGO_BUILD_JOBS: "8"
+      CARGO_BUILD_JOBS: "${NORN_CI_AUX_JOBS:-8}"
     inputs:
       - "group://rust"
       - "/scripts/ci/affected.py"
@@ -129,7 +129,7 @@ tasks:
     command: "bash scripts/ci/features.sh"
     env:
       CARGO_TARGET_DIR: "target/ci-features"
-      CARGO_BUILD_JOBS: "8"
+      CARGO_BUILD_JOBS: "${NORN_CI_AUX_JOBS:-8}"
     inputs:
       - "group://rust-shared"
       - "group://crates-features"
@@ -163,7 +163,7 @@ tasks:
       bash scripts/ci/task-env.sh clippy native --locked --keep-going "${scope[@]}" --all-targets
     env:
       CARGO_TARGET_DIR: "target/ci-clippy"
-      CARGO_BUILD_JOBS: "8"
+      CARGO_BUILD_JOBS: "${NORN_CI_AUX_JOBS:-8}"
     inputs:
       - "group://rust"
       - "/scripts/ci/affected.py"
@@ -186,7 +186,7 @@ tasks:
       RUSTDOCFLAGS="-D warnings" cargo doc --locked "${scope[@]}" --no-deps
     env:
       CARGO_TARGET_DIR: "target/ci-doc"
-      CARGO_BUILD_JOBS: "8"
+      CARGO_BUILD_JOBS: "${NORN_CI_AUX_JOBS:-8}"
     inputs:
       - "group://rust"
       - "/scripts/ci/affected.py"

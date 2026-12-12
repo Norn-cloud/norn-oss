@@ -34,26 +34,31 @@ if [[ $profile == auto ]]; then
   case ${RUNNER_ENVIRONMENT:-} in
     github-hosted) profile=hosted ;;
     self-hosted) profile=warm ;;
-    *) profile=local ;;
+    *)
+      profile=local
+      if [[ -f $HOME/.local/bin/.norn-ci-warm ]]; then profile=warm; fi
+      ;;
   esac
 fi
 case $profile in
-  hosted)
-    # Bound simultaneous Cargo invocations on small, network-backed runners.
-    if [[ $group == checks && $cpus =~ ^[1-4]$ ]]; then
-      export MOON_CONCURRENCY="${MOON_CONCURRENCY:-$((cpus < 2 ? 1 : 2))}"
-    fi
-    ;;
-  warm)
-    # A small VM can still be memory bound even with a populated compiler cache.
-    if [[ $cpus =~ ^[12]$ && $group != core ]]; then
-      export MOON_CONCURRENCY="${MOON_CONCURRENCY:-1}"
+  hosted|warm)
+    # Secondary Cargo workspaces run alongside the primary build. Keep their
+    # eight-job ceiling, but leave room for that build on smaller machines.
+    if [[ $cpus =~ ^[1-9][0-9]*$ ]]; then
+      if (( cpus <= 2 )) && [[ $group != core ]]; then
+        export MOON_CONCURRENCY="${MOON_CONCURRENCY:-1}"
+      elif (( cpus <= 4 )) && [[ $group == checks || $group == native-2 ]]; then
+        export MOON_CONCURRENCY="${MOON_CONCURRENCY:-2}"
+      fi
+      aux_jobs=$((cpus < 2 ? 1 : cpus / 2))
+      if [[ ${MOON_CONCURRENCY:-} == 1 ]]; then aux_jobs=$cpus; fi
+      export NORN_CI_AUX_JOBS="${NORN_CI_AUX_JOBS:-$((aux_jobs > 8 ? 8 : aux_jobs))}"
     fi
     ;;
   local) ;;
   *) echo "NORN_CI_PROFILE must be auto, hosted, warm or local" >&2; exit 2 ;;
 esac
-echo "CI profile=$profile group=$group cpus=$cpus moon_concurrency=${MOON_CONCURRENCY:-auto}"
+echo "CI profile=$profile group=$group cpus=$cpus moon_concurrency=${MOON_CONCURRENCY:-auto} aux_jobs=${NORN_CI_AUX_JOBS:-8}"
 rmdir "$PYTHONPYCACHEPREFIX"
 if [[ -z ${targets[0]:-} ]]; then
   echo "Nothing in $group is affected by this change"
@@ -86,8 +91,8 @@ if { ((mbx_has_remote)) || [[ -d $mbx_cache_dir ]]; } && command -v mbx > /dev/n
   export MBX_TARGET_VIEWS="false"
   unset CARGO_INCREMENTAL
   export MBX_GC_MIN_FREE_SIZE="4GiB"
-  # Retention is separate from the remote prefetch budget. Preserve the baked
-  # cache across task groups on warm workers, with the same free-space floor.
+  # mbx 2.0 also uses max_size as the session download limit. Speculative
+  # prefetch stops at half, reserving the remainder for requested restores.
   case "$profile:$group" in
     warm:*) cache_limit=24GiB ;;
     *:native-1) cache_limit=12GiB ;;

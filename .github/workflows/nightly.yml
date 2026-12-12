@@ -58,8 +58,10 @@ jobs:
           fallback: none
       - name: Install checksum-pinned Moon, mbx, and cargo-public-api
         run: |
-          bash scripts/ci/install-moon.sh "$RUNNER_TEMP/tools-bin"
+          bash scripts/ci/install-moon.sh "$RUNNER_TEMP/tools-bin" &
+          moon_pid=$!
           bash scripts/ci/install-mbx.sh "$RUNNER_TEMP/tools-bin"
+          wait "$moon_pid"
           bash scripts/ci/install-public-api.sh "$RUNNER_TEMP/tools-bin"
           echo "$RUNNER_TEMP/tools-bin" >> "$GITHUB_PATH"
       - name: Fingerprint the native toolchain

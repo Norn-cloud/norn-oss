@@ -79,6 +79,11 @@ fileGroups:
     - "$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"
     - "$RUSTDOCFLAGS"
   wasm-shared:
+    - "$CARGO_PROFILE_WASM_RELEASE_LTO"
+    - "$CARGO_PROFILE_WASM_RELEASE_CODEGEN_UNITS"
+    - "$CARGO_PROFILE_WASM_CELL_LTO"
+    - "$CARGO_PROFILE_WASM_CELL_CODEGEN_UNITS"
+    - "$NORN_WASM_OPT"
     - "/Cargo.toml"
     - "/Cargo.lock"
     - "/.cargo/**/*"
