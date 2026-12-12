@@ -1,8 +1,8 @@
 //! Operator-pinned artifacts for one cell. Mount the same trusted baseline and
 //! root key on every writer, including after restart. An override authorizes one
 //! exact transition and never changes the trusted baseline or grants write access.
-//! Other artifact IDs remain configurable. Include dependencies in the protected
-//! set when their semantics are part of the guarantee.
+//! Pack members and declared dependencies follow their protected roots. Pin
+//! other semantic inputs explicitly when the artifact graph omits those edges.
 
 use super::DevHost;
 use crate::{refusal::Refusal, scope::CellScope, uploads::sha256_hex};
@@ -32,10 +32,10 @@ fn denied() -> Refusal {
 fn pins(set: &str, protected: &BTreeSet<String>) -> Result<Pins, Refusal> {
     let mut result = Pins::new();
     let artifacts = crate::kernel_set::retained_artifacts(set).map_err(Refusal::host)?;
-    for artifact in &artifacts {
-        let Some(id) = protected.get(&artifact.artifact_id) else {
-            continue;
-        };
+    let closure = norn_checker::artifact_set::protected_closure(&artifacts, protected)
+        .map_err(|_findings| denied())?;
+    for artifact in closure {
+        let id = &artifact.artifact_id;
         let pin = norn_checker::receipt::ArtifactRef::of(artifact).map_err(Refusal::host)?;
         if result.insert(id.clone(), pin.sha256).is_some() {
             return Err(denied());
@@ -58,7 +58,7 @@ impl PackSeal {
         if root.is_weak()
             || protected.is_empty()
             || protected.iter().any(|id| id.trim().is_empty())
-            || baseline.len() != protected.len()
+            || protected.iter().any(|id| !baseline.contains_key(id))
         {
             return Err(denied());
         }
@@ -167,14 +167,14 @@ impl<E: SqlEngine> DevHost<E> {
             &active.canonical_set,
             &policy.baseline.keys().cloned().collect(),
         )?;
-        Ok(Some(
-            policy
-                .baseline
-                .iter()
-                .filter(|(id, hash)| current.get(*id) != Some(*hash))
-                .map(|(id, _)| id.clone())
-                .collect(),
-        ))
+        let changed: BTreeSet<_> = policy
+            .baseline
+            .keys()
+            .chain(current.keys())
+            .filter(|id| policy.baseline.get(*id) != current.get(*id))
+            .cloned()
+            .collect();
+        Ok(Some(changed.into_iter().collect()))
     }
 
     pub(crate) fn check_pack_seal(

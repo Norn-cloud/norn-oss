@@ -370,8 +370,8 @@ mod tests {
         use crate::host::PackSeal;
         let dir = tempfile::tempdir()?;
         let scope = CellScope { org_id: "org_cache".into(), environment_id: "dev".into() };
-        let original = item_set(&["cache.Item"]);
-        let changed = original.replace("1.0.0", "1.1.0");
+        let original = item_set(&["cache.Item", "cache.Unit"]).replacen(r#""dependencies":[]"#, r#""dependencies":[{"artifactId":"cache.Unit.entity","version":"1.0.0","kind":"entity","required":true}]"#, 1);
+        let changed = original.replace(r#""name":"cache.Unit","namespace""#, r#""name":"Updated Unit","namespace""#);
         let model = |set| reopen_model(set, Serving::ACTIONS).map_err(|e| e.message);
         let store = HostStore::open(&dir.path().join("sealed.sqlite"), model(&original)?, StoreOptions::default())?;
         let mut host = DevHost::from_store(store, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?;
@@ -407,7 +407,7 @@ mod tests {
             host = host.with_pack_seal(policy()?.with_approval(rationale.into(), signature));
             let result = host.install_definitions(model(&changed)?, def_input(changed.clone(), "v2", 2), Some(1));
             if ok { result.map_err(|e| e.message)?; } else { assert_eq!(result.err().ok_or("unsigned change installed")?.code, "defs.sealed"); }
-            assert_eq!(host.pack_seal_deviations().map_err(|e| e.message)?.ok_or("no seal")?.is_empty(), !ok);
+            assert_eq!(host.pack_seal_deviations().map_err(|e| e.message)?.ok_or("no seal")?, if ok { vec!["cache.Unit.entity"] } else { vec![] });
         }
         let replay = host.install_definitions(model(&original)?, def_input(original.clone(), "v3", 3), Some(2));
         assert_eq!(replay.err().ok_or("replay installed")?.code, "defs.sealed");
