@@ -22,6 +22,7 @@ enum Rule {
     UnsafeCode,
     BareDocUrl,
     FormatPushString,
+    UncheckedCountSum,
     VerusAdmitOrAssumeFalse,
 }
 
@@ -34,6 +35,7 @@ impl Rule {
             Self::UnsafeCode => "unsafe-code",
             Self::BareDocUrl => "bare-doc-url",
             Self::FormatPushString => "format-push-string",
+            Self::UncheckedCountSum => "unchecked-count-sum",
             Self::VerusAdmitOrAssumeFalse => "verus-admit-or-assume-false",
         }
     }
@@ -50,6 +52,9 @@ impl Rule {
             Self::UnsafeCode => "unsafe Rust syntax",
             Self::BareDocUrl => "wrap the URL in angle brackets or use a Markdown link",
             Self::FormatPushString => "write formatted text directly to the string",
+            Self::UncheckedCountSum => {
+                "adding a length and iterator count requires explicit overflow handling"
+            }
             Self::VerusAdmitOrAssumeFalse => "replace the Verus proof escape with a proof",
         }
     }
@@ -272,6 +277,16 @@ impl<'ast> Visit<'ast> for Lints<'_> {
     }
 
     fn visit_expr_binary(&mut self, expr: &'ast syn::ExprBinary) {
+        if let syn::BinOp::Add(token) = &expr.op
+            && let (Expr::MethodCall(left), Expr::MethodCall(right)) = (&*expr.left, &*expr.right)
+            && left.args.is_empty()
+            && right.args.is_empty()
+            && ((left.method == "len" && right.method == "count")
+                || (left.method == "count" && right.method == "len"))
+        {
+            let [span] = token.spans;
+            self.hits.push(Hit::new(Rule::UncheckedCountSum, span));
+        }
         if let syn::BinOp::AddAssign(token) = &expr.op
             && borrowed_format(&expr.right)
         {

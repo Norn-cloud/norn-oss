@@ -178,7 +178,7 @@ pub(super) fn check(
                     .take(MAX_PROPOSALS)
                     .map(|(id, _, instance)| proposal(id, instance))
                     .collect::<Vec<_>>();
-                let count = descriptions.len() + matches.count();
+                let count = descriptions.len().saturating_add(matches.count());
                 let candidates = if count == descriptions.len() {
                     descriptions.join(", ")
                 } else {

@@ -106,7 +106,20 @@ for local, expected in [("score", 1), ("assessment", 0)]:
     hits = [w for w in report["warnings"] if w["rule"] == "similar-binding"]
     if len(hits) != expected or not report["ok"]:
         raise SystemExit(f"unexpected binding advisory for {local}: {report}")
-print("norn-gate replay passed for four failure classes, binding advisory and corrected controls")
+for expression, expected in [
+    ("descriptions.len() + matches.count()", 1),
+    ("matches.count() + descriptions.len()", 1),
+    ("descriptions.len().saturating_add(matches.count())", 0),
+    ("matches.count().checked_add(descriptions.len())", 0),
+]:
+    placement.write_text(f"fn total() {{ let n = {expression}; }}")
+    result = subprocess.run([binary, "lint", "--root", str(root), "--base", "HEAD", "--json"],
+                            stdout=subprocess.PIPE, check=False)
+    report = json.loads(result.stdout)
+    hits = [v for v in report["violations"] if v["rule"] == "unchecked-count-sum"]
+    if result.returncode != expected or len(hits) != expected or report["ok"] != (expected == 0):
+        raise SystemExit(f"unexpected count lint for {expression}: {report}")
+print("norn-gate replay passed for five failure classes, binding advisory and corrected controls")
 PYTHON
 }
 
