@@ -625,7 +625,7 @@ cargo() {
         def tasks(file):
             return yaml.safe_load((affected.REPO / file).read_text())["tasks"]
         wasm = tasks("crates/norn-checker-wasm/moon.yml")
-        fixture = {name: wasm[name] for name in ("checker", "cell", "native-parity", "parity")}
+        fixture = {name: wasm[name] for name in ("checker", "cell", "checker-oracle", "cell-oracle", "demo", "parity")}
         rust = tasks("moon.yml")
         fixture["native"] = rust["native"]
         fixture["authoring"] = tasks("tools/norn-ts/moon.yml")["test"]
@@ -637,15 +637,17 @@ cargo() {
             "tools/norn-ts/test/sample.ts": {"authoring", *consumers},
             "tools/norn-ts/test/sample.test.ts": {"authoring"},
             "tools/norn-ts/profile/sample.json": {"native", "authoring", *consumers},
-            "crates/norn-checker-wasm/tests/parity/cases.json": {"native-parity", "parity"},
+            "crates/norn-checker-wasm/tests/parity/cases.json": {"checker-oracle", "parity"},
             "crates/norn-checker-wasm/tests/parity/parity.mjs": {"parity"},
-            "crates/norn-cell-wasm/tests/local_cell.rs": {"native-parity", "parity"},
-            "crates/norn-cell-do/tests/support/hosted.rs": {"parity"},
-            "crates/norn-cell-do/tests/v2_dev_host.ts": {"authoring", "parity"},
-            "crates/norn-cell-wasm/src/lib.rs": set(fixture) - {"checker"},
-            "crates/norn-checker-wasm/src/lib.rs": set(fixture) - {"cell"},
+            "crates/norn-cell-wasm/tests/local_cell.rs": {"cell-oracle", "demo", "parity"},
+            "crates/norn-cell-wasm/tests/parity/parity.mjs": {"parity"},
+            "crates/norn-cell-do/tests/support/hosted.rs": {"demo", "parity"},
+            "crates/norn-cell-do/tests/v2_dev_host.ts": {"authoring", "demo", "parity"},
+            "crates/norn-cell-wasm/src/lib.rs": set(fixture) - {"checker", "checker-oracle"},
+            "crates/norn-checker-wasm/src/lib.rs": set(fixture) - {"cell", "cell-oracle"},
             "crates/norn-ir/src/lib.rs": set(fixture),
-            "NORN_WASM_OPT": {"checker", "cell", "parity", "authoring"},
+            "NORN_WASM_OPT": {"checker", "cell", "demo", "parity", "authoring"},
+            "NORN_PARITY_PROFILE": {"checker-oracle", "cell-oracle", "demo", "parity"},
         }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "workspace"
@@ -959,16 +961,21 @@ show
         tasks = yaml.safe_load((affected.REPO / "crates/norn-checker-wasm/moon.yml").read_text())["tasks"]
         profile = self.jobs["test"]["env"]["NORN_PARITY_PROFILE"]
         self.assertEqual(profile, "dev")
-        for task in ("native-parity", "parity"):
-            self.assertIn("$NORN_PARITY_PROFILE", tasks[task]["inputs"])
+        for name in ("checker", "cell"):
+            task = tasks[f"{name}-oracle"]
+            self.assertIn("$NORN_PARITY_PROFILE", task["inputs"])
+            self.assertIn(f"group://crates-{name}-oracle", task["inputs"])
+            self.assertEqual(task["deps"], ["rust:refresh"])
+            self.assertEqual(task["options"]["mutex"], "native-cargo")
+            self.assertEqual(task["outputs"], [f"/target/moon/native-parity/{name}/**/*"])
         for task in ("checker", "engine", "cell", "cell-conformance"):
             self.assertIn("/crates/norn-checker-wasm/scripts/build-pkg.sh", tasks[task]["inputs"])
-        self.assertIn("group://crates-parity", tasks["parity"]["inputs"])
-        self.assertIn("group://crates-wasm-oracles", tasks["native-parity"]["inputs"])
-        self.assertEqual(tasks["native-parity"]["deps"], ["rust:refresh"])
-        self.assertEqual(tasks["native-parity"]["options"]["mutex"], "native-cargo")
+        for name in ("demo", "parity"):
+            self.assertIn("group://crates-parity", tasks[name]["inputs"])
+            self.assertIn("group://wasm-parity-inputs", tasks[name]["inputs"])
+        self.assertEqual(set(tasks["demo"]["deps"]), {"~:checker", "~:cell", "~:cell-oracle"})
         self.assertEqual(set(tasks["parity"]["deps"]), {
-            "~:checker", "~:engine", "~:cell", "~:cell-conformance", "~:native-parity"})
+            "~:checker", "~:engine", "~:cell", "~:cell-conformance", "~:checker-oracle", "~:cell-oracle", "~:demo"})
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "scripts/ci").mkdir(parents=True)
@@ -984,8 +991,10 @@ show
                 stub.write_text("#!/bin/sh\n" + body + "\n")
                 stub.chmod(0o755)
             env = dict(PATH=tmp + os.pathsep + os.defpath, RUNNER_TEMP=tmp, HOME=tmp)
-            native, compare = (tasks[name]["command"].split() for name in ("native-parity", "parity"))
-            subprocess.run(native, cwd=root, env=env, check=True)
+            checker, cell, demo, compare = (tasks[name]["command"].split()
+                                            for name in ("checker-oracle", "cell-oracle", "demo", "parity"))
+            for command in (checker, cell, demo):
+                subprocess.run(command, cwd=root, env=env, check=True)
             trace = root / "trace"
             self.assertEqual(trace.read_text().count("--profile test "), 3)
             trace.unlink()
@@ -993,20 +1002,20 @@ show
             self.assertEqual(namespaces.read_text().splitlines(), ["local local"] * 3)
             namespaces.unlink()
             env.update(NORN_PARITY_PROFILE=profile, MBX_REMOTE_NAMESPACE="norn-oss-checks", MBX_REMOTE_MODE="read-only")
-            subprocess.run(native, cwd=root, env=env, check=True)
+            for command in (checker, cell, demo):
+                subprocess.run(command, cwd=root, env=env, check=True)
             self.assertEqual(trace.read_text().splitlines(), [
                 "cargo test --locked --profile dev -p norn-checker-wasm --test parity -- --test-threads=1 ",
                 "cargo test --locked --profile dev -p norn-cell-wasm ",
-                "cargo test --locked --profile dev -p norn-cell-do --test suites --no-run "])
+                f"cargo test --locked --profile dev -p norn-cell-do --test suites v2_routes:: -- --nocapture {root}/target/moon/wasm/cell"])
             trace.unlink()
             subprocess.run(compare, cwd=root, env=env, check=True)
             self.assertEqual(trace.read_text().splitlines(), [
                 "node crates/norn-checker-wasm/tests/parity/parity.mjs",
                 "node crates/norn-checker-wasm/tests/parity/engine-parity.mjs",
-                "node crates/norn-cell-wasm/tests/parity/parity.mjs",
-                f"cargo test --locked --profile dev -p norn-cell-do --test suites v2_routes:: -- --nocapture {root}/target/moon/wasm/cell"])
+                "node crates/norn-cell-wasm/tests/parity/parity.mjs"])
             self.assertEqual(namespaces.read_text().splitlines(), [
-                f"norn-oss-checks/{name} read-only" for name in ("checker", "cell", "demo", "demo")])
+                f"norn-oss-checks/{name} read-only" for name in ("checker", "cell", "demo")])
             failed = subprocess.run(compare, cwd=root, env=dict(env, NODE_STATUS="19"))
             self.assertEqual(failed.returncode, 19)
 
@@ -1029,7 +1038,7 @@ show
         parity = (affected.REPO / "scripts/ci/wasm-parity.sh").read_text()
         for line in parity.splitlines():
             if line.strip().startswith("with_checks_cache ") and " cargo test " in line:
-                command = line.strip().split(" -- ")[0].removesuffix(" --no-run")
+                command = line.strip().split(" -- ")[0].removesuffix(" v2_routes::")
                 command = command.replace('"$profile"', self.jobs["test"]["env"]["NORN_PARITY_PROFILE"])
                 self.assertIn(f'(cd "$source_root" && {command} --no-run)', bake)
         self.assertIn('MBX_REMOTE_MODE="read-only"', bake)

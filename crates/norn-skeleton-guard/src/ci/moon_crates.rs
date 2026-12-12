@@ -82,19 +82,16 @@ const CRATE_FILE_GROUPS: &[FileGroupSpec] = &[
         extra: &[],
     },
     FileGroupSpec {
-        name: "crates-wasm-oracles",
-        roots: &[
-            "norn-checker-wasm",
-            "norn-cell-wasm",
-            "norn-cell",
-            "norn-api",
-            "norn-builtins",
-        ],
+        name: "crates-checker-oracle",
+        roots: &["norn-checker-wasm"],
         include_root_dev: false,
-        extra: &[
-            "/crates/norn-checker-wasm/tests/**/*",
-            "/crates/norn-cell-wasm/tests/**/*",
-        ],
+        extra: &["/crates/norn-checker-wasm/tests/**/*"],
+    },
+    FileGroupSpec {
+        name: "crates-cell-oracle",
+        roots: &["norn-cell-wasm", "norn-cell", "norn-api", "norn-builtins"],
+        include_root_dev: false,
+        extra: &["/crates/norn-cell-wasm/tests/**/*"],
     },
     FileGroupSpec {
         name: "crates-parity",

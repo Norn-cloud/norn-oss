@@ -80,10 +80,15 @@ CRATE_FILE_GROUPS: dict[str, tuple[tuple[str, ...], bool, tuple[str, ...]]] = {
         False,
         (),
     ),
-    "crates-wasm-oracles": (
-        ("norn-checker-wasm", "norn-cell-wasm", "norn-cell", "norn-api", "norn-builtins"),
+    "crates-checker-oracle": (
+        ("norn-checker-wasm",),
         False,
-        ("/crates/norn-checker-wasm/tests/**/*", "/crates/norn-cell-wasm/tests/**/*"),
+        ("/crates/norn-checker-wasm/tests/**/*",),
+    ),
+    "crates-cell-oracle": (
+        ("norn-cell-wasm", "norn-cell", "norn-api", "norn-builtins"),
+        False,
+        ("/crates/norn-cell-wasm/tests/**/*",),
     ),
     "crates-parity": (
         ("norn-cli", "norn-cell-do", "norn-checker-wasm", "norn-cell-wasm"),
