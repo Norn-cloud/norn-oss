@@ -26,6 +26,7 @@
     "norn-mc": 990,
     "norn-olap-datafusion": 1647,
     "norn-projections": 2232,
+    "norn-search": 237,
     "norn-skeleton-guard": 3903,
     "norn-testkit": 17045,
     "norn-ui-checker": 2707,

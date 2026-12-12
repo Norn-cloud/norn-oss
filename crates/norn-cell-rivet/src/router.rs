@@ -274,9 +274,17 @@ impl Router {
             org_id: DEMO.0.to_owned(),
             environment_id: DEMO.1.to_owned(),
         });
+        let (actor, key) = if path.starts_with("/v1/search/") || path.starts_with("/v1/repo/") {
+            (
+                crate::search_repo::SEARCH_REPO_ACTOR,
+                format!("search-repo/{}/{}", scope.org_id, scope.environment_id),
+            )
+        } else {
+            (CELL_ACTOR, cell_key(&scope))
+        };
         Ok(Target {
-            actor: CELL_ACTOR,
-            key: cell_key(&scope),
+            actor,
+            key,
             scope: Some(scope),
             query: query.to_owned(),
         })

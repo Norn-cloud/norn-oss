@@ -28,6 +28,7 @@
     "crates/norn-mc/README.md": 2048,
     "crates/norn-olap-datafusion/README.md": 384,
     "crates/norn-projections/README.md": 4096,
+    "crates/norn-search/README.md": 256,
     "crates/norn-skeleton-guard/README.md": 4096,
     "crates/norn-testkit/README.md": 4096,
     "crates/norn-ui-checker/README.md": 4096,

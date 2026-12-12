@@ -35,6 +35,7 @@ projects:
   norn-mc: "crates/norn-mc"
   norn-olap-datafusion: "crates/norn-olap-datafusion"
   norn-projections: "crates/norn-projections"
+  norn-search: "crates/norn-search"
   norn-testkit: "crates/norn-testkit"
   norn-ui-checker: "crates/norn-ui-checker"
   norn-workers: "crates/norn-workers"
