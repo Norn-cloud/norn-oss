@@ -419,6 +419,9 @@ impl<'a> Checks<'a> {
                 .object_id_field
                 .as_ref()
                 .is_none_or(|field| field == object_id_field)
+            // A derivation can redirect the next step to a different object
+            // even when the binding and effect name the same input field.
+            && !root.derive.iter().any(|d| d.field == *object_id_field)
             && set_fields.is_empty()
             && root.preconditions.is_empty()
             && root.synchronous_rule.is_none()
@@ -1106,6 +1109,19 @@ mod tests {
                 }
             };
             assert_eq!(analyze(&actions, &contracts), expected, "mask {mask}");
+            if mask == 9 {
+                // pause pins the caller's lease, but release always targets another id.
+                let mut redirected = actions.clone();
+                redirected[1].derive.push(norn_ir::ActionInputDerivation {
+                    field: "id".into(),
+                    expression: norn_ir::ZenExpression("'other-lease'".into()),
+                    input_required: true,
+                });
+                assert!(matches!(
+                    analyze(&redirected, &contracts),
+                    ClaimProgress::Unknown(_)
+                ));
+            }
             actions.push(action_for("pause", "acme.Coupon"));
             assert_eq!(analyze(&actions, &contracts), expected, "unrelated {mask}");
             if mask == 9 {
