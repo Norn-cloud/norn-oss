@@ -298,8 +298,8 @@ pub fn resolve_artifact_set<'a>(
     })
 }
 
-/// Expand protected roots through the same dependency and pack member edges
-/// used for admission. Pass the complete installed set including its base.
+/// Expand protected roots through dependencies, members, instance releases
+/// and referenced declarations. Pass the complete admitted set including its base.
 /// Missing roots are omitted so a removal can be reviewed. Present optional
 /// dependencies are included, even when newly introduced by an upgrade.
 ///
@@ -310,19 +310,13 @@ pub fn protected_closure<'a>(
     roots: &BTreeSet<String>,
 ) -> Result<Vec<&'a ArtifactEnvelope>, Vec<Diagnostic>> {
     let resolved = resolve_artifact_set(artifacts, &[])?;
-    let mut pending = roots.clone();
-    let mut protected = Vec::new();
-    for artifact in resolved.artifacts.into_iter().rev() {
-        if pending.remove(&artifact.artifact_id) {
-            pending.extend(
-                references(artifact)
-                    .into_iter()
-                    .map(|edge| edge.artifact_id),
-            );
-            protected.push(artifact);
-        }
-    }
-    Ok(protected)
+    let mut protected = pack_instances::sealed_ids(&resolved.artifacts, roots);
+    Ok(resolved
+        .artifacts
+        .into_iter()
+        .rev()
+        .filter(|artifact| protected.remove(&artifact.artifact_id))
+        .collect())
 }
 
 /// Resolve `artifacts` against `context.base` and run the per-kind set

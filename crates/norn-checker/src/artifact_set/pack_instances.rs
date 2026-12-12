@@ -35,6 +35,57 @@ fn collect_pack_instance_declarations<'a>(
     declarations
 }
 
+/// An installed instance pins a release even when absent from payload.artifacts.
+/// A referenced instance's declaration also determines its downstream imports.
+/// Instance edges need not follow dependency order, so visit each reachable ID once.
+pub(super) fn sealed_ids(pool: &[&ArtifactEnvelope], roots: &BTreeSet<String>) -> BTreeSet<String> {
+    let declarations = collect_pack_instance_declarations(pool);
+    let mut owners = BTreeMap::new();
+    for (owner, _, instance) in &declarations {
+        let key = (
+            crate::entity_scopes::scope_key(&instance.scope),
+            instance.instance_id.as_str(),
+        );
+        owners
+            .entry(key)
+            .or_insert_with(BTreeSet::new)
+            .insert(owner.artifact_id.as_str());
+    }
+    let mut edges = BTreeMap::new();
+    for (owner, _, instance) in &declarations {
+        let targets = edges
+            .entry(owner.artifact_id.clone())
+            .or_insert_with(BTreeSet::new);
+        targets.insert(instance.pack.artifact_id.clone());
+        let scope = crate::entity_scopes::scope_key(&instance.scope);
+        for reference in instance.imports.values().chain(&instance.instances) {
+            let key = (scope.clone(), reference.instance_id.as_str());
+            if let Some(matches) = owners.get(&key) {
+                targets.extend(matches.iter().map(|id| (*id).to_owned()));
+            }
+        }
+    }
+    for artifact in pool {
+        edges
+            .entry(artifact.artifact_id.clone())
+            .or_default()
+            .extend(
+                super::references(artifact)
+                    .into_iter()
+                    .map(|edge| edge.artifact_id),
+            );
+    }
+    let mut pending = roots.clone();
+    let mut protected = BTreeSet::new();
+    while let Some(id) = pending.pop_first() {
+        if let Some(targets) = edges.remove(&id) {
+            pending.extend(targets);
+            protected.insert(id);
+        }
+    }
+    protected
+}
+
 /// PACK-PIN-1: unique scoped IDs, exact endpoints and an acyclic instance graph.
 pub(super) fn check_pack_instances(
     artifacts: &[ArtifactEnvelope],

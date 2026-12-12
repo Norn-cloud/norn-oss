@@ -164,9 +164,15 @@ fn instance_case(cycle: bool, suffix: &str) -> Value {
 proptest::proptest! {
     #[test]
     fn pack_pin_1_generated_graph_cycles_refuse(cycle in proptest::bool::ANY, suffix in "[a-z0-9]{1,12}") {
-        let findings = run(&instance_case(cycle, &suffix));
+        let case = instance_case(cycle, &suffix);
+        let findings = run(&case);
         proptest::prop_assert_eq!(findings.iter().any(|finding| finding[1] == "core.composition.instance_cycle"), cycle);
-        if !cycle { proptest::prop_assert!(findings.is_empty()); }
+        if !cycle {
+            proptest::prop_assert!(findings.is_empty());
+            let set = artifacts(&case, "artifacts");
+            let sealed = norn_checker::artifact_set::protected_closure(&set, &["retail.pack.core".to_owned()].into()).expect("resolved");
+            proptest::prop_assert!(sealed.iter().any(|a| a.artifact_id == "retail.pack.leaf"));
+        }
     }
 
     #[test]
@@ -224,10 +230,8 @@ fn reconcile_scoped_instances_before_admission() {
             let pack = artifact(&entry);
             let pin = norn_checker::receipt::ArtifactRef::of(&pack).expect("pin");
             if i > 0 && effect == contract {
-                proposals.push(format!(
-                    "{id:?}={:?}@{}#{}",
-                    pin.artifact_id, pin.version, pin.sha256
-                ));
+                let (name, version, hash) = (&pin.artifact_id, &pin.version, &pin.sha256);
+                proposals.push(format!("{id:?}={name:?}@{version}#{hash}"));
             }
             let endpoint = json!({"artifactId":id,"version":pin.version,"sha256":pin.sha256});
             instances.push(json!({"instanceId":id,"scope":pack.scope,"pack":endpoint,"imports":{},"instances":[]}));
@@ -262,10 +266,8 @@ fn reconcile_scoped_instances_before_admission() {
         assert_eq!(items, review(&[], &set).obligations);
         if matches!(mismatch, "dependency" | "legacy") {
             let proposal = &items[0].proposals[0];
-            assert_eq!(
-                serde_json::to_value(&proposal.effect).expect("effect"),
-                contract
-            );
+            let offered = serde_json::to_value(&proposal.effect).expect("effect");
+            assert_eq!(offered, contract);
             assert_eq!(proposal.provider.instance_id, "retail.pack.node1");
             assert!(items[0].required.is_none());
         }
