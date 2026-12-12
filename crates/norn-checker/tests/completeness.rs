@@ -38,9 +38,8 @@ fn covered() -> Probe {
 #[allow(clippy::expect_used, reason = "fixed batch")]
 fn with_windows(mut p: Probe, input: &str) -> Probe {
     for w in serde_json::from_str::<Vec<Window>>(input).expect("windows") {
-        let pins = p.pins.clone();
         p.evidence.push(Batch {
-            pins,
+            pins: p.pins.clone(),
             observations: vec![],
             window: Some(w),
         });
@@ -73,8 +72,7 @@ fn assembled_journeys_and_controls() -> Result<(), Box<dyn std::error::Error>> {
         if name == "publication" {
             rules = serde_json::from_str(&read(".separations")?)?;
             let keys = &complete.evidence[0].observations[0].keys;
-            assert_ne!(keys["author"], keys["reviewer"]);
-            assert_eq!(keys["author"], "writer");
+            assert_eq!([&keys["author"], &keys["reviewer"]], ["writer", "editor"]);
         }
         let cases: std::collections::BTreeMap<String, Control> =
             serde_json::from_str(&read(".cases")?)?;
@@ -172,13 +170,19 @@ fn compensation_and_coverage() {
     let mut release = p.evidence[0].observations.remove(3);
     let full = p.evidence[2].window.take();
     assert_case(&p, "release", 3, MissingEvidence);
-    let inputs = include_str!("../../../fixtures/completeness/incomplete-windows.json");
-    let mutations: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(inputs).expect("window mutations");
-    assert_eq!(mutations.len(), 9);
-    for (path, value) in mutations {
+    for (path, value) in [
+        ("/firstCommit", json!(2)),
+        ("/throughCommit", json!(9)),
+        ("/gapFree", json!(false)),
+        ("/sources", json!([])),
+        ("/coverage", json!([])),
+        ("/coverage/0/requirementId", json!("other")),
+        ("/coverage/0/assertionId", json!("other")),
+        ("/coverage/0/kind", json!("point")),
+        ("/coverage/0/causalLinksComplete", json!(false)),
+    ] {
         let mut w = json!(full);
-        *w.pointer_mut(&path).expect("field") = value;
+        *w.pointer_mut(path).expect("field") = value;
         p.evidence[2].window = serde_json::from_value(w).expect("window");
         assert_case(&p, "release", 3, MissingEvidence);
     }
@@ -247,12 +251,10 @@ fn only_closed_transitions_support_a_model_gap() {
         let b = &mut p.bindings[0];
         b.path_refs.clear();
         b.closed_transition_ref = (case != "missing").then(|| "transition-set".into());
-        if case == "opaque" {
-            b.opaque_edges.insert("opaque".into());
-        }
-        if case == "partial" {
-            assert!(b.implementation_ids.remove("reserve@1"));
-        }
+        b.opaque_edges
+            .extend((case == "opaque").then(|| "opaque".to_owned()));
+        b.implementation_ids
+            .retain(|id| case != "partial" || id != "reserve@1");
         let mut rows = compare(&p).expect("report").findings.into_iter();
         let gap = rows.find(|f| f.analysis == Analysis::CapabilityGap);
         let expected = (case == "closed").then_some(ProvenAbsence);
