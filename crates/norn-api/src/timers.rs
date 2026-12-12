@@ -53,7 +53,7 @@ pub(crate) const TIMER_KEY_PREFIX: &str = "norn.timer/";
 use std::collections::BTreeSet;
 
 use norn_cell::MAIN_WORLD;
-use norn_cell::due_retry::{approval_item, decision_item, question_item, timer_item};
+use norn_cell::due_retry::{DueRetry, approval_item, decision_item, question_item, timer_item};
 use norn_cell::engine::SqlEngine;
 use norn_cell::read::PendingTimer;
 use norn_ir::RuntimeObject;
@@ -541,11 +541,11 @@ fn eligible<E: SqlEngine>(
         decisions(cell)?
             .into_iter()
             .filter(|decision| {
-                decision.expires_at_ms <= at
-                    && retries
-                        .get(&decision_item(&decision.id))
-                        .filter(|retry| retry.incarnation == decision.generation.0)
-                        .is_none_or(|retry| retry.eligible_at <= at)
+                retry_at(
+                    decision.expires_at_ms,
+                    decision.generation.0,
+                    retries.get(&decision_item(&decision.id)),
+                ) <= at
             })
             .map(|decision| Item::Decision(Box::new(decision))),
     );
@@ -556,10 +556,11 @@ fn eligible<E: SqlEngine>(
         crate::flow_driver::recorded_steps(cell)?
             .into_iter()
             .filter(|step| {
-                step.approved_at_ms <= at
-                    && step_retries
-                        .get(&approval_item(&step.decision_id))
-                        .is_none_or(|retry| retry.eligible_at <= at)
+                retry_at(
+                    step.approved_at_ms,
+                    1,
+                    step_retries.get(&approval_item(&step.decision_id)),
+                ) <= at
             })
             .map(|step| Item::Step(Box::new(step))),
     );
@@ -571,11 +572,11 @@ fn eligible<E: SqlEngine>(
             crate::flow_question::pending_question_steps(cell)?
                 .into_iter()
                 .filter(|step| {
-                    step.due_at_ms <= at
-                        && q_retries
-                            .get(&question_item(&step.command_id))
-                            .filter(|retry| retry.incarnation == step.generation)
-                            .is_none_or(|retry| retry.eligible_at <= at)
+                    retry_at(
+                        step.due_at_ms,
+                        step.generation,
+                        q_retries.get(&question_item(&step.command_id)),
+                    ) <= at
                 })
                 .map(|step| Item::Question(Box::new(step))),
         );
@@ -613,6 +614,15 @@ fn expire_decision<E: SqlEngine>(
     }
 }
 
+/// Use the same eligibility for scheduling an alarm and selecting work on wake.
+fn retry_at(due: u64, incarnation: u64, retry: Option<&DueRetry>) -> u64 {
+    norn_kernel::timer_schedule::retry_deadline(
+        due,
+        incarnation,
+        retry.map(|r| (r.incarnation, r.eligible_at)),
+    )
+}
+
 /// When the cell next has work to try: the earliest timer or decision
 /// deadline, or approved step outcome to deliver, each no earlier than its
 /// retry eligibility (TIMER-RETRY-1).
@@ -625,11 +635,11 @@ fn next_wake<E: SqlEngine>(cell: &ActionCell<E>) -> Result<Option<u64>, Refusal>
     let decision = decisions(cell)?
         .into_iter()
         .map(|decision| {
-            let eligible = retries
-                .get(&decision_item(&decision.id))
-                .filter(|retry| retry.incarnation == decision.generation.0)
-                .map_or(0, |retry| retry.eligible_at);
-            decision.expires_at_ms.max(eligible)
+            retry_at(
+                decision.expires_at_ms,
+                decision.generation.0,
+                retries.get(&decision_item(&decision.id)),
+            )
         })
         .min();
     let step_retries = reader
@@ -638,10 +648,11 @@ fn next_wake<E: SqlEngine>(cell: &ActionCell<E>) -> Result<Option<u64>, Refusal>
     let step = crate::flow_driver::recorded_steps(cell)?
         .into_iter()
         .map(|step| {
-            let eligible = step_retries
-                .get(&approval_item(&step.decision_id))
-                .map_or(0, |retry| retry.eligible_at);
-            step.approved_at_ms.max(eligible)
+            retry_at(
+                step.approved_at_ms,
+                1,
+                step_retries.get(&approval_item(&step.decision_id)),
+            )
         })
         .min();
     let q_retries = reader
@@ -650,11 +661,11 @@ fn next_wake<E: SqlEngine>(cell: &ActionCell<E>) -> Result<Option<u64>, Refusal>
     let question = crate::flow_question::pending_question_steps(cell)?
         .into_iter()
         .map(|step| {
-            let eligible = q_retries
-                .get(&question_item(&step.command_id))
-                .filter(|retry| retry.incarnation == step.generation)
-                .map_or(0, |retry| retry.eligible_at);
-            step.due_at_ms.max(eligible)
+            retry_at(
+                step.due_at_ms,
+                step.generation,
+                q_retries.get(&question_item(&step.command_id)),
+            )
         })
         .min();
     Ok([timer, decision, step, question]

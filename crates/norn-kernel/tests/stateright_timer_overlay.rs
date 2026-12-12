@@ -2,7 +2,9 @@
 //! `norn_kernel::timer_schedule` and `commit/overlay_core`.
 use crate::support::{add_link, commit_writes_and_links, delete_fact, put_fact, remove_link};
 use norn_kernel::cell_host::JsonObject;
-use norn_kernel::timer_schedule::{TimerDeadline, deadline, effective_now, next_due};
+use norn_kernel::timer_schedule::{
+    TimerDeadline, deadline, earliest, effective_now, next_due, retry_deadline,
+};
 use norn_kernel::{
     CellCommit, CellHost, CommitError, Effect, FactVersion, LinkKey, LogicalTime, Timer, TimerId,
 };
@@ -71,8 +73,8 @@ impl TModel {
                 Slot::Absent(_) | Slot::Cancelled(..) | Slot::Fired(_) => {}
             }
         }
-        let mut rev = fwd.clone();
-        rev.reverse();
+        let rev: Vec<_> = fwd.iter().copied().rev().collect();
+        let wake = fwd.iter().fold(None, |acc, t| earliest(acc, Some(t.due)));
         let chosen = next_due(&fwd, st.floor, st.floor).copied();
         let expected = [false, true]
             .into_iter()
@@ -81,7 +83,8 @@ impl TModel {
                 _ => None,
             })
             .min();
-        if chosen != next_due(&rev, st.floor, st.floor).copied()
+        if wake != fwd.iter().map(|t| t.due).min()
+            || chosen != next_due(&rev, st.floor, st.floor).copied()
             || (!self.0 && chosen.map(|d| (d.due, d.id)) != expected)
         {
             st.flags |= T_ORD;
@@ -225,6 +228,13 @@ impl Model for TModel {
 }
 #[test]
 fn stateright_timer_schedule_bfs_and_host_parity() {
+    for due in [0, 1, u64::MAX] {
+        assert_eq!(retry_deadline(due, 1, None), due);
+        for at in [0, 2, u64::MAX] {
+            assert_eq!(retry_deadline(due, 1, Some((1, at))), due.max(at));
+            assert_eq!(retry_deadline(due, 2, Some((1, at))), due);
+        }
+    }
     let clean = TModel(false).checker().threads(1).spawn_bfs().join();
     clean.assert_properties();
     assert!(clean.is_done(), "BFS frontier was not exhausted");
@@ -252,10 +262,8 @@ fn stateright_timer_schedule_bfs_and_host_parity() {
             sched("b", 20, 4),
         ],
     ] {
-        let commit = CellCommit {
-            effects,
-            ..CellCommit::empty()
-        };
+        let mut commit = CellCommit::empty();
+        commit.effects = effects;
         assert!(cell.commit(commit).is_ok());
     }
     let mut pending = vec![
@@ -275,16 +283,12 @@ fn stateright_timer_schedule_bfs_and_host_parity() {
         let Ok(Some(due)) = cell.clock() else {
             unreachable!("missing due timer")
         };
-        assert_eq!(
-            (due.timer.id.0.as_str(), due.timer.due.as_millis()),
-            expected
-        );
+        let timer = &due.timer;
+        assert_eq!((timer.id.0.as_str(), timer.due.as_millis()), expected);
         let commit = CellCommit::empty().consuming(due.consumed());
         assert!(cell.commit(commit.clone()).is_ok());
-        assert!(matches!(
-            cell.commit(commit),
-            Err(CommitError::NotPending { .. })
-        ));
+        let replay = cell.commit(commit);
+        assert!(matches!(replay, Err(CommitError::NotPending { .. })));
     }
     assert_eq!(next_due(&pending, 20, floor), None);
     assert_eq!(cell.clock(), Ok(None));

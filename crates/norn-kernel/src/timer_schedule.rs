@@ -78,6 +78,29 @@ pub struct TimerDeadline<'a> {
     pub id: &'a str,
 }
 
+/// A retry defers precisely the incarnation that failed. A stale record
+/// cannot postpone a new item that reused its key.
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r >= due,
+    match retry {
+        None => r == due,
+        Some((generation, at)) => {
+            if generation == incarnation {
+                r >= at && (r == due || r == at)
+            } else {
+                r == due
+            }
+        },
+    },
+))]
+pub const fn retry_deadline(due: u64, incarnation: u64, retry: Option<(u64, u64)>) -> u64 {
+    match retry {
+        Some((generation, at)) if generation == incarnation && at > due => at,
+        _ => due,
+    }
+}
+
 /// Combine independent wake requests without inventing a deadline or delaying either one.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures first_wake(left, right, r),))]
