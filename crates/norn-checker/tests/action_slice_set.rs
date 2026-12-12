@@ -21,73 +21,8 @@ fn artifact(id: &str, kind: &str, payload: Value) -> Value {
 }
 
 fn documents() -> Vec<Value> {
-    vec![
-        artifact(
-            "fashion.types",
-            "entity",
-            json!({
-                "entityVersion": "2.0", "propertyTypes": [
-                    {"name": "fashion.code", "type": {"kind": "text"}},
-                    {"name": "fashion.brand_code", "type": {"kind": "ref", "name": "fashion.code"}}
-                ]
-            }),
-        ),
-        artifact(
-            "fashion.Base",
-            "entity",
-            ir::entity(ir::object_type(
-                "fashion.Base",
-                json!([
-                    {"id": "code", "type": {"kind": "ref", "name": "fashion.code"}}
-                ]),
-            )),
-        ),
-        artifact(
-            "fashion.Brand",
-            "entity",
-            ir::entity(json!({
-                "name": "fashion.Brand", "extends": "fashion.Base", "properties": [
-                    ir::primitive_property("active", "boolean")
-                ]
-            })),
-        ),
-        artifact(
-            "fashion.Product",
-            "entity",
-            ir::entity(json!({
-                "name": "fashion.Product", "extends": "fashion.Base", "properties": [
-                    {"id": "brand_code", "type": {"kind": "ref", "name": "fashion.brand_code"}}
-                ],
-                "links": [{"id": "brand", "target": "fashion.Brand",
-                    "cardinality": {"to": "one", "from": "many", "required": true}}]
-            })),
-        ),
-        artifact(
-            "fashion.submit",
-            "action",
-            json!({
-                "actionId": "fashion.submit", "scopeRequired": ["orgId", "environmentId"],
-                "idempotent": true, "ledgered": true,
-            "outputSchema": ir::empty_schema(),
-                "inputSchema": {"type": "object", "properties": {
-                    "code": {"type": ["string", "null"]}
-                }, "additionalProperties": false},
-                "derive": [
-                    {"field": "code", "expression": "input.code ?? \"DEFAULT\"", "inputRequired": false},
-                    {"field": "code", "expression": "upper(input.code)", "inputRequired": false}
-                ],
-                "slice": [
-                    {"name": "product", "objectType": "fashion.Product",
-                        "key": {"property": {"from": "input", "property": "code"}}},
-                    {"name": "brand", "objectType": "fashion.Brand",
-                        "key": {"property": {"from": "product", "property": "brand_code"}}},
-                    {"name": "linked", "objectType": "fashion.Brand",
-                        "key": {"link": {"from": "product", "link": "brand"}}}
-                ],
-                "preconditions": ["slice.brand.active", "slice.product.code == input.code", "len(input.code) > 0"]
-            }),
-        ),
-    ]
+    serde_json::from_str(include_str!("fixtures/action_slice_set.json"))
+        .expect("shared action slice documents")
 }
 
 fn findings(documents: Vec<Value>) -> Vec<norn_checker::Diagnostic> {

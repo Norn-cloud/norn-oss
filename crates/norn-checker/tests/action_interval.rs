@@ -2,74 +2,43 @@ use crate::{checker_fixture::check_set, ir_fixture as ir};
 
 use norn_checker::ArtifactValidation;
 use norn_ir::ArtifactEnvelope;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 #[allow(clippy::expect_used, reason = "fixture decode")]
-fn envelope(kind: &str, artifact_id: &str, name: &str, payload: &Value) -> ArtifactEnvelope {
-    serde_json::from_value(
-        ir::Envelope::draft(artifact_id, kind, "test", name, "1.0.0")
-            .scoped(ir::scope("org_test", "dev"))
-            .authored(Some("test/interval.ts"))
-            .payload(json!(payload)),
-    )
-    .expect("envelope decodes")
+fn decode<T>(input: serde_json::Result<T>) -> T {
+    input.expect("typed interval fixture")
+}
+
+fn fixture<T: DeserializeOwned>(key: &str) -> T {
+    let source = include_str!("fixtures/action_interval.json");
+    let value: Value = decode(serde_json::from_str(source));
+    decode(serde_json::from_value(value[key].clone()))
 }
 
 fn shift_entity() -> ArtifactEnvelope {
-    envelope(
-        "entity",
-        "test.Shift.entity",
-        "Shift",
-        &ir::entity(json!({
-            "name": "test.Shift",
-            "properties": [
-                ir::primitive_property("id", "text"),
-                ir::primitive_property("label", "text"),
-                { "id": "starts_at", "type": { "kind": "timestamp", "timezone": "offset" } },
-                { "id": "ends_at", "type": { "kind": "timestamp", "timezone": "offset" } },
-                ir::primitive_property("on_date", "date")
-            ],
-            "identity": [ir::object_type("primary", json!(["id"]))]
-        })),
-    )
+    fixture("entity")
 }
 
 fn reschedule_payload(interval: &Value) -> Value {
-    json!({
-        "actionId": "test.shift.reschedule",
-        "scopeRequired": ["orgId", "environmentId"],
-        "idempotent": true,
-        "ledgered": true,
-        "inputSchema": ir::closed_schema(json!({
-                "id": { "type": "string" },
-                "label": { "type": "string" },
-                "starts_at": { "type": "string" },
-                "ends_at": { "type": "string" },
-                "on_date": { "type": "string" }
-            }), &["id", "label", "starts_at", "ends_at", "on_date"]),
-        "outputSchema": ir::empty_schema(),
-        "writes": [
-            { "entityKind": "test.Shift", "change": "created" },
-            { "entityKind": "test.Shift", "change": "modified" }
-        ],
-        "effectProgram": {
-            "kind": "upsert_input_object",
-            "objectKind": "test.Shift",
-            "objectIdField": "id",
-            "entityArtifactId": "test.Shift.entity",
-            "entityArtifactVersion": "1.0.0"
-        },
-        "interval": interval
-    })
+    let mut payload: Value = fixture("actionPayload");
+    payload["interval"] = interval.clone();
+    payload
 }
 
 fn action(payload: &Value) -> ArtifactEnvelope {
-    envelope(
-        "action",
-        "test.shift.reschedule.action",
-        "Reschedule shift",
-        payload,
-    )
+    decode(serde_json::from_value(
+        ir::Envelope::draft(
+            "test.shift.reschedule.action",
+            "action",
+            "test",
+            "Reschedule shift",
+            "1.0.0",
+        )
+        .scoped(ir::scope("org_test", "dev"))
+        .authored(Some("test/interval.ts"))
+        .payload(payload.clone()),
+    ))
 }
 
 fn set_findings(payload: &Value) -> Vec<String> {

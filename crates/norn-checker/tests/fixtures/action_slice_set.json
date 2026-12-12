@@ -1,0 +1,43 @@
+[
+  {
+    "irVersion": "0.1", "artifactId": "fashion.types", "kind": "entity", "namespace": "fashion", "name": "fashion.types", "version": "0.1.0", "lifecycle": "draft", "scope": {"orgId": "org_demo", "environmentId": "dev"}, "dependencies": [], "provenance": {"source": "authoring_sdk"},
+    "payload": {"entityVersion": "2.0", "propertyTypes": [
+      {"name": "fashion.code", "type": {"kind": "text"}},
+      {"name": "fashion.brand_code", "type": {"kind": "ref", "name": "fashion.code"}}
+    ]}
+  },
+  {
+    "irVersion": "0.1", "artifactId": "fashion.Base", "kind": "entity", "namespace": "fashion", "name": "fashion.Base", "version": "0.1.0", "lifecycle": "draft", "scope": {"orgId": "org_demo", "environmentId": "dev"}, "dependencies": [], "provenance": {"source": "authoring_sdk"},
+    "payload": {"entityVersion": "2.0", "objectType": {"name": "fashion.Base", "properties": [
+      {"id": "code", "type": {"kind": "ref", "name": "fashion.code"}}
+    ]}}
+  },
+  {
+    "irVersion": "0.1", "artifactId": "fashion.Brand", "kind": "entity", "namespace": "fashion", "name": "fashion.Brand", "version": "0.1.0", "lifecycle": "draft", "scope": {"orgId": "org_demo", "environmentId": "dev"}, "dependencies": [], "provenance": {"source": "authoring_sdk"},
+    "payload": {"entityVersion": "2.0", "objectType": {"name": "fashion.Brand", "extends": "fashion.Base", "properties": [
+      {"id": "active", "type": {"kind": "boolean"}}
+    ]}}
+  },
+  {
+    "irVersion": "0.1", "artifactId": "fashion.Product", "kind": "entity", "namespace": "fashion", "name": "fashion.Product", "version": "0.1.0", "lifecycle": "draft", "scope": {"orgId": "org_demo", "environmentId": "dev"}, "dependencies": [], "provenance": {"source": "authoring_sdk"},
+    "payload": {"entityVersion": "2.0", "objectType": {"name": "fashion.Product", "extends": "fashion.Base", "properties": [
+      {"id": "brand_code", "type": {"kind": "ref", "name": "fashion.brand_code"}}
+    ], "links": [{"id": "brand", "target": "fashion.Brand", "cardinality": {"to": "one", "from": "many", "required": true}}]}}
+  },
+  {
+    "irVersion": "0.1", "artifactId": "fashion.submit", "kind": "action", "namespace": "fashion", "name": "fashion.submit", "version": "0.1.0", "lifecycle": "draft", "scope": {"orgId": "org_demo", "environmentId": "dev"}, "dependencies": [], "provenance": {"source": "authoring_sdk"},
+    "payload": {"actionId": "fashion.submit", "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true, "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+      "inputSchema": {"type": "object", "properties": {"code": {"type": ["string", "null"]}}, "additionalProperties": false},
+      "derive": [
+        {"field": "code", "expression": "input.code ?? \"DEFAULT\"", "inputRequired": false},
+        {"field": "code", "expression": "upper(input.code)", "inputRequired": false}
+      ],
+      "slice": [
+        {"name": "product", "objectType": "fashion.Product", "key": {"property": {"from": "input", "property": "code"}}},
+        {"name": "brand", "objectType": "fashion.Brand", "key": {"property": {"from": "product", "property": "brand_code"}}},
+        {"name": "linked", "objectType": "fashion.Brand", "key": {"link": {"from": "product", "link": "brand"}}}
+      ],
+      "preconditions": ["slice.brand.active", "slice.product.code == input.code", "len(input.code) > 0"]
+    }
+  }
+]

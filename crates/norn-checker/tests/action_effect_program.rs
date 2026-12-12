@@ -7,50 +7,15 @@
 
 use crate::ir_fixture as ir;
 use norn_checker::ArtifactValidation;
-use norn_ir::{
-    ArtifactEnvelope, ArtifactLifecycle, ArtifactPayload, ArtifactProvenance, ProvenanceSource,
-    SUPPORTED_IR_VERSION, ScopeRef,
-};
-use serde_json::json;
+use norn_ir::ArtifactEnvelope;
+use serde_json::{Value, json};
 
 fn action_artifact(effect_program: serde_json::Value) -> ArtifactEnvelope {
-    ArtifactEnvelope {
-        ir_version: SUPPORTED_IR_VERSION.to_string(),
-        artifact_id: "custom.record.upsert".to_string(),
-        namespace: "custom".to_string(),
-        name: "UpsertCustomRecord".to_string(),
-        version: "1.0.0".to_string(),
-        lifecycle: ArtifactLifecycle::Proposed,
-        scope: ScopeRef {
-            org_id: Some("org_demo".to_string()),
-            tenant_id: None,
-            workspace_id: Some("workspace_demo".to_string()),
-            environment_id: Some("test".to_string()),
-            business_unit_id: None,
-        },
-        dependencies: Vec::new(),
-        provenance: ArtifactProvenance {
-            source: ProvenanceSource::AuthoringSdk,
-            source_path: None,
-            actor_id: Some("author_1".to_string()),
-            created_at: None,
-        },
-        payload: ArtifactPayload::Action(
-            serde_json::from_value(serde_json::json!({
-                "actionId": "custom.record.upsert",
-                "scopeRequired": ["orgId", "workspaceId", "environmentId"],
-                "idempotent": true,
-                "ledgered": true,
-                "inputSchema": ir::closed_schema(json!({
-                        "objectId": { "type": "string" },
-                        "value": { "type": "integer" }
-                    }), &["objectId", "value"]),
-                "outputSchema": ir::empty_schema(),
-                "effectProgram": effect_program
-            }))
-            .expect("Action payload should convert to Norn JSON"),
-        ),
-    }
+    let mut value: Value =
+        serde_json::from_str(include_str!("fixtures/action_effect_program.json"))
+            .expect("effect program fixture");
+    value["payload"]["effectProgram"] = effect_program;
+    serde_json::from_value(value).expect("Action envelope should convert to Norn IR")
 }
 
 #[test]

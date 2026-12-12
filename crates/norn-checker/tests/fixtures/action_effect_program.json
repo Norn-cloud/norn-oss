@@ -1,0 +1,23 @@
+{
+  "irVersion": "0.1",
+  "artifactId": "custom.record.upsert",
+  "kind": "action",
+  "namespace": "custom",
+  "name": "UpsertCustomRecord",
+  "version": "1.0.0",
+  "lifecycle": "proposed",
+  "scope": {"orgId": "org_demo", "workspaceId": "workspace_demo", "environmentId": "test"},
+  "dependencies": [],
+  "provenance": {"source": "authoring_sdk", "actorId": "author_1"},
+  "payload": {
+    "actionId": "custom.record.upsert",
+    "scopeRequired": ["orgId", "workspaceId", "environmentId"],
+    "idempotent": true,
+    "ledgered": true,
+    "inputSchema": {"type": "object", "properties": {
+      "objectId": {"type": "string"}, "value": {"type": "integer"}
+    }, "required": ["objectId", "value"], "additionalProperties": false},
+    "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+    "effectProgram": null
+  }
+}
