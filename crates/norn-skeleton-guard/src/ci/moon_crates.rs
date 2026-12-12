@@ -94,6 +94,12 @@ const CRATE_FILE_GROUPS: &[FileGroupSpec] = &[
         extra: &["/crates/norn-cell-wasm/tests/**/*"],
     },
     FileGroupSpec {
+        name: "crates-demo",
+        roots: &["norn-cell-do"],
+        include_root_dev: true,
+        extra: &[],
+    },
+    FileGroupSpec {
         name: "crates-parity",
         roots: &[
             "norn-cell-do",

@@ -90,6 +90,11 @@ CRATE_FILE_GROUPS: dict[str, tuple[tuple[str, ...], bool, tuple[str, ...]]] = {
         False,
         ("/crates/norn-cell-wasm/tests/**/*",),
     ),
+    "crates-demo": (
+        ("norn-cell-do",),
+        True,
+        (),
+    ),
     "crates-parity": (
         ("norn-cell-do", "norn-checker-wasm", "norn-cell-wasm", "norn-testkit"),
         False,

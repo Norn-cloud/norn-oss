@@ -8,13 +8,33 @@ python3 -c 'import sys; sys.exit(0 if sys.flags.safe_path and sys.dont_write_byt
 source scripts/ci/task-env.sh
 export CI=true
 profile=${NORN_PARITY_PROFILE:-test}
-ensure_tool wasm-bindgen-cli 0.2.129 wasm-bindgen
 mode=${1:-all}
 case $mode in
-  --checker|--cell|--demo|--compare) out="$PWD/target/moon/native-parity" ;;
+  --checker|--cell|--build-demo|--demo|--compare) out="$PWD/target/moon/native-parity" ;;
   all) out=$upstream ;;
-  *) echo "expected --checker, --cell, --demo or --compare" >&2; exit 2 ;;
+  *) echo "expected --checker, --cell, --build-demo, --demo or --compare" >&2; exit 2 ;;
 esac
+host="$out/host/suites"
+if [[ $mode == --build-demo ]]; then
+  # Cargo reports the executable even on a fresh build. Never glob for a
+  # possibly stale binary from another profile or feature combination.
+  rm -f -- "$host"
+  with_checks_cache demo cargo test --locked --profile "$profile" -p norn-cell-do --test suites --no-run --message-format=json-render-diagnostics > "$upstream/artifacts"
+  binary=$(python3 -I - "$upstream/artifacts" <<'PYTHON'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    executable, = (item["executable"] for item in map(json.loads, stream)
+                   if item["reason"] == "compiler-artifact" and item["target"]["name"] == "suites"
+                   and item["target"]["kind"] == ["test"] and item.get("executable"))
+print(executable)
+PYTHON
+  )
+  install -Dm755 -- "$binary" "$host"
+  exit
+fi
+ensure_tool wasm-bindgen-cli 0.2.129 wasm-bindgen
 export NORN_CHECKER_WASM_PARITY_OUT="$out/checker"
 export NORN_CELL_WASM_PARITY_OUT="$out/cell"
 # Each native producer owns a disjoint output directory. Either sibling
@@ -35,5 +55,12 @@ if [[ $mode == all || $mode == --compare ]]; then
 fi
 if [[ $mode == all || $mode == --demo ]]; then
   export NORN_CELL_WASM_DEMO="$PWD/target/moon/wasm/cell"
-  with_checks_cache demo cargo test --locked --profile "$profile" -p norn-cell-do --test suites v2_routes:: -- --nocapture
+  if [[ $mode == all ]]; then
+    with_checks_cache demo cargo test --locked --profile "$profile" -p norn-cell-do --test suites v2_routes:: -- --nocapture
+  else
+    # Match Cargo's package working directory. Require the actual Bun
+    # exchange as well as a passing harness, even if a filter goes stale.
+    (cd crates/norn-cell-do && "$host" v2_routes:: --nocapture) | tee "$upstream/demo.log"
+    grep -q '^demo: offline .*hosted commit ' "$upstream/demo.log"
+  fi
 fi

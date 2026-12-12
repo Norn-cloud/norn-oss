@@ -774,6 +774,16 @@ cargo() {
             shutil.copyfile(affected.REPO / ".moon/tasks/all.yml", root / ".moon/tasks/all.yml")
             probes = {name: dict(command=f"echo {name}", inputs=task["inputs"])
                       for name, task in {**fixture, **consumers}.items()}
+            probes["demo-build"] = dict(command="echo build", inputs=wasm["demo-build"]["inputs"])
+            for name in (
+                "fixtures/authoring_v2/treasury/compiled.json", "fixtures/authoring_v2/sample/compiled.json",
+                "tools/norn-ts/src/builder/fixtures/example.json", "tools/norn-ts/fixtures/sample.ts",
+                "scripts/ci/wasm-parity.sh", "crates/norn-cell/tests/fixtures/engine-storage-v1.json",
+                "crates/norn-cell/tests/suites.rs", "crates/norn-testkit/src/lib.rs", "crates/norn-ir/src/lib.rs",
+                "crates/norn-cell-wasm/tests/local_cell.rs", "crates/norn-cell-do/tests/support/hosted.rs",
+                "crates/norn-cell-wasm/src/lib.rs", "NORN_PARITY_PROFILE",
+            ):
+                cases[name] = cases[name] | {"demo-build"}
             probes["test-policy"] = dict(command="echo policy", inputs=scripts["test-policy"]["inputs"])
             for name, owners in cases.items():
                 if name.startswith(("tools/norn-ts/", "packages/norn-sdk/")):
@@ -1295,14 +1305,15 @@ show
             self.assertEqual(task["deps"], ["rust:refresh"] if name == "cell" else ["~:cell-oracle"])
             self.assertEqual(task["options"]["mutex"], "oracle-cargo")
             self.assertEqual(task["outputs"], [f"/target/moon/native-parity/{name}/**/*"])
-        self.assertEqual(tasks["demo"]["options"]["mutex"], "native-cargo")
+        self.assertEqual(tasks["demo-build"]["options"]["mutex"], "native-cargo")
+        self.assertEqual(tasks["demo-build"]["deps"], ["rust:refresh"])
         self.assertEqual(tasks["cell-oracle"]["options"]["priority"], "high")
         for task in ("checker", "engine", "cell", "cell-conformance"):
             self.assertIn("/crates/norn-checker-wasm/scripts/build-pkg.sh", tasks[task]["inputs"])
         for name in ("demo", "parity"):
             self.assertIn("group://crates-parity", tasks[name]["inputs"])
             self.assertIn("group://wasm-parity-inputs", tasks[name]["inputs"])
-        self.assertEqual(set(tasks["demo"]["deps"]), {"~:checker", "~:cell", "~:cell-oracle"})
+        self.assertEqual(set(tasks["demo"]["deps"]), {"~:checker", "~:cell", "~:cell-oracle", "~:demo-build"})
         self.assertEqual(set(tasks["parity"]["deps"]), {
             "~:checker", "~:engine", "~:cell", "~:cell-conformance", "~:checker-oracle", "~:cell-oracle", "~:demo"})
         with tempfile.TemporaryDirectory() as tmp:
@@ -1310,19 +1321,26 @@ show
             (root / "scripts/ci").mkdir(parents=True)
             for name in ("wasm-parity.sh", "task-env.sh"):
                 shutil.copyfile(affected.REPO / "scripts/ci" / name, root / "scripts/ci" / name)
+            (root / "crates/norn-cell-do").mkdir(parents=True)
+            artifact = json.dumps(dict(reason="compiler-artifact", target=dict(kind=["test"], name="suites"),
+                                       executable=str(root / "host")))
             for name, body in {
+                "host": 'echo "host $* $NORN_CELL_WASM_DEMO" >> ../../trace\n'
+                        'if [ -z "$SKIP" ]; then echo "demo: offline refused; hosted commit ok"; fi\n'
+                        'exit "${HOST_STATUS:-0}"',
                 "wasm-bindgen": "echo wasm-bindgen 0.2.129",
                 "cargo": 'echo "cargo $* ${NORN_CELL_WASM_DEMO:-}" >> trace\n'
-                         'echo "${MBX_REMOTE_NAMESPACE:-local} ${MBX_REMOTE_MODE:-local}" >> namespaces',
+                         'echo "${MBX_REMOTE_NAMESPACE:-local} ${MBX_REMOTE_MODE:-local}" >> namespaces\n'
+                         f"echo '{artifact}'",
                 "node": 'echo "node $1" >> trace; exit "${NODE_STATUS:-0}"',
             }.items():
                 stub = root / name
                 stub.write_text("#!/bin/sh\n" + body + "\n")
                 stub.chmod(0o755)
             env = dict(PATH=tmp + os.pathsep + os.defpath, RUNNER_TEMP=tmp, HOME=tmp)
-            checker, cell, demo, compare = (tasks[name]["command"].split()
-                                            for name in ("checker-oracle", "cell-oracle", "demo", "parity"))
-            for command in (checker, cell, demo):
+            checker, cell, build, demo, compare = (
+                tasks[name]["command"].split() for name in ("checker-oracle", "cell-oracle", "demo-build", "demo", "parity"))
+            for command in (checker, cell, build, demo):
                 subprocess.run(command, cwd=root, env=env, check=True)
             trace = root / "trace"
             self.assertEqual(trace.read_text().count("--profile test "), 3)
@@ -1331,12 +1349,16 @@ show
             self.assertEqual(namespaces.read_text().splitlines(), ["local local"] * 3)
             namespaces.unlink()
             env.update(NORN_PARITY_PROFILE=profile, MBX_REMOTE_NAMESPACE="norn-oss-checks", MBX_REMOTE_MODE="read-only")
-            for command in (checker, cell, demo):
+            for command in (checker, cell, build, demo):
                 subprocess.run(command, cwd=root, env=env, check=True)
             self.assertEqual(trace.read_text().splitlines(), [
                 "cargo test --locked --profile dev -p norn-checker-wasm --test parity -- --test-threads=1 ",
                 "cargo test --locked --profile dev -p norn-cell-wasm ",
-                f"cargo test --locked --profile dev -p norn-cell-do --test suites v2_routes:: -- --nocapture {root}/target/moon/wasm/cell"])
+                "cargo test --locked --profile dev -p norn-cell-do --test suites --no-run --message-format=json-render-diagnostics ",
+                f"host v2_routes:: --nocapture {root}/target/moon/wasm/cell"])
+            for flag, code in (("SKIP", 1), ("HOST_STATUS", 19)):
+                failed = subprocess.run(demo, cwd=root, env={**env, flag: "19"}, capture_output=True)
+                self.assertEqual(failed.returncode, code)
             trace.unlink()
             subprocess.run(compare, cwd=root, env=env, check=True)
             self.assertEqual(trace.read_text().splitlines(), [
@@ -1368,7 +1390,7 @@ show
         parity = (affected.REPO / "scripts/ci/wasm-parity.sh").read_text()
         for line in parity.splitlines():
             if line.strip().startswith("with_checks_cache ") and " cargo test " in line:
-                command = line.strip().split(" -- ")[0].removesuffix(" v2_routes::")
+                command = line.strip().split(" -- ")[0].split(" --no-run")[0].removesuffix(" v2_routes::")
                 command = command.replace('"$profile"', self.jobs["test"]["env"]["NORN_PARITY_PROFILE"])
                 self.assertIn(f'(cd "$source_root" && {command} --no-run)', bake)
         self.assertIn('MBX_REMOTE_MODE="read-only"', bake)

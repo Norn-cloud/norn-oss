@@ -131,6 +131,28 @@ tasks:
       mutex: oracle-cargo
       priority: high
       runFromWorkspaceRoot: true
+  # Cache the test binary separately from the browser client and WASM
+  # packages. Building it requires neither oracle output nor wasm-bindgen.
+  demo-build:
+    command: "bash scripts/ci/wasm-parity.sh --build-demo"
+    inputs:
+      - "group://wasm-shared"
+      - "group://crates-demo"
+      - "/registry/**/*"
+      - "/tools/norn-ts/fixtures/**/*"
+      - "/tools/norn-ts/src/builder/fixtures/**/*"
+      - "/scripts/ci/wasm-parity.sh"
+      - "$NORN_PARITY_PROFILE"
+      - "$CARGO_PROFILE_DEV_DEBUG"
+      - "$CARGO_PROFILE_TEST_DEBUG"
+      - "!/crates/norn-cell-do/tests/v2_dev_host.ts"
+      - "!/crates/norn-cell-wasm/tests/parity/**/*.ts"
+      - "!/crates/norn-cell-wasm/tests/parity/**/*.mjs"
+    deps: ["rust:refresh"]
+    outputs: ["/target/moon/native-parity/host/suites"]
+    options:
+      mutex: native-cargo
+      runFromWorkspaceRoot: true
   demo:
     command: "bash scripts/ci/wasm-parity.sh --demo"
     inputs:
@@ -145,8 +167,8 @@ tasks:
       - "~:checker"
       - "~:cell"
       - "~:cell-oracle"
+      - "~:demo-build"
     options:
-      mutex: native-cargo
       runFromWorkspaceRoot: true
       runDepsInParallel: true
   parity:
