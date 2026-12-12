@@ -274,10 +274,10 @@ export const law = Norn.law("solvent", { on: Account, ${spec}, because: "x" })
     })
   }
 
-  test("a subject without a namespace has no owner to infer", () => {
-    const result = compileLaw("must: (self) => self.balance >= 0", "Account")
-    if (result.ok) throw new Error("accepted unqualified subject")
-    expect(result.diagnostics.map(d => d.message)).toEqual(expect.arrayContaining([expect.stringContaining('law subject "Account" is not a qualified type name')]))
+  test.each(["Account", "books.Account"])("law ownership follows subject qualification for %s", name => {
+    const result = compileLaw("must: (self) => self.balance >= 0", name)
+    expect(result.ok).toBe(name === "books.Account")
+    if (!result.ok) expect(result.diagnostics.map(d => d.message)).toEqual(expect.arrayContaining([expect.stringContaining('law subject "Account" is not a qualified type name')]))
   })
 
   test("within keeps the literal's exact value up to u64 milliseconds", () => {

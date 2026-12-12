@@ -6,9 +6,9 @@ import { formatSource } from "../src/fmt.ts"
 import { resolveNornBin } from "../src/native-compiler.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 
+const corpora = ["corpus/accept", "fixtures"]
 function sources(root: string): string[] {
-  return ["corpus/accept", "fixtures"].flatMap(dir => readdirSync(join(root, dir), { recursive: true, encoding: "utf8" })
-    .filter(path => path.endsWith(".ts")).map(path => join(root, dir, path)).sort())
+  return readdirSync(root, { recursive: true, encoding: "utf8" }).filter(path => path.endsWith(".ts")).map(path => join(root, path)).sort()
 }
 
 // Native formatting depends only on basename and text. Always run the second pass.
@@ -23,7 +23,7 @@ function firstPass(root: string, file: string, text: string): string {
 test("fmt_idempotent", () => {
   const batch = mkdtempSync(join(tmpdir(), "norn-fmt-check-"))
   try {
-    for (const file of sources(TOOL_ROOT)) {
+    for (const dir of corpora) for (const file of sources(join(TOOL_ROOT, dir))) {
       const once = firstPass(TOOL_ROOT, file, readFileSync(file, "utf8"))
       // The directory formatter ignores declarations. Preserve every basename in a separate directory.
       if (/\.d\.ts$/i.test(file)) expect(formatSource(file, once), file).toBe(once)
@@ -44,7 +44,7 @@ test("fmt_preserves_semantics", async () => {
     }
     const changed: string[] = []
     let unchanged = 0
-    for (const file of sources(before)) {
+    for (const dir of corpora) for (const file of sources(join(before, dir))) {
       const source = readFileSync(file, "utf8")
       const formatted = firstPass(before, file, source)
       if (formatted === source) {

@@ -31,7 +31,7 @@ test("domain constructors validate grouping and lexicon identity", () => {
   const from = Norn.object(d, { name: "Entry", properties: { label: T.text({ maxBytes: 120 }) } })
   expect(from.lifecycle).toBeNull()
   expect(Norn.lexicon({ id: "sales.invoice.labels" })).toMatchObject({ id: "sales.invoice", title: "sales.invoice" })
-  expect(Norn.lexicon(d, { id: "sales.invoice" }).id).toBe("sales.invoice")
+  for (const id of ["invoice", "sales.invoice", "sales.invoice.labels"]) expect(Norn.lexicon(d, { id }).id).toBe("sales.invoice")
   expect(() => Norn.lexicon(d, { id: "other.invoice" })).toThrow()
   // @ts-expect-error No lifecycle or declared status on Entry.
   Norn.view(d, { id: "counts", from, groupBy: ["status"], select: { count: Agg.count() } })
