@@ -155,39 +155,57 @@ fi
 "$norn_guard" report --root "$PWD" --base "$base_sha" --tests
 cargo fetch --locked
 scope=${NORN_CI_SCOPE:-full}
-public_api_changes=
-if [[ $scope == affected ]]; then
-  public_api_changes=$(git diff --name-only --no-renames "$base_sha...HEAD" -- \
-    crates/norn-expr/ vendor/zen/ Cargo.lock Cargo.toml \
-    crates/norn-skeleton-guard/src/ci/public_api_boundary.rs)
-fi
-if [[ $scope != affected || -n $public_api_changes ]]; then
-  if ! command -v cargo-public-api >/dev/null 2>&1; then
-    bash scripts/ci/install-public-api.sh "$upstream/bin"
-    export PATH="$upstream/bin:$PATH"
+# Each branch uses its own build outputs. Join all three even after a failure.
+public_api_boundary() {
+  public_api_changes=
+  if [[ $scope == affected ]]; then
+    public_api_changes=$(git diff --name-only --no-renames "$base_sha...HEAD" -- \
+      crates/norn-expr/ vendor/zen/ Cargo.lock Cargo.toml \
+      crates/norn-skeleton-guard/src/ci/public_api_boundary.rs)
   fi
-  ensure_tool cargo-public-api 0.52.0 cargo-public-api
-  rustup toolchain install nightly-2026-08-18 --profile minimal --no-self-update
-  "$norn_guard" public-api-boundary --root "$PWD" --toolchain nightly-2026-08-18
-else
-  echo "Public API boundary inputs are unchanged"
-fi
-ensure_tool cargo-deny 0.22.2 cargo-deny
-cargo deny --locked check
-cargo deny --locked --config "$PWD/deny.toml" "${guard[@]}" check
-workspace_status=0
-"$norn_guard" check --root "$PWD" --base "$base_sha" || workspace_status=$?
+  if [[ $scope != affected || -n $public_api_changes ]]; then
+    if ! command -v cargo-public-api >/dev/null 2>&1; then
+      bash scripts/ci/install-public-api.sh "$upstream/bin"
+      export PATH="$upstream/bin:$PATH"
+    fi
+    ensure_tool cargo-public-api 0.52.0 cargo-public-api
+    rustup toolchain install nightly-2026-08-18 --profile minimal --no-self-update
+    "$norn_guard" public-api-boundary --root "$PWD" --toolchain nightly-2026-08-18
+  else
+    echo "Public API boundary inputs are unchanged"
+  fi
+}
 
-if [[ $scope == affected ]]; then
-  merge_base=$(git merge-base "$base_sha" "$head_sha")
-  guard_changes=$(git diff --name-only --no-renames "$merge_base" "$head_sha" -- \
-    crates/norn-skeleton-guard/src/ \
-    crates/norn-skeleton-guard/tests/ \
-    crates/norn-skeleton-guard/Cargo.toml \
-    crates/norn-skeleton-guard/Cargo.lock)
-  if [[ -z $guard_changes ]]; then
-    exit "$workspace_status"
+workspace_checks() {
+  ensure_tool cargo-deny 0.22.2 cargo-deny
+  cargo deny --locked check
+  cargo deny --locked --config "$PWD/deny.toml" "${guard[@]}" check
+  "$norn_guard" check --root "$PWD" --base "$base_sha"
+}
+
+guard_tests() {
+  if [[ $scope == affected ]]; then
+    merge_base=$(git merge-base "$base_sha" "$head_sha")
+    guard_changes=$(git diff --name-only --no-renames "$merge_base" "$head_sha" -- \
+      crates/norn-skeleton-guard/src/ \
+      crates/norn-skeleton-guard/tests/ \
+      crates/norn-skeleton-guard/Cargo.toml \
+      crates/norn-skeleton-guard/Cargo.lock)
+    if [[ -z $guard_changes ]]; then
+      return 0
+    fi
   fi
-fi
-cargo test --locked --no-fail-fast "${guard[@]}" "${guard_target[@]}" -- --skip workspace_guards
-exit "$workspace_status"
+  cargo test --locked --no-fail-fast "${guard[@]}" "${guard_target[@]}" -- --skip workspace_guards
+}
+
+public_api_boundary &
+api_pid=$!
+workspace_checks &
+workspace_pid=$!
+guard_tests &
+tests_pid=$!
+status=0
+for pid in "$api_pid" "$workspace_pid" "$tests_pid"; do
+  wait "$pid" || status=$?
+done
+exit "$status"

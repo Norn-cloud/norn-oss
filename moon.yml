@@ -8,6 +8,7 @@ tasks:
   refresh:
     command: "bash scripts/ci/rust-refresh.sh"
     options:
+      priority: high
       cache: false
   format:
     command: "cargo fmt --all -- --check"

@@ -491,6 +491,44 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(result.stdout.startswith("run --locked --release"), status == 0)
                 self.assertTrue(result.stdout.strip().endswith("rivetkit-channel --require-lock"))
 
+    def test_guard_branches_join_and_propagate_independent_failures(self):
+        for file, task in (("moon.yml", "refresh"), ("scripts/moon.yml", "guard-suite")):
+            config = yaml.safe_load((affected.REPO / file).read_text())["tasks"][task]
+            self.assertEqual(config["options"]["priority"], "high")
+        suite = (affected.REPO / "scripts/ci/guard-suite.sh").read_text()
+        # Run the production branch launcher with no real downloads or Cargo.
+        script = """set -euo pipefail
+scope=$SCOPE
+base_sha=base
+head_sha=head
+norn_guard=gate
+guard=(--manifest-path guard.toml)
+guard_target=(--target-dir guard-target)
+ensure_tool() { :; }
+cargo-public-api() { :; }
+git() { if [[ $1 == merge-base ]]; then echo base; else echo "$CHANGES"; fi; }
+record() { echo "$1" >> trace; if [[ $FAIL == "$1" ]]; then return 19; fi; }
+rustup() { record rustup; }
+gate() { record "$1"; }
+cargo() { record "$1"; }
+""" + suite[suite.index("public_api_boundary() {"):]
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp) / "trace"
+            for failure in ("", "rustup", "public-api-boundary", "deny", "check", "test"):
+                result = subprocess.run(["bash", "-c", script], cwd=tmp, capture_output=True, text=True,
+                                        env=dict(SCOPE="full", FAIL=failure, CHANGES=""))
+                self.assertEqual(result.returncode, 19 if failure else 0, (failure, result.stderr))
+                calls = trace.read_text().splitlines()
+                self.assertIn("test", calls)
+                self.assertIn("rustup", calls)
+                self.assertEqual(calls.count("deny"), 1 if failure == "deny" else 2)
+                self.assertEqual("public-api-boundary" in calls, failure != "rustup")
+                self.assertEqual("check" in calls, failure != "deny")
+                trace.unlink()
+            subprocess.run(["bash", "-c", script], cwd=tmp, env=dict(SCOPE="affected", FAIL="", CHANGES=""),
+                           check=True, capture_output=True)
+            self.assertEqual(trace.read_text().splitlines(), ["deny", "deny", "check"])
+
     def test_guard_and_clippy_feedback_arrives_during_the_run(self):
         for path, task in (("moon.yml", "clippy"), ("crates/norn-skeleton-guard/moon.yml", "clippy"),
                            ("scripts/moon.yml", "guard-suite")):

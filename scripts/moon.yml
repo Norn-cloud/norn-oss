@@ -23,6 +23,7 @@ tasks:
     deps:
       - "rust:refresh"
     options:
+      priority: high
       cache: false
       runFromWorkspaceRoot: true
       outputStyle: stream
