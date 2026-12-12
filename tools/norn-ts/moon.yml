@@ -63,6 +63,7 @@ tasks:
       - "group://rust-shared"
       - "group://crates-native"
       - "group://crates-wasm-pkg"
+      - "/crates/norn-cell-do/tests/v2_dev_host.ts"
       - "/docs/authoring/agent-handbook.md"
       - "/docs/authoring/runnable/README.md"
     deps:

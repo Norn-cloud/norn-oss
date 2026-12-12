@@ -9,7 +9,9 @@ import { actionCaller, createNornClient, hostedTransport, wasmLocalCell } from "
 if (process.argv[2] === "--worker") {
   const artifacts = JSON.parse(readFileSync(process.argv[3] ?? "", "utf8"))
   process.stdout.write(`${JSON.stringify({ event: "compiled", gen: 1, sourceDigest: "treasury", ok: true, artifacts, definitions: [], sourceMap: [] })}\n`)
-  await new Promise(() => {})
+  // The host keeps this pipe open for the worker's lifetime.
+  await Bun.stdin.text()
+  process.exit(0)
 }
 const [pkgDir] = process.argv.slice(2)
 const { NORN_BIN: norn, NORN_DEV_HOST_BIN: host } = process.env

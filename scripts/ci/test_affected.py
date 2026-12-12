@@ -562,6 +562,7 @@ cargo() { record "$1"; }
     def test_isolated_authoring_runs_every_dependency_in_the_shared_pass(self):
         tasks = yaml.safe_load((affected.REPO / "tools/norn-ts/moon.yml").read_text())["tasks"]
         self.assertEqual(tasks["test"]["deps"], ["~:prepare"])
+        self.assertIn("/crates/norn-cell-do/tests/v2_dev_host.ts", tasks["test"]["inputs"])
         self.assertEqual(set(tasks["prepare"]["deps"]), {
             "~:install", "~:typecheck", "~:fixtures", "~:smoke", "rust:native", "wasm:checker", "wasm:cell"})
         self.assertEqual(tasks["smoke"]["deps"], ["rust:native"])
