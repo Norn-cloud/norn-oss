@@ -1,4 +1,4 @@
-const MAX_VERSION: Int;
+const CROSS_PAYLOAD: Bool;
 const TORN_APPLY: Bool;
 const RECOMPUTE_REPLAY: Bool;
 
@@ -48,7 +48,6 @@ impl State {
     }
 
     action apply(self, expected: Int) -> State {
-        require self.version < MAX_VERSION;
         if expected != self.version {
             Self { ..self, expected, result: 0, outcome: StaleApply }
         } else {
@@ -62,7 +61,7 @@ impl State {
         require let Some(call) = self.calls[slot];
         let base = Self { ..self, slot, expected: 0, result: 0 };
         match self.receipts[slot] {
-            Some(r) => if r.payload == call.payload {
+            Some(r) => if CROSS_PAYLOAD || r.payload == call.payload {
                 let result = if RECOMPUTE_REPLAY { result_of(self.version, call.payload) } else { r.result };
                 Self { ..base, result, outcome: Replayed }
             } else {
@@ -116,10 +115,14 @@ impl State {
     }
 
     fn no_cross_version_replay(self, next: State) -> Bool {
-        (all i in {0, 1} { self.receipts[i] != None ==> next.receipts[i] == self.receipts[i] })
+        (all i in {0, 1} { (self.receipts[i] != None || i != next.slot || next.outcome != Committed) ==> next.receipts[i] == self.receipts[i] })
             && (next.outcome == Replayed ==> (match self.receipts[next.slot] {
                 Some(r) => next.result == r.result
-                    && next.result == result_of(r.version, r.payload),
+                    && next.result == result_of(r.version, r.payload)
+                    && (match self.calls[next.slot] {
+                        Some(c) => c.payload == r.payload,
+                        None => false,
+                    }),
                 None => false,
             }))
     }
@@ -128,7 +131,7 @@ impl State {
 model apply {
     const TORN_APPLY = false;
     const RECOMPUTE_REPLAY = false;
-    const MAX_VERSION = 64;
+    const CROSS_PAYLOAD = false;
     init = State::init;
     next = State::next;
     constraints = [State::small];
@@ -141,6 +144,12 @@ model torn_cutover {
     ..apply;
     const TORN_APPLY = true;
     expect = invariant(State::no_torn_reads);
+}
+
+model replay_conflict {
+    ..apply;
+    const CROSS_PAYLOAD = true;
+    expect = step_property(State::no_cross_version_replay);
 }
 
 model replay_recomputed {

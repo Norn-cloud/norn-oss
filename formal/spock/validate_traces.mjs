@@ -91,9 +91,11 @@ const ORACLES = {
       commit_under_begun_version: (s, n) =>
         n.outcome !== "Committed" || (s.calls[n.slot] !== null && s.calls[n.slot].version === s.version),
       no_cross_version_replay: (s, n) => {
-        const kept = s.receipts.every((r, i) => r === null || eq(n.receipts[i], r));
+        const kept = s.receipts.every((r, i) =>
+          (r === null && i === n.slot && n.outcome === "Committed") || eq(n.receipts[i], r));
         const r = s.receipts[n.slot];
-        return kept && (n.outcome !== "Replayed" || (r !== null && n.result === r.result && n.result === r.version * 10 + r.payload));
+        return kept && (n.outcome !== "Replayed" || (r !== null && s.calls[n.slot]?.payload === r.payload &&
+          n.result === r.result && n.result === r.version * 10 + r.payload));
       },
     },
   },
@@ -239,6 +241,7 @@ function selfTest(bin, requireSpock) {
       commitment: ["transfer (ok)", "replay_credit (invariant(State::conservation))",
         "undrained_fence (step_property(State::drained))"],
       definitions_apply: ["apply (ok)", "torn_cutover (invariant(State::no_torn_reads))",
+        "replay_conflict (step_property(State::no_cross_version_replay))",
         "replay_recomputed (step_property(State::no_cross_version_replay))"],
       upload_worker: ["worker (ok)", "stale_receipt_accepted (step_property(State::stale_receipt_rejected))",
         "orphan_release (ok)", "orphan_unfair (property(State::orphan_released))"],
