@@ -97,7 +97,7 @@ pub struct TimerDeadline<'a> {
 pub const fn retry_deadline(due: u64, incarnation: u64, retry: Option<(u64, u64)>) -> u64 {
     match retry {
         Some((generation, at)) if generation == incarnation && at > due => at,
-        _ => due,
+        None | Some(_) => due,
     }
 }
 
