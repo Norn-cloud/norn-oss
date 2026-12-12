@@ -10,7 +10,7 @@ const native = process.env.NORN_BIN
 const pkg = process.env.NORN_CHECKER_WASM_PKG
 if (process.env.CI && (!native || !pkg || !checker)) throw new Error("Client comparison requires the built CLI and WASM checker")
 
-test.each(["operations", "publication"])("%s report agrees across the CLI and WASM with unobserved clients left unknown", async journey => {
+test.each(["commerce", "operations", "publication"])("%s report agrees across the CLI and WASM with unobserved clients left unknown", async journey => {
   if (!native || !pkg || !checker) return
   const abi: unknown = await import(pathToFileURL(join(pkg, "norn_checker_wasm.js")).href)
   if (!abi || typeof abi !== "object" || !("compareClients" in abi) || typeof abi.compareClients !== "function") {
@@ -19,8 +19,8 @@ test.each(["operations", "publication"])("%s report agrees across the CLI and WA
   const { compareClients } = abi
   const fixture = (suffix: string) => JSON.parse(readFileSync(join(import.meta.dir, "../../../fixtures/completeness", journey + suffix + ".json"), "utf8"))
   const probe = fixture("")
-  for (const window of fixture(".windows")) probe.evidence.push({ pins: probe.pins, observations: [], window })
-  const policy = fixture(".policy")
+  const policy = journey === "commerce" ? undefined : fixture(".policy")
+  if (policy) for (const window of fixture(".windows")) probe.evidence.push({ pins: probe.pins, observations: [], window })
   const dir = mkdtempSync(join(tmpdir(), "norn-comparison-"))
   try {
     const file = join(dir, "comparison.json")
@@ -34,6 +34,7 @@ test.each(["operations", "publication"])("%s report agrees across the CLI and WA
     const web = JSON.parse(compareClients(empty))
     const local = cli(empty)
     expect(local).toEqual(web)
+    if (journey === "commerce") expect(local.reference).toEqual(fixture(".report"))
     expect(local.reference).toMatchObject({ origin: "synthetic", definitionRevision: probe.pins.definitionRevision })
     const exercises = [local, web].map(({ reference }, i) => ({
       surface: i === 0 ? "cli" : "web", expectedAccess: "allowed", outcome: { projection: reference },
@@ -42,6 +43,11 @@ test.each(["operations", "publication"])("%s report agrees across the CLI and WA
     const result = cli(paired)
     expect(result).toEqual(JSON.parse(compareClients(paired)))
     expect(result.clients.map((c: { verdict: string }) => c.verdict)).toEqual(["match", "unknown", "match", "unknown"])
+    const stale = { ...web.reference, definitionRevision: "stale" }
+    const drift = JSON.stringify({ probe, policy, exercises: [exercises[0], { surface: "web", expectedAccess: "allowed", outcome: { projection: stale } }] })
+    const changed = cli(drift)
+    expect(changed).toEqual(JSON.parse(compareClients(drift)))
+    expect(changed.clients[2]).toMatchObject({ surface: "web", verdict: "mismatch" })
     const duplicate = paired.replace('"pins":', '"pins":{},"pins":')
     expect(cli(duplicate)).toMatchObject({ code: "cli.error", message: expect.stringContaining("duplicate JSON key") })
     expect(() => compareClients(duplicate)).toThrow("duplicate JSON key")
