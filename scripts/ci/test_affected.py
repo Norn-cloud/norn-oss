@@ -723,6 +723,9 @@ cargo() {
         fixture["effect-declarations"] = tasks("crates/norn-authoring/moon.yml")["fixture-inputs"]
         source = {"authoring", "dev-host", "registry-sources", *consumers} - {"shared"}
         dependencies = source | {"cli-fixtures", "effect-declarations"}
+        native_tests = {"clippy", "tests-1", "tests-2"}
+        release_tests = native_tests | {"features", "runnable-status"}
+        binary_users = native_tests | {"fixtures", "smoke", "clients"}
         cases = {
             "tools/norn-ts/bun.lock": dependencies,
             "tools/norn-ts/package.json": dependencies | {"demo", "parity"},
@@ -750,16 +753,16 @@ cargo() {
             "crates/norn-checker-wasm/tests/parity/parity.mjs": {"parity"},
             "crates/norn-cell-wasm/tests/parity/parity.mjs": {"parity"},
             "crates/norn-cell-do/tests/v2_dev_host.ts": {"dev-host"},
-            "crates/norn-cli/src/main.rs": {"native", "authoring", "dev-host"},
-            "crates/norn-cell/tests/fixtures/engine-storage-v1.json": {"rivet"},
-            "crates/norn-cell/tests/suites.rs": set(),
-            "crates/norn-testkit/src/lib.rs": {"demo", "parity"},
-            "crates/norn-checker-wasm/tests/parity/cases.json": {"checker-oracle", "parity"},
-            "crates/norn-cell-wasm/tests/local_cell.rs": {"cell-oracle", "demo", "parity"},
-            "crates/norn-cell-do/tests/support/hosted.rs": {"demo", "parity"},
-            "crates/norn-cell-wasm/src/lib.rs": rust_fixture - {"checker", "checker-oracle"},
-            "crates/norn-checker-wasm/src/lib.rs": rust_fixture - {"cell", "cell-oracle", "rivet"},
-            "crates/norn-ir/src/lib.rs": rust_fixture,
+            "crates/norn-cli/src/main.rs": binary_users | {"native", "authoring", "dev-host"},
+            "crates/norn-cell/tests/fixtures/engine-storage-v1.json": release_tests | {"rivet"},
+            "crates/norn-cell/tests/suites.rs": release_tests,
+            "crates/norn-testkit/src/lib.rs": release_tests | {"demo", "parity"},
+            "crates/norn-checker-wasm/tests/parity/cases.json": native_tests | {"checker-oracle", "parity"},
+            "crates/norn-cell-wasm/tests/local_cell.rs": native_tests | {"features", "cell-oracle", "demo", "parity"},
+            "crates/norn-cell-do/tests/support/hosted.rs": native_tests | {"features", "demo", "parity"},
+            "crates/norn-cell-wasm/src/lib.rs": (rust_fixture - {"checker", "checker-oracle"}) | binary_users | {"features"},
+            "crates/norn-checker-wasm/src/lib.rs": (rust_fixture - {"cell", "cell-oracle", "rivet"}) | binary_users,
+            "crates/norn-ir/src/lib.rs": rust_fixture | binary_users | release_tests,
             "NORN_WASM_OPT": {"checker", "cell", "demo", "parity", "authoring", "dev-host"},
             "NORN_PARITY_PROFILE": {"checker-oracle", "cell-oracle", "demo", "parity"},
         }
@@ -768,8 +771,6 @@ cargo() {
             (root / ".moon/tasks").mkdir(parents=True)
             (root / ".moon/workspace.yml").write_text("projects: {rust: '.'}\n")
             shutil.copyfile(affected.REPO / ".moon/tasks/all.yml", root / ".moon/tasks/all.yml")
-            # Probe the shared TypeScript inputs without changing what the
-            # package-specific Rust fixture cases below exercise.
             probes = {name: dict(command=f"echo {name}", inputs=task["inputs"])
                       for name, task in {**fixture, **consumers}.items()}
             (root / "moon.yml").write_text(yaml.safe_dump({"tasks": probes}))
@@ -777,25 +778,43 @@ cargo() {
             def run(*cmd):
                 subprocess.run(cmd, cwd=root, env=env, check=True, stdout=subprocess.PIPE)
             run("git", "init", "-q", "-b", "main")
-            for name in cases:
-                if "/" in name:
-                    (root / name).parent.mkdir(parents=True, exist_ok=True)
-                    (root / name).write_text("before")
-            for name, expected in [("", set(fixture)), *cases.items()]:
-                if "/" in name:
-                    (root / name).write_text("after")
-                elif name:
-                    env[name] = "0"
+            # Moon 2.6.8 stores the exact inputs behind each task hash. Check
+            # every path and variable independently on both sides of the edit,
+            # then exercise cold, warm, selective and combined cache restores.
+            cache = root / ".moon/cache"
+            selective = "tools/norn-ts/test/sample.test.ts"
+            phases = {"cold": set(cases), "warm": set(), "selective": {selective}, "combined": set(cases) - {selective}}
+            for phase, edits in phases.items():
+                for name in edits:
+                    if "/" in name:
+                        (root / name).parent.mkdir(parents=True, exist_ok=True)
+                        (root / name).write_text(f"{phase}-{name}")
+                    elif phase != "cold":
+                        env[name] = "0"
                 run("git", "add", "moon.yml", "tools", "crates", "scripts", "fixtures", ".config")
                 run("git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "commit", "-qm", "change", "--allow-empty")
-                shared = not name or name.startswith(("tools/norn-ts/", "scripts/", "fixtures/", ".config/")) or name.endswith(("cli.contract.json", ".mjs", "v2_dev_host.ts"))
-                if not name:
-                    expected = set(probes)
-                run("moon", "run", *(f"rust:{task}" for task in (probes if shared else fixture)))
-                report = json.loads((root / ".moon/cache/runReport.json").read_bytes())
+                run("moon", "run", *(f"rust:{task}" for task in probes))
+                report = json.loads((cache / "runReport.json").read_bytes())
                 ran = {action["node"]["params"]["target"].split(":")[1] for action in report["actions"]
                        if action["node"]["action"] == "run-task" and not action["status"].startswith("cached")}
-                self.assertEqual(ran, expected, name)
+                expected = set(probes) if phase == "cold" else set().union(*(cases[name] for name in edits))
+                self.assertEqual(ran, expected, phase)
+                if phase in ("cold", "combined"):
+                    self.check_moon_inputs(root, probes, cases, env)
+
+    def check_moon_inputs(self, root, probes, cases, env):
+        cache = root / ".moon/cache"
+        digests = {name: hashlib.sha256((root / name).read_bytes()).hexdigest() if "/" in name else env.get(name)
+                   for name in cases}
+        for task in probes:
+            state = json.loads((cache / "states/rust" / task / "lastRun.json").read_bytes())
+            key = state["hash"]
+            blob = (cache / "blobs" / key[:2] / key[2:]).read_bytes()
+            self.assertEqual(hashlib.sha256(blob).hexdigest(), key)
+            inputs, = json.loads(blob)
+            actual = inputs["inputs"] | inputs["inputEnv"]
+            self.assertEqual({name: actual[name] for name in cases if name in actual},
+                             {name: digests[name] for name, owners in cases.items() if task in owners}, task)
 
     def test_isolated_authoring_runs_every_dependency_in_the_shared_pass(self):
         tasks = yaml.safe_load((affected.REPO / "tools/norn-ts/moon.yml").read_text())["tasks"]
