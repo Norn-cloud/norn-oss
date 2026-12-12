@@ -46,6 +46,8 @@ struct Trace {
 }
 
 impl Trace {
+    /// After the fence, no quota or reservation is readable. Check the denial
+    /// instead of substituting the last known balance for an observation.
     fn record(&mut self, src: &NornCell, dst: &NornCell, action: &str, outcome: &str) -> Run<()> {
         let phase = match src.handoff()? {
             Phase::Active => "Active",
@@ -67,8 +69,6 @@ impl Trace {
                 !src.outbox(0, 1)?.value.is_empty(),
             )
         } else {
-            // After the fence, no quota or reservation is readable. Check the denial
-            // instead of substituting the last known balance for an observation.
             match src.allocation(&self.budget) {
                 Err(Fe::Fenced) if phase != "Retired" => {}
                 Err(Fe::Redirect(cell)) if phase == "Retired" && cell == dst.ownership().cell => {}
@@ -145,6 +145,8 @@ fn setup(dir: &tempfile::TempDir) -> Run<(NornCell, NornCell, PartitionTopology,
     Ok((src, dst, topology, trace))
 }
 
+/// Exercise each independent reason the source is not drained. The released
+/// case has acknowledged delivery but still awaits the terminal reply.
 fn history(result: State) -> Run<Vec<Value>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("source");
@@ -189,8 +191,6 @@ fn history(result: State) -> Run<Vec<Value>> {
     trace.record(&src, &dst, "resolve", "Applied")?;
     assert_eq!(dst.receive(now, &a, &msg)?, receipt);
     trace.record(&src, &dst, "deliver", "Duplicate")?;
-    // Exercise each independent reason the source is not drained. The released
-    // case has acknowledged delivery but still awaits the terminal reply.
     let early_ack = result == State::Released;
     if early_ack {
         src.acknowledge(now, &msg)?;

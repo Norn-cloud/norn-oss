@@ -17,7 +17,9 @@ tasks:
       # Keep host build scripts out of the CLI prefetch history. Each
       # command gets its own process ID for the compiler session report.
       wasm_target() (with_checks_cache wasm-target "$@")
-      wasm_target cargo check --locked --target wasm32-unknown-unknown -p norn-canonical -p norn-ir -p norn-cert -p norn-core -p norn-expr -p norn-checker -p norn-ui-checker -p norn-datalog -p norn-authz -p norn-kernel -p norn-builtins -p norn-projections -p norn-match -p norn-mc -p norn-api
+      wasm_target bash -e <<'RING_ZERO'
+      cargo check --locked --target wasm32-unknown-unknown -p norn-canonical -p norn-ir -p norn-cert -p norn-core -p norn-expr -p norn-checker -p norn-ui-checker -p norn-datalog -p norn-authz -p norn-kernel -p norn-builtins -p norn-projections -p norn-match -p norn-mc -p norn-api
+      RING_ZERO
       wasm_target cargo check --locked -p norn-cell --no-default-features --target wasm32-unknown-unknown
       wasm_target bash scripts/ci/task-env.sh clippy checker-wasm --locked -p norn-checker-wasm --target wasm32-unknown-unknown
       wasm_target bash scripts/ci/task-env.sh clippy cell-wasm --locked -p norn-cell-wasm --target wasm32-unknown-unknown
