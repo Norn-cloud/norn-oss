@@ -1479,6 +1479,30 @@ exit "${FAIL:-0}"
                                                  capture_output=True, text=True)
                         self.assertEqual((failure.returncode, failure.stdout.split()[3]), (19, "2"))
 
+    def test_wasm_incremental_profile_tracks_the_base_writer(self):
+        job = self.jobs["test"]
+        script = next(step["run"] for step in job["steps"] if step.get("id") == "tasks")
+        workflow = ".github/workflows/ci.yml"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / "scripts/ci").mkdir(parents=True)
+            (root / "scripts/ci/moon-group.sh").write_text(
+                'echo "$CARGO_PROFILE_WASM_RELEASE_LTO ${CARGO_PROFILE_WASM_CELL_LTO:-inherit} $CARGO_PROFILE_WASM_RELEASE_CODEGEN_UNITS"')
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            for seeded in (False, True):
+                (root / workflow).write_text((affected.REPO / workflow).read_text() if seeded else
+                                             '      CARGO_PROFILE_WASM_RELEASE_LTO: "false"\n')
+                subprocess.run(["git", "add", workflow], cwd=root, check=True)
+                subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+                                "commit", "-qm", "base"], cwd=root, check=True)
+                for scope in ("affected", "full"):
+                    env = {k: v for k, v in job["env"].items() if k.startswith("CARGO_PROFILE_WASM_")}
+                    env.update(NORN_CI_BASE="HEAD", NORN_CI_TASK="checks-runtime", NORN_CI_SCOPE=scope)
+                    result = subprocess.check_output(["bash", "-eu", "-c", script], cwd=root, env=env, text=True)
+                    expected = "off off 16" if seeded or scope == "full" else "false inherit 16"
+                    self.assertEqual(result.splitlines()[-1], expected)
+
     def test_wasm_package_cache_distinguishes_ci_optimization_settings(self):
         groups = yaml.safe_load((affected.REPO / ".moon/tasks/all.yml").read_text())["fileGroups"]
         knobs = {key for key in self.jobs["test"]["env"] if key.startswith(("CARGO_PROFILE_WASM_", "NORN_WASM_"))}

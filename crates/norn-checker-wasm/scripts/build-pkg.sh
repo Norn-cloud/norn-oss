@@ -125,7 +125,13 @@ raw_sha256="$(sha256sum < "${wasm}" | cut -d' ' -f1)"
 bg_sha256="$(sha256sum < "${bg}" | cut -d' ' -f1)"
 js_sha256="$(sha256sum < "${out}/${name}.js" | cut -d' ' -f1)"
 {
-  echo "${package} ${version} size report (profile ${profile}: opt-level=${opt}, lto, codegen-units=1; wasm-opt: ${wasm_opt})"
+  lto=${CARGO_PROFILE_WASM_RELEASE_LTO:-true}
+  units=${CARGO_PROFILE_WASM_RELEASE_CODEGEN_UNITS:-1}
+  if [[ $profile == wasm-cell ]]; then
+    lto=${CARGO_PROFILE_WASM_CELL_LTO:-$lto}
+    units=${CARGO_PROFILE_WASM_CELL_CODEGEN_UNITS:-$units}
+  fi
+  echo "${package} ${version} size report (profile ${profile}: opt-level=${opt}, lto=${lto}, codegen-units=${units}; wasm-opt: ${wasm_opt})"
   echo "${name}_bg.wasm: ${raw_bytes} bytes (gzip -9: ${gzip_bytes} bytes)"
   echo "before wasm-opt:           ${bindgen_bytes} bytes (gzip -9: ${bindgen_gzip_bytes} bytes)"
   echo "${name}.js:      ${js_bytes} bytes"

@@ -284,10 +284,11 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      # Skip full single-threaded wasm LTO and wasm-opt -Oz in CI:
-      # parity tests check behavior, while full LTO + wasm-opt -Oz runs in
-      # release.yml and nightly.yml rather than on every ci.yml push.
-      CARGO_PROFILE_WASM_RELEASE_LTO: "false"
+      # Cargo false still permits local ThinLTO across codegen units.
+      # Explicit off lets mbx seed optimized workspace crates incrementally.
+      # Release and nightly retain full LTO and wasm-opt.
+      CARGO_PROFILE_WASM_RELEASE_LTO: "off"
+      CARGO_PROFILE_WASM_CELL_LTO: "off"
       CARGO_PROFILE_WASM_RELEASE_CODEGEN_UNITS: "16"
       NORN_WASM_OPT: "0"
       # Share the CLI build's dependency profile for the short native oracles.
@@ -388,6 +389,12 @@ jobs:
             ! git grep -q -F 'export CARGO_PROFILE_TEST_LTO=' "$NORN_CI_BASE" -- scripts/ci/moon-group.sh; then
             export CARGO_PROFILE_TEST_LTO=false
             echo 'Using the base native cache profile (test LTO=false)'
+          fi
+          if [[ $NORN_CI_TASK == checks* && $NORN_CI_SCOPE == affected ]] &&
+            ! git grep -q -E '^[[:space:]]+CARGO_PROFILE_WASM_RELEASE_LTO: "off"$' "$NORN_CI_BASE" -- .github/workflows/ci.yml; then
+            export CARGO_PROFILE_WASM_RELEASE_LTO=false
+            unset CARGO_PROFILE_WASM_CELL_LTO
+            echo 'Using the base WASM cache profile'
           fi
           if [[ $NORN_CI_TASK == native-2 || $NORN_CI_TASK == native-tests ]]; then
             dir=$(mktemp -d "$RUNNER_TEMP/cli-contract.XXXXXX")
