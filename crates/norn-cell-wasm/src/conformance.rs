@@ -54,6 +54,7 @@ pub fn conformance_json(manifest: &str) -> Result<String, CellError> {
         .map_err(|e| input_error("conformance", e))
 }
 
+/// Check required reads a and b, optional c and both fuel limits for the same program digest.
 fn core_row(source: &str, c: Option<i64>, columns: &BTreeMap<String, CoreType>) -> Json {
     let env = CoreEnv {
         aliases: BTreeMap::from([("root".to_owned(), ReadSource::Snapshot)]),
@@ -83,7 +84,6 @@ fn core_row(source: &str, c: Option<i64>, columns: &BTreeMap<String, CoreType>) 
         reads.retain(|key, _| {
             snapshot.is_some_and(|set| set.reads.contains(key) || set.exists.contains(key))
         });
-        // The manifest declares a and b as required and c as optional.
         for key in [path("a")?, path("b")?] {
             if reads.contains_key(&key) {
                 let mut missing = reads.clone();
@@ -109,7 +109,6 @@ fn core_row(source: &str, c: Option<i64>, columns: &BTreeMap<String, CoreType>) 
         if !prefetch.whole_aliases.is_empty() || !prefetch.covers(&report.executed_reads) {
             return None;
         }
-        // Validated inputs bind to the same program digest at both fuel limits.
         let at_budget = |budget| {
             let limited = admit_core(
                 core.program().clone(),
