@@ -255,14 +255,14 @@ pub(crate) fn scan_source(path: &str, text: &str) -> Vec<Violation> {
                     }
                 }
             }
-            TokenKind::Identifier(ref ident) if is_forbidden(ident) => {
+            TokenKind::Identifier(ident) if is_forbidden(ident) => {
                 if emitted.insert((token.line, ident.as_str())) {
                     findings.push(violation(GUARD, format!(
                         "{path}:{}: hardcoded locale map identifier `{ident}`; resolve labels from GET /v1/labels?locale=... (LEXICON-1) or <T>", token.line
                     )));
                 }
             }
-            TokenKind::String(ref key)
+            TokenKind::String(key)
                 if is_forbidden(key)
                     && previous.is_some_and(|token| {
                         matches!(&token.kind, TokenKind::Punct('{' | ','))
