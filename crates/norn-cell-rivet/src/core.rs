@@ -653,11 +653,12 @@ impl CellCore {
         Ok(connect.next_sync_due(now_ms))
     }
 
-    /// Advance the running sync of `id` with the response to its last plan.
+    /// Advance the running sync of `id` with the response (status, `Link`
+    /// header, body) to its last plan.
     pub fn sync_step(
         &mut self,
         id: &str,
-        response: Option<(u16, &[u8])>,
+        response: Option<(u16, Option<&str>, &[u8])>,
         now_ms: u64,
         rows: Option<usize>,
     ) -> String {

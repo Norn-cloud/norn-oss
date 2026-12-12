@@ -126,7 +126,7 @@ pub use business_pack::{
     SourceImportMode, SourceImporter, SourceRedistribution, TermCorrespondence,
 };
 pub use connector::{
-    ApiKeyFormat, ConnectorAuth, ConnectorChildMergeProfile, ConnectorCommand,
+    ApiKeyFormat, ApiKeyHeader, ConnectorAuth, ConnectorChildMergeProfile, ConnectorCommand,
     ConnectorConflictCategory, ConnectorConflictRule, ConnectorCursor, ConnectorCustomStepHook,
     ConnectorIdempotencyProfile, ConnectorKeysetProfile, ConnectorLifecycleProfile,
     ConnectorLookup, ConnectorLookupFilter, ConnectorLookupValue, ConnectorMapping,

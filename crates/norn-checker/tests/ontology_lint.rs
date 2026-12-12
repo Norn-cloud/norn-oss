@@ -215,47 +215,14 @@ fn mapping_requiredness_uses_the_effective_model() {
     assert!(clean, "{negative:#?}");
 }
 
+#[rustfmt::skip]
 #[test]
 fn smells_follow_their_thresholds() {
     for (rule, polarity, code, threshold, expected) in [
-        (
-            "NORN-OBJ-002",
-            "positive",
-            "ontology.lint.mega_object",
-            LintThresholds::default(),
-            true,
-        ),
-        (
-            "NORN-OBJ-002",
-            "positive",
-            "ontology.lint.mega_object",
-            LintThresholds {
-                mega_object_max_members: 41,
-                ..LintThresholds::default()
-            },
-            false,
-        ),
-        (
-            "NORN-OBJ-003",
-            "negative",
-            "ontology.lint.deep_hierarchy",
-            LintThresholds {
-                deep_hierarchy_max_depth: 2,
-                ..LintThresholds::default()
-            },
-            true,
-        ),
-        (
-            "NORN-SRC-003",
-            "negative",
-            "ontology.lint.source_mirroring",
-            LintThresholds {
-                source_mirror_min_shared: 4,
-                source_mirror_min_percent: 60,
-                ..LintThresholds::default()
-            },
-            true,
-        ),
+        ("NORN-OBJ-002", "positive", "ontology.lint.mega_object", LintThresholds::default(), true),
+        ("NORN-OBJ-002", "positive", "ontology.lint.mega_object", LintThresholds { mega_object_max_members: 41, ..LintThresholds::default() }, false),
+        ("NORN-OBJ-003", "negative", "ontology.lint.deep_hierarchy", LintThresholds { deep_hierarchy_max_depth: 2, ..LintThresholds::default() }, true),
+        ("NORN-SRC-003", "negative", "ontology.lint.source_mirroring", LintThresholds { source_mirror_min_shared: 4, source_mirror_min_percent: 60, ..LintThresholds::default() }, true),
     ] {
         let findings = lint_fixture_with(rule, polarity, &threshold);
         assert_eq!(

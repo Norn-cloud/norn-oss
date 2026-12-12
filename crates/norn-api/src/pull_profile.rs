@@ -231,7 +231,12 @@ impl PullProfile {
 
 fn ordering_pointer(feed: &Feed) -> &str {
     match feed.paging {
-        Paging::Cursor { .. } | Paging::Token { .. } | Paging::LastItem { .. } => feed
+        Paging::Cursor { .. }
+        | Paging::Token { .. }
+        | Paging::LastItem { .. }
+        | Paging::LinkHeader { .. }
+        | Paging::Offset { .. }
+        | Paging::Page { .. } => feed
             .version_path
             .strip_prefix("content:")
             .unwrap_or(&feed.version_path),

@@ -212,7 +212,11 @@ impl<'a> SetPasses<'a> {
         early.extend(observe.when(
             self.kinds.contains(&ArtifactKind::Connector),
             CheckPhase::ToolEffects,
-            || crate::tool_effect::check_artifact_set(artifacts, base),
+            || {
+                let mut findings = crate::tool_effect::check_artifact_set(artifacts, base);
+                findings.extend(crate::webhook_binding::check_set(artifacts, base));
+                findings
+            },
         ));
         early.extend(observe.when(
             self.kinds.contains(&ArtifactKind::BusinessPack)

@@ -977,7 +977,7 @@ impl CellActor {
                 return Ok(unavailable_response("host.unavailable").into());
             }
             then_steps = then_steps.saturating_add(1);
-            let (status, bytes) = perform(&self.http.any, &planned).await;
+            let (status, _link, bytes) = perform(&self.http.any, &planned).await;
             let now = now_ms();
             reply = self
                 .cell
@@ -1116,7 +1116,7 @@ impl CellActor {
     async fn sync_step(
         &self,
         id: &str,
-        response: Option<(u16, Vec<u8>)>,
+        response: Option<(u16, Option<String>, Vec<u8>)>,
         rows: usize,
     ) -> Result<Value> {
         let id = id.to_owned();
@@ -1128,7 +1128,7 @@ impl CellActor {
                     &id,
                     response
                         .as_ref()
-                        .map(|(status, body)| (*status, body.as_slice())),
+                        .map(|(status, link, body)| (*status, link.as_deref(), body.as_slice())),
                     now,
                     Some(rows),
                 ),

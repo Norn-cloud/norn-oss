@@ -127,6 +127,7 @@ mod typed_roots_post_slice;
 pub mod v2_ext;
 mod v2_mc;
 pub mod verification;
+mod webhook_binding;
 
 pub use action_set::{check_action_firing, check_action_set};
 pub use agent::{AgentContext, check_agent};
