@@ -35,6 +35,7 @@ import json
 import os
 import subprocess
 import tomllib
+from functools import cached_property
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -63,6 +64,17 @@ DOCS_ONLY_EXCLUDED_PREFIXES = (
 )
 
 
+def shard_packages(active: set[str], shard: str) -> set[str]:
+    """Use the same partition when scheduling jobs and constructing Cargo arguments."""
+    if shard == "shard-1":
+        return active & SHARD_1_CRATES
+    if shard == "shard-2":
+        return active - SHARD_1_CRATES
+    if shard == "all":
+        return active
+    raise SystemExit(f"unknown cargo-args shard {shard!r}")
+
+
 class Plan:
     """The affected tasks and crates of one change, read from Moon once."""
 
@@ -82,6 +94,7 @@ class Plan:
         project, task = target.split(":", 1)
         return [dep["target"] for dep in self.tasks[project][task].get("deps", [])]
 
+    @cached_property
     def crate_projects(self) -> dict[str, str]:
         """Moon project id -> Cargo package name of every `rust-crate` project."""
         crates = {}
@@ -104,7 +117,7 @@ class Plan:
             raise SystemExit(f"{SHARED} must be runInCI, or a shared change could select no crate")
         if SHARED in affected_tasks:
             return None
-        crates = self.crate_projects()
+        crates = self.crate_projects
         reached = {project for project in affected_projects if project in crates}
         tested = set(reached)
         for project_id in crates:
@@ -138,7 +151,12 @@ class Plan:
         assert affected_tasks is not None
         fixed = list(ALWAYS.get(group, ()))
         crates = self.crates()
-        chosen = [target for target in members if target not in fixed
+        empty_shards = set()
+        if crates is not None:
+            for index in (1, 2):
+                if not shard_packages(set(crates), f"shard-{index}"):
+                    empty_shards.add(f"rust:tests-{index}")
+        chosen = [target for target in members if target not in fixed and target not in empty_shards
                   and (target in affected_tasks or not self.has_file_inputs(target))
                   and not (target in CRATE_SCOPED and crates == [])]
         return fixed + chosen
@@ -182,7 +200,6 @@ def load() -> Plan:
     if scope == "full":
         # Full groups run every crate and need only the task graph.
         return Plan(tasks, [], None, None)
-    projects = _moon("projects", env=env)["projects"]
     base = os.environ.get("NORN_CI_BASE", "")
     if not base:
         raise SystemExit("NORN_CI_BASE must name the pull request's base commit")
@@ -193,6 +210,10 @@ def load() -> Plan:
     affected_tasks = {target for project, entries in
                       _moon("tasks", "--affected", "--downstream", "deep", env=env)["tasks"].items()
                       for target in (entry["target"] for entry in entries.values())}
+    if SHARED in affected_tasks:
+        # Shared inputs select the workspace regardless of the project graph.
+        return Plan(tasks, [], affected_tasks, set())
+    projects = _moon("projects", env=env)["projects"]
     affected_projects = {project["id"] for project in
                          _moon("projects", "--affected", "--downstream", "deep", env=env)["projects"]}
     return Plan(tasks, projects, affected_tasks, affected_projects)
@@ -243,18 +264,12 @@ def workspace_packages(root: Path = REPO) -> list[str]:
 
 def cargo_args(selected: str, root: Path = REPO, shard: str = "all") -> list[str]:
     """`--workspace`, minus every package outside a non-empty NORN_CI_CRATES selection or shard."""
-    if shard not in {"all", "shard-1", "shard-2"}:
-        raise SystemExit(f"unknown cargo-args shard {shard!r}")
     chosen = selected.split()
     packages = workspace_packages(root)
     unknown = sorted(set(chosen) - set(packages))
     if unknown:
         raise SystemExit(f"NORN_CI_CRATES names packages outside the workspace: {' '.join(unknown)}")
-    active = set(chosen) if chosen else set(packages)
-    if shard == "shard-1":
-        active &= SHARD_1_CRATES
-    elif shard == "shard-2":
-        active -= SHARD_1_CRATES
+    active = shard_packages(set(chosen or packages), shard)
     if not active:
         return []
     args = ["--workspace"]

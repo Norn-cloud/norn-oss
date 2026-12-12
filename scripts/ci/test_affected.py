@@ -109,6 +109,7 @@ class AffectedTests(unittest.TestCase):
         self.assertEqual(plan.groups(), [])
         self.assertEqual(plan.crates(), [])
 
+    @mock.patch.object(affected, "SHARD_1_CRATES", frozenset({"pkg-mid"}))
     def test_a_crate_change_reaches_its_dependents_and_dev_dependents(self):
         plan = self.plan(["rust:tests-1", "rust:clippy", "rust:doctest", "rust:format"], ["mid"])
         self.assertEqual(plan.crates(), ["pkg-leaf", "pkg-mid", "pkg-tester"])
@@ -123,6 +124,15 @@ class AffectedTests(unittest.TestCase):
         plan = self.plan(["rust:shared", "rust:tests-1"], [])
         self.assertIsNone(plan.crates())
         self.assertEqual(plan.targets("native-1"), ["rust:tests-1"])
+
+    def test_shared_change_needs_only_task_queries(self):
+        changed = {"rust": {name: {"target": f"rust:{name}"} for name in ("shared", "tests-1", "tests-2")}}
+        with mock.patch.dict(os.environ, NORN_CI_SCOPE="affected", NORN_CI_BASE="HEAD"), \
+                mock.patch.object(affected, "_moon", side_effect=[{"tasks": TASKS}, {"tasks": changed}]) as moon:
+            plan = affected.load()
+        self.assertEqual([call.args[0] for call in moon.call_args_list], ["tasks", "tasks"])
+        self.assertIsNone(plan.crates())
+        self.assertEqual(plan.groups(), ["native-1", "native-2"])
 
     def test_a_docs_only_change_in_a_ci_environment_selects_no_rust_crate(self):
         tasks = {project: {name: {**entry, "inputEnv": ["CI", "NORN_CI_TOOLCHAIN", "RUSTFLAGS", "NORN_CI_BASE"]}
@@ -220,6 +230,17 @@ class AffectedTests(unittest.TestCase):
             ["--workspace", "--exclude", "norn-api", "--exclude", "norn-checker", "--exclude", "norn-ir"],
         )
         self.assertEqual(affected.cargo_args("norn-cell", self.root, shard="shard-2"), [])
+        packages = affected.workspace_packages(self.root)
+        for mask in range(1 << len(packages)):
+            selected = [pkg for i, pkg in enumerate(packages) if mask & (1 << i)]
+            plan = self.plan(["rust:tests-1", "rust:tests-2", "rust:features"], [])
+            with mock.patch.object(plan, "crates", return_value=selected):
+                for index in (1, 2):
+                    args = selected and affected.cargo_args(" ".join(selected), self.root, f"shard-{index}")
+                    targets = plan.targets(f"native-{index}")
+                    self.assertEqual(f"rust:tests-{index}" in targets, bool(args), selected)
+                    if index == 2:
+                        self.assertIn("rust:features", targets)
 
     def test_is_docs_only_accepts_markdown_docs_and_rejects_code_or_ci_files(self):
         self.assertTrue(affected.is_docs_only(["README.md"]))
@@ -451,7 +472,8 @@ tasks:
             stub("python3", 'if [ "$1" != -c ]; then printf "%s\\n" norn-ir rust:clippy wasm:parity authoring:test; fi')
             stub("mbx", 'test "$1" = setup')
             stub(".local/share/mbx/bin/cargo", "exit 1")
-            stub("moon", 'echo "RUN ${MOON_CONCURRENCY:-auto} ${NORN_CI_AUX_JOBS:-8} $MBX_GC_MAX_SIZE $NORN_CI_CRATES $MBX_REMOTE_MODE $*"')
+            stub("moon", 'test "$CARGO_PROFILE_TEST_LTO:$MBX_SHARED_INCREMENTAL" = off:true || exit 1\n'
+                 'echo "RUN ${MOON_CONCURRENCY:-auto} ${NORN_CI_AUX_JOBS:-8} $MBX_GC_MAX_SIZE $NORN_CI_CRATES $MBX_REMOTE_MODE $*"')
             env = dict(PATH=os.pathsep.join([tmp, os.defpath]), HOME=tmp, RUNNER_TEMP=tmp,
                        NORN_CI_SCOPE="affected", NORN_MBX_BUCKET="stub", NORN_MBX_ENDPOINT="stub",
                        AWS_ACCESS_KEY_ID="stub", AWS_SECRET_ACCESS_KEY="stub")
@@ -569,6 +591,17 @@ tasks:
         self.assertLess(bake.index('MBX_REMOTE_NAMESPACE="norn-oss-checks"'), bake.index(build))
         self.assertLess(bake.index(build), bake.index('MBX_REMOTE_NAMESPACE="norn-oss-native-2"'))
         self.assertIn('MBX_CACHE_DIR="$HOME/.local/share/norn-ci/mbx"', bake)
+        self.assertIn('source_root=$HOME/actions-runner/_work/norn-oss/norn-oss', bake)
+        self.assertLess(bake.index('mkdir "$source_root"'), bake.index('trap \'rm -rf -- "$work"'))
+        self.assertLess(bake.index("export MBX_SHARED_INCREMENTAL=true"), bake.index(build))
+        self.assertLess(bake.index("export CARGO_PROFILE_TEST_LTO=off"), bake.index(build))
+        inputs = yaml.safe_load((affected.REPO / ".moon/tasks/all.yml").read_text())["implicitInputs"]
+        self.assertIn("$CARGO_PROFILE_TEST_LTO", inputs)
+        parity = (affected.REPO / "scripts/ci/wasm-parity.sh").read_text()
+        for line in parity.splitlines():
+            if line.strip().startswith("cargo test "):
+                command = line.strip().split(" -- ")[0].removesuffix(" --no-run")
+                self.assertIn(f'(cd "$source_root" && {command} --no-run)', bake)
         self.assertIn('MBX_REMOTE_MODE="read-only"', bake)
         self.assertNotIn('MBX_REMOTE_MODE="read-write"', bake)
 

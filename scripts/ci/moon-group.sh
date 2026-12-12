@@ -130,6 +130,10 @@ if { ((mbx_has_remote)) || [[ -d $mbx_cache_dir ]]; } && command -v mbx > /dev/n
   if [[ -x "$mbx_shim_dir/cargo" ]]; then
     export PATH="$mbx_shim_dir:$PATH"
     export CARGO="$mbx_shim_dir/cargo"
+    # mbx cannot reuse incremental state for optimized test crates with
+    # local ThinLTO. Cargo's "off" disables it even above opt-level zero.
+    export CARGO_PROFILE_TEST_LTO="${CARGO_PROFILE_TEST_LTO:-off}"
+    export MBX_SHARED_INCREMENTAL="${MBX_SHARED_INCREMENTAL:-true}"
     if ((mbx_has_remote)); then
       echo "::notice title=mbx remote cache::enabled (mode=$MBX_REMOTE_MODE, namespace=$MBX_REMOTE_NAMESPACE)"
     else

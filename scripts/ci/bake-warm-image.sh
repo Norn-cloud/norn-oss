@@ -74,11 +74,18 @@ here=$(cd "$(dirname "$0")" && pwd)
 bin=$HOME/.local/bin
 mkdir -p "$bin"
 export PATH="$bin:$HOME/.cargo/bin:$PATH"
+source_root=$here/src
+if ((warm_mbx)); then
+  # Incremental sessions are valid only at the runner's checkout path.
+  source_root=$HOME/actions-runner/_work/norn-oss/norn-oss
+fi
+mkdir -p "$(dirname "$source_root")"
+# Never take ownership of an existing checkout, even on a reused base image.
+mkdir "$source_root"
 work=$(mktemp -d)
-trap 'rm -rf -- "$work" "$here/src" "$here/src.tar.gz" "$HOME/.aws"' EXIT
+trap 'rm -rf -- "$work" "$source_root" "$here/src.tar.gz" "$HOME/.aws"' EXIT
 
-mkdir -p "$here/src"
-tar -xzf "$here/src.tar.gz" -C "$here/src"
+tar -xzf "$here/src.tar.gz" -C "$source_root"
 rm -f -- "$here/src.tar.gz"
 
 rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown --no-self-update
@@ -127,13 +134,13 @@ if [[ -f $here/scripts/bootstrap-verification-tools.sh ]]; then
   bash "$here/scripts/check-verification-tools.sh"
 fi
 
-(cd "$here/src" && cargo fetch --locked)
-(cd "$here/src" && cargo fetch --locked --manifest-path crates/norn-skeleton-guard/Cargo.toml)
-(cd "$here/src/crates/norn-cell-rivet" && cargo fetch --locked)
+(cd "$source_root" && cargo fetch --locked)
+(cd "$source_root" && cargo fetch --locked --manifest-path crates/norn-skeleton-guard/Cargo.toml)
+(cd "$source_root/crates/norn-cell-rivet" && cargo fetch --locked)
 
 for pkg_dir in tools/norn-ts packages/norn-sdk tools/lint; do
-  if [[ -f "$here/src/$pkg_dir/package.json" && -f "$here/src/$pkg_dir/bun.lock" ]]; then
-    (cd "$here/src/$pkg_dir" && bun install --frozen-lockfile)
+  if [[ -f "$source_root/$pkg_dir/package.json" && -f "$source_root/$pkg_dir/bun.lock" ]]; then
+    (cd "$source_root/$pkg_dir" && bun install --frozen-lockfile)
   fi
 done
 
@@ -142,6 +149,8 @@ if ((warm_mbx)); then
     # The snapshot excludes ~/.cache. Keep the compiler store on saved disk.
     export MBX_CACHE_DIR="$HOME/.local/share/norn-ci/mbx"
     export MBX_TARGET_VIEWS="false"
+    export MBX_SHARED_INCREMENTAL=true
+    export CARGO_PROFILE_TEST_LTO=off
     export MBX_GC_MAX_SIZE="24GiB"
     export MBX_GC_MIN_FREE_SIZE="4GiB"
     export MBX_DISPLAY="plain"
@@ -167,15 +176,19 @@ if ((warm_mbx)); then
     mbx_shim_dir="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
     export PATH="$mbx_shim_dir:$PATH"
     export CARGO="$mbx_shim_dir/cargo"
-    (cd "$here/src" && cargo check --locked --workspace --all-targets)
-    (cd "$here/src" && cargo check --locked -p norn-checker-wasm --target wasm32-unknown-unknown)
+    (cd "$source_root" && cargo check --locked --workspace --all-targets)
+    (cd "$source_root" && cargo check --locked -p norn-checker-wasm --target wasm32-unknown-unknown)
     # Match the checks producer's feature set and code generation. Metadata
     # from cargo check alone cannot satisfy a native build.
-    (cd "$here/src" && cargo build --locked -p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host)
+    (cd "$source_root" && cargo build --locked -p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host)
+    # Seed the three native parity builds. CI still executes every test.
+    (cd "$source_root" && cargo test --locked -p norn-checker-wasm --test parity --no-run)
+    (cd "$source_root" && cargo test --locked -p norn-cell-wasm --no-run)
+    (cd "$source_root" && cargo test --locked -p norn-cell-do --test suites --no-run)
     if [[ -n ${MBX_REMOTE_URL:-} ]]; then
       export MBX_REMOTE_NAMESPACE="norn-oss-native-2"
     fi
-    (cd "$here/src" && cargo build --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --bin norn-gate)
+    (cd "$source_root" && cargo build --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --bin norn-gate)
   )
 fi
 
@@ -183,7 +196,7 @@ unset warm_mbx_bucket warm_mbx_endpoint warm_aws_key_id warm_aws_secret \
   NORN_MBX_BUCKET NORN_MBX_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN \
   MBX_REMOTE_URL MBX_REMOTE_NAMESPACE MBX_REMOTE_MODE MBX_REMOTE_S3_ENDPOINT \
   MBX_REMOTE_S3_REGION MBX_REMOTE_S3_FORCE_PATH_STYLE
-rm -rf -- "$here/src/target" "$here/src" "$HOME/.aws"
+rm -rf -- "$source_root/target" "$source_root" "$HOME/.aws"
 
 # Align pre-baked caches and tool directories with /home/runner so CI jobs
 # running with HOME=/home/runner get read+write access to local cargo, rustup,
