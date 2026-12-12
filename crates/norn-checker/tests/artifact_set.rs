@@ -74,13 +74,7 @@ fn diagnostics(case: &Value) -> Vec<norn_checker::Diagnostic> {
     let candidates = artifacts(case, "artifacts");
     let registry: BTreeSet<PropertyTypeName> = case
         .get("registry")
-        .and_then(Value::as_array)
-        .map_or_default(|names| {
-            names
-                .iter()
-                .map(|name| PropertyTypeName(name.as_str().expect("registry name").to_owned()))
-                .collect()
-        });
+        .map_or_default(|names| serde_json::from_value(names.clone()).expect("registry names"));
     let tenant = case.get("tenant").map(|tenant| {
         (
             tenant["tenantId"].as_str().expect("tenantId").to_owned(),
@@ -255,19 +249,25 @@ fn reconcile_scoped_instances_before_admission() {
         instances[0]["imports"] = import;
         entries[0]["patch"]["payload"]["instances"] = json!(instances);
         let findings = diagnostics(&case);
+        if mismatch == "legacy" {
+            case["artifacts"][0]["patch"]["payload"]["instances"]
+                .as_array_mut()
+                .expect("instances")
+                .push(json!({"instanceId":"broken"}));
+        }
         let mut set = artifacts(&case, "artifacts");
         let review = norn_checker::artifact_set::review_pack_bindings;
         let items = review(&set, &[]).obligations;
         set.reverse();
         assert_eq!(items, review(&[], &set).obligations);
-        if mismatch == "dependency" {
-            let item = &items[0];
+        if matches!(mismatch, "dependency" | "legacy") {
+            let proposal = &items[0].proposals[0];
             assert_eq!(
-                serde_json::to_value(&item.proposals[0].effect).expect("effect"),
+                serde_json::to_value(&proposal.effect).expect("effect"),
                 contract
             );
-            assert_eq!(item.proposals[0].provider.instance_id, "retail.pack.node1");
-            assert!(item.required.is_none());
+            assert_eq!(proposal.provider.instance_id, "retail.pack.node1");
+            assert!(items[0].required.is_none());
         }
         let codes: Vec<_> = findings.iter().map(|d| d.code.as_str()).collect();
         let wanted = (!expected.is_empty()).then(|| format!("core.composition.{expected}"));

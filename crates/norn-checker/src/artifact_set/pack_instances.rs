@@ -16,14 +16,19 @@ fn collect_pack_instance_declarations<'a>(
     let mut declarations = Vec::new();
     for owner in pool {
         if let ArtifactPayload::BusinessPack(payload) = &owner.payload {
-            let instances: Vec<PackInstance> = payload
+            for (index, value) in payload
                 .instances
                 .as_value()
-                .and_then(|value| serde_json::to_value(value).ok())
-                .and_then(|value| serde_json::from_value(value).ok())
-                .unwrap_or_default();
-            for (index, instance) in instances.into_iter().enumerate() {
-                declarations.push((*owner, format!("/payload/instances/{index}"), instance));
+                .and_then(norn_ir::JsonValue::as_array)
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                if let Ok(raw) = serde_json::to_value(value)
+                    && let Ok(instance) = serde_json::from_value(raw)
+                {
+                    declarations.push((*owner, format!("/payload/instances/{index}"), instance));
+                }
             }
         }
     }
