@@ -695,7 +695,7 @@ fn evaluate<'a>(
                 uncertain = true;
                 continue;
             };
-            if actor.trim() == peer.trim() {
+            if norn_canonical::nfc(actor.trim()) == norn_canonical::nfc(peer.trim()) {
                 return result(f, Verdict::Counterexample, Reason::KeyMismatch);
             }
         }

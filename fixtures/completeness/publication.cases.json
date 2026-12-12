@@ -218,6 +218,18 @@
       "/evidence/0/observations/2/keys/reviewer": "writer"
     }
   },
+  "same principal with decomposed identity": {
+    "assertion": "review",
+    "trigger": "doc-1",
+    "verdict": "counterexample",
+    "reason": "key_mismatch",
+    "set": {
+      "/evidence/0/observations/0/keys/reviewer": "r\u00e9viseur",
+      "/evidence/0/observations/1/keys/reviewer": "r\u00e9viseur",
+      "/evidence/0/observations/2/keys/reviewer": "r\u00e9viseur",
+      "/evidence/0/observations/0/keys/author": "re\u0301viseur"
+    }
+  },
   "unavailable author cannot prove independence": {
     "assertion": "review",
     "trigger": "doc-1",

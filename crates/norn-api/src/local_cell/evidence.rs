@@ -138,7 +138,10 @@ impl LocalCell {
             return None;
         }
         if let Some(peer) = witness {
-            if peer.user_id.trim() == actor.user_id.trim() || peer.user_id.trim().is_empty() {
+            if peer.user_id.trim().is_empty()
+                || norn_ir::canonical::nfc(peer.user_id.trim())
+                    == norn_ir::canonical::nfc(actor.user_id.trim())
+            {
                 return None;
             }
             self.admit_read(scope, Some(peer)).ok()?;
