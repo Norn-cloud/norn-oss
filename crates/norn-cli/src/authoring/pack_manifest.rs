@@ -205,29 +205,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn manifest_parser_rejects_duplicate_keys() {
-        assert!(parse_module_specs(r#"[{"path":"a.ts","path":"b.ts"}]"#).is_err());
-        assert!(
-            parse_module_specs(r#"[{"path":"a.ts","scope":{"orgId":"a","orgId":"b"}}]"#).is_err()
-        );
-        assert!(
-            parse_module_specs(
-                r#"[{"path":"a.ts","registryPackagePath":"p1","registryPackagePath":"p2"}]"#
-            )
-            .is_err()
-        );
+    fn duplicate_keys_and_paths_escaping_base_are_refused() {
+        for specs in [
+            r#"[{"path":"a.ts","path":"b.ts"}]"#,
+            r#"[{"path":"a.ts","scope":{"orgId":"a","orgId":"b"}}]"#,
+            r#"[{"path":"a.ts","registryPackagePath":"p1","registryPackagePath":"p2"}]"#,
+        ] {
+            assert!(parse_module_specs(specs).is_err(), "{specs}");
+        }
         assert!(parse_module_specs(r#"[{"path":"a.ts","scope":{"orgId":"a"}}]"#).is_ok());
-    }
-
-    #[test]
-    fn module_paths_escaping_base_are_refused() {
         let base = Path::new("/tmp/norn-pack-base");
-        assert!(resolve_module_rel_inside_base(base, Path::new("/tmp/other/a.ts")).is_err());
-        assert!(resolve_module_rel_inside_base(base, Path::new("../outside.ts")).is_err());
-        assert!(resolve_module_rel_inside_base(base, Path::new(".")).is_err());
-        assert_eq!(
-            resolve_module_rel_inside_base(base, Path::new("/tmp/norn-pack-base/sub/../a.ts")).ok(),
-            Some(PathBuf::from("a.ts"))
-        );
+        for rel in ["/tmp/other/a.ts", "../outside.ts", "."] {
+            let refused = resolve_module_rel_inside_base(base, Path::new(rel));
+            assert!(refused.is_err(), "{rel}");
+        }
+        let rel = Path::new("/tmp/norn-pack-base/sub/../a.ts");
+        let inside = resolve_module_rel_inside_base(base, rel).ok();
+        assert_eq!(inside, Some(PathBuf::from("a.ts")));
     }
 }

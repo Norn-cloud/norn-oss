@@ -1,0 +1,83 @@
+{
+  "application": {
+    "name": "demo.Application",
+    "properties": [
+      {
+        "id": "status",
+        "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "stalled"}, {"value": "assisted"}]}
+      },
+      {"id": "score", "type": {"kind": "integer"}},
+      {"id": "updated_at", "type": {"kind": "timestamp", "timezone": "utc"}}
+    ],
+    "lifecycles": [
+      {
+        "property": "status",
+        "initial": ["open"],
+        "terminal": ["assisted"],
+        "transitions": [
+          {"id": "stall", "from": ["open"], "to": "stalled"},
+          {"id": "assist", "from": ["stalled"], "to": "assisted"}
+        ]
+      }
+    ]
+  },
+  "action": {
+    "actionId": "demo.app.offerAssistance",
+    "scopeRequired": [],
+    "idempotent": true,
+    "ledgered": false,
+    "outputSchema": {"type": "object"},
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {"id": {"type": "string"}}
+    },
+    "effectProgram": {
+      "kind": "fire_transition",
+      "objectIdField": "id",
+      "objectKind": "demo.Application",
+      "entityArtifactId": "demo.Application.entity",
+      "entityArtifactVersion": "0.1.0",
+      "lifecycle": "status",
+      "transition": "assist"
+    }
+  },
+  "proposal": {
+    "title": "Offer help to stalled applications",
+    "enabled": true,
+    "objectType": "demo.Application",
+    "when": {"kind": "lifecycle_entered", "property": "status", "state": "stalled"},
+    "guard": "self.score < 60",
+    "then": {
+      "actionId": "demo.app.offerAssistance",
+      "mode": "propose",
+      "decider": {"roles": ["admin"]},
+      "question": "Offer assistance?",
+      "risk": "low"
+    }
+  },
+  "invalidRule": {
+    "title": "Bad rule",
+    "enabled": true,
+    "objectType": "demo.Application",
+    "when": {"kind": "lifecycle_entered", "property": "status", "state": "nonexistent"},
+    "guard": "self.score + 1",
+    "then": {"actionId": "demo.app.offerAssistance", "mode": "auto", "question": "forbidden in auto mode"}
+  },
+  "applicant": {"name": "demo.Applicant", "properties": [{"id": "email", "type": {"kind": "text"}}]},
+  "linkedApplication": {
+    "name": "demo.Application",
+    "properties": [
+      {"id": "score", "type": {"kind": "integer"}},
+      {"id": "weightedScore", "type": {"kind": "integer"}, "computed": "self.score * 2"}
+    ],
+    "links": [
+      {
+        "id": "applicant",
+        "target": "demo.Applicant",
+        "cardinality": {"to": "one", "from": "many", "required": true}
+      }
+    ]
+  }
+}

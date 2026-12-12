@@ -108,6 +108,11 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
             ),
             param("context", ParamKind::Text, "Checker context JSON."),
             BASE,
+            param(
+                "lockfile",
+                ParamKind::Text,
+                "Approved data-path lockfile; refuses any widening.",
+            ),
         ],
         required: &[],
         detail: true,
@@ -693,6 +698,12 @@ fn run_mcp_check(
     confine_opt_path(&mut check_args.source_input.source, workspace_root)?;
     confine_opt_path(&mut check_args.source_input.tool_root, workspace_root)?;
     confine_all(&mut check_args.artifact_input.base, workspace_root)?;
+    if check_args.proof.write_lockfile.is_some() {
+        return Err(Refusal::invalid(
+            "MCP norn.check is read-only and refuses --write-lockfile",
+        ));
+    }
+    confine_opt_path(&mut check_args.proof.lockfile, workspace_root)?;
     let output = crate::run_check_args_confined(&check_args, workspace_root);
     from_command_output(&output, None).map(|call| summarize_check(call, detail))
 }

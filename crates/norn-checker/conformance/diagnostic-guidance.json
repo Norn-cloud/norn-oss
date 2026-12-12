@@ -764,6 +764,10 @@
     "fix": "Remove the retired inline executable boundary and move the custom logic into a typed pool Function invoked through perform."
   },
   {
+    "code": "data_path.lock.review_required",
+    "fix": "Review the widened path. If it is intended, write the candidate lockfile with `norn check --write-lockfile <FILE>` to a new path and approve it as the baseline through review; otherwise restore the guard, law, marking or narrower grant."
+  },
+  {
     "code": "defined_concept.validation.invalid_payload",
     "fix": "Fix the DefinedConceptIR payload to match its strict root schema without missing or unknown fields."
   },

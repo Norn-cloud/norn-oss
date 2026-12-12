@@ -765,6 +765,10 @@
       "message": "الحد التنفيذي \"{$boundary}\" متقاعد: التنفيذ المخصص المضمَّن غير مقبول؛ انقل الشيفرة إلى دالة في المجمع تُستدعى عبر perform",
       "review": "needs_review"
     },
+    "data_path.lock.review_required": {
+      "message": "تغيير مسار البيانات يتطلب مراجعة: {$delta}",
+      "review": "needs_review"
+    },
     "defined_concept.validation.invalid_payload": {
       "message": "حمولة المفهوم المعرَّف لا تطابق جذرها الصارم",
       "review": "needs_review"

@@ -1,0 +1,7 @@
+{
+  "code": "data_path.lock.review_required",
+  "message": "Data-path change requires review: {delta}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T4"
+}

@@ -92,41 +92,34 @@ fn missing_patch_malformed_and_unsupported_versions_fail_closed() {
 #[test]
 fn removed_changed_nullable_identity_and_wrong_source_are_refused() {
     let expected = schema();
-    let mut cases = Vec::new();
-    let mut removed = expected.clone();
-    removed.fields.clear();
-    cases.push(removed);
-    let mut changed = expected.clone();
-    changed.fields[0].native_type = "Integer".into();
-    cases.push(changed);
-    let mut nullable = expected.clone();
-    nullable.fields[0].required = Some(false);
-    cases.push(nullable);
-    let mut identity = expected.clone();
-    identity.constraints.clear();
-    cases.push(identity);
-    let mut instance = expected.clone();
-    instance.source.instance = "https://other.invalid".into();
-    cases.push(instance);
-    let mut namespace = expected.clone();
-    namespace.datasets[0].namespace = Some("other_namespace".into());
-    cases.push(namespace);
-    let mut system = expected.clone();
-    system.source.system = "OtherVendor".into();
-    cases.push(system);
-    for discovered in cases {
+    let mutations: [fn(&mut SourceSchemaIr); 7] = [
+        |s| s.fields.clear(),
+        |s| s.fields[0].native_type = "Integer".into(),
+        |s| s.fields[0].required = Some(false),
+        |s| s.constraints.clear(),
+        |s| s.source.instance = "https://other.invalid".into(),
+        |s| s.datasets[0].namespace = Some("other_namespace".into()),
+        |s| s.source.system = "OtherVendor".into(),
+    ];
+    for mutate in mutations {
+        let mut discovered = expected.clone();
+        mutate(&mut discovered);
         assert!(validate_discovered_schema(&mapping(), &expected, &discovered).is_err());
     }
 }
 
 #[test]
-fn opaque_reads_and_expressive_schema_metadata_cannot_hide_in_sparse_packs() {
+fn opaque_reads_schema_metadata_and_extension_dumps_cannot_hide_in_sparse_packs() {
     let mut opaque = mapping();
     opaque.maps[0].subject = norn_ir::ZenExpression("input".into());
     assert_ne!(check_vendor_mapping(&opaque, &schema()), []);
     let mut expected = schema();
     expected.fields[0].description = Some("vendor prose".into());
     assert_ne!(check_vendor_mapping(&mapping(), &expected), []);
+    let mut wire = serde_json::to_value(mapping()).expect("wire");
+    wire["extensions"]["hidden.schema/1.0.0"] = json!({"fullSchema":schema()});
+    let hidden = serde_json::from_value(wire).expect("mapping");
+    assert_ne!(check_vendor_mapping(&hidden, &schema()), []);
 }
 
 #[test]
@@ -137,14 +130,6 @@ fn generic_authored_mappings_do_not_assert_vendor_version_parity() {
     schema.source.version = None;
     assert_eq!(check_vendor_mapping(&mapping, &schema), []);
     validate_discovered_schema(&mapping, &schema, &schema).expect("generic mapping unchanged");
-}
-
-#[test]
-fn arbitrary_extensions_cannot_carry_a_hidden_schema_dump() {
-    let mut wire = serde_json::to_value(mapping()).expect("wire");
-    wire["extensions"]["hidden.schema/1.0.0"] = json!({"fullSchema":schema()});
-    let mapping = serde_json::from_value(wire).expect("mapping");
-    assert_ne!(check_vendor_mapping(&mapping, &schema()), []);
 }
 
 #[test]

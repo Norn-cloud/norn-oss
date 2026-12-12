@@ -575,6 +575,9 @@
     "customization.validation.retired_boundary": {
       "message": "executable boundary \"{$boundary}\" is retired: inline custom execution is not admitted; move the code into a pool Function invoked through perform"
     },
+    "data_path.lock.review_required": {
+      "message": "Data-path change requires review: {$delta}"
+    },
     "defined_concept.validation.invalid_payload": {
       "message": "defined-concept payload does not match its strict root"
     },

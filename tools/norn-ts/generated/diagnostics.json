@@ -1529,6 +1529,14 @@
       "no_fix": null
     },
     {
+      "code": "data_path.lock.review_required",
+      "tier": "T4",
+      "severity": "error",
+      "message": "Data-path change requires review: {delta}",
+      "fix": "Review the widened path. If it is intended, write the candidate lockfile with `norn check --write-lockfile <FILE>` to a new path and approve it as the baseline through review; otherwise restore the guard, law, marking or narrower grant.",
+      "no_fix": null
+    },
+    {
       "code": "defined_concept.validation.invalid_payload",
       "tier": "T2",
       "severity": "error",

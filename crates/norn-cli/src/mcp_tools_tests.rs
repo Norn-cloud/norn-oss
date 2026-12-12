@@ -60,11 +60,8 @@ fn confined_imports_fold_parent_dirs_within_the_root_and_the_fd_walker_refuses_t
     let ws = TempWorkspace::new("confined-imports").unwrap();
     ws.write("src/shared/types.ts", "export type TicketNote = string\n")
         .unwrap();
-    ws.write(
-        "src/app/model.ts",
-        &format!("import type {{ TicketNote }} from \"../shared/types\"\n{TICKET_TS}"),
-    )
-    .unwrap();
+    let model = format!("import type {{ TicketNote }} from \"../shared/types\"\n{TICKET_TS}");
+    ws.write("src/app/model.ts", &model).unwrap();
     let req = json!({ "path": "src/app/model.ts", "org": "org_ops", "env": "dev" });
     assert!(call(&ws, "norn.compile", &req)["count"].as_u64().unwrap() >= 1);
     let mut budget = crate::authoring::InvocationBudget::new();

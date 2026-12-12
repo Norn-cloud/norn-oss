@@ -709,47 +709,10 @@ mod tests {
         let mut payload = table_payload(
             "[{kind: 'perform', runId: event.runId, step: 'check_stock', function: 'norn.question', functionVersion: '1', input: {check_stock: {question: 'inventory.on_hand'}}}]",
         );
-        payload["outputSchema"] = json!({
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-                "commands": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                            "input": {
-                                "type": "object",
-                                "additionalProperties": false,
-                                "properties": {
-                                    "check_stock": {
-                                        "type": "object",
-                                        "additionalProperties": false,
-                                        "required": ["question"],
-                                        "properties": {
-                                            "question": { "type": "string", "enum": ["inventory.on_hand"] },
-                                            "freshness": {
-                                                "type": "object",
-                                                "additionalProperties": false,
-                                                "required": ["maxAgeMs"],
-                                                "properties": { "maxAgeMs": { "type": "integer" } }
-                                            },
-                                            "pin": {
-                                                "type": "object",
-                                                "additionalProperties": false,
-                                                "required": ["definitionsVersion"],
-                                                "properties": { "definitionsVersion": { "type": "integer" } }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        });
+        payload["outputSchema"] = serde_json::from_str(include_str!(
+            "../tests/fixtures/question_perform_output.json"
+        ))
+        .unwrap();
         payload
     }
 
