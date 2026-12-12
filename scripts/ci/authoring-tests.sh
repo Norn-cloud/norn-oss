@@ -17,12 +17,12 @@ if [[ ${1:-} == --smoke ]]; then
 fi
 export PYTHONSAFEPATH=1
 export PYTHONDONTWRITEBYTECODE=1
-export PYTHONPYCACHEPREFIX="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-pycache.XXXXXX")"
+PYTHONPYCACHEPREFIX="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-pycache.XXXXXX")" || exit 1
+export PYTHONPYCACHEPREFIX
 python3 -c 'import sys; sys.exit(0 if sys.flags.safe_path and sys.dont_write_bytecode and sys.pycache_prefix else 1)' || { echo "Python isolation not honoured" >&2; exit 1; }
 set -euo pipefail
 source scripts/ci/task-env.sh
 export CI=true NORN_BIN="$PWD/target/moon/native/norn" NORN_DEV_HOST_BIN="$PWD/target/moon/native/norn-dev-host"
-export NORN_CHECKER_WASM_PKG="$PWD/target/moon/wasm/checker"
 # Runnable status tests compile Rust test targets; in CI they run as
 # scripts:runnable-status in native-1 where target/ is already warm.
 export NORN_SKIP_RUNNABLE_STATUS="${NORN_SKIP_RUNNABLE_STATUS:-1}"
@@ -59,5 +59,14 @@ if idle:
     sys.exit(f"authoring files ran no tests: {idle}")
 PYTHON
 )
-run_authoring_tests
-bun crates/norn-cell-do/tests/v2_dev_host.ts "$PWD/target/moon/wasm/cell"
+case ${1:-all} in
+  --suite|--dev-host|all) ;;
+  *) echo "expected --suite, --dev-host, --smoke or all" >&2; exit 2 ;;
+esac
+if [[ ${1:-all} != --dev-host ]]; then
+  export NORN_CHECKER_WASM_PKG="$PWD/target/moon/wasm/checker"
+  run_authoring_tests
+fi
+if [[ ${1:-all} != --suite ]]; then
+  bun crates/norn-cell-do/tests/v2_dev_host.ts "$PWD/target/moon/wasm/cell"
+fi

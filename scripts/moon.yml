@@ -146,7 +146,8 @@ tasks:
   checks:
     command: "noop"
     deps:
-      - "authoring:test"
+      - "authoring:suite"
+      - "authoring:dev-host"
       - "wasm:parity"
       - "~:clients"
       - "rust:clippy"

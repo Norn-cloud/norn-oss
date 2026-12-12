@@ -187,19 +187,19 @@ if [[ $group == native-1 && " ${targets[*]} " == *" scripts:runnable-status "* ]
   run_moon scripts:runnable-status "$@"
   exit
 fi
-# On low-core runners, running authoring:test alongside heavy Rust/Wasm builds
+# On low-core runners, running authoring:suite alongside heavy Rust/Wasm builds
 # in `checks` starves subprocess-heavy authoring hooks (such as pack compilation).
-# Run the remaining checks targets first, then give authoring:test the runner alone.
-if [[ $isolate_authoring == true && " ${targets[*]} " == *" authoring:test "* && ${#targets[@]} -gt 1 ]]; then
+# Run the remaining checks targets first, then give authoring:suite the runner alone.
+if [[ $isolate_authoring == true && " ${targets[*]} " == *" authoring:suite "* && ${#targets[@]} -gt 1 ]]; then
   other_targets=()
   for target in "${targets[@]}"; do
-    [[ $target == authoring:test ]] || other_targets+=("$target")
+    [[ $target == authoring:suite ]] || other_targets+=("$target")
   done
   # Share native and WASM producers with parity and clients, even on a cold
   # read-only cache. Only the test body runs alone. Never reuse a result
   # hashed without its dependencies or publish one under that reduced key.
   run_moon "${other_targets[@]}" authoring:prepare "$@"
-  run_moon authoring:test --upstream none --cache off "$@"
+  run_moon authoring:suite --upstream none --cache off "$@"
   exit
 fi
 run_moon "${targets[@]}" "$@"

@@ -679,29 +679,29 @@ cargo() {
         rust = tasks("moon.yml")
         fixture["native"] = rust["native"]
         fixture["rivet"] = tasks("crates/norn-cell-rivet/moon.yml")["check"]
-        fixture["authoring"] = tasks("tools/norn-ts/moon.yml")["test"]
         scripts = tasks("scripts/moon.yml")
         consumers = {name: rust[name] for name in ("shared", "tests-1", "tests-2", "features", "clippy")}
         consumers.update({name: scripts[name] for name in ("clients", "runnable-status")})
         authoring = tasks("tools/norn-ts/moon.yml")
+        fixture.update({"authoring": authoring["suite"], "dev-host": authoring["dev-host"]})
         consumers.update({name: authoring[name] for name in ("fixtures", "smoke")})
         cases = {
-            "tools/norn-ts/src/sample.ts": {"authoring", *consumers},
-            "tools/norn-ts/test/sample.ts": {"authoring", *consumers},
+            "tools/norn-ts/src/sample.ts": {"authoring", "dev-host", *consumers},
+            "tools/norn-ts/test/sample.ts": {"authoring", "dev-host", *consumers},
             "tools/norn-ts/test/sample.test.ts": {"authoring"},
-            "tools/norn-ts/profile/sample.json": {"native", "authoring", *consumers},
-            "tools/norn-ts/fixtures/sample.ts": {"authoring", *consumers},
-            "tools/norn-ts/corpus/sample.ts": {"authoring", *consumers},
+            "tools/norn-ts/profile/sample.json": {"native", "authoring", "dev-host", *consumers},
+            "tools/norn-ts/fixtures/sample.ts": {"authoring", "dev-host", *consumers},
+            "tools/norn-ts/corpus/sample.ts": {"authoring", "dev-host", *consumers},
             "scripts/ci/authoring.sh": {"authoring", "fixtures"},
-            "scripts/ci/authoring-tests.sh": {"authoring", "smoke"},
+            "scripts/ci/authoring-tests.sh": {"authoring", "dev-host", "smoke"},
             "scripts/ci/wasm-parity.sh": {"checker-oracle", "cell-oracle", "demo", "parity"},
-            "scripts/importers/erpnext_runtime.py": {"authoring", *consumers},
-            "scripts/importers/erpnext-runtime.lock.json": {"authoring", *consumers},
-            "crates/norn-cli/cli.contract.json": {"authoring", "clients", "tests-1", "tests-2", "clippy", "fixtures", "smoke"},
+            "scripts/importers/erpnext_runtime.py": {"authoring", "dev-host", *consumers},
+            "scripts/importers/erpnext-runtime.lock.json": {"authoring", "dev-host", *consumers},
+            "crates/norn-cli/cli.contract.json": {"authoring", "dev-host", "clients", "tests-1", "tests-2", "clippy", "fixtures", "smoke"},
             "crates/norn-checker-wasm/tests/parity/parity.mjs": {"parity"},
             "crates/norn-cell-wasm/tests/parity/parity.mjs": {"parity"},
-            "crates/norn-cell-do/tests/v2_dev_host.ts": {"authoring"},
-            "crates/norn-cli/src/main.rs": {"native", "authoring"},
+            "crates/norn-cell-do/tests/v2_dev_host.ts": {"dev-host"},
+            "crates/norn-cli/src/main.rs": {"native", "authoring", "dev-host"},
             "crates/norn-cell/tests/fixtures/engine-storage-v1.json": {"rivet"},
             "crates/norn-cell/tests/suites.rs": set(),
             "crates/norn-testkit/src/lib.rs": {"demo", "parity"},
@@ -711,7 +711,7 @@ cargo() {
             "crates/norn-cell-wasm/src/lib.rs": set(fixture) - {"checker", "checker-oracle"},
             "crates/norn-checker-wasm/src/lib.rs": set(fixture) - {"cell", "cell-oracle", "rivet"},
             "crates/norn-ir/src/lib.rs": set(fixture),
-            "NORN_WASM_OPT": {"checker", "cell", "demo", "parity", "authoring"},
+            "NORN_WASM_OPT": {"checker", "cell", "demo", "parity", "authoring", "dev-host"},
             "NORN_PARITY_PROFILE": {"checker-oracle", "cell-oracle", "demo", "parity"},
         }
         with tempfile.TemporaryDirectory() as tmp:
@@ -750,10 +750,13 @@ cargo() {
 
     def test_isolated_authoring_runs_every_dependency_in_the_shared_pass(self):
         tasks = yaml.safe_load((affected.REPO / "tools/norn-ts/moon.yml").read_text())["tasks"]
-        self.assertEqual(tasks["test"]["deps"], ["~:prepare"])
-        self.assertIn("/crates/norn-cell-do/tests/v2_dev_host.ts", tasks["test"]["inputs"])
+        self.assertEqual(set(tasks["test"]["deps"]), {"~:suite", "~:dev-host"})
+        self.assertEqual(tasks["suite"]["deps"], ["~:prepare"])
+        self.assertEqual(set(tasks["dev-host"]["deps"]), {"~:install", "rust:native", "wasm:cell"})
+        for name in ("suite", "dev-host"):
+            self.assertEqual(tasks[name]["command"], f"bash scripts/ci/authoring-tests.sh --{name}")
         self.assertEqual(set(tasks["prepare"]["deps"]), {
-            "~:install", "~:typecheck", "~:fixtures", "~:smoke", "rust:native", "wasm:checker", "wasm:cell"})
+            "~:install", "~:typecheck", "~:fixtures", "~:smoke", "rust:native", "wasm:checker"})
         wasm = yaml.safe_load((affected.REPO / "crates/norn-checker-wasm/moon.yml").read_text())["tasks"]
         for package in ("checker", "cell"):
             self.assertEqual(wasm[package]["deps"], ["rust:refresh"])
@@ -764,6 +767,47 @@ cargo() {
             self.assertIn(f"~:{package}", wasm["parity"]["deps"])
         self.assertEqual(tasks["smoke"]["deps"], ["rust:native"])
         self.assertIn("authoring-tests.sh --smoke", tasks["smoke"]["script"])
+
+    def test_authoring_modes_preserve_coverage_and_propagate_failures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts/ci").mkdir(parents=True)
+            for name in ("authoring-tests.sh", "task-env.sh"):
+                shutil.copyfile(affected.REPO / "scripts/ci" / name, root / "scripts/ci" / name)
+            (root / "tools/norn-ts/test").mkdir(parents=True)
+            (root / "tools/norn-ts/test/example.test.ts").touch()
+            bun = root / "bun"
+            bun.write_text("""#!/bin/bash
+set -eu
+[[ -x $NORN_BIN && -x $NORN_DEV_HOST_BIN ]]
+case $1 in
+  -e) echo 1; exit ;;
+  test)
+    [[ $NORN_CHECKER_WASM_PKG == "$RUNNER_TEMP/target/moon/wasm/checker" ]]
+    for arg in "$@"; do
+      if [[ $arg == --reporter-outfile=* ]]; then
+        echo '<testsuites><testsuite file="test/example.test.ts"><testcase/></testsuite></testsuites>' > "${arg#*=}"
+      fi
+    done ;;
+  crates/norn-cell-do/tests/v2_dev_host.ts)
+    [[ $2 == "$RUNNER_TEMP/target/moon/wasm/cell" ]] ;;
+  *) exit 2 ;;
+esac
+echo "$1"
+if [[ $1 == "$FAIL" ]]; then exit 19; fi
+""")
+            bun.chmod(0o755)
+            (root / "target/moon/native").mkdir(parents=True)
+            for tool in ("norn", "norn-dev-host"):
+                (root / "target/moon/native" / tool).symlink_to(bun)
+            host = "crates/norn-cell-do/tests/v2_dev_host.ts"
+            for args, expected in (([], ["test", host]), (["--suite"], ["test"]), (["--dev-host"], [host])):
+                for fail in ("", *expected):
+                    env = dict(PATH=tmp + os.pathsep + os.defpath, RUNNER_TEMP=tmp, HOME=tmp, FAIL=fail)
+                    run = subprocess.run(["bash", "scripts/ci/authoring-tests.sh", *args], cwd=root,
+                                         env=env, text=True, stdout=subprocess.PIPE)
+                    self.assertEqual(run.returncode, 19 if fail else 0)
+                    self.assertEqual(run.stdout.splitlines(), expected[:expected.index(fail)+1] if fail else expected)
 
     def test_low_core_full_checks_execute_shared_producers_once(self):
         # Exercise Moon's real dependency and cache flags with cheap stand-ins.
@@ -791,7 +835,7 @@ cargo() {
 tasks:
   checks:
     command: noop
-    deps: ["authoring:test", "~:clients"]
+    deps: ["authoring:suite", "~:clients"]
   clients:
     script: |
       source ci/task-env.sh --cache-functions
@@ -813,7 +857,7 @@ tasks:
     command: noop
     deps: ["~:install"]
     options: {cache: false}
-  test:
+  suite:
     script: echo test >> ../trace
     deps: ["~:prepare"]
 """)
@@ -826,10 +870,10 @@ tasks:
             self.assertEqual(summary.count("| lint | 1.0 | 2 | 1 | 0 | 4 | 1.0 |"), 1)
             self.assertFalse(list(Path(tmp).glob("norn-mbx.*")))
             self.assertIn("`scripts:clients`", summary)
-            self.assertIn("`authoring:test`", summary)
+            self.assertIn("`authoring:suite`", summary)
             self.assertEqual((root / "calls").read_text().splitlines(), [
                 "query tasks", "run scripts:clients authoring:prepare --summary detailed",
-                "run authoring:test --upstream none --cache off --summary detailed"])
+                "run authoring:suite --upstream none --cache off --summary detailed"])
             self.assertEqual((root / "trace").read_text().splitlines(), ["install", "clients 2", "test"])
 
     def test_runner_profiles_preserve_affected_tasks_and_cache_authority(self):
@@ -841,7 +885,7 @@ tasks:
                 path.chmod(0o755)
 
             stub("nproc", 'echo "$CPUS"')
-            stub("python3", 'if [ "$1" != -c ]; then printf "%s\\n" norn-ir rust:clippy wasm:parity authoring:test; fi')
+            stub("python3", 'if [ "$1" != -c ]; then printf "%s\\n" norn-ir rust:clippy wasm:parity authoring:suite; fi')
             stub("mbx", 'test "$1" = setup')
             stub(".local/share/mbx/bin/cargo", "exit 1")
             stub("moon", 'test "$CARGO_PROFILE_TEST_LTO:$MBX_SHARED_INCREMENTAL" = off:true || exit 1\n'
@@ -866,8 +910,8 @@ tasks:
                     output = subprocess.check_output(cmd, cwd=affected.REPO, env=settings, text=True)
                     runs = [line for line in output.splitlines() if line.startswith("RUN ")]
                     groups = ["rust:clippy wasm:parity authoring:prepare",
-                              "authoring:test --upstream none --cache off"] if cpus <= 4 else [
-                        "rust:clippy wasm:parity authoring:test"]
+                              "authoring:suite --upstream none --cache off"] if cpus <= 4 else [
+                        "rust:clippy wasm:parity authoring:suite"]
                     self.assertEqual(runs, [
                         f"RUN {limits} norn-ir read-only run {group} --summary detailed" for group in groups])
             # Release status always consumes the complete first shard. A
@@ -919,12 +963,12 @@ tasks:
                                                  cwd=affected.REPO, env=dict(env, CPUS="8"), text=True)
                 self.assertIn("norn-oss-checks read-only", output)
 
-            stub("python3", 'if [ "$1" != -c ]; then printf "%s\\n" norn-ir rust:clippy authoring:test; fi')
+            stub("python3", 'if [ "$1" != -c ]; then printf "%s\\n" norn-ir rust:clippy authoring:suite; fi')
             stub("moon", 'echo "$*"; exit 19')
             failed = subprocess.run(cmd, cwd=affected.REPO, env=dict(env, CPUS="4"), capture_output=True, text=True)
             self.assertEqual(failed.returncode, 19)
             self.assertIn("authoring:prepare", failed.stdout)
-            self.assertNotIn("run authoring:test", failed.stdout)
+            self.assertNotIn("run authoring:suite", failed.stdout)
             stub("moon", 'echo "rust:clippy | error[E0308]: wrong type"; echo " --> app.rs:1"; '
                  'echo note; echo hint; echo "unrelated noise"; exit 19')
             failed = subprocess.run(["bash", "scripts/ci/moon-group.sh", "checks-lint"], cwd=affected.REPO,
@@ -1326,7 +1370,7 @@ exit "${FAIL:-0}"
     def test_docs_and_full_features_run_in_nightly_not_pr_checks(self):
         scripts_tasks = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text(encoding="utf-8"))["tasks"]
         checks_deps = scripts_tasks["checks"]["deps"]
-        for target in ("rust:clippy", "guard:clippy", "wasm:target", "wasm:parity", "authoring:test", "~:clients"):
+        for target in ("rust:clippy", "guard:clippy", "wasm:target", "wasm:parity", "authoring:suite", "authoring:dev-host", "~:clients"):
             self.assertIn(target, checks_deps)
         for target in ("rust:doc", "guard:doc", "rust:doctest", "guard:doctest"):
             self.assertNotIn(target, checks_deps)

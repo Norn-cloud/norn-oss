@@ -59,11 +59,32 @@ tasks:
       - "~:smoke"
       - "rust:native"
       - "wasm:checker"
-      - "wasm:cell"
     options:
       cache: false
+  # The Bun suite consumes only the checker. The separate host probe
+  # consumes only the cell package and can run alongside the suite.
   test:
-    command: "bash scripts/ci/authoring-tests.sh"
+    command: "noop"
+    deps: ["~:suite", "~:dev-host"]
+    options:
+      cache: false
+      runDepsInParallel: true
+  dev-host:
+    command: "bash scripts/ci/authoring-tests.sh --dev-host"
+    inputs:
+      - "group://rust-shared"
+      - "group://crates-authoring"
+      - "group://wasm-package-options"
+      - "!/tools/norn-ts/test/*.test.ts"
+      - "/scripts/ci/authoring-tests.sh"
+      - "/scripts/ci/wasm-build.sh"
+      - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
+      - "/crates/norn-cell-do/tests/v2_dev_host.ts"
+    deps: ["~:install", "rust:native", "wasm:cell"]
+    options:
+      runFromWorkspaceRoot: true
+  suite:
+    command: "bash scripts/ci/authoring-tests.sh --suite"
     inputs:
       - "group://rust-shared"
       - "group://crates-authoring"
@@ -72,7 +93,7 @@ tasks:
       - "/scripts/ci/authoring-tests.sh"
       - "/scripts/ci/wasm-build.sh"
       - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
-      - "/crates/norn-cell-do/tests/v2_dev_host.ts"
+      - "!/crates/norn-cell-do/tests/v2_dev_host.ts"
       - "/docs/authoring/agent-handbook.md"
       - "/docs/authoring/runnable/README.md"
     deps:
