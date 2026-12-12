@@ -721,6 +721,7 @@ cargo() {
         rust_fixture = set(fixture) - {"cli-fixtures", "reference"}
         fixture["registry-sources"] = tasks("crates/norn-checker/moon.yml")["fixture-inputs"]
         cases = {
+            ".config/nextest.toml": {"shared", "tests-1", "tests-2", "features", "clippy", "runnable-status"},
             "fixtures/authoring_v2/treasury/treasury.ts": {
                 "cli-fixtures", "authoring", "dev-host", "tests-1", "tests-2", "clippy", "features", "fixtures", "smoke"},
             "fixtures/authoring_v2/treasury/compiled.json": rust_fixture | {"reference"} | set(consumers),
@@ -778,9 +779,9 @@ cargo() {
                     (root / name).write_text("after")
                 elif name:
                     env[name] = "0"
-                run("git", "add", "moon.yml", "tools", "crates", "scripts", "fixtures")
+                run("git", "add", "moon.yml", "tools", "crates", "scripts", "fixtures", ".config")
                 run("git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "commit", "-qm", "change", "--allow-empty")
-                shared = not name or name.startswith(("tools/norn-ts/", "scripts/", "fixtures/")) or name.endswith(("cli.contract.json", ".mjs", "v2_dev_host.ts"))
+                shared = not name or name.startswith(("tools/norn-ts/", "scripts/", "fixtures/", ".config/")) or name.endswith(("cli.contract.json", ".mjs", "v2_dev_host.ts"))
                 if not name:
                     expected = set(probes)
                 run("moon", "run", *(f"rust:{task}" for task in (probes if shared else fixture)))

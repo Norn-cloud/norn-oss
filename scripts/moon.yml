@@ -104,6 +104,7 @@ tasks:
       - "group://rust-shared"
       - "!/tools/norn-ts/test/**/*"
       - "!/fixtures/authoring_v2/**/*.ts"
+      - "/.config/nextest.toml"
       - "group://crates-runnable-status"
       - "/docs/authoring/runnable/status.md"
       - "/crates/norn-skeleton-guard/src/**/*"

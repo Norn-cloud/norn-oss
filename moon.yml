@@ -3,6 +3,7 @@ tasks:
     command: "noop"
     inputs:
       - "group://rust-shared"
+      - "/.config/nextest.toml"
       - "!/fixtures/authoring_v2/**/*.ts"
       # The checker scans TypeScript sources for diagnostics. Keep JSON
       # vectors shared because other Rust suites embed them.
@@ -152,6 +153,7 @@ tasks:
     inputs:
       - "group://rust-shared"
       - "!/tools/norn-ts/test/**/*"
+      - "/.config/nextest.toml"
       - "group://crates-features"
       - "!/crates/norn-cell-wasm/tests/parity/**/*.mjs"
       - "!/crates/norn-cell-do/tests/v2_dev_host.ts"
@@ -168,6 +170,7 @@ tasks:
     command: "bash scripts/ci/duckdb.sh"
     inputs:
       - "group://rust-shared"
+      - "/.config/nextest.toml"
       - "group://crates-duckdb"
       - "/scripts/ci/duckdb.sh"
     deps:
