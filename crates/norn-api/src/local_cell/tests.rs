@@ -331,6 +331,13 @@ fn independently_open_handles_refresh_revoked_and_new_read_grants() -> TestResul
 }
 #[test]
 fn action_permission_alone_does_not_grant_slice_or_aggregate_reads() -> TestResult {
+    check_action_reads(false)
+}
+#[test]
+fn relation_dependent_action_reads_refuse_before_loading_rows() -> TestResult {
+    check_action_reads(true)
+}
+fn check_action_reads(relation_only: bool) -> TestResult {
     use crate::authz::{ReadCapability, ReadRequest};
     use norn_kernel::{ActionReadAuthzRequest, ActionReadTypeAuthzRequest};
     let (scope, input, ds) = (demo_scope_map(), RuntimeObject::new(), demo_scope());
@@ -355,6 +362,9 @@ fn action_permission_alone_does_not_grant_slice_or_aggregate_reads() -> TestResu
         (&slice, user(&["member"]), false),
         (&relation, staff, false),
     ] {
+        if (rule == &relation) != relation_only {
+            continue;
+        }
         let (pol, mut a) = build_policy_from_rule(rule.clone())?;
         a.slice_read_policy = norn_ir::SliceReadPolicy::ExplicitGrant;
         let (action, scope, input, actor) = (&a, &scope, &input, actor_id);
@@ -632,9 +642,7 @@ fn verify_restored_patch(cell: &LocalCell, dir: &std::path::Path, email: &str) -
     assert!(links.len() == 1 && links.first().is_some_and(|l| l.target == "person"));
     Ok(())
 }
-#[test]
-fn subtype_rows_obey_every_declared_read_policy_in_their_lineage() -> TestResult {
-    let (item, upsert) = item_with_field("flag", "boolean", "boolean")?;
+fn subtype(upsert: &Value) -> (Value, Value) {
     let sp_pl = json!({"entityVersion":"2.0","objectType":{"name":"demo.SpecialItem","extends":"demo.Item","properties":[]}});
     let mut sp = demo_artifact("demo.SpecialItem.entity", "entity", "SpecialItem", &sp_pl);
     sp["dependencies"] = json!([{"artifactId":"demo.Item.entity","kind":"entity","version":"0.1.0","required":true}]);
@@ -644,6 +652,12 @@ fn subtype_rows_obey_every_declared_read_policy_in_their_lineage() -> TestResult
     sp_up["payload"]["effectProgram"]["objectKind"] = json!("demo.SpecialItem");
     sp_up["payload"]["effectProgram"]["entityArtifactId"] = json!("demo.SpecialItem.entity");
     sp_up["payload"]["writes"] = json!([{"change":"created","entityKind":"demo.SpecialItem"},{"change":"modified","entityKind":"demo.SpecialItem"}]);
+    (sp, sp_up)
+}
+#[test]
+fn subtype_rows_obey_every_declared_read_policy_in_their_lineage() -> TestResult {
+    let (item, upsert) = item_with_field("flag", "boolean", "boolean")?;
+    let (sp, sp_up) = subtype(&upsert);
     let base = flagged_read("visible");
     let mut child = read_rule("child", &["member", "reviewer"], None);
     child.resource_type = ObjectTypeName("demo.SpecialItem".into());
@@ -1504,6 +1518,60 @@ fn synchronous_rule_narrowed_slice_preserves_unmarked_lineage() -> Result<(), Bo
         assert!(serde_json::to_string(&acct)?.contains("\"bal\":42"));
         let blind = cell.call_action(&q, Some(&cash), "demo.next_shift", r#"{"input":{"id":"t1"},"idempotencyKey":"k4"}"#);
         assert_eq!(blind.is_ok(), expect_blind_ok, "include_secret={include_secret}: {blind:?}");
+    }
+    Ok(())
+}
+
+/// Frozen local reference decisions. A slice grant can cover a conditional
+/// direct read without granting the same actor direct access to every row.
+#[test]
+fn reference_eligibility_and_read_decisions() -> TestResult {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        name: String,
+        rules: Vec<AccessRule>,
+        target: Option<String>,
+        eligible: bool,
+        direct: [bool; 2],
+        slice: [bool; 2],
+    }
+    let mut act = sample_action_json(None);
+    act["payload"]["sliceReadPolicy"] = json!("explicit_grant");
+    let (mut child, sub) = subtype(&act);
+    child["payload"]["objectType"]["implements"] = json!(["demo.Tagged"]);
+    let pl = json!({"entityVersion":"2.0","interface":{"name":"demo.Tagged","properties":[{"id":"tier","type":{"kind":"text"}}]}});
+    let tag = demo_artifact("demo.Tagged.interface", "entity", "Tagged", &pl);
+    let action = |a: &Value| serde_json::from_value(a["payload"].clone());
+    let actions = [action(&act)?, action(&sub)?];
+    let who = actor("u1", &["member"]);
+    let raw = include_str!("../../tests/fixtures/reference_reads.json");
+    let cases: Vec<Case> = serde_json::from_str(raw)?;
+    assert_eq!(cases.len(), 12);
+    for case in cases {
+        let name = case.name;
+        let policy = item_policy(case.rules)?;
+        let canon = json!([sample_entity_json(), tag, child, act, sub, policy]).to_string();
+        let snap = PolicySnapshot::from_canonical_set(&canon).map_err(rerr)?;
+        let pinned = snap.for_revision((1, "installed".into()), Some(1));
+        for action in &actions {
+            assert!(!snap.supports_reference_lineage(action));
+            let eligible = pinned.supports_reference_lineage(action);
+            assert_eq!(eligible, case.eligible, "{name}");
+        }
+        let target_type = case.target.as_deref().unwrap_or("demo.Item");
+        for (i, tier) in [(0, "gold"), (1, "silver")] {
+            let values = RuntimeObject::from([("tier".into(), tier.into())]);
+            let stage = super::access_eval::EvalStage::Read {
+                scope: &demo_scope(),
+                target_type,
+                target_values: Some(&values),
+                relations: None,
+            };
+            let direct = pinned.authorize_read(&who, target_type, &stage).ok();
+            let slice = pinned.authorize_slice_read(&who, target_type, &stage).ok();
+            assert_eq!(direct, case.direct[i].then_some(true), "{name} {tier}");
+            assert_eq!(slice, case.slice[i].then_some(true), "{name} {tier}");
+        }
     }
     Ok(())
 }
