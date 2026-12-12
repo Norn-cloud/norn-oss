@@ -32,6 +32,9 @@ pub use norn_kernel::cell_commitment::{CellId, CellOwnership};
 /// Private peer POST handled by a mounted tenant.
 pub const DELIVER_PATH: &str = "/internal/v1/commitments:deliver";
 const MAX_BODY: usize = 16 * 1024;
+/// Scope is the sole variable-length text in a locally produced packet.
+/// Reserve space for fixed-width IDs, digests, signature, u64s and JSON syntax.
+const MAX_SCOPE_BYTES: usize = MAX_BODY - 2048;
 /// Maximum signed peer requests prepared or attempted in one dispatch page.
 pub const PAGE_SIZE: u32 = 64;
 const PAGE: u32 = PAGE_SIZE;
@@ -227,7 +230,7 @@ impl<E: SqlEngine> Tenant<E> {
     /// Mount an already admitted, identity-bound actor store under this tenant.
     /// The caller loads the topology and directory from trusted host configuration.
     /// # Errors
-    /// Vacant scope, wrong store, duplicate key, incomplete or stale directory.
+    /// Vacant or oversized scope, wrong store, duplicate key, incomplete or stale directory.
     pub fn with_federation(
         mut self,
         store: HostStore<E>,
@@ -247,7 +250,7 @@ impl<E: SqlEngine> Tenant<E> {
     /// The caller remains responsible for authenticating review inputs and
     /// exclusive-writer fencing.
     /// # Errors
-    /// Vacant scope, wrong store, duplicate key, incomplete or stale directory.
+    /// Vacant or oversized scope, wrong store, duplicate key, incomplete or stale directory.
     pub fn mount_federation(
         &mut self,
         store: HostStore<E>,
@@ -258,12 +261,15 @@ impl<E: SqlEngine> Tenant<E> {
         source: StoreSource<'_>,
     ) -> Result<(), FederationError> {
         let scope = self.scope().clone();
+        let encoded_scope = serde_json::to_string(&scope)
+            .map_err(|error| norn_cell::CellError::Encoding(error.to_string()))?;
         let cells = topology.cells();
         let keys: BTreeSet<_> = directory.values().map(|(_, key)| key.to_bytes()).collect();
         if !self.is_provisioned()
             || self.peers.federation.is_some()
             || scope.org_id.trim().is_empty()
             || scope.environment_id.trim().is_empty()
+            || encoded_scope.len() > MAX_SCOPE_BYTES
             || keys.len() != directory.len()
             || directory.values().any(|(_, key)| key.is_weak())
             || !cells.into_iter().eq(directory.keys())
@@ -350,11 +356,16 @@ impl<E: SqlEngine> Tenant<E> {
 impl<E: SqlEngine> HostedActor<E> {
     /// Stable host cursor namespace for this exact mounted federation identity.
     /// A topology, scope, owner or ownership-generation change starts a fresh
-    /// fair sweep rather than inheriting another lease's progress.
+    /// fair sweep. Encode the exact store key before hashing to preserve
+    /// distinct Unicode spellings across canonical string normalization.
     pub fn dispatch_cursor_identity(&self) -> Result<String, FederationError> {
         norn_ir::canonical::domain_hash_hex(
-            b"norn.hosted-federation-dispatch-cursor.v1\0",
-            &(&self.scope, &self.topology, self.actor.ownership()),
+            b"norn.hosted-federation-dispatch-cursor.v2\0",
+            &(
+                URL_SAFE_NO_PAD.encode(self.scope.key()),
+                &self.topology,
+                self.actor.ownership(),
+            ),
         )
         .map_err(|error| norn_cell::CellError::Encoding(error.to_string()).into())
     }

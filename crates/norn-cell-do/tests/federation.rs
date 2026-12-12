@@ -82,6 +82,12 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
         let host = tenant.with_reviewed_federation(db, owner, review, key(seed), peers, source)?;
         Ok((native, host))
     };
+    let cursor = |file: &str, env: &str| -> Result<_> {
+        let (_, mut host) = mount(file, 1, 0, env, Current)?;
+        Ok(actor(&mut host)?.dispatch_cursor_identity()?)
+    };
+    assert_ne!(cursor("nfc", "caf\u{e9}")?, cursor("nfd", "cafe\u{301}")?);
+    assert!(mount("large", 1, 0, &"\\ ".repeat(6000), Current).is_err());
     let open = |file: &str, seed| mount(file, seed, 0, "dev", Current);
     let ((mut x, mut a), (mut y, mut b)) = (open("a", 1)?, open("b", 2)?);
     let post = |host: &mut Host, body: &str, now| {
@@ -98,15 +104,15 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     for host in [&mut src, &mut dst] {
         actor(host)?.submit(1, 1, Cmd::Install(&cap))?;
     }
-    let (budget, peer) = (&cap.id()?, &target);
-    let hold = Cmd::Reserve {
-        target: peer,
+    let reservation = |budget, amount| Cmd::Reserve {
+        target: &target,
         budget,
-        amount: 1,
+        amount,
         expires_at: 10,
     };
+    let page_budget = cap.id()?;
     for key in 2..=66 {
-        actor(&mut src)?.submit(key, 2, hold.clone())?;
+        actor(&mut src)?.submit(key, 2, reservation(&page_budget, 1))?;
     }
     let (page, bound) = actor(&mut src)?.prepare_sweep(0, None)?;
     assert_eq!((page.len(), bound), (64, Some(66)));
@@ -115,7 +121,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     assert_eq!(received.status, 200);
     drop(src);
     let mut src = open("src", 1)?.1;
-    actor(&mut src)?.submit(67, 4, hold)?;
+    actor(&mut src)?.submit(67, 4, reservation(&page_budget, 1))?;
     let (tail, resume) =
         actor(&mut src)?.prepare_sweep(page.last().ok_or("no cursor")?.sequence(), bound)?;
     assert_eq!((tail.len(), resume), (1, None));
@@ -160,13 +166,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
         native.submit(1, 1, Cmd::Install(&genesis))?;
         actor(host)?.submit(1, 1, Cmd::Install(&genesis))?;
     }
-    let target = &target;
-    let reserve = |amount| Cmd::Reserve {
-        target,
-        budget,
-        amount,
-        expires_at: 10,
-    };
+    let reserve = |amount| reservation(budget, amount);
     let first = x.submit(2, 2, reserve(7))?;
     for _ in 0..2 {
         assert_eq!(actor(&mut a)?.submit(2, 2, reserve(7))?, first);
@@ -253,7 +253,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
         x.receive(11, y.ownership(), &msg)?;
     }
     check("lost", &x, &mut a, &y, &mut b)?;
-    let destination = target;
+    let destination = &target;
     let fence = Cmd::Fence { destination };
     for cmd in [Cmd::Rotate, fence] {
         let result = actor(&mut a)?.submit(4, 11, cmd);
