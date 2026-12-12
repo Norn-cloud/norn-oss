@@ -1,0 +1,41 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "commands": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "check_stock": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["question"],
+                "properties": {
+                  "question": {"type": "string", "enum": ["inventory.on_hand"]},
+                  "freshness": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["maxAgeMs"],
+                    "properties": {"maxAgeMs": {"type": "integer"}}
+                  },
+                  "pin": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["definitionsVersion"],
+                    "properties": {"definitionsVersion": {"type": "integer"}}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

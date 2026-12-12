@@ -334,22 +334,24 @@ pub(super) fn as_str(val: &Value) -> &str {
 
 pub(super) const V2_EXT_KEY: &str = "norn.v2/1.0.0";
 
-pub(super) struct ExtractedSet {
-    pub(super) object_types: BTreeMap<String, ObjectTypeDef>,
-    pub(super) entity_v2_extensions: BTreeMap<String, norn_ir::JsonValue>,
-    pub(super) interfaces: BTreeMap<String, InterfaceDef>,
-    pub(super) actions: Vec<ActionRoot>,
-    pub(super) policies: Vec<AccessIr>,
-    pub(super) laws: Vec<(String, LawIR)>,
-    pub(super) decode_errors: Vec<String>,
+pub(crate) struct ExtractedSet {
+    pub(crate) object_types: BTreeMap<String, ObjectTypeDef>,
+    pub(crate) entity_v2_extensions: BTreeMap<String, norn_ir::JsonValue>,
+    pub(crate) interfaces: BTreeMap<String, InterfaceDef>,
+    pub(crate) actions: Vec<ActionRoot>,
+    pub(crate) policies: Vec<AccessIr>,
+    pub(crate) policy_artifacts: BTreeMap<String, String>,
+    pub(crate) laws: Vec<(String, LawIR)>,
+    pub(crate) decode_errors: Vec<String>,
 }
 
-fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
+pub(crate) fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
     let mut object_types = BTreeMap::new();
     let mut entity_v2_extensions = BTreeMap::new();
     let mut interfaces = BTreeMap::new();
     let mut actions = Vec::new();
     let mut policies = Vec::new();
+    let mut policy_artifacts = BTreeMap::new();
     let mut laws = Vec::new();
     let mut decode_errors = Vec::new();
     for artifact in artifacts {
@@ -387,7 +389,11 @@ fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
             }
             ArtifactPayload::Policy(policy) => {
                 match policy.to_json_value().decode::<PolicyRoot>() {
-                    Ok(PolicyRoot::Access(access)) => policies.push(access),
+                    Ok(PolicyRoot::Access(access)) => {
+                        policy_artifacts
+                            .insert(artifact.artifact_id.clone(), access.policy_id.clone());
+                        policies.push(access);
+                    }
                     Ok(PolicyRoot::Obligations(_) | PolicyRoot::Approval(_)) => {}
                     Err(err) => decode_errors.push(format!("{}: {err}", artifact.artifact_id)),
                 }
@@ -423,23 +429,24 @@ fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
         interfaces,
         actions,
         policies,
+        policy_artifacts,
         laws,
         decode_errors,
     }
 }
 
-pub(super) fn v2_json_get<'a>(
+pub(crate) fn v2_json_get<'a>(
     value: &'a norn_ir::JsonValue,
     key: &str,
 ) -> Option<&'a norn_ir::JsonValue> {
     value.as_object()?.get(key)
 }
 
-pub(super) fn v2_json_str<'a>(value: &'a norn_ir::JsonValue, key: &str) -> Option<&'a str> {
+pub(crate) fn v2_json_str<'a>(value: &'a norn_ir::JsonValue, key: &str) -> Option<&'a str> {
     v2_json_get(value, key)?.as_string()
 }
 
-pub(super) fn v2_json_array<'a>(
+pub(crate) fn v2_json_array<'a>(
     value: &'a norn_ir::JsonValue,
     key: &str,
 ) -> &'a [norn_ir::JsonValue] {
@@ -448,7 +455,7 @@ pub(super) fn v2_json_array<'a>(
         .unwrap_or_default()
 }
 
-pub(super) fn json_usize(value: &norn_ir::JsonValue) -> Option<usize> {
+pub(crate) fn json_usize(value: &norn_ir::JsonValue) -> Option<usize> {
     let norn_ir::JsonValue::Number(num) = value else {
         return None;
     };
@@ -459,15 +466,15 @@ pub(super) fn json_usize(value: &norn_ir::JsonValue) -> Option<usize> {
         .ok()
 }
 
-pub(super) fn action_v2_ext(action: &ActionRoot) -> Option<&norn_ir::JsonValue> {
+pub(crate) fn action_v2_ext(action: &ActionRoot) -> Option<&norn_ir::JsonValue> {
     action.extensions.as_ref()?.get(V2_EXT_KEY)
 }
 
-pub(super) fn action_v2_decl(action: &ActionRoot) -> Option<&norn_ir::JsonValue> {
+pub(crate) fn action_v2_decl(action: &ActionRoot) -> Option<&norn_ir::JsonValue> {
     v2_json_get(action_v2_ext(action)?, "action")
 }
 
-pub(super) fn action_v2_commands(action: &ActionRoot) -> &[norn_ir::JsonValue] {
+pub(crate) fn action_v2_commands(action: &ActionRoot) -> &[norn_ir::JsonValue] {
     let from_decl = action_v2_decl(action).map_or_default(|d| v2_json_array(d, "commands"));
     if !from_decl.is_empty() {
         return from_decl;
@@ -503,7 +510,7 @@ pub(super) fn v2_written_enum_state(rule: &norn_ir::JsonValue) -> Option<&str> {
         .filter(|inner| !inner.is_empty() && !inner.contains('"'))
 }
 
-pub(super) fn v2_action_transitions(
+pub(crate) fn v2_action_transitions(
     set: &ExtractedSet,
     action: &ActionRoot,
 ) -> Vec<(String, String, String)> {
@@ -618,7 +625,7 @@ fn parent_object_type<'a>(
     set.object_types.get(parent_name)
 }
 
-pub(super) fn effective_object_properties<'a>(
+pub(crate) fn effective_object_properties<'a>(
     set: &'a ExtractedSet,
     ty: &'a ObjectTypeDef,
 ) -> Vec<&'a Property> {
@@ -640,7 +647,7 @@ pub(super) fn effective_object_properties<'a>(
     out
 }
 
-pub(super) fn effective_object_lifecycles<'a>(
+pub(crate) fn effective_object_lifecycles<'a>(
     set: &'a ExtractedSet,
     ty: &'a ObjectTypeDef,
 ) -> Vec<&'a Lifecycle> {
@@ -662,7 +669,7 @@ pub(super) fn effective_object_lifecycles<'a>(
     out
 }
 
-pub(super) fn type_governed_subjects(set: &ExtractedSet, ty: &ObjectTypeDef) -> BTreeSet<String> {
+pub(crate) fn type_governed_subjects(set: &ExtractedSet, ty: &ObjectTypeDef) -> BTreeSet<String> {
     let mut subjects = BTreeSet::new();
     let mut visited = BTreeSet::new();
     let mut current = Some(ty);

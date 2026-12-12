@@ -117,22 +117,10 @@ fn pdp(policies: crate::ValidatedPolicySet) -> Pdp {
 
 fn entitlement_pdp() -> Pdp {
     let base = projection();
-    let generic: Vec<_> = [
-        ("none", "none"),
-        ("owner_only", "ownerOnly"),
-        ("linked_record", "linkedRecord"),
-    ]
-    .into_iter()
-    .map(|(id, kind)| {
-        json!({
-            "ruleId": format!("entitlement.{id}"),
-            "target": {"kind": "allAdmittedObjectTypes"},
-            "actions": {"kind": "allAdmittedActions"},
-            "scope": {"dimensions": ["org"]},
-            "allOf": [{"entitlement": {"kind": kind}}]
-        })
-    })
-    .collect();
+    let templates: BTreeMap<String, serde_json::Value> =
+        serde_json::from_str(include_str!("../tests/fixtures/entitlement_templates.json"))
+            .expect("generic rule templates");
+    let generic = templates.into_values().collect::<Vec<_>>();
     let access: AccessIr = serde_json::from_value(json!({
         "accessVersion": "0.1", "policyId": "core.entitlements",
         "rules": [], "genericRules": generic

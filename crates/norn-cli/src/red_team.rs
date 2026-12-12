@@ -21,7 +21,10 @@ enum CheckRule {
 }
 
 #[derive(Default, serde::Serialize)]
-pub(crate) struct CheckPolicy(BTreeSet<CheckRule>);
+pub(crate) struct CheckPolicy(
+    BTreeSet<CheckRule>,
+    #[serde(skip)] crate::data_path_lock::DataPathGate,
+);
 
 impl From<&crate::CheckArgs> for CheckPolicy {
     fn from(args: &crate::CheckArgs) -> Self {
@@ -39,6 +42,7 @@ impl From<&crate::CheckArgs> for CheckPolicy {
                 .into_iter()
                 .filter_map(|(rule, enabled)| enabled.then_some(rule))
                 .collect(),
+            crate::data_path_lock::DataPathGate::from(&args.proof),
         )
     }
 }
@@ -46,6 +50,10 @@ impl From<&crate::CheckArgs> for CheckPolicy {
 impl CheckPolicy {
     pub(crate) fn prove(&self) -> bool {
         self.0.contains(&CheckRule::Prove)
+    }
+
+    pub(crate) const fn gates_data_paths(&self) -> bool {
+        self.1.is_active()
     }
 
     pub(crate) fn with_manifest(mut self, strict_anchoring: bool) -> Self {
@@ -92,11 +100,12 @@ impl CheckPolicy {
                 Ok::<_, String>((output.stdout, output.exit_code == 0))
             },
         )?;
-        Ok(if admitted {
+        let output = if admitted {
             CommandOutput::ok(report)
         } else {
             CommandOutput::refused(report)
-        })
+        };
+        Ok(self.1.apply(output, artifacts, context))
     }
 }
 
@@ -240,6 +249,27 @@ fn merge_scope_report(total: &mut Value, next: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Mark `report` refused, drop its receipt and append `added` diagnostics.
+pub(crate) fn refuse_report(report: &mut Value, added: Vec<Value>) {
+    if let Some(object) = report.as_object_mut() {
+        object.insert("admitted".to_owned(), Value::Bool(false));
+        object.insert("receipt".to_owned(), Value::Null);
+        object.insert("receiptSha256".to_owned(), Value::Null);
+        let diagnostics = object
+            .entry("diagnostics".to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Some(list) = diagnostics.as_array_mut() {
+            list.extend(added);
+        } else if let Some(list) = diagnostics
+            .as_object_mut()
+            .and_then(|map| map.get_mut("diagnostics"))
+            .and_then(Value::as_array_mut)
+        {
+            list.extend(added);
+        }
+    }
+}
+
 /// Promote `anchoring` capability and domain-anchoring findings to hard check
 /// refusals when `--strict-anchoring` (or `norn.json` `strictAnchoring: true`)
 /// is active.
@@ -300,23 +330,7 @@ fn enforce_strict_anchoring(mut output: CommandOutput) -> CommandOutput {
         } else {
             return output;
         };
-    if let Some(object) = report.as_object_mut() {
-        object.insert("admitted".to_owned(), Value::Bool(false));
-        object.insert("receipt".to_owned(), Value::Null);
-        object.insert("receiptSha256".to_owned(), Value::Null);
-        let diagnostics = object
-            .entry("diagnostics".to_owned())
-            .or_insert_with(|| Value::Array(Vec::new()));
-        if let Some(list) = diagnostics.as_array_mut() {
-            list.extend(added);
-        } else if let Some(list) = diagnostics
-            .as_object_mut()
-            .and_then(|map| map.get_mut("diagnostics"))
-            .and_then(Value::as_array_mut)
-        {
-            list.extend(added);
-        }
-    }
+    refuse_report(&mut report, added);
     if let Ok(encoded) = serde_json::to_string(&report) {
         output.stdout = encoded;
         output.exit_code = 1;
@@ -401,23 +415,7 @@ fn enforce_structural_duplicates(mut output: CommandOutput) -> CommandOutput {
     if added.is_empty() {
         return output;
     }
-    if let Some(object) = report.as_object_mut() {
-        object.insert("admitted".to_owned(), Value::Bool(false));
-        object.insert("receipt".to_owned(), Value::Null);
-        object.insert("receiptSha256".to_owned(), Value::Null);
-        let diagnostics = object
-            .entry("diagnostics".to_owned())
-            .or_insert_with(|| Value::Array(Vec::new()));
-        if let Some(list) = diagnostics.as_array_mut() {
-            list.extend(added);
-        } else if let Some(list) = diagnostics
-            .as_object_mut()
-            .and_then(|map| map.get_mut("diagnostics"))
-            .and_then(Value::as_array_mut)
-        {
-            list.extend(added);
-        }
-    }
+    refuse_report(&mut report, added);
     if let Ok(encoded) = serde_json::to_string(&report) {
         output.stdout = encoded;
         output.exit_code = 1;
@@ -523,11 +521,7 @@ mod tests {
         let scratch = TempWorkspace::new("strict-anchoring")?;
         let bare = scratch.write(
             "src/item.ts",
-            r#"import { Schema } from "effect"
-import { Norn } from "@norn/authoring"
-export const Item = Norn.type({ name: "acme.Item", title: "Item", version: "0.1.0",
-  properties: Schema.Struct({ id: Schema.String }), identity: [{ name: "primary", properties: ["id"] }] })
-"#,
+            include_str!("../tests/fixtures/unanchored.ts"),
         )?;
         let render_txt =
             |s: &str| crate::check_render::render(s, crate::check_render::CheckFormat::Text, None);

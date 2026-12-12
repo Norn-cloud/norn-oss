@@ -183,6 +183,36 @@ pub fn analyze_cardinality(artifacts_json: &str, context_json: &str) -> Result<S
 }
 
 #[cfg(feature = "checker")]
+/// `dataPathLock(artifactsJson, contextJson?)`: see [`crate::data_path_lock_json`].
+///
+/// # Errors
+///
+/// Throws on invalid input.
+#[wasm_bindgen(js_name = dataPathLock)]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen passes an optional string argument by value"
+)]
+pub fn data_path_lock(
+    artifacts_json: &str,
+    context_json: Option<String>,
+) -> Result<String, JsError> {
+    crate::data_path_lock_json(artifacts_json, context_json.as_deref().unwrap_or("null"))
+        .map_err(JsError::from)
+}
+
+#[cfg(feature = "checker")]
+/// `dataPathDelta(baselineJson, candidateJson)`: see [`crate::data_path_delta_json`].
+///
+/// # Errors
+///
+/// Throws on invalid input.
+#[wasm_bindgen(js_name = dataPathDelta)]
+pub fn data_path_delta(baseline_json: &str, candidate_json: &str) -> Result<String, JsError> {
+    crate::data_path_delta_json(baseline_json, candidate_json).map_err(JsError::from)
+}
+
+#[cfg(feature = "checker")]
 /// `analyzeObligations(artifactsJson, contextJson)`: see
 /// [`crate::analyze_obligations_json`].
 ///
