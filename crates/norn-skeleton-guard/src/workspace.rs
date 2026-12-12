@@ -453,9 +453,12 @@ impl Workspace<'_> {
         files: &[workspace_files::Entry],
     ) -> Result<(Vec<Violation>, Option<&'static str>), String> {
         if id == Guard::RustFormat {
-            return crate::rust_format::check(self.root, self.options.base, |path| {
-                self.selected(path)
-            });
+            return crate::rust_format::check(
+                available_jobs(self.options.jobs),
+                self.root,
+                self.options.base,
+                |path| self.selected(path),
+            );
         }
         let allowlist = &self.config.script_hygiene.allowlist;
         if id == Guard::ScriptHygiene {

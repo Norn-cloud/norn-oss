@@ -173,7 +173,7 @@ fn run_tool(root: &Path, invocation: &mut Command, json: bool) -> Result<bool, S
     clippy::disallowed_methods,
     reason = "invokes rustfmt directly without Cargo"
 )]
-fn formatter(rust: &[&Path]) -> Command {
+fn formatter(rust: &[PathBuf]) -> Command {
     let mut command = Command::new("rustfmt");
     command
         .args([
@@ -188,77 +188,37 @@ fn formatter(rust: &[&Path]) -> Command {
     command
 }
 
-fn format_files(root: &Path, rust: &[PathBuf], args: &Args) -> Result<bool, String> {
-    let jobs = if args.mode == LocalMode::Fast {
-        args.jobs
-            .or_else(|| std::env::var("NORN_GUARD_JOBS").ok()?.parse().ok())
-            .filter(|jobs| *jobs > 0)
-            .unwrap_or_else(|| {
-                std::thread::available_parallelism().map_or(1, |jobs| jobs.get().min(8))
-            })
-    } else {
-        1
-    }
-    .min(rust.len().max(1));
-    if jobs == 1 {
-        let rust: Vec<_> = rust.iter().map(PathBuf::as_path).collect();
-        for paths in rust.chunks(128) {
-            if !run_tool(root, &mut formatter(paths), args.workspace.json)? {
-                return Ok(false);
-            }
-        }
-        return Ok(true);
-    }
-
-    let mut files: Vec<_> = rust
-        .iter()
-        .map(|path| {
-            let bytes = root.join(path).metadata().map_or(0, |meta| meta.len());
-            (bytes, path.as_path())
-        })
-        .collect();
-    files.sort_unstable_by(|left, right| right.cmp(left));
-    let mut batches = vec![(0u64, Vec::new()); jobs];
-    for (bytes, path) in files {
-        if let Some((total, batch)) = batches.iter_mut().min_by_key(|(total, _)| *total) {
-            *total = total.saturating_add(bytes);
-            batch.push(path);
-        }
-    }
-
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = batches
-            .into_iter()
-            .map(|(_, batch)| {
-                scope.spawn(move || {
-                    batch
-                        .chunks(128)
-                        .map(|paths| formatter(paths).current_dir(root).output())
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        let mut ok = true;
-        for worker in workers {
-            for result in worker.join().map_err(|_panic| "rustfmt thread panicked")? {
-                match result {
-                    Ok(output) => {
-                        let outcome = if args.workspace.json {
-                            io::stderr().lock().write_all(&output.stdout)
-                        } else {
-                            io::stdout().lock().write_all(&output.stdout)
-                        };
-                        outcome
-                            .and_then(|()| io::stderr().lock().write_all(&output.stderr))
-                            .map_err(|err| err.to_string())?;
-                        ok &= output.status.success();
-                    }
-                    Err(err) => return Err(format!("run rustfmt: {err}")),
-                }
-            }
-        }
-        Ok(ok)
+/// The workspace guard pins the root config. Also check automatic discovery
+/// where a nearer config could change the result, or the guard did not run.
+fn needs_auto_format(root: &Path, path: &Path) -> bool {
+    path.ancestors().skip(1).any(|dir| {
+        let dir = root.join(dir);
+        dir.join(".rustfmt.toml").try_exists().unwrap_or(true)
+            || (dir != root && dir.join("rustfmt.toml").try_exists().unwrap_or(true))
     })
+}
+
+fn format_files(
+    root: &Path,
+    rust: &mut Vec<PathBuf>,
+    report: &LocalReport,
+    json: bool,
+) -> Result<bool, String> {
+    if report.guards.as_ref().is_some_and(|guards| {
+        guards
+            .checks
+            .iter()
+            .any(|check| check.name == "rust-format" && check.skipped.is_none())
+    }) && root.join("rustfmt.toml").is_file()
+    {
+        rust.retain(|file| needs_auto_format(root, file));
+    }
+
+    let mut ok = true;
+    for paths in rust.chunks(128) {
+        ok &= run_tool(root, &mut formatter(paths), json)?;
+    }
+    Ok(ok)
 }
 
 type Packages = BTreeMap<PathBuf, BTreeSet<String>>;
@@ -380,7 +340,7 @@ fn check_changed(
     base: Option<&str>,
     cache: Option<&Path>,
     report: &mut LocalReport,
-) -> Result<BTreeSet<PathBuf>, String> {
+) -> Result<(BTreeSet<PathBuf>, Vec<PathBuf>), String> {
     let paths = changed_files(root, base)?;
     let rust = rust_paths(root, &paths, !local && !args.changed)?;
     let config: Vec<_> = paths
@@ -404,12 +364,7 @@ fn check_changed(
     report.violations.extend(lint::config(root, &config)?);
     report.timings.insert("config", stage.elapsed().as_millis());
     report.ok &= report.violations.is_empty();
-    if args.fmt.unwrap_or(local) {
-        let stage = Instant::now();
-        report.ok &= format_files(root, &rust, args)?;
-        report.timings.insert("fmt", stage.elapsed().as_millis());
-    }
-    Ok(paths)
+    Ok((paths, rust))
 }
 
 pub(super) fn run(
@@ -453,7 +408,7 @@ pub(super) fn run(
         report.ok &= guards.ok;
         report.guards = Some(guards);
     };
-    let paths = if local && args.mode == LocalMode::Fast {
+    let (paths, mut rust) = if local && args.mode == LocalMode::Fast {
         std::thread::scope(|scope| {
             let task = scope.spawn(|| {
                 let stage = Instant::now();
@@ -473,6 +428,12 @@ pub(super) fn run(
         }
         check_changed(root, args, local, base, cache, &mut report)?
     };
+    if args.fmt.unwrap_or(local) {
+        let stage = Instant::now();
+        let ok = format_files(root, &mut rust, &report, args.workspace.json)?;
+        report.ok &= ok;
+        report.timings.insert("fmt", stage.elapsed().as_millis());
+    }
     if local && args.mode == LocalMode::Standard && !args.cargo.is_empty() && report.ok {
         let packages = packages(root, &paths, args.all)?;
         let jobs = args

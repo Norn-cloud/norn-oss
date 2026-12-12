@@ -317,11 +317,37 @@ fn parse_rustfmt_output(
         .collect()
 }
 
+/// Balance formatter processes by source bytes, keeping small changes in one process.
+fn partitions(root: &Path, rust: Vec<PathBuf>, jobs: usize) -> Vec<Vec<PathBuf>> {
+    let jobs = jobs.min(rust.len().div_ceil(16)).max(1);
+    if jobs == 1 {
+        return vec![rust];
+    }
+    let mut files: Vec<_> = rust
+        .into_iter()
+        .map(|path| {
+            let bytes = root.join(&path).metadata().map_or(0, |meta| meta.len());
+            (bytes, path)
+        })
+        .collect();
+    files.sort_unstable_by(|left, right| right.cmp(left));
+    let mut batches = vec![(0u64, Vec::new()); jobs];
+    for (bytes, path) in files {
+        if let Some((total, batch)) = batches.iter_mut().min_by_key(|(total, _)| *total) {
+            *total = total.saturating_add(bytes);
+            batch.push(path);
+        }
+    }
+
+    batches.into_iter().map(|(_, files)| files).collect()
+}
+
 fn check_with_program(
     root: &Path,
     base: Option<&str>,
     selected: impl Fn(&Path) -> bool,
     program: &Path,
+    jobs: usize,
 ) -> Result<(Vec<Violation>, Option<&'static str>), String> {
     let files = match changed_rust_files(root, base, selected)? {
         Discovery::Files(files) => files,
@@ -335,29 +361,46 @@ fn check_with_program(
     let canonical_root = root
         .canonicalize()
         .unwrap_or_else(|_err| root.to_path_buf());
-    let mut violations = Vec::new();
-    for batch in files.chunks(BATCH_SIZE) {
-        match run_rustfmt(program, root, config_path, batch) {
-            Ok(output) if output.status.success() => {}
-            Ok(output) => {
-                violations.extend(parse_rustfmt_output(root, &canonical_root, &output, batch));
+    std::thread::scope(|scope| {
+        let canonical = &canonical_root;
+        let workers: Vec<_> = partitions(root, files, jobs)
+            .into_iter()
+            .map(|files| {
+                scope.spawn(move || {
+                    let mut violations = Vec::new();
+                    for batch in files.chunks(BATCH_SIZE) {
+                        let output = run_rustfmt(program, root, config_path, batch)?;
+                        if !output.status.success() {
+                            violations
+                                .extend(parse_rustfmt_output(root, canonical, &output, batch));
+                        }
+                    }
+                    Ok::<_, io::Error>(violations)
+                })
+            })
+            .collect();
+        let mut violations = Vec::new();
+        for worker in workers {
+            match worker.join().map_err(|_panic| "rustfmt thread panicked")? {
+                Ok(found) => violations.extend(found),
+                Err(err) if err.kind() == ErrorKind::NotFound => {
+                    return Ok((Vec::new(), Some("rustfmt not installed")));
+                }
+                Err(err) => return Err(format!("run {}: {err}", program.display())),
             }
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                return Ok((Vec::new(), Some("rustfmt not installed")));
-            }
-            Err(err) => return Err(format!("run {}: {err}", program.display())),
         }
-    }
-    Ok((violations, None))
+        Ok((violations, None))
+    })
 }
 
 /// Verify that changed and untracked Rust files match `rustfmt` without Cargo.
 pub(crate) fn check(
+    jobs: usize,
     root: &Path,
     base: Option<&str>,
     selected: impl Fn(&Path) -> bool,
 ) -> Result<(Vec<Violation>, Option<&'static str>), String> {
-    check_with_program(root, base, selected, Path::new("rustfmt"))
+    check_with_program(root, base, selected, Path::new("rustfmt"), jobs)
 }
 
 #[cfg(test)]
@@ -372,16 +415,16 @@ mod tests {
         std::fs::write(root.join(CONFIG_FILE), "style_edition = \"2024\"\nnewline_style = \"Unix\"\n")?;
         std::fs::write(root.join("src/lib.rs"), "pub fn base() {}\n")?;
         for args in [&["init", "-q"][..], &["config", "user.email", "t@e.com"], &["config", "user.name", "T"], &["config", "commit.gpgsign", "false"], &["add", "."], &["commit", "-q", "-m", "base"]] { git(root, args)?; }
-        assert_eq!(check(root, Some("HEAD"), |_| true)?, (Vec::new(), None));
-        std::fs::write(root.join("README.md"), "unchanged rust\n")?; assert_eq!(check(root, None, |_| true)?, (Vec::new(), None));
-        std::fs::write(root.join("src/good.rs"), "pub fn good() -> u32 {\n    42\n}\n")?; assert_eq!(check(root, None, |_| true)?, (Vec::new(), None));
-        assert_eq!(check_with_program(root, None, |_| true, Path::new("norn-nonexistent-rustfmt-binary"))?, (Vec::new(), Some("rustfmt not installed")));
-        std::fs::write(root.join("src/bad.rs"), "pub fn   bad( ){\nlet x=1;\n}\n")?;
-        let (findings, skipped) = check(root, None, |_| true)?;
+        assert_eq!(check(2, root, Some("HEAD"), |_| true)?, (Vec::new(), None));
+        std::fs::write(root.join("README.md"), "unchanged rust\n")?; assert_eq!(check(2, root, None, |_| true)?, (Vec::new(), None));
+        std::fs::write(root.join("src/good.rs"), "pub fn good() -> u32 {\n    42\n}\n")?; assert_eq!(check(2, root, None, |_| true)?, (Vec::new(), None));
+        assert_eq!(check_with_program(root, None, |_| true, Path::new("norn-nonexistent-rustfmt-binary"), 1)?, (Vec::new(), Some("rustfmt not installed")));
+        for i in 0..32 { std::fs::write(root.join(format!("src/extra{i}.rs")), "pub fn good() {}\n")?; } std::fs::write(root.join("src/bad.rs"), "pub fn   bad( ){\nlet x=1;\n}\n")?;
+        let (findings, skipped) = check(2, root, None, |_| true)?;
         assert!(skipped.is_none() && findings.len() == 1 && findings[0].rule == GUARD && findings[0].message.starts_with("src/bad.rs:") && findings[0].message.contains("let x = 1;"), "{findings:?}");
-        assert_eq!(check(root, None, |path| path == Path::new("src/good.rs"))?, (Vec::new(), None));
+        assert_eq!(check(2, root, None, |path| path == Path::new("src/good.rs"))?, (Vec::new(), None));
         git(root, &["add", "src/bad.rs"])?; git(root, &["commit", "-q", "-m", "bad"])?;
-        let (base_findings, base_skipped) = check(root, Some("HEAD~1"), |_| true)?;
+        let (base_findings, base_skipped) = check(2, root, Some("HEAD~1"), |_| true)?;
         assert!(base_skipped.is_none() && base_findings.len() == 1 && base_findings[0].message.starts_with("src/bad.rs:"), "{base_findings:?}");
         Ok(())
     }
