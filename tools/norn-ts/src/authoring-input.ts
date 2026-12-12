@@ -1,8 +1,8 @@
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, relative, resolve, sep } from "node:path"
-import ts from "typescript"
-import { AuthoringSyntaxError, expandAuthoring, type ExpandedSource } from "./authoring-sugar.ts"
+import { parseAuthoring } from "./authoring-parser.ts"
+import { mapExpansion, type ExpandedSource } from "./authoring-sugar.ts"
 import type { Diagnostic } from "./native-compiler.ts"
 
 interface Input {
@@ -49,17 +49,14 @@ export function prepareAuthoringInput<T extends Input>(input: T): Expansion<T> {
     bytes += stat.size
     if (stat.size > maxFileBytes || bytes > maxBytes || queue.length > maxFiles) break
     const text = readFileSync(file, "utf8")
-    let expanded: ExpandedSource | undefined
-    try {
-      if (/\.tsx?$/.test(file) && !file.endsWith(".d.ts")) expanded = expandAuthoring(file, text)
-    } catch (error) {
-      if (!(error instanceof AuthoringSyntaxError)) throw error
-      return { ok: false, file: pathKey(input.root, file), diagnostic: error.diagnostic }
+    const parsed = /\.tsx?$/.test(file) ? parseAuthoring(file, text) : undefined
+    if (parsed && "diagnostic" in parsed) {
+      return { ok: false, file: pathKey(input.root, file), diagnostic: parsed.diagnostic }
     }
+    const expanded = parsed?.lowered && mapExpansion(text, parsed.lowered)
     contents.set(file, expanded?.text ?? text)
     if (expanded) positions.set(pathKey(input.root, file), expanded)
-    if (!/\.tsx?$/.test(file)) continue
-    for (const { fileName } of ts.preProcessFile(text, true).importedFiles) {
+    for (const fileName of parsed?.imports ?? []) {
       if (!fileName.startsWith("./") && !fileName.startsWith("../")) continue
       const base = resolve(dirname(file), fileName)
       const next = [base, ...[".ts", ".tsx", ".d.ts", ".json"].map((suffix) => base + suffix), join(base, "index.ts")]

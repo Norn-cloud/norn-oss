@@ -178,35 +178,33 @@ function classifyLockPackages(
 }
 
 describe("pins", () => {
-  const syntaxParserVersion = "6.0.3"
-  const syntaxParserIntegrity = "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="
+  const syntaxParserVersion = "7.1.0-rc.4"
+  const syntaxParserIntegrity = "sha512-cYdi6Igv2A1dlXwXtmPwMqj9Ndx/4s7QSujUkomrqyDRJSR5twcFnrC9d+ijsEkeXJbvGN7gMGDE9Yt1gs9K5A=="
+  const toolingIntegrity = "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="
   test("installed Effect and the authoring syntax parser match the declared pins", () => {
     expect(profile.pins.effect.version).toBe("4.2.0")
     const pkg = (name: string) =>
-      JSON.parse(readFileSync(join(TOOL_ROOT, "node_modules", name, "package.json"), "utf8")) as {
-        version: string
-        license: string
-      }
+      JSON.parse(readFileSync(join(TOOL_ROOT, "node_modules", name, "package.json"), "utf8")) as { version: string }
     expect(pkg("effect").version).toBe(profile.pins.effect.version)
-    expect(pkg("typescript").version).toBe(syntaxParserVersion)
+    expect(pkg("tsrs").version).toBe(syntaxParserVersion)
+    expect(pkg("typescript").version).toBe("6.0.3")
   })
 
   test("package.json pins exact versions and bun.lock records the pinned integrity", () => {
-    const manifest = JSON.parse(readFileSync(join(TOOL_ROOT, "package.json"), "utf8")) as {
-      dependencies: Record<string, string>
-      devDependencies: Record<string, string>
-    }
+    const manifest = JSON.parse(readFileSync(join(TOOL_ROOT, "package.json"), "utf8")) as Record<"dependencies" | "devDependencies", Record<string, string>>
     for (const range of [...Object.values(manifest.dependencies), ...Object.values(manifest.devDependencies)]) {
       expect(range).toMatch(/^\d+\.\d+\.\d+(-[\w.]+)?$/)
     }
     expect(manifest.dependencies.effect).toBe(profile.pins.effect.version)
-    expect(manifest.dependencies.typescript).toBe(syntaxParserVersion)
-    expect(manifest.devDependencies.typescript).toBeUndefined()
+    expect(manifest.dependencies.tsrs).toBe(syntaxParserVersion)
+    expect(manifest.dependencies.typescript).toBeUndefined()
+    expect(manifest.devDependencies.typescript).toBe("6.0.3")
     const lock = readFileSync(join(TOOL_ROOT, "bun.lock"), "utf8")
     expect(lock).toContain(`"effect@${profile.pins.effect.version}", "", {}, "${profile.pins.effect.integrity}"`)
-    const { packages } = Bun.JSONC.parse(lock) as { packages: { typescript: readonly unknown[] } }
-    const parser = packages.typescript
-    expect([parser[0], parser[3]]).toEqual([`typescript@${syntaxParserVersion}`, syntaxParserIntegrity])
+    const { packages } = Bun.JSONC.parse(lock) as { packages: { tsrs: readonly unknown[]; typescript: readonly unknown[] } }
+    const parser = packages.tsrs
+    expect([packages.typescript[0], packages.typescript[3]]).toEqual(["typescript@6.0.3", toolingIntegrity])
+    expect([parser[0], parser[3]]).toEqual([`tsrs@${syntaxParserVersion}`, syntaxParserIntegrity])
   })
 
   test("every locked package carries an allowed license (MIT / Apache-2.0)", () => {

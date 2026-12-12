@@ -38,11 +38,11 @@
   },
   "dependencies": {
     "effect": "4.2.0",
-    "typescript": "6.0.3"
+    "tsrs": "7.1.0-rc.4"
   },
   "devDependencies": {
     "@effect/language-service": "0.87.5",
     "@types/bun": "1.4.5",
-    "tsrs": "7.1.0-rc.4"
+    "typescript": "6.0.3"
   }
 }

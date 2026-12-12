@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import type { Norn } from "@norn/authoring"
-import { expandAuthoring } from "../src/authoring-sugar.ts"
+import { parseAuthoring } from "../src/authoring-parser.ts"
 import { A, E, S } from "../src/builder/index.ts"
 
 const scope = { orgId: "org_demo", environmentId: "dev" }
@@ -51,12 +51,18 @@ describe("RC1-2D DX papercuts", () => {
     })
   })
 
-  test("expandAuthoring expands domain.extendType defaults and link shorthand", () => {
+  test("parseAuthoring expands domain.extendType defaults and link shorthand", () => {
     const src = `import { Norn } from "@norn/authoring"\nimport { Schema } from "effect"\nconst d = Norn.domain({ version: "1.0.0" })\nexport const Ext = d.extendType("stock.Event", { namespace: "warehouse", title: "Aisle", properties: Schema.Struct({ aisle: Schema.NullOr(Schema.String) }), links: [Norn.belongsTo("warehouse.Zone", { id: "zone" })] })\n`
-    const expanded = expandAuthoring("ext.ts", src)
-    expect(expanded?.text).toContain('Norn.extendType("stock.Event",')
-    expect(expanded?.text).toContain('"version": "1.0.0"')
-    expect(expanded?.text).toContain('"id": "zone"')
+    const parsed = parseAuthoring("ext.ts", src)
+    if ("diagnostic" in parsed) throw new Error(parsed.diagnostic.message)
+    for (const token of ['Norn.extendType("stock.Event",', '"version": "1.0.0"', '"id": "zone"']) expect(parsed.lowered?.text).toContain(token)
+    for (const method of ["accessRule", String.raw`acc\u0065ssRule`]) {
+      const rule = `import { Norn } from "@norn/authoring"; const r = Norn.${method}("Order", {})`
+      const result = parseAuthoring("ext.ts", rule)
+      if (!("lowered" in result) || !result.lowered?.text.includes('"resourceType": "Order"')) throw new Error(method)
+    }
+    const imports = parseAuthoring("ext.ts", 'type T = import("./t").T; export * from "../x"; import("./d"); // import "./ignored"')
+    expect(imports).toEqual({ imports: ["./t", "../x", "./d"], lowered: undefined })
   })
 
   test("ambient authoring types accept extendType, literals().default(), and ObjectAction distinctFrom", () => {
