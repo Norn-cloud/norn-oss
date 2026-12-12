@@ -124,7 +124,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
             transaction: 1,
             at_statement: u32::MAX,
             kind: EngineFaultKind::Crash,
-        })
+        });
     };
     let reply = DispatchResponse {
         status: received.status,
