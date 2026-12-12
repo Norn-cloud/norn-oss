@@ -246,29 +246,13 @@ describe("time & org foundation packs", () => {
       ],
     })
 
-    // Representative valid membership projection passes closed-shape validation.
-    expect(
-      validateClosedProjection(pack, {
-        termId: "norn.org.membership",
-        values: { person: ["norn.org.person"], unit: ["norn.org.unit"] },
-      }),
-    ).toEqual([])
-
-    // Missing required `unit` fails closed-shape validation.
-    expect(
-      validateClosedProjection(pack, {
-        termId: "norn.org.membership",
-        values: { person: ["norn.org.person"] },
-      }),
-    ).toEqual(["missing required field unit"])
-
-    // Unknown field is rejected by closed shape.
-    expect(
-      validateClosedProjection(pack, {
-        termId: "norn.org.membership",
-        values: { person: ["norn.org.person"], unit: ["norn.org.unit"], role: ["goldsmith"] },
-      }),
-    ).toEqual(["unknown field role"])
+    const person = ["norn.org.person"]
+    const membership = { person, unit: ["norn.org.unit"] }
+    const validate = (values: Record<string, string[]>) =>
+      validateClosedProjection(pack, { termId: "norn.org.membership", values })
+    expect(validate(membership)).toEqual([])
+    expect(validate({ person })).toEqual(["missing required field unit"])
+    expect(validate({ ...membership, role: ["goldsmith"] })).toEqual(["unknown field role"])
   })
 
   test.skipIf(!checker)("Rust checker admits org/time foundation, verifies all LAW-EXAMPLE-1 cases, and refuses DST gaps and folds", () => {
@@ -283,52 +267,27 @@ describe("time & org foundation packs", () => {
     const matLaw = byId.get("time.MaterializedWindow.resolved_matches_bounds.law")!.payload
     expect(checker!.evaluateLaw).toBeDefined()
 
-    // DST spring-forward gap (America/New_York 2026-03-08T02:30:00 does not exist) must refuse under every policy.
-    for (const dstPolicy of ["reject", "earlier", "later"] as const) {
-      const gap = checker!.evaluateLaw!(matLaw, {
-        id: "mw-gap",
-        calendar_date: "2026-03-08",
-        start_local_at: "2026-03-08T02:30:00",
-        end_local_at: "2026-03-08T10:30:00",
-        starts_at: "2026-03-08T07:30:00Z",
-        ends_at: "2026-03-08T14:30:00Z",
-        timezone: "America/New_York",
-        dst_policy: dstPolicy,
-        tzdb_version: "2025b",
+    const evaluate = (id: string, dst_policy: string, start_local_at: string, end_local_at: string, starts_at: string, ends_at: string) =>
+      checker!.evaluateLaw!(matLaw, {
+        id, calendar_date: start_local_at.slice(0, 10), start_local_at, end_local_at, starts_at, ends_at,
+        timezone: "America/New_York", dst_policy, tzdb_version: "2025b",
       })
-      expect(gap.ok).toBe(false)
-      if (!gap.ok) expect(gap.error.toLowerCase()).toContain("gap")
+    // A nonexistent local start or overnight end must fail under every policy.
+    for (const policy of ["reject", "earlier", "later"]) {
+      for (const gap of [
+        evaluate("mw-gap", policy, "2026-03-08T02:30:00", "2026-03-08T10:30:00", "2026-03-08T07:30:00Z", "2026-03-08T14:30:00Z"),
+        evaluate("mw-overnight-gap", policy, "2026-03-07T22:00:00", "2026-03-08T02:30:00", "2026-03-08T03:00:00Z", "2026-03-08T07:30:00Z"),
+      ]) {
+        expect(gap.ok).toBe(false)
+        if (!gap.ok) expect(gap.error.toLowerCase()).toContain("gap")
+      }
     }
-
-    // DST fall-back fold (America/New_York 2026-11-01T01:30:00 occurs twice) must refuse under "reject".
-    const foldReject = checker!.evaluateLaw!(matLaw, {
-      id: "mw-fold-reject",
-      calendar_date: "2026-11-01",
-      start_local_at: "2026-11-01T01:30:00",
-      end_local_at: "2026-11-01T09:30:00",
-      starts_at: "2026-11-01T05:30:00Z",
-      ends_at: "2026-11-01T14:30:00Z",
-      timezone: "America/New_York",
-      dst_policy: "reject",
-      tzdb_version: "2025b",
-    })
+    const fold = (id: string, policy: string, start: string) =>
+      evaluate(id, policy, "2026-11-01T01:30:00", "2026-11-01T09:30:00", start, "2026-11-01T14:30:00Z")
+    const foldReject = fold("mw-fold-reject", "reject", "2026-11-01T05:30:00Z")
     expect(foldReject.ok).toBe(false)
     if (!foldReject.ok) expect(foldReject.error.toLowerCase()).toContain("ambiguous")
-
-    // Same DST fold disambiguates deterministically under "earlier" (UTC-4 -> 05:30Z) and "later" (UTC-5 -> 06:30Z),
-    // and swapping the resolved UTC instant is rejected as violated.
-    const foldEarlierMismatch = checker!.evaluateLaw!(matLaw, {
-      id: "mw-fold-earlier-wrong",
-      calendar_date: "2026-11-01",
-      start_local_at: "2026-11-01T01:30:00",
-      end_local_at: "2026-11-01T09:30:00",
-      starts_at: "2026-11-01T06:30:00Z",
-      ends_at: "2026-11-01T14:30:00Z",
-      timezone: "America/New_York",
-      dst_policy: "earlier",
-      tzdb_version: "2025b",
-    })
-    expect(foldEarlierMismatch).toEqual({ ok: true, verdict: "violated" })
+    expect(fold("mw-fold-earlier-wrong", "earlier", "2026-11-01T06:30:00Z")).toEqual({ ok: true, verdict: "violated" })
 
     // WorkingWindow local-shape law: offset 0 needs start < end, offset 1 admits any valid pair,
     // and only offsets 0 and 1 are admitted.
@@ -349,18 +308,8 @@ describe("time & org foundation packs", () => {
 
     // An overnight end inside the fall-back fold (2026-11-01T01:30 occurs twice): `reject` refuses,
     // `earlier` resolves to EDT (05:30Z) and `later` to EST (06:30Z); the other instant is violated.
-    const overnightFold = (dst_policy: string, ends_at: string) =>
-      checker!.evaluateLaw!(matLaw, {
-        id: "mw-overnight-fold",
-        calendar_date: "2026-10-31",
-        start_local_at: "2026-10-31T22:00:00",
-        end_local_at: "2026-11-01T01:30:00",
-        starts_at: "2026-11-01T02:00:00Z",
-        ends_at,
-        timezone: "America/New_York",
-        dst_policy,
-        tzdb_version: "2025b",
-      })
+    const overnightFold = (policy: string, end: string) =>
+      evaluate("mw-overnight-fold", policy, "2026-10-31T22:00:00", "2026-11-01T01:30:00", "2026-11-01T02:00:00Z", end)
     const foldRejected = overnightFold("reject", "2026-11-01T05:30:00Z")
     expect(foldRejected.ok).toBe(false)
     if (!foldRejected.ok) expect(foldRejected.error.toLowerCase()).toContain("ambiguous")
@@ -368,22 +317,5 @@ describe("time & org foundation packs", () => {
     expect(overnightFold("earlier", "2026-11-01T06:30:00Z")).toEqual({ ok: true, verdict: "violated" })
     expect(overnightFold("later", "2026-11-01T06:30:00Z")).toEqual({ ok: true, verdict: "holds" })
     expect(overnightFold("later", "2026-11-01T05:30:00Z")).toEqual({ ok: true, verdict: "violated" })
-
-    // An overnight end that lands in the spring-forward gap refuses under every policy.
-    for (const dstPolicy of ["reject", "earlier", "later"] as const) {
-      const overnightGap = checker!.evaluateLaw!(matLaw, {
-        id: "mw-overnight-gap",
-        calendar_date: "2026-03-07",
-        start_local_at: "2026-03-07T22:00:00",
-        end_local_at: "2026-03-08T02:30:00",
-        starts_at: "2026-03-08T03:00:00Z",
-        ends_at: "2026-03-08T07:30:00Z",
-        timezone: "America/New_York",
-        dst_policy: dstPolicy,
-        tzdb_version: "2025b",
-      })
-      expect(overnightGap.ok).toBe(false)
-      if (!overnightGap.ok) expect(overnightGap.error.toLowerCase()).toContain("gap")
-    }
   }, 60_000)
 })
