@@ -119,11 +119,8 @@ fn commerce_history() -> TestResult {
         pins.assertion.deadline_commit = head.checked_add(2).ok_or("deadline")?;
         let service = actor("settlement-service", &["admin", "member"]);
         let peer = (unit == "USD").then_some(&service);
-        let scope = scope_query();
-        let start = |a: &LocalActor, b: Option<&LocalActor>| {
-            cell.evidence_with_witness(&scope, a, &pins, b)
-        };
-        let mut foreign = scope.clone();
+        let (scope, mut foreign, mut solo) = (scope_query(), scope_query(), pins.clone());
+        let start = |a: &_, b: Option<&_>| cell.evidence_with_witness(&scope, a, &pins, b);
         foreign.org_id = Some("foreign".into());
         let outside = cell.evidence_with_witness(&foreign, &who, &pins, peer);
         assert!(outside.is_none());
@@ -136,6 +133,8 @@ fn commerce_history() -> TestResult {
             }
         }
         let run = start(&who, peer).ok_or("order")?;
+        solo.independent_effect_actor = None;
+        let solo = cell.evidence(&scope, &who, &solo).ok_or("solo")?;
         let a = &pins.assertion;
         let (trigger, effect) = (a.trigger.as_str(), a.effect.as_str());
         let rows = ["line-a","line-b"].map(|id| json!({"collection":"lines","op":"add","rowId":id,"expectedVersion":"0","values":{"unit":unit,"quantity":2}}));
@@ -149,6 +148,7 @@ fn commerce_history() -> TestResult {
         let order = run.original(trigger, "new").ok_or("trigger")?;
         let stock = run.original(effect, "new").ok_or("effect")?;
         assert_eq!(order.actor_ref != stock.actor_ref, peer.is_some());
+        assert_eq!(solo.original(effect, "new").is_none(), peer.is_some());
         let line = |id: &str| RuntimeValue::String(id.into());
         let role = if unit == "USD" { "currency" } else { "unit" };
         assert!(run.select_row(&order, role, &line(unit)).is_none());

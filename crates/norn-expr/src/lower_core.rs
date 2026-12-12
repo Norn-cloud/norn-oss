@@ -659,7 +659,7 @@ mod tests {
             let error = lower_core_source(source, "root", &columns)
                 .expect_err("unsupported source must not fall back to ZEN evaluation");
             assert_eq!(error.construct, construct, "source={source:?}");
-            assert_eq!(error.source_span, Some((0, end)), "source={source:?}",);
+            assert_eq!(error.source_span, Some((0, end)), "source={source:?}");
         }
     }
 }
