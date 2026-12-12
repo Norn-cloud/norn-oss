@@ -45,9 +45,9 @@ fn legacy(v: &Value) -> Result<Legacy, Error> {
     }
 }
 
+/// Reject duplicate keys before map decoding, retain the original input
+/// commitment and replay the serialized replacement against historical results.
 fn migrate(bytes: &[u8]) -> Result<serde_json::Value, Error> {
-    // Reject duplicate keys before decoding into maps. Keep the original text
-    // for the input commitment and historical evaluation.
     norn_canonical::parse_json_verbatim(bytes)?;
     let mut rule: RulePayloadV3 = serde_json::from_slice(bytes)?;
     let lowered = lower_pure_source(&rule).map_err(|error| {
@@ -59,7 +59,6 @@ fn migrate(bytes: &[u8]) -> Result<serde_json::Value, Error> {
     let source = rule.body.take().ok_or("missing rule body")?;
     let expression = Expression::compile(source.as_str())?;
     rule.program = Some(lowered.program);
-    // Replay the serialized replacement, not a second lowering of the source.
     let stored = serde_json::to_value(&rule)?;
     let replay = RulePayloadV3::decode(stored.clone())?;
     if rule != replay {

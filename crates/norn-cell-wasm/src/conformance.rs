@@ -120,8 +120,8 @@ fn first_match(score: i64) -> Option<Json> {
     )
 }
 
-// Exercise the persisted replacement, including parameter order, across
-// both targets. The offline converter separately compares the old evaluator.
+/// Exercise the persisted replacement, including parameter order, across
+/// both targets. The offline converter separately compares the old evaluator.
 fn pure_source_v3() -> Option<Json> {
     use norn_checker::ifc::v2::admission::ProgramFacts;
     use norn_ir::v2::core::RulePayloadV3;
