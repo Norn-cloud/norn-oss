@@ -95,6 +95,7 @@ pub(crate) fn check(
             crate::test_loc::TEST_LOC_BASELINE,
             crate::laws::ADMIT_BASELINE_PATH,
             crate::laws::MANIFEST,
+            crate::norn_style::MANIFEST,
             crate::disclosure_boundary::BASELINE,
             SHELFWARE,
             NON_TOML_ALLOWLIST,
@@ -145,17 +146,10 @@ pub(crate) fn check(
             crate::lint_pin::compare_pins(root, &old, &current).map_err(|err| err.to_string())?,
         );
     }
-    if let Some(old) = blobs.get(crate::laws::MANIFEST) {
-        findings.extend(crate::laws::monotonic(
-            old,
-            &read(&root.join(crate::laws::MANIFEST))?,
-        )?);
-    }
-    if let Some(old) = blobs.get(crate::ci::size_budget::MANIFEST) {
-        findings.extend(crate::ci::size_budget::monotonic(
-            old,
-            &read(&root.join(crate::ci::size_budget::MANIFEST))?,
-        )?);
+    for (path, compare) in CONTRACTS {
+        if let Some(old) = blobs.get(path) {
+            findings.extend(compare(old, &read(&root.join(path))?)?);
+        }
     }
     if let Some((current, old)) =
         documents::<Counts>(root, &blobs, crate::laws::ADMIT_BASELINE_PATH)?
@@ -223,6 +217,16 @@ fn compare_production(
     }
     Ok(())
 }
+
+type Compare = fn(&str, &str) -> crate::workspace_policy::Findings;
+const CONTRACTS: [(&str, Compare); 3] = [
+    (crate::norn_style::MANIFEST, crate::norn_style::monotonic),
+    (crate::laws::MANIFEST, crate::laws::monotonic),
+    (
+        crate::ci::size_budget::MANIFEST,
+        crate::ci::size_budget::monotonic,
+    ),
+];
 
 type BaseFiles<'a> = BTreeMap<&'a str, String>;
 
@@ -764,6 +768,11 @@ mod tests {
     }
     #[test]
     fn laws_keep_ids_and_witness_names() -> Result<(), String> {
+        let style = include_str!("../../../NORN_STYLE.toml");
+        for (guard, count) in [("lint-pin", 1), ("rust-format", 1), ("absent", 0)] {
+            let changed = style.replace(guard, "renamed");
+            assert_eq!(crate::norn_style::monotonic(style, &changed)?.len(), count);
+        }
         let old = include_str!("../../../LAWS.toml");
         let current = old.replace("atomic-commit", "new-law").replace(
             "an_approval_runs_only_the_commit_it_was_granted_for",

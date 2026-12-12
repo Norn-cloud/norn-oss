@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import tomllib
 import unittest
 import zipfile
 from pathlib import Path
@@ -326,6 +327,14 @@ class WorkflowTests(unittest.TestCase):
         workflow = affected.REPO / ".github/workflows/ci.yml"
         cls.jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
 
+    def test_norn_style_toolchain(self):
+        policy = tomllib.loads((affected.REPO / "NORN_STYLE.toml").read_text())
+        version = policy["toolchain"]
+        self.assertRegex(version, r"^[0-9]+\.[0-9]+\.[0-9]+$")
+        for job in ("core", "test", "verus"):
+            suffix = "-x86_64-unknown-linux-gnu" if job == "verus" else ""
+            self.assertEqual(self.jobs[job]["env"]["RUSTUP_TOOLCHAIN"], version + suffix, job)
+
     def test_test_matrix_uses_only_planned_runner_groups(self):
         task = self.jobs["test"]["strategy"]["matrix"]["task"]
         self.assertEqual(task, "${{ fromJSON(needs.plan.outputs.groups) }}")
@@ -568,6 +577,8 @@ git() { if [[ $1 == merge-base ]]; then echo base; else echo "$CHANGES"; fi; }
 record() { echo "$1" >> trace; if [[ $FAIL == "$1" ]]; then return 19; fi; }
 rustup() { record rustup; }
 gate() {
+  if [[ $1 == check ]]; then [[ $* == "check --root $PWD --base base" ]] || return 23; fi
+  if [[ $1 == report ]]; then [[ $* == "report --root $PWD --base base --tests" ]] || return 23; fi
   if [[ $1 == zen-dependency-tree ]]; then read -r ready < policy; fi
   record "$1"
 }

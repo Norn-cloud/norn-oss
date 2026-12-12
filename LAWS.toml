@@ -4,7 +4,18 @@ statement = "HostStore commits all effects atomically, and each eligible input c
 production_symbol = "norn_cell::HostStore::commit_guarded_inner"
 enforced_by = [
   { path = "crates/norn-cell/tests/cell_host.rs", symbol = "faulted_hosts_refine_the_cell_model" },
+  { path = "crates/norn-cell/tests/cell_host.rs", symbol = "admission_across_hosts" },
+  { path = "crates/norn-cell/tests/cell_host.rs", symbol = "admission_canary_replay" },
   { path = "crates/norn-cell/tests/cell_host.rs", symbol = "deterministic_replays_preserve_the_ledger_and_delivered_result_on_reopen" },
+]
+max_escapes = 0
+
+[[law]]
+id = "typed-fork-evidence"
+statement = "Persisted decision cards preserve valid cell identity and reject malformed identities on the card and its commit evidence."
+production_symbol = "norn_cell::SimulatedDecisionCardEvidence::from_runtime_value"
+enforced_by = [
+  { path = "crates/norn-cell/tests/fork_evidence.rs", symbol = "simulated_decision_card_evidence_persists_on_main_and_outlives_discarded_fork" },
 ]
 max_escapes = 0
 

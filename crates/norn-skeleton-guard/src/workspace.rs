@@ -110,6 +110,7 @@ guards! {
     VerusManifest, crate::soundness_guards::VERUS_MANIFEST_GUARD, WorkspaceFiles;
     V2ArtifactParity, crate::v2_artifact_parity::GUARD;
     NoHardcodedLocaleMaps, crate::locale_maps::GUARD, WorkspaceFiles;
+    NornStyle, crate::norn_style::GUARD, FullScan;
     RustFormat, crate::rust_format::GUARD;
 }
 
@@ -550,10 +551,11 @@ impl Workspace<'_> {
         id: Guard,
         guard: &Path,
         inputs: &Inputs<'_>,
-        metadata: Option<&Metadata>,
     ) -> Result<Vec<Violation>, String> {
         match id {
-            Guard::WorkspacePolicy => policy::guard_workspace(guard, inputs.members, metadata),
+            Guard::WorkspacePolicy => {
+                policy::guard_workspace(guard, inputs.members, inputs.metadata)
+            }
             Guard::MachineBoundaries => Ok(policy::machine_boundaries(self.root)),
             Guard::DatalogLaws => crate::datalog_laws::check(self.root, inputs.graph()),
             _ => Ok(Vec::new()),
@@ -566,7 +568,6 @@ impl Workspace<'_> {
         let guard = root.join(GUARD_DIR);
         let baseline = || read(&guard.join("baseline.json"));
         let selected = |path: &Path| self.selected(path);
-        let metadata = inputs.metadata;
         let global = |path: &str| selected(Path::new(path));
         let mut skipped = None;
         let mut record = |(findings, reason)| {
@@ -584,9 +585,10 @@ impl Workspace<'_> {
                     record(self.check_repo_guard(spec.id, inputs.files)?)
                 }
                 Guard::SkeletonDependencies | Guard::AscentNoClock | Guard::Ring0Io => {
-                    record(check_dependencies(spec.id, metadata, root)?)
+                    record(check_dependencies(spec.id, inputs.metadata, root)?)
                 }
                 Guard::BoundaryFiles => policy::check_member_layout(root, inputs.members, selected),
+                Guard::NornStyle => self.check_style(inputs.summaries)?,
                 Guard::MarkdownBudget => self.check_markdown_budget(inputs.files)?,
                 Guard::SharedFixture => crate::shared_fixture::check(root, inputs.summaries)?,
                 Guard::DiagnosticRegistry => crate::diagnostic_registry::check(root)?,
@@ -613,7 +615,7 @@ impl Workspace<'_> {
                     policy::ci_profile(root, &guard)?
                 }
                 Guard::WorkspacePolicy | Guard::MachineBoundaries | Guard::DatalogLaws => {
-                    self.check_layout_guard(spec.id, &guard, inputs, metadata)?
+                    self.check_layout_guard(spec.id, &guard, inputs)?
                 }
                 Guard::ActorLinkReadBoundary
                 | Guard::NoPreconditionErrorCoercion
@@ -658,6 +660,29 @@ impl Workspace<'_> {
         };
         let violations = self.filter(findings);
         Ok(CheckResult::new(spec.name, skipped, started, violations))
+    }
+
+    fn check_style(&self, summaries: &Summaries) -> Findings {
+        let mut findings = crate::norn_style::check(
+            self.root,
+            self.config,
+            GUARDS.iter().map(|guard| guard.name),
+        )?;
+        for (path, summary) in summaries {
+            if self.selected(path) {
+                findings.extend(
+                    summary
+                        .facts
+                        .lint
+                        .iter()
+                        .map(|hit| hit.violation(path))
+                        .filter(|finding| {
+                            !matches!(finding.rule, "similar-binding" | "guard-function-length")
+                        }),
+                );
+            }
+        }
+        Ok(findings)
     }
 
     fn check_markdown_budget(
