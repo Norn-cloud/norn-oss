@@ -101,7 +101,8 @@ subprocess.run(["git", "-C", str(root), "-c", "user.name=Replay", "-c",
                check=True)
 for local, expected in [("score", 1), ("assessment", 0)]:
     placement.write_text(f"fn evaluate(scope: u64) {{ let {local} = scope; }}")
-    report = json.loads(subprocess.check_output([binary, "lint", "--root", str(root), "--json"]))
+    # The outer CI base belongs to a different repository. Diff against the fixture's empty commit.
+    report = json.loads(subprocess.check_output([binary, "lint", "--root", str(root), "--base", "HEAD", "--json"]))
     hits = [w for w in report["warnings"] if w["rule"] == "similar-binding"]
     if len(hits) != expected or not report["ok"]:
         raise SystemExit(f"unexpected binding advisory for {local}: {report}")
