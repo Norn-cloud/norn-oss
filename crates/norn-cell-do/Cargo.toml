@@ -21,6 +21,12 @@ name = "norn-olapd"
 path = "src/bin/norn-olapd.rs"
 required-features = ["olapd"]
 
+[[example]]
+name = "hosted_cell_scaling"
+path = "examples/hosted_cell_scaling.rs"
+test = true
+required-features = ["native"]
+
 [[test]]
 name = "suites"
 path = "tests/suites.rs"

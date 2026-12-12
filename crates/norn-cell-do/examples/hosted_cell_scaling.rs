@@ -12,7 +12,7 @@ use norn_cell::federation::{
     PartitionTopology,
 };
 use norn_cell::{HostStore, Model, StoreOptions, engine::NativeEngine};
-use norn_cell_do::federation::{Directory, StoreSource};
+use norn_cell_do::federation::{Directory, HostedActor, StoreSource};
 use norn_cell_do::policy::DEMO_GRANTS;
 use norn_cell_do::principal::NoPrincipals;
 use norn_cell_do::server::{Request, Response};
@@ -39,18 +39,17 @@ impl Cluster {
     fn reopen(&mut self, count: usize) -> Run<()> {
         self.hosts.clear();
         let model = Model::from_definitions(&[], &[])?;
-        let directory: Directory = self
-            .topology
-            .cells()
-            .into_iter()
-            .enumerate()
-            .map(|(index, id)| {
-                let generation = OwnershipGeneration(0);
-                (id, (generation, self.keys[index].verifying_key()))
-            })
+        let cells: Vec<_> = self.topology.cells().into_iter().cloned().collect();
+        if cells.len() != self.keys.len() {
+            return Err("topology and signing key directory differ".into());
+        }
+        let directory: Directory = cells
+            .iter()
+            .cloned()
+            .zip(&self.keys)
+            .map(|(id, key)| (id, (OwnershipGeneration(0), key.verifying_key())))
             .collect();
-        for index in 0..count {
-            let cell = self.topology.cells()[index].clone();
+        for (cell, key) in cells.iter().cloned().zip(&self.keys).take(count) {
             let owner = CellOwnership {
                 cell: cell.clone(),
                 generation: OwnershipGeneration(0),
@@ -73,12 +72,20 @@ impl Cluster {
                 store,
                 owner,
                 self.topology.clone(),
-                self.keys[index].clone(),
+                key.clone(),
                 directory.clone(),
                 StoreSource::Current,
             )?);
         }
         Ok(())
+    }
+
+    fn actor(&mut self, index: usize) -> Run<&mut HostedActor<NativeEngine>> {
+        self.hosts
+            .get_mut(index)
+            .ok_or("missing hosted tenant")?
+            .federation()
+            .ok_or_else(|| "missing hosted actor".into())
     }
 
     fn audit(&mut self, count: usize, in_flight: u64, used: u64) -> Run<()> {
@@ -111,10 +118,9 @@ impl Cluster {
     }
 
     fn check_head(&mut self, index: usize, receipt: &ActorReceipt) -> Run<()> {
-        let actor = self.hosts[index]
-            .federation()
-            .ok_or("missing hosted actor")?;
-        let head = actor.actor().allocation(&self.budget)?.frontier;
+        let budget = self.budget.clone();
+        let actor = self.actor(index)?;
+        let head = actor.actor().allocation(&budget)?.frontier;
         assert_eq!(
             head.sequences().get(&receipt.owner.cell),
             Some(&receipt.commit_seq)
@@ -126,7 +132,10 @@ impl Cluster {
         let principals = NoPrincipals(target.caller());
         match target.serve(None, &principals, request, now) {
             Served::Cell(response) => response,
-            Served::Connect(_) => unreachable!("commitment delivery is a cell route"),
+            Served::Connect(_) => Response {
+                status: 500,
+                body: "{}".into(),
+            },
         }
     }
 
@@ -139,16 +148,16 @@ impl Cluster {
     ) -> Run<(u16, usize, usize, usize)> {
         let (sender, receiver) = two_mut(&mut self.hosts, from, to)?;
         let before = Instant::now();
-        let mut request_bytes = 0;
-        let mut reply_bytes = 0;
+        let mut request_bytes = 0_usize;
+        let mut reply_bytes = 0_usize;
         let sweep = sender
             .federation()
             .ok_or("missing sender actor")?
             .dispatch(now, 0, |recipient, request| {
                 assert_eq!(recipient, &receiver.federation()?.actor().ownership().cell);
-                request_bytes += request.body.len();
+                request_bytes = request_bytes.saturating_add(request.body.len());
                 let response = Self::post(receiver, request, now);
-                reply_bytes += response.body.len();
+                reply_bytes = reply_bytes.saturating_add(response.body.len());
                 (!lose_reply).then_some(response)
             })?;
         let elapsed_ns = usize::try_from(before.elapsed().as_nanos())?;
@@ -164,28 +173,19 @@ impl Cluster {
     /// after target settlement and replay the signed reply.
     fn transfer(&mut self, count: usize, donor: usize, amount: u64) -> Run<Value> {
         let now = u64::try_from(donor)?.saturating_mul(10);
-        let target = self.hosts[0]
-            .federation()
-            .ok_or("missing target actor")?
-            .actor()
-            .ownership()
-            .cell
-            .clone();
+        let target = self.actor(0)?.actor().ownership().cell.clone();
         let budget = self.budget.clone();
         let started = Instant::now();
-        let reserve = self.hosts[donor]
-            .federation()
-            .ok_or("missing donor actor")?
-            .submit(
-                now,
-                now,
-                Cmd::Reserve {
-                    target: &target,
-                    budget: &budget,
-                    amount,
-                    expires_at: FIRST_SPEND,
-                },
-            )?;
+        let reserve = self.actor(donor)?.submit(
+            now,
+            now,
+            Cmd::Reserve {
+                target: &target,
+                budget: &budget,
+                amount,
+                expires_at: FIRST_SPEND,
+            },
+        )?;
         self.audit(count, amount, 0)?;
         self.reopen(count)?;
         self.audit(count, amount, 0)?;
@@ -193,17 +193,14 @@ impl Cluster {
         assert_eq!(accepted, 1);
         self.audit(count, amount, 0)?;
         let id = &reserve.outgoing.ok_or("missing reservation")?.commitment.id;
-        self.hosts[0]
-            .federation()
-            .ok_or("missing target actor")?
-            .submit(
-                now,
-                now,
-                Cmd::Resolve {
-                    id,
-                    state: CommitmentState::Accepted,
-                },
-            )?;
+        self.actor(0)?.submit(
+            now,
+            now,
+            Cmd::Resolve {
+                id,
+                state: CommitmentState::Accepted,
+            },
+        )?;
         self.audit(count, 0, 0)?;
         let (settled, reply_ns, _, reply_bytes) = self.dispatch(0, donor, now, true)?;
         assert_eq!(
@@ -218,7 +215,7 @@ impl Cluster {
             "duplicate target delivery returns its durable receipt"
         );
         for index in [donor, 0] {
-            let actor = self.hosts[index].federation().ok_or("missing actor")?;
+            let actor = self.actor(index)?;
             assert!(actor.actor().outbox(0, 1)?.value.is_empty());
             assert_eq!(
                 actor.actor().commitment(id)?.value,
@@ -241,10 +238,16 @@ fn two_mut<T>(items: &mut [T], a: usize, b: usize) -> Run<(&mut T, &mut T)> {
     }
     if a < b {
         let (left, right) = items.split_at_mut(b);
-        Ok((&mut left[a], &mut right[0]))
+        Ok((
+            left.get_mut(a).ok_or("missing left actor")?,
+            right.first_mut().ok_or("missing right actor")?,
+        ))
     } else {
         let (left, right) = items.split_at_mut(a);
-        Ok((&mut right[0], &mut left[b]))
+        Ok((
+            right.first_mut().ok_or("missing right actor")?,
+            left.get_mut(b).ok_or("missing left actor")?,
+        ))
     }
 }
 
@@ -259,19 +262,18 @@ fn percentile(sorted: &[Duration], percent: usize) -> Run<u128> {
 fn measure(cluster: &mut Cluster, count: usize, queues: &[Vec<u64>]) -> Run<Value> {
     let budget = cluster.budget.clone();
     let start = Instant::now();
-    let workers = std::thread::scope(|scope| -> Run<Vec<_>> {
+    let workers = std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for (host, keys) in cluster.hosts.iter_mut().zip(queues) {
+            let actor = host.federation().ok_or("missing hosted actor")?;
             let budget = budget.clone();
-            handles.push(scope.spawn(move || {
-                let mut samples = Vec::with_capacity(keys.len());
-                let mut last = None;
-                for &key in keys {
-                    let before = Instant::now();
-                    let receipt = host
-                        .federation()
-                        .ok_or_else(|| std::io::Error::other("missing actor"))?
-                        .submit(
+            handles.push(
+                scope.spawn(move || -> Result<_, Box<dyn Error + Send + Sync>> {
+                    let mut samples = Vec::with_capacity(keys.len());
+                    let mut last = None;
+                    for &key in keys {
+                        let before = Instant::now();
+                        let receipt = actor.submit(
                             key,
                             key,
                             Cmd::Spend {
@@ -279,11 +281,12 @@ fn measure(cluster: &mut Cluster, count: usize, queues: &[Vec<u64>]) -> Run<Valu
                                 amount: 1,
                             },
                         )?;
-                    samples.push(before.elapsed());
-                    last = Some((key, receipt));
-                }
-                Ok::<_, Box<dyn Error + Send + Sync>>((samples, last))
-            }));
+                        samples.push(before.elapsed());
+                        last = Some((key, receipt));
+                    }
+                    Ok::<_, Box<dyn Error + Send + Sync>>((samples, last))
+                }),
+            );
         }
         handles
             .into_iter()
@@ -292,7 +295,7 @@ fn measure(cluster: &mut Cluster, count: usize, queues: &[Vec<u64>]) -> Run<Valu
                     .join()
                     .map_err(|panic| std::io::Error::other(format!("worker panicked: {panic:?}")))?
             })
-            .collect()
+            .collect::<Result<Vec<_>, Box<dyn Error + Send + Sync>>>()
     })?;
     let elapsed = start.elapsed();
     let mut samples = Vec::new();
@@ -348,7 +351,10 @@ fn run(count: usize, name: &str, pattern: &[usize]) -> Run<Value> {
         .zip(pattern.iter().cycle())
         .take(usize::try_from(SPENDS)?)
     {
-        queues[route(lane)?].push(key);
+        queues
+            .get_mut(route(lane)?)
+            .ok_or("missing queue")?
+            .push(key);
     }
     let mut placements = std::collections::BTreeMap::new();
     for lane in 0..4 {
@@ -369,11 +375,20 @@ fn run(count: usize, name: &str, pattern: &[usize]) -> Run<Value> {
     let share = cap
         .checked_div(u64::try_from(count)?)
         .ok_or("zero actors")?;
-    let shares = topology.cells().into_iter().map(|id| (id, share)).collect();
-    let genesis = EscrowBudget::new("hosted-scaling".into(), cap, shares)?;
-    let keys: Vec<_> = (0..count)
-        .map(|index| SigningKey::from_bytes(&[u8::try_from(index + 1).unwrap_or(1); 32]))
+    let shares = topology
+        .cells()
+        .into_iter()
+        .cloned()
+        .map(|id| (id, share))
         .collect();
+    let genesis = EscrowBudget::new("hosted-scaling".into(), cap, shares)?;
+    let keys = (0..count)
+        .map(|index| {
+            let seed_index = index.checked_add(1).ok_or("signing key index overflow")?;
+            let seed = u8::try_from(seed_index)?;
+            Ok(SigningKey::from_bytes(&[seed; 32]))
+        })
+        .collect::<Run<Vec<_>>>()?;
     let mut cluster = Cluster {
         dir: tempfile::tempdir()?,
         topology,
@@ -419,4 +434,9 @@ fn main() -> Run<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn hosted_scaling_runs() {
+    assert!(main().is_ok());
 }
