@@ -327,6 +327,65 @@ fn norn_dev_serves_v2_views_live_and_withholds_uncleared_columns() -> TestResult
 }
 
 #[test]
+fn i18n_extract_sync_and_check_then_dev_serves_rtl_labels_with_etag() -> TestResult {
+    use clap::Parser as _;
+    let (dir, auth) = (tempfile::tempdir()?, test_auth());
+    let (app, src) = (dir.path().join("app"), dir.path().join("app/src"));
+    let lexicon = src.join("lexicon.ts");
+    std::fs::create_dir_all(&src)?;
+    let sales = repo_root().join("fixtures/authoring_v2/sales/sales.ts");
+    std::fs::copy(sales, src.join("sales.ts"))?;
+    let manifest = r#"{"sources":["src"],"scope":{"orgId":"org_demo","environmentId":"dev"}}"#;
+    std::fs::write(app.join("norn.json"), manifest)?;
+    let (src_arg, lex_arg) = (src.display().to_string(), lexicon.display().to_string());
+    let i18n = |command: &str, args: &[&str]| -> Result<(String, bool), Box<dyn Error>> {
+        let argv = [&["norn", "i18n", command, "--source", &src_arg][..], args].concat();
+        let crate::Command::I18n(args) = crate::Cli::try_parse_from(argv)?.command else {
+            return Err("not an i18n command".into());
+        };
+        Ok(crate::i18n::execute(&args)?)
+    };
+    let catalog = repo_root().join("crates/norn-cli/tests/fixtures/i18n/layered.ts");
+    std::fs::copy(catalog, &lexicon)?;
+    let preview = ["--lexicon", &lex_arg, "--locale", "ar-EG", "--dry-run"];
+    assert!(i18n("sync", &preview)?.1);
+    assert!(i18n("extract", &["--out", &lex_arg])?.1);
+    let extracted = std::fs::read_to_string(&lexicon)?;
+    assert!(extracted.contains("حفظ") && extracted.contains("tenant"));
+    for dry_run in [true, false] {
+        let mut sync = vec!["--lexicon", &lex_arg, "--locale", "ar-EG", "--json"];
+        sync.extend(dry_run.then_some("--dry-run"));
+        let (out, admitted) = i18n("sync", &sync)?;
+        let doc: Value = serde_json::from_str(&out)?;
+        let rendered = doc["rendered"].as_str().unwrap_or_default();
+        let fresh = doc["written"] == !dry_run && rendered.contains("needs_review");
+        assert!(admitted && fresh, "{out}");
+        assert_eq!(std::fs::read_to_string(&lexicon)? == extracted, dry_run);
+    }
+    let pack = PackInput::Source(app);
+    let cell =
+        boot_local_cell("org_demo", "dev", None, None, &[], Some(&pack)).map_err(boot_err)?;
+    let get = |locale: &str, cached: &str| {
+        let query = format!("orgId=org_demo&environmentId=dev&locale={locale}");
+        let (actor, roles) = (("x-norn-actor", "o1"), ("x-norn-roles", "owner"));
+        let token = ("x-norn-dev-token", auth.token());
+        let headers = [token, actor, roles, ("if-none-match", cached)];
+        let request = make_http_request("GET", "/v1/labels", &query, &headers, "");
+        dispatch_http_request(&cell, &auth, &request)
+    };
+    let served = get("ar-eg", "");
+    let (body, status, etag) = (&served.body, served.status, served.etag.as_deref());
+    let doc: Value = serde_json::from_str(body)?;
+    assert_eq!((status, etag), (200, doc["etag"].as_str()), "{body}");
+    assert_eq!(doc["locale"], json!("ar-EG"), "{body}");
+    assert_eq!(doc["direction"], json!("rtl"), "{body}");
+    let review = doc.pointer("/entries/objectType:sales.SalesOrder/review");
+    assert_eq!(review, Some(&json!("needs_review")), "{body}");
+    assert_eq!(get("ar-EG", etag.unwrap_or_default()).status, 304);
+    Ok(())
+}
+
+#[test]
 #[rustfmt::skip]
 fn norn_dev_grants_owned_rows_and_supertype_reads_for_granted_action() -> TestResult {
     let (pack, auth, q) = (PackInput::Source(repo_root().join("crates/norn-authoring/tests/fixtures/v2/dx/rows_grants.ts")), test_auth(), "orgId=org_demo&environmentId=dev");

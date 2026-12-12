@@ -7,7 +7,7 @@ use crate::codec::canonical_json;
 use crate::engine::SqlEngine;
 use crate::error::CellError;
 use crate::model::Model;
-use crate::read::StoreReader;
+use crate::read::HostReader;
 
 /// A declared read slice: objects of `object_type` (and its subtypes) whose
 /// stored properties equal every value in `filter`, ordered by key, at most
@@ -622,7 +622,7 @@ fn same_root(model: &Model, left: &str, right: &str) -> bool {
 ///
 /// SQL engine or decode errors; an unknown type.
 pub fn evaluate<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     query: &SliceQuery,
     limits: &ReactiveLimits,
@@ -643,7 +643,7 @@ pub fn evaluate<E: SqlEngine>(
 /// # Errors
 /// SQL engine or decode errors; an unknown type.
 pub fn evaluate_with_budget<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     query: &SliceQuery,
     limits: &ReactiveLimits,
@@ -669,7 +669,7 @@ pub fn evaluate_with_budget<E: SqlEngine>(
 /// # Errors
 /// SQL engine or decode errors; an unknown type.
 pub fn evaluate_visible_with_budget<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     query: &SliceQuery,
     limits: &ReactiveLimits,
@@ -701,7 +701,7 @@ pub fn evaluate_visible_with_budget<E: SqlEngine>(
 /// # Errors
 /// SQL engine or decode errors; an unknown type.
 pub fn evaluate_visible_with_shared_budget<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     query: &SliceQuery,
     limits: &ReactiveLimits,

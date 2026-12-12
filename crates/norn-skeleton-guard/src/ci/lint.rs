@@ -16,6 +16,8 @@ use crate::{Violation, violation};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Rule {
+    SimilarBinding,
+    GateFunctionLength,
     AllowWithoutReason,
     UnsafeCode,
     BareDocUrl,
@@ -26,6 +28,8 @@ enum Rule {
 impl Rule {
     const fn label(self) -> &'static str {
         match self {
+            Self::SimilarBinding => "similar-binding",
+            Self::GateFunctionLength => "guard-function-length",
             Self::AllowWithoutReason => "allow-without-reason",
             Self::UnsafeCode => "unsafe-code",
             Self::BareDocUrl => "bare-doc-url",
@@ -36,6 +40,12 @@ impl Rule {
 
     const fn detail(self) -> &'static str {
         match self {
+            Self::SimilarBinding => {
+                "local name differs from a parameter by one letter. Check clippy::similar_names"
+            }
+            Self::GateFunctionLength => {
+                "guard function exceeds 100 nonblank body lines excluding line comments"
+            }
             Self::AllowWithoutReason => "add a reason to the allow attribute",
             Self::UnsafeCode => "unsafe Rust syntax",
             Self::BareDocUrl => "wrap the URL in angle brackets or use a Markdown link",
@@ -64,12 +74,74 @@ impl Hit {
 }
 
 #[derive(Default)]
-struct Lints {
+struct Lints<'a> {
+    gate_lines: Option<Vec<&'a str>>,
     hits: Vec<Hit>,
     in_fence: bool,
 }
 
-impl Lints {
+impl Lints<'_> {
+    fn check_function(&mut self, signature: &syn::Signature, body: &syn::Block) {
+        let parameters: Vec<_> = signature
+            .inputs
+            .iter()
+            .filter_map(|arg| {
+                let syn::FnArg::Typed(arg) = arg else {
+                    return None;
+                };
+                let syn::Pat::Ident(id) = arg.pat.as_ref() else {
+                    return None;
+                };
+                Some(id.ident.to_string())
+            })
+            .collect();
+        for statement in &body.stmts {
+            let syn::Stmt::Local(local) = statement else {
+                continue;
+            };
+            let syn::Pat::Ident(id) = &local.pat else {
+                continue;
+            };
+            let name = id.ident.to_string();
+            if name.len() >= 5
+                && name.is_ascii()
+                && parameters.iter().any(|arg| {
+                    arg.len() == name.len()
+                        && arg
+                            .bytes()
+                            .zip(name.bytes())
+                            .filter(|(a, b)| a != b)
+                            .take(2)
+                            .count()
+                            == 1
+                })
+            {
+                self.hits
+                    .push(Hit::new(Rule::SimilarBinding, id.ident.span()));
+            }
+        }
+        let Some(lines) = &self.gate_lines else {
+            return;
+        };
+        let braces = body.brace_token.span;
+        let start = braces.open().start().line;
+        let end = braces.close().start().line.saturating_sub(1);
+        if end.saturating_sub(start) > 100
+            && let Some(interior) = lines.get(start..end)
+            && interior
+                .iter()
+                .filter(|line| {
+                    let text = line.trim();
+                    !text.is_empty() && !text.starts_with("//")
+                })
+                .nth(100)
+                .is_some()
+        {
+            self.hits
+                .push(Hit::new(Rule::GateFunctionLength, signature.ident.span()));
+        }
+    }
+
     fn attribute(&mut self, meta: &Meta) {
         if let Meta::List(list) = meta {
             let path = &list.path;
@@ -164,7 +236,17 @@ fn borrowed_format(expr: &Expr) -> bool {
     }
 }
 
-impl<'ast> Visit<'ast> for Lints {
+impl<'ast> Visit<'ast> for Lints<'_> {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.check_function(&item.sig, &item.block);
+        visit::visit_item_fn(self, item);
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.check_function(&item.sig, &item.block);
+        visit::visit_impl_item_fn(self, item);
+    }
+
     fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
         self.attribute(&attr.meta);
     }
@@ -265,8 +347,25 @@ pub(crate) fn proof(syntax: &syn::File) -> Vec<Hit> {
     proof.0
 }
 
-pub(crate) fn summarize(source: &str, syntax: &syn::File) -> Vec<Hit> {
-    let mut lints = Lints::default();
+pub(crate) fn gate_lengths(files: &crate::ci::cache::Summaries) -> Vec<Violation> {
+    files
+        .iter()
+        .flat_map(|(file, summary)| {
+            summary
+                .facts
+                .lint
+                .iter()
+                .filter(|hit| matches!(hit.0, Rule::GateFunctionLength))
+                .map(|hit| hit.violation(file))
+        })
+        .collect()
+}
+
+pub(crate) fn summarize(source: &str, syntax: &syn::File, gate: bool) -> Vec<Hit> {
+    let mut lints = Lints {
+        gate_lines: gate.then(|| source.lines().collect()),
+        ..Lints::default()
+    };
     lints.visit_file(syntax);
     if source.contains("unsafe") {
         let mut cursor = Cursor::new(source, FrontmatterAllowed::Yes);

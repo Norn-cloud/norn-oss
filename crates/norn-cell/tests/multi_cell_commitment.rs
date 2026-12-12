@@ -13,7 +13,7 @@ use norn_cell::federation::{
     CellSplitHandoff as Handoff, FederationError as Fe, NornCell, PartitionPlacement,
     PartitionTopology,
 };
-use norn_cell::{CellStore, Model, StoreOptions};
+use norn_cell::{HostStore, Model, StoreOptions};
 use norn_checker::partition_analysis::{
     EscrowWitness, LawClass, PartitionConstraints, PartitionGraph, evaluate, natural_cuts,
     pareto_frontier,
@@ -53,7 +53,7 @@ fn topology() -> TestResult<(AuthorityBoundary, AuthorityBoundary, PartitionTopo
 
 fn open(path: &Path, owner: CellOwnership, topo: &PartitionTopology) -> Result<NornCell, Fe> {
     let model = Model::from_definitions(&[], &[])?;
-    let store = CellStore::open_bound(path, model, StoreOptions::default(), &owner.cell)?;
+    let store = HostStore::open_bound(path, model, StoreOptions::default(), &owner.cell)?;
     NornCell::open(store, SCOPE.to_owned(), owner, topo.clone())
 }
 
@@ -65,9 +65,9 @@ fn transfer(
     state: State,
 ) -> TestResult<(CommitmentEnvelope, ActorReceipt)> {
     let expires_at = time.saturating_add(5);
-    let target = &wh.ownership().cell;
+    let target = wh.ownership().cell.clone();
     let cmd = Cmd::Reserve {
-        target,
+        target: &target,
         budget,
         amount: 10,
         expires_at,
@@ -98,10 +98,13 @@ fn transfer(
     let done = wh.submit(time, decided, resolve)?;
     let outcome = done.outgoing.ok_or("no terminal message")?;
     assert_eq!(wh.receive(decided, store.ownership(), &msg)?, delivered);
-    assert!(matches!(
-        store.submit(next, decided, Cmd::Rotate),
-        Err(Fe::InFlight)
-    ));
+    let fence = Cmd::Fence {
+        destination: &target,
+    };
+    for cmd in [Cmd::Rotate, fence] {
+        let rejected = store.submit(next, decided, cmd);
+        assert!(matches!(rejected, Err(Fe::InFlight)));
+    }
     let settled = store.receive(decided, wh.ownership(), &outcome)?;
     assert_eq!(store.receive(decided, wh.ownership(), &outcome)?, settled);
     assert_eq!(store.commitment(id)?.value, Some(state));
@@ -116,7 +119,7 @@ fn transfer(
 async fn restore_portable(source: &Path, target: &Path, owner: &CellOwnership) -> TestResult {
     let model = Model::from_definitions(&[], &[])?;
     let opts = StoreOptions::default();
-    let store = CellStore::open_bound(source, model.clone(), opts, &owner.cell)?;
+    let store = HostStore::open_bound(source, model.clone(), opts, &owner.cell)?;
     let mut exporter = Exporter::local(&target.with_extension("export"))?;
     let mut seq = 1_u64;
     while let Some(record) = store.export_record(seq)? {
@@ -128,7 +131,7 @@ async fn restore_portable(source: &Path, target: &Path, owner: &CellOwnership) -
         ("cell_id".to_owned(), owner.cell.as_str().to_owned()),
         ("cell_identity_format".to_owned(), CELL_ID_FORMAT.to_owned()),
     ]);
-    CellStore::restore_from(&mut exporter, target, model, SCOPE, &bindings, opts).await?;
+    HostStore::restore_from(&mut exporter, target, model, SCOPE, &bindings, opts).await?;
     Ok(())
 }
 
@@ -199,30 +202,26 @@ async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> Tes
     let mut restored = open(&backup, owner('a', 1)?, &split)?;
     assert_eq!(restored.submit(2, 41, spend(25))?, spent);
     assert_eq!(restored.allocation(budget)?.value, east.value);
-    Ok(())
-}
-
-#[test]
-fn fenced_source_publishes_redirect_only_after_copy() -> TestResult {
-    let (_, _, split) = topology()?;
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("source.sqlite");
-    let mut source = open(&path, owner('a', 0)?, &split)?;
-    assert!(matches!(
-        source.submit(1, 1, Cmd::HandOff),
-        Err(Fe::InvalidHandoff)
-    ));
-    let target = owner('b', 0)?.cell;
-    let dest = &target;
-    source.submit(1, 1, Cmd::Fence { destination: dest })?;
-    let mut source = open(&path, owner('a', 1)?, &split)?;
-    assert_eq!(source.handoff()?, Handoff::Fenced(dest.clone()));
+    let released = restored.commitment(&rel.commitment.id)?.value;
+    assert_eq!(released, Some(State::Released));
+    let mut active = open(&store_path, owner('a', 1)?, &split)?;
+    let early = active.submit(42, 42, Cmd::HandOff);
+    assert!(matches!(early, Err(Fe::InvalidHandoff)));
+    let dest = wh.ownership().cell.clone();
+    active.submit(42, 42, Cmd::Fence { destination: &dest })?;
+    let mut source = open(&store_path, owner('a', 2)?, &split)?;
+    let snapshot_path = dir.path().join("snapshot.sqlite");
+    source.backup_to_file(&snapshot_path)?;
+    let snapshot = open(&snapshot_path, owner('a', 2)?, &split)?;
+    assert_eq!(snapshot.handoff()?, Handoff::Fenced(dest.clone()));
+    assert_eq!(source.handoff()?, snapshot.handoff()?);
     assert!(matches!(source.outbox(0, 1), Err(Fe::Fenced)));
-    source.backup_to_file(&dir.path().join("snapshot.sqlite"))?;
-    source.submit(2, 2, Cmd::SnapshotCopied)?;
+    let blocked = snapshot.commitment(&rel.commitment.id);
+    assert!(matches!(blocked, Err(Fe::Fenced)));
+    source.submit(43, 43, Cmd::SnapshotCopied)?;
     assert_eq!(source.handoff()?, Handoff::SnapshotCopied(dest.clone()));
-    source.submit(3, 3, Cmd::HandOff)?;
-    assert!(matches!(source.outbox(0, 1), Err(Fe::Redirect(c)) if c == *dest));
+    source.submit(44, 44, Cmd::HandOff)?;
+    assert!(matches!(source.outbox(0, 1), Err(Fe::Redirect(c)) if c == dest));
     Ok(())
 }
 

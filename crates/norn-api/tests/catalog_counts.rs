@@ -22,7 +22,7 @@ use norn_api::refusal::Refusal;
 use norn_api::routes::object_counts;
 use norn_api::scope::ScopeQuery;
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, FactWriteRow};
+use norn_cell::{FactWriteRow, HostStore};
 use norn_ir::RuntimeValue as V;
 use proptest::prelude::*;
 use serde_json::json;
@@ -83,7 +83,7 @@ fn host(rows: &[(&str, String)], grants: Grants) -> DevHost<NativeEngine> {
     let set = serde_json::to_string(&artifacts).unwrap();
     let retained = crate::cell_fixture::retained(set, "synthetic-catalog-counts", CLOCK);
     let engine = NativeEngine::open_in_memory().unwrap();
-    let mut store = CellStore::provision_definitions(engine, model, &retained, &key).unwrap();
+    let mut store = HostStore::provision_definitions(engine, model, &retained, &key).unwrap();
     if !rows.is_empty() {
         let writes = rows
             .iter()

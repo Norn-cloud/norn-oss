@@ -22,11 +22,11 @@ mod tests {
     use norn_api::provision::{TrustedBase, admit_submission};
     use norn_api::pull::{Limits, Method, Paging, Pull, PullProfile, observation};
     use norn_api::refusal::Refusal;
-    use norn_api::scope::{CellScope, ScopeQuery};
+    use norn_api::scope::CellScope;
     use norn_api::sources::{Sources, Step, Trigger};
     use norn_cell::engine::NativeEngine;
     use norn_cell::mapping_bundle::MappingInput;
-    use norn_cell::{CellStore, InstalledDefinitionInput, MappingOutcome, Model};
+    use norn_cell::{HostStore, InstalledDefinitionInput, MappingOutcome, Model};
     use norn_checker::mapping::{SourceDocument, compile_mapping_artifact};
     use norn_ir::feed::{
         FeedDeclaration, FeedMode, FieldPatch, VersionKind, compose_object_patches, reduce_object,
@@ -51,12 +51,7 @@ mod tests {
         }
     }
 
-    fn scope_query() -> ScopeQuery {
-        ScopeQuery {
-            org_id: Some("org_demo".into()),
-            environment_id: Some("dev".into()),
-        }
-    }
+    use crate::cell_fixture::demo_query as scope_query;
     fn holding_links(host: &DevHost<NativeEngine>, key: &str, role: &str) -> Vec<String> {
         let mut params = ObjectLinkParams::default();
         params.filter.direction = Some("out".into());
@@ -596,7 +591,7 @@ mod tests {
             installed_at: 1,
             layout: None,
         };
-        let mut store = CellStore::open_in_memory(admitted.model.clone()).expect("store");
+        let mut store = HostStore::open_in_memory(admitted.model.clone()).expect("store");
         store
             .install_definitions(admitted.model, input, Some(0), &scope.key())
             .expect("install");
@@ -638,10 +633,7 @@ mod tests {
         let serde_lossy = base_conn.replacen(r#""id": """#, r#""id": 1000000000000000.1"#, 1);
         let conn_v1 = base_conn.replacen(r#""id": """#, r#""idDecimal": "9007199254740992""#, 1);
         let conn_v2 = base_conn.replacen(r#""id": """#, r#""idDecimal": "9007199254740992.1""#, 1);
-        let scope = CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "dev".into(),
-        };
+        let scope = crate::cell_fixture::demo_scope();
         let join_all = |b: &[String], t: &[String]| {
             format!(
                 "[{}]",

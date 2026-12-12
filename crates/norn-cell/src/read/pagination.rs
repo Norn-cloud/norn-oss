@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use norn_projections::sqlite_ddl::{ID_COLUMN, TYPE_COLUMN, WORLD_COLUMN, quote_identifier};
 use serde::{Deserialize, Serialize};
 
-use super::{ObjectRecord, StoreReader, placeholders};
+use super::{HostReader, ObjectRecord, placeholders};
 use crate::engine::{MAX_PARAMETERS, MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 
@@ -90,7 +90,7 @@ pub struct BindingSortedCandidate {
     pub has_more: bool,
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Up to `limit` objects of `object_type` (or of a subtype) in `world`,
     /// ordered by id.
     ///

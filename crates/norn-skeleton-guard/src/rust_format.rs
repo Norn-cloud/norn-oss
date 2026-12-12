@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 
 use crate::{Violation, violation};
 
-/// Stable guard name for `norn-guard check --only rust-format`.
+/// Stable guard name for `norn-gate check --only rust-format`.
 pub(crate) const GUARD: &str = "rust-format";
 
 const CONFIG_FILE: &str = "rustfmt.toml";

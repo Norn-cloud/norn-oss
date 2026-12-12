@@ -5,11 +5,11 @@ use norn_kernel::{FactKey, LinkKey};
 use crate::engine::SqlEngine;
 use crate::error::CellError;
 use crate::reactive::{DecodeBudget, ReactiveLimits};
-use crate::read::StoreReader;
+use crate::read::HostReader;
 use crate::store::MAIN_WORLD;
 
 pub(super) fn bounded_links_of<S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     key: &FactKey,
     max_records: usize,
     max_bytes: usize,
@@ -54,7 +54,7 @@ pub(super) fn bounded_links_of<S: SqlEngine>(
 }
 
 pub(super) fn links_of<S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     key: &FactKey,
 ) -> Result<Vec<LinkKey>, CellError> {
     let mut links: Vec<LinkKey> = reader

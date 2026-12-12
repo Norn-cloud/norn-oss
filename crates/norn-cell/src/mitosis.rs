@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::cell_identity::CellId;
 use crate::codec::hash_json;
 use crate::engine::{NativeEngine, SqlEngine};
-use crate::{CellError, CellStore, Model};
+use crate::{CellError, HostStore, Model};
 
 mod image;
 mod replay;
@@ -98,8 +98,8 @@ pub struct MitosisReceipt {
 
 /// Both independently writable in-memory children and their receipt.
 pub type SplitResult = (
-    CellStore<NativeEngine>,
-    CellStore<NativeEngine>,
+    HostStore<NativeEngine>,
+    HostStore<NativeEngine>,
     MitosisReceipt,
 );
 
@@ -268,7 +268,7 @@ fn disjoint_union<T>(
 /// Invalid ownership or bindings, a changed parent, unproven history, or any
 /// difference between the source and combined destination state.
 pub fn mitosis(
-    parent: &CellStore<NativeEngine>,
+    parent: &HostStore<NativeEngine>,
     plan: &SplitPlan,
     partition: impl Fn(&FactKey, &JsonObject) -> PartitionSide,
 ) -> Result<SplitResult, CellError> {
@@ -320,7 +320,7 @@ pub fn mitosis(
             .ok_or_else(|| refuse("mitosis.initial_model_missing"))?;
         let model = Model::from_retained_snapshot(initial)?;
         let open = |child: &SplitChild| {
-            let mut store = CellStore::from_retained_engine(
+            let mut store = HostStore::from_retained_engine(
                 NativeEngine::open_in_memory()?,
                 model.clone(),
                 &child.cell_id,
@@ -351,8 +351,8 @@ pub fn mitosis(
         left.admit_reconstructed_model()?;
         right.admit_reconstructed_model()?;
         Ok((
-            CellStore::from_engine_bound(left.conn, left.model, &plan.left.cell_id)?,
-            CellStore::from_engine_bound(right.conn, right.model, &plan.right.cell_id)?,
+            HostStore::from_engine_bound(left.conn, left.model, &plan.left.cell_id)?,
+            HostStore::from_engine_bound(right.conn, right.model, &plan.right.cell_id)?,
         ))
     })?;
     let evidence = snapshot_receipt(parent, &left, &right)?;
@@ -389,9 +389,9 @@ fn check_record(record: &crate::export::ExportRecord) -> Result<(), CellError> {
 }
 
 fn snapshot_receipt(
-    parent: &CellStore,
-    left: &CellStore,
-    right: &CellStore,
+    parent: &HostStore,
+    left: &HostStore,
+    right: &HostStore,
 ) -> Result<MitosisReceipt, CellError> {
     parent.conn.read_snapshot(|| {
         left.conn.read_snapshot(|| {
@@ -412,9 +412,9 @@ fn snapshot_receipt(
 /// # Errors
 /// Any difference in identity, frontier, conserved state, or receipt digest.
 pub fn verify_mitosis(
-    parent: &CellStore,
-    left: &CellStore,
-    right: &CellStore,
+    parent: &HostStore,
+    left: &HostStore,
+    right: &HostStore,
     expected: &MitosisReceipt,
 ) -> Result<(), CellError> {
     if &snapshot_receipt(parent, left, right)? != expected {

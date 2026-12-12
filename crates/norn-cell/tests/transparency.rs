@@ -10,7 +10,7 @@ use super::common::delegate_sql_engine;
 
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::transparency::checkpoint_json;
-use norn_cell::{CellStore, CommitBatch, CommitOutcome, CommitPoint, StoreOptions};
+use norn_cell::{CommitBatch, CommitOutcome, CommitPoint, HostStore, StoreOptions};
 use serde_json::json;
 
 fn batch(key: &str) -> CommitBatch {
@@ -22,15 +22,15 @@ fn batch(key: &str) -> CommitBatch {
     }
 }
 
-fn open_bound(path: &std::path::Path) -> CellStore {
+fn open_bound(path: &std::path::Path) -> HostStore {
     let mut store =
-        CellStore::open(path, common::corpus_model(), StoreOptions::default()).expect("open");
+        HostStore::open(path, common::corpus_model(), StoreOptions::default()).expect("open");
     store.bind("scope", "org_demo/dev").expect("scope");
     store
 }
 
-fn cell() -> CellStore {
-    let mut cell = CellStore::open_in_memory(common::corpus_model()).expect("cell");
+fn cell() -> HostStore {
+    let mut cell = HostStore::open_in_memory(common::corpus_model()).expect("cell");
     cell.bind("scope", "org_demo/dev").expect("scope");
     cell
 }
@@ -118,7 +118,7 @@ fn reopen_replay_and_rollback_preserve_the_commitment() {
     assert_eq!(store.transparency_checkpoint().expect("checkpoint"), root);
     drop(store);
     let store =
-        CellStore::open(&path, common::corpus_model(), StoreOptions::default()).expect("reopen");
+        HostStore::open(&path, common::corpus_model(), StoreOptions::default()).expect("reopen");
     assert_eq!(store.transparency_checkpoint().expect("checkpoint"), root);
 }
 
@@ -128,7 +128,7 @@ fn another_handle_is_included_before_and_after_our_commit() {
     let path = dir.path().join("cell.sqlite");
     let mut first = open_bound(&path);
     let mut second =
-        CellStore::open(&path, common::corpus_model(), StoreOptions::default()).expect("open");
+        HostStore::open(&path, common::corpus_model(), StoreOptions::default()).expect("open");
     first.commit(&batch("one")).expect("commit");
     assert_eq!(
         second.transparency_checkpoint().expect("root"),
@@ -169,7 +169,7 @@ fn cache_read_failure_cannot_turn_a_durable_commit_into_an_error() {
     let mut first = open_bound(&path);
     let fail = Rc::new(Cell::new(false));
     let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
-    let mut second = CellStore::from_engine(
+    let mut second = HostStore::from_engine(
         FaultEngine(engine, Rc::clone(&fail)),
         common::corpus_model(),
     )

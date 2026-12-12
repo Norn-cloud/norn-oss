@@ -12,7 +12,7 @@ use super::common;
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::read::{LinkDirection, LinkPagePosition, LinkReadPage};
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{CellError, CellStore, CommitBatch, LinkChange, MAIN_WORLD};
+use norn_cell::{CellError, CommitBatch, HostStore, LinkChange, MAIN_WORLD};
 use norn_ir::FactChange;
 use serde_json::json;
 
@@ -54,7 +54,7 @@ fn batch() -> CommitBatch {
 }
 
 fn links(
-    store: &CellStore,
+    store: &HostStore,
     key: &str,
     dir: LinkDirection,
     link: &str,
@@ -69,7 +69,7 @@ fn links(
 
 #[test]
 fn link_pages_use_stable_keyset_positions_and_report_creation_commit() {
-    let mut store = CellStore::open_in_memory(node_model()).expect("opens store");
+    let mut store = HostStore::open_in_memory(node_model()).expect("opens store");
     store
         .commit(&CommitBatch {
             logical_time: 1,
@@ -128,7 +128,7 @@ fn named_link(link: &str, source: &str, target: &str) -> LinkChange {
 
 #[test]
 fn both_direction_pages_merge_ordered_indexes_dedupe_self_links_and_filter_link_type() {
-    let mut store = CellStore::open_in_memory(node_model()).expect("opens store");
+    let mut store = HostStore::open_in_memory(node_model()).expect("opens store");
     store
         .commit(&CommitBatch {
             facts: ["a", "anchor", "b"].into_iter().map(create).collect(),
@@ -170,7 +170,7 @@ fn both_direction_pages_merge_ordered_indexes_dedupe_self_links_and_filter_link_
     assert_eq!(mentions.items[0].edge.target, "a");
 }
 
-fn link_commit(store: &mut CellStore, change: LinkChange) -> u64 {
+fn link_commit(store: &mut HostStore, change: LinkChange) -> u64 {
     store
         .commit(&CommitBatch {
             links: vec![change],
@@ -182,7 +182,7 @@ fn link_commit(store: &mut CellStore, change: LinkChange) -> u64 {
         .commit_seq
 }
 
-fn creation(store: &CellStore) -> Result<Vec<u64>, CellError> {
+fn creation(store: &HostStore) -> Result<Vec<u64>, CellError> {
     let page = store.read().links_touching_page(
         MAIN_WORLD,
         "test.Node",
@@ -195,11 +195,11 @@ fn creation(store: &CellStore) -> Result<Vec<u64>, CellError> {
     store.read().link_creation_commits(MAIN_WORLD, &page.items)
 }
 
-fn open(path: &std::path::Path, what: &str) -> CellStore {
-    CellStore::open(path, node_model(), norn_cell::StoreOptions::default()).expect(what)
+fn open(path: &std::path::Path, what: &str) -> HostStore {
+    HostStore::open(path, node_model(), norn_cell::StoreOptions::default()).expect(what)
 }
 
-fn seeded(path: &std::path::Path) -> CellStore {
+fn seeded(path: &std::path::Path) -> HostStore {
     let mut store = open(path, "store");
     store
         .commit(&CommitBatch {
@@ -316,7 +316,7 @@ fn interface_target_type_change_with_the_same_key_starts_new_creation() {
         .expect("interface");
     let model = norn_cell::Model::from_definitions_with_interfaces(&definitions, &[], &[interface])
         .expect("model");
-    let mut store = CellStore::open_in_memory(model).expect("store");
+    let mut store = HostStore::open_in_memory(model).expect("store");
     store
         .commit(&CommitBatch {
             facts: vec![
@@ -421,7 +421,7 @@ fn inherited_interface_target_model() -> norn_cell::Model {
 
 #[test]
 fn incoming_interface_dependencies_cover_empty_add_remove_and_inherited_target_reads() {
-    let mut store = CellStore::open_in_memory(inherited_interface_target_model()).expect("store");
+    let mut store = HostStore::open_in_memory(inherited_interface_target_model()).expect("store");
     store
         .commit(&CommitBatch {
             facts: vec![

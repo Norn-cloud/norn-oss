@@ -8,9 +8,9 @@ source scripts/ci/task-env.sh
 export NORN_UPSTREAM_FIXTURE_DIR="${NORN_UPSTREAM_FIXTURE_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-upstream-fixtures}"
 guard_dir="$PWD/crates/norn-skeleton-guard"
 guard_target=(--target-dir "$guard_dir/target")
-norn_guard="$guard_dir/target/release/norn-guard"
+norn_guard="$guard_dir/target/release/norn-gate"
 if [[ ! -x $norn_guard ]]; then
-  cargo build --locked --release "${guard[@]}" "${guard_target[@]}" --bin norn-guard
+  cargo build --locked --release "${guard[@]}" "${guard_target[@]}" --bin norn-gate
 fi
 "$norn_guard" rivetkit-channel --root "$PWD" --base "${NORN_CI_BASE:-origin/main}" --require-lock
 ensure_tool cargo-deny 0.22.2 cargo-deny

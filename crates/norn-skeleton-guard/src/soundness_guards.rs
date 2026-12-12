@@ -16,7 +16,7 @@ use crate::workspace_files::Entry;
 use crate::workspace_policy::read;
 use crate::{Violation, violation};
 
-/// Forbids raw `StoreReader` link reads in actor-facing `norn-api` modules outside
+/// Forbids raw `HostReader` link reads in actor-facing `norn-api` modules outside
 /// `object_links.rs` and `privacy/`.
 pub(crate) const ACTOR_LINK_READ_GUARD: &str = "actor-link-read-boundary";
 
@@ -329,6 +329,7 @@ pub(crate) fn check_verus_manifest(root: &Path, files: &[Entry]) -> Result<Vec<V
     let doc: VerusManifestDoc =
         serde_json::from_str(&raw).map_err(|err| format!("{VERUS_MANIFEST_PATH}: {err}"))?;
     let mut findings = Vec::new();
+    check_version_contract(root, &mut findings)?;
     if doc.modules.is_empty() {
         findings.push(violation(
             VERUS_MANIFEST_GUARD,
@@ -391,6 +392,47 @@ pub(crate) fn check_verus_manifest(root: &Path, files: &[Entry]) -> Result<Vec<V
         ));
     }
     Ok(findings)
+}
+
+/// Check source correspondence pins on every guard run, including local fast checks.
+/// Replaying the actual theorem remains a separate verification step.
+fn check_version_contract(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
+    use sha2::{Digest as _, Sha256};
+
+    const CONTRACT: &str = "verification/kernel-l1/version-contract.toml";
+    let manifest = crate::workspace_policy::manifest(&root.join(CONTRACT))?;
+    if manifest.get("format").and_then(toml::Value::as_str) != Some("norn-proof-contract/1") {
+        return Err(format!("{CONTRACT}: unknown proof contract format"));
+    }
+    for (key, path) in [
+        ("production", "crates/norn-kernel/src/version_check.rs"),
+        ("formal", "verification/kernel-l1/VersionProof.lean"),
+        ("reference", "verification/kernel-l1/Reference.lean"),
+        ("audit", "verification/kernel-l1/Audit.lean"),
+        ("leanToolchain", "verification/kernel-l1/lean-toolchain"),
+    ] {
+        let pin = manifest
+            .get(key)
+            .ok_or_else(|| format!("{CONTRACT}: missing {key}"))?;
+        let source = read(&root.join(path))?;
+        let digest = format!("{:x}", Sha256::digest(source.as_bytes()));
+        if pin.get("path").and_then(toml::Value::as_str) != Some(path)
+            || pin.get("sha256").and_then(toml::Value::as_str) != Some(digest.as_str())
+            || pin
+                .get("required")
+                .and_then(toml::Value::as_array)
+                .is_none_or(|anchors| {
+                    anchors.is_empty()
+                        || anchors.iter().any(|a| {
+                            a.as_str()
+                                .is_none_or(|s| s.is_empty() || !source.contains(s))
+                        })
+                })
+        {
+            findings.push(violation(VERUS_MANIFEST_GUARD, format!("{path}: version successor evidence drifted. Review exhaustion and failure semantics before updating {CONTRACT}")));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

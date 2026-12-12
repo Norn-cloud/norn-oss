@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
-use crate::read::{StoreReader, to_i64};
+use crate::read::{HostReader, to_i64};
 use crate::store::{CommitBatch, WrittenRow};
 
 mod governed_read;
@@ -51,9 +51,9 @@ pub const RUN_STARTED: &str = "norn.run.started";
 pub const RUN_QUESTION_READ: &str = "norn.run.question_read";
 /// The first generation of every run.
 pub const FIRST_GENERATION: u64 = 1;
-/// The most rows one [`StoreReader::flow_runs`] page returns.
+/// The most rows one [`HostReader::flow_runs`] page returns.
 pub const MAX_RUN_PAGE: u32 = 200;
-/// The most ledger events [`StoreReader::run_start`] reads from a starting
+/// The most ledger events [`HostReader::run_start`] reads from a starting
 /// commit; a commit's events are bounded by the turn envelope.
 const MAX_START_EVENTS: usize = 4096;
 
@@ -356,7 +356,7 @@ fn starts(batch: &CommitBatch) -> Result<Vec<RunStart>, CellError> {
 }
 
 fn state_of<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     object_type: &str,
     run_id: &str,
@@ -379,7 +379,7 @@ fn state_of<E: SqlEngine>(
 /// # Errors
 /// `run.exists`, `run.start_invalid`, or SQL engine errors.
 pub(crate) fn check_starts<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     batch: &CommitBatch,
 ) -> Result<(), CellError> {
     for start in starts(batch)? {
@@ -423,7 +423,7 @@ pub fn is_run_start(event: &Value) -> bool {
 /// `run.state_invalid` when a run object's lifecycle property is not a state;
 /// SQL engine errors.
 pub(crate) fn apply<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     batch: &CommitBatch,
     written: &[WrittenRow],
     commit_seq: u64,
@@ -542,7 +542,7 @@ fn decode(row: &SqlRow) -> Result<RunRow, CellError> {
     })
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// The [`RunStart`] the commit that started `run_id` in `world` carried,
     /// read from that commit's ledger events.
     ///

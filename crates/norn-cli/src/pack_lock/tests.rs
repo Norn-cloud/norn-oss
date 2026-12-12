@@ -10,21 +10,7 @@ fn run(dir: &Path, args: &[&str]) -> String {
 
 fn commit_all(dir: &Path, message: &str) -> String {
     run(dir, &["add", "-A"]);
-    run(
-        dir,
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "-m",
-            message,
-        ],
-    );
+    run(dir, &["commit", "--no-gpg-sign", "-q", "-m", message]);
     run(dir, &["rev-parse", "HEAD"])
 }
 
@@ -50,6 +36,8 @@ fn world() -> World {
     std::fs::create_dir_all(&upstream).unwrap();
     std::fs::create_dir_all(&project).unwrap();
     run(&upstream, &["init", "-q", "-b", "main"]);
+    run(&upstream, &["config", "user.name", "t"]);
+    run(&upstream, &["config", "user.email", "t@example.invalid"]);
     write(&upstream, "norn-packs.json", INDEX);
     write(&upstream, "packs/hr/hr.ts", "one\ntwo\nthree\nfour\nfive\n");
     write(&upstream, "packs/hr/notes.md", "keep\n");
@@ -90,31 +78,21 @@ fn symlinked_state_target_or_ancestor_directories_are_refused() {
     let world = world();
     let outside = world.scratch.path().join("outside");
     std::fs::create_dir_all(&outside).unwrap();
-    std::os::unix::fs::symlink(&outside, world.project.join(".norn")).unwrap();
-    let error = super::add(
-        &world.root(),
-        &world.cache,
-        "hr",
-        &world.from(),
-        "main",
-        None,
-    )
-    .unwrap_err();
-    assert!(error.contains("symlinks are refused"), "{error}");
-    std::fs::remove_file(world.project.join(".norn")).unwrap();
-    std::os::unix::fs::symlink(&outside, world.project.join("packs")).unwrap();
-    let error = super::add(
-        &world.root(),
-        &world.cache,
-        "hr",
-        &world.from(),
-        "main",
-        None,
-    )
-    .unwrap_err();
-    assert!(error.contains("symlinks are refused"), "{error}");
-    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
-    std::fs::remove_file(world.project.join("packs")).unwrap();
+    for linked in [".norn", "packs"] {
+        std::os::unix::fs::symlink(&outside, world.project.join(linked)).unwrap();
+        let error = super::add(
+            &world.root(),
+            &world.cache,
+            "hr",
+            &world.from(),
+            "main",
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains("symlinks are refused"), "{linked}: {error}");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        std::fs::remove_file(world.project.join(linked)).unwrap();
+    }
     let root = world.added();
     let copy = world.project.join("packs/hr/notes.md");
     std::fs::remove_file(&copy).unwrap();

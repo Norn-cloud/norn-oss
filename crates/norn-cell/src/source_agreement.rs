@@ -13,7 +13,7 @@ use norn_ir::{PropertyId, RuntimeValue, SourceClaim};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{SqlEngine, SqlRow, params};
-use crate::read::{StoreReader, to_i64, to_u64};
+use crate::read::{HostReader, to_i64, to_u64};
 use crate::source_provenance::InstanceSourceProvenance;
 use crate::system::FACT_VALUES;
 use crate::{CellError, ObjectRecord};
@@ -91,7 +91,7 @@ fn code(value: Option<&RuntimeValue>) -> Option<String> {
     }
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// The partition sources `object_type` declares.
     fn partition_of(&self, object_type: &str) -> Vec<PropertyId> {
         self.model()

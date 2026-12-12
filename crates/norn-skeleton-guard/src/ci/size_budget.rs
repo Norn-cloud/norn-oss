@@ -17,7 +17,7 @@ use crate::{Violation, violation};
 
 /// Default repository-relative path to the size budget manifest.
 pub(crate) const MANIFEST: &str = "crates/norn-skeleton-guard/size-budgets.toml";
-/// Guard name for directory byte budgets in `norn-guard check`.
+/// Guard name for directory byte budgets in `norn-gate check`.
 pub(crate) const FIXTURE_GUARD: &str = "fixture-byte-budget";
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -202,7 +202,7 @@ fn check_directory(
     Ok(())
 }
 
-/// Checks directory byte budgets in `size-budgets.toml` for `norn-guard check`.
+/// Checks directory byte budgets in `size-budgets.toml` for `norn-gate check`.
 pub(crate) fn check_directories(root: &Path) -> Result<Vec<Violation>, String> {
     let manifest_path = root.join(MANIFEST);
     let manifest = parse_manifest(&read(&manifest_path)?, MANIFEST)?;
@@ -324,7 +324,7 @@ pub(crate) fn monotonic(old: &str, current: &str) -> Result<Vec<Violation>, Stri
     Ok(out)
 }
 
-/// Runs `norn-guard size-budget [--manifest PATH] [--check PATH]`.
+/// Runs `norn-gate size-budget [--manifest PATH] [--check PATH]`.
 pub fn run(root: &Path, manifest: Option<&Path>, check: Option<&Path>) -> Result<bool, String> {
     let manifest_path = manifest.unwrap_or_else(|| Path::new(MANIFEST));
     let (passed, failed) = check_manifest(root, manifest_path, check)?;

@@ -30,7 +30,7 @@ use norn_api::timers::{DueWork, next_due, run_due};
 use norn_cell::engine::{
     EngineFault, EngineFaultKind, FaultEngine, FaultSwitch, NativeEngine, SqlEngine,
 };
-use norn_cell::{CellStore, Model, SqliteCell, StoreOptions};
+use norn_cell::{HostStore, Model, SqliteCell, StoreOptions};
 use norn_cell_do::analytics;
 use norn_kernel::LogicalTime;
 use norn_kernel::quantity::QuantityKey;
@@ -55,8 +55,8 @@ fn dev_scope() -> CellScope {
     }
 }
 
-fn store(path: &Path) -> CellStore<NativeEngine> {
-    CellStore::open(path, marker(), StoreOptions::default()).unwrap()
+fn store(path: &Path) -> HostStore<NativeEngine> {
+    HostStore::open(path, marker(), StoreOptions::default()).unwrap()
 }
 
 /// The cell at `path` as a host opens it.
@@ -97,7 +97,7 @@ fn reserve(path: &Path, expires: u64) {
     ] {
         let mut request = request;
         request.balance_versions = cell
-            .store()
+            .owner()
             .read()
             .quantity_balance_versions("main", &request)
             .unwrap();
@@ -383,7 +383,7 @@ fn a_flow_timer_runs_under_its_runs_pinned_rule() {
 }
 
 /// The cell at `path` as a keyed host opens it (the test key).
-fn keyed_store(path: &Path) -> CellStore<NativeEngine> {
+fn keyed_store(path: &Path) -> HostStore<NativeEngine> {
     static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
     let key = *KEY.get_or_init(|| {
         let mut key = [0_u8; 32];
@@ -394,7 +394,7 @@ fn keyed_store(path: &Path) -> CellStore<NativeEngine> {
         checkpoint_key: Some(norn_cell::CheckpointKey::from_bytes(key)),
         ..StoreOptions::default()
     };
-    CellStore::open(path, marker(), options).unwrap()
+    HostStore::open(path, marker(), options).unwrap()
 }
 
 /// After an open from its checkpoint, the cell's history scrub runs on the
@@ -419,7 +419,7 @@ fn the_history_scrub_runs_on_the_due_work_clock() {
         }));
         for (key, mut request) in requests {
             request.balance_versions = cell
-                .store()
+                .owner()
                 .read()
                 .quantity_balance_versions("main", &request)
                 .unwrap();

@@ -9,7 +9,7 @@ use norn_ir::RuntimeValue as Value;
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::export::{ExportRecord, SourceEvidenceEntry};
-use crate::read::{StoreReader, to_i64, to_u64};
+use crate::read::{HostReader, to_i64, to_u64};
 
 const EVIDENCE_INBOX_PRED: &str = "(i.\"observation_id\" LIKE 'mapping-bundle:%' \
     OR i.\"observation_id\" LIKE 'mapping-conflict:%' \
@@ -24,7 +24,7 @@ pub(crate) fn reprocessed_target<'a>(observed: &'a Value, observation_id: &str) 
 }
 
 fn valid_bundle_observation<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     obs_id: &str,
     observed: &Value,
     diagnostics_check: Option<bool>,
@@ -55,7 +55,7 @@ fn valid_bundle_observation<E: SqlEngine>(
 }
 
 fn valid_evidence_observation<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     obs_id: &str,
     observed: &Value,
 ) -> bool {
@@ -84,7 +84,7 @@ fn valid_evidence_observation<E: SqlEngine>(
 }
 
 pub(crate) fn members_valid<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     observation_id: &str,
     observed: &Value,
     members: &[crate::PendingObservation],
@@ -412,7 +412,7 @@ fn legacy_sentinel_allowed<E: SqlEngine>(conn: &E, obs_id: &str) -> Result<bool,
 }
 
 fn restore_pending_observations<'a, E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     prev_seq: i64,
     pending: &'a [crate::PendingObservation],
     entries: &[SourceEvidenceEntry],
@@ -514,7 +514,7 @@ fn restore_pending_observations<'a, E: SqlEngine>(
 /// rows carried by one [`ExportRecord`] before replaying commit `commit_seq`.
 #[cfg(all(test, feature = "native"))]
 pub(crate) fn restore_late_source_evidence<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     commit_seq: u64,
     pending: &[crate::PendingObservation],
     entries: &[SourceEvidenceEntry],
@@ -525,7 +525,7 @@ pub(crate) fn restore_late_source_evidence<E: SqlEngine>(
 /// Event-aware variant of `restore_late_source_evidence` so direct legacy
 /// `accept-first` resolutions can restore their unattributed first capture.
 pub(crate) fn restore_late_source_evidence_with_events<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     commit_seq: u64,
     pending: &[crate::PendingObservation],
     entries: &[SourceEvidenceEntry],
@@ -746,7 +746,7 @@ pub(crate) fn restore_source_evidence<E: SqlEngine>(
 }
 
 fn valid_evidence_with_pending<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     obs_id: &str,
     observed: &Value,
     pending_observations: &[crate::PendingObservation],
@@ -851,7 +851,7 @@ fn ensure_pending_inbox_row<E: SqlEngine>(
 /// Restore one consumed observation, its page or reprocessed members, and its
 /// exported `_norn_source_evidence` rows during `rebuild_export_history`.
 pub(crate) fn restore_observation_input<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     record: &ExportRecord,
     (position, observation_id, observed): (u64, &str, &Value),
     members: &[crate::PendingObservation],

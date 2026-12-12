@@ -16,8 +16,8 @@ use norn_cell::test_door::{
     TestCommit as _, with_batch_budgets, with_batch_budgets_charged,
 };
 use norn_cell::{
-    CellError, CellStore, CommitBatch, InstalledDefinitionInput, MAIN_WORLD as W, Model,
-    ObjectRecord as Row, RestoreError, StoreOptions, StoreReader as Rd,
+    CellError, CommitBatch, HostReader as Rd, HostStore, InstalledDefinitionInput, MAIN_WORLD as W,
+    Model, ObjectRecord as Row, RestoreError, StoreOptions,
 };
 use norn_ir::{ObjectTypeDef, RuntimeValue as Value};
 use norn_testkit::hegel::{Hegel, Settings, generators as gs};
@@ -32,15 +32,15 @@ const EMPTY_DIFF: &str = r#"{"added":[],"removed":[],"changed":[],"narrowing":[]
 fn j(s: &str) -> J {
     serde_json::from_str(s).expect("json")
 }
-fn open(path: &Path, model: Model) -> CellStore {
-    CellStore::open(path, model, StoreOptions::default()).expect("store")
+fn open(path: &Path, model: Model) -> HostStore {
+    HostStore::open(path, model, StoreOptions::default()).expect("store")
 }
-fn install(store: &mut CellStore, model: &Model, set: &str, at: u64, prev: u64) {
+fn install(store: &mut HostStore, model: &Model, set: &str, at: u64, prev: u64) {
     store
         .install_definitions(model.clone(), input(set, at), Some(prev), SCOPE)
         .expect("install definitions");
 }
-fn seeded(path: &Path, model: &Model, set: &str, at: u64) -> CellStore {
+fn seeded(path: &Path, model: &Model, set: &str, at: u64) -> HostStore {
     let mut store = open(path, model.clone());
     store.bind("scope", SCOPE).expect("bind");
     install(&mut store, model, set, at, 0);
@@ -180,7 +180,7 @@ fn migrated_rows_remain_proven_under_their_writing_contract() {
     }
 }
 
-fn assert_proven_migrated_rows(store: &CellStore, values: &[(&str, Value)]) {
+fn assert_proven_migrated_rows(store: &HostStore, values: &[(&str, Value)]) {
     let read = store.read();
     for key in ["a", "b"] {
         let row = item_row(&read, key);
@@ -256,7 +256,7 @@ fn capture_observed_item(cell: &mut ItemCell, delivery: &str, key: &str, code: &
     };
     assert!(cell.inject(&obs).expect("capture"));
     let pending = cell.observe().expect("observe").expect("pending");
-    let model = cell.store().model().clone();
+    let model = cell.owner().model().clone();
     let cat = TypeCatalog::new(model.object_types()).with_governing_laws(model.law_artifacts());
     let fk = FactKey::new(ITEM, key);
     let slice = load_slice(cell, [fk.clone()]).expect("slice");
@@ -308,7 +308,7 @@ fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(
         let mut cell = norn_cell::SqliteCell::new(store, SCOPE, |_| BTreeMap::new()).expect("c");
         capture_observed_item(&mut cell, "obs-1", "a", "bad");
         assert!(
-            cell.store()
+            cell.owner()
                 .read()
                 .authoritative_object(W, ITEM, "a")
                 .expect("a")
@@ -326,7 +326,7 @@ fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(
             second
         };
         {
-            let read = cell.store().read();
+            let read = cell.owner().read();
             let row = item_row(&read, "a");
             assert_eq!(
                 read.observations_quarantined_batch(W, &[&row])
@@ -563,10 +563,10 @@ async fn refused_cell_restores(damage: &str, stmt: &str, journal_commits: u64, u
     raw.execute_batch(stmt).expect("damage");
     drop(raw);
     if damage == "snapshot" {
-        assert!(CellStore::open(&path, model.clone(), StoreOptions::default()).is_err());
+        assert!(HostStore::open(&path, model.clone(), StoreOptions::default()).is_err());
     }
     let before = std::fs::read(&path).expect("source bytes");
-    let diag = CellStore::diagnose_history(&path).expect("diagnosis");
+    let diag = HostStore::diagnose_history(&path).expect("diagnosis");
     assert_eq!(diag.head_commit, 4, "{damage}");
     assert_eq!(diag.proven_through, 3, "{damage}");
     assert_eq!(diag.journal_commits, journal_commits, "{damage}");
@@ -582,7 +582,7 @@ async fn refused_cell_restores(damage: &str, stmt: &str, journal_commits: u64, u
         dir.path().join("staging"),
     );
     for through in [None, Some(4), Some(2)] {
-        let r = CellStore::restore_proven_prefix(
+        let r = HostStore::restore_proven_prefix(
             &path,
             &target,
             &staging,
@@ -602,7 +602,7 @@ async fn refused_cell_restores(damage: &str, stmt: &str, journal_commits: u64, u
         );
     }
     assert!(!target.exists() && !staging.exists(), "{damage}");
-    let restored = CellStore::restore_proven_prefix(
+    let restored = HostStore::restore_proven_prefix(
         &path,
         &target,
         &staging,
@@ -711,7 +711,7 @@ fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks() 
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("cell.sqlite");
     let cell = quarantine_mix(&path);
-    let read = cell.store().read();
+    let read = cell.owner().read();
     let listed = read.list(W, ITEM, 16).expect("rows");
     assert_eq!(listed.len(), 6);
     let rows: Vec<_> = listed.iter().chain(listed.iter().rev()).collect();
@@ -783,7 +783,7 @@ fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt() {
             "{damage}"
         );
         drop(raw);
-        let read = cell.store().read();
+        let read = cell.owner().read();
         let listed = read.list(W, ITEM, 16).expect("rows");
         let rows: Vec<_> = listed.iter().collect();
         assert_eq!(rows[0].id, "k0");

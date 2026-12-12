@@ -16,11 +16,11 @@
 //! 1. **Never main evidence (Lemma L6):** any fork-bound receipt, row, ledger
 //!    entry, or export record refuses `core.world.fork_evidence_forbidden` if
 //!    presented as main-world evidence ([`verify_main_receipt`],
-//!    [`verify_main_export_record`], [`CellStore::export_record`],
+//!    [`verify_main_export_record`], [`HostStore::export_record`],
 //!    [`ExportRecord::advance`], [`ExportRecord::validate_manifest`], and
 //!    restore/rebuild/open paths).
 //! 2. **Auditable simulated evidence outliving its fork:** while a fork is open,
-//!    [`CellStore::export_fork_commit_evidence`] exports explicitly simulated,
+//!    [`HostStore::export_fork_commit_evidence`] exports explicitly simulated,
 //!    pin-bound [`ForkCommitEvidence`] (carrying cryptographic lineage records
 //!    linking inherited commits directly to `exporting_pin.base`), and
 //!    [`SimulatedDecisionCardEvidence`] bundles fork question/comparison pins
@@ -43,7 +43,7 @@ use crate::error::CellError;
 use crate::export::{EXPORT_FORMAT, ExportRecord};
 use crate::fork::ForkPin;
 use crate::read::{LedgerEntry, LedgerHead, entry_hash_with_pin};
-use crate::store::{CellStore, MAIN_WORLD, Receipt, ReceiptBody, WrittenRow};
+use crate::store::{HostStore, MAIN_WORLD, Receipt, ReceiptBody, WrittenRow};
 use crate::system::STORE_FORMAT;
 
 const FORK_COMMIT_EVIDENCE_DOMAIN: &str = "norn.fork.commit_evidence/1";
@@ -552,7 +552,7 @@ pub fn verify_fork_commit_evidence(
     Ok(())
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// Core 08 Fork Unit 2b (`FORK-EVIDENCE-1`): export explicitly simulated,
     /// pin-bound evidence for one commit minted after this fork lineage's
     /// `main_horizon` (`commit_seq > pin.main_horizon`).

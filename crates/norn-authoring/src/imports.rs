@@ -1,4 +1,4 @@
-//! Static `TypeScript` relative module specifier extraction backed by `tsrs_parser`.
+//! Static `TypeScript` module and JSX message extraction backed by `tsrs_parser`.
 
 use tsrs_ast::{ExternalModuleIndicatorOptions, Kind, Node, SourceFile, SourceFileParseOptions};
 use tsrs_core::arena::Region;
@@ -119,4 +119,113 @@ pub fn extract_relative_module_specifiers(source: &str, file_name: &str) -> Vec<
         }
         specifiers
     }
+}
+
+/// A scanned `<T>` UI string call site from `.tsx` / `.ts` source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedUiString {
+    /// UI namespace (from `ns="..."` / `namespace="..."`, else `default_namespace`).
+    pub namespace: String,
+    /// Deterministic GT-compatible message id (`norn_ir::widget_message_id`).
+    pub content_hash: String,
+    /// Trimmed source text inside `<T>...</T>`.
+    pub text: String,
+}
+
+/// Extract paired JSX `<T>` messages in source order, including literal expression attributes.
+#[must_use]
+pub fn scan_t_call_sites(source: &str, default_namespace: &str) -> Vec<ExtractedUiString> {
+    let effective_name = "/input.tsx";
+    let region = Region::new_scratch(64_usize.saturating_mul(1_024));
+    {
+        let _scope = region.enter();
+        let path = tspath::to_path(effective_name, "/", true);
+        let opts = SourceFileParseOptions {
+            file_name: effective_name.to_owned(),
+            path,
+            external_module_indicator_options: ExternalModuleIndicatorOptions::default(),
+        };
+        let script_kind = ensure_script_kind_from_file_name(effective_name);
+        let source_file = parse_source_file_owned(opts, source.to_owned(), script_kind);
+
+        let mut pending = source_file.statements.nodes().to_vec();
+        pending.reverse();
+        let mut messages = Vec::new();
+        while let Some(node) = pending.pop() {
+            if node.kind() == Kind::JsxElement
+                && let Some(message) = jsx_message(source_file, node, default_namespace)
+            {
+                messages.push(message);
+            }
+            let start = pending.len();
+            node.for_each_child(&mut |child| {
+                pending.push(child);
+                false
+            });
+            if let Some(children) = pending.get_mut(start..) {
+                children.reverse();
+            }
+        }
+        messages
+    }
+}
+
+fn jsx_message(
+    sf: P<SourceFile>,
+    node: P<Node>,
+    default_namespace: &str,
+) -> Option<ExtractedUiString> {
+    let element = node.as_jsx_element();
+    let opening = element.opening_element.as_jsx_opening_element();
+    let closing = element.closing_element.as_jsx_closing_element();
+    if node_text_static(sf, opening.tag_name) != "T"
+        || node_text_static(sf, closing.tag_name()) != "T"
+    {
+        return None;
+    }
+    let raw = crate::checker::resolve::slice_text_static(
+        sf,
+        node_end(element.opening_element),
+        node_start(sf, element.closing_element),
+    );
+    let text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        return None;
+    }
+    let attr = |wanted: &str| {
+        opening
+            .attributes
+            .as_jsx_attributes()
+            .properties()
+            .nodes()
+            .iter()
+            .find_map(|&property| {
+                if property.kind() != Kind::JsxAttribute {
+                    return None;
+                }
+                let attribute = property.as_jsx_attribute();
+                if node_text_static(sf, attribute.name) != wanted {
+                    return None;
+                }
+                let value = attribute.initializer?;
+                let literal = if value.kind() == Kind::JsxExpression {
+                    value.as_jsx_expression().expression?
+                } else {
+                    value
+                };
+                (literal.kind() == Kind::StringLiteral).then(|| literal.text().to_owned())
+            })
+    };
+    let namespace = attr("ns")
+        .or_else(|| attr("namespace"))
+        .unwrap_or_else(|| default_namespace.to_owned());
+    let context = attr("context");
+    let content_hash = attr("id")
+        .or_else(|| norn_ir::widget_message_id(&text, context.as_deref()))
+        .unwrap_or_else(|| format!("m{:016x}", text.len()));
+    Some(ExtractedUiString {
+        namespace,
+        content_hash,
+        text,
+    })
 }

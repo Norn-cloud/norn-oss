@@ -6,7 +6,7 @@ use std::path::Path;
 
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::engine_release::{STAMP_FORMAT, STAMP_KEY};
-use norn_cell::{CellError, CellStore, ClaimOutcome, Model, SqliteCell, StoreOptions};
+use norn_cell::{CellError, ClaimOutcome, HostStore, Model, SqliteCell, StoreOptions};
 use norn_cell::{outbox_outcome_digest as outcome_digest, outbox_payload_digest as payload_digest};
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 use norn_kernel::cell_host::JsonObject;
@@ -37,7 +37,7 @@ pub(super) fn test_model() -> Result<Model, Box<dyn std::error::Error>> {
 }
 
 pub(super) fn open_cell(path: &Path) -> Result<Cell, Box<dyn std::error::Error>> {
-    let mut store = CellStore::open(path, test_model()?, StoreOptions::default())?;
+    let mut store = HostStore::open(path, test_model()?, StoreOptions::default())?;
     store.bind("scope", SCOPE)?;
     let ok = RuntimeValue::Object(BTreeMap::from([(
         "ok".to_owned(),
@@ -102,7 +102,7 @@ pub(super) fn ledger_of(
     cell: &Cell,
     id: &str,
 ) -> Result<OperationLedger, Box<dyn std::error::Error>> {
-    let l = cell.store().read().outbox_ledger(id)?;
+    let l = cell.owner().read().outbox_ledger(id)?;
     Ok(l.ok_or("missing ledger")?)
 }
 
@@ -111,7 +111,7 @@ pub(super) fn proof_of(
     id: &str,
     generation: u64,
 ) -> Result<DispatchProof, Box<dyn std::error::Error>> {
-    let p = cell.store().read().dispatch_proof(id, generation)?;
+    let p = cell.owner().read().dispatch_proof(id, generation)?;
     Ok(p.ok_or("missing dispatch proof")?)
 }
 
@@ -260,16 +260,16 @@ fn late_outcome_attaches_via_dispatch_proof_without_settling_active_head() -> Te
         OutboxLedgerRefusal::InvalidDispatchProof,
     );
     cell.record_late_outcome(&g0.id, proof0, true, &outcome0)?;
-    let count = cell.store().read().outbox_records("wire-1")?.len();
+    let count = cell.owner().read().outbox_records("wire-1")?.len();
     cell.record_late_outcome(&g0.id, proof0, true, &outcome0)?;
-    assert_eq!(cell.store().read().outbox_records("wire-1")?.len(), count);
+    assert_eq!(cell.owner().read().outbox_records("wire-1")?.len(), count);
     let conflict = rv(json!({ "ok": false, "error": "timeout" }))?;
     assert_ledger_refused(
         &cell.record_late_outcome(&g0.id, proof0, false, &conflict),
         OutboxLedgerRefusal::OutcomeDiverged,
     );
 
-    let head = cell.store().read().head_command()?.ok_or("missing head")?;
+    let head = cell.owner().read().head_command()?.ok_or("missing head")?;
     assert_eq!((head.command.generation, head.result), (1, None));
     let ledger = ledger_of(&cell, "wire-1")?;
     assert_eq!(
@@ -298,8 +298,8 @@ fn fork_cannot_reconcile_compensate_or_record_late_outcome() -> TestResult {
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(cmd));
     let proof = proof_of(&cell, "fork-cmd", 0)?;
 
-    let head = cell.store().verified_head()?;
-    let mut fork = cell.store().fork("what-if", &head)?;
+    let head = cell.owner().verified_head()?;
+    let mut fork = cell.owner().fork("what-if", &head)?;
     let dec = ReconciliationDecision::AuthorizeReissue { next_generation: 1 };
     let r1 = fork.reconcile_outbox(SCOPE, 10, "fork-cmd", 0, dec, None);
     let r2 = fork.record_outbox_compensation(SCOPE, 11, "fork-cmd", 0, true);
@@ -385,7 +385,7 @@ fn v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result() -> Test
     assert_ne!(gen0.payload_digest, ledger.active().payload_digest);
     assert!(
         upgraded
-            .store()
+            .owner()
             .read()
             .pending_result("multi-1", 1)?
             .is_none()
@@ -403,7 +403,7 @@ fn v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result() -> Test
     upgraded.reconcile_outbox(&g1.id, Generation(1), dec, None)?;
     assert!(
         upgraded
-            .store()
+            .owner()
             .read()
             .pending_result("multi-1", 1)?
             .is_some()
@@ -453,7 +453,7 @@ fn step_strategy() -> BoxedStrategy<Step> {
 
 fn check_projection_parity(cell: &Cell, command_id: &str) -> Result<(), TestCaseError> {
     let f = TestCaseError::fail;
-    let r = cell.store().read();
+    let r = cell.owner().read();
     let records = r.outbox_records(command_id).map_err(|_err| f("records"))?;
     let Some(ledger) = r.outbox_ledger(command_id).map_err(|_err| f("ledger"))? else {
         let none = r
@@ -529,7 +529,7 @@ proptest! {
                     let model_ok = match &mut model {
                         None => {
                             if host_res.is_ok() {
-                                let hl = cell.store().read().outbox_ledger(&cmd_id.0).ok().flatten().ok_or_else(|| TestCaseError::fail("hl"))?;
+                                let hl = cell.owner().read().outbox_ledger(&cmd_id.0).ok().flatten().ok_or_else(|| TestCaseError::fail("hl"))?;
                                 let key = hl.operation();
                                 op_key = Some(key);
                                 model = Some(OperationLedger::start(&OutboxRecord { operation: key, generation, kind }).map_err(|_err| TestCaseError::fail("start"))?);
@@ -556,7 +556,7 @@ proptest! {
                 Step::Claim => {
                     let hc = cell.claim_perform();
                     let cseq = if let Ok(ClaimOutcome::Fresh(cmd)) = &hc
-                        && let Ok(Some(p)) = cell.store().read().dispatch_proof(&cmd.id.0, cmd.generation.0)
+                        && let Ok(Some(p)) = cell.owner().read().dispatch_proof(&cmd.id.0, cmd.generation.0)
                     { proofs.insert(cmd.generation.0, p); p.claim_commit_seq } else { seq };
                     let mok = model.as_mut().is_some_and(|m| apply(m, op_key.expect("op"), m.active_generation(), Kind::Dispatched { claim_commit_seq: cseq }).is_ok());
                     prop_assert_eq!(matches!(hc, Ok(ClaimOutcome::Fresh(_))), mok, "claim {}", idx);
@@ -604,7 +604,7 @@ proptest! {
             }
             check_projection_parity(&cell, &cmd_id.0)?;
             if let Some(m) = &model {
-                let hl = cell.store().read().outbox_ledger(&cmd_id.0).ok().flatten().ok_or_else(|| TestCaseError::fail("hl"))?;
+                let hl = cell.owner().read().outbox_ledger(&cmd_id.0).ok().flatten().ok_or_else(|| TestCaseError::fail("hl"))?;
                 let norm = |st: OutboxState| if matches!(st, OutboxState::Consumed { .. }) { OutboxState::Consumed { commit_seq: 0 } } else { st };
                 prop_assert_eq!(norm(hl.head_projection().state), norm(m.head_projection().state));
                 prop_assert_eq!(hl.active_generation(), m.active_generation());

@@ -19,7 +19,7 @@ use norn_api::authz::{AccessRequest, Authorizer, Operation, read_denied};
 use norn_api::host::DevHost;
 use norn_api::pull::PullProfile;
 use norn_api::refusal::Refusal;
-use norn_api::scope::{CellScope, ScopeQuery};
+use norn_api::scope::CellScope;
 use norn_api::sources::{
     ClaimError, HttpRequest, KeptUpload, RUN_LEASE_MS, RunSummary, Sources, Step, Trigger,
     UploadRun, ensure_upload_records, keep_upload, report_upload,
@@ -30,7 +30,7 @@ use norn_cell::analytics::{
 };
 use norn_cell::engine::{NativeEngine, SqlEngine};
 
-use norn_cell::{CellStore, InstalledDefinitionInput, Model};
+use norn_cell::{HostStore, InstalledDefinitionInput, Model};
 
 use norn_ir::{ArtifactEnvelope, RuntimeObject, RuntimeValue};
 use serde_json::{Value, json};
@@ -57,12 +57,7 @@ pub(super) fn recorded_pages(s: &str) -> rest::RecordedPages {
 pub(super) fn empty_page(p: &PullProfile, ds: &str) -> Value {
     rest::empty_page(p, ds).expect("empty page")
 }
-fn sq() -> ScopeQuery {
-    ScopeQuery {
-        org_id: Some("org_demo".into()),
-        environment_id: Some("dev".into()),
-    }
-}
+use crate::cell_fixture::demo_query as sq;
 fn srcs() -> Sources {
     srcs_in(&cell_scope(), CFG)
 }
@@ -1001,7 +996,7 @@ fn a_mid_page_ingest_failure_preserves_cursors_and_recovers_captured_rows() {
     let model = norn_api::kernel_set::serving_model(&artifacts).unwrap();
     let input = admitted_input(&artifacts).unwrap();
     let scope = cell_scope();
-    let mut store = CellStore::from_engine(engine, model.clone()).unwrap();
+    let mut store = HostStore::from_engine(engine, model.clone()).unwrap();
     store
         .install_definitions(model, input, Some(0), &scope.key())
         .unwrap();

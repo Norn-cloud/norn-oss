@@ -156,7 +156,7 @@ impl<E: norn_cell::engine::SqlEngine> crate::host::DevHost<E> {
     /// # Errors
     /// The cell is fenced or its lock is poisoned.
     pub fn serving(&self) -> Result<Serving, Refusal> {
-        Ok(Serving::of(self.cell()?.store().model()))
+        Ok(Serving::of(self.cell()?.owner().model()))
     }
 }
 
@@ -659,7 +659,7 @@ fn hash_effective_contract(
 
 /// Target version as of `receipt` (written row by type lineage, else `version_as_of`, S5b).
 pub(crate) fn target_version<E: norn_cell::engine::SqlEngine>(
-    store: &norn_cell::CellStore<E>,
+    store: &norn_cell::HostStore<E>,
     receipt: &norn_cell::Receipt,
     record: &norn_kernel::ActionCallRecord,
 ) -> Result<u64, Refusal> {

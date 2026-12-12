@@ -16,7 +16,7 @@
 
 use norn_cell::engine::{DefaultEngine, SqlEngine};
 use norn_cell::{
-    CellError, CellStore, CommitBatch, CommitOutcome, FactWriteRow, LinkChange, MAIN_WORLD,
+    CellError, CommitBatch, CommitOutcome, FactWriteRow, HostStore, LinkChange, MAIN_WORLD,
     SqliteCell,
 };
 use norn_ir::{FactChange, RuntimeValue};
@@ -40,7 +40,7 @@ pub(crate) fn fact_writes<E, C, I, S: SqlEngine>(
     cell: &SqliteCell<E, C, I, S>,
     rows: &[FactWriteRow],
 ) -> Result<Vec<FactWrite>, CellError> {
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     rows.iter()
         .map(|row| {
             let (object_type, key) = row.target();
@@ -87,7 +87,7 @@ fn link_writes<E, C, I, S: SqlEngine>(
     cell: &SqliteCell<E, C, I, S>,
     links: &[LinkChange],
 ) -> Result<Vec<LinkWrite>, CellError> {
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     links
         .iter()
         .map(|change| {
@@ -189,9 +189,9 @@ pub(crate) fn commit_on<S: SqlEngine>(
 ///
 /// As [`commit_on`], or a store of another scope.
 pub(crate) fn commit_owned<S: SqlEngine>(
-    store: CellStore<S>,
+    store: HostStore<S>,
     batch: &CommitBatch,
-) -> Result<(CellStore<S>, CommitOutcome), CellError> {
+) -> Result<(HostStore<S>, CommitOutcome), CellError> {
     let mut cell = Governed::new(store, batch.scope.clone(), |command| {
         command.payload.clone()
     })?;
@@ -211,10 +211,10 @@ pub(crate) fn commit_owned<S: SqlEngine>(
 ///
 /// As [`commit_owned`]; the store is then an empty one of the same model.
 pub(crate) fn commit(
-    store: &mut CellStore,
+    store: &mut HostStore,
     batch: &CommitBatch,
 ) -> Result<CommitOutcome, CellError> {
-    let placeholder = CellStore::open_in_memory(store.model().clone())?;
+    let placeholder = HostStore::open_in_memory(store.model().clone())?;
     let (owned, outcome) = commit_owned(std::mem::replace(store, placeholder), batch)?;
     *store = owned;
     Ok(outcome)
@@ -231,7 +231,7 @@ pub(crate) trait GovernedCommit {
     fn commit(&mut self, batch: &CommitBatch) -> Result<CommitOutcome, CellError>;
 }
 
-impl GovernedCommit for CellStore {
+impl GovernedCommit for HostStore {
     fn commit(&mut self, batch: &CommitBatch) -> Result<CommitOutcome, CellError> {
         commit(self, batch)
     }

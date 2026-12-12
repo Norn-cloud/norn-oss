@@ -6,6 +6,16 @@ use crate::checker::{AbiError, TenantInput, envelopes_or_invalid, parse_array};
 use norn_checker::TenantLayer;
 use norn_ir::PropertyTypeName;
 
+/// Compare a reviewed probe without reading a cell or granting access.
+///
+/// # Errors
+/// Returns an error for malformed probes or ambiguous identities.
+pub fn compare_completeness_json(probe_json: &str) -> Result<String, String> {
+    let probe = serde_json::from_str(probe_json).map_err(|error| error.to_string())?;
+    let report = norn_checker::completeness::compare(&probe)?;
+    serde_json::to_string(&report).map_err(|error| error.to_string())
+}
+
 #[derive(Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProofContextInput {
@@ -91,6 +101,17 @@ pub fn analyze_red_team_with_context_json(
     artifacts_json: &str,
     context_json: &str,
 ) -> Result<String, AbiError> {
+    let pool = effective_pool(artifacts_json, context_json)?;
+    let report = norn_checker::red_team::analyze_red_team(&pool).to_json_value();
+    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+}
+
+/// `context.base` plus `artifacts_json`, with candidates shadowing installed
+/// base artifacts of the same `artifactId`.
+fn effective_pool(
+    artifacts_json: &str,
+    context_json: &str,
+) -> Result<Vec<norn_ir::ArtifactEnvelope>, AbiError> {
     let artifacts = parse_array("artifacts", artifacts_json)?;
     let envelopes = envelopes_or_invalid("artifacts", &artifacts)?;
     let base_envelopes = parse_context_base(context_json)?;
@@ -105,8 +126,50 @@ pub fn analyze_red_team_with_context_json(
             .collect()
     };
     pool.extend(envelopes);
-    let report = norn_checker::red_team::analyze_red_team(&pool).to_json_value();
-    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+    Ok(pool)
+}
+
+/// `#409`: the canonical `norn.data_path_lock/1` lockfile of the effective
+/// pool (`context.base` + `artifacts_json`), pretty-printed with its digest.
+///
+/// # Errors
+///
+/// Invalid JSON, undecodable artifact envelopes, or a lockfile without a
+/// canonical digest.
+pub fn data_path_lock_json(artifacts_json: &str, context_json: &str) -> Result<String, AbiError> {
+    let pool = effective_pool(artifacts_json, context_json)?;
+    let lockfile = norn_checker::derive_data_path_lockfile(&pool)
+        .to_json_value()
+        .map_err(AbiError::Receipt)?;
+    serde_json::to_string_pretty(&lockfile).map_err(|error| AbiError::Receipt(error.to_string()))
+}
+
+/// `#409`: compare a candidate lockfile against an independently approved
+/// baseline lockfile; `requiresReview` is `true` on any widening, weakening or
+/// undecided change.
+///
+/// # Errors
+///
+/// Either argument is not a well-formed, untampered `norn.data_path_lock/1`
+/// lockfile.
+pub fn data_path_delta_json(baseline_json: &str, candidate_json: &str) -> Result<String, AbiError> {
+    let baseline = parse_lockfile("baseline", baseline_json)?;
+    let candidate = parse_lockfile("candidate", candidate_json)?;
+    let delta = norn_checker::diff_data_path_lockfiles(&baseline, &candidate).to_json_value();
+    serde_json::to_string(&delta).map_err(|error| AbiError::Receipt(error.to_string()))
+}
+
+fn parse_lockfile(
+    argument: &'static str,
+    text: &str,
+) -> Result<norn_checker::DataPathLockfile, AbiError> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|error| AbiError::InvalidInput {
+            argument,
+            detail: error.to_string(),
+        })?;
+    norn_checker::DataPathLockfile::from_json_value(&value)
+        .map_err(|detail| AbiError::InvalidInput { argument, detail })
 }
 
 /// STRUCT-FP-1 / `#46`: run the unified 4-primitive structural checking engine

@@ -866,60 +866,15 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn sample(key: &str) -> serde_json::Value {
+        let data = include_str!("../tests/fixtures/application_automation.json");
+        let mut cases: serde_json::Value = serde_json::from_str(data).unwrap();
+        cases.get_mut(key).expect("automation fixture").take()
+    }
+
     fn sample_model() -> (Vec<ObjectTypeDef>, Vec<ActionRoot>) {
-        let item: ObjectTypeDef = serde_json::from_value(json!({
-            "name": "demo.Application",
-            "properties": [
-                {
-                    "id": "status",
-                    "type": {
-                        "kind": "enum",
-                        "values": [
-                            { "value": "open" },
-                            { "value": "stalled" },
-                            { "value": "assisted" }
-                        ]
-                    }
-                },
-                { "id": "score", "type": { "kind": "integer" } },
-                { "id": "updated_at", "type": { "kind": "timestamp", "timezone": "utc" } }
-            ],
-            "lifecycles": [
-                {
-                    "property": "status",
-                    "initial": ["open"],
-                    "terminal": ["assisted"],
-                    "transitions": [
-                        { "id": "stall", "from": ["open"], "to": "stalled" },
-                        { "id": "assist", "from": ["stalled"], "to": "assisted" }
-                    ]
-                }
-            ]
-        }))
-        .unwrap();
-        let action: ActionRoot = serde_json::from_value(json!({
-            "actionId": "demo.app.offerAssistance",
-            "scopeRequired": [],
-            "idempotent": true,
-            "ledgered": false,
-            "outputSchema": { "type": "object" },
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["id"],
-                "properties": { "id": { "type": "string" } }
-            },
-            "effectProgram": {
-                "kind": "fire_transition",
-                "objectIdField": "id",
-                "objectKind": "demo.Application",
-                "entityArtifactId": "demo.Application.entity",
-                "entityArtifactVersion": "0.1.0",
-                "lifecycle": "status",
-                "transition": "assist"
-            }
-        }))
-        .unwrap();
+        let item: ObjectTypeDef = serde_json::from_value(sample("application")).unwrap();
+        let action: ActionRoot = serde_json::from_value(sample("action")).unwrap();
         (vec![item], vec![action])
     }
 
@@ -933,24 +888,7 @@ mod tests {
             actions: &actions,
             roles: &["admin", "member"],
         };
-        let valid = json!({
-            "title": "Offer help to stalled applications",
-            "enabled": true,
-            "objectType": "demo.Application",
-            "when": {
-                "kind": "lifecycle_entered",
-                "property": "status",
-                "state": "stalled"
-            },
-            "guard": "self.score < 60",
-            "then": {
-                "actionId": "demo.app.offerAssistance",
-                "mode": "propose",
-                "decider": { "roles": ["admin"] },
-                "question": "Offer assistance?",
-                "risk": "low"
-            }
-        });
+        let valid = sample("proposal");
         let (issues, target) = check_automation(&valid, &ctx);
         assert_eq!(issues, vec![]);
         assert_eq!(
@@ -982,22 +920,7 @@ mod tests {
             actions: &actions,
             roles: &["admin"],
         };
-        let bad = json!({
-            "title": "Bad rule",
-            "enabled": true,
-            "objectType": "demo.Application",
-            "when": {
-                "kind": "lifecycle_entered",
-                "property": "status",
-                "state": "nonexistent"
-            },
-            "guard": "self.score + 1",
-            "then": {
-                "actionId": "demo.app.offerAssistance",
-                "mode": "auto",
-                "question": "forbidden in auto mode"
-            }
-        });
+        let bad = sample("invalidRule");
         let (issues, _) = check_automation(&bad, &ctx);
         assert!(
             issues
@@ -1035,32 +958,8 @@ mod tests {
 
     #[test]
     fn refuses_guard_referencing_computed_field_or_link() {
-        let owner: ObjectTypeDef = serde_json::from_value(json!({
-            "name": "demo.Applicant",
-            "properties": [
-                { "id": "email", "type": { "kind": "text" } }
-            ]
-        }))
-        .unwrap();
-        let app: ObjectTypeDef = serde_json::from_value(json!({
-            "name": "demo.Application",
-            "properties": [
-                { "id": "score", "type": { "kind": "integer" } },
-                {
-                    "id": "weightedScore",
-                    "type": { "kind": "integer" },
-                    "computed": "self.score * 2"
-                }
-            ],
-            "links": [
-                {
-                    "id": "applicant",
-                    "target": "demo.Applicant",
-                    "cardinality": { "to": "one", "from": "many", "required": true }
-                }
-            ]
-        }))
-        .unwrap();
+        let owner: ObjectTypeDef = serde_json::from_value(sample("applicant")).unwrap();
+        let app: ObjectTypeDef = serde_json::from_value(sample("linkedApplication")).unwrap();
         let (_, actions) = sample_model();
         let object_types = [owner, app];
         let ctx = AutomationCheckContext {

@@ -18,7 +18,7 @@ use norn_api::host::DevHost;
 use norn_api::privacy::{DisclosedAnswer, DisclosedTrace, REDACTED_TEXT};
 use norn_api::question_routes::*;
 use norn_api::refusal::{Refusal, RefusalCategory};
-use norn_api::scope::{CellScope, ScopeQuery};
+use norn_api::scope::CellScope;
 use norn_cell::compute::lineage::*;
 use norn_cell::compute::*;
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
@@ -127,7 +127,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for Rt {
     }
     fn snapshot(
         &self,
-        _: &CellStore<E>,
+        _: &HostStore<E>,
         _: &QuestionPlan,
         a: &str,
     ) -> Result<QuestionSnapshot, Refusal> {
@@ -147,13 +147,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for Rt {
         capability: ReadCapability,
         row: Option<&ObjectRecord>,
     ) -> Result<PdpReq, Refusal> {
-        let sk = ScopeKey {
-            org: scope.org_id.clone(),
-            environment: Some(scope.environment_id.clone()),
-            tenant: None,
-            workspace: None,
-            business_unit: None,
-        };
+        let sk = scope.authz_key();
         let sub = if self.bad_row && row.is_some() {
             "different-principal"
         } else {
@@ -186,7 +180,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for Rt {
     )]
     fn evaluate(
         &self,
-        s: &CellStore<E>,
+        s: &HostStore<E>,
         p: &QuestionPlan,
         c: QueryContext,
         v: &mut dyn FnMut(&ObjectRecord, RowVisibilityRole) -> Result<bool, CellError>,
@@ -245,21 +239,7 @@ impl<E: SqlEngine> Fx<E> {
     }
 }
 
-fn phys() -> CellScope {
-    CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    }
-}
-fn sq(o: Option<&str>, e: Option<&str>) -> ScopeQuery {
-    ScopeQuery {
-        org_id: o.map(Into::into),
-        environment_id: e.map(Into::into),
-    }
-}
-fn dsq() -> ScopeQuery {
-    sq(Some("org_demo"), Some("dev"))
-}
+use crate::cell_fixture::{demo_query as dsq, demo_scope as phys, query_scope as sq};
 fn trace_in_scope(org: Option<&str>, env: Option<&str>) -> TraceQuery {
     let mut trace = TraceQuery::default();
     trace.scope.org_id = org.map(Into::into);
@@ -273,7 +253,7 @@ fn tq(lin: &str, bkt: &str) -> TraceQuery {
     trace
 }
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn qhost<E: SqlEngine>(s: CellStore<E>) -> DevHost<E> {
+fn qhost<E: SqlEngine>(s: HostStore<E>) -> DevHost<E> {
     DevHost::from_store(s, phys(), |_| BTreeMap::new())
         .unwrap()
         .with_authorizer(Policy)
@@ -313,7 +293,7 @@ fn assert_refusal(refusal: &Refusal, status: u16, code: &str) {
     );
 }
 
-fn base_fix() -> (CellStore, QuestionPlan, QueryContext) {
+fn base_fix() -> (HostStore, QuestionPlan, QueryContext) {
     let (s, p, mut c) = fixture();
     (c.scope, c.world) = (phys().key(), MAIN_WORLD.into());
     (s, p, c)
@@ -331,7 +311,7 @@ fn fkeys() -> Vec<String> {
         .collect()
 }
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn cev(s: &mut CellStore, sc: &str, t: u64, w: Vec<FactWriteRow>, e: Vec<RuntimeValue>) -> Receipt {
+fn cev(s: &mut HostStore, sc: &str, t: u64, w: Vec<FactWriteRow>, e: Vec<RuntimeValue>) -> Receipt {
     s.commit(&CommitBatch {
         writes: w,
         events: e,
@@ -356,7 +336,7 @@ fn conv_art(obj: Value, scoped: bool) -> Value {
     v
 }
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn install_marking(s: &mut CellStore, sc: &str) {
+fn install_marking(s: &mut HostStore, sc: &str) {
     let m = s.model().clone();
     let mark: Value = serde_json::from_str(MARK_JSON).unwrap();
     let arts = json!([
@@ -371,7 +351,7 @@ fn install_marking(s: &mut CellStore, sc: &str) {
     )
     .unwrap();
 }
-fn marked_cell(prop: Option<&str>) -> (CellStore, QuestionPlan, QueryContext, Receipt) {
+fn marked_cell(prop: Option<&str>) -> (HostStore, QuestionPlan, QueryContext, Receipt) {
     let (mut s, p, c) = base_fix();
     install_marking(&mut s, &c.scope);
     let ev = prop.map_or_else(Vec::new, |k| vec![marked_ev(&fkeys(), k)]);
@@ -456,14 +436,8 @@ fn scope_and_principal_denials_are_opaque_before_resolution() {
     for (org, env) in scopes {
         let scope = sq(org, env);
         let trace = trace_in_scope(org, env);
-        for actor in [
-            None,
-            Some("unknown"),
-            Some("metadata"),
-            Some("reader"),
-            Some("mixed"),
-            Some("auditor"),
-        ] {
+        let roles = ["unknown", "metadata", "reader", "mixed", "auditor"];
+        for actor in std::iter::once(None).chain(roles.map(Some)) {
             if org == Some("org_demo")
                 && env == Some("dev")
                 && matches!(actor, Some("reader" | "mixed" | "auditor"))
@@ -591,10 +565,10 @@ fn live_route_documents_conform_to_the_generated_sdk() {
     let live = cfg(Mode::Live);
     let trace = |fixture: &Fx, actor| fixture.tr_ok(actor, &fixture.live(actor).lineage_ref, WEEK);
     let (mapped, plan, context, _, dir) = lineage_support::loaded();
-    let model = mapped.store().model().clone();
+    let model = mapped.owner().model().clone();
     drop(mapped);
     let path = dir.path().join("cell.sqlite");
-    let store = CellStore::open(&path, model, StoreOptions::default()).unwrap();
+    let store = HostStore::open(&path, model, StoreOptions::default()).unwrap();
     let mapped = Fx(qhost(store), Rt::new(plan, context));
     let resolved = trace(&mapped, "auditor");
     assert_eq!(resolved.bucket, lineage_support::WEEK);
@@ -866,7 +840,7 @@ fn quarantine_findings_use_the_readers_disclosure_policy() {
     for historical in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("cell.sqlite");
-        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
+        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
         let body = json!([conv_art(doc.clone(), true)]).to_string();
         let input = retained(body, "synthetic-quality-v1", CLOCK);
         store
@@ -876,21 +850,21 @@ fn quarantine_findings_use_the_readers_disclosure_policy() {
         let mut cell = SqliteCell::new(store, &context.scope, |_| BTreeMap::new()).unwrap();
         capture_quality(&mut cell, 80_000, "bad-source");
         let history = cell
-            .store()
+            .owner()
             .read()
             .observation_findings(&context.world, TYPE, E_ID)
             .unwrap();
         let finding = &history[0].id;
         let mut runtime = Rt::new(plan.clone(), context.clone());
         if historical {
-            let receipt = cell.store().read().receipts().unwrap().pop().unwrap();
+            let receipt = cell.owner().read().receipts().unwrap().pop().unwrap();
             runtime.ctx.now_ms = receipt.body.logical_time;
             runtime.cutoff = Some(cut(&receipt));
-            runtime.plan = asof_plan(cell.store(), &plan, K1_T);
+            runtime.plan = asof_plan(cell.owner(), &plan, K1_T);
             capture_quality(&mut cell, 73_500, "corrected-source");
         }
         drop(cell);
-        let store = CellStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
+        let store = HostStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
         let fixture = Fx(qhost(store), runtime);
         let handle = keyed_finding_handle(&KEY, finding);
         for actor in ["reader", "mixed", "slice", "auditor"] {
@@ -1108,9 +1082,7 @@ impl SqlEngine for TxHook {
     fn query(&self, q: &str, p: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         self.inner.query(q, p)
     }
-    fn execute_batch(&self, q: &str) -> Result<(), CellError> {
-        self.inner.execute_batch(q)
-    }
+
     #[allow(
         clippy::unwrap_used,
         clippy::unwrap_in_result,
@@ -1122,27 +1094,12 @@ impl SqlEngine for TxHook {
         }
         self.inner.transaction(f)
     }
-    fn platform_table_globs(&self) -> &'static [&'static str] {
-        self.inner.platform_table_globs()
-    }
-    norn_cell::forward_sql_read_isolation!(inner);
-    fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
-        self.inner.read_cache_revision()
-    }
+    forward_engine_metadata!();
     fn external_data_version(&self) -> Result<Option<u64>, CellError> {
         self.inner.external_data_version()
     }
-    fn admitted(&self) -> Result<(), CellError> {
-        self.inner.admitted()
-    }
     fn checkpoint_key(&self) -> Option<CheckpointKey> {
         self.inner.checkpoint_key()
-    }
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.inner.definition_writes(f)
     }
 }
 
@@ -1155,7 +1112,7 @@ fn concurrent_labelled_commit_race_and_fork_world_laws() {
         let (base, plan, ctx) = base_fix();
         let model = base.model().clone();
         let seq = {
-            let mut s = CellStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
+            let mut s = HostStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
             install_marking(&mut s, &ctx.scope);
             cev(&mut s, &ctx.scope, CLOCK, fixture_writes(), vec![])
                 .body
@@ -1167,7 +1124,7 @@ fn concurrent_labelled_commit_race_and_fork_world_laws() {
             before_tx: Arc::clone(&btx),
         };
         let mut fx = Fx(
-            qhost(CellStore::from_engine(eng, model.clone()).unwrap()),
+            qhost(HostStore::from_engine(eng, model.clone()).unwrap()),
             Rt::new(plan, ctx.clone()),
         );
         let (p1, m1, sc1, sec) = (
@@ -1177,7 +1134,7 @@ fn concurrent_labelled_commit_race_and_fork_world_laws() {
             secret.to_owned(),
         );
         let commit_l: Box<dyn FnOnce() + Send> = Box::new(move || {
-            let mut w = CellStore::open(&p1, m1, StoreOptions::default()).unwrap();
+            let mut w = HostStore::open(&p1, m1, StoreOptions::default()).unwrap();
             cev(
                 &mut w,
                 &sc1,
@@ -1194,7 +1151,7 @@ fn concurrent_labelled_commit_race_and_fork_world_laws() {
         });
         let sc2 = ctx.scope.clone();
         let del_l: Box<dyn FnOnce() + Send> = Box::new(move || {
-            let mut w = CellStore::open(&path, model, StoreOptions::default()).unwrap();
+            let mut w = HostStore::open(&path, model, StoreOptions::default()).unwrap();
             w.commit(&bw(
                 sc2,
                 CLOCK + 2000,

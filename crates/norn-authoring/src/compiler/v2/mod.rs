@@ -31,6 +31,7 @@ mod dx;
 mod dx_abac;
 mod dx_action;
 mod dx_effects;
+mod dx_lexicon;
 mod dx_object;
 mod dx_policy;
 mod dx_rows;
@@ -64,10 +65,10 @@ pub use self::client::render_client;
 pub use self::envelope::{EXTENSION_KEY, envelopes, envelopes_with_base};
 pub use self::model::{
     AbacDecl, AbacRuleDecl, AccessDecl, ActionDecl, CollaborativeDecl, CommandDecl, CompiledV2Rule,
-    DistinctFromDecl, DomainDecl, GuardDecl, LedgerDecl, LifecycleDecl, LinkDecl, LinkWriteDecl,
-    MakerCheckerDecl, NamingSeriesDecl, NoOverlapDecl, ObjectDecl, OwnedRowsDecl,
-    OwnedRowsWriteDecl, PropertyDecl, ReceiptDecl, RefusalDecl, SettingDecl, TimerDecl,
-    TransferDecl, WriteDecl,
+    DistinctFromDecl, DomainDecl, GuardDecl, LedgerDecl, LexiconDecl, LexiconLayer, LifecycleDecl,
+    LinkDecl, LinkWriteDecl, MakerCheckerDecl, NamingSeriesDecl, NoOverlapDecl, ObjectDecl,
+    OwnedRowsDecl, OwnedRowsWriteDecl, PropertyDecl, ReceiptDecl, RefusalDecl, SettingDecl,
+    TimerDecl, TransferDecl, WriteDecl,
 };
 use self::syntax::{Builder, Exports, Scope};
 
@@ -124,6 +125,8 @@ pub enum DefinitionKind {
     NoOverlap,
     /// `Norn.view`: a Tier-2 relational view over one object type.
     View,
+    /// `Norn.lexicon`: a layered localized label catalog (`LEXICON-1`).
+    Lexicon,
 }
 
 /// The canonical payload one definition lowers to.
@@ -152,6 +155,8 @@ pub enum Payload {
     NoOverlap(NoOverlapDecl),
     /// A Tier-2 relational view (`Norn.view`).
     View(Box<norn_ir::v2::view::ViewIrV2>),
+    /// A layered localized label catalog (`Norn.lexicon`).
+    Lexicon(Box<LexiconDecl>),
 }
 
 /// One lowered top-level v2 definition.
@@ -201,7 +206,8 @@ impl Output {
                 | Payload::Refusal(_)
                 | Payload::Setting(_)
                 | Payload::Access(_)
-                | Payload::NoOverlap(_) => {}
+                | Payload::NoOverlap(_)
+                | Payload::Lexicon(_) => {}
             }
         }
         rules
@@ -532,7 +538,7 @@ fn is_domain_form(builder: Builder, call: P<Node>) -> bool {
         | Builder::Access
         | Builder::NoOverlap
         | Builder::View => true,
-        Builder::Law => call.as_call_expression().arguments().nodes().len() == 2,
+        Builder::Law | Builder::Lexicon => call.as_call_expression().arguments().nodes().len() == 2,
         Builder::Rule | Builder::Affine => false,
     }
 }

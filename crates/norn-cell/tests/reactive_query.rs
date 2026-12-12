@@ -16,7 +16,7 @@ use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 
 use norn_cell::reactive::{Change, ReactiveLimits, Registry, SliceQuery, evaluate};
-use norn_cell::{CellStore, CommitBatch, FactWriteRow, MAIN_WORLD, Model};
+use norn_cell::{CommitBatch, FactWriteRow, HostStore, MAIN_WORLD, Model};
 use norn_ir::{ResourceLimitProfile, RuntimeValue as Value};
 use serde_json::json;
 
@@ -99,7 +99,7 @@ fn limits() -> ReactiveLimits {
 }
 
 #[track_caller]
-fn live_rows(store: &CellStore, object_type: &str, limit: usize) -> (Vec<(String, String)>, bool) {
+fn live_rows(store: &HostStore, object_type: &str, limit: usize) -> (Vec<(String, String)>, bool) {
     let mut budget = norn_cell::reactive::DecodeBudget::new(&limits());
     store
         .read()
@@ -121,7 +121,7 @@ fn order(key: impl Into<String>, source: impl Into<Value>, status: &str) -> Fact
 }
 
 fn orders_with_status(
-    store: &mut CellStore,
+    store: &mut HostStore,
     rows: impl IntoIterator<Item = (&'static str, &'static str)>,
 ) {
     commit_writes(
@@ -133,7 +133,7 @@ fn orders_with_status(
 }
 
 #[track_caller]
-fn commit_writes(store: &mut CellStore, writes: Vec<FactWriteRow>) {
+fn commit_writes(store: &mut HostStore, writes: Vec<FactWriteRow>) {
     store.commit(&writes_batch(writes)).expect("commit fixture");
 }
 
@@ -187,7 +187,7 @@ fn a_change_entering_or_leaving_a_slice_invalidates_it_and_others_do_not() {
         );
     }
 
-    let mut store = CellStore::open_in_memory(model.clone()).expect("opens");
+    let mut store = HostStore::open_in_memory(model.clone()).expect("opens");
     orders_with_status(&mut store, [("SO-1", "on_hold")]);
     let result = evaluate(&store.read(), MAIN_WORLD, &on_hold(), &limits(), 1).expect("evaluates");
     assert_eq!(result.items.len(), 1);
@@ -237,7 +237,7 @@ fn the_per_commit_fan_out_is_capped() {
 #[test]
 fn evaluation_filters_orders_and_bounds() {
     let model = model();
-    let mut store = CellStore::open_in_memory(model).expect("opens");
+    let mut store = HostStore::open_in_memory(model).expect("opens");
     orders_with_status(
         &mut store,
         [
@@ -281,8 +281,8 @@ fn result_with(keys: &[(&str, &str)], complete: bool) -> norn_cell::reactive::Sl
     }
 }
 
-fn candidate_store(status: &str, count: usize) -> CellStore {
-    let mut store = CellStore::open_in_memory(model()).expect("opens");
+fn candidate_store(status: &str, count: usize) -> HostStore {
+    let mut store = HostStore::open_in_memory(model()).expect("opens");
     let writes = (0..count)
         .map(|index| {
             let key = format!("SO-{index:04}");
@@ -352,7 +352,7 @@ fn oversized_candidate_is_refused_before_decoding() {
 
 #[test]
 fn live_root_scans_skip_large_tombstone_history_before_budgeting() {
-    let mut store = CellStore::open_in_memory(tombstone_model_with_status(true)).expect("opens");
+    let mut store = HostStore::open_in_memory(tombstone_model_with_status(true)).expect("opens");
     let history_rows = 10_001;
     let mut writes = Vec::with_capacity(history_rows * 2 + 1);
     for index in 0..history_rows {
@@ -405,7 +405,7 @@ fn live_root_scans_skip_large_tombstone_history_before_budgeting() {
 
 #[test]
 fn tombstones_in_another_world_do_not_hide_root_rows() {
-    let mut store = CellStore::open_in_memory(tombstone_model()).expect("opens");
+    let mut store = HostStore::open_in_memory(tombstone_model()).expect("opens");
     commit_writes(&mut store, vec![node_write("test.Node", "same-key")]);
     store
         .commit(&CommitBatch {

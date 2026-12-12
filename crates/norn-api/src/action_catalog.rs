@@ -80,7 +80,7 @@ pub fn callable_actions<E: SqlEngine>(
     let _epoch = host.definition_read()?;
     let ((version, receipt), retained) = {
         let cell = host.cell()?;
-        host.retained(&cell.store().read())?
+        host.retained(&cell.owner().read())?
             .ok_or_else(action_denied)?
     };
     let authority_moved =
@@ -677,7 +677,7 @@ fn current_states<E: SqlEngine>(
         access,
     )?;
     let cell = host.cell()?;
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     Ok(reader
         .model()
         .object_types()
@@ -802,7 +802,7 @@ fn consumption_modes<E: SqlEngine>(
     host: &DevHost<E>,
 ) -> Result<BTreeMap<String, NornActionConsumption>, Refusal> {
     let cell = host.cell()?;
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     let model = reader.model();
     let objects: BTreeMap<&str, &norn_ir::ObjectTypeDef> = model
         .object_types()
@@ -847,7 +847,7 @@ fn transition_targets<E: SqlEngine>(
     host: &DevHost<E>,
 ) -> Result<std::collections::BTreeMap<(String, String, String), String>, Refusal> {
     let cell = host.cell()?;
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     Ok(reader
         .model()
         .object_types()

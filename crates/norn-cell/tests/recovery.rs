@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use norn_cell::{
-    CellError, CellStore, CommitBatch, CommitOutcome, CommitPoint, EffectRow, JournalMode,
+    CellError, CommitBatch, CommitOutcome, CommitPoint, EffectRow, HostStore, JournalMode,
     LedgerHead, MAIN_WORLD, Model, OutboxCommand, StoreOptions, TimerEntry,
 };
 use norn_ir::{FactChange, RuntimeValue as Value};
@@ -109,17 +109,17 @@ fn model() -> Model {
     clippy::unwrap_in_result,
     reason = "This test fixture must panic on failed prerequisites rather than simulate a recoverable domain refusal"
 )]
-fn reopen_after(sql: &str) -> Result<CellStore, CellError> {
+fn reopen_after(sql: &str) -> Result<HostStore, CellError> {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("cell.sqlite");
-    let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("opens");
+    let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("opens");
     store.commit(&batch(1, 3)).expect("commits");
     store.commit(&batch(2, 2)).expect("commits");
     drop(store);
     let raw = rusqlite::Connection::open(&path).expect("raw open");
     raw.execute(sql, []).expect("tampers");
     drop(raw);
-    CellStore::open(&path, model(), StoreOptions::default())
+    HostStore::open(&path, model(), StoreOptions::default())
 }
 
 /// Every out-of-band edit of the ledger or receipt table is refused on reopen:
@@ -131,7 +131,7 @@ fn reopen_after(sql: &str) -> Result<CellStore, CellError> {
 #[test]
 #[rustfmt::skip]
 fn out_of_band_ledger_and_receipt_edits_are_refused_on_reopen() {
-    type Refused = fn(&Result<CellStore, CellError>) -> bool;
+    type Refused = fn(&Result<HostStore, CellError>) -> bool;
     let cases: [(&str, &str, Refused); 8] = [
         ("dropped receipt", "DELETE FROM _norn_receipt WHERE commit_seq = 2",
             |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { seq: 2, reason }) if reason.contains("receipt row is missing"))),
@@ -161,7 +161,7 @@ fn out_of_band_ledger_and_receipt_edits_are_refused_on_reopen() {
 fn the_ledger_verifies_incrementally_from_a_checkpoint() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("cell.sqlite");
-    let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("opens");
+    let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("opens");
     assert_eq!(store.verified_head().expect("verifies"), LedgerHead::genesis());
     store.commit(&batch(1, 3)).expect("commits");
     let checkpoint = store.read().verify_ledger().expect("checkpoint");
@@ -175,7 +175,7 @@ fn the_ledger_verifies_incrementally_from_a_checkpoint() {
         LedgerHead { seq: full.seq + 1, ..full }, LedgerHead { seq: 0, commits: 1, ..LedgerHead::genesis() }] {
         assert!(matches!(store.read().verify_ledger_from(&forged), Err(CellError::LedgerCorrupt { .. })));
     }
-    let mut quiet = CellStore::open_in_memory(model()).expect("opens");
+    let mut quiet = HostStore::open_in_memory(model()).expect("opens");
     quiet.commit(&batch(1, 0)).expect("commits");
     let empty = quiet.read().verify_ledger().expect("verifies");
     assert_eq!((empty.seq, empty.commits), (0, 1));
@@ -189,11 +189,11 @@ fn the_ledger_verifies_incrementally_from_a_checkpoint() {
 }
 
 /// A store with two committed rounds, in `dir`.
-fn seeded(dir: &Path, options: StoreOptions) -> CellStore {
+fn seeded(dir: &Path, options: StoreOptions) -> HostStore {
     let identity =
         norn_cell::cell_identity::CellId::try_from("00000000000000000000000000000001".to_owned())
             .expect("fixture identity");
-    let mut store = CellStore::open_bound(&dir.join("cell.sqlite"), model(), options, &identity)
+    let mut store = HostStore::open_bound(&dir.join("cell.sqlite"), model(), options, &identity)
         .expect("opens");
     store.commit(&batch(1, 5)).expect("commits");
     store.commit(&batch(2, 5)).expect("commits");
@@ -228,7 +228,7 @@ fn a_crash_at_any_commit_point_recovers_to_a_committed_state() {
             let state = if committed { &post } else { &pre };
             assert_eq!(&store.read().dump().expect("live"), state, "{journal_mode:?} {point:?}");
             drop(store);
-            let mut recovered = CellStore::open(&image, model(), options).expect("crash image reopens");
+            let mut recovered = HostStore::open(&image, model(), options).expect("crash image reopens");
             assert_eq!(&recovered.read().dump().expect("recovered"), state, "{journal_mode:?} {point:?}");
             assert_eq!(recovered.read().verify_ledger().expect("recovered chain") == post_head, committed);
             let retry = recovered.commit(&crashing).expect("retry");
@@ -248,7 +248,7 @@ fn a_crash_at_any_commit_point_recovers_to_a_committed_state() {
 fn orphan_ledger_events_without_a_journal_residue_are_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("cell.sqlite");
-    let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("opens");
+    let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("opens");
     for (round, size) in [(1, 3), (2, 2)] { store.commit(&batch(round, size)).expect("commits"); }
     let record = serde_json::to_string(&store.export_record(2).expect("read").expect("record")).expect("text");
     drop(store);
@@ -256,7 +256,7 @@ fn orphan_ledger_events_without_a_journal_residue_are_refused() {
     raw.execute("UPDATE _norn_export_journal SET record = ?1 WHERE commit_seq = 2", [record]).expect("inline");
     raw.execute("DELETE FROM _norn_receipt WHERE commit_seq = 2", []).expect("tampers");
     drop(raw);
-    let reopened = CellStore::open(&path, model(), StoreOptions::default());
+    let reopened = HostStore::open(&path, model(), StoreOptions::default());
     assert!(matches!(&reopened, Err(CellError::LedgerCorrupt { seq: 4, reason }) if reason == "ledger events without a receipt"), "{reopened:?}");
 }
 
@@ -271,12 +271,12 @@ mod sigkill {
     const ACKS: u64 = 129;
     const CHILD: &str = "cell-crash-writer";
 
-    fn open(path: &Path) -> CellStore {
+    fn open(path: &Path) -> HostStore {
         let mut snapshot = model().definitions_snapshot();
         snapshot.object_types.extend(norn_cell::kernel_record_types());
         let identity = norn_cell::cell_identity::CellId::try_from("00000000000000000000000000000002".to_owned()).expect("identity");
         let options = StoreOptions { journal_mode: JournalMode::Wal, cache_pages: Some(10), checkpoint_key: Some(norn_cell::CheckpointKey::from_bytes([9; 32])) };
-        let mut store = CellStore::open_bound(path, Model::from_snapshot(&snapshot).expect("model"), options, &identity).expect("open");
+        let mut store = HostStore::open_bound(path, Model::from_snapshot(&snapshot).expect("model"), options, &identity).expect("open");
         store.bind("scope", "org_demo/dev").expect("scope");
         store
     }
@@ -346,7 +346,7 @@ mod sigkill {
             assert_eq!(ActionCallRecord::from_values(&row.values), Some(record));
         }
         let conserved = |name: &str| !name.starts_with("_norn_open_checkpoint") && !name.starts_with("_norn_merkle_") && name != "_norn_link_claim_checkpoint";
-        let (head, state) = (|s: &CellStore| format!("{:?}", s.read().verify_ledger().expect("chain")), |s: &CellStore| format!("{:?}", s.read().dump_filtered(conserved).expect("conserved state")));
+        let (head, state) = (|s: &HostStore| format!("{:?}", s.read().verify_ledger().expect("chain")), |s: &HostStore| format!("{:?}", s.read().dump_filtered(conserved).expect("conserved state")));
         for (view, after, expected) in [("ledger head", head(&recovered), head(&reference)), ("conserved state", state(&recovered), state(&reference))] { assert_eq!(after, expected, "{view}"); }
     }
 }

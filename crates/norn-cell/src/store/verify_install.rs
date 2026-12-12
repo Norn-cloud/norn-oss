@@ -1,10 +1,10 @@
 //! Verification of installed definition receipts and their quantity activations.
 use super::{
-    CellError, CellStore, InstalledDefinitionSet, Model, Receipt, SqlEngine, definition_event,
+    CellError, HostStore, InstalledDefinitionSet, Model, Receipt, SqlEngine, definition_event,
     readmission_canonical_set_matches, validate_readmission_transition, verify_admission_receipt,
 };
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// The typed install proof of retained definition version
     /// `versions[index]`, installed by `receipt`: its export record, admission
     /// receipt, readmission against the version before it, ledger event,

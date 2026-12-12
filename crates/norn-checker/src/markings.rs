@@ -675,60 +675,9 @@ mod tests {
     }
 
     fn naming_series_object_types() -> Vec<norn_ir::ObjectTypeDef> {
-        serde_json::from_value(json!([
-            {
-                "name": "marking.Invoice",
-                "implements": ["marking.Scoped"],
-                "markings": ["pii.invoice"],
-                "properties": [
-                    {"id": "number", "type": {"kind": "text"}},
-                    {
-                        "id": "tenant",
-                        "type": {"kind": "ref", "name": "marking.ScopeText"},
-                        "markings": ["pii.invoice_scope"]
-                    }
-                ],
-                "identity": [{
-                    "name": "business",
-                    "properties": ["number"],
-                    "namingSeries": {
-                        "pattern": "INV-{tenant}-{#####}",
-                        "timezone": "Etc/UTC",
-                        "scopeFields": ["tenant"],
-                        "resetPolicy": "never",
-                        "gapPolicy": "gapless_within_commit"
-                    }
-                }]
-            },
-            {
-                "name": "marking.SpecialInvoice",
-                "extends": "marking.Invoice",
-                "markings": ["pii.special_invoice"],
-                "properties": [{
-                    "id": "tenant",
-                    "type": {"kind": "ref", "name": "marking.ScopeText"},
-                    "markings": ["pii.special_scope"]
-                }]
-            },
-            {
-                "name": "marking.PublicInvoice",
-                "properties": [
-                    {"id": "number", "type": {"kind": "text"}},
-                    {"id": "tenant", "type": {"kind": "text"}}
-                ],
-                "identity": [{
-                    "name": "business",
-                    "properties": ["number"],
-                    "namingSeries": {
-                        "pattern": "PUB-{tenant}-{#####}",
-                        "timezone": "Etc/UTC",
-                        "scopeFields": ["tenant"],
-                        "resetPolicy": "never",
-                        "gapPolicy": "gapless_within_commit"
-                    }
-                }]
-            }
-        ]))
+        serde_json::from_str(include_str!(
+            "../tests/fixtures/naming_series_markings.json"
+        ))
         .expect("object types decode")
     }
 }

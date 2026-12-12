@@ -212,3 +212,64 @@ proptest::proptest! {
         proptest::prop_assert_eq!(actual, expected);
     }
 }
+
+#[test]
+fn reconcile_scoped_instances_before_admission() {
+    let contract = json!({"capability":"retail.replenishment","subjectType":"retail.Sku","unit":"each",
+        "effectiveDate":"orderedAt","authority":"inventory","retryKey":"orderLine","compensation":"release"});
+    for (count, selected, mismatch, expected) in [
+        (0, false, "", "missing_provider"),
+        (0, false, "version", "invalid_contract"),
+        (1, false, "", "review_binding"),
+        (2, false, "", "ambiguous_provider"),
+        (2, true, "", ""),
+        (0, true, "self", "instance_cycle"),
+        (1, true, "unit", "incompatible_binding"),
+        (1, true, "authority", "incompatible_binding"),
+        (1, true, "retryKey", "incompatible_binding"),
+        (1, true, "compensation", "incompatible_binding"),
+        (1, true, "effectiveDate", "incompatible_binding"),
+        (1, true, "subjectType", "incompatible_binding"),
+    ] {
+        let mut case = instance_case(false, "contracts");
+        let entries = case["artifacts"].as_array_mut().expect("artifacts");
+        let mut instances = Vec::new();
+        let mut effect = contract.clone();
+        if !mismatch.is_empty() && mismatch != "version" {
+            effect[mismatch] = json!("other");
+        }
+        let mut import = json!({});
+        for i in 0..=count {
+            let mut entry = entries.last().expect("leaf").clone();
+            let id = format!("retail.pack.node{i}");
+            let payload = &mut entry["patch"]["payload"];
+            payload["packId"] = json!(id);
+            payload["extensions"] = if mismatch == "version" {
+                json!({"norn.bindings/2.0.0":{"requires":{"reserve":contract},"offers":{}}})
+            } else if i == 0 {
+                json!({"norn.bindings/1.0.0":{"requires":{"reserve":contract},
+                    "offers":if mismatch == "self" {json!({"retail.replenishment":contract})} else {json!({})}}})
+            } else {
+                json!({"norn.bindings/1.0.0":{"requires":{},"offers":{"retail.replenishment":effect}}})
+            };
+            entry["patch"]["artifactId"] = json!(id);
+            let pack = artifact(&entry);
+            let pin = norn_checker::receipt::ArtifactRef::of(&pack).expect("pin");
+            let endpoint = json!({"artifactId":id,"version":pin.version,"sha256":pin.sha256});
+            instances.push(json!({"instanceId":id,"scope":pack.scope,"pack":endpoint,"imports":{},"instances":[]}));
+            if selected && i == usize::from(mismatch != "self") {
+                import = json!({"reserve":{"instanceId":id,"pack":endpoint}});
+            }
+            entries.push(entry);
+        }
+        instances[0]["imports"] = import;
+        entries[0]["patch"]["payload"]["instances"] = json!(instances);
+        let findings = run(&case);
+        if expected.is_empty() {
+            assert!(findings.is_empty(), "{findings:?}");
+        } else {
+            assert_eq!(findings.len(), 1, "{findings:?}");
+            assert_eq!(findings[0][1], format!("core.composition.{expected}"));
+        }
+    }
+}

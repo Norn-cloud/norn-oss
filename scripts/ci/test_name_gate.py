@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -110,6 +111,69 @@ class NameGateTest(unittest.TestCase):
         self.assertEqual(self.gate("tree").returncode, 0)
         (self.root / ".github/name-gate.json").write_text("{}")
         self.assertEqual(self.gate("tree").returncode, 2)
+
+
+class MergePreflight(unittest.TestCase):
+    def test_committed_tree_and_conflict_isolation(self):
+        source = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            env = dict(os.environ, XDG_CACHE_HOME=tmp, NORN_GATE_BIN=str(Path(tmp) / "guard"))
+            formatter = Path(tmp) / "rustfmt"
+            formatter.write_text('#!/bin/sh\ntest "$1" = --version\n')
+            formatter.chmod(0o755)
+            env["PATH"] = tmp + os.pathsep + env["PATH"]
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=repo, text=True, env=env).strip()
+
+            git("init", "-q")
+            git("config", "user.email", "test@localhost")
+            git("config", "user.name", "test")
+            for name in ["scripts/ci/name_gate.py", ".github/name-gate.json"]:
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_bytes((source / name).read_bytes())
+            (repo / ".github/name-gate.json").write_text(json.dumps(TERMS))
+            guard = Path(env["NORN_GATE_BIN"])
+            guard.write_text("""#!/usr/bin/env bash
+set -eu
+case $1 in
+  --help) echo 'local --merge' ;;
+  local) test "$(cat feature)" = committed && test -f upstream && test -f partner || exit 1 ;;
+  report) test "$2" = --tests && test ! -f blocked ;;
+  *) exit 2 ;;
+esac
+""")
+            guard.chmod(0o755)
+            git("add", ".")
+            git("commit", "-qm", "root")
+            git("switch", "-qc", "base")
+            (repo / "upstream").write_text("base")
+            git("add", ".")
+            git("commit", "-qm", "upstream")
+            git("switch", "-qc", "partner", "HEAD^")
+            (repo / "partner").write_text("partner")
+            git("add", "partner")
+            git("commit", "-qm", "partner")
+            git("switch", "-qc", "candidate", "HEAD^")
+            for file, value, expected in [("feature", "committed", 0), ("term.md", "zorblax", 1),
+                                           ("term.md", "clean", 0), ("blocked", "ratchet", 1),
+                                           ("upstream", "conflict", 1)]:
+                (repo / file).write_text(value)
+                git("add", file)
+                git("commit", "-qm", file)
+                (repo / "feature").write_text("uncommitted")
+                before = git("worktree", "list", "--porcelain")
+                result = subprocess.run(["bash", str(source / "scripts/githooks/pre-push"), "--merge", "base", "partner"],
+                                        cwd=repo, env=env, text=True, capture_output=True, check=False)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                if file == "upstream":
+                    self.assertIn("CONFLICT", result.stderr)
+                    self.assertIn("conflict between base and HEAD", result.stderr)
+                self.assertEqual(before, git("worktree", "list", "--porcelain"))
+                self.assertEqual((repo / "feature").read_text(), "uncommitted")
+                self.assertFalse(list((Path(tmp) / "agent-scratch").iterdir()))
 
 
 if __name__ == "__main__":

@@ -86,6 +86,9 @@
     "anchoring.domain.workflow_wrapper_bloat": {
       "message": "domain object type {$object_type} duplicates an approval or review lifecycle without composing gov.Approval, gov.Inspection, core.Commitment, or agree.Agreement"
     },
+    "artifact_set.access.subtype_read_intersection": {
+      "message": "Read access granted on `{$subtype}` also requires a grant on each governing type. Missing roles: {$conflicts}"
+    },
     "artifact_set.action.compensation_cycle": {
       "message": "action compensation forms a cycle: {$cycle}"
     },
@@ -112,6 +115,9 @@
     },
     "artifact_set.action.invalid_write_mode": {
       "message": "the action write mode is not valid for its effective lifecycle"
+    },
+    "artifact_set.action.missing_slice_read_policy": {
+      "message": "action `{$actionId}` reads governed slice type `{$objectType}` without slice or direct read coverage for role(s): {$roles}"
     },
     "artifact_set.action.naming_series_target_mismatch": {
       "message": "the action input does not match the target key's naming-series create or update contract"
@@ -449,20 +455,35 @@
     "consumption.linear.stranded_state": {
       "message": "linear object type {$object_type} lifecycle {$lifecycle} state {$state} has no valid exit path to a terminal state"
     },
+    "core.composition.ambiguous_provider": {
+      "message": "Multiple providers match the required effect."
+    },
     "core.composition.duplicate_instance": {
       "message": "instance ID must be unique in the retained scoped graph"
+    },
+    "core.composition.incompatible_binding": {
+      "message": "The selected provider does not offer the required effect in this scope."
     },
     "core.composition.instance_cycle": {
       "message": "instance imports and containment must be acyclic"
     },
+    "core.composition.invalid_contract": {
+      "message": "The binding contract is invalid or unsupported."
+    },
     "core.composition.mapping_gap": {
       "message": "interpretation must cover the retained source contract exactly with unique compatible target members"
+    },
+    "core.composition.missing_provider": {
+      "message": "No provider in this scope matches the required effect."
     },
     "core.composition.parameter_ambiguous": {
       "message": "multiple effective candidates at equal scope precedence"
     },
     "core.composition.parameter_missing": {
       "message": "no effective candidate or explicit default"
+    },
+    "core.composition.review_binding": {
+      "message": "A compatible provider requires explicit selection."
     },
     "core.composition.unresolved_pin": {
       "message": "instance reference must resolve to an exact scoped pack pin"
@@ -553,6 +574,9 @@
     },
     "customization.validation.retired_boundary": {
       "message": "executable boundary \"{$boundary}\" is retired: inline custom execution is not admitted; move the code into a pool Function invoked through perform"
+    },
+    "data_path.lock.review_required": {
+      "message": "Data-path change requires review: {$delta}"
     },
     "defined_concept.validation.invalid_payload": {
       "message": "defined-concept payload does not match its strict root"
@@ -1955,6 +1979,27 @@
     "question.validation.unknown_comparison": {
       "message": "Comparison questions must exist and have compatible selections."
     },
+    "red_team.admission.analysis_incomplete": {
+      "message": "RED-TEAM-1 compulsory safety analysis did not complete: {$reason}"
+    },
+    "red_team.admission.invalid_waiver": {
+      "message": "Invalid norn.red_team/1 acknowledge waiver: {$reason}"
+    },
+    "red_team.admission.missing_read_policy": {
+      "message": "Governed or sensitive object type `{$objectType}` omits an explicit `norn.read` policy ({$reasons})"
+    },
+    "red_team.admission.missing_write_policy": {
+      "message": "Action `{$actionId}` mutates governed or sensitive object type `{$objectType}` without access policy coverage ({$reasons})"
+    },
+    "red_team.admission.scope_confinement": {
+      "message": "Scoped role `{$role}` holds unscoped grant `{$ruleId}` for `{$actionId}` on `{$resourceType}` without `{$missingAttribute}`"
+    },
+    "red_team.admission.self_ratifiable_transition": {
+      "message": "Role `{$role}` can both create `{$objectType}` and fire sensitive transition `{$transitionId}` via `{$actionId}` without separation of duties"
+    },
+    "red_team.admission.unauthenticated_settlement": {
+      "message": "External settlement transition `{$objectType}.{$transitionId}` fired by `{$actionId}` lacks an `acceptReceipt` contract"
+    },
     "relation.validation.invalid_payload": {
       "message": "RelationIR payload is invalid at {$path}: {$detail}"
     },
@@ -2159,6 +2204,9 @@
     "ui.ifc.unmasked_secret": {
       "message": "a marked property is rendered by a catalog component that does not declare it handles masked values: {$detail}"
     },
+    "ui.lint.hardcoded_locale_map": {
+      "message": "a widget payload hardcodes per-locale text instead of resolving it from the label catalog: {$detail}"
+    },
     "ui.tier.custom_contract": {
       "message": "a custom catalog entry renders data without a declared contract: {$detail}"
     },
@@ -2191,6 +2239,24 @@
     },
     "v2.mc.stranded_linear": {
       "message": "{$type}: linear {$object} can be left live with no step that can ever consume it: {$trace}"
+    },
+    "verification.analysis.advisory": {
+      "message": "Static verification finding: {$detail}"
+    },
+    "verification.analysis.refused": {
+      "message": "A required verification pass could not complete: {$detail}"
+    },
+    "verification.guard.ambiguous": {
+      "message": "Guards potentially overlap: {$detail}"
+    },
+    "verification.guard.unsatisfiable": {
+      "message": "The guard conjunction has no solution: {$detail}"
+    },
+    "verification.upgrade.law_lock": {
+      "message": "The candidate cannot preserve an installed law: {$detail}"
+    },
+    "verification.upgrade.lifecycle": {
+      "message": "The candidate cannot simulate an installed lifecycle: {$detail}"
     },
     "widget.binding.exact_value_unhandled": {
       "message": "an exact decimal property is rendered by a catalog component that does not declare it handles exact values: {$detail}"
@@ -2236,6 +2302,9 @@
     },
     "widget.interaction.dialog_no_restore_target": {
       "message": "a dialog has no focus restore target (action control inside it, named enclosing region or page): {$detail}"
+    },
+    "widget.interaction.evaluation_refused": {
+      "message": "Interaction relations exceeded the evaluation profile: {$detail}"
     },
     "widget.interaction.keyboard_unreachable_control": {
       "message": "an interactive control is not keyboard reachable: {$detail}"

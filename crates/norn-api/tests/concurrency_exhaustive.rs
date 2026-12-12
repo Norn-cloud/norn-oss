@@ -14,7 +14,7 @@ use norn_api::{
     refusal::Refusal,
     scope::{CellScope, ScopeQuery},
 };
-use norn_cell::{CellStore, InstalledDefinitionInput, Model, compute::mapping_binding_key};
+use norn_cell::{HostStore, InstalledDefinitionInput, Model, compute::mapping_binding_key};
 use norn_ir::ArtifactEnvelope;
 use serde_json::json;
 
@@ -196,7 +196,7 @@ fn definitions_apply_all_orders_of_two_writers_and_a_reader() {
         };
         let model = Model::from_definitions(&[], &[]).expect("empty model");
         let input = super::rest::admitted_input(&[]).expect("checker receipt");
-        let mut store = CellStore::open_in_memory(model.clone()).expect("store");
+        let mut store = HostStore::open_in_memory(model.clone()).expect("store");
         store
             .install_definitions(model, input, Some(0), &cell_scope.key())
             .expect("initial definitions");
@@ -295,7 +295,7 @@ fn mapping_binding_cache_isolates_equal_versions_under_parallel_install() {
             let ready = &ready;
             scope.spawn(move || {
                 let model = Model::from_definitions(&[], &[]).expect("empty model");
-                let mut store = CellStore::open_in_memory(model.clone()).expect("store");
+                let mut store = HostStore::open_in_memory(model.clone()).expect("store");
                 ready.wait();
                 for version in 1_u64..=16 {
                     let mut raw: serde_json::Value =

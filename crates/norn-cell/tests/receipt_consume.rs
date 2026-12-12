@@ -691,14 +691,14 @@ fn resolved_receipts_recheck_command_state_clock_and_authority_at_commit() {
 fn a_fork_never_retains_or_resolves_evidence() {
     let mut f = Fixture::new("delivered");
     let digest = f.retain();
-    let store = f.cell.store().fork("what-if", &f.cell.store().verified_head().unwrap()).unwrap();
+    let store = f.cell.owner().fork("what-if", &f.cell.owner().verified_head().unwrap()).unwrap();
     let mut fork = Sqlite::new(store, SCOPE, |_| panic!("a fork never performs")).unwrap();
     fork.set_result_authorizer(Some(Box::new(Contract(true))));
-    let before = fork.store().image().unwrap();
+    let before = fork.owner().image().unwrap();
     assert!(matches!(retain(&mut fork, &f.dispatch, &f.receipt), Err(ReceiptIntakeError::Unsupported)));
     refusal(confirm(&mut fork, &digest, "fork"), "action.receipt_unknown");
     check_run(&fork, "run-1", false);
-    assert_eq!(fork.store().image().unwrap(), before);
+    assert_eq!(fork.owner().image().unwrap(), before);
     assert!(accepted(&f.cell, &digest));
 }
 
@@ -708,10 +708,10 @@ async fn a_restored_cell_holds_no_retained_evidence() {
     let mut f = Fixture::new("delivered");
     let digest = f.retain();
     let mut exporter = Exporter::local(&f.dir.path().join("export")).unwrap();
-    common::export_all(f.cell.store(), &mut exporter).await;
+    common::export_all(f.cell.owner(), &mut exporter).await;
     let bindings = exporter.verify().await.unwrap().bindings;
     let path = f.dir.path().join("restore.sqlite");
-    norn_cell::CellStore::restore_from(&mut exporter, &path, model(), SCOPE, &bindings, StoreOptions::default()).await.unwrap();
+    norn_cell::HostStore::restore_from(&mut exporter, &path, model(), SCOPE, &bindings, StoreOptions::default()).await.unwrap();
     let mut restored = open(&path, SCOPE, &f.receipt);
     check_run(&restored, "run-1", false);
     refusal(confirm(&mut restored, &digest, "restored"), "action.receipt_unknown");

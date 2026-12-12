@@ -6,7 +6,7 @@ use norn_cell::compute::ivm::IncrementalQuestion;
 use norn_cell::compute::{Engine, QueryContext, QueryResult};
 use norn_cell::mapping_bundle::MappingInput;
 use norn_cell::{
-    AdmittedDefinitions, CellError, CellStore, InstalledDefinitionInput, KnowledgeCutoff,
+    AdmittedDefinitions, CellError, HostStore, InstalledDefinitionInput, KnowledgeCutoff,
     MAIN_WORLD, MappingOutcome, Model, SourceDisagreement, SourceDisagreementCount,
     SourceDisagreementCounts, SqliteCell, StoreOptions,
 };
@@ -85,7 +85,7 @@ fn install(artifacts: &[ArtifactEnvelope], label: &str, time: u64) -> InstalledD
 
 fn cell(path: &Path, artifacts: &[ArtifactEnvelope], label: &str) -> Cell {
     let model = model(artifacts);
-    let mut store = CellStore::open(path, model.clone(), StoreOptions::default()).expect("store");
+    let mut store = HostStore::open(path, model.clone(), StoreOptions::default()).expect("store");
     store.bind("scope", SCOPE).expect("bind");
     store
         .install_definitions(model, install(artifacts, label, CLOCK), None, SCOPE)
@@ -231,7 +231,7 @@ fn snapshot(system: &str) -> Value {
     read(registry().join(format!("packs/{system}/synthetic.json")))
 }
 fn commits(cell: &Cell) -> u64 {
-    cell.store().export_commit_count().expect("commit count")
+    cell.owner().export_commit_count().expect("commit count")
 }
 fn advance(cell: &mut Cell) {
     cell.advance_to(LogicalTime::from_millis(CLOCK.saturating_add(
@@ -279,7 +279,7 @@ fn load(cell: &mut Cell, system: &str) {
 
 fn write(cell: &mut Cell, kind: &str, key: &str, version: u64, mutation: FactMutation) {
     let links = if matches!(mutation, FactMutation::Delete) {
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         reader
             .links_touching(MAIN_WORLD, kind, key)
             .expect("attached links")
@@ -323,7 +323,7 @@ fn write(cell: &mut Cell, kind: &str, key: &str, version: u64, mutation: FactMut
 }
 
 fn disagreement(cell: &Cell, key: &str, property: &str) -> Vec<SourceDisagreement> {
-    cell.store()
+    cell.owner()
         .read()
         .source_disagreements(MAIN_WORLD, HOLDING, key, None)
         .expect("disagreements")
@@ -375,7 +375,7 @@ fn mapping_gap_walkback_stops_at_tombstones() {
             MappingOutcome::Landed
         );
         if key == NORTH {
-            let reader = cell.store().read();
+            let reader = cell.owner().read();
             let row = reader
                 .object(MAIN_WORLD, HOLDING, key)
                 .expect("read")
@@ -462,7 +462,7 @@ struct Stock {
     context: QueryContext,
 }
 impl Stock {
-    fn new(store: &CellStore) -> Self {
+    fn new(store: &HostStore) -> Self {
         let plan = stock_plan();
         let context = context(CLOCK.saturating_add(86_400_000));
         let view = IncrementalQuestion::rebuild(store, &plan, context.clone(), |_| Ok(true))
@@ -474,7 +474,7 @@ impl Stock {
         }
     }
 
-    fn exact(&self, store: &CellStore) -> QueryResult {
+    fn exact(&self, store: &HostStore) -> QueryResult {
         let mut result = store
             .evaluate_question(&self.plan, self.context.clone(), |_| Ok(true))
             .expect("recompute");
@@ -485,11 +485,11 @@ impl Stock {
     fn check(&mut self, cell: &Cell) -> QueryResult {
         let result = self
             .view
-            .advance(cell.store(), self.context.clone(), |_| Ok(true))
+            .advance(cell.owner(), self.context.clone(), |_| Ok(true))
             .expect("advance")
             .clone();
         assert!(!self.view.was_rebuilt());
-        assert_eq!(result, self.exact(cell.store()));
+        assert_eq!(result, self.exact(cell.owner()));
         result
     }
 }
@@ -500,7 +500,7 @@ fn source_flips_and_steward_reviews_stay_incremental_across_reopen() {
     let path = dir.path().join("reviews.sqlite");
     let mut cell = three_systems(&path, false);
     load(&mut cell, "erpnext");
-    let mut stock = Stock::new(cell.store());
+    let mut stock = Stock::new(cell.owner());
     assert_eq!(stock.view.result().source_disagreements, None);
     assert_eq!(
         SHOP.land(&mut cell, "shop-flip", "1", &SHOP.row(NORTH, json!({}))),
@@ -536,9 +536,9 @@ fn source_flips_and_steward_reviews_stay_incremental_across_reopen() {
         );
         assert_eq!(stock.check(&cell).source_disagreements, expected);
     }
-    let model = cell.store().model().clone();
+    let model = cell.owner().model().clone();
     drop(cell);
-    let reopened = CellStore::open(&path, model, StoreOptions::default()).expect("reopen");
+    let reopened = HostStore::open(&path, model, StoreOptions::default()).expect("reopen");
     let view =
         IncrementalQuestion::rebuild(&reopened, &stock.plan, stock.context.clone(), |_| Ok(true))
             .expect("rebuild");
@@ -550,7 +550,7 @@ fn duplicates_conflicts_and_non_nfc_identity_do_not_publish() {
     let dir = tempfile::tempdir().expect("directory");
     let mut cell = three_systems(&dir.path().join("inbox.sqlite"), false);
     load(&mut cell, "erpnext");
-    let mut stock = Stock::new(cell.store());
+    let mut stock = Stock::new(cell.owner());
     let input = ERP.input("snapshot");
     let mut row = ERP.row(NORTH, json!({"modified":"2026-11-04T09:00:00Z"}));
     let alias = alias(&row);
@@ -589,7 +589,7 @@ fn duplicates_conflicts_and_non_nfc_identity_do_not_publish() {
         MappingOutcome::Quarantined(_)
     ));
     assert!(
-        cell.store()
+        cell.owner()
             .read()
             .object(MAIN_WORLD, HOLDING, west)
             .expect("row")
@@ -610,7 +610,7 @@ fn out_of_order_snapshots_and_late_corrections_obey_both_clocks() {
     let dir = tempfile::tempdir().expect("directory");
     let mut cell = three_systems(&dir.path().join("out-of-order.sqlite"), false);
     load(&mut cell, "erpnext");
-    let mut stock = Stock::new(cell.store());
+    let mut stock = Stock::new(cell.owner());
     for (event, version, time, quantity) in [
         ("ooo-new", "20", "2026-11-10T10:00:00Z", "140"),
         ("ooo-old", "10", "2026-10-20T10:00:00Z", "250"),
@@ -631,10 +631,10 @@ fn out_of_order_snapshots_and_late_corrections_obey_both_clocks() {
     load(&mut cell, "erpnext");
     let cutoff = |cell: &Cell| KnowledgeCutoff {
         recorded_at: cell.now(),
-        frontier: cell.store().verified_head().expect("head").commits,
+        frontier: cell.owner().verified_head().expect("head").commits,
     };
     let answer = |cell: &Cell, cutoff: KnowledgeCutoff| {
-        cell.store().evaluate_question_known_at(
+        cell.owner().evaluate_question_known_at(
             &stock.plan,
             context(cutoff.recorded_at.as_millis()),
             cutoff,
@@ -673,7 +673,7 @@ fn out_of_order_snapshots_and_late_corrections_obey_both_clocks() {
 }
 
 fn authoritative(cell: &Cell, kind: &str, key: &str) -> bool {
-    cell.store()
+    cell.owner()
         .read()
         .authoritative_object(MAIN_WORLD, kind, key)
         .expect("authoritative")
@@ -681,7 +681,7 @@ fn authoritative(cell: &Cell, kind: &str, key: &str) -> bool {
 }
 
 fn findings(cell: &Cell, kind: &str, key: &str) -> Vec<DataQualityFinding> {
-    cell.store()
+    cell.owner()
         .read()
         .observation_findings(MAIN_WORLD, kind, key)
         .expect("findings")
@@ -856,7 +856,7 @@ fn subtype_observations_are_held_and_governed_writes_refuse_atomically() {
         |_| BTreeMap::new(),
     )
     .expect("action cell");
-    let before = cell.store().read().dump().expect("before");
+    let before = cell.owner().read().dump().expect("before");
     let action = definitions
         .action("billing.account.upsert")
         .expect("action");
@@ -868,11 +868,11 @@ fn subtype_observations_are_held_and_governed_writes_refuse_atomically() {
         LogicalTime::from_millis(CLOCK.saturating_add(2_000)),
         decode(json!({"id":"ACCT-1","display_name":"Acme Corp","credit_limit":"-100.00"})),
     );
-    request.turn.world = cell.store().world();
+    request.turn.world = cell.owner().world();
     let err = norn_kernel::commit_action(&mut cell, &definitions.catalog(), &request, &AllowAll)
         .expect_err("governing law");
     assert_eq!(err.code(), "core.laws.violated", "{err}");
-    assert_eq!(cell.store().read().dump().expect("after"), before);
+    assert_eq!(cell.owner().read().dump().expect("after"), before);
 }
 
 #[test]
@@ -940,7 +940,7 @@ fn ancestor_finding_survives_subtype_install_then_resolves() {
             "{found:#?}"
         );
         let record = cell
-            .store()
+            .owner()
             .read()
             .authoritative_object(MAIN_WORLD, ENTERPRISE, key)
             .expect("authoritative");

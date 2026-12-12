@@ -293,7 +293,7 @@ pub(crate) fn approval_context<E: SqlEngine>(
 ) -> Result<(BTreeMap<String, bool>, BTreeSet<String>), Refusal> {
     let actions = {
         let cell = host.cell()?;
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         reader
             .installed_definitions(None)
             .map_err(Refusal::host)?
@@ -326,13 +326,13 @@ pub(crate) fn active_approvals<E: SqlEngine>(
     host: &DevHost<E>,
 ) -> Result<Vec<RetainedDefinition>, Refusal> {
     let cell = host.cell()?;
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     active_approvals_in(&reader)
 }
 
 /// Every active approval revision from an open store reader, ordered by id.
 pub(crate) fn active_approvals_in<E: SqlEngine>(
-    reader: &norn_cell::StoreReader<'_, E>,
+    reader: &norn_cell::HostReader<'_, E>,
 ) -> Result<Vec<RetainedDefinition>, Refusal> {
     let limit = crate::definition_routes::MAX_LIST_LIMIT;
     let mut approvals = Vec::new();

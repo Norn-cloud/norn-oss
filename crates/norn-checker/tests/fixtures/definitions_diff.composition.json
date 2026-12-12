@@ -1,0 +1,245 @@
+{
+  "base": {
+    "irVersion": "0.1",
+    "artifactId": "commerce.application",
+    "kind": "business_pack",
+    "namespace": "commerce",
+    "name": "Application",
+    "version": "1.0.0",
+    "lifecycle": "draft",
+    "scope": {},
+    "dependencies": [],
+    "provenance": {
+      "source": "system"
+    },
+    "payload": {
+      "packId": "commerce.application",
+      "packVersion": "1.0.0",
+      "packKind": "composition",
+      "artifacts": [
+        {
+          "artifactId": "commerce.orders",
+          "kind": "business_pack",
+          "version": "1.0.0"
+        }
+      ],
+      "instances": [
+        {
+          "instanceId": "commerce.orders",
+          "scope": {
+            "orgId": "acme"
+          },
+          "pack": {
+            "artifactId": "commerce.orders",
+            "version": "1.0.0",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "imports": {},
+          "instances": []
+        },
+        {
+          "instanceId": "commerce.audit",
+          "scope": {
+            "orgId": "acme"
+          },
+          "pack": {
+            "artifactId": "commerce.audit",
+            "version": "1.0.0",
+            "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "imports": {},
+          "instances": []
+        }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "name": "provider changed",
+      "before": {
+        "ledger": {
+          "instanceId": "finance.primary",
+          "pack": {
+            "artifactId": "commerce.ledger",
+            "version": "1.0.0",
+            "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        }
+      },
+      "after": {
+        "ledger": {
+          "instanceId": "finance.backup",
+          "pack": {
+            "artifactId": "commerce.ledger",
+            "version": "1.0.0",
+            "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        }
+      },
+      "reverse": false,
+      "expected": [
+        {
+          "artifactId": "commerce.application",
+          "property": "ledger",
+          "ids": [
+            "commerce.orders",
+            "ledger",
+            "finance.primary@commerce.ledger:1.0.0#cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "finance.backup@commerce.ledger:1.0.0#dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "provider release changed",
+      "before": {
+        "ledger": {
+          "instanceId": "finance.primary",
+          "pack": {
+            "artifactId": "commerce.ledger",
+            "version": "1.0.0",
+            "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        }
+      },
+      "after": {
+        "ledger": {
+          "instanceId": "finance.primary",
+          "pack": {
+            "artifactId": "commerce.ledger",
+            "version": "2.0.0",
+            "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          }
+        }
+      },
+      "reverse": false,
+      "expected": [
+        {
+          "artifactId": "commerce.application",
+          "property": "ledger",
+          "ids": [
+            "commerce.orders",
+            "ledger",
+            "finance.primary@commerce.ledger:1.0.0#cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "finance.primary@commerce.ledger:2.0.0#eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "provider pin changed",
+      "before": {
+        "ledger": {
+          "instanceId": "finance.primary",
+          "pack": {
+            "artifactId": "commerce.ledger",
+            "version": "1.0.0",
+            "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        }
+      },
+      "after": {
+        "ledger": {
+          "instanceId": "finance.primary",
+          "pack": {
+            "artifactId": "commerce.ledger",
+            "version": "1.0.0",
+            "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          }
+        }
+      },
+      "reverse": false,
+      "expected": [
+        {
+          "artifactId": "commerce.application",
+          "property": "ledger",
+          "ids": [
+            "commerce.orders",
+            "ledger",
+            "finance.primary@commerce.ledger:1.0.0#cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "finance.primary@commerce.ledger:1.0.0#ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "binding added",
+      "before": {},
+      "after": {
+        "ledger": {
+          "instanceId": "finance.primary",
+          "pack": {
+            "artifactId": "commerce.ledger",
+            "version": "1.0.0",
+            "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        }
+      },
+      "reverse": false,
+      "expected": [
+        {
+          "artifactId": "commerce.application",
+          "property": "ledger",
+          "ids": [
+            "commerce.orders",
+            "ledger",
+            "<unbound>",
+            "finance.primary@commerce.ledger:1.0.0#cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "binding removed",
+      "before": {
+        "ledger": {
+          "instanceId": "finance.primary",
+          "pack": {
+            "artifactId": "commerce.ledger",
+            "version": "1.0.0",
+            "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        }
+      },
+      "after": {},
+      "reverse": false,
+      "expected": [
+        {
+          "artifactId": "commerce.application",
+          "property": "ledger",
+          "ids": [
+            "commerce.orders",
+            "ledger",
+            "finance.primary@commerce.ledger:1.0.0#cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "<unbound>"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "instance order changed",
+      "before": {
+        "ledger": {
+          "instanceId": "finance.primary",
+          "pack": {
+            "artifactId": "commerce.ledger",
+            "version": "1.0.0",
+            "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        }
+      },
+      "after": {
+        "ledger": {
+          "instanceId": "finance.primary",
+          "pack": {
+            "artifactId": "commerce.ledger",
+            "version": "1.0.0",
+            "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        }
+      },
+      "reverse": true,
+      "expected": []
+    }
+  ]
+}

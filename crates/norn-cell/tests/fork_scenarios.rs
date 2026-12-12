@@ -4,7 +4,7 @@
 
 #![cfg(feature = "native")]
 
-use super::query_support;
+use super::query_support::{self, fork_conversion};
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -12,14 +12,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use norn_cell::compute::{ForkQuestionResult, Freshness, QueryContext, compare_forks};
 use norn_cell::{
-    CellError, CellStore, ForkScenario, LedgerHead, Model, SqliteCell, StoreImage, WorldContext,
+    CellError, ForkScenario, HostStore, LedgerHead, Model, SqliteCell, StoreImage, WorldContext,
 };
 use norn_checker::metric::compute::{QuestionPlan, admit};
 use norn_ir::{Decimal, RuntimeValue as V};
 use norn_kernel::{
-    CellCommit, CellHost, Command, CommandId, Consumed, Effect, Entropy, FactKey, FactMutation,
-    FactVersion, FactWrite, FreshnessPolicy as EffectFreshness, Generation, IdempotencyKey,
-    LogicalTime, ScenarioClock, Timer, TimerId, World, WorldId,
+    CellCommit, CellHost, Command, CommandId, Consumed, Effect, Entropy,
+    FreshnessPolicy as EffectFreshness, Generation, IdempotencyKey, LogicalTime, ScenarioClock,
+    Timer, TimerId, World, WorldId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -91,31 +91,7 @@ fn query_context_with_heartbeat(heartbeat_ms: u64) -> QueryContext {
     )
 }
 
-fn conversion_values(
-    input: i64,
-    recovered: i64,
-    at: &str,
-) -> Result<BTreeMap<String, V>, Box<dyn std::error::Error>> {
-    let loss = input.saturating_sub(recovered);
-    Ok(BTreeMap::from([
-        (
-            "input".to_owned(),
-            V::from(Decimal::parse(&format!("{input}e-3"))?),
-        ),
-        (
-            "recovered".to_owned(),
-            V::from(Decimal::parse(&format!("{recovered}e-3"))?),
-        ),
-        (
-            "loss".to_owned(),
-            V::from(Decimal::parse(&format!("{loss}e-3"))?),
-        ),
-        ("occurred_at".to_owned(), V::from(at)),
-        ("metal".to_owned(), V::from("gold")),
-    ]))
-}
-
-fn open_sim_cell(store: CellStore, dispatches: Arc<AtomicU64>) -> Result<SimCell, CellError> {
+fn open_sim_cell(store: HostStore, dispatches: Arc<AtomicU64>) -> Result<SimCell, CellError> {
     let mut cell = SqliteCell::new(store, SCOPE, move |cmd: &Command<SimCommand>| {
         dispatches.fetch_add(1, Ordering::SeqCst);
         SimInput {
@@ -130,20 +106,13 @@ fn open_sim_cell(store: CellStore, dispatches: Arc<AtomicU64>) -> Result<SimCell
 fn seed_main_with_payment_and_timer(cell: &mut SimCell) -> TestResult {
     cell.commit(CellCommit {
         writes: vec![
-            FactWrite {
-                key: FactKey::new(query_support::TYPE, "lot-main"),
-                expected: FactVersion(0),
-                mutation: FactMutation::Put {
-                    values: conversion_values(100_000, 80_000, "2026-07-08T00:00:00Z")?,
-                },
-            },
-            FactWrite {
-                key: FactKey::new(query_support::TYPE, "lot-future-effective"),
-                expected: FactVersion(0),
-                mutation: FactMutation::Put {
-                    values: conversion_values(40_000, 25_000, "2026-07-15T00:00:00Z")?,
-                },
-            },
+            fork_conversion("lot-main", 100_000, 80_000, "2026-07-08T00:00:00Z")?,
+            fork_conversion(
+                "lot-future-effective",
+                40_000,
+                25_000,
+                "2026-07-15T00:00:00Z",
+            )?,
         ],
         events: vec![SimEvent::Seeded {
             key: "lot-main".to_owned(),
@@ -189,17 +158,12 @@ fn consume_simulated_payment(scenario: &mut SimScenario, entropy: Entropy) -> Te
     scenario
         .commit(
             CellCommit {
-                writes: vec![FactWrite {
-                    key: FactKey::new(query_support::TYPE, &simulated.input.key),
-                    expected: FactVersion(0),
-                    mutation: FactMutation::Put {
-                        values: conversion_values(
-                            50_000_i64.saturating_add(bonus),
-                            total_grams,
-                            "2026-07-09T00:00:00Z",
-                        )?,
-                    },
-                }],
+                writes: vec![fork_conversion(
+                    &simulated.input.key,
+                    50_000_i64.saturating_add(bonus),
+                    total_grams,
+                    "2026-07-09T00:00:00Z",
+                )?],
                 events: vec![SimEvent::PaymentConfirmed {
                     key: simulated.input.key,
                     extra_grams: total_grams,
@@ -223,17 +187,12 @@ fn consume_due_timer(scenario: &mut SimScenario, write_key: &str, entropy: Entro
     scenario
         .commit(
             CellCommit {
-                writes: vec![FactWrite {
-                    key: FactKey::new(query_support::TYPE, write_key),
-                    expected: FactVersion(0),
-                    mutation: FactMutation::Put {
-                        values: conversion_values(
-                            30_000,
-                            due.timer.payload.extra_grams,
-                            "2026-07-14T00:00:00Z",
-                        )?,
-                    },
-                }],
+                writes: vec![fork_conversion(
+                    write_key,
+                    30_000,
+                    due.timer.payload.extra_grams,
+                    "2026-07-14T00:00:00Z",
+                )?],
                 events: vec![SimEvent::TimerFired {
                     key: due.timer.payload.key,
                     bonus_grams: due.timer.payload.extra_grams,
@@ -248,7 +207,7 @@ fn consume_due_timer(scenario: &mut SimScenario, write_key: &str, entropy: Entro
 }
 
 fn run_scripted_scenario(
-    main_store: &CellStore,
+    main_store: &HostStore,
     plan: &QuestionPlan,
     world: &str,
     seed: [u8; 32],
@@ -332,26 +291,26 @@ fn run_scripted_scenario(
             .and_then(|r| r.value),
         Some(Decimal::parse("45.000000")?)
     );
-    let image = scenario.store().image()?;
+    let image = scenario.owner().image()?;
     Ok((scenario.context().clone(), early, stale_after, image))
 }
 
 #[test]
 fn main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures() -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
-    let main_store = CellStore::open_in_memory(model)?;
+    let main_store = HostStore::open_in_memory(model)?;
     let main_dispatches = Arc::new(AtomicU64::new(0));
     let mut main_cell = open_sim_cell(main_store, Arc::clone(&main_dispatches))?;
     seed_main_with_payment_and_timer(&mut main_cell)?;
-    let base = main_cell.store().verified_head()?;
+    let base = main_cell.owner().verified_head()?;
 
     let fork_dispatches = Arc::new(AtomicU64::new(0));
     let fork_cell = open_sim_cell(
-        main_cell.store().fork("world-fork-check", &base)?,
+        main_cell.owner().fork("world-fork-check", &base)?,
         Arc::clone(&fork_dispatches),
     )?;
     let behind_cell = open_sim_cell(
-        main_cell.store().fork("behind-clock-check", &base)?,
+        main_cell.owner().fork("behind-clock-check", &base)?,
         Arc::new(AtomicU64::new(0)),
     )?;
 
@@ -385,7 +344,7 @@ fn main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures() -> Te
     )?;
     assert_eq!(
         scenario.context().definition_pin,
-        scenario.store().model().model_hash()
+        scenario.owner().model().model_hash()
     );
     assert!(matches!(
         scenario.perform(),
@@ -424,14 +383,14 @@ fn main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures() -> Te
 #[test]
 fn deterministic_scenario_replay_produces_identical_entropy_images_and_metrics() -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
-    let main_store = CellStore::open_in_memory(model)?;
+    let main_store = HostStore::open_in_memory(model)?;
     let mut main_cell = open_sim_cell(main_store, Arc::new(AtomicU64::new(0)))?;
     seed_main_with_payment_and_timer(&mut main_cell)?;
 
     let (ctx_1, early_1, after_1, img_1) =
-        run_scripted_scenario(main_cell.store(), &plan, "replay-sim", SEED_A)?;
+        run_scripted_scenario(main_cell.owner(), &plan, "replay-sim", SEED_A)?;
     let (ctx_2, early_2, after_2, img_2) =
-        run_scripted_scenario(main_cell.store(), &plan, "replay-sim", SEED_A)?;
+        run_scripted_scenario(main_cell.owner(), &plan, "replay-sim", SEED_A)?;
     assert_eq!(ctx_1, ctx_2);
     assert_eq!(ctx_1.recorded_entropy.len(), 2);
     assert_eq!(early_1, early_2);
@@ -439,7 +398,7 @@ fn deterministic_scenario_replay_produces_identical_entropy_images_and_metrics()
     assert_eq!(img_1, img_2);
 
     let (ctx_b, _early_b, after_b, _img_b) =
-        run_scripted_scenario(main_cell.store(), &plan, "replay-sim", SEED_B)?;
+        run_scripted_scenario(main_cell.owner(), &plan, "replay-sim", SEED_B)?;
     assert_ne!(ctx_1.recorded_entropy, ctx_b.recorded_entropy);
     assert_ne!(
         after_1
@@ -457,7 +416,7 @@ fn deterministic_scenario_replay_produces_identical_entropy_images_and_metrics()
 }
 
 fn open_decision_scenario_d1(
-    main_store: &CellStore,
+    main_store: &HostStore,
     base: &LedgerHead,
 ) -> Result<(SimScenario, Arc<AtomicU64>), Box<dyn std::error::Error>> {
     let d1_dispatches = Arc::new(AtomicU64::new(0));
@@ -486,17 +445,12 @@ fn open_decision_scenario_d1(
         .ok_or("expected D1 fixture result")?;
     d1.commit(
         CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new(query_support::TYPE, &sim_d1.input.key),
-                expected: FactVersion(0),
-                mutation: FactMutation::Put {
-                    values: conversion_values(
-                        50_000,
-                        sim_d1.input.extra_grams,
-                        "2026-07-09T00:00:00Z",
-                    )?,
-                },
-            }],
+            writes: vec![fork_conversion(
+                &sim_d1.input.key,
+                50_000,
+                sim_d1.input.extra_grams,
+                "2026-07-09T00:00:00Z",
+            )?],
             events: vec![SimEvent::PaymentConfirmed {
                 key: sim_d1.input.key,
                 extra_grams: sim_d1.input.extra_grams,
@@ -528,17 +482,12 @@ fn execute_main_perform_and_consume(cell: &mut SimCell) -> TestResult {
     let performed = cell.perform()?.ok_or("expected main perform")?;
     cell.commit(
         CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new(query_support::TYPE, "lot-main-paid"),
-                expected: FactVersion(0),
-                mutation: FactMutation::Put {
-                    values: conversion_values(
-                        20_000,
-                        performed.input.extra_grams,
-                        "2026-07-09T00:00:00Z",
-                    )?,
-                },
-            }],
+            writes: vec![fork_conversion(
+                "lot-main-paid",
+                20_000,
+                performed.input.extra_grams,
+                "2026-07-09T00:00:00Z",
+            )?],
             events: vec![SimEvent::PaymentConfirmed {
                 key: performed.input.key,
                 extra_grams: performed.input.extra_grams,
@@ -571,17 +520,12 @@ fn consume_s1_carrier_fixture(s1: &mut SimScenario) -> TestResult {
         .ok_or("expected S1 carrier fixture")?;
     s1.commit(
         CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new(query_support::TYPE, &sim_carrier.input.key),
-                expected: FactVersion(0),
-                mutation: FactMutation::Put {
-                    values: conversion_values(
-                        20_000,
-                        sim_carrier.input.extra_grams,
-                        "2026-07-09T00:00:00Z",
-                    )?,
-                },
-            }],
+            writes: vec![fork_conversion(
+                &sim_carrier.input.key,
+                20_000,
+                sim_carrier.input.extra_grams,
+                "2026-07-09T00:00:00Z",
+            )?],
             events: vec![SimEvent::PaymentConfirmed {
                 key: sim_carrier.input.key,
                 extra_grams: sim_carrier.input.extra_grams,
@@ -621,7 +565,7 @@ fn qualify_nested_stress_scenario(
     assert_eq!(s1.context().pin.parent, "decision-d1");
     assert_eq!(s1.context().pin.main_horizon, main_horizon);
     assert!(matches!(
-        s1.store().transparency_checkpoint(),
+        s1.owner().transparency_checkpoint(),
         Err(CellError::ForkEvidenceForbidden)
     ));
     assert!(matches!(
@@ -668,21 +612,21 @@ fn qualify_nested_stress_scenario(
 #[test]
 fn nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main() -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
-    let main_store = CellStore::open_in_memory(model.clone())?;
+    let main_store = HostStore::open_in_memory(model.clone())?;
     let main_dispatches = Arc::new(AtomicU64::new(0));
     let mut main_cell = open_sim_cell(main_store, Arc::clone(&main_dispatches))?;
     seed_main_with_payment_and_timer(&mut main_cell)?;
 
     let ref_dispatches = Arc::new(AtomicU64::new(0));
     let mut ref_main = open_sim_cell(
-        CellStore::open_in_memory(model)?,
+        HostStore::open_in_memory(model)?,
         Arc::clone(&ref_dispatches),
     )?;
     seed_main_with_payment_and_timer(&mut ref_main)?;
 
-    let main_base = main_cell.store().verified_head()?;
-    let (d1, d1_dispatches) = open_decision_scenario_d1(main_cell.store(), &main_base)?;
-    let d1_image_before_s1 = d1.store().image()?;
+    let main_base = main_cell.owner().verified_head()?;
+    let (d1, d1_dispatches) = open_decision_scenario_d1(main_cell.owner(), &main_base)?;
+    let d1_image_before_s1 = d1.owner().image()?;
     let d1_ctx_before_s1 = d1.context().clone();
     let d1_answer =
         d1.evaluate_question(&plan, query_context_with_heartbeat(CLOCK), |_| Ok(true))?;
@@ -694,7 +638,7 @@ fn nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main() -> 
     assert_eq!(d1_dispatches.load(Ordering::SeqCst), 0);
 
     assert_eq!(d1.pending_commands()?.len(), 1);
-    assert_eq!(d1.store().image()?, d1_image_before_s1);
+    assert_eq!(d1.owner().image()?, d1_image_before_s1);
     assert_eq!(d1.context(), &d1_ctx_before_s1);
     assert_eq!(
         d1.evaluate_question(&plan, query_context_with_heartbeat(CLOCK), |_| Ok(true))?,
@@ -705,19 +649,19 @@ fn nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main() -> 
     assert_eq!(ref_dispatches.load(Ordering::SeqCst), 1);
     assert_eq!(main_cell.pending_commands()?.len(), 0);
     assert_eq!(
-        main_cell.store().verified_head()?.commits,
-        ref_main.store().verified_head()?.commits
+        main_cell.owner().verified_head()?.commits,
+        ref_main.owner().verified_head()?.commits
     );
     assert_eq!(
         main_cell
-            .store()
+            .owner()
             .evaluate_question(&plan, query_context_with_heartbeat(CLOCK), |_| Ok(true))?
             .rows,
         ref_main
-            .store()
+            .owner()
             .evaluate_question(&plan, query_context_with_heartbeat(CLOCK), |_| Ok(true))?
             .rows
     );
-    main_cell.store().read().verify_ledger()?;
+    main_cell.owner().read().verify_ledger()?;
     Ok(())
 }

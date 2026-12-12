@@ -6,7 +6,7 @@ use super::{
     CommitmentState, EscrowAllocation, EscrowId, FederationError, PartitionTopology,
 };
 use crate::engine::SqlEngine;
-use crate::{CellError, StoreReader};
+use crate::{CellError, HostReader};
 
 pub(super) enum Request<'a> {
     Local { key: u64, command: CellCommand<'a> },
@@ -39,7 +39,7 @@ impl Request<'_> {
 
     pub(super) fn prepare<E: SqlEngine>(
         &self,
-        reader: &StoreReader<'_, E>,
+        reader: &HostReader<'_, E>,
         topology: &PartitionTopology,
         lease: &Lease,
         now: u64,

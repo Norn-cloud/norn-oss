@@ -20,7 +20,7 @@ use norn_api::question_routes::{AdHocQuestions, QuestionRuntime, QuestionSnapsho
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, ObjectRecord};
+use norn_cell::{HostStore, ObjectRecord};
 use norn_cell_do::policy::CallerSlot;
 use norn_cell_do::principal::FixturePrincipals;
 use norn_cell_do::server::{self, Response};
@@ -122,7 +122,7 @@ struct CellPolicy {
 }
 
 impl CellPolicy {
-    fn compile(store: &CellStore<NativeEngine>) -> Self {
+    fn compile(store: &HostStore<NativeEngine>) -> Self {
         Self {
             pdp: melt_pdp(store, "test.melt.access", &["operator@demo"]),
         }
@@ -190,7 +190,7 @@ impl QuestionRuntime<NativeEngine> for Handles {
     }
     fn snapshot(
         &self,
-        _store: &CellStore<NativeEngine>,
+        _store: &HostStore<NativeEngine>,
         _plan: &QuestionPlan,
         _actor: &str,
     ) -> Result<QuestionSnapshot, Refusal> {

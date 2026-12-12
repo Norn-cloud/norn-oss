@@ -1,0 +1,151 @@
+{
+  "pins": {
+    "profileRevision": "operations-1",
+    "bindingRevision": "rollout-map-1",
+    "definitionRevision": "rollout-model-1",
+    "scopeRef": "scope-demo",
+    "runRef": "operations-run-1",
+    "windowRef": "operations-window-1",
+    "origin": "synthetic"
+  },
+  "firstCommit": 1,
+  "assertions": [
+    {
+      "requirementId": "rollout",
+      "assertionId": "release-deploy",
+      "source": {"locator": "fixture/operations", "revision": "1", "license": "Apache-2.0"},
+      "applicability": "applicable",
+      "rationale": "A reviewed release deploys the same service and version.",
+      "analysis": "transaction_effect",
+      "trigger": "release@1",
+      "effect": "deploy@1",
+      "keys": ["service", "version"],
+      "cardinality": "exactly_one",
+      "sources": ["release@1", "deploy@1"],
+      "deadlineCommit": 10,
+      "remediation": "Deploy the reviewed release to its intended service."
+    },
+    {
+      "requirementId": "rollout",
+      "assertionId": "deploy-promote",
+      "source": {"locator": "fixture/operations", "revision": "1", "license": "Apache-2.0"},
+      "applicability": "applicable",
+      "rationale": "Promotion follows deployment for the same service and cohort.",
+      "analysis": "transaction_effect",
+      "trigger": "deploy@1",
+      "effect": "promote@1",
+      "keys": ["service", "cohort"],
+      "cardinality": "exactly_one",
+      "sources": ["deploy@1", "promote@1"],
+      "deadlineCommit": 10,
+      "remediation": "Promote only the reviewed service and cohort."
+    },
+    {
+      "requirementId": "rollout",
+      "assertionId": "deployment-slo",
+      "source": {"locator": "fixture/operations", "revision": "1", "license": "Apache-2.0"},
+      "applicability": "applicable",
+      "rationale": "The deployed service has a measured SLO interval for the candidate cohort.",
+      "analysis": "interval",
+      "trigger": "deploy@1",
+      "effect": "slo@1",
+      "keys": ["service", "cohort"],
+      "cardinality": "at_least_one",
+      "sources": ["deploy@1", "slo@1"],
+      "deadlineCommit": 10,
+      "remediation": "Provide a complete interval for the deployed service and cohort."
+    },
+    {
+      "requirementId": "rollout",
+      "assertionId": "promotion-outcome",
+      "source": {"locator": "fixture/operations", "revision": "1", "license": "Apache-2.0"},
+      "applicability": "applicable",
+      "rationale": "The promoted service records an outcome.",
+      "analysis": "attribution",
+      "trigger": "promote@1",
+      "effect": "outcome@1",
+      "keys": ["service", "cohort"],
+      "cardinality": "at_least_one",
+      "sources": ["promote@1", "outcome@1"],
+      "deadlineCommit": 10,
+      "remediation": "Record an outcome for the promoted service and cohort."
+    }
+  ],
+  "bindings": [
+    {
+      "requirementId": "rollout",
+      "assertionId": "release-deploy",
+      "implementationIds": ["release@1", "deploy@1"],
+      "missingBindings": [],
+      "pathRefs": ["release-deploy-path"],
+      "guardRefs": ["release-guard"],
+      "policyRefs": ["rollout-policy"],
+      "opaqueEdges": []
+    },
+    {
+      "requirementId": "rollout",
+      "assertionId": "deploy-promote",
+      "implementationIds": ["deploy@1", "promote@1"],
+      "missingBindings": [],
+      "pathRefs": ["deploy-promote-path"],
+      "guardRefs": ["promotion-guard"],
+      "policyRefs": ["rollout-policy"],
+      "opaqueEdges": []
+    },
+    {
+      "requirementId": "rollout",
+      "assertionId": "deployment-slo",
+      "implementationIds": ["deploy@1", "slo@1"],
+      "missingBindings": [],
+      "pathRefs": ["deployment-slo-path"],
+      "guardRefs": ["slo-window-guard"],
+      "policyRefs": ["rollout-policy"],
+      "opaqueEdges": []
+    },
+    {
+      "requirementId": "rollout",
+      "assertionId": "promotion-outcome",
+      "implementationIds": ["promote@1", "outcome@1"],
+      "missingBindings": [],
+      "pathRefs": ["promotion-outcome-path"],
+      "guardRefs": ["outcome-guard"],
+      "policyRefs": ["rollout-policy"],
+      "opaqueEdges": []
+    }
+  ],
+  "evidence": [
+    {
+      "pins": {
+        "profileRevision": "operations-1",
+        "bindingRevision": "rollout-map-1",
+        "definitionRevision": "rollout-model-1",
+        "scopeRef": "scope-demo",
+        "runRef": "operations-run-1",
+        "windowRef": "operations-window-1",
+        "origin": "synthetic"
+      },
+      "observations": [
+        {
+          "action": "release@1", "instanceRef": "ops-1", "kind": "original", "commitRef": "ops-commit-1", "commitSeq": 1,
+          "versionRefs": ["release-version"], "keys": {"service": "catalogue", "version": "v7", "cohort": "canary"}, "grade": "sampled"
+        },
+        {
+          "action": "deploy@1", "instanceRef": "ops-2", "kind": "original", "triggerRef": "ops-1", "commitRef": "ops-commit-2", "commitSeq": 2,
+          "versionRefs": ["deployment-version"], "keys": {"service": "catalogue", "version": "v7", "cohort": "canary"}, "grade": "sampled"
+        },
+        {
+          "action": "promote@1", "instanceRef": "ops-3", "kind": "original", "triggerRef": "ops-2", "commitRef": "ops-commit-3", "commitSeq": 3,
+          "versionRefs": ["promotion-version"], "keys": {"service": "catalogue", "cohort": "canary"}, "grade": "sampled"
+        },
+        {
+          "action": "slo@1", "instanceRef": "ops-4", "kind": "point", "triggerRef": "ops-2", "commitRef": "ops-commit-4", "commitSeq": 4,
+          "versionRefs": ["slo-point"], "keys": {"service": "catalogue", "cohort": "canary"}, "grade": "sampled"
+        },
+        {
+          "action": "outcome@1", "instanceRef": "ops-5", "kind": "original", "triggerRef": "ops-3", "commitRef": "ops-commit-5", "commitSeq": 5,
+          "versionRefs": ["outcome-version"], "keys": {"service": "catalogue", "cohort": "canary"}, "grade": "sampled"
+        }
+      ]
+    }
+  ]
+}

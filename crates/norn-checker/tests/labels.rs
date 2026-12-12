@@ -7,20 +7,13 @@
     missing_docs,
     reason = "integration scenarios"
 )]
+use crate::checker_fixture::{codes, envelope, one, set_codes};
 use crate::ir_fixture as ir;
 use norn_checker::check_artifact;
 use norn_ir::ArtifactEnvelope;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-
-fn envelope(id: &str, kind: &str, payload: &Value) -> ArtifactEnvelope {
-    let (ns, name) = id.split_once('.').expect("qualified id");
-    serde_json::from_value(
-        ir::Envelope::draft(id, kind, ns, name, "1.0.0").payload(payload.clone()),
-    )
-    .expect("envelope")
-}
 
 /// `sales.Invoice` with an inline `status` enum and a `number`.
 fn invoice() -> ArtifactEnvelope {
@@ -43,18 +36,6 @@ fn labels(id: &str, entries: &Value) -> ArtifactEnvelope {
     )
 }
 
-fn codes(findings: &[norn_checker::Diagnostic]) -> BTreeSet<String> {
-    findings
-        .iter()
-        .filter(|f| f.is_error())
-        .map(|f| f.code.as_str().to_owned())
-        .collect()
-}
-
-fn set_codes(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> BTreeSet<String> {
-    codes(&crate::checker_fixture::check_set(candidates, base))
-}
-
 fn invoice_labels() -> Value {
     json!([
         { "target": { "kind": "objectType", "objectType": "sales.Invoice" },
@@ -66,10 +47,6 @@ fn invoice_labels() -> Value {
         { "target": { "kind": "enumValue", "objectType": "sales.Invoice", "property": "status", "value": "posted" },
           "label": { "en": "Posted", "ar-EG": "مُرحّلة" } }
     ])
-}
-
-fn one(code: &str) -> BTreeSet<String> {
-    BTreeSet::from([code.to_owned()])
 }
 
 fn entry_for(label: &Value) -> Value {
@@ -96,6 +73,10 @@ fn catalogs_overlay_installed_labels_but_may_not_compete_locally() {
             expected
         );
     }
+    let payload = json!({"labelsVersion":"0.1","entries":entry_for(&json!({"ar":"Override"})),
+        "extensions":{"norn.v2/1.0.0":{"layer":"tenant"}}});
+    let higher = envelope("tenant.labels", "labels", &payload);
+    assert!(set_codes(&[invoice(), higher, arabic], &[]).is_empty());
     let overlay = labels("tenant.labels", &entry_for(&json!({"ar": "فاتورة ضريبية"})));
     assert!(set_codes(&[overlay], &[invoice(), upstream]).is_empty());
 }

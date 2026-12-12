@@ -69,7 +69,7 @@ struct C(Cell);
 #[rustfmt::skip]
 impl C {
     fn new(kinds: DefinitionKinds) -> Self { Self::seeded(NativeEngine::open_in_memory().unwrap(), kinds, |_, _| {}) }
-    fn seeded(eng: NativeEngine, kinds: DefinitionKinds, seed: impl FnOnce(&mut norn_cell::CellStore<NativeEngine>, &str)) -> Self {
+    fn seeded(eng: NativeEngine, kinds: DefinitionKinds, seed: impl FnOnce(&mut norn_cell::HostStore<NativeEngine>, &str)) -> Self {
         Self(Cell::open(eng, DEMO_FIXTURES, kinds, &HK, seed).unwrap())
     }
     fn raw(&self, method: &str, path: &str, query: &str, actor: Option<&str>, body: &str) -> Response { self.0.serve(request(method, path, query, actor, NOW, body)) }
@@ -104,7 +104,7 @@ impl C {
 }
 
 #[rustfmt::skip]
-fn seed_ret(st: &mut norn_cell::CellStore<NativeEngine>, sc: &str, kind: &str, id: &str, title: &str, payload: String) {
+fn seed_ret(st: &mut norn_cell::HostStore<NativeEngine>, sc: &str, kind: &str, id: &str, title: &str, payload: String) {
     let act = st.read().installed_definitions(None).unwrap().unwrap();
     let ch = RetainedDefinitionChange {
         definition: RetainedDefinition { kind: kind.into(), id: id.into(), revision: 1, lifecycle: RetainedLifecycle::Active, title: title.into(), payload_sha256: sha(&payload), payload, signoff: None, authority: None },

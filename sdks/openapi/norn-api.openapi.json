@@ -3771,6 +3771,117 @@
       },
       "x-norn-commits": []
     },
+    "/v1/labels": {
+      "get": {
+        "tags": [
+          "crate::label_routes"
+        ],
+        "summary": "Resolve the active (or requested) definitions' layered label catalogs for one\nBCP 47 locale (`GET /v1/labels?locale=<bcp47>`).",
+        "description": "# Errors\nMissing/mismatched scope or denied `Operation::ReadDefinitions` authority (403),\nmissing/invalid BCP 47 `locale` (400), absent definitions version (404), or host failure (500).",
+        "operationId": "get_labels_catalog",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Required organization identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Required environment identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "description": "Required BCP 47 locale tag (for example `\"en\"` or `\"ar-EG\"`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "description": "Optional retained definitions version; absent selects the active revision.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The resolved layered label catalog for the requested BCP 47 locale.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornLabelsCatalog"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified: caller's `If-None-Match` matches the deterministic `(definitionsVersion, locale)` ETag."
+          },
+          "400": {
+            "description": "The request was refused as invalid (`labels.invalid_locale` or malformed query).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: missing/foreign scope or denied `ReadDefinitions` authority.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The request was refused (`defs.version_not_found`): no definitions installed for the requested version.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": []
+    },
     "/v1/mcp": {
       "post": {
         "tags": [
@@ -13065,6 +13176,36 @@
           }
         }
       },
+      "NornGlossaryLock": {
+        "type": "object",
+        "description": "One active glossary lock resolved for the requested locale.",
+        "required": [
+          "term",
+          "kind",
+          "caseSensitive"
+        ],
+        "properties": {
+          "caseSensitive": {
+            "type": "boolean",
+            "description": "Whether glossary matching is case-sensitive."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Lock kind (`\"do_not_translate\"` or `\"fixed\"`)."
+          },
+          "term": {
+            "type": "string",
+            "description": "Source reference term."
+          },
+          "translation": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Locked rendering for the requested locale (the term itself for `do_not_translate`,\nor the fixed locale translation when specified)."
+          }
+        }
+      },
       "NornGuardRef": {
         "type": "object",
         "description": "One record whose fields are context for the call.",
@@ -16253,6 +16394,87 @@
         "description": "An RFC 3339 instant in UTC (`2026-10-01T09:30:00Z`).",
         "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
       },
+      "NornLabelReview": {
+        "type": "string",
+        "description": "Review state of one resolved localized label.",
+        "enum": [
+          "needs_review",
+          "reviewed"
+        ]
+      },
+      "NornLabelsCatalog": {
+        "type": "object",
+        "description": "Resolved layered label catalog returned by `GET /v1/labels?locale=<bcp47>`.",
+        "required": [
+          "definitionsVersion",
+          "locale",
+          "direction",
+          "rtl",
+          "etag",
+          "entries",
+          "uiStrings",
+          "glossary",
+          "requiredLocales"
+        ],
+        "properties": {
+          "definitionsVersion": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Definitions version from which this label catalog was resolved.",
+            "minimum": 0
+          },
+          "direction": {
+            "type": "string",
+            "description": "Text direction for this locale (`\"rtl\"` or `\"ltr\"`)."
+          },
+          "entries": {
+            "type": "object",
+            "description": "Resolved definition labels keyed by canonical `LabelTarget::key()`.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/NornResolvedLabel"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "etag": {
+            "type": "string",
+            "description": "Strong HTTP `ETag` keyed deterministically by `(definitionsVersion, locale)`."
+          },
+          "glossary": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NornGlossaryLock"
+            },
+            "description": "Active glossary locks for this catalog."
+          },
+          "locale": {
+            "type": "string",
+            "description": "Requested BCP 47 locale tag in canonical case (`ar-EG`, `zh-Hant-TW`)."
+          },
+          "requiredLocales": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Union of required BCP 47 locale tags declared across installed layers."
+          },
+          "rtl": {
+            "type": "boolean",
+            "description": "Whether this locale renders right-to-left."
+          },
+          "uiStrings": {
+            "type": "object",
+            "description": "Resolved inline UI strings keyed by `<namespace>/<contentHash>`.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/NornResolvedLabel"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "NornLedgerHead": {
         "type": "object",
         "description": "The verified ledger head an answer was read at.",
@@ -17994,6 +18216,48 @@
           "policy": {
             "type": "string",
             "description": "`on_read`: a read that finds the inputs changed refreshes; `manual`:\nonly `POST /v1/transforms/{transform}:refresh` does."
+          }
+        }
+      },
+      "NornResolvedLabel": {
+        "type": "object",
+        "description": "One resolved localized label entry for the requested locale.",
+        "required": [
+          "label",
+          "review"
+        ],
+        "properties": {
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Alternative search/taxonomy aliases for this target in the resolved locale."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional longer description in the resolved locale."
+          },
+          "label": {
+            "type": "string",
+            "description": "Human-readable label text in the resolved locale."
+          },
+          "plural": {
+            "type": "object",
+            "description": "6-form CLDR cardinal plural templates (`zero`, `one`, `two`, `few`, `many`, `other`).",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "review": {
+            "$ref": "#/components/schemas/NornLabelReview",
+            "description": "Review status of this localized entry."
           }
         }
       },

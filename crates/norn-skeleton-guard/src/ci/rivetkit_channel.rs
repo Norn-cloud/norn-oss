@@ -419,7 +419,7 @@ fn load_tree(
     }))
 }
 
-/// Runs `norn-guard rivetkit-channel [--base REV] [--require-lock]`.
+/// Runs `norn-gate rivetkit-channel [--base REV] [--require-lock]`.
 ///
 /// Returns `Ok(true)` when valid and `Ok(false)` on any refusal (exit code 1).
 pub fn run(root: &Path, base: Option<&str>, require_lock: bool) -> Result<bool, String> {

@@ -166,7 +166,7 @@ if ((warm_mbx)); then
     export CARGO="$mbx_shim_dir/cargo"
     (cd "$here/src" && cargo check --locked --workspace --all-targets)
     (cd "$here/src" && cargo check --locked -p norn-checker-wasm --target wasm32-unknown-unknown)
-    (cd "$here/src" && cargo build --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --bin norn-guard)
+    (cd "$here/src" && cargo build --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --bin norn-gate)
   )
 fi
 

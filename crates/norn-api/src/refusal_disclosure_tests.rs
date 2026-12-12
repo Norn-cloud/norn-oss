@@ -93,11 +93,7 @@ fn claim(request: &RefusalDetailRequest<'_>) -> Option<Claim> {
     if request.actor != "principal:operator" {
         return None;
     }
-    let scope = ScopeKey {
-        org: request.scope.org_id.clone(),
-        environment: Some(request.scope.environment_id.clone()),
-        ..key()
-    };
+    let scope = request.scope.authz_key();
     Some(Claim {
         principal: PrincipalInput {
             subject_id: request.actor.into(),

@@ -362,5 +362,35 @@
       "/corePrograms/ops.tag_branch.refuse.bad_code/body/lets/0/ty/kind": "text",
       "/corePrograms/ops.tag_branch.write.branch.region/body/lets/0/ty/kind": "text"
     }
+  },
+  {
+    "file": "dx/lexicon.ts",
+    "probes": {
+      "/outcome": "ok",
+      "/diagnostics/0": null,
+      "/definitions/3/kind": "lexicon",
+      "/envelopes/2/kind": "labels",
+      "/envelopes/2/artifactId": "sales.base_labels.labels",
+      "/envelopes/2/payload/labelsVersion": "0.1",
+      "/envelopes/2/payload/extensions/norn.v2~11.0.0/layer": "base",
+      "/envelopes/2/payload/entries/0/target/kind": "objectType",
+      "/envelopes/2/payload/entries/0/plural/ar-EG/few": "{count} فواتير",
+      "/envelopes/2/payload/entries/0/review/en": "needs_review",
+      "/envelopes/2/payload/entries/1/target/kind": "uiString",
+      "/envelopes/2/payload/glossary/0/mode/kind": "do_not_translate",
+      "/envelopes/2/payload/glossary/1/mode/kind": "fixed",
+      "/envelopes/3/artifactId": "tenant.ar_eg.labels",
+      "/envelopes/3/version": "0.2.0",
+      "/envelopes/3/payload/extensions/norn.v2~11.0.0/layer": "tenant",
+      "/envelopes/4": null
+    }
+  },
+  {
+    "file": "dx/lexicon_bad.ts",
+    "probes": {
+      "/diagnostics/0/code": "NORN-V2-LITERAL",
+      "/diagnostics/1/code": "NORN-V2-LITERAL",
+      "/diagnostics/2": null
+    }
   }
 ]

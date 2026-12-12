@@ -10,7 +10,7 @@ use norn_cell::cell_identity::CellId;
 use norn_cell::engine::NativeEngine;
 use norn_cell::export::Exporter;
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{CellError, CellStore, CommitBatch, Model, RestoreError, StoreOptions};
+use norn_cell::{CellError, CommitBatch, HostStore, Model, RestoreError, StoreOptions};
 use std::collections::BTreeMap;
 
 fn id(value: &str) -> CellId {
@@ -30,7 +30,7 @@ fn b() -> CellId {
 async fn restore_requires_same_explicit_identity_and_export_refuses_unqualified_history() {
     let dir = tempfile::tempdir().expect("directory");
     let engine = NativeEngine::open_in_memory().expect("engine");
-    let mut store = CellStore::from_engine_bound(engine, model(), &a()).expect("source");
+    let mut store = HostStore::from_engine_bound(engine, model(), &a()).expect("source");
     store.bind("scope", "org_demo/dev").expect("scope");
     store
         .commit(&CommitBatch {
@@ -51,7 +51,7 @@ async fn restore_requires_same_explicit_identity_and_export_refuses_unqualified_
         ),
     ]);
     assert!(matches!(
-        CellStore::restore_from(
+        HostStore::restore_from(
             &mut exporter,
             &target,
             model(),
@@ -65,7 +65,7 @@ async fn restore_requires_same_explicit_identity_and_export_refuses_unqualified_
     assert!(!target.exists());
     bindings.remove("cell_id");
     assert!(matches!(
-        CellStore::restore_from(
+        HostStore::restore_from(
             &mut exporter,
             &target,
             model(),
@@ -78,7 +78,7 @@ async fn restore_requires_same_explicit_identity_and_export_refuses_unqualified_
     ));
     assert!(!target.exists());
     bindings.insert("cell_id".into(), String::from(a()));
-    CellStore::restore_from(
+    HostStore::restore_from(
         &mut exporter,
         &target,
         model(),
@@ -88,7 +88,7 @@ async fn restore_requires_same_explicit_identity_and_export_refuses_unqualified_
     )
     .await
     .expect("same identity restore");
-    let restored = CellStore::open(&target, model(), StoreOptions::default()).expect("reopen");
+    let restored = HostStore::open(&target, model(), StoreOptions::default()).expect("reopen");
     assert_eq!(restored.cell_id().expect("id"), Some(a()));
     let mut old = record;
     old.bindings.remove("cell_identity_format");
@@ -110,7 +110,7 @@ fn export_refuses_identity_changed_under_an_open_handle() {
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("cell.sqlite");
     let mut store =
-        CellStore::open_bound(&path, model(), StoreOptions::default(), &a()).expect("source");
+        HostStore::open_bound(&path, model(), StoreOptions::default(), &a()).expect("source");
     store.commit(&CommitBatch::default()).expect("commit");
     NativeEngine::open(&path, StoreOptions::default())
         .expect("engine")
@@ -131,12 +131,12 @@ fn unqualified_local_history_can_record_external_results() {
     use norn_cell::{EffectRow, OutboxCommand};
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("legacy.sqlite");
-    drop(CellStore::open(&path, model(), StoreOptions::default()).expect("empty store"));
+    drop(HostStore::open(&path, model(), StoreOptions::default()).expect("empty store"));
     let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
     engine
         .execute("DELETE FROM _norn_meta WHERE key IN ('binding:cell_id', 'binding:cell_identity_format')", &[])
         .expect("legacy fixture");
-    let mut store = CellStore::from_engine(engine, model()).expect("legacy open");
+    let mut store = HostStore::from_engine(engine, model()).expect("legacy open");
     store
         .commit(&CommitBatch {
             effects: vec![EffectRow::Enqueue {
@@ -162,7 +162,7 @@ fn unqualified_local_history_can_record_external_results() {
         Err(CellError::BindingMismatch { .. })
     ));
     drop(store);
-    let store = CellStore::open(&path, model(), StoreOptions::default()).expect("legacy reopen");
+    let store = HostStore::open(&path, model(), StoreOptions::default()).expect("legacy reopen");
     assert_eq!(
         store
             .read()
@@ -180,13 +180,13 @@ fn reopen_refuses_a_later_journal_identity_after_metadata_is_restored() {
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("cell.sqlite");
     let mut store =
-        CellStore::open_bound(&path, model(), StoreOptions::default(), &a()).expect("source");
+        HostStore::open_bound(&path, model(), StoreOptions::default(), &a()).expect("source");
     store.commit(&CommitBatch::default()).expect("first commit");
     store
         .commit(&CommitBatch::default())
         .expect("same-cell control");
     drop(store);
-    let mut store = CellStore::open_bound(&path, model(), StoreOptions::default(), &a())
+    let mut store = HostStore::open_bound(&path, model(), StoreOptions::default(), &a())
         .expect("same-cell history reopens");
     let engine = NativeEngine::open(&path, StoreOptions::default()).expect("fixture engine");
     let change_identity = |identity: &CellId| {
@@ -204,7 +204,7 @@ fn reopen_refuses_a_later_journal_identity_after_metadata_is_restored() {
     change_identity(&a());
     drop(store);
     assert!(matches!(
-        CellStore::open_bound(&path, model(), StoreOptions::default(), &a()),
+        HostStore::open_bound(&path, model(), StoreOptions::default(), &a()),
         Err(CellError::BindingMismatch { .. })
     ));
 }
@@ -289,8 +289,8 @@ fn provision(
     engine: NoIdentityFunctions,
     scope: &str,
     source: impl FnMut(&NoIdentityFunctions) -> Result<CellId, CellError>,
-) -> Result<CellStore<NoIdentityFunctions>, CellError> {
-    CellStore::provision_definitions_with_identity_source(
+) -> Result<HostStore<NoIdentityFunctions>, CellError> {
+    HostStore::provision_definitions_with_identity_source(
         engine,
         model(),
         &provision_input(),
@@ -330,10 +330,10 @@ fn provisioning_binds_an_injected_identity_where_sql_identity_functions_are_excl
             let dir = tempfile::tempdir().expect("directory");
             let path = dir.path().join("tenant.sqlite");
             let open = || NoIdentityFunctions::open(&path, None);
-            let fresh = || CellStore::engine_is_fresh(&open()).expect("fresh check");
+            let fresh = || HostStore::engine_is_fresh(&open()).expect("fresh check");
 
             let default =
-                CellStore::provision_definitions(open(), model(), &provision_input(), SCOPE);
+                HostStore::provision_definitions(open(), model(), &provision_input(), SCOPE);
             prop_assert!(
                 matches!(&default, Err(CellError::Engine(m)) if m == "no such function: randomblob"),
                 "default source on this host: {:?}",
@@ -391,7 +391,7 @@ fn provisioning_binds_an_injected_identity_where_sql_identity_functions_are_excl
             );
             drop(retried);
             let default_retry =
-                CellStore::provision_definitions(open(), model(), &provision_input(), SCOPE)?;
+                HostStore::provision_definitions(open(), model(), &provision_input(), SCOPE)?;
             prop_assert_eq!(default_retry.cell_id()?, Some(first.clone()));
             drop(default_retry);
 
@@ -403,13 +403,13 @@ fn provisioning_binds_an_injected_identity_where_sql_identity_functions_are_excl
             prop_assert_eq!(calls, usize::from(!committed));
             prop_assert!(
                 matches!(
-                    CellStore::from_engine_bound(open(), model(), &other),
+                    HostStore::from_engine_bound(open(), model(), &other),
                     Err(CellError::BindingMismatch { .. })
                 ),
                 "a bound reopen under another identity must refuse"
             );
             prop_assert_eq!(
-                CellStore::from_engine_bound(open(), model(), &first)?.cell_id()?,
+                HostStore::from_engine_bound(open(), model(), &first)?.cell_id()?,
                 Some(first)
             );
             Ok(())

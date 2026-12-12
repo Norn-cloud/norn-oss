@@ -1,12 +1,12 @@
 //! Retained question and dashboard disclosure checks for definitions changes.
 
-use norn_cell::{CellStore, engine::SqlEngine};
+use norn_cell::{HostStore, engine::SqlEngine};
 use norn_ir::ArtifactEnvelope;
 
 use crate::refusal::Refusal;
 
 pub(super) fn disclosure_catalog<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     scope: &norn_ir::ScopeRef,
     tenant: &[ArtifactEnvelope],
     after_artifacts: &[ArtifactEnvelope],
@@ -36,7 +36,7 @@ pub(super) fn disclosure_catalog<E: SqlEngine>(
 }
 
 fn has_retained_disclosure<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     metrics: &[norn_ir::MetricDefinition],
 ) -> Result<bool, Refusal> {
     if !metrics.is_empty() {

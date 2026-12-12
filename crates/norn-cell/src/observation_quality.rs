@@ -1,6 +1,6 @@
 //! OBS-EVIDENCE-1: durable finding identity and explicit authoritative population filtering.
 use crate::{
-    CellError, CommitBatch, ObjectRecord, StoreReader,
+    CellError, CommitBatch, HostReader, ObjectRecord,
     engine::{SqlEngine, SqlRow, SqlValue, params},
     history::{FactSnapshot, decode_snapshot, fact_receipt_matches, unproven_snapshot},
     read::{
@@ -110,7 +110,7 @@ pub struct AuthoritativePage {
     pub scanned_through: Option<String>,
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// QUERY-ENGINE-1: receipt subjects are invalidation hints, never finding authority.
     /// The shared record read rechecks findings using the same first-subject lookup.
     pub(crate) fn question_finding_keys(
@@ -829,7 +829,7 @@ fn scoped_finding_laws(
 /// Normalize findings inside the same capture transaction, before hashing and append.
 /// The retry cutoff preserves the exact first request's normalized bytes.
 pub(crate) fn deduplicate<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     batch: &mut CommitBatch,
     before_commit: u64,
 ) -> Result<(), CellError> {

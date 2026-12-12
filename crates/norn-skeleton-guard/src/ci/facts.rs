@@ -23,6 +23,8 @@ pub(crate) struct FileFacts {
     #[serde(default)]
     pub(crate) constructed_variants: constructed_variants::FileConstructed,
     pub(crate) laws: laws::LawFacts,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) imports: Vec<String>,
     pub(crate) lint: Vec<lint::Hit>,
     pub(crate) proof: Vec<lint::Hit>,
     pub(crate) sealed_idents: Vec<String>,
@@ -45,12 +47,14 @@ pub(crate) fn namespace(path: &Path) -> String {
         } else {
             "body"
         };
-        let source = if crate::route_authz::scans(krate) {
+        let source = if krate == GUARD_CRATE {
+            "gate-length-v1"
+        } else if crate::route_authz::scans(krate) {
             "route-source"
         } else {
             "source"
         };
-        format!("{source}/{krate}/{target}")
+        format!("{source}/{krate}/{target}/imports-v2")
     } else if path.starts_with("crates/norn-ir/src") {
         "ir".to_owned()
     } else {
@@ -67,13 +71,21 @@ impl FileFacts {
         let mut facts = Self {
             production: production(&syntax.attrs),
             laws: laws::summarize(text, syntax),
-            lint: lint::summarize(text, syntax),
+            lint: lint::summarize(text, syntax, source_crate(path) == Some(GUARD_CRATE)),
             proof: lint::proof(syntax),
             sealed_idents: crate::ring0_boundary::sealed_idents(text),
             validators: validators.found,
             ..Self::default()
         };
         if let Some(krate) = source_crate(path).filter(|_| facts.production) {
+            for item in &syntax.items {
+                if let syn::Item::Use(import) = item
+                    && production(&import.attrs)
+                    && let syn::UseTree::Path(path) = &import.tree
+                {
+                    facts.imports.push(path.ident.to_string());
+                }
+            }
             if crate::route_authz::scans(krate) {
                 facts.route_dispatches = crate::route_authz::summarize(text, syntax)?;
             }

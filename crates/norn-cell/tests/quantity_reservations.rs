@@ -10,7 +10,7 @@ use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::store::QuantityBatch;
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    CellError, CellStore, CommitBatch, CommitOutcome, CommitPoint, Model, SqliteCell, StoreOptions,
+    CellError, CommitBatch, CommitOutcome, CommitPoint, HostStore, Model, SqliteCell, StoreOptions,
 };
 use norn_ir::quantity_ledger::{
     LedgerFundingPolicy::{self, Gross, Net},
@@ -46,19 +46,19 @@ fn model() -> Model {
     Model::from_definitions(&[def], &[]).expect("model")
 }
 
-fn open(path: &Path) -> Result<CellStore, CellError> {
-    CellStore::open(path, model(), StoreOptions::default())
+fn open(path: &Path) -> Result<HostStore, CellError> {
+    HostStore::open(path, model(), StoreOptions::default())
 }
 
-fn host(store: CellStore) -> Result<Host, CellError> {
+fn host(store: HostStore) -> Result<Host, CellError> {
     SqliteCell::new(store, SCOPE, |cmd: &Command<String>| cmd.payload.clone())
 }
 
 fn memory() -> Result<Host> {
-    Ok(host(CellStore::open_in_memory(model())?)?)
+    Ok(host(HostStore::open_in_memory(model())?)?)
 }
 
-fn fenced(store: &CellStore, mut req: Request) -> Request {
+fn fenced(store: &HostStore, mut req: Request) -> Request {
     if req.balance_versions.is_empty()
         && let Ok(fences) = store.read().quantity_balance_versions(WORLD, &req)
     {
@@ -68,7 +68,7 @@ fn fenced(store: &CellStore, mut req: Request) -> Request {
 }
 
 fn commit(cell: &mut Host, req: Request, id: &str) -> Result<CommitOutcome, CellError> {
-    cell.commit_quantity(&fenced(cell.store(), req), id)
+    cell.commit_quantity(&fenced(cell.owner(), req), id)
 }
 
 fn fund(cell: &mut Host, def: Request, amount: i128) -> Result {
@@ -78,9 +78,9 @@ fn fund(cell: &mut Host, def: Request, amount: i128) -> Result {
 }
 
 fn reject(cell: &mut Host, req: Request, id: &str) -> Result<CellError> {
-    let before = cell.store().read().dump()?;
+    let before = cell.owner().read().dump()?;
     let error = commit(cell, req, id).expect_err(id);
-    assert_eq!(cell.store().read().dump()?, before, "{id}");
+    assert_eq!(cell.owner().read().dump()?, before, "{id}");
     Ok(error)
 }
 
@@ -97,10 +97,10 @@ fn original(outcome: &CommitOutcome) -> &Request {
 }
 
 fn replay(cell: &mut Host, id: &str, prior: &CommitOutcome) -> Result {
-    let before = cell.store().read().dump()?;
+    let before = cell.owner().read().dump()?;
     let got = cell.commit_quantity(original(prior), id)?;
     assert_eq!(got, CommitOutcome::Replayed(prior.receipt().clone()));
-    assert_eq!(cell.store().read().dump()?, before);
+    assert_eq!(cell.owner().read().dump()?, before);
     Ok(())
 }
 
@@ -113,7 +113,7 @@ fn key(account: &str) -> QuantityKey {
 }
 
 fn balance(cell: &Host, account: &str) -> Result<(i128, i128)> {
-    let rd = cell.store().read();
+    let rd = cell.owner().read();
     let item = rd.quantity_balance(WORLD, "stock", &key(account))?;
     Ok((item.posted.parse()?, item.held.parse()?))
 }
@@ -208,7 +208,7 @@ fn interleaved_lots_refine_a_scalar_reservation_model() {
 type Lot<'a> = (&'a str, &'a str, &'a str, i128, i128, i128);
 
 fn verify_lots(cell: &Host, lots: &[Lot<'_>; 2]) -> Result {
-    let rd = cell.store().read();
+    let rd = cell.owner().read();
     for ((id, src, dst, init, rem, shipped), due) in lots.iter().zip([20, 30]) {
         assert_eq!(balance(cell, src)?, (init.saturating_sub(*shipped), *rem));
         assert_eq!(balance(cell, dst)?, (*shipped, 0));
@@ -223,7 +223,7 @@ fn verify_lots(cell: &Host, lots: &[Lot<'_>; 2]) -> Result {
 fn verify_expiry(cell: &mut Host, due: u64) -> Result {
     assert!(cell.expire_quantity_due()?);
     assert!(!cell.expire_quantity_due()?);
-    let last = cell.store().read().receipts()?.pop().expect("expiry");
+    let last = cell.owner().read().receipts()?.pop().expect("expiry");
     assert!(matches!(
         last.body.consumed,
         Some(norn_cell::Consumption::Timer { .. })
@@ -242,8 +242,8 @@ fn reservation_history(tc: &TestCase) -> Result {
     commit(&mut cell, post(0, "fund2", "fund2", second), "fund2")?;
     let held = |funded| tc.draw(gs::integers::<i128>().min_value(2).max_value(funded));
     let [held_a, held_b] = [held(first), held(second)];
-    let a = fenced(cell.store(), hold("a", "ship", held_a, 20));
-    let b = fenced(cell.store(), hold("b", "ship2", held_b, 30));
+    let a = fenced(cell.owner(), hold("a", "ship", held_a, 20));
+    let b = fenced(cell.owner(), hold("b", "ship2", held_b, 30));
     let mut stale = a.clone();
     stale.operation = reserve(0, "stale", 1, 100).operation;
     let mut sibling = host(open(&path)?)?;
@@ -276,10 +276,10 @@ fn reservation_history(tc: &TestCase) -> Result {
         }
         verify_lots(&cell, &lots)?;
     }
-    let before = cell.store().read().dump()?;
+    let before = cell.owner().read().dump()?;
     drop(cell);
     let mut cell = host(open(&path)?)?;
-    assert_eq!(cell.store().read().dump()?, before);
+    assert_eq!(cell.owner().read().dump()?, before);
     for ((id, src, dst, init, rem, mut shipped), due) in lots.into_iter().zip([20, 30]) {
         let posted = tc.draw(gs::booleans());
         if posted {
@@ -294,7 +294,7 @@ fn reservation_history(tc: &TestCase) -> Result {
         }
         assert_eq!(balance(&cell, src)?, (init.saturating_sub(shipped), 0));
         assert_eq!(balance(&cell, dst)?, (shipped, 0));
-        let rd = cell.store().read();
+        let rd = cell.owner().read();
         let rec = rd.quantity_reservation(WORLD, "stock", id)?.expect("final");
         let exp = if posted { Posted } else { Expired };
         assert_eq!(rec.status, exp);
@@ -307,7 +307,7 @@ fn reservation_history(tc: &TestCase) -> Result {
         sum = sum.saturating_add(balance(&cell, acct)?.0);
     }
     assert_eq!(sum, 0);
-    cell.store().read().verify_ledger()?;
+    cell.owner().read().verify_ledger()?;
     Ok(())
 }
 
@@ -341,7 +341,7 @@ fn admission_boundaries_and_posting_history() -> Result {
         balances.push(balance(&cell, account)?);
     }
     insta::assert_snapshot!(format!("{balances:?}"), @"[(-100, 0), (30, 0), (0, 0), (65, 0), (5, 0)]");
-    let posting = |cell: &Host, name| cell.store().read().quantity_posting(WORLD, "stock", name);
+    let posting = |cell: &Host, name| cell.owner().read().quantity_posting(WORLD, "stock", name);
     let original = posting(&cell, "receive")?;
     commit(&mut cell, reverse("receive", "undo"), "undo")?;
     assert_eq!(posting(&cell, "receive")?, original);
@@ -515,7 +515,7 @@ fn verify_live_refusals(cell: &mut Host, name: &str, outcomes: [&CommitOutcome; 
         ],
         "hold status object" => {
             let raw = cell
-                .store()
+                .owner()
                 .read()
                 .quantity_reservation(WORLD, "stock", "r");
             assert!(matches!(raw, Err(CellError::Json(_))));
@@ -526,7 +526,7 @@ fn verify_live_refusals(cell: &mut Host, name: &str, outcomes: [&CommitOutcome; 
         | "reversal null link"
         | "reversal wrong link"
         | "reversal coordinated link" => {
-            assert!(cell.store().read().verify_ledger().is_err());
+            assert!(cell.owner().read().verify_ledger().is_err());
             vec![
                 (reverse("a", "fresh"), "fresh"),
                 (original(reversal).clone(), "undo"),
@@ -596,14 +596,14 @@ fn batch(id: &str, quantity: impl Into<QuantityBatch<Request>>) -> CommitBatch {
     }
 }
 
-fn rejected_batch(store: &mut CellStore, batch: &CommitBatch) -> Result<CellError> {
+fn rejected_batch(store: &mut HostStore, batch: &CommitBatch) -> Result<CellError> {
     let before = store.read().dump()?;
     let err = store.commit(batch).expect_err("refusal");
     assert_eq!(store.read().dump()?, before);
     Ok(err)
 }
 
-fn interrupted_commit(store: &mut CellStore, batch: &CommitBatch) -> Result {
+fn interrupted_commit(store: &mut HostStore, batch: &CommitBatch) -> Result {
     use CommitPoint::{
         Committed, EffectsEnqueued, EventsAppended, FactsApplied, LinksApplied, ReceiptWritten,
     };
@@ -675,19 +675,19 @@ fn quantity_upgrade_preserves_legacy_receipts_at_all_commit_seams() -> Result {
     let mut cell = host(open(&path)?)?;
     for r in originals.iter().chain([&suffix]) {
         assert_eq!(
-            cell.store().read().receipt_at(r.body.commit_seq)?.as_ref(),
+            cell.owner().read().receipt_at(r.body.commit_seq)?.as_ref(),
             Some(r)
         );
     }
-    assert_eq!(cell.store().read().quantity_version(WORLD, "stock")?, 2);
-    let before = cell.store().read().dump()?;
+    assert_eq!(cell.owner().read().quantity_version(WORLD, "stock")?, 2);
+    let before = cell.owner().read().dump()?;
     let event = json!({"type": "quantity.transition"});
     let refused = cell.commit_host_events_idempotently("reserved", vec![event]);
     assert!(matches!(
         refused,
         Err(CellError::Quantity(Refusal::InvalidContract))
     ));
-    assert_eq!(cell.store().read().dump()?, before);
+    assert_eq!(cell.owner().read().dump()?, before);
     Ok(())
 }
 
@@ -712,13 +712,13 @@ fn same_vector_netting_requires_both_accounts_to_opt_in() -> Result {
         pack.templates.push(circle);
         let mut cell = memory()?;
         commit(&mut cell, def, "define")?;
-        let before = cell.store().read().dump()?;
+        let before = cell.owner().read().dump()?;
         if let Err(error) = commit(&mut cell, hold("circle", "circle", 10, 100), "circle") {
             assert!(matches!(
                 reason(error),
                 Refusal::InsufficientAvailable { .. }
             ));
-            assert_eq!(cell.store().read().dump()?, before);
+            assert_eq!(cell.owner().read().dump()?, before);
             outcomes.push("short");
         } else {
             assert_eq!(
@@ -732,7 +732,7 @@ fn same_vector_netting_requires_both_accounts_to_opt_in() -> Result {
             )?;
             assert!(matches!(reason(err), Refusal::InsufficientAvailable { .. }));
             commit(&mut cell, settle("circle", Some("finish"), None), "finish")?;
-            cell.store().read().verify_ledger()?;
+            cell.owner().read().verify_ledger()?;
             outcomes.push("netted");
         }
     }
@@ -766,13 +766,13 @@ fn sparse_vectors_and_pending_incoming_preserve_disjoint_fences() -> Result {
     fund(&mut cell, def, 100)?;
     commit(&mut cell, post(0, "fund2", "fund2", 100), "fund2")?;
     let holds = [("a", "ship"), ("b", "ship2")]
-        .map(|(id, template)| fenced(cell.store(), hold(id, template, 20, 100)));
+        .map(|(id, template)| fenced(cell.owner(), hold(id, template, 20, 100)));
     for (id, req) in ["a", "b"].into_iter().zip(holds) {
         assert_eq!(req.balance_versions.len(), 1);
         let outcome = commit(&mut cell, req, id)?;
         replay(&mut cell, id, &outcome)?;
     }
-    let rd = cell.store().read();
+    let rd = cell.owner().read();
     assert_eq!(
         rd.quantity_balance(WORLD, "stock", &key("transit"))?
             .version,
@@ -795,7 +795,7 @@ fn sparse_vectors_and_pending_incoming_preserve_disjoint_fences() -> Result {
                 unscaled: q.to_string(),
             })
             .into();
-        fenced(cell.store(), req)
+        fenced(cell.owner(), req)
     });
     for (id, req) in ["one", "two"].into_iter().zip(postings) {
         assert_eq!(req.balance_versions.len(), 2);
@@ -903,7 +903,7 @@ fn proposal() -> CellCommit<Value, String, String> {
 
 #[test]
 fn caller_intent_cannot_mask_changed_wire_fields() -> Result {
-    let mut store = CellStore::open_in_memory(model())?;
+    let mut store = HostStore::open_in_memory(model())?;
     store.bind("scope", SCOPE)?;
     let mut input = batch("same", define());
     input.quantity_intent = norn_cell::QuantityIntentPin::Pinned("caller".into());
@@ -942,7 +942,7 @@ fn caller_intent_cannot_mask_changed_wire_fields() -> Result {
     Ok(())
 }
 
-fn prepare_group(store: &mut CellStore) -> Result<CommitOutcome> {
+fn prepare_group(store: &mut HostStore) -> Result<CommitOutcome> {
     store.bind("scope", SCOPE)?;
     let single = QuantityBatch::from(define());
     let pair = group(define());
@@ -974,7 +974,7 @@ fn prepare_group(store: &mut CellStore) -> Result<CommitOutcome> {
             Refusal::InvalidContract
         );
     }
-    let complete = |store: &CellStore, group: QuantityBatch<Request>| {
+    let complete = |store: &HostStore, group: QuantityBatch<Request>| {
         QuantityBatch(group.0.into_iter().map(|req| fenced(store, req)).collect())
     };
     let mut funding = batch("fund", complete(store, group(post(0, "fund", "fund", 10))));
@@ -997,7 +997,7 @@ fn prepare_group(store: &mut CellStore) -> Result<CommitOutcome> {
     Ok(held)
 }
 
-async fn export(store: &CellStore, path: &Path) -> Result<norn_cell::export::Exporter> {
+async fn export(store: &HostStore, path: &Path) -> Result<norn_cell::export::Exporter> {
     let mut exporter = norn_cell::export::Exporter::local(path)?;
     for seq in 1..=store.export_commit_count()? {
         exporter
@@ -1007,7 +1007,7 @@ async fn export(store: &CellStore, path: &Path) -> Result<norn_cell::export::Exp
     Ok(exporter)
 }
 
-fn restore_dump(store: &CellStore, restored: bool) -> Result<Dump> {
+fn restore_dump(store: &HostStore, restored: bool) -> Result<Dump> {
     let mut dump = store.read().dump()?;
     assert_eq!(
         store.perform_fence_generation("notify")?,
@@ -1048,9 +1048,9 @@ async fn atomic_groups_fence_absences_and_replay_through_restore() -> Result {
     })?;
     let mut postings = group(post(0, "ship", "ship", 6)).0;
     postings.last_mut().expect("destination").operation = post(0, "ship", "ship", 11).operation;
-    let to_fenced = |req| fenced(cell.store(), req);
+    let to_fenced = |req| fenced(cell.owner(), req);
     let mut postings: Vec<_> = postings.into_iter().map(to_fenced).collect();
-    let before = cell.store().read().dump()?;
+    let before = cell.owner().read().dump()?;
     let stale = cell.commit_action_quantity(proposal.clone(), &postings, "ship");
     assert!(matches!(stale, Err(CommitError::Conflict { key, .. }) if key == absence.key));
     proposal.reads.clear();
@@ -1059,13 +1059,13 @@ async fn atomic_groups_fence_absences_and_replay_through_restore() -> Result {
         short,
         Err(HostErr(CellError::Quantity(Short { .. })))
     ));
-    assert_eq!(cell.store().read().dump()?, before);
+    assert_eq!(cell.owner().read().dump()?, before);
     let [a, b] = postings.as_mut_slice() else {
         unreachable!("two partitions")
     };
     b.operation = a.operation.clone();
     let first = cell.commit_action_quantity(proposal.clone(), &postings, "ship")?;
-    let committed = cell.store().read().dump()?;
+    let committed = cell.owner().read().dump()?;
     assert_eq!(
         cell.commit_action_quantity(proposal.clone(), &postings, "ship")?,
         first
@@ -1088,13 +1088,13 @@ async fn atomic_groups_fence_absences_and_replay_through_restore() -> Result {
         unreachable!("stale partition: {loser:?}")
     };
     assert!(matches!(reason(error), Refusal::StaleVersion { .. }));
-    assert_eq!(cell.store().read().dump()?, committed);
-    let rd = cell.store().read();
+    assert_eq!(cell.owner().read().dump()?, committed);
+    let rd = cell.owner().read();
     for ledger in ["stock", "destination"] {
         assert_eq!(rd.quantity_balance(WORLD, ledger, &key("lot"))?.posted, "4");
     }
-    let head = cell.store().verified_head()?;
-    let mut exporter = export(cell.store(), &dir.path().join("export")).await?;
+    let head = cell.owner().verified_head()?;
+    let mut exporter = export(cell.owner(), &dir.path().join("export")).await?;
     drop(cell);
     let restored = dir.path().join("restored");
     super::common::restore_with_source_identity(&mut exporter, &restored, model(), SCOPE).await?;
@@ -1123,7 +1123,7 @@ async fn atomic_groups_fence_absences_and_replay_through_restore() -> Result {
         assert_eq!(balance(&cell, "lot")?, (4, 0));
         cell.advance_to(LogicalTime::from_millis(final_time));
         cell.commit_host_events_idempotently("ordinary", vec![json!("clock advanced")])?;
-        assert_eq!(cell.store().read().clock_floor()?, final_time);
+        assert_eq!(cell.owner().read().clock_floor()?, final_time);
     }
     Ok(())
 }

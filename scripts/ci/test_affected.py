@@ -323,6 +323,38 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("bash scripts/ci/secret-scan.sh", run_scripts)
         self.assertIn("--no-cargo", run_scripts)
 
+    def test_guard_and_clippy_feedback_arrives_during_the_run(self):
+        for path, task in (("moon.yml", "clippy"), ("crates/norn-skeleton-guard/moon.yml", "clippy"),
+                           ("scripts/moon.yml", "guard-suite")):
+            with self.subTest(path=path):
+                config = yaml.safe_load((affected.REPO / path).read_text(encoding="utf-8"))["tasks"][task]
+                self.assertEqual(config["options"]["outputStyle"], "stream")
+                if path == "moon.yml":
+                    self.assertIn("bash scripts/ci/task-env.sh clippy native ", config["script"])
+                    self.assertIn("--keep-going", config["script"].split())
+                    self.assertIn("--all-targets", config["script"].split())
+
+    def test_clippy_profiles_forward_cargo_arguments_and_keep_checker_strict(self):
+        wasm = yaml.safe_load((affected.REPO / "crates/norn-checker-wasm/moon.yml").read_text())
+        script = wasm["tasks"]["target"]["script"]
+        with tempfile.TemporaryDirectory() as tmp:
+            cargo = Path(tmp) / "cargo"
+            cargo.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            cargo.chmod(0o755)
+            for profile in ("native", "checker-wasm", "cell-wasm"):
+                with self.subTest(profile=profile):
+                    if profile != "native":
+                        self.assertIn(f"clippy {profile} --locked -p norn-{profile} ", script)
+                    args = subprocess.check_output(
+                        ["bash", "scripts/ci/task-env.sh", "clippy", profile, "--locked", "-p", "sample"],
+                        cwd=affected.REPO, env={"PATH": os.pathsep.join([tmp, os.defpath])}, text=True,
+                    ).splitlines()
+                    self.assertEqual(args[:7], ["clippy", "--locked", "-p", "sample", "--", "-D", "warnings"])
+                    if profile == "checker-wasm":
+                        self.assertEqual(args[7:], [])
+                    else:
+                        self.assertIn("clippy::similar_names", args[7:])
+
     def test_features_mode_inputs_isolate_pr_and_full_cache_keys(self):
         root_moon = yaml.safe_load((affected.REPO / "moon.yml").read_text(encoding="utf-8"))
         inputs = root_moon["tasks"]["features"]["inputs"]

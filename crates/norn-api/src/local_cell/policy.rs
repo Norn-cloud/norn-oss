@@ -5,10 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, ObjectRecord};
-use norn_kernel::authz::{
-    ActorKind, Binding, ResourceInput, ScopeKey, UnboundProfile, VerifiedPrincipal,
-};
+use norn_cell::{HostStore, ObjectRecord};
+use norn_kernel::authz::{ActorKind, Binding, ResourceInput, UnboundProfile, VerifiedPrincipal};
 use norn_kernel::{
     ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest, ActionReadTypeAuthzRequest,
 };
@@ -674,13 +672,7 @@ fn read_resource(
     id: &str,
     context: BTreeMap<String, norn_kernel::authz::AttrValue>,
 ) -> norn_kernel::authz::AccessRequest {
-    let key = ScopeKey {
-        org: scope.org_id.clone(),
-        environment: Some(scope.environment_id.clone()),
-        tenant: None,
-        workspace: None,
-        business_unit: None,
-    };
+    let key = scope.authz_key();
     norn_kernel::authz::AccessRequest::new(
         &VerifiedPrincipal::new(actor, ActorKind::User, None, Vec::new(), BTreeMap::new()),
         Some(key.clone()),
@@ -728,7 +720,7 @@ impl ObjectAccess for LocalObjectAccess<'_> {
         let mut relations = BTreeSet::new();
         {
             let cell = self.host.cell()?;
-            let reader = cell.store().read();
+            let reader = cell.owner().read();
             if crate::object_routes::version_of(&reader)? != self.version {
                 return Err(crate::object_routes::snapshot_moved());
             }
@@ -803,7 +795,7 @@ impl QuestionRuntime<NativeEngine> for LocalDisclosure {
 
     fn snapshot(
         &self,
-        _store: &CellStore<NativeEngine>,
+        _store: &HostStore<NativeEngine>,
         _plan: &norn_checker::metric::compute::QuestionPlan,
         _actor: &str,
     ) -> Result<QuestionSnapshot, Refusal> {

@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use norn_cell::{CellStore, StoreReader, engine::SqlEngine};
+use norn_cell::{HostReader, HostStore, engine::SqlEngine};
 use norn_ir::RuntimeObject;
 use norn_kernel::Command;
 
@@ -56,8 +56,8 @@ impl<E: SqlEngine> DevHost<E> {
     /// Make a committed copy while the caller holds the parent cell.
     pub(crate) fn scenario_host(
         &self,
-        parent: &StoreReader<'_, E>,
-        copy: impl FnOnce() -> Result<CellStore<E>, Refusal>,
+        parent: &HostReader<'_, E>,
+        copy: impl FnOnce() -> Result<HostStore<E>, Refusal>,
         responder: impl FnMut(&Command<RuntimeObject>) -> RuntimeObject + Send + 'static,
     ) -> Result<Self, Refusal> {
         let parent_revision = parent.database_revision().map_err(Refusal::host)?;
@@ -70,12 +70,12 @@ impl<E: SqlEngine> DevHost<E> {
     }
     fn share_definition_caches(
         &self,
-        parent: &StoreReader<'_, E>,
+        parent: &HostReader<'_, E>,
         parent_revision: Option<(u64, u64)>,
         child: &Self,
     ) -> Result<(), Refusal> {
         let cell = child.cell()?;
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         let identity = reader
             .active_definitions_identity()
             .map_err(Refusal::host)?;
@@ -148,7 +148,7 @@ impl<E: SqlEngine> DevHost<E> {
     /// A store failure.
     pub(crate) fn marking_catalog(
         &self,
-        reader: &StoreReader<'_, E>,
+        reader: &HostReader<'_, E>,
     ) -> Result<crate::privacy::MarkingCatalog, Refusal> {
         let revision = reader.database_revision().map_err(Refusal::host)?;
         let receipt = reader
@@ -205,10 +205,7 @@ impl<E: SqlEngine> DevHost<E> {
     /// verifies on every call and keeps nothing.
     /// # Errors
     /// The retained set does not verify, or a store failure.
-    pub(crate) fn retained(
-        &self,
-        reader: &StoreReader<'_, E>,
-    ) -> Result<Option<Retained>, Refusal> {
+    pub(crate) fn retained(&self, reader: &HostReader<'_, E>) -> Result<Option<Retained>, Refusal> {
         let foreign = reader
             .database_revision()
             .map_err(Refusal::host)?
@@ -263,7 +260,7 @@ impl<E: SqlEngine> DevHost<E> {
     /// Poisoned synchronization, invalid JSON, or a store failure.
     pub(crate) fn view_index_under_epoch(&self) -> Result<Option<LoadedViewIndex>, Refusal> {
         let cell = self.cell()?;
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         let foreign = reader
             .database_revision()
             .map_err(Refusal::host)?
@@ -355,7 +352,7 @@ mod tests {
     use norn_cell::classification::ClassificationLabel;
     use norn_cell::disclosure::{AuthorityGrants, DisclosureError, DisclosureRole};
     use norn_cell::engine::{NativeEngine, SqlEngine as _};
-    use norn_cell::{CellStore, InstalledDefinitionInput, StoreOptions};
+    use norn_cell::{HostStore, InstalledDefinitionInput, StoreOptions};
     use crate::{action_admission::Serving, host::{DevHost, reopen_model}, scope::CellScope};
 
     fn item_set(names: &[&str]) -> String {
@@ -372,13 +369,13 @@ mod tests {
         let (dir, scope) = (tempfile::tempdir()?, CellScope { org_id: "org_cache".into(), environment_id: "dev".into() });
         let (path, v1_set) = (dir.path().join("cache.sqlite"), item_set(&["cache.Item"]));
         let v1_model = reopen_model(&v1_set, Serving::ACTIONS).map_err(|e| e.message)?;
-        let host = DevHost::from_store(CellStore::open(&path, v1_model.clone(), StoreOptions::default())?, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?;
+        let host = DevHost::from_store(HostStore::open(&path, v1_model.clone(), StoreOptions::default())?, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?;
         host.install_definitions(v1_model, def_input(v1_set, "r-v1", 1), None).map_err(|e| e.message)?;
         let mut prev = host.view_index().map_err(|e| e.message)?.ok_or("missing v1")?;
         let list_once = || -> Result<usize, DisclosureError> {
             let cell = host.cell().map_err(|_err| DisclosureError::Unavailable)?;
-            let auth = cell.store().issue_caller_authority(AuthorityGrants { principal: "reader".into(), clearance: ClassificationLabel::default(), roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([scope.key()]))]), declassifications: BTreeSet::new() });
-            Ok(cell.store().governed(&auth).list("cache.Item", None, 10)?.len())
+            let auth = cell.owner().issue_caller_authority(AuthorityGrants { principal: "reader".into(), clearance: ClassificationLabel::default(), roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([scope.key()]))]), declassifications: BTreeSet::new() });
+            Ok(cell.store().read(&auth).list("cache.Item", None, 10)?.len())
         };
         assert_eq!(list_once()?, 0);
         let v1_key = [1_u8; 32];
@@ -398,7 +395,7 @@ mod tests {
                 let v2_model = reopen_model(&v2_set, Serving::ACTIONS).map_err(|e| e.message)?;
                 host.install_definitions(v2_model, def_input(v2_set, "r-v2", 2), Some(1)).map_err(|e| e.message)?;
                 assert!(host.cached_view_rows(&v1_key).map_err(|e| e.message)?.is_none(), "install clears view results");
-                host.cell().map_err(|e| e.message)?.store().shrink_memory();
+                host.cell().map_err(|e| e.message)?.owner().shrink_memory();
             } else if step == "external_tamper" {
                 let raw = NativeEngine::open(&path, StoreOptions::default())?;
                 raw.definition_writes(|| raw.execute("UPDATE \"_norn_definition_version\" SET \"canonical_set\" = 'bad' WHERE \"version\" = 2", &[]))?;

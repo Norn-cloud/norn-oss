@@ -2,8 +2,6 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 zero=0000000000000000000000000000000000000000
-demoted=(--force-warn clippy::too_many_lines --force-warn clippy::similar_names --force-warn clippy::items_after_statements
-  --force-warn clippy::match_wildcard_for_single_variants --force-warn clippy::wildcard_enum_match_arm)
 changed=$(
   while read -r _ local_sha _ remote_sha; do
     [[ $local_sha != "$zero" ]] || continue
@@ -39,7 +37,7 @@ before=$(snapshot)
 cargo fmt --all
 if [[ -n $scope_text ]]; then
   mapfile -t scope <<< "$scope_text"
-  cargo clippy --fix --allow-dirty --allow-staged --locked "${scope[@]}" --all-targets -- "${demoted[@]}"
+  bash scripts/ci/task-env.sh clippy fix --fix --allow-dirty --allow-staged --locked "${scope[@]}" --all-targets
 fi
 if [[ $(snapshot) != "$before" ]]; then
   echo "pre-push: cargo fmt or cargo clippy --fix changed the tree; review and commit the changes, then push again" >&2

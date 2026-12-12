@@ -4,7 +4,7 @@
 use super::builders::install_input;
 use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::{
-    AdmittedDefinitions, CellError, CellStore, InstalledDefinitionInput, Model, StoreOptions,
+    AdmittedDefinitions, CellError, HostStore, InstalledDefinitionInput, Model, StoreOptions,
 };
 use norn_ir::{ArtifactEnvelope, ObjectTypeDef};
 use serde_json::{Value, json};
@@ -78,7 +78,7 @@ fn nullable_prop(id: &str, kind: &str) -> Result<norn_ir::Property, Box<dyn std:
 #[test]
 fn install_definitions_refuses_artifact_outside_cell_scope() -> TestResult {
     let model = item_model()?;
-    let mut store = CellStore::open_in_memory(model.clone())?;
+    let mut store = HostStore::open_in_memory(model.clone())?;
     let wrong_scope = json!({"orgId": "org_other", "environmentId": "dev"});
     let wrong_org = entity_envelope("defs.Item.entity", "defs.Item", &wrong_scope, None)?;
     let wrong_in = input_for(std::slice::from_ref(&wrong_org))?;
@@ -112,7 +112,7 @@ fn install_definitions_refuses_cross_scope_supertype_inside_cell_set() -> TestRe
     let sub_def: ObjectTypeDef =
         serde_json::from_str(r#"{"name":"defs.Child","extends":"defs.Base","properties":[]}"#)?;
     let model = Model::from_definitions(&[super_def, sub_def], &[])?;
-    let mut store = CellStore::open_in_memory(model.clone())?;
+    let mut store = HostStore::open_in_memory(model.clone())?;
     let base = entity_envelope("defs.Base.entity", "defs.Base", &demo_scope(), None)?;
     let child = entity_envelope(
         "defs.Child.entity",
@@ -131,7 +131,7 @@ fn install_definitions_refuses_cross_scope_supertype_inside_cell_set() -> TestRe
 #[test]
 fn definitions_are_checked_for_a_bound_scope_against_the_model_their_set_projects() -> TestResult {
     let model = item_model()?;
-    let mut store = CellStore::open_in_memory(model.clone())?;
+    let mut store = HostStore::open_in_memory(model.clone())?;
     let item = org_item()?;
     let item_in = input_for(std::slice::from_ref(&item))?;
     let unbound = store.check_definitions(&model, &item_in, Some(0));
@@ -160,7 +160,7 @@ fn definitions_are_checked_for_a_bound_scope_against_the_model_their_set_project
 #[test]
 fn an_activated_cell_is_bound_to_its_install_scope() -> TestResult {
     let model = item_model()?;
-    let mut store = CellStore::open_in_memory(model.clone())?;
+    let mut store = HostStore::open_in_memory(model.clone())?;
     store.install_definitions(model, input_for(&[org_item()?])?, Some(0), "org_demo/dev")?;
     let rebound = store.bind("scope", "org_other/dev");
     assert!(
@@ -175,7 +175,7 @@ fn a_reopened_cell_serves_its_definitions_only_under_its_bound_scope() -> TestRe
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("cell.sqlite");
     let model = item_model()?;
-    let mut store = CellStore::open(&path, model.clone(), StoreOptions::default())?;
+    let mut store = HostStore::open(&path, model.clone(), StoreOptions::default())?;
     store.install_definitions(
         model.clone(),
         input_for(&[org_item()?])?,
@@ -183,14 +183,14 @@ fn a_reopened_cell_serves_its_definitions_only_under_its_bound_scope() -> TestRe
         "org_demo/dev",
     )?;
     drop(store);
-    drop(CellStore::open(
+    drop(HostStore::open(
         &path,
         model.clone(),
         StoreOptions::default(),
     )?);
     NativeEngine::open(&path, StoreOptions::default())?
         .execute_batch(r#"DELETE FROM "_norn_meta" WHERE "key" = 'binding:scope'"#)?;
-    let reopened = CellStore::open(&path, model, StoreOptions::default());
+    let reopened = HostStore::open(&path, model, StoreOptions::default());
     assert!(matches!(
         &reopened,
         Err(CellError::DefinitionMigrationRefused(_))
@@ -234,7 +234,7 @@ fn only_the_exact_kernel_record_types_ride_beside_a_definition_set() -> TestResu
         let mut types = vec![item.clone()];
         types.extend(records);
         let model = Model::from_definitions(&types, &[])?;
-        let mut store = CellStore::open_in_memory(model.clone())?;
+        let mut store = HostStore::open_in_memory(model.clone())?;
         let res = store.install_definitions(model, item_in.clone(), Some(0), "org_demo/dev");
         assert_eq!(res.is_ok(), admitted, "{:?}", res.err());
     }
@@ -291,7 +291,7 @@ fn only_the_exact_principal_inputs_recording_form_rides_beside_a_definition_set(
         let mut types = vec![item.clone()];
         types.extend(records);
         let model = Model::from_definitions(&types, &[])?;
-        let mut store = CellStore::open_in_memory(model.clone())?;
+        let mut store = HostStore::open_in_memory(model.clone())?;
         let res = store.install_definitions(model, item_in.clone(), Some(0), "org_demo/dev");
         if admitted {
             assert!(res.is_ok(), "{form}: {:?}", res.err());
@@ -310,7 +310,7 @@ fn a_definition_set_with_an_extension_projects_into_the_cell() -> TestResult {
     let extension: ArtifactEnvelope = serde_json::from_str(VALID_EXT)?;
     let envelopes = [org_item()?, extension];
     let model = item_model()?;
-    let mut store = CellStore::open_in_memory(model.clone())?;
+    let mut store = HostStore::open_in_memory(model.clone())?;
     let input = input_for(&envelopes)?;
     let refused = store.install_definitions(model, input.clone(), Some(0), "org_demo/dev");
     assert!(
@@ -329,7 +329,7 @@ fn a_v1_definition_may_not_declare_a_kernel_record_kind() -> TestResult {
     let payload = json!({"objectKind": norn_kernel::ACTION_CALL_TYPE, "fields": {}});
     let declared = env_with("defs.Calls.entity", "Calls", &demo_scope(), payload)?;
     let model = item_model()?;
-    let store = CellStore::open_in_memory(model.clone())?;
+    let store = HostStore::open_in_memory(model.clone())?;
     let input = input_for(&[org_item()?, declared])?;
     let checked = store.check_definitions_in_scope(&model, &input, Some(0), "org_demo/dev");
     assert!(
@@ -358,7 +358,7 @@ fn a_definition_set_may_not_declare_a_kernel_record_type() -> TestResult {
         let payload = json!({"entityVersion": "2.0", "objectType": record});
         let declared = env_with("defs.Calls.entity", "Calls", &demo_scope(), payload)?;
         let model = Model::from_definitions(&[record], &[])?;
-        let mut store = CellStore::open_in_memory(model.clone())?;
+        let mut store = HostStore::open_in_memory(model.clone())?;
         let input = input_for(std::slice::from_ref(&declared))?;
         let checked = store.check_definitions_in_scope(&model, &input, Some(0), "org_demo/dev");
         assert!(

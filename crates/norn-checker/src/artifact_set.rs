@@ -107,6 +107,7 @@ use crate::graph::{cycle_groups, topological_order};
 use crate::{Diagnostic, DiagnosticCode, Span};
 
 mod admission;
+mod bindings;
 mod pack_instances;
 pub(crate) mod parallel;
 mod timing;

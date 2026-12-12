@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use super::builders::{delete_row, put_row};
 use norn_cell::flow_run::{FlowRef, RunQuestionRead, RunQuestionSource, RunStart};
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{CellError, CellStore, CommitBatch, FactWriteRow, Model, SqliteCell};
+use norn_cell::{CellError, CommitBatch, FactWriteRow, HostStore, Model, SqliteCell};
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{CellCommit, Command, FactEvent, FactKey, FactMutation, FactVersion, FactWrite};
@@ -51,8 +51,8 @@ fn batch(time: u64, writes: Vec<FactWriteRow>, starts: &[RunStart]) -> CommitBat
         ..CommitBatch::default()
     }
 }
-fn store() -> CellStore {
-    let mut store = CellStore::open_in_memory(model()).expect("store");
+fn store() -> HostStore {
+    let mut store = HostStore::open_in_memory(model()).expect("store");
     store.bind("scope", "tenant/dev").expect("scope");
     store
 }
@@ -124,7 +124,7 @@ fn a_start_records_the_run_and_later_writes_refresh_it_in_the_same_commit() {
 #[test]
 fn a_start_without_its_creating_write_or_a_repeated_start_commits_nothing() {
     let mut store = store();
-    let ledger = |s: &CellStore| s.read().ledger(0).expect("ledger").len();
+    let ledger = |s: &HostStore| s.read().ledger(0).expect("ledger").len();
     let orphan = store
         .commit(&batch(10, Vec::new(), &[start("run-1", "flow.a")]))
         .expect_err("no");
@@ -215,7 +215,7 @@ fn the_typed_commit_reader_skips_run_start_bookkeeping() {
     cell.commit_run_start(commit, &start("run-1", "flow.a"))
         .expect("run start");
     assert_eq!(cell.commits().expect("typed commits").len(), 1);
-    let ledger = cell.store().read().ledger(0).expect("ledger");
+    let ledger = cell.owner().read().ledger(0).expect("ledger");
     assert!(
         ledger
             .iter()
@@ -226,7 +226,7 @@ fn the_typed_commit_reader_skips_run_start_bookkeeping() {
 #[test]
 fn run_question_source_types_uses_persisted_per_run_evidence_without_later_run_taint() {
     let mut store = store();
-    let commit_run = |s: &mut CellStore, time: u64, id: &str, sources: Vec<String>, req: bool| {
+    let commit_run = |s: &mut HostStore, time: u64, id: &str, sources: Vec<String>, req: bool| {
         let read = RunQuestionRead {
             run_id: id.into(),
             object_type: RUN.into(),
@@ -281,7 +281,7 @@ fn run_question_source_types_uses_persisted_per_run_evidence_without_later_run_t
 fn base_type_bulk_and_point_question_source_clearance_includes_run_subtypes() {
     let defs: Vec<ObjectTypeDef> = serde_json::from_str(SUB_DEFS).expect("sub defs");
     let mut store =
-        CellStore::open_in_memory(Model::from_definitions(&defs, &[]).expect("m")).expect("store");
+        HostStore::open_in_memory(Model::from_definitions(&defs, &[]).expect("m")).expect("store");
     let run_start = RunStart {
         run_id: "sub-1".into(),
         flow: FlowRef {

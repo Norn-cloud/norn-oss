@@ -65,14 +65,8 @@ fn envelope(id: &str, kind: &str, ns: &str, name: &str, payload: Value, deps: Va
 
 fn entity_artifact(id: &str, name: &str, object_type: &Value, deps: Value) -> Value {
     let (ns, disp) = name.split_once('.').expect("qualified name");
-    envelope(
-        id,
-        "entity",
-        ns,
-        disp,
-        ir::entity(object_type.clone()),
-        deps,
-    )
+    let payload = ir::entity(object_type.clone());
+    envelope(id, "entity", ns, disp, payload, deps)
 }
 
 fn parent_artifact(def: &Value) -> Value {
@@ -145,38 +139,25 @@ fn row_collection_configs_are_checked_in_the_child_type_environment() {
     mat["preconditions"] = json!(["self.double_quantity > 0"]);
     let mut unk = valid_collection_action();
     unk["untrustedPolicy"] = json!("silently ignored is unsafe");
+    let mut missing = valid_collection_action();
+    missing["preconditions"] = json!(["self.missing > 0"]);
+    let mut cycle = valid_collection_action();
+    cycle["preconditions"] = json!([]);
+    cycle["derive"]["quantity"] = json!("self.double_quantity");
+    let mut reserved = valid_collection_action();
+    reserved["derive"] = json!({"row_id":"self.quantity"});
+    let refused = |msg| Some((TARGET_NOT_WRITABLE, COLLECTIONS_PTR, msg));
+    let invalid = "action.validation.invalid_effect_program";
     let cases = [
         ("valid", valid_collection_action(), None),
-        (
-            "unknown prop",
-            j(
-                r#"{"id":"lines","preconditions":["self.missing > 0"],"derive":{"double_quantity":"self.quantity * 2"}}"#,
-            ),
-            Some((TARGET_NOT_WRITABLE, COLLECTIONS_PTR, "")),
-        ),
+        ("unknown prop", missing, refused("")),
         ("derived read", mat, None),
-        (
-            "derived cycle",
-            j(
-                r#"{"id":"lines","preconditions":[],"derive":{"double_quantity":"self.quantity * 2","quantity":"self.double_quantity"}}"#,
-            ),
-            Some((TARGET_NOT_WRITABLE, COLLECTIONS_PTR, "double_quantity")),
-        ),
-        (
-            "reserved row_id",
-            j(
-                r#"{"id":"lines","preconditions":["self.quantity > 0"],"derive":{"row_id":"self.quantity"}}"#,
-            ),
-            Some((TARGET_NOT_WRITABLE, COLLECTIONS_PTR, "")),
-        ),
+        ("derived cycle", cycle, refused("double_quantity")),
+        ("reserved row_id", reserved, refused("")),
         (
             "unknown member",
             unk,
-            Some((
-                "action.validation.invalid_effect_program",
-                "/payload/effectProgram",
-                "untrustedPolicy",
-            )),
+            Some((invalid, "/payload/effectProgram", "untrustedPolicy")),
         ),
     ];
     let entities = vec![
@@ -189,6 +170,30 @@ fn row_collection_configs_are_checked_in_the_child_type_environment() {
             None => assert_eq!(found, [], "{label}: {found:?}"),
             Some((c, p, m)) => assert_diag(&found, c, Some(p), m),
         }
+    }
+}
+
+#[test]
+fn placement_requires_resolved_owned_collections() {
+    use norn_checker::partition_analysis::PartitionGraph;
+    let mut edit = action_artifact(&row_effect(&valid_collection_action()));
+    edit["payload"]["writes"] = json!([]);
+    let action = serde_json::from_value(edit).expect("action");
+    for declared in [true, false] {
+        let mut parent = ordinary_parent_type();
+        if !declared {
+            parent["ownedCollections"] = json!([]);
+        }
+        let types = [parent, child_type("text", "integer")]
+            .map(|v| serde_json::from_value(v).expect("type"));
+        let graph =
+            PartitionGraph::from_artifacts(types, std::slice::from_ref(&action)).expect("graph");
+        let edge = &graph.actions()[ACTION_ARTIFACT];
+        assert_eq!(edge.complete, declared);
+        let [order, line] = [PARENT, CHILD].map(|name| norn_ir::ObjectTypeName(name.into()));
+        assert!(edge.writes.contains(&order));
+        assert_eq!(edge.writes.contains(&line), declared);
+        assert_eq!(edge.writes.len(), 1 + usize::from(declared));
     }
 }
 

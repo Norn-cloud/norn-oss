@@ -24,7 +24,7 @@ mod tests {
     use norn_api::scope::{CellScope, ScopeQuery};
     use norn_cell::engine::NativeEngine;
     use norn_cell::{
-        CellError, CellStore, InstalledDefinitionInput, MAIN_WORLD, Model, ObjectRecord,
+        CellError, HostStore, InstalledDefinitionInput, MAIN_WORLD, Model, ObjectRecord,
         SqliteCell, StoreOptions,
     };
     use norn_checker::{EntityArtifactSetContext, ReceiptSources, check_artifact_set_with_receipt};
@@ -72,25 +72,13 @@ mod tests {
     type ActionCell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 
     fn physical(org: &str) -> CellScope {
-        CellScope {
-            org_id: org.into(),
-            environment_id: ENV.into(),
-        }
+        crate::cell_fixture::physical_scope(org, ENV)
     }
     fn scope_query(org: &str) -> ScopeQuery {
-        ScopeQuery {
-            org_id: Some(org.into()),
-            environment_id: Some(ENV.into()),
-        }
+        crate::cell_fixture::query_scope(Some(org), Some(ENV))
     }
     fn scope_key(org: &str) -> ScopeKey {
-        ScopeKey {
-            org: org.into(),
-            environment: Some(ENV.into()),
-            tenant: None,
-            workspace: None,
-            business_unit: None,
-        }
+        physical(org).authz_key()
     }
     fn scope_key_from_map(scope: &BTreeMap<String, String>) -> ScopeKey {
         ScopeKey {
@@ -295,13 +283,7 @@ mod tests {
                     "unknown principal",
                 ));
             };
-            let key = ScopeKey {
-                org: scope.org_id.clone(),
-                environment: Some(scope.environment_id.clone()),
-                tenant: None,
-                workspace: None,
-                business_unit: None,
-            };
+            let key = scope.authz_key();
             let concrete = row.map_or(object_type, |rec| rec.object_type.as_str());
             let default_code = row.is_none().then_some("PUBLIC");
             let attributes = code_attrs(concrete, row.map(|rec| &rec.values), default_code);
@@ -471,7 +453,7 @@ mod tests {
             String::from_utf8(canonical_json_of(&fixture.envelopes).expect("canonical set"))
                 .expect("utf8");
         let mut store =
-            CellStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
+            HostStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
         let input = InstalledDefinitionInput {
             canonical_set,
             registry: vec![],
@@ -488,7 +470,7 @@ mod tests {
         (dir, path, model)
     }
     fn open_pack_actions(path: &Path, model: &Model) -> ActionCell {
-        let store = CellStore::open(path, model.clone(), StoreOptions::default()).expect("store");
+        let store = HostStore::open(path, model.clone(), StoreOptions::default()).expect("store");
         SqliteCell::new(store, &physical(ORG).key(), |cmd: &Command<JsonObject>| {
             cmd.payload.clone()
         })
@@ -499,7 +481,7 @@ mod tests {
         model: &Model,
         policy: CompartmentedPolicy,
     ) -> DevHost<NativeEngine> {
-        let store = CellStore::open(path, model.clone(), StoreOptions::default()).expect("reopen");
+        let store = HostStore::open(path, model.clone(), StoreOptions::default()).expect("reopen");
         DevHost::from_store(store, physical(ORG), |cmd: &Command<JsonObject>| {
             cmd.payload.clone()
         })
@@ -610,7 +592,7 @@ mod tests {
     }
     fn read_reveal_ledger_events(path: &Path, model: &Model) -> Vec<(String, String, String)> {
         let store =
-            CellStore::open(path, model.clone(), StoreOptions::default()).expect("open store");
+            HostStore::open(path, model.clone(), StoreOptions::default()).expect("open store");
         store
             .read()
             .ledger_page(0, 500)
@@ -824,7 +806,7 @@ mod tests {
     }
 
     fn assert_action_ref_refusals(cell: &mut ActionCell, env: &ActionEnv<'_>) {
-        let before = cell.store().read().dump().expect("dump before");
+        let before = cell.owner().read().dump().expect("dump before");
         let absent_err = run_action(
             cell,
             env,
@@ -889,7 +871,7 @@ mod tests {
             ),
             "got {err:?}"
         );
-        assert_eq!(cell.store().read().dump().expect("dump after"), before);
+        assert_eq!(cell.owner().read().dump().expect("dump after"), before);
     }
 
     #[test]
@@ -921,7 +903,7 @@ mod tests {
                 )
                 .expect("unmarked ACTION-REF-IFC-1 createLinks must commit cleanly");
                 let links = cell
-                    .store()
+                    .owner()
                     .read()
                     .links(MAIN_WORLD, DISPATCH, "dossier", &disp_id)
                     .expect("read committed dossier link");

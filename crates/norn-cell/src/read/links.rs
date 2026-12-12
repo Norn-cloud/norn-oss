@@ -11,7 +11,7 @@ use norn_projections::sqlite_ddl::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{StoreReader, decode_receipts, decode_row, query_projected, to_i64, to_u64};
+use super::{HostReader, decode_receipts, decode_row, query_projected, to_i64, to_u64};
 use crate::codec::{DecodeContext, ValueOwner};
 use crate::engine::{MAX_PARAMETERS, MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
@@ -50,7 +50,7 @@ pub struct LinkRecord {
     pub values: BTreeMap<String, Value>,
 }
 
-/// One live link, as [`StoreReader::links_touching`] names it.
+/// One live link, as [`HostReader::links_touching`] names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkRef {
     /// The link's declaring (source) type.
@@ -441,7 +441,7 @@ pub struct LinkReadPage {
     pub has_more_candidates: bool,
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// The links `link` from `source` (of `object_type`) in `world`, by target id.
     /// # Errors
     /// Unknown type or link; SQL engine or decode errors.

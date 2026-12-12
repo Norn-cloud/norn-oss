@@ -18,6 +18,7 @@ use crate::entity_instance::{
 
 mod bounds;
 use bounds::{bounded, bounded_additivity};
+mod bindings;
 mod endorsement;
 mod lifecycles;
 mod source_acl;
@@ -880,6 +881,9 @@ fn diff_changed_artifact(
             if old_payload != new_payload {
                 push_narrowing(out, "law_contract_changed", &previous.artifact_id, None, None, Vec::new(), "protected law contract changed; retain inherited laws and add conjunctive identities for tightening".to_owned());
             }
+        }
+        (ArtifactKind::BusinessPack, ArtifactKind::BusinessPack) => {
+            bindings::diff(&previous.artifact_id, &old_payload, &new_payload, out);
         }
         (ArtifactKind::Action | ArtifactKind::Mapping | ArtifactKind::Law, _) => {
             artifact_removal(previous, out);

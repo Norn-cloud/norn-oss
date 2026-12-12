@@ -99,7 +99,7 @@ impl LocalCell {
     pub fn checkpoint_wal(&self) -> Result<(), Refusal> {
         let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
         let cell = self.host.cell()?;
-        cell.store().checkpoint_wal().map_err(Refusal::host)
+        cell.owner().checkpoint_wal().map_err(Refusal::host)
     }
 
     /// Copy the committed state of the cell file at `src` to a standalone

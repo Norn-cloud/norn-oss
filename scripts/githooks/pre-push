@@ -2,21 +2,133 @@
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
-if [[ -f ${NORN_GUARD_BIN:-} && -x ${NORN_GUARD_BIN:-} ]]; then
-  bin=$NORN_GUARD_BIN
-  [[ $bin == */* ]] || bin="./$bin"
-elif [[ -x $root/crates/norn-skeleton-guard/target/release/norn-guard ]]; then
-  bin=$root/crates/norn-skeleton-guard/target/release/norn-guard
-elif [[ -x $root/target/release/norn-guard ]]; then
-  bin=$root/target/release/norn-guard
-elif ! bin=$(command -v norn-guard); then
-  printf '%s\n' 'pre-push: build or install norn-guard to run the push check.' >&2
-  [[ ${NORN_GUARD_STRICT:-0} != 1 ]]
-  exit
+cd "$root"
+if [[ -n ${NORN_GATE_BIN:-} ]]; then
+  bin=$NORN_GATE_BIN
+elif [[ -x $root/crates/norn-skeleton-guard/target/release/norn-gate ]]; then
+  bin=$root/crates/norn-skeleton-guard/target/release/norn-gate
+elif [[ -x $root/target/release/norn-gate ]]; then
+  bin=$root/target/release/norn-gate
+else
+  bin=$(command -v norn-gate || true)
 fi
+if [[ ! -f $bin || ! -x $bin ]]; then
+  echo "pre-push: build or install norn-gate first" >&2
+  exit 2
+fi
+[[ $bin == /* ]] || bin="$root/$bin"
+export RUSTUP_TOOLCHAIN=1.100.0
+rustfmt --version >&2
 
+partners=()
 base=${NORN_CI_BASE:-oss/main}
-if [[ $base == oss/main ]] && ! git rev-parse --verify --quiet 'oss/main^{commit}' > /dev/null; then
-  base=origin/main
+if [[ ${1:-} == --merge ]]; then
+  base=${2:?supply a fetched base}
+  candidates=(HEAD)
+  partners=("${@:3}")
+else
+  if [[ -z ${NORN_CI_BASE:-} ]] && ! git remote get-url oss >/dev/null 2>&1; then
+    base=origin/main
+  fi
+  candidates=()
+  while read -r _ oid _ _; do
+    [[ $oid =~ ^0+$ ]] && continue
+    candidates+=("$oid")
+  done
+  (( ${#candidates[@]} )) || exit 0
 fi
-exec "$bin" local --fast --root "$root" --base "$base"
+pin=$(git rev-parse --verify --end-of-options "$base^{commit}") || {
+  echo "pre-push: fetch $base before checking the merge" >&2
+  exit 2
+}
+# A pre-push hook inherits the caller's repository environment. Do not let
+# those variables redirect commands in the temporary checkout to its index.
+mapfile -t git_vars < <(git rev-parse --local-env-vars)
+unset "${git_vars[@]}"
+scratch=${XDG_CACHE_HOME:-$HOME/.cache}/agent-scratch
+mkdir -p "$scratch"
+tmp=$(mktemp -d "$scratch/norn-merge.XXXXXXXX")
+cleanup() {
+  if [[ -e $tmp/tree/.git ]]; then
+    git -C "$root" worktree remove --force "$tmp/tree" || return 1
+  fi
+  rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+check_candidate() (
+  refs=("$1" "${partners[@]}")
+  heads=()
+  for ref in "${refs[@]}"; do
+    head=$(git rev-parse --verify --end-of-options "$ref^{commit}")
+    heads+=("$head")
+  done
+  # Pairwise conflicts are diagnostic. Only the ordered merge determines
+  # whether an earlier resolution already handled a conflicting pair.
+  candidate=$pin
+  for index in "${!heads[@]}"; do
+    head=${heads[index]}
+    echo "pre-push: checking ${refs[index]} ($head) against $candidate" >&2
+    if git merge-base --is-ancestor "$head" "$candidate"; then
+      continue
+    elif git merge-base --is-ancestor "$candidate" "$head"; then
+      candidate=$head
+    else
+      if ! git merge-tree --write-tree "$candidate" "$head" >"$tmp/result"; then
+        cat "$tmp/result" >&2
+        if (( ${#heads[@]} > 1 )); then
+          refs=("$base" "${refs[@]}")
+          heads=("$pin" "${heads[@]}")
+          for i in "${!heads[@]}"; do
+            for ((j=i+1; j<${#heads[@]}; j++)); do
+              if ! git merge-tree --write-tree "${heads[i]}" "${heads[j]}" >"$tmp/pair"; then
+                echo "pre-push: conflict between ${refs[i]} and ${refs[j]}" >&2
+                grep '^CONFLICT' "$tmp/pair" >&2 || cat "$tmp/pair" >&2
+              fi
+            done
+          done
+        fi
+        exit 1
+      fi
+      read -r tree <"$tmp/result"
+      candidate=$(git -c user.name=preflight -c user.email=preflight@localhost commit-tree "$tree" -p "$candidate" -p "$head" -m 'Prospective merge')
+    fi
+  done
+  if [[ $candidate == "$pin" ]]; then
+    echo "pre-push: no new commits relative to the base" >&2
+    exit 0
+  fi
+  if [[ $candidate != "$(git rev-parse HEAD)" || -n $(git status --porcelain --untracked-files=normal) ]]; then
+    git worktree add --quiet --detach --no-checkout "$tmp/tree" "$candidate"
+    cd "$tmp/tree"
+    git read-tree --reset -u HEAD
+  fi
+  if ! "$bin" --help | grep -F 'local --merge' >/dev/null; then
+    echo "pre-push: installed guard predates merge checks. Rebuild the guard before relying on its results." >&2
+  fi
+  result=0
+  "$bin" local --fast --root "$PWD" --base "$pin" || result=1
+  "$bin" report --tests --root "$PWD" --base "$pin" --top 1 || result=1
+  python3 -I "$root/scripts/ci/name_gate.py" changed --base "$pin" || result=1
+  if [[ $(git rev-parse HEAD) != "$candidate" || -n $(git status --porcelain --untracked-files=normal) ]]; then
+    echo 'pre-push: checkout changed during validation' >&2
+    exit 1
+  fi
+  for index in "${!heads[@]}"; do
+    if [[ $(git -C "$root" rev-parse --verify --end-of-options "${refs[index]}^{commit}") != "${heads[index]}" ]]; then
+      echo "pre-push: ${refs[index]} moved during validation" >&2
+      exit 1
+    fi
+  done
+  exit "$result"
+)
+for oid in "${candidates[@]}"; do
+  check_candidate "$oid" </dev/null
+  if [[ -e $tmp/tree/.git ]]; then
+    git worktree remove --force "$tmp/tree"
+  fi
+done
+[[ $(git rev-parse --verify --end-of-options "$base^{commit}") == "$pin" ]] || {
+  echo "pre-push: $base moved during validation" >&2
+  exit 1
+}

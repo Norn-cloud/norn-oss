@@ -11,7 +11,7 @@ use norn_cell::federation::{
     ActorReceipt, AuthorityBoundary, AuthorityKind, CellCommand, CellSplitHandoff, FederationError,
     NornCell, PartitionPlacement, PartitionTopology,
 };
-use norn_cell::{CellError, CellStore, MAIN_WORLD, Model, SqliteCell, StoreOptions};
+use norn_cell::{CellError, HostStore, MAIN_WORLD, Model, SqliteCell, StoreOptions};
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 use norn_kernel::cell_commitment::{
     CommitmentEnvelope, CommitmentError, CommitmentId, CommitmentState,
@@ -181,7 +181,7 @@ fn cell_at(path: &Path, switch: &FaultSwitch) -> Check<Cell<FaultEngine<NativeEn
         NativeEngine::open_unsynced(path, StoreOptions::default()),
     )?;
     let fault = FaultEngine::new(engine, switch.clone());
-    let store = checked("reopen cell", CellStore::from_engine(fault, model()))?;
+    let store = checked("reopen cell", HostStore::from_engine(fault, model()))?;
     checked(
         "bind scope",
         SqliteCell::new(store, SCOPE, |cmd: &Command<String>| cmd.payload.clone()),
@@ -200,7 +200,7 @@ fn put(expected: u64, value: u32) -> Turn {
     }
 }
 fn value<E: norn_cell::engine::SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     world: &str,
 ) -> Check<Option<RuntimeValue>> {
     Ok(
@@ -241,7 +241,7 @@ impl CellHistory {
         } else {
             self.version
         };
-        let before = checked("pre-write head", self.cell().store().verified_head())?;
+        let before = checked("pre-write head", self.cell().owner().verified_head())?;
         if let Some(at_statement) = crash_at {
             self.switch.arm(EngineFault {
                 kind: EngineFaultKind::Crash,
@@ -255,14 +255,14 @@ impl CellHistory {
             flag("scheduled commit crash fired", fired)?;
             flag("crashed write refused", result.is_err())?;
             self.reopen()?;
-            let head = checked("recovered head", self.cell().store().verified_head())?;
+            let head = checked("recovered head", self.cell().owner().verified_head())?;
             require("crashed commit left no ledger receipt", &head, &before)?;
         } else if stale {
             flag(
                 "stale fact CAS refused",
                 matches!(result, Err(CommitError::Conflict { .. })),
             )?;
-            let post = checked("post-CAS head", self.cell().store().verified_head())?;
+            let post = checked("post-CAS head", self.cell().owner().verified_head())?;
             require("stale write left no ledger receipt", &post, &before)?;
         } else {
             checked("live write", result)?;
@@ -274,14 +274,14 @@ impl CellHistory {
     #[allow(clippy::arithmetic_side_effects, reason = "bounded test counter")]
     fn retry(&mut self, key: u32) -> Check {
         let fresh = self.keys.insert(key);
-        let before = checked("before retry", self.cell().store().verified_head())?;
+        let before = checked("before retry", self.cell().owner().verified_head())?;
         let events = vec![RuntimeValue::from("fixture.retry")];
         checked(
             "idempotent event",
             self.cell()
                 .commit_host_events_idempotently(&format!("protocol-{key}"), events),
         )?;
-        let after = checked("after retry", self.cell().store().verified_head())?;
+        let after = checked("after retry", self.cell().owner().verified_head())?;
         let expected = before.commits + u64::from(fresh);
         require(
             "exactly one event receipt per key",
@@ -292,7 +292,7 @@ impl CellHistory {
     fn fork(&mut self) -> Check {
         let live = checked(
             "open fork source",
-            CellStore::open(&self.path("live.sqlite"), model(), StoreOptions::default()),
+            HostStore::open(&self.path("live.sqlite"), model(), StoreOptions::default()),
         )?;
         let head = checked("fork head", live.verified_head())?;
         let fork = checked("committed fork", live.fork(BRANCH, &head))?;
@@ -321,16 +321,16 @@ impl CellHistory {
     #[allow(clippy::expect_used, reason = "open fork always has a pin")]
     fn replay_fork(&mut self) -> Check {
         if let Some((fork, _, _, closed)) = &self.fork {
-            let res = fork.store().verified_head();
+            let res = fork.owner().verified_head();
             if *closed {
                 let closed_err = matches!(res, Err(CellError::ForkClosed { .. }));
                 flag("closed fork cannot replay", closed_err)?;
             } else {
                 let head = checked("fork tip", res)?;
-                let replayed = checked("fork replay", fork.store().read().verify_ledger())?;
+                let replayed = checked("fork replay", fork.owner().read().verify_ledger())?;
                 require("fork receipts replay to tip", &replayed, &head)?;
-                let base = fork.store().fork_pin().expect("fork pin").base.commits;
-                let suffix = checked("fork suffix", fork.store().read().receipts_after(base, 64))?;
+                let base = fork.owner().fork_pin().expect("fork pin").base.commits;
+                let suffix = checked("fork suffix", fork.owner().read().receipts_after(base, 64))?;
                 let local = suffix
                     .iter()
                     .all(|rec| rec.fork_pin().is_some_and(|pin| pin.world == BRANCH));
@@ -384,7 +384,7 @@ impl CellHistory {
     fn backup(&mut self) -> Check {
         let live = checked(
             "open backup source",
-            CellStore::open(&self.path("live.sqlite"), model(), StoreOptions::default()),
+            HostStore::open(&self.path("live.sqlite"), model(), StoreOptions::default()),
         )?;
         let head = checked("backup head", live.verified_head())?;
         checked(
@@ -401,7 +401,7 @@ impl CellHistory {
                 "restore backup",
                 NativeEngine::open_in_memory_from_file(&src),
             )?;
-            let restored = checked("admit restored", CellStore::from_engine(engine, model()))?;
+            let restored = checked("admit restored", HostStore::from_engine(engine, model()))?;
             let restored_head = checked("restored head", restored.verified_head())?;
             require(
                 "restored watermark is exact backup cut",
@@ -432,20 +432,20 @@ impl CellHistory {
     fn check_state(&mut self) -> Check {
         let version = self.version;
         let active = (self.active != 0).then_some(self.active);
-        let reader = self.cell().store().read();
+        let reader = self.cell().owner().read();
         let live_ver = checked("live version", reader.version(MAIN_WORLD, ITEM, "item"))?;
         require("live object version", &live_ver, &version)?;
         let rev = checked("active rev", reader.active_definitions_identity())?.map(|(v, _)| v);
         require("definition cutover survived", &rev, &active)?;
-        let row = value(self.cell().store(), MAIN_WORLD)?;
+        let row = value(self.cell().owner(), MAIN_WORLD)?;
         require("live and fork writes are isolated", &row, &self.latest)?;
         if let Some((fork, _, expected, closed)) = &self.fork {
             if *closed {
-                let res = fork.store().read().object(MAIN_WORLD, ITEM, "item");
+                let res = fork.owner().read().object(MAIN_WORLD, ITEM, "item");
                 let closed_err = matches!(res, Err(CellError::ForkClosed { .. }));
                 flag("discarded fork denies rows", closed_err)?;
             } else {
-                let frow = value(fork.store(), MAIN_WORLD)?;
+                let frow = value(fork.owner(), MAIN_WORLD)?;
                 require(
                     "fork sees pinned prefix and its own writes",
                     &frow,
@@ -572,12 +572,12 @@ fn callbacks(trace: &[Callback]) -> Check {
         let exp = consumed.then(|| RuntimeValue::from(1_i64));
         require(
             "worker applied once across restarts",
-            &value(cell.store(), MAIN_WORLD)?,
+            &value(cell.owner(), MAIN_WORLD)?,
             &exp,
         )?;
         let ver = checked(
             "worker version",
-            cell.store().read().version(MAIN_WORLD, ITEM, "item"),
+            cell.owner().read().version(MAIN_WORLD, ITEM, "item"),
         )?;
         require(
             "duplicate consumption never writes",
@@ -658,7 +658,7 @@ fn open_fault_actor(
     let fault = FaultEngine::new(engine, switch.clone());
     let store = checked(
         "bound store",
-        CellStore::from_engine_bound(fault, empty_model(), &owner.cell),
+        HostStore::from_engine_bound(fault, empty_model(), &owner.cell),
     )?;
     checked(
         "open actor",
@@ -671,7 +671,7 @@ fn try_open_native_actor(
     topology: &PartitionTopology,
 ) -> Result<NornCell<NativeEngine>, FederationError> {
     let engine = NativeEngine::open_unsynced(path, StoreOptions::default())?;
-    let store = CellStore::from_engine_bound(engine, empty_model(), &owner.cell)?;
+    let store = HostStore::from_engine_bound(engine, empty_model(), &owner.cell)?;
     NornCell::open(store, SCOPE.into(), owner, topology.clone())
 }
 
@@ -872,8 +872,9 @@ impl EscrowCluster {
         let recipient = self.node_of(msg.recipient());
         let now = self.now;
         let first = checked("deliver", self.actor(recipient).receive(now, &sender, &msg))?;
+        self.reopen(recipient)?;
         let replay = checked("dedupe", self.actor(recipient).receive(now, &sender, &msg))?;
-        require("inbox dedupe returns same receipt", &replay, &first)?;
+        require("durable lost-reply replay matches receipt", &replay, &first)?;
         if msg.state.is_terminal() && msg.state != CommitmentState::Accepted {
             self.settled.insert(msg.commitment.id);
         }

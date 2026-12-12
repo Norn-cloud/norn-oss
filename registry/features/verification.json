@@ -75,7 +75,7 @@
         "law-proof-escape"
       ],
       "probe": {
-        "drive": "Run `norn-guard check --only laws` from the workspace.",
+        "drive": "Run `norn-gate check --only laws` from the workspace.",
         "observableEndState": "All ten laws name enabled executable evidence, and the proof escape scan accepts no new occurrences.",
         "gotchas": [
           "The guard checks evidence registration. The corresponding test jobs execute the evidence."

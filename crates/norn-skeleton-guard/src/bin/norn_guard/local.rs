@@ -14,6 +14,15 @@ use serde::Serialize;
 
 use super::{WorkspaceArgs, render_human, write_report};
 
+#[derive(Default, PartialEq, Eq)]
+enum LocalMode {
+    #[default]
+    Standard,
+    Fast,
+    Merge,
+    Ci,
+}
+
 #[derive(Default)]
 pub(super) struct Args {
     pub(super) workspace: WorkspaceArgs,
@@ -22,7 +31,8 @@ pub(super) struct Args {
     pub(super) jobs: Option<usize>,
     pub(super) fmt: Option<bool>,
     pub(super) changed: bool,
-    pub(super) fast: bool,
+    mode: LocalMode,
+    partners: Vec<String>,
     cargo: BTreeSet<&'static str>,
     pub(super) all: bool,
 }
@@ -38,18 +48,29 @@ impl Args {
     ) -> Result<(), String> {
         let command = if local { "local" } else { "lint" };
         match flag {
+            "--with" if local => self.partners.push(value()?),
             "--base" => self.base = Some(value()?),
             "--cache-dir" => self.cache_dir = Some(value()?.into()),
             "--jobs" => self.jobs = Some(super::jobs(&value()?)?),
             "--fmt" if bare => self.fmt = Some(true),
             "--no-fmt" if bare => self.fmt = Some(false),
             "--changed" if bare && !local => self.changed = true,
-            "--fast" | "--no-cargo" if bare && local => self.fast = true,
+            "--fast" | "--no-cargo"
+                if bare && local && matches!(self.mode, LocalMode::Standard | LocalMode::Fast) =>
+            {
+                self.mode = LocalMode::Fast;
+            }
             "--clippy" if bare && local => {
                 self.cargo.insert("clippy");
             }
             "--test" if bare && local => {
                 self.cargo.insert("test");
+            }
+            "--ci" if bare && local && self.mode == LocalMode::Standard => {
+                self.mode = LocalMode::Ci;
+            }
+            "--merge" if bare && local && self.mode == LocalMode::Standard => {
+                self.mode = LocalMode::Merge;
             }
             "--all" if bare && local => self.all = true,
             _ => return Err(format!("{command} does not support {arg}")),
@@ -132,23 +153,18 @@ fn rust_paths(
 struct LocalReport {
     ok: bool,
     guards: Option<GuardReport>,
+    warnings: Vec<Violation>,
     violations: Vec<Violation>,
     timings: BTreeMap<&'static str, u128>,
 }
 
-fn run_tool(
-    root: &Path,
-    invocation: &mut Command,
-    missing_ok: bool,
-    json: bool,
-) -> Result<bool, String> {
+fn run_tool(root: &Path, invocation: &mut Command, json: bool) -> Result<bool, String> {
     invocation.current_dir(root);
     if json {
         invocation.stdout(Stdio::from(io::stderr()));
     }
     match invocation.status() {
         Ok(status) => Ok(status.success()),
-        Err(err) if missing_ok && err.kind() == io::ErrorKind::NotFound => Ok(true),
         Err(err) => Err(format!("run {}: {err}", invocation.get_program().display())),
     }
 }
@@ -173,7 +189,7 @@ fn formatter(rust: &[&Path]) -> Command {
 }
 
 fn format_files(root: &Path, rust: &[PathBuf], args: &Args) -> Result<bool, String> {
-    let jobs = if args.fast {
+    let jobs = if args.mode == LocalMode::Fast {
         args.jobs
             .or_else(|| std::env::var("NORN_GUARD_JOBS").ok()?.parse().ok())
             .filter(|jobs| *jobs > 0)
@@ -187,7 +203,7 @@ fn format_files(root: &Path, rust: &[PathBuf], args: &Args) -> Result<bool, Stri
     if jobs == 1 {
         let rust: Vec<_> = rust.iter().map(PathBuf::as_path).collect();
         for paths in rust.chunks(128) {
-            if !run_tool(root, &mut formatter(paths), true, args.workspace.json)? {
+            if !run_tool(root, &mut formatter(paths), args.workspace.json)? {
                 return Ok(false);
             }
         }
@@ -237,7 +253,6 @@ fn format_files(root: &Path, rust: &[PathBuf], args: &Args) -> Result<bool, Stri
                             .map_err(|err| err.to_string())?;
                         ok &= output.status.success();
                     }
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
                     Err(err) => return Err(format!("run rustfmt: {err}")),
                 }
             }
@@ -353,7 +368,7 @@ fn cargo_stage(
         if command == "clippy" {
             cargo.args(["--all-targets", "--", "-D", "warnings"]);
         }
-        ok &= run_tool(root, &mut cargo, false, json)?;
+        ok &= run_tool(root, &mut cargo, json)?;
     }
     Ok(ok)
 }
@@ -378,9 +393,11 @@ fn check_changed(
         })
         .cloned()
         .collect();
-    if !local {
+    if !local || args.mode == LocalMode::Fast {
         let stage = Instant::now();
-        report.violations = lint::rust(root, &rust, cache, args.jobs)?;
+        (report.warnings, report.violations) = lint::rust(root, &rust, cache, args.jobs)?
+            .into_iter()
+            .partition(|hit| hit.rule == "similar-binding");
         report.timings.insert("lint", stage.elapsed().as_millis());
     }
     let stage = Instant::now();
@@ -403,10 +420,17 @@ pub(super) fn run(
     cache: Option<&Path>,
     config: Option<&Path>,
 ) -> Result<bool, String> {
+    if !args.partners.is_empty() && args.mode != LocalMode::Merge {
+        return Err("--with requires local --merge".into());
+    }
+    if matches!(args.mode, LocalMode::Ci | LocalMode::Merge) {
+        return affected_ci(root, args, base, config);
+    }
     let start = Instant::now();
     let mut report = LocalReport {
         ok: true,
         guards: None,
+        warnings: Vec::new(),
         violations: Vec::new(),
         timings: BTreeMap::new(),
     };
@@ -429,7 +453,7 @@ pub(super) fn run(
         report.ok &= guards.ok;
         report.guards = Some(guards);
     };
-    let paths = if local && args.fast {
+    let paths = if local && args.mode == LocalMode::Fast {
         std::thread::scope(|scope| {
             let task = scope.spawn(|| {
                 let stage = Instant::now();
@@ -449,7 +473,7 @@ pub(super) fn run(
         }
         check_changed(root, args, local, base, cache, &mut report)?
     };
-    if local && !args.fast && !args.cargo.is_empty() && report.ok {
+    if local && args.mode == LocalMode::Standard && !args.cargo.is_empty() && report.ok {
         let packages = packages(root, &paths, args.all)?;
         let jobs = args
             .jobs
@@ -467,6 +491,9 @@ pub(super) fn run(
         if let Some(guards) = &report.guards {
             render_human(guards, false, top, out)?;
         }
+        for warning in &report.warnings {
+            writeln!(out, "warning: {warning}")?;
+        }
         for finding in report
             .violations
             .iter()
@@ -483,4 +510,90 @@ pub(super) fn run(
         writeln!(out, "total: {total}ms")
     })?;
     Ok(report.ok)
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "explicitly requested repository CI groups"
+)]
+fn affected_ci(
+    root: &Path,
+    args: &Args,
+    base: Option<&str>,
+    config: Option<&Path>,
+) -> Result<bool, String> {
+    if args.all
+        || !args.cargo.is_empty()
+        || args.workspace.json
+        || args.fmt.is_some()
+        || config.is_some()
+        || args.jobs.is_some()
+        || args.cache_dir.is_some()
+        || args.workspace.no_cache
+        || args.workspace.top.is_some()
+    {
+        return Err(
+            "use --root and --base for preflight, with optional --with refs for --merge".into(),
+        );
+    }
+    let base = base.ok_or("preflight needs a fetched base ref")?;
+    if args.mode == LocalMode::Merge {
+        let mut hook = Command::new("bash");
+        hook.args(["scripts/githooks/pre-push", "--merge", base])
+            .args(&args.partners)
+            .env(
+                "NORN_GATE_BIN",
+                std::env::current_exe().map_err(|err| err.to_string())?,
+            );
+        return run_tool(root, &mut hook, false);
+    }
+    let pin = super::git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{base}^{{commit}}"),
+        ],
+    )
+    .ok_or_else(|| format!("fetch the comparison base {base:?} before preflight"))?;
+    let head = super::git(root, &["rev-parse", "HEAD"]).ok_or("cannot identify HEAD")?;
+    if pin == head || super::git(root, &["merge-base", &pin, &head]).as_ref() != Some(&pin) {
+        return Err(format!(
+            "merge {base} ({pin}) into the candidate before preflight, and check a distinct commit"
+        ));
+    }
+    let clean = || {
+        super::git(root, &["status", "--porcelain", "--untracked-files=normal"])
+            .is_some_and(|s| s.is_empty())
+    };
+    if !clean() {
+        return Err("CI selects committed files. Commit changes before local --ci".into());
+    }
+    let hooks = super::git(root, &["config", "--get", "core.hooksPath"]);
+    if hooks.as_deref() != Some("scripts/githooks") {
+        writeln!(io::stderr().lock(),
+            "repository pre-push hook path is inactive. Run bash scripts/ci/install-githooks.sh to install it"
+        ).map_err(|err| err.to_string())?;
+    }
+    writeln!(io::stderr().lock(),
+        "Affected CI groups for {head} against {pin}, Rust 1.100.0. Hosted workflow checks remain separate."
+    ).map_err(|err| err.to_string())?;
+    let mut passed = true;
+    for group in ["core", "checks", "native-1", "native-2"] {
+        let mut command = Command::new("bash");
+        command
+            .args(["scripts/ci/moon-group.sh", group, "--summary", "detailed"])
+            .env("NORN_CI_SCOPE", "affected")
+            .env("NORN_CI_BASE", &pin)
+            .env("NORN_GUARD_CACHE_HIT", "false")
+            .env("RUSTUP_TOOLCHAIN", "1.100.0");
+        passed &= run_tool(root, &mut command, false)?;
+        if !clean() || super::git(root, &["rev-parse", "HEAD"]).as_ref() != Some(&head) {
+            return Err(format!(
+                "checkout changed during {group}. Preflight invalidated"
+            ));
+        }
+    }
+    Ok(passed)
 }

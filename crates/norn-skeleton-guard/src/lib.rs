@@ -40,10 +40,14 @@ mod constructed_variants;
 pub mod datalog_laws;
 mod datalog_wiring;
 mod dead_enum_variants;
+mod dependency_manifest;
+pub use dependency_manifest::check_declared_dependencies;
+mod diagnostic_registry;
 mod disclosure_boundary;
 mod laws;
 pub mod lint_pin;
 pub mod loc_cap;
+mod locale_maps;
 pub mod markdown;
 mod no_float_money;
 mod no_wire_usize;
@@ -58,11 +62,13 @@ mod route_authz;
 mod runtime_reachability;
 mod rust_format;
 mod script_hygiene;
+mod shared_fixture;
 mod soundness_guards;
 mod source_guards;
 mod stub_boundary_args;
 pub mod test_loc;
 pub mod tzdb_pin;
+mod v2_artifact_parity;
 mod v2_reachability;
 pub mod workspace;
 mod workspace_files;
@@ -1055,15 +1061,24 @@ fn check_norn_edge(
     seen: &mut BTreeSet<(&'static str, &'static str)>,
     out: &mut Vec<Violation>,
 ) {
+    check_norn_edge_kind(rule, &dep.name, dep.kind, seen, out);
+}
+
+fn check_norn_edge_kind(
+    rule: &CrateRule,
+    dep_name: &str,
+    kind: DependencyKind,
+    seen: &mut BTreeSet<(&'static str, &'static str)>,
+    out: &mut Vec<Violation>,
+) {
     let name = rule.name.as_str();
-    let dep_name = dep.name.as_str();
     if crate_rule(dep_name).is_some_and(|target| target.ring == Ring::TestSupport) {
-        if dep.kind != DependencyKind::Development {
+        if kind != DependencyKind::Development {
             out.push(violation(
                 "test-support-dev-only",
                 format!(
                     "`{name}` → `{dep_name}` ({} dependency): test-support crates may only be dev-dependencies",
-                    kind_label(dep.kind)
+                    kind_label(kind)
                 ),
             ));
         }
@@ -1073,12 +1088,12 @@ fn check_norn_edge(
         return;
     }
     if lists(&rule.dev_only_norn, dep_name) {
-        if dep.kind != DependencyKind::Development {
+        if kind != DependencyKind::Development {
             out.push(violation(
                 "norn-dev-only-edge",
                 format!(
                     "`{name}` → `{dep_name}` ({} dependency): SKELETON.md admits this edge only as a dev-dependency",
-                    kind_label(dep.kind)
+                    kind_label(kind)
                 ),
             ));
         }
@@ -1095,7 +1110,7 @@ fn check_norn_edge(
         "norn-edge",
         format!(
             "`{name}` → `{dep_name}` ({} dependency) is not an allowed SKELETON.md edge",
-            kind_label(dep.kind)
+            kind_label(kind)
         ),
     ));
 }
@@ -1116,6 +1131,19 @@ fn check_third_party(
     {
         check_zen_dependency(name, dep, kind, pin, workspace_root, out);
     }
+    check_third_party_kind(rule, dep_name, dep.kind, pin.map(|(pin, _)| pin), seen, out);
+}
+
+fn check_third_party_kind(
+    rule: &CrateRule,
+    dep_name: &str,
+    dependency_kind: DependencyKind,
+    pin: Option<&ZenPin>,
+    seen: &mut BTreeSet<(&'static str, &'static str)>,
+    out: &mut Vec<Violation>,
+) {
+    let name = rule.name.as_str();
+    let kind = kind_label(dependency_kind);
     let intra_vendor = rule.ring == Ring::Vendored && is_zen_crate(dep_name);
     if let Some((_, owner)) = SINGLE_OWNER.iter().find(|(krate, _)| *krate == dep_name)
         && *owner != name
@@ -1127,11 +1155,11 @@ fn check_third_party(
         ));
     }
     if rule.ring == Ring::Vendored {
-        let banned = pin.is_some_and(|(pin, _)| {
+        let banned = pin.is_some_and(|pin| {
             pin.forbidden.iter().any(|krate| krate == dep_name)
                 || pin.forbidden_wasm32.iter().any(|krate| krate == dep_name)
         });
-        if dep.kind != DependencyKind::Development
+        if dependency_kind != DependencyKind::Development
             && (banned || RING0_FORBIDDEN_EVALUATORS.contains(&dep_name))
         {
             out.push(violation(
@@ -1144,7 +1172,7 @@ fn check_third_party(
         return;
     }
     if rule.ring == Ring::TestSupport {
-        if dep.kind != DependencyKind::Development && !lists(&rule.third_party, dep_name) {
+        if dependency_kind != DependencyKind::Development && !lists(&rule.third_party, dep_name) {
             out.push(violation(
                 "test-support-unlisted",
                 format!(
@@ -1177,7 +1205,7 @@ fn check_third_party(
             ),
         ));
     }
-    if dep.kind == DependencyKind::Development || lists(&rule.third_party, dep_name) {
+    if dependency_kind == DependencyKind::Development || lists(&rule.third_party, dep_name) {
         return;
     }
     if let Some((krate, known, _)) = KNOWN_THIRD_PARTY_VIOLATIONS
@@ -1417,7 +1445,7 @@ fn baseline_set(root: &serde_json::Value, key: &str) -> Result<BTreeSet<String>,
 /// An allowlist entry absent from the baseline fails (allowlists cannot
 /// grow), and a baseline entry absent from the allowlist fails (the baseline
 /// shrinks in lockstep). Growth of the baseline itself across PRs is rejected
-/// in CI by `norn-guard check --only baseline-shrink-only`.
+/// in CI by `norn-gate check --only baseline-shrink-only`.
 ///
 /// # Errors
 ///

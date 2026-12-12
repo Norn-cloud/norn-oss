@@ -1209,11 +1209,27 @@
       "no_fix": null
     },
     {
+      "code": "core.composition.ambiguous_provider",
+      "tier": "T3",
+      "severity": "error",
+      "message": "Multiple providers match the required effect.",
+      "fix": "Choose the intended provider in this scope and pin its instance and release in the import.",
+      "no_fix": null
+    },
+    {
       "code": "core.composition.duplicate_instance",
       "tier": "T3",
       "severity": "error",
       "message": "instance ID must be unique in the retained scoped graph",
       "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path.",
+      "no_fix": null
+    },
+    {
+      "code": "core.composition.incompatible_binding",
+      "tier": "T3",
+      "severity": "error",
+      "message": "The selected provider does not offer the required effect in this scope.",
+      "fix": "Compare the selected offer with the required effect and pin a compatible provider in the same scope.",
       "no_fix": null
     },
     {
@@ -1225,11 +1241,27 @@
       "no_fix": null
     },
     {
+      "code": "core.composition.invalid_contract",
+      "tier": "T3",
+      "severity": "error",
+      "message": "The binding contract is invalid or unsupported.",
+      "fix": "Use a supported binding version, complete every effect field and list each offered capability in provides.",
+      "no_fix": null
+    },
+    {
       "code": "core.composition.mapping_gap",
       "tier": "T3",
       "severity": "error",
       "message": "interpretation must cover the retained source contract exactly with unique compatible target members",
       "fix": "Map every retained source member exactly once to a unique compatible target member.",
+      "no_fix": null
+    },
+    {
+      "code": "core.composition.missing_provider",
+      "tier": "T3",
+      "severity": "error",
+      "message": "No provider in this scope matches the required effect.",
+      "fix": "Declare a provider with the required effect in this scope and pin it in the import.",
       "no_fix": null
     },
     {
@@ -1246,6 +1278,14 @@
       "severity": "error",
       "message": "no effective candidate or explicit default",
       "fix": "Declare an effective candidate for the parameter or an explicit default.",
+      "no_fix": null
+    },
+    {
+      "code": "core.composition.review_binding",
+      "tier": "T3",
+      "severity": "error",
+      "message": "A compatible provider requires explicit selection.",
+      "fix": "Review the proposed instance and pin its identity, version and digest in the import.",
       "no_fix": null
     },
     {
@@ -1486,6 +1526,14 @@
       "severity": "error",
       "message": "executable boundary \"{boundary}\" is retired: inline custom execution is not admitted; move the code into a pool Function invoked through perform",
       "fix": "Remove the retired inline executable boundary and move the custom logic into a typed pool Function invoked through perform.",
+      "no_fix": null
+    },
+    {
+      "code": "data_path.lock.review_required",
+      "tier": "T4",
+      "severity": "error",
+      "message": "Data-path change requires review: {delta}",
+      "fix": "Review the widened path. If it is intended, write the candidate lockfile with `norn check --write-lockfile <FILE>` to a new path and approve it as the baseline through review; otherwise restore the guard, law, marking or narrower grant.",
       "no_fix": null
     },
     {
@@ -5822,6 +5870,14 @@
       "severity": "error",
       "message": "a marked property is rendered by a catalog component that does not declare it handles masked values: {detail}",
       "fix": "Declare handles: [\"masked\"] on the catalog entry that renders the field type, once it shows a masked or withheld value as such, or render the property natively.",
+      "no_fix": null
+    },
+    {
+      "code": "ui.lint.hardcoded_locale_map",
+      "tier": "T2",
+      "severity": "error",
+      "message": "a widget payload hardcodes per-locale text instead of resolving it from the label catalog: {detail}",
+      "fix": "Remove the per-locale keys and resolve the text from GET /v1/labels?locale=... (LEXICON-1) or a <T> UI string.",
       "no_fix": null
     },
     {

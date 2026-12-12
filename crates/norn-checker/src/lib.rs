@@ -30,11 +30,14 @@ pub mod automation;
 pub mod cardinality;
 pub mod classification;
 pub mod codes;
+pub mod completeness;
 mod concept_roles;
 pub mod connector_path;
 pub mod consistency;
 pub mod consumption;
 pub mod core_preservation;
+/// Data-path lockfile and monotone-widening semantic delta gate (`#409`).
+pub mod data_path_lock;
 pub mod decision_links;
 mod defined_concepts;
 pub mod definition_catalog;
@@ -139,6 +142,10 @@ pub use artifact_set::{
 };
 pub use codes::{CodeEntry, Tier, conformance_manifest};
 pub use core_preservation::check_core_preservation_set;
+pub use data_path_lock::{
+    DATA_PATH_LOCK_FORMAT, DATA_PATH_LOCK_REVIEW_REQUIRED, DataPathDelta, DataPathEntry,
+    DataPathLockfile, DeltaVerdict, derive_data_path_lockfile, diff_data_path_lockfiles,
+};
 pub use definitions_diff::{
     AdditivityChange, DefinitionDiff, DefinitionId, Narrowing, diff_definition_sets,
 };

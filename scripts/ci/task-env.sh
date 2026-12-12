@@ -1,4 +1,21 @@
 #!/usr/bin/env bash
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == clippy ]]; then
+  shift
+  set -euo pipefail
+  profile=${1:?expected native, cell-wasm, checker-wasm or fix}
+  shift
+  flags=(-D warnings)
+  case "$profile" in
+    checker-wasm) ;;
+    native|cell-wasm|fix)
+      if [[ $profile == fix ]]; then flags=(); fi
+      flags+=(--force-warn clippy::too_many_lines --force-warn clippy::similar_names --force-warn clippy::items_after_statements
+        --force-warn clippy::match_wildcard_for_single_variants --force-warn clippy::wildcard_enum_match_arm)
+      ;;
+    *) echo "unknown Clippy profile: $profile" >&2; exit 2 ;;
+  esac
+  exec cargo clippy "$@" -- "${flags[@]}"
+fi
 missing_tool() {
   printf '::error::%s %s is required, found %s. CI installs it prebuilt (.github/workflows/ci.yml); scripts/ci/bake-warm-image.sh bakes it into the runner image. Install that release binary; nothing here builds tools from source.\n' "$1" "$2" "${3:-none}" >&2
   exit 1

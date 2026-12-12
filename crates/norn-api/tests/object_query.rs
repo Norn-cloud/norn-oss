@@ -26,7 +26,7 @@ use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_api::{object_facets as facets, object_profile as profile};
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
-use norn_cell::{BindingIndexSpec, CellError, CellStore, FactWriteRow, ObjectRecord, StoreOptions};
+use norn_cell::{BindingIndexSpec, CellError, FactWriteRow, HostStore, ObjectRecord, StoreOptions};
 use norn_ir::{Decimal, RuntimeValue as V};
 use norn_kernel::authz::AccessRequest as PdpRequest;
 use serde_json::json;
@@ -152,7 +152,7 @@ fn counted_host(rows: &[FactWriteRow], calls: Arc<AtomicUsize>) -> (Host, tempfi
     let artifact = crate::cell_fixture::conversion_entity(&object);
     let key = physical().key();
     {
-        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
+        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
         crate::cell_fixture::install_fixture(
             &mut store,
             &model,
@@ -172,7 +172,7 @@ fn counted_host(rows: &[FactWriteRow], calls: Arc<AtomicUsize>) -> (Host, tempfi
         NativeEngine::open_unsynced(&path, StoreOptions::default()).unwrap(),
         calls,
     );
-    let store = CellStore::from_engine(engine, model).unwrap();
+    let store = HostStore::from_engine(engine, model).unwrap();
     let host = DevHost::from_store(store, physical(), |command| command.payload.clone())
         .unwrap()
         .with_authorizer(Policy);
@@ -517,7 +517,7 @@ impl ObjectAccess for CommitsOnRowAccess {
 
 /// Commit one row through a second connection to the cell at `path`.
 fn write_elsewhere(path: &std::path::Path, write: FactWriteRow) {
-    let mut store = CellStore::open(path, query_model(), StoreOptions::default()).unwrap();
+    let mut store = HostStore::open(path, query_model(), StoreOptions::default()).unwrap();
     let batch = crate::cell_fixture::writes(physical().key(), CLOCK + 5_000, vec![write]);
     store.commit(&batch).unwrap();
 }

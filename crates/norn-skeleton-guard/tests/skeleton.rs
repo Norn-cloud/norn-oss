@@ -19,9 +19,9 @@ use cargo_metadata::{Metadata, MetadataCommand};
 use norn_skeleton_guard::tzdb_pin::{PINNED_TZDB_BUNDLES, check_tzdb_bundles_against};
 use norn_skeleton_guard::{
     NON_CARGO_SURFACES, Violation, ZenPin, check_baseline, check_baseline_against,
-    check_dependencies, check_layout, check_norn_ir_validators, check_ring0_io_free,
-    check_validators_against, check_zen_lock, check_zen_packages, check_zen_vendor,
-    pub_validate_fns, raw_json_byte_calls,
+    check_declared_dependencies, check_dependencies, check_layout, check_norn_ir_validators,
+    check_ring0_io_free, check_validators_against, check_zen_lock, check_zen_packages,
+    check_zen_vendor, pub_validate_fns, raw_json_byte_calls,
 };
 use serde_json::{Value, json};
 
@@ -485,14 +485,27 @@ fn guard_detects_unlisted_ring0_third_party_dependency() {
     ] {
         for kind in [None, Some("build")] {
             let v = check_dependencies(&with_dep_as(krate, dep, kind, None));
-            assert_eq!(
-                rules_of(&v),
-                ["ring0-unlisted"],
-                "{krate}->{dep}: {}",
-                render(&v)
-            );
+            assert_eq!(rules_of(&v), ["ring0-unlisted"]);
         }
     }
+}
+
+#[test]
+fn manifest_fast_path_checks_direct_and_dev_edges() -> FixtureResult {
+    let dir = tempfile::tempdir()?;
+    let member = dir.path().join("crates/norn-checker");
+    std::fs::create_dir_all(&member)?;
+    let root = "[workspace]\nmembers=['crates/norn-checker']\n[workspace.dependencies]\nalias={package='serde',version='1'}";
+    std::fs::write(dir.path().join("Cargo.toml"), root)?;
+    let package = "[package]\nname='norn-checker'\nversion='0.1.0'";
+    for (prefix, denied) in [("", true), ("build-", true), ("dev-", false)] {
+        let manifest = format!("{package}\n[{prefix}dependencies]\nalias={{workspace=true}}");
+        std::fs::write(member.join("Cargo.toml"), manifest)?;
+        let findings = check_declared_dependencies(dir.path())?;
+        let expected = denied.then_some("ring0-unlisted");
+        assert_eq!(rules_of(&findings), expected.as_slice());
+    }
+    Ok(())
 }
 
 #[test]
@@ -505,15 +518,8 @@ fn guard_detects_dev_dependency_violations() {
         ("norn-kernel", "proptest", None),
     ] {
         let v = check_dependencies(&with_dep_as(from, to, Some("dev"), None));
-        assert_eq!(
-            rules_of(&v),
-            expected.as_slice(),
-            "{from} -> {to}: {}",
-            render(&v)
-        );
-        if expected == Some("norn-edge") {
-            assert!(v[0].message.contains("dev dependency"), "{}", render(&v));
-        }
+        assert_eq!(rules_of(&v), expected.as_slice());
+        assert!(expected != Some("norn-edge") || v[0].message.contains("dev dependency"));
     }
 }
 
@@ -669,21 +675,16 @@ fn zen_pin_lock_requires_vendored_path_packages() {
         ),
         CRATES_IO.to_owned(),
     ];
+    let rules = |name, source| {
+        let lock = lock_with(name, source);
+        rules_of(&check_zen_lock(&lock, &pin).expect("parse"))
+    };
     for bad in &bads {
-        assert_eq!(
-            rules_of(&check_zen_lock(&lock_with("zen-types", Some(bad)), &pin).expect("parse")),
-            ["zen-lock-source"]
-        );
+        assert_eq!(rules("zen-types", Some(bad.as_str())), ["zen-lock-source"]);
     }
-    assert_eq!(
-        rules_of(&check_zen_lock(&lock_with("zen-schema-resolvers", None), &pin).expect("parse")),
-        ["zen-profile"]
-    );
+    assert_eq!(rules("zen-schema-resolvers", None), ["zen-profile"]);
     for retired in ["zen-engine", "zen_engine"] {
-        assert_eq!(
-            rules_of(&check_zen_lock(&lock_with(retired, None), &pin).expect("parse")),
-            ["zen-profile", "zen-retired"]
-        );
+        assert_eq!(rules(retired, None), ["zen-profile", "zen-retired"]);
     }
     let twice = format!(
         "{}\n[[package]]\nname = \"zen-types\"\nversion = \"2.0.2\"\n",
@@ -1061,16 +1062,12 @@ fn guard_detects_allowlist_and_validator_drift() {
 #[test]
 fn guard_detects_dependency_on_unscoped_or_tooling_crates() {
     assert_dep_rule("norn-kernel", "norn-analytics-duckdb", "ring0-unlisted");
+    let check = |from: &str, to: &str, kind: Option<&str>, rule: &str| {
+        let v = check_dependencies(&with_dep_as(from, to, kind, None));
+        assert_eq!(rules_of(&v), [rule], "{from} -> {to}: {kind:?}");
+    };
     for kind in [None, Some("dev"), Some("build")] {
-        assert_eq!(
-            rules_of(&check_dependencies(&with_dep_as(
-                "norn-cli",
-                "norn-skeleton-guard",
-                kind,
-                None
-            ))),
-            ["guard-dependency"]
-        );
+        check("norn-cli", "norn-skeleton-guard", kind, "guard-dependency");
     }
     for (from, to, rule) in [
         ("norn-kernel", "norn-testkit", "test-support-dev-only"),
@@ -1078,10 +1075,7 @@ fn guard_detects_dependency_on_unscoped_or_tooling_crates() {
         ("norn-testkit", "norn-cell", "norn-dev-only-edge"),
     ] {
         for kind in [None, Some("build")] {
-            assert_eq!(
-                rules_of(&check_dependencies(&with_dep_as(from, to, kind, None))),
-                [rule]
-            );
+            check(from, to, kind, rule);
         }
     }
     for (from, to) in [

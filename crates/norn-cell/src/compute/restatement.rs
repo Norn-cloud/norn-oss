@@ -8,7 +8,7 @@ use super::{
     ivm::IncrementalQuestion, refused,
 };
 use crate::{
-    CellError, CellStore, CommitPoint, FactWriteRow, KnowledgeCutoff, ObjectRecord, StoreReader,
+    CellError, CommitPoint, FactWriteRow, HostReader, HostStore, KnowledgeCutoff, ObjectRecord,
     engine::SqlEngine,
     reactive::{DecodeBudget, ReactiveLimits},
 };
@@ -22,7 +22,7 @@ use std::sync::Arc;
 /// S2c: refuse any restatement slice whose grouped or filtered fields
 /// carry a marking in current or retained history.
 fn check_restatement_markings<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     slices: &[(QuestionPlan, String)],
 ) -> Result<(), CellError> {
     for (plan, world) in slices {
@@ -403,7 +403,7 @@ fn authorized(context: &QueryContext, candidate: &QueryContext) -> bool {
     )
 }
 fn slot<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     context: &QueryContext,
     id: &str,
     version: u64,
@@ -424,7 +424,7 @@ fn slot<E: SqlEngine>(
     }
     snapshot.values.clone().ok_or_else(|| refused(INVALID))
 }
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// OUTPUT-ATOMIC: retain the complete visible bundle before starting any work.
     /// A failed/interrupted rebuild remains visible as stale across restart.
     /// # Errors

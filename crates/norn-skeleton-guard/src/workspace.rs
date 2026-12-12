@@ -97,6 +97,10 @@ guards! {
     DisclosureBoundary, crate::disclosure_boundary::GUARD, FullScan;
     SpecLinks, "spec-links";
     TomlFirst, "toml-first", WorkspaceFiles;
+    SharedFixture, crate::shared_fixture::GUARD, FullScan;
+    GateFunctionLength, "guard-function-length", FullScan;
+    DevOnlyImport, "dev-only-import", FullScan;
+    DiagnosticRegistry, "diagnostic-registry", WorkspaceFiles;
     RouteAuthz, "route-authz-coverage", FullScan;
     V2RuntimeReachability, crate::v2_reachability::GUARD, FullScan;
     DatalogLaws, "datalog-laws", FullScan;
@@ -104,6 +108,8 @@ guards! {
     NoPreconditionErrorCoercion, crate::soundness_guards::NO_PRECONDITION_COERCION_GUARD;
     ObligationsSubtypeWriterMatch, crate::soundness_guards::OBLIGATIONS_SUBTYPE_GUARD, WorkspaceFiles;
     VerusManifest, crate::soundness_guards::VERUS_MANIFEST_GUARD, WorkspaceFiles;
+    V2ArtifactParity, crate::v2_artifact_parity::GUARD;
+    NoHardcodedLocaleMaps, crate::locale_maps::GUARD, WorkspaceFiles;
     RustFormat, crate::rust_format::GUARD;
 }
 
@@ -286,7 +292,11 @@ impl Workspace<'_> {
                 | "no-precondition-error-coercion"
                 | "obligations-subtype-writer-match"
                 | "verus-manifest"
+                | "v2-artifact-parity"
+                | "no-hardcoded-locale-maps"
+                | "guard-function-length"
                 | "rust-format"
+                | "diagnostic-registry"
                 | "spec-links"
                 | "source-baseline-stale"
                 | "inner-level-lowered"
@@ -490,6 +500,10 @@ impl Workspace<'_> {
             }
             Guard::IrValidators => Ok(Vec::new()),
             Guard::Laws => crate::laws::check(self.root, inputs.summaries),
+            Guard::DevOnlyImport => {
+                crate::dependency_manifest::dev_imports(self.root, inputs.graph())
+            }
+            Guard::GateFunctionLength => Ok(crate::ci::lint::gate_lengths(inputs.summaries)),
             Guard::Quality => crate::quality::check(self.root, inputs.graph()),
             Guard::RuntimeReachability => crate::runtime_reachability::check(
                 self.root,
@@ -550,6 +564,10 @@ impl Workspace<'_> {
         let metadata = inputs.metadata;
         let global = |path: &str| selected(Path::new(path));
         let mut skipped = None;
+        let mut record = |(findings, reason)| {
+            skipped = reason;
+            findings
+        };
         let findings = if spec.inputs.contains(&Input::SourceMetrics)
             && let Some(out) =
                 self.check_source_guard(spec.id, &guard, &baseline, inputs.metrics(root)?)?
@@ -558,17 +576,15 @@ impl Workspace<'_> {
         } else {
             match spec.id {
                 Guard::ScriptHygiene | Guard::BaselineShrink | Guard::RustFormat => {
-                    let (out, skip) = self.check_repo_guard(spec.id, inputs.files)?;
-                    skipped = skip;
-                    out
+                    record(self.check_repo_guard(spec.id, inputs.files)?)
                 }
                 Guard::SkeletonDependencies | Guard::AscentNoClock | Guard::Ring0Io => {
-                    let (out, skip) = check_dependencies(spec.id, metadata)?;
-                    skipped = skip;
-                    out
+                    record(check_dependencies(spec.id, metadata, root)?)
                 }
                 Guard::BoundaryFiles => policy::check_member_layout(root, inputs.members, selected),
                 Guard::MarkdownBudget => self.check_markdown_budget(inputs.files)?,
+                Guard::SharedFixture => crate::shared_fixture::check(root, inputs.summaries)?,
+                Guard::DiagnosticRegistry => crate::diagnostic_registry::check(root)?,
                 Guard::Ring0WasmTargets if global("crates/norn-checker-wasm/moon.yml") => {
                     policy::wasm_targets(root)?
                 }
@@ -582,9 +598,7 @@ impl Workspace<'_> {
                     crate::tzdb_pin::check_tzdb_bundles(root)
                 }
                 Guard::ZenPin | Guard::ZenProvenance => {
-                    let (out, skip) = check_zen_guard(spec.id, root, inputs)?;
-                    skipped = skip;
-                    out
+                    record(check_zen_guard(spec.id, root, inputs)?)
                 }
                 Guard::FrozenAllowlists => policy::allowlists(&baseline()?)?,
                 Guard::CiProfile
@@ -599,9 +613,15 @@ impl Workspace<'_> {
                 Guard::ActorLinkReadBoundary
                 | Guard::NoPreconditionErrorCoercion
                 | Guard::ObligationsSubtypeWriterMatch
-                | Guard::VerusManifest => check_soundness_guard(spec.id, root, inputs.files)?,
+                | Guard::VerusManifest
+                | Guard::V2ArtifactParity
+                | Guard::NoHardcodedLocaleMaps => {
+                    check_soundness_guard(spec.id, root, inputs.files)?
+                }
                 Guard::FixtureByteBudget => crate::ci::size_budget::check_directories(root)?,
                 Guard::Laws
+                | Guard::DevOnlyImport
+                | Guard::GateFunctionLength
                 | Guard::IrValidators
                 | Guard::Quality
                 | Guard::RuntimeReachability
@@ -618,11 +638,7 @@ impl Workspace<'_> {
                 | Guard::RouteAuthz
                 | Guard::V2RuntimeReachability
                 | Guard::TomlFirst => self.check_cached(spec, inputs)?,
-                Guard::Ring0Boundary => {
-                    let (out, skip) = self.check_ring0_boundary(inputs, &baseline()?)?;
-                    skipped = skip;
-                    out
-                }
+                Guard::Ring0Boundary => record(self.check_ring0_boundary(inputs, &baseline()?)?),
                 Guard::NonDocComments
                 | Guard::Ring0WasmTargets
                 | Guard::JiffClockBans
@@ -666,6 +682,10 @@ fn check_soundness_guard(
         crate::soundness_guards::check_obligations_subtype_writer_match(root, files)
     } else if id == Guard::VerusManifest {
         crate::soundness_guards::check_verus_manifest(root, files)
+    } else if id == Guard::V2ArtifactParity {
+        crate::v2_artifact_parity::check(root)
+    } else if id == Guard::NoHardcodedLocaleMaps {
+        crate::locale_maps::check(root, files)
     } else {
         Ok(Vec::new())
     }
@@ -696,9 +716,16 @@ fn check_zen_guard(
 fn check_dependencies(
     id: Guard,
     metadata: Option<&Metadata>,
+    root: &Path,
 ) -> Result<(Vec<Violation>, Option<&'static str>), String> {
     let Some(metadata) = metadata else {
-        return Ok((Vec::new(), Some("resolved dependency graph")));
+        return match id {
+            Guard::SkeletonDependencies => Ok((
+                crate::check_declared_dependencies(root)?,
+                Some("transitive dependency graph and resolved vendored paths"),
+            )),
+            _ => Ok((Vec::new(), Some("resolved dependency graph"))),
+        };
     };
     let findings = match id {
         Guard::SkeletonDependencies => crate::check_dependencies(metadata),

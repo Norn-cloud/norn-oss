@@ -13,6 +13,30 @@
     reason = "each suite keeps the visibility it had as its own test binary"
 )]
 
+macro_rules! forward_engine_metadata {
+    () => {
+        fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
+            self.inner.execute_batch(sql)
+        }
+        fn platform_table_globs(&self) -> &'static [&'static str] {
+            self.inner.platform_table_globs()
+        }
+        norn_cell::forward_sql_read_isolation!(inner);
+        fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
+            self.inner.read_cache_revision()
+        }
+        fn admitted(&self) -> Result<(), CellError> {
+            self.inner.admitted()
+        }
+        fn definition_writes<T>(
+            &self,
+            f: impl FnOnce() -> Result<T, CellError>,
+        ) -> Result<T, CellError> {
+            self.inner.definition_writes(f)
+        }
+    };
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "support/action_cell.rs"]
 mod action_cell;

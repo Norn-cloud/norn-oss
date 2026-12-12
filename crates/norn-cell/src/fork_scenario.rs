@@ -37,7 +37,7 @@ use crate::error::CellError;
 use crate::fork::{ForkEngine, ForkPin};
 use crate::host::SqliteCell;
 use crate::read::{ObjectRecord, PendingCommand};
-use crate::store::{CellStore, MAIN_WORLD};
+use crate::store::{HostStore, MAIN_WORLD};
 
 const FORK_ENTROPY_DOMAIN: &[u8] = b"norn.fork.entropy/1";
 
@@ -114,22 +114,22 @@ impl<E, C, I, S: SqlEngine> ForkScenario<E, C, I, S> {
         clock: ScenarioClock,
         entropy_seed: Entropy,
     ) -> Result<Self, CellError> {
-        let Some(pin) = cell.store().fork_pin().cloned() else {
+        let Some(pin) = cell.owner().fork_pin().cloned() else {
             return Err(CellError::WorldSimulationForbidden);
         };
-        cell.store().refuse_closed_fork()?;
+        cell.owner().refuse_closed_fork()?;
         let min_recorded = cell
-            .store()
+            .owner()
             .read()
             .clock_floor()?
             .max(cell.now().as_millis());
         if clock.recorded.as_millis() < min_recorded {
             return Err(CellError::ComputeRefused("core.compute.stale_input"));
         }
-        let definition_pin = cell.store().current_definition_pin()?;
+        let definition_pin = cell.owner().current_definition_pin()?;
         cell.advance_to(clock.recorded);
         let context = WorldContext {
-            world: cell.store().world(),
+            world: cell.owner().world(),
             pin,
             scope: cell.scope.clone(),
             definition_pin,
@@ -167,10 +167,10 @@ impl<E, C, I, S: SqlEngine> ForkScenario<E, C, I, S> {
         &self.cell
     }
 
-    /// Read-only borrow of the underlying forked [`CellStore`].
+    /// Read-only borrow of the underlying forked [`HostStore`].
     #[must_use]
-    pub const fn store(&self) -> &CellStore<S> {
-        self.cell.store()
+    pub const fn owner(&self) -> &HostStore<S> {
+        self.cell.owner()
     }
 
     /// Unwrap the underlying forked [`SqliteCell`].
@@ -340,7 +340,7 @@ impl<E, C, I, S: SqlEngine> ForkScenario<E, C, I, S> {
     /// # Errors
     /// Store read errors.
     pub fn pending_commands(&self) -> Result<Vec<PendingCommand>, CellError> {
-        self.cell.store().read().pending_commands()
+        self.cell.owner().read().pending_commands()
     }
 
     /// Validate a caller-supplied [`QueryContext`] against this scenario's
@@ -378,7 +378,7 @@ impl<E, C, I, S: SqlEngine> ForkScenario<E, C, I, S> {
         base_context: QueryContext,
         visible: impl FnMut(&ObjectRecord) -> Result<bool, CellError>,
     ) -> Result<ForkQuestionResult, CellError> {
-        if self.cell.store().current_definition_pin()? != self.context.definition_pin {
+        if self.cell.owner().current_definition_pin()? != self.context.definition_pin {
             return Err(CellError::ComputeRefused("core.compute.stale_input"));
         }
         let context = self.query_context(base_context)?;
@@ -387,7 +387,7 @@ impl<E, C, I, S: SqlEngine> ForkScenario<E, C, I, S> {
             .with_effective_end(effective_ts)
             .ok_or(CellError::ComputeRefused("core.compute.stale_input"))?;
         self.cell
-            .store()
+            .owner()
             .evaluate_question_in_fork(&effective_plan, context, visible)
     }
 }
@@ -467,7 +467,7 @@ where
     /// pending head command; `core.world.simulation_forbidden` outside a fork;
     /// decode or store errors otherwise.
     pub fn apply_fixture_perform(&mut self) -> Result<Option<Performed<I>>, CellError> {
-        let Some(head) = self.cell.store().read().head_command()? else {
+        let Some(head) = self.cell.owner().read().head_command()? else {
             return Ok(None);
         };
         if head.result.is_some() {
@@ -509,7 +509,7 @@ where
     /// contaminate `D_i` or `main`.
     ///
     /// # Errors
-    /// As [`crate::CellStore::fork`] and [`Self::open`].
+    /// As [`crate::HostStore::fork`] and [`Self::open`].
     pub fn fork_nested(
         &self,
         world: &str,
@@ -517,8 +517,8 @@ where
         entropy_seed: Option<Entropy>,
         responder: impl FnMut(&Command<C>) -> I + Send + 'static,
     ) -> Result<Self, CellError> {
-        let head = self.cell.store().verified_head()?;
-        let nested_store = self.cell.store().fork(world, &head)?;
+        let head = self.cell.owner().verified_head()?;
+        let nested_store = self.cell.owner().fork(world, &head)?;
         let nested_cell = SqliteCell::new(nested_store, &self.context.scope, responder)?;
         let mut nested = Self::open(
             nested_cell,

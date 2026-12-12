@@ -1,6 +1,6 @@
 //! OBS-EVIDENCE-1: retained mapping output is evidence, never write authority.
 use crate::{
-    CellError, CellStore, StoreReader,
+    CellError, HostReader, HostStore,
     engine::{SqlEngine, SqlRow, params},
     system::INBOX,
 };
@@ -135,7 +135,7 @@ impl MappingBundle {
 }
 
 /// INGEST-GROUP-1: the identity roots one mapping input can write, and the
-/// roots its links can name ([`StoreReader::mapping_footprint`]).
+/// roots its links can name ([`HostReader::mapping_footprint`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MappingFootprint {
     /// Roots the input's maps write.
@@ -291,7 +291,7 @@ fn semantic_definitions_digest(artifacts: &[ArtifactEnvelope]) -> Result<String,
     digest(&semantic)
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Captured, rechecked mapping evidence for one source event, including consumed inputs.
     /// Callers enforce source disclosure; these records confer no mutation authority.
     ///
@@ -824,7 +824,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// Capture cell-derived mapping evidence through the existing Observed inbox.
     /// Caller-provided mapped outputs and claims are never accepted.
     ///
@@ -892,7 +892,7 @@ impl<E: SqlEngine> CellStore<E> {
 
 pub(crate) use crate::mapping_delete::bounded_text;
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Authoritative [`norn_ir::VersionKind`] for `bundle`: combines the
     /// retained mapping's `norn.feed/1` declaration with any envelope
     /// `"version_kind"`, refusing contradictions instead of silently falling

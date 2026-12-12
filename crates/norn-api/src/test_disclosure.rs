@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use norn_cell::{CellStore, ObjectRecord};
+use norn_cell::{HostStore, ObjectRecord};
 use norn_checker::metric::compute::QuestionPlan;
-use norn_kernel::authz::{ActorKind, ResourceInput, ScopeKey};
+use norn_kernel::authz::{ActorKind, ResourceInput};
 
 use crate::authz::{ReadCapability, read_denied};
 use crate::question_routes::{QuestionRuntime, QuestionSnapshot};
@@ -17,7 +17,7 @@ impl<E: norn_cell::engine::SqlEngine> QuestionRuntime<E> for Disclosure {
     }
     fn snapshot(
         &self,
-        _store: &CellStore<E>,
+        _store: &HostStore<E>,
         _plan: &QuestionPlan,
         _actor: &str,
     ) -> Result<QuestionSnapshot, Refusal> {
@@ -46,13 +46,7 @@ impl<E: norn_cell::engine::SqlEngine> QuestionRuntime<E> for Disclosure {
         _capability: ReadCapability,
         object_type: &str,
     ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
-        let key = ScopeKey {
-            org: scope.org_id.clone(),
-            environment: Some(scope.environment_id.clone()),
-            tenant: None,
-            workspace: None,
-            business_unit: None,
-        };
+        let key = scope.authz_key();
         Ok(norn_kernel::authz::AccessRequest::new(
             &norn_kernel::authz::VerifiedPrincipal::new(
                 actor,

@@ -91,7 +91,7 @@ fn action() -> ActionRoot {
 }
 
 fn dump(cell: &Cell) -> BTreeMap<String, Vec<String>> {
-    cell.store().read().dump().unwrap()
+    cell.owner().read().dump().unwrap()
 }
 
 fn put_rows(cell: &mut Cell, rows: impl IntoIterator<Item = (FactKey, Value)>) {
@@ -213,7 +213,7 @@ fn atomic_action_links_outbox_and_receipt_survive_reopen_and_exact_retry() {
                 .exists()
         );
     }
-    let commands = cell.store().read().pending_commands().unwrap();
+    let commands = cell.owner().read().pending_commands().unwrap();
     assert_eq!(commands.len(), 1);
     assert!(commands[0].result.is_none());
     assert!(
@@ -251,7 +251,7 @@ fn late_link_failure_and_secondary_denial_persist_no_partial_proposal() {
             assert_eq!(error.code(), "action.permission_denied");
         }
         assert_eq!(dump(&cell), before);
-        assert_eq!(cell.store().read().pending_commands().unwrap(), []);
+        assert_eq!(cell.owner().read().pending_commands().unwrap(), []);
         drop(cell);
         let cell = open(&path, &definitions);
         assert_eq!(dump(&cell), before);
@@ -269,7 +269,7 @@ impl<F: FnOnce(&mut Cell)> DeliveryRace<'_, F> {
     fn compete(&mut self) {
         let run = self.run_winner.take().unwrap();
         run(&mut self.winner);
-        self.winner_only = Some(self.winner.store().read().dump().unwrap());
+        self.winner_only = Some(self.winner.owner().read().dump().unwrap());
     }
 }
 impl<F: FnOnce(&mut Cell)> CellHost for DeliveryRace<'_, F> {
@@ -454,7 +454,7 @@ fn two_deliveries_of_four_against_five_commit_exactly_one_stock_and_books() {
             );
         }
         let (legs, complete) = cell
-            .store()
+            .owner()
             .read()
             .root_rows("main", "fixture.RaceLeg", 4)
             .unwrap();
@@ -472,7 +472,7 @@ fn two_deliveries_of_four_against_five_commit_exactly_one_stock_and_books() {
                 json!({"id":id,"delivery":winning,"account":account,"amount":amount,"currency":"USD"})
             );
         }
-        assert_eq!(cell.store().read().pending_commands().unwrap(), []);
+        assert_eq!(cell.owner().read().pending_commands().unwrap(), []);
         drop(cell);
         let mut cell = open(&path, &definitions);
         assert_eq!(dump(&cell), winner_only);
@@ -533,7 +533,7 @@ fn same_company_custody_transfer_preserves_quantity_value_and_books() {
         .load(&FactKey::new("fixture.CustodyHolding", "UNMOVED"))
         .unwrap();
     let books = cell
-        .store()
+        .owner()
         .read()
         .root_rows("main", "fixture.CustodyAccount", 16)
         .unwrap();
@@ -597,13 +597,13 @@ fn same_company_custody_transfer_preserves_quantity_value_and_books() {
         unmoved
     );
     let (holdings, complete) = cell
-        .store()
+        .owner()
         .read()
         .root_rows("main", "fixture.CustodyHolding", 4)
         .unwrap();
     assert!(complete && holdings.len() == 2);
     assert_eq!(
-        cell.store()
+        cell.owner()
             .read()
             .root_rows("main", "fixture.CustodyAccount", 16)
             .unwrap(),
@@ -619,7 +619,7 @@ fn same_company_custody_transfer_preserves_quantity_value_and_books() {
             .collect::<Vec<_>>(),
         book_states
     );
-    assert_eq!(cell.store().read().pending_commands().unwrap(), []);
+    assert_eq!(cell.owner().read().pending_commands().unwrap(), []);
     let committed = dump(&cell);
     drop(cell);
     let mut changed = request.clone();
@@ -750,14 +750,14 @@ fn txn_all_refuses_atomically_and_preserves_the_retained_receipt_after_reopen() 
             ("reserve", quantity_support::reserve(0, "r", 10, 100)),
         ] {
             req.balance_versions = cell
-                .store()
+                .owner()
                 .read()
                 .quantity_balance_versions("main", &req)
                 .unwrap();
             cell.commit_with_partition_postings(CellCommit::empty(), &[req], key)
                 .unwrap();
         }
-        assert_eq!(cell.store().read().next_timer_due().unwrap(), Some(100));
+        assert_eq!(cell.owner().read().next_timer_due().unwrap(), Some(100));
         let quantity = quantity_support::request(
             0,
             QuantityOperation::PostReservation {
@@ -767,7 +767,7 @@ fn txn_all_refuses_atomically_and_preserves_the_retained_receipt_after_reopen() 
             },
         );
         let fences = cell
-            .store()
+            .owner()
             .read()
             .quantity_balance_versions("main", &quantity)
             .unwrap();
@@ -786,7 +786,7 @@ fn txn_all_refuses_atomically_and_preserves_the_retained_receipt_after_reopen() 
             drop(cell);
             let cell = open(&path, &definitions);
             assert_eq!(dump(&cell), before);
-            assert_eq!(cell.store().read().next_timer_due().unwrap(), Some(100));
+            assert_eq!(cell.owner().read().next_timer_due().unwrap(), Some(100));
             continue;
         }
         let ActionOutcome::Committed {
@@ -802,10 +802,10 @@ fn txn_all_refuses_atomically_and_preserves_the_retained_receipt_after_reopen() 
             );
         }
         assert_eq!(receipt.linked.len(), 2);
-        assert_eq!(cell.store().read().pending_commands().unwrap().len(), 1);
-        assert_eq!(cell.store().read().next_timer_due().unwrap(), None);
+        assert_eq!(cell.owner().read().pending_commands().unwrap().len(), 1);
+        assert_eq!(cell.owner().read().next_timer_due().unwrap(), None);
         let posting = cell
-            .store()
+            .owner()
             .read()
             .quantity_posting("main", "stock", "shipment")
             .unwrap()
@@ -829,13 +829,13 @@ fn txn_all_refuses_atomically_and_preserves_the_retained_receipt_after_reopen() 
                 layer: "physical".into(),
             };
             let balance = cell
-                .store()
+                .owner()
                 .read()
                 .quantity_balance("main", "stock", &key)
                 .unwrap();
             assert!(balance.posted == posted && balance.held == "0");
         }
-        let retained = cell.store().export_record(receipt.seq.0).unwrap().unwrap();
+        let retained = cell.owner().export_record(receipt.seq.0).unwrap().unwrap();
         let committed = dump(&cell);
         drop(cell);
         let mut changed = request.clone();
@@ -849,7 +849,7 @@ fn txn_all_refuses_atomically_and_preserves_the_retained_receipt_after_reopen() 
             ActionOutcome::Replayed { record }
         );
         assert_eq!(
-            cell.store().export_record(receipt.seq.0).unwrap().unwrap(),
+            cell.owner().export_record(receipt.seq.0).unwrap().unwrap(),
             retained
         );
         drop(cell);

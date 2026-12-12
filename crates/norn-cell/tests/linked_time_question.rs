@@ -13,7 +13,7 @@ use super::builders::{add_link, put_row};
 use norn_cell::compute::{QueryContext, RowVisibilityRole, ivm::IncrementalQuestion};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    CellError, CellStore, CommitBatch, FactWriteRow, KnowledgeCutoff, LinkChange, Model,
+    CellError, CommitBatch, FactWriteRow, HostStore, KnowledgeCutoff, LinkChange, Model,
 };
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::metric::compute::QuestionPlan;
@@ -55,7 +55,7 @@ fn query_ctx(pin: &str) -> QueryContext {
         watermarks: BTreeMap::new(),
     }
 }
-fn derive_linked(defs_raw: &str, extra_group: Option<&str>) -> (CellStore, QuestionPlan) {
+fn derive_linked(defs_raw: &str, extra_group: Option<&str>) -> (HostStore, QuestionPlan) {
     let defs: [ObjectTypeDef; 2] = serde_json::from_str(defs_raw).expect("defs");
     let envs = [envelope(&defs[0]), envelope(&defs[1])];
     let space = derive_metric_space(
@@ -91,9 +91,9 @@ fn derive_linked(defs_raw: &str, extra_group: Option<&str>) -> (CellStore, Quest
         .admit(&question, 100)
         .expect("admitted linked question");
     let model = Model::from_definitions(&defs, &[]).expect("model");
-    (CellStore::open_in_memory(model).expect("cell"), plan)
+    (HostStore::open_in_memory(model).expect("cell"), plan)
 }
-fn fixture() -> (CellStore, QuestionPlan) {
+fn fixture() -> (HostStore, QuestionPlan) {
     let (store, plan) = derive_linked(BASE_TYPES, None);
     assert!(plan.time_link().is_some());
     (store, plan)
@@ -121,7 +121,7 @@ fn entry(key: &str, amount: i64) -> FactWriteRow {
 fn link(entry: &str, event: &str) -> LinkChange {
     add_link("demo.Entry", "event", entry, event)
 }
-fn commit(store: &mut CellStore, tick: u64, writes: Vec<FactWriteRow>, links: Vec<LinkChange>) {
+fn commit(store: &mut HostStore, tick: u64, writes: Vec<FactWriteRow>, links: Vec<LinkChange>) {
     let batch = CommitBatch {
         world: WORLD.into(),
         scope: "synthetic".into(),
@@ -132,7 +132,7 @@ fn commit(store: &mut CellStore, tick: u64, writes: Vec<FactWriteRow>, links: Ve
     };
     store.commit(&batch).expect("commit");
 }
-fn answer(store: &CellStore, plan: &QuestionPlan) -> (BTreeMap<String, String>, u64) {
+fn answer(store: &HostStore, plan: &QuestionPlan) -> (BTreeMap<String, String>, u64) {
     let res = store
         .evaluate_question(plan, query_ctx("all-entries"), |_| Ok(true))
         .expect("ans");
@@ -317,7 +317,7 @@ fn answer_source_disagreements_live_linked_time_passes_linked_target_role() {
     assert!(eval_roles.contains(&("e-live".to_owned(), RowVisibilityRole::LinkedTarget)));
 }
 
-fn self_linked_order_fixture() -> (CellStore, QuestionPlan) {
+fn self_linked_order_fixture() -> (HostStore, QuestionPlan) {
     let order_def: ObjectTypeDef = serde_json::from_str(SELF_ORDER).expect("order type");
     let catalog = ScopedView::uniform(&[envelope(&order_def)], &BTreeSet::new()).into_catalog();
     let metric = simple_metric("order_parent_sum", "demo.Order", "parent_order");
@@ -325,7 +325,7 @@ fn self_linked_order_fixture() -> (CellStore, QuestionPlan) {
     let plan =
         norn_checker::metric::compute::admit(&[metric], &question, &catalog, 100).expect("plan");
     let model = Model::from_definitions(&[order_def], &[]).expect("model");
-    let mut store = CellStore::open_in_memory(model).expect("store");
+    let mut store = HostStore::open_in_memory(model).expect("store");
     let row = |key: &str, at: &str, amt: &str| {
         let vals = BTreeMap::from([
             ("occurred_at".into(), V::from(at)),
@@ -424,7 +424,7 @@ fn grain_filter_excludes_row_before_linked_target_visibility_gate() {
     let plan =
         norn_checker::metric::compute::admit(&[metric], &question, &catalog, 100).expect("plan");
     let model = Model::from_definitions(&defs, &[]).expect("model");
-    let mut store = CellStore::open_in_memory(model).expect("cell");
+    let mut store = HostStore::open_in_memory(model).expect("cell");
     let filt = |key: &str, status: &str, amt: &str| {
         let vals = BTreeMap::from([
             ("status".into(), V::from(status)),

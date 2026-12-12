@@ -168,7 +168,7 @@ pub(crate) fn gate<E: SqlEngine>(
     cell: &ActionCell<E>,
     action_id: &str,
 ) -> Result<Option<Gate>, Refusal> {
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     for definition in crate::approval_definitions::active_approvals_in(&reader)? {
         let payload: Value = serde_json::from_str(&definition.payload).map_err(Refusal::host)?;
         if payload.get("action").and_then(Value::as_str) == Some(action_id) {
@@ -327,7 +327,7 @@ pub(crate) fn binding<E: SqlEngine>(
         return Ok(Binding::Step(attempt.clone()));
     }
     if cell
-        .store()
+        .owner()
         .read()
         .flow_run(MAIN_WORLD, &row.run_id)
         .map_err(Refusal::host)?
@@ -336,7 +336,7 @@ pub(crate) fn binding<E: SqlEngine>(
         return Ok(Binding::Direct);
     }
     Ok(
-        crate::flow_driver::attempt_of_run(cell.store(), &row.run_id, &held.call.idempotency_key)?
+        crate::flow_driver::attempt_of_run(cell.owner(), &row.run_id, &held.call.idempotency_key)?
             .map_or(Binding::Ended, Binding::Step),
     )
 }
@@ -353,7 +353,7 @@ pub(crate) fn attempt_live<E: SqlEngine>(
     decision_id: &str,
 ) -> Result<bool, Refusal> {
     let Some(row) = cell
-        .store()
+        .owner()
         .read()
         .approved_call(MAIN_WORLD, decision_id)
         .map_err(Refusal::host)?
@@ -366,7 +366,7 @@ pub(crate) fn attempt_live<E: SqlEngine>(
     }
     match binding(cell, &row, &held)? {
         Binding::Direct => Ok(true),
-        Binding::Step(attempt) => attempt.waiting(cell.store()),
+        Binding::Step(attempt) => attempt.waiting(cell.owner()),
         Binding::Ended => Ok(false),
     }
 }
@@ -423,7 +423,7 @@ pub(crate) fn require_requester<E: SqlEngine>(
     attempt: Option<&StepAttempt>,
 ) -> Result<(), Refusal> {
     let row = cell
-        .store()
+        .owner()
         .read()
         .approved_call(MAIN_WORLD, decision_id)
         .map_err(Refusal::host)?
@@ -486,7 +486,7 @@ pub(crate) fn hold<E: SqlEngine>(
     let id = command_id(gate, parked_call)?;
     let decision_id = crate::decisions::decision_id(&id, 1)?;
     if let Some(row) = cell
-        .store()
+        .owner()
         .read()
         .decision_resolution(MAIN_WORLD, &decision_id)
         .map_err(Refusal::host)?
@@ -494,7 +494,7 @@ pub(crate) fn hold<E: SqlEngine>(
         return resolved(&row);
     }
     let unparked = cell
-        .store()
+        .owner()
         .read()
         .pending_command(&id)
         .map_err(Refusal::host)?
@@ -503,12 +503,12 @@ pub(crate) fn hold<E: SqlEngine>(
         park(cell, gate, parked_call, &id)?;
     }
     let parked = cell
-        .store()
+        .owner()
         .read()
         .pending_command(&id)
         .map_err(Refusal::host)?
         .ok_or_else(|| Refusal::host("a parked call is missing"))?;
-    let Some(decision) = crate::decisions::open_decision(cell.store(), &parked)? else {
+    let Some(decision) = crate::decisions::open_decision(cell.owner(), &parked)? else {
         return Err(Refusal::new(
             StatusCode::CONFLICT,
             crate::decisions::decision_codes::RESOLVED,
@@ -637,7 +637,7 @@ pub(crate) fn approved_call<E: SqlEngine>(
     decision_id: &str,
 ) -> Result<Option<(HeldCall, CallState)>, Refusal> {
     let Some(row) = cell
-        .store()
+        .owner()
         .read()
         .approved_call(MAIN_WORLD, decision_id)
         .map_err(Refusal::host)?
@@ -656,7 +656,7 @@ pub(crate) fn approved_state<E: SqlEngine>(
     row: &norn_cell::decision_ledger::ApprovedCall,
 ) -> Result<(HeldCall, CallState), Refusal> {
     let held = cell
-        .store()
+        .owner()
         .read()
         .outbox_command(&row.command_id)
         .map_err(Refusal::host)?
@@ -693,19 +693,19 @@ pub(crate) fn approved_state<E: SqlEngine>(
             ));
         }
         (None, None) => match &held.call.attempt {
-            Some(attempt) if !attempt.waiting(cell.store())? => {
+            Some(attempt) if !attempt.waiting(cell.owner())? => {
                 CallState::Refused(approval_codes::ATTEMPT_ENDED.to_owned())
             }
             _waiting_or_direct => CallState::NotExecuted,
         },
         (None, Some(Some(record))) => {
             let seq = crate::actions::record_commit_seq(
-                cell.store(),
+                cell.owner(),
                 &held.call.action,
                 &held.call.idempotency_key,
             )?;
             let consumed = cell
-                .store()
+                .owner()
                 .read()
                 .approval_consumed_at(MAIN_WORLD, seq)
                 .map_err(Refusal::host)?;
@@ -736,7 +736,7 @@ pub(crate) fn approving_decision<E: SqlEngine>(
 ) -> Result<Option<String>, Refusal> {
     let decision_id = crate::decisions::decision_id(command, 1)?;
     let row = cell
-        .store()
+        .owner()
         .read()
         .decision_resolution(MAIN_WORLD, &decision_id)
         .map_err(Refusal::host)?;
@@ -758,7 +758,7 @@ pub(crate) fn recorded_refusal<E: SqlEngine>(
     decision_id: &str,
 ) -> Result<Option<Refusal>, Refusal> {
     Ok(cell
-        .store()
+        .owner()
         .read()
         .approved_call(MAIN_WORLD, decision_id)
         .map_err(Refusal::host)?

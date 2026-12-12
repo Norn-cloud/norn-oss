@@ -14,7 +14,7 @@ use norn_projections::sqlite_ddl::{
 use crate::codec::{DecodeContext, ValueOwner};
 use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
-use crate::read::{ObjectRecord, StoreReader, batch_binding, decode_row, query_projected, to_u64};
+use crate::read::{HostReader, ObjectRecord, batch_binding, decode_row, query_projected, to_u64};
 use crate::system::LEDGER;
 
 /// SQL-compatible grid operand. Callers must establish that disclosure preserves
@@ -90,7 +90,7 @@ fn columns(table: &ObjectTable) -> Vec<(&str, bool)> {
 }
 
 fn decode<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     table: &ObjectTable,
     object_type: &str,
     row: &SqlRow,
@@ -115,7 +115,7 @@ fn limit_value(limit: usize) -> i64 {
         .min(MAX_SAFE_INTEGER)
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Object hydration grouped by physical table, with a bounded JSON
     /// binding per batch. Results follow the caller's candidate order.
     ///

@@ -185,51 +185,32 @@ mod tests {
     #[test]
     fn compile_reads_ancestor_scope_and_emits_project_relative_source_paths()
     -> Result<(), Box<dyn Error>> {
-        let root = std::env::temp_dir().join(format!("norn-compile-scope-{}", std::process::id()));
-        let _stale = std::fs::remove_dir_all(&root);
+        let (project, orphan_dir) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let root = project.path();
         std::fs::create_dir_all(root.join("src"))?;
-        std::fs::write(
-            root.join("norn.json"),
-            r#"{"sources":["src"],"scope":{"orgId":"org_scope","environmentId":"stage"}}"#,
-        )?;
+        let manifest =
+            r#"{"sources":["src"],"scope":{"orgId":"org_scope","environmentId":"stage"}}"#;
+        std::fs::write(root.join("norn.json"), manifest)?;
         let task = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tools/norn-ts/fixtures/quickstart/task.ts");
         std::fs::copy(task, root.join("src/task.ts"))?;
         let absolute = std::fs::canonicalize(root.join("src/task.ts"))?;
         let inherited = execute_compile(&compile_args(absolute.clone(), None));
-        let orphan_dir =
-            std::env::temp_dir().join(format!("norn-compile-orphan-{}", std::process::id()));
-        let _stale_orphan = std::fs::remove_dir_all(&orphan_dir);
-        std::fs::create_dir_all(&orphan_dir)?;
-        std::fs::copy(&absolute, orphan_dir.join("task.ts"))?;
-        let orphan = execute_compile(&compile_args(orphan_dir.join("task.ts"), None));
-        let _cleaned = std::fs::remove_dir_all(&root);
-        let _cleaned_orphan = std::fs::remove_dir_all(&orphan_dir);
-        assert_eq!(
-            inherited.exit_code, 0,
-            "stdout={} stderr={}",
-            inherited.stdout, inherited.stderr
-        );
-        let artifacts: Vec<Value> = serde_json::from_str(&inherited.stdout)?;
+        let orphan_task = orphan_dir.path().join("task.ts");
+        std::fs::copy(&absolute, &orphan_task)?;
+        let orphan = execute_compile(&compile_args(orphan_task, None));
+        let (stdout, stderr) = (&inherited.stdout, &inherited.stderr);
+        assert_eq!(inherited.exit_code, 0, "stdout={stdout} stderr={stderr}");
+        let artifacts: Vec<Value> = serde_json::from_str(stdout)?;
         let first = artifacts.first().ok_or("no compiled artifacts")?;
-        assert_eq!(
-            first.pointer("/scope/orgId").and_then(Value::as_str),
-            Some("org_scope")
-        );
-        assert_eq!(
-            first
-                .pointer("/provenance/sourcePath")
-                .and_then(Value::as_str),
-            Some("src/task.ts")
-        );
-        assert!(!inherited.stdout.contains(&root.display().to_string()));
-        assert_eq!(orphan.exit_code, 2, "{}", orphan.stderr);
-        assert!(
-            orphan.stderr.contains("missing --org and --env")
-                && orphan.stderr.contains("norn.json"),
-            "{}",
-            orphan.stderr
-        );
+        let text = |pointer: &str| first.pointer(pointer).and_then(Value::as_str);
+        assert_eq!(text("/scope/orgId"), Some("org_scope"));
+        assert_eq!(text("/provenance/sourcePath"), Some("src/task.ts"));
+        assert!(!stdout.contains(&root.display().to_string()));
+        let refused = &orphan.stderr;
+        assert_eq!(orphan.exit_code, 2, "{refused}");
+        let needs = ["missing --org and --env", "norn.json"];
+        assert!(needs.iter().all(|need| refused.contains(need)), "{refused}");
         Ok(())
     }
 }

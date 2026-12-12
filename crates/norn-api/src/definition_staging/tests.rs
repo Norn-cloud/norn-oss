@@ -4,7 +4,7 @@ use crate::action_cell::{DERIVES_LOSS, melt_store, melt_store_on};
 use crate::authz::{AccessRequest, Authorizer, DenyAll, Operation};
 use crate::{host::reopen_model, scope::CellScope};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use norn_cell::{CellStore, StoreOptions, engine::NativeEngine};
+use norn_cell::{HostStore, StoreOptions, engine::NativeEngine};
 use serde_json::{Value, json};
 type R<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const OW: &str = "owner@demo";
@@ -24,7 +24,7 @@ fn sq(org: &str) -> ScopeQuery {
     let raw = format!(r#"{{"orgId":"{org}","environmentId":"dev"}}"#);
     serde_json::from_str(&raw).unwrap_or_default()
 }
-fn mk(store: CellStore<NativeEngine>) -> R<DevHost<NativeEngine>> {
+fn mk(store: HostStore<NativeEngine>) -> R<DevHost<NativeEngine>> {
     let cs = CellScope {
         org_id: "org_demo".into(),
         environment_id: "dev".into(),
@@ -103,9 +103,9 @@ fn multipart_over_cap_reopen_admit_and_atomic_install() -> R {
     has(&rp, "duplicate", &json!(true));
     drop(host);
     let e1 = NativeEngine::open(&path, StoreOptions::default())?;
-    let act = CellStore::read_active_definitions(&e1)?.ok_or("active")?;
+    let act = HostStore::read_active_definitions(&e1)?.ok_or("active")?;
     let mdl = reopen_model(&act.canonical_set, Serving::ACTIONS).map_err(|e| e.message)?;
-    let host = mk(CellStore::from_engine(e1, mdl)?)?;
+    let host = mk(HostStore::from_engine(e1, mdl)?)?;
     let (cl, ur) = (Client(&host), |sfx: &str| format!("{U}/{id}{sfx}"));
     let ver = || host.active_definitions_version().map_err(|e| e.message);
     has(

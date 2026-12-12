@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::builders::put_row;
 use norn_cell::compute::transform::{RowAccess, TransformMember, TransformResult, TransformRow};
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{CellError, CellStore, CommitBatch, FactWriteRow, LinkChange, Model, ObjectRecord};
+use norn_cell::{CellError, CommitBatch, FactWriteRow, HostStore, LinkChange, Model, ObjectRecord};
 use norn_checker::transform::{TransformPlan, admit};
 use norn_ir::{ArtifactEnvelope, Decimal, ObjectTypeDef, RuntimeValue as V};
 use serde_json::{Value, json};
@@ -52,10 +52,10 @@ fn plan_with(upkeep: Value) -> TransformPlan {
 fn plan() -> TransformPlan {
     plan_with(json!({"maintenance": "recompute_on_read"}))
 }
-fn store() -> CellStore {
+fn store() -> HostStore {
     let objects: Vec<ObjectTypeDef> = serde_json::from_str(TYPES_JSON).expect("types");
     let model = Model::from_definitions(&objects, &[]).expect("model");
-    CellStore::open_in_memory(model).expect("store")
+    HostStore::open_in_memory(model).expect("store")
 }
 fn put(object_type: &str, key: &str, values: &[(&str, V)]) -> FactWriteRow {
     let map = values
@@ -84,7 +84,7 @@ fn link(order: &str, customer: &str) -> LinkChange {
         values: BTreeMap::new(),
     }
 }
-fn load(store: &mut CellStore) {
+fn load(store: &mut HostStore) {
     let batch = CommitBatch {
         world: WORLD.into(),
         scope: SCOPE.into(),
@@ -115,7 +115,7 @@ fn row<'r>(result: &'r TransformResult, region: &str, week: &str) -> &'r Transfo
         .find(|r| r.values["region"] == V::from(region) && r.values["placed_at"] == V::from(week))
         .expect("row")
 }
-fn correct(store: &mut CellStore) {
+fn correct(store: &mut HostStore) {
     let batch = CommitBatch {
         world: WORLD.into(),
         scope: SCOPE.into(),

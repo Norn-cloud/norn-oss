@@ -53,8 +53,8 @@ use serde::{Deserialize, Serialize};
 use crate::engine::{SqlEngine, params};
 use crate::error::CellError;
 use crate::host::SqliteCell;
-use crate::read::{PendingCommand, StoreReader};
-use crate::store::{CellStore, CommitBatch, Consumption, FactWriteRow, MAIN_WORLD};
+use crate::read::{HostReader, PendingCommand};
+use crate::store::{CommitBatch, Consumption, FactWriteRow, HostStore, MAIN_WORLD};
 use crate::system::OUTBOX;
 
 /// The object type whose `state` property holds a Function command's
@@ -264,7 +264,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         R: ReceiptValidator + ?Sized,
     {
         retain(
-            self.store(),
+            self.owner(),
             &self.scope,
             self.now(),
             dispatched,
@@ -297,7 +297,7 @@ where
         consumed: Consumed,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
         if matches!(
-            pending_dispatch(&self.store().read(), Some(&consumed)).map_err(CommitError::Host)?,
+            pending_dispatch(&self.owner().read(), Some(&consumed)).map_err(CommitError::Host)?,
             PendingDispatch::None
         ) {
             return Err(CommitError::ReceiptNotAccepted { consumed });
@@ -317,7 +317,7 @@ where
 }
 
 fn retain<S, A, R>(
-    store: &CellStore<S>,
+    store: &HostStore<S>,
     scope: &str,
     now: LogicalTime,
     dispatched: &DispatchedCommand,
@@ -412,7 +412,7 @@ where
 /// Intake runs only in `main`, for a dispatch whose pins re-derive and whose
 /// freshness this path can fence.
 fn admissible<S: SqlEngine>(
-    store: &CellStore<S>,
+    store: &HostStore<S>,
     dispatched: &DispatchedCommand,
 ) -> Result<(), ReceiptIntakeError> {
     let invocation = &dispatched.invocation;
@@ -442,7 +442,7 @@ fn repins(dispatched: &DispatchedCommand) -> Result<bool, CanonicalJsonError> {
 
 /// The retained row of `reference` in this scope and `main`, if any.
 fn load<S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     scope: &str,
     reference: &Digest,
 ) -> Result<Option<Retained>, CellError> {
@@ -564,7 +564,7 @@ fn delivers(
 /// The command's persisted reconciliation state and the version of the same
 /// stored row.
 fn command_state<S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     command_id: &str,
 ) -> Result<Option<(CommandState, FactVersion)>, CellError> {
     let Some(record) = reader.object(MAIN_WORLD, FUNCTION_COMMAND_TYPE, command_id)? else {
@@ -580,7 +580,7 @@ fn command_state<S: SqlEngine>(
 /// The pending Function or bound connector invocation whose recorded result
 /// `consumes` names, if it is still pending.
 fn pending_dispatch<S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     consumes: Option<&Consumed>,
 ) -> Result<PendingDispatch, CellError> {
     let Some(Consumed::Result {
@@ -671,7 +671,7 @@ pub(crate) fn follows_floor<E: SqlEngine>(
 /// # Errors
 /// [`CommitError::ReceiptNotAccepted`], or the host's read failure.
 pub(crate) fn check_consumption<S: SqlEngine, E, C, I>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     commit: &CellCommit<E, C, I>,
     batch: &CommitBatch,
     (receipts, scope, now, mode): (&ReceiptHost, &str, LogicalTime, ReceiptCommitMode),
@@ -732,7 +732,7 @@ pub(crate) fn check_consumption<S: SqlEngine, E, C, I>(
 
 /// Current fact versions in `main`. Predicate and collection pins are never
 /// retained, so reading them here fails closed.
-struct View<'r, 's, S: SqlEngine>(&'r StoreReader<'s, S>);
+struct View<'r, 's, S: SqlEngine>(&'r HostReader<'s, S>);
 
 impl<S: SqlEngine> StateView for View<'_, '_, S> {
     type Error = CellError;
@@ -812,7 +812,7 @@ pub(crate) fn resolve<E, C, I, S: SqlEngine>(
     let Some(authorizer) = cell.receipts.authorizer.as_deref() else {
         return Ok(None);
     };
-    let store = cell.store();
+    let store = cell.owner();
     if store.fork_pin().is_some() {
         return bind_receipt(&Resolved::Unknown, reference).map(Some);
     }
@@ -843,7 +843,7 @@ struct Lookup<'a> {
 }
 
 fn evidence<S: SqlEngine>(
-    store: &CellStore<S>,
+    store: &HostStore<S>,
     lookup: &Lookup<'_>,
     reference: &Digest,
     manifest: &Digest,

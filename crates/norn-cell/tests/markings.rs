@@ -17,7 +17,7 @@ use norn_cell::test_door::{
     with_batch_budgets_charged,
 };
 use norn_cell::{
-    CellError, CellStore, CommitBatch, CommitOutcome, FactWriteRow, InstalledDefinitionInput,
+    CellError, CommitBatch, CommitOutcome, FactWriteRow, HostStore, InstalledDefinitionInput,
     LedgerHead, MAIN_WORLD, MarkingDeclassification, MarkingReveal, Model, ObjectRecord, Receipt,
     StoreOptions,
 };
@@ -64,17 +64,17 @@ fn contact_model(field: &str, marks: &[&str]) -> Model {
 }
 
 #[track_caller]
-fn write(store: &mut CellStore, time: u64, writes: Vec<FactWriteRow>) {
+fn write(store: &mut HostStore, time: u64, writes: Vec<FactWriteRow>) {
     store.commit(&batch(time, writes)).expect("write");
 }
 #[track_caller]
-fn remove_marking(store: &mut CellStore, time: u64, changes: Vec<MarkingDeclassification>) {
+fn remove_marking(store: &mut HostStore, time: u64, changes: Vec<MarkingDeclassification>) {
     store.commit(&declassify(time, changes)).expect("declass");
 }
 fn contact(id: &str, email: &str) -> FactWriteRow {
     put(CONTACT_TYPE, id, &[("email", email)])
 }
-fn email(store: &CellStore, key: &str, version: Option<u64>) -> Vec<String> {
+fn email(store: &HostStore, key: &str, version: Option<u64>) -> Vec<String> {
     labels(store, CONTACT_TYPE, key, version, "email")
 }
 fn batch(logical_time: u64, writes: Vec<FactWriteRow>) -> CommitBatch {
@@ -117,20 +117,20 @@ fn pin(ty: &str, id: &str, ver: u64) -> FactExpectation {
         expected: FactVersion(ver),
     }
 }
-fn open(path: &Path, m: &Model) -> CellStore {
-    CellStore::open(path, m.clone(), StoreOptions::default()).expect("store")
+fn open(path: &Path, m: &Model) -> HostStore {
+    HostStore::open(path, m.clone(), StoreOptions::default()).expect("store")
 }
-fn dump(store: &CellStore) -> BTreeMap<String, Vec<String>> {
+fn dump(store: &HostStore) -> BTreeMap<String, Vec<String>> {
     store.read().dump().expect("store dump")
 }
-fn eff(s: &CellStore, ty: &str, k: &str, v: Option<u64>) -> BTreeMap<String, Vec<String>> {
+fn eff(s: &HostStore, ty: &str, k: &str, v: Option<u64>) -> BTreeMap<String, Vec<String>> {
     let r = s.read().effective_markings(MAIN_WORLD, ty, k, v);
     r.expect("r").expect("c")
 }
-fn labels(store: &CellStore, ty: &str, id: &str, ver: Option<u64>, prop: &str) -> Vec<String> {
+fn labels(store: &HostStore, ty: &str, id: &str, ver: Option<u64>, prop: &str) -> Vec<String> {
     eff(store, ty, id, ver)[prop].clone()
 }
-fn occ(s: &CellStore, ty: &str, id: &str, ver: u64) -> Vec<String> {
+fn occ(s: &HostStore, ty: &str, id: &str, ver: u64) -> Vec<String> {
     let r = s
         .read()
         .fact_occurrence_markings(MAIN_WORLD, ty, id, Some(ver));
@@ -163,14 +163,14 @@ fn mapped(time: u64, ty: &str, key: &str, fields: &[(&str, &str)], prov: &Json) 
     }
 }
 
-fn assert_union(s: &CellStore, ty: &str, id: &str, exp: &[&str], vers: &[u64]) {
+fn assert_union(s: &HostStore, ty: &str, id: &str, exp: &[&str], vers: &[u64]) {
     for v in std::iter::once(None).chain(vers.iter().copied().map(Some)) {
         let map = eff(s, ty, id, v);
         assert!(map.values().all(|l| l == exp), "{ty}/{id}/{v:?}: {map:?}");
     }
 }
 
-fn assert_refusal(s: &mut CellStore, req: &CommitBatch, check: impl FnOnce(CellError) -> bool) {
+fn assert_refusal(s: &mut HostStore, req: &CommitBatch, check: impl FnOnce(CellError) -> bool) {
     let before = dump(s);
     let err = s.commit(req).expect_err("refuse");
     let msg = format!("{err:?}");
@@ -193,12 +193,12 @@ fn install_input(label: &str, at: u64, model: &Model) -> DefIn {
     super::builders::install_input(cs, format!("receipt-{label}"), diff, at)
 }
 
-fn install(s: &mut CellStore, m: &Model, input: DefIn, prev: u64) {
+fn install(s: &mut HostStore, m: &Model, input: DefIn, prev: u64) {
     s.install_definitions(m.clone(), input, Some(prev), SCOPE)
         .expect("install");
 }
 
-fn assert_install_refusal(s: &mut CellStore, m: &Model, cand: DefIn, exp: u64, msg: &str) {
+fn assert_install_refusal(s: &mut HostStore, m: &Model, cand: DefIn, exp: u64, msg: &str) {
     let before = dump(s);
     let r1 = s
         .check_definitions_in_scope(m, &cand, Some(exp), SCOPE)
@@ -214,7 +214,7 @@ fn assert_install_refusal(s: &mut CellStore, m: &Model, cand: DefIn, exp: u64, m
     assert_eq!(dump(s), before);
 }
 
-async fn restore(store: &CellStore, dir: &Path, m: &Model) -> CellStore {
+async fn restore(store: &HostStore, dir: &Path, m: &Model) -> HostStore {
     let mut exp = norn_cell::export::Exporter::local(&dir.join("export")).expect("exp");
     for seq in 1..=store.export_commit_count().expect("n") {
         let rec = store.export_record(seq).expect("j").expect("r");
@@ -323,7 +323,7 @@ fn malformed_marking_slots_refuse_without_rewriting_storage() {
                 if defect == "nullable_world" {
                     assert_eq!(before[table][0][1], SqlValue::Null);
                 }
-                assert!(CellStore::open(&path, m.clone(), StoreOptions::default()).is_err());
+                assert!(HostStore::open(&path, m.clone(), StoreOptions::default()).is_err());
                 assert_eq!(raw_db_state(&eng), before);
             }
         }
@@ -341,7 +341,7 @@ fn subject_keys_are_isolated_across_worlds_types_and_utf8_prefixes() {
             object("marking.One", &[text("value", &[CONTACT])]),
             object("marking.Two", &[text("value", &[HEALTH])]),
         ]);
-        let mut s = CellStore::open_in_memory(m).expect("s");
+        let mut s = HostStore::open_in_memory(m).expect("s");
         let key = "é".repeat(tc.draw(gs::integers::<usize>().min_value(1).max_value(2_000)));
         let nbr = format!("{key}x");
         let subs = [
@@ -426,7 +426,7 @@ async fn exact_property_and_reference_operands_keep_their_lineage_on_restore() {
     assert_eq!(ident.state.values.expect("live").len(), 0);
 }
 
-fn assert_operand_history(s: &mut CellStore) {
+fn assert_operand_history(s: &mut HostStore) {
     let src = |v| pin(SOURCE, "source", v);
     let mut actual = Vec::new();
     for (time, (case, source, fields, full)) in (3_u64..).step_by(2).zip([
@@ -501,7 +501,7 @@ fn destination_pins_do_not_classify_unrelated_outputs() {
             object(OUTPUT, &[text("value", &[]), text("preserved", &[])]),
             object("norn.RuleRun", &[text("value", &[])]),
         ]);
-        let mut s = CellStore::open_in_memory(m).expect("s");
+        let mut s = HostStore::open_in_memory(m).expect("s");
         let out = |id, v| put(OUTPUT, id, &[("value", v), ("preserved", "steady")]);
         write(
             &mut s,
@@ -592,7 +592,7 @@ fn retained_source_lineage_refuses_classification_edits() {
     };
     let cm = contact_model("email", &[]);
     for (marked, deleted) in [(true, false), (false, false), (false, true)] {
-        let mut s = CellStore::open_in_memory(cm.clone()).expect("s");
+        let mut s = HostStore::open_in_memory(cm.clone()).expect("s");
         install(&mut s, &cm, src_inst(&cm, marked, false), 0);
         let lbls = if marked { vec![CONTACT] } else { vec![] };
         let prov = json!({"email": {"markings": lbls}});
@@ -654,7 +654,7 @@ fn marking_masks_and_reveal_policies_can_only_narrow() {
         (pseudo.clone(), m("refuse"), true),
         (last4, pseudo, true),
     ] {
-        let mut s = CellStore::open_in_memory(cm.clone()).expect("s");
+        let mut s = HostStore::open_in_memory(cm.clone()).expect("s");
         install(&mut s, &cm, with_mask(init, 1), 0);
         write(&mut s, 2, vec![contact("alice", "private")]);
         let inp = with_mask(cand, 3);
@@ -694,7 +694,7 @@ fn marking_masks_and_reveal_policies_can_only_narrow() {
         (false, &["auditor"][..], Some("payroll"), true),
         (true, &["auditor"][..], Some("payroll"), false),
     ] {
-        let mut s = CellStore::open_in_memory(cm.clone()).expect("s");
+        let mut s = HostStore::open_in_memory(cm.clone()).expect("s");
         install(&mut s, &cm, with_rev(&["auditor"], None, 1), 0);
         if seed {
             write(&mut s, 2, vec![contact("alice", "private")]);
@@ -921,7 +921,7 @@ fn seed_marking_slots() -> (Model, Vec<FactWriteRow>) {
     )
 }
 
-fn list_marking_rows(store: &CellStore) -> Vec<ObjectRecord> {
+fn list_marking_rows(store: &HostStore) -> Vec<ObjectRecord> {
     let rd = store.read();
     let mut rows = rd.list(MAIN_WORLD, CONTACT_TYPE, 2).expect("marked");
     rows.extend(rd.list(MAIN_WORLD, "marking.Public", 1).expect("public"));
@@ -932,7 +932,7 @@ type BatchMarkings = Result<Vec<Option<BTreeMap<String, Vec<String>>>>, CellErro
 type BatchRes = (BatchMarkings, BatchFallbacks, BatchStatements);
 
 fn read_marking_batch(
-    rd: &norn_cell::StoreReader<'_>,
+    rd: &norn_cell::HostReader<'_>,
     rows: &[&ObjectRecord],
     evidence_bytes: Option<usize>,
 ) -> BatchRes {
@@ -946,7 +946,7 @@ fn read_marking_batch(
 #[test]
 fn marking_batches_match_point_reads_under_exact_byte_budgets() {
     let (mdl, rows_init) = seed_marking_slots();
-    let mut store = CellStore::open_in_memory(mdl).expect("s");
+    let mut store = HostStore::open_in_memory(mdl).expect("s");
     write(&mut store, 1, rows_init);
     let (rd, listed) = (store.read(), list_marking_rows(&store));
     let rows: Vec<_> = listed.iter().cycle().take(258).collect();

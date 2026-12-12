@@ -5,7 +5,11 @@ use norn_ir::ObjectTypeName;
 use norn_ir::cell_id::CellId;
 use norn_ir::verification::{LawModality, LawResponse};
 
-use super::{AuthorityBoundary, LawFootprint, PartitionGraph, PartitionTopology};
+use super::{
+    AuthorityBoundary, LawFootprint, PartitionGraph, PartitionTopology, TopologyApproval,
+    TopologyApprovalError,
+};
+use norn_ir::ScopeRef;
 
 /// The coordination needed to enforce a law on one candidate placement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +104,55 @@ pub struct PartitionScore {
     pub violations: Vec<PlacementViolation>,
 }
 
+impl PartitionConstraints {
+    /// Stable content digest of the assumptions and enforcement evidence used
+    /// to classify a topology. Any changed flow, escrow or scope declaration
+    /// invalidates an earlier topology approval.
+    pub fn digest(&self) -> Result<String, String> {
+        let subjects: Vec<_> = self
+            .subjects
+            .iter()
+            .map(|(subject, boundaries)| {
+                (
+                    subject,
+                    boundaries
+                        .iter()
+                        .map(AuthorityBoundary::digest_key)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let escrow: Vec<_> = self
+            .escrow
+            .iter()
+            .map(|(id, witness)| {
+                (
+                    id,
+                    &witness.law_digest,
+                    &witness.metered_actions,
+                    witness.cap,
+                    witness
+                        .allocations
+                        .iter()
+                        .map(|(boundary, amount)| (boundary.digest_key(), amount))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let reviewed = (
+            subjects,
+            &self.action_weights,
+            &self.law_weights,
+            escrow,
+            &self.commitment_actions,
+            &self.commitment_laws,
+            &self.approved_information_flows,
+        );
+        norn_ir::canonical::domain_hash_hex(b"norn.cell.partition-constraints.v1\0", &reviewed)
+            .map_err(|error| error.to_string())
+    }
+}
+
 /// Evaluate a candidate against law, offline and information-flow constraints.
 #[must_use]
 pub fn evaluate(
@@ -127,6 +180,89 @@ pub fn evaluate(
     score_actions(graph, constraints, &mut score);
     score_laws(graph, constraints, &mut score);
     score
+}
+
+/// Evaluate a topology transition for promotion after checking the review that
+/// binds the admitted dependency graph, source topology, proposed topology and
+/// exact organization/tenant/environment scope.
+///
+/// The approval must come from the caller's authenticated review store. This
+/// function refuses incomplete footprints and every other hard placement
+/// violation before considering that approval.
+pub fn evaluate_reviewed(
+    graph: &PartitionGraph,
+    from: &PartitionTopology,
+    proposed: &PartitionTopology,
+    scope: &ScopeRef,
+    constraints: &PartitionConstraints,
+    approval: Option<&TopologyApproval>,
+) -> Result<PartitionScore, TopologyApprovalError> {
+    let assessment = evaluate(graph, proposed, constraints);
+    if !assessment.violations.is_empty() {
+        return Err(TopologyApprovalError::UnsafeProposal(assessment.violations));
+    }
+    validate_topology_approval(graph, from, proposed, scope, constraints, approval)?;
+    Ok(assessment)
+}
+
+/// Check the freshness and scope of a review record before a proposed topology
+/// can be promoted. Missing, foreign or stale approvals fail closed.
+pub fn validate_topology_approval(
+    graph: &PartitionGraph,
+    from: &PartitionTopology,
+    proposed: &PartitionTopology,
+    scope: &ScopeRef,
+    constraints: &PartitionConstraints,
+    approval: Option<&TopologyApproval>,
+) -> Result<(), TopologyApprovalError> {
+    let approval = approval.ok_or(TopologyApprovalError::Missing)?;
+    if !valid_cell_scope(scope) || !valid_cell_scope(&approval.scope) {
+        return Err(TopologyApprovalError::IncompleteScope);
+    }
+    if scope != &approval.scope {
+        return Err(TopologyApprovalError::ScopeMismatch);
+    }
+    if approval.approval_id.trim().is_empty() {
+        return Err(TopologyApprovalError::InvalidApprovalId);
+    }
+    if approval.graph_digest != graph.digest().map_err(TopologyApprovalError::Digest)? {
+        return Err(TopologyApprovalError::StaleGraph);
+    }
+    if approval.constraints_digest
+        != constraints
+            .digest()
+            .map_err(TopologyApprovalError::Digest)?
+    {
+        return Err(TopologyApprovalError::StaleConstraints);
+    }
+    if approval.from_topology_digest != from.digest().map_err(TopologyApprovalError::Digest)? {
+        return Err(TopologyApprovalError::StaleSourceTopology);
+    }
+    if approval.proposed_topology_digest
+        != proposed.digest().map_err(TopologyApprovalError::Digest)?
+    {
+        return Err(TopologyApprovalError::StaleProposal);
+    }
+    Ok(())
+}
+
+fn valid_cell_scope(scope: &ScopeRef) -> bool {
+    scope
+        .org_id
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+        && scope
+            .environment_id
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        && [
+            scope.tenant_id.as_deref(),
+            scope.workspace_id.as_deref(),
+            scope.business_unit_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .all(|value| !value.trim().is_empty())
 }
 
 fn subject_bound(
@@ -432,4 +568,90 @@ fn cut_weight(
                 u64::try_from(footprint.cells.len().saturating_sub(1)).unwrap_or(u64::MAX);
             cost.saturating_add(u128::from(weight).saturating_mul(u128::from(incidence)))
         })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "partition review unit tests")]
+mod approval_tests {
+    use super::*;
+
+    use super::super::{AuthorityKind, PartitionPlacement};
+    use TopologyApprovalError as Error;
+
+    #[test]
+    fn scoped_review_is_exact_and_stale_or_missing_reviews_fail_closed() {
+        let boundary = AuthorityBoundary {
+            kind: AuthorityKind::Warehouse,
+            scope: "tenant-a/warehouse-1".into(),
+        };
+        let topology = |id: u32| {
+            let placement = PartitionPlacement {
+                cell: CellId::try_from(format!("{id:032x}")).unwrap(),
+                offline_pinned: None,
+                local_only: false,
+            };
+            PartitionTopology::new(BTreeMap::from([(boundary.clone(), placement)])).unwrap()
+        };
+        let (from, to) = (topology(1), topology(2));
+        let scope = ScopeRef {
+            org_id: Some("org-1".into()),
+            tenant_id: Some("tenant-a".into()),
+            environment_id: Some("prod".into()),
+            ..ScopeRef::default()
+        };
+        let stock = ObjectTypeName("demo.Stock".into());
+        let object = serde_json::from_value(serde_json::json!({"name":stock.0})).unwrap();
+        let graph = PartitionGraph::from_artifacts([object], &[]).unwrap();
+        let mut rules = PartitionConstraints::default();
+        rules
+            .subjects
+            .insert(stock.clone(), BTreeSet::from([boundary.clone()]));
+        let approval = TopologyApproval {
+            scope: scope.clone(),
+            graph_digest: graph.digest().unwrap(),
+            constraints_digest: rules.digest().unwrap(),
+            from_topology_digest: from.digest().unwrap(),
+            proposed_topology_digest: to.digest().unwrap(),
+            approval_id: "review-42".into(),
+        };
+        let review = |a: Option<&TopologyApproval>| {
+            evaluate_reviewed(&graph, &from, &to, &scope, &rules, a).map(|_| ())
+        };
+        assert_eq!(review(Some(&approval)), Ok(()));
+        assert_eq!(review(None), Err(Error::Missing));
+        for error in [
+            Error::StaleGraph,
+            Error::StaleSourceTopology,
+            Error::StaleProposal,
+            Error::ScopeMismatch,
+        ] {
+            let mut stale = approval.clone();
+            match error {
+                Error::StaleGraph => stale.graph_digest.clear(),
+                Error::StaleSourceTopology => stale.from_topology_digest.clear(),
+                Error::StaleProposal => stale.proposed_topology_digest.clear(),
+                _ => stale.scope.tenant_id = Some("tenant-b".into()),
+            }
+            assert_eq!(review(Some(&stale)), Err(error));
+        }
+        let changed = evaluate_reviewed(&graph, &topology(3), &to, &scope, &rules, Some(&approval));
+        assert_eq!(changed.unwrap_err(), Error::StaleSourceTopology);
+        let escrow = EscrowWitness {
+            law_digest: "law-digest".into(),
+            metered_actions: BTreeSet::new(),
+            cap: 1,
+            allocations: BTreeMap::from([(boundary, 1)]),
+        };
+        rules.escrow.insert("law-1".into(), escrow);
+        let check = |target: &PartitionTopology| {
+            evaluate_reviewed(&graph, &from, target, &scope, &rules, Some(&approval))
+        };
+        assert_eq!(check(&to).unwrap_err(), Error::StaleConstraints);
+        let empty = PartitionTopology::new(BTreeMap::new()).unwrap();
+        let missing = PlacementViolation::MissingSubject(stock);
+        assert_eq!(
+            check(&empty).unwrap_err(),
+            Error::UnsafeProposal(vec![missing])
+        );
+    }
 }

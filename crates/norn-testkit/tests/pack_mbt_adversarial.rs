@@ -322,7 +322,7 @@ impl PackHost for BareHost {
     fn ledger_len(&self) -> usize {
         self.cell
             .as_ref()
-            .and_then(|c| c.inner().store().read().receipts().ok())
+            .and_then(|c| c.inner().owner().read().receipts().ok())
             .map_or(0, |r| r.len())
     }
     fn logical_now(&self) -> LogicalTime {
@@ -340,7 +340,7 @@ impl PackHost for BareHost {
         self.cref()
             .map_err(err)?
             .inner()
-            .store()
+            .owner()
             .read()
             .verify_ledger()
             .map(|_| ())
@@ -358,7 +358,7 @@ impl PackHost for BareHost {
         )
         .map_err(err)?;
         re.advance_to(prev);
-        re.store().read().verify_ledger().map_err(err)?;
+        re.owner().read().verify_ledger().map_err(err)?;
         self.cell = Some(re.into_observed(Arc::clone(&self.recorder)));
         Ok(())
     }
@@ -367,7 +367,7 @@ impl PackHost for BareHost {
             .cell
             .as_ref()?
             .inner()
-            .store()
+            .owner()
             .model()
             .governing_laws(ty)
             .ok()?;

@@ -59,7 +59,7 @@ impl<'a> Delivery<'a> {
             return Err(Refusal::host("invalid action timer identity or bindings"));
         }
         let receipt = cell
-            .store()
+            .owner()
             .read()
             .receipt_at(due.incarnation.0)
             .map_err(Refusal::host)?;
@@ -118,7 +118,7 @@ fn dispatch<E: SqlEngine>(
         operation: Operation::CallAction(delivery.action.into()),
     })?;
     let ((version, receipt), admitted) = host
-        .retained(&cell.store().read())?
+        .retained(&cell.owner().read())?
         .ok_or_else(|| Refusal::host("no action definitions for timer"))?;
     if host
         .authorizer
@@ -172,7 +172,7 @@ fn dispatch<E: SqlEngine>(
         host, cell, artifact, action, ACTOR, &input, &key, now, None,
     );
     call.turn.consumes = Some(due.consumed());
-    let model = cell.store().model().clone();
+    let model = cell.owner().model().clone();
     let catalog = model
         .type_catalog()
         .with_governing_laws(model.law_artifacts())
@@ -181,7 +181,7 @@ fn dispatch<E: SqlEngine>(
     let authority = KernelAuthorizer(host.authorizer.as_ref(), host.scope(), Some(&admitted.v2));
     cell.with_definitions_version(version, |cell| {
         let head = cell
-            .store()
+            .owner()
             .read()
             .head_commit_seq()
             .map_err(Refusal::host)?;

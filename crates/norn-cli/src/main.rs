@@ -12,10 +12,12 @@ mod check_prove;
 mod check_render;
 #[cfg(test)]
 mod cli_contract;
+mod data_path_lock;
 mod eval;
 mod explain;
 mod explain_support;
 mod explore_mcp;
+mod i18n;
 mod intake_cmd;
 mod intelligence_cmd;
 mod local;
@@ -72,6 +74,12 @@ pub(crate) struct CheckProofArgs {
     /// Run full SMT proof discharge (using `z3` when available on `PATH`) in addition to Ring-0 provers.
     #[arg(long)]
     pub(crate) prove: bool,
+    /// Approved data-path lockfile; refuse the check when the candidate widens a path, weakens a guard or law, or leaves safety unknown.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) lockfile: Option<PathBuf>,
+    /// Write the candidate's canonical data-path lockfile to FILE (never the `--lockfile` baseline).
+    #[arg(long, value_name = "FILE")]
+    pub(crate) write_lockfile: Option<PathBuf>,
 }
 
 #[derive(Debug, Args, Default)]
@@ -176,6 +184,8 @@ pub(crate) enum Command {
     Question(authoring::QuestionArgs),
     /// Compile standalone `Norn.dashboard` declarations from a `TypeScript` module.
     Dashboard(authoring::DashboardArgs),
+    /// Extract and sync layered `Norn.lexicon(...)` catalogs (`LEXICON-1`).
+    I18n(i18n::I18nArgs),
     #[command(
         about = "Copy upstream packs into this project and merge later upstream changes into the copy"
     )]
@@ -375,6 +385,9 @@ fn run_check_args_with_boundary(
         )
         .into();
     }
+    if let Err(error) = data_path_lock::DataPathGate::from(&args.proof).validate() {
+        return authoring::CommandOutput::usage_or_io_error(&error).into();
+    }
     let policy = red_team::CheckPolicy::from(args);
     let effective_base = authoring::base_packs::expand_foundation_base(
         args.artifact_input.foundation.foundation,
@@ -457,6 +470,7 @@ fn command_wants_json(command: &Command) -> bool {
         Command::Analyze(args) => args.json,
         Command::Science(args) => args.json,
         Command::Resolve(args) => args.json,
+        Command::I18n(args) => args.wants_json(),
         Command::Intake(args) => args.wants_json(),
         Command::Worker(args) => args.wants_json(),
         Command::Test(args) => args.json,
@@ -515,6 +529,7 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
         Command::Analyze(args) => legacy_to_output(intelligence_cmd::execute_analyze(&args)),
         Command::Science(args) => legacy_to_output(intelligence_cmd::execute_science(&args)),
         Command::Resolve(args) => legacy_to_output(intelligence_cmd::execute_resolve(&args)),
+        Command::I18n(args) => legacy_to_output(i18n::execute(&args)),
         Command::Intake(args) => legacy_to_output(intake_cmd::execute(&args)),
         Command::Worker(args) => legacy_to_output(worker_cmd::execute(&args)),
         Command::Eval {
@@ -880,17 +895,7 @@ mod tests {
 mod test_support {
     use std::path::{Path, PathBuf};
 
-    pub(crate) const TICKET_TS: &str = r#"import { Schema } from "effect"
-import { Norn } from "@norn/authoring"
-
-export const Ticket = Norn.type({
-  name: "ops.Ticket",
-  title: "Ticket",
-  version: "0.1.0",
-  properties: Schema.Struct({ ticket_id: Schema.String }),
-  identity: [{ name: "primary", properties: ["ticket_id"] }],
-})
-"#;
+    pub(crate) const TICKET_TS: &str = include_str!("../tests/fixtures/ticket.ts");
 
     pub(crate) struct TempWorkspace {
         _directory: tempfile::TempDir,

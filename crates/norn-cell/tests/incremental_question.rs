@@ -11,11 +11,11 @@ use super::query_support::*;
 use norn_cell::compute::{Engine, ivm::IncrementalQuestion};
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{CellError, CellStore, CommitBatch, CommitOutcome, StoreOptions};
+use norn_cell::{CellError, CommitBatch, CommitOutcome, HostStore, StoreOptions};
 
 /// [`query_support::load_batch`], committed raw (this suite is compiled in
 /// the crate).
-fn load(store: &mut norn_cell::CellStore) {
+fn load(store: &mut norn_cell::HostStore) {
     store.commit(&load_batch()).expect("native fixture commit");
 }
 use std::{cell::Cell, rc::Rc};
@@ -39,7 +39,7 @@ impl SqlEngine for CountedEngine {
 fn measure_advance(members: usize, changed: bool) -> usize {
     let (base, plan, context) = fixture();
     let counts = Rc::new(Cell::new((0, 0)));
-    let mut store = CellStore::from_engine(
+    let mut store = HostStore::from_engine(
         CountedEngine(
             NativeEngine::open_in_memory().expect("engine"),
             Rc::clone(&counts),
@@ -115,17 +115,17 @@ fn unchanged_receipt_preserves_quarantine_without_rechecking_members() {
     use norn_kernel::{CellHost, cell_host::CellCommit};
     let (mut host, plan, context) = quality_fixture();
     capture_quality(&mut host, 80_000, "invalid");
-    let mut view = IncrementalQuestion::rebuild(host.store(), &plan, context.clone(), |_| Ok(true))
+    let mut view = IncrementalQuestion::rebuild(host.owner(), &plan, context.clone(), |_| Ok(true))
         .expect("quarantined generation");
     assert_eq!(view.result().exclusions.len(), 1);
     host.commit(CellCommit::empty()).expect("unrelated receipt");
-    assert!(host.store().verified_head().expect("head").commits > view.result().revision.commits);
-    view.advance(host.store(), context.clone(), |_| {
+    assert!(host.owner().verified_head().expect("head").commits > view.result().revision.commits);
+    view.advance(host.owner(), context.clone(), |_| {
         Err(CellError::ComputeRefused("test.unchanged_member_evaluated"))
     })
     .expect("unchanged generation");
     let mut exact = host
-        .store()
+        .owner()
         .evaluate_question(&plan, context, |_| Ok(true))
         .expect("oracle");
     exact.engine = Engine::Ivm;
@@ -164,7 +164,7 @@ proptest::proptest! {
         assert!(norn_checker::metric::compute::certificate::question(&plan).algebraic.iter().all(|result| *result == norn_checker::metric::compute::certificate::Algebraic::ProvedAlgebraic));
         let directory = tempfile::tempdir().expect("test directory");
         let path = directory.path().join("query.db");
-        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("open");
+        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).expect("open");
         load(&mut store);
         let mut view = IncrementalQuestion::rebuild(&store, &plan, context.clone(), |_| Ok(true)).expect("initial complete rebuild");
         proptest::prop_assert!(view.was_rebuilt());
@@ -193,7 +193,7 @@ proptest::proptest! {
             if restart {
                 drop(view);
                 drop(store);
-                store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("reopen");
+                store = HostStore::open(&path, model.clone(), StoreOptions::default()).expect("reopen");
                 view = IncrementalQuestion::rebuild(&store, &plan, context.clone(), |_| Ok(true)).expect("labelled complete rebuild");
                 proptest::prop_assert!(view.was_rebuilt());
                 proptest::prop_assert_eq!(view.result(), &reference);
@@ -201,7 +201,7 @@ proptest::proptest! {
         }
         drop(view);
         drop(store);
-        let reopened = CellStore::open(&path, model, StoreOptions::default()).expect("mandatory restart");
+        let reopened = HostStore::open(&path, model, StoreOptions::default()).expect("mandatory restart");
         let rebuilt = IncrementalQuestion::rebuild(&reopened, &plan, context.clone(), |_| Ok(true)).expect("restart");
         let mut reference = reopened.evaluate_question(&plan, context, |_| Ok(true)).expect("recompute");
         reference.engine = Engine::Ivm;

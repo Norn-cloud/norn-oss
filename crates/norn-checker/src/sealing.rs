@@ -177,10 +177,9 @@ pub fn validate_seal_upgrade(
     let upgraded = index_seals(upgraded_base_seals, "upgradedBaseSeals", &mut diagnostics);
 
     for previous in previous.values() {
-        if previous.sealed
-            && upgraded
-                .get(previous.node_id.as_str())
-                .is_none_or(|next| weakens_seal_policy(previous, next))
+        let next = upgraded.get(previous.node_id.as_str());
+        if (previous.sealed && next.is_none())
+            || next.is_some_and(|next| weakens_seal_policy(previous, next))
         {
             diagnostics.push(diag(
                 "sealing.upgrade.monotonic_violation",
@@ -324,7 +323,10 @@ fn authorized_extension_point<'a>(
 }
 
 fn weakens_seal_policy(previous: &SealAnnotation, upgraded: &SealAnnotation) -> bool {
-    !upgraded.sealed
+    (previous.sealed
+        && (!upgraded.sealed
+            || previous.node_kind != upgraded.node_kind
+            || previous.seal_version != upgraded.seal_version))
         || (!previous.allows_mutation.is_allowed() && upgraded.allows_mutation.is_allowed())
         || previous
             .scope_capabilities
@@ -707,6 +709,16 @@ mod tests {
 
         let mut denied = base();
         denied.sealed = false;
+        let prior = std::slice::from_ref(&denied);
+        assert!(validate_seal_upgrade(prior, prior, &[], &[]).ok);
+        let mut exposed = denied.clone();
+        exposed.extension_point_ids.push("extra".into());
+        let mut writable = denied.clone();
+        writable.allows_mutation = norn_ir::sealing::SealMutationPolicy::Allowed;
+        for next in [writable, exposed] {
+            let result = validate_seal_upgrade(prior, &[next], &[], &[]);
+            assert_rejected(&result, "sealing.upgrade.monotonic_violation");
+        }
         let denied_result = validate_customization_overlay(
             std::slice::from_ref(&denied),
             &[],
@@ -748,7 +760,17 @@ mod tests {
         let mut mutation_enabled = previous.clone();
         mutation_enabled.allows_mutation = norn_ir::sealing::SealMutationPolicy::Allowed;
 
-        for candidate in [capabilities_removed, extension_added, mutation_enabled] {
+        let mut retyped = previous.clone();
+        retyped.node_kind = SealableNodeKind::Action;
+        let mut changed_version = previous.clone();
+        changed_version.seal_version.push('1');
+        for candidate in [
+            capabilities_removed,
+            extension_added,
+            mutation_enabled,
+            retyped,
+            changed_version,
+        ] {
             let result =
                 validate_seal_upgrade(std::slice::from_ref(&previous), &[candidate], &[], &[]);
             assert_rejected(&result, "sealing.upgrade.monotonic_violation");

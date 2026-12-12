@@ -31,7 +31,7 @@ use norn_api::privacy_guard::{
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery as Sq};
 use norn_cell::engine::{NativeEngine, SqlEngine as _, SqlValue};
-use norn_cell::{CellError, CellStore, CommitBatch, FactWriteRow, Model};
+use norn_cell::{CellError, CommitBatch, FactWriteRow, HostStore, Model};
 use norn_checker::entity_scopes::ScopedView;
 use norn_ir::{ArtifactEnvelope as Env, RuntimeValue as V};
 use norn_testkit::{hegel, insta};
@@ -58,31 +58,23 @@ fn j(s: &str) -> Json {
 fn from_v<T: serde::de::DeserializeOwned>(v: Json) -> T {
     serde_json::from_value(v).unwrap()
 }
-fn physical_in(org: &str, env: &str) -> CellScope {
-    CellScope {
-        org_id: org.into(),
-        environment_id: env.into(),
-    }
-}
+use crate::cell_fixture::{physical_scope as physical_in, query_scope};
 fn physical(org: &str) -> CellScope {
     physical_in(org, "dev")
 }
 fn scope_in(org: &str, env: &str) -> Sq {
-    Sq {
-        org_id: Some(org.into()),
-        environment_id: Some(env.into()),
-    }
+    query_scope(Some(org), Some(env))
 }
 fn scope(org: &str) -> Sq {
     scope_in(org, "dev")
 }
 
-fn open_store(dir: &tempfile::TempDir, model: Model) -> CellStore {
+fn open_store(dir: &tempfile::TempDir, model: Model) -> HostStore {
     let opts = norn_cell::StoreOptions::default();
-    CellStore::open(&dir.path().join("cell.sqlite"), model, opts).unwrap()
+    HostStore::open(&dir.path().join("cell.sqlite"), model, opts).unwrap()
 }
 
-fn open_host(store: CellStore, at: CellScope, secret: Opt<'_>) -> Host {
+fn open_host(store: HostStore, at: CellScope, secret: Opt<'_>) -> Host {
     let h = DevHost::from_store(store, at, |c| c.payload.clone()).unwrap();
     h.with_authorizer(Policy).with_pseudonym_secret(secret)
 }
@@ -835,28 +827,11 @@ impl norn_cell::engine::SqlEngine for Hooked {
         self.fire(sql, params);
         self.inner.query(sql, params)
     }
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.inner.execute_batch(sql)
-    }
+
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         self.inner.transaction(f)
     }
-    fn platform_table_globs(&self) -> &'static [&'static str] {
-        self.inner.platform_table_globs()
-    }
-    norn_cell::forward_sql_read_isolation!(inner);
-    fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
-        self.inner.read_cache_revision()
-    }
-    fn admitted(&self) -> Result<(), CellError> {
-        self.inner.admitted()
-    }
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.inner.definition_writes(f)
-    }
+    forward_engine_metadata!();
 }
 
 #[derive(Default)]
@@ -894,7 +869,7 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision() {
         let wm = model.clone();
         let write = move || {
             let opts = norn_cell::StoreOptions::default();
-            let mut s = CellStore::open(&path, wm, opts).unwrap();
+            let mut s = HostStore::open(&path, wm, opts).unwrap();
             let row = put_one(RUN, "r1", "detail", "secret rule detail");
             s.commit(&writes(physical(ORG).key(), 3, vec![row]))
                 .unwrap();
@@ -904,7 +879,7 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision() {
             inner: raw_store(&dir),
             hook: std::sync::Mutex::new(hook),
         };
-        let store = CellStore::from_engine(engine, model.clone()).unwrap();
+        let store = HostStore::from_engine(engine, model.clone()).unwrap();
         let host = DevHost::from_store(store, physical(ORG), |c| c.payload.clone()).unwrap();
         let host = host.with_authorizer(Policy);
         let transport = Recording::default();
@@ -964,27 +939,21 @@ const MARK_EV: &str = r#"{"type":"observation.recorded","mapped":[{"objectType":
 const CALL_TY: &str = r#"{"name":"norn.ActionCall","properties":[{"id":"actionId","type":{"kind":"text"}},{"id":"actor","type":{"kind":"text"}},{"id":"object","type":{"kind":"json-ext"}}]}"#;
 
 #[test]
-fn history_keeps_equal_value_versions_when_marking_changes() {
-    let row = || customer("c1", "Ada", "ada@example.com");
+fn history_keeps_equal_value_versions_when_marking_or_visible_writer_changes() {
     let key = physical(ORG).key();
+    let row = || customer("c1", "Ada", "ada@example.com");
     let event = V::from_json(j(MARK_EV)).unwrap();
-    let batches = vec![
+    let marking = vec![
         writes(key.clone(), 2, vec![row()]),
         CommitBatch {
             writes: vec![row()],
             events: vec![event],
-            ..main_batch(key, 3)
+            ..main_batch(key.clone(), 3)
         },
     ];
     let (mks, types) = ([redacted(), redacted()], [customer_type(&[])]);
-    let (host, _dir) = fixture(physical(ORG), &types, &mks, Some(&SECRET), batches);
-    assert_eq!(history_versions(&history(&host, TYPE, "c1")), [2, 1]);
-}
-
-#[test]
-fn history_keeps_equal_value_versions_when_visible_writer_changes() {
+    let (marked, _marked_dir) = fixture(physical(ORG), &types, &mks, Some(&SECRET), marking);
     let [item, _] = unmarked_types();
-    let key = physical(ORG).key();
     let row = || put_one(ITEM, "i1", "name", "Lathe");
     let obj = V::from_json(json!({"objectType": ITEM, "key": "i1"})).unwrap();
     let action = put(
@@ -1000,9 +969,11 @@ fn history_keeps_equal_value_versions_when_visible_writer_changes() {
         writes(key.clone(), 2, vec![row()]),
         writes(key, 3, vec![row(), action]),
     ];
-    let (host, _dir) = fixture(physical(ORG), &[item, j(CALL_TY)], &[], None, batches);
-    let h = history(&host, ITEM, "i1");
-    assert_eq!(history_versions(&h), [2, 1]);
+    let (written, _dir) = fixture(physical(ORG), &[item, j(CALL_TY)], &[], None, batches);
+    for (host, ty, id) in [(&marked, TYPE, "c1"), (&written, ITEM, "i1")] {
+        assert_eq!(history_versions(&history(host, ty, id)), [2, 1], "{id}");
+    }
+    let h = history(&written, ITEM, "i1");
     for (version, writer) in h.versions.iter().zip(["action", "other"]) {
         assert_eq!(wire(&version.writer)["kind"], writer);
     }

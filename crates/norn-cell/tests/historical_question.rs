@@ -14,7 +14,7 @@ use norn_kernel::LogicalTime;
 
 /// [`query_support::load_batch`], committed raw (this suite is compiled in
 /// the crate).
-fn load(store: &mut norn_cell::CellStore) {
+fn load(store: &mut norn_cell::HostStore) {
     store.commit(&load_batch()).expect("native fixture commit");
 }
 #[test]

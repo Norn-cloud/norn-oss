@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use norn_api::host::DevHost;
 use norn_api::scope::CellScope;
-use norn_cell::CellStore;
+use norn_cell::HostStore;
 use norn_cell::engine::NativeEngine;
 use serde_json::Value;
 
@@ -41,14 +41,14 @@ pub(super) fn reopen(
     }
     let engine = NativeEngine::open(path, checkpoint_key::dev_store_options(path))
         .map_err(|error| unreadable(error.to_string()))?;
-    let Some(active) = CellStore::read_active_definitions(&engine)
+    let Some(active) = HostStore::read_active_definitions(&engine)
         .map_err(|error| unreadable(error.to_string()))?
     else {
         return Ok((None, None));
     };
     let model = admit::installed_model(&active).map_err(unreadable)?;
     let store =
-        CellStore::from_engine(engine, model).map_err(|error| unreadable(error.to_string()))?;
+        HostStore::from_engine(engine, model).map_err(|error| unreadable(error.to_string()))?;
     let (store, loaded) = if loads.is_empty() {
         (store, None)
     } else {

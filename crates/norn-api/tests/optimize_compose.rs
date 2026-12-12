@@ -7,9 +7,9 @@ use norn_api::compose_routes::{ComposeHttpRequest, compose_questions};
 use norn_api::host::DevHost;
 use norn_api::optimize_routes::{OptimizeRequest, run_optimization};
 use norn_api::refusal::Refusal;
-use norn_api::scope::{CellScope, ScopeQuery};
+use norn_api::scope::ScopeQuery;
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, Model};
+use norn_cell::{HostStore, Model};
 
 struct AllowReaders;
 
@@ -24,19 +24,12 @@ impl Authorizer for AllowReaders {
 }
 
 fn demo_host() -> Result<(DevHost<NativeEngine>, ScopeQuery), Box<dyn std::error::Error>> {
-    let scope = CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    };
-    let store = CellStore::open_in_memory(Model::from_definitions(&[], &[])?)?;
-    let host = DevHost::from_store(store, scope.clone(), |_cmd| BTreeMap::new())
+    let scope = crate::cell_fixture::demo_scope();
+    let store = HostStore::open_in_memory(Model::from_definitions(&[], &[])?)?;
+    let host = DevHost::from_store(store, scope, |_cmd| BTreeMap::new())
         .map_err(|err| format!("{err:?}"))?
         .with_authorizer(AllowReaders);
-    let query = ScopeQuery {
-        org_id: Some(scope.org_id),
-        environment_id: Some(scope.environment_id),
-    };
-    Ok((host, query))
+    Ok((host, crate::cell_fixture::demo_query()))
 }
 
 fn ref_pair<T>(res: Result<T, Refusal>) -> Option<(u16, String)> {
@@ -61,10 +54,7 @@ fn optimize_service_solves_milp_accepts_derived_economics_and_fails_closed()
         ),
         ("optimal", Some(64), Some(9.0), Some(0.1))
     );
-    let foreign = ScopeQuery {
-        org_id: Some("org_other".into()),
-        environment_id: Some("dev".into()),
-    };
+    let foreign = crate::cell_fixture::query_scope(Some("org_other"), Some("dev"));
     for (s, actor) in [(&scope, None), (&foreign, Some("alice"))] {
         assert_eq!(
             ref_pair(run_optimization(&host, s, actor, &milp)).map(|p| p.0),

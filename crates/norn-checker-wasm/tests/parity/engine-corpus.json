@@ -1,6 +1,6 @@
 {
   "machines": [
-    "apps/studio/src/decisions/decision-sheet.widget.json",
+    "fixtures/ui/decision-sheet.widget.json",
     "fixtures/ui/orders-approve.machine.json"
   ],
   "expressions": [
