@@ -388,6 +388,7 @@ def task_archives(cache: Path, *, lint: bool = False) -> list[str]:
 def compiler_sessions(directory: Path) -> list[str]:
     """Only numeric fields from mbx 2.0 session reports enter the job summary."""
     rows = []
+    incremental = []
     for path in sorted(directory.glob("*.json")):
         match = re.fullmatch(r"(lint|checker|cell|demo|native|shard-[12]|rivet-(?:clippy|doc|test)|datafusion-(?:check|test)|wasm-(?:target|checker|engine|cell|cell-conformance))\.\d+\.json", path.name)
         if not match or path.is_symlink() or not path.is_file():
@@ -404,11 +405,24 @@ def compiler_sessions(directory: Path) -> list[str]:
         ns, hits, misses, unknown, fetched, size, sent, predictions, manifests, errors, skipped = (stats[k] for k in keys)
         rows.append(f"| {match[1]} | {ns / 1e9:.1f} | {hits} | {misses} | {unknown} | {fetched} | {size / 2**20:.1f} | "
                     f"{sent / 2**20:.1f} | {predictions} | {manifests} | {errors} | {skipped} |")
+        # A compiler cache hit restores outputs only. Count misses actually
+        # seeded from prior rustc state separately from hits and downloads.
+        state = ("restored_compilations", "fetched_bytes", "fetch_duration_ns", "unpack_duration_ns",
+                 "packed_units", "packed_bytes", "pack_duration_ns")
+        values = [stats.get("shared_state_" + key) for key in state]
+        if all(type(value) is int and 0 <= value < 2 ** 64 for value in values):
+            restored, fetched_bytes, fetch_ns, unpack_ns, packed, packed_bytes, pack_ns = values
+            incremental.append(f"| {match[1]} | {restored} | {fetched_bytes / 2**20:.1f} | {fetch_ns / 1e9:.2f} | "
+                               f"{unpack_ns / 1e9:.2f} | {packed} | {packed_bytes / 2**20:.1f} | {pack_ns / 1e9:.2f} |")
     if not rows:
         return []
+    if incremental:
+        incremental = ["", "Incremental state (cumulative seconds, operations may overlap)", "",
+                       "| Session | Seeded compilations | Fetch MiB | Fetch s | Unpack s | Packed units | Pack MiB | Pack s |",
+                       "|---|" + "---:|" * 7, *incremental]
     return ["", "| Compiler session | Seconds | Hits | Misses | No lookup | Prefetched | Download MiB | "
             "Upload MiB | Predictions | Manifest lookups | Remote errors | Remote skipped |",
-            "|---|" + "---:|" * 11, *rows]
+            "|---|" + "---:|" * 11, *rows, *incremental]
 
 
 def task_times(path: Path) -> str:

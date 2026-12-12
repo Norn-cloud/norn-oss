@@ -977,12 +977,12 @@ tasks:
 
             stub("nproc", 'echo "$CPUS"')
             stub("python3", 'if [ "$1" != -c ]; then printf "%s\\n" norn-ir rust:clippy wasm:parity authoring:suite; fi')
-            stub("mbx", 'test "$1" = setup')
+            stub("mbx", 'test "$1" = setup && test -z "${CARGO_INCREMENTAL+x}"')
             stub(".local/share/mbx/bin/cargo", "exit 1")
             stub("moon", 'test "$CARGO_PROFILE_TEST_LTO:$MBX_SHARED_INCREMENTAL" = off:true || exit 1\n'
                  'echo "RUN ${MOON_CONCURRENCY:-auto} ${NORN_CI_AUX_JOBS:-8} $MBX_GC_MAX_SIZE $NORN_CI_CRATES $MBX_REMOTE_MODE $*"')
             env = dict(PATH=os.pathsep.join([tmp, os.defpath]), HOME=tmp, RUNNER_TEMP=tmp,
-                       NORN_CI_SCOPE="affected", NORN_MBX_BUCKET="stub", NORN_MBX_ENDPOINT="stub",
+                       CARGO_INCREMENTAL="0", NORN_CI_SCOPE="affected", NORN_MBX_BUCKET="stub", NORN_MBX_ENDPOINT="stub",
                        AWS_ACCESS_KEY_ID="stub", AWS_SECRET_ACCESS_KEY="stub")
             cmd = ["bash", "scripts/ci/moon-group.sh", "checks", "--summary", "detailed"]
             for runner, cpus, overrides, limits in (
@@ -1142,6 +1142,14 @@ echo "${MBX_STATS_REPORT:-unset}"
                                 "| wasm-target | 1.5 | 95 | 12 | 51 | 1079 | 12288.0 | 2.0 | 1100 | 1 | 0 | 3 |"])
             self.assertTrue(all(row.count("|") == 13 for row in rows[1:]))
             self.assertEqual(affected.compiler_sessions(root / "empty"), [])
+            state = dict(stats, shared_state_restored_compilations=2, shared_state_fetched_bytes=2**20,
+                         shared_state_fetch_duration_ns=250_000_000, shared_state_unpack_duration_ns=10_000_000,
+                         shared_state_packed_units=3, shared_state_packed_bytes=2**21, shared_state_pack_duration_ns=0)
+            for value in [False, "bad", -1, 2**64, 2]:
+                (root / "native.8.json").write_text(json.dumps(dict(state, shared_state_restored_compilations=value)))
+                updated = affected.compiler_sessions(root)
+                self.assertEqual(any("Seeded compilations" in row for row in updated), value == 2)
+            self.assertEqual(updated[-1], "| native | 2 | 1.0 | 0.25 | 0.01 | 3 | 2.0 | 0.00 |")
 
     def test_prefetch_split_waits_for_a_matching_base_writer(self):
         with tempfile.TemporaryDirectory() as tmp:
