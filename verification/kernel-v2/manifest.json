@@ -142,7 +142,7 @@
   ],
   "commitAdmissionCorrespondence": {
     "theorem": "commit_admission.admission_holds",
-    "grade": "structural only pending Verus, native Stateright and rebuilt guard replay. Retain the Lean proof and existing host traces.",
+    "grade": "Checked proof for production CAS comparisons and replay classification. Exhaustive-finite admission replay reached 2849 states and found counterexamples for rollback and lost-acknowledgement mutants. Retain the Lean proof and existing host traces.",
     "correspondence": {
       "inv_init": "Durable::default is initial. None encodes an empty receipt. A populated receipt carries (owner, expected, input). Fixed arrays replace list_two and list_four.",
       "inv_step": "Stateright rechecks each submit verdict before merging equal durable states. Request, before and outcome are edge-local. Two owners, four keys, expected 0..4 inclusive, inputs 1 and 2, seams 0..6 inclusive give 560 actions per state. With k occupied keys, choose and permute the keys, split the order between two owners and assign inputs. Sum P(4,k)*(k+1)*2^k over k=0..4 gives 2849 expected durable states.",
@@ -162,7 +162,7 @@
     }
   },
   "approvalFencingCorrespondence": {
-    "grade": "Structural only. Native Stateright, adverse controls and rebuilt guard await replay.",
+    "grade": "Exhaustive-finite kernel replay reached 52 states and detected self-approval and dropped-digest mutants. This does not establish hosted approval fencing.",
     "correspondence": {
       "decision": "49 parked pairs from two valid people, absence, empty, padded, non-NFC and bidi identities. Check independent_accountable_people, validation and retained_person_matches before collapsing independent grants to one state. Only retry invokes commit_action.",
       "retry": "Reconstruct the parked sales order with prepare_action_intent. Retry unchanged or rewrite identical values at a new fact version. The latter must return ApprovedIntentChanged with unchanged ledger length before a distinct fresh digest commits. Expected clean frontier is 49 parked + one granted + one executed + one renewed.",
