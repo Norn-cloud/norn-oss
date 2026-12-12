@@ -235,6 +235,13 @@ pub(crate) enum ApplyError {
         field: String,
         reason: String,
     },
+    #[serde(rename = "apply.cardinality_refused")]
+    CardinalityRefused {
+        object_type: String,
+        key: String,
+        diagnostic_code: String,
+        reason: String,
+    },
 }
 
 impl fmt::Display for ApplyError {
@@ -277,6 +284,15 @@ impl fmt::Display for ApplyError {
                 field,
                 reason,
             } => write!(f, "{object_type}/{key}: field `{field}`: {reason}"),
+            Self::CardinalityRefused {
+                object_type,
+                key,
+                diagnostic_code,
+                reason,
+            } => write!(
+                f,
+                "{object_type}/{key}: cardinality admission refused ({diagnostic_code}): {reason}"
+            ),
         }
     }
 }
@@ -567,10 +583,21 @@ fn load_and_plan(args: &ApplyArgs) -> Result<Result<ApplyPlan, ApplyError>, Stri
         None => Vec::new(),
     };
     let classes: Option<BTreeMap<String, ResourceTier>> = match (&args.classes, &args.artifacts) {
-        (None, Some(path)) => Some(
-            inferred_tiers(&read_input(path, "artifact set")?)
-                .map_err(|error| format!("{}: invalid artifact set: {error}", path.display()))?,
-        ),
+        (None, Some(path)) => {
+            let artifacts = read_input(path, "artifact set")?;
+            let report = analyze_seeds(&artifacts, &args.manifest, &manifest)
+                .map_err(|error| format!("{}: invalid artifact set: {error}", path.display()))?;
+            if let Some(refusal) = report.seed_refusal(&manifest)? {
+                return Ok(Err(refusal));
+            }
+            let tiers = report
+                .cardinality
+                .inferences
+                .into_iter()
+                .map(|inference| (inference.object_type, inference.class))
+                .collect();
+            Some(tiers)
+        }
         (Some(path), _) => {
             let text = read_input(path, "tier classes")?;
             parse_json(&text)
@@ -619,21 +646,78 @@ struct TierInference {
     class: ResourceTier,
 }
 
-fn inferred_tiers(artifacts_json: &str) -> Result<BTreeMap<String, ResourceTier>, String> {
-    let report = norn_checker_wasm::analyze_cardinality_json(artifacts_json, "null")
+#[derive(Deserialize)]
+struct TierReport {
+    cardinality: TierInventory,
+    diagnostics: Vec<SeedDiagnostic>,
+}
+
+#[derive(Deserialize)]
+struct TierInventory {
+    inferences: Vec<TierInference>,
+}
+
+#[derive(Deserialize)]
+struct SeedDiagnostic {
+    code: String,
+    message: String,
+    span: Option<SeedSpan>,
+}
+
+#[derive(Deserialize)]
+struct SeedSpan {
+    pointer: String,
+}
+
+impl TierReport {
+    fn seed_refusal(&self, manifest: &XaCManifest) -> Result<Option<ApplyError>, String> {
+        for diagnostic in &self.diagnostics {
+            if !matches!(
+                diagnostic.code.as_str(),
+                "cardinality.master.missing_identity_key" | "cardinality.config.unanchored_spec"
+            ) {
+                continue;
+            }
+            let resource = diagnostic
+                .span
+                .as_ref()
+                .and_then(|span| span.pointer.strip_prefix("/resources/"))
+                .and_then(|index| index.parse::<usize>().ok())
+                .and_then(|index| manifest.resources.get(index))
+                .ok_or_else(|| format!("invalid seed pointer for {}", diagnostic.code))?;
+            return Ok(Some(ApplyError::CardinalityRefused {
+                object_type: resource.object_type.clone(),
+                key: resource.key.clone(),
+                diagnostic_code: diagnostic.code.clone(),
+                reason: diagnostic.message.clone(),
+            }));
+        }
+        Ok(None)
+    }
+}
+
+fn analyze_seeds(
+    artifacts: &str,
+    path: &Path,
+    manifest: &XaCManifest,
+) -> Result<TierReport, String> {
+    let source = path.to_string_lossy();
+    let seeds: Vec<_> = manifest
+        .resources
+        .iter()
+        .enumerate()
+        .map(|(index, resource)| {
+            json!({
+                "source": source,
+                "pointer": format!("/resources/{index}"),
+                "objectType": resource.object_type,
+            })
+        })
+        .collect();
+    let context = json!({ "seeds": seeds }).to_string();
+    let report = norn_checker_wasm::analyze_cardinality_json(artifacts, &context)
         .map_err(|error| error.to_string())?;
-    let report: serde_json::Value =
-        serde_json::from_str(&report).map_err(|error| error.to_string())?;
-    let inferences = report
-        .pointer("/cardinality/inferences")
-        .cloned()
-        .unwrap_or_default();
-    let inferences: Vec<TierInference> =
-        serde_json::from_value(inferences).map_err(|error| error.to_string())?;
-    Ok(inferences
-        .into_iter()
-        .map(|inference| (inference.object_type, inference.class))
-        .collect())
+    serde_json::from_str(&report).map_err(|error| error.to_string())
 }
 
 fn read_input(path: &Path, label: &str) -> Result<String, String> {
@@ -802,17 +886,19 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_command_renders_text_and_json_and_sets_exit_codes() {
-        let dir = tempfile::tempdir().unwrap();
-        let write = |name: &str, text: String| { let path = dir.path().join(name); std::fs::write(&path, text).unwrap(); path };
+    #[test] fn the_command_renders_text_and_json_and_sets_exit_codes() {
+        let dir = tempfile::tempdir().unwrap(); let write = |name: &str, text: String| { let path = dir.path().join(name); std::fs::write(&path, text).unwrap(); path };
         let manifest_path = write("manifest.json", manifest(&[store("a", &json!({"name": "A"})), store("b", &json!({"name": "B"}))]));
         let state_path = write("state.json", state(&[(STORE, "a", json!({"name": "A"})), (STORE, "z", json!({}))]));
         let classes_path = write("classes.json", json!({"ops.Role": "config"}).to_string());
         let artifacts_path = write("artifacts.json", "[]".to_owned());
-        let args = |state: bool, classes: bool, strict_drift: bool, json: bool| ApplyArgs {
-            manifest: manifest_path.clone(), state: state.then(|| state_path.clone()), classes: classes.then(|| classes_path.clone()), artifacts: None, drift: DriftArgs { strict_drift }, json,
-        };
+        let master_manifest = write("master.json", manifest(&[res("ops.Person", "alice", "master", &json!({"id":"alice"}))]));
+        let person = |identity: Value| json!([{"irVersion":"0.1","artifactId":"ops.Person.entity","kind":"entity","namespace":"ops","name":"Person","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"ops.Person","implements":["party.Person"],"properties":[{"id":"id","type":{"kind":"text"}}],"identity":identity}}}]).to_string();
+        for (file, identity, code, exit) in [("unkeyed", json!([]), "cardinality.master.missing_identity_key", 1), ("keyed", json!([{"name":"primary","properties":["id"]}]), "apply.plan/1", 0)] {
+            let output = execute(&ApplyArgs { manifest: master_manifest.clone(), state: None, classes: None, artifacts: Some(write(&format!("{file}.json"), person(identity))), drift: DriftArgs { strict_drift: false }, json: true });
+            assert_eq!(output.exit_code, exit, "{output:?}"); assert!(output.stdout.contains(code), "{output:?}");
+        }
+        let args = |state: bool, classes: bool, strict_drift: bool, json: bool| ApplyArgs { manifest: manifest_path.clone(), state: state.then(|| state_path.clone()), classes: classes.then(|| classes_path.clone()), artifacts: None, drift: DriftArgs { strict_drift }, json };
         let cases = [
             (args(true, false, false, false), 0, vec!["1 create, 0 update, 1 noop, 0 drift", "+ create ops.Store/b  config  via ops.Store.upsert", "= noop   ops.Store/a  config"]),
             (args(true, false, true, false), 1, vec!["! drift  ops.Store/z  config  not declared in the manifest"]),
@@ -823,8 +909,7 @@ mod tests {
             (ApplyArgs { manifest: dir.path().join("absent.json"), ..args(false, false, false, false) }, 2, vec![]),
         ];
         for (args, exit_code, needles) in cases {
-            let output = execute(&args);
-            assert_eq!(output.exit_code, exit_code, "{output:?}");
+            let output = execute(&args); assert_eq!(output.exit_code, exit_code, "{output:?}");
             assert!(needles.iter().all(|needle| output.stdout.contains(needle)), "{needles:?}: {}", output.stdout);
         }
     }
