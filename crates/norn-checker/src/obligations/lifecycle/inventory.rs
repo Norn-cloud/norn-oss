@@ -16,7 +16,7 @@ pub(super) struct Inventory {
     available_work: u64,
     origin: String,
     revision: String,
-    // None means exploration did not finish. A completed search can still be sampled.
+    /// None means exploration did not finish. A completed search can still be sampled.
     terminals: BTreeMap<String, Option<bool>>,
     transitions: BTreeMap<String, Option<Counts>>,
     laws: BTreeMap<String, Law>,
@@ -66,10 +66,19 @@ impl Reached<'_> {
                 },
             );
         }
-        for terminal in &self.graph.inputs.machine.lifecycle.terminal {
-            inventory
-                .terminals
-                .insert(terminal.clone(), Some(reached_states.contains(terminal)));
+        inventory.terminals = self
+            .graph
+            .inputs
+            .machine
+            .lifecycle
+            .terminal
+            .iter()
+            .map(|terminal| (terminal.clone(), Some(false)))
+            .collect();
+        for state in reached_states {
+            if let Some(reached) = inventory.terminals.get_mut(state) {
+                *reached = Some(true);
+            }
         }
         for transition in &self.graph.inputs.machine.lifecycle.transitions {
             inventory

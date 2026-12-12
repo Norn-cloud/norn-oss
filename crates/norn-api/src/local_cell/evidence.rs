@@ -131,7 +131,6 @@ impl LocalCell {
             let cell = self.host.cell().ok()?;
             Self::anchor(&cell, head)?
         };
-        // Batch pins must preserve the caller boundary enforced by original().
         let run_ref = self.reference(&(
             "synthetic",
             &scope_ref,

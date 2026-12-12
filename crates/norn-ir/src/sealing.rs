@@ -79,6 +79,8 @@ pub struct SealAnnotation {
     #[schemars(with = "bool")]
     pub allows_mutation: SealMutationPolicy,
     pub extension_point_ids: Vec<String>,
+    /// Capabilities granted for custom runtime access through an exposed
+    /// extension point. An empty list grants no access to a sealed node.
     pub scope_capabilities: Vec<String>,
 }
 

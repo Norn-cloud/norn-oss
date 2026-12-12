@@ -816,7 +816,7 @@ fn artifact_removal(artifact: &ArtifactEnvelope, out: &mut Vec<Narrowing>) {
             );
         }
         ArtifactKind::BusinessPack => {
-            bindings::diff(&artifact.artifact_id, &payload, &Value::Null, out)
+            bindings::diff(&artifact.artifact_id, &payload, &Value::Null, out);
         }
         ArtifactKind::Entity
         | ArtifactKind::Rule

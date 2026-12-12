@@ -685,9 +685,6 @@ impl TierReport {
                 .and_then(|index| index.parse::<usize>().ok())
                 .and_then(|index| manifest.resources.get(index))
                 .ok_or_else(|| format!("invalid seed pointer for {}", diagnostic.code))?;
-            // The checker also infers seeds for unknown names and resolves .entity
-            // aliases. Apply admits only exact names in the sorted inventory.
-            // Leave all other names to the planner's transactional fallback.
             if self
                 .cardinality
                 .inferences

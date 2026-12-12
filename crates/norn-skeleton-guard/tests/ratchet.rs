@@ -182,20 +182,7 @@ fn ratchet_rules_count_what_they_document() {
         #[cfg_attr(all(true, test), ignore)]
         fn b() { assert!(f()); }
     ";
-    let item_blankets = r#"
-        #[allow(clippy::pedantic, reason = "x")]
-        fn a() {}
-        #[allow(clippy::all, reason = "x")]
-        fn b() {}
-        #[cfg_attr(true, expect(clippy::pedantic, reason = "x"))]
-        fn c() {}
-        #[allow(warnings, reason = "x")]
-        fn d() {}
-        #[expect(warnings, reason = "x")]
-        fn e() {}
-        #[cfg_attr(true, allow(warnings, reason = "x"))]
-        fn f() {}
-    "#;
+    let item_blankets = include_str!("fixtures/item_blankets.rs.txt");
     let inner_pedantic =
         "#![allow(clippy::pedantic, reason = \"x\")]\n#![allow(warnings, reason = \"x\")]\n";
     let one_sleep = "fn f() { std::thread::sleep(D); }";

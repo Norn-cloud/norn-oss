@@ -153,7 +153,10 @@ pub fn validate_runtime_capability_backstop(
     let mut diagnostics = Vec::new();
     let seals = index_seals(seals, "seals", &mut diagnostics);
     let denied = seals.get(requested_node_id).is_some_and(|seal| {
-        seal.sealed && !has_capabilities(capabilities, &seal.scope_capabilities)
+        seal.sealed
+            && (seal.extension_point_ids.is_empty()
+                || seal.scope_capabilities.is_empty()
+                || !has_capabilities(capabilities, &seal.scope_capabilities))
     });
     if denied {
         diagnostics.push(diag(
@@ -188,9 +191,7 @@ pub fn validate_seal_upgrade(
 
     for previous in previous.values() {
         let next = upgraded.get(previous.node_id.as_str());
-        if (previous.sealed && next.is_none())
-            || next.is_some_and(|next| weakens_seal_policy(previous, next))
-        {
+        if next.is_none() || next.is_some_and(|next| weakens_seal_policy(previous, next)) {
             diagnostics.push(diag(
                 "sealing.upgrade.monotonic_violation",
                 "base upgrades cannot weaken or remove an existing seal without kernel migration authority",
@@ -363,6 +364,10 @@ fn authorized_extension_point<'a>(
 fn weakens_seal_policy(previous: &SealAnnotation, upgraded: &SealAnnotation) -> bool {
     (previous.sealed
         && (!upgraded.sealed
+            || (!previous.extension_point_ids.is_empty()
+                && !upgraded.extension_point_ids.is_empty()
+                && previous.scope_capabilities.is_empty()
+                && !upgraded.scope_capabilities.is_empty())
             || previous.node_kind != upgraded.node_kind
             || previous.seal_version != upgraded.seal_version))
         || (!previous.allows_mutation.is_allowed() && upgraded.allows_mutation.is_allowed())
@@ -654,7 +659,29 @@ mod tests {
         };
         let x = validate_customization_overlay(&seals, &[], &[unseal]);
         assert_eq!(x.diagnostics[0].code, "sealing.monotonic.unseal_forbidden");
-        assert!(!validate_runtime_capability_backstop(id, &seals, &[]).ok);
+        let mut closed = base();
+        closed.extension_point_ids = exposed_base().extension_point_ids;
+        closed.scope_capabilities.clear();
+        for (seal, capabilities, allowed) in [
+            (base(), vec![], false),
+            (
+                base(),
+                vec!["retail.stock_ledger.extension".to_string()],
+                false,
+            ),
+            (
+                exposed_base(),
+                vec!["retail.stock_ledger.extension".to_string()],
+                true,
+            ),
+            (closed, vec!["unrelated.capability".to_string()], false),
+        ] {
+            let seals = [seal];
+            assert_eq!(
+                validate_runtime_capability_backstop(&seals[0].node_id, &seals, &capabilities).ok,
+                allowed
+            );
+        }
     }
     fn exposed_base() -> SealAnnotation {
         let mut seal = base();
@@ -796,6 +823,16 @@ mod tests {
 
         let mut capabilities_removed = previous.clone();
         capabilities_removed.scope_capabilities.clear();
+        assert_rejected(
+            &validate_seal_upgrade(
+                std::slice::from_ref(&capabilities_removed),
+                std::slice::from_ref(&previous),
+                &[],
+                &[],
+                &[],
+            ),
+            "sealing.upgrade.monotonic_violation",
+        );
         let mut extension_added = previous.clone();
         extension_added
             .extension_point_ids
@@ -817,6 +854,17 @@ mod tests {
             let result =
                 validate_seal_upgrade(std::slice::from_ref(&previous), &[candidate], &[], &[], &[]);
             assert_rejected(&result, "sealing.upgrade.monotonic_violation");
+        }
+
+        for previous in [base(), {
+            let mut seal = base();
+            seal.sealed = false;
+            seal
+        }] {
+            assert_rejected(
+                &validate_seal_upgrade(&[previous], &[], &[], &[], &[]),
+                "sealing.upgrade.monotonic_violation",
+            );
         }
     }
 

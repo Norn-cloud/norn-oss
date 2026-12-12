@@ -66,6 +66,10 @@ fn located(finding: norn_checker::Diagnostic) -> Vec<String> {
 
 /// `(artifactId, code, pointer)` of every [`check_artifact_set`] finding.
 fn run(case: &Value) -> Vec<Vec<String>> {
+    diagnostics(case).into_iter().map(located).collect()
+}
+
+fn diagnostics(case: &Value) -> Vec<norn_checker::Diagnostic> {
     let base = artifacts(case, "base");
     let candidates = artifacts(case, "artifacts");
     let registry: BTreeSet<PropertyTypeName> = case
@@ -92,9 +96,6 @@ fn run(case: &Value) -> Vec<Vec<String>> {
         }),
     };
     check_artifact_set(&candidates, &context)
-        .into_iter()
-        .map(located)
-        .collect()
 }
 
 fn cases() -> Vec<(String, Value)> {
@@ -208,6 +209,7 @@ fn reconcile_scoped_instances_before_admission() {
         (0, false, "version", "invalid_contract"),
         (1, false, "", "review_binding"),
         (2, false, "", "ambiguous_provider"),
+        (10, false, "", "ambiguous_provider"),
         (2, true, "", ""),
         (1, true, "extra", "incompatible_binding"),
         (0, true, "self", "instance_cycle"),
@@ -221,12 +223,13 @@ fn reconcile_scoped_instances_before_admission() {
         let mut case = instance_case(false, "contracts");
         let entries = case["artifacts"].as_array_mut().expect("artifacts");
         let mut instances = Vec::new();
+        let mut proposals = Vec::new();
         let mut effect = contract.clone();
         if !matches!(mismatch, "" | "version" | "extra" | "self") {
             effect[mismatch] = json!("other");
         }
         let mut import = json!({});
-        for i in 0..=count {
+        for i in std::iter::once(0).chain((1..=count).rev()) {
             let mut entry = entries.last().expect("leaf").clone();
             let id = format!("retail.pack.node{i}");
             let payload = &mut entry["patch"]["payload"];
@@ -242,6 +245,12 @@ fn reconcile_scoped_instances_before_admission() {
             entry["patch"]["artifactId"] = json!(id);
             let pack = artifact(&entry);
             let pin = norn_checker::receipt::ArtifactRef::of(&pack).expect("pin");
+            if i > 0 && effect == contract {
+                proposals.push(format!(
+                    "{id:?}={:?}@{}#{}",
+                    pin.artifact_id, pin.version, pin.sha256
+                ));
+            }
             let endpoint = json!({"artifactId":id,"version":pin.version,"sha256":pin.sha256});
             instances.push(json!({"instanceId":id,"scope":pack.scope,"pack":endpoint,"imports":{},"instances":[]}));
             if selected && i == usize::from(mismatch != "self") {
@@ -255,12 +264,34 @@ fn reconcile_scoped_instances_before_admission() {
         }
         instances[0]["imports"] = import;
         entries[0]["patch"]["payload"]["instances"] = json!(instances);
-        let findings = run(&case);
+        let findings = diagnostics(&case);
         if expected.is_empty() {
             assert!(findings.is_empty(), "{findings:?}");
         } else {
             assert_eq!(findings.len(), 1, "{findings:?}");
-            assert_eq!(findings[0][1], format!("core.composition.{expected}"));
+            assert_eq!(
+                findings[0].code.as_str(),
+                format!("core.composition.{expected}")
+            );
+            if matches!(expected, "review_binding" | "ambiguous_provider") {
+                let message = &findings[0].message;
+                proposals.sort_unstable();
+                let mut previous = 0;
+                for proposal in proposals.iter().take(8) {
+                    let position = message
+                        .find(proposal.as_str())
+                        .expect("exact candidate pin");
+                    assert!(
+                        position >= previous,
+                        "candidate order should be deterministic"
+                    );
+                    previous = position;
+                }
+                assert_eq!(proposals.len(), count);
+                if count > 8 {
+                    assert!(message.contains("showing first 8 of 10 compatible candidates"));
+                }
+            }
         }
     }
 }

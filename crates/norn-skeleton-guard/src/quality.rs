@@ -547,31 +547,7 @@ impl<'ast> Visit<'ast> for Audit<'_> {
 mod tests {
     use super::*;
 
-    const SOURCE: &str = r#"
-        use std::{collections::{HashMap, HashSet as Set}, env::var};
-        struct State(bool, bool, Option<u8>, Option<u8>, Option<u8>, Option<u8>);
-        struct Small(bool, Option<u8>, Option<u8>, Option<u8>, #[cfg(test)] bool);
-        fn dispatch(first: bool, second: core::primitive::bool) {
-            let _ = SystemTime::now(); #[cfg(kani)] { let _ = SystemTime::now(); }
-            let _: HashSet<u8> = HashSet::new();
-            let _ = std::time::Instant::now;
-            let _ = std::env::var(STRING);
-            match first {
-                _ if second => (),
-                #[cfg(test)]
-                _ => (),
-                _ => (),
-            }
-        }
-        trait Dispatch { fn run(&self, first: bool, second: bool); }
-        impl State {
-            fn apply(&self, first: bool, second: bool) {}
-            #[cfg(test)] fn test(&self, first: bool, second: bool) {}
-        }
-        #[cfg(test)] mod inline { struct State(bool, bool); }
-        #[cfg(test)] mod test_only;
-        #[cfg(kani)] #[path = "custom.rs"] mod custom_test;
-    "#;
+    const SOURCE: &str = include_str!("../tests/fixtures/quality.rs.txt");
 
     #[test]
     fn detects_all_signals_in_scope() -> Result<(), Box<dyn std::error::Error>> {

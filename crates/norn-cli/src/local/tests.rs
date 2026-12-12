@@ -55,15 +55,10 @@ fn linked_crm_source(scratch: &TempWorkspace) -> Result<PathBuf, Box<dyn Error>>
   createLinks: [{ link: "account", targetType: Account, targetIdField: "contact_id" }],
   effect: { kind: "upsert_input_object", type: Contact, objectIdField: "contact_id", writeMode: { kind: "create_only" } },"#,
     );
-    scratch.write("crm-linked.ts", &(source + r#"
-export const SeedLocalAccount = Norn.action({
-  id: "localtest.account.seed", title: "Synthetic account for the CRM relation", version: "0.1.0",
-  scopeRequired: ["orgId", "environmentId"], idempotent: true, ledgered: true,
-  input: Schema.Struct({ account_id: Schema.String }), output: Schema.Struct({ account_id: Schema.String }),
-  writes: [{ type: Account, change: "created" }],
-  effect: { kind: "upsert_input_object", type: Account, objectIdField: "account_id", writeMode: { kind: "create_only" } },
-})
-"#))
+    scratch.write(
+        "crm-linked.ts",
+        &(source + include_str!("../../tests/fixtures/seed_local_account.ts.txt")),
+    )
 }
 
 fn seed_crm_account(cell: &norn_api::local_cell::LocalCell, id: &str) -> TestResult {
@@ -273,12 +268,7 @@ fn durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_dev_rou
     Ok(())
 }
 
-const REVEAL_ROUTE_PACK: &str = r#"[
-{"irVersion":"0.1","artifactId":"rev.labels.entity","kind":"entity","namespace":"rev","name":"Labels","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","markings":[{"id":"pii.secret","label":"Secret","category":"pii","severity":"high","mask":{"kind":"redacted"}}]}},
-{"irVersion":"0.1","artifactId":"rev.Item.entity","kind":"entity","namespace":"rev","name":"Item","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"rev.labels.entity","version":"1.0.0","kind":"entity","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"rev.Item","identity":[{"name":"primary","properties":["item_id"]}],"properties":[{"id":"item_id","type":{"kind":"text"}},{"id":"secret","type":{"kind":"text"},"markings":["pii.secret"]}]}}},
-{"irVersion":"0.1","artifactId":"rev.access.policy","kind":"policy","namespace":"rev","name":"Access","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"rev.access","rules":[{"ruleId":"read_item","actions":["norn.read"],"resourceType":"rev.Item","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared","member"]}}]},{"ruleId":"seed_item","actions":["rev.seed"],"resourceType":"rev.Item","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared"]}}]},{"ruleId":"reveal_secret","actions":["norn.reveal"],"resourceType":"norn.Marking","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared"]}},{"marking":{"anyOf":["pii.secret"]}}]}]}},
-{"irVersion":"0.1","artifactId":"rev.seed.action","kind":"action","namespace":"rev","name":"Seed","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"rev.Item.entity","version":"1.0.0","kind":"entity","required":true},{"artifactId":"rev.access.policy","version":"1.0.0","kind":"policy","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"actionId":"rev.seed","scopeRequired":["orgId","environmentId"],"access":{"artifactId":"rev.access.policy","version":"1.0.0"},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"item_id":{"type":"string"},"secret":{"type":"string"}},"required":["item_id","secret"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{}},"writes":[{"entityKind":"rev.Item","change":"created"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"item_id","objectKind":"rev.Item","entityArtifactId":"rev.Item.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}},"idempotent":true,"ledgered":true}}
-]"#;
+const REVEAL_ROUTE_PACK: &str = include_str!("../../tests/fixtures/reveal_route_pack.json");
 
 #[rustfmt::skip]
 #[test]

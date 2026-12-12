@@ -1,0 +1,13 @@
+
+        #[allow(clippy::pedantic, reason = "x")]
+        fn a() {}
+        #[allow(clippy::all, reason = "x")]
+        fn b() {}
+        #[cfg_attr(true, expect(clippy::pedantic, reason = "x"))]
+        fn c() {}
+        #[allow(warnings, reason = "x")]
+        fn d() {}
+        #[expect(warnings, reason = "x")]
+        fn e() {}
+        #[cfg_attr(true, allow(warnings, reason = "x"))]
+        fn f() {}

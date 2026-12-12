@@ -60,11 +60,9 @@ pub(super) fn diff(
     for (key, previous) in imports(previous_payload) {
         let current = candidate.get(&key).unwrap_or(&empty);
         let (scope, instance_id) = key;
-        for alias in previous
-            .keys()
-            .chain(current.keys())
-            .collect::<BTreeSet<_>>()
-        {
+        let mut aliases: BTreeSet<_> = previous.keys().collect();
+        aliases.extend(current.keys());
+        for alias in aliases {
             let old = previous.get(alias);
             let new = current.get(alias);
             if old == new {

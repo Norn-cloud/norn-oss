@@ -12,6 +12,14 @@ use crate::entity_scopes::scope_key;
 /// Admission metadata only. The checker reads the declaration from a pinned
 /// composition envelope. No runtime operation or permission is produced.
 const BINDINGS_SLOT: &str = "norn.bindings/1.0.0";
+const MAX_PROPOSALS: usize = 8;
+
+fn proposal(id: &str, instance: &PackInstance) -> String {
+    format!(
+        "{id:?}={:?}@{}#{}",
+        instance.pack.artifact_id, instance.pack.version, instance.pack.sha256
+    )
+}
 
 fn complete(effect: &EffectContract) -> bool {
     [
@@ -122,7 +130,7 @@ pub(super) fn check(
                 providers
                     .entry((scope_key(&instance.scope), name.as_str()))
                     .or_insert_with(BTreeMap::new)
-                    .insert(instance.instance_id.as_str(), offer);
+                    .insert(instance.instance_id.as_str(), (offer, instance));
             }
         }
     }
@@ -148,7 +156,7 @@ pub(super) fn check(
             let (code, reason) = if let Some(selected) = consumer.imports.get(alias) {
                 if candidates
                     .and_then(|offers| offers.get(selected.instance_id.as_str()))
-                    .copied()
+                    .map(|(offer, _)| *offer)
                     == Some(expected)
                 {
                     continue;
@@ -161,21 +169,38 @@ pub(super) fn check(
                 let mut matches = candidates
                     .into_iter()
                     .flat_map(|offers| offers.iter())
-                    .filter(|(id, offer)| {
-                        **id != consumer.instance_id.as_str() && **offer == expected
+                    .map(|(id, (offer, instance))| (*id, *offer, *instance))
+                    .filter(|(id, offer, _)| {
+                        *id != consumer.instance_id.as_str() && *offer == expected
                     });
-                match (matches.next(), matches.next()) {
-                    (None, _) => (
+                let descriptions = matches
+                    .by_ref()
+                    .take(MAX_PROPOSALS)
+                    .map(|(id, _, instance)| proposal(id, instance))
+                    .collect::<Vec<_>>();
+                let count = descriptions.len() + matches.count();
+                let candidates = if count == descriptions.len() {
+                    descriptions.join(", ")
+                } else {
+                    format!(
+                        "{} (showing first {MAX_PROPOSALS} of {count} compatible candidates)",
+                        descriptions.join(", ")
+                    )
+                };
+                match count {
+                    0 => (
                         "core.composition.missing_provider",
                         "no compatible provider".to_owned(),
                     ),
-                    (Some((id, _)), None) => (
+                    1 => (
                         "core.composition.review_binding",
-                        format!("review and pin instance {id:?}"),
+                        format!("review and pin the proposed instance: {candidates}"),
                     ),
                     _ => (
                         "core.composition.ambiguous_provider",
-                        "multiple compatible providers require explicit selection".to_owned(),
+                        format!(
+                            "multiple compatible providers require explicit selection: {candidates}"
+                        ),
                     ),
                 }
             };

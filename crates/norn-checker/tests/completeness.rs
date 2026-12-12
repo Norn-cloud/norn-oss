@@ -227,10 +227,16 @@ fn one_valid_point_cannot_cover_an_unresolved_interval_point() {
     point.commit_seq = 9;
     point.version_refs.clear();
     p.evidence[0].observations.push(point);
-    assert_case(&p, "measure", 7, Satisfied);
-    p.assertions[4].analysis = Analysis::Interval;
-    let f = assert_case(&p, "measure", 7, MissingEvidence);
-    assert_eq!(f.reason, Reason::UnlinkedEffect);
+    for (analysis, verdict) in [
+        (Analysis::Measurement, Satisfied),
+        (Analysis::Interval, MissingEvidence),
+    ] {
+        p.assertions[4].analysis = analysis;
+        let f = assert_case(&p, "measure", 7, verdict);
+        if verdict == MissingEvidence {
+            assert_eq!(f.reason, Reason::UnlinkedEffect);
+        }
+    }
 }
 
 #[test]

@@ -5,7 +5,7 @@ use norn_ir::verification::{LawIR, LawModality, LawResponse};
 use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactPayload, ObjectTypeDef, ObjectTypeName};
 
 /// Typed action hyperedge. All declared read and write subjects compose one edge.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionFootprint {
     /// Object types read by the action or its pinned synchronous rule.
     pub reads: BTreeSet<ObjectTypeName>,
@@ -50,6 +50,11 @@ pub struct PartitionGraph {
     objects: BTreeMap<ObjectTypeName, ObjectTypeDef>,
     actions: BTreeMap<String, ActionFootprint>,
     laws: BTreeMap<String, LawFootprint>,
+    /// Full retained source pins for the action, rule, and law artifacts that
+    /// produced the reduced graph. Footprints alone intentionally erase details
+    /// (for example action scope and rule predicates) that a review must still
+    /// bind to the exact admitted input revision.
+    artifact_pins: Vec<String>,
 }
 
 impl PartitionGraph {
@@ -70,9 +75,11 @@ impl PartitionGraph {
         let mut actions = BTreeMap::new();
         let mut rules = BTreeMap::new();
         let mut laws = Vec::new();
+        let mut artifact_pins = Vec::new();
         for artifact in artifacts {
             match &artifact.payload {
                 ArtifactPayload::Action(payload) => {
+                    artifact_pins.push(artifact_pin(artifact)?);
                     let action: ActionRoot = payload.to_json_value().decode()?;
                     if actions
                         .insert(artifact.artifact_id.clone(), action)
@@ -85,6 +92,7 @@ impl PartitionGraph {
                     }
                 }
                 ArtifactPayload::Rule(payload) => {
+                    artifact_pins.push(artifact_pin(artifact)?);
                     let rule: RuleRoot = payload.to_json_value().decode()?;
                     if rules
                         .insert(
@@ -97,6 +105,7 @@ impl PartitionGraph {
                     }
                 }
                 ArtifactPayload::Law(payload) => {
+                    artifact_pins.push(artifact_pin(artifact)?);
                     laws.push(payload.to_json_value().decode::<LawIR>()?);
                 }
                 ArtifactPayload::Entity(_)
@@ -141,10 +150,12 @@ impl PartitionGraph {
                 return Err(format!("duplicate law {id}"));
             }
         }
+        artifact_pins.sort_unstable();
         Ok(Self {
             objects: types,
             actions,
             laws: edges,
+            artifact_pins,
         })
     }
 
@@ -182,7 +193,7 @@ impl PartitionGraph {
             .collect();
         norn_ir::canonical::domain_hash_hex(
             b"norn.cell.partition-graph.v1\0",
-            &(&self.objects, actions, laws),
+            &(&self.objects, actions, laws, &self.artifact_pins),
         )
         .map_err(|error| error.to_string())
     }
@@ -201,6 +212,11 @@ impl PartitionGraph {
                     .any(|property| !property.markings.is_empty())
         })
     }
+}
+
+fn artifact_pin(artifact: &ArtifactEnvelope) -> Result<String, String> {
+    norn_ir::canonical::domain_hash_hex(b"norn.cell.partition-input-artifact.v1\0", artifact)
+        .map_err(|error| error.to_string())
 }
 
 fn action_footprint(
@@ -321,4 +337,29 @@ fn law_footprint(
         writers,
         complete,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graph_digest_pins_action_content_beyond_its_reduced_footprint() -> Result<(), String> {
+        let source: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/ir/retail-reorder.action.json"
+        ))
+        .map_err(|error| error.to_string())?;
+        let action = |scope_required: &[&str]| {
+            let mut input = source.clone();
+            input["payload"]["scopeRequired"] = serde_json::json!(scope_required);
+            serde_json::from_value::<ArtifactEnvelope>(input).map_err(|error| error.to_string())
+        };
+        let narrow = PartitionGraph::from_artifacts([], &[action(&["orgId", "environmentId"])?])?;
+        for scope in [["orgId"], ["environmentId"]] {
+            let broad = PartitionGraph::from_artifacts([], &[action(&scope)?])?;
+            assert_eq!(narrow.actions(), broad.actions());
+            assert_ne!(narrow.digest()?, broad.digest()?);
+        }
+        Ok(())
+    }
 }

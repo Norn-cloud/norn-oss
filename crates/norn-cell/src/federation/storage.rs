@@ -181,7 +181,7 @@ fn validate_decision(
                 incoming = validate_incoming(decision, sender, *generation)?;
                 &incoming
             }
-            _ => return Err(actor_corrupt(seq)),
+            (Some(_), _) | (None, None) => return Err(actor_corrupt(seq)),
         };
         if message.commitment != record.reserve.commitment
             || message.state != record.state
@@ -196,7 +196,7 @@ fn validate_decision(
     Ok(())
 }
 
-// Bind the rebuilt inbox to the same canonical bytes as a live retry.
+/// Bind the rebuilt inbox to the same canonical bytes as a live retry.
 fn validate_incoming(
     decision: &Decision,
     sender: &super::CellId,
