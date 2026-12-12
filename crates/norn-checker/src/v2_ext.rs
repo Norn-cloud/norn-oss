@@ -414,13 +414,7 @@ impl World {
                 .unwrap_or(&none),
         };
         let aliases = aliases(action);
-        let core_env = CoreEnv {
-            aliases: aliases
-                .keys()
-                .map(|alias| (alias.clone(), ReadSource::Snapshot))
-                .collect(),
-            budget: BUDGET,
-        };
+        let core_env = snapshot_env(aliases.keys().cloned());
         let writes = self.writes(action, &core_env, &audit);
         let (governing, laws) = self.governing(action, &writes);
         let mut deciders = Vec::new();
@@ -493,19 +487,29 @@ impl World {
             }
         }
         if writes.is_empty() && !array(at(action, "/linkWrites")).is_empty() {
-            for (_, label) in &laws {
-                let source = LabelExpr::Static {
-                    label: label.clone(),
-                };
-                untrusted_decider |= self.untrusted(&source, &BTreeMap::new());
-                deciders.push(source);
-            }
+            untrusted_decider |= self.add_link_deciders(&laws, &mut deciders);
         }
         if !deciders.is_empty() {
             let decider = LabelExpr::Join { parts: deciders };
             let clears = release(untrusted_decider);
             site.commits(action_id, &blame(&self.catalog, &decider, &laws), clears);
         }
+    }
+
+    fn add_link_deciders(
+        &self,
+        laws: &[(String, LabelSet)],
+        deciders: &mut Vec<LabelExpr>,
+    ) -> bool {
+        let mut untrusted = false;
+        for (_, label) in laws {
+            let source = LabelExpr::Static {
+                label: label.clone(),
+            };
+            untrusted |= self.untrusted(&source, &BTreeMap::new());
+            deciders.push(source);
+        }
+        untrusted
     }
 
     fn resolve_sink(
@@ -894,11 +898,12 @@ pub(crate) fn env_of(rule: &Value) -> CoreEnv {
 }
 
 fn env(slice: &[norn_ir::SliceDeclaration]) -> CoreEnv {
+    snapshot_env(slice.iter().map(|entry| entry.name.clone()))
+}
+
+fn snapshot_env(names: impl Iterator<Item = String>) -> CoreEnv {
     CoreEnv {
-        aliases: slice
-            .iter()
-            .map(|entry| (entry.name.clone(), ReadSource::Snapshot))
-            .collect(),
+        aliases: names.map(|name| (name, ReadSource::Snapshot)).collect(),
         budget: BUDGET,
     }
 }
