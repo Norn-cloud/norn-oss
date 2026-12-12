@@ -143,6 +143,27 @@ jobs:
           sha256sum formal/spock/commitment.spock
           cargo run --locked -p norn-cell --example commitment_trace > "$RUNNER_TEMP/transfer.json"
           node formal/spock/validate_traces.mjs --native-transfer "$RUNNER_TEMP/transfer.json" --spock "$RUNNER_TEMP/spock/spock"
+      - name: Compare live SQLite fork, worker, subscription and definition histories with both protocol oracles
+        if: matrix.suite == 'deep-property-dst'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          out="$RUNNER_TEMP/native-protocols"
+          mkdir "$out"
+          for seed in 1 2; do
+            cargo run --locked -p norn-cell --example protocol_trace -- "$seed" > "$out/$seed.json"
+            cargo run --locked -p norn-cell --example protocol_trace -- "$seed" | cmp "$out/$seed.json" -
+          done
+          node formal/spock/native.mjs capture "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock"
+          node formal/spock/native.mjs replay "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock"
+      - name: Retain native observations and adverse prefixes
+        if: always() && matrix.suite == 'deep-property-dst'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-protocols-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-protocols
+          if-no-files-found: error
+          retention-days: 14
       - name: Run high-budget kernel and cell property and DST suites
         if: matrix.suite == 'deep-property-dst'
         run: |

@@ -204,7 +204,7 @@ const runSpock = (bin, args, input) => {
   return { status: run.status, output: `${run.stdout}${run.stderr}` };
 };
 
-const spockTrace = (bin, protocol, text) => {
+export const spockTrace = (bin, protocol, text) => {
   const { spec, model } = PROTOCOLS[protocol];
   const { status, output } = runSpock(bin, ["trace", join(HERE, spec), "-", "--model", model], toSpockJsonl(text));
   if (![0, 12, 13, 14].includes(status)) throw new Error(`spock trace ${spec} exited ${status}:\n${output}`);
@@ -228,7 +228,26 @@ function selfTest(bin, requireSpock) {
     const suite = runSpock(bin, ["check", HERE], "");
     // Include expected counterexamples. A missing model must not silently pass.
     const models = suite.output.match(/(\d+) models: (\d+) passed, 0 failed/);
-    const ok = suite.status === 0 && models && Number(models[1]) >= 14 && models[1] === models[2];
+    const required = {
+      cell_fork: ["fork (ok)", "fork_write_leak (step_property(State::monotonic_head))"],
+      commit_reactivity: ["live (ok)", "lost_invalidation (invariant(State::no_lost_invalidations))"],
+      commitment: ["transfer (ok)", "replay_credit (invariant(State::conservation))",
+        "undrained_fence (step_property(State::drained))"],
+      definitions_apply: ["apply (ok)", "torn_cutover (invariant(State::no_torn_reads))",
+        "replay_recomputed (step_property(State::no_cross_version_replay))"],
+      upload_worker: ["worker (ok)", "stale_receipt_accepted (step_property(State::stale_receipt_rejected))",
+        "orphan_release (ok)", "orphan_unfair (property(State::orphan_released))"],
+      reconciliation: ["reconcile (ok)", "stale_consumer (step_property(State::reviewed_change))",
+        "stale_provider (step_property(State::reviewed_change))", "foreign_scope (invariant(State::admissible))",
+        "wrong_effect (invariant(State::admissible))"],
+    };
+    const passed = new Set(suite.output.split(/\r?\n/).filter((line) => /^ok\s+/.test(line))
+      .map((line) => line.replace(/^ok\s+.*[\\/]/, "")));
+    const missing = Object.entries(required).flatMap(([file, checks]) =>
+      checks.map((check) => file + ".spock " + check).filter((key) => !passed.has(key)));
+    if (missing.length) console.error("Missing Spock results", missing);
+    const ok = suite.status === 0 && models && Number(models[1]) === passed.size &&
+      models[1] === models[2] && missing.length === 0;
     if (!ok) console.error(suite.output);
     failures += ok ? 0 : 1;
     console.log(`${ok ? "PASS" : "FAIL"}  spock check: ${suite.output.trim().split("\n").at(-1)}`);

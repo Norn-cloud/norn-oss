@@ -1,0 +1,86 @@
+// Safety only, no fairness. One consumer, two releases, two providers,
+// two scopes and two effect contracts. Each release denotes an exact digest.
+// The selected import can change between review and activation. Independent
+// publication must not reuse a previous review for a changed binding.
+const IGNORE_RELEASE: Bool;
+const IGNORE_PROVIDER: Bool;
+const IGNORE_SCOPE: Bool;
+const IGNORE_EFFECT: Bool;
+struct Binding {
+    release: Int,
+    provider: Int,
+    local: Bool,
+    compatible: Bool,
+}
+struct State {
+    candidate: Binding,
+    reviewed: Option<Binding>,
+    active: Option<Binding>,
+}
+impl State {
+    action init() -> State {
+        let b = Binding { release: 1, provider: 1, local: true, compatible: true };
+        State { candidate: b, reviewed: None, active: None }
+    }
+    action propose(self, c: Int, p: Int, local: Bool, compatible: Bool) -> State {
+        Self { ..self, candidate: Binding { release: c, provider: p, local, compatible } }
+    }
+    action review(self) -> State {
+        let b = self.candidate;
+        require (b.local || IGNORE_SCOPE) && (b.compatible || IGNORE_EFFECT);
+        Self { ..self, reviewed: Some(b) }
+    }
+    action publish(self) -> State {
+        require let Some(r) = self.reviewed;
+        let b = self.candidate;
+        require (r.release == b.release || IGNORE_RELEASE)
+            && (r.provider == b.provider || IGNORE_PROVIDER)
+            && r.local == b.local && r.compatible == b.compatible;
+        Self { ..self, active: Some(b) }
+    }
+    action next(self) -> State {
+        any {
+            any c in {1, 2} { any p in {1, 2} { any l in {true, false} {
+                any e in {true, false} { self.propose(c, p, l, e) }
+            } } },
+            self.review(), self.publish(),
+        }
+    }
+    fn admissible(self) -> Bool {
+        match self.active { Some(b) => b.local && b.compatible, None => true }
+    }
+    fn reviewed_change(self, next: State) -> Bool {
+        self.active != next.active ==> (next.active == self.reviewed && next.active == Some(self.candidate))
+    }
+}
+model reconcile {
+    const IGNORE_RELEASE = false;
+    const IGNORE_PROVIDER = false;
+    const IGNORE_SCOPE = false;
+    const IGNORE_EFFECT = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::admissible];
+    step_properties = [State::reviewed_change];
+    deadlock = false;
+}
+model stale_consumer {
+    ..reconcile;
+    const IGNORE_RELEASE = true;
+    expect = step_property(State::reviewed_change);
+}
+model stale_provider {
+    ..reconcile;
+    const IGNORE_PROVIDER = true;
+    expect = step_property(State::reviewed_change);
+}
+model foreign_scope {
+    ..reconcile;
+    const IGNORE_SCOPE = true;
+    expect = invariant(State::admissible);
+}
+model wrong_effect {
+    ..reconcile;
+    const IGNORE_EFFECT = true;
+    expect = invariant(State::admissible);
+}

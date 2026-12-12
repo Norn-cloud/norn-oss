@@ -1,0 +1,104 @@
+// Capture and replay a fixed, bounded schedule for each SQLite protocol.
+// Run against the checkout recorded in the archive. Replay never rewrites it.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { checkTrace, spockTrace } from "./validate_traces.mjs";
+
+const [mode, dir, revision, bin] = process.argv.slice(2);
+assert.ok(mode === "capture" || mode === "replay");
+assert.match(revision, /^[0-9a-f]{40}$/);
+const version = execFileSync(bin, ["--version"], { encoding: "utf8" }).trim();
+assert.equal(version, "spock 0.17.0");
+const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const models = ["cell_fork", "definitions_apply", "upload_worker", "commit_reactivity"];
+const digest = Object.fromEntries(models.map((id) =>
+  [id, hash(readFileSync(new URL(id + ".spock", import.meta.url)))]));
+const evidence = { revision, version, models: digest, captures: [] };
+const archive = (file, bytes) => {
+  const path = join(dir, file);
+  if (mode === "capture") writeFileSync(path, bytes, { flag: "wx" });
+  else assert.equal(readFileSync(path, "utf8"), bytes, file);
+};
+
+function compare(protocol, events, reject) {
+  const text = events.map((row) => JSON.stringify(row)).join("\n") + "\n";
+  const oracle = checkTrace(text);
+  assert.equal(oracle.protocol, protocol);
+  const model = spockTrace(bin, protocol, text);
+  if (reject) {
+    assert.equal(oracle.findings[0]?.rule, reject);
+    assert.equal(oracle.findings[0]?.line, events.length);
+    assert.equal(model.status, 14, model.output);
+    assert.equal(model.line, events.length, model.output);
+  } else {
+    assert.deepEqual(oracle.findings, []);
+    assert.ok(model.accepted, model.output);
+  }
+  return text;
+}
+
+function check(protocol, seed, rows) {
+  const events = rows.map((row, seq) => ({
+    ...row, seq, protocol, before: seq === 0 ? null : rows[seq - 1].after,
+  }));
+  if (protocol === "commit_reactivity") {
+    const name = protocol + "." + seed;
+    assert.deepEqual(events.map((e) => e.action),
+      ["init", "subscribe", "commit", "commit", "commit", "unsubscribe"]);
+    assert.deepEqual(events[1].args, [0, [seed - 1]]);
+    archive(name + ".ndjson", compare(protocol, events));
+    const adverse = structuredClone(events.slice(0, 5));
+    adverse.at(-1).after.subs[0].dirty = 1;
+    archive(name + ".adverse.ndjson", compare(protocol, adverse, "no_lost_invalidations"));
+    console.log(mode, name, events.length, "steps, rejected no_lost_invalidations at", adverse.length);
+    return;
+  }
+  if (protocol === "upload_worker") {
+    const name = protocol + "." + seed;
+    assert.deepEqual(events.map((e) => e.action),
+      ["init", "launch", "launch", "deliver", "deliver", "restart", "deliver", "deliver"]);
+    assert.deepEqual(events.map((e) => e.outcome),
+      ["Ready", "Launched", "Launched", "Accepted", "Accepted", "Restarted", "Duplicate", "Duplicate"]);
+    assert.deepEqual(events[1].args, [0, seed]);
+    assert.equal(events[3].args[0], seed === 1 ? 1 : 0);
+    archive(name + ".ndjson", compare(protocol, events));
+    const adverse = structuredClone(events.slice(0, 7));
+    const last = adverse.at(-1);
+    last.after.jobs[last.args[0]].applied = 2;
+    archive(name + ".adverse.ndjson", compare(protocol, adverse, "single_effect"));
+    console.log(mode, name, events.length, "steps, rejected single_effect at", adverse.length);
+    return;
+  }
+  const fork = protocol === "cell_fork";
+  const close = seed === 1 ? "discard" : "expire";
+  const required = fork
+    ? ["init", "commit", "create", "commit", "fork_write", "read", close, "fork_write", "read"]
+    : ["init", "begin", "finish", "begin", "apply", "apply", "finish", "begin", "finish"];
+  assert.deepEqual(events.map((e) => e.action), required);
+  assert.deepEqual(events.map((e) => e.outcome), fork
+    ? ["Ready", "Applied", "Applied", "Applied", "Applied", "Returned", "Applied", "ForkClosed", "ForkClosed"]
+    : ["Ready", "Began", "Committed", "Began", "StaleApply", "Installed", "StaleAction", "Began", "Replayed"]);
+  assert.equal(events[1].args.at(-1), seed);
+  const name = protocol + "." + seed;
+  archive(name + ".ndjson", compare(protocol, events));
+  // Retain only the prefix through the first injected divergence.
+  const adverse = structuredClone(events.slice(0, fork ? 5 : 6));
+  const last = adverse.at(-1).after;
+  if (fork) last.live.push(seed);
+  else last.schema = 1;
+  const rule = fork ? "monotonic_head" : "no_torn_reads";
+  archive(name + ".adverse.ndjson", compare(protocol, adverse, rule));
+  console.log(mode, name, events.length, "steps, rejected", rule, "at", adverse.length);
+}
+
+for (const seed of [1, 2]) {
+  const raw = readFileSync(join(dir, seed + ".json"));
+  const histories = JSON.parse(raw);
+  assert.deepEqual(Object.keys(histories).sort(), [...models].sort());
+  evidence.captures.push({ seed, sha256: hash(raw) });
+  for (const protocol of models) check(protocol, seed, histories[protocol]);
+}
+archive("manifest.json", JSON.stringify(evidence, null, 2) + "\n");
