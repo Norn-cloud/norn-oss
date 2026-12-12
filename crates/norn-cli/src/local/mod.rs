@@ -20,6 +20,7 @@ mod scenario_schema;
 mod scenario_tests;
 mod serve;
 mod serve_auth;
+mod serve_seal;
 mod serve_units;
 pub(crate) mod suggest;
 #[cfg(test)]
@@ -85,6 +86,7 @@ fn boot_durable_cell(
     db_path: &Path,
     base_paths: &[PathBuf],
     app_pack: Option<&PackInput>,
+    seal: Option<norn_api::host::PackSeal>,
 ) -> Result<LocalCell, BootFailure> {
     let loaded = load_boot_packs(org, env, base_paths, app_pack, None)?;
     let packs = LocalCellPacks {
@@ -92,8 +94,12 @@ fn boot_durable_cell(
         app_artifacts: &loaded.app_artifacts,
     };
     let start_ms = clock_ms.unwrap_or(DEFAULT_LOCAL_CLOCK_MS);
-    LocalCell::open_wal_file(db_path, local_scope(org, env), start_ms, &packs)
-        .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))
+    let scope = local_scope(org, env);
+    match seal {
+        Some(policy) => LocalCell::open_sealed_wal_file(db_path, scope, start_ms, &packs, policy),
+        None => LocalCell::open_wal_file(db_path, scope, start_ms, &packs),
+    }
+    .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))
 }
 
 /// Collect question ids referenced by top-level or forked `question` steps.

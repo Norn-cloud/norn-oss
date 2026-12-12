@@ -69,6 +69,22 @@ impl PackSeal {
         })
     }
 
+    /// Approvals rotate independently of the protected baseline and root.
+    pub(crate) fn fingerprint(&self) -> Result<String, Refusal> {
+        norn_ir::canonical::domain_hash_hex(
+            b"norn.pack-seal.policy/v1\0",
+            &(self.root.to_bytes(), &self.baseline),
+        )
+        .map_err(Refusal::host)
+    }
+
+    pub(crate) fn check_reopen(policy: Option<&Self>, stored: Option<&str>) -> Result<(), Refusal> {
+        if policy.map(Self::fingerprint).transpose()?.as_deref() != stored {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
     /// Build the exact bytes for offline root review. Sign only after reviewing
     /// the two admitted sets. No signing secret is needed by the host.
     /// # Errors
@@ -211,9 +227,10 @@ impl<E: SqlEngine> DevHost<E> {
         }
         let audit = policy.review(self.scope(), active.as_ref(), &input.canonical_set)?;
         let diff = input.diff.as_object_mut().ok_or_else(denied)?;
-        if diff.contains_key("packSealOverride") {
+        if diff.contains_key("packSealOverride") || diff.contains_key("packSealPolicy") {
             return Err(denied());
         }
+        diff.insert("packSealPolicy".into(), policy.fingerprint()?.into());
         if let Some(receipt) = audit {
             diff.insert("packSealOverride".into(), receipt);
         }

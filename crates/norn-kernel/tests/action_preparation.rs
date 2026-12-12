@@ -265,9 +265,8 @@ fn clock_and_slice_derivations_are_owned_by_the_action_turn() {
     let key = fk(PAYOUT, "p");
     let writes = crate::support::grant(&host, &catalog, &mut create_call, &AllowAll);
     assert!(writes.iter().any(|write| write.key == key));
-    let run = |h: &mut Cell, r: &ActionCall<'_>| commit_action(h, &catalog, r, &AllowAll);
     assert!(matches!(
-        run(&mut host, &create_call),
+        commit_action(&mut host, &catalog, &create_call, &AllowAll),
         Err(AR::UnsupportedEffect { .. })
     ));
     create_call.approved_intent = None;
@@ -277,11 +276,11 @@ fn clock_and_slice_derivations_are_owned_by_the_action_turn() {
         json!({"id":"p","payslip":"s","stamped_at":"2020-01-01T00:00:00Z"}),
     );
     assert!(
-        matches!(run(&mut host, &spoof), Err(AR::InvalidInput { field }) if field == "stamped_at")
+        matches!(commit_action(&mut host, &catalog, &spoof, &AllowAll), Err(AR::InvalidInput { field }) if field == "stamped_at")
     );
-    assert!(host.ledger().is_empty());
+    assert!(matches!(host.ledger(), []));
     assert!(matches!(
-        run(&mut host, &create_call),
+        commit_action(&mut host, &catalog, &create_call, &AllowAll),
         Ok(AO::Committed { .. })
     ));
     let value = |h: &Cell, field: &str| fact_value(h, &key, field);
@@ -291,21 +290,16 @@ fn clock_and_slice_derivations_are_owned_by_the_action_turn() {
     );
     assert_eq!(value(&host, "generation"), Some(1_i64.into()));
     let change = req(&tamper, "tamper", json!({"id":"p","payslip":"other"}));
-    let err = run(&mut host, &change).unwrap_err();
+    let err = commit_action(&mut host, &catalog, &change, &AllowAll).unwrap_err();
     assert!(format!("{err:?}").contains("immutableAfterCreate"));
     let invalid = rec(json!({"id":"p","extra":"unrecognized"}));
     let prepare = prepare_action_input_for_call::<Infallible>;
-    let result = prepare(
-        &retry,
-        &invalid,
-        "test.payout.retry.action",
-        "1.0.0",
-        "user",
-    );
+    let id = "test.payout.retry.action";
+    let result = prepare(&retry, &invalid, id, "1.0.0", "user");
     assert!(matches!(result, Err(AR::InvalidInput { .. })));
     let forged = req(&retry, "forged", json!({"id":"p","next_generation":99}));
     assert!(
-        matches!(run(&mut host, &forged), Err(AR::InvalidInput { field }) if field == "next_generation")
+        matches!(commit_action(&mut host, &catalog, &forged, &AllowAll), Err(AR::InvalidInput { field }) if field == "next_generation")
     );
     assert_eq!(host.ledger().len(), 1);
     for (action, id, expected, generation) in [
@@ -313,7 +307,10 @@ fn clock_and_slice_derivations_are_owned_by_the_action_turn() {
         (&retry, "retry", "requested", 2),
     ] {
         let next = req(action, id, json!({"id":"p"}));
-        assert!(matches!(run(&mut host, &next), Ok(AO::Committed { .. })));
+        assert!(matches!(
+            commit_action(&mut host, &catalog, &next, &AllowAll),
+            Ok(AO::Committed { .. })
+        ));
         assert_eq!(value(&host, "state"), Some(expected.into()));
         assert_eq!(value(&host, "generation"), Some(generation.into()));
     }

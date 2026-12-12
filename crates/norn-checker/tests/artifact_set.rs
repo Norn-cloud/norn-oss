@@ -273,7 +273,7 @@ fn reconcile_scoped_instances_before_admission() {
         let wanted = (!expected.is_empty()).then(|| format!("core.composition.{expected}"));
         assert_eq!(codes, wanted.as_slice(), "{mismatch}: {findings:?}");
         if expected.is_empty() {
-            assert!(items.is_empty());
+            assert!(matches!(items.as_slice(), []));
         }
         if mismatch.is_empty() && count > 0 && !selected {
             assert_eq!(items[0].proposals.len(), count.min(8));

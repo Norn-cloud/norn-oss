@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -89,4 +90,28 @@ for (const c of cases) {
   }
 }
 console.log(`${cases.length - failures}/${cases.length} cases byte-identical`);
+
+const reference = JSON.parse(read("fixtures/completeness/commerce.report.json"));
+const exercise = (surface, expectedAccess, outcome) => ({ surface, expectedAccess, outcome });
+const result = (input) => JSON.parse(abi.compareClient(JSON.stringify(reference), JSON.stringify(input)));
+try {
+  assert.equal(result(exercise("web", "allowed", { projection: reference })).verdict, "match");
+  const changed = structuredClone(reference);
+  changed.findings[0].reason = "unknown_applicability";
+  assert.equal(result(exercise("native", "allowed", { projection: changed })).verdict, "mismatch");
+  assert.equal(result(exercise("hosted", "allowed", "untested")).verdict, "unknown");
+  const pins = Object.fromEntries(["profileRevision", "bindingRevision", "definitionRevision", "scopeRef", "runRef", "windowRef", "origin"].map((key) => [key, reference[key]]));
+  const denied = { deniedRead: { citation: { ref: "denial", origin: reference.origin, grade: "runtime-enforced" }, pins } };
+  const deniedResult = result(exercise("native", "denied", denied));
+  assert.equal(deniedResult.verdict, "match");
+  assert.equal(deniedResult.evidenceCount, 1);
+  assert.deepEqual(deniedResult.evidenceGrades, ["runtime-enforced"]);
+  pins.scopeRef = "foreign-scope";
+  assert.equal(result(exercise("native", "denied", denied)).verdict, "mismatch");
+  console.log("ok   completeness client parity controls");
+} catch (error) {
+  failures += 1;
+  console.error(`FAIL completeness client parity controls\n  ${error}`);
+}
+console.log(`${failures === 0 ? "PASS" : "FAIL"} client parity boundary`);
 process.exit(failures === 0 ? 0 : 1);

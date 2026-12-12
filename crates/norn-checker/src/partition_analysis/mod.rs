@@ -35,7 +35,7 @@ mod tests {
     #[test]
     fn scoped_splits_require_complete_evidence_and_fresh_review() -> Result<(), String> {
         let data = include_str!("../../tests/fixtures/partition_placement.json");
-        let mut inputs: Value = serde_json::from_str(data).unwrap();
+        let mut inputs: Value = serde_json::from_str(data).map_err(|e| e.to_string())?;
         let build = |data: &Value| {
             let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(data.clone()).unwrap();
             let types: Vec<_> = serde_json::from_value(json!([
@@ -44,7 +44,8 @@ mod tests {
             PartitionGraph::from_artifacts(types, &artifacts)
         };
         let graph = build(&inputs)?;
-        let scope = serde_json::from_value(inputs[0]["scope"].clone()).unwrap();
+        let scope =
+            serde_json::from_value(inputs[0]["scope"].clone()).map_err(|e| e.to_string())?;
         let cell = |n: u32| CellId::try_from(format!("{n:032x}")).unwrap();
         let spare = BTreeSet::from([cell(2)]);
         let mut rules = PartitionConstraints::default();
@@ -64,7 +65,7 @@ mod tests {
             };
             placements.insert(boundary, host);
         }
-        let from = PartitionTopology::new(placements).unwrap();
+        let from = PartitionTopology::new(placements).map_err(|e| e.scope)?;
         let propose = |g: &_, c: &_| propose_placements(g, &from, &scope, c, &spare).unwrap();
         let report = propose(&graph, &rules);
         assert_eq!(report.proposals[0].verdicts["cap"], CoLocated);
@@ -116,7 +117,7 @@ mod tests {
             evaluate_reviewed(&graph, &from, t, &scope, &rules, Some(&approval))
         };
         assert_eq!(check(to), Err(StaleConstraints));
-        let empty = PartitionTopology::new(BTreeMap::new()).unwrap();
+        let empty = PartitionTopology::new(BTreeMap::new()).map_err(|e| e.scope)?;
         assert!(matches!(check(&empty), Err(UnsafeProposal(_))));
         inputs[0]["payload"]["scopeRequired"] = json!(["orgId"]);
         let broad = build(&inputs)?;
@@ -125,7 +126,7 @@ mod tests {
         inputs[0]["payload"]["commands"] =
             json!([{"connector":"external","operation":"create","doctype":"Order"}]);
         let refused = propose(&build(&inputs)?, &rules);
-        assert!(refused.proposals.is_empty());
+        assert!(matches!(refused.proposals.as_slice(), []));
         assert_eq!(refused.rejected[0].verdicts["cap"], Unknown);
         inputs[0]["version"] = json!("0.2.0");
         assert!(build(&inputs).is_err());

@@ -3118,6 +3118,11 @@ impl<E: SqlEngine> HostStore<E> {
                         retained,
                         Some(batch.scope.as_str()),
                     )?;
+                    crate::definition_scope::check_install_policy(
+                        &self.conn,
+                        install.input,
+                        matches!(origin, CommitOrigin::Provisioning(..)),
+                    )?;
                     crate::definition_scope::bind_cell_scope(&self.conn, batch.scope.as_str())?;
                     self.law_checked.set(preflight.migration.law_checked);
                     crate::migration::apply_model_migration(

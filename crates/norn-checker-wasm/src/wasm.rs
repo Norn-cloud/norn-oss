@@ -15,6 +15,13 @@ pub fn compare_completeness(probe_json: &str) -> Result<String, JsError> {
 }
 
 #[cfg(feature = "checker")]
+/// Compare one client projection against a reviewed reference.
+#[wasm_bindgen(js_name = compareClient)]
+pub fn compare_client(reference_json: &str, exercise_json: &str) -> Result<String, JsError> {
+    crate::compare_client_json(reference_json, exercise_json).map_err(JsError::from)
+}
+
+#[cfg(feature = "checker")]
 /// `checkArtifactSet(artifactsJson, contextJson)`: see
 /// [`crate::check_artifact_set_json`].
 ///

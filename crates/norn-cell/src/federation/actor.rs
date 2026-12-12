@@ -55,7 +55,9 @@ impl<E: SqlEngine> NornCell<E> {
     /// Capture after the last operation the host intends to acknowledge.
     /// Keep this value independently of the snapshot and under the same lease.
     pub fn recovery_checkpoint(&self) -> Result<RecoveryCheckpoint, FederationError> {
-        let head = self.read(|reader| reader.verify_ledger())?.value;
+        let head = self
+            .observe(|reader| reader.verify_ledger().map_err(FederationError::Store))?
+            .value;
         Ok(RecoveryCheckpoint {
             scope: self.scope.clone(),
             owner: self.owner.clone(),

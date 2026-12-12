@@ -68,8 +68,8 @@ fn view(ownership: AtomicOwnership, hidden: bool) -> View {
         pending_calls: std::cell::Cell::default(),
     }
 }
-fn assert_boundary(commit: &CellCommit<(), (), ()>, model: &CommitModel<'_, '_>, boundary: &View) {
-    let result = check_commit(commit, model, boundary);
+fn assert_boundary(commit: &CellCommit<(), (), ()>, model: CommitModel<'_, '_>, boundary: &View) {
+    let result = check_commit(commit, &model, boundary);
     if boundary.ownership == Local {
         assert!(result.is_ok(), "{result:?}");
     } else {
@@ -99,9 +99,9 @@ fn explicit_and_discovered_dependencies_must_be_owned_locally() {
     let delete = commit_writes::<(), (), ()>(vec![delete_fact(law_key(1), FactVersion::ABSENT)]);
     for ownership in [Local, Foreign, Unknown] {
         assert_eq!(supports_local(ownership), ownership == Local);
-        assert_boundary(&read, &model, &view(ownership, false));
+        assert_boundary(&read, model, &view(ownership, false));
         if ownership != Local {
-            assert_boundary(&delete, &model, &view(ownership, true));
+            assert_boundary(&delete, model, &view(ownership, true));
         }
     }
 }
@@ -129,7 +129,7 @@ fn predicate_partition_ownership_is_checked_even_with_zero_members() {
                 partition: Some(ty.clone()),
                 ..view(ownership, false)
             };
-            assert_boundary(&proposal, &model, &boundary);
+            assert_boundary(&proposal, model, &boundary);
         }
     }
 }

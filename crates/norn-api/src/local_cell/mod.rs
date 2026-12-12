@@ -178,7 +178,10 @@ fn provision_fresh_store(
         receipt_sha256: admitted.receipt_sha256,
         admission_receipt: Some(admitted.receipt),
         readmission: None,
-        diff: serde_json::json!({}),
+        diff: match seal {
+            Some(policy) => serde_json::json!({"packSealPolicy":policy.fingerprint()?}),
+            None => serde_json::json!({}),
+        },
         installed_at: clock_ms,
         layout: None,
     };
@@ -193,6 +196,8 @@ fn open_or_provision_store(
     clock_ms: u64,
 ) -> Result<HostStore<NativeEngine>, Refusal> {
     if let Some(active) = HostStore::read_active_definitions(&engine).map_err(Refusal::host)? {
+        let pin = HostStore::read_binding(&engine, "packSealPolicy").map_err(Refusal::host)?;
+        PackSeal::check_reopen(seal, pin.as_deref())?;
         let retained =
             kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
         let model = kernel_set::serving_model_installed(&retained, &active.model_hash)
@@ -261,6 +266,8 @@ impl LocalCell {
     ) -> Result<Self, Refusal> {
         Self::validate_scope(&scope)?;
         let engine = NativeEngine::open_in_memory_from_file(src).map_err(Refusal::host)?;
+        let pin = HostStore::read_binding(&engine, "packSealPolicy").map_err(Refusal::host)?;
+        PackSeal::check_reopen(None, pin.as_deref())?;
         let Some(active) = HostStore::read_active_definitions(&engine).map_err(Refusal::host)?
         else {
             return Err(Refusal::host(

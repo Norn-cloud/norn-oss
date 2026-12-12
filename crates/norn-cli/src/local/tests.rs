@@ -243,7 +243,7 @@ fn durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_dev_rou
     let serve = |cell: &norn_api::local_cell::LocalCell, m: &str, p: &str, h: &[(&str, &str)], b: &str| dispatch_serve(cell, &state, &make_http_request(m, p, q, h, b));
     let parity = |cell: &norn_api::local_cell::LocalCell, m: &str, p: &str, h: &[(&str, &str)], b: &str| { let (served, local) = (serve(cell, m, p, h, b), dispatch_http_request(cell, &dev, &make_http_request(m, p, q, h, b))); assert_eq!((served.status, &served.body), (local.status, &local.body), "{m} {p} {h:?}"); served.status };
     let admin_call = |cell: &norn_api::local_cell::LocalCell, m: &str, p: &str, b: &str| -> Result<Value, Box<dyn Error>> { let r = serve(cell, m, p, &admin, b); if r.status == 200 { Ok(serde_json::from_str(&r.body)?) } else { Err(format!("{m} {p}: {} {}", r.status, r.body).into()) } };
-    let cell = boot_durable_cell(("org_demo", "dev"), None, &db_path, &[], None).map_err(boot_err)?;
+    let cell = boot_durable_cell(("org_demo", "dev"), None, &db_path, &[], None, None).map_err(boot_err)?;
     assert_eq!([("/healthz", &[][..]), ("/readyz", &[]), ("/v1/capabilities", &[]), ("/v1/capabilities", &[("authorization", "Bearer x")]), ("/v1/capabilities", &[("x-norn-dev-token", &secret.chars().skip(1).collect::<String>())]), ("/v1/capabilities", &bare), ("/v1/capabilities", &admin)].map(|(p, h)| serve(&cell, "GET", p, h, "").status), [200, 503, 401, 401, 401, 200, 200]);
     let bundle = format!(r#"{{"artifacts":{REVEAL_ROUTE_PACK}}}"#);
     let begin = format!(r#"{{"totalParts":1,"expectedSha256":"{}"}}"#, norn_api::uploads::sha256_hex(bundle.as_bytes()));
@@ -260,7 +260,7 @@ fn durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_dev_rou
     norn_api::local_cell::LocalCell::backup_file(&db_path, &backup).map_err(|r| format_refusal(&r))?;
     assert_eq!(finish(&cell)?.exit_code, 0); drop(cell);
     for path in [&backup, &db_path] {
-        let reopened = boot_durable_cell(("org_demo", "dev"), None, path, &[], None).map_err(boot_err)?;
+        let reopened = boot_durable_cell(("org_demo", "dev"), None, path, &[], None, None).map_err(boot_err)?;
         assert_eq!(serde_json::from_str::<Value>(&serve(&reopened, "GET", "/readyz", &[], "").body)?.get("definitionsVersion").cloned(), version, "{path:?}");
         assert_eq!(serve(&reopened, "GET", "/v1/objects/rev.Item/i1", &cleared, "").status, 200, "{path:?}");
         if *path == db_path { state.begin_shutdown(); assert_eq!((serve(&reopened, "GET", "/readyz", &[], "").status, finish(&reopened)?.exit_code), (503, 0)); }

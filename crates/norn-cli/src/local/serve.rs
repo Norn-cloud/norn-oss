@@ -74,9 +74,8 @@ struct ServeRunArgs {
     /// Environment scope (`scope.environmentId`).
     #[arg(long, required = true)]
     env: Option<String>,
-    /// Durable state directory (`cell.db` and `backups/`), created owner-only when missing.
-    #[arg(long, required = true)]
-    data_dir: Option<PathBuf>,
+    #[command(flatten)]
+    storage: ServeStorage,
     /// Listen address; loopback unless --allow-non-loopback.
     #[arg(long, default_value = DEFAULT_BIND)]
     bind: String,
@@ -85,6 +84,26 @@ struct ServeRunArgs {
     allow_non_loopback: bool,
     #[command(flatten)]
     auth: ServeAuthArgs,
+}
+
+#[derive(Debug, Args)]
+struct ServeStorage {
+    /// Durable state directory (`cell.db` and `backups/`), created owner-only when missing.
+    #[arg(long, required = true)]
+    data_dir: Option<PathBuf>,
+    /// Trusted operator JSON with the sealed baseline, root public key and optional approval.
+    ///
+    /// Before provisioning, set `rootPublicKey` to the unpadded base64url Ed25519
+    /// public key, `protected` to a nonempty array of artifact IDs and `baseline`
+    /// to the trusted compiled artifact array. Supply the same key and protected
+    /// dependency closure after restarts and restores. Existing unsealed databases
+    /// require separate migration. Keep this file outside application control.
+    ///
+    /// To waive guarantees for a reviewed deviation, include `approval` with
+    /// `reason` and an unpadded base64url `signature` over `PackSeal::review_bytes`
+    /// for the exact cell, revision and proposal. Keep the signing key offline.
+    #[arg(long)]
+    pack_seal: Option<PathBuf>,
 }
 
 /// Authentication flags of `norn serve`: at least one mechanism is required.
@@ -164,7 +183,8 @@ pub(crate) fn execute_serve(args: &ServeArgs) -> CommandOutput {
 fn run(args: &ServeRunArgs) -> Result<CommandOutput, String> {
     #[cfg(unix)]
     let mask = signals::block()?;
-    let (Some(org), Some(env), Some(data_dir)) = (&args.org, &args.env, &args.data_dir) else {
+    let (Some(org), Some(env), Some(data_dir)) = (&args.org, &args.env, &args.storage.data_dir)
+    else {
         return Err("norn serve needs --org, --env and --data-dir".to_owned());
     };
     let addr = parse_bind(&args.bind, args.allow_non_loopback)?;
@@ -186,10 +206,23 @@ fn run(args: &ServeRunArgs) -> Result<CommandOutput, String> {
         &db_path,
         &args.base,
         app_pack.as_ref(),
+        args.storage
+            .pack_seal
+            .as_deref()
+            .map(super::serve_seal::load)
+            .transpose()?,
     ) {
         Ok(cell) => cell,
         Err(failure) => return Ok(failure.into_output()),
     };
+    if let Some(changes) = cell.pack_seal_deviations().map_err(|e| e.message)?
+        && !changes.is_empty()
+    {
+        log(&format!(
+            "pack seal: inherited guarantees waived for {} changed artifacts",
+            changes.len()
+        ));
+    }
     let listener =
         TcpListener::bind(addr).map_err(|err| format!("failed to bind `{addr}`: {err}"))?;
     let bound = listener.local_addr().unwrap_or(addr);

@@ -41,6 +41,23 @@ verus! {
                 None => delay > u64::MAX - now,
             },
     {}
+
+    /// Scheduling the same delay at a later clock sample cannot create an
+    /// earlier deadline when both additions are representable.
+    proof fn fixed_delay_preserves_deadline_order(
+        earlier_sample: u64,
+        later_sample: u64,
+        floor: u64,
+        delay: u64,
+        earlier_due: u64,
+        later_due: u64,
+    )
+        requires
+            earlier_sample <= later_sample,
+            deadline_spec(earlier_sample, floor, delay, Some(earlier_due)),
+            deadline_spec(later_sample, floor, delay, Some(later_due)),
+        ensures earlier_due <= later_due,
+    {}
 }
 
 /// The durable ordering fields of a pending timer. One incarnation per id is live.

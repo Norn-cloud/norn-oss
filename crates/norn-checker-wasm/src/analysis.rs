@@ -16,6 +16,21 @@ pub fn compare_completeness_json(probe_json: &str) -> Result<String, String> {
     serde_json::to_string(&report).map_err(|error| error.to_string())
 }
 
+/// Compare one client report or a denied/untested surface against a reviewed reference.
+pub fn compare_client_json(reference_json: &str, exercise_json: &str) -> Result<String, AbiError> {
+    let reference =
+        serde_json::from_str(reference_json).map_err(|error| AbiError::InvalidInput {
+            argument: "reference",
+            detail: error.to_string(),
+        })?;
+    let exercise = serde_json::from_str(exercise_json).map_err(|error| AbiError::InvalidInput {
+        argument: "exercise",
+        detail: error.to_string(),
+    })?;
+    let result = norn_checker::completeness::compare_client(&reference, &exercise);
+    serde_json::to_string(&result).map_err(|error| AbiError::Receipt(error.to_string()))
+}
+
 #[derive(Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProofContextInput {

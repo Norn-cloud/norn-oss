@@ -377,17 +377,17 @@ mod tests {
         let store = HostStore::open(&dir.path().join("sealed.sqlite"), model(&original)?, StoreOptions::default())?;
         let mut host = DevHost::from_store(store, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?;
         let active = host.install_definitions(model(&original)?, def_input(original.clone(), "v1", 1), None).map_err(|e| e.message)?;
-        let root = SigningKey::from_bytes(&[7; 32]);
-        let ids = BTreeSet::from(["cache.Item.entity".to_owned()]);
+        let (root, ids) = (SigningKey::from_bytes(&[7; 32]), BTreeSet::from(["cache.Item.entity".to_owned()]));
         let policy = || PackSeal::new(root.verifying_key().to_bytes(), &original, &ids).map_err(|e| e.message);
         #[cfg(feature = "native")]
         {
             use crate::local_cell::{LocalCell, LocalCellPacks};
-            let path = dir.path().join("bootstrap.sqlite");
-            let base: Vec<_> = serde_json::from_str(&original)?;
-            for (base_artifacts, allowed) in [(&[][..], false), (&base[..], true), (&[][..], true)] {
+            let (path, base) = (dir.path().join("bootstrap.sqlite"), serde_json::from_str::<Vec<_>>(&original)?);
+            let other = PackSeal::new(SigningKey::from_bytes(&[8; 32]).verifying_key().to_bytes(), &original, &ids).map_err(|e| e.message)?;
+            for (base_artifacts, sealed, allowed) in [(&[][..], Some(policy()?), false), (&base[..], Some(policy()?), true), (&[][..], None, false), (&[][..], Some(other), false), (&[][..], Some(policy()?), true)] {
                 let packs = LocalCellPacks { base_artifacts, app_artifacts: &[] };
-                let result = LocalCell::open_sealed_wal_file(&path, scope.clone(), 1, &packs, policy()?);
+                let result = if let Some(pin) = sealed { LocalCell::open_sealed_wal_file(&path, scope.clone(), 1, &packs, pin) }
+                    else { LocalCell::open_wal_file(&path, scope.clone(), 1, &packs) };
                 if allowed { assert_eq!(result.map_err(|e| e.message)?.pack_seal_deviations().map_err(|e| e.message)?, Some(vec![])); }
                 else { assert_eq!(result.err().ok_or("unprotected boot")?.code, "defs.sealed"); }
             }

@@ -218,6 +218,39 @@ pub(crate) fn verify_active<E: SqlEngine>(
     )
 }
 
+/// Pin the provisioning host's policy alongside scope in the first transaction.
+/// Only trusted host admission authenticates a signature. The store prevents
+/// subsequent writers from silently omitting or replacing the policy binding.
+pub(crate) fn check_install_policy<E: SqlEngine>(
+    engine: &E,
+    input: &InstalledDefinitionInput,
+    provisioning: bool,
+) -> Result<(), CellError> {
+    let proposed = input
+        .diff
+        .get("packSealPolicy")
+        .map(|v| {
+            v.as_str()
+                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or_else(|| refused("invalid pack seal policy".into()))
+        })
+        .transpose()?;
+    if provisioning {
+        if let Some(value) = proposed {
+            engine.execute(
+                &format!("INSERT INTO \"{META}\" (\"key\", \"value\") VALUES (?1, ?2)"),
+                params!["binding:packSealPolicy", value],
+            )?;
+        }
+    } else {
+        let pinned = HostStore::read_binding(engine, "packSealPolicy")?;
+        if pinned.is_some() && pinned.as_deref() != proposed {
+            return Err(refused("pack seal policy missing or changed".into()));
+        }
+    }
+    Ok(())
+}
+
 /// Bind the cell to `scope` inside the transaction that first activates
 /// definitions for it, so an activated cell is never served under another.
 pub(crate) fn bind_cell_scope<E: SqlEngine>(engine: &E, scope: &str) -> Result<(), CellError> {
