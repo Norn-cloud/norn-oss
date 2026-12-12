@@ -14,7 +14,6 @@ fn commerce() -> Probe {
         .expect("probe")
 }
 
-#[allow(clippy::expect_used, reason = "fixed fixture")]
 fn assert_case(p: &Probe, id: &str, trigger: u8, v: Verdict) -> Finding {
     let key = (trigger != 0).then(|| format!("instance-{trigger}"));
     finding(p, id, key.as_deref(), v)
@@ -31,12 +30,9 @@ fn finding(p: &Probe, id: &str, key: Option<&str>, v: Verdict) -> Finding {
     f
 }
 
-#[allow(clippy::expect_used, reason = "fixed batch")]
 fn covered() -> Probe {
-    with_windows(
-        commerce(),
-        include_str!("../../../fixtures/completeness/commerce.windows.json"),
-    )
+    let windows = include_str!("../../../fixtures/completeness/commerce.windows.json");
+    with_windows(commerce(), windows)
 }
 
 #[allow(clippy::expect_used, reason = "fixed batch")]
@@ -151,10 +147,17 @@ fn causal_keys_and_original_commits() {
     e.instance_ref = "retry".into();
     p.evidence[0].observations.push(e.clone());
     assert_case(&p, "reserve", 1, Satisfied);
-    p.evidence.truncate(1);
-    e.instance_ref = "distinct".into();
-    e.commit_ref = "new".into();
+    p.evidence[0].observations[1].trigger_ref = None;
+    assert!(compare(&p).is_err());
+    let mut p = commerce();
     p.evidence[0].observations.push(e);
+    p.evidence[0].observations[1].version_refs = ["other-row".into()].into();
+    assert_case(&p, "reserve", 1, Counterexample);
+    let mut p = commerce();
+    let mut next = p.evidence[0].observations[1].clone();
+    next.instance_ref = "distinct".into();
+    next.commit_ref = "new".into();
+    p.evidence[0].observations.push(next);
     assert_case(&p, "reserve", 1, Counterexample);
     p.bindings[0].missing_bindings.insert("ownedLine".into());
     assert_case(&p, "reserve", 1, MissingEvidence);

@@ -283,6 +283,26 @@ pub struct Report {
     pub findings: Vec<Finding>,
 }
 
+/// Reviewed mapping for one side of an owned-row business effect. The parent
+/// identity comes from the source of the committed link. Row properties are
+/// looked up at the producing version, never supplied by the scenario caller.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RowMapping {
+    pub parent_type: String,
+    pub link: String,
+    pub row_type: String,
+    pub parent_role: String,
+    pub properties: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RowPair {
+    pub trigger: RowMapping,
+    pub effect: RowMapping,
+}
+
 /// Reviewed semantic roles mapped to opaque identities or exact normalized values.
 pub type Keys = BTreeMap<String, String>;
 

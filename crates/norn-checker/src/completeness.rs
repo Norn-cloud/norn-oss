@@ -3,9 +3,35 @@
 
 use norn_ir::completeness::{
     Analysis, Applicability, Assertion, Binding, BindingStatus, Capability, Cardinality, Citation,
-    Finding, Grade, Kind, Observation, Pins, Probe, Reason, Report, SchemaVersion, Verdict, Window,
+    Finding, Grade, Kind, Observation, Pins, Probe, Reason, Report, RowPair, SchemaVersion,
+    Verdict, Window,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Both sides must bind the same nonempty roles without aliasing properties.
+/// Each parent and child must be part of the authorized mutation scan.
+#[must_use]
+pub fn reviewed_rows(pair: &RowPair, sources: &BTreeSet<String>) -> bool {
+    pair.trigger.parent_role == pair.effect.parent_role
+        && pair
+            .trigger
+            .properties
+            .keys()
+            .eq(pair.effect.properties.keys())
+        && [&pair.trigger, &pair.effect].into_iter().all(|m| {
+            sources.contains(&m.parent_type)
+                && sources.contains(&m.row_type)
+                && m.parent_type != m.row_type
+                && !m.properties.is_empty()
+                && !m.properties.contains_key(&m.parent_role)
+                && m.properties.values().collect::<BTreeSet<_>>().len() == m.properties.len()
+                && [&m.parent_type, &m.row_type, &m.parent_role, &m.link]
+                    .into_iter()
+                    .chain(m.properties.keys())
+                    .chain(m.properties.values())
+                    .all(|id| !id.trim().is_empty())
+        })
+}
 
 /// Compare a single reviewed profile with its pinned, authorized evidence.
 ///
@@ -226,6 +252,7 @@ impl Observations<'_> {
 fn observations(probe: &Probe) -> Result<Observations<'_>, &'static str> {
     let p = &probe.pins;
     let mut index = Observations::default();
+    let mut originals = BTreeMap::new();
     for e in probe
         .evidence
         .iter()
@@ -237,6 +264,16 @@ fn observations(probe: &Probe) -> Result<Observations<'_>, &'static str> {
         }
         if e.instance_ref.trim().is_empty() || e.commit_ref.trim().is_empty() {
             return Err("empty observation identity");
+        }
+        if e.kind == Kind::Original && !e.version_refs.is_empty() {
+            let identity = (&e.action, &e.commit_ref, &e.version_refs);
+            let attribution = (e.commit_seq, &e.trigger_ref, &e.keys);
+            if originals
+                .insert(identity, attribution)
+                .is_some_and(|prior| prior != attribution)
+            {
+                return Err("conflicting original attribution");
+            }
         }
         if index
             .instances
@@ -340,6 +377,8 @@ fn linked(a: &Assertion, e: &Observation) -> bool {
             .all(|k| e.keys.get(k).is_some_and(|v| !v.trim().is_empty()))
 }
 
+/// Original effects are distinct by commit and exact version set, so a replay
+/// with a new transport identity still counts once.
 fn evaluate<'a>(
     mut f: Finding,
     p: &Pins,
@@ -378,7 +417,8 @@ fn evaluate<'a>(
         if outstanding {
             return result(f, Verdict::Counterexample, Reason::OutstandingPastDeadline);
         }
-        commits.insert(&e.commit_ref);
+        let versions = (e.kind == Kind::Original).then_some(&e.version_refs);
+        commits.insert((&e.commit_ref, versions));
     }
     if commits.len() > 1 && a.cardinality == Cardinality::ExactlyOne {
         return result(f, Verdict::Counterexample, Reason::DuplicateCommit);

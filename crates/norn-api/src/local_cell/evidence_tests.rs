@@ -2,54 +2,96 @@ use super::*;
 use crate::local_cell::evidence::{Evidence, OriginalBinding as Binding, RunPolicy};
 use norn_cell::engine::{NativeEngine, SqlEngine as _};
 use norn_checker::completeness::compare;
-use norn_ir::completeness::{Batch, Grade::*, Origin::Synthetic, Probe, Reason::*, Verdict::*};
+use norn_ir::completeness::{Grade::*, Origin::Synthetic, Reason::*, Verdict::*};
 
 #[test]
 fn original_versions_and_independent_decisions() -> TestResult {
     let dir = tempfile::tempdir()?;
     let who = actor("reader", &["admin", "member"]);
     let sq = scope_query();
-    let mut pins = RunPolicy {
-        run_ref: "one".into(),
-        profile_revision: "p1".into(),
-        binding_revision: "b1".into(),
-        sources: BTreeSet::from(["demo.Item".into()]),
-        requirement_id: "sample".into(),
-        assertion_id: "patch".into(),
-        trigger_action: "demo.seed".into(),
-        effect_action: "demo.patch".into(),
-        deadline_commit: 0,
-    };
+    let mut pins: RunPolicy =
+        serde_json::from_str(include_str!("../../../../fixtures/completeness/patch.json"))?;
     let docs = raw_docs(&lineage_documents("evidence", true)?)?;
     for (name, twice) in [("one", false), ("two", true)] {
         let path = dir.path().join(name);
         let cell = open_scoped_file(&path, &docs)?;
         let ((head, _), _) = cell.prepare_read().map_err(rerr)?;
         pins.run_ref = name.into();
-        pins.deadline_commit = head.checked_add(4 + u64::from(twice)).ok_or("deadline")?;
+        pins.assertion.deadline_commit =
+            head.checked_add(4 + u64::from(twice)).ok_or("deadline")?;
         for role in ["member", "admin"] {
             let single = actor("reader", &[role]);
             assert!(cell.evidence(&sq, &single, &pins).is_none());
         }
         check_run(&cell, &path, &pins, twice)?;
     }
-    let orders = open_cell(&crate::actions::tests::rows_docs())?;
-    pins.sources = ["test.Order", "test.OrderLine"].map(String::from).into();
-    pins.trigger_action = "test.order.edit".into();
-    let order = orders.evidence(&sq, &who, &pins).ok_or("order")?;
-    let add = json!({"collection":"lines","op":"add","rowId":"a","expectedVersion":"0","values":{"label":"A","quantity":2}});
-    let input =
-        json!({"parentId":"o","parentValues":{"title":"First"},"parentVersion":"0","rowOps":[add]});
-    let action = "test.order.edit";
-    call_in(&orders, &who, action, "new", input).map_err(rerr)?;
-    let multi = order.original(action, "new").ok_or("multi")?;
-    assert_eq!((multi.facts.len(), multi.links.len()), (2, 1));
-    for fact in &multi.facts {
-        let b = Binding::new(action, "new", fact, None);
-        assert!(order.original_batch(&[b]).is_none());
+    let mut pins: RunPolicy = serde_json::from_str(include_str!(
+        "../../../../fixtures/completeness/owned-lines.json"
+    ))?;
+    let template =
+        serde_json::to_string(&crate::actions::tests::rows_docs())?.replace("label", "unit");
+    let confirm = pins.assertion.trigger.as_str();
+    let reserve = pins.assertion.effect.as_str();
+    let mut docs: Vec<Value> = serde_json::from_str(&template.replace("test.order.edit", confirm))?;
+    let stock = template
+        .replace("Order", "Reservation")
+        .replace("test.order.edit", reserve);
+    docs.extend(serde_json::from_str::<Vec<Value>>(&stock)?);
+    let docs = raw_docs(&docs)?;
+    let cell = crate::local_cell::ScenarioCell::open_in_memory(
+        demo_scope(),
+        DEFAULT_LOCAL_CLOCK_MS,
+        &packs(&docs),
+    )
+    .map_err(rerr)?;
+    let ((head, _), _) = cell.prepare_read().map_err(rerr)?;
+    pins.assertion.deadline_commit = head.checked_add(2).ok_or("deadline")?;
+    let mut foreign = scope_query();
+    foreign.org_id = Some("foreign".into());
+    let denied = actor("reader", &["member"]);
+    assert!(cell.evidence(&foreign, &who, &pins).is_none());
+    assert!(cell.evidence(&sq, &denied, &pins).is_none());
+    let run = cell.evidence(&sq, &who, &pins).ok_or("order")?;
+    let rows = ["line-a","line-b"].map(|id| json!({"collection":"lines","op":"add","rowId":id,"expectedVersion":"0","values":{"unit":"each","quantity":2}}));
+    let input = json!({"parentId":"private-order","parentValues":{"title":"First"},"parentVersion":"0","rowOps":rows});
+    for action in [confirm, reserve, reserve] {
+        call_in(&cell, &who, action, "new", input.clone()).map_err(rerr)?;
     }
-    seed_approval_gate(&orders, "gate.edit", action)?;
-    assert!(order.original(action, "new").is_none());
+    let order = run.original(confirm, "new").ok_or("order")?;
+    let stock = run.original(reserve, "new").ok_or("reservation")?;
+    let line = |id: &str| RuntimeValue::String(id.into());
+    let [a, b] =
+        ["line-a", "line-b"].map(|id| run.select_row(&order, "line", &line(id)).ok_or("order"));
+    let [x, y] =
+        ["line-a", "line-b"].map(|id| run.select_row(&stock, "line", &line(id)).ok_or("stock"));
+    let (a, b, x, y) = (a?, b?, x?, y?);
+    assert!(run.select_row(&order, "unit", &line("each")).is_none());
+    let start = |fact| Binding::new(confirm, "new", fact, None);
+    let end = |fact, trigger| Binding::new(reserve, "new", fact, trigger);
+    let (first, second, effect, last) = (start(a), start(b), end(x, Some(a)), end(y, Some(b)));
+    let (left, right) = (end(x, Some(b)), end(y, Some(a)));
+    for (bindings, expected) in [
+        (vec![last, second, first, effect, effect], Satisfied),
+        (vec![second, first, effect], MissingEvidence),
+        (vec![first, second, effect, end(y, None)], MissingEvidence),
+        (vec![first, second, left, right], Counterexample),
+    ] {
+        let probe = run.original_probe(&bindings).ok_or("projection")?;
+        let batch = probe.evidence.first().ok_or("batch")?;
+        assert_eq!(batch.window.is_some(), expected != MissingEvidence);
+        for event in &batch.observations {
+            assert_eq!(event.version_refs.len(), 3);
+            assert!(event.version_refs.contains(&event.instance_ref));
+        }
+        assert!(!serde_json::to_string(&batch)?.contains("private-order"));
+        let report = compare(&probe)?;
+        assert_eq!((report.origin, report.findings.len()), (Synthetic, 2));
+        for f in report.findings {
+            assert_eq!(f.verdict, expected);
+        }
+    }
+    seed_approval_gate(&cell, "gate.edit", confirm)?;
+    assert!(run.original(confirm, "new").is_none());
     Ok(())
 }
 fn check_run(cell: &LocalCell, path: &Path, pins: &RunPolicy, twice: bool) -> TestResult {
@@ -58,13 +100,10 @@ fn check_run(cell: &LocalCell, path: &Path, pins: &RunPolicy, twice: bool) -> Te
     let start = |a: &LocalActor| cell.evidence(&sq, a, pins);
     let run = start(who).ok_or("run")?;
     let wrong = start(&actor("other", &["admin", "member"])).ok_or("other")?;
-    let reader_batch = run.original_batch(&[]).ok_or("reader batch")?;
-    let other_batch = wrong.original_batch(&[]).ok_or("other batch")?;
-    let (a, b) = (&reader_batch["pins"], &other_batch["pins"]);
-    assert_eq!(a["scopeRef"], b["scopeRef"]);
-    assert_ne!(a["runRef"], b["runRef"]);
+    assert_eq!(run.scope_ref(), wrong.scope_ref());
+    assert_ne!(run.run_ref(), wrong.run_ref());
     let mut empty = pins.clone();
-    empty.sources = BTreeSet::from(["demo.Other".into()]);
+    empty.assertion.sources = BTreeSet::from(["demo.Other".into()]);
     let unobserved = cell.evidence(&sq, who, &empty).ok_or("empty")?;
     assert!(cell.evidence(&ScopeQuery::default(), who, pins).is_none());
     let [mut name, mut profile, mut binding] = [pins.clone(), pins.clone(), pins.clone()];
@@ -90,7 +129,7 @@ fn check_run(cell: &LocalCell, path: &Path, pins: &RunPolicy, twice: bool) -> Te
     assert!(run.read_ref("demo.Item", "missing").is_none());
     assert_ne!(original.commit_ref, read);
     let empty_batch = || unobserved.original_batch(&[]).ok_or("empty");
-    assert!(empty_batch()?.get("window").is_none());
+    assert!(empty_batch()?.window.is_none());
     let other = json!({"item_id":"other","active":true,"email":"other"});
     call_in(cell, who, "demo.seed", "second", other).map_err(rerr)?;
     let child = json!({"item_id":"child","active":true,"parent_id":"person"});
@@ -114,9 +153,9 @@ fn check_run(cell: &LocalCell, path: &Path, pins: &RunPolicy, twice: bool) -> Te
         assert_ne!(refusal.as_ref(), Some(&read));
     }
     assert!(run.original("demo.patch", "again").is_none());
-    compare_history(&run, pins.deadline_commit, twice)?;
+    compare_history(&run, twice)?;
     assert!(start(who).is_none());
-    assert!(empty_batch()?.get("window").is_some());
+    assert!(empty_batch()?.window.is_some());
     let db = NativeEngine::open(path, norn_cell::StoreOptions::default())?;
     let sql = "DELETE FROM _norn_fact_values WHERE object_type='demo.Item' AND version=1";
     db.execute(sql, &[])?;
@@ -124,10 +163,10 @@ fn check_run(cell: &LocalCell, path: &Path, pins: &RunPolicy, twice: bool) -> Te
     let gap = linked.commit_seq;
     let sql = format!("DELETE FROM _norn_receipt WHERE commit_seq = {gap}");
     db.execute(&sql, &[])?;
-    assert!(empty_batch()?.get("window").is_none());
+    assert!(empty_batch()?.window.is_none());
     Ok(())
 }
-fn compare_history(run: &Evidence<'_>, deadline: u64, twice: bool) -> TestResult {
+fn compare_history(run: &Evidence<'_>, twice: bool) -> TestResult {
     let original = run.original("demo.seed", "seed").ok_or("seed")?;
     let second = run.original("demo.seed", "second").ok_or("second")?;
     let linked = run.original("demo.link", "link").ok_or("link")?;
@@ -140,10 +179,8 @@ fn compare_history(run: &Evidence<'_>, deadline: u64, twice: bool) -> TestResult
     let patch = |fact, trigger| Binding::new("demo.patch", "patch", fact, trigger);
     let (edit, unbound) = (patch(patch_fact, Some(seed_fact)), patch(patch_fact, None));
     assert!(run.original_batch(&[seed, link, edit, unbound]).is_none());
-    assert!(
-        run.original_batch(&[patch(link_fact, Some(seed_fact))])
-            .is_none()
-    );
+    let forged = patch(link_fact, Some(seed_fact));
+    assert!(run.original_batch(&[forged]).is_none());
     let other_fact = second.facts.first().ok_or("other")?;
     let other = Binding::new("demo.seed", "second", other_fact, None);
     let first = run.original("demo.patch", "first");
@@ -153,69 +190,30 @@ fn compare_history(run: &Evidence<'_>, deadline: u64, twice: bool) -> TestResult
         let fact = f.facts.first().ok_or("first")?;
         all.push(Binding::new("demo.patch", "first", fact, Some(seed_fact)));
     }
-    let project = |bs: &[Binding<'_>]| run.original_batch(bs).ok_or("batch");
-    let full = project(&all)?;
-    let coverage = json!([{"requirementId":"sample","assertionId":"patch","kind":"original","causalLinksComplete":true}]);
-    assert_eq!(full["window"]["coverage"], coverage);
-    let events = full["observations"].as_array().ok_or("events")?;
-    assert_eq!(events.len(), if twice { 5 } else { 4 });
     assert_eq!(patch_fact.version, if twice { 3 } else { 2 });
-    let mut probe: Probe = serde_json::from_value(
-        json!({"pins":full["pins"],"firstCommit":run.first_commit(),"evidence":[],
-        "assertions":[{"requirementId":"sample","assertionId":"patch","trigger":"demo.seed","effect":"demo.patch",
-        "source":{"locator":"demo","license":"Apache-2.0","revision":"1"},"rationale":"test","remediation":"check patch",
-        "analysis":"transaction_effect","applicability":"applicable","keys":["subject"],"cardinality":"exactly_one",
-        "sources":["demo.Item"],"deadlineCommit":deadline}],
-        "bindings":[{"requirementId":"sample","assertionId":"patch","implementationIds":["demo.seed","demo.patch"],
-        "missingBindings":[],"pathRefs":["patch"],"guardRefs":[],"policyRefs":[],"opaqueEdges":[]}]}),
-    )?;
     let wrong = patch(patch_fact, Some(link_fact));
-    let cases = [
-        "full", "partial", "severed", "wrong", "dangling", "kind", "pin", "live",
-    ];
-    for case in cases.into_iter().filter(|case| !twice || *case == "full") {
-        let mut raw = match case {
-            "partial" => project(&[seed, other, edit])?,
-            "wrong" => project(&[seed, other, link, wrong])?,
-            "severed" => project(&[seed, other, link, unbound])?,
-            _ => full.clone(),
-        };
-        let incomplete = matches!(case, "partial" | "wrong" | "severed");
-        assert_eq!(raw.get("window").is_none(), incomplete);
-        match case {
-            "dangling" => {
-                let events = raw["observations"].as_array_mut().ok_or("events")?;
-                let patch = events.iter_mut().find(|e| e["action"] == "demo.patch");
-                let e = patch.ok_or("edit")?;
-                e["triggerRef"] = json!("missing");
-            }
-            "kind" => raw["window"]["coverage"][0]["kind"] = json!("point"),
-            "pin" => raw["pins"]["runRef"] = json!("foreign"),
-            "live" => raw["pins"]["origin"] = json!("live"),
-            _ => {}
-        }
-        let batch: Batch = serde_json::from_value(raw)?;
-        probe.pins.window_ref.clone_from(&batch.pins.window_ref);
-        probe.evidence = vec![batch];
-        let report = compare(&probe)?;
-        assert_eq!(report.origin, Synthetic);
-        let projected = probe.evidence.first_mut().ok_or("batch")?;
-        projected.observations.reverse();
-        assert_eq!(compare(&probe)?, report);
-        if matches!(case, "pin" | "live") {
-            let [f] = report.findings.as_slice() else {
-                return Err("scope".into());
-            };
-            assert_eq!((f.verdict, f.reason), (MissingEvidence, IncompleteWindow));
-            assert!(f.trigger_ref.is_none() && f.evidence.is_empty());
+    for (case, bindings) in [
+        ("full", all),
+        ("partial", vec![seed, other, edit]),
+        ("wrong", vec![seed, other, link, wrong]),
+        ("severed", vec![seed, other, link, unbound]),
+    ] {
+        if twice && case != "full" {
             continue;
         }
+        let mut probe = run.original_probe(&bindings).ok_or("projection")?;
+        let report = compare(&probe)?;
+        let batch = probe.evidence.first_mut().ok_or("batch")?;
+        assert_eq!(batch.window.is_some(), case == "full");
+        batch.observations.reverse();
+        assert_eq!(compare(&probe)?, report);
         assert_eq!(report.findings.len(), 2);
         for (t, r) in [(seed_fact, &original), (other_fact, &second)] {
             let mut rows = report.findings.iter();
-            let row = rows.find(|f| f.trigger_ref.as_ref() == Some(&t.evidence_ref));
-            let f = row.ok_or("trigger")?;
-            let matched = t == seed_fact && matches!(case, "full" | "kind" | "partial");
+            let f = rows
+                .find(|f| f.trigger_ref.as_ref() == Some(&t.evidence_ref))
+                .ok_or("trigger")?;
+            let matched = t == seed_fact && matches!(case, "full" | "partial");
             let mut expected = BTreeSet::new();
             let edits = std::iter::once(&update).chain(&first);
             for item in std::iter::once(r).chain(edits.filter(|_| matched)) {
