@@ -4,9 +4,9 @@
 mod precedence;
 
 use norn_ir::completeness::{
-    Analysis, Applicability, Assertion, Binding, BindingStatus, Capability, Cardinality, Citation,
-    Finding, Grade, Kind, Observation, Pins, Probe, Reason, Report, RowPair, SchemaVersion,
-    Verdict, Window,
+    Analysis, Applicability, Assertion, Batch, Binding, BindingStatus, Capability, Cardinality,
+    Citation, Finding, Grade, Kind, Observation, Pins, Probe, Reason, Report, RowPair,
+    SchemaVersion, Verdict, Window,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,7 +25,12 @@ pub fn compare_clients(input: &ClientComparison) -> Result<ClientReport, &'stati
     let reference = compare_reviewed(&input.probe, input.policy.as_ref())?;
     let mut results = BTreeMap::new();
     for exercise in &input.exercises {
-        let result = compare_client(&reference, exercise);
+        let result = match &exercise.outcome {
+            ClientOutcome::Evidence(batches) => {
+                replay_client(input, &reference, exercise, batches)?
+            }
+            _ => compare_client(&reference, exercise),
+        };
         if results.insert(exercise.surface, result).is_some() {
             return Err("duplicate client surface");
         }
@@ -44,7 +49,50 @@ pub fn compare_clients(input: &ClientComparison) -> Result<ClientReport, &'stati
     Ok(ClientReport { reference, clients })
 }
 
+fn in_scope<'a>(probe: &'a Probe, batches: &'a [Batch]) -> impl Iterator<Item = &'a Observation> {
+    batches
+        .iter()
+        .filter(|batch| batch.pins == probe.pins)
+        .flat_map(|batch| &batch.observations)
+        .filter(|event| event.commit_seq >= probe.first_commit)
+}
+
+/// Compare exact authorized facts as well as conclusions. Ordering and repeated
+/// delivery of identical observations do not change the observed history.
+fn replay_client(
+    input: &ClientComparison,
+    reference: &Report,
+    exercise: &ClientExercise,
+    batches: &[Batch],
+) -> Result<ClientParity, &'static str> {
+    let probe = &input.probe;
+    let mut result = compare_client(reference, exercise);
+    if batches.iter().any(|batch| batch.pins != probe.pins) {
+        result.verdict = ParityVerdict::Mismatch;
+        return Ok(result);
+    }
+    if result.verdict == ParityVerdict::Mismatch || batches.is_empty() {
+        return Ok(result);
+    }
+    let events = in_scope(probe, batches).collect::<BTreeSet<_>>();
+    if events.is_empty() && batches.iter().all(|batch| batch.window.is_none()) {
+        return Ok(result);
+    }
+    let report = compare_batches(probe, input.policy.as_ref(), batches)?;
+    let projection = ClientExercise {
+        surface: exercise.surface,
+        expected_access: exercise.expected_access,
+        outcome: ClientOutcome::Projection(report),
+    };
+    result = compare_client(reference, &projection);
+    if events != in_scope(probe, &probe.evidence).collect() {
+        result.verdict = ParityVerdict::Mismatch;
+    }
+    Ok(result)
+}
+
 /// Compare separately collected client reports with a reviewed reference.
+/// Raw evidence needs the full probe in `compare_clients` for replay.
 /// Reports compare findings, evidence grades/counts and every pin. This does not
 /// authenticate adapter inputs.
 #[must_use]
@@ -61,12 +109,12 @@ pub fn compare_client(reference: &Report, exercise: &ClientExercise) -> ClientPa
             n.saturating_add(u64::try_from(f.evidence.len()).unwrap_or(u64::MAX))
         }),
         ClientOutcome::DeniedRead { .. } => 1,
-        ClientOutcome::Untested => 0,
+        ClientOutcome::Evidence(_) | ClientOutcome::Untested => 0,
     };
     let evidence_grades = match &exercise.outcome {
         ClientOutcome::Projection(r) => grades(r),
         ClientOutcome::DeniedRead { citation, .. } => [citation.grade].into(),
-        ClientOutcome::Untested => BTreeSet::new(),
+        ClientOutcome::Evidence(_) | ClientOutcome::Untested => BTreeSet::new(),
     };
     let verdict = match &exercise.outcome {
         ClientOutcome::Untested => ParityVerdict::Unknown,
@@ -85,9 +133,12 @@ pub fn compare_client(reference: &Report, exercise: &ClientExercise) -> ClientPa
                 ParityVerdict::Unknown
             }
         }
-        ClientOutcome::Projection(_) if exercise.expected_access != AccessExpectation::Allowed => {
+        ClientOutcome::Evidence(_) | ClientOutcome::Projection(_)
+            if exercise.expected_access != AccessExpectation::Allowed =>
+        {
             ParityVerdict::Mismatch
         }
+        ClientOutcome::Evidence(_) => ParityVerdict::Unknown,
         ClientOutcome::Projection(report) => {
             if reference == report {
                 ParityVerdict::Match
@@ -184,6 +235,14 @@ pub fn compare_reviewed(
     probe: &Probe,
     policy: Option<&ComparisonPolicy>,
 ) -> Result<Report, &'static str> {
+    compare_batches(probe, policy, &probe.evidence)
+}
+
+fn compare_batches(
+    probe: &Probe,
+    policy: Option<&ComparisonPolicy>,
+    batches: &[Batch],
+) -> Result<Report, &'static str> {
     let p = &probe.pins;
     validate_pins(p)?;
     let bindings = reviewed_bindings(probe)?;
@@ -195,8 +254,8 @@ pub fn compare_reviewed(
         &assertions,
         policy.map_or(&[], |v| v.separations.as_slice()),
     )?;
-    let events = observations(probe)?;
-    let windows = candidate_windows(probe);
+    let events = observations(probe, batches)?;
+    let windows = candidate_windows(probe, batches);
     let mut findings = Vec::new();
     let applicable_assertions = assertions
         .values()
@@ -319,9 +378,8 @@ fn actor_rules<'a>(
     Ok(rules)
 }
 
-fn candidate_windows(probe: &Probe) -> Vec<&Window> {
-    probe
-        .evidence
+fn candidate_windows<'a>(probe: &Probe, batches: &'a [Batch]) -> Vec<&'a Window> {
+    batches
         .iter()
         .filter(|batch| batch.pins == probe.pins)
         .filter_map(|batch| batch.window.as_ref())
@@ -439,19 +497,13 @@ impl Observations<'_> {
 
 /// Pick the first transport ID in sorted order per original and resolve every
 /// causal edge through that same identity, including retries of a trigger.
-fn observations<'a>(probe: &'a Probe) -> Result<Observations<'a>, &'static str> {
-    let p = &probe.pins;
+fn observations<'a>(
+    probe: &'a Probe,
+    batches: &'a [Batch],
+) -> Result<Observations<'a>, &'static str> {
     let mut index = Observations::default();
     let mut originals = BTreeMap::new();
-    for e in probe
-        .evidence
-        .iter()
-        .filter(|b| b.pins == *p)
-        .flat_map(|b| &b.observations)
-    {
-        if e.commit_seq < probe.first_commit {
-            continue;
-        }
+    for e in in_scope(probe, batches) {
         if e.instance_ref.trim().is_empty() || e.commit_ref.trim().is_empty() {
             return Err("empty observation identity");
         }

@@ -6,17 +6,13 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { checker } from "./checker.ts"
 
-const native = process.env.NORN_BIN
-const pkg = process.env.NORN_CHECKER_WASM_PKG
+const { NORN_BIN: native, NORN_CHECKER_WASM_PKG: pkg } = process.env
 if (process.env.CI && (!native || !pkg || !checker)) throw new Error("Client comparison requires the built CLI and WASM checker")
 
 test.each(["commerce", "operations", "publication"])("%s report agrees across the CLI and WASM with unobserved clients left unknown", async journey => {
   if (!native || !pkg || !checker) return
-  const abi: unknown = await import(pathToFileURL(join(pkg, "norn_checker_wasm.js")).href)
-  if (!abi || typeof abi !== "object" || !("compareClients" in abi) || typeof abi.compareClients !== "function") {
-    throw new Error("Missing compareClients export")
-  }
-  const { compareClients } = abi
+  const { compareClients } = await import(pathToFileURL(join(pkg, "norn_checker_wasm.js")).href)
+  if (typeof compareClients !== "function") throw new Error("Missing compareClients export")
   const fixture = (suffix: string) => JSON.parse(readFileSync(join(import.meta.dir, "../../../fixtures/completeness", journey + suffix + ".json"), "utf8"))
   const probe = fixture("")
   const policy = journey === "commerce" ? undefined : fixture(".policy")
@@ -31,18 +27,30 @@ test.each(["commerce", "operations", "publication"])("%s report agrees across th
       return JSON.parse(run.stdout)
     }
     const empty = JSON.stringify({ probe, policy, exercises: [] })
-    const web = JSON.parse(compareClients(empty))
-    const local = cli(empty)
+    const [web, local] = [JSON.parse(compareClients(empty)), cli(empty)]
     expect(local).toEqual(web)
     if (journey === "commerce") expect(local.reference).toEqual(fixture(".report"))
     expect(local.reference).toMatchObject({ origin: "synthetic", definitionRevision: probe.pins.definitionRevision })
-    const exercises = [local, web].map(({ reference }, i) => ({
-      surface: i === 0 ? "cli" : "web", expectedAccess: "allowed", outcome: { projection: reference },
-    }))
-    const paired = JSON.stringify({ probe, policy, exercises })
-    const result = cli(paired)
-    expect(result).toEqual(JSON.parse(compareClients(paired)))
-    expect(result.clients.map((c: { verdict: string }) => c.verdict)).toEqual(["match", "unknown", "match", "unknown"])
+    const assertParity = (input: string, expected: string[]) => {
+      const result = cli(input)
+      expect(result).toEqual(JSON.parse(compareClients(input)))
+      expect(result.clients.map((c: { verdict: string }) => c.verdict)).toEqual(expected)
+    }
+    const compare = (outcomes: Record<string, unknown>) => JSON.stringify({ probe, policy,
+      exercises: Object.entries(outcomes).map(([surface, outcome]) => ({ surface, expectedAccess: "allowed", outcome })),
+    })
+    const paired = compare({ cli: { projection: local.reference }, web: { projection: web.reference } })
+    assertParity(paired, ["match", "unknown", "match", "unknown"])
+    // Replay independently supplied batches. Extra business facts change the
+    // history even if no reviewed assertion uses the extra field.
+    const [replay, drift, foreign] = Array.from({ length: 3 }, () => structuredClone(probe.evidence))
+    replay[0].observations.reverse()
+    replay.push(structuredClone(replay[0]))
+    for (const batch of drift) for (const event of batch.observations) event.keys.extra = "changed"
+    foreign[0].pins.scopeRef = "other-scope"
+    assertParity(compare({
+      cli: { evidence: replay }, web: { evidence: drift }, hosted: { evidence: foreign }, native: { evidence: [] },
+    }), ["match", "mismatch", "mismatch", "unknown"])
     // Synthetic denial and projection must both belong to the same reviewed run.
     for (const key of [undefined, ...Object.keys(probe.pins)]) {
       const pins = { ...probe.pins }
@@ -52,10 +60,8 @@ test.each(["commerce", "operations", "publication"])("%s report agrees across th
         { surface: "cli", expectedAccess: "denied", outcome: { deniedRead: { pins, citation } } },
         { surface: "web", expectedAccess: "allowed", outcome: { projection: { ...web.reference, ...pins } } },
       ] })
-      const compared = cli(input)
-      expect(compared).toEqual(JSON.parse(compareClients(input)))
       const expected = key ? "mismatch" : "match"
-      expect(compared.clients.map((c: { verdict: string }) => c.verdict)).toEqual([expected, "unknown", expected, "unknown"])
+      assertParity(input, [expected, "unknown", expected, "unknown"])
     }
     const duplicate = paired.replace('"pins":', '"pins":{},"pins":')
     expect(cli(duplicate)).toMatchObject({ code: "cli.error", message: expect.stringContaining("duplicate JSON key") })

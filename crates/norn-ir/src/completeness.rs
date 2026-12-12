@@ -308,7 +308,12 @@ pub enum AccessExpectation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum ClientOutcome {
     Projection(Report),
-    DeniedRead { citation: Citation, pins: Pins },
+    /// Authorized batches for replay under the shared probe and policy.
+    Evidence(Vec<Batch>),
+    DeniedRead {
+        citation: Citation,
+        pins: Pins,
+    },
     Untested,
 }
 
