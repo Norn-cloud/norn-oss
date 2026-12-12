@@ -24,17 +24,13 @@ fn host(scope: CellScope) -> DevHost<norn_cell::engine::NativeEngine> {
         .expect("store");
     DevHost::from_store(store, scope, |_| BTreeMap::new()).expect("host")
 }
+use crate::cell_fixture::{physical_scope, query_scope};
+
 fn scope_query(org: &str, env: &str) -> ScopeQuery {
-    ScopeQuery {
-        org_id: Some(org.into()),
-        environment_id: Some(env.into()),
-    }
+    query_scope(Some(org), Some(env))
 }
 fn scope() -> CellScope {
-    CellScope {
-        org_id: "example".into(),
-        environment_id: "dev".into(),
-    }
+    physical_scope("example", "dev")
 }
 fn request(scope: &CellScope) -> PdpRequest {
     request_with(Some(scope.authz_key()), scope.authz_key(), "norn.read")

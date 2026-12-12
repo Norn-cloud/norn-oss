@@ -1,4 +1,4 @@
-use norn_api::scope::ScopeQuery;
+use norn_api::scope::{CellScope, ScopeQuery};
 use norn_cell::engine::SqlEngine;
 use norn_cell::{CellError, HostStore, Model};
 use norn_cell::{CommitBatch, FactWriteRow, InstalledDefinitionInput, MAIN_WORLD};
@@ -40,12 +40,22 @@ pub(crate) fn writes(scope: String, logical_time: u64, writes: Vec<FactWriteRow>
 
 pub(crate) use super::rest::cell_scope as demo_scope;
 
-pub(crate) fn demo_query() -> ScopeQuery {
-    let scope = demo_scope();
-    ScopeQuery {
-        org_id: Some(scope.org_id),
-        environment_id: Some(scope.environment_id),
+pub(crate) fn physical_scope(org: &str, env: &str) -> CellScope {
+    CellScope {
+        org_id: org.into(),
+        environment_id: env.into(),
     }
+}
+
+pub(crate) fn query_scope(org: Option<&str>, env: Option<&str>) -> ScopeQuery {
+    ScopeQuery {
+        org_id: org.map(Into::into),
+        environment_id: env.map(Into::into),
+    }
+}
+
+pub(crate) fn demo_query() -> ScopeQuery {
+    query_scope(Some("org_demo"), Some("dev"))
 }
 
 pub(crate) fn install_fixture<E: SqlEngine>(

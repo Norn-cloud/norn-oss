@@ -18,7 +18,7 @@ use norn_api::host::DevHost;
 use norn_api::privacy::{DisclosedAnswer, DisclosedTrace, REDACTED_TEXT};
 use norn_api::question_routes::*;
 use norn_api::refusal::{Refusal, RefusalCategory};
-use norn_api::scope::{CellScope, ScopeQuery};
+use norn_api::scope::CellScope;
 use norn_cell::compute::lineage::*;
 use norn_cell::compute::*;
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
@@ -239,13 +239,7 @@ impl<E: SqlEngine> Fx<E> {
     }
 }
 
-use crate::cell_fixture::{demo_query as dsq, demo_scope as phys};
-fn sq(o: Option<&str>, e: Option<&str>) -> ScopeQuery {
-    ScopeQuery {
-        org_id: o.map(Into::into),
-        environment_id: e.map(Into::into),
-    }
-}
+use crate::cell_fixture::{demo_query as dsq, demo_scope as phys, query_scope as sq};
 fn trace_in_scope(org: Option<&str>, env: Option<&str>) -> TraceQuery {
     let mut trace = TraceQuery::default();
     trace.scope.org_id = org.map(Into::into);

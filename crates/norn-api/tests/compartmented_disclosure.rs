@@ -72,25 +72,13 @@ mod tests {
     type ActionCell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 
     fn physical(org: &str) -> CellScope {
-        CellScope {
-            org_id: org.into(),
-            environment_id: ENV.into(),
-        }
+        crate::cell_fixture::physical_scope(org, ENV)
     }
     fn scope_query(org: &str) -> ScopeQuery {
-        ScopeQuery {
-            org_id: Some(org.into()),
-            environment_id: Some(ENV.into()),
-        }
+        crate::cell_fixture::query_scope(Some(org), Some(ENV))
     }
     fn scope_key(org: &str) -> ScopeKey {
-        ScopeKey {
-            org: org.into(),
-            environment: Some(ENV.into()),
-            tenant: None,
-            workspace: None,
-            business_unit: None,
-        }
+        physical(org).authz_key()
     }
     fn scope_key_from_map(scope: &BTreeMap<String, String>) -> ScopeKey {
         ScopeKey {

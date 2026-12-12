@@ -58,20 +58,12 @@ fn j(s: &str) -> Json {
 fn from_v<T: serde::de::DeserializeOwned>(v: Json) -> T {
     serde_json::from_value(v).unwrap()
 }
-fn physical_in(org: &str, env: &str) -> CellScope {
-    CellScope {
-        org_id: org.into(),
-        environment_id: env.into(),
-    }
-}
+use crate::cell_fixture::{physical_scope as physical_in, query_scope};
 fn physical(org: &str) -> CellScope {
     physical_in(org, "dev")
 }
 fn scope_in(org: &str, env: &str) -> Sq {
-    Sq {
-        org_id: Some(org.into()),
-        environment_id: Some(env.into()),
-    }
+    query_scope(Some(org), Some(env))
 }
 fn scope(org: &str) -> Sq {
     scope_in(org, "dev")

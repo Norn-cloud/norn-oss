@@ -54,10 +54,7 @@ fn optimize_service_solves_milp_accepts_derived_economics_and_fails_closed()
         ),
         ("optimal", Some(64), Some(9.0), Some(0.1))
     );
-    let foreign = ScopeQuery {
-        org_id: Some("org_other".into()),
-        environment_id: Some("dev".into()),
-    };
+    let foreign = crate::cell_fixture::query_scope(Some("org_other"), Some("dev"));
     for (s, actor) in [(&scope, None), (&foreign, Some("alice"))] {
         assert_eq!(
             ref_pair(run_optimization(&host, s, actor, &milp)).map(|p| p.0),

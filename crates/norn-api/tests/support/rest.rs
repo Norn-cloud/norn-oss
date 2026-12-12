@@ -26,10 +26,7 @@ pub(crate) fn artifact(path: &str) -> FixtureResult<ArtifactEnvelope> {
 }
 
 pub(crate) fn cell_scope() -> CellScope {
-    CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    }
+    crate::cell_fixture::physical_scope("org_demo", "dev")
 }
 
 pub(crate) fn profile(system: &str) -> FixtureResult<PullProfile> {
