@@ -693,6 +693,7 @@ impl CellActor {
             jwks: jwks.map(|jwks| jwks.text),
             lineage_key: self.config.storage_secrets.lineage_key.clone(),
         };
+        let web_fetch = self.config.web_fetch.clone();
         let sources = self.config.sources.clone();
         let vars = self.config.connect_vars.clone();
         let olap = self
@@ -705,6 +706,7 @@ impl CellActor {
         self.cell
             .call(move |slot| -> Result<bool, String> {
                 let mut core = CellCore::open(slot.engine(), args)?;
+                core.web_fetch = web_fetch;
                 if let Some(worlds) = worlds {
                     core.enable_forks(worlds)
                         .map_err(|error| error.to_string())?;
@@ -975,7 +977,7 @@ impl CellActor {
                 return Ok(unavailable_response("host.unavailable").into());
             }
             then_steps = then_steps.saturating_add(1);
-            let (status, bytes) = perform(&self.http.any, &planned).await;
+            let (status, _link, bytes) = perform(&self.http.any, &planned).await;
             let now = now_ms();
             reply = self
                 .cell
@@ -1020,6 +1022,18 @@ impl CellActor {
         #[cfg(feature = "datafusion")]
         if reply.status == 503 && reply.body.contains("analytics.frontier_behind") {
             self.schedule_mirror(ctx);
+        }
+        if let Some(fetch) = reply.web_fetch {
+            let now = if self.config.conformance {
+                call.now_ms
+            } else {
+                now_ms()
+            };
+            let fetcher = crate::web_fetch::WebFetcher::new(fetch.policy)?;
+            let body =
+                crate::web_fetch::answer(&fetch.id, fetch.url.as_deref(), Some(&fetcher), now)
+                    .await;
+            return Ok(json_response(200, body.to_string()).into());
         }
         Ok(json_response(reply.status, reply.body).into())
     }
@@ -1102,7 +1116,7 @@ impl CellActor {
     async fn sync_step(
         &self,
         id: &str,
-        response: Option<(u16, Vec<u8>)>,
+        response: Option<(u16, Option<String>, Vec<u8>)>,
         rows: usize,
     ) -> Result<Value> {
         let id = id.to_owned();
@@ -1114,7 +1128,7 @@ impl CellActor {
                     &id,
                     response
                         .as_ref()
-                        .map(|(status, body)| (*status, body.as_slice())),
+                        .map(|(status, link, body)| (*status, link.as_deref(), body.as_slice())),
                     now,
                     Some(rows),
                 ),

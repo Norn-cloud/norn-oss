@@ -141,7 +141,10 @@ impl Trigger {
     }
 }
 
-/// A request the host sends as is.
+/// A request the host sends as is. Its JSON is the wire a host reads back
+/// with this same type, so every header (credentials and extra API-key
+/// headers included) crosses as a `[name, value]` pair; any other shape fails
+/// to decode and nothing is sent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpRequest {
@@ -602,6 +605,19 @@ impl Sources {
         response: Option<(u16, &[u8])>,
         now_ms: u64,
     ) -> Step {
+        let response = response.map(|(status, body)| (status, None, body));
+        self.step_linked(host, id, response, now_ms)
+    }
+
+    /// [`Self::step`] with the response's `Link` header (status, `Link`,
+    /// body), which a `link_header` feed reads its next cursor from.
+    pub fn step_linked<E: SqlEngine>(
+        &mut self,
+        host: &DevHost<E>,
+        id: &str,
+        response: Option<(u16, Option<&str>, &[u8])>,
+        now_ms: u64,
+    ) -> Step {
         let Some(config) = self.connections.iter().find(|c| c.id == id).cloned() else {
             return Step::Done(failed_summary("", "source.unknown", "no such connection"));
         };
@@ -625,12 +641,11 @@ impl Sources {
         let outcome = match response {
             None if run.pull.is_some() || run.drain_only => drain(host, run, now_ms),
             None => capture::begin(host, &config, &self.secrets, run, watermarks_known, now_ms),
-            Some((status, body)) => {
-                advance(host, &config, run, status, body, now_ms).and_then(|after| {
+            Some((status, link, body)) => advance(host, &config, run, (status, link, body), now_ms)
+                .and_then(|after| {
                     run.requests.after = after;
                     drain(host, run, now_ms)
-                })
-            }
+                }),
         };
         let mapped = run.mapped;
         if let Some(state) = self.state.get_mut(id) {
@@ -716,6 +731,37 @@ impl Sources {
 
 type Failure = (String, String);
 
+/// [`HttpRequest`]'s exact wire fields, read back owned.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WireRequest {
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for HttpRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        let wire = WireRequest::deserialize(reader)?;
+        let method = match wire.method.as_str() {
+            "GET" => "GET",
+            "POST" => "POST",
+            other => {
+                return Err(serde::de::Error::custom(format!(
+                    "{other} is not GET or POST"
+                )));
+            }
+        };
+        Ok(Self {
+            method,
+            url: wire.url,
+            headers: wire.headers,
+            body: wire.body,
+        })
+    }
+}
+
 fn fail(code: &str, message: impl Into<String>) -> Failure {
     (code.to_owned(), message.into())
 }
@@ -776,8 +822,7 @@ fn advance<E: SqlEngine>(
     host: &DevHost<E>,
     config: &ConnectionConfig,
     run: &mut Run,
-    status: u16,
-    body: &[u8],
+    (status, link, body): (u16, Option<&str>, &[u8]),
     now_ms: u64,
 ) -> Result<Option<HttpRequest>, Failure> {
     let pull = run
@@ -820,7 +865,7 @@ fn advance<E: SqlEngine>(
             .map(|request| http(config, &run.auth, request)));
     }
     let accepted = pull
-        .accept_at(status, body, now_ms)
+        .accept_at(status, link, body, now_ms)
         .map_err(|error| match &error {
             PullError::Status { .. } => fail("source.http_status", error.to_string()),
             PullError::Shape { .. } => fail("source.response_shape", error.to_string()),
@@ -1263,19 +1308,18 @@ mod tests {
             ("NORN_SECRET_ERP_C".to_owned(), "c".to_owned()),
         ]);
         let sources = Sources::new(&scope("org_a", "prod"), &config, &secrets)?;
-        let ids: Vec<&str> = sources
+        let ids: Vec<_> = sources
             .connections()
             .iter()
             .map(|c| c.id.as_str())
             .collect();
-        assert_eq!(ids, ["a"]);
-        assert_eq!(
-            sources.secrets.keys().collect::<Vec<_>>(),
-            ["NORN_SECRET_ERP_A"]
+        let keys: Vec<_> = sources.secrets.keys().collect();
+        assert!(
+            ids == ["a"] && keys == ["NORN_SECRET_ERP_A"],
+            "{ids:?} {keys:?}"
         );
         let other = Sources::new(&scope("org_b", "dev"), &config, &secrets)?;
-        assert_eq!(other.connections().len(), 0);
-        assert_eq!(other.secrets.len(), 0);
+        assert!(other.connections().is_empty() && other.secrets.is_empty());
         let shared = serde_json::json!([
             one("a", "org_a", "prod", &["erp_shared"]),
             one("b", "org_b", "prod", &["erp-shared"]),
@@ -1308,12 +1352,17 @@ mod tests {
         ]);
         let header = |reference: &str| {
             serde_json::json!({"auth": {"kind": "api_key", "placement": "header",
-                "name": "Authorization", "prefix": "Bearer ", "secretRef": reference}})
+                "name": "Authorization", "prefix": "Bearer ", "secretRef": reference,
+                "extraHeaders": [{"name": "X-Key", "secretRef": reference}]}})
         };
-        assert_eq!(
-            auth::auth_headers(&header("shop_token"), &secrets, &config()),
-            Ok(vec![("Authorization".to_owned(), "Bearer mine".to_owned())])
-        );
+        let wire = r#"{"method":"GET","url":"u","headers":[["Authorization","Bearer mine"],["X-Key","mine"]],"body":null}"#;
+        let read: HttpRequest = serde_json::from_str(wire).map_err(|e| e.to_string())?;
+        let json = serde_json::to_string(&read).ok();
+        let headers = auth::auth_headers(&header("shop_token"), &secrets, &config());
+        assert_eq!((json.as_deref(), headers), (Some(wire), Ok(read.headers)));
+        let object = r#"{"method":"GET","url":"u","headers":{"X-Key":"mine"},"body":null}"#;
+        let bad = |text: &str| serde_json::from_str::<HttpRequest>(text).is_err();
+        assert!(bad(object) && bad(&wire.replace("GET", "BREW")));
         let unbound = auth::auth_headers(&header("other_cell"), &secrets, &config())
             .err()
             .ok_or("an unbound secret was resolved")?;
@@ -1338,10 +1387,8 @@ mod tests {
         let request = auth::client_credentials(&payload, &secrets, &config())
             .expect("planned")
             .expect("a token request");
-        assert_eq!(
-            request.url,
-            "https://dev-store.example/admin/oauth/access_token"
-        );
+        let url = "https://dev-store.example/admin/oauth/access_token";
+        assert_eq!(request.url, url);
         assert_eq!(
             request.body.as_deref(),
             Some("grant_type=client_credentials&client_id=id%201&client_secret=s%26ecret")
@@ -1349,13 +1396,8 @@ mod tests {
         assert!(auth::client_credentials(&payload, &BTreeMap::new(), &config()).is_err());
         let absolute = serde_json::json!({"auth": {"kind": "oauth2", "tokenUrl": "https://elsewhere.example/token", "clientSecretRef": "shopify_dev_client"}});
         assert!(auth::client_credentials(&absolute, &secrets, &config()).is_err());
-        assert_eq!(
-            auth::client_credentials(
-                &serde_json::json!({"auth": {"kind": "none"}}),
-                &secrets,
-                &config()
-            ),
-            Ok(None)
-        );
+        let none = serde_json::json!({"auth": {"kind": "none"}});
+        let got = auth::client_credentials(&none, &secrets, &config());
+        assert_eq!(got, Ok(None));
     }
 }

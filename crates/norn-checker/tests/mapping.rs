@@ -199,6 +199,7 @@ fn encoded(records: &[MappedRecord]) -> RuntimeValue {
     norn_ir::runtime::encode(records).expect("mapped records encode")
 }
 
+#[rustfmt::skip]
 #[test]
 fn compiled_fixtures() {
     let (mapping, mut pool) = ERP.set(ERP.payload(), &ERP.schema(), models(), false);
@@ -268,16 +269,8 @@ fn compiled_fixtures() {
         ),
     );
     for (mapping, docs, golden) in [
-        (
-            compiled,
-            [customer, order],
-            include_str!("fixtures/mapping/compiled-records.json"),
-        ),
-        (
-            fashion,
-            [template, variant],
-            include_str!("fixtures/mapping/fashion-size-color-records.json"),
-        ),
+        (compiled, [customer, order], include_str!("fixtures/mapping/compiled-records.json")),
+        (fashion, [template, variant], include_str!("fixtures/mapping/fashion-size-color-records.json")),
     ] {
         let expected = RuntimeValue::from_json_text(golden).expect("record golden");
         for _ in 0..2 {

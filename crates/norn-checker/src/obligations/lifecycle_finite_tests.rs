@@ -5,30 +5,26 @@
     reason = "bounded source fixtures"
 )]
 use super::lifecycle::finite::{Batch, Bounds};
+use super::lifecycle_tests::{authority, jewelry, units as core_units};
 use super::*;
+use crate::lifecycle_soundness::codes::{FACT_REFUSED, LAW_BLOCKED_EXIT};
 
 fn source(entity_root: bool) -> DefinitionSource {
     definition_source(&declarations(entity_root))
 }
 fn declarations(entity_root: bool) -> Value {
-    let mut declarations: Value =
-        serde_json::from_str(include_str!("../../tests/fixtures/jewelry_demo.json"))
-            .expect("actual authored source");
+    let mut declarations = jewelry(entity_root);
     if entity_root {
-        declarations[1]["payload"]["scope"]["root"] = json!({"kind":"entity","id":"demo.Melt"});
+        let path = "tests/lifecycle_finite";
         for artifact in declarations.as_array_mut().expect("artifacts") {
-            artifact["provenance"]["sourcePath"] = json!("tests/lifecycle_finite");
+            artifact["provenance"]["sourcePath"] = json!(path);
         }
-        declarations[1]["payload"]["provenance"]["sourcePath"] = json!("tests/lifecycle_finite");
+        declarations[1]["payload"]["provenance"]["sourcePath"] = json!(path);
     }
     declarations
 }
 fn definition_source(declarations: &Value) -> DefinitionSource {
-    let units: Value = serde_json::from_str(include_str!(
-        "../../../../registry/core/artifacts/core.units.json"
-    ))
-    .expect("units");
-    exact_source(declarations, &[units])
+    exact_source(declarations, &[core_units()])
 }
 fn exact_source(artifacts: &Value, base: &[Value]) -> DefinitionSource {
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF8");
@@ -51,8 +47,13 @@ fn bounds() -> Bounds {
         ]),
     }
 }
+fn with_domain(field: &str, values: Vec<String>) -> Bounds {
+    let mut profile = bounds();
+    profile.frozen.insert(field.into(), values);
+    profile
+}
 fn batch(source: &DefinitionSource, bounds: &Bounds) -> Batch {
-    super::lifecycle_tests::authority(source)
+    authority(source)
         .lifecycle_inputs(source, &BTreeSet::new(), bounds)
         .expect("fresh challenge")
 }
@@ -67,14 +68,9 @@ fn lifecycle_inputs_are_exact_complete_and_source_bound() {
         matches!(&snapshot.fields["input_fine_g"],norn_ir::PropertyType::Decimal{scale,unit:Some(unit),..} if scale.0==3 && unit.code=="g")
     );
     for state in &snapshot.machine.states {
-        assert_eq!(
-            snapshot
-                .nodes
-                .iter()
-                .filter(|row| row["status"] == norn_ir::RuntimeValue::String(state.clone()))
-                .count(),
-            2
-        );
+        let value = norn_ir::RuntimeValue::String(state.clone());
+        let rows = snapshot.nodes.iter().filter(|row| row["status"] == value);
+        assert_eq!(rows.count(), 2);
     }
     let repeated = batch(&source(true), &bounds());
     assert_eq!(prepared.challenge.sha256(), repeated.challenge.sha256());
@@ -87,74 +83,52 @@ fn lifecycle_inputs_are_exact_complete_and_source_bound() {
 }
 #[test]
 fn lifecycle_input_refusals_never_clip_the_domain() {
-    assert!(
-        batch(&source(false), &bounds())
-            .snapshot
-            .expect_err("actual App root stays Unknown")
-            .contains("UnsupportedUntilB2")
-    );
-    let mut profile = bounds();
-    profile
-        .frozen
-        .insert("loss_fine_g".into(), vec!["0.0001".into()]);
-    assert!(batch(&source(true), &profile).snapshot.is_err());
-    profile = bounds();
-    profile.frozen.remove("id");
-    assert!(
-        batch(&source(true), &profile)
-            .snapshot
-            .expect_err("no implicit context")
-            .contains("missing explicit")
-    );
-    profile = bounds();
-    profile
-        .frozen
-        .insert("status".into(), vec!["\"posted\"".into()]);
-    assert!(
-        batch(&source(true), &profile)
-            .snapshot
-            .expect_err("no enum clipping")
-            .contains("extra frozen")
-    );
-    profile = bounds();
-    profile
-        .frozen
-        .insert("id".into(), vec!["\"synthetic\"".into(); 600]);
-    let reason = batch(&source(true), &profile)
+    let app = batch(&source(false), &bounds())
         .snapshot
-        .expect_err("full product refused");
-    assert_eq!(
-        reason,
-        "empty or excessive frozen context domain (4096 nodes)"
-    );
-    profile = bounds();
-    profile
-        .frozen
-        .insert("id".into(), vec![format!("\"{}\"", "x".repeat(4096))]);
-    profile.frozen.insert(
-        "input_fine_g".into(),
-        (0..128).map(|i| i.to_string()).collect(),
-    );
-    assert!(
-        batch(&source(true), &profile)
-            .snapshot
-            .expect_err("byte product refuses as a whole")
-            .contains("budget")
-    );
+        .expect_err("App root");
+    assert!(app.contains("UnsupportedUntilB2"));
     let source = source(true);
-    profile = bounds();
-    profile.object_type = "x".repeat(10_001);
+    let refused = |profile: &Bounds| batch(&source, profile).snapshot.expect_err("no clipping");
+    for (field, values, reason) in [
+        ("id", None, "missing explicit"),
+        ("status", Some(vec![r#""posted""#.into()]), "extra frozen"),
+    ] {
+        let mut profile = bounds();
+        if let Some(domain) = values {
+            profile.frozen.insert(field.into(), domain);
+        } else {
+            profile.frozen.remove(field);
+        }
+        assert!(refused(&profile).contains(reason), "{field}");
+    }
+    let off_scale = with_domain("loss_fine_g", vec!["0.0001".into()]);
+    assert!(batch(&source, &off_scale).snapshot.is_err());
+    let oversized = with_domain("id", vec![r#""synthetic""#.into(); 600]);
+    let limit = "empty or excessive frozen context domain (4096 nodes)";
+    assert_eq!(refused(&oversized), limit);
+    let mut wide = with_domain("id", vec![quoted_id(4096)]);
+    wide.frozen.insert("input_fine_g".into(), numbers(128));
+    assert!(refused(&wide).contains("budget"));
+    let mut selector = bounds();
+    selector.object_type = "x".repeat(10_001);
+    let authority = authority(&source);
+    let result = authority.lifecycle_inputs(&source, &BTreeSet::new(), &selector);
     assert_eq!(
-        super::lifecycle_tests::authority(&source)
-            .lifecycle_inputs(&source, &BTreeSet::new(), &profile)
-            .expect_err("oversized selector"),
+        result.expect_err("oversized selector"),
         ChallengeError::Limit
     );
 }
+
+fn quoted_id(len: usize) -> String {
+    format!(r#""{}""#, "x".repeat(len))
+}
+
+fn numbers(count: u32) -> Vec<String> {
+    (0..count).map(|i| i.to_string()).collect()
+}
+
 fn cap_source(empty_enum: bool) -> DefinitionSource {
-    let mut declarations: Value =
-        serde_json::from_str(include_str!("../../tests/fixtures/jewelry_demo.json"))
-            .expect("source");
+    let mut declarations = declarations(false);
     declarations.as_array_mut().expect("artifacts").truncate(1);
     declarations[0]["provenance"]["sourcePath"] = json!("tests/lifecycle_finite_caps");
     let object = &mut declarations[0]["payload"]["objectType"];
@@ -176,17 +150,10 @@ fn cap_source(empty_enum: bool) -> DefinitionSource {
 }
 fn cap_bounds(inputs: u32, outputs: u32) -> Bounds {
     let mut profile = bounds();
-    profile.frozen.insert(
-        "input_fine_g".into(),
-        (0..inputs).map(|i| i.to_string()).collect(),
-    );
-    profile.frozen.insert(
-        "output_fine_g".into(),
-        (0..outputs).map(|i| i.to_string()).collect(),
-    );
-    profile
-        .frozen
-        .insert("loss_fine_g".into(), vec!["0".into()]);
+    let frozen = &mut profile.frozen;
+    frozen.insert("input_fine_g".into(), numbers(inputs));
+    frozen.insert("output_fine_g".into(), numbers(outputs));
+    frozen.insert("loss_fine_g".into(), numbers(1));
     profile
 }
 #[test]
@@ -206,75 +173,53 @@ fn lifecycle_inputs_accept_exactly_4096_nodes() {
 fn lifecycle_inputs_reject_an_empty_enum_at_admission() {
     let source = cap_source(true);
     let registry = BTreeSet::new();
-    let diagnostics = crate::check_artifact_set(
-        &source.artifacts,
-        &crate::EntityArtifactSetContext {
-            registry: &registry,
-            base: &source.base,
-            tenant: None,
-        },
+    let context = crate::EntityArtifactSetContext {
+        registry: &registry,
+        base: &source.base,
+        tenant: None,
+    };
+    let diagnostics = crate::check_artifact_set(&source.artifacts, &context);
+    let empty = crate::property_types::codes::EMPTY_ENUM;
+    assert!(diagnostics.iter().any(|d| d.code.as_str() == empty));
+    let result = ApprovedContract::approve(
+        &source,
+        &registry,
+        json!({"expr":"norn-zen/6"}),
+        json!({"store":"empty"}),
+        json!({"level":"bounded"}),
     );
-    assert!(
-        diagnostics
-            .iter()
-            .any(|d| d.code.as_str() == crate::property_types::codes::EMPTY_ENUM)
-    );
-    assert_eq!(
-        ApprovedContract::approve(
-            &source,
-            &registry,
-            json!({"expr":"norn-zen/6"}),
-            json!({"store":"empty"}),
-            json!({"level":"bounded"})
-        )
-        .expect_err("empty enum"),
-        ChallengeError::NotAdmitted
-    );
+    assert_eq!(result.expect_err("empty enum"), ChallengeError::NotAdmitted);
 }
 
 #[test]
 fn lifecycle_graph_preserves_unknown_reasons_and_refuses_duplicate_rows() {
-    let unsupported = source(false);
-    assert!(
-        explore(&unsupported, &bounds())
-            .graph
-            .expect_err("actual App-root law stays Unknown")
-            .contains("UnsupportedUntilB2")
-    );
-    let source = source(true);
-    let mut profile = bounds();
-    profile
-        .frozen
-        .insert("id".into(), vec!["\"synthetic\"".into(); 2]);
-    assert_eq!(
-        explore(&source, &profile)
-            .graph
-            .expect_err("no duplicate node identities"),
-        "duplicate finite scalar valuations"
-    );
+    let unsupported = explore(&source(false), &bounds())
+        .graph
+        .expect_err("App root");
+    assert!(unsupported.contains("UnsupportedUntilB2"));
+    let profile = with_domain("id", vec![r#""synthetic""#.into(); 2]);
+    let duplicate = explore(&source(true), &profile)
+        .graph
+        .expect_err("duplicate");
+    assert_eq!(duplicate, "duplicate finite scalar valuations");
 }
 
 fn explore(source: &DefinitionSource, bounds: &Bounds) -> super::lifecycle::graph::Batch {
-    super::lifecycle_tests::authority(source)
+    authority(source)
         .lifecycle_graph(source, &BTreeSet::new(), bounds)
         .expect("fresh source")
 }
 /// One row per state, so only native budgets, not global work, can refuse these graphs.
 fn single_row_batch(declarations: &Value) -> super::lifecycle::graph::Batch {
     let source = definition_source(declarations);
-    let mut profile = bounds();
+    let mut profile = with_domain("loss_fine_g", vec!["1".into()]);
     profile
         .frozen
-        .insert("loss_fine_g".into(), vec!["1".into()]);
-    profile
-        .frozen
-        .insert("id".into(), vec![format!("\"{}\"", costly_id())]);
+        .insert("id".into(), vec![quoted_id(COSTLY_LEN)]);
     explore(&source, &profile)
 }
 /// Closures are Unknown, so cost comes from comparing a near-limit frozen literal.
-fn costly_id() -> String {
-    "x".repeat(9_000)
-}
+const COSTLY_LEN: usize = 9_000;
 fn costly(comparisons: usize) -> String {
     format!(
         "len([{}]) > 0",
@@ -284,7 +229,7 @@ fn costly(comparisons: usize) -> String {
 fn units(source: &str) -> u64 {
     let context = norn_expr::Value::object([(
         "self",
-        norn_expr::Value::object([("id", norn_expr::Value::from(costly_id()))]),
+        norn_expr::Value::object([("id", norn_expr::Value::from("x".repeat(COSTLY_LEN)))]),
     )]);
     norn_expr::Expression::compile(source)
         .expect("compiled")
@@ -335,10 +280,7 @@ fn a_law_blocked_exit_names_its_smallest_blocking_law_set() {
     let findings = graph.soundness().expect("rows carry states");
     assert_eq!(findings.len(), 1, "{findings:?}");
     let finding = &findings[0];
-    assert_eq!(
-        finding.code,
-        crate::lifecycle_soundness::codes::LAW_BLOCKED_EXIT
-    );
+    assert_eq!(finding.code, LAW_BLOCKED_EXIT);
     assert_eq!(finding.state, "approved");
     assert_eq!(finding.run, ["measure", "approve"]);
     let (transition, laws) = finding.blocked.as_ref().expect("a core");
@@ -349,10 +291,7 @@ fn a_law_blocked_exit_names_its_smallest_blocking_law_set() {
         graph.inputs.nodes[finding.row]["loss_fine_g"],
         norn_ir::RuntimeValue::from_json_text("0").expect("exact")
     );
-    let mut profile = bounds();
-    profile
-        .frozen
-        .insert("loss_fine_g".into(), vec!["1".into()]);
+    let profile = with_domain("loss_fine_g", vec!["1".into()]);
     let sound = explore(&source, &profile).graph.expect("bounded graph");
     assert_eq!(sound.soundness().expect("states"), Vec::new());
 }
@@ -371,13 +310,7 @@ fn a_law_refusing_a_fact_is_reported() {
         .into_iter()
         .map(|finding| finding.code)
         .collect();
-    assert_eq!(
-        codes,
-        [
-            crate::lifecycle_soundness::codes::LAW_BLOCKED_EXIT,
-            crate::lifecycle_soundness::codes::FACT_REFUSED
-        ]
-    );
+    assert_eq!(codes, [LAW_BLOCKED_EXIT, FACT_REFUSED]);
 }
 
 fn core_commitment_base() -> Vec<Value> {
@@ -399,75 +332,71 @@ fn core_commitment_base() -> Vec<Value> {
 }
 
 fn core_commitment_source(base: &[Value], extra_invariants: &Value) -> DefinitionSource {
-    let party = json!({
-        "irVersion": "0.1", "kind": "entity",
-        "artifactId": "test.Party.entity", "version": "0.1.0",
-        "namespace": "test", "name": "Party", "lifecycle": "active",
-        "scope": {}, "dependencies": [],
-        "provenance": { "source": "system", "sourcePath": "tests/core_commitment_life" },
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "test.Party",
-                "role": "thing",
-                "implements": ["core.Agent"],
-                "properties": [
-                    { "id": "display_name", "type": { "kind": "ref", "name": "core.display_name" } },
-                    { "id": "kind", "type": { "kind": "enum", "values": [
-                        { "value": "person" }, { "value": "organization" }, { "value": "system" }
-                    ] } }
+    let entity = |name: &str, role: &str, interface: &str, mut object: Value| {
+        object["name"] = json!(format!("test.{name}"));
+        object["role"] = json!(role);
+        object["implements"] = json!([interface]);
+        json!({
+            "irVersion":"0.1", "kind":"entity", "version":"0.1.0", "lifecycle":"active",
+            "artifactId":format!("test.{name}.entity"), "namespace":"test", "name":name,
+            "scope":{}, "dependencies":[],
+            "provenance":{"source":"system","sourcePath":"tests/core_commitment_life"},
+            "payload":{"entityVersion":"2.0","objectType":object}
+        })
+    };
+    let enumeration = |states: &[&str]| {
+        let values: Vec<_> = states.iter().map(|state| json!({"value": state})).collect();
+        json!({"kind":"enum","values":values})
+    };
+    let party = entity(
+        "Party",
+        "thing",
+        "core.Agent",
+        json!({
+            "properties":[
+                {"id":"display_name","type":{"kind":"ref","name":"core.display_name"}},
+                {"id":"kind","type":enumeration(&["person","organization","system"])}
+            ]
+        }),
+    );
+    let terminal = ["fulfilled", "cancelled", "breached"];
+    let mut states = vec!["requested", "promised"];
+    states.extend(terminal);
+    let status = enumeration(&states);
+    let commitment = entity(
+        "OrderCommitment",
+        "happening",
+        "core.Commitment",
+        json!({
+            "properties":[
+                {"id":"status","type":status,"default":"requested"},
+                {"id":"due_at","type":{"kind":"ref","name":"iso8601.timestamp"}},
+                {"id":"quantity","type":{"kind":"ref","name":"core.quantity"}},
+                {"id":"unit","type":{"kind":"ref","name":"ucum.unit_code"},"constraints":{"nullable":true}},
+                {"id":"currency","type":{"kind":"ref","name":"core.code"},"constraints":{"nullable":true}}
+            ],
+            "links":[
+                {"id":"provider","target":"test.Party","cardinality":{"to":"one","from":"many","required":true}},
+                {"id":"receiver","target":"test.Party","cardinality":{"to":"one","from":"many","required":true}},
+                {"id":"resource","target":"core.Resource","cardinality":{"to":"one","from":"many"}}
+            ],
+            "invariants":extra_invariants,
+            "lifecycles":[{
+                "property":"status","initial":["requested"],"terminal":terminal,"immutable":terminal,
+                "endings":[
+                    {"state":"fulfilled","outcome":"completed"},
+                    {"state":"cancelled","outcome":"cancelled"},
+                    {"state":"breached","outcome":"breached_visible"}
+                ],
+                "transitions":[
+                    {"id":"promise","from":["requested"],"to":"promised"},
+                    {"id":"fulfil","from":["promised"],"to":"fulfilled"},
+                    {"id":"cancel","from":["requested","promised"],"to":"cancelled"},
+                    {"id":"breach","from":["requested","promised"],"to":"breached"}
                 ]
-            }
-        }
-    });
-    let commitment = json!({
-        "irVersion": "0.1", "kind": "entity",
-        "artifactId": "test.OrderCommitment.entity", "version": "0.1.0",
-        "namespace": "test", "name": "OrderCommitment", "lifecycle": "active",
-        "scope": {}, "dependencies": [],
-        "provenance": { "source": "system", "sourcePath": "tests/core_commitment_life" },
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "test.OrderCommitment",
-                "role": "happening",
-                "implements": ["core.Commitment"],
-                "properties": [
-                    { "id": "status", "type": { "kind": "enum", "values": [
-                        { "value": "requested" }, { "value": "promised" },
-                        { "value": "fulfilled" }, { "value": "cancelled" }, { "value": "breached" }
-                    ] }, "default": "requested" },
-                    { "id": "due_at", "type": { "kind": "ref", "name": "iso8601.timestamp" } },
-                    { "id": "quantity", "type": { "kind": "ref", "name": "core.quantity" } },
-                    { "id": "unit", "type": { "kind": "ref", "name": "ucum.unit_code" }, "constraints": { "nullable": true } },
-                    { "id": "currency", "type": { "kind": "ref", "name": "core.code" }, "constraints": { "nullable": true } }
-                ],
-                "links": [
-                    { "id": "provider", "target": "test.Party", "cardinality": { "to": "one", "from": "many", "required": true } },
-                    { "id": "receiver", "target": "test.Party", "cardinality": { "to": "one", "from": "many", "required": true } },
-                    { "id": "resource", "target": "core.Resource", "cardinality": { "to": "one", "from": "many" } }
-                ],
-                "invariants": extra_invariants,
-                "lifecycles": [{
-                    "property": "status",
-                    "initial": ["requested"],
-                    "terminal": ["fulfilled", "cancelled", "breached"],
-                    "immutable": ["fulfilled", "cancelled", "breached"],
-                    "endings": [
-                        { "state": "fulfilled", "outcome": "completed" },
-                        { "state": "cancelled", "outcome": "cancelled" },
-                        { "state": "breached", "outcome": "breached_visible" }
-                    ],
-                    "transitions": [
-                        { "id": "promise", "from": ["requested"], "to": "promised" },
-                        { "id": "fulfil", "from": ["promised"], "to": "fulfilled" },
-                        { "id": "cancel", "from": ["requested", "promised"], "to": "cancelled" },
-                        { "id": "breach", "from": ["requested", "promised"], "to": "breached" }
-                    ]
-                }]
-            }
-        }
-    });
+            }]
+        }),
+    );
     exact_source(&json!([party, commitment]), base)
 }
 
@@ -477,54 +406,47 @@ fn core_commitment_source(base: &[Value], extra_invariants: &Value) -> Definitio
 #[test]
 fn core_commitment_with_invariants_and_nullable_measures_runs_life_sound_4() {
     let base = core_commitment_base();
-    let make_source = |extra_invariants: &Value| core_commitment_source(&base, extra_invariants);
-
-    let make_bounds = |unit: &str, currency: &str, qty: &str| Bounds {
-        object_type: "test.OrderCommitment".into(),
-        property: "status".into(),
-        seed: 0,
-        frozen: BTreeMap::from([
-            ("due_at".into(), vec!["\"2026-12-01T00:00:00Z\"".into()]),
-            ("quantity".into(), vec![qty.into()]),
-            ("unit".into(), vec![unit.into()]),
-            ("currency".into(), vec![currency.into()]),
-        ]),
+    let build = |source: &DefinitionSource, unit: &str| {
+        let profile = Bounds {
+            object_type: "test.OrderCommitment".into(),
+            property: "status".into(),
+            seed: 0,
+            frozen: BTreeMap::from([
+                ("due_at".into(), vec![r#""2026-12-01T00:00:00Z""#.into()]),
+                ("quantity".into(), vec!["5".into()]),
+                ("unit".into(), vec![unit.into()]),
+                ("currency".into(), vec!["null".into()]),
+            ]),
+        };
+        explore(source, &profile).graph.expect("commitment graph")
     };
-
-    let sound_source = make_source(&json!([]));
-    let graph = explore(&sound_source, &make_bounds("\"each\"", "null", "5"))
-        .graph
-        .expect("core.Commitment implementer must lower cleanly");
+    let sound_source = core_commitment_source(&base, &json!([]));
+    let graph = build(&sound_source, r#""each""#);
     assert_eq!(graph.inputs.invariants.len(), 2);
     assert_eq!(graph.initial.len(), 1);
     assert_eq!(graph.soundness().expect("states"), Vec::new());
 
-    let bad_measure = explore(&sound_source, &make_bounds("null", "null", "5"))
-        .graph
-        .expect("graph builds");
+    let bad_measure = build(&sound_source, "null");
     assert!(
         bad_measure.initial.is_empty(),
         "inherited single_measure invariant must exclude unlawful initial rows"
     );
 
-    let blocked_source = make_source(&json!([
-        {
+    let blocked_source = core_commitment_source(
+        &base,
+        &json!([{
             "id": "no_terminal_small_qty",
             "expression": "(self.status != 'fulfilled' and self.status != 'cancelled' and self.status != 'breached') or self.quantity >= 10",
             "message": "small commitments cannot finish"
-        }
-    ]));
-    let blocked_graph = explore(&blocked_source, &make_bounds("\"each\"", "null", "5"))
-        .graph
-        .expect("blocked graph builds");
+        }]),
+    );
+    let blocked_graph = build(&blocked_source, r#""each""#);
     let findings = blocked_graph.soundness().expect("states");
     assert!(
-        findings.iter().any(
-            |f| f.code == crate::lifecycle_soundness::codes::LAW_BLOCKED_EXIT
-                && f.blocked.as_ref().is_some_and(|(_, laws)| laws
-                    .iter()
-                    .any(|id| id == "invariant:test.OrderCommitment:no_terminal_small_qty"))
-        ),
+        findings.iter().any(|f| f.code == LAW_BLOCKED_EXIT
+            && f.blocked.as_ref().is_some_and(|(_, laws)| laws
+                .iter()
+                .any(|id| id == "invariant:test.OrderCommitment:no_terminal_small_qty"))),
         "expected LAW_BLOCKED_EXIT naming the blocking integrity invariant, got {findings:?}"
     );
 }

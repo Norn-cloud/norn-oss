@@ -35,10 +35,19 @@ fn privacy_set() -> Vec<Value> {
         let id = artifact["artifactId"].as_str().unwrap();
         id != "canon.Party.entity" && !norn_api::kernel_set::is_reserved(id)
     });
+    let mut markings: Value = read("registry/privacy/artifacts/privacy.markings.entity.json");
+    markings["payload"]["markings"].as_array_mut().unwrap().push(json!({
+        "category":"web","id":"untrusted.web","label":"Web","severity":"high","mask":{"kind":"refuse"}
+    }));
+    let mut reveal: Value = read("registry/privacy/artifacts/privacy.reveal.policy.json");
+    reveal["payload"]["rules"][0]["allOf"][1]["marking"]["anyOf"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("untrusted.web"));
     set.extend([
         read("registry/privacy/overlays/canon.Party.entity.json"),
-        read("registry/privacy/artifacts/privacy.markings.entity.json"),
-        read("registry/privacy/artifacts/privacy.reveal.policy.json"),
+        markings,
+        reveal,
         json!({
             "irVersion": "0.1", "artifactId": "canon.party.read.policy", "kind": "policy",
             "namespace": "canon", "name": "Party read", "version": "0.1.0", "lifecycle": "active",
@@ -102,6 +111,7 @@ fn loaded(path: &Path) -> Cell {
 fn record_investigation_uses_each_disclosed_route() {
     let directory = tempfile::tempdir().unwrap();
     let mut cell = loaded(&directory.path().join("mcp.sqlite"));
+    check_web_fetch(&mut cell);
     let actor = user("member");
     let path = "/v1/objects/canon.Party/demo%2Fparty%2Fcustomer";
     let request = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{
@@ -211,5 +221,61 @@ fn an_uncompilable_reveal_policy_is_refused_and_keeps_previous_grants() {
         assert_eq!(read.status, status, "{leaf}: {}", read.body);
         let rows = if leaf == "rows" && status == 200 { json_of(&read)["rows"].as_array().map_or(0, Vec::len) } else { 1 };
         assert!(rows > 0 && !["Owner", "Custodian", "Customer"].iter().any(|n| read.body.contains(&format!("\"{n}\""))), "{}", read.body);
+    }
+}
+
+#[rustfmt::skip]
+fn check_web_fetch(cell: &mut Cell) {
+    use norn_api::web_fetch::{TOOL_NAME, WebFetchDomains, receipt, tool_result};
+    use norn_cell_do::mcp::{MCP_PATH, WebFetchExchange};
+    let domains = WebFetchDomains::parse(r#"{"org_a/prod":["docs.example.org"]}"#).unwrap();
+    let empty = WebFetchDomains::default();
+    let mut send = |role: &str, domains: &WebFetchDomains, method: &str, params: Value| {
+        let body = json!({"jsonrpc":"2.0","id":9,"method":method,"params":params}).to_string();
+        let mut exchange = WebFetchExchange { domains, pending: None };
+        let auth = user(role);
+        let req = http_request("POST", MCP_PATH, QUERY, Some(&auth), NOW, &body);
+        let response = cell.tenant.handle_with_web_fetch(&cell.tokens, &req, Some(&mut exchange));
+        if let Some(call) = exchange.pending {
+            assert_eq!(response.status, 202);
+            let url = call.policy.admit(call.url.as_deref().unwrap()).unwrap();
+            let page = receipt(&call.policy, &url, (200, "text/plain"), b"local page", NOW);
+            return tool_result(&call.id, Some(&page));
+        }
+        assert_eq!(response.status, 200, "{}", response.body);
+        json_of(&response)
+    };
+    let list = "tools/list";
+    let first = send("admin", &domains, list, json!({"limit":1}));
+    assert_eq!(first["result"]["tools"].as_array().unwrap().len(), 1);
+    let cursor = &first["result"]["nextCursor"];
+    assert!(cursor.is_string());
+    let stale = send("admin", &empty, list, json!({"cursor":cursor}));
+    assert_eq!(stale["error"]["code"], -32602);
+    for (role, config, offered) in [("admin", &domains, true), ("admin", &empty, false), ("member", &domains, false)] {
+        let mut page = send(role, config, list, json!({"limit":7}));
+        let digest = page["result"]["catalogDigest"].clone();
+        assert_eq!(digest == first["result"]["catalogDigest"], offered);
+        let mut count = 0;
+        let mut seen = std::collections::BTreeSet::new();
+        loop {
+            let result = &page["result"];
+            assert_eq!(result["catalogDigest"], digest);
+            let tools = result["tools"].as_array().unwrap();
+            assert!(!tools.is_empty() && tools.len() <= 7);
+            assert!(tools.iter().all(|tool| seen.insert(tool["name"].as_str().unwrap().to_owned())));
+            count += tools.iter().filter(|t| t["name"] == TOOL_NAME).count();
+            let Some(cursor) = result.get("nextCursor") else { break };
+            page = send(role, config, list, json!({"limit":7,"cursor":cursor}));
+        }
+        assert_eq!(count, usize::from(offered));
+        let call = send(role, config, "tools/call", json!({"name":TOOL_NAME,"arguments":{"url":"https://docs.example.org/page"}}));
+        assert_eq!(call["id"], 9);
+        if offered {
+            assert_eq!(call["result"]["isError"], false);
+            assert_eq!(call["result"]["structuredContent"]["marking"], "untrusted.web");
+            assert_eq!(call["result"]["structuredContent"]["label"]["integrity"], "untrusted");
+            assert_eq!(call["result"]["structuredContent"]["sha256"], norn_api::uploads::sha256_hex(b"local page"));
+        } else { assert_eq!(call["error"]["code"], -32602); }
     }
 }
