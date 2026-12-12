@@ -1,0 +1,65 @@
+// Four immutable entries, each worth one or two. Zero denotes the unused
+// suffix. A forged cache can grow indefinitely. Only finite exploration
+// stops at 12, covering all paths through eight steps. Induction has no cap.
+type Entry = 1..=2;
+type Command = | Initial | Append | Tamper | Corrupt | Reopen
+type Outcome = | Ready | Committed | Closed | Opened | Refused
+struct Log { a: Int, b: Int, c: Int, d: Int }
+struct State {
+    log: Log, projected: Int, intact: Bool, opened: Bool,
+    command: Command, amount: Int, outcome: Outcome,
+}
+fn folded(l: Log) -> Int { l.a + l.b + l.c + l.d }
+fn slot(n: Int) -> Bool { n >= 0 && n <= 2 }
+impl State {
+    action init() -> State {
+        State { log: Log { a: 0, b: 0, c: 0, d: 0 }, projected: 0,
+            intact: true, opened: true, command: Initial, amount: 0, outcome: Ready }
+    }
+    action append(self, n: Entry) -> State {
+        let l = self.log;
+        require self.opened && l.d == 0;
+        let next_log = if l.a == 0 { Log { ..l, a: n } }
+            else if l.b == 0 { Log { ..l, b: n } }
+            else if l.c == 0 { Log { ..l, c: n } }
+            else { Log { ..l, d: n } };
+        Self { ..self, log: next_log, projected: self.projected + n,
+            command: Append, amount: n, outcome: Committed }
+    }
+    action tamper(self) -> State {
+        Self { ..self, projected: self.projected + 1, opened: false,
+            command: Tamper, amount: 0, outcome: Closed }
+    }
+    action corrupt(self) -> State {
+        Self { ..self, intact: false, opened: false, command: Corrupt, amount: 0, outcome: Closed }
+    }
+    action reopen(self) -> State {
+        let valid = self.intact && self.projected == folded(self.log);
+        Self { ..self, opened: valid, command: Reopen, amount: 0,
+            outcome: if valid { Opened } else { Refused } }
+    }
+    action next(self) -> State {
+        any { any n: Entry { self.append(n) }, self.tamper(), self.corrupt(), self.reopen() }
+    }
+    fn small(self) -> Bool { self.projected <= 12 }
+    fn packed(self) -> Bool {
+        let l = self.log;
+        slot(l.a) && slot(l.b) && slot(l.c) && slot(l.d)
+            && (l.a != 0 || l.b == 0) && (l.b != 0 || l.c == 0) && (l.c != 0 || l.d == 0)
+    }
+    fn verified_fold(self) -> Bool {
+        self.opened ==> (self.intact && self.projected == folded(self.log))
+    }
+    fn mismatch_refuses(self) -> Bool {
+        (self.command == Reopen && (!self.intact || self.projected != folded(self.log)))
+            ==> self.outcome == Refused
+    }
+}
+model projection {
+    init = State::init;
+    next = State::next;
+    constraints = [State::small];
+    invariants = [State::packed, State::verified_fold, State::mismatch_refuses];
+    inductive = [State::packed, State::verified_fold, State::mismatch_refuses];
+    deadlock = false;
+}

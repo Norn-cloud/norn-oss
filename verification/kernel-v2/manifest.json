@@ -118,12 +118,15 @@
       }
     },
     {
-      "path": "models/projection-trust.qnt",
+      "path": "models/projection-trust.spock",
+      "backend": "spock-0.17.0",
+      "replay": "node verification/kernel-v2/projection.mjs spock",
+      "historicalTraceSource": "44aae7333525485c3368537ba97913aedca87051:verification/kernel-v2/models/projection-trust.qnt",
       "test": "projection_trust_quint_traces",
-      "maxSteps": 8,
       "invariants": [
-        "verifiedFold",
-        "mismatchRefuses"
+        "packed",
+        "verified_fold",
+        "mismatch_refuses"
       ],
       "bounds": {
         "immutableTransitions": 4,
@@ -134,10 +137,12 @@
         "tamper": "balance and history together, or chain"
       },
       "obligationId": "KERNEL-V2-PROJECTION",
-      "checkMode": "explicit",
+      "checkMode": "explicit-and-inductive",
       "stateConstraints": [
-        "projectionBound"
-      ]
+        "State::small"
+      ],
+      "finiteScope": "Projected amount at most 12 covers all original eight-step paths and closes the reachable graph within that bound.",
+      "inductiveScope": "No projected amount cap. Four ordered immutable entries of one or two. Zero denotes the unused suffix."
     }
   ],
   "commitAdmissionCorrespondence": {
@@ -207,13 +212,15 @@
     ],
     "maxSteps": 80,
     "format": "ITF",
+    "projectionReplay": "Use the historicalTraceSource revision to regenerate projection ITF with the original generator. Current checks replay the original files unchanged.",
     "generator": "quint run --max-samples 1 --max-steps 80 --seed SEED --out-itf FILE --invariant invariant MODEL",
     "scenario": "quantity-ledger: scenario_step supplements step, using the same transition relation",
     "expectedTraces": 64,
     "expectedTransitions": 5120,
     "supplemental": [
       {
-        "model": "models/projection-trust.qnt",
+        "model": "models/projection-trust.spock",
+        "origin": "Historical Quint scenario replayed with the ordinary Spock actions",
         "step": "scenario_step",
         "seed": 1,
         "maxSteps": 6,

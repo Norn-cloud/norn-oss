@@ -199,7 +199,7 @@ jobs:
           dir="$RUNNER_TEMP/spock"
           node formal/spock/validate_traces.mjs --self-test --require-spock --spock "$dir/spock"
 
-      - name: Prove transfer safety, pack reconciliation and commit admission
+      - name: Prove transfer safety, pack reconciliation, commit admission and projection trust
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/spock"
@@ -218,6 +218,7 @@ jobs:
           prove_protocol commitment transfer 51
           prove_protocol reconciliation reconcile 12
           node verification/kernel-v2/admission.mjs "$dir/spock"
+          node verification/kernel-v2/projection.mjs "$dir/spock"
 
   verus-proofs:
     name: nightly (verus-proofs)
