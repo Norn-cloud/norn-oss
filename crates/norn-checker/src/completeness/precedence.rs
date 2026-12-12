@@ -65,25 +65,29 @@ pub(super) fn apply(
         }
     }
     let mut decisions = BTreeMap::new();
-    for f in findings.iter().filter(|f| f.analysis == Analysis::Decision) {
-        if let Some(trigger) = &f.trigger_ref {
-            decisions.insert((&f.requirement_id, &f.assertion_id, trigger), f);
+    let mut effects = Vec::new();
+    for f in findings {
+        if f.analysis == Analysis::Decision {
+            let decision = &*f;
+            if let Some(trigger) = &decision.trigger_ref {
+                decisions.insert(
+                    (&decision.requirement_id, &decision.assertion_id, trigger),
+                    decision,
+                );
+            }
+        } else if f.verdict == Verdict::Satisfied && f.analysis == Analysis::TransactionEffect {
+            effects.push(f);
         }
     }
-    let mut changes = Vec::new();
-    for (index, f) in findings.iter().enumerate() {
+    for f in effects {
         let Some((gate, before, after)) = checked.get(&(&f.requirement_id, &f.assertion_id)) else {
             continue;
         };
-        if f.verdict != Verdict::Satisfied || f.analysis != Analysis::TransactionEffect {
-            continue;
-        }
         let trigger = f.trigger_ref.as_ref().ok_or("missing effect trigger")?;
         let decision = decisions
             .get(&(&gate.requirement_id, &gate.decision_assertion, trigger))
             .ok_or("missing decision finding")?;
-        let mut updated = f.clone();
-        updated.evidence.extend(decision.evidence.iter().cloned());
+        f.evidence.extend(decision.evidence.iter().cloned());
         let positions = position(events, trigger, before).zip(position(events, trigger, after));
         let (verdict, reason) = match (decision.verdict, positions) {
             (Verdict::Satisfied, Some((d, _)))
@@ -104,18 +108,14 @@ pub(super) fn apply(
             (Verdict::MissingEvidence | Verdict::NotTriggered | Verdict::Excluded, _)
             | (Verdict::Satisfied, None) => (Verdict::MissingEvidence, Reason::UnlinkedEffect),
         };
-        updated.verdict = verdict;
-        updated.reason = reason;
+        f.verdict = verdict;
+        f.reason = reason;
         if verdict != Verdict::Satisfied {
-            updated.remediation = format!(
+            f.remediation = format!(
                 "Require {} before {} for the same trigger. {}",
                 before.assertion_id, after.assertion_id, before.remediation
             );
         }
-        changes.push((index, updated));
-    }
-    for (index, changed) in changes {
-        findings[index] = changed;
     }
     Ok(())
 }

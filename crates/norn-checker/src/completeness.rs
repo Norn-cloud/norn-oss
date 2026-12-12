@@ -158,15 +158,7 @@ pub fn compare_reviewed(
 ) -> Result<Report, &'static str> {
     let p = &probe.pins;
     validate_pins(p)?;
-    let mut bindings = BTreeMap::new();
-    for b in &probe.bindings {
-        if bindings
-            .insert((&b.requirement_id, &b.assertion_id), b)
-            .is_some()
-        {
-            return Err("duplicate binding");
-        }
-    }
+    let bindings = reviewed_bindings(probe)?;
     let assertions = reviewed(probe)?;
     if policy.is_some_and(|policy| policy.binding_revision != p.binding_revision) {
         return Err("stale comparison policy");
@@ -262,6 +254,21 @@ pub fn compare_reviewed(
             .map_err(|_overflow| "assertion count overflow")?,
         findings,
     })
+}
+
+type Bindings<'a> = BTreeMap<(&'a String, &'a String), &'a Binding>;
+
+fn reviewed_bindings(probe: &Probe) -> Result<Bindings<'_>, &'static str> {
+    let mut bindings = BTreeMap::new();
+    for b in &probe.bindings {
+        if bindings
+            .insert((&b.requirement_id, &b.assertion_id), b)
+            .is_some()
+        {
+            return Err("duplicate binding");
+        }
+    }
+    Ok(bindings)
 }
 
 type ActorRules<'a> = BTreeMap<(&'a String, &'a String), &'a ActorSeparation>;
