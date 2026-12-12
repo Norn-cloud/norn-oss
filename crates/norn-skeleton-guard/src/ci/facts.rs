@@ -86,7 +86,6 @@ impl FileFacts {
             facts.proof = findings.escapes;
         }
         if let Some(krate) = source_crate(path).filter(|_| facts.production) {
-            // Changed-file lint can see a test module without its cfg-gated parent.
             if !path
                 .file_stem()
                 .and_then(std::ffi::OsStr::to_str)
