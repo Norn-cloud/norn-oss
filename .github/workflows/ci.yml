@@ -320,6 +320,14 @@ jobs:
           NORN_MBX_MODE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'read-write' || 'read-only' }}
           MBX_REMOTE_TRUST_WRITES: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'true' || 'false' }}
         run: |
+          # Cargo's default false and explicit off produce different rustc
+          # keys, including for dependencies. Match the base writer until
+          # main seeds the incremental profile. Never run code from the base.
+          if [[ $NORN_CI_TASK == native-* && $NORN_CI_SCOPE == affected && -z ${CARGO_PROFILE_TEST_LTO:-} ]] &&
+            ! git grep -q -F 'export CARGO_PROFILE_TEST_LTO=' "$NORN_CI_BASE" -- scripts/ci/moon-group.sh; then
+            export CARGO_PROFILE_TEST_LTO=false
+            echo 'Using the base native cache profile (test LTO=false)'
+          fi
           if [[ $NORN_CI_TASK == native-2 ]]; then
             dir=$(mktemp -d "$RUNNER_TEMP/cli-contract.XXXXXX")
             export NORN_CLI_CONTRACT_CANDIDATE="$dir/cli.contract.json"
