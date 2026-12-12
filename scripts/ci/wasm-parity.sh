@@ -32,6 +32,10 @@ print(executable)
 PYTHON
   )
   install -Dm755 -- "$binary" "$host"
+  # Keep the original in Cargo's output tree for diagnostics.
+  if [[ ${GITHUB_ACTIONS:-} == true && $(uname -s) == Linux ]]; then
+    strip --strip-unneeded "$host"
+  fi
   exit
 fi
 ensure_tool wasm-bindgen-cli 0.2.129 wasm-bindgen

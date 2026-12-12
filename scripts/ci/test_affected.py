@@ -1334,6 +1334,7 @@ show
             artifact = json.dumps(dict(reason="compiler-artifact", target=dict(kind=["test"], name="suites"),
                                        executable=str(root / "host")))
             for name, body in {
+                "strip": 'echo "$*" > stripped',
                 "host": 'echo "host $* $NORN_CELL_WASM_DEMO" >> ../../trace\n'
                         'if [ -z "$SKIP" ]; then echo "demo: offline refused; hosted commit ok"; fi\n'
                         'exit "${HOST_STATUS:-0}"',
@@ -1357,9 +1358,11 @@ show
             namespaces = root / "namespaces"
             self.assertEqual(namespaces.read_text().splitlines(), ["local local"] * 3)
             namespaces.unlink()
-            env.update(NORN_PARITY_PROFILE=profile, MBX_REMOTE_NAMESPACE="norn-oss-checks", MBX_REMOTE_MODE="read-only")
+            env.update(GITHUB_ACTIONS="true", NORN_PARITY_PROFILE=profile, MBX_REMOTE_NAMESPACE="norn-oss-checks", MBX_REMOTE_MODE="read-only")
             for command in (checker, cell, build, demo):
                 subprocess.run(command, cwd=root, env=env, check=True)
+            if os.uname().sysname == "Linux":
+                self.assertEqual((root / "stripped").read_text().strip(), f"--strip-unneeded {root}/target/moon/native-parity/host/suites")
             self.assertEqual(trace.read_text().splitlines(), [
                 "cargo test --locked --profile dev -p norn-checker-wasm --test parity -- --test-threads=1 ",
                 "cargo test --locked --profile dev -p norn-cell-wasm ",
