@@ -382,6 +382,15 @@ struct Observations<'a> {
     instances: BTreeMap<&'a str, &'a Observation>,
 }
 
+/// Coverage and evaluation must consider the same evidence, including
+/// unresolved compensation reported after the original window closed.
+fn relevant(a: &Assertion, e: &Observation, expected: Kind) -> bool {
+    if e.commit_seq > a.deadline_commit {
+        return a.analysis == Analysis::Compensation && e.kind == Kind::Outstanding;
+    }
+    e.kind == expected || e.kind == Kind::Collector
+}
+
 impl Observations<'_> {
     /// Only triggers at or before an unresolved candidate lose coverage.
     fn last_unlinked(&self, a: &Assertion) -> Option<u64> {
@@ -389,11 +398,7 @@ impl Observations<'_> {
         self.by_action
             .get(a.effect.as_str())?
             .iter()
-            .filter(|e| {
-                (e.kind == kind || e.kind == Kind::Collector)
-                    && e.commit_seq <= a.deadline_commit
-                    && !self.has_trigger(a, e)
-            })
+            .filter(|e| relevant(a, e, kind) && !self.has_trigger(a, e))
             .map(|e| e.commit_seq)
             .max()
     }
@@ -575,16 +580,7 @@ fn evaluate<'a>(
     };
     let mut commits = BTreeSet::new();
     let mut uncertain = false;
-    for e in events.filter(|e| e.action == a.effect) {
-        let outstanding = a.analysis == Analysis::Compensation
-            && e.kind == Kind::Outstanding
-            && e.commit_seq > a.deadline_commit;
-        if !outstanding
-            && (e.commit_seq > a.deadline_commit
-                || (e.kind != expected && e.kind != Kind::Collector))
-        {
-            continue;
-        }
+    for e in events.filter(|e| e.action == a.effect && relevant(a, e, expected)) {
         if e.kind == Kind::Collector || e.grade == Grade::Unknown || !follows(t, e) || !linked(a, e)
         {
             uncertain = true;
@@ -594,7 +590,7 @@ fn evaluate<'a>(
         if !a.keys.iter().all(|k| t.keys.get(k) == e.keys.get(k)) {
             return result(f, Verdict::Counterexample, Reason::KeyMismatch);
         }
-        if outstanding {
+        if e.kind == Kind::Outstanding {
             return result(f, Verdict::Counterexample, Reason::OutstandingPastDeadline);
         }
         if let Some(rule) = separation {

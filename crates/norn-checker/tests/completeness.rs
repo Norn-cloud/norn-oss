@@ -169,17 +169,9 @@ fn compensation_and_coverage() {
     let mut release = p.evidence[0].observations.remove(3);
     let full = p.evidence[2].window.take();
     assert_case(&p, "release", 3, MissingEvidence);
-    for (path, value) in [
-        ("/firstCommit", json!(2)),
-        ("/throughCommit", json!(9)),
-        ("/gapFree", json!(false)),
-        ("/sources", json!([])),
-        ("/coverage", json!([])),
-        ("/coverage/0/requirementId", json!("other")),
-        ("/coverage/0/assertionId", json!("other")),
-        ("/coverage/0/kind", json!("point")),
-        ("/coverage/0/causalLinksComplete", json!(false)),
-    ] {
+    let cases = include_str!("../../../fixtures/completeness/commerce.invalid-windows.json");
+    let edits: Vec<(&str, serde_json::Value)> = serde_json::from_str(cases).expect("window edits");
+    for (path, value) in edits {
         let mut w = json!(full);
         *w.pointer_mut(path).expect("field") = value;
         p.evidence[2].window = serde_json::from_value(w).expect("window");
@@ -194,6 +186,9 @@ fn compensation_and_coverage() {
     release.commit_seq = 11;
     p.evidence[0].observations.push(release);
     assert_case(&p, "release", 3, Counterexample);
+    let events = &mut p.evidence[0].observations;
+    events.last_mut().expect("outstanding").trigger_ref = Some("missing".into());
+    assert_case(&p, "release", 3, MissingEvidence);
 }
 
 #[test]
