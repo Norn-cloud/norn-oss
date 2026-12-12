@@ -174,9 +174,13 @@
       "controls": "AllowSelf accepts matching valid people and must violate independent. DropDigest retries without the grant and must violate current on a rewritten row. Both require an actual committed outcome."
     },
     "limits": "Kernel projection only. The test composes the identity helper with commit admission and simulates grant storage and renewal. It trusts fixture reconstruction, host authentication, digest construction and Stateright scheduling and fingerprints. It does not establish hosted command binding, definition epochs, request-token authority or clock handling. Retain typeOk_holds and noStaleApprovedExecution_holds.",
+    "commandIdentity": "Finite hosted command ID control. Vary definition, gate revision, action, action digest, retry key, requester and input independently over two values each, with three catalog pin states and three trace states. Require identical retries and 1152 distinct IDs from command_id and call_command_id. This checks command construction only. It does not prove collision freedom, the host authorization path or freshness across retries.",
+    "commandReplay": "cargo test --locked -p norn-api --features native --lib approvals::tests::a_parked_call_reads_back_its_exact_input_or_none -- --exact",
     "nativeReplay": "cargo test --locked -p norn-kernel --test suites action_commit::stateright_approval::stateright_approval -- --exact",
     "sha256": {
       "crates/norn-kernel/src/action_commit/approval.rs": "5d5a576393c8af2f0dec633e45cb2847ac194410363e8c2de59cbd3ae9843d1a",
+      "crates/norn-api/src/approvals.rs": "c6916ae18e48c0872c7fe28eb99144dbfed5882727a8c7075b1ff19f73e81270",
+      "crates/norn-api/tests/fixtures/parked-approval.json": "eb969281693b0574faf8416283667a1dc0c3ef59c9167c11648115359560fd5e",
       "crates/norn-kernel/tests/stateright_approval.rs": "b649a7f3871b7a7a569bbfb062e4b2e744444cdbb89fb417d4ad29b51fe085f1",
       "verification/hosted-timers-v1/models/approval-fencing.qnt": "c047e4b5a96e293c24afc7a7e933a4c88ac87b60c5b8158066e65f4800d0d5f4",
       "verification/hosted-timers-v1/models/ApprovalFencingProofs.lean": "a6a8e71e8c7b0e6bf1a236f5e619d733223650ace788a07d5d82c9be46c9f1c2"

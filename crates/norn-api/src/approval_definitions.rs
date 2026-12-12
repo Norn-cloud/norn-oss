@@ -359,18 +359,11 @@ mod tests {
 
     #[test]
     fn a_clock_deriving_action_cannot_be_gated() {
-        let payload = json!({
-            "action": "test.payout.create",
-            "decider": { "roles": ["admin"] },
-            "question": "Approve payout?",
-            "risk": "high"
-        });
-        let found = check_against(
-            &payload,
-            &BTreeMap::from([("test.payout.create".to_owned(), true)]),
-            &["admin"],
-            &BTreeSet::new(),
-        );
+        let id = "test.payout.create";
+        let payload = json!({"action":id, "decider":{"roles":["admin"]},
+            "question":"Approve payout?", "risk":"high"});
+        let actions = BTreeMap::from([(id.to_owned(), true)]);
+        let found = check_against(&payload, &actions, &["admin"], &BTreeSet::new());
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].code, codes::INVALID);
         assert!(found[0].message.contains("clock"), "{found:?}");

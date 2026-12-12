@@ -503,6 +503,7 @@ fn check_approval_contract(
 ) -> Result<(), String> {
     use sha2::{Digest as _, Sha256};
 
+    const COMMAND_REPLAY: &str = "cargo test --locked -p norn-api --features native --lib approvals::tests::a_parked_call_reads_back_its_exact_input_or_none -- --exact";
     const REPLAY: &str = "cargo test --locked -p norn-kernel --test suites action_commit::stateright_approval::stateright_approval -- --exact";
     let contract = manifest
         .get("approvalFencingCorrespondence")
@@ -512,6 +513,8 @@ fn check_approval_contract(
         .ok_or_else(|| "missing approval pins".to_owned())?;
     for path in [
         "crates/norn-kernel/src/action_commit/approval.rs",
+        "crates/norn-api/src/approvals.rs",
+        "crates/norn-api/tests/fixtures/parked-approval.json",
         "crates/norn-kernel/tests/stateright_approval.rs",
         "verification/hosted-timers-v1/models/approval-fencing.qnt",
         "verification/hosted-timers-v1/models/ApprovalFencingProofs.lean",
@@ -528,6 +531,10 @@ fn check_approval_contract(
         .get("nativeReplay")
         .and_then(serde_json::Value::as_str)
         != Some(REPLAY)
+        || contract
+            .get("commandReplay")
+            .and_then(serde_json::Value::as_str)
+            != Some(COMMAND_REPLAY)
         || !contains_tokens(
             &read(&tests.join("suites.rs"))?,
             r#"#[path = "action_commit.rs"] mod action_commit;"#,
