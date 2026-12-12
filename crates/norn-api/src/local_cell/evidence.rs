@@ -39,6 +39,9 @@ pub struct RunPolicy {
     /// must write the parent, row and ownership link in the same commit.
     /// Parent keys must share the same reviewed business identity domain.
     pub rows: Option<RowPair>,
+    /// Require the effect to be recorded by this distinct synthetic principal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub independent_effect_actor: Option<String>,
 }
 
 impl RunPolicy {
@@ -98,6 +101,7 @@ pub struct Evidence<'a> {
     cell: &'a LocalCell,
     scope: ScopeQuery,
     actor: LocalActor,
+    witness: Option<LocalActor>,
     policy: RunPolicy,
     revision: (u64, String),
     scope_ref: String,
@@ -115,7 +119,30 @@ impl LocalCell {
         actor: &LocalActor,
         policy: &RunPolicy,
     ) -> Option<Evidence<'_>> {
+        self.evidence_with_witness(scope, actor, policy, None)
+    }
+
+    /// The trusted scenario supplies an independently authorized reader for a
+    /// pinned effect. Neither principal borrows the other's write authority.
+    /// Both must retain full access to the observed sources at the same frontier.
+    #[must_use]
+    pub fn evidence_with_witness(
+        &self,
+        scope: &ScopeQuery,
+        actor: &LocalActor,
+        policy: &RunPolicy,
+        witness: Option<&LocalActor>,
+    ) -> Option<Evidence<'_>> {
         self.admit_read(scope, Some(actor)).ok()?;
+        if policy.independent_effect_actor.as_ref() != witness.map(|peer| &peer.user_id) {
+            return None;
+        }
+        if let Some(peer) = witness {
+            if peer.user_id.trim() == actor.user_id.trim() || peer.user_id.trim().is_empty() {
+                return None;
+            }
+            self.admit_read(scope, Some(peer)).ok()?;
+        }
         let a = &policy.assertion;
         let roles = if let Some(pair) = &policy.rows {
             pair.trigger
@@ -177,6 +204,7 @@ impl LocalCell {
             cell: self,
             scope: scope.clone(),
             actor: actor.clone(),
+            witness: witness.cloned(),
             policy: policy.clone(),
             revision,
             scope_ref,
@@ -271,13 +299,30 @@ impl Evidence<'_> {
     /// Reject partial authority even for a currently empty source. Slice-only
     /// and row-conditional grants cannot justify a complete source scan.
     fn inspect<T>(&self, read: impl FnOnce(&Cell, u64) -> Option<T>) -> Option<T> {
+        let peer_head = match &self.witness {
+            Some(peer) => Some(self.inspect_as(peer, |_, head| Some(head))?),
+            None => None,
+        };
+        self.inspect_as(&self.actor, |cell, head| {
+            if peer_head.is_some_and(|prior| prior != head) {
+                return None;
+            }
+            read(cell, head)
+        })
+    }
+
+    fn inspect_as<T>(
+        &self,
+        actor: &LocalActor,
+        read: impl FnOnce(&Cell, u64) -> Option<T>,
+    ) -> Option<T> {
         let local = self.cell;
         let _epoch = local.definitions_epoch.read().ok()?;
         let (version, snapshot) = local.prepare_read().ok()?;
         if snapshot.identity()? != &self.revision {
             return None;
         }
-        with_authority(Some(&self.actor), &local.policies, &snapshot, || {
+        with_authority(Some(actor), &local.policies, &snapshot, || {
             let cell = local.host.cell().ok()?;
             let store = cell.owner();
             let reader = store.read();
@@ -294,7 +339,7 @@ impl Evidence<'_> {
             let sources = self.policy.assertion.sources.iter().map(String::as_str);
             for ty in sources.chain([ACTION_CALL_TYPE]) {
                 if !store.model().has_type(ty)
-                    || !snapshot.authorize_full_read(&self.actor, ty, local.scope(), false)
+                    || !snapshot.authorize_full_read(actor, ty, local.scope(), false)
                 {
                     return None;
                 }
@@ -305,7 +350,7 @@ impl Evidence<'_> {
                 ] {
                     let access = policy::build_read_access(
                         local.scope(),
-                        &self.actor.user_id,
+                        &actor.user_id,
                         capability,
                         ty,
                         None,
@@ -508,6 +553,13 @@ impl Evidence<'_> {
         Some(result)
     }
 
+    fn expected_actor(&self, action: &str) -> &LocalActor {
+        if action == self.policy.assertion.effect {
+            return self.witness.as_ref().unwrap_or(&self.actor);
+        }
+        &self.actor
+    }
+
     /// Resolve a recorded action via the original call fact, never a supplied receipt string.
     #[must_use]
     pub fn original(&self, action: &str, key: &str) -> Option<OriginalReceipt> {
@@ -528,7 +580,7 @@ impl Evidence<'_> {
             let commit_seq = receipt.body.commit_seq;
             if commit_seq > head
                 || record.action_id != action
-                || record.actor != self.actor.user_id
+                || record.actor != self.expected_actor(action).user_id
                 || !self.policy.reviews(record.object.object_type.as_str())
             {
                 return None;
@@ -652,7 +704,10 @@ impl Evidence<'_> {
             .as_ref()
             .err()
             .filter(|error| {
-                matched && error.status == 422 && error.code == "action.precondition_failed"
+                self.expected_actor(action) == &self.actor
+                    && matched
+                    && error.status == 422
+                    && error.code == "action.precondition_failed"
             })
             .and_then(|error| {
                 self.inspect(|_, head| {

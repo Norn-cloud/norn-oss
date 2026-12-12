@@ -470,20 +470,16 @@ fn packs(app_artifacts: &[Box<RawValue>]) -> LocalCellPacks<'_> {
     }
 }
 fn open_scoped_file(path: &Path, docs: &[Box<RawValue>]) -> TestResult<LocalCell> {
-    Ok(
-        LocalCell::open_file(path, demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs(docs))
-            .map_err(rerr)?,
-    )
+    let cell = LocalCell::open_file(path, demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs(docs));
+    Ok(cell.map_err(rerr)?)
 }
 fn raw_docs(docs: &[Value]) -> TestResult<Vec<Box<RawValue>>> {
     docs.iter().map(raw_artifact).collect()
 }
 fn open_cell(documents: &[Value]) -> TestResult<LocalCell> {
     let arts = raw_docs(documents)?;
-    Ok(
-        LocalCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs(&arts))
-            .map_err(rerr)?,
-    )
+    let cell = LocalCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs(&arts));
+    Ok(cell.map_err(rerr)?)
 }
 fn lineage_documents(case: &str, explicit: bool) -> TestResult<Vec<Value>> {
     let mut entity = sample_entity_json();
@@ -513,15 +509,11 @@ fn lineage_documents(case: &str, explicit: bool) -> TestResult<Vec<Value>> {
         catalog["payload"]["objectType"]["name"] = json!("demo.Other");
     }
     let mut docs = vec![entity, catalog];
+    let patch_key = explicit.then_some("item_id");
     for (name, mode, change, key) in [
         ("seed", "create_only", "created", None),
         ("link", "create_only", "created", Some("parent_id")),
-        (
-            "patch",
-            "update_only",
-            "modified",
-            explicit.then_some("item_id"),
-        ),
+        ("patch", "update_only", "modified", patch_key),
     ] {
         let mut action = sample_action_json(Some("demo.item.access.policy"));
         action["artifactId"] = json!(format!("demo.{name}.action"));
@@ -1391,21 +1383,13 @@ fn reveal_survives_integer_literal_policy_and_cleared_update_link_gates_reads() 
         let hf = f.evidence.iter().any(|e| e.id == "child");
         let he = ev.iter().any(|r| r.id == "child");
         let hv = vis.items.iter().any(|l| l.source.id == "child");
-        assert_eq!(
-            (pg.items.len(), f.evidence.len(), hf),
-            (exp_l, if rev { 65 } else { 64 }, rev),
-            "{lbl}"
-        );
-        assert_eq!(
-            (nb.is_none(), he, vis.items.len(), vis.has_more, hv),
-            (rev, rev, 64, rev, rev),
-            "{lbl}"
-        );
+        let page = (pg.items.len(), f.evidence.len(), hf);
+        let links = (nb.is_none(), he, vis.items.len(), vis.has_more, hv);
+        assert_eq!(page, (exp_l, if rev { 65 } else { 64 }, rev), "{lbl}");
+        assert_eq!(links, (rev, rev, 64, rev, rev), "{lbl}");
         if let Some(rows) = nb {
-            assert!(
-                rows.len() == 64 && !rows.iter().any(|r| r.id == "child"),
-                "{lbl}"
-            );
+            assert_eq!(rows.len(), 64, "{lbl}");
+            assert!(rows.iter().all(|r| r.id != "child"), "{lbl}");
         }
     }
     Ok(())

@@ -1,7 +1,8 @@
 {
   "runRef": "settlement",
   "profileRevision": "settlement-1",
-  "bindingRevision": "settlement-mapping-1",
+  "bindingRevision": "settlement-mapping-2",
+  "independentEffectActor": "settlement-service",
   "assertion": {
     "requirementId": "payment",
     "assertionId": "settlement",

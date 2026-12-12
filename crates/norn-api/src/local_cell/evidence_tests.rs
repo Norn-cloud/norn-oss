@@ -117,21 +117,38 @@ fn commerce_history() -> TestResult {
         let who = actor("reader", &["admin", "member"]);
         let ((head, _), _) = cell.prepare_read().map_err(rerr)?;
         pins.assertion.deadline_commit = head.checked_add(2).ok_or("deadline")?;
-        let mut foreign = scope_query();
+        let service = actor("settlement-service", &["admin", "member"]);
+        let peer = (unit == "USD").then_some(&service);
+        let scope = scope_query();
+        let start = |a: &LocalActor, b: Option<&LocalActor>| {
+            cell.evidence_with_witness(&scope, a, &pins, b)
+        };
+        let mut foreign = scope.clone();
         foreign.org_id = Some("foreign".into());
-        assert!(cell.evidence(&foreign, &who, &pins).is_none());
-        let start = |a: &LocalActor| cell.evidence(&scope_query(), a, &pins);
-        assert!(start(&actor("reader", &["member"])).is_none());
-        let run = start(&who).ok_or("order")?;
+        let outside = cell.evidence_with_witness(&foreign, &who, &pins, peer);
+        assert!(outside.is_none());
+        assert!(start(&actor("reader", &["member"]), peer).is_none());
+        if let Some(signer) = peer {
+            let restricted = actor(&signer.user_id, &["member"]);
+            assert!(start(signer, peer).is_none());
+            for witness in [None, Some(&restricted), Some(&who)] {
+                assert!(start(&who, witness).is_none());
+            }
+        }
+        let run = start(&who, peer).ok_or("order")?;
         let a = &pins.assertion;
         let (trigger, effect) = (a.trigger.as_str(), a.effect.as_str());
         let rows = ["line-a","line-b"].map(|id| json!({"collection":"lines","op":"add","rowId":id,"expectedVersion":"0","values":{"unit":unit,"quantity":2}}));
         let input = |n: usize| json!({"parentId":"private-order","parentValues":{"title":"First"},"parentVersion":"0","rowOps":rows.get(..n)});
-        for (action, n) in [(trigger, 2), (effect, n), (effect, n)] {
-            call_in(&cell, &who, action, "new", input(n)).map_err(rerr)?;
+        let submit =
+            |writer, action, n| call_in(&cell, writer, action, "new", input(n)).map_err(rerr);
+        submit(&who, trigger, 2)?;
+        for _ in 0..2 {
+            submit(peer.unwrap_or(&who), effect, n)?;
         }
         let order = run.original(trigger, "new").ok_or("trigger")?;
         let stock = run.original(effect, "new").ok_or("effect")?;
+        assert_eq!(order.actor_ref != stock.actor_ref, peer.is_some());
         let line = |id: &str| RuntimeValue::String(id.into());
         let role = if unit == "USD" { "currency" } else { "unit" };
         assert!(run.select_row(&order, role, &line(unit)).is_none());
@@ -177,10 +194,9 @@ fn commerce_history() -> TestResult {
     Ok(())
 }
 fn compare_history(run: &Evidence<'_>, twice: bool) -> TestResult {
-    let original = run.original("demo.seed", "seed").ok_or("seed")?;
-    let second = run.original("demo.seed", "second").ok_or("second")?;
-    let linked = run.original("demo.link", "link").ok_or("link")?;
-    let update = run.original("demo.patch", "patch").ok_or("patch")?;
+    let get = |op, key| run.original(op, key).ok_or("receipt");
+    let (original, second) = (get("demo.seed", "seed")?, get("demo.seed", "second")?);
+    let (linked, update) = (get("demo.link", "link")?, get("demo.patch", "patch")?);
     let seed_fact = original.facts.first().ok_or("seed")?;
     let link_fact = linked.facts.first().ok_or("link")?;
     let patch_fact = update.facts.first().ok_or("patch")?;
