@@ -97,6 +97,7 @@ guards! {
     DisclosureBoundary, crate::disclosure_boundary::GUARD, FullScan;
     SpecLinks, "spec-links";
     TomlFirst, "toml-first", WorkspaceFiles;
+    DiagnosticRegistry, "diagnostic-registry", WorkspaceFiles;
     RouteAuthz, "route-authz-coverage", FullScan;
     V2RuntimeReachability, crate::v2_reachability::GUARD, FullScan;
     DatalogLaws, "datalog-laws", FullScan;
@@ -287,6 +288,7 @@ impl Workspace<'_> {
                 | "obligations-subtype-writer-match"
                 | "verus-manifest"
                 | "rust-format"
+                | "diagnostic-registry"
                 | "spec-links"
                 | "source-baseline-stale"
                 | "inner-level-lowered"
@@ -563,12 +565,13 @@ impl Workspace<'_> {
                     out
                 }
                 Guard::SkeletonDependencies | Guard::AscentNoClock | Guard::Ring0Io => {
-                    let (out, skip) = check_dependencies(spec.id, metadata)?;
+                    let (out, skip) = check_dependencies(spec.id, metadata, root)?;
                     skipped = skip;
                     out
                 }
                 Guard::BoundaryFiles => policy::check_member_layout(root, inputs.members, selected),
                 Guard::MarkdownBudget => self.check_markdown_budget(inputs.files)?,
+                Guard::DiagnosticRegistry => crate::diagnostic_registry::check(root)?,
                 Guard::Ring0WasmTargets if global("crates/norn-checker-wasm/moon.yml") => {
                     policy::wasm_targets(root)?
                 }
@@ -696,9 +699,16 @@ fn check_zen_guard(
 fn check_dependencies(
     id: Guard,
     metadata: Option<&Metadata>,
+    root: &Path,
 ) -> Result<(Vec<Violation>, Option<&'static str>), String> {
     let Some(metadata) = metadata else {
-        return Ok((Vec::new(), Some("resolved dependency graph")));
+        return match id {
+            Guard::SkeletonDependencies => Ok((
+                crate::check_declared_dependencies(root)?,
+                Some("transitive dependency graph and resolved vendored paths"),
+            )),
+            _ => Ok((Vec::new(), Some("resolved dependency graph"))),
+        };
     };
     let findings = match id {
         Guard::SkeletonDependencies => crate::check_dependencies(metadata),

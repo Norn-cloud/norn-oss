@@ -40,6 +40,9 @@ mod constructed_variants;
 pub mod datalog_laws;
 mod datalog_wiring;
 mod dead_enum_variants;
+mod dependency_manifest;
+pub use dependency_manifest::check_declared_dependencies;
+mod diagnostic_registry;
 mod disclosure_boundary;
 mod laws;
 pub mod lint_pin;
@@ -1055,15 +1058,24 @@ fn check_norn_edge(
     seen: &mut BTreeSet<(&'static str, &'static str)>,
     out: &mut Vec<Violation>,
 ) {
+    check_norn_edge_kind(rule, &dep.name, dep.kind, seen, out);
+}
+
+fn check_norn_edge_kind(
+    rule: &CrateRule,
+    dep_name: &str,
+    kind: DependencyKind,
+    seen: &mut BTreeSet<(&'static str, &'static str)>,
+    out: &mut Vec<Violation>,
+) {
     let name = rule.name.as_str();
-    let dep_name = dep.name.as_str();
     if crate_rule(dep_name).is_some_and(|target| target.ring == Ring::TestSupport) {
-        if dep.kind != DependencyKind::Development {
+        if kind != DependencyKind::Development {
             out.push(violation(
                 "test-support-dev-only",
                 format!(
                     "`{name}` → `{dep_name}` ({} dependency): test-support crates may only be dev-dependencies",
-                    kind_label(dep.kind)
+                    kind_label(kind)
                 ),
             ));
         }
@@ -1073,12 +1085,12 @@ fn check_norn_edge(
         return;
     }
     if lists(&rule.dev_only_norn, dep_name) {
-        if dep.kind != DependencyKind::Development {
+        if kind != DependencyKind::Development {
             out.push(violation(
                 "norn-dev-only-edge",
                 format!(
                     "`{name}` → `{dep_name}` ({} dependency): SKELETON.md admits this edge only as a dev-dependency",
-                    kind_label(dep.kind)
+                    kind_label(kind)
                 ),
             ));
         }
@@ -1095,8 +1107,70 @@ fn check_norn_edge(
         "norn-edge",
         format!(
             "`{name}` → `{dep_name}` ({} dependency) is not an allowed SKELETON.md edge",
-            kind_label(dep.kind)
+            kind_label(kind)
         ),
+    ));
+}
+
+fn check_declared_third_party(
+    rule: &CrateRule,
+    dep_name: &str,
+    kind: DependencyKind,
+    seen: &mut BTreeSet<(&'static str, &'static str)>,
+    out: &mut Vec<Violation>,
+) {
+    let name = rule.name.as_str();
+    if let Some((_, owner)) = SINGLE_OWNER.iter().find(|(krate, _)| *krate == dep_name)
+        && *owner != name
+    {
+        out.push(violation(
+            "single-owner",
+            format!(
+                "only `{owner}` may depend on `{dep_name}`; found in `{name}` ({})",
+                kind_label(kind)
+            ),
+        ));
+    }
+    if rule.ring == Ring::TestSupport {
+        if kind != DependencyKind::Development && !lists(&rule.third_party, dep_name) {
+            out.push(violation(
+                "test-support-unlisted",
+                format!("test-support crate `{name}` depends on `{dep_name}` ({}), which SKELETON.md does not list; allowed third-party: {:?}", kind_label(kind), rule.third_party),
+            ));
+        }
+        return;
+    }
+    if rule.ring != Ring::Zero {
+        return;
+    }
+    if let Some(prefix) = RING0_FORBIDDEN_PREFIXES
+        .iter()
+        .find(|prefix| matches_prefix(dep_name, prefix))
+    {
+        out.push(violation(
+            "ring0-host",
+            format!("ring-0 crate `{name}` directly depends on host/runtime crate `{dep_name}` ({}; banned prefix `{prefix}`)", kind_label(kind)),
+        ));
+    }
+    if RING0_FORBIDDEN_EVALUATORS.contains(&dep_name) {
+        out.push(violation(
+            "ring0-evaluator",
+            format!("ring-0 crate `{name}` depends on evaluator `{dep_name}` ({}); only norn-core and zen-expression (through norn-expr) are admitted", kind_label(kind)),
+        ));
+    }
+    if kind == DependencyKind::Development || lists(&rule.third_party, dep_name) {
+        return;
+    }
+    if let Some((krate, known, _)) = KNOWN_THIRD_PARTY_VIOLATIONS
+        .iter()
+        .find(|(krate, known, _)| *krate == name && *known == dep_name)
+    {
+        seen.insert((krate, known));
+        return;
+    }
+    out.push(violation(
+        "ring0-unlisted",
+        format!("ring-0 crate `{name}` depends on `{dep_name}` ({} dependency), which SKELETON.md does not list; allowed third-party: {:?}", kind_label(kind), rule.third_party),
     ));
 }
 
