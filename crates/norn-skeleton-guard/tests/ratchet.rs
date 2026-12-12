@@ -150,7 +150,7 @@ fn ratchet_rules_count_what_they_document() {
     "##;
     let sleeps = r"
         use std::thread::sleep as nap;
-        fn production() { std::thread::sleep(D); tokio::time::sleep(D); }
+        fn production() { std::thread::sleep(D); tokio::time::sleep(D); wrap!(nap(D)); }
         #[test] fn a() { std::thread::sleep(D); assert!(f()); }
         #[tokio::test] async fn b() { tokio::time::sleep(D).await; nap(D); assert!(f()); }
         #[cfg(test)] mod tests {
@@ -185,11 +185,10 @@ fn ratchet_rules_count_what_they_document() {
     let item_blankets = include_str!("fixtures/item_blankets.rs.txt");
     let inner_pedantic =
         "#![allow(clippy::pedantic, reason = \"x\")]\n#![allow(warnings, reason = \"x\")]\n";
-    let one_sleep = "fn f() { std::thread::sleep(D); }";
     for (source, test_file, rule, expected) in [
         (ignores, true, IGNORE_WITHOUT_ISSUE, 4),
         (sleeps, false, TEST_SLEEP, 8),
-        (one_sleep, true, TEST_SLEEP, 1),
+        (sleeps, true, TEST_SLEEP, 11),
         (too_many, false, TOO_MANY_LINES_ALLOW, 6),
         (inner, false, INNER_ALLOW, 1),
         (unlinked, true, IGNORE_WITHOUT_ISSUE, 2),

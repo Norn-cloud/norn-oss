@@ -341,48 +341,6 @@ fn lint_name(path: &syn::Path) -> String {
         .join("::")
 }
 
-/// Counts what a macro body hides from the syntax tree: `#[ignore]`s,
-/// `too_many_lines` allows and, in test code, sleeps.
-fn count_macro_tokens(
-    toks: &[Tok],
-    in_test: bool,
-    sleep_aliases: &BTreeSet<String>,
-    clock_module_aliases: &BTreeSet<String>,
-    counts: &mut BTreeMap<&'static str, usize>,
-) {
-    for (at, tok) in toks.iter().enumerate() {
-        let next = |offset: usize| at.checked_add(offset).and_then(|index| toks.get(index));
-        if *tok == Tok::Punct('#')
-            && next(1) == Some(&Tok::Open('['))
-            && is_ident(next(2), "ignore")
-        {
-            let linked = is_punct(next(3), '=')
-                && matches!(next(4), Some(Tok::Lit(reason)) if links_issue(reason));
-            if !linked {
-                bump(counts, IGNORE_WITHOUT_ISSUE);
-            }
-        }
-        if path_pair_at(toks, at, &["clippy"], "too_many_lines") {
-            bump(counts, TOO_MANY_LINES_ALLOW);
-        }
-        if in_test {
-            let qualified = path_pair_at(toks, at, &["thread", "time"], "sleep")
-                || (matches!(tok, Tok::Ident(name) if clock_module_aliases.contains(name))
-                    && is_punct(next(1), ':')
-                    && is_punct(next(2), ':')
-                    && is_ident(next(3), "sleep"));
-            let previous = at.checked_sub(1).and_then(|index| toks.get(index));
-            let bare = matches!(tok, Tok::Ident(name) if sleep_aliases.contains(name))
-                && !is_punct(previous, ':')
-                && !is_punct(previous, '.')
-                && next(1) == Some(&Tok::Open('('));
-            if qualified || bare {
-                bump(counts, TEST_SLEEP);
-            }
-        }
-    }
-}
-
 /// Whether a flattened macro body checks something (see
 /// [`TEST_WITHOUT_ASSERTION`]); `?` inside macro bodies is not counted.
 fn macro_tokens_assert(toks: &[Tok]) -> bool {
@@ -537,6 +495,7 @@ impl<'ast> Visit<'ast> for SleepImports {
 /// Counts every rule over one parsed file.
 struct RuleCounter {
     test_depth: usize,
+    unscoped_sleeps: usize,
     sleep_aliases: BTreeSet<String>,
     clock_module_aliases: BTreeSet<String>,
     counts: BTreeMap<&'static str, usize>,
@@ -545,8 +504,44 @@ struct RuleCounter {
 }
 
 impl RuleCounter {
-    fn in_test(&self) -> bool {
-        self.test_depth > 0
+    fn record_sleep(&mut self) {
+        if self.test_depth > 0 {
+            bump(&mut self.counts, TEST_SLEEP);
+        } else {
+            self.unscoped_sleeps = self.unscoped_sleeps.saturating_add(1);
+        }
+    }
+
+    fn count_macro_tokens(&mut self, toks: &[Tok]) {
+        for (at, tok) in toks.iter().enumerate() {
+            let next = |offset: usize| at.checked_add(offset).and_then(|index| toks.get(index));
+            if *tok == Tok::Punct('#')
+                && next(1) == Some(&Tok::Open('['))
+                && is_ident(next(2), "ignore")
+            {
+                let linked = is_punct(next(3), '=')
+                    && matches!(next(4), Some(Tok::Lit(reason)) if links_issue(reason));
+                if !linked {
+                    bump(&mut self.counts, IGNORE_WITHOUT_ISSUE);
+                }
+            }
+            if path_pair_at(toks, at, &["clippy"], "too_many_lines") {
+                bump(&mut self.counts, TOO_MANY_LINES_ALLOW);
+            }
+            let qualified = path_pair_at(toks, at, &["thread", "time"], "sleep")
+                || (matches!(tok, Tok::Ident(name) if self.clock_module_aliases.contains(name))
+                    && is_punct(next(1), ':')
+                    && is_punct(next(2), ':')
+                    && is_ident(next(3), "sleep"));
+            let previous = at.checked_sub(1).and_then(|index| toks.get(index));
+            let bare = matches!(tok, Tok::Ident(name) if self.sleep_aliases.contains(name))
+                && !is_punct(previous, ':')
+                && !is_punct(previous, '.')
+                && next(1) == Some(&Tok::Open('('));
+            if qualified || bare {
+                self.record_sleep();
+            }
+        }
     }
 
     fn scoped(&mut self, test: bool, visit: impl FnOnce(&mut Self)) {
@@ -610,26 +605,25 @@ impl<'ast> Visit<'ast> for RuleCounter {
     }
 
     fn visit_path(&mut self, node: &'ast syn::Path) {
-        if self.in_test() {
-            let names: Vec<String> = node
-                .segments
-                .iter()
-                .map(|segment| segment.ident.to_string())
-                .collect();
-            let qualified = names.len() >= 2
-                && names.last().is_some_and(|last| last == "sleep")
-                && names.iter().rev().nth(1).is_some_and(|parent| {
-                    parent == "thread"
-                        || parent == "time"
-                        || self.clock_module_aliases.contains(parent)
-                });
-            let bare = node.leading_colon.is_none()
-                && names.len() == 1
-                && names
-                    .first()
-                    .is_some_and(|name| self.sleep_aliases.contains(name));
-            if qualified || bare {
-                bump(&mut self.counts, TEST_SLEEP);
+        let mut segments = node.segments.iter().rev();
+        if let Some(last) = segments.next() {
+            let sleep = match segments.next() {
+                Some(parent) => {
+                    last.ident == "sleep"
+                        && (parent.ident == "thread"
+                            || parent.ident == "time"
+                            || self
+                                .clock_module_aliases
+                                .contains(&parent.ident.to_string()))
+                }
+                None => {
+                    node.leading_colon.is_none()
+                        && !self.sleep_aliases.is_empty()
+                        && self.sleep_aliases.contains(&last.ident.to_string())
+                }
+            };
+            if sleep {
+                self.record_sleep();
             }
         }
         syn::visit::visit_path(self, node);
@@ -637,14 +631,7 @@ impl<'ast> Visit<'ast> for RuleCounter {
 
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
         let toks = tokens_of(&node.tokens);
-        let in_test = self.in_test();
-        count_macro_tokens(
-            &toks,
-            in_test,
-            &self.sleep_aliases,
-            &self.clock_module_aliases,
-            &mut self.counts,
-        );
+        self.count_macro_tokens(&toks);
         syn::visit::visit_macro(self, node);
     }
 }
@@ -674,11 +661,19 @@ pub fn count_source(
 /// Rule counts and, per lint, the inner allows of one file.
 pub(crate) type FileCounts = (BTreeMap<&'static str, usize>, BTreeMap<String, usize>);
 
-pub(crate) fn count_file(file: &syn::File, test_file: bool) -> Result<FileCounts, syn::Error> {
+fn count_file(file: &syn::File, test_file: bool) -> Result<FileCounts, syn::Error> {
+    let (normal, tests) = count_both(file)?;
+    Ok(if test_file { tests } else { normal })
+}
+
+/// Only sleep detection depends on whether the entire file is test code.
+/// Resolve both contexts before the workspace module graph is available.
+pub(crate) fn count_both(file: &syn::File) -> Result<(FileCounts, FileCounts), syn::Error> {
     let mut imports = SleepImports::default();
     imports.visit_file(file);
     let mut counter = RuleCounter {
-        test_depth: usize::from(test_file),
+        test_depth: 0,
+        unscoped_sleeps: 0,
         sleep_aliases: imports.aliases,
         clock_module_aliases: imports.clock_module_aliases,
         counts: BTreeMap::new(),
@@ -689,7 +684,13 @@ pub(crate) fn count_file(file: &syn::File, test_file: bool) -> Result<FileCounts
     if let Some(err) = counter.parse_error {
         return Err(err);
     }
-    Ok((counter.counts, counter.inner_allows))
+    let normal = (counter.counts, counter.inner_allows);
+    let mut tests = normal.clone();
+    if counter.unscoped_sleeps > 0 {
+        let sleeps = tests.0.entry(TEST_SLEEP).or_default();
+        *sleeps = sleeps.saturating_add(counter.unscoped_sleeps);
+    }
+    Ok((normal, tests))
 }
 
 /// Discovers all test-only files among `files`: files under a `tests/` path

@@ -518,7 +518,7 @@ impl Workspace<'_> {
                 Ok(crate::check_norn_ir_validators(&found))
             }
             Guard::IrValidators => Ok(Vec::new()),
-            Guard::Laws => crate::laws::check(self.root, inputs.summaries),
+            Guard::Laws => crate::laws::check(self.root, inputs.summaries, inputs.laws(self.root)?),
             Guard::DevOnlyImport => {
                 crate::dependency_manifest::dev_imports(self.root, inputs.graph())
             }
@@ -578,9 +578,12 @@ impl Workspace<'_> {
                 policy::guard_workspace(guard, inputs.members, inputs.metadata)
             }
             Guard::MachineBoundaries => Ok(policy::machine_boundaries(self.root)),
-            Guard::DatalogLaws => {
-                crate::datalog_laws::check(self.root, inputs.graph(), inputs.summaries)
-            }
+            Guard::DatalogLaws => crate::datalog_laws::check(
+                self.root,
+                inputs.graph(),
+                inputs.summaries,
+                inputs.laws(self.root)?,
+            ),
             _ => Ok(Vec::new()),
         }
     }
@@ -809,6 +812,7 @@ fn cargo_disabled(stderr: &str) -> bool {
 struct Inputs<'a> {
     metadata: Option<&'a Metadata>,
     metrics: OnceLock<Result<SourceMetrics, String>>,
+    laws: OnceLock<Result<crate::laws::Manifest, String>>,
     members: &'a Members,
     defaults: &'a BTreeSet<String>,
     summaries: &'a Summaries,
@@ -821,6 +825,13 @@ impl<'a> Inputs<'a> {
     fn metrics(&self, root: &Path) -> Result<&SourceMetrics, String> {
         self.metrics
             .get_or_init(|| aggregate_metrics(root, self.summaries).map_err(|err| err.to_string()))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn laws(&self, root: &Path) -> Result<&crate::laws::Manifest, String> {
+        self.laws
+            .get_or_init(|| crate::laws::load(root))
             .as_ref()
             .map_err(Clone::clone)
     }
@@ -934,6 +945,7 @@ pub fn run(root: &Path, config: &Config, options: &Options<'_>) -> Result<GuardR
         let inputs = Inputs {
             metadata: metadata.cargo.as_ref(),
             metrics: OnceLock::new(),
+            laws: OnceLock::new(),
             members: &metadata.members,
             defaults: &metadata.defaults,
             summaries: &summaries,

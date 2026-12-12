@@ -25,7 +25,7 @@ use crate::loc_cap::{
     ModDecl, ScannedFile, is_crate_integration_test, is_crate_root, measure_file_loc,
     non_test_counts, normalize,
 };
-use crate::ratchet::{INNER_ALLOW, RULES, RatchetCounts, count_file};
+use crate::ratchet::{INNER_ALLOW, RULES, RatchetCounts, count_both};
 use crate::raw_json::raw_json_byte_calls_parsed;
 use crate::test_loc::count_rust_test_loc;
 use crate::{RAW_JSON_BYTES_OWNER, ScanError, Violation};
@@ -309,10 +309,8 @@ fn scan_source_summary(path: &Path, text: &str) -> Result<FileScanSummary, ScanE
         })
         .collect();
     let raw_json_calls = raw_json_byte_calls_parsed(&syntax);
-    let (non_test_counts_map, non_test_inner) =
-        count_file(&syntax, false).map_err(|err| ScanError::Parse(path.to_path_buf(), err))?;
-    let (as_test_counts_map, as_test_inner) =
-        count_file(&syntax, true).map_err(|err| ScanError::Parse(path.to_path_buf(), err))?;
+    let ((non_test_counts_map, non_test_inner), (as_test_counts_map, as_test_inner)) =
+        count_both(&syntax).map_err(|err| ScanError::Parse(path.to_path_buf(), err))?;
     let inner_levels =
         file_inner_levels(&syntax).map_err(|err| ScanError::Parse(path.to_path_buf(), err))?;
     let mod_tree =

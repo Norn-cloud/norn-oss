@@ -273,10 +273,12 @@ fn check_escapes(
     Ok(())
 }
 
-pub(crate) fn check(root: &Path, summaries: &Summaries) -> Findings {
+pub(crate) fn load(root: &Path) -> Result<Manifest, String> {
+    toml::from_str(&read(&root.join(MANIFEST))?).map_err(|err| format!("{MANIFEST}: {err}"))
+}
+
+pub(crate) fn check(root: &Path, summaries: &Summaries, manifest: &Manifest) -> Findings {
     let root = root.canonicalize().map_err(|err| err.to_string())?;
-    let manifest: Manifest =
-        toml::from_str(&read(&root.join(MANIFEST))?).map_err(|err| format!("{MANIFEST}: {err}"))?;
     let mut findings = Vec::new();
     let mut ids = BTreeSet::new();
     for law in &manifest.law {

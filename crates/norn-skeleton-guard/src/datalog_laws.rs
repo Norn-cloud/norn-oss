@@ -726,15 +726,13 @@ pub(crate) fn check(
     root: &Path,
     graph: &ModuleGraph<'_>,
     summaries: &crate::ci::cache::Summaries,
+    manifest: &Manifest,
 ) -> Result<Vec<Violation>, String> {
-    let manifest: Manifest =
-        toml::from_str(&read(&root.join(MANIFEST))?).map_err(|err| format!("{MANIFEST}: {err}"))?;
-
     let mut storage = InMemoryStorage::new();
     let normal_deps = load_crate_facts(root, &mut storage)?;
     load_source_facts(root, normal_deps, summaries, &mut storage)?;
     crate::datalog_wiring::load(graph, &mut storage);
-    evaluate(&manifest, &storage)
+    evaluate(manifest, &storage)
 }
 
 /// Evaluate every `[[datalog_law]]` of `manifest` over `storage`.
