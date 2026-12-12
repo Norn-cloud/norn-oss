@@ -197,12 +197,12 @@ pub fn evaluate_reviewed(
     constraints: &PartitionConstraints,
     approval: Option<&TopologyApproval>,
 ) -> Result<PartitionScore, TopologyApprovalError> {
-    let score = evaluate(graph, proposed, constraints);
-    if !score.violations.is_empty() {
-        return Err(TopologyApprovalError::UnsafeProposal(score.violations));
+    let assessment = evaluate(graph, proposed, constraints);
+    if !assessment.violations.is_empty() {
+        return Err(TopologyApprovalError::UnsafeProposal(assessment.violations));
     }
     validate_topology_approval(graph, from, proposed, scope, constraints, approval)?;
-    Ok(score)
+    Ok(assessment)
 }
 
 /// Check the freshness and scope of a review record before a proposed topology
