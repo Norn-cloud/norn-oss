@@ -13,17 +13,24 @@ use crate::query_support::governed::GovernedCommit as _;
 fn an_install_adding_a_v2_invariant_a_live_row_breaks_is_refused()
 -> Result<(), Box<dyn std::error::Error>> {
     let text = include_str!("../../norn-checker/tests/fixtures/v2/stock.json");
-    let mut bin: Value = serde_json::from_str::<Value>(text)?[0].take();
-    bin["scope"] = json!({});
+    let mut entities: Vec<Value> = serde_json::from_str(text)?;
+    entities.retain(|doc| doc["kind"] == "entity");
+    for doc in &mut entities {
+        doc["scope"] = json!({});
+    }
+    let [bin, location] = entities.as_mut_slice() else {
+        return Err("expected stock.Bin and inventory.Location".into());
+    };
     let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
     defs.push(from_value(bin["payload"]["objectType"].clone())?);
-    let model = Model::from_definitions(&defs, &[])?;
+    let interface = from_value(location["payload"]["interface"].clone())?;
+    let model = Model::from_definitions_with_interfaces(&defs, &[], &[interface])?;
     let mut store = HostStore::open_in_memory(model.clone())?;
     let invariants = bin["payload"]["extensions"]["norn.v2/1.0.0"]["object"]["invariants"].take();
     let mut set = |invariants: &Value, at: u64| {
         bin["payload"]["extensions"]["norn.v2/1.0.0"]["object"]["invariants"] = invariants.clone();
         let canonical =
-            String::from_utf8(RuntimeValue::from_json(json!([bin]))?.canonical_json()?)?;
+            String::from_utf8(RuntimeValue::from_json(json!([bin, location]))?.canonical_json()?)?;
         Ok::<_, Box<dyn std::error::Error>>(install_input(
             canonical,
             format!("v2-laws-{at}"),
