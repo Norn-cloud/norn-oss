@@ -436,11 +436,7 @@ impl Session {
                     kind,
                     id,
                     cores: match &payload {
-                        Payload::Rule(rule) => rule
-                            .program
-                            .iter()
-                            .map(|program| (rule.rule_id.clone(), program.clone()))
-                            .collect(),
+                        Payload::Rule(rule) => vec![(rule.rule_id.clone(), rule.program.clone())],
                         _ => Vec::new(),
                     },
                     payload,
@@ -651,7 +647,7 @@ mod tests {
                 let name = files.first().unwrap().rsplit('/').next().unwrap();
                 let texts: Vec<(String, String)> = files.iter().map(|file| (if files.len() == 1 { format!("/{name}") } else { format!("/{}", file.rsplit("../").next().unwrap()) }, std::fs::read_to_string(dir.join(file)).unwrap())).collect();
                 let opts = super::Options { base_objects: super::base_objects_from_envelopes(&case["baseFiles"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|f| serde_json::from_str(&std::fs::read_to_string(dir.join(f)).unwrap()).unwrap()).collect::<Vec<_>>()), ..super::Options::default() }; let out = if let [(path, text)] = texts.as_slice() { super::compile_source(path, text, &opts) } else { super::compile_module_graph(&texts.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect::<Vec<_>>(), &opts) }.unwrap();
-                let envelopes = if let super::Outcome::Ok(output) = &out { let rules = output.compiled_rules(); assert_eq!(rules.len(), output.core_programs.len(), "{name}"); assert!(rules.iter().all(|r| r.payload.body.is_none() && r.payload.program.as_ref() == Some(&r.core)), "{name}: expected only the typed program"); super::envelopes(output, &crate::compiler::types::EnvelopeOptions::default()).unwrap() } else { Vec::new() };
+                let envelopes = if let super::Outcome::Ok(output) = &out { let rules = output.compiled_rules(); assert_eq!(rules.len(), output.core_programs.len(), "{name}"); assert!(rules.iter().all(|r| r.payload.program == r.core), "{name}: expected only the typed program"); super::envelopes(output, &crate::compiler::types::EnvelopeOptions::default()).unwrap() } else { Vec::new() };
                 let mut actual = serde_json::to_value(out).unwrap();
                 if let Some(golden) = case["golden"].as_str() { assert_eq!(crate::canonical_json(&actual).unwrap(), std::fs::read_to_string(dir.join(golden)).unwrap(), "{name}"); }
                 actual["envelopes"] = Value::from(envelopes);

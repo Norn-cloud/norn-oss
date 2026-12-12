@@ -408,7 +408,7 @@ impl<'a> Module<'a> {
                 let born = BTreeSet::contains(&produced, write.binding.as_str());
                 let Some(to) =
                     (!born && write.object_type == object.name && write.property.0 == STATUS)
-                        .then(|| write.rule.program.as_ref().and_then(constant_enum))
+                        .then(|| constant_enum(&write.rule.program))
                         .flatten()
                 else {
                     continue;
@@ -416,13 +416,7 @@ impl<'a> Module<'a> {
                 let from = action
                     .preconditions
                     .iter()
-                    .find_map(|guard| {
-                        guard
-                            .rule
-                            .program
-                            .as_ref()
-                            .and_then(|core| required_state(core, &write.binding))
-                    })
+                    .find_map(|guard| required_state(&guard.rule.program, &write.binding))
                     .map_or_else(
                         || {
                             lifecycle

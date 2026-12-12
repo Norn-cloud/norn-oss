@@ -12,20 +12,6 @@ use norn_ir::canonical::nfc;
 
 use crate::{ExprError, Number, Value};
 
-/// Parses a grammar-valid decimal with the engine and returns the engine's
-/// canonical text, so callers can detect silent rounding.
-pub(crate) fn canonical_engine_number(input: &str) -> Result<String, String> {
-    match Variable::Number(input.parse().map_err(|err| format!("{err}"))?) {
-        Variable::Number(decimal) => Ok(decimal.normalize().to_string()),
-        Variable::Null
-        | Variable::Bool(_)
-        | Variable::String(_)
-        | Variable::Array(_)
-        | Variable::Object(_)
-        | Variable::Dynamic(_) => Err("engine did not produce a number".to_owned()),
-    }
-}
-
 /// VAL-ROUND: quantize at a declared Decimal site using shared scaled arithmetic.
 /// The declaration is the only scale/mode authority. Omission means refuse.
 /// This does not admit an expression or authorize a business mutation.

@@ -28,9 +28,8 @@ pub enum RuleVersionV3 {
 
 /// A RuleIR v3 payload: named, canonical source of one core program.
 ///
-/// The program is carried structurally in `program` (with its match tables),
-/// or as ZEN text in `body` that the checker lowers in memory. A payload with
-/// neither has no program and [`RulePayloadV3::decode`] refuses it.
+/// The required structured program is the sole executable representation.
+/// Source expressions are lowered before this payload is constructed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RulePayloadV3 {
@@ -42,12 +41,8 @@ pub struct RulePayloadV3 {
     /// Bounded object reads the body may name through [`ReadPath::alias`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slice: Vec<SliceDeclaration>,
-    /// The canonical structured program, with its match tables.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub program: Option<CoreProgram>,
-    /// ZEN source of the body, when no structured `program` is carried.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub body: Option<crate::ZenExpression>,
+    /// The required canonical structured program, with its match tables.
+    pub program: CoreProgram,
     /// The range every integer result must lie in; `norn check` proves it,
     /// refutes it with a replayed counterexample, or refuses it as unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,17 +124,12 @@ impl ElisionCertificate {
 pub enum RuleV3DecodeError {
     /// The value does not have the payload's shape.
     Shape(String),
-    /// Neither `program` nor `body` is present.
-    NoProgram,
 }
 
 impl std::fmt::Display for RuleV3DecodeError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Shape(detail) => write!(formatter, "not a RuleIR v3 payload: {detail}"),
-            Self::NoProgram => {
-                formatter.write_str("RuleIR v3 payload has neither program nor body")
-            }
         }
     }
 }
@@ -154,19 +144,14 @@ impl RulePayloadV3 {
         value.get("ruleVersion").and_then(serde_json::Value::as_str) == Some(RULE_IR_V3_VERSION)
     }
 
-    /// Decode a v3 payload, failing closed when it carries no program.
+    /// Decode a v3 payload with its required typed program. Unknown fields,
+    /// including the retired source `body`, are rejected by the wire type.
     ///
     /// # Errors
-    ///
-    /// [`RuleV3DecodeError`] for a malformed payload or one with neither
-    /// `program` nor `body`.
+    /// [`RuleV3DecodeError::Shape`] for a missing program, retired body field,
+    /// or malformed payload.
     pub fn decode(value: serde_json::Value) -> Result<Self, RuleV3DecodeError> {
-        let payload: Self = serde_json::from_value(value)
-            .map_err(|error| RuleV3DecodeError::Shape(error.to_string()))?;
-        if payload.program.is_none() && payload.body.is_none() {
-            return Err(RuleV3DecodeError::NoProgram);
-        }
-        Ok(payload)
+        serde_json::from_value(value).map_err(|error| RuleV3DecodeError::Shape(error.to_string()))
     }
 }
 

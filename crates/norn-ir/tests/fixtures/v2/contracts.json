@@ -726,7 +726,6 @@
     }
   ],
   "rulePayloadV3": {
-    "body": "amount > 0",
     "bound": {
       "kind": "non_negative"
     },
@@ -741,7 +740,63 @@
       }
     },
     "ruleId": "sales.discount",
-    "ruleVersion": "3"
+    "ruleVersion": "3",
+    "program": {
+      "params": [
+        {
+          "name": "amount",
+          "ty": {
+            "kind": "int",
+            "lo": -9223372036854775808,
+            "hi": 9223372036854775807
+          }
+        }
+      ],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "op": {
+              "kind": "param",
+              "param": 0
+            },
+            "ty": {
+              "kind": "int",
+              "lo": -9223372036854775808,
+              "hi": 9223372036854775807
+            }
+          },
+          {
+            "id": 1,
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "int",
+                "value": 0
+              }
+            },
+            "ty": {
+              "kind": "int",
+              "lo": 0,
+              "hi": 0
+            }
+          },
+          {
+            "id": 2,
+            "op": {
+              "kind": "bin",
+              "fun": "gt",
+              "lhs": 0,
+              "rhs": 1
+            },
+            "ty": {
+              "kind": "bool"
+            }
+          }
+        ],
+        "result": 2
+      }
+    }
   },
   "totalityReport": {
     "costBound": 18446744073709551615,
@@ -760,7 +815,6 @@
     "access": "sales.desk",
     "defaultLimit": 20,
     "filter": {
-      "body": "amount > 0",
       "output": {
         "kind": "bool"
       },
@@ -772,7 +826,63 @@
         }
       },
       "ruleId": "sales.open_orders.where",
-      "ruleVersion": "3"
+      "ruleVersion": "3",
+      "program": {
+        "params": [
+          {
+            "name": "amount",
+            "ty": {
+              "kind": "int",
+              "lo": -9223372036854775808,
+              "hi": 9223372036854775807
+            }
+          }
+        ],
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "param",
+                "param": 0
+              },
+              "ty": {
+                "kind": "int",
+                "lo": -9223372036854775808,
+                "hi": 9223372036854775807
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "int",
+                  "value": 0
+                }
+              },
+              "ty": {
+                "kind": "int",
+                "lo": 0,
+                "hi": 0
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "kind": "bin",
+                "fun": "gt",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 2
+        }
+      }
     },
     "from": "sales.SalesOrder",
     "groupBy": [
@@ -851,7 +961,6 @@
         "value": {
           "kind": "computed",
           "rule": {
-            "body": "amount > 0",
             "output": {
               "kind": "bool"
             },
@@ -863,7 +972,63 @@
               }
             },
             "ruleId": "sales.open_orders.select.doubled",
-            "ruleVersion": "3"
+            "ruleVersion": "3",
+            "program": {
+              "params": [
+                {
+                  "name": "amount",
+                  "ty": {
+                    "kind": "int",
+                    "lo": -9223372036854775808,
+                    "hi": 9223372036854775807
+                  }
+                }
+              ],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "param",
+                      "param": 0
+                    },
+                    "ty": {
+                      "kind": "int",
+                      "lo": -9223372036854775808,
+                      "hi": 9223372036854775807
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "int",
+                        "value": 0
+                      }
+                    },
+                    "ty": {
+                      "kind": "int",
+                      "lo": 0,
+                      "hi": 0
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "kind": "bin",
+                      "fun": "gt",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 2
+              }
+            }
           }
         }
       }

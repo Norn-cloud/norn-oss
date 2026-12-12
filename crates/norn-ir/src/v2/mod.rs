@@ -2,10 +2,10 @@
 //! certificate tracks.
 //!
 //! Nothing here validates or evaluates; every check over these types lives in
-//! `norn-checker` or `norn-kernel`. The v1 roots are untouched: a v2 payload is
-//! told apart by its own discriminator ([`self::core::RulePayloadV3`] carries
-//! `ruleVersion: "3"`, [`claims::ActionContractV2`] carries
-//! `actionVersion: "2"`), so every v1 fixture, receipt and hash keeps its bytes.
+//! `norn-checker` or `norn-kernel`. Embedded rules use
+//! [`self::core::RulePayloadV3`] with `ruleVersion: "3"` and a required
+//! structured program. A text body alongside or instead of the program is
+//! invalid. [`claims::ActionContractV2`] carries `actionVersion: "2"`.
 //!
 //! Dense ids ([`idx`]) are program-local and in-memory: canonical artifacts and
 //! receipts keep names, and [`proof::OriginMap`] maps canonical paths back to

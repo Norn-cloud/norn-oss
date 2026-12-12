@@ -47,6 +47,20 @@ fn filter_then_group_then_order_then_limit_visible_rows() {
             {"region":"west","copy":"west","n":1,"total":"9.00","smallest":"9.00","largest":"9.00"}
         ])
     );
+    for body in [json!("true"), Value::Null] {
+        let mut mixed = req.clone();
+        let filter =
+            &mut mixed["pack"][1]["payload"]["extensions"]["norn.v2/1.0.0"]["views"][0]["filter"];
+        filter["body"] = body;
+        assert_eq!(
+            execute("eval-program", filter).unwrap_err().code(),
+            "rule-body"
+        );
+        assert_eq!(
+            execute("eval-view", &mixed).unwrap_err().code(),
+            "rule-body"
+        );
+    }
     req["limit"] = json!(1);
     assert_eq!(
         execute("eval-view", &req).unwrap()["rows"],

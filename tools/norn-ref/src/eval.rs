@@ -64,6 +64,9 @@ pub(crate) fn rule(raw: &Json, ctx: &Context<'_>, fuel: &mut u64) -> Result<Valu
         if raw["ruleVersion"] != "3" {
             return Err(Fault::Code("rule-version"));
         }
+        if raw.get("body").is_some() {
+            return Err(Fault::Code("rule-body"));
+        }
         (&raw["program"], Some(decode::<Ty>(&raw["output"])?))
     } else {
         (raw, None)

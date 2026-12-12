@@ -502,12 +502,10 @@ pub(super) fn v2_written_enum_state(rule: &norn_ir::JsonValue) -> Option<&str> {
         && v2_json_str(val, "kind") == Some("enum")
         && let Some(state) = v2_json_str(val, "value")
     {
-        return Some(state);
+        Some(state)
+    } else {
+        None
     }
-    let body = v2_json_str(rule, "body")?.trim();
-    body.strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-        .filter(|inner| !inner.is_empty() && !inner.contains('"'))
 }
 
 pub(crate) fn v2_action_transitions(
@@ -796,16 +794,16 @@ pub fn analyze_red_team(artifacts: &[ArtifactEnvelope]) -> RedTeamReport {
             assert!(r.is_complete() && r.unconstrained_writes.is_empty() && r.self_ratifiable_transitions.is_empty() && r.unauthenticated_settlements.is_empty(), "{r:#?}");
         }
         assert!(analyze_red_team(&serde_json::from_str::<Vec<ArtifactEnvelope>>(include_str!("../../tests/fixtures/v2/treasury.json"))?).rogue_blast_radius.iter().any(|b| b.role == "cashier" && b.unreviewed_irreversible_actions.iter().any(|a| a == "treasury.reconcile_count")));
-        let pw = json!([{"binding":"item","objectType":"acme.Item","property":"price","rule":{"ruleId":"w","ruleVersion":"3","body":"price","params":{"price":{"kind":"int","lo":0,"hi":100}},"output":{"kind":"int","lo":0,"hi":100},"slice":[],"program":{"params":[{"name":"price","ty":{"kind":"int","lo":0,"hi":100}}],"body":{"result":0,"lets":[{"id":0,"op":{"kind":"param","param":0},"ty":{"kind":"int","lo":0,"hi":100}}]}}}}]);
-        let inv = json!({"ruleId":"acme.item.pos","ruleVersion":"3","body":"(slice.item.price > 0)","params":{},"output":{"kind":"bool"},"slice":[{"key":"triggerObject","name":"item","objectType":"acme.Item"}],"program":{"params":[],"body":{"result":0,"lets":[{"id":0,"op":{"kind":"read","path":{"alias":"item","property":"price"}},"ty":{"kind":"int","lo":0,"hi":100}}]}}});
-        let pre = json!([{"refusal":"acme.bad","rule":{"ruleId":"p","ruleVersion":"3","body":"(price <= 0)","params":{"price":{"kind":"int","lo":0,"hi":100}},"output":{"kind":"bool"},"slice":[],"program":{"params":[{"name":"price","ty":{"kind":"int","lo":0,"hi":100}}],"body":{"result":0,"lets":[{"id":0,"op":{"kind":"param","param":0},"ty":{"kind":"int","lo":0,"hi":100}}]}}}}]);
+        let pw = json!([{"binding":"item","objectType":"acme.Item","property":"price","rule":{"ruleId":"w","ruleVersion":"3","params":{"price":{"kind":"int","lo":0,"hi":100}},"output":{"kind":"int","lo":0,"hi":100},"slice":[],"program":{"params":[{"name":"price","ty":{"kind":"int","lo":0,"hi":100}}],"body":{"result":0,"lets":[{"id":0,"op":{"kind":"param","param":0},"ty":{"kind":"int","lo":0,"hi":100}}]}}}}]);
+        let inv = json!({"ruleId":"acme.item.pos","ruleVersion":"3","params":{},"output":{"kind":"bool"},"slice":[{"key":"triggerObject","name":"item","objectType":"acme.Item"}],"program":{"params":[],"body":{"result":0,"lets":[{"id":0,"op":{"kind":"read","path":{"alias":"item","property":"price"}},"ty":{"kind":"int","lo":0,"hi":100}}]}}});
+        let pre = json!([{"refusal":"acme.bad","rule":{"ruleId":"p","ruleVersion":"3","params":{"price":{"kind":"int","lo":0,"hi":100}},"output":{"kind":"bool"},"slice":[],"program":{"params":[{"name":"price","ty":{"kind":"int","lo":0,"hi":100}}],"body":{"result":0,"lets":[{"id":0,"op":{"kind":"param","param":0},"ty":{"kind":"int","lo":0,"hi":100}}]}}}}]);
         for (invs, ledgers, pres, want) in [(json!([]), json!([]), json!([]), 1), (json!([inv]), json!([]), json!([]), 0), (json!([]), json!([{"id":"acme.p","objectType":"acme.Item","property":"price","negative":false}]), json!([]), 0), (json!([]), json!([]), pre, 0)] {
             let set = [env("acme.Item.entity", "entity", &json!({"entityVersion":"2.0","objectType":{"name":"acme.Item","properties":[{"id":"price","type":{"kind":"integer"}}]},"extensions":{"norn.v2/1.0.0":{"object":{"name":"acme.Item","invariants":invs},"ledgers":ledgers}}}))?, env("acme.set_price.action", "action", &json!({"actionId":"acme.set_price","scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"inputSchema":{"type":"object","properties":{"input":{"type":"object","properties":{"price":{"type":"integer"}}}}},"outputSchema":{"type":"object"},"writes":[{"entityKind":"acme.Item","change":"modified"}],"extensions":{"norn.v2/1.0.0":{"action":{"contract":{"actionId":"acme.set_price","actionVersion":"2","bindings":[{"mode":"pin","name":"item","objectType":"acme.Item"}]},"writes":pw,"preconditions":pres}}}}))?];
             assert_eq!(analyze_red_team(&set).unconstrained_writes.len(), want);
         }
         let lc = json!([{"property":"status","initial":["draft"],"terminal":["settled"],"transitions":[{"id":"dispatch","from":["draft"],"to":"pending"},{"id":"settle","from":["pending"],"to":"settled"}]}]);
-        let sr = |st: &str| json!({"ruleId":"st","ruleVersion":"3","body":format!("\"{st}\""),"params":{},"output":{"kind":"enum","values":["draft","pending","settled"]},"slice":[],"program":{"params":[],"body":{"result":0,"lets":[{"id":0,"op":{"kind":"const","value":{"kind":"enum","value":st}},"ty":{"kind":"enum","values":[st]}}]}}});
-        let actor_rule = json!({"ruleId":"actor","ruleVersion":"3","body":"__norn_actor_id","params":{"__norn_actor_id":{"kind":"text"}},"output":{"kind":"text"},"slice":[],"program":{"params":[{"name":"__norn_actor_id","ty":{"kind":"text"}}],"body":{"result":0,"lets":[{"id":0,"op":{"kind":"param","param":0},"ty":{"kind":"text"}}]}}});
+        let sr = |st: &str| json!({"ruleId":"st","ruleVersion":"3","params":{},"output":{"kind":"enum","values":["draft","pending","settled"]},"slice":[],"program":{"params":[],"body":{"result":0,"lets":[{"id":0,"op":{"kind":"const","value":{"kind":"enum","value":st}},"ty":{"kind":"enum","values":[st]}}]}}});
+        let actor_rule = json!({"ruleId":"actor","ruleVersion":"3","params":{"__norn_actor_id":{"kind":"text"}},"output":{"kind":"text"},"slice":[],"program":{"params":[{"name":"__norn_actor_id","ty":{"kind":"text"}}],"body":{"result":0,"lets":[{"id":0,"op":{"kind":"param","param":0},"ty":{"kind":"text"}}]}}});
         for (sod, rcpt, ws, wset, wu) in [(false, false, 2, 1, 2), (true, true, 0, 0, 1)] {
             let mut all = vec![json!({"role":{"anyOf":["op"]}})];
             if sod { all.push(json!({"resource":{"name":"created_by","op":"ne","value":{"principalAttribute":"subject_id"}}})); }

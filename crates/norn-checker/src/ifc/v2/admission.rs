@@ -9,9 +9,8 @@
 //! find no arm does, and a program whose static fuel bound exceeds its
 //! budget joins every value it reaches.
 //!
-//! A `RuleIR` v3 payload is admitted from its structured `program`; a payload
-//! carrying only a ZEN `body` is lowered from the row subset reading its
-//! parameters as `input.<name>`, and anything else fails closed. When the
+//! A `RuleIR` v3 payload is admitted from its mandatory typed `program`.
+//! Raw ZEN text cannot enter this boundary. When the
 //! inferred result range is not within the payload's declared `output`, the
 //! commit refuses `core.out_of_range` after clearance on some input, so the
 //! result's observed label joins `commit_pc` like a precondition: a marked
@@ -21,7 +20,6 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use norn_core::{Abs, AdmittedCore, CheckError, CoreEnv, Totality, admit_core};
-use norn_expr::lower_core::{Unsupported, lower_core_source};
 use norn_ir::v2::core::{CoreProgram, ReadPath, RulePayloadV3, TotalityReport, TrapSite};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::label::{ImplicitRead, LabelSet};
@@ -30,25 +28,16 @@ use norn_ir::v2::ty::CoreType;
 use super::lattice::LabelCatalog;
 use super::summary::{DeclassifyGuard, SummaryInput, SummaryReport, WriteTarget, summarize};
 
-/// The slice alias a ZEN rule body reads its parameters through.
-pub const RULE_INPUT_ALIAS: &str = "input";
-
 /// Why a v2 program has no admitted facts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdmissionRefusal {
-    /// A `RuleIR` v3 payload with neither a structured program nor a body.
-    NoProgram,
-    /// The ZEN body is outside the lowerable fragment.
-    Lowering(Unsupported),
-    /// Core admission refused the program.
+    /// Core admission refused the typed program.
     Core(CheckError),
 }
 
 impl fmt::Display for AdmissionRefusal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoProgram => formatter.write_str("v3 rule has neither program nor body"),
-            Self::Lowering(error) => write!(formatter, "v3 rule body: {error}"),
             Self::Core(error) => write!(formatter, "core admission: {error}"),
         }
     }
@@ -93,24 +82,13 @@ impl ProgramFacts {
             .map_err(AdmissionRefusal::Core)
     }
 
-    /// Admit a `RuleIR` v3 payload: its structured program, else its lowered
-    /// ZEN body.
+    /// Admit a `RuleIR` v3 payload's mandatory typed program.
     ///
     /// # Errors
     ///
-    /// [`AdmissionRefusal::NoProgram`] with neither, [`AdmissionRefusal::Lowering`]
-    /// for a body outside the fragment, or [`AdmissionRefusal::Core`].
+    /// [`AdmissionRefusal::Core`] when core admission refuses the program.
     pub fn admit_rule(payload: &RulePayloadV3, env: &CoreEnv) -> Result<Self, AdmissionRefusal> {
-        let program = match (&payload.program, &payload.body) {
-            (Some(program), _) => program.clone(),
-            (None, Some(body)) => {
-                lower_core_source(body.as_str(), RULE_INPUT_ALIAS, &payload.params)
-                    .map_err(AdmissionRefusal::Lowering)?
-                    .program
-            }
-            (None, None) => return Err(AdmissionRefusal::NoProgram),
-        };
-        Self::admit_output(program, &payload.output, env)
+        Self::admit_output(payload.program.clone(), &payload.output, env)
     }
 
     /// Admit `program` as a rule whose result narrows to `output`: a result

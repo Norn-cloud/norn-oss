@@ -39,12 +39,10 @@ pub(super) fn v2_rule_enum_literal(rule: &JsonValue) -> Option<&str> {
         && string(val, "kind") == Some("enum")
         && let Some(state) = string(val, "value")
     {
-        return Some(state);
+        Some(state)
+    } else {
+        None
     }
-    let body = string(rule, "body")?.trim();
-    body.strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-        .filter(|inner| !inner.is_empty() && !inner.contains('"'))
 }
 
 fn v2_primary_target(v2: &JsonValue) -> Option<&str> {
@@ -132,10 +130,7 @@ fn v2_gates<'a>(action: &'a JsonValue, v2: &'a JsonValue, gates: &mut BTreeMap<S
     let preconditions = items(v2, "preconditions");
     for guard in preconditions {
         let name = string(guard, "refusal")
-            .or_else(|| {
-                get(guard, "rule")
-                    .and_then(|rule| string(rule, "body").or_else(|| string(rule, "ruleId")))
-            })
+            .or_else(|| get(guard, "rule").and_then(|rule| string(rule, "ruleId")))
             .or_else(|| guard.as_string())
             .filter(|name| !name.trim().is_empty());
         if let Some(name) = name {

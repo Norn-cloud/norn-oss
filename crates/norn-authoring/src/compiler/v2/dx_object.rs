@@ -189,9 +189,7 @@ pub(super) fn rebind(
         for entry in &mut rule.slice {
             entry.object_type = object_type.clone();
         }
-        if let Some(core) = &rule.program {
-            out_cores.push((rule.rule_id.clone(), core.clone()));
-        }
+        out_cores.push((rule.rule_id.clone(), rule.program.clone()));
         out.push(rule);
     }
     out.append(invariants);

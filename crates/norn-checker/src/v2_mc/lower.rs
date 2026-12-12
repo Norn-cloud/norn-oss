@@ -89,7 +89,7 @@ pub(super) fn values(domain: &FieldDomain) -> Vec<FieldValue> {
 /// The parameter- and setting-free program of `rule` when every path it
 /// reads is `readable`.
 pub(super) fn program(rule: &Value, readable: &dyn Fn(&ReadPath) -> bool) -> Option<CoreProgram> {
-    let mut core = decode(rule).ok()?.program?;
+    let mut core = decode(rule).ok()?.program;
     let mut closed = true;
     each_op(&core, &mut |op| {
         if let Op::Param { .. } | Op::ReadSetting { .. } = op {
@@ -107,7 +107,7 @@ pub(super) fn program(rule: &Value, readable: &dyn Fn(&ReadPath) -> bool) -> Opt
 
 /// The constant a lifecycle write program yields.
 pub(super) fn constant(rule: &Value) -> Option<String> {
-    let core = decode(rule).ok()?.program?;
+    let core = decode(rule).ok()?.program;
     let [only] = core.body.lets.as_slice() else {
         return None;
     };

@@ -379,9 +379,6 @@ impl Uses {
                 }
             });
         }
-        if let Some(body) = string(rule, "body") {
-            self.expression(types, default_owner, &aliases, body);
-        }
     }
 
     fn v2_block_literals(

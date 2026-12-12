@@ -521,9 +521,7 @@ fn column_metadata(view: &ViewIrV2, object: &Value) -> (ColumnLabels, ColumnLabe
                 reads.insert(path.property.as_str().to_owned());
             }
             ViewValue::Computed { rule } => {
-                if let Some(program) = &rule.program {
-                    scan_program(program, &mut reads, &mut reveals);
-                }
+                scan_program(&rule.program, &mut reads, &mut reveals);
             }
             ViewValue::Aggregate { path: None, .. } => {}
         }
@@ -628,9 +626,7 @@ fn collect_declassify_rules(view: &ViewIrV2) -> BTreeSet<String> {
     }
     let mut rules = BTreeSet::new();
     for (_, rule) in view.rules() {
-        let Some(program) = &rule.program else {
-            continue;
-        };
+        let program = &rule.program;
         walk_block(&program.body, &mut rules);
         for arm in program.tables.iter().flat_map(|table| table.arms.iter()) {
             walk_block(&arm.body, &mut rules);
@@ -649,9 +645,7 @@ fn referenced_properties(view: &ViewIrV2) -> BTreeSet<String> {
         out.insert(path.property.as_str().to_owned());
     }
     for (_, rule) in view.rules() {
-        if let Some(program) = &rule.program {
-            scan_program(program, &mut out, &mut reveals);
-        }
+        scan_program(&rule.program, &mut out, &mut reveals);
     }
     out
 }

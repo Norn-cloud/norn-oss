@@ -1,0 +1,141 @@
+{
+  "ruleId": "replay.adjust",
+  "ruleVersion": "3",
+  "params": {
+    "active": {
+      "kind": "bool"
+    },
+    "base": {
+      "kind": "int",
+      "lo": 1,
+      "hi": 2
+    },
+    "delta": {
+      "kind": "int",
+      "lo": -1,
+      "hi": 1
+    }
+  },
+  "output": {
+    "kind": "int",
+    "lo": 0,
+    "hi": 3
+  },
+  "program": {
+    "params": [
+      {
+        "name": "active",
+        "ty": {
+          "kind": "bool"
+        }
+      },
+      {
+        "name": "base",
+        "ty": {
+          "kind": "int",
+          "lo": 1,
+          "hi": 2
+        }
+      },
+      {
+        "name": "delta",
+        "ty": {
+          "kind": "int",
+          "lo": -1,
+          "hi": 1
+        }
+      }
+    ],
+    "body": {
+      "lets": [
+        {
+          "id": 0,
+          "ty": {
+            "kind": "bool"
+          },
+          "op": {
+            "kind": "param",
+            "param": 0
+          }
+        },
+        {
+          "id": 5,
+          "ty": {
+            "kind": "int",
+            "lo": -9223372036854775808,
+            "hi": 9223372036854775807
+          },
+          "op": {
+            "kind": "if",
+            "cond": 0,
+            "then": {
+              "lets": [
+                {
+                  "id": 1,
+                  "ty": {
+                    "kind": "int",
+                    "lo": 1,
+                    "hi": 2
+                  },
+                  "op": {
+                    "kind": "param",
+                    "param": 1
+                  }
+                },
+                {
+                  "id": 2,
+                  "ty": {
+                    "kind": "int",
+                    "lo": -1,
+                    "hi": 1
+                  },
+                  "op": {
+                    "kind": "param",
+                    "param": 2
+                  }
+                },
+                {
+                  "id": 3,
+                  "ty": {
+                    "kind": "int",
+                    "lo": -9223372036854775808,
+                    "hi": 9223372036854775807
+                  },
+                  "op": {
+                    "kind": "bin",
+                    "fun": "add",
+                    "lhs": 1,
+                    "rhs": 2
+                  }
+                }
+              ],
+              "result": 3
+            },
+            "otherwise": {
+              "lets": [
+                {
+                  "id": 4,
+                  "ty": {
+                    "kind": "int",
+                    "lo": 1,
+                    "hi": 2
+                  },
+                  "op": {
+                    "kind": "param",
+                    "param": 1
+                  }
+                }
+              ],
+              "result": 4
+            }
+          }
+        }
+      ],
+      "result": 5
+    }
+  },
+  "bound": {
+    "kind": "non_negative"
+  },
+  "onUnknown": "require_approval"
+}

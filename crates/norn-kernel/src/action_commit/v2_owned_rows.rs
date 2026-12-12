@@ -552,9 +552,7 @@ fn unguarded<X>(
     };
     for (owner, payloads) in &policy.laws {
         for payload in payloads {
-            let program = payload.program.as_ref().ok_or_else(|| {
-                unwired(&format!("{} carries no compiled program", payload.rule_id))
-            })?;
+            let program = &payload.program;
             let (mut paths, mut ignored) = (BTreeMap::new(), BTreeSet::new());
             footprint(&program.body, program, &mut paths, &mut ignored);
             for path in paths.keys().filter(|path| !path.hops.is_empty()) {

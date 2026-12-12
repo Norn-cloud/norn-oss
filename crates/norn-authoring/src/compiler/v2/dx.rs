@@ -943,8 +943,7 @@ pub(super) fn rule_payload(
         params,
         output,
         slice,
-        program: Some(core.clone()),
-        body: None,
+        program: core.clone(),
         bound: None,
         on_unknown: norn_ir::v2::closure::LawPolicy::ImplicitRefusal,
     }

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use norn_core::{ContractError, CoreEnv, Dec, EvalExit, ValidatedInputs, Value, admit_core, eval};
-use norn_expr::lower_core::{CoreCall, CoreExpr, lower_core_expr, lower_core_source};
+use norn_expr::lower_core::{CoreCall, CoreExpr, lower_core_expr};
 use norn_expr::{Number, RowExpr};
 use norn_ir::v2::core::{
     Block, CoreProgram, DateOverflowMode, Let, Literal, Op, ReadPath, ReadSource,
@@ -24,7 +24,7 @@ struct Manifest {
 
 #[derive(Deserialize)]
 struct ParityRow {
-    source: String,
+    program: CoreProgram,
     c: Option<i64>,
 }
 
@@ -37,7 +37,7 @@ struct UnsupportedRow {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Builtin {
-    PureSourceV3,
+    TypedRule,
     FirstMatch {
         score: i64,
     },
@@ -120,22 +120,28 @@ fn first_match(score: i64) -> Option<Json> {
     )
 }
 
-/// Exercise the persisted replacement, including parameter order, across
-/// both targets. The offline converter separately compares the old evaluator.
-fn pure_source_v3() -> Option<Json> {
+/// Require a typed program and reject even an explicit null source field.
+fn typed_rule() -> Option<Json> {
     use norn_checker::ifc::v2::admission::ProgramFacts;
     use norn_ir::v2::core::RulePayloadV3;
-    let bytes = include_bytes!("../../../fixtures/v2_conformance/pure-source-v3.json");
-    let mut rule: RulePayloadV3 = serde_json::from_slice(bytes).ok()?;
-    rule.program = Some(
-        norn_expr::lower_core::lower_pure_source(&rule)
-            .ok()?
-            .program,
-    );
-    rule.body = None;
-    let replay = RulePayloadV3::decode(serde_json::to_value(&rule).ok()?).ok()?;
-    if replay != rule || norn_expr::lower_core::lower_pure_source(&replay).is_ok() {
+    let bytes = include_bytes!("../../../fixtures/v2_conformance/typed-rule.json");
+    let rule: RulePayloadV3 = serde_json::from_slice(bytes).ok()?;
+    let wire = serde_json::to_value(&rule).ok()?;
+    let replay = RulePayloadV3::decode(wire.clone()).ok()?;
+    if replay != rule {
         return None;
+    }
+    let mut missing = wire.clone();
+    missing.as_object_mut()?.remove("program");
+    if RulePayloadV3::decode(missing).is_ok() {
+        return None;
+    }
+    for body in [Json::Null, json!("true")] {
+        let mut mixed = wire.clone();
+        mixed["body"] = body;
+        if RulePayloadV3::decode(mixed).is_ok() {
+            return None;
+        }
     }
     let facts = ProgramFacts::admit_rule(
         &replay,
@@ -168,7 +174,7 @@ fn pure_source_v3() -> Option<Json> {
 impl Builtin {
     fn observe(&self) -> Option<Json> {
         let (call, ty, left, right) = match self {
-            Self::PureSourceV3 => return pure_source_v3(),
+            Self::TypedRule => return typed_rule(),
             Self::FirstMatch { score } => return first_match(*score),
             Self::DateAddMonths {
                 start,
@@ -225,16 +231,12 @@ impl Builtin {
 pub fn conformance_json(manifest: &str) -> Result<String, CellError> {
     let manifest: Manifest =
         serde_json::from_str(manifest).map_err(|e| input_error("manifest", e))?;
-    let columns: BTreeMap<String, CoreType> = serde_json::from_value(json!({
-        "a": {"kind": "int", "lo": -10, "hi": 10},
-        "b": {"kind": "decimal", "scale": 2, "lo": "-100.00", "hi": "100.00"},
-        "c": {"kind": "option", "inner": {"kind": "int", "lo": 0, "hi": 9}},
-    }))
-    .map_err(|e| input_error("columns", e))?;
-    let mut parity = Vec::new();
-    for row in &manifest.parity {
-        parity.push(core_row(&row.source, row.c, &columns));
-    }
+    let parity = manifest
+        .parity
+        .into_iter()
+        .map(|row| core_row(row.program, row.c))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| input_error("parity", "invalid typed program"))?;
     let builtins = manifest
         .builtins
         .iter()
@@ -245,9 +247,9 @@ pub fn conformance_json(manifest: &str) -> Result<String, CellError> {
         .unsupported
         .iter()
         .map(|row| {
-            let construct = lower_core_source(&row.source, "root", &columns)
-                .err()
-                .map(|e| e.construct);
+            let wire = json!({"ruleId":"test","ruleVersion":"3","params":{},"output":{"kind":"bool"},"body":row.source});
+            let construct = norn_ir::v2::core::RulePayloadV3::decode(wire)
+                .err().map(|_| "text-body");
             json!({"source": row.source, "construct": construct})
         })
         .collect();
@@ -257,23 +259,15 @@ pub fn conformance_json(manifest: &str) -> Result<String, CellError> {
     .map_err(|e| input_error("conformance", e))
 }
 
-fn core_row(source: &str, c: Option<i64>, columns: &BTreeMap<String, CoreType>) -> Json {
-    let run = || -> Option<Json> {
-        let program = lower_core_source(source, "root", columns).ok()?.program;
-        let mut reads = BTreeMap::from([
-            (path("a")?, Value::Int(3)),
-            (path("b")?, Value::Dec(Dec::parse("1.25")?)),
-        ]);
-        if let Some(n) = c {
-            reads.insert(path("c")?, Value::Int(n));
-        }
-        let mut outcome = observe(program, reads)?;
-        outcome
-            .as_object_mut()?
-            .insert("source".into(), json!(source));
-        Some(outcome)
-    };
-    run().unwrap_or_else(|| json!({"source": source, "value": {"refused": source}}))
+fn core_row(program: CoreProgram, c: Option<i64>) -> Option<Json> {
+    let mut reads = BTreeMap::from([
+        (path("a")?, Value::Int(3)),
+        (path("b")?, Value::Dec(Dec::parse("1.25")?)),
+    ]);
+    if let Some(n) = c {
+        reads.insert(path("c")?, Value::Int(n));
+    }
+    observe(program, reads)
 }
 
 fn observe(program: CoreProgram, mut reads: BTreeMap<ReadPath, Value>) -> Option<Json> {

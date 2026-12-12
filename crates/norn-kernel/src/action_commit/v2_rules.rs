@@ -429,10 +429,7 @@ pub(super) fn evaluate_pure(rule: &Rule, inputs: &BTreeMap<String, Value>) -> Op
 }
 
 pub(super) fn admit<X>(payload: &RulePayloadV3, env: &CoreEnv) -> Result<Rule, Refused<X>> {
-    let program = payload
-        .program
-        .clone()
-        .ok_or_else(|| unwired(&format!("{} carries no compiled program", payload.rule_id)))?;
+    let program = payload.program.clone();
     let mut reads = BTreeMap::new();
     let mut declassify = BTreeSet::new();
     footprint(&program.body, &program, &mut reads, &mut declassify);

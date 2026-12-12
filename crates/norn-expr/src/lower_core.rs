@@ -1,51 +1,12 @@
-//! Lower the checked row-expression subset ([`RowExpr`]), and the explicit
-//! core builtins over it ([`CoreExpr`]), to a v2 typed A-normal-form
-//! [`CoreProgram`].
-//!
-//! A `root.<column>` read becomes an [`Op::Read`] of the [`ReadPath`]
-//! `<alias>.<column>`, typed by the caller's column map, never a public
-//! parameter. Only [`lower_pure_source`] binds declared inputs of a pure rule
-//! to parameters. Row reads keep their provenance, so information-flow and
-//! footprint analyses see the object property it came from. Arithmetic
-//! results take the widest refinement of their kind
-//! (`i64`, or a 96-bit decimal at the result scale), so range, overflow and
-//! totality are decided by the core checker, never assumed here. `??`
-//! lowers to `IsSome`/`Unwrap` under an `If`, and `x == null` to `IsSome`.
-//! `divRound` carries its result scale and [`Rounding`], `dateAddMonths` its
-//! [`DateOverflowMode`], and `declassify` its rule name; none has a default.
-//! Every other construct returns an explicit [`Unsupported`].
-//!
-//! # Core migration inventory (issue 467)
-//!
-//! V2 authoring in `compiler/v2/anf.rs` emits `CoreProgram` for lambdas.
-//! Kernel `v2_rules.rs`, `v2_row_laws.rs` and API `view_routes.rs` consume
-//! typed programs. `RulePayloadV3` also accepts historical rule bodies.
-//!
-//! [`lower_core_source`] preserves read provenance for literals, columns,
-//! addition, subtraction, multiplication, comparisons, Boolean operators,
-//! coalescing and conditionals. Its `row_tree.rs` projection excludes division,
-//! calls, closures, intervals, templates, assignments and dynamic or nested
-//! member access. On refusal retain the full dependency or skip optimization.
-//! The diagnostic covers the full expression until the parser supplies node
-//! spans. Programmatic input has no authored byte range.
-//!
-//! Legacy consumers still require the following migration work.
-//!
-//! - Version and replay `ZenExpression` in V1 rules, preconditions, derivations,
-//!   invariants, lifecycle guards, computed properties and UI expressions.
-//! - Migrate the builder in `compiler/expr.rs`, kernel action inputs,
-//!   preconditions and governing laws, and checker interval anchoring.
-//! - Replace parser dependencies in `check.rs` and `reads.rs` and the
-//!   `run_compiled` path in `expression.rs` after native and WebAssembly
-//!   differential checks. Guard dependency and dispatch edges before removal.
+//! Lower structured row operations to typed Core with explicit read provenance.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use norn_ir::v2::core::{
-    BinOp, Block, CoreProgram, DateOverflowMode, Let, Literal, Op, Param, ReadPath, UnOp,
+    BinOp, Block, CoreProgram, DateOverflowMode, Let, Literal, Op, ReadPath, UnOp,
 };
-use norn_ir::v2::idx::{Idx, IdxVec, ParamId, ValueId};
+use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
 use norn_ir::{DecimalLiteral, PropertyId, Rounding, UnitRef};
 
@@ -57,9 +18,6 @@ pub struct Unsupported {
     /// The construct, as a stable slug.
     pub construct: &'static str,
     pub detail: String,
-    /// Byte range of the source expression when lowering authored source.
-    /// Programmatic [`RowExpr`] lowering has no source and leaves this empty.
-    pub source_span: Option<(u32, u32)>,
 }
 
 impl fmt::Display for Unsupported {
@@ -74,7 +32,6 @@ fn unsupported(construct: &'static str, detail: impl Into<String>) -> Unsupporte
     Unsupported {
         construct,
         detail: detail.into(),
-        source_span: None,
     }
 }
 
@@ -113,7 +70,7 @@ pub fn lower_core(
     alias: &str,
     columns: &BTreeMap<String, CoreType>,
 ) -> Result<LoweredCore, Unsupported> {
-    lower_with(Origin::Row(alias), columns, |lower| lower.lower(expr))
+    lower_with(alias, columns, |lower| lower.lower(expr))
 }
 
 /// Lower a [`CoreExpr`]: [`lower_core`] plus the explicit builtins.
@@ -127,22 +84,17 @@ pub fn lower_core_expr(
     alias: &str,
     columns: &BTreeMap<String, CoreType>,
 ) -> Result<LoweredCore, Unsupported> {
-    lower_with(Origin::Row(alias), columns, |lower| lower.core(expr))
-}
-
-enum Origin<'a> {
-    Row(&'a str),
-    Inputs(BTreeMap<&'a str, ParamId>),
+    lower_with(alias, columns, |lower| lower.core(expr))
 }
 
 fn lower_with(
-    origin: Origin<'_>,
+    alias: &str,
     columns: &BTreeMap<String, CoreType>,
     root: impl FnOnce(&mut Lower<'_>) -> Result<Lowered, Unsupported>,
 ) -> Result<LoweredCore, Unsupported> {
     let mut lower = Lower {
         columns,
-        origin,
+        alias,
         next: 0,
         lets: Vec::new(),
     };
@@ -158,84 +110,6 @@ fn lower_with(
         },
         output,
     })
-}
-
-/// Parse `source`, project it onto [`RowExpr`] rooted at `root`, and lower it.
-///
-/// # Errors
-///
-/// [`Unsupported`] for malformed source, a construct outside the row subset,
-/// or one outside the lowerable fragment.
-pub fn lower_core_source(
-    source: &str,
-    root: &str,
-    columns: &BTreeMap<String, CoreType>,
-) -> Result<LoweredCore, Unsupported> {
-    project_source(source, root, |expr| lower_core(expr, root, columns))
-}
-
-/// Compile the historical body of a pure, slice-free `RuleIR` v3 rule.
-/// Unlike row projection, this creates real parameters in canonical name
-/// order, including unused declarations. Never apply this to object reads.
-///
-/// # Errors
-/// Refuses mixed representations, object slices, missing source and any
-/// unsupported expression. Admission and output checks remain mandatory.
-pub fn lower_pure_source(
-    rule: &norn_ir::v2::core::RulePayloadV3,
-) -> Result<LoweredCore, Unsupported> {
-    if rule.program.is_some() {
-        return Err(unsupported(
-            "compiled-rule",
-            "retain the existing compiled program",
-        ));
-    }
-    if !rule.slice.is_empty() {
-        return Err(unsupported(
-            "slice",
-            "preserve object read provenance with a typed rule",
-        ));
-    }
-    let body = rule
-        .body
-        .as_ref()
-        .ok_or_else(|| unsupported("missing-body", "supply a source-only v3 rule"))?;
-    project_source(body.as_str(), "input", |expr| {
-        let mut params = IdxVec::new();
-        let mut ids = BTreeMap::new();
-        for (name, ty) in &rule.params {
-            let id = params
-                .push(Param {
-                    name: name.clone(),
-                    ty: ty.clone(),
-                })
-                .map_err(|_capacity| unsupported("size", "parameter ids exhausted"))?;
-            ids.insert(name.as_str(), id);
-        }
-        let mut lowered = lower_with(Origin::Inputs(ids), &rule.params, |lower| lower.lower(expr))?;
-        lowered.program.params = params;
-        Ok(lowered)
-    })
-}
-
-fn project_source(
-    source: &str,
-    root: &str,
-    lower: impl FnOnce(&RowExpr) -> Result<LoweredCore, Unsupported>,
-) -> Result<LoweredCore, Unsupported> {
-    let span = (0, u32::try_from(source.len()).unwrap_or(u32::MAX));
-    let mut result = match crate::row_expression(source, root) {
-        Ok(Some(expr)) => lower(&expr),
-        Ok(None) => Err(unsupported(
-            "construct",
-            "outside the row-expression subset",
-        )),
-        Err(error) => Err(unsupported("syntax", error.to_string())),
-    };
-    if let Err(error) = &mut result {
-        error.source_span = Some(span);
-    }
-    result
 }
 
 const MAX_MANTISSA_DIGITS: &str = "79228162514264337593543950335";
@@ -346,7 +220,7 @@ fn join_ty(a: &CoreType, b: &CoreType) -> Result<CoreType, Unsupported> {
 
 struct Lower<'c> {
     columns: &'c BTreeMap<String, CoreType>,
-    origin: Origin<'c>,
+    alias: &'c str,
     next: u32,
     lets: Vec<Let>,
 }
@@ -446,18 +320,11 @@ impl Lower<'_> {
                 let Some(ty) = self.columns.get(name) else {
                     return Err(unsupported("column", format!("unknown column `{name}`")));
                 };
-                let op = match &self.origin {
-                    Origin::Row(alias) => Op::Read {
-                        path: ReadPath {
-                            alias: (*alias).to_owned(),
-                            hops: Vec::new(),
-                            property: PropertyId(name.clone()),
-                        },
-                    },
-                    Origin::Inputs(ids) => Op::Param {
-                        param: *ids
-                            .get(name.as_str())
-                            .ok_or_else(|| unsupported("parameter", name))?,
+                let op = Op::Read {
+                    path: ReadPath {
+                        alias: self.alias.to_owned(),
+                        hops: Vec::new(),
+                        property: PropertyId(name.clone()),
                     },
                 };
                 self.bind(ty.clone(), op)
@@ -699,34 +566,5 @@ impl Lower<'_> {
                 otherwise,
             },
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::lower_core_source;
-    use norn_ir::v2::ty::CoreType;
-    use std::collections::BTreeMap;
-
-    #[test]
-    fn unsupported_source_reports_authored_byte_ranges() {
-        use norn_ir::v2::ty::IntRange;
-
-        let columns = BTreeMap::from([(
-            "amount".to_owned(),
-            CoreType::Int(IntRange { lo: -100, hi: 100 }),
-        )]);
-        let cases = [
-            ("root.amount / 2", "construct"),
-            ("root.amount +", "syntax"),
-            ("root.amount + 'é' +", "syntax"),
-        ];
-        for (source, construct) in cases {
-            let end = u32::try_from(source.len()).unwrap_or(u32::MAX);
-            let error = lower_core_source(source, "root", &columns)
-                .expect_err("unsupported source must not fall back to ZEN evaluation");
-            assert_eq!(error.construct, construct, "source={source:?}");
-            assert_eq!(error.source_span, Some((0, end)), "source={source:?}");
-        }
     }
 }

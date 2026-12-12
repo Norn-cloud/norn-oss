@@ -209,7 +209,7 @@ pub enum ViewError {
     Withheld(PropertyId),
     /// A path through a link, which the bus does not join yet.
     HopUnsupported(ViewPath),
-    /// A program does not admit or carries no structured program.
+    /// A program does not admit.
     Admit(String),
     /// A row does not satisfy a program's input contract.
     Contract(String),
@@ -480,10 +480,7 @@ fn grouped(
 /// Admit `rule`'s structured program over its one row alias.
 fn program(rule: &RulePayloadV3) -> Result<Program, ViewError> {
     let refused = |detail: String| ViewError::Admit(format!("{}: {detail}", rule.rule_id));
-    let core = rule
-        .program
-        .clone()
-        .ok_or_else(|| refused("no structured program".to_owned()))?;
+    let core = rule.program.clone();
     let env = CoreEnv {
         aliases: rule
             .slice

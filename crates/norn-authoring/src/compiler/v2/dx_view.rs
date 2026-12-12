@@ -395,12 +395,10 @@ fn shaped(group_by: &[PropertyId], column: &ViewColumn, at: P<Node>) -> Result<(
     let grouped = match &column.value {
         ViewValue::Aggregate { .. } => true,
         ViewValue::Field { path } => key(path),
-        ViewValue::Computed { rule } => rule.program.as_ref().is_some_and(|core| {
-            reads(core).iter().all(|read| {
-                key(&ViewPath {
-                    hops: read.hops.clone(),
-                    property: read.property.clone(),
-                })
+        ViewValue::Computed { rule } => reads(&rule.program).iter().all(|read| {
+            key(&ViewPath {
+                hops: read.hops.clone(),
+                property: read.property.clone(),
             })
         }),
     };
@@ -491,9 +489,7 @@ fn joins<'a>(
 ) -> Vec<DeclaredLinkJoin> {
     let mut chains: BTreeSet<Vec<norn_ir::LinkId>> = BTreeSet::new();
     for rule in programs {
-        if let Some(core) = &rule.program {
-            chains.extend(reads(core).into_iter().map(|read| read.hops));
-        }
+        chains.extend(reads(&rule.program).into_iter().map(|read| read.hops));
     }
     for column in select {
         if let ViewValue::Field { path }

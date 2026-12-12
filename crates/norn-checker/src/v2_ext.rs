@@ -274,7 +274,7 @@ impl World {
         let (mut out, mut laws) = (Vec::new(), BTreeMap::<String, LabelSet>::new());
         for (binding, object_type) in law_flow::written(action) {
             for rule in self.governed.get(object_type).into_iter().flatten() {
-                let Some(core) = decode(rule).ok().and_then(|payload| payload.program) else {
+                let Some(core) = decode(rule).ok().map(|payload| payload.program) else {
                     continue;
                 };
                 let trigger = trigger(rule);
@@ -691,9 +691,7 @@ impl Site<'_> {
                     AdmissionRefusal::Core(error) if error.code == ErrorCode::Overlap => {
                         codes::MATCH_OVERLAP
                     }
-                    AdmissionRefusal::Core(_)
-                    | AdmissionRefusal::Lowering(_)
-                    | AdmissionRefusal::NoProgram => codes::CORE_ADMIT,
+                    AdmissionRefusal::Core(_) => codes::CORE_ADMIT,
                 };
                 self.push(code, pointer, format!("{}: {refusal}", payload.rule_id));
                 None
@@ -889,8 +887,7 @@ pub(crate) fn laws(ext: &Value) -> Vec<(String, Value)> {
 }
 
 pub(crate) fn decode(rule: &Value) -> Result<RulePayloadV3, String> {
-    serde_json::from_value(rule.clone())
-        .map_err(|error| format!("v2 rule does not decode: {error}"))
+    RulePayloadV3::decode(rule.clone()).map_err(|error| format!("v2 rule does not decode: {error}"))
 }
 
 pub(crate) fn env_of(rule: &Value) -> CoreEnv {
@@ -923,7 +920,7 @@ fn payload_json(artifact: &ArtifactEnvelope) -> Value {
 
 /// `value` with every integral number an integer again: envelope payloads
 /// hold binary64 numbers, and v2 types and ids decode only from integers.
-fn exact(value: Value) -> Value {
+pub(crate) fn exact(value: Value) -> Value {
     match value {
         Value::Number(number) => number
             .to_string()

@@ -122,7 +122,12 @@ fn program(request: &Json, fuel: &mut u64) -> Result<Json> {
         settings: &settings,
         today,
     };
-    Ok(eval::rule(request.get("program").unwrap_or(request), &ctx, fuel)?.wire())
+    let program = if request.get("ruleVersion").is_some() {
+        request
+    } else {
+        request.get("program").unwrap_or(request)
+    };
+    Ok(eval::rule(program, &ctx, fuel)?.wire())
 }
 
 /// Execute one JSON request in a fresh evaluator.

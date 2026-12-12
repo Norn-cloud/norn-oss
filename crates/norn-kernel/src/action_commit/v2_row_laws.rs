@@ -60,11 +60,8 @@ impl<'p> RowSettings<'p> {
 /// Whether any of `laws` reads a reviewed setting.
 #[must_use]
 pub fn reads_settings(laws: &[RulePayloadV3]) -> bool {
-    laws.iter().any(|law| {
-        law.program
-            .as_ref()
-            .is_some_and(|program| block_reads_settings(&program.body, program))
-    })
+    laws.iter()
+        .any(|law| block_reads_settings(&law.program.body, &law.program))
 }
 
 /// Whether `block` (or a block it nests) reads a setting.
@@ -130,10 +127,7 @@ fn evaluate(
     at: &RowSettings<'_>,
 ) -> Result<bool, String> {
     let id = &law.rule_id;
-    let program = law
-        .program
-        .clone()
-        .ok_or_else(|| format!("{id} carries no compiled program"))?;
+    let program = law.program.clone();
     let mut paths = BTreeMap::new();
     footprint(&program.body, &program, &mut paths);
     let env = CoreEnv {

@@ -108,30 +108,28 @@ pub(super) fn check(
                 .map(|s| (s.name.as_str(), s.object_type.as_str()))
                 .collect();
             let mut types: BTreeSet<_> = aliases.values().copied().collect();
-            if let Some(core) = &rule.program {
-                each_op(core, &mut |op| {
-                    let (super::Op::Read { path } | super::Op::Exists { path }) = op else {
-                        return;
+            each_op(&rule.program, &mut |op| {
+                let (super::Op::Read { path } | super::Op::Exists { path }) = op else {
+                    return;
+                };
+                let Some(mut ty) = aliases.get(path.alias.as_str()).copied() else {
+                    return;
+                };
+                for hop in &path.hops {
+                    let Some(target) = world
+                        .objects
+                        .get(ty)
+                        .and_then(|o| o.get("links"))
+                        .and_then(|links| links.get(hop.as_str()))
+                        .and_then(|link| link.get("target"))
+                        .and_then(Value::as_str)
+                    else {
+                        break;
                     };
-                    let Some(mut ty) = aliases.get(path.alias.as_str()).copied() else {
-                        return;
-                    };
-                    for hop in &path.hops {
-                        let Some(target) = world
-                            .objects
-                            .get(ty)
-                            .and_then(|o| o.get("links"))
-                            .and_then(|links| links.get(hop.as_str()))
-                            .and_then(|link| link.get("target"))
-                            .and_then(Value::as_str)
-                        else {
-                            break;
-                        };
-                        types.insert(target);
-                        ty = target;
-                    }
-                });
-            }
+                    types.insert(target);
+                    ty = target;
+                }
+            });
             input.policy.law_policies.clear();
             if let norn_ir::v2::closure::LawPolicy::Explicit(policy) = rule.on_unknown {
                 input

@@ -3,7 +3,7 @@ import { E, Norn, P, T, marking } from "@norn/authoring/v2"
 export const treasury = Norn.domain({
   namespace: "treasury",
   version: "2.0.0",
-  scope: ["branch"],
+  scope: ["org", "environment"],
   access: "treasury.cash_office",
 })
 
@@ -63,6 +63,7 @@ export const reconcileCount = Norn.action(treasury, {
       [
         { when: [P.range("0.00", "0.00")], value: "exact" },
         { when: [P.range("0.01", "50.00")], value: "minor" },
+        { when: [P.range("50.01", "100.00")], value: "major" },
       ],
       { hitPolicy: "first" },
     )

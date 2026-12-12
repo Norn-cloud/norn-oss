@@ -50,20 +50,6 @@ fn collect_v2_rule_governed_fields(
             }
         }
     }
-    if let Some(body) = v2_json_str(rule, "body") {
-        if let Ok(reads) = norn_expr::expression_reads(body, "self") {
-            out.extend(reads.fields);
-        }
-        if let Ok(paths) = norn_expr::expression_read_paths(body, "slice") {
-            for path in paths {
-                if let [alias, prop] = path.as_slice()
-                    && (aliases.is_empty() || BTreeSet::contains(&aliases, alias.as_str()))
-                {
-                    out.insert(prop.clone());
-                }
-            }
-        }
-    }
 }
 
 pub(super) fn v2_rule_used_params(rule: &norn_ir::JsonValue) -> BTreeSet<String> {

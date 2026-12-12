@@ -170,8 +170,7 @@ fn rule(
         params,
         output,
         slice,
-        program: Some(program),
-        body: None,
+        program,
         bound,
         on_unknown: unknown_policy(scope, &record)?,
     };

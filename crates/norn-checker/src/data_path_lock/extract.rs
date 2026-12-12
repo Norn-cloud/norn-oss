@@ -315,6 +315,64 @@ fn transform_hash(value: &JsonValue) -> String {
     sha256_hex(&text)
 }
 
+/// Project a single integer comparison into the law prover's input language.
+/// Everything else retains the digest of the complete typed rule.
+fn integer_refusal(rule: &JsonValue) -> Option<String> {
+    use norn_ir::v2::core::{BinOp, Literal, Op, RulePayloadV3};
+    use norn_ir::v2::ty::CoreType;
+    let rule =
+        RulePayloadV3::decode(crate::v2_ext::exact(serde_json::to_value(rule).ok()?)).ok()?;
+    let program = rule.program;
+    let [input, constant, result] = program.body.lets.as_slice() else {
+        return None;
+    };
+    let Op::Param { param } = &input.op else {
+        return None;
+    };
+    let arg = program.params.get(*param)?;
+    let Op::Const {
+        value: Literal::Int(value),
+    } = &constant.op
+    else {
+        return None;
+    };
+    let Op::Bin { fun, lhs, rhs } = &result.op else {
+        return None;
+    };
+    if rule.params.len() != 1
+        || program.params.len() != 1
+        || rule.params.get(&arg.name) != Some(&arg.ty)
+        || *lhs != input.id
+        || *rhs != constant.id
+        || result.id != program.body.result
+        || !matches!(arg.ty, CoreType::Int(_))
+        || rule.output != CoreType::Bool
+        || !arg.name.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !arg
+            .name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
+        return None;
+    }
+    let op = match fun {
+        BinOp::Le => "<=",
+        BinOp::Lt => "<",
+        BinOp::Ge => ">=",
+        BinOp::Gt => ">",
+        _ => return None,
+    };
+    norn_core::admit_core(
+        program.clone(),
+        &norn_core::CoreEnv {
+            budget: 3,
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    Some(format!("refuse:({} {op} {value})", arg.name))
+}
+
 fn input_source(name: &str) -> String {
     if name.starts_with(SYSTEM_PREFIX) {
         format!("system.{name}")
@@ -398,10 +456,9 @@ fn action_common(
                 .insert("a precondition carries no rule".to_owned());
             continue;
         };
-        common.guards.insert(v2_json_str(rule, "body").map_or_else(
-            || format!("refuse#{}", transform_hash(rule)),
-            |body| format!("refuse:{body}"),
-        ));
+        common.guards.insert(
+            integer_refusal(rule).unwrap_or_else(|| format!("refuse#{}", transform_hash(rule))),
+        );
         let facts = rule_facts(scope, rule);
         common.control.extend(facts.sources);
         common.declassifications.extend(facts.declassify);
@@ -777,11 +834,9 @@ fn rule_facts(scope: &Scope<'_>, rule: &JsonValue) -> Facts {
             .filter_map(|param| v2_json_str(param, "name"))
             .collect();
         walk(&local, &params, program, &mut facts);
-    } else if let Some(body) = v2_json_str(rule, "body") {
-        zen_facts(&local, body, &mut facts);
     } else {
         facts.opaque.insert(format!(
-            "rule `{}` carries neither a program nor a body",
+            "rule `{}` has no typed program",
             v2_json_str(rule, "ruleId").unwrap_or("?")
         ));
     }
