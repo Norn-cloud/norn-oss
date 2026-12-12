@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use norn_ir::{ArtifactEnvelope, ArtifactPayload, Diagnostic, JsonValue, PackInstance};
+use norn_ir::{ArtifactEnvelope, ArtifactPayload, JsonValue, PackInstance};
 
 use super::finding;
+use crate::Diagnostic;
 use crate::entity_scopes::scope_key;
 
 /// Admission metadata only. The checker reads the declaration from a pinned

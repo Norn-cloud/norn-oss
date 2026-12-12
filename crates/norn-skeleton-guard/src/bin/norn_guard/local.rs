@@ -14,6 +14,14 @@ use serde::Serialize;
 
 use super::{WorkspaceArgs, render_human, write_report};
 
+#[derive(Default, PartialEq, Eq)]
+enum LocalMode {
+    #[default]
+    Standard,
+    Fast,
+    Ci,
+}
+
 #[derive(Default)]
 pub(super) struct Args {
     pub(super) workspace: WorkspaceArgs,
@@ -22,8 +30,7 @@ pub(super) struct Args {
     pub(super) jobs: Option<usize>,
     pub(super) fmt: Option<bool>,
     pub(super) changed: bool,
-    pub(super) fast: bool,
-    ci: bool,
+    mode: LocalMode,
     cargo: BTreeSet<&'static str>,
     pub(super) all: bool,
 }
@@ -45,14 +52,16 @@ impl Args {
             "--fmt" if bare => self.fmt = Some(true),
             "--no-fmt" if bare => self.fmt = Some(false),
             "--changed" if bare && !local => self.changed = true,
-            "--fast" | "--no-cargo" if bare && local => self.fast = true,
+            "--fast" | "--no-cargo" if bare && local && self.mode != LocalMode::Ci => {
+                self.mode = LocalMode::Fast;
+            }
             "--clippy" if bare && local => {
                 self.cargo.insert("clippy");
             }
             "--test" if bare && local => {
                 self.cargo.insert("test");
             }
-            "--ci" if bare && local => self.ci = true,
+            "--ci" if bare && local && self.mode != LocalMode::Fast => self.mode = LocalMode::Ci,
             "--all" if bare && local => self.all = true,
             _ => return Err(format!("{command} does not support {arg}")),
         }
@@ -175,7 +184,7 @@ fn formatter(rust: &[&Path]) -> Command {
 }
 
 fn format_files(root: &Path, rust: &[PathBuf], args: &Args) -> Result<bool, String> {
-    let jobs = if args.fast {
+    let jobs = if args.mode == LocalMode::Fast {
         args.jobs
             .or_else(|| std::env::var("NORN_GUARD_JOBS").ok()?.parse().ok())
             .filter(|jobs| *jobs > 0)
@@ -405,7 +414,7 @@ pub(super) fn run(
     cache: Option<&Path>,
     config: Option<&Path>,
 ) -> Result<bool, String> {
-    if args.ci {
+    if args.mode == LocalMode::Ci {
         return affected_ci(root, args, base, config);
     }
     let start = Instant::now();
@@ -434,7 +443,7 @@ pub(super) fn run(
         report.ok &= guards.ok;
         report.guards = Some(guards);
     };
-    let paths = if local && args.fast {
+    let paths = if local && args.mode == LocalMode::Fast {
         std::thread::scope(|scope| {
             let task = scope.spawn(|| {
                 let stage = Instant::now();
@@ -454,7 +463,7 @@ pub(super) fn run(
         }
         check_changed(root, args, local, base, cache, &mut report)?
     };
-    if local && !args.fast && !args.cargo.is_empty() && report.ok {
+    if local && args.mode == LocalMode::Standard && !args.cargo.is_empty() && report.ok {
         let packages = packages(root, &paths, args.all)?;
         let jobs = args
             .jobs
@@ -500,8 +509,7 @@ fn affected_ci(
     base: Option<&str>,
     config: Option<&Path>,
 ) -> Result<bool, String> {
-    if args.fast
-        || args.all
+    if args.all
         || !args.cargo.is_empty()
         || args.workspace.json
         || args.fmt.is_some()
@@ -539,13 +547,13 @@ fn affected_ci(
     }
     let hooks = super::git(root, &["config", "--get", "core.hooksPath"]);
     if hooks.as_deref() != Some("scripts/githooks") {
-        eprintln!(
+        writeln!(io::stderr().lock(),
             "repository pre-push hook path is inactive. Run bash scripts/ci/install-githooks.sh to install it"
-        );
+        ).map_err(|err| err.to_string())?;
     }
-    eprintln!(
+    writeln!(io::stderr().lock(),
         "Affected CI groups for {head} against {pin}, Rust 1.100.0. Hosted workflow checks remain separate."
-    );
+    ).map_err(|err| err.to_string())?;
     let mut passed = true;
     for group in ["core", "checks", "native-1", "native-2"] {
         let mut command = Command::new("bash");

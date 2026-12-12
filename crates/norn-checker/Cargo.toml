@@ -38,6 +38,7 @@ norn-ir = { path = "../norn-ir" }
 # Bounded model checking of v2 domains (claims, lifecycles, invariants).
 norn-mc = { path = "../norn-mc" }
 regex-lite = "0.1.9"
+serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
 # Exact import-field paths; already locked, no-std/alloc, synchronous and sans-IO.
 serde_path_to_error = "=0.1.20"
@@ -53,7 +54,6 @@ serde_json = "1.0.150"
 jsonschema = { version = "=0.47.0", default-features = false }
 norn-testkit = { path = "../norn-testkit" }
 proptest = "1.11.0"
-serde = { version = "1.0.228", features = ["derive"] }
 
 [lints]
 workspace = true
