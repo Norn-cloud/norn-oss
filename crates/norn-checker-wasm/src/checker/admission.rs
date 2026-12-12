@@ -25,7 +25,9 @@ use super::{
 /// document, `receipt` the `norn-checker/receipt@2` document when the map is
 /// absent and `@3` when present. When an artifact is not a decodable envelope,
 /// `diagnostics` holds the decode findings and `receipt`/`receiptSha256` are
-/// `null` (fail closed).
+/// `null` (fail closed). Composition refusals may carry advisory
+/// `bindingObligations` outside the receipt. Each proposal is a candidate
+/// for explicit review and conveys no execution authority.
 ///
 /// # Errors
 ///
@@ -68,13 +70,35 @@ pub fn check_artifact_set_json(
     let bytes = checked.receipt.canonical_json().map_err(receipt_error)?;
     let receipt: Value = serde_json::from_slice(&bytes).map_err(receipt_error)?;
     let sha256 = checked.receipt.content_sha256().map_err(receipt_error)?;
-    let output = json!({
+    let mut output = json!({
         "format": CHECK_FORMAT,
         "admitted": checked.receipt.admitted,
         "diagnostics": diagnostics_to_json(&checked.diagnostics),
         "receipt": receipt,
         "receiptSha256": sha256,
     });
+    if !checked.receipt.admitted
+        && checked
+            .diagnostics
+            .iter()
+            .any(|finding| finding.code.starts_with("core.composition."))
+    {
+        let review = norn_checker::artifact_set::review_pack_bindings(
+            sources.artifacts(),
+            request
+                .preflight_base
+                .as_deref()
+                .unwrap_or_else(|| sources.base()),
+        );
+        if !review.obligations.is_empty()
+            && let Some(map) = output.as_object_mut()
+        {
+            map.insert(
+                "bindingObligations".into(),
+                serde_json::to_value(review.obligations).map_err(receipt_error)?,
+            );
+        }
+    }
     Ok(output.to_string())
 }
 

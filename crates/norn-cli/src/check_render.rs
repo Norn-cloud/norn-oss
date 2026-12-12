@@ -505,6 +505,9 @@ fn compact(report: &Value, admitted: bool, findings: &[Finding], summaries: &Sum
         "lawHonestySummary": summaries.review.law_honesty,
         "gradesSummary": summaries.review.grades,
     });
+    if let (Some(map), Some(bindings)) = (out.as_object_mut(), report.get("bindingObligations")) {
+        map.insert("bindingObligations".into(), bindings.clone());
+    }
     if let (Some(map), Some(anchoring)) = (out.as_object_mut(), &summaries.admission.anchoring) {
         map.insert("anchoringSummary".to_owned(), anchoring.clone());
     }
@@ -741,6 +744,7 @@ mod tests {
     #[test]
     fn a_refusing_grades_sidecar_refuses_and_lists_its_finding() {
         let mut report = admitted_report();
+        report["bindingObligations"] = json!([{"reason":"review_required"}]);
         report["ontologyLint"] = json!({"format":"norn-checker/ontology-lint@1","count":1,"findings":[{"code":"ontology.lint.law_magic_constant","severity":"warning","artifactId":"acme.rate.law","span":{"pointer":"/payload/response/expression"},"message":"law embeds numeric literal 42"}]});
         let raw = report.to_string();
         let sidecar = json!({"grades":[{"grade":"unknown","artifactId":"core.A.law","member":"core.a"}],"findings":[{"code":"core.laws.model_disagreement","severity":"error","artifactId":"core.A.law","member":"core.a","message":"law core.a of core.A.law: the protected rule is refused","witness":[{"input":{"amount":"0.00"},"evaluator":"exact"}]}],"refused":true,"sha256":DIGEST,"z3Available":false,"z3Note":"z3 not found on PATH"});
@@ -753,6 +757,7 @@ mod tests {
             if format == CheckFormat::Compact {
                 let parsed: Value = serde_json::from_str(&out).unwrap_or_default();
                 assert_eq!(parsed["gradesSummary"]["byGrade"]["unknown"], json!(1));
+                assert_eq!(parsed["bindingObligations"], report["bindingObligations"]);
             }
         }
     }
