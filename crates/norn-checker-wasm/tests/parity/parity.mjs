@@ -133,6 +133,41 @@ try {
   }
   pins.scopeRef = "foreign-scope";
   assert.equal(result(exercise("native", "denied", denied)).verdict, "mismatch");
+  for (const journey of ["operations", "publication"]) {
+    const fixture = suffix => JSON.parse(read(`fixtures/completeness/${journey}${suffix}.json`));
+    const base = fixture("");
+    const policy = fixture(".policy");
+    for (const window of fixture(".windows")) {
+      base.evidence.push({ pins: { ...base.pins }, observations: [], window });
+    }
+    const controls = Object.entries(fixture(".cases"));
+    assert.ok(controls.length > 0);
+    for (const [label, control] of controls) {
+      const probe = structuredClone(base);
+      const events = probe.evidence[0].observations;
+      if (control.replay !== undefined) events.push(structuredClone(events[control.replay]));
+      if (control.remove !== undefined) events.splice(control.remove, 1);
+      for (const [pointer, value] of Object.entries(control.set ?? {})) {
+        const path = pointer.split("/").slice(1);
+        let target = probe;
+        for (const key of path.slice(0, -1)) {
+          assert.ok(Object.hasOwn(target, key), pointer);
+          target = target[key];
+        }
+        assert.ok(Object.hasOwn(target, path.at(-1)), pointer);
+        target[path.at(-1)] = value;
+      }
+      for (const order of ["original", "reversed"]) {
+        if (order === "reversed") events.reverse();
+        const { reference } = JSON.parse(abi.compareClients(JSON.stringify({ probe, exercises: [], policy })));
+        const matches = reference.findings.filter(f =>
+          f.assertionId === control.assertion && (f.triggerRef ?? null) === control.trigger);
+        assert.deepEqual(matches.map(f => [f.verdict, f.reason]),
+          [[control.verdict, control.reason]], `${journey} ${label} (${order})`);
+      }
+    }
+    console.log(`ok   ${journey} ${controls.length} reviewed controls in both orders`);
+  }
   const doc = JSON.parse(read("fixtures/completeness/publication.json"));
   const policy = JSON.parse(read("fixtures/completeness/publication.policy.json"));
   for (const window of JSON.parse(read("fixtures/completeness/publication.windows.json"))) {
