@@ -17,6 +17,9 @@ pub fn compare_completeness_json(probe_json: &str) -> Result<String, String> {
 }
 
 /// Compare one client report or a denied/untested surface against a reviewed reference.
+///
+/// # Errors
+/// Returns an error if either input is malformed or the comparison cannot be encoded.
 pub fn compare_client_json(reference_json: &str, exercise_json: &str) -> Result<String, AbiError> {
     let reference =
         serde_json::from_str(reference_json).map_err(|error| AbiError::InvalidInput {

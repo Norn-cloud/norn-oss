@@ -16,6 +16,9 @@ pub fn compare_completeness(probe_json: &str) -> Result<String, JsError> {
 
 #[cfg(feature = "checker")]
 /// Compare one client projection against a reviewed reference.
+///
+/// # Errors
+/// Throws on malformed client or reference JSON.
 #[wasm_bindgen(js_name = compareClient)]
 pub fn compare_client(reference_json: &str, exercise_json: &str) -> Result<String, JsError> {
     crate::compare_client_json(reference_json, exercise_json).map_err(JsError::from)
