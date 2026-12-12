@@ -638,7 +638,10 @@ impl CellCore {
                 now_ms.saturating_add(norn_api::timers::FENCE_RETRY_MS),
             ));
         }
-        let cell = self.tenant.next_due().map_err(|refusal| refusal.code)?;
+        let cell = self
+            .tenant
+            .next_due_with_dispatch(now_ms.saturating_add(crate::actor::RECOVERY_MS))
+            .map_err(|refusal| refusal.code)?;
         self.restore_worlds().map_err(|error| error.to_string())?;
         let scenarios = self
             .worlds

@@ -302,6 +302,29 @@ impl<E: SqlEngine> Tenant<E> {
             .transpose()
     }
 
+    /// Include durable sends when a host runs a dispatch pump on its ordinary alarm.
+    /// On cold open there may be no previous alarm or outstanding expiry. Read at
+    /// most one unacknowledged envelope, independently of the sweep cursor.
+    /// # Errors
+    /// A failed deadline or outbox read must not be interpreted as an idle cell.
+    pub fn next_due_with_dispatch(&self, retry_at: u64) -> Result<Option<u64>, Refusal> {
+        let next = self.next_due()?;
+        let Some(host) = &self.peers.federation else {
+            return Ok(next);
+        };
+        if next.is_some_and(|deadline| deadline <= retry_at)
+            || host
+                .actor
+                .outbox(0, 1)
+                .map_err(Refusal::host)?
+                .value
+                .is_empty()
+        {
+            return Ok(next);
+        }
+        Ok(Some(retry_at))
+    }
+
     pub(crate) fn next_with_federation(&self, next: Option<u64>) -> Result<Option<u64>, Refusal> {
         let Some(host) = &self.peers.federation else {
             return Ok(next);

@@ -63,10 +63,9 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
             HostStore::from_engine_bound(engine, model.clone(), &owner.cell)
         };
         let copy = store(&format!("{file}.native"))?;
-        let scope_key = scope("org", env).key();
         let db = store(file)?;
         let peers = BTreeMap::from([a, b]);
-        let native = NornCell::open(copy, scope_key, owner.clone(), topology.clone())?;
+        let native = NornCell::open(copy, tenant.scope().key(), owner.clone(), topology.clone())?;
         let approval = TopologyApproval {
             scope: tenant.scope().as_scope_ref(),
             graph_digest: graph.digest()?,
@@ -113,6 +112,12 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
             let row = json!([head, owner.generation, rights, used, states, pending]);
             Ok((rights, row))
         };
+        for (native, host) in [(x, &*a), (y, &*b)] {
+            let retry = (!native.outbox(0, 1)?.value.is_empty()).then_some(20);
+            let expected = native.next_expiry()?.into_iter().chain(retry).min();
+            let wake = host.next_due_with_dispatch(20).map_err(|e| e.code)?;
+            assert_eq!(wake, expected, "{step}");
+        }
         for (left, right) in [(x, y), (actor(a)?.actor(), actor(b)?.actor())] {
             let ((src, from), (dst, to)) = (project(left)?, project(right)?);
             let flight = 100u64.checked_sub(src.saturating_add(dst)).ok_or("cap")?;
@@ -238,13 +243,9 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     assert!(open("a", 1).is_err());
     let (x, mut a) = mount("a", 1, 1, "dev", Current)?;
     check("rotated", &x, &mut a, &y, &mut b)?;
-    assert!(!actor(&mut a)?.acknowledge_dispatch(
-        12,
-        prepared.first().ok_or("missing")?,
-        Some(DispatchResponse {
-            status: reply.status,
-            body: reply.body
-        })
-    )?);
+    let stale = prepared.first().ok_or("missing")?;
+    let (status, body) = (reply.status, reply.body);
+    let ack = DispatchResponse { status, body };
+    assert!(!actor(&mut a)?.acknowledge_dispatch(12, stale, Some(ack))?);
     Ok(())
 }
