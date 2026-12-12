@@ -334,6 +334,14 @@ class WorkflowTests(unittest.TestCase):
                     self.assertIn("--keep-going", config["script"].split())
                     self.assertIn("--all-targets", config["script"].split())
 
+    def test_isolated_authoring_runs_every_dependency_in_the_shared_pass(self):
+        tasks = yaml.safe_load((affected.REPO / "tools/norn-ts/moon.yml").read_text())["tasks"]
+        self.assertEqual(tasks["test"]["deps"], ["~:prepare"])
+        self.assertEqual(set(tasks["prepare"]["deps"]), {
+            "~:install", "~:typecheck", "~:fixtures", "~:smoke", "rust:native", "wasm:checker", "wasm:cell"})
+        self.assertEqual(tasks["smoke"]["deps"], ["rust:native"])
+        self.assertIn("authoring-tests.sh --smoke", tasks["smoke"]["script"])
+
     def test_runner_profiles_preserve_affected_tasks_and_cache_authority(self):
         with tempfile.TemporaryDirectory() as tmp:
             def stub(name, script):
@@ -364,10 +372,16 @@ class WorkflowTests(unittest.TestCase):
                     settings = dict(env, RUNNER_ENVIRONMENT=runner, CPUS=str(cpus), **overrides)
                     output = subprocess.check_output(cmd, cwd=affected.REPO, env=settings, text=True)
                     runs = [line for line in output.splitlines() if line.startswith("RUN ")]
-                    groups = ["rust:clippy wasm:parity", "authoring:test"] if cpus <= 4 else [
+                    groups = ["rust:clippy wasm:parity authoring:prepare",
+                              "authoring:test --upstream none --cache off"] if cpus <= 4 else [
                         "rust:clippy wasm:parity authoring:test"]
                     self.assertEqual(runs, [
                         f"RUN {limits} norn-ir read-only run {group} --summary detailed" for group in groups])
+            stub("moon", 'echo "$*"; exit 19')
+            failed = subprocess.run(cmd, cwd=affected.REPO, env=dict(env, CPUS="4"), capture_output=True, text=True)
+            self.assertEqual(failed.returncode, 19)
+            self.assertIn("authoring:prepare", failed.stdout)
+            self.assertNotIn("run authoring:test", failed.stdout)
             bad = subprocess.run(cmd, cwd=affected.REPO, env=dict(env, NORN_CI_PROFILE="typo"), capture_output=True)
             self.assertEqual(bad.returncode, 2)
             self.assertIn(b"NORN_CI_PROFILE", bad.stderr)

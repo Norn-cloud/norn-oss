@@ -30,7 +30,6 @@ export NORN_CHECKER_WASM_PKG="$PWD/target/moon/wasm/checker"
 # Runnable status tests compile Rust test targets; in CI they run as
 # scripts:runnable-status in native-1 where target/ is already warm.
 export NORN_SKIP_RUNNABLE_STATUS="${NORN_SKIP_RUNNABLE_STATUS:-1}"
-domain_smoke
 run_authoring_tests() (
   cd tools/norn-ts
   export LC_ALL=C

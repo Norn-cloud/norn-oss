@@ -10,7 +10,9 @@ export NORN_BIN="$PWD/target/moon/native/norn"
 export NORN_DEV_HOST_BIN="$PWD/target/moon/native/norn-dev-host"
 # Generate into scratch because concurrent checks read the committed files.
 "$NORN_BIN" openapi > "$upstream/norn-api.openapi.json"
+diff -u sdks/openapi/norn-api.openapi.json "$upstream/norn-api.openapi.json"
 (cd packages/norn-sdk && bun run openapi-typescript "$upstream/norn-api.openapi.json" -o "$upstream/norn-api.ts")
+diff -u packages/norn-sdk/src/generated/norn-api.ts "$upstream/norn-api.ts"
 if command -v uv > /dev/null 2>&1; then
   uv venv --quiet --python python3 "$upstream/openapi-venv"
   uv pip install --quiet --python "$upstream/openapi-venv/bin/python" openapi-spec-validator==0.9.0
@@ -19,6 +21,4 @@ else
   "$upstream/openapi-venv/bin/python" -m pip install --disable-pip-version-check --no-input openapi-spec-validator==0.9.0
 fi
 "$upstream/openapi-venv/bin/python" -m openapi_spec_validator "$upstream/norn-api.openapi.json"
-diff -u sdks/openapi/norn-api.openapi.json "$upstream/norn-api.openapi.json"
-diff -u packages/norn-sdk/src/generated/norn-api.ts "$upstream/norn-api.ts"
 bash sdks/python/run-demo.sh "$upstream/python-client"

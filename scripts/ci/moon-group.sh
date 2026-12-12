@@ -141,9 +141,10 @@ if [[ $group == checks && " ${targets[*]} " == *" authoring:test "* && ${#target
   for target in "${targets[@]}"; do
     [[ $target == authoring:test ]] || other_targets+=("$target")
   done
-  if (( ${#other_targets[@]} > 0 )); then
-    moon run "${other_targets[@]}" "$@"
-  fi
-  exec moon run authoring:test "$@"
+  # Share native and WASM producers with parity and clients, even on a cold
+  # read-only cache. Only the test body runs alone. Never reuse a result
+  # hashed without its dependencies or publish one under that reduced key.
+  moon run "${other_targets[@]}" authoring:prepare "$@"
+  exec moon run authoring:test --upstream none --cache off "$@"
 fi
 exec moon run "${targets[@]}" "$@"
