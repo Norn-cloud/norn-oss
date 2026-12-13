@@ -599,10 +599,10 @@ impl<E: SqlEngine> DevHost<E> {
         if let Some(policy) = &self.pack_seal {
             let (audited, _, cell_id) = self.audit_store_with(store, None)?;
             if audited != *active {
-                return Err(if audited.version != active.version {
-                    stale()
-                } else {
+                return Err(if audited.version == active.version {
                     denied()
+                } else {
+                    stale()
                 });
             }
             policy.review(

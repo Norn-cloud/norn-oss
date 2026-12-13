@@ -362,7 +362,7 @@ mod tests {
 
     fn open_host(path: &std::path::Path, scope: &CellScope, set: &str, receipt: &str, seal: Option<&PackSeal>) -> Result<DevHost<NativeEngine>, Box<dyn std::error::Error>> {
         let mut input = def_input(set.to_owned(), receipt, 1);
-        if let Some(pin) = seal { input.diff["packSealPolicy"] = pin.fingerprint().map_err(|e| e.message)?.into(); }
+        if let Some(pin) = seal { input.diff = serde_json::json!({ "packSealPolicy": pin.fingerprint().map_err(|e| e.message)? }); }
         DevHost::from_store(HostStore::provision_definitions(NativeEngine::open(path, StoreOptions::default())?, reopen_model(set, Serving::ACTIONS).map_err(|e| e.message)?, &input, &scope.key())?, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message.into())
     }
     #[test]
