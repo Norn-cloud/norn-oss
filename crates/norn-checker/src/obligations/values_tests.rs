@@ -362,9 +362,8 @@ fn a_sum_past_the_exact_range_at_the_working_scale_is_unknown() {
 type Atom = (BinOp, i128, bool);
 type Shape = (Atom, BinOp, Atom, bool);
 
-fn integral() -> &'static PropertyType {
-    let desc = json!({"kind":"integer"});
-    Box::leak(Box::new(serde_json::from_value(desc).expect("integer")))
+fn property(desc: Value) -> PropertyType {
+    serde_json::from_value(desc).expect("property type")
 }
 
 fn bounded(int: bool, value: i128) -> i128 {
@@ -462,11 +461,13 @@ proptest! {
         shape in int_shapes(),
         points in prop::collection::vec(near_i64(), 1..12),
     ) {
+        let int_ty = property(json!({"kind":"integer"}));
+        let dec0 = property(json!({"kind":"decimal","scale":0}));
         for (kind, int, fits) in [
-            (integral(), true, true),
-            (integral(), false, true),
-            (scaled(0), false, true),
-            (scaled(0), true, false),
+            (&int_ty, true, true),
+            (&int_ty, false, true),
+            (&dec0, false, true),
+            (&dec0, true, false),
         ] {
             let fields = table([("n", kind, None)].into_iter());
             let domain = matches!(kind, PropertyType::Integer { .. });
@@ -514,43 +515,45 @@ proptest! {
             }
         }
     }
-}
 
-#[test]
-fn an_integer_property_is_signed_64_bit_under_any_tighter_storage_bound() {
-    let huge = "100000000000000000000000";
-    let (lo, hi, ten) = (i128::from(i64::MIN), i128::from(i64::MAX), 10_i128.pow(23));
-    let wide = json!({"min": format!("-{huge}"), "max": huge});
-    let int = json!({"kind":"integer"});
-    let dec0 = json!({"kind":"decimal","scale":0});
-    for (kind, amount, expected) in [
-        (&int, json!({"max":"10"}), (Some(lo), Some(10))),
-        (&int, wide.clone(), (Some(lo), Some(hi))),
-        (&dec0, wide, (Some(-ten), Some(ten))),
-    ] {
-        let mut e = bounded_entity(&[], &amount, &json!({}));
-        e["payload"]["objectType"]["properties"][1]["type"] = kind.clone();
-        let catalog = EffectiveCatalog::from_artifacts_with_registry(&pool(&[e]), &BTreeSet::new());
-        let object = catalog.by_artifact.values().find_map(|o| o.as_ref().ok());
-        let fields = object_table(object.expect("object"));
-        let field = fields.get("amount").expect("amount");
-        assert_eq!((field.min, field.max), expected, "{kind}");
-        let paid = fields.get("paid").map(|paid| (paid.min, paid.max));
-        assert_eq!(paid, Some((None, None)));
-    }
-    let past = (BinOp::Gt, hi, true);
-    let program = int_or_wide(false, &(past, BinOp::And, past, false));
-    for (kind, never) in [(integral(), true), (scaled(0), false)] {
-        let fields = table([("n", kind, None)].into_iter());
-        let normal = normalize(&program, "self", &fields).expect("decimal read fits");
-        let mut work = u64::MAX;
-        let verdict = decide(&normal.node, &fields, &BTreeSet::from([0]), &mut work);
-        let outside =
-            matches!(&verdict, Ok(Decision::Contingent(yes, _)) if yes.first() > Some(&hi));
-        assert!(if never {
-            matches!(verdict, Ok(Decision::Never))
-        } else {
-            outside
-        });
+    #[test]
+    fn an_integer_property_is_signed_64_bit_under_any_tighter_storage_bound(
+        max in i64::MIN..=i64::MAX,
+    ) {
+        let huge = "100000000000000000000000";
+        let (lo, hi, ten) = (i128::from(i64::MIN), i128::from(i64::MAX), 10_i128.pow(23));
+        let wide = json!({"min": format!("-{huge}"), "max": huge});
+        let int = json!({"kind":"integer"});
+        let dec0 = json!({"kind":"decimal","scale":0});
+        for (kind, amount, expected) in [
+            (&int, json!({"max": max.to_string()}), (Some(lo), Some(i128::from(max)))),
+            (&int, wide.clone(), (Some(lo), Some(hi))),
+            (&dec0, wide, (Some(-ten), Some(ten))),
+        ] {
+            let mut e = bounded_entity(&[], &amount, &json!({}));
+            e["payload"]["objectType"]["properties"][1]["type"] = kind.clone();
+            let catalog =
+                EffectiveCatalog::from_artifacts_with_registry(&pool(&[e]), &BTreeSet::new());
+            let object = catalog.by_artifact.values().find_map(|o| o.as_ref().ok());
+            let fields = object_table(object.expect("object"));
+            let field = fields.get("amount").expect("amount");
+            prop_assert_eq!((field.min, field.max), expected, "{} {}", kind, amount);
+            let paid = fields.get("paid").map(|paid| (paid.min, paid.max));
+            prop_assert_eq!(paid, Some((None, None)));
+        }
+        let past = (BinOp::Gt, hi, true);
+        let program = int_or_wide(false, &(past, BinOp::And, past, false));
+        let (int_ty, dec0_ty) = (property(int), property(dec0));
+        for (kind, never) in [(&int_ty, true), (&dec0_ty, false)] {
+            let fields = table([("n", kind, None)].into_iter());
+            let normal = normalize(&program, "self", &fields).expect("decimal read fits");
+            let mut work = u64::MAX;
+            let verdict = decide(&normal.node, &fields, &BTreeSet::from([0]), &mut work);
+            let outside = matches!(
+                &verdict,
+                Ok(Decision::Contingent(yes, _)) if matches!(yes.as_slice(), [first, ..] if *first > hi)
+            );
+            prop_assert!(if never { matches!(verdict, Ok(Decision::Never)) } else { outside });
+        }
     }
 }
