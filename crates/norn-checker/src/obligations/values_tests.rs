@@ -8,6 +8,8 @@ use norn_testkit::hegel::{TestCase, one_of, tuples};
 
 const D2_LO: &str = "-792281625142643375935439503.35";
 const D2_HI: &str = "792281625142643375935439503.35";
+const STORED_LO: &str = "-1000000000000.00";
+const STORED_HI: &str = "1000000000000.00";
 const D6_LO: &str = "-79228162514264337593543.950335";
 const D6_HI: &str = "79228162514264337593543.950335";
 
@@ -94,7 +96,10 @@ fn scaled(scale: u64) -> &'static PropertyType {
 }
 
 fn emit_atom(ops: &mut Vec<(CoreType, Op)>, (term, op, val): (u8, BinOp, i64)) -> ValueId {
-    let d2 = dec(2, D2_LO, D2_HI);
+    let (d2, sum) = (
+        dec(2, STORED_LO, STORED_HI),
+        dec(2, "-2000000000000.00", "2000000000000.00"),
+    );
     let mut push = |ty, item| {
         let id = vid(u32::try_from(ops.len()).expect("id"));
         ops.push((ty, item));
@@ -106,7 +111,7 @@ fn emit_atom(ops: &mut Vec<(CoreType, Op)>, (term, op, val): (u8, BinOp, i64)) -
         _ => {
             let (first, second) = (push(d2.clone(), rd("a")), push(d2.clone(), rd("b")));
             let fun = if term == 2 { BinOp::Add } else { BinOp::Sub };
-            push(d2.clone(), bin(fun, first, second))
+            push(sum, bin(fun, first, second))
         }
     };
     let rhs = if val < 0 && val.unsigned_abs().is_multiple_of(2) {
@@ -215,7 +220,8 @@ fn pipeline_findings_agree_with_the_evaluator() {
         }
         let guard = serde_json::to_value(&stored).expect("guard");
         let floor = law("test.floor", None, &cmp("amount", BinOp::Gt, "10"));
-        let artifacts = [entity(&[guard]), subject, floor];
+        let stored = json!({"min": STORED_LO, "max": STORED_HI});
+        let artifacts = [bounded_entity(&[guard], &stored, &stored), subject, floor];
         let checks = run(&artifacts);
         assert_eq!(&checks, &run(&artifacts));
         if excused {
@@ -432,6 +438,11 @@ fn an_integer_read_needs_an_integer_property_and_a_wide_decimal_fits_both() {
             ] {
                 let normal = match normal {
                     Ok(normal) => normal,
+                    Err(reason) if reason == "decimal exceeds bounded arithmetic range" => {
+                        let wide = |(_, b, _): &Atom| bounded(int, *b).unsigned_abs() > 1_000_000;
+                        assert!(fits && (wide(&shape.0) || wide(&shape.2)), "{reason}");
+                        continue;
+                    }
                     Err(reason) => {
                         assert!(!fits && reason.contains("numeric contract"), "{reason}");
                         continue;
@@ -483,17 +494,25 @@ fn an_integer_property_is_signed_64_bit_under_any_tighter_storage_bound() {
             (
                 &int,
                 json!({"max": max.to_string()}),
-                (Some(lo), Some(i128::from(max))),
+                Some((Some(lo), Some(i128::from(max)))),
             ),
-            (&int, wide.clone(), (Some(lo), Some(hi))),
-            (&dec0, wide, (Some(-ten), Some(ten))),
+            (&int, wide.clone(), None),
+            (&dec0, wide, Some((Some(-ten), Some(ten)))),
         ] {
             let mut e = bounded_entity(&[], &amount, &json!({}));
             e["payload"]["objectType"]["properties"][1]["type"] = kind.clone();
             let catalog =
                 EffectiveCatalog::from_artifacts_with_registry(&pool(&[e]), &BTreeSet::new());
-            let object = catalog.by_artifact.values().find_map(|o| o.as_ref().ok());
-            let fields = object_table(object.expect("object"));
+            let object = catalog.by_artifact.values().next().expect("entity");
+            let Some(expected) = expected else {
+                let refusal = object.as_ref().err().map(|d| d.code.as_str());
+                assert_eq!(
+                    refusal,
+                    Some(crate::property_types::codes::BOUND_NOT_INTEGER)
+                );
+                continue;
+            };
+            let fields = object_table(object.as_ref().expect("object"));
             let field = fields.get("amount").expect("amount");
             assert_eq!((field.min, field.max), expected, "{kind} {amount}");
             let paid = fields.get("paid").map(|paid| (paid.min, paid.max));
@@ -504,7 +523,12 @@ fn an_integer_property_is_signed_64_bit_under_any_tighter_storage_bound() {
         let (int_ty, dec0_ty) = (property(int), property(dec0));
         for (kind, never) in [(&int_ty, true), (&dec0_ty, false)] {
             let fields = table([("n", kind, None)].into_iter());
-            let normal = normalize(&program, "self", &fields).expect("decimal read fits");
+            let refused = normalize(&program, "self", &fields).err();
+            assert_eq!(
+                refused.as_deref(),
+                Some("decimal exceeds bounded arithmetic range")
+            );
+            let normal = typed_guard_normal(&program, &fields).expect("decimal read fits");
             let mut work = u64::MAX;
             let verdict = decide(&normal.node, &fields, &BTreeSet::from([0]), &mut work);
             let outside = matches!(

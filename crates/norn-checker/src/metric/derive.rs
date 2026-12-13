@@ -920,15 +920,14 @@ mod ontology_derived_measures {
         entity.namespace = "demo".to_owned();
         entity.name = "Conversion".to_owned();
         entity.payload = payload(&ArtifactKind::Entity, &root);
-        #[rustfmt::skip]
         let artifact: ArtifactEnvelope = serde_json::from_value(serde_json::json!({
             "irVersion":"0.1","artifactId":"demo.mass_conservation.law","kind":"law","namespace":"demo","name":"mass_conservation","version":entity.version,"lifecycle":"draft","scope":entity.scope,
             "dependencies":[{"artifactId":entity.artifact_id,"kind":"entity","version":entity.version,"required":true}],"provenance":{"source":"authoring_sdk"},
             "payload":{"lawVersion":"0.1","id":"demo.mass_conservation","owner":"demo","severity":"error","rationale":"mass conservation","provenance":{"source":"authoring_sdk"},"scope":{"root":{"kind":"entity","id":"demo.Conversion"},"objectTypes":["demo.Conversion"]},"subject":"demo.Conversion","modality":{"kind":"always"},"response":{"kind":"predicate","expression":{"params":[],"body":{"lets":[
-                {"id":0,"ty":{"kind":"quantity","amount":{"scale":2,"lo":"-999999999999.99","hi":"999999999999.99"},"unit":{"code":"g","system":"ucum"}},"op":{"kind":"read","path":{"alias":"self","property":"input"}}},
-                {"id":1,"ty":{"kind":"quantity","amount":{"scale":2,"lo":"-999999999999.99","hi":"999999999999.99"},"unit":{"code":"g","system":"ucum"}},"op":{"kind":"read","path":{"alias":"self","property":"recovered"}}},
-                {"id":2,"ty":{"kind":"quantity","amount":{"scale":2,"lo":"-999999999999.99","hi":"999999999999.99"},"unit":{"code":"g","system":"ucum"}},"op":{"kind":"read","path":{"alias":"self","property":"loss"}}},
-                {"id":3,"ty":{"kind":"quantity","amount":{"scale":2,"lo":"-1999999999999.98","hi":"1999999999999.98"},"unit":{"code":"g","system":"ucum"}},"op":{"kind":"bin","fun":"add","lhs":1,"rhs":2}},
+                {"id":0,"ty":{"kind":"quantity","amount":{"scale":3,"lo":"-999999999999.999","hi":"999999999999.999"},"unit":{"code":"g","system":"ucum"}},"op":{"kind":"read","path":{"alias":"self","property":"input"}}},
+                {"id":1,"ty":{"kind":"quantity","amount":{"scale":3,"lo":"-999999999999.999","hi":"999999999999.999"},"unit":{"code":"g","system":"ucum"}},"op":{"kind":"read","path":{"alias":"self","property":"recovered"}}},
+                {"id":2,"ty":{"kind":"quantity","amount":{"scale":3,"lo":"-999999999999.999","hi":"999999999999.999"},"unit":{"code":"g","system":"ucum"}},"op":{"kind":"read","path":{"alias":"self","property":"loss"}}},
+                {"id":3,"ty":{"kind":"quantity","amount":{"scale":3,"lo":"-1999999999999.998","hi":"1999999999999.998"},"unit":{"code":"g","system":"ucum"}},"op":{"kind":"bin","fun":"add","lhs":1,"rhs":2}},
                 {"id":4,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":3}}
             ],"result":4}}}}
         })).expect("law artifact");
