@@ -18,14 +18,21 @@ pub(in crate::entity_model) fn check_snapshot(
 }
 
 fn check_reads(core: &norn_core::AdmittedCore, properties: &SnapshotDomains) -> Result<(), String> {
+    let presence_only = std::cell::LazyCell::new(|| presence_predicate(core));
     for (path, actual) in core.read_types() {
         let name = path.property.as_str();
-        let Some(domains) = properties.fields.get(name) else {
+        let Some(field) = properties.fields.get(name) else {
             if properties.scope == SnapshotScope::LocalSubtype {
                 continue;
             }
             return Err(format!("unknown property {name:?}"));
         };
+        let domains = &field.domains;
+        if field.presence_only && !(*presence_only && matches!(actual, CoreType::Option { .. })) {
+            return Err(format!(
+                "currency-bound property {name:?} supports only presence tests"
+            ));
+        }
         if (properties.scope == SnapshotScope::Complete && domains.is_empty())
             || !domains.iter().all(|domain| {
                 domain
@@ -39,6 +46,29 @@ fn check_reads(core: &norn_core::AdmittedCore, properties: &SnapshotDomains) -> 
         }
     }
     Ok(())
+}
+
+/// A currency carried by a sibling property is unavailable to numeric Core
+/// operations. Only allow flat Boolean combinations of option presence tests.
+/// Excluding equality, extraction and nested blocks prevents losing the unit.
+fn presence_predicate(core: &norn_core::AdmittedCore) -> bool {
+    use norn_ir::v2::core::{BinOp, Op, UnOp};
+    matches!(core.range(), norn_core::Abs::Bool)
+        && core.program().tables.is_empty()
+        && core.program().body.lets.iter().all(|binding| {
+            matches!(
+                &binding.op,
+                Op::Read { .. }
+                    | Op::Un {
+                        fun: UnOp::IsSome | UnOp::Not,
+                        ..
+                    }
+                    | Op::Bin {
+                        fun: BinOp::And | BinOp::Or,
+                        ..
+                    }
+            )
+        })
 }
 
 /// UTF-8 byte bounds overapproximate text on input. On output, each
@@ -70,7 +100,7 @@ pub(in crate::entity_model) fn check_computed(
         let base = member
             .base()
             .ok_or_else(|| "unresolved computed property type".to_owned())?;
-        let mut target = property_core_domain(base, &constraints)
+        let mut target = property_core_domain(base, &constraints, false)
             .ok_or_else(|| "unsupported computed result domain".to_owned())?;
         if !member.nullable()
             && let CoreType::Option { inner } = target
@@ -115,6 +145,7 @@ pub(in crate::entity_model) fn check_computed(
 pub(super) fn property_core_domain(
     ty: &PropertyType,
     constraints: &[&PropertyConstraints],
+    presence_only: bool,
 ) -> Option<CoreType> {
     let nullable = constraints.iter().any(|constraint| constraint.nullable);
     let mut domain = match ty {
@@ -158,7 +189,10 @@ pub(super) fn property_core_domain(
             unit_source,
             ..
         } => {
-            if currency_source.is_some() || per_unit.is_some() || !unit_source.is_empty() {
+            if (currency_source.is_some() && !presence_only)
+                || per_unit.is_some()
+                || !unit_source.is_empty()
+            {
                 return None;
             }
             let scale = u8::try_from(scale.0).ok()?;

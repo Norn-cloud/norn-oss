@@ -1312,6 +1312,7 @@ impl<'a> Checker<'a, '_> {
         let mut fields = BTreeMap::new();
         for (id, variants) in declarations {
             let mut domains = Vec::new();
+            let mut presence_only = false;
             for (ty, own) in variants {
                 let resolved = self.property_types.resolve(ty, self.context.registry);
                 if self.local_only
@@ -1323,13 +1324,28 @@ impl<'a> Checker<'a, '_> {
                     TypeResolution::Base(base) => {
                         let mut constraints = vec![own];
                         constraints.extend(resolved.chain.iter().copied());
-                        property_core_domain(base, &constraints)
+                        let currency = matches!(
+                            base,
+                            PropertyType::Decimal {
+                                currency_source: Some(_),
+                                unit: None,
+                                ..
+                            }
+                        );
+                        presence_only |= currency;
+                        property_core_domain(base, &constraints, currency)
                     }
                     TypeResolution::Registry | TypeResolution::Unresolved { .. } => None,
                 };
                 domains.push(domain);
             }
-            fields.insert(id, domains);
+            fields.insert(
+                id,
+                SnapshotField {
+                    domains,
+                    presence_only,
+                },
+            );
         }
         let scope = if inherited {
             SnapshotScope::LocalSubtype
@@ -1347,8 +1363,13 @@ type PropertyDeclarations<'a> = BTreeMap<String, Vec<(&'a PropertyType, &'a Prop
 /// Only standalone checks can defer external declarations. An unsupported
 /// known type stays in the list as None and always refuses the read.
 pub(super) struct SnapshotDomains {
-    fields: BTreeMap<String, Vec<Option<CoreType>>>,
+    fields: BTreeMap<String, SnapshotField>,
     scope: SnapshotScope,
+}
+
+struct SnapshotField {
+    domains: Vec<Option<CoreType>>,
+    presence_only: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -170,7 +170,7 @@ pub(crate) fn invariant(id: &str, holds: bool, message: &str) -> Value {
 }
 
 pub(crate) fn nonempty_code(id: &str) -> Value {
-    let text = json!({"kind":"text","maxBytes":4294967295_u32});
+    let text = json!({"kind":"text","maxBytes":norn_ir::ValueLimits::DEFAULT.effective_string_max_bytes(None)});
     with_body(
         id,
         json!({"lets":[
@@ -182,7 +182,7 @@ pub(crate) fn nonempty_code(id: &str) -> Value {
     )
 }
 
-fn with_body(id: &str, body: Value, message: &str) -> Value {
+pub(crate) fn with_body(id: &str, body: Value, message: &str) -> Value {
     json!({
         "id": id,
         "classification": "integrity",

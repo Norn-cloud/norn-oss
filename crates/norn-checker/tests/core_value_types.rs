@@ -127,35 +127,36 @@ fn receipt_sources_for(artifacts: &[ArtifactEnvelope]) -> TestResult<ReceiptSour
 }
 
 #[test]
+#[rustfmt::skip]
 fn abstract_decimal_binding_invariant_is_rejected_without_concrete_units() -> TestResult {
-    let conversion = interface_envelope(
-        "core.Conversion.interface",
-        "Conversion",
-        &serde_json::from_str(include_str!("fixtures/abstract-conversion.json"))?,
-    )?;
-    let artifacts = [conversion];
-    let limits = ResourceLimitProfile::norn_limits_v1();
-    let registry = BTreeSet::new();
-    let context = EntityArtifactSetContext {
-        registry: &registry,
-        base: &[],
-        tenant: None,
-    };
-    let checked =
-        check_artifact_set_with_receipt(&receipt_sources_for(&artifacts)?, &context, &limits)?;
-    assert!(
-        !checked.receipt.admitted,
-        "an abstract decimal binding cannot soundly type a Core invariant read"
-    );
-    assert!(
-        checked
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code
-                == "object_type.validation.invalid_invariant_expression"),
-        "{:?}",
-        checked.diagnostics
-    );
+    let artifacts = [interface_envelope("core.Conversion.interface", "Conversion",
+        &serde_json::from_str(include_str!("fixtures/abstract-conversion.json"))?)?];
+    let context = EntityArtifactSetContext { registry: &BTreeSet::new(), base: &[], tenant: None };
+    let checked = check_artifact_set_with_receipt(&receipt_sources_for(&artifacts)?, &context, &ResourceLimitProfile::norn_limits_v1())?;
+    assert!(!checked.receipt.admitted, "abstract decimal binding lacks concrete units");
+    assert!(checked.diagnostics.iter().any(|d| d.code == "object_type.validation.invalid_invariant_expression"), "{:?}", checked.diagnostics);
+    Ok(())
+}
+
+#[test]
+#[rustfmt::skip]
+fn currency_presence_does_not_authorize_numeric_reads() -> TestResult {
+    let decimal = json!({"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"});
+    let read = json!({"id":0,"ty":{"kind":"option","inner":decimal},"op":{"kind":"read","path":{"alias":"self","property":"price"}}});
+    let present = json!({"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}});
+    let amount = json!({"id":2,"ty":decimal,"op":{"kind":"unwrap","value":0}});
+    let zero = json!({"id":3,"ty":decimal,"op":{"kind":"const","value":{"kind":"decimal","value":"0"}}});
+    let positive = json!({"id":4,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":2,"rhs":3}});
+    let branch = json!({"id":5,"ty":{"kind":"bool"},"op":{"kind":"if","cond":1,"then":{"lets":[amount,zero,positive],"result":4},"otherwise":{"lets":[],"result":1}}});
+    for (body, allowed) in [(json!({"lets":[read,present],"result":1}), true), (json!({"lets":[read,present,branch],"result":5}), false)] {
+        let interface = serde_json::from_value(json!({"name":"test.Price","properties":[
+            {"id":"price","type":{"kind":"decimal","scale":6,"currencySource":{"links":[],"property":"currency"}},"constraints":{"nullable":true}},
+            {"id":"currency","type":{"kind":"enum","values":[{"value":"USD"},{"value":"EUR"}]}}],
+            "invariants":[ir::with_body("price_check",body,"price")]}))?;
+        let diagnostics = norn_checker::check_interface_local(&interface);
+        assert_eq!(diagnostics.is_empty(), allowed, "{diagnostics:?}");
+        if !allowed { assert!(diagnostics.iter().any(|d| d.message.contains("only presence tests")), "{diagnostics:?}"); }
+    }
     Ok(())
 }
 
