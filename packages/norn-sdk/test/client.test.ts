@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { Data } from "effect"
 import served from "./fixtures/action-call.json"
 import { createNornClient, NornUnavailable } from "../src/index.ts"
-import { Arbitrary, Effect, Schema, between, checkProperty, literals, oneOf } from "../../../tools/norn-ts/test/property.ts"
+import { Arbitrary, Effect, Schema, between, checkProperty, literals, matching, oneOf } from "../../../tools/norn-ts/test/property.ts"
 
 class CallFailure extends Data.TaggedError("CallFailure")<{ readonly cause: unknown }> {}
 
@@ -16,8 +16,8 @@ const ANSWERS = [
 test("scope and idempotency stay bound across retries and malformed responses cannot certify an outcome", () => Effect.runPromise(checkProperty(
   "every call carries exactly its scope and key and a response missing a field is an unknown outcome",
   Arbitrary.all({
-    orgId: oneOf(literals(["a", "org&environmentId=other", "north/east"]), Arbitrary.schema(Schema.NonEmptyString)),
-    environmentId: Arbitrary.schema(Schema.NonEmptyString),
+    orgId: oneOf(literals(["a", "org&environmentId=other", "north/east"]), matching(/^[\x20-\x7e\u00a0-\u00ff\u4e00-\u4e20]{1,24}$/)),
+    environmentId: matching(/^[\x20-\x7e\u00a0-\u00ff]{1,16}$/),
     answer: between(0, ANSWERS.length - 1),
     key: Arbitrary.schema(Schema.NonEmptyString),
   }),

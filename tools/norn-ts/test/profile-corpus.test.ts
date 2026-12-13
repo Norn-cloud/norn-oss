@@ -188,7 +188,7 @@ test("every direct dependency is an exact pin that bun.lock and node_modules res
   "the manifest pin, the lock entry and the installed package agree",
   Object.keys(declared).sort(),
   {
-    oracle: name => Effect.succeed({ exact: true, locked: `${name}@${declared[name]}`, installed: declared[name] }),
+    oracle: (name): Effect.Effect<Record<string, unknown>> => Effect.succeed({ exact: true, locked: `${name}@${declared[name]}`, installed: declared[name] }),
     subject: name => Effect.sync(() => ({ exact: /^\d+\.\d+\.\d+(?:-[\w.]+)?$/.test(declared[name]!), locked: lock.packages[name]?.[0], installed: installed(name) })),
   },
 )))
