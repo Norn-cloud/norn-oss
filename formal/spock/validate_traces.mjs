@@ -285,13 +285,18 @@ function selfTest(bin, requireSpock) {
 
 // Native SQLite histories are already in Spock JSONL step shape.
 // Reject truncated scenarios and wildcard observations before matching.
-function nativeTransfer(bin, file) {
+export function nativeTransfer(bin, file, retain) {
   if (!bin || !file) throw new Error("native transfer needs Spock and a history file");
   const histories = JSON.parse(readFileSync(file, "utf8"));
   const spec = join(HERE, "commitment.spock");
-  const replay = (steps) => runSpock(bin, ["trace", spec, "-", "--model", "transfer"],
-    steps.map((step) => JSON.stringify(step)).join("\n") + "\n");
-  for (const result of ["Accepted", "Expired", "Released"]) {
+  const replay = (name, steps) => {
+    const text = steps.map((step) => JSON.stringify(step)).join("\n") + "\n";
+    retain?.(name + ".ndjson", text);
+    return runSpock(bin, ["trace", spec, "-", "--model", "transfer"], text);
+  };
+  const schedules = ["Accepted", "Expired", "Released"];
+  if (!eq(Object.keys(histories).sort(), schedules)) throw new Error("unexpected transfer schedules");
+  for (const result of schedules) {
     const steps = histories[result];
     if (!Array.isArray(steps) || steps.length === 0 || steps.at(-1)?.state?.outcome !== "Redirected") {
       throw new Error(`incomplete ${result} handoff`);
@@ -311,13 +316,13 @@ function nativeTransfer(bin, file) {
           : state.pending && state.source === result)) {
       throw new Error(`missing ${result} handoff control`);
     }
-    const original = replay(steps);
+    const original = replay("transfer." + result, steps);
     if (original.status !== 0) throw new Error(original.output);
     const retry = steps.findIndex((s) => s.action === "settle" && s.state.outcome === "Duplicate");
     if (retry < 0 || steps[retry].state.source !== result) throw new Error(`missing ${result} retry`);
     const changed = structuredClone(steps.slice(0, retry + 1));
     changed[retry].state.left += 1;
-    const mutant = replay(changed);
+    const mutant = replay("transfer." + result + ".adverse", changed);
     if (mutant.status !== 14 || !mutant.output.includes(`line ${retry + 1} of`)) {
       throw new Error(`expected duplicate credit rejection on line ${retry + 1}: ${mutant.output}`);
     }

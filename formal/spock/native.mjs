@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkTrace, spockTrace } from "./validate_traces.mjs";
+import { checkTrace, nativeTransfer, spockTrace } from "./validate_traces.mjs";
 
 const [mode, dir, revision, bin] = process.argv.slice(2);
 assert.ok(mode === "capture" || mode === "replay");
@@ -14,7 +14,7 @@ const version = execFileSync(bin, ["--version"], { encoding: "utf8" }).trim();
 assert.equal(version, "spock 0.17.0");
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const models = ["cell_fork", "definitions_apply", "upload_worker", "commit_reactivity"];
-const digest = Object.fromEntries(models.map((id) =>
+const digest = Object.fromEntries([...models, "commitment"].map((id) =>
   [id, hash(readFileSync(new URL(id + ".spock", import.meta.url)))]));
 const evidence = { revision, version, models: digest, captures: [] };
 const archive = (file, bytes) => {
@@ -111,6 +111,12 @@ function check(protocol, seed, rows) {
   console.log(mode, name, events.length, "steps, rejected", rule, "at", adverse.length);
 }
 
+const transfer = join(dir, "transfer.json");
+evidence.transfer = { sha256: hash(readFileSync(transfer)), histories: {} };
+nativeTransfer(bin, transfer, (file, bytes) => {
+  archive(file, bytes);
+  evidence.transfer.histories[file] = hash(bytes);
+});
 for (const seed of [1, 2]) {
   const raw = readFileSync(join(dir, seed + ".json"));
   const histories = JSON.parse(raw);

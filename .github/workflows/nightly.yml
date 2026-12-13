@@ -135,21 +135,15 @@ jobs:
           curl -fsSL --retry 3 https://github.com/leostera/spock/releases/download/v0.17.0/spock-x86_64-unknown-linux-musl.tar.gz -o "$dir/spock.tgz"
           echo "aca0698b14b9d3db33cedf60f9babd191cc1ec5ba91b149e6b2bdf4467de8cdf  $dir/spock.tgz" | sha256sum -c -
           tar -xzf "$dir/spock.tgz" -C "$dir" spock
-      - name: Replay native SQLite transfer and handoff histories
-        if: matrix.suite == 'deep-property-dst'
-        run: |
-          set -euo pipefail
-          echo "Native transfer revision $GITHUB_SHA, fixed schedules Accepted, Released, Expired"
-          sha256sum formal/spock/commitment.spock
-          cargo run --locked -p norn-cell --example commitment_trace > "$RUNNER_TEMP/transfer.json"
-          node formal/spock/validate_traces.mjs --native-transfer "$RUNNER_TEMP/transfer.json" --spock "$RUNNER_TEMP/spock/spock"
-      - name: Compare live SQLite fork, worker, subscription and definition histories with both protocol oracles
+      - name: Capture and replay SQLite transfer, handoff, fork, worker, subscription and definition histories
         if: matrix.suite == 'deep-property-dst'
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           out="$RUNNER_TEMP/native-protocols"
           mkdir "$out"
+          cargo run --locked -p norn-cell --example commitment_trace > "$out/transfer.json"
+          cargo run --locked -p norn-cell --example commitment_trace | cmp "$out/transfer.json" -
           for seed in 1 2; do
             cargo run --locked -p norn-cell --example protocol_trace -- "$seed" > "$out/$seed.json"
             cargo run --locked -p norn-cell --example protocol_trace -- "$seed" | cmp "$out/$seed.json" -
