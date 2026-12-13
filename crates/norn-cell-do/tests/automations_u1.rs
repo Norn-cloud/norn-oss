@@ -31,8 +31,8 @@ mod cases {
     const POLICY: &str = "constitution.melt.access.policy";
 
     fn receipt_seq(v: &Value) -> TestResult<u64> {
-        v["receipt"]["commitSeq"]
-            .as_u64()
+        v.pointer("/receipt/commitSeq")
+            .and_then(Value::as_u64)
             .ok_or_else(|| "missing commit sequence".into())
     }
 
