@@ -12,16 +12,17 @@
 //! field path are refused with a [`LowerError`]. A `collect` table lowers to
 //! a `collect` match table.
 //!
-//! Arm `i`'s body binds `ValueId(i)` to the row's output: the literal of its
-//! one output cell (`true`/`false`, an integer, an exact decimal or one
-//! quoted string), or the row ordinal when the table declares no output. A
-//! table with several outputs has no single-value body and is refused; a
-//! caller embedding the table in a larger program renumbers the ids.
+//! An arm yields the row ordinal, one literal, or a closed record of literals
+//! for multiple distinct flat output fields. Nested paths and array-collect
+//! destinations do not describe flat records. Slots are unique across arms;
+//! callers embedding the table in a larger program must renumber the ids.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::decimal::{Round, format_units, to_units, to_units_exact};
-use norn_ir::jdm::{JdmDecisionTableContent, JdmGraph, JdmHitPolicy, JdmNode, JdmTableRow};
+use norn_ir::jdm::{
+    JdmDecisionTableContent, JdmGraph, JdmHitPolicy, JdmNode, JdmTableOutput, JdmTableRow,
+};
 use norn_ir::v2::core::{Block, Let, Literal, Op};
 use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::matching::{Arm, HitPolicyV3, MatchTable, Pat};
@@ -53,10 +54,12 @@ pub enum CellReason {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LowerError {
-    /// A row body yields one value; several outputs would need a record.
-    OutputCount {
-        /// Table outputs.
-        outputs: usize,
+    /// A record needs distinct, nonempty ids and flat scalar fields.
+    InvalidOutput {
+        /// Column identifier.
+        id: String,
+        /// Declared destination.
+        field: String,
     },
     /// One column type per input is required.
     ColumnCount {
@@ -105,9 +108,10 @@ impl std::error::Error for CellReason {}
 impl fmt::Display for LowerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::OutputCount { outputs } => {
-                write!(f, "{outputs} outputs have no single-value row body")
-            }
+            Self::InvalidOutput { id, field } => write!(
+                f,
+                "output `{id}` at `{field}` needs a unique id and flat scalar field"
+            ),
             Self::ColumnCount { inputs, columns } => {
                 write!(f, "{inputs} inputs but {columns} column types")
             }
@@ -132,7 +136,7 @@ impl std::error::Error for LowerError {}
 ///
 /// # Errors
 ///
-/// [`LowerError`] for a column count mismatch, several outputs, or a cell
+/// [`LowerError`] for a column count mismatch, ambiguous outputs, or a cell
 /// outside the literal grammar.
 pub fn lower_decision_table(
     content: &JdmDecisionTableContent,
@@ -143,15 +147,27 @@ pub fn lower_decision_table(
         JdmHitPolicy::Unique => HitPolicyV3::Unique,
         JdmHitPolicy::Collect => HitPolicyV3::Collect,
     };
-    let output = match content.outputs.as_slice() {
-        [] => None,
-        [only] => Some(only.id.as_str()),
-        several => {
-            return Err(LowerError::OutputCount {
-                outputs: several.len(),
-            });
+    if content.outputs.len() > 1 {
+        let mut ids: BTreeSet<_> = content
+            .inputs
+            .iter()
+            .map(|input| input.id.as_str())
+            .collect();
+        let mut fields = BTreeSet::new();
+        for output in &content.outputs {
+            let field = output.field.trim();
+            if !field_segment(field)
+                || !fields.insert(field)
+                || matches!(output.id.trim(), "" | "_id" | "_description")
+                || !ids.insert(output.id.as_str())
+            {
+                return Err(LowerError::InvalidOutput {
+                    id: output.id.clone(),
+                    field: output.field.clone(),
+                });
+            }
         }
-    };
+    }
     if content.inputs.len() != columns.len() {
         return Err(LowerError::ColumnCount {
             inputs: content.inputs.len(),
@@ -177,7 +193,7 @@ pub fn lower_decision_table(
             pats.push(pat);
         }
         let slot = u32::try_from(at).map_err(|_overflow| LowerError::TooManyRows)?;
-        let body = row_body(row, output, slot)?;
+        let body = row_body(row, &content.outputs, slot)?;
         arms.push(Arm {
             pats,
             guard: None,
@@ -231,35 +247,68 @@ pub fn lower_graph(
         .collect()
 }
 
-/// The body of the arm for `row`: `ValueId(slot)` bound to its output.
-fn row_body(row: &JdmTableRow, output: Option<&str>, slot: u32) -> Result<Block, LowerError> {
-    let (ty, value) = match output {
-        None => {
-            let ordinal = i64::from(slot);
-            let range = IntRange {
-                lo: ordinal,
-                hi: ordinal,
-            };
-            (CoreType::Int(range), Literal::Int(ordinal))
-        }
-        Some(output) => {
-            let cell = row.cells.get(output).map_or("", ZenExpression::as_str);
+/// Allocate one slot per literal and a final record slot for multi-output rows.
+fn row_body(row: &JdmTableRow, outputs: &[JdmTableOutput], slot: u32) -> Result<Block, LowerError> {
+    let literal = |output: &JdmTableOutput, id| {
+        let cell = row.cells.get(&output.id).map_or("", ZenExpression::as_str);
+        let (ty, value) =
             output_literal(cell.trim()).ok_or_else(|| LowerError::UnsupportedCell {
                 row: row.id.clone(),
-                input: output.to_owned(),
+                input: output.id.clone(),
                 cell: cell.to_owned(),
                 reason: CellReason::NotLiteral,
-            })?
-        }
-    };
-    let id = ValueId::from_raw(slot);
-    Ok(Block {
-        lets: vec![Let {
+            })?;
+        Ok::<_, LowerError>(Let {
             id,
             ty,
             op: Op::Const { value },
-        }],
-        result: id,
+        })
+    };
+    let mut lets = Vec::new();
+    let id = ValueId::from_raw(slot);
+    let result = match outputs {
+        [] => {
+            let ordinal = i64::from(slot);
+            Let {
+                id,
+                ty: CoreType::Int(IntRange {
+                    lo: ordinal,
+                    hi: ordinal,
+                }),
+                op: Op::Const {
+                    value: Literal::Int(ordinal),
+                },
+            }
+        }
+        [only] => literal(only, id)?,
+        many => {
+            let width = u32::try_from(many.len())
+                .ok()
+                .and_then(|n| n.checked_add(1))
+                .ok_or(LowerError::TooManyRows)?;
+            let mut next = slot.checked_mul(width).ok_or(LowerError::TooManyRows)?;
+            let mut members = BTreeMap::new();
+            let mut fields = BTreeMap::new();
+            for output in many {
+                let binding = literal(output, ValueId::from_raw(next))?;
+                next = next.checked_add(1).ok_or(LowerError::TooManyRows)?;
+                let name = output.field.trim();
+                members.insert(name.to_owned(), binding.ty.clone());
+                fields.insert(name.to_owned(), binding.id);
+                lets.push(binding);
+            }
+            Let {
+                id: ValueId::from_raw(next),
+                ty: CoreType::Record { members },
+                op: Op::Record { fields },
+            }
+        }
+    };
+    let result_id = result.id;
+    lets.push(result);
+    Ok(Block {
+        lets,
+        result: result_id,
     })
 }
 

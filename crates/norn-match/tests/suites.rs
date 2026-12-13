@@ -340,23 +340,23 @@ mod cases {
         }
     }
 
-    #[test]
-    fn decimal_gaps_follow_the_column_scale() {
-        let interval = |lo: &str, hi: &str| Pat::DecInterval {
+    fn interval(lo: &str, hi: &str) -> Pat {
+        Pat::DecInterval {
             scale: 2,
             lo: dec(lo),
             hi: dec(hi),
-        };
+        }
+    }
+
+    #[test]
+    fn decimal_gaps_follow_the_column_scale() {
         let at_scale = |scale| {
             let arms = vec![
                 arm(vec![interval("0", "1.00")], false),
                 arm(vec![interval("1.01", "2")], false),
             ];
-            table(
-                HitPolicyV3::First,
-                vec![decimal_column(scale, "0", "2")],
-                arms,
-            )
+            let cols = vec![decimal_column(scale, "0", "2")];
+            table(HitPolicyV3::First, cols, arms)
         };
         let witness = Pat::DecInterval {
             scale: 3,
@@ -377,10 +377,8 @@ mod cases {
             ("1.010", Ok(Some(id(1)))),
             ("1.0005", Err(MatchError::BadValue { column: 0 })),
         ] {
-            assert_eq!(
-                eval_match(&compiled, &[Value::Decimal(dec(text))], |_| true),
-                expected
-            );
+            let point = [Value::Decimal(dec(text))];
+            assert_eq!(eval_match(&compiled, &point, |_| true), expected);
         }
     }
 
@@ -416,10 +414,8 @@ mod cases {
             ("a", Ok(Some(id(0)))),
             ("too many bytes", Err(MatchError::BadValue { column: 0 })),
         ] {
-            assert_eq!(
-                eval_match(&compiled, &[Value::Text(sample.to_owned())], |_| true),
-                expected
-            );
+            let point = [Value::Text(sample.to_owned())];
+            assert_eq!(eval_match(&compiled, &point, |_| true), expected);
         }
     }
 
@@ -428,18 +424,12 @@ mod cases {
         let columns = vec![CoreType::Int(IntRange { lo: 0, hi: 63 }); 6];
         let arms = (0..48_i64)
             .map(|at| {
-                let pats = (0..6)
-                    .map(|column| {
-                        if at % 6 == column {
-                            Pat::IntRange(IntRange {
-                                lo: at,
-                                hi: at + 15,
-                            })
-                        } else {
-                            Pat::Wild
-                        }
-                    })
-                    .collect();
+                let mut pats = vec![Pat::Wild; 6];
+                let range = IntRange {
+                    lo: at,
+                    hi: at + 15,
+                };
+                pats[usize::try_from(at % 6).unwrap()] = Pat::IntRange(range);
                 arm(pats, at % 2 == 0)
             })
             .collect();
@@ -479,63 +469,45 @@ mod cases {
         ] {
             assert_eq!(step_match(&mut cursor, answer), expected);
         }
-        let only_guarded = table(
-            HitPolicyV3::First,
-            int_column(),
-            vec![arm(vec![Pat::Wild], true)],
-        );
+        let arms = vec![arm(vec![Pat::Wild], true)];
+        let only_guarded = table(HitPolicyV3::First, int_column(), arms);
         let report = analyze_match(&only_guarded, DEFAULT_BUDGET).unwrap();
         let missing = Exhaustiveness::Missing {
             rows: vec![vec![Pat::IntRange(IntRange { lo: 3, hi: 3 })]],
         };
         assert_eq!(report.exhaustiveness, missing);
-        assert_eq!(
-            MatchCursor::new(&compiled, &[Value::Int(8)]).err(),
-            Some(MatchError::BadValue { column: 0 })
-        );
-        assert_eq!(
-            MatchCursor::new(&compiled, &[]).err(),
-            Some(MatchError::ValueCount {
-                expected: 1,
-                found: 0
-            })
-        );
+        let invalid_cursor = |values: &[Value]| MatchCursor::new(&compiled, values).err();
+        let bad = MatchError::BadValue { column: 0 };
+        let count = MatchError::ValueCount {
+            expected: 1,
+            found: 0,
+        };
+        assert_eq!(invalid_cursor(&[Value::Int(8)]), Some(bad));
+        assert_eq!(invalid_cursor(&[]), Some(count));
         let enums = vec![CoreType::Enum {
-            values: ["a".to_owned()].into(),
+            values: ["a".into()].into(),
         }];
+        let variant = "z".to_owned();
+        let invalid = Pat::EnumIn {
+            values: [variant.clone()].into(),
+        };
+        let (arm, column) = (id(0), 0);
+        let arity = MatchError::Arity { arm };
+        let wrong = MatchError::PatternType { arm, column };
+        let unknown = MatchError::UnknownVariant {
+            arm,
+            column,
+            variant,
+        };
+        let date = MatchError::UnsupportedColumn { column };
         let cases = [
-            (
-                int_column(),
-                vec![Pat::Wild, Pat::Wild],
-                MatchError::Arity { arm: id(0) },
-            ),
-            (
-                int_column(),
-                vec![Pat::Bool { value: true }],
-                MatchError::PatternType {
-                    arm: id(0),
-                    column: 0,
-                },
-            ),
-            (
-                enums,
-                vec![Pat::EnumIn {
-                    values: ["z".to_owned()].into(),
-                }],
-                MatchError::UnknownVariant {
-                    arm: id(0),
-                    column: 0,
-                    variant: "z".to_owned(),
-                },
-            ),
-            (
-                vec![CoreType::Date],
-                vec![Pat::Wild],
-                MatchError::UnsupportedColumn { column: 0 },
-            ),
+            (int_column(), vec![Pat::Wild; 2], arity),
+            (int_column(), vec![Pat::Bool { value: true }], wrong),
+            (enums, vec![invalid], unknown),
+            (vec![CoreType::Date], vec![Pat::Wild], date),
         ];
         for (columns, pats, error) in cases {
-            let bad = table(HitPolicyV3::First, columns, vec![arm(pats, false)]);
+            let bad = table(HitPolicyV3::First, columns, vec![self::arm(pats, false)]);
             assert_eq!(analyze_match(&bad, DEFAULT_BUDGET), Err(error));
         }
     }
@@ -591,11 +563,6 @@ mod cases {
         let content = jdm_table(JdmHitPolicy::First, &fields, &rows);
         let lowered = lower_decision_table(&content, &columns).unwrap();
         assert_eq!(lowered.rows, ["r0", "r1", "r2"]);
-        let interval = |lo: &str, hi: &str| Pat::DecInterval {
-            scale: 2,
-            lo: dec(lo),
-            hi: dec(hi),
-        };
         let tiers = |names: &[&str]| Pat::EnumIn {
             values: names.iter().map(|name| (*name).to_owned()).collect(),
         };
@@ -684,7 +651,7 @@ mod cases {
     }
 
     #[test]
-    fn only_direct_paths_and_single_literal_outputs_lower() {
+    fn only_direct_paths_and_literal_outputs_lower() {
         let ty = [CoreType::Bool];
         for field in ["n + 1", "f(x)", "$", "#", "a..b", "true", "1a"] {
             let table = jdm_table(JdmHitPolicy::First, &[field], &[&["true"]]);
@@ -694,12 +661,13 @@ mod cases {
             assert_eq!(lower_decision_table(&table, &ty), Err(error));
         }
         let mut table = jdm_table(JdmHitPolicy::First, &["r.flag"], &[&["true"]]);
-        table.outputs.push(norn_ir::jdm::JdmTableOutput {
+        let output = norn_ir::jdm::JdmTableOutput {
             id: "out".into(),
             field: "result".into(),
             name: None,
             column_type: None,
-        });
+        };
+        table.outputs.push(output.clone());
         let max = "7922816251426433759354395033.5";
         let min = "-7922816251426433759354395033.5";
         let tiny = "0.0000000000000000000000000001";
@@ -729,6 +697,38 @@ mod cases {
             } else {
                 assert!(matches!(lowered, Err(LowerError::UnsupportedCell { .. })));
             }
+        }
+        let mut table = jdm_table(JdmHitPolicy::First, &["r.flag"], &[&["true"], &["false"]]);
+        let mut fee = output.clone();
+        fee.id = "fee".into();
+        fee.field = "amount".into();
+        table.outputs = vec![output, fee];
+        for row in &mut table.rules {
+            row.cells.insert("out".into(), ZenExpression("true".into()));
+            row.cells.insert("fee".into(), ZenExpression("2.50".into()));
+        }
+        let lowered = lower_decision_table(&table, &ty).unwrap();
+        assert_eq!(lowered.rows, ["r0", "r1"]);
+        for (i, arm) in lowered.table.arms.iter().enumerate() {
+            let slot = |offset: usize| ValueId::from_raw(u32::try_from(i * 3 + offset).unwrap());
+            let fields = [("result".into(), slot(0)), ("amount".into(), slot(1))].into();
+            let bindings = &arm.body.lets;
+            let members = [
+                ("result".into(), bindings[0].ty.clone()),
+                ("amount".into(), bindings[1].ty.clone()),
+            ]
+            .into();
+            assert_eq!(bindings[2].ty, CoreType::Record { members });
+            assert_eq!(arm.body.result, slot(2));
+            assert_eq!(arm.body.lets[2].op, Op::Record { fields });
+        }
+        let bad_fields = ["result", " result ", "a.b", "fee[]", ""].map(|field| ("fee", field));
+        let bad_ids = [("out", "amount"), ("r.flag", "amount")];
+        for (key, field) in bad_fields.into_iter().chain(bad_ids) {
+            table.outputs[1].field = field.into();
+            table.outputs[1].id = key.into();
+            let err = lower_decision_table(&table, &ty).unwrap_err();
+            assert!(matches!(err, LowerError::InvalidOutput { .. }));
         }
     }
 }
