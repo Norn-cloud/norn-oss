@@ -66,8 +66,18 @@ function attempt(candidate, pins, local) {
   ];
   const set = [composition, ...candidate.set];
   const verdict = list => {
-    const { admitted, diagnostics } = check(list);
-    return { admitted, codes: diagnostics.diagnostics.map(d => d.code).sort() };
+    const { admitted, diagnostics, receipt, receiptSha256, bindingObligations = [] } = check(list);
+    const { artifacts, sha256: setSha256 } = receipt.artifactSet;
+    assert.match(setSha256, /^[0-9a-f]{64}$/);
+    assert.match(receiptSha256, /^[0-9a-f]{64}$/);
+    assert.deepEqual(artifacts.map(a => a.artifactId).sort(), list.map(a => a.artifactId).sort());
+    for (const release of [candidate.buyer, candidate.stock]) {
+      assert.deepEqual(artifacts.find(a => a.artifactId === release.artifactId), release);
+    }
+    const findings = diagnostics.diagnostics.map(({ artifactId, code, severity, span }) =>
+      ({ artifactId, code, severity, pointer: span.pointer }));
+    findings.sort((a, b) => a.pointer.localeCompare(b.pointer));
+    return { admitted, findings, bindingObligations, setSha256, receiptSha256 };
   };
   const result = verdict(set);
   assert.deepEqual(verdict([...set].reverse()), result);
@@ -78,7 +88,8 @@ const original = { release: 1, provider: 1, local: true, compatible: true };
 const held = releases(original);
 const accepted = attempt(held, held, true);
 assert.equal(accepted.admitted, true);
-assert.deepEqual(accepted.codes, []);
+assert.deepEqual(accepted.findings, []);
+assert.deepEqual(accepted.bindingObligations, []);
 const initial = { candidate: original, reviewed: null, active: null };
 const reviewed = { ...initial, reviewed: original };
 const active = { ...reviewed, active: original };
@@ -114,16 +125,37 @@ for (const [name, change] of Object.entries({
   const result = attempt(next, drift ? held : next, b.local);
   const code = name === "effect" ? "incompatible_binding" : "unresolved_pin";
   assert.equal(result.admitted, false, name + " admitted an invalid binding");
-  assert.deepEqual([...new Set(result.codes)], ["core.composition." + code], name);
+  // A tenant-local provider can pin the shared release. Only the buyer's
+  // import crosses scope. A stale stock digest fails at the provider itself.
+  assert.deepEqual(result.findings, [{
+    artifactId: root.artifactId, code: "core.composition." + code,
+    severity: "error", pointer: "/payload/instances/" + (name === "provider" ? 1 : 0),
+  }], name);
+  if (name === "effect") {
+    assert.deepEqual(result.bindingObligations, [{
+      scope: root.scope, consumer: { instanceId: "buyer", pack: next.buyer },
+      source: { import: "reserve" }, required: effect,
+      selected: { instanceId: "stock", pack: next.stock },
+      reason: "incompatible_selection", conflictingFields: ["unit"],
+      proposals: [], proposalCount: 0,
+    }]);
+  }
   const last = drift ? { action: "publish", args: [], state: { ...proposed, active: b } }
     : { action: "review", args: [], state: fresh };
   compare(name + ".refused", [...prefix, last], result);
   if (drift) {
     const retry = attempt(next, next, true);
     assert.equal(retry.admitted, true);
-    assert.deepEqual(retry.codes, []);
+    assert.deepEqual(retry.findings, []);
+    assert.deepEqual(retry.bindingObligations, []);
     compare(name + ".refreshed", [...prefix, { action: "review", args: [], state: fresh },
       { action: "publish", args: [], state: { ...fresh, active: b } }], retry);
   }
+}
+// These seven attempts have distinct contents, even where admission agrees.
+const attempts = Object.values(evidence.cases).filter(c => !c.modelOnly);
+assert.equal(attempts.length, 7);
+for (const key of ["setSha256", "receiptSha256"]) {
+  assert.equal(new Set(attempts.map(c => c[key])).size, attempts.length, key);
 }
 archive("json", JSON.stringify(evidence, null, 2) + "\n");
