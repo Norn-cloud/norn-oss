@@ -142,61 +142,23 @@ fn fresh_dir(name: &str) -> std::io::Result<std::path::PathBuf> {
 }
 
 #[test]
-fn failed_pinned_effect_mount_leaves_vfs_unmodified() {
+fn failed_or_reserved_mounts_leave_the_vfs_unmodified() {
     assert_hegel(6, |tc| {
-        let generated = tc.draw(from_regex("0[.]0[.]0-wrong[a-z]{6}").fullmatch(true));
+        let generated = tc.draw(from_regex("[a-z]{6}").fullmatch(true));
         let profile = Profile::load()?;
-        let tmp = fresh_dir("atomic-mount")?;
-        package(&tmp, "effect", generated.as_str())?;
-        let mut vfs = BoundedVfs::default();
-        let err = vfs.mount_pinned_effect_dir(&tmp, &profile);
-        std::fs::remove_dir_all(&tmp)?;
-        let pkg_json = format!("{PINNED_EFFECT_VIRTUAL_ROOT}/package.json");
-        let effect_dts = format!("{PINNED_EFFECT_VIRTUAL_ROOT}/dist/Effect.d.ts");
-        assert!(matches!(err, Err(AuthoringError::PinMismatch { .. })));
-        assert!(!vfs.file_exists(&pkg_json));
-        assert!(!vfs.file_exists(&effect_dts));
-        assert!(!vfs.is_pinned_file(&effect_dts));
-        Ok(())
-    });
-}
-
-#[cfg(unix)]
-#[test]
-fn pinned_mount_ignores_internal_symlinks() {
-    assert_hegel(6, |tc| {
-        let generated = tc.draw(from_regex("file[a-z]{4}[.]d[.]ts").fullmatch(true));
-        let base = fresh_dir("symlink-mount")?;
-        let pkg_dir = base.join("pkg");
-        let dist_dir = pkg_dir.join("dist");
-        package(&pkg_dir, "effect", "1.0.0")?;
-        let secret = base.join("outside.d.ts");
-        std::fs::write(&secret, "export declare const leaked: string")?;
-        std::os::unix::fs::symlink(&secret, dist_dir.join(&generated))?;
-        let mut vfs = BoundedVfs::default();
-        let mounted = vfs.mount_pinned_package_dir("/__norn_pinned__/symtest", &pkg_dir)?;
-        std::fs::remove_dir_all(&base)?;
-        assert_eq!(mounted, 2);
-        assert!(vfs.is_pinned_file("/__norn_pinned__/symtest/dist/Effect.d.ts"));
-        assert!(!vfs.file_exists(&format!("/__norn_pinned__/symtest/dist/{generated}")));
-        let caller = "/__norn_pinned__/symtest/dist/Caller.d.ts";
-        assert_invalid_path(&vfs.add_file(caller, "export declare const x: number\n"));
-        Ok(())
-    });
-}
-
-#[test]
-fn generic_mount_and_pinned_file_reject_reserved_and_overlapping_roots() {
-    assert_hegel(6, |tc| {
-        let generated = tc.draw(from_regex("/node_modules/effect/sub[a-z]{6}").fullmatch(true));
         let pkg_dir = fresh_dir("overlap")?;
-        package(&pkg_dir, "demo", "1.0.0")?;
+        package(&pkg_dir, "effect", &format!("0.0.0-wrong{generated}"))?;
         let mut vfs = BoundedVfs::default();
-        for forbidden in [
-            PINNED_EFFECT_VIRTUAL_ROOT,
-            generated.as_str(),
-            "/node_modules",
-        ] {
+        let err = vfs.mount_pinned_effect_dir(&pkg_dir, &profile);
+        assert!(matches!(err, Err(AuthoringError::PinMismatch { .. })));
+        for path in ["package.json", "dist/Effect.d.ts"]
+            .map(|f| format!("{PINNED_EFFECT_VIRTUAL_ROOT}/{f}"))
+        {
+            assert!(!vfs.file_exists(&path) && !vfs.is_pinned_file(&path));
+        }
+        package(&pkg_dir, "demo", "1.0.0")?;
+        let nested = format!("/node_modules/effect/sub{generated}");
+        for forbidden in [PINNED_EFFECT_VIRTUAL_ROOT, nested.as_str(), "/node_modules"] {
             assert_invalid_path(&vfs.mount_pinned_package_dir(forbidden, &pkg_dir));
         }
         for forbidden in [
@@ -227,21 +189,39 @@ fn generic_mount_and_pinned_file_reject_reserved_and_overlapping_roots() {
 
 #[cfg(unix)]
 #[test]
-fn confined_effect_mount_refuses_a_package_that_resolves_outside_the_boundary() {
+fn symlinked_packages_never_leak_outside_their_mount() {
     assert_hegel(6, |tc| {
-        let generated = tc.draw(from_regex("outside-[a-z]{5}").fullmatch(true));
+        let generated = tc.draw(from_regex("[a-z]{5}").fullmatch(true));
         let profile = Profile::load()?;
-        let base = fresh_dir("bound")?;
-        let outside = base.join(generated.as_str());
+        let base = fresh_dir("symlink-mount")?;
+        let (pkg_dir, outside, workspace) = (
+            base.join("pkg"),
+            base.join(format!("outside-{generated}")),
+            base.join("ws"),
+        );
+        package(&pkg_dir, "effect", "1.0.0")?;
         package(&outside, "effect", &profile.pins.effect.version)?;
-        let workspace = base.join("ws");
+        let leak = format!("file{generated}.d.ts");
+        std::os::unix::fs::symlink(
+            outside.join("dist/Effect.d.ts"),
+            pkg_dir.join("dist").join(&leak),
+        )?;
         std::fs::create_dir_all(workspace.join("node_modules"))?;
         let linked = workspace.join("node_modules/effect");
         std::os::unix::fs::symlink(&outside, &linked)?;
+        let mut vfs = BoundedVfs::default();
+        let mounted = vfs.mount_pinned_package_dir("/__norn_pinned__/symtest", &pkg_dir)?;
         let confined =
             BoundedVfs::default().mount_pinned_effect_dir_within(&linked, &profile, &workspace);
         let unconfined = BoundedVfs::default().mount_pinned_effect_dir(&linked, &profile);
         std::fs::remove_dir_all(&base)?;
+        assert_eq!(mounted, 2);
+        assert!(vfs.is_pinned_file("/__norn_pinned__/symtest/dist/Effect.d.ts"));
+        assert!(!vfs.file_exists(&format!("/__norn_pinned__/symtest/dist/{leak}")));
+        assert_invalid_path(&vfs.add_file(
+            "/__norn_pinned__/symtest/dist/Caller.d.ts",
+            "export declare const x: number\n",
+        ));
         assert!(
             matches!(confined, Err(AuthoringError::InvalidPath { ref reason, .. }) if reason.contains("outside the workspace boundary")),
             "{confined:?}"

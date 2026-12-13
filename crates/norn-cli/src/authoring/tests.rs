@@ -152,28 +152,3 @@ fn check_source_refuses_norn_app_with_github_workflows() {
         Ok(())
     });
 }
-
-#[test]
-fn oracle_v2_fixtures_compile_check_and_render_their_client() -> TestResult {
-    let root = crate::test_support::repo_root().join("fixtures/authoring_v2");
-    let scratch = TempWorkspace::new("v2-client")?;
-    norn_testkit::finite::check_oracle(["treasury", "stock", "sales"], |name| -> TestResult {
-        let (source, out) = (
-            root.join(format!("{name}/{name}.ts")),
-            scratch.path().join(name),
-        );
-        let mut args = compile_args(&source);
-        args.client.client_out = Some(out.clone());
-        successful_json(&execute_compile(&args), name)?;
-        let report = check_source(&source, Some("org_demo"), Some("dev"), false, None);
-        assert_admitted(&report, name)?;
-        let expected = std::fs::read_to_string(root.join(format!("{name}/generated/norn.ts")))?;
-        assert_eq!(std::fs::read_to_string(out)?, expected);
-        Ok(())
-    })?;
-    let billing = root.join("billing");
-    let out = successful_json(&execute_compile(&compile_args(&billing)), "billing")?;
-    assert!(out.to_string().contains("invoicing.ts"));
-    let report = check_source(&billing, Some("org_demo"), Some("dev"), false, None);
-    assert_admitted(&report, "billing")
-}

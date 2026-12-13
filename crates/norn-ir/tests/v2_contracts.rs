@@ -1,23 +1,22 @@
-//! `norn_ir::v2`: frozen contracts keep canonical bytes and derive schemas; ids index checked.
-
 use hegel::generators as gs;
 use norn_canonical::canonical_json_of;
 use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::{claims, core as program, label, matching, proof, view};
 use serde_json::Value;
 
-type Roundtrip = fn(&Value) -> Result<bool, Box<dyn std::error::Error>>;
+type Roundtrip = fn(&str) -> Result<bool, Box<dyn std::error::Error>>;
 
 fn roundtrips<T: serde::Serialize + serde::de::DeserializeOwned + schemars::JsonSchema>(
-    wire: &Value,
+    wire: &str,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    let typed: T = serde_json::from_value(wire.clone())?;
+    let typed: T = serde_json::from_str(wire)?;
     assert!(schemars::schema_for!(T).as_object().is_some());
-    Ok(canonical_json_of(&typed)? == canonical_json_of(wire)?)
+    Ok(canonical_json_of(&typed)? == canonical_json_of(&serde_json::from_str::<Value>(wire)?)?)
 }
 
 #[test]
 fn every_v2_contract_roundtrips_canonically_and_has_a_schema() {
+    use norn_ir::v2::ty::IntRange;
     let corpus: Value = serde_json::from_str(include_str!("fixtures/v2/contracts.json")).unwrap();
     let contracts: [(&str, Roundtrip); 14] = [
         ("coreProgram", roundtrips::<program::CoreProgram>),
@@ -35,13 +34,40 @@ fn every_v2_contract_roundtrips_canonically_and_has_a_schema() {
         ("originMap", roundtrips::<proof::OriginMap>),
         ("viewIrV2", roundtrips::<view::ViewIrV2>),
     ];
-    crate::check_property(corpus["invalidIntRanges"].as_array().unwrap(), |raw| {
-        assert!(serde_json::from_value::<norn_ir::v2::ty::IntRange>(raw.clone()).is_err());
+    let listed = corpus["invalidIntRanges"].as_array().unwrap();
+    crate::assert_hegel(64, |tc| {
+        let n = tc.draw(gs::integers::<i64>());
+        let seed = tc.draw(gs::integers::<u64>());
+        let exact = IntRange { lo: n, hi: n };
+        let wire = serde_json::to_value(exact).unwrap();
+        assert_eq!(
+            serde_json::from_value::<IntRange>(wire.clone()).unwrap(),
+            exact
+        );
+        let wrong = if n.unsigned_abs() < 1_u64 << 53 {
+            serde_json::json!(n.to_string())
+        } else {
+            serde_json::json!(n)
+        };
+        let signed = serde_json::json!(format!("+{}", n.unsigned_abs()));
+        let padded = serde_json::json!(format!("0{n}"));
+        let generated = [wrong, signed, padded].map(|lo| {
+            let mut bad = wire.clone();
+            bad["lo"] = lo;
+            bad
+        });
+        for raw in generated.iter().chain(listed) {
+            assert!(
+                serde_json::from_value::<IntRange>(raw.clone()).is_err(),
+                "{raw}"
+            );
+        }
+        for (key, roundtrip) in contracts {
+            let text = super::support::reordered_json(&corpus[key], seed);
+            let outcome = roundtrip(&text).map_err(|error| error.to_string());
+            assert_eq!(outcome, Ok(true), "{key}");
+        }
     });
-    for (key, roundtrip) in contracts {
-        let outcome = roundtrip(&corpus[key]).map_err(|error| error.to_string());
-        assert_eq!(outcome, Ok(true), "{key}");
-    }
 }
 
 #[test]

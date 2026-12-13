@@ -1,5 +1,3 @@
-//! HOST-TREE-1: the source-tree digest is order-independent, changes with
-//! any file's path or bytes, and refuses ambiguous trees.
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
@@ -22,8 +20,6 @@ const TREE: &[(&str, &[u8])] = &[
     ("src/decision.rs", b"pub fn decide() {}\n"),
 ];
 
-/// ST-1: paths are hashed by their exact bytes, never NFC-normalized, and
-/// sorted by raw bytes.
 const UNICODE_TREE: &[(&str, &[u8])] = &[
     ("\u{e9}.rs", b"same\n"),
     ("e\u{301}.rs", b"same\n"),

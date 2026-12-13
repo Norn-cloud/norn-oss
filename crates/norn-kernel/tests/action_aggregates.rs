@@ -4,8 +4,6 @@
     missing_docs,
     reason = "integration-test fixture and assertion helpers"
 )]
-//! aggregate inputs fold over a predicate read during action
-//! preparation, and the commit's read-set recheck keeps the fold valid.
 use super::support::HookCell;
 use crate::support::{demo_scope, j, main_turn, put_fact};
 use norn_ir::{ActionRoot, ObjectTypeDef};

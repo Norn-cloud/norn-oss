@@ -2142,9 +2142,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// generic IR JSON decodes to the same value from bytes, from a
-    /// `serde_json::Value`, and through the flattened envelope, whether or not
-    /// `serde_json/arbitrary_precision` is enabled (CI runs both).
     #[test]
     fn json_value_numbers_decode_independently_of_serde_json_features() {
         crate::check_property(1..=8, |zeros| {
@@ -2188,9 +2185,6 @@ mod tests {
         });
     }
 
-    /// review: a constructed near-halfway float keeps its bits through
-    /// `to_value` -> `JsonValue` and through `JsonValueDeserializer`, under
-    /// both `serde_json` profiles (CI runs both).
     #[test]
     fn constructed_floats_keep_their_bits_under_both_serde_json_profiles() {
         use serde::de::IntoDeserializer;

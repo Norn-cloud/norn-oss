@@ -10,8 +10,6 @@ mod cell_source;
 mod check_grades;
 mod check_prove;
 mod check_render;
-#[cfg(test)]
-mod cli_contract;
 mod completeness;
 mod data_path_lock;
 mod eval;
@@ -840,13 +838,11 @@ fn main() -> ExitCode {
     ExitCode::from(output.exit_code)
 }
 
-#[rustfmt::skip]
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, reason = "HOST-TREE-EXCLUDE fixture assertions")]
+#[cfg(all(test, unix))]
 mod tests {
     //! HOST-TREE-EXCLUDE: the walk's exclusion order (Core 07, HOST-TREE-1).
-    use norn_testkit::hegel::generators as gs;
     use super::test_support::TempWorkspace;
+    use norn_testkit::hegel::generators as gs;
 
     fn tree(name: &str) -> TempWorkspace {
         let workspace = TempWorkspace::new(name).unwrap();
@@ -854,62 +850,57 @@ mod tests {
         workspace
     }
 
-    fn digest(workspace: &TempWorkspace) -> Result<String, String> { super::source_digest(workspace.path()) }
-
-    #[test]
-    fn hidden_entries_and_target_directories_are_skipped_but_a_file_named_target_counts() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::from_regex("[.][a-z]{5,14}"));
-            let base = digest(&tree("base")).unwrap();
-            for (files, skipped) in [
-                (&[generated.as_str(), ".git/config", "src/.cache/blob", "target/debug/out", "src/target/nested"][..], true),
-                (&["src/target"][..], false),
-            ] {
-                let workspace = tree("files");
-                for file in files {
-                    workspace.write(file, "x").unwrap();
-                }
-                assert_eq!(digest(&workspace).unwrap() == base, skipped, "{files:?}");
-            }
-            Ok(())
-        });
+    fn digest(workspace: &TempWorkspace) -> Result<String, String> {
+        super::source_digest(workspace.path())
     }
 
-    #[cfg(unix)]
     #[test]
-    fn hidden_links_are_skipped_and_visible_links_specials_and_non_utf8_names_refuse() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::from_regex("link[a-z]{4}"));
-            use std::ffi::OsStr;
-            use std::os::unix::{ffi::OsStrExt as _, fs::symlink};
-            let base = digest(&tree("link-base")).unwrap();
-            let hidden = tree("hidden-link");
-            symlink(hidden.path().join("src/lib.rs"), hidden.path().join(".link")).unwrap();
-            symlink(hidden.path().join("src"), hidden.path().join("src/.dir")).unwrap();
-            assert_eq!(digest(&hidden).unwrap(), base);
-            let unvisited = tree("hidden-dir");
-            std::fs::create_dir_all(unvisited.path().join(".git")).unwrap();
-            symlink(unvisited.path().join("src"), unvisited.path().join(".git/link")).unwrap();
-            let _optional = std::fs::write(unvisited.path().join(".git").join(OsStr::from_bytes(b"\xff")), b"x");
-            assert_eq!(digest(&unvisited).unwrap(), base);
-            for name in [generated.as_str(), "target"] {
-                let visible = tree(&format!("visible-{name}"));
-                symlink(visible.path().join("src"), visible.path().join(name)).unwrap();
-                assert!(digest(&visible).unwrap_err().contains("symlinks are refused"));
+    fn hidden_and_target_entries_are_skipped_while_visible_links_and_specials_refuse() {
+        use std::ffi::OsStr;
+        use std::os::unix::{ffi::OsStrExt as _, fs::symlink};
+        crate::test_support::assert_hegel(16, |tc| {
+            let base = digest(&tree("base")).unwrap();
+            let entries = tc.draw(
+                gs::vecs(gs::from_regex("(src/)?([.][a-z]{1,6}|target)/[a-z]{1,6}")).max_size(4),
+            );
+            let skipped = tree("skipped");
+            for entry in &entries {
+                skipped.write(entry, "x").unwrap();
             }
+            symlink(skipped.path().join("src"), skipped.path().join("src/.0")).unwrap();
+            assert_eq!(digest(&skipped), Ok(base.clone()), "{entries:?}");
+            let name = tc.draw(gs::from_regex("(src/)?([.]?l[a-z]{1,6}|target)"));
+            let linked = tree("linked");
+            symlink(linked.path().join("src/lib.rs"), linked.path().join(&name)).unwrap();
+            let hidden = name
+                .rsplit('/')
+                .next()
+                .is_some_and(|leaf| leaf.starts_with('.'));
+            let outcome = digest(&linked).map_err(|e| e.contains("symlinks are refused"));
+            assert_eq!(
+                outcome,
+                if hidden { Ok(base.clone()) } else { Err(true) },
+                "{name}"
+            );
+            let counted = tree("counted");
+            counted.write("src/target", "x").unwrap();
+            assert_ne!(digest(&counted), Ok(base.clone()));
             let socket = tree("socket");
-            let _listener = std::os::unix::net::UnixListener::bind(socket.path().join("src/sock")).unwrap();
-            let refused = digest(&socket).unwrap_err();
-            assert!(refused.contains("not a regular file"), "{refused}");
+            let _listener =
+                std::os::unix::net::UnixListener::bind(socket.path().join("src/sock")).unwrap();
+            assert!(digest(&socket).unwrap_err().contains("not a regular file"));
             let non_utf8 = tree("non-utf8");
             if std::fs::write(non_utf8.path().join(OsStr::from_bytes(b".\xff")), b"x").is_ok() {
                 assert!(digest(&non_utf8).unwrap_err().contains("non-UTF-8"));
             }
-            let (target, links) = (tree("symlink-root-target"), TempWorkspace::new("root-link").unwrap());
-            let link = links.path().join(generated.as_str());
-            symlink(target.path(), &link).unwrap();
-            let refused = super::source_digest(&link).unwrap_err();
-            assert!(refused.contains("symlinks are refused"), "{refused}");
+            let links = TempWorkspace::new("root-link").unwrap();
+            let root = links.path().join(name.replace('/', "_"));
+            symlink(linked.path(), &root).unwrap();
+            assert!(
+                super::source_digest(&root)
+                    .unwrap_err()
+                    .contains("symlinks are refused")
+            );
             Ok(())
         });
     }

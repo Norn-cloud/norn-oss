@@ -438,116 +438,453 @@ fn released<S: SnapshotMarkings + ?Sized>(
 }
 
 #[cfg(test)]
-#[rustfmt::skip]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use super::super::{stub::Stub, v2_exec::V2Policy};
+    use super::{
+        ClearanceStage as S, HostSnapshot, LabelRefusal, SnapshotMarkings, clear,
+        clear_with_declassify, instantiate, visited,
+    };
+    use crate::cell_host::{FactKey, FactVersion};
     use norn_checker::ifc::v2::lattice::LabelCatalog;
     use norn_checker::ifc::v2::summary::{SummaryInput, WriteTarget, summarize};
-    use norn_ir::entity_v2::{link::LinkId, object::{ObjectTypeName, PropertyId}};
-    use norn_ir::v2::{core::{CoreProgram, ReadPath, TotalityReport}, idx::{Idx, ValueId}};
-    use norn_ir::v2::label::{DeclassifySite, EndorseSite, EndorsementBoundary, IfcSummary, ImplicitRead, LabelExpr, LabelSet, WriteSite};
+    use norn_ir::entity_v2::{
+        link::LinkId,
+        object::{ObjectTypeName, PropertyId},
+    };
+    use norn_ir::v2::label::{
+        DeclassifySite, EndorseSite, EndorsementBoundary, IfcSummary, ImplicitRead, LabelExpr,
+        LabelSet, WriteSite,
+    };
+    use norn_ir::v2::{
+        core::{CoreProgram, ReadPath, TotalityReport},
+        idx::{Idx, ValueId},
+    };
+    use norn_testkit::hegel::{Hegel, generators as gs};
     use serde_json::{from_value, json};
-    use super::super::{stub::Stub, v2_exec::V2Policy};
-    use super::{ClearanceStage as S, HostSnapshot, LabelRefusal, SnapshotMarkings, clear, clear_with_declassify, instantiate, visited};
-    use crate::cell_host::{FactKey, FactVersion};
-
+    use std::collections::{BTreeMap, BTreeSet};
     struct Snap(Option<BTreeSet<String>>);
-    impl SnapshotMarkings for Snap { type Error = (); fn row_markings(&self, _: &ReadPath) -> Result<Option<BTreeSet<String>>, ()> { Ok(self.0.clone()) } fn link_markings(&self, _: &ReadPath) -> Result<Option<BTreeSet<String>>, ()> { Ok(self.0.clone()) } }
-    fn secret() -> Snap { Snap(Some(BTreeSet::from(["pii.salary".to_owned()]))) }
-    fn fixture() -> (LabelCatalog, LabelSet, BTreeMap<(ObjectTypeName, PropertyId), LabelSet>) {
+    impl SnapshotMarkings for Snap {
+        type Error = ();
+        fn row_markings(&self, _: &ReadPath) -> Result<Option<BTreeSet<String>>, ()> {
+            Ok(self.0.clone())
+        }
+        fn link_markings(&self, _: &ReadPath) -> Result<Option<BTreeSet<String>>, ()> {
+            Ok(self.0.clone())
+        }
+    }
+    fn secret() -> Snap {
+        Snap(Some(BTreeSet::from(["pii.salary".to_owned()])))
+    }
+    fn fixture() -> (
+        LabelCatalog,
+        LabelSet,
+        BTreeMap<(ObjectTypeName, PropertyId), LabelSet>,
+    ) {
         let m = json!({"id":"pii.salary","label":"S","severity":"high","category":"pii","mask":{"kind":"null"}});
         let cat = LabelCatalog::new([&from_value(m).expect("m")]);
-        let sec = cat.label([&norn_ir::MarkingId("pii.salary".into())]).expect("s");
+        let sec = cat
+            .label([&norn_ir::MarkingId("pii.salary".into())])
+            .expect("s");
         let k = |n: &str| (ObjectTypeName("hr.E".into()), PropertyId(n.into()));
         let sinks = [(k("band"), sec.clone()), (k("state"), LabelSet::default())].into();
         (cat, sec, sinks)
     }
     fn shift(fallible: bool) -> IfcSummary {
         let (cat, _, sinks) = fixture();
-        let ops = [json!({"kind": "read", "path": {"alias": "emp", "property": "salary"}}), json!({"kind": "const", "value": {"kind": "int", "value": 1}}), json!({"kind": "bin", "fun": if fallible { "add" } else { "max" }, "lhs": 0, "rhs": 1}), json!({"kind": "const", "value": {"kind": "int", "value": 7}})];
-        let lets: Vec<_> = (0..).zip(ops).map(|(id, op)| json!({"id": id, "ty": {"kind": "int", "lo": 0, "hi": 9}, "op": op})).collect();
-        let p: CoreProgram = from_value(json!({"params": [], "body": {"lets": lets, "result": 3}})).expect("p");
-        let traps = if fallible { json!([{"at": 2, "kind": "overflow"}]) } else { json!([]) };
+        let ops = [
+            json!({"kind": "read", "path": {"alias": "emp", "property": "salary"}}),
+            json!({"kind": "const", "value": {"kind": "int", "value": 1}}),
+            json!({"kind": "bin", "fun": if fallible { "add" } else { "max" }, "lhs": 0, "rhs": 1}),
+            json!({"kind": "const", "value": {"kind": "int", "value": 7}}),
+        ];
+        let lets: Vec<_> = (0..)
+            .zip(ops)
+            .map(|(id, op)| json!({"id": id, "ty": {"kind": "int", "lo": 0, "hi": 9}, "op": op}))
+            .collect();
+        let p: CoreProgram =
+            from_value(json!({"params": [], "body": {"lets": lets, "result": 3}})).expect("p");
+        let traps = if fallible {
+            json!([{"at": 2, "kind": "overflow"}])
+        } else {
+            json!([])
+        };
         let tot: TotalityReport = from_value(json!({"traps": traps, "costBound": 4})).expect("t");
-        let writes: Vec<_> = sinks.into_iter().zip([2, 3]).map(|(((object_type, property), sink), v)| WriteTarget { object_type, property, value: from_value(json!(v)).expect("id"), sink }).collect();
+        let writes: Vec<_> = sinks
+            .into_iter()
+            .zip([2, 3])
+            .map(|(((object_type, property), sink), v)| WriteTarget {
+                object_type,
+                property,
+                value: from_value(json!(v)).expect("id"),
+                sink,
+            })
+            .collect();
         summarize(&cat, &SummaryInput::new(&p, &tot, &writes)).summary
     }
     fn run(fallible: bool, secret: i64, lineage: bool) -> Result<Vec<Option<i64>>, &'static str> {
         let (cat, _, sinks) = fixture();
         let snap = Snap(lineage.then(|| BTreeSet::from(["pii.salary".to_owned()])));
-        let cleared = clear(&shift(fallible), &snap, &cat, &LabelSet::default(), &sinks).map_err(|r| r.code())?;
-        let band = if fallible { secret.checked_add(1) } else { Some(secret.max(1)) };
-        Ok(cleared.writes.iter().zip([band.ok_or("trap")?, 7]).map(|(l, v)| (*l == LabelSet::default()).then_some(v)).collect())
+        let cleared = clear(&shift(fallible), &snap, &cat, &LabelSet::default(), &sinks)
+            .map_err(|r| r.code())?;
+        let band = if fallible {
+            secret.checked_add(1)
+        } else {
+            Some(secret.max(1))
+        };
+        Ok(cleared
+            .writes
+            .iter()
+            .zip([band.ok_or("trap")?, 7])
+            .map(|(l, v)| (*l == LabelSet::default()).then_some(v))
+            .collect())
     }
-    fn stage<M: SnapshotMarkings>(summary: &IfcSummary, snapshot: &M, clearance: &LabelSet) -> Result<(), Option<S>> {
+    fn stage<M: SnapshotMarkings>(
+        summary: &IfcSummary,
+        snapshot: &M,
+        clearance: &LabelSet,
+    ) -> Result<(), Option<S>> {
         let (cat, _, sinks) = fixture();
-        clear(summary, snapshot, &cat, clearance, &sinks).map(drop).map_err(|r| if let LabelRefusal::Uncleared { stage, .. } = r { Some(stage) } else { None })
+        clear(summary, snapshot, &cat, clearance, &sinks)
+            .map(drop)
+            .map_err(|r| {
+                if let LabelRefusal::Uncleared { stage, .. } = r {
+                    Some(stage)
+                } else {
+                    None
+                }
+            })
     }
-
-    /// Over secret-derived writes the public view is constant; a law read through a link bounds every write,
-    /// so a caller cleared for the secret still cannot write a public sink. A read is labelled by every row it passes.
     #[test]
     fn noninterference_and_multi_shift_precision_over_secret_derives() {
         let (cat, sec, _) = fixture();
         norn_testkit::finite::check_property([false, true], |fallible| {
-            let views = BTreeSet::from([i64::MIN, -1, 0, 1, i64::MAX].map(|s| run(fallible, s, true)));
-            assert_eq!(views.len(), 1, "low view depends on secret (fallible={fallible})");
+            let views =
+                BTreeSet::from([i64::MIN, -1, 0, 1, i64::MAX].map(|s| run(fallible, s, true)));
+            assert_eq!(
+                views.len(),
+                1,
+                "low view depends on secret (fallible={fallible})"
+            );
             assert_eq!(run(fallible, 0, false), Err("ifc.v2.lineage_unavailable"));
         });
-        assert_eq!((run(false, i64::MAX, true), run(true, 0, true)), (Ok(vec![None, Some(7)]), Err("ifc.v2.uncleared")));
-        assert_eq!(instantiate(&shift(true).commit_pc, &secret(), &cat), Ok(sec.clone()));
-        let path = |hops: &[&str]| ReadPath { alias: "tag".into(), hops: hops.iter().map(|&h| LinkId(h.into())).collect(), property: PropertyId("cap".into()) };
-        let (public, deep) = (LabelExpr::Static { label: LabelSet::default() }, path(&["crate", "shelf"]));
-        let write = WriteSite { object_type: ObjectTypeName("hr.E".into()), property: PropertyId("state".into()), value: ValueId::from_raw(0), label: public.clone() };
-        let governed = IfcSummary { commit_pc: public.clone(), write_set_pc: public, writes: vec![write], implicit_reads: vec![ImplicitRead { guard: ValueId::from_raw(0), label: LabelExpr::RowMarkings { path: path(&["crate"]) } }], declassify: vec![], endorse: vec![] };
-        let read = IfcSummary { commit_pc: LabelExpr::RowMarkings { path: deep.clone() }, writes: vec![], implicit_reads: vec![], ..governed.clone() };
+        assert_eq!(
+            (run(false, i64::MAX, true), run(true, 0, true)),
+            (Ok(vec![None, Some(7)]), Err("ifc.v2.uncleared"))
+        );
+        assert_eq!(
+            instantiate(&shift(true).commit_pc, &secret(), &cat),
+            Ok(sec.clone())
+        );
+        let path = |hops: &[&str]| ReadPath {
+            alias: "tag".into(),
+            hops: hops.iter().map(|&h| LinkId(h.into())).collect(),
+            property: PropertyId("cap".into()),
+        };
+        let (public, deep) = (
+            LabelExpr::Static {
+                label: LabelSet::default(),
+            },
+            path(&["crate", "shelf"]),
+        );
+        let write = WriteSite {
+            object_type: ObjectTypeName("hr.E".into()),
+            property: PropertyId("state".into()),
+            value: ValueId::from_raw(0),
+            label: public.clone(),
+        };
+        let governed = IfcSummary {
+            commit_pc: public.clone(),
+            write_set_pc: public,
+            writes: vec![write],
+            implicit_reads: vec![ImplicitRead {
+                guard: ValueId::from_raw(0),
+                label: LabelExpr::RowMarkings {
+                    path: path(&["crate"]),
+                },
+            }],
+            declassify: vec![],
+            endorse: vec![],
+        };
+        let read = IfcSummary {
+            commit_pc: LabelExpr::RowMarkings { path: deep.clone() },
+            writes: vec![],
+            implicit_reads: vec![],
+            ..governed.clone()
+        };
         let key = |id: &str| (FactKey::new("hr.E", id), FactVersion(1));
-        let (rows, links, host) = (BTreeMap::from([(deep.clone(), key("end")), (visited(&deep, 0), key("src")), (visited(&deep, 1), key("mid"))]), BTreeMap::new(), Stub { v2: true, marked: "mid" });
-        let hops = HostSnapshot { host: &host, rows: &rows, links: &links };
-        assert_eq!(instantiate(&LabelExpr::RowMarkings { path: deep }, &hops, &cat), Ok(sec.clone()));
-        for (clearance, want) in [(LabelSet::default(), [Err(Some(S::CommitPc)), Err(Some(S::CommitPc))]), (sec, [Err(Some(S::Write)), Ok(())])] { assert_eq!([stage(&governed, &secret(), &clearance), stage(&read, &hops, &clearance)], want); }
+        let (rows, links, host) = (
+            BTreeMap::from([
+                (deep.clone(), key("end")),
+                (visited(&deep, 0), key("src")),
+                (visited(&deep, 1), key("mid")),
+            ]),
+            BTreeMap::new(),
+            Stub {
+                v2: true,
+                marked: "mid",
+            },
+        );
+        let hops = HostSnapshot {
+            host: &host,
+            rows: &rows,
+            links: &links,
+        };
+        assert_eq!(
+            instantiate(&LabelExpr::RowMarkings { path: deep }, &hops, &cat),
+            Ok(sec.clone())
+        );
+        for (clearance, want) in [
+            (
+                LabelSet::default(),
+                [Err(Some(S::CommitPc)), Err(Some(S::CommitPc))],
+            ),
+            (sec, [Err(Some(S::Write)), Ok(())]),
+        ] {
+            assert_eq!(
+                [
+                    stage(&governed, &secret(), &clearance),
+                    stage(&read, &hops, &clearance)
+                ],
+                want
+            );
+        }
     }
-
-    /// A `<marking>/<purpose>` rule lowers no descendant marked more severely than its own marking, a blind caller
-    /// triggers one only when granted that exact rule, and a reveal rule naming no role reveals nothing.
     #[test]
     fn declassify_respects_severity_and_role_less_reveals_grant_nothing() {
-
-norn_testkit::finite::check_property(["note","salary","other"], |field| {
-            let mark = |id: &str, severity: &str| from_value::<norn_ir::MarkingIr>(json!({"id": id, "label": id, "severity": severity, "category": "pii", "mask": {"kind": "null"}})).expect("marking");
-        let cat = LabelCatalog::new([&mark("pii", "low"), &mark("pii.salary", "high"), &mark("untrusted.web", "low")]);
-        let label = |id: &str| cat.label([&norn_ir::MarkingId(id.into())]).expect("label");
-        let site = |from: &str| IfcSummary { commit_pc: LabelExpr::Static { label: LabelSet::default() }, write_set_pc: LabelExpr::Static { label: LabelSet::default() }, writes: vec![], implicit_reads: vec![], declassify: vec![DeclassifySite { at: ValueId::from_raw(0), rule: "pii/review".into(), from: LabelExpr::Static { label: label(from) }, to: LabelSet::default() }], endorse: vec![] };
-        let code = |from: &str| clear(&site(from), &Snap(Some(BTreeSet::new())), &cat, &label("pii"), &BTreeMap::new()).err().map(|r| r.code());
-        assert_eq!([code("pii.salary"), code("pii")], [Some("ifc.v2.declassify_uncovered"), None]);
-        let blind = |from: &str, grant: Option<&str>| clear_with_declassify(&site(from), &Snap(Some(BTreeSet::new())), &cat, &LabelSet::default(), &grant.map_or_else(LabelSet::default, label), &BTreeMap::new()).map(drop).map_err(|r| r.code());
-        assert_eq!([blind("pii", Some("pii")), blind("pii", None), blind("pii.salary", Some("pii"))], [Ok(()), Err("ifc.v2.uncleared"), Err("ifc.v2.declassify_uncovered")]);
-        let (web, body) = (Snap(Some(BTreeSet::from(["untrusted.web".to_owned()]))), LabelExpr::RowMarkings { path: ReadPath { alias: "page".into(), hops: vec![], property: PropertyId("body".into()) } });
-        let (note, endorsed) = ((ObjectTypeName("hr.E".into()), PropertyId(field.into())), LabelExpr::Endorsed { label: Box::new(body.clone()) });
-        let at = |label: LabelExpr, rule: &str| IfcSummary { declassify: vec![], writes: vec![WriteSite { object_type: note.0.clone(), property: note.1.clone(), value: ValueId::from_raw(0), label }], endorse: vec![EndorseSite { at: ValueId::from_raw(0), rule: rule.into(), boundary: EndorsementBoundary::Schema, from: body.clone() }], ..site("pii") };
-        let run = |summary: IfcSummary| clear(&summary, &web, &cat, &label("pii"), &BTreeMap::from([(note.clone(), label("pii"))])).map(drop).map_err(|r| r.code());
-        assert_eq!([run(at(body.clone(), "schema/iban")), run(at(endorsed.clone(), "schema/iban")), run(at(endorsed, "approval/iban"))], [Err("ifc.v2.unendorsed"), Ok(()), Err("ifc.v2.endorse_unbound")]);
-        let policy = |all_of: serde_json::Value| from_value::<norn_ir::ArtifactEnvelope>(json!({"artifactId": "t.p.policy", "dependencies": [], "irVersion": "0.1", "kind": "policy", "lifecycle": "draft", "name": "p", "namespace": "t", "version": "1.0.0", "provenance": {"source": "authoring_sdk"}, "scope": {"orgId": "o", "environmentId": "dev"}, "payload": {"accessVersion": "0.1", "policyId": "t.p", "rules": [{"ruleId": "r", "actions": ["norn.reveal"], "resourceType": "norn.Marking", "scope": {"dimensions": ["org", "environment"]}, "allOf": all_of}]}})).expect("policy");
+        Hegel::new(|tc| {
+            let field = tc.draw(gs::from_regex("[a-z][a-z_]{0,8}"));
+            let mark = |id: &str, severity: &str| {
+                from_value::<norn_ir::MarkingIr>(json!({"id": id, "label": id, "severity": severity, "category": "pii", "mask": {"kind": "null"}})).expect("marking")
+            };
+            let cat = LabelCatalog::new([
+                &mark("pii", "low"),
+                &mark("pii.salary", "high"),
+                &mark("untrusted.web", "low"),
+            ]);
+            let label = |id: &str| cat.label([&norn_ir::MarkingId(id.into())]).expect("label");
+            let site = |from: &str| IfcSummary {
+                commit_pc: LabelExpr::Static {
+                    label: LabelSet::default(),
+                },
+                write_set_pc: LabelExpr::Static {
+                    label: LabelSet::default(),
+                },
+                writes: vec![],
+                implicit_reads: vec![],
+                declassify: vec![DeclassifySite {
+                    at: ValueId::from_raw(0),
+                    rule: "pii/review".into(),
+                    from: LabelExpr::Static { label: label(from) },
+                    to: LabelSet::default(),
+                }],
+                endorse: vec![],
+            };
+            let code = |from: &str| {
+                clear(
+                    &site(from),
+                    &Snap(Some(BTreeSet::new())),
+                    &cat,
+                    &label("pii"),
+                    &BTreeMap::new(),
+                )
+                .err()
+                .map(|r| r.code())
+            };
+            assert_eq!(
+                [code("pii.salary"), code("pii")],
+                [Some("ifc.v2.declassify_uncovered"), None]
+            );
+            let blind = |from: &str, grant: Option<&str>| {
+                clear_with_declassify(
+                    &site(from),
+                    &Snap(Some(BTreeSet::new())),
+                    &cat,
+                    &LabelSet::default(),
+                    &grant.map_or_else(LabelSet::default, label),
+                    &BTreeMap::new(),
+                )
+                .map(drop)
+                .map_err(|r| r.code())
+            };
+            assert_eq!(
+                [
+                    blind("pii", Some("pii")),
+                    blind("pii", None),
+                    blind("pii.salary", Some("pii"))
+                ],
+                [
+                    Ok(()),
+                    Err("ifc.v2.uncleared"),
+                    Err("ifc.v2.declassify_uncovered")
+                ]
+            );
+            check_endorsements(field, &cat, &site, &label);
+            check_reveal_policies();
+        })
+        .run();
+    }
+    fn check_endorsements(
+        field: String,
+        cat: &LabelCatalog,
+        site: &dyn Fn(&str) -> IfcSummary,
+        label: &dyn Fn(&str) -> LabelSet,
+    ) {
+        let (web, body) = (
+            Snap(Some(BTreeSet::from(["untrusted.web".to_owned()]))),
+            LabelExpr::RowMarkings {
+                path: ReadPath {
+                    alias: "page".into(),
+                    hops: vec![],
+                    property: PropertyId("body".into()),
+                },
+            },
+        );
+        let (note, endorsed) = (
+            (ObjectTypeName("hr.E".into()), PropertyId(field)),
+            LabelExpr::Endorsed {
+                label: Box::new(body.clone()),
+            },
+        );
+        let at = |label: LabelExpr, rule: &str| IfcSummary {
+            declassify: vec![],
+            writes: vec![WriteSite {
+                object_type: note.0.clone(),
+                property: note.1.clone(),
+                value: ValueId::from_raw(0),
+                label,
+            }],
+            endorse: vec![EndorseSite {
+                at: ValueId::from_raw(0),
+                rule: rule.into(),
+                boundary: EndorsementBoundary::Schema,
+                from: body.clone(),
+            }],
+            ..site("pii")
+        };
+        let run = |summary: IfcSummary| {
+            clear(
+                &summary,
+                &web,
+                cat,
+                &label("pii"),
+                &BTreeMap::from([(note.clone(), label("pii"))]),
+            )
+            .map(drop)
+            .map_err(|r| r.code())
+        };
+        assert_eq!(
+            [
+                run(at(body.clone(), "schema/iban")),
+                run(at(endorsed.clone(), "schema/iban")),
+                run(at(endorsed, "approval/iban"))
+            ],
+            [
+                Err("ifc.v2.unendorsed"),
+                Ok(()),
+                Err("ifc.v2.endorse_unbound")
+            ]
+        );
+    }
+    fn check_reveal_policies() {
+        let policy = |all_of: serde_json::Value| {
+            from_value::<norn_ir::ArtifactEnvelope>(json!({"artifactId": "t.p.policy", "dependencies": [], "irVersion": "0.1", "kind": "policy", "lifecycle": "draft", "name": "p", "namespace": "t", "version": "1.0.0", "provenance": {"source": "authoring_sdk"}, "scope": {"orgId": "o", "environmentId": "dev"}, "payload": {"accessVersion": "0.1", "policyId": "t.p", "rules": [{"ruleId": "r", "actions": ["norn.reveal"], "resourceType": "norn.Marking", "scope": {"dimensions": ["org", "environment"]}, "allOf": all_of}]}})).expect("policy")
+        };
         let marking = json!({"marking": {"anyOf": ["pii"]}});
-        for (all_of, revealed) in [(json!([{"role": {"anyOf": []}}, marking]), false), (json!([marking]), false), (json!([{"role": {"anyOf": ["auditor"]}}, marking]), true)] {
-            let reveals = V2Policy::from_artifacts(&[policy(all_of)]).expect("decoded").reveals;
-            assert_eq!(reveals.get("t.p").is_some_and(|granted| granted.contains("pii")), revealed);
+        for (all_of, revealed) in [
+            (json!([{"role": {"anyOf": []}}, marking]), false),
+            (json!([marking]), false),
+            (json!([{"role": {"anyOf": ["auditor"]}}, marking]), true),
+        ] {
+            let reveals = V2Policy::from_artifacts(&[policy(all_of)])
+                .expect("decoded")
+                .reveals;
+            assert_eq!(
+                reveals
+                    .get("t.p")
+                    .is_some_and(|granted| granted.contains("pii")),
+                revealed
+            );
         }
-        assert_eq!(["untrusted.web", "untrusted", "pii", "untrustedish"].map(|id| V2Policy::from_artifacts(&[policy(json!([{"role": {"anyOf": ["clerk"]}}, {"marking": {"anyOf": [id]}}]))]).expect("decoded").endorse_granted(Some("t.p"))), [true, true, false, false]);
-        });
-}
-    /// A subtype inherits its supertype's declared laws (not its compiler-rebound invariants), `noOverlap` (nearest ancestor wins) and timezone; cyclic `extends` terminates.
+        assert_eq!(
+            ["untrusted.web", "untrusted", "pii", "untrustedish"].map(|id| {
+                V2Policy::from_artifacts(&[policy(
+                    json!([{"role": {"anyOf": ["clerk"]}}, {"marking": {"anyOf": [id]}}]),
+                )])
+                .expect("decoded")
+                .endorse_granted(Some("t.p"))
+            }),
+            [true, true, false, false]
+        );
+    }
     #[test]
     fn subtypes_inherit_supertype_laws_and_no_overlap_through_cycle_safe_extends() {
-
-norn_testkit::finite::check_property(["stock.GrandSub","stock.Child","stock.Leaf"], |descendant| {
-            let mut docs: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../norn-checker/tests/fixtures/v2/stock.json")).expect("fixture");
-        let ext = &mut docs[0]["payload"]["extensions"]["norn.v2/1.0.0"]; (ext["noOverlap"], ext["object"]["timezone"]) = (json!([{"id": "stock.slot", "start": "from", "end": "to"}]), json!("Africa/Cairo"));
-        let subs = [("stock.SubBin", "stock.Bin", Some(json!([{"id": "stock.slot", "start": "s2", "end": "e2"}]))), (descendant, "stock.SubBin", None), ("stock.LoopA", "stock.LoopB", None), ("stock.LoopB", "stock.LoopA", None)].map(|(name, parent, ov)| { let mut doc = docs[0].clone(); let mut payload = json!({"entityVersion": doc["payload"]["entityVersion"], "objectType": {"name": name, "extends": parent, "properties": []}}); if let Some(ov) = ov { payload["extensions"] = json!({"norn.v2/1.0.0": {"noOverlap": ov}}); } (doc["artifactId"], doc["payload"]) = (json!(format!("{name}.entity")), payload); doc });
-        let policy = V2Policy::from_artifacts(&subs.into_iter().chain(docs).map(|doc| from_value::<norn_ir::ArtifactEnvelope>(doc).expect("artifact")).collect::<Vec<_>>()).expect("decoded");
-        for (name, want_laws, want_start, want_tz) in [("stock.Bin", &["stock.on_hand.non_negative", "stock.bin.reserved_within_on_hand"][..], Some("from"), Some("Africa/Cairo")), ("stock.SubBin", &["stock.on_hand.non_negative"][..], Some("s2"), Some("Africa/Cairo")), (descendant, &["stock.on_hand.non_negative"][..], Some("s2"), Some("Africa/Cairo")), ("stock.LoopA", &[][..], None, None)] {
-            let ty = ObjectTypeName(name.into()); let laws: Vec<_> = policy.laws.get(&ty).into_iter().flatten().map(|law| law.rule_id.as_str()).collect();
-            assert_eq!((laws.as_slice(), policy.no_overlap.get(&ty).and_then(|o| o.first()).map(|o| o.start.as_str()), policy.timezones.get(&ty).map(String::as_str)), (want_laws, want_start, want_tz), "{name}"); }
-        });
-}
+        Hegel::new(|tc| {
+                let descendant: &str = &format!("stock.Gen{}", tc.draw(gs::from_regex("[A-Z][a-z]{0,6}")));
+                let mut docs: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+                    "../../../norn-checker/tests/fixtures/v2/stock.json"
+                ))
+                .expect("fixture");
+                let ext = &mut docs[0]["payload"]["extensions"]["norn.v2/1.0.0"];
+                (ext["noOverlap"], ext["object"]["timezone"]) = (
+                    json!([{"id": "stock.slot", "start": "from", "end": "to"}]),
+                    json!("Africa/Cairo"),
+                );
+                let subs = [("stock.SubBin", "stock.Bin", Some(json!([{"id": "stock.slot", "start": "s2", "end": "e2"}]))), (descendant, "stock.SubBin", None), ("stock.LoopA", "stock.LoopB", None), ("stock.LoopB", "stock.LoopA", None)].map(|(name, parent, ov)| { let mut doc = docs[0].clone(); let mut payload = json!({"entityVersion": doc["payload"]["entityVersion"], "objectType": {"name": name, "extends": parent, "properties": []}}); if let Some(ov) = ov { payload["extensions"] = json!({"norn.v2/1.0.0": {"noOverlap": ov}}); } (doc["artifactId"], doc["payload"]) = (json!(format!("{name}.entity")), payload); doc });
+                let policy = V2Policy::from_artifacts(
+                    &subs
+                        .into_iter()
+                        .chain(docs)
+                        .map(|doc| from_value::<norn_ir::ArtifactEnvelope>(doc).expect("artifact"))
+                        .collect::<Vec<_>>(),
+                )
+                .expect("decoded");
+                for (name, want_laws, want_start, want_tz) in [
+                    (
+                        "stock.Bin",
+                        &[
+                            "stock.on_hand.non_negative",
+                            "stock.bin.reserved_within_on_hand",
+                        ][..],
+                        Some("from"),
+                        Some("Africa/Cairo"),
+                    ),
+                    (
+                        "stock.SubBin",
+                        &["stock.on_hand.non_negative"][..],
+                        Some("s2"),
+                        Some("Africa/Cairo"),
+                    ),
+                    (
+                        descendant,
+                        &["stock.on_hand.non_negative"][..],
+                        Some("s2"),
+                        Some("Africa/Cairo"),
+                    ),
+                    ("stock.LoopA", &[][..], None, None),
+                ] {
+                    let ty = ObjectTypeName(name.into());
+                    let laws: Vec<_> = policy
+                        .laws
+                        .get(&ty)
+                        .into_iter()
+                        .flatten()
+                        .map(|law| law.rule_id.as_str())
+                        .collect();
+                    assert_eq!(
+                        (
+                            laws.as_slice(),
+                            policy
+                                .no_overlap
+                                .get(&ty)
+                                .and_then(|o| o.first())
+                                .map(|o| o.start.as_str()),
+                            policy.timezones.get(&ty).map(String::as_str)
+                        ),
+                        (want_laws, want_start, want_tz),
+                        "{name}"
+                    );
+                }
+        })
+        .run();
+    }
 }

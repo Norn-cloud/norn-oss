@@ -4,7 +4,7 @@
     clippy::expect_used,
     reason = "integration test fixtures and assertions"
 )]
-use crate::support::{commit_writes, fk, j, put_fact, rec};
+use crate::support::{assert_hegel, commit_writes, fk, j, pick, put_fact, rec};
 use norn_ir::function::{
     Digest, FunctionInvocation, FunctionManifest, FunctionOutcome, FunctionReceipt, MemberPin,
     PredicatePin, output_manifest_digest,
@@ -283,7 +283,7 @@ enum Step {
     Stale,
     Prior,
 }
-fn completion_history(steps: &[Step], budget: u32) {
+fn check_completion_history(steps: &[Step], budget: u32) {
     use Step::{Divergent, Prior, Retry, Stale};
     let mut case = Case::new("wasm");
     let mut scope = context();
@@ -379,10 +379,10 @@ fn completion_history_fences_old_generations_and_keeps_one_terminal_result() {
             let mut steps = [Fresh; 4];
             steps[retry] = Retry;
             steps[divergent] = Divergent;
-            completion_history(&steps, 1);
+            check_completion_history(&steps, 1);
         }
     }
-    completion_history(&[Stale, Prior, Stale, Fresh, Divergent], 1);
+    check_completion_history(&[Stale, Prior, Stale, Fresh, Divergent], 1);
     hegel::Hegel::new(|tc| {
         let budget = tc.draw(gs::integers::<u32>().max_value(4));
         let steps = tc.draw(
@@ -392,7 +392,7 @@ fn completion_history_fences_old_generations_and_keeps_one_terminal_result() {
             .min_size(1)
             .max_size(20),
         );
-        completion_history(&steps, budget);
+        check_completion_history(&steps, budget);
     })
     .run();
 }
@@ -487,8 +487,8 @@ fn completion_requires_a_bound_authenticated_in_scope_receipt() {
             invalid("function.receipt.output_manifest_mismatch"),
         ),
     ];
-    norn_testkit::finite::check_property(["wasm", "container"], |profile| {
-        let case = Case::new(profile);
+    assert_hegel(|tc| {
+        let case = Case::new(["wasm", "container"][usize::from(tc.draw(gs::booleans()))]);
         let scope = context();
         for (edit, reason) in &edits {
             let mut receipt = case.receipt.clone();
@@ -529,7 +529,10 @@ fn completion_requires_a_bound_authenticated_in_scope_receipt() {
 }
 #[test]
 fn destination_cas_rejects_moved_owners_and_survives_acceptance() {
-    norn_testkit::finite::check_property([4, 5, 6], |version| {
+    assert_hegel(|tc| {
+        let version = pick(&tc, &[4, 5, 6], || {
+            tc.draw(gs::integers::<u64>().min_value(1))
+        });
         let mut case = Case::new("container");
         case.view.set("dam.Document", "doc-9", version);
         if version != 5 {

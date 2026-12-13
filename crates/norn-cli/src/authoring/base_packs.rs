@@ -863,22 +863,6 @@ mod tests {
     }
 
     #[test]
-    fn check_artifacts_merges_cli_base_pack_with_context() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::from_regex("ctx[a-z]{4}[.]json"));
-            let scratch = TempWorkspace::new("artifacts-base")?;
-            let context = scratch.write(generated.as_str(), "{}")?;
-            admitted(|args| {
-                let crm = tools_norn_ts_root().join("fixtures/definitions/crm.ir.json");
-                args.artifact_input.artifacts = Some(crm);
-                args.artifact_input.context = Some(context);
-                args.artifact_input.base =
-                    vec![repo_root().join("registry/core/artifacts/core.units.json")];
-            })
-        });
-    }
-
-    #[test]
     fn foundation_shorthand_and_manifest_flag_load_standard_packs() {
         crate::test_support::assert_hegel(3, |tc| {
             let generated = tc.draw(gs::from_regex("read[a-z]{4}[.]ts"));

@@ -532,7 +532,6 @@ mod tests {
     use crate::cell_host::FactKey;
     use norn_ir::{RuntimeObject, RuntimeValue};
     use std::sync::Arc;
-
     fn row(note: usize) -> RuntimeObject {
         [
             ("note".to_owned(), RuntimeValue::String("x".repeat(note))),
@@ -548,7 +547,6 @@ mod tests {
         .into_iter()
         .collect()
     }
-
     #[test]
     fn sparse_singleton_maps_are_charged_their_whole_leaf() {
         let row: RuntimeObject = (0..256)
@@ -582,7 +580,6 @@ mod tests {
             "kept leaves fit: {leaves}"
         );
     }
-
     #[test]
     fn kept_values_stay_within_the_byte_bound_and_a_kept_row_wins() {
         let mut reads = SnapshotReads::default();

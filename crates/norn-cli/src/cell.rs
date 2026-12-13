@@ -857,17 +857,18 @@ pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
     }
 }
 
-#[rustfmt::skip]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "fixture assertions")]
 mod tests {
-    use norn_testkit::hegel::generators as gs;
     use super::*;
+    use norn_testkit::hegel::generators as gs;
 
     #[cfg(unix)]
     fn scratch(name: &str) -> Result<PathBuf, std::io::Error> {
         let dir = std::env::temp_dir().join(format!("norn-cli-cell-{}-{name}", std::process::id()));
-        if dir.exists() { std::fs::remove_dir_all(&dir)?; }
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)?;
+        }
         std::fs::create_dir_all(&dir)?;
         Ok(dir)
     }
@@ -882,13 +883,16 @@ mod tests {
             let prefix = if user { "user:secret@" } else { "" };
             let url = format!("{scheme}://{prefix}{host}:{port}/api/host");
             let endpoint = Endpoint::parse(&url);
-            assert_eq!(endpoint.is_ok(), !user && scheme!="ftp");
+            assert_eq!(endpoint.is_ok(), !user && scheme != "ftp");
             if let Ok(endpoint) = endpoint {
-                let direct = scheme=="http" && matches!(host.as_str(),"localhost"|"127.0.0.1"|"[::1]");
-                assert_eq!(endpoint.carries_credentials(),scheme=="https" || direct);
+                let direct = scheme == "http"
+                    && matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]");
+                assert_eq!(endpoint.carries_credentials(), scheme == "https" || direct);
                 let proxy = ureq::Proxy::new("http://proxy.example:3128").unwrap();
-                let config = endpoint.configure(ureq::Agent::config_builder().proxy(Some(proxy))).build();
-                assert_eq!(config.proxy().is_none(),direct);
+                let config = endpoint
+                    .configure(ureq::Agent::config_builder().proxy(Some(proxy)))
+                    .build();
+                assert_eq!(config.proxy().is_none(), direct);
             }
             Ok(())
         });
@@ -900,32 +904,38 @@ mod tests {
         crate::test_support::assert_hegel(3, |tc| {
             let generated = tc.draw(gs::integers::<usize>().min_value(550000).max_value(699999));
             let root = scratch("refused")?;
-            let (pack, budget, outside) = (root.join("pack"), root.join("budget"), root.join("outside.json"));
-            let (outside_dir, linked) = (root.join("outside"), root.join("linked"));
-            std::fs::create_dir(&pack)?;
-            std::fs::create_dir(&budget)?;
-            std::fs::create_dir(&outside_dir)?;
-            std::fs::write(&outside, r#"{"secret":true}"#)?;
-            std::fs::write(outside_dir.join("a.json"), r#"{"secret":true}"#)?;
+            let [pack, budget, outside, linked] =
+                ["pack", "budget", "outside", "linked"].map(|n| root.join(n));
+            for dir in [&pack, &budget, &outside] {
+                std::fs::create_dir(dir)?;
+            }
+            std::fs::write(outside.join("a.json"), r#"{"secret":true}"#)?;
             std::fs::write(pack.join("a.json"), "{}")?;
-            std::os::unix::fs::symlink(&outside, pack.join("b.json"))?;
-            std::os::unix::fs::symlink(&outside_dir, &linked)?;
+            std::os::unix::fs::symlink(outside.join("a.json"), pack.join("b.json"))?;
+            std::os::unix::fs::symlink(&outside, &linked)?;
             for name in ["a.json", "b.json"] {
                 std::fs::write(budget.join(name), format!("{}{{}}", " ".repeat(generated)))?;
             }
-            let file = outside_dir.join("a.json");
-            for (path, needles) in [
-                (pack.clone(), &["b.json"][..]),
-                (budget, &["b.json", "exceeds"][..]),
-                (linked.clone(), &["links are refused"][..]),
-                (PathBuf::from(format!("{}/", linked.display())), &["links are refused"][..]),
-                (linked.join("."), &["links are refused"][..]),
-                (PathBuf::from(format!("{}/", file.display())), &["not a directory"][..]),
-                (file.join("."), &["not a directory"][..]),
-            ] {
-                let refused =
-                artifacts(std::slice::from_ref(&path)).err().ok_or_else(|| format!("read {}", path.display()))?;
-                assert!(needles.iter().all(|needle| refused.contains(needle)), "{refused}");
+            let (file, slash) = (outside.join("a.json"), |p: &PathBuf| {
+                PathBuf::from(format!("{}/", p.display()))
+            });
+            let cases = [
+                (pack.clone(), "b.json"),
+                (budget, "b.json|exceeds"),
+                (linked.clone(), "links are refused"),
+                (slash(&linked), "links are refused"),
+                (linked.join("."), "links are refused"),
+                (slash(&file), "not a directory"),
+                (file.join("."), "not a directory"),
+            ];
+            for (path, needles) in cases {
+                let refused = artifacts(std::slice::from_ref(&path))
+                    .err()
+                    .ok_or_else(|| format!("read {}", path.display()))?;
+                assert!(
+                    needles.split('|').all(|needle| refused.contains(needle)),
+                    "{refused}"
+                );
             }
             assert!(artifacts(&[pack.join("b.json")]).is_err());
             std::fs::remove_dir_all(&root)?;
@@ -939,9 +949,14 @@ mod tests {
         crate::test_support::assert_hegel(3, |tc| {
             let generated = tc.draw(gs::from_regex("ab[a-z]{3,12}[.]json"));
             let pack = scratch("dir-names")?;
-            let one = generated.len().saturating_add(std::mem::size_of::<std::ffi::CString>());
+            let one = generated
+                .len()
+                .saturating_add(std::mem::size_of::<std::ffi::CString>());
             std::fs::write(pack.join(generated.as_str()), "{}")?;
-            assert_eq!(collect_json_names(&open_no_follow(rustix::fs::CWD, &pack)?, &pack, one)?.len(), 1);
+            assert_eq!(
+                collect_json_names(&open_no_follow(rustix::fs::CWD, &pack)?, &pack, one)?.len(),
+                1
+            );
             std::fs::write(pack.join("bravo.json"), "{}")?;
             let refused = collect_json_names(&open_no_follow(rustix::fs::CWD, &pack)?, &pack, one)
                 .err()
@@ -958,8 +973,14 @@ mod tests {
         crate::test_support::assert_hegel(3, |tc| {
             let generated = tc.draw(gs::from_regex("[a-z]{5}[.]json"));
             let pack = scratch("fifo")?;
-            rustix::fs::mkfifoat(rustix::fs::CWD, pack.join(generated.as_str()), rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR)?;
-            let refused = artifacts(std::slice::from_ref(&pack)).err().ok_or("a FIFO artifact was read")?;
+            rustix::fs::mkfifoat(
+                rustix::fs::CWD,
+                pack.join(generated.as_str()),
+                rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            )?;
+            let refused = artifacts(std::slice::from_ref(&pack))
+                .err()
+                .ok_or("a FIFO artifact was read")?;
             assert!(refused.contains("not a regular file"), "{refused}");
             std::fs::remove_dir_all(&pack)?;
             Ok(())
@@ -973,12 +994,21 @@ mod tests {
             let amount = tc.draw(gs::from_regex("[1-9][0-9]{0,6}[.][0-9]{14,20}1"));
             let expected = tc.draw(gs::integers::<u32>());
             let pack = scratch("snapshot")?;
-            std::fs::write(pack.join("a.json"), format!(r#"{{"artifactId":"a","v":1,"amount":{amount}}}"#))?;
+            std::fs::write(
+                pack.join("a.json"),
+                format!(r#"{{"artifactId":"a","v":1,"amount":{amount}}}"#),
+            )?;
             let snapshot = artifacts(std::slice::from_ref(&pack))?;
             std::fs::write(pack.join("a.json"), r#"{"artifactId":"a","v":2}"#)?;
-            let (plan, apply) = (body(&snapshot, None)?, body(&snapshot, Some(expected.into()))?);
-            for sent in [&plan, &apply] { assert!(sent.contains(&format!(r#""amount":{amount}"#)), "{sent}"); }
-            let (plan, apply): (Value, Value) = (serde_json::from_str(&plan)?, serde_json::from_str(&apply)?);
+            let (plan, apply) = (
+                body(&snapshot, None)?,
+                body(&snapshot, Some(expected.into()))?,
+            );
+            for sent in [&plan, &apply] {
+                assert!(sent.contains(&format!(r#""amount":{amount}"#)), "{sent}");
+            }
+            let (plan, apply): (Value, Value) =
+                (serde_json::from_str(&plan)?, serde_json::from_str(&apply)?);
             assert_eq!(plan.get("artifacts"), apply.get("artifacts"));
             assert_eq!(apply.pointer("/artifacts/0/v"), Some(&json!(1)));
             assert_eq!(apply.get("expectedVersion"), Some(&json!(expected)));

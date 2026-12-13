@@ -607,30 +607,42 @@ fn verify_candidate_scope(artifacts_json: &str, org: &str, env: &str) -> Result<
     Ok(())
 }
 
-#[rustfmt::skip]
 #[cfg(test)]
 mod tests {
-    use norn_testkit::hegel::generators as gs;
     use super::{CheckArtifactsRequest, CheckPolicy, execute_check_artifacts};
     use crate::test_support::TempWorkspace;
+    use norn_testkit::hegel::generators as gs;
     use serde_json::Value;
     use std::error::Error;
     use std::path::{Path, PathBuf};
 
     fn crm_ir() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/norn-ts/fixtures/definitions/crm.ir.json")
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/norn-ts/fixtures/definitions/crm.ir.json")
     }
 
     fn crm_scope() -> Result<(String, String), Box<dyn Error>> {
         let items: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(crm_ir())?)?;
         let first = items.first().ok_or("crm fixture is empty")?;
-        let scope = |k: &str| first.pointer(&format!("/scope/{k}")).and_then(Value::as_str).map(str::to_owned).ok_or("missing scope");
+        let scope = |k: &str| {
+            first
+                .pointer(&format!("/scope/{k}"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or("missing scope")
+        };
         Ok((scope("orgId")?, scope("environmentId")?))
     }
 
     fn check(artifacts: &Path, org: Option<&str>, env: Option<&str>) -> super::CheckRun {
         execute_check_artifacts(
-            &CheckArtifactsRequest { artifacts, context: None, base: &[], scope: crate::authoring::ExplicitScope { org, env }, boundary_root: None },
+            &CheckArtifactsRequest {
+                artifacts,
+                context: None,
+                base: &[],
+                scope: crate::authoring::ExplicitScope { org, env },
+                boundary_root: None,
+            },
             CheckPolicy::default(),
             None,
         )
@@ -639,46 +651,55 @@ mod tests {
     #[test]
     fn oracle_admission_matches_artifact_scope_and_directory_contents() {
         crate::test_support::assert_hegel(8, |tc| {
-        let scratch = TempWorkspace::new("scope")?;
-        let (org,env) = crm_scope()?;
-        let raw = std::fs::read_to_string(crm_ir())?;
-        let items: Vec<Value> = serde_json::from_str(&raw)?;
-        let split = tc.draw(gs::integers::<usize>().min_value(1).max_value(items.len().saturating_sub(1).max(1)));
-        let (head,tail) = items.split_at(split.min(items.len()));
-        let suffix = tc.draw(gs::from_regex("[a-z]{1,8}"));
-        let (other_org,other_env) = (format!("{org}_{suffix}"),format!("{env}_{suffix}"));
-        scratch.write("dist/a.json",&serde_json::to_string(head)?)?;
-        for (i,item) in tail.iter().enumerate() {
-            scratch.write(&format!("dist/nested/{i:03}.json"),&item.to_string())?;
-        }
-        let file = scratch.write("crm.json",&raw)?;
-        let bundle = scratch.write("bundle.json",&format!(r#"{{"ok":true,"artifacts":{raw}}}"#))?;
-        let bundled = check(&bundle,None,None);
-        assert_eq!(bundled.output.exit_code,0);
-        for path in [file,scratch.path().join("dist")] {
-            for o in [None,Some(org.as_str()),Some(other_org.as_str())] {
-                for e in [None,Some(env.as_str()),Some(other_env.as_str())] {
-                    let run = check(&path,o,e);
-                    if o==Some(org.as_str()) && e==Some(env.as_str()) {
-                        assert_eq!(run.output.exit_code,0);
-                        let joined: Vec<Value> = serde_json::from_str(run.artifacts_json.as_deref().ok_or("no artifacts")?)?;
-                        assert_eq!(joined,items);
-                        let report: Value = serde_json::from_str(&run.output.stdout)?;
-                        assert_eq!(report["admitted"],true);
-                    } else {
-                        assert_eq!(run.output.exit_code,2);
-                        let reason = match (o,e) {
-                            (None,None)=>"missing tenant scope",
-                            (None,_)|(_,None)=>"--org and --env",
-                            (Some(id),_) if id!=org=>"scope.orgId",
-                            _=>"scope.environmentId",
-                        };
-                        assert!(run.output.stderr.contains(reason),"{}",run.output.stderr);
+            let scratch = TempWorkspace::new("scope")?;
+            let (org, env) = crm_scope()?;
+            let raw = std::fs::read_to_string(crm_ir())?;
+            let items: Vec<Value> = serde_json::from_str(&raw)?;
+            let split = tc.draw(
+                gs::integers::<usize>()
+                    .min_value(1)
+                    .max_value(items.len().saturating_sub(1).max(1)),
+            );
+            let (head, tail) = items.split_at(split.min(items.len()));
+            let suffix = tc.draw(gs::from_regex("[a-z]{1,8}"));
+            let (other_org, other_env) = (format!("{org}_{suffix}"), format!("{env}_{suffix}"));
+            scratch.write("dist/a.json", &serde_json::to_string(head)?)?;
+            for (i, item) in tail.iter().enumerate() {
+                scratch.write(&format!("dist/nested/{i:03}.json"), &item.to_string())?;
+            }
+            let file = scratch.write("crm.json", &raw)?;
+            let bundle = scratch.write(
+                "bundle.json",
+                &format!(r#"{{"ok":true,"artifacts":{raw}}}"#),
+            )?;
+            let bundled = check(&bundle, None, None);
+            assert_eq!(bundled.output.exit_code, 0);
+            for path in [file, scratch.path().join("dist")] {
+                for o in [None, Some(org.as_str()), Some(other_org.as_str())] {
+                    for e in [None, Some(env.as_str()), Some(other_env.as_str())] {
+                        let run = check(&path, o, e);
+                        if o == Some(org.as_str()) && e == Some(env.as_str()) {
+                            assert_eq!(run.output.exit_code, 0);
+                            let joined: Vec<Value> = serde_json::from_str(
+                                run.artifacts_json.as_deref().ok_or("no artifacts")?,
+                            )?;
+                            assert_eq!(joined, items);
+                            let report: Value = serde_json::from_str(&run.output.stdout)?;
+                            assert_eq!(report["admitted"], true);
+                        } else {
+                            assert_eq!(run.output.exit_code, 2);
+                            let reason = match (o, e) {
+                                (None, None) => "missing tenant scope",
+                                (None, _) | (_, None) => "--org and --env",
+                                (Some(id), _) if id != org => "scope.orgId",
+                                _ => "scope.environmentId",
+                            };
+                            assert!(run.output.stderr.contains(reason), "{}", run.output.stderr);
+                        }
                     }
                 }
             }
-        }
-        Ok(())
+            Ok(())
         });
     }
 }

@@ -1,5 +1,3 @@
-//! PDP action-adapter contract tests. These build a real Cedar PDP and keep
-//! caller identity and visibility decisions in the trusted test shell mapper.
 #![allow(
     clippy::expect_used,
     clippy::panic,
@@ -15,6 +13,7 @@ use norn_ir::ActionRoot;
 use norn_kernel::authz::PdpActionAuthorizer;
 use norn_kernel::cell_host::{JsonObject, JsonValue};
 use norn_kernel::{ActionAuthorizer, ActionAuthzRequest, ActionDenial, FactKey};
+use norn_testkit::hegel::generators as gs;
 use std::collections::BTreeMap;
 const PROJECTED: &str = r#"
 namespace app { entity Doc = { scope: Norn::Scope }; }
@@ -99,8 +98,6 @@ fn action_request<'a>(
         target_values,
     }
 }
-/// The trusted mapper's claims, before they are sealed into a request; the
-/// mismatch mutants edit one claim each.
 struct Mapped {
     subject: String,
     scope: ScopeKey,
@@ -169,7 +166,6 @@ fn call() -> CallFixture {
 }
 #[test]
 fn action_authorizer_maps_pdp_verdicts_and_rejects_mapper_mismatches() {
-    type Mutate = fn(&mut Mapped);
     let call = call();
     let request = action_request(
         &call.action,
@@ -194,23 +190,19 @@ fn action_authorizer_maps_pdp_verdicts_and_rejects_mapper_mismatches() {
     let authorizer =
         PdpActionAuthorizer::new(pdp(&["doc.approve"]), |_| Err(ActionDenial::Invisible));
     assert_eq!(authorizer.authorize(&request), Err(ActionDenial::Invisible));
-    let mismatches: [(&str, Mutate); 5] = [
-        ("subject", |mapped| mapped.subject = "mallory".to_owned()),
-        ("action id", |mapped| {
-            mapped.action_id = "doc.read".to_owned();
-        }),
-        ("resource type", |mapped| {
-            mapped.resource.object_type = "app.Other".to_owned();
-        }),
-        ("resource id", |mapped| {
-            mapped.resource.id = "other-doc".to_owned();
-        }),
-        ("scope", |mapped| mapped.scope.org = "other-org".to_owned()),
-    ];
-    norn_testkit::finite::check_property(mismatches, |(label, change)| {
+    crate::support::assert_hegel(|tc| {
+        let field = tc.draw(gs::integers::<u8>().max_value(4));
+        let other = tc.draw(gs::from_regex("zz-[a-z]{1,8}"));
         let authorizer = PdpActionAuthorizer::new(pdp(&["doc.approve"]), move |request| {
             let mut mapped = mapper_claims(request, "doc.approve");
-            change(&mut mapped);
+            let other = other.clone();
+            match field {
+                0 => mapped.subject = other,
+                1 => mapped.action_id = other,
+                2 => mapped.resource.object_type = other,
+                3 => mapped.resource.id = other,
+                _ => mapped.scope.org = other,
+            }
             Ok(mapped.build())
         });
         assert_eq!(
@@ -218,7 +210,7 @@ fn action_authorizer_maps_pdp_verdicts_and_rejects_mapper_mismatches() {
             Err(ActionDenial::Forbidden {
                 reason: DenyReason::InvalidRequest.code().to_owned(),
             }),
-            "{label}"
+            "{field}"
         );
     });
     let mut unknown_dimension = call.scope.clone();

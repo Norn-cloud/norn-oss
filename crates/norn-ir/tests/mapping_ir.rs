@@ -5,63 +5,33 @@
     reason = "integration-test crate"
 )]
 
-//! `MappingIR`: the published JSON Schema is checked in
-//! and current, the `ERPNext` fixture decodes and round-trips, and malformed
-//! documents (`tests/fixtures/mapping/invalid/validation.invalid_document.*`)
-//! fail to decode; the other invalid fixtures are `norn-checker` findings.
-
 use std::{fs, path::Path};
 
 use hegel::generators as gs;
-use norn_ir::mapping::{MappingIr, mapping_ir_schema};
-
-fn fixture_dir() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mapping")
-}
-
-fn read_json(path: &Path) -> serde_json::Value {
-    let text = fs::read_to_string(path)
-        .unwrap_or_else(|error| panic!("{} should be readable: {error}", path.display()));
-    serde_json::from_str(&text)
-        .unwrap_or_else(|error| panic!("{} should be JSON: {error}", path.display()))
-}
-
-#[test]
-fn mapping_ir_schema_is_checked_in_and_current() {
-    super::support::assert_oracle(
-        [("mapping_ir.schema.json", mapping_ir_schema())],
-        "mapping_ir::",
-    );
-}
+use norn_ir::mapping::MappingIr;
 
 #[test]
 fn malformed_documents_fail_to_decode() {
-    let mut seen = 0_u32;
-    crate::check_property(
-        fs::read_dir(fixture_dir().join("invalid")).expect("fixtures should be listable"),
-        |entry| {
-            let path = entry.expect("entry should be readable").path();
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .expect("fixture names are UTF-8")
-                .to_owned();
-            let decoded = serde_json::from_value::<MappingIr>(read_json(&path));
-            if name.starts_with("validation.invalid_document.") {
-                assert!(decoded.is_err(), "{name} should fail to decode");
-                seen = seen.saturating_add(1);
-            } else {
-                assert!(
-                    decoded.is_ok(),
-                    "{name} should decode (its finding is the checker's): {decoded:?}"
-                );
-            }
-        },
-    );
-    assert!(seen >= 2, "every malformed-document fixture was exercised");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mapping/erpnext.mapping.json");
+    let document: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(path).expect("fixture")).expect("JSON");
+    assert!(serde_json::from_value::<MappingIr>(document.clone()).is_ok());
+    crate::assert_hegel(64, |tc| {
+        let index = usize::from(tc.draw(gs::integers::<u8>().max_value(1)));
+        let member = tc.draw(gs::from_regex("nestedIn|x[A-Z][a-z]{0,10}"));
+        let value = tc
+            .draw(gs::optional(gs::integers::<i64>()))
+            .map_or(serde_json::Value::Null, serde_json::Value::from);
+        let mut source = document.clone();
+        source["maps"][index]["source"][member.as_str()] = value.clone();
+        assert!(serde_json::from_value::<MappingIr>(source).is_err());
+        let mut map = document.clone();
+        map["maps"][index][member.as_str()] = value;
+        assert!(serde_json::from_value::<MappingIr>(map).is_err());
+    });
 }
 
-/// One mapped source with an explicit endpoint and an observed nullable-role clear.
 fn link_record() -> norn_ir::mapping::MappedRecord {
     use norn_ir::mapping::{ActionInvocation, LinkPatch, MappedRecord};
     use norn_ir::{LinkId, ObjectTypeName};

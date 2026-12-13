@@ -176,20 +176,12 @@ pub(crate) fn check_guards<X>(
 mod tests {
     use super::*;
     use serde_json::json;
-
     #[test]
     fn guards_share_fuel() -> Result<(), serde_json::Error> {
         norn_testkit::finite::check_oracle(1..=8, |count| -> Result<(), serde_json::Error> {
             let guard: norn_ir::v2::core::CoreProgram = serde_json::from_value(json!({
-                "params": [],
-                "body": {
-                    "lets": [{
-                        "id": 0,
-                        "ty": {"kind": "bool"},
-                        "op": {"kind": "const", "value": {"kind": "bool", "value": true}}
-                    }],
-                    "result": 0
-                }
+                "params": [], "body": { "lets": [{ "id": 0, "ty": {"kind": "bool"},
+                "op": {"kind": "const", "value": {"kind": "bool", "value": true}} }], "result": 0 }
             }))?;
             let mut transition = Transition {
                 id: TransitionId("close".to_owned()),

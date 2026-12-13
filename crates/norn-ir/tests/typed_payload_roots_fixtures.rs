@@ -5,14 +5,6 @@
     reason = "integration-test crate"
 )]
 
-//! Golden round-trip for every checked-in `ArtifactEnvelope` fixture.
-//!
-//! Each fixture must decode into the closed `ArtifactPayload` root selected by
-//! its `kind`, re-encode to the same canonical JSON (`norn-canonical` Norn1
-//! hash unchanged), and retain the exact `serde_json::to_vec(artifact)` bytes
-//! used for definition hashes. Integral metadata now emits integer tokens.
-//! The SKU v2 fixture also pins its typed computed program.
-
 use norn_canonical::HashProfile;
 use norn_ir::{ArtifactEnvelope, ArtifactKind};
 use sha2::{Digest, Sha256};
@@ -21,9 +13,7 @@ struct Fixture {
     name: &'static str,
     source: String,
     kind: ArtifactKind,
-    /// Norn1 canonical JSON hash of the source fixture.
     canonical_hash: &'static str,
-    /// SHA-256 of `serde_json::to_vec(&envelope)` for the current typed wire format.
     raw_sha256: &'static str,
 }
 
@@ -107,8 +97,14 @@ fn fixtures() -> Vec<Fixture> {
 
 #[test]
 fn every_envelope_fixture_roundtrips_with_pinned_hashes() {
-    crate::check_property(fixtures(), |fixture| {
-        let envelope: ArtifactEnvelope = serde_json::from_str(&fixture.source)
+    use hegel::generators as gs;
+    let fixtures = fixtures();
+    let last = u8::try_from(fixtures.len().saturating_sub(1)).expect("few fixtures");
+    crate::assert_hegel(64, |tc| {
+        let fixture = &fixtures[usize::from(tc.draw(gs::integers::<u8>().max_value(last)))];
+        let gaps = tc.draw(gs::vecs(gs::from_regex("[ \t\n\r]{0,3}")).max_size(8));
+        let source = super::support::respaced_json(&fixture.source, &gaps);
+        let envelope: ArtifactEnvelope = serde_json::from_str(&source)
             .unwrap_or_else(|error| panic!("{} should deserialize: {error}", fixture.name));
         assert_eq!(envelope.kind(), fixture.kind, "{} kind", fixture.name);
         assert_eq!(
@@ -121,7 +117,7 @@ fn every_envelope_fixture_roundtrips_with_pinned_hashes() {
         let reserialized = serde_json::to_vec(&envelope)
             .unwrap_or_else(|error| panic!("{} should serialize: {error}", fixture.name));
         let source_hash = HashProfile::Norn1
-            .hash_json(fixture.source.as_bytes())
+            .hash_json(source.as_bytes())
             .expect("source fixture should canonicalize");
         let reserialized_hash = HashProfile::Norn1
             .hash_json(&reserialized)

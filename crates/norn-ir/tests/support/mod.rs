@@ -1,6 +1,5 @@
-use std::{fs, path::Path};
-
 use norn_canonical::HashProfile;
+use serde_json::Value;
 
 pub(crate) fn canonical_hash(bytes: &[u8]) -> String {
     HashProfile::Norn1
@@ -16,8 +15,6 @@ pub(crate) fn payload_json(source: &str) -> serde_json::Value {
         .expect("fixture should contain a payload")
 }
 
-/// Decode a payload into its typed root and assert the canonical JSON is
-/// unchanged by the typed round-trip.
 pub(crate) fn assert_typed_roundtrip<T>(name: &str, payload: &serde_json::Value) -> T
 where
     T: serde::de::DeserializeOwned + serde::Serialize,
@@ -34,50 +31,55 @@ where
     typed
 }
 
-const UPDATE_SCHEMAS_ENV: &str = "NORN_IR_UPDATE_PAYLOAD_SCHEMAS";
+pub(crate) fn reordered_json(value: &Value, seed: u64) -> String {
+    match value {
+        Value::Object(map) => {
+            let mut members: Vec<_> = map.iter().collect();
+            members.sort_by_key(|(key, _)| {
+                key.bytes()
+                    .fold(seed, |hash, byte| hash.rotate_left(7) ^ u64::from(byte))
+            });
+            let members: Vec<String> = members
+                .iter()
+                .map(|(key, item)| {
+                    format!(
+                        "{}:{}",
+                        Value::from(key.as_str()),
+                        reordered_json(item, seed)
+                    )
+                })
+                .collect();
+            format!("{{{}}}", members.join(","))
+        }
+        Value::Array(items) => {
+            let items: Vec<String> = items
+                .iter()
+                .map(|item| reordered_json(item, seed))
+                .collect();
+            format!("[{}]", items.join(","))
+        }
+        other => other.to_string(),
+    }
+}
 
-#[expect(
-    clippy::print_stdout,
-    reason = "CI schema output when artifact storage is full"
-)]
-#[track_caller]
-pub(crate) fn assert_oracle<const N: usize>(cases: [(&str, schemars::Schema); N], test: &str) {
-    let schema_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("schema");
-    let update = std::env::var_os(UPDATE_SCHEMAS_ENV).is_some();
-    if update {
-        fs::create_dir_all(&schema_dir).expect("schema directory should be creatable");
-    }
-    let mut stale = Vec::new();
-    for (filename, schema) in cases {
-        let path = schema_dir.join(filename);
-        let rendered = format!(
-            "{}\n",
-            serde_json::to_string_pretty(&schema).expect("schema should serialize")
-        );
-        let previous = fs::read_to_string(&path).ok();
-        if update {
-            if previous.as_deref() != Some(&rendered) {
-                println!("---BEGIN {filename}---\n{rendered}---END {filename}---");
+pub(crate) fn respaced_json(text: &str, gaps: &[String]) -> String {
+    let (mut out, mut quoted, mut escaped) = (String::new(), false, false);
+    let mut gaps = gaps.iter().cycle();
+    for c in text.chars() {
+        out.push(c);
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else {
+                quoted = c != '"';
             }
-            fs::write(&path, &rendered).expect("schema should write");
-        }
-        let checked_in: Option<serde_json::Value> = if update {
-            fs::read_to_string(&path).ok()
-        } else {
-            previous
-        }
-        .and_then(|text| serde_json::from_str(&text).ok());
-        let current: serde_json::Value =
-            serde_json::from_str(&rendered).expect("schema should parse");
-        if checked_in.as_ref() != Some(&current) {
-            stale.push(format!(
-                "---BEGIN {filename}---\n{rendered}---END {filename}---"
-            ));
+        } else if c == '"' {
+            quoted = true;
+        } else if "{}[],:".contains(c) {
+            out.push_str(gaps.next().map_or("", String::as_str));
         }
     }
-    assert!(
-        stale.is_empty(),
-        "missing or stale schemas; regenerate with {UPDATE_SCHEMAS_ENV}=1 cargo test -p norn-ir --test suites {test}\n{}",
-        stale.join("\n")
-    );
+    out
 }

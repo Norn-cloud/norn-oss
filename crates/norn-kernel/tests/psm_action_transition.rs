@@ -135,7 +135,11 @@ fn versioned_rejection_matches_pre_extraction_order() {
         let decider = VersionedAction::<Owner>::new();
         let observations = Observations::main(LogicalTime::EPOCH, Entropy::from_bytes([0; 32]));
         let (mut state, mut model) = (decider.initial_state(), Model::default());
-        let base = tc.draw(gs::sampled_from(&[0, u64::MAX.saturating_sub(2)][..]));
+        let base = if tc.draw(gs::booleans()) {
+            0
+        } else {
+            u64::MAX.saturating_sub(2)
+        };
         state.owner_versions = (0..3).map(|owner| (owner, base)).collect();
         model.versions.clone_from(&state.owner_versions);
         if tc.draw(gs::booleans()) {
@@ -185,25 +189,25 @@ fn action_command_scope_fails_closed_before_identity_fields() {
         action_version,
         idempotency_key,
     };
-    norn_testkit::finite::check_property([None, Some(" "), Some("org")], |org| {
-        for action in ["", "a"] {
-            for version in [None, Some(""), Some("1")] {
-                for key in ["\t", "k"] {
-                    let expected = if org != Some("org") {
-                        Err(MissingOrgScope)
-                    } else if action.is_empty() || version == Some("") || key.trim().is_empty() {
-                        Err(BlankField)
-                    } else {
-                        Ok(())
-                    };
-                    assert_eq!(
-                        check_action_command(&shape(org, action, version, key)),
-                        expected
-                    );
-                }
-            }
-        }
-    });
+    Hegel::new(|tc| {
+        let word = || tc.draw(gs::from_regex("[ \ta-z]{0,4}"));
+        let [org, action, version, key] = [word(), word(), word(), word()];
+        let org = tc.draw(gs::booleans()).then_some(org.as_str());
+        let version = tc.draw(gs::booleans()).then_some(version.as_str());
+        let blank = |text: &str| text.trim().is_empty();
+        let expected = if org.is_none_or(blank) {
+            Err(MissingOrgScope)
+        } else if blank(&action) || version.is_some_and(blank) || blank(&key) {
+            Err(BlankField)
+        } else {
+            Ok(())
+        };
+        assert_eq!(
+            check_action_command(&shape(org, action.as_str(), version, key.as_str())),
+            expected
+        );
+    })
+    .run();
 }
 struct RecordingShell {
     integrity: Result<(), &'static str>,
@@ -295,7 +299,11 @@ fn authorized_stage_orders_binding_protocol_time_then_authorization() {
             commit_logical_time: pick(&tc, &[50, 100, 150], time),
         };
         let mut shell = RecordingShell {
-            integrity: tc.draw(gs::sampled_from(&[Ok(()), Err("integrity")][..])),
+            integrity: if tc.draw(gs::booleans()) {
+                Ok(())
+            } else {
+                Err("integrity")
+            },
             authorization: pick(&tc, &[Ok(1), Err("denied"), Err("revoked")], || {
                 Ok(tc.draw(gs::integers::<u8>()))
             }),

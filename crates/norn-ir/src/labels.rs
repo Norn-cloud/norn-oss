@@ -379,8 +379,6 @@ mod tests {
             extensions: None,
         }
     }
-    /// LABEL-LOCALE-1: the last layer that labels a target in a locale wins,
-    /// and every labelled (target, locale) survives layering.
     #[test]
     fn later_layers_win_per_locale_and_no_locale_is_lost() {
         crate::assert_hegel(256, |tc| {

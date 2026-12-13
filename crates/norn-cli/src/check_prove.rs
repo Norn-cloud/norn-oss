@@ -270,7 +270,6 @@ fn build_sidecar_with_solver(
     proof::sidecar(&grading, receipt, &pins).ok()
 }
 
-#[rustfmt::skip]
 #[cfg(test)]
 #[allow(clippy::expect_used, reason = "context parser unit test")]
 mod tests {
@@ -279,10 +278,22 @@ mod tests {
     fn parse_context_parts_preserves_tenant_and_rejects_malformed() {
         crate::test_support::assert_hegel(3, |tc| {
             let generated = tc.draw(gs::from_regex("t_[a-z]{4,10}"));
-            let cases = [(r#"{"base":[],"registry":[],"tenant":{"tenantId":"t_demo","namespace":"acme"}}"#, Some(Some((generated.as_str(), "acme")))), ("null", Some(None)), (r#"{"tenant":123}"#, None)];
+            let cases = [
+                (
+                    r#"{"base":[],"registry":[],"tenant":{"tenantId":"t_demo","namespace":"acme"}}"#,
+                    Some(Some((generated.as_str(), "acme"))),
+                ),
+                ("null", Some(None)),
+                (r#"{"tenant":123}"#, None),
+            ];
             for (raw, expected) in cases {
-                let got = super::parse_context_parts(&raw.replace("t_demo",&generated)).map(|c| c.tenant.map(|t| (t.tenant_id, t.namespace)));
-                assert_eq!(got.as_ref().map(|o| o.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))), expected);
+                let got = super::parse_context_parts(&raw.replace("t_demo", &generated))
+                    .map(|c| c.tenant.map(|t| (t.tenant_id, t.namespace)));
+                assert_eq!(
+                    got.as_ref()
+                        .map(|o| o.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))),
+                    expected
+                );
             }
             Ok(())
         });

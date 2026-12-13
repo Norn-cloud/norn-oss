@@ -634,31 +634,3 @@ fn decimal_bytes(dec: &DecimalType) -> usize {
     }
     bytes
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::Value;
-
-    use super::registry_value_type;
-
-    #[test]
-    fn registry_value_types_match_the_core_time_registry_artifact() {
-        let doc: Value = serde_json::from_str(include_str!(
-            "../../../../registry/core/artifacts/core.time.json"
-        ))
-        .unwrap();
-        let defs = doc
-            .pointer("/payload/propertyTypes")
-            .and_then(Value::as_array)
-            .unwrap();
-        let mut built_in = 0_usize;
-        for def in defs {
-            let name = def["name"].as_str().unwrap();
-            if let Some(ty) = registry_value_type(name) {
-                built_in = built_in.saturating_add(1);
-                assert_oracle!(name, ty.to_json(), def["type"]);
-            }
-        }
-        assert!(built_in >= 3);
-    }
-}

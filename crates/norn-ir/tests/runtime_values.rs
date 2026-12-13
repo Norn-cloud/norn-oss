@@ -5,13 +5,6 @@
     reason = "integration-test crate"
 )]
 
-//! exact runtime values. Decimals are the engine's 96-bit
-//! decimal (scale <= 28), parsed from token text, refused rather than
-//! rounded, written back as exact number tokens, and hashed as Norn1.
-//! The golden corpus (`tests/golden/runtime-decimals.json`) pins canonical
-//! forms and refusals; `wasm32` CI builds this crate, and the checker-wasm
-//! parity lane can replay the same corpus.
-
 use norn_ir::canonical::{canonical_json_of, canonicalize_json};
 use norn_ir::{Decimal, RuntimeValue, RuntimeValueError};
 use serde_json::Value;
@@ -50,10 +43,23 @@ fn golden_decimals_are_exact_and_canonical() {
         let actual = dec(&input).quantize(scale, mode).map(|n| n.canonical());
         assert_eq!(actual, expected, "{input} {scale} {mode:?}");
     }
+    crate::assert_hegel(256, |tc| {
+        let whole = tc.draw(hegel::generators::from_regex("-?(0|[1-9][0-9]{0,8})"));
+        let fraction = tc.draw(hegel::generators::from_regex("[0-9]{0,9}"));
+        let zeros = "0".repeat(usize::from(
+            tc.draw(hegel::generators::integers::<u8>().max_value(9)),
+        ));
+        let padded = format!("{whole}.{fraction}{zeros}");
+        let padded = padded.trim_end_matches('.');
+        let text = format!("{whole}.{fraction}");
+        let trimmed = text.trim_end_matches('0').trim_end_matches('.');
+        let expected = if trimmed == "-0" { "0" } else { trimmed };
+        let canonical = dec(padded).canonical();
+        assert_eq!(canonical, expected, "{padded}");
+        assert_eq!(dec(&canonical).canonical(), canonical);
+    });
 }
 
-/// Replay `checked_pow10_correct` over the entire input domain.
-/// Parsing decimal digits gives an oracle independent of multiplication.
 #[test]
 fn ledger_alignment_all_exponents() {
     use norn_ir::quantity_ledger::{canonical_parts, checked_pow10};

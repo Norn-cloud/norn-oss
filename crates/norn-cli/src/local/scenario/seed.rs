@@ -924,17 +924,57 @@ fn build_seed_input(
     Ok((RuntimeValue::Object(input), id_value))
 }
 
-#[rustfmt::skip]
 #[cfg(test)]
 mod tests {
-    use norn_testkit::hegel::generators as gs;
-    use std::path::Path;
     use super::*;
     use crate::local::scenario_parse::parse_step;
+    use norn_testkit::hegel::generators as gs;
+    use std::path::Path;
 
     fn ent(id: &str, deps: &str, p: &str) -> Box<RawValue> {
-        let s = format!(r#"{{"irVersion":"0.1","artifactId":"{id}","kind":"entity","namespace":"demo","name":"{id}","version":"1.0.0","lifecycle":"active","scope":{{}},"dependencies":{deps},"provenance":{{"source":"system"}},"payload":{p}}}"#);
+        let s = format!(
+            r#"{{"irVersion":"0.1","artifactId":"{id}","kind":"entity","namespace":"demo","name":"{id}","version":"1.0.0","lifecycle":"active","scope":{{}},"dependencies":{deps},"provenance":{{"source":"system"}},"payload":{p}}}"#
+        );
         RawValue::from_string(s).expect("raw entity")
+    }
+
+    fn key(ty: &str, links: &[(&str, Option<&str>)], values: &[(&str, &str)]) -> SeedTargetKey {
+        SeedTargetKey {
+            object_type: ty.to_owned(),
+            id_field: None,
+            links: links
+                .iter()
+                .map(|(l, t)| ((*l).to_owned(), t.map(str::to_owned)))
+                .collect(),
+            string_values: values
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        }
+    }
+
+    fn synth(arts: &[Box<RawValue>], key: SeedTargetKey) -> Result<Vec<Value>, String> {
+        let out = synthesize_seed_artifacts("org", "dev", arts, &[], &[key])?;
+        Ok(out
+            .iter()
+            .map(|raw| serde_json::from_str(raw.get()).unwrap())
+            .collect())
+    }
+
+    fn shape(action: &Value) -> (bool, usize, Vec<&str>) {
+        let create_only = action["payload"]["effectProgram"]["writeMode"]["kind"] == "create_only";
+        let mut deps: Vec<&str> = action["dependencies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|d| d["artifactId"].as_str())
+            .collect();
+        deps.sort_unstable();
+        (
+            create_only,
+            action["payload"]["writes"].as_array().unwrap().len(),
+            deps,
+        )
     }
 
     #[test]
@@ -944,32 +984,34 @@ mod tests {
             let p_if = r#"{"entityVersion":"2.0","interface":{"name":"demo.Party","properties":[{"id":"id","type":{"kind":"text"}}]}}"#;
             let p_pa = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Parent","properties":[{"id":"id","type":{"kind":"text"}},{"id":"code","immutableAfterCreate":true,"type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}"#;
             let p_pl = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Plain","properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}"#;
-            let p_pa = &p_pa.replace("code",&generated); let p_ch = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Child","extends":"demo.Parent","properties":[{"id":"mass_g","type":{"kind":"decimal","scale":3,"unit":{"system":"ucum","code":"g"}}}],"links":[{"id":"owner","target":"demo.Party","cardinality":{"to":"one","from":"many","required":true}}]}}"#;
+            let p_pa = &p_pa.replace("code", &generated);
+            let p_ch = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Child","extends":"demo.Parent","properties":[{"id":"mass_g","type":{"kind":"decimal","scale":3,"unit":{"system":"ucum","code":"g"}}}],"links":[{"id":"owner","target":"demo.Party","cardinality":{"to":"one","from":"many","required":true}}]}}"#;
             let u_dep = r#"[{"artifactId":"units.custom.UnitDefinition.entity","version":"1.0.0","kind":"entity","required":true}]"#;
-            let arts = vec![ent("demo.Party.interface", "[]", p_if), ent("demo.Parent.entity", "[]", p_pa), ent("demo.Plain.entity", "[]", p_pl), ent("demo.Child.entity", u_dep, p_ch)];
-            let d_child = &["core.units", "demo.Child.entity", "demo.Party.interface", "units.custom.UnitDefinition.entity"][..];
-            for (ty, lnk, ok, co, deps, tgt) in [
-                ("demo.Plain", None, true, false, &["demo.Plain.entity"][..], None),
-                ("demo.Parent", None, true, true, &["demo.Parent.entity"][..], None),
-                ("demo.Child", Some("owner"), true, true, d_child, Some("demo.Party")),
-                ("demo.Plain", Some("missing"), false, false, &[][..], None),
-            ] {
-                let key = SeedTargetKey { object_type: ty.to_owned(), id_field: None, links: lnk.into_iter().map(|l| (l.to_owned(), None)).collect(), string_values: BTreeMap::new() };
-                let res = synthesize_seed_artifacts("org", "dev", &arts, &[], &[key]);
-                assert_eq!(res.is_ok(), ok, "{ty}");
-                if let Ok(synth) = res {
-                    let a: Value = serde_json::from_str(synth[0].get()).expect("action");
-                    assert_eq!(a["payload"]["effectProgram"]["writeMode"]["kind"].as_str() == Some("create_only"), co, "{ty}");
-                    assert_eq!(a["payload"]["writes"].as_array().expect("w").len(), if co { 1 } else { 2 });
-                    let mut got: Vec<&str> = a["dependencies"].as_array().expect("d").iter().filter_map(|d| d["artifactId"].as_str()).collect();
-                    got.sort_unstable();
-                    assert_eq!(got, deps, "{ty}");
-                    if let Some(t) = tgt {
-                        assert_eq!(a["payload"]["createLinks"][0]["targetType"].as_str(), Some(t));
-                        assert_eq!(a["payload"]["slice"][0]["objectType"].as_str(), Some(t));
-                    }
-                }
-            }
+            let arts = vec![
+                ent("demo.Party.interface", "[]", p_if),
+                ent("demo.Parent.entity", "[]", p_pa),
+                ent("demo.Plain.entity", "[]", p_pl),
+                ent("demo.Child.entity", u_dep, p_ch),
+            ];
+            let plain = synth(&arts, key("demo.Plain", &[], &[]))?;
+            assert_eq!(shape(&plain[0]), (false, 2, vec!["demo.Plain.entity"]));
+            let parent = synth(&arts, key("demo.Parent", &[], &[]))?;
+            assert_eq!(shape(&parent[0]), (true, 1, vec!["demo.Parent.entity"]));
+            let child = synth(&arts, key("demo.Child", &[("owner", None)], &[]))?;
+            let units = [
+                "core.units",
+                "demo.Child.entity",
+                "demo.Party.interface",
+                "units.custom.UnitDefinition.entity",
+            ];
+            assert_eq!(shape(&child[0]), (true, 1, units.to_vec()));
+            let payload = &child[0]["payload"];
+            let targets = [
+                &payload["createLinks"][0]["targetType"],
+                &payload["slice"][0]["objectType"],
+            ];
+            assert_eq!(targets, ["demo.Party"; 2]);
+            assert!(synth(&arts, key("demo.Plain", &[("missing", None)], &[])).is_err());
             Ok(())
         });
     }
@@ -982,59 +1024,127 @@ mod tests {
             let a_ind = RawValue::from_string(r#"{"irVersion":"0.1","artifactId":"demo.approve.action","kind":"action","namespace":"demo","name":"approve","version":"1.0.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"actionId":"demo.approve","title":"Approve","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]},"outputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]},"writes":[{"entityKind":"demo.Order","change":"modified"}],"independentOf":["created_by"],"effectProgram":{"kind":"fire_transition","objectKind":"demo.Order","objectIdField":"id","entityArtifactId":"demo.Order.entity","entityArtifactVersion":"1.0.0","lifecycle":"status","transition":"approve"},"access":{"artifactId":"demo.access","version":"1.0.0"}}}"#.to_owned()).expect("raw action");
             let p_rev = r#"{"entityVersion":"2.0","interface":{"name":"core.ReversibleEvent","properties":[{"id":"is_reversal","type":{"kind":"boolean"}}],"links":[{"id":"reverses","target":"core.ReversibleEvent","cardinality":{"to":"one","from":"many","required":false}}]}}"#;
             let p_evt = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Evt","immutable":true,"implements":["core.ReversibleEvent"],"properties":[{"id":"id","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}"#;
-            let arts = vec![ent("demo.Order.entity", "[]", &p_ord.replace("orphan",&generated)), a_ind, ent("core.ReversibleEvent.interface", "[]", p_rev), ent("demo.Evt.entity", "[]", p_evt)];
-            let mk = |ty: &str, links: Vec<(&str, Option<&str>)>, vals: &[(&str, &str)]| SeedTargetKey { object_type: ty.into(), id_field: None, links: links.into_iter().map(|(l, t)| (l.into(), t.map(str::to_owned))).collect(), string_values: vals.iter().map(|&(k, v)| (k.into(), v.into())).collect() };
-            for (vals, want) in [(&[("status", "draft")][..], Ok(Vec::<&str>::new())), (&[("status", "fulfilled"), ("approval", "ok")][..], Ok(vec!["clear", "approve", "fulfill"])), (&[("status", generated.as_str())][..], Err(generated.as_str()))] {
-                let res = synthesize_seed_artifacts("org", "dev", &arts, &[], &[mk("demo.Order", vec![], vals)]);
-                match want {
-                    Ok(hops) => {
-                        let out = res.expect("ok");
-                        let up: Value = serde_json::from_str(out[0].get()).expect("up");
-                        assert_eq!(up["payload"]["derive"], json!([{"field":"created_at","expression":"clock.nowIso","inputRequired":false},{"field":"created_by","expression":"actor.subjectId","inputRequired":false}]));
-                        assert_eq!(up["payload"]["effectProgram"]["writeMode"]["kind"], "create_only");
-                        let trs: Vec<Value> = out[1..=hops.len()].iter().map(|r| serde_json::from_str(r.get()).expect("tr")).collect();
-                        assert_eq!(trs.iter().map(|v| v["payload"]["effectProgram"]["transition"].as_str().expect("t")).collect::<Vec<_>>(), hops);
-                        if let Some(app) = trs.iter().find(|v| v["payload"]["effectProgram"]["transition"] == "approve") {
-                            assert_eq!(app["payload"]["independentOf"], json!(["created_by"]));
-                        }
-                    }
-                    Err(sub) => assert!(matches!(res, Err(ref msg) if msg.contains(sub))),
-                }
+            let order = ent(
+                "demo.Order.entity",
+                "[]",
+                &p_ord.replace("orphan", &generated),
+            );
+            let arts = vec![
+                order,
+                a_ind,
+                ent("core.ReversibleEvent.interface", "[]", p_rev),
+                ent("demo.Evt.entity", "[]", p_evt),
+            ];
+            let order = |values: &[(&str, &str)]| synth(&arts, key("demo.Order", &[], values));
+            let fulfilled = order(&[("status", "fulfilled"), ("approval", "ok")])?;
+            let derive = json!([{"field":"created_at","expression":"clock.nowIso","inputRequired":false},{"field":"created_by","expression":"actor.subjectId","inputRequired":false}]);
+            for upsert in [&order(&[("status", "draft")])?[0], &fulfilled[0]] {
+                assert_eq!(
+                    (
+                        &upsert["payload"]["derive"],
+                        &upsert["payload"]["effectProgram"]["writeMode"]["kind"]
+                    ),
+                    (&derive, &json!("create_only"))
+                );
             }
-            let act = |links| serde_json::from_str::<Value>(synthesize_seed_artifacts("org", "dev", &arts, &[], &[mk("demo.Evt", links, &[])]).expect("evt")[0].get()).expect("a");
-            let a0 = act(vec![]);
-            assert_eq!(a0["payload"]["preconditions"], json!(["input.is_reversal == false"]));
-            assert_eq!(a0["payload"]["inputSchema"]["properties"]["is_reversal"], json!({"type": "boolean"}));
-            assert!(a0["payload"]["inputSchema"]["required"].as_array().expect("req").iter().any(|v| v == "is_reversal"));
-            let a1 = act(vec![("reverses", None)]);
-            assert!(a1["payload"].get("preconditions").is_none() && a1["payload"]["createLinks"][0]["link"] == "reverses");
+            let hops: Vec<&Value> = fulfilled[1..=3]
+                .iter()
+                .map(|a| &a["payload"]["effectProgram"]["transition"])
+                .collect();
+            assert_eq!(hops, ["clear", "approve", "fulfill"]);
+            assert_eq!(
+                fulfilled[2]["payload"]["independentOf"],
+                json!(["created_by"])
+            );
+            assert!(order(&[("status", &generated)]).is_err_and(|msg| msg.contains(&generated)));
+            let event = |links: &[(&str, Option<&str>)]| {
+                synth(&arts, key("demo.Evt", links, &[])).map(|out| out[0]["payload"].clone())
+            };
+            let plain = event(&[])?;
+            let schema = &plain["inputSchema"];
+            assert_eq!(
+                (
+                    &plain["preconditions"],
+                    &schema["properties"]["is_reversal"]
+                ),
+                (
+                    &json!(["input.is_reversal == false"]),
+                    &json!({"type": "boolean"})
+                )
+            );
+            assert!(
+                schema["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v == "is_reversal")
+            );
+            let reversal = event(&[("reverses", None)])?;
+            assert!(
+                reversal.get("preconditions").is_none()
+                    && reversal["createLinks"][0]["link"] == "reverses"
+            );
             Ok(())
         });
     }
 
     #[test]
-    fn seed_parse_links_array_and_shorthand_map() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::from_regex("org[a-z]{4}"));
-            type LinkRow<'a> = (&'a str, Option<&'a str>, &'a str);
-            let cases: [(&str, Option<&[LinkRow<'_>]>); 4] = [
-                (r#"{"op":"seed","type":"demo.Item","id":"i1","links":[{"link":"org","targetType":"demo.Org","targetId":"o1"}]}"#, Some(&[("org", Some("demo.Org"), "o1")])),
-                (r#"{"op":"seed","type":"demo.Item","id":"i1","links":[{"link":"org","targetId":"o1"}]}"#, Some(&[("org", None, "o1")])),
-                (r#"{"op":"seed","type":"demo.Item","id":"i1","links":{"org":"o1","tags":["t1","t2"]}}"#, Some(&[("org", None, "o1"), ("tags", None, "t1"), ("tags", None, "t2")])),
-                (r#"{"op":"seed","type":"demo.Item","id":"i1","links":42}"#, None),
-            ];
-            for (raw, want) in cases {
-                let v = RuntimeValue::from_json_text(raw.replace("o1",&generated)).expect("json");
-                let parsed = parse_step(&v, Path::new("."), "step");
-                match want {
-                    Some(rows) => {
-                        let ScenarioStep::Seed(step) = parsed.expect("seed") else { panic!("seed") };
-                        let exp: Vec<SeedLink> = rows.iter().map(|&(l, t, id)| SeedLink { link: l.to_owned(), target_type: t.map(str::to_owned), target_id: id.replace("o1",&generated) }).collect();
-                        assert_eq!(step.links, exp);
+    fn seed_links_parse_alike_from_arrays_and_shorthand_maps() {
+        crate::test_support::assert_hegel(32, |tc| {
+            let names = tc.draw(
+                gs::btree_sets(gs::from_regex("[a-z]{2,6}"))
+                    .min_size(1)
+                    .max_size(3),
+            );
+            let typed = tc.draw(gs::booleans());
+            let (mut array, mut map, mut want) = (Vec::new(), serde_json::Map::new(), Vec::new());
+            for name in &names {
+                let ids: Vec<String> = tc
+                    .draw(
+                        gs::btree_sets(gs::from_regex("[a-z0-9]{1,6}"))
+                            .min_size(1)
+                            .max_size(3),
+                    )
+                    .into_iter()
+                    .collect();
+                for id in &ids {
+                    let mut entry = json!({"link": name, "targetId": id});
+                    if typed {
+                        entry["targetType"] = json!("demo.Org");
                     }
-                    None => assert!(parsed.is_err()),
+                    array.push(entry);
+                    let target_type = typed.then(|| "demo.Org".to_owned());
+                    want.push(SeedLink {
+                        link: name.clone(),
+                        target_type,
+                        target_id: id.clone(),
+                    });
                 }
+                map.insert(
+                    name.clone(),
+                    if ids.len() == 1 {
+                        json!(ids[0])
+                    } else {
+                        json!(ids)
+                    },
+                );
             }
+            let parse = |links: Value| {
+                let step = json!({"op": "seed", "type": "demo.Item", "id": "i1", "links": links});
+                parse_step(
+                    &RuntimeValue::from_json_text(step.to_string()).unwrap(),
+                    Path::new("."),
+                    "step",
+                )
+            };
+            let forms = [Some(json!(array)), (!typed).then_some(Value::Object(map))];
+            for links in forms.into_iter().flatten() {
+                let ScenarioStep::Seed(step) = parse(links)? else {
+                    panic!("seed")
+                };
+                assert_eq!(step.links, want);
+            }
+            assert!(parse(json!(names.len())).is_err());
             Ok(())
         });
     }

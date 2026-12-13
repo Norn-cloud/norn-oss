@@ -6,12 +6,6 @@
     reason = "integration-test crate"
 )]
 
-//! Typed Setting and `BusinessPack` (composition and ontology) roots.
-//!
-//! Every fixture of these kinds decodes through the lenient envelope root *and*
-//! through the strict typed root, and both re-encode to the same canonical
-//! JSON. The two new envelope fixtures pin their Norn1 canonical hashes.
-
 use super::support::{assert_typed_roundtrip, canonical_hash, payload_json};
 use hegel::generators as gs;
 use norn_ir::{ArtifactEnvelope, SettingRoot};

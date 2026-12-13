@@ -14,7 +14,6 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-//! The decision-result commit path.
 use crate::support::*;
 use norn_ir::{
     DecisionOutput as DO, InterfaceDef, ObjectTypeDef, ObjectTypeName as OTN, PropertyId,
@@ -29,16 +28,21 @@ use serde_json::{Value, json};
 use std::convert::Infallible;
 const ORDER: &str = "commerce.SalesOrder";
 const BIG: &str = "commerce.BigOrder";
-#[rustfmt::skip]
-fn fo(fs: &[Value]) -> DO { jv(json!({"facts": fs, "commands": [], "timers": []})) }
-#[rustfmt::skip]
-fn cr(ty: &str, id: &str, a: f64) -> Value { json!({"op":"create","objectType":ty,"key":id,"values":{"order_no":id,"amount":a,"approver":""}}) }
-#[rustfmt::skip]
-fn tr(ty: &str, id: &str, n: &str) -> Value { json!({"op":"transition","objectType":ty,"key":id,"lifecycle":"status","transition":n}) }
-#[rustfmt::skip]
-fn set(ty: &str, id: &str, p: &str, v: &Value) -> Value { json!({"op":"set","objectType":ty,"key":id,"property":p,"value":v}) }
-#[rustfmt::skip]
-fn del(ty: &str, id: &str) -> Value { json!({"op":"delete","objectType":ty,"key":id}) }
+fn fo(fs: &[Value]) -> DO {
+    jv(json!({"facts": fs, "commands": [], "timers": []}))
+}
+fn cr(ty: &str, id: &str, a: f64) -> Value {
+    json!({"op":"create","objectType":ty,"key":id,"values":{"order_no":id,"amount":a,"approver":""}})
+}
+fn tr(ty: &str, id: &str, n: &str) -> Value {
+    json!({"op":"transition","objectType":ty,"key":id,"lifecycle":"status","transition":n})
+}
+fn set(ty: &str, id: &str, p: &str, v: &Value) -> Value {
+    json!({"op":"set","objectType":ty,"key":id,"property":p,"value":v})
+}
+fn del(ty: &str, id: &str) -> Value {
+    json!({"op":"delete","objectType":ty,"key":id})
+}
 struct Env<'a> {
     c: Cell,
     cat: TypeCatalog<'a>,
@@ -476,14 +480,17 @@ fn decision_fixtures_subtypes_extensions_fold_and_immutability() {
     .unwrap_err();
     assert!(matches!(bad, DR::InvalidOutput { .. }));
 }
-
-#[rustfmt::skip]
 #[test]
 fn limit_profile_value_bounds_refuse_overflow_and_honor_explicit_caps() {
-    let defs: Vec<ObjectTypeDef> = j(r#"[{"name":"example.Task","properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"code","type":{"kind":"text"},"constraints":{"maxLength":8}},{"id":"tags","type":{"kind":"json-ext"},"constraints":{"nullable":true}}]}]"#);
+    let defs: Vec<ObjectTypeDef> = j(
+        r#"[{"name":"example.Task","properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"code","type":{"kind":"text"},"constraints":{"maxLength":8}},{"id":"tags","type":{"kind":"json-ext"},"constraints":{"nullable":true}}]}]"#,
+    );
     let (cat, ty) = (TypeCatalog::new(&defs), OTN("example.Task".into()));
-norn_testkit::finite::check_property(1..=16, |width| {
-        let vals=serde_json::from_value::<JsonObject>(json!({"id":"t","title":"task","code":"a".repeat(width)})).unwrap();
-        assert_eq!(cat.effective_object_values(&ty,&vals).is_ok(),width<=8);
+    norn_testkit::finite::check_property(1..=16, |width| {
+        let vals = serde_json::from_value::<JsonObject>(
+            json!({"id":"t","title":"task","code":"a".repeat(width)}),
+        )
+        .unwrap();
+        assert_eq!(cat.effective_object_values(&ty, &vals).is_ok(), width <= 8);
     });
 }

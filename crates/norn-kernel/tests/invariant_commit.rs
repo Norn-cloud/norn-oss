@@ -7,8 +7,6 @@
     clippy::arithmetic_side_effects,
     reason = "integration-test fixture helpers use concise assertions"
 )]
-//! Shared commit admission for object and interface invariants, governing laws,
-//! and the authorized observed-data path.
 use crate::support::{
     AllowAction, Cell as CommandCell, add_link, closed_schema, commit_links, commit_writes,
     commit_writes_and_links, create_commit, delete_fact, j, jv, main_turn, new_cell,
@@ -90,7 +88,6 @@ fn invariant_fixtures() -> Value {
     serde_json::from_str(include_str!("fixtures/invariant_commit.json"))
         .expect("typed invariant test data")
 }
-
 fn cat<'a>(ts: &'a [ObjectTypeDef], ifs: &'a [InterfaceDef]) -> TypeCatalog<'a> {
     TypeCatalog::new(ts).with_interfaces(ifs)
 }
@@ -367,8 +364,8 @@ fn domains_raw_temporal_defaults_and_numeric_refs() {
             "name":"test.NumericDefaults",
             "properties":[{"id":"amount","type":at,"default":amt.to_string()},{"id":"rate","type":rt,"default":rate}],
             "invariants":[
-                typed_invariant("ea","amount",&json!({"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()}),"eq",&json!({"kind":"int","value":i64::from(amt)}),"a",None),
-                typed_invariant("er","rate",&json!({"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"}),"eq",&json!({"kind":"decimal","value":rate}),"r",None)
+            typed_invariant("ea","amount",&json!({"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()}),"eq",&json!({"kind":"int","value":i64::from(amt)}),"a",None),
+            typed_invariant("er","rate",&json!({"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"}),"eq",&json!({"kind":"decimal","value":rate}),"r",None)
             ]
         }));
         let k = fk(def.name.as_str(), "row");

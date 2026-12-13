@@ -61,7 +61,6 @@ fn prepare<'a>(
     prepare_action_input_for_call(act, raw, "test.target.create.action", "1.0.0", actor)
         .map_err(Box::new)
 }
-
 fn assert_rejected_preparation(
     label: &str,
     preparation: ActionInputPreparation<'_>,
@@ -189,42 +188,41 @@ fn action_actor_and_approval_spoofs_refuse_at_every_input_depth() {
 }
 #[test]
 fn prepared_input_token_binding_unbound_and_size_bounds_refuse() {
-    norn_testkit::finite::check_property(
-        ["test.other.action", "test.a.action", "test.b.action"],
-        |foreign| {
-            let act = action();
-            let mut changed = act.clone();
-            changed.derive[0].expression = ZenExpression("lower(trim(input.code))".into());
-            let defs = types();
-            let catalog = TypeCatalog::new(&defs);
-            let raw = input(" c26 ");
-            let mut wrong_art = call(&act, raw.clone(), "1.0.0");
-            wrong_art.action_artifact_id = foreign;
-            let base_call = call(&act, raw.clone(), "1.0.0");
-            let unbound = prepare_action_input::<Infallible>(&act, &raw).unwrap();
-            assert_rejected_preparation("unbound", unbound, &base_call, &catalog);
-            for (label, wrong) in [
-                ("raw input", call(&act, input("different"), "1.0.0")),
-                ("action version", call(&act, raw.clone(), "2.0.0")),
-                ("action artifact", wrong_art),
-                ("action definition", call(&changed, raw.clone(), "1.0.0")),
-            ] {
-                let p = prepare(&act, &raw, "test:caller").unwrap();
-                assert_rejected_preparation(label, p, &wrong, &catalog);
-            }
-            let limits = norn_kernel::ResourceLimitProfile::norn_limits_v1();
-            let max = usize::try_from(limits.slice.max_canonical_bytes).unwrap();
-            for (len, code) in [
-                (max + 1, "action.input_bound_exceeded"),
-                (1, "action.invalid_input"),
-            ] {
-                let obj: JsonObject =
-                    serde_json::from_value(json!({"code": "x".repeat(len), "extra": 1})).unwrap();
-                let refusal = prepare_action_input::<Infallible>(&act, &obj).unwrap_err();
-                assert_eq!(refusal.code(), code);
-            }
-        },
-    );
+    hegel(|tc| {
+        let foreign: &str = &tc.draw(gs::from_regex(r"test\.[a-z]{1,8}\.action"));
+        let extra = tc.draw(gs::integers::<usize>().min_value(1).max_value(64));
+        let act = action();
+        let mut changed = act.clone();
+        changed.derive[0].expression = ZenExpression("lower(trim(input.code))".into());
+        let defs = types();
+        let catalog = TypeCatalog::new(&defs);
+        let raw = input(" c26 ");
+        let mut wrong_art = call(&act, raw.clone(), "1.0.0");
+        wrong_art.action_artifact_id = foreign;
+        let base_call = call(&act, raw.clone(), "1.0.0");
+        let unbound = prepare_action_input::<Infallible>(&act, &raw).unwrap();
+        assert_rejected_preparation("unbound", unbound, &base_call, &catalog);
+        for (label, wrong) in [
+            ("raw input", call(&act, input("different"), "1.0.0")),
+            ("action version", call(&act, raw.clone(), "2.0.0")),
+            ("action artifact", wrong_art),
+            ("action definition", call(&changed, raw.clone(), "1.0.0")),
+        ] {
+            let p = prepare(&act, &raw, "test:caller").unwrap();
+            assert_rejected_preparation(label, p, &wrong, &catalog);
+        }
+        let limits = norn_kernel::ResourceLimitProfile::norn_limits_v1();
+        let max = usize::try_from(limits.slice.max_canonical_bytes).unwrap();
+        for (len, code) in [
+            (max.saturating_add(extra), "action.input_bound_exceeded"),
+            (1, "action.invalid_input"),
+        ] {
+            let obj: JsonObject =
+                serde_json::from_value(json!({"code": "x".repeat(len), "extra": 1})).unwrap();
+            let refusal = prepare_action_input::<Infallible>(&act, &obj).unwrap_err();
+            assert_eq!(refusal.code(), code);
+        }
+    });
 }
 const PAYOUT: &str = "test.Payout";
 fn payout_actions() -> (Vec<ObjectTypeDef>, [ActionRoot; 4]) {

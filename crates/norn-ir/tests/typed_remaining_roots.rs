@@ -6,13 +6,6 @@
     reason = "integration-test crate"
 )]
 
-//! Typed Access (`policy`), Widget, Connector, Customization, and
-//! View (`derived`) roots.
-//!
-//! Every fixture of these kinds decodes through the lenient envelope root *and*
-//! through the strict typed root, and both re-encode to the same canonical
-//! JSON. The three new envelope fixtures pin their Norn1 canonical hashes.
-
 use norn_ir::{ArtifactEnvelope, ArtifactKind, WholeNumber, WidgetRoot};
 use serde_json::{Value, json};
 

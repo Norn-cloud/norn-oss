@@ -782,8 +782,6 @@
       "crates/norn-ir/tests/typed_setting_business_pack_roots.rs: clippy::indexing_slicing": 1,
       "crates/norn-ir/tests/typed_setting_business_pack_roots.rs: clippy::panic": 1,
       "crates/norn-ir/tests/typed_setting_business_pack_roots.rs: missing_docs": 1,
-      "crates/norn-kernel/src/action_commit/tests.rs: clippy::expect_used": 1,
-      "crates/norn-kernel/src/action_commit/tests.rs: clippy::indexing_slicing": 1,
       "crates/norn-kernel/tests/accounting_commit.rs: clippy::expect_used": 1,
       "crates/norn-kernel/tests/accounting_commit.rs: clippy::indexing_slicing": 1,
       "crates/norn-kernel/tests/accounting_commit.rs: clippy::panic": 1,

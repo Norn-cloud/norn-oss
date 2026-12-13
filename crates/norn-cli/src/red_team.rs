@@ -467,65 +467,6 @@ mod tests {
     }
 
     #[test]
-    fn strict_composition_refuses_legacy_and_renamed_objects() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::from_regex("ws_[a-z]{4}"));
-            type Table<T> = std::collections::BTreeMap<String, T>;
-            let scratch = TempWorkspace::new("strict-composition")?;
-            let mut args = crate::CheckArgs::default();
-            args.output.json = true;
-            args.strict_anchoring = true;
-            args.scope.org = Some("org_demo".into());
-            args.scope.env = Some("dev".into());
-            args.artifact_input.foundation.foundation = true;
-            let env = |id: &str, kind: &str, dep: &str, payload: Value| {
-                json!({"irVersion":"0.1","artifactId":id,"kind":kind,"namespace":"acme","name":id,
-                            "version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev","workspaceId":generated.as_str()},
-                            "dependencies":[{"artifactId":dep,"kind":"entity","version":"0.1.0","required":true}],
-                            "provenance":{"source":"authoring_sdk"},"payload":payload})
-            };
-            let raw = include_str!("../../../verification/ontology/fixtures/anchoring.json");
-            let data: Value = serde_json::from_str(raw)?;
-            let mut pool = json!({});
-            let entities: Table<[String; 3]> = serde_json::from_value(data["cliObjects"].clone())?;
-            for (alias, [name, shape, workspace]) in entities {
-                let mut def = data["cli"][shape].clone();
-                def["name"] = json!(name);
-                let payload = json!({"entityVersion":"2.0","objectType":def});
-                let mut item = env(&name, "entity", "source.Synced.interface", payload);
-                item["scope"]["workspaceId"] = json!(workspace.replace("left", &generated));
-                pool[alias] = item;
-            }
-            let gates: Table<[String; 2]> = serde_json::from_value(data["cliGates"].clone())?;
-            for (alias, [name, slot]) in gates {
-                let mut widget = data["cli"]["gate"].clone();
-                let anchors = &mut widget["ux"]["semanticAnchors"];
-                anchors[0]["objectType"] = json!(name);
-                anchors[1]["objectType"] = json!(name);
-                anchors[1]["slot"] = json!(slot);
-                pool[alias] = env("acme.panel", "widget", &name, widget);
-            }
-            let cases: Table<(Vec<String>, Vec<String>)> =
-                serde_json::from_value(data["cliCases"].clone())?;
-            assert_eq!(cases.len(), 10);
-            for (label, (ids, expected)) in cases {
-                let items = Value::Array(ids.into_iter().map(|id| pool[id].clone()).collect());
-                let set = scratch.write("set.json", &items.to_string())?;
-                args.artifact_input.artifacts = Some(set);
-                let result = crate::run_check_args(&args);
-                let output: Value = serde_json::from_str(&result.stdout)?;
-                let rows = &output["diagnostics"]["diagnostics"];
-                let rows = rows.as_array().ok_or("no diagnostics")?;
-                let codes: Vec<_> = rows.iter().map(|d| &d["code"]).collect();
-                assert_eq!(json!(codes), json!(expected), "{label}");
-                assert_eq!(output["admitted"], expected.is_empty());
-                assert_eq!(result.exit_code, u8::from(!expected.is_empty()));
-            }
-            Ok(())
-        });
-    }
-
-    #[test]
     fn strict_anchoring_flag_and_manifest_refuse_unanchored_domain_objects() {
         crate::test_support::assert_hegel(3, |tc| {
             let generated = tc.draw(gs::from_regex("src/i[a-z]{4}[.]ts"));

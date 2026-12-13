@@ -20,13 +20,6 @@
 //! - [`extract_relative_module_specifiers`]: `tsrs_parser`-backed static
 //!   relative module specifier extraction for `.ts` and `.tsx` sources.
 
-#[cfg(test)]
-macro_rules! assert_oracle {
-    ($input:expr, $observed:expr, $model:expr $(,)?) => {
-        assert_eq!($observed, $model, "oracle divergence for {:?}", $input)
-    };
-}
-
 mod checker;
 mod compiler;
 mod effect_stub;
