@@ -27,7 +27,7 @@ fn read_json(path: &Path) -> serde_json::Value {
 
 #[test]
 fn mapping_ir_schema_is_checked_in_and_current() {
-    super::support::assert_schemas_current(
+    super::support::assert_oracle(
         [("mapping_ir.schema.json", mapping_ir_schema())],
         "mapping_ir::",
     );
@@ -36,24 +36,27 @@ fn mapping_ir_schema_is_checked_in_and_current() {
 #[test]
 fn malformed_documents_fail_to_decode() {
     let mut seen = 0_u32;
-    for entry in fs::read_dir(fixture_dir().join("invalid")).expect("fixtures should be listable") {
-        let path = entry.expect("entry should be readable").path();
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .expect("fixture names are UTF-8")
-            .to_owned();
-        let decoded = serde_json::from_value::<MappingIr>(read_json(&path));
-        if name.starts_with("validation.invalid_document.") {
-            assert!(decoded.is_err(), "{name} should fail to decode");
-            seen = seen.saturating_add(1);
-        } else {
-            assert!(
-                decoded.is_ok(),
-                "{name} should decode (its finding is the checker's): {decoded:?}"
-            );
-        }
-    }
+    crate::check_property(
+        fs::read_dir(fixture_dir().join("invalid")).expect("fixtures should be listable"),
+        |entry| {
+            let path = entry.expect("entry should be readable").path();
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .expect("fixture names are UTF-8")
+                .to_owned();
+            let decoded = serde_json::from_value::<MappingIr>(read_json(&path));
+            if name.starts_with("validation.invalid_document.") {
+                assert!(decoded.is_err(), "{name} should fail to decode");
+                seen = seen.saturating_add(1);
+            } else {
+                assert!(
+                    decoded.is_ok(),
+                    "{name} should decode (its finding is the checker's): {decoded:?}"
+                );
+            }
+        },
+    );
     assert!(seen >= 2, "every malformed-document fixture was exercised");
 }
 
@@ -93,66 +96,72 @@ fn link_record() -> norn_ir::mapping::MappedRecord {
 
 #[test]
 fn obs_link_identity_retains_explicit_targets_and_nullable_clears() {
-    let record = link_record();
-    let claims = record.link_claims("mapping-bundle:first", "synthetic");
-    assert_eq!(claims.len(), 2);
-    let target = claims
-        .iter()
-        .find(|c| c.role.as_str() == "target")
-        .expect("target");
-    assert_eq!(
-        target.target.as_ref().expect("explicit endpoint").key,
-        "two"
-    );
-    assert_eq!(
-        target.provenance,
-        record.links.first().expect("patch").provenance
-    );
-    let clear = claims
-        .iter()
-        .find(|c| c.role.as_str() == "optional")
-        .expect("clear");
-    assert!(clear.target.is_none());
-    let values = clear.values().expect("registry projection");
-    assert!(values.get("target_type").expect("target type").is_null());
-    assert!(values.get("target_key").expect("target key").is_null());
-    let evidence = values
-        .get("evidence")
-        .and_then(norn_ir::RuntimeValue::as_str)
-        .expect("preimage");
-    assert_eq!(
-        evidence.as_bytes(),
-        norn_canonical::canonical_json_exact_of(clear)
-            .expect("exact canonical preimage")
-            .as_slice()
-    );
-    let projected: norn_ir::mapping::ObservedLinkClaim =
-        serde_json::from_str(evidence).expect("typed preimage");
-    assert_eq!(&projected, clear);
-    assert_eq!(clear.provenance.transform.as_deref(), Some("row.optional"));
-    assert_ne!(target.id().expect("id"), clear.id().expect("id"));
-    let mut changed = target.clone();
-    changed.provenance.source.system = "synthetic-b".into();
-    assert_ne!(
-        target.id().expect("id"),
-        changed.id().expect("other source")
-    );
-    changed = target.clone();
-    changed.provenance.mapping_version.0 = "synthetic.mapping@2".into();
-    assert_ne!(
-        target.id().expect("id"),
-        changed.id().expect("other mapping pin")
-    );
-    changed = target.clone();
-    changed.observation_id = "mapping-bundle:second".into();
-    assert_ne!(
-        target.id().expect("id"),
-        changed.id().expect("other observation")
-    );
-    let encoded = serde_json::to_value(target).expect("encode");
-    assert_eq!(
-        serde_json::from_value::<norn_ir::mapping::ObservedLinkClaim>(encoded).expect("decode"),
-        *target
+    crate::check_property(
+        ["synthetic-b", "synthetic-c", "synthetic-d"],
+        |other_source| {
+            let record = link_record();
+            let claims = record.link_claims("mapping-bundle:first", "synthetic");
+            assert_eq!(claims.len(), 2);
+            let target = claims
+                .iter()
+                .find(|c| c.role.as_str() == "target")
+                .expect("target");
+            assert_eq!(
+                target.target.as_ref().expect("explicit endpoint").key,
+                "two"
+            );
+            assert_eq!(
+                target.provenance,
+                record.links.first().expect("patch").provenance
+            );
+            let clear = claims
+                .iter()
+                .find(|c| c.role.as_str() == "optional")
+                .expect("clear");
+            assert!(clear.target.is_none());
+            let values = clear.values().expect("registry projection");
+            assert!(values.get("target_type").expect("target type").is_null());
+            assert!(values.get("target_key").expect("target key").is_null());
+            let evidence = values
+                .get("evidence")
+                .and_then(norn_ir::RuntimeValue::as_str)
+                .expect("preimage");
+            assert_eq!(
+                evidence.as_bytes(),
+                norn_canonical::canonical_json_exact_of(clear)
+                    .expect("exact canonical preimage")
+                    .as_slice()
+            );
+            let projected: norn_ir::mapping::ObservedLinkClaim =
+                serde_json::from_str(evidence).expect("typed preimage");
+            assert_eq!(&projected, clear);
+            assert_eq!(clear.provenance.transform.as_deref(), Some("row.optional"));
+            assert_ne!(target.id().expect("id"), clear.id().expect("id"));
+            let mut changed = target.clone();
+            changed.provenance.source.system = other_source.into();
+            assert_ne!(
+                target.id().expect("id"),
+                changed.id().expect("other source")
+            );
+            changed = target.clone();
+            changed.provenance.mapping_version.0 = "synthetic.mapping@2".into();
+            assert_ne!(
+                target.id().expect("id"),
+                changed.id().expect("other mapping pin")
+            );
+            changed = target.clone();
+            changed.observation_id = "mapping-bundle:second".into();
+            assert_ne!(
+                target.id().expect("id"),
+                changed.id().expect("other observation")
+            );
+            let encoded = serde_json::to_value(target).expect("encode");
+            assert_eq!(
+                serde_json::from_value::<norn_ir::mapping::ObservedLinkClaim>(encoded)
+                    .expect("decode"),
+                *target
+            );
+        },
     );
 }
 

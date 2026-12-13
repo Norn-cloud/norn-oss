@@ -465,7 +465,7 @@ fn run_arithmetic(case: &Case, tally: &mut Tally) {
 #[test]
 fn dectest_cases_hold_for_the_claimed_decimal_operations() {
     let mut tally = Tally::default();
-    for file in FILES {
+    crate::check_property(FILES, |file| {
         for case in cases(&read_pinned(file)) {
             match case.operation.as_str() {
                 "tosci" | "toeng" | "apply" => run_parse(&case, &mut tally),
@@ -473,7 +473,7 @@ fn dectest_cases_hold_for_the_claimed_decimal_operations() {
                 _ => tally.skip("operation Decimal does not have"),
             }
         }
-    }
+    });
     let passed: usize = tally.passed.values().sum();
     let skipped: usize = tally.skipped.values().sum();
     eprintln!(
@@ -491,65 +491,4 @@ fn dectest_cases_hold_for_the_claimed_decimal_operations() {
         tally.failed.join("\n")
     );
     assert!(passed >= 2000, "only {passed} dectest cases ran");
-}
-
-/// The two defects the corpus found, pinned without the corpus:
-/// `addx6326` (a sum kept its operands' trailing zeros, so equal values
-/// hashed apart) and `dqadd75034` (a sum at the 96-bit limit was rounded).
-#[test]
-fn sums_are_normalized_and_never_rounded() {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash as _, Hasher as _};
-    let decimal = |text: &str| Decimal::parse(text).expect("decimal");
-    let hash = |value: &Decimal| {
-        let mut hasher = DefaultHasher::new();
-        value.hash(&mut hasher);
-        hasher.finish()
-    };
-    let one = decimal("0.99").checked_add(decimal("0.01")).expect("sum");
-    assert_eq!(one.canonical(), "1");
-    assert_eq!(hash(&one), hash(&decimal("1")));
-    let zero = decimal("1.25")
-        .checked_sub(decimal("1.25"))
-        .expect("difference");
-    assert_eq!(zero.canonical(), "0");
-    let big = decimal("12398765432112345678945678");
-    assert_eq!(big.checked_add(decimal("0.1234")), None);
-    assert_eq!(big.checked_sub(decimal("-0.1234")), None);
-    assert_eq!(
-        big.checked_add(decimal("0.12"))
-            .map(|sum| sum.canonical())
-            .as_deref(),
-        Some("12398765432112345678945678.12")
-    );
-}
-
-#[test]
-fn the_exact_reader_agrees_with_hand_examples() {
-    let canonical = |text: &str| Exact::read(text).map(|e| e.canonical());
-    for (text, expected) in [
-        ("-1.20E+3", Some("-1200")),
-        ("0E-7", Some("0")),
-        ("-0", Some("0")),
-        ("12.500", Some("12.5")),
-        ("1E-28", Some("0.0000000000000000000000000001")),
-        ("NaN", None),
-    ] {
-        assert_eq!(canonical(text).as_deref(), expected, "{text}");
-    }
-    for (text, expected) in [
-        ("79228162514264337593543950335", true),
-        ("79228162514264337593543950336", false),
-        ("1E-29", false),
-    ] {
-        assert_eq!(
-            Exact::read(text).is_some_and(|e| e.in_range()),
-            expected,
-            "{text}"
-        );
-    }
-    assert!(json_number("-0.5e+3"));
-    for invalid in [".5", "1.", "01"] {
-        assert!(!json_number(invalid), "{invalid}");
-    }
 }

@@ -523,3 +523,10 @@ fn words(bytes: &[u8; 32]) -> DigestWords {
     let [w0, w1, w2, w3] = words;
     DigestWords { w0, w1, w2, w3 }
 }
+
+#[cfg(test)]
+fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
+    let mut cases = domain.into_iter().peekable();
+    assert!(cases.peek().is_some(), "empty property domain");
+    cases.for_each(law);
+}

@@ -18,8 +18,7 @@ mod artifact_governance;
 mod data_quality_finding;
 #[path = "dectest_corpus.rs"]
 mod dectest_corpus;
-#[path = "facts.rs"]
-mod facts;
+
 #[path = "feed_patch_laws.rs"]
 mod feed_patch_laws;
 #[path = "function_manifest.rs"]
@@ -53,3 +52,9 @@ mod v2_contracts;
     reason = "test fixture decoding reports the source failure"
 )]
 mod support;
+
+fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
+    let mut cases = domain.into_iter().peekable();
+    assert!(cases.peek().is_some(), "empty property domain");
+    cases.for_each(law);
+}

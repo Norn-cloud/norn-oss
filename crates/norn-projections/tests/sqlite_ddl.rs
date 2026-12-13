@@ -69,13 +69,13 @@ fn property_columns_are_prefixed_and_the_logical_rendering_keeps_raw_ids() {
         ddl(&objs, &props).expect("input order is irrelevant")
     );
     assert_eq!(logical.to_sql(), physical.to_sql().replace("\"p:", "\""));
-    for table in &physical.object_tables {
+    crate::check_property(&physical.object_tables, |table| {
         for col in &table.columns {
             if let Some(name) = &col.column {
                 assert_eq!(*name, format!("p:{}", col.property.as_str()));
             }
         }
-    }
+    });
     let reserved: Vec<&str> =
         "_world _id _type _version _scope _overflow _source _target rowid oid _rowid_"
             .split_whitespace()
@@ -105,62 +105,77 @@ fn property_columns_are_prefixed_and_the_logical_rendering_keeps_raw_ids() {
 }
 #[test]
 fn a_subtype_key_over_inherited_properties_projects_scoped_uniqueness() {
-    let mut objects = object_types();
-    objects.push(decode_obj(json!({"name": "test.Sub", "extends": "crm.KeyAccount", "identity": [{"name": "by_manager", "properties": ["account_manager", "customer_number"]}]})));
-    let schema = ddl(&objects, &property_types()).expect("inherited key projects");
-    let key = &schema
-        .object_table("test.Sub")
-        .expect("subtype")
-        .subtype_keys[0];
-    assert_eq!(key.table, "o:test.Sub/key:by_manager");
-    let sql = schema.to_sql();
-    assert!(sql.contains(r#"FOREIGN KEY ("_world", "_id") REFERENCES "o:test.Sub" ("_world", "_id") ON DELETE CASCADE"#));
-    assert!(sql.contains(r#"CREATE UNIQUE INDEX IF NOT EXISTS "o:test.Sub/key:by_manager/uniq" ON "o:test.Sub/key:by_manager" ("_scope", "_world", "p:account_manager", "p:customer_number")"#));
+    let objects = object_types();
+    crate::check_property(0..objects.len(), |shift| {
+        let mut objects = objects.clone();
+        objects.rotate_left(shift);
+        objects.push(decode_obj(json!({"name": "test.Sub", "extends": "crm.KeyAccount", "identity": [{"name": "by_manager", "properties": ["account_manager", "customer_number"]}]})));
+        let schema = ddl(&objects, &property_types()).expect("inherited key projects");
+        let key = &schema
+            .object_table("test.Sub")
+            .expect("subtype")
+            .subtype_keys[0];
+        assert_eq!(key.table, "o:test.Sub/key:by_manager");
+        let sql = schema.to_sql();
+        assert!(sql.contains(r#"FOREIGN KEY ("_world", "_id") REFERENCES "o:test.Sub" ("_world", "_id") ON DELETE CASCADE"#));
+        assert!(sql.contains(r#"CREATE UNIQUE INDEX IF NOT EXISTS "o:test.Sub/key:by_manager/uniq" ON "o:test.Sub/key:by_manager" ("_scope", "_world", "p:account_manager", "p:customer_number")"#));
+    });
 }
 #[test]
 fn ascii_case_equivalent_physical_names_fail_closed() {
-    let refused = |objs: &[ObjectTypeDef], first: &str, second: &str| {
-        let exp = Err(SqliteDdlError::NameCollision {
-            first: first.into(),
-            second: second.into(),
-        });
-        assert_eq!((ddl(objs, &[]), logical_ddl(objs, &[])), (exp.clone(), exp));
-    };
-    let sku = decode_obj(json!({"name": "inventory.Sku"}));
-    let upper = decode_obj(json!({"name": "inventory.SKU"}));
-    refused(&[sku.clone(), upper], "o:inventory.SKU", "o:inventory.Sku");
-    let keys = decode_obj(
-        json!({"name": "acme.Thing", "properties": [{"id": "code", "type": {"kind": "text"}}], "identity": [{"name": "by_code", "properties": ["code"]}, {"name": "BY_CODE", "properties": ["code"]}]}),
+    crate::check_property(
+        ["inventory.Sku", "inventory.SkU", "inventory.SKu"],
+        |name| {
+            let refused = |objs: &[ObjectTypeDef], first: &str, second: &str| {
+                let exp = Err(SqliteDdlError::NameCollision {
+                    first: first.into(),
+                    second: second.into(),
+                });
+                assert_eq!((ddl(objs, &[]), logical_ddl(objs, &[])), (exp.clone(), exp));
+            };
+            let sku = decode_obj(json!({"name": name}));
+            let upper = decode_obj(json!({"name": "inventory.SKU"}));
+            refused(
+                &[sku.clone(), upper],
+                "o:inventory.SKU",
+                &format!("o:{name}"),
+            );
+            let keys = decode_obj(
+                json!({"name": "acme.Thing", "properties": [{"id": "code", "type": {"kind": "text"}}], "identity": [{"name": "by_code", "properties": ["code"]}, {"name": "BY_CODE", "properties": ["code"]}]}),
+            );
+            refused(
+                &[keys],
+                "o:acme.Thing/key:by_code",
+                "o:acme.Thing/key:BY_CODE",
+            );
+            let links = decode_obj(
+                json!({"name": "acme.Owner", "links": [{"id": "item", "target": name, "cardinality": {"to": "many", "from": "many"}}, {"id": "ITEM", "target": name, "cardinality": {"to": "many", "from": "many"}}]}),
+            );
+            refused(&[links, sku], "l:acme.Owner.ITEM", "l:acme.Owner.item");
+        },
     );
-    refused(
-        &[keys],
-        "o:acme.Thing/key:by_code",
-        "o:acme.Thing/key:BY_CODE",
-    );
-    let links = decode_obj(
-        json!({"name": "acme.Owner", "links": [{"id": "item", "target": "inventory.Sku", "cardinality": {"to": "many", "from": "many"}}, {"id": "ITEM", "target": "inventory.Sku", "cardinality": {"to": "many", "from": "many"}}]}),
-    );
-    refused(&[links, sku], "l:acme.Owner.ITEM", "l:acme.Owner.item");
 }
 #[test]
 fn a_wide_type_overflows_into_one_json_column() {
-    let properties: Vec<_> = (0..120)
-        .map(|i| json!({"id": format!("p{i}"), "type": {"kind": "integer"}}))
-        .collect();
-    let def = decode_obj(
-        json!({"name": "acme.Wide", "properties": properties, "identity": [{"name": "primary", "properties": ["p0"]}]}),
-    );
-    let schema = ddl(&[def], &[]).expect("projects");
-    let table = &schema.object_tables[0];
-    assert!(table.has_overflow);
-    let phys = table.columns.iter().filter(|c| c.column.is_some()).count();
-    assert_eq!(
-        (phys + 6, table.columns.len()),
-        (MAX_COLUMNS_PER_TABLE, 120)
-    );
-    let create = &table.statements[0];
-    assert!(
-        create.contains(&format!("\"{OVERFLOW_COLUMN}\" TEXT")),
-        "{create}"
-    );
+    crate::check_property([120, 128, 150], |width| {
+        let properties: Vec<_> = (0..width)
+            .map(|i| json!({"id": format!("p{i}"), "type": {"kind": "integer"}}))
+            .collect();
+        let def = decode_obj(
+            json!({"name": "acme.Wide", "properties": properties, "identity": [{"name": "primary", "properties": ["p0"]}]}),
+        );
+        let schema = ddl(&[def], &[]).expect("projects");
+        let table = &schema.object_tables[0];
+        assert!(table.has_overflow);
+        let phys = table.columns.iter().filter(|c| c.column.is_some()).count();
+        assert_eq!(
+            (phys + 6, table.columns.len()),
+            (MAX_COLUMNS_PER_TABLE, width)
+        );
+        let create = &table.statements[0];
+        assert!(
+            create.contains(&format!("\"{OVERFLOW_COLUMN}\" TEXT")),
+            "{create}"
+        );
+    });
 }

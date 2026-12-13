@@ -34,9 +34,9 @@ fn every_v2_contract_roundtrips_canonically_and_has_a_schema() {
         ("originMap", roundtrips::<proof::OriginMap>),
         ("viewIrV2", roundtrips::<view::ViewIrV2>),
     ];
-    for raw in corpus["invalidIntRanges"].as_array().unwrap() {
+    crate::check_property(corpus["invalidIntRanges"].as_array().unwrap(), |raw| {
         assert!(serde_json::from_value::<norn_ir::v2::ty::IntRange>(raw.clone()).is_err());
-    }
+    });
     for (key, roundtrip) in contracts {
         let outcome = roundtrip(&corpus[key]).map_err(|error| error.to_string());
         assert_eq!(outcome, Ok(true), "{key}");

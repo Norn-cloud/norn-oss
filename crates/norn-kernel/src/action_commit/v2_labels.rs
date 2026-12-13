@@ -489,11 +489,11 @@ mod tests {
     #[test]
     fn noninterference_and_multi_shift_precision_over_secret_derives() {
         let (cat, sec, _) = fixture();
-        for fallible in [false, true] {
+        norn_testkit::finite::check_property([false, true], |fallible| {
             let views = BTreeSet::from([i64::MIN, -1, 0, 1, i64::MAX].map(|s| run(fallible, s, true)));
             assert_eq!(views.len(), 1, "low view depends on secret (fallible={fallible})");
             assert_eq!(run(fallible, 0, false), Err("ifc.v2.lineage_unavailable"));
-        }
+        });
         assert_eq!((run(false, i64::MAX, true), run(true, 0, true)), (Ok(vec![None, Some(7)]), Err("ifc.v2.uncleared")));
         assert_eq!(instantiate(&shift(true).commit_pc, &secret(), &cat), Ok(sec.clone()));
         let path = |hops: &[&str]| ReadPath { alias: "tag".into(), hops: hops.iter().map(|&h| LinkId(h.into())).collect(), property: PropertyId("cap".into()) };
@@ -512,7 +512,9 @@ mod tests {
     /// triggers one only when granted that exact rule, and a reveal rule naming no role reveals nothing.
     #[test]
     fn declassify_respects_severity_and_role_less_reveals_grant_nothing() {
-        let mark = |id: &str, severity: &str| from_value::<norn_ir::MarkingIr>(json!({"id": id, "label": id, "severity": severity, "category": "pii", "mask": {"kind": "null"}})).expect("marking");
+
+norn_testkit::finite::check_property(["note","salary","other"], |field| {
+            let mark = |id: &str, severity: &str| from_value::<norn_ir::MarkingIr>(json!({"id": id, "label": id, "severity": severity, "category": "pii", "mask": {"kind": "null"}})).expect("marking");
         let cat = LabelCatalog::new([&mark("pii", "low"), &mark("pii.salary", "high"), &mark("untrusted.web", "low")]);
         let label = |id: &str| cat.label([&norn_ir::MarkingId(id.into())]).expect("label");
         let site = |from: &str| IfcSummary { commit_pc: LabelExpr::Static { label: LabelSet::default() }, write_set_pc: LabelExpr::Static { label: LabelSet::default() }, writes: vec![], implicit_reads: vec![], declassify: vec![DeclassifySite { at: ValueId::from_raw(0), rule: "pii/review".into(), from: LabelExpr::Static { label: label(from) }, to: LabelSet::default() }], endorse: vec![] };
@@ -521,7 +523,7 @@ mod tests {
         let blind = |from: &str, grant: Option<&str>| clear_with_declassify(&site(from), &Snap(Some(BTreeSet::new())), &cat, &LabelSet::default(), &grant.map_or_else(LabelSet::default, label), &BTreeMap::new()).map(drop).map_err(|r| r.code());
         assert_eq!([blind("pii", Some("pii")), blind("pii", None), blind("pii.salary", Some("pii"))], [Ok(()), Err("ifc.v2.uncleared"), Err("ifc.v2.declassify_uncovered")]);
         let (web, body) = (Snap(Some(BTreeSet::from(["untrusted.web".to_owned()]))), LabelExpr::RowMarkings { path: ReadPath { alias: "page".into(), hops: vec![], property: PropertyId("body".into()) } });
-        let (note, endorsed) = ((ObjectTypeName("hr.E".into()), PropertyId("note".into())), LabelExpr::Endorsed { label: Box::new(body.clone()) });
+        let (note, endorsed) = ((ObjectTypeName("hr.E".into()), PropertyId(field.into())), LabelExpr::Endorsed { label: Box::new(body.clone()) });
         let at = |label: LabelExpr, rule: &str| IfcSummary { declassify: vec![], writes: vec![WriteSite { object_type: note.0.clone(), property: note.1.clone(), value: ValueId::from_raw(0), label }], endorse: vec![EndorseSite { at: ValueId::from_raw(0), rule: rule.into(), boundary: EndorsementBoundary::Schema, from: body.clone() }], ..site("pii") };
         let run = |summary: IfcSummary| clear(&summary, &web, &cat, &label("pii"), &BTreeMap::from([(note.clone(), label("pii"))])).map(drop).map_err(|r| r.code());
         assert_eq!([run(at(body.clone(), "schema/iban")), run(at(endorsed.clone(), "schema/iban")), run(at(endorsed, "approval/iban"))], [Err("ifc.v2.unendorsed"), Ok(()), Err("ifc.v2.endorse_unbound")]);
@@ -532,16 +534,20 @@ mod tests {
             assert_eq!(reveals.get("t.p").is_some_and(|granted| granted.contains("pii")), revealed);
         }
         assert_eq!(["untrusted.web", "untrusted", "pii", "untrustedish"].map(|id| V2Policy::from_artifacts(&[policy(json!([{"role": {"anyOf": ["clerk"]}}, {"marking": {"anyOf": [id]}}]))]).expect("decoded").endorse_granted(Some("t.p"))), [true, true, false, false]);
-    }
+        });
+}
     /// A subtype inherits its supertype's declared laws (not its compiler-rebound invariants), `noOverlap` (nearest ancestor wins) and timezone; cyclic `extends` terminates.
     #[test]
     fn subtypes_inherit_supertype_laws_and_no_overlap_through_cycle_safe_extends() {
-        let mut docs: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../norn-checker/tests/fixtures/v2/stock.json")).expect("fixture");
+
+norn_testkit::finite::check_property(["stock.GrandSub","stock.Child","stock.Leaf"], |descendant| {
+            let mut docs: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../norn-checker/tests/fixtures/v2/stock.json")).expect("fixture");
         let ext = &mut docs[0]["payload"]["extensions"]["norn.v2/1.0.0"]; (ext["noOverlap"], ext["object"]["timezone"]) = (json!([{"id": "stock.slot", "start": "from", "end": "to"}]), json!("Africa/Cairo"));
-        let subs = [("stock.SubBin", "stock.Bin", Some(json!([{"id": "stock.slot", "start": "s2", "end": "e2"}]))), ("stock.GrandSub", "stock.SubBin", None), ("stock.LoopA", "stock.LoopB", None), ("stock.LoopB", "stock.LoopA", None)].map(|(name, parent, ov)| { let mut doc = docs[0].clone(); let mut payload = json!({"entityVersion": doc["payload"]["entityVersion"], "objectType": {"name": name, "extends": parent, "properties": []}}); if let Some(ov) = ov { payload["extensions"] = json!({"norn.v2/1.0.0": {"noOverlap": ov}}); } (doc["artifactId"], doc["payload"]) = (json!(format!("{name}.entity")), payload); doc });
+        let subs = [("stock.SubBin", "stock.Bin", Some(json!([{"id": "stock.slot", "start": "s2", "end": "e2"}]))), (descendant, "stock.SubBin", None), ("stock.LoopA", "stock.LoopB", None), ("stock.LoopB", "stock.LoopA", None)].map(|(name, parent, ov)| { let mut doc = docs[0].clone(); let mut payload = json!({"entityVersion": doc["payload"]["entityVersion"], "objectType": {"name": name, "extends": parent, "properties": []}}); if let Some(ov) = ov { payload["extensions"] = json!({"norn.v2/1.0.0": {"noOverlap": ov}}); } (doc["artifactId"], doc["payload"]) = (json!(format!("{name}.entity")), payload); doc });
         let policy = V2Policy::from_artifacts(&subs.into_iter().chain(docs).map(|doc| from_value::<norn_ir::ArtifactEnvelope>(doc).expect("artifact")).collect::<Vec<_>>()).expect("decoded");
-        for (name, want_laws, want_start, want_tz) in [("stock.Bin", &["stock.on_hand.non_negative", "stock.bin.reserved_within_on_hand"][..], Some("from"), Some("Africa/Cairo")), ("stock.SubBin", &["stock.on_hand.non_negative"][..], Some("s2"), Some("Africa/Cairo")), ("stock.GrandSub", &["stock.on_hand.non_negative"][..], Some("s2"), Some("Africa/Cairo")), ("stock.LoopA", &[][..], None, None)] {
+        for (name, want_laws, want_start, want_tz) in [("stock.Bin", &["stock.on_hand.non_negative", "stock.bin.reserved_within_on_hand"][..], Some("from"), Some("Africa/Cairo")), ("stock.SubBin", &["stock.on_hand.non_negative"][..], Some("s2"), Some("Africa/Cairo")), (descendant, &["stock.on_hand.non_negative"][..], Some("s2"), Some("Africa/Cairo")), ("stock.LoopA", &[][..], None, None)] {
             let ty = ObjectTypeName(name.into()); let laws: Vec<_> = policy.laws.get(&ty).into_iter().flatten().map(|law| law.rule_id.as_str()).collect();
             assert_eq!((laws.as_slice(), policy.no_overlap.get(&ty).and_then(|o| o.first()).map(|o| o.start.as_str()), policy.timezones.get(&ty).map(String::as_str)), (want_laws, want_start, want_tz), "{name}"); }
-    }
+        });
+}
 }

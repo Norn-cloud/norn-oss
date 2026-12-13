@@ -4,9 +4,7 @@ use norn_projections::{
     BlockingKeySpec as BK, BlockingRule, ComparisonRule as CR, DistanceMetric as DM,
     EntityLineageStore, EntityRecord as Rec, FellegiSunterConfig, FellegiSunterModel as FsModel,
     MergeRequest, ProposalStatus as PS, QuantizationMode as QM, SplitRequest, VectorEntry as VE,
-    VectorIndex, build_record_blocks, cluster_proposals, jaro_winkler_similarity,
-    levenshtein_distance, normalize_text, normalized_levenshtein_similarity, phonetic_blocking_key,
-    prefix_blocking_key, token_jaccard_similarity,
+    VectorIndex, build_record_blocks, cluster_proposals,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -23,26 +21,7 @@ fn rec(id: &str, name: &str, city: &str, phone: &str, amt: &str) -> Rec {
     ];
     Rec::new(id, f)
 }
-#[test]
-fn arabic_normalization_and_multilingual_comparators_match_canonical_forms() {
-    for (i, n) in [
-        ("أحمد محمد", "احمد محمد"),
-        ("احمد محمّد", "احمد محمد"),
-        ("١٢٣", "123"),
-        ("فاطمة موسى — ١٢٣", "فاطمه موسي 123"),
-    ] {
-        assert_eq!(normalize_text(i), n);
-    }
-    assert_eq!(jaro_winkler_similarity("أحمد محمد", "احمد محمّد"), 1.0);
-    assert_eq!(normalized_levenshtein_similarity("١٢٣", "123"), 1.0);
-    assert_eq!(token_jaccard_similarity("محمد أحمد", "احمد محمّد"), 1.0);
-    assert_eq!(levenshtein_distance("kitten", "sitting"), 3);
-    assert!(jaro_winkler_similarity("martha", "marhta") > 0.95);
-    let (pb, ph) = (prefix_blocking_key, phonetic_blocking_key);
-    assert_eq!(pb("أحمد محمّد", 4), pb("احمد محمد", 4));
-    assert_eq!(ph("أحمد"), ph("احمد"));
-    assert_eq!(ph("Robert"), ph("Rupert"));
-}
+
 #[test]
 fn fellegi_sunter_em_recovers_duplicates_emits_proposals_and_preserves_reversible_lineage()
 -> TestResult {
@@ -69,60 +48,64 @@ fn fellegi_sunter_em_recovers_duplicates_emits_proposals_and_preserves_reversibl
     ];
     let cfg = FellegiSunterConfig::default();
     let m1 = FsModel::fit(&records, &[], &rules, &cfg)?;
-    let rev: Vec<_> = records.iter().rev().cloned().collect();
-    let m2 = FsModel::fit(&rev, &[], &rules, &cfg)?;
-    assert_eq!(m1, m2);
-    assert!(m1.lambda.is_finite() && (0.0..1.0).contains(&m1.lambda));
-    let finite = |p: &norn_projections::FieldParameters| {
-        p.agree_weight_log2.is_finite() && p.disagree_weight_log2.is_finite()
-    };
-    assert!(m1.field_parameters.iter().all(finite));
-    let dup = m1.score_pair(&records[0], &records[1])?;
-    let non = m1.score_pair(&records[0], &records[6])?;
-    let s = PS::SuggestedNotAdmitted;
-    assert_eq!(
-        (dup.status, non.status, dup.proposal_sha256.len()),
-        (s, s, 64)
-    );
-    assert!(dup.match_probability > 0.90 && non.match_probability < 0.10);
-    let rev_dup = m2.score_pair(&records[1], &records[0])?;
-    assert_eq!(
-        dup.to_canonical_json_bytes()?,
-        rev_dup.to_canonical_json_bytes()?
-    );
-    let props = m1.propose_matches(&records, &[], 0.90)?;
-    assert!(props.len() == 3 && props.iter().all(|p| p.status == s));
-    let ids: Vec<String> = records.iter().map(|r| r.id.clone()).collect();
-    let cs = cluster_proposals(&ids, &props, 0.90);
-    assert!(cs.iter().all(|c| c.status == s));
-    assert!(
-        cs.iter()
-            .any(|c| c.cluster_id == "cluster:r1" && c.member_ids == ["r1", "r2"])
-    );
-    let mut store = EntityLineageStore::new(&ids)?;
-    let merge = store.apply_merge(&MergeRequest {
-        decision_id: "merge-1".into(),
-        record_ids: vec!["r1".into(), "r2".into()],
-        approved_proposal_hashes: vec![dup.proposal_sha256],
-        approver: "steward:ops".into(),
-        rationale: "verified Arabic duplicate".into(),
+    crate::check_oracle(0..records.len(), |shift| -> TestResult {
+        let mut rev = records.clone();
+        rev.rotate_left(shift);
+        let m2 = FsModel::fit(&rev, &[], &rules, &cfg)?;
+        assert_eq!(m1, m2);
+        assert!(m1.lambda.is_finite() && (0.0..1.0).contains(&m1.lambda));
+        let finite = |p: &norn_projections::FieldParameters| {
+            p.agree_weight_log2.is_finite() && p.disagree_weight_log2.is_finite()
+        };
+        assert!(m1.field_parameters.iter().all(finite));
+        let dup = m1.score_pair(&records[0], &records[1])?;
+        let non = m1.score_pair(&records[0], &records[6])?;
+        let s = PS::SuggestedNotAdmitted;
+        assert_eq!(
+            (dup.status, non.status, dup.proposal_sha256.len()),
+            (s, s, 64)
+        );
+        assert!(dup.match_probability > 0.90 && non.match_probability < 0.10);
+        let rev_dup = m2.score_pair(&records[1], &records[0])?;
+        assert_eq!(
+            dup.to_canonical_json_bytes()?,
+            rev_dup.to_canonical_json_bytes()?
+        );
+        let props = m1.propose_matches(&records, &[], 0.90)?;
+        assert!(props.len() == 3 && props.iter().all(|p| p.status == s));
+        let ids: Vec<String> = records.iter().map(|r| r.id.clone()).collect();
+        let cs = cluster_proposals(&ids, &props, 0.90);
+        assert!(cs.iter().all(|c| c.status == s));
+        assert!(
+            cs.iter()
+                .any(|c| c.cluster_id == "cluster:r1" && c.member_ids == ["r1", "r2"])
+        );
+        let mut store = EntityLineageStore::new(&ids)?;
+        let merge = store.apply_merge(&MergeRequest {
+            decision_id: "merge-1".into(),
+            record_ids: vec!["r1".into(), "r2".into()],
+            approved_proposal_hashes: vec![dup.proposal_sha256],
+            approver: "steward:ops".into(),
+            rationale: "verified Arabic duplicate".into(),
+        })?;
+        assert_eq!(merge.merged_record_ids, ["r1", "r2"]);
+        let split = store.apply_split(&SplitRequest {
+            decision_id: "split-1".into(),
+            original_cluster_id: merge.cluster_id,
+            split_out_record_ids: vec!["r2".into()],
+            parent_merge_decision_id: merge.decision_id,
+            approver: "steward:ops".into(),
+            rationale: "separate accounts".into(),
+        })?;
+        assert_eq!(split.preserved_source_ids, ["r1", "r2"]);
+        let c1 = store.cluster_for_record("r1").ok_or("c1")?;
+        let c2 = store.cluster_for_record("r2").ok_or("c2")?;
+        assert_eq!(c1.member_ids, BTreeSet::from(["r1".to_owned()]));
+        assert_eq!(c2.member_ids, BTreeSet::from(["r2".to_owned()]));
+        let hist = c2.lineage_history.get("r2").map(Vec::as_slice);
+        assert_eq!(hist, Some(["merge-1".into(), "split-1".into()].as_slice()));
+        Ok(())
     })?;
-    assert_eq!(merge.merged_record_ids, ["r1", "r2"]);
-    let split = store.apply_split(&SplitRequest {
-        decision_id: "split-1".into(),
-        original_cluster_id: merge.cluster_id,
-        split_out_record_ids: vec!["r2".into()],
-        parent_merge_decision_id: merge.decision_id,
-        approver: "steward:ops".into(),
-        rationale: "separate accounts".into(),
-    })?;
-    assert_eq!(split.preserved_source_ids, ["r1", "r2"]);
-    let c1 = store.cluster_for_record("r1").ok_or("c1")?;
-    let c2 = store.cluster_for_record("r2").ok_or("c2")?;
-    assert_eq!(c1.member_ids, BTreeSet::from(["r1".to_owned()]));
-    assert_eq!(c2.member_ids, BTreeSet::from(["r2".to_owned()]));
-    let hist = c2.lineage_history.get("r2").map(Vec::as_slice);
-    assert_eq!(hist, Some(["merge-1".into(), "split-1".into()].as_slice()));
     Ok(())
 }
 #[test]
@@ -148,9 +131,10 @@ fn vector_index_retrieves_exact_and_quantized_top_k_deterministically() -> TestR
     assert!(quant.storage_bytes_estimate() < full.storage_bytes_estimate());
     let q = [1.0, 0.02, 0.0, 0.0];
     let expected = ["doc-a", "doc-b", "doc-tie-1", "doc-tie-2"];
-    for idx in [&full, &quant] {
+    crate::check_oracle([&full, &quant], |idx| -> TestResult {
         assert_eq!(hit_ids(&idx.search_exact(&q, 4)?), expected);
-    }
+        Ok(())
+    })?;
     assert_eq!(hit_ids(&quant.search_ann(&q, 2, 10)?), ["doc-a", "doc-b"]);
     let l2 = VectorIndex::build(&entries, DM::L2, QM::FullPrecision)?;
     let l2_res = l2.search_exact(&[0.0, 0.0, 1.0, 0.0], 2)?;

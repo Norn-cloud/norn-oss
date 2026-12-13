@@ -1,5 +1,6 @@
 //! Verifies `tools/norn-ref` is a standalone workspace with zero `norn-*` dependencies.
 
+mod finite;
 use std::fs;
 use std::path::Path;
 
@@ -131,7 +132,7 @@ fn check_dependency_rhs(key: &str, rhs: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn verify_manifest(text: &str) -> Result<(), String> {
+fn check_guard(text: &str) -> Result<(), String> {
     let mut section = String::new();
     let mut has_workspace = false;
     let mut has_root_name = false;
@@ -230,7 +231,7 @@ fn flush_package(
     Ok(())
 }
 
-fn verify_lockfile(text: &str) -> Result<(), String> {
+fn check_lock(text: &str) -> Result<(), String> {
     let mut current_name: Option<String> = None;
     let mut current_source: Option<String> = None;
     let mut current_deps: Vec<String> = Vec::new();
@@ -297,9 +298,9 @@ fn verify_lockfile(text: &str) -> Result<(), String> {
 fn standalone_workspace_has_zero_shared_norn_dependencies() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
-    verify_manifest(&manifest).expect("Cargo.toml independence");
+    check_guard(&manifest).expect("Cargo.toml independence");
     let lock = fs::read_to_string(root.join("Cargo.lock")).expect("read Cargo.lock");
-    verify_lockfile(&lock).expect("Cargo.lock independence");
+    check_lock(&lock).expect("Cargo.lock independence");
 }
 
 #[test]
@@ -326,14 +327,15 @@ name = \"norn-ref\"
         format!("{base}serde = {{ version = \"1\", workspace = true }}\n"),
         format!("{base}serde = {{ version = \"1\", registry = \"alt\" }}\n"),
     ];
-    for case in &bad_cases {
-        assert!(verify_manifest(case).is_err(), "must reject:\n{case}");
-    }
+    finite::check_property(&bad_cases, |case| {
+        assert!(check_guard(case).is_err(), "must reject:\n{case}");
+    });
 }
 
 #[test]
 fn lockfile_guard_rejects_non_registry_and_extra_root_deps() {
-    let path_dep = "\
+    finite::check_property(["extra", "norn-core", "norn-ir"], |dependency| {
+        let path_dep = "\
 [[package]]
 name = \"norn-ref\"
 version = \"0.1.0\"
@@ -343,10 +345,10 @@ dependencies = [\"serde\"]
 name = \"serde\"
 version = \"1.0.0\"
 ";
-    assert!(verify_lockfile(path_dep).is_err());
+        assert!(check_lock(path_dep).is_err());
 
-    let extra_root = format!(
-        "\
+        let extra_root = format!(
+            "\
 [[package]]
 name = \"norn-ref\"
 version = \"0.1.0\"
@@ -362,6 +364,7 @@ name = \"extra\"
 version = \"1.0.0\"
 source = \"{CRATES_IO}\"
 "
-    );
-    assert!(verify_lockfile(&extra_root).is_err());
+        );
+        assert!(check_lock(&extra_root.replace("extra", dependency)).is_err());
+    });
 }

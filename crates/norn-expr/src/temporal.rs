@@ -663,23 +663,26 @@ mod tests {
 
     #[test]
     fn naming_series_date_refuses_extreme_instants_without_panicking() {
-        for (epoch_millis, timezone) in [
-            (8_210_266_876_799_999, "Etc/GMT-14"),
-            (-8_334_601_315_200_000, "Etc/GMT+12"),
-            (i64::MAX, "UTC"),
-            (i64::MIN, "UTC"),
-        ] {
-            assert_eq!(
-                naming_series_date_at(epoch_millis, timezone),
-                Err(TemporalError::InstantOutOfRange),
-                "{epoch_millis} in {timezone}"
-            );
-        }
+        crate::check_property(
+            [
+                (8_210_266_876_799_999, "Etc/GMT-14"),
+                (-8_334_601_315_200_000, "Etc/GMT+12"),
+                (i64::MAX, "UTC"),
+                (i64::MIN, "UTC"),
+            ],
+            |(epoch_millis, timezone)| {
+                assert_eq!(
+                    naming_series_date_at(epoch_millis, timezone),
+                    Err(TemporalError::InstantOutOfRange),
+                    "{epoch_millis} in {timezone}"
+                );
+            },
+        );
     }
 
     #[test]
     fn the_zone_names_are_exactly_chrono_tz_0_10_4s() {
-        for bundle in [TzdbBundle::v2025b(), TzdbBundle::v2026c()] {
+        crate::check_property([TzdbBundle::v2025b(), TzdbBundle::v2026c()], |bundle| {
             let names: Vec<&str> = bundle.zone_names().collect();
             assert_eq!(names.len(), 597, "release {}", bundle.release());
             for name in &names {
@@ -706,27 +709,30 @@ mod tests {
                     "{name:?}"
                 );
             }
-        }
+        });
     }
 
     #[test]
     fn resolve_local_timestamp_refuses_year_0001_and_9999_utc_shift_overflow() {
-        assert_eq!(
-            resolve_local_timestamp("0001-01-01T00:30:00", "Etc/GMT-9", DstPolicy::Reject),
-            Err(TemporalError::InstantOutOfRange)
-        );
-        assert_eq!(
-            resolve_local_timestamp("0001-01-01T09:00:00", "Etc/GMT-9", DstPolicy::Reject),
-            Ok("0001-01-01T00:00:00Z".to_owned())
-        );
-
-        assert_eq!(
-            resolve_local_timestamp("9999-12-31T23:30:00", "Etc/GMT+5", DstPolicy::Reject),
-            Err(TemporalError::InstantOutOfRange)
-        );
-        assert_eq!(
-            resolve_local_timestamp("9999-12-31T18:59:59", "Etc/GMT+5", DstPolicy::Reject),
-            Ok("9999-12-31T23:59:59Z".to_owned())
-        );
+        crate::check_property(0..24_i32, |hour| {
+            for (date, zone, delta) in [
+                ("0001-01-01", "Etc/GMT-9", -9),
+                ("9999-12-31", "Etc/GMT+5", 5),
+            ] {
+                for minute in ["00:00", "30:00", "59:59"] {
+                    let input = format!("{date}T{hour:02}:{minute}");
+                    let utc = hour.saturating_add(delta);
+                    let expected = if (0..24).contains(&utc) {
+                        Ok(format!("{date}T{utc:02}:{minute}Z"))
+                    } else {
+                        Err(TemporalError::InstantOutOfRange)
+                    };
+                    assert_eq!(
+                        resolve_local_timestamp(&input, zone, DstPolicy::Reject),
+                        expected
+                    );
+                }
+            }
+        });
     }
 }

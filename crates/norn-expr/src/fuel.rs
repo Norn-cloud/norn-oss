@@ -139,15 +139,20 @@ mod tests {
 
     #[test]
     fn a_callee_cannot_report_more_than_it_borrowed() {
-        let mut fuel = TurnFuel::new(10);
-        let attempt = fuel.spend(|_budget| EvaluationAttempt {
-            result: Err(ExprError::Evaluation {
-                message: String::new(),
-            }),
-            units_used: 99,
+        crate::check_property(0..=32, |limit| {
+            for used in (0..=64).chain([u64::MAX]) {
+                let mut fuel = TurnFuel::new(limit);
+                let attempt = fuel.spend(|_| EvaluationAttempt {
+                    result: Err(FAILED),
+                    units_used: used,
+                });
+                assert_eq!((attempt.units_used, fuel.spent()), (used, used.min(limit)));
+                assert_eq!(
+                    fuel.lend(),
+                    EvaluationBudget::new(limit.saturating_sub(used))
+                );
+            }
         });
-        assert_eq!((attempt.units_used, fuel.spent()), (99, 10));
-        assert_eq!(fuel.lend(), EvaluationBudget::new(0));
     }
 
     const FAILED: ExprError = ExprError::Evaluation {

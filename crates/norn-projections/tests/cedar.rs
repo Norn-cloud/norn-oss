@@ -59,14 +59,17 @@ fn principal_attribute_projection_emits_only_safe_typed_actor_fields() {
     ]);
     let p = project(&attributes);
     assert_eq!(p.principal_attributes, attributes);
-    for s in [
-        "business_unit?: String",
-        "business_units?: Set<String>",
-        "enabled?: Bool",
-        "counts?: Set<Long>",
-    ] {
-        assert!(p.schema.contains(s), "{s}");
-    }
+    crate::check_property(
+        [
+            "business_unit?: String",
+            "business_units?: Set<String>",
+            "enabled?: Bool",
+            "counts?: Set<Long>",
+        ],
+        |s| {
+            assert!(p.schema.contains(s), "{s}");
+        },
+    );
     let bad_keys = "scope|represents|acted_by|bad-name|x }; entity Escape {".split('|');
     let invalid: BTreeMap<_, _> = bad_keys.map(|k| (k.into(), CPA::String)).collect();
     let p2 = project(&invalid);
@@ -80,20 +83,23 @@ fn principal_attribute_projection_emits_only_safe_typed_actor_fields() {
 fn inheritance_catalog_refs_links_and_actions_project_deterministically() {
     let (types, catalog, actions) = representative_model();
     let p = project_cedar_schema_with_catalog(&types, &[], &catalog, &actions);
-    for s in [
-        "code?: String",
-        "enabled?: Bool",
-        "count?: Long",
-        "total?: String",
-        "parent?: { type: String, key: String }",
-        "thing?: Set<{ type: String, key: String }>",
-        "children?: Set<{ type: String, key: String }>",
-        "things?: { type: String, key: String }",
-        "action \"alpha.update\" appliesTo",
-        "resource: [alpha::Child, alpha::Root]",
-    ] {
-        assert!(p.schema.contains(s), "{s}");
-    }
+    crate::check_property(
+        [
+            "code?: String",
+            "enabled?: Bool",
+            "count?: Long",
+            "total?: String",
+            "parent?: { type: String, key: String }",
+            "thing?: Set<{ type: String, key: String }>",
+            "children?: Set<{ type: String, key: String }>",
+            "things?: { type: String, key: String }",
+            "action \"alpha.update\" appliesTo",
+            "resource: [alpha::Child, alpha::Root]",
+        ],
+        |s| {
+            assert!(p.schema.contains(s), "{s}");
+        },
+    );
     for name in ["alpha.Root", "alpha.Child"] {
         assert_eq!(
             p.resource_actions[&norn_ir::ObjectTypeName(name.into())],
@@ -138,37 +144,42 @@ fn missing_and_cyclic_property_refs_are_losses_and_omit_the_attribute() {
     ];
     let p = project_cedar_schema_with_catalog(&objs, &[], &cat, &[]);
     assert!(!p.schema.contains("missing?:") && !p.schema.contains("cycle?:"));
-    for (subj, reason) in [
-        (
-            "demo.BadRefs.missing -> shared.missing",
-            "absent from the supplied catalog",
-        ),
-        (
-            "demo.BadRefs.cycle -> shared.a",
-            "reference chain is cyclic",
-        ),
-    ] {
-        assert!(
-            p.losses
-                .iter()
-                .any(|l| l.subject == subj && l.reason.contains(reason))
-        );
-    }
+    crate::check_property(
+        [
+            (
+                "demo.BadRefs.missing -> shared.missing",
+                "absent from the supplied catalog",
+            ),
+            (
+                "demo.BadRefs.cycle -> shared.a",
+                "reference chain is cyclic",
+            ),
+        ],
+        |(subj, reason)| {
+            assert!(
+                p.losses
+                    .iter()
+                    .any(|l| l.subject == subj && l.reason.contains(reason))
+            );
+        },
+    );
 }
 #[test]
 fn cedar_rejects_reserved_keywords_host_collisions_and_duplicate_action_resource_actions() {
-    let (mut types, properties, actions) = representative_model();
-    types.extend([
+    crate::check_property(2..=6, |duplicates| {
+        let (mut types, properties, actions) = representative_model();
+        types.extend([
         obj(json!({"name": "Norn.Custom", "properties": [{"id": "in", "type": {"kind": "text"}}]})),
         obj(json!({"name": "norn.Ledger", "properties": [{"id": "note", "type": {"kind": "text"}}]})),
         obj(json!({"name": "alpha.KeywordTest", "properties": [{"id": "in", "type": {"kind": "text"}}, {"id": "action", "type": {"kind": "text"}}]})),
     ]);
-    let dup = [actions[0].clone(), actions[0].clone()];
-    let p = project_cedar_schema_with_catalog(&types, &[], &properties, &dup);
-    assert!(!p.schema.contains("entity Custom") && !p.schema.contains("entity Ledger"));
-    assert!(
-        !p.attributes["alpha.KeywordTest"].contains_key("in")
-            && p.attributes["alpha.KeywordTest"].contains_key("action")
-    );
-    assert!(p.resource_actions.is_empty());
+        let dup = vec![actions[0].clone(); duplicates];
+        let p = project_cedar_schema_with_catalog(&types, &[], &properties, &dup);
+        assert!(!p.schema.contains("entity Custom") && !p.schema.contains("entity Ledger"));
+        assert!(
+            !p.attributes["alpha.KeywordTest"].contains_key("in")
+                && p.attributes["alpha.KeywordTest"].contains_key("action")
+        );
+        assert!(p.resource_actions.is_empty());
+    });
 }

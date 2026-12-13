@@ -97,47 +97,49 @@ fn finding(
 
 #[test]
 fn finding_identity_is_stable_across_replays_and_tracks_changed_evidence() {
-    let first = finding(
-        "observation-1",
-        "2026-10-01T09:30:00Z",
-        "2026-10-01T09:30:00Z",
-        "2026-10-01T09:30:01Z",
-        DataQualityFindingStatus::Open,
-        DataQualitySeverity::Warning,
-    );
-    let replay = finding(
-        "observation-2",
-        "2026-10-01T09:30:00Z",
-        "2026-10-02T12:00:00Z",
-        "2026-10-02T12:00:01Z",
-        DataQualityFindingStatus::Acknowledged,
-        DataQualitySeverity::Error,
-    );
+    crate::check_property(["a", "actor-42", "tenant:other", "é"], |observation| {
+        let first = finding(
+            observation,
+            "2026-10-01T09:30:00Z",
+            "2026-10-01T09:30:00Z",
+            "2026-10-01T09:30:01Z",
+            DataQualityFindingStatus::Open,
+            DataQualitySeverity::Warning,
+        );
+        let replay = finding(
+            "observation-2",
+            "2026-10-01T09:30:00Z",
+            "2026-10-02T12:00:00Z",
+            "2026-10-02T12:00:01Z",
+            DataQualityFindingStatus::Acknowledged,
+            DataQualitySeverity::Error,
+        );
 
-    assert_eq!(first.id, replay.id);
-    assert_eq!(first.dedupe_key, replay.dedupe_key);
-    assert_ne!(first.provenance, replay.provenance);
-    assert_eq!(first.first_seen, replay.first_seen);
-    assert_ne!(first.last_seen, replay.last_seen);
+        assert_eq!(first.id, replay.id);
+        assert_eq!(first.dedupe_key, replay.dedupe_key);
+        assert_ne!(first.provenance, replay.provenance);
+        assert_eq!(first.first_seen, replay.first_seen);
+        assert_ne!(first.last_seen, replay.last_seen);
 
-    let changed_evidence = first
-        .clone()
-        .with_evidence_digest("sha256:changed-value")
-        .expect("evidence digest should canonicalize");
-    assert_ne!(first.id, changed_evidence.id);
-    assert_ne!(first.dedupe_key, changed_evidence.dedupe_key);
+        let changed_evidence = first
+            .clone()
+            .with_evidence_digest("sha256:changed-value")
+            .expect("evidence digest should canonicalize");
+        assert_ne!(first.id, changed_evidence.id);
+        assert_ne!(first.dedupe_key, changed_evidence.dedupe_key);
 
-    let changed_rule_version = DataQualityFinding::v2(
-        invariant_rule("0.6.0"),
-        first.subjects.clone(),
-        first.severity,
-        first.message.clone(),
-        first.outcome.clone(),
-        first.provenance.clone(),
-        first.first_seen.clone(),
-        first.last_seen.clone(),
-        first.status,
-    )
-    .expect("finding identity should canonicalize");
-    assert_ne!(first.id, changed_rule_version.id);
+        let changed_rule_version = DataQualityFinding::v2(
+            invariant_rule("0.6.0"),
+            first.subjects.clone(),
+            first.severity,
+            first.message.clone(),
+            first.outcome.clone(),
+            first.provenance.clone(),
+            first.first_seen.clone(),
+            first.last_seen.clone(),
+            first.status,
+        )
+        .expect("finding identity should canonicalize");
+        assert_ne!(first.id, changed_rule_version.id);
+    });
 }

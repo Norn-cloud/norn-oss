@@ -30,26 +30,28 @@ fn dom(object_types: &[String]) -> Domains<'_> {
 }
 #[test]
 fn the_projection_binds_each_domain_to_the_callers_workspace() {
-    let raw: JsonValue = serde_json::from_value(document(&declared(&bound()))).expect("JSON");
-    let manifest = ToolManifest::from_openapi_paths(&raw).expect("fits");
-    let tool = manifest.tool("norn_get_object").expect("declared");
-    let types = vec!["demo.Batch".to_owned()];
-    let projected = serde_json::to_value(route_tool(tool, &dom(&types))).expect("JSON");
-    assert_eq!(projected["name"], "norn_get_object");
-    assert_eq!(projected["title"], "Read a record");
-    let ty = &projected["inputSchema"]["properties"]["type"];
-    let exp = json!({"type": "string", "enum": ["demo.Batch"], "description": "An object type this workspace declares."});
-    assert_eq!(*ty, exp);
-    assert_eq!(projected["annotations"]["readOnlyHint"], true);
-    assert!(projected.get("_meta").is_none() && projected.get("outputSchema").is_none());
-    let open = serde_json::to_value(route_tool(tool, &dom(&[]))).expect("JSON");
-    let ty = &open["inputSchema"]["properties"]["type"];
-    let exp = json!({"type": "string", "description": "An object type from norn_catalog."});
-    assert_eq!(*ty, exp);
+    crate::check_property(["demo.Batch", "other.Item", "test.Order"], |domain| {
+        let raw: JsonValue = serde_json::from_value(document(&declared(&bound()))).expect("JSON");
+        let manifest = ToolManifest::from_openapi_paths(&raw).expect("fits");
+        let tool = manifest.tool("norn_get_object").expect("declared");
+        let types = vec![domain.to_owned()];
+        let projected = serde_json::to_value(route_tool(tool, &dom(&types))).expect("JSON");
+        assert_eq!(projected["name"], "norn_get_object");
+        assert_eq!(projected["title"], "Read a record");
+        let ty = &projected["inputSchema"]["properties"]["type"];
+        let exp = json!({"type": "string", "enum": [domain], "description": "An object type this workspace declares."});
+        assert_eq!(*ty, exp);
+        assert_eq!(projected["annotations"]["readOnlyHint"], true);
+        assert!(projected.get("_meta").is_none() && projected.get("outputSchema").is_none());
+        let open = serde_json::to_value(route_tool(tool, &dom(&[]))).expect("JSON");
+        let ty = &open["inputSchema"]["properties"]["type"];
+        let exp = json!({"type": "string", "description": "An object type from norn_catalog."});
+        assert_eq!(*ty, exp);
+    });
 }
 #[test]
 fn a_path_segment_bound_outside_the_path_is_refused() {
-    for location in ["local", "query", "body"] {
+    crate::check_property(["local", "query", "body"], |location| {
         let mut arguments = bound();
         arguments[1] = json!({"name": "id", "in": location});
         let mut doc = document(&declared(&arguments));
@@ -68,15 +70,15 @@ fn a_path_segment_bound_outside_the_path_is_refused() {
             _ => {}
         }
         assert!(manifest_err(&doc).contains("path segment id has no argument in the path"));
-    }
+    });
 }
 #[test]
 fn a_scope_parameter_is_never_a_tool_argument() {
-    for scope in ["orgId", "environmentId"] {
+    crate::check_property(["orgId", "environmentId"], |scope| {
         let mut tool = declared(&bound());
         tool["inputSchema"]["properties"][scope] = json!({"type": "string"});
         let args = tool["arguments"].as_array_mut().expect("array");
         args.push(json!({"name": scope, "in": "query"}));
         assert!(manifest_err(&document(&tool)).contains("scope parameters"));
-    }
+    });
 }

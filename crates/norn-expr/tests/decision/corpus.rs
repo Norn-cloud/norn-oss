@@ -4,7 +4,7 @@ use super::decision_support::{self as support, check_fixture};
 
 #[test]
 fn admitted_node_and_lean_l1_hit_policy_corpus() {
-    for suite in ["admitted_node_corpus", "lean_l1_hit_policy"] {
+    crate::check_property(["admitted_node_corpus", "lean_l1_hit_policy"], |suite| {
         if suite == "admitted_node_corpus" {
             let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/decision/corpus");
             let mut paths: Vec<_> = std::fs::read_dir(&dir).expect("corpus dir").map(|entry| entry.expect("entry").path()).filter(|path| path.extension().is_some_and(|ext| ext == "json")).collect();
@@ -39,5 +39,5 @@ fn admitted_node_and_lean_l1_hit_policy_corpus() {
             }
             assert_eq!(count, 10);
         }
-    }
+    });
 }

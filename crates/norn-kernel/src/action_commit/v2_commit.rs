@@ -469,12 +469,14 @@ mod tests {
     }
     #[test]
     fn exact_retries_replay_before_authorization_and_stale_coverage_refuses() {
-        let delta = ClaimDelta { produce: [ClaimRef { object_type: norn_ir::entity_v2::object::ObjectTypeName("t.Tok".into()), object_id: "k".into() }].into(), ..ClaimDelta::default() };
+
+norn_testkit::finite::check_property(1_i64..=8, |epoch| {
+            let delta = ClaimDelta { produce: [ClaimRef { object_type: norn_ir::entity_v2::object::ObjectTypeName("t.Tok".into()), object_id: "k".into() }].into(), ..ClaimDelta::default() };
         let pc = LabelExpr::Static { label: LabelSet::default() };
         let summary = IfcSummary { commit_pc: pc.clone(), write_set_pc: pc, writes: vec![], implicit_reads: vec![], declassify: vec![], endorse: vec![] };
         let (catalog, clearance, sinks, rows, links) = (LabelCatalog::new([]), LabelSet::default(), BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
         let (empty, stale): (&[WriteLaw], _) = (&[], WriteLaw { id: "fresh".into(), observation: O::Exists { witness: false }, coverage: SliceCoverage::Declared { watermark_ms: 0, max_lag_ms: 5, filter_matches: true }, policy: UnknownPolicy::Refuse });
-        let (bound, other, unbound) = (record(1, Some(&delta)), record(2, Some(&delta)), record(1, None));
+        let (bound, other, unbound) = (record(epoch, Some(&delta)), record(epoch.saturating_add(1), Some(&delta)), record(epoch, None));
         let (deny, allow) = (|_: &ActionCallRecord| -> Result<(), String> { Err("denied".to_owned()) }, |_: &ActionCallRecord| -> Result<(), String> { Ok(()) });
         let run = |wired, recorded, record, laws: &[WriteLaw], authorize: &dyn Fn(&ActionCallRecord) -> Result<(), String>| check_v2_commit(&V2CommitPlan { host: &Stub { v2: wired, marked: "" }, recorded, record, authorize, summary: &summary, catalog: &catalog, clearance: &clearance, sinks: &sinks, rows: &rows, links: &links, delta: &delta, claim_reads: &[], laws, now_ms: 100 });
         let cases = [
@@ -513,5 +515,6 @@ mod tests {
         assert_ne!(admitted.contract_digest(), v2_contract_digest(&other, &summary, &delta).expect("other digest"));
         let slot = crate::cell_host::FactState { version: crate::cell_host::FactVersion(1), values: Some(bound.to_values()) };
         assert!(matches!(super::super::replay::<E>(&slot, &bound, "k"), Ok(Some(super::super::ActionOutcome::Replayed { .. }))));
-    }
+        });
+}
 }

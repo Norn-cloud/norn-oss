@@ -1,5 +1,3 @@
-//! `norn-core`'s integration tests, built as one test binary.
-
 #[allow(
     clippy::arithmetic_side_effects,
     clippy::as_conversions,
@@ -59,3 +57,9 @@ mod scaled;
 )]
 #[path = "soundness.rs"]
 mod soundness;
+
+fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
+    let mut cases = domain.into_iter().peekable();
+    assert!(cases.peek().is_some(), "empty property domain");
+    cases.for_each(law);
+}

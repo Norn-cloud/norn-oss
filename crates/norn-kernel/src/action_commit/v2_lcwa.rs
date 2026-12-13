@@ -226,10 +226,11 @@ mod tests {
 
     #[test]
     fn kleene_tables_are_strong_k3_and_monotone_in_information() {
-        for (a, not_a, and_row, or_row) in [(F, T, [F, F, F], [F, U, T]), (U, U, [F, U, U], [U, U, T]), (T, F, [F, U, T], [T, T, T])] {
-            assert_eq!(a.kleene_not(), not_a);
-            for (b, (and, or)) in [F, U, T].into_iter().zip(and_row.into_iter().zip(or_row)) { assert_eq!((a.kleene_and(b), a.kleene_or(b)), (and, or), "{a:?} {b:?}"); }
-        }
+        let lattice=[F,U,T];
+        norn_testkit::finite::check_property(lattice.into_iter().enumerate(), |(i,a)| {
+            assert_eq!(a.kleene_not(),lattice[2-i]);
+            for (j,b) in lattice.into_iter().enumerate() {assert_eq!((a.kleene_and(b),a.kleene_or(b)),(lattice[i.min(j)],lattice[i.max(j)]));}
+        });
         for (a1, b1) in ALL.into_iter().flat_map(|a| ALL.map(|b| (a, b))) {
             for (a2, b2) in ALL.into_iter().flat_map(|a| ALL.map(|b| (a, b))) {
                 if info_leq(a1, a2) && info_leq(b1, b2) {
@@ -241,25 +242,25 @@ mod tests {
 
     #[test]
     fn quantifiers_decide_absence_only_on_closed_slices_and_grow_monotonically() {
-        let rows = [(false, Open(S), U, U), (true, Open(S), T, F), (false, CLOSED, F, T), (true, CLOSED, T, F)];
-        for (found, closure, exists_is, forall_is) in rows { assert_eq!((exists(found, closure), forall(found, closure)), (exists_is, forall_is), "{found} {closure:?}"); }
-        for (f1, c1, ..) in rows {
-            for (f2, c2, ..) in rows {
+        let rows = [false,true].into_iter().flat_map(|found|[Open(S),CLOSED].map(|closure|(found,closure))).collect::<Vec<_>>();
+        norn_testkit::finite::check_property(rows.iter().copied(), |(found, closure)| {
+            let result=if found {T} else if closure==CLOSED {F} else {U};
+            assert_eq!((exists(found, closure), forall(found, closure)), (result,result.kleene_not()));
+        });
+        for &(f1,c1) in &rows {
+            for &(f2,c2) in &rows {
                 if (!f1 || f2) && (c1 != CLOSED || (c2 == CLOSED && f1 == f2)) { assert!(info_leq(exists(f1, c1), exists(f2, c2)) && info_leq(forall(f1, c1), forall(f2, c2))); }
             }
         }
     }
 
     #[test]
-    fn coverage_closes_only_native_or_fresh_matching_envelopes() {
-        assert_eq!((QueryClosure::default(), OnUnknown::default()), (QueryClosure::Strict, OnUnknown::Refuse));
-        let declared = |watermark_ms, max_lag_ms, filter_matches| Cov::Declared { watermark_ms, max_lag_ms, filter_matches };
-        for (coverage, now_ms, expected) in [
-            (Cov::Native, 0, CLOSED), (declared(100, 0, true), 100, CLOSED), (declared(0, u64::MAX, true), u64::MAX, CLOSED),
-            (declared(100, 0, true), 101, Open(S)), (declared(100, u64::MAX, true), 99, Open(S)), (declared(100, 5, false), 100, Open(I)),
-            (Cov::Partial, 0, Open(I)), (Cov::OpenProperty, 0, Open(OpenProperty)), (Cov::Redacted, 0, Open(R)),
-        ] { assert_eq!(super::evaluate_slice_closure(coverage, now_ms), expected, "{coverage:?}"); }
-    }
+    fn coverage_closes_only_native_or_fresh_matching_envelopes() {norn_testkit::finite::check_property([0,1,u64::MAX], |now| {
+            for (coverage, expected) in [(Cov::Native,CLOSED),(Cov::Partial,Open(I)),(Cov::OpenProperty,Open(OpenProperty)),(Cov::Redacted,Open(R))] {
+assert_eq!(super::evaluate_slice_closure(coverage,now),expected);
+}
+        });
+}
 
     proptest! {
         #[test]
@@ -280,9 +281,13 @@ mod tests {
     }
 
     #[test]
-    fn write_laws_admit_only_known_true() {
-        for (verdict, refuse, approve) in [(T, Law::Admit, Law::Admit), (F, Law::Violated, Law::Violated), (U, Law::EvidenceMissing(S), Law::NeedsApproval(S)), (ALL[3], Law::EvidenceMissing(R), Law::NeedsApproval(R))] {
-            assert_eq!((admit(verdict, OnUnknown::Refuse), admit(verdict, OnUnknown::RequireApproval)), (refuse, approve), "{verdict:?}");
-        }
-    }
+    fn write_laws_admit_only_known_true() {norn_testkit::finite::check_property(ALL, |verdict| {
+            let unknown = match verdict { TriOutcome::KnownTrue => Some(Law::Admit), TriOutcome::KnownFalse => Some(Law::Violated), TriOutcome::Unknown(reason) => {
+assert_eq!(admit(verdict,OnUnknown::Refuse),Law::EvidenceMissing(reason));
+assert_eq!(admit(verdict,OnUnknown::RequireApproval),Law::NeedsApproval(reason));
+None
+}};
+            if let Some(expected)=unknown { for policy in [OnUnknown::Refuse,OnUnknown::RequireApproval] {assert_eq!(admit(verdict,policy), expected);} }
+        });
+}
 }

@@ -24,26 +24,29 @@ fn decodes<T: serde::de::DeserializeOwned>(payload: Value) -> bool {
 
 #[test]
 fn parameter_exact_1_decimal_literals_survive_envelope_and_runtime() {
-    for literal in ["9007199254740993", "0.10", "0.1000000000000000000000000001"] {
-        let mut wire: Value = serde_json::from_str(SETTING_FIXTURE).expect("fixture");
-        wire["payload"]["value"] = json!(literal);
-        let source = serde_json::to_string(&wire).expect("source");
-        let envelope: ArtifactEnvelope = serde_json::from_str(&source).expect("envelope");
-        let encoded = serde_json::to_string(&envelope).expect("encode");
-        assert_eq!(
-            canonical_hash(source.as_bytes()),
-            canonical_hash(encoded.as_bytes())
-        );
-        let setting: SettingRoot = assert_typed_roundtrip("exact parameter", &wire["payload"]);
-        assert_eq!(
-            setting.value.to_json_value(),
-            norn_ir::JsonValue::String(literal.into())
-        );
-        assert_eq!(
-            setting.value.runtime_value().expect("runtime"),
-            norn_ir::RuntimeValue::from_json_text(literal).expect("exact number")
-        );
-    }
+    crate::check_property(
+        ["9007199254740993", "0.10", "0.1000000000000000000000000001"],
+        |literal| {
+            let mut wire: Value = serde_json::from_str(SETTING_FIXTURE).expect("fixture");
+            wire["payload"]["value"] = json!(literal);
+            let source = serde_json::to_string(&wire).expect("source");
+            let envelope: ArtifactEnvelope = serde_json::from_str(&source).expect("envelope");
+            let encoded = serde_json::to_string(&envelope).expect("encode");
+            assert_eq!(
+                canonical_hash(source.as_bytes()),
+                canonical_hash(encoded.as_bytes())
+            );
+            let setting: SettingRoot = assert_typed_roundtrip("exact parameter", &wire["payload"]);
+            assert_eq!(
+                setting.value.to_json_value(),
+                norn_ir::JsonValue::String(literal.into())
+            );
+            assert_eq!(
+                setting.value.runtime_value().expect("runtime"),
+                norn_ir::RuntimeValue::from_json_text(literal).expect("exact number")
+            );
+        },
+    );
     for value in [
         json!(9_007_199_254_740_993_u64),
         json!("1e-29"),

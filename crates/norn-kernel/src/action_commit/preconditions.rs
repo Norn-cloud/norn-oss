@@ -462,10 +462,12 @@ mod tests {
     #[rustfmt::skip]
     #[test]
     fn an_unreferenced_derive_reading_a_marked_field_refuses_an_uncleared_caller() {
-        let types: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([{"name":"demo.Drawer","properties":[{"id":"n","type":{"kind":"text"}},{"id":"secret","markings":["count.secret"],"type":{"kind":"integer"}}]}])).expect("types");
+
+norn_testkit::finite::check_property(-4_i64..=4, |secret| {
+            let types: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([{"name":"demo.Drawer","properties":[{"id":"n","type":{"kind":"text"}},{"id":"secret","markings":["count.secret"],"type":{"kind":"integer"}}]}])).expect("types");
         let (catalog, mut slice) = (TypeCatalog::new(&types), empty_slice());
         let input = BTreeMap::from([("f0".into(), RuntimeValue::String("v0".into()))]);
-        slice.values.insert("d".into(), RuntimeValue::Object(BTreeMap::from([("n".into(), RuntimeValue::String("ok".into())), ("secret".into(), RuntimeValue::Number(Decimal::from(0_i64)))])));
+        slice.values.insert("d".into(), RuntimeValue::Object(BTreeMap::from([("n".into(), RuntimeValue::String("ok".into())), ("secret".into(), RuntimeValue::Number(Decimal::from(secret)))])));
         let key = json!({"property": {"from": "input", "property": "f0"}});
         for (expr, refused) in [("100 / slice.d.secret", true), ("slice.d.n", false)] {
             let mut action = test_action(&[]);
@@ -478,37 +480,40 @@ mod tests {
             assert_eq!(matches!(post, Err(ActionRefusal::TargetNotFound)), refused, "post:{expr}");
             assert_eq!(post.is_ok(), !refused, "ok:{expr}");
         }
-    }
+        });
+}
     #[test]
     fn fifteen_conjunct_exact_precondition_succeeds_and_separates_refusals() {
-        let (types, ok_in) = (Vec::new(), test_input("-1.2500"));
-        let catalog = TypeCatalog::new(&types);
-        let slice = empty_slice();
-        let mut ps: Vec<_> = (0..10_usize)
-            .map(|i| format!("input.f{i} == 'v{i}'"))
-            .collect();
-        ps.extend(["x1", "x2", "x3", "x4"].map(|x| format!("input.f0 != '{x}'")));
-        ps.push("input.leave_days_delta < 0".to_owned());
-        let fifteen = ps.join(" and ");
-        let run = |expr: &str, input: &JsonObject, fuel: u64| {
-            let action = test_action(&[expr]);
-            let ctx = context(&action, &catalog, input, &slice);
-            let (mut rem, mut ev) = (TurnFuel::new(fuel), 0_usize);
-            check_action_preconditions(&ctx, &mut rem, &mut ev, 32_768).map_err(Box::new)
-        };
-        let ok = run(&fifteen, &ok_in, 1_000_000).expect("15-conjunct passes");
-        assert!(ok.len() == 1 && ok.first().is_some_and(|o| o.satisfied));
-        let fe = run(&fifteen, &test_input("1.0000"), 1_000_000).expect_err("false");
-        assert!(matches!(*fe, AR::PreconditionFailed { reason: None, .. }));
-        assert_eq!(fe.refusal().category, RC::Precondition);
-        let be = run("input.f0 == 'v0'", &ok_in, 1).expect_err("budget");
-        assert!(matches!(*be, AR::ExpressionBudgetExceeded { limit: 1 }));
-        assert_eq!(be.refusal().category, RC::Limit);
-        for bad in ["1 +", "1 + 1", "date('not-a-date') == date('2026-01-01')"] {
-            let err = run(bad, &ok_in, 1_000_000).expect_err("eval error");
-            assert!(matches!(*err, AR::PreconditionEvaluationError { .. }));
-            assert_eq!(err.code(), "action.precondition_evaluation_error");
-            assert_eq!(err.refusal().category, RC::Invalid);
-        }
+        norn_testkit::finite::check_property(1..=8, |magnitude| {
+            let (types, ok_in) = (Vec::new(), test_input(&format!("-{magnitude}.2500")));
+            let catalog = TypeCatalog::new(&types);
+            let slice = empty_slice();
+            let mut ps: Vec<_> = (0..10_usize)
+                .map(|i| format!("input.f{i} == 'v{i}'"))
+                .collect();
+            ps.extend(["x1", "x2", "x3", "x4"].map(|x| format!("input.f0 != '{x}'")));
+            ps.push("input.leave_days_delta < 0".to_owned());
+            let fifteen = ps.join(" and ");
+            let run = |expr: &str, input: &JsonObject, fuel: u64| {
+                let action = test_action(&[expr]);
+                let ctx = context(&action, &catalog, input, &slice);
+                let (mut rem, mut ev) = (TurnFuel::new(fuel), 0_usize);
+                check_action_preconditions(&ctx, &mut rem, &mut ev, 32_768).map_err(Box::new)
+            };
+            let ok = run(&fifteen, &ok_in, 1_000_000).expect("15-conjunct passes");
+            assert!(ok.len() == 1 && ok.first().is_some_and(|o| o.satisfied));
+            let fe = run(&fifteen, &test_input("1.0000"), 1_000_000).expect_err("false");
+            assert!(matches!(*fe, AR::PreconditionFailed { reason: None, .. }));
+            assert_eq!(fe.refusal().category, RC::Precondition);
+            let be = run("input.f0 == 'v0'", &ok_in, 1).expect_err("budget");
+            assert!(matches!(*be, AR::ExpressionBudgetExceeded { limit: 1 }));
+            assert_eq!(be.refusal().category, RC::Limit);
+            for bad in ["1 +", "1 + 1", "date('not-a-date') == date('2026-01-01')"] {
+                let err = run(bad, &ok_in, 1_000_000).expect_err("eval error");
+                assert!(matches!(*err, AR::PreconditionEvaluationError { .. }));
+                assert_eq!(err.code(), "action.precondition_evaluation_error");
+                assert_eq!(err.refusal().category, RC::Invalid);
+            }
+        });
     }
 }

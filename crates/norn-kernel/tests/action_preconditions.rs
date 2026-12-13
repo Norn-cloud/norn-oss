@@ -109,7 +109,7 @@ fn slice_refusals_are_atomic_and_opaque() {
         hidden: true,
         ..ReadPolicy::default()
     };
-    for notes in [None, Some(0), Some(300_000)] {
+    norn_testkit::finite::check_property([None, Some(0), Some(300_000)], |notes| {
         let mut host = notes.map_or_else(new_cell, |size| seeded(season(true, "NORN", size)));
         let before = host.ledger().len();
         let refused =
@@ -117,7 +117,7 @@ fn slice_refusals_are_atomic_and_opaque() {
         assert_eq!(refused.code(), "action.target_not_found");
         insta::allow_duplicates! { insta::assert_snapshot!(refused.to_string(), @"the target object was not found"); }
         assert_eq!(host.ledger().len(), before);
-    }
+    });
     let mut aliased = action.clone();
     let mut alias = aliased.slice[0].clone();
     alias.name = "season_alias".into();
@@ -210,7 +210,7 @@ fn stale_versions_tombstones_and_target_alias_refuse_atomically() {
     let types = types();
     let catalog = TypeCatalog::new(&types);
     let mut action = action();
-    for tombstone in [false, true] {
+    norn_testkit::finite::check_property([false, true], |tombstone| {
         let mut host = HookCell::on_commit_with_commit(
             seeded(season(true, "NORN", 0)),
             move |host, commit| {
@@ -238,7 +238,7 @@ fn stale_versions_tombstones_and_target_alias_refuse_atomically() {
         );
         assert_eq!(host.cell().ledger().len(), 2);
         absent(&host, COLLECTION, "C26");
-    }
+    });
     action.slice.push(j(r#"{"name":"self","objectType":"fashion.Collection","key":{"property":{"from":"input","property":"code"}}}"#));
     let target = fk(COLLECTION, "C26");
     let values =
@@ -273,7 +273,7 @@ fn link_slices_check_bounded_snapshots_and_authorize_only_present_sources() {
     action
         .preconditions
         .push(norn_ir::ZenExpression(GUARD.into()));
-    for winner in [false, true] {
+    norn_testkit::finite::check_property([false, true], |winner| {
         let mut host = HookCell::on_commit_with_commit(
             seeded(season(true, "NORN", 0)).with_types(types.clone()),
             move |cell, commit| {
@@ -299,7 +299,7 @@ fn link_slices_check_bounded_snapshots_and_authorize_only_present_sources() {
             absent(&host, COLLECTION, "C26");
         }
         assert_eq!(host.cell().ledger().len(), if winner { 2 } else { 1 });
-    }
+    });
     let mut doc = serde_json::to_value(&action).unwrap();
     doc["inputSchema"]["properties"]["optional_season"] = json!({"type":["string","null"]});
     doc["slice"][0]["optional"] = json!(true);

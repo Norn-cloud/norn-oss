@@ -82,9 +82,9 @@ fn manifest_maps_twenty_five_live_suites_both_targets_and_shift_two() {
 #[test]
 fn typed_programs_and_refused_text_table() {
     let manifest: Json = serde_json::from_str(MANIFEST).unwrap();
-    for row in manifest["parity"].as_array().unwrap() {
+    crate::check_property(manifest["parity"].as_array().unwrap(), |row| {
         assert_eq!(v2(row), row["want"], "{row}");
-    }
+    });
     for version in ["1.0", "2.0", "3"] {
         for row in manifest["unsupported"].as_array().unwrap() {
             let wire = json!({

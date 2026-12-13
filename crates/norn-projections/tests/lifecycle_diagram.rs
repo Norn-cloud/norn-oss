@@ -18,21 +18,15 @@ fn duplicate_states_are_deduplicated_and_front_matter_strips_newlines() {
         "transitions": [{ "id": "close", "from": ["open"], "to": "closed" }]
     }))
     .expect("decodes");
-    let diagram = norn_projections::lifecycle_diagram(
-        "acme.Order\n---\nmalicious: true",
-        &["open", "open", "closed"],
-        &lifecycle,
-    );
-    assert_eq!(diagram.mermaid.matches("state \"open\"").count(), 1);
-    assert!(
-        !diagram
-            .mermaid
-            .split("---")
-            .nth(1)
-            .expect("fm")
-            .trim()
-            .contains('\n')
-    );
+    crate::check_property(1..=16, |count| {
+        let mut states = vec!["open"; count];
+        states.push("closed");
+        let title = format!("acme.Order{}---\nmalicious: true", "\n".repeat(count));
+        let diagram = norn_projections::lifecycle_diagram(&title, &states, &lifecycle);
+        assert_eq!(diagram.mermaid.matches("state \"open\"").count(), 1);
+        let header = diagram.mermaid.split("---").nth(1).expect("fm");
+        assert!(!header.trim().contains('\n'));
+    });
 }
 fn wire(value: serde_json::Value) -> JsonValue {
     serde_json::from_value(value).expect("goal JSON")
@@ -48,54 +42,59 @@ fn compile_records(value: serde_json::Value) -> norn_projections::OptimizationPr
 }
 #[test]
 fn optimization_compiler_enforces_lexicographic_tiers_and_detects_conflicts() {
-    let input = GoalProgramInput::from_lowered_json(&wire(lowered_goals())).expect("lowers");
-    let record_spec = compile_records(
-        json!([["goals.Constraint", {"id":"c.hi","name":"Cap","goal_id":"g.dept","metric_expr":"staff.ratio","predicate_expr":"staff.ratio <= 5","priority_tier":"legal_normative","non_compensatory":true,"upper_bound":5,"unit_code":"1","source_artifact_id":"c.hi","rationale":"cap"}], ["goals.Goal", {"id":"g.safe","name":"Safety","priority_tier":"safety_harm_floor","scope_owner":"org","status":"active"}], ["goals.Goal", {"id":"g.dept","name":"Ops","priority_tier":"operational_target","scope_owner":"dept","status":"active"}], ["goals.Objective", {"id":"o.care","name":"Care","goal":"g.safe","scope_owner":"org","metric_expr":"budget.spend","direction":"maximize","priority_tier":"safety_harm_floor","unit_code":"EUR","target_value":2,"epsilon_tolerance":0,"upper_bound":null,"weight":null}], ["goals.Objective", {"id":"o.cost","name":"Cost","goal":"g.dept","scope_owner":"dept","metric_expr":"budget.spend","direction":"minimize","priority_tier":"operational_target","unit_code":"USD"}], ["goals.Constraint", {"id":"c.lo","name":"Floor","goal":"g.safe","scope_owner":null,"metric_expr":null,"predicate_expr":"staff.ratio >= 10","priority_tier":"safety_harm_floor","non_compensatory":true,"lower_bound":null,"upper_bound":null,"unit_code":"1","source_artifact_id":null,"rationale":"c.lo"}], ["goals.Contribution", {"id":"k.1","source_goal":"g.dept","target_goal":"g.safe","effect":"hurts","rationale":null}]]),
-    );
-    let spec = compile_optimization_problem(&input).expect("compiles lowered JSON");
-    assert_eq!(
-        (&spec, spec.to_json()),
-        (&record_spec, record_spec.to_json())
-    );
-    let json = serde_json::to_value(spec.to_json()).expect("spec serializes");
-    assert_eq!(json["hardConstraints"][0]["lowerBound"], "10");
-    assert_eq!(
-        json["lexicographicTiers"][0]["objectives"][0]["targetValue"],
-        "2"
-    );
-    let ids: Vec<_> = spec
-        .hard_constraints
-        .iter()
-        .map(|c| c.id.as_str())
-        .collect();
-    let tiers: Vec<_> = spec.lexicographic_tiers.iter().map(|t| t.tier).collect();
-    let kinds: BTreeSet<_> = spec.conflicts.iter().map(|c| c.kind).collect();
-    assert_eq!(ids, ["c.lo", "c.hi"]);
-    assert_eq!(tiers, [T::SafetyHarmFloor, T::OperationalTarget]);
-    assert_eq!(spec.decision_variables, ["budget.spend", "staff.ratio"]);
-    assert_eq!(spec.unit_bindings["budget.spend"], "EUR");
-    assert_eq!(spec.unit_bindings["staff.ratio"], "1");
-    let want = [
-        K::HardConstraintContradiction,
-        K::OpposingObjectives,
-        K::PriorityInversion,
-        K::UnitDimensionMismatch,
-    ];
-    assert_eq!(kinds, BTreeSet::from(want));
-    let band = compile_records(json!([
-        ["goals.Goal", {"id":"g.res","name":"Cash","priority_tier":"safety_harm_floor","scope_owner":"treasury","status":"active"}],
-        ["goals.Constraint", {"id":"c.band","name":"Band","goal":"g.res","predicate_expr":"cashflow.reserve >= 100 and cashflow.reserve <= 500","priority_tier":"safety_harm_floor","non_compensatory":true,"unit_code":"USD","rationale":"law.cashflow.band"}],
-    ]));
-    let c = &band.hard_constraints[0];
-    assert_eq!(c.metric_expr.as_deref(), Some("cashflow.reserve"));
-    assert_eq!(
-        (c.bounds.lower_bound, c.bounds.upper_bound),
-        (Some(100), Some(500))
-    );
-    assert_eq!(
-        (c.scope_owner.as_str(), c.source_artifact_id.as_str()),
-        ("treasury", "law.cashflow.band")
-    );
+    crate::check_property(["c.hi", "c.limit", "c.max"], |cap_id| {
+        let mut goals = lowered_goals();
+        goals["constraints"][1]["id"] = json!(cap_id);
+        goals["constraints"][1]["sourceArtifactId"] = json!(cap_id);
+        let input = GoalProgramInput::from_lowered_json(&wire(goals)).expect("lowers");
+        let record_spec = compile_records(
+            json!([["goals.Constraint", {"id":cap_id,"name":"Cap","goal_id":"g.dept","metric_expr":"staff.ratio","predicate_expr":"staff.ratio <= 5","priority_tier":"legal_normative","non_compensatory":true,"upper_bound":5,"unit_code":"1","source_artifact_id":cap_id,"rationale":"cap"}], ["goals.Goal", {"id":"g.safe","name":"Safety","priority_tier":"safety_harm_floor","scope_owner":"org","status":"active"}], ["goals.Goal", {"id":"g.dept","name":"Ops","priority_tier":"operational_target","scope_owner":"dept","status":"active"}], ["goals.Objective", {"id":"o.care","name":"Care","goal":"g.safe","scope_owner":"org","metric_expr":"budget.spend","direction":"maximize","priority_tier":"safety_harm_floor","unit_code":"EUR","target_value":2,"epsilon_tolerance":0,"upper_bound":null,"weight":null}], ["goals.Objective", {"id":"o.cost","name":"Cost","goal":"g.dept","scope_owner":"dept","metric_expr":"budget.spend","direction":"minimize","priority_tier":"operational_target","unit_code":"USD"}], ["goals.Constraint", {"id":"c.lo","name":"Floor","goal":"g.safe","scope_owner":null,"metric_expr":null,"predicate_expr":"staff.ratio >= 10","priority_tier":"safety_harm_floor","non_compensatory":true,"lower_bound":null,"upper_bound":null,"unit_code":"1","source_artifact_id":null,"rationale":"c.lo"}], ["goals.Contribution", {"id":"k.1","source_goal":"g.dept","target_goal":"g.safe","effect":"hurts","rationale":null}]]),
+        );
+        let spec = compile_optimization_problem(&input).expect("compiles lowered JSON");
+        assert_eq!(
+            (&spec, spec.to_json()),
+            (&record_spec, record_spec.to_json())
+        );
+        let json = serde_json::to_value(spec.to_json()).expect("spec serializes");
+        assert_eq!(json["hardConstraints"][0]["lowerBound"], "10");
+        assert_eq!(
+            json["lexicographicTiers"][0]["objectives"][0]["targetValue"],
+            "2"
+        );
+        let ids: Vec<_> = spec
+            .hard_constraints
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        let tiers: Vec<_> = spec.lexicographic_tiers.iter().map(|t| t.tier).collect();
+        let kinds: BTreeSet<_> = spec.conflicts.iter().map(|c| c.kind).collect();
+        assert_eq!(ids, ["c.lo", cap_id]);
+        assert_eq!(tiers, [T::SafetyHarmFloor, T::OperationalTarget]);
+        assert_eq!(spec.decision_variables, ["budget.spend", "staff.ratio"]);
+        assert_eq!(spec.unit_bindings["budget.spend"], "EUR");
+        assert_eq!(spec.unit_bindings["staff.ratio"], "1");
+        let want = [
+            K::HardConstraintContradiction,
+            K::OpposingObjectives,
+            K::PriorityInversion,
+            K::UnitDimensionMismatch,
+        ];
+        assert_eq!(kinds, BTreeSet::from(want));
+        let band = compile_records(json!([
+            ["goals.Goal", {"id":"g.res","name":"Cash","priority_tier":"safety_harm_floor","scope_owner":"treasury","status":"active"}],
+            ["goals.Constraint", {"id":"c.band","name":"Band","goal":"g.res","predicate_expr":"cashflow.reserve >= 100 and cashflow.reserve <= 500","priority_tier":"safety_harm_floor","non_compensatory":true,"unit_code":"USD","rationale":"law.cashflow.band"}],
+        ]));
+        let c = &band.hard_constraints[0];
+        assert_eq!(c.metric_expr.as_deref(), Some("cashflow.reserve"));
+        assert_eq!(
+            (c.bounds.lower_bound, c.bounds.upper_bound),
+            (Some(100), Some(500))
+        );
+        assert_eq!(
+            (c.scope_owner.as_str(), c.source_artifact_id.as_str()),
+            ("treasury", "law.cashflow.band")
+        );
+    });
 }
 #[test]
 fn optimization_bridge_refuses_invalid_inputs_and_compensable_safety() {
@@ -108,24 +107,27 @@ fn optimization_bridge_refuses_invalid_inputs_and_compensable_safety() {
             "c.lo".into()
         ))
     );
-    for (group, field, value) in [
-        ("objectives", "direction", json!("unknown")),
-        ("objectives", "goalId", serde_json::Value::Null),
-        ("objectives", "priorityTier", json!("unknown")),
-        ("constraints", "lowerBound", json!(1.5)),
-        ("contributions", "effect", json!("unknown")),
-    ] {
-        let mut malformed = lowered_goals();
-        let record = malformed[group][0].as_object_mut().expect("declaration");
-        if value.is_null() {
-            record.remove(field);
-        } else {
-            record.insert(field.to_owned(), value);
-        }
-        let res = GoalProgramInput::from_lowered_json(&wire(malformed));
-        assert!(
-            matches!(res, Err(OptimizationCompileError::InvalidInput(_))),
-            "{group}.{field}"
-        );
-    }
+    crate::check_property(
+        [
+            ("objectives", "direction", json!("unknown")),
+            ("objectives", "goalId", serde_json::Value::Null),
+            ("objectives", "priorityTier", json!("unknown")),
+            ("constraints", "lowerBound", json!(1.5)),
+            ("contributions", "effect", json!("unknown")),
+        ],
+        |(group, field, value)| {
+            let mut malformed = lowered_goals();
+            let record = malformed[group][0].as_object_mut().expect("declaration");
+            if value.is_null() {
+                record.remove(field);
+            } else {
+                record.insert(field.to_owned(), value);
+            }
+            let res = GoalProgramInput::from_lowered_json(&wire(malformed));
+            assert!(
+                matches!(res, Err(OptimizationCompileError::InvalidInput(_))),
+                "{group}.{field}"
+            );
+        },
+    );
 }

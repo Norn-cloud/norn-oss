@@ -1025,7 +1025,7 @@ mod tests {
                 .unwrap();
         assert!(Schema::parse(&wire, "amount").is_ok());
         let schema = Schema::parse_action(&wire, "amount").unwrap();
-        for text in ["0", "125.50", "-2.01", "9007199254740993.25"] {
+        crate::check_property(["0", "125.50", "-2.01", "9007199254740993.25"], |text| {
             let decoded = schema
                 .decode_action_input(RuntimeValue::String(text.into()), "amount")
                 .unwrap();
@@ -1035,7 +1035,7 @@ mod tests {
                     .check(&Value::try_from(&decoded).unwrap(), "amount")
                     .is_ok()
             );
-        }
+        });
         for bad in [
             RuntimeValue::Number(Decimal::from(125_u64)),
             RuntimeValue::Null,
@@ -1055,140 +1055,147 @@ mod tests {
 
     #[test]
     fn nullable_closed_schemas_validate_null_and_the_complete_non_null_shape() {
-        let scalar = Schema::parse(&type_array(&["integer", "null"]), "s").unwrap();
-        assert!(scalar.check(&Value::Null, "s").is_ok());
-        assert!(scalar.check(&num("42"), "s").is_ok());
-        assert!(scalar.check(&num("1.5"), "s").is_err());
-        assert!(scalar.check(&Value::from("42"), "s").is_err());
+        crate::check_property(-16..=16, |integer| {
+            let scalar = Schema::parse(&type_array(&["integer", "null"]), "s").unwrap();
+            assert!(scalar.check(&Value::Null, "s").is_ok());
+            assert!(scalar.check(&num(&integer.to_string()), "s").is_ok());
+            assert!(scalar.check(&num("1.5"), "s").is_err());
+            assert!(scalar.check(&Value::from("42"), "s").is_err());
 
-        let object = obj(vec![
-            (
-                "type",
-                JsonValue::Array(vec![
-                    JsonValue::String("object".into()),
-                    JsonValue::String("null".into()),
-                ]),
-            ),
-            ("properties", obj(vec![("name", ty("string"))])),
-            (
-                "required",
-                JsonValue::Array(vec![JsonValue::String("name".into())]),
-            ),
-            ("additionalProperties", JsonValue::Bool(false)),
-        ]);
-        let schema = Schema::parse(&object, "s").unwrap();
-        assert!(schema.check(&Value::Null, "s").is_ok());
-        assert!(
-            schema
-                .check(&Value::object([("name", Value::from("Size"))]), "s")
-                .is_ok()
-        );
-        assert!(
-            schema
-                .check(&Value::object([("name", num("2"))]), "s")
-                .is_err()
-        );
-        assert!(
-            schema
-                .check(&Value::object([("other", Value::from("Size"))]), "s")
-                .is_err()
-        );
+            let object = obj(vec![
+                (
+                    "type",
+                    JsonValue::Array(vec![
+                        JsonValue::String("object".into()),
+                        JsonValue::String("null".into()),
+                    ]),
+                ),
+                ("properties", obj(vec![("name", ty("string"))])),
+                (
+                    "required",
+                    JsonValue::Array(vec![JsonValue::String("name".into())]),
+                ),
+                ("additionalProperties", JsonValue::Bool(false)),
+            ]);
+            let schema = Schema::parse(&object, "s").unwrap();
+            assert!(schema.check(&Value::Null, "s").is_ok());
+            assert!(
+                schema
+                    .check(&Value::object([("name", Value::from("Size"))]), "s")
+                    .is_ok()
+            );
+            assert!(
+                schema
+                    .check(&Value::object([("name", num("2"))]), "s")
+                    .is_err()
+            );
+            assert!(
+                schema
+                    .check(&Value::object([("other", Value::from("Size"))]), "s")
+                    .is_err()
+            );
 
-        let array = obj(vec![
-            (
-                "type",
-                JsonValue::Array(vec![
-                    JsonValue::String("array".into()),
-                    JsonValue::String("null".into()),
-                ]),
-            ),
-            ("items", type_array(&["boolean", "null"])),
-        ]);
-        let schema = Schema::parse(&array, "s").unwrap();
-        assert!(schema.check(&Value::Null, "s").is_ok());
-        assert!(
-            schema
-                .check(&Value::Array(vec![Value::Bool(true), Value::Null]), "s")
-                .is_ok()
-        );
-        assert!(schema.check(&Value::Array(vec![num("2")]), "s").is_err());
-        assert!(Schema::parse_action(&action_record(object, ty("string")), "s").is_err());
+            let array = obj(vec![
+                (
+                    "type",
+                    JsonValue::Array(vec![
+                        JsonValue::String("array".into()),
+                        JsonValue::String("null".into()),
+                    ]),
+                ),
+                ("items", type_array(&["boolean", "null"])),
+            ]);
+            let schema = Schema::parse(&array, "s").unwrap();
+            assert!(schema.check(&Value::Null, "s").is_ok());
+            assert!(
+                schema
+                    .check(&Value::Array(vec![Value::Bool(true), Value::Null]), "s")
+                    .is_ok()
+            );
+            assert!(schema.check(&Value::Array(vec![num("2")]), "s").is_err());
+            assert!(Schema::parse_action(&action_record(object, ty("string")), "s").is_err());
+        });
     }
 
     #[test]
     fn action_profile_accepts_bounded_json_and_nullable_scalars() {
-        let action = action_record(
-            type_array(&["null", "boolean", "number", "string", "array", "object"]),
-            type_array(&["string", "null"]),
-        );
-        assert!(Schema::parse(&action, "$input").is_err());
-        let schema = Schema::parse_action(&action, "$input").unwrap();
-        assert!(
-            schema
-                .check(
-                    &Value::object([
-                        (
-                            "json",
-                            Value::object([("nested", Value::Array(vec![Value::from(true)]))]),
-                        ),
-                        ("email", Value::Null),
-                    ]),
-                    "$input",
-                )
-                .is_ok()
-        );
-        assert!(
-            schema
-                .check(
-                    &Value::object([
-                        ("json", Value::Null),
-                        ("email", Value::from("person@example.test")),
-                    ]),
-                    "$input",
-                )
-                .is_ok()
-        );
-        assert!(
-            schema
-                .check(
-                    &Value::object([("json", num("2.5")), ("email", Value::from(42)),]),
-                    "$input",
-                )
-                .is_err()
-        );
-        assert!(
-            schema
-                .check(
-                    &Value::object([
-                        ("json", Value::Null),
-                        ("email", Value::Null),
-                        ("unmapped", Value::from("blocked")),
-                    ]),
-                    "$input",
-                )
-                .is_err()
-        );
+        crate::check_property(0_i64..=8, |invalid| {
+            let action = action_record(
+                type_array(&["null", "boolean", "number", "string", "array", "object"]),
+                type_array(&["string", "null"]),
+            );
+            assert!(Schema::parse(&action, "$input").is_err());
+            let schema = Schema::parse_action(&action, "$input").unwrap();
+            assert!(
+                schema
+                    .check(
+                        &Value::object([
+                            (
+                                "json",
+                                Value::object([("nested", Value::Array(vec![Value::from(true)]))]),
+                            ),
+                            ("email", Value::Null),
+                        ]),
+                        "$input",
+                    )
+                    .is_ok()
+            );
+            assert!(
+                schema
+                    .check(
+                        &Value::object([
+                            ("json", Value::Null),
+                            ("email", Value::from("person@example.test")),
+                        ]),
+                        "$input",
+                    )
+                    .is_ok()
+            );
+            assert!(
+                schema
+                    .check(
+                        &Value::object([("json", num("2.5")), ("email", Value::from(invalid)),]),
+                        "$input",
+                    )
+                    .is_err()
+            );
+            assert!(
+                schema
+                    .check(
+                        &Value::object([
+                            ("json", Value::Null),
+                            ("email", Value::Null),
+                            ("unmapped", Value::from("blocked")),
+                        ]),
+                        "$input",
+                    )
+                    .is_err()
+            );
+        });
     }
 
     #[test]
     fn action_profile_rejects_open_or_arbitrary_union_schemas() {
-        for leaf in [
-            type_array(&["string", "integer"]),
-            type_array(&["string", "null", "number"]),
-            type_array(&[
-                "null", "boolean", "number", "string", "array", "object", "object",
-            ]),
-            obj(vec![
-                (
-                    "type",
-                    JsonValue::Array(vec![JsonValue::String("string".to_owned())]),
-                ),
-                ("minimum", JsonValue::Number(0.0)),
-            ]),
-        ] {
-            let action = action_record(leaf, type_array(&["string", "null"]));
-            assert!(Schema::parse_action(&action, "$input").is_err());
-        }
+        crate::check_property(
+            [
+                type_array(&["string", "integer"]),
+                type_array(&["string", "null", "number"]),
+                type_array(&[
+                    "null", "boolean", "number", "string", "array", "object", "object",
+                ]),
+                obj(vec![
+                    (
+                        "type",
+                        JsonValue::Array(vec![JsonValue::String("string".to_owned())]),
+                    ),
+                    ("minimum", JsonValue::Number(0.0)),
+                ]),
+            ],
+            |leaf| {
+                let action = action_record(leaf, type_array(&["string", "null"]));
+                assert!(Schema::parse_action(&action, "$input").is_err());
+            },
+        );
         assert!(Schema::parse_action(&ty("string"), "$input").is_ok());
         assert!(
             Schema::parse_action(
@@ -1201,46 +1208,48 @@ mod tests {
 
     #[test]
     fn action_derivation_environment_skips_sum_aggregates_without_catalog() {
-        let raw = serde_json::json!({
-            "actionId": "example.rollup.record",
-            "scopeRequired": [],
-            "idempotent": true,
-            "ledgered": true,
-            "inputSchema": {
-                "type": "object",
-                "required": ["amount", "derived_total"],
-                "properties": {
-                    "amount": { "type": "integer" },
-                    "derived_total": { "type": "integer" }
+        crate::check_property(1..=12, |bound| {
+            let raw = serde_json::json!({
+                "actionId": "example.rollup.record",
+                "scopeRequired": [],
+                "idempotent": true,
+                "ledgered": true,
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["amount", "derived_total"],
+                    "properties": {
+                        "amount": { "type": "integer" },
+                        "derived_total": { "type": "integer" }
+                    },
+                    "additionalProperties": false
                 },
-                "additionalProperties": false
-            },
-            "outputSchema": {
-                "type": "object",
-                "required": ["amount"],
-                "properties": { "amount": { "type": "integer" } },
-                "additionalProperties": false
-            },
-            "aggregates": [{
-                "name": "sum_qty",
-                "objectType": "example.Line",
-                "filter": {},
-                "aggregate": { "kind": "sum", "property": "qty" },
-                "maxItems": 10
-            }],
-            "derive": [{
-                "field": "derived_total",
-                "inputRequired": false,
-                "expression": "input.amount * 2"
-            }],
-            "preconditions": [],
-            "writes": []
+                "outputSchema": {
+                    "type": "object",
+                    "required": ["amount"],
+                    "properties": { "amount": { "type": "integer" } },
+                    "additionalProperties": false
+                },
+                "aggregates": [{
+                    "name": "sum_qty",
+                    "objectType": "example.Line",
+                    "filter": {},
+                    "aggregate": { "kind": "sum", "property": "qty" },
+                    "maxItems": bound
+                }],
+                "derive": [{
+                    "field": "derived_total",
+                    "inputRequired": false,
+                    "expression": "input.amount * 2"
+                }],
+                "preconditions": [],
+                "writes": []
+            });
+            let action: norn_ir::ActionRoot =
+                serde_json::from_value(raw).expect("valid action root fixture");
+            let env = super::action_derivation_environment(&action, 0)
+                .expect("derivation environment must not require catalog for sum aggregates");
+            assert!(!env.variables().contains_key("aggregates"));
+            assert!(super::action_environment(&action, None, 1).is_ok());
         });
-        let action: norn_ir::ActionRoot =
-            serde_json::from_value(raw).expect("valid action root fixture");
-        let env = super::action_derivation_environment(&action, 0)
-            .expect("derivation environment must not require catalog for sum aggregates");
-        assert!(!env.variables().contains_key("aggregates"));
-        assert!(super::action_environment(&action, None, 1).is_ok());
     }
 }

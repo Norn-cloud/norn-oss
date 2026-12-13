@@ -13,7 +13,7 @@ use norn_ir::{RuntimeObject, RuntimeValue};
 use serde_json::json;
 
 /// Check the finite monoid and reducer laws, including the three-patch fold.
-fn assert_patch_laws<P: Eq + std::fmt::Debug, S: Eq + std::fmt::Debug>(
+fn assert_laws<P: Eq + std::fmt::Debug, S: Eq + std::fmt::Debug>(
     states: &[Option<S>],
     patches: &[P],
     absent: &P,
@@ -66,7 +66,7 @@ fn field_patch_monoid_and_reducer_homomorphism_exhaustive_finite() {
     let reduce = |state: Option<&RuntimeValue>, patch: &FieldPatch<RuntimeValue>| {
         reduce_field(state, patch, RuntimeValue::Null)
     };
-    assert_patch_laws(
+    assert_laws(
         &states,
         &patches,
         &FieldPatch::Absent,
@@ -94,7 +94,7 @@ fn link_patch_monoid_and_reducer_homomorphism_exhaustive_finite() {
         LinkPatchOp::Target("t1".into()),
         LinkPatchOp::Target("t2".into()),
     ];
-    assert_patch_laws(
+    assert_laws(
         &states,
         &patches,
         &LinkPatchOp::Absent,
@@ -106,32 +106,42 @@ fn link_patch_monoid_and_reducer_homomorphism_exhaustive_finite() {
 /// Object-level reducer homomorphism across multi-field tri-state patches.
 #[test]
 fn object_patch_reducer_matches_composed_patch() {
-    let prior = RuntimeObject::from([
-        ("qty".to_owned(), RuntimeValue::from(100)),
-        ("note".to_owned(), RuntimeValue::from("initial")),
-        ("loc".to_owned(), RuntimeValue::from("north")),
-    ]);
-    let patch1 = BTreeMap::from([
-        ("qty".to_owned(), FieldPatch::Value(RuntimeValue::from(125))),
-        ("note".to_owned(), FieldPatch::Absent),
-    ]);
-    let patch2 = BTreeMap::from([
-        ("note".to_owned(), FieldPatch::ExplicitNull),
-        ("loc".to_owned(), FieldPatch::Absent),
-    ]);
-    let sequential = reduce_object(Some(&reduce_object(Some(&prior), &patch1)), &patch2);
-    let combined = compose_object_patches(&patch1, &patch2);
-    let single_shot = reduce_object(Some(&prior), &combined);
-    assert_eq!(sequential, single_shot);
-    assert_eq!(sequential.get("qty"), Some(&RuntimeValue::from(125)));
-    assert_eq!(sequential.get("note"), Some(&RuntimeValue::Null));
-    assert_eq!(sequential.get("loc"), Some(&RuntimeValue::from("north")));
+    crate::check_property(-8_i64..=8, |qty| {
+        let prior = RuntimeObject::from([
+            ("qty".to_owned(), RuntimeValue::from(100)),
+            ("note".to_owned(), RuntimeValue::from("initial")),
+            ("loc".to_owned(), RuntimeValue::from("north")),
+        ]);
+        let patch1 = BTreeMap::from([
+            ("qty".to_owned(), FieldPatch::Value(RuntimeValue::from(qty))),
+            ("note".to_owned(), FieldPatch::Absent),
+        ]);
+        let patch2 = BTreeMap::from([
+            ("note".to_owned(), FieldPatch::ExplicitNull),
+            ("loc".to_owned(), FieldPatch::Absent),
+        ]);
+        let sequential = reduce_object(Some(&reduce_object(Some(&prior), &patch1)), &patch2);
+        let combined = compose_object_patches(&patch1, &patch2);
+        let single_shot = reduce_object(Some(&prior), &combined);
+        assert_eq!(sequential, single_shot);
+        assert_eq!(sequential.get("qty"), Some(&RuntimeValue::from(qty)));
+        assert_eq!(sequential.get("note"), Some(&RuntimeValue::Null));
+        assert_eq!(sequential.get("loc"), Some(&RuntimeValue::from("north")));
+    });
 }
 
 /// Typed `SourceVersion` parsing and ordering for `Uint64`, `Int64`, `Rfc3339`,
 /// `Lexicographical`, and `Opaque`.
 #[test]
 fn source_version_parsing_and_typed_ordering() {
+    crate::check_property(-32_i64..=32, |a| {
+        for b in -32_i64..=32 {
+            let value =
+                |n: i64| SourceVersion::parse(VersionKind::Int64, &n.to_string()).expect("signed");
+            assert_eq!(value(a).try_cmp(&value(b)), Ok(a.cmp(&b)));
+        }
+    });
+
     let u99 = SourceVersion::parse(VersionKind::Uint64, "99").expect("99");
     let u100 = SourceVersion::parse(VersionKind::Uint64, "100").expect("100");
     assert_eq!(u99.try_cmp(&u100), Ok(Ordering::Less));
@@ -183,34 +193,34 @@ fn source_version_parsing_and_typed_ordering() {
 /// typed `VersionKind` declarations cleanly.
 #[test]
 fn feed_declaration_defaults_and_roundtrip() {
-    let default_contract = FeedContract::default();
-    assert_eq!(
-        serde_json::to_value(default_contract).expect("json"),
-        json!({})
-    );
+    crate::check_property(["Warehouse Lot Balance", "Stock", "Inventory"], |feed| {
+        let default_contract = FeedContract::default();
+        assert_eq!(
+            serde_json::to_value(default_contract).expect("json"),
+            json!({})
+        );
 
-    let ext: norn_ir::rule::JsonObject = serde_json::from_value(json!({
-        FEED_EXTENSION_KEY: {
-            "feeds": {
-                "Warehouse Lot Balance": {
-                    "mode": "patch",
-                    "versionKind": "rfc3339"
+        let ext: norn_ir::rule::JsonObject = serde_json::from_value(json!({
+            FEED_EXTENSION_KEY: {
+                "feeds": {
+                    (feed): {
+                        "mode": "patch",
+                        "versionKind": "rfc3339"
+                    }
                 }
             }
-        }
-    }))
-    .expect("json object");
-    let decl = FeedDeclaration::from_extensions(Some(&ext))
-        .expect("parse")
-        .expect("present");
-    assert_eq!(decl.mode_for("Warehouse Lot Balance"), FeedMode::Patch);
-    assert_eq!(decl.mode_for("Item"), FeedMode::FullSnapshot);
-    assert_eq!(
-        decl.feeds
-            .get("Warehouse Lot Balance")
-            .map(|c| c.version_kind),
-        Some(VersionKind::Rfc3339)
-    );
+        }))
+        .expect("json object");
+        let decl = FeedDeclaration::from_extensions(Some(&ext))
+            .expect("parse")
+            .expect("present");
+        assert_eq!(decl.mode_for(feed), FeedMode::Patch);
+        assert_eq!(decl.mode_for("Item"), FeedMode::FullSnapshot);
+        assert_eq!(
+            decl.feeds.get(feed).map(|c| c.version_kind),
+            Some(VersionKind::Rfc3339)
+        );
+    });
 }
 
 /// Antisymmetry, transitivity, and nanosecond-boundary strict total order of
@@ -228,12 +238,12 @@ fn rfc3339_source_version_total_order_and_nanosecond_boundaries() {
     ]
     .map(|raw| SourceVersion::parse(VersionKind::Rfc3339, raw).expect("valid RFC 3339"));
 
-    for (i, a) in ordered.iter().enumerate() {
+    crate::check_property(ordered.iter().enumerate(), |(i, a)| {
         assert_eq!(a.try_cmp(a), Ok(Ordering::Equal));
         for (j, b) in ordered.iter().enumerate() {
             let expected = i.cmp(&j);
             assert_eq!(a.try_cmp(b), Ok(expected));
             assert_eq!(b.try_cmp(a), Ok(expected.reverse()));
         }
-    }
+    });
 }

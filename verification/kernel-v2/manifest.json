@@ -155,7 +155,6 @@
       "crates/norn-kernel/src/commit/stages.rs": "6a1b61f6e7b79c2478566bb92d6b4e62f04e29ae46fa409cdf87c480b9124fbc",
       "crates/norn-kernel/src/commit/pre.rs": "49e6532b408910e6da686018802e069d8b7457f373aef0ec27d152a34ab3d58c",
       "crates/norn-kernel/src/action_commit/mod.rs": "40fccca86d549a1a8398e9b412765a45b9cf30279b15284fbff86104e574eef2",
-      "crates/norn-kernel/tests/stateright_admission.rs": "512fd7bd888fbc389161abd028264c00be63e28be539c9307c5a49368c8b9240",
       "verification/kernel-v2/models/commit-admission.spock": "7d5db90c2af7acaf8d1ab17621acc80c69c609323f4eb45e18ef7f738cb9b8a6"
     }
   },
@@ -215,7 +214,7 @@
   "timerRetryCorrespondence": {
     "scope": "Checked arithmetic steps, bounded kernel scheduling and sampled hosted retries. Hosted progress and fairness remain separate obligations.",
     "sha256": {
-      "crates/norn-kernel/src/timer_schedule.rs": "bc94eb3e0869d9a11cb5a4b684415d3ff15963027fb3b4bc987845e118727007",
+      "crates/norn-kernel/src/timer_schedule.rs": "3c350110ef42b88e43633617f659b39afd7135c2cbcca1689b62a08342e23c56",
       "crates/norn-cell/src/due_retry.rs": "ca48c4ea45af49d5709ad356e93c8f0cfe546b27a478d04a1a1093f2270c7c7b",
       "crates/norn-api/src/timers.rs": "69527df0533cf9166ca5545b1daffe1303f10b4bce7502a2371f5c874c48c851",
       "crates/norn-cell-do/tests/timers.rs": "fa6b8e3444f6065bf13dea2cf8b17f301737dfbe7926e1e4099415e12559ba93",

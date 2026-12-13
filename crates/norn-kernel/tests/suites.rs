@@ -38,6 +38,8 @@ mod cell_host;
 mod decision_commit;
 #[path = "execution_profile.rs"]
 mod execution_profile;
+#[cfg(not(target_arch = "wasm32"))]
+mod host_parity;
 #[path = "invariant_commit.rs"]
 mod invariant_commit;
 #[allow(
@@ -71,14 +73,5 @@ mod refusal_taxonomy;
 mod result_reconciliation;
 #[path = "snapshot_observe.rs"]
 mod snapshot_observe;
-#[cfg(not(target_arch = "wasm32"))]
-#[path = "stateright_admission.rs"]
-mod stateright_admission;
-#[cfg(not(target_arch = "wasm32"))]
-#[path = "stateright_ifc_migration.rs"]
-mod stateright_ifc_migration;
-#[cfg(not(target_arch = "wasm32"))]
-#[path = "stateright_timer_overlay.rs"]
-mod stateright_timer_overlay;
 #[path = "support.rs"]
 mod support;

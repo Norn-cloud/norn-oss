@@ -20,13 +20,6 @@ const TREE: &[(&str, &[u8])] = &[
 ];
 
 #[test]
-fn the_digest_is_pinned_and_well_formed() {
-    let pinned = digest(TREE).unwrap();
-    assert!(norn_ir::function::Digest(pinned.clone()).is_well_formed());
-    assert_eq!(pinned, include_str!("fixtures/source-tree.digest").trim());
-}
-
-#[test]
 fn every_change_to_a_path_or_its_bytes_changes_the_digest() {
     let base = digest(TREE).unwrap();
     let edited: &[(&str, &[u8])] = &[
@@ -38,9 +31,9 @@ fn every_change_to_a_path_or_its_bytes_changes_the_digest() {
     let removed: &[(&str, &[u8])] = &[TREE[0], TREE[1]];
     let added: &[(&str, &[u8])] = &[TREE[0], TREE[1], TREE[2], ("README.md", b"")];
     let crlf: &[(&str, &[u8])] = &[TREE[0], ("src/lib.rs", b"//! built-ins\r\n"), TREE[2]];
-    for changed in [edited, renamed, removed, added, crlf] {
+    crate::check_property([edited, renamed, removed, added, crlf], |changed| {
         assert_ne!(digest(changed).unwrap(), base);
-    }
+    });
     let swapped: &[(&str, &[u8])] = &[
         TREE[0],
         ("src/lib.rs", TREE[2].1),
@@ -52,15 +45,18 @@ fn every_change_to_a_path_or_its_bytes_changes_the_digest() {
 #[test]
 fn ambiguous_trees_refuse() {
     assert_eq!(digest(&[]), Err(SourceTreeError::Empty));
-    for path in [
-        "", "/abs", "a//b", "./a", "a/../b", "a\\b", "a/", "a\tb", "..",
-    ] {
-        assert!(!is_valid_path(path), "{path:?}");
-        assert_eq!(
-            digest(&[(path, b"x")]),
-            Err(SourceTreeError::InvalidPath(path.to_owned()))
-        );
-    }
+    crate::check_property(
+        [
+            "", "/abs", "a//b", "./a", "a/../b", "a\\b", "a/", "a\tb", "..",
+        ],
+        |path| {
+            assert!(!is_valid_path(path), "{path:?}");
+            assert_eq!(
+                digest(&[(path, b"x")]),
+                Err(SourceTreeError::InvalidPath(path.to_owned()))
+            );
+        },
+    );
     assert_eq!(
         digest(&[("a", b"1"), ("a", b"2")]),
         Err(SourceTreeError::DuplicatePath("a".to_owned()))
@@ -97,23 +93,30 @@ const UNICODE_TREE: &[(&str, &[u8])] = &[
 
 #[test]
 fn unicode_paths_hash_by_their_exact_bytes() {
-    let precomposed: &[(&str, &[u8])] = &[("\u{e9}.rs", b"same\n")];
-    let decomposed: &[(&str, &[u8])] = &[("e\u{301}.rs", b"same\n")];
-    assert_ne!(
-        digest(precomposed).unwrap(),
-        digest(decomposed).unwrap(),
-        "an NFC-equivalent rename is a different tree"
-    );
-    assert!(digest(&UNICODE_TREE[..2]).is_ok());
-}
+    crate::check_property(
+        [
+            (TREE, include_str!("fixtures/source-tree.digest")),
+            (
+                UNICODE_TREE,
+                include_str!("fixtures/source-tree-unicode.digest"),
+            ),
+        ],
+        |(tree, pin)| {
+            for i in 0..tree.len() {
+                let mut rotated = tree.to_vec();
+                rotated.rotate_left(i);
+                assert_eq!(digest(&rotated).unwrap(), pin.trim());
+                let payload = tree[i].1;
 
-#[test]
-fn the_unicode_vector_is_pinned_and_sorted_by_raw_bytes() {
-    assert_eq!(
-        digest(UNICODE_TREE).unwrap(),
-        include_str!("fixtures/source-tree-unicode.digest").trim()
+                let precomposed: &[(&str, &[u8])] = &[("\u{e9}.rs", payload)];
+                let decomposed: &[(&str, &[u8])] = &[("e\u{301}.rs", payload)];
+                assert_ne!(
+                    digest(precomposed).unwrap(),
+                    digest(decomposed).unwrap(),
+                    "an NFC-equivalent rename is a different tree"
+                );
+                assert!(digest(&UNICODE_TREE[..2]).is_ok());
+            }
+        },
     );
-    let mut reversed = UNICODE_TREE.to_vec();
-    reversed.reverse();
-    assert_eq!(digest(&reversed).unwrap(), digest(UNICODE_TREE).unwrap());
 }
