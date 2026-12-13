@@ -26,8 +26,7 @@ mod cases {
         DEFAULT_BUDGET, DEFAULT_MAX_NODES, EvalStep, MatchCursor, MatchError, Value, analyze_match,
         compile_match, eval_match, eval_match_all, step_match,
     };
-    use norn_testkit::hegel::generators as gs;
-    use norn_testkit::hegel::{Hegel, Settings, tuples};
+    use norn_testkit::hegel::{Hegel, Settings, generators as gs, tuples};
 
     const ENUM: [&str; 3] = ["a", "b", "c"];
     type RawArm = (bool, i64, i64, u8, u8, Option<(i128, i128)>, bool);
@@ -257,14 +256,12 @@ mod cases {
     #[test]
     fn dag_and_report_agree_with_first_match() {
         use HitPolicyV3::{Collect, First, Unique};
-        let (b, n) = (gs::booleans, |hi: i64| {
-            gs::integers().min_value(0).max_value(hi)
-        });
+        let b = gs::booleans;
+        let n = |hi: i64| gs::integers().min_value(0).max_value(hi);
         let u = |hi: u8| gs::integers().min_value(0).max_value(hi);
         let span = || gs::integers::<i128>().min_value(0).max_value(169);
         let iv = || gs::optional(tuples!(span(), span()));
         let arm = tuples!(b(), n(7), n(7), u(8), u(4), iv(), b());
-        let settings = Settings::new().test_cases(64).derandomize(true);
         Hegel::new(|tc| {
             let raw: Vec<RawArm> = tc.draw(gs::vecs(&arm).max_size(6));
             check_table(
@@ -272,7 +269,7 @@ mod cases {
                 tc.draw(gs::sampled_from(vec![First, Unique, Collect])),
             );
         })
-        .settings(settings)
+        .settings(Settings::new().test_cases(64).derandomize(true))
         .run();
     }
     fn interval(lo: &str, hi: &str) -> Pat {

@@ -446,12 +446,18 @@ mod tests {
                 ])),
             );
             let key = json!({"property": {"from": "input", "property": "f0"}});
-            let int_ty = json!({"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"});
+            let int_ty =
+                json!({"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"});
             let txt_ty = json!({"kind":"text","maxBytes":4096});
             let fallible_secret = json!({"params":[],"body":{"lets":[{"id":0,"ty":int_ty,"op":{"kind":"read","path":{"alias":"self","hops":["slice","d"],"property":"secret"}}},{"id":1,"ty":{"kind":"int","lo":100,"hi":100},"op":{"kind":"const","value":{"kind":"int","value":100}}},{"id":2,"ty":int_ty,"op":{"kind":"div","num":1,"den":0,"rounding":"toward_zero","scale":0}}],"result":2}});
             let total_plain = json!({"params":[],"body":{"lets":[{"id":0,"ty":txt_ty,"op":{"kind":"read","path":{"alias":"self","hops":["slice","d"],"property":"n"}}}],"result":0}});
             for (label, expr, f1_ty, refused) in [
-                ("secret-div", fallible_secret, json!({"type":"integer"}), true),
+                (
+                    "secret-div",
+                    fallible_secret,
+                    json!({"type":"integer"}),
+                    true,
+                ),
                 ("plain-n", total_plain, json!({"type":"string"}), false),
             ] {
                 let mut action = test_action(&[]);
@@ -509,20 +515,48 @@ mod tests {
             let (types, ok_in) = (Vec::new(), test_input(&format!("-{magnitude}.2500")));
             let (catalog, slice) = (TypeCatalog::new(&types), empty_slice());
             let txt_ty = json!({"kind": "text", "maxBytes": 4096});
-            let dec_ty = json!({"kind": "decimal", "scale": 4, "lo": "-999999.9999", "hi": "999999.9999"});
+            let dec_ty =
+                json!({"kind": "decimal", "scale": 4, "lo": "-999999.9999", "hi": "999999.9999"});
             let (mut lets, mut id, mut acc) = (Vec::new(), 0_u32, None::<u32>);
             let mut cmp = |p: String, ty: &SV, lit: SV, fun: &str| {
                 let (r, c, b) = (id, id.saturating_add(1), id.saturating_add(2));
                 id = id.saturating_add(3);
                 lets.extend([json!({"id":r,"ty":ty,"op":{"kind":"read","path":{"alias":"input","property":p}}}), json!({"id":c,"ty":ty,"op":{"kind":"const","value":lit}}), json!({"id":b,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":fun,"lhs":r,"rhs":c}})]);
-                acc = Some(if let Some(prev) = acc { let a = id; id = id.saturating_add(1); lets.push(json!({"id":a,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":prev,"rhs":b}})); a } else { b });
+                acc = Some(if let Some(prev) = acc {
+                    let a = id;
+                    id = id.saturating_add(1);
+                    lets.push(json!({"id":a,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":prev,"rhs":b}}));
+                    a
+                } else {
+                    b
+                });
             };
-            for i in 0..10_usize { cmp(format!("f{i}"), &txt_ty, json!({"kind":"text","value":format!("v{i}")}), "eq"); }
-            for x in ["x1", "x2", "x3", "x4"] { cmp("f0".into(), &txt_ty, json!({"kind":"text","value":x}), "ne"); }
-            cmp("leave_days_delta".into(), &dec_ty, json!({"kind":"decimal","value":"0.0000"}), "lt");
-            let fifteen = json!({"params": [], "body": {"lets": lets, "result": acc.expect("conjunct")}});
+            for i in 0..10_usize {
+                cmp(
+                    format!("f{i}"),
+                    &txt_ty,
+                    json!({"kind":"text","value":format!("v{i}")}),
+                    "eq",
+                );
+            }
+            for x in ["x1", "x2", "x3", "x4"] {
+                cmp("f0".into(), &txt_ty, json!({"kind":"text","value":x}), "ne");
+            }
+            cmp(
+                "leave_days_delta".into(),
+                &dec_ty,
+                json!({"kind":"decimal","value":"0.0000"}),
+                "lt",
+            );
+            let fifteen =
+                json!({"params": [], "body": {"lets": lets, "result": acc.expect("conjunct")}});
             let simple_eq = json!({"params":[],"body":{"lets":[{"id":0,"ty":txt_ty,"op":{"kind":"read","path":{"alias":"input","property":"f0"}}},{"id":1,"ty":txt_ty,"op":{"kind":"const","value":{"kind":"text","value":"v0"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}});
-            let run = |expr: &SV, input: &JsonObject, fuel: u64| { let action = test_action(std::slice::from_ref(expr)); let ctx = context(&action, &catalog, input, &slice); let (mut rem, mut ev) = (TurnFuel::new(fuel), 0_usize); check_action_preconditions(&ctx, &mut rem, &mut ev, 32_768).map_err(Box::new) };
+            let run = |expr: &SV, input: &JsonObject, fuel: u64| {
+                let action = test_action(std::slice::from_ref(expr));
+                let ctx = context(&action, &catalog, input, &slice);
+                let (mut rem, mut ev) = (TurnFuel::new(fuel), 0_usize);
+                check_action_preconditions(&ctx, &mut rem, &mut ev, 32_768).map_err(Box::new)
+            };
             let ok = run(&fifteen, &ok_in, 1_000_000).expect("15-conjunct passes");
             assert!(ok.len() == 1 && ok.first().is_some_and(|o| o.satisfied));
             let fe = run(&fifteen, &test_input("1.0000"), 1_000_000).expect_err("false");

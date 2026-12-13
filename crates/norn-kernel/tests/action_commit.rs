@@ -15,9 +15,7 @@
     clippy::large_futures
 )]
 use crate::support::*;
-use norn_ir::{
-    ActionEffectProgram as AEP, ActionRoot, ObjectTypeDef, UpsertWriteMode,
-};
+use norn_ir::{ActionEffectProgram as AEP, ActionRoot, ObjectTypeDef, UpsertWriteMode};
 use norn_kernel::cell_host::{JsonObject, JsonValue as JV};
 use norn_kernel::{
     ActionCallRecord as ACR, ActionOutcome as AO, ActionRefusal as AR, FactEvent as FE,
@@ -78,7 +76,9 @@ fn approve() -> ActionRoot {
 }
 fn approve_cmd(name: &Value) -> ActionRoot {
     let mut a = approve();
-    a.commands = jv(json!([{"connector":"erpnext","operation":"submit","doctype":"Sales Order","name":name,"fields":{}}]));
+    a.commands = jv(
+        json!([{"connector":"erpnext","operation":"submit","doctype":"Sales Order","name":name,"fields":{}}]),
+    );
     a
 }
 fn upsert_for(id: &str, kind: &str, mode: Value) -> ActionRoot {
