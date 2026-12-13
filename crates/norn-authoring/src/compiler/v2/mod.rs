@@ -438,7 +438,17 @@ impl Session {
                     id,
                     cores: match &payload {
                         Payload::Rule(rule) => vec![(rule.rule_id.clone(), rule.program.clone())],
-                        _ => Vec::new(),
+                        Payload::Action(_)
+                        | Payload::Domain(_)
+                        | Payload::Object(_)
+                        | Payload::Refusal(_)
+                        | Payload::ActionDecl(_)
+                        | Payload::Setting(_)
+                        | Payload::Ledger(_)
+                        | Payload::Access(_)
+                        | Payload::NoOverlap(_)
+                        | Payload::View(_)
+                        | Payload::Lexicon(_) => Vec::new(),
                     },
                     payload,
                 })

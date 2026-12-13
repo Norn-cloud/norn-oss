@@ -144,10 +144,22 @@ pub(super) fn is_int(ty: &CoreType) -> bool {
     matches!(unwrap_option(ty), CoreType::Int(_))
 }
 
-fn unwrap_option(ty: &CoreType) -> &CoreType {
+pub(super) fn unwrap_option(ty: &CoreType) -> &CoreType {
     match ty {
         CoreType::Option { inner } => inner,
-        other => other,
+        CoreType::Bool
+        | CoreType::Int(_)
+        | CoreType::Decimal(_)
+        | CoreType::Quantity(_)
+        | CoreType::Currency
+        | CoreType::Text { .. }
+        | CoreType::Enum { .. }
+        | CoreType::Instant
+        | CoreType::Date
+        | CoreType::Duration
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => ty,
     }
 }
 
