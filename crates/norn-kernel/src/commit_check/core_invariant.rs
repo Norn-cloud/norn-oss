@@ -79,8 +79,7 @@ pub(super) fn evaluate(
         };
         let Some(value) = value else {
             return failed(format!(
-                "invariant read {:?} has no compatible stored value",
-                path
+                "invariant read {path:?} has no compatible stored value"
             ));
         };
         if let Some(value) = value.into_snapshot_read() {

@@ -305,6 +305,22 @@ pub(crate) fn build(inputs: Snapshot, property: &str) -> Result<Graph, String> {
     build_within(inputs, property, &mut work)
 }
 
+fn admit_guard(
+    guard: &norn_ir::v2::core::CoreProgram,
+    work: &mut u64,
+) -> Result<norn_core::AdmittedCore, String> {
+    let core = crate::lifecycle_guard::admit(guard)?;
+    let bytes =
+        norn_canonical::serialize_json_verbatim(guard).map_err(|error| error.to_string())?;
+    let units = u64::try_from(bytes.len())
+        .unwrap_or(u64::MAX)
+        .saturating_add(core.report().cost_bound);
+    *work = work
+        .checked_sub(units)
+        .ok_or("graph work budget exhausted")?;
+    Ok(core)
+}
+
 pub(crate) fn build_within(
     inputs: Snapshot,
     property: &str,
@@ -322,18 +338,7 @@ pub(crate) fn build_within(
             let guards = transition
                 .guards
                 .iter()
-                .map(|guard| {
-                    let core = crate::lifecycle_guard::admit(guard)?;
-                    let bytes = norn_canonical::serialize_json_verbatim(guard)
-                        .map_err(|error| error.to_string())?;
-                    let units = u64::try_from(bytes.len())
-                        .unwrap_or(u64::MAX)
-                        .saturating_add(core.report().cost_bound);
-                    *work = work
-                        .checked_sub(units)
-                        .ok_or("graph work budget exhausted")?;
-                    Ok(core)
-                })
+                .map(|guard| admit_guard(guard, work))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|error| format!("transition {}: {error}", transition.id.as_str()))?;
             Ok((transition, guards))

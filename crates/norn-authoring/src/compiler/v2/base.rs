@@ -135,16 +135,26 @@ fn parse_base_object(
     payload: &Value,
     catalog: &BTreeMap<String, Value>,
 ) -> Option<BaseObjectSchema> {
+    let obj = payload.get("objectType")?;
+    let invariants = obj
+        .get("invariants")
+        .map(|value| serde_json::from_value::<Vec<Invariant>>(value.clone()))
+        .transpose()
+        .ok()?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|invariant| invariant.rule)
+        .collect();
     let v2_obj = payload
         .get("extensions")
         .and_then(|ext| ext.get(EXTENSION_KEY))
         .and_then(|ext| ext.get("object"));
-    if let Some(v2) = v2_obj
-        && let Some(schema) = parse_v2_extension_object(v2)
-    {
-        return Some(schema);
+    if let Some(v2) = v2_obj {
+        if v2.get("invariants").is_some() {
+            return None;
+        }
+        return parse_v2_extension_object(v2, invariants);
     }
-    let obj = payload.get("objectType")?;
     let name = ObjectTypeName(obj.get("name")?.as_str()?.to_owned());
     let extends = obj
         .get("extends")
@@ -178,11 +188,14 @@ fn parse_base_object(
         unique,
         naming_series: None,
         owned_rows: BTreeMap::new(),
-        invariants: Vec::new(),
+        invariants,
     })
 }
 
-fn parse_v2_extension_object(v2: &Value) -> Option<BaseObjectSchema> {
+fn parse_v2_extension_object(
+    v2: &Value,
+    invariants: Vec<RulePayloadV3>,
+) -> Option<BaseObjectSchema> {
     let name = ObjectTypeName(v2.get("name")?.as_str()?.to_owned());
     let extends = v2
         .get("extends")
@@ -265,13 +278,6 @@ fn parse_v2_extension_object(v2: &Value) -> Option<BaseObjectSchema> {
         .get("ownedRows")
         .and_then(|v| serde_json::from_value::<BTreeMap<String, OwnedRowsDecl>>(v.clone()).ok())
         .unwrap_or_default();
-    let invariants = v2
-        .get("invariants")
-        .and_then(|v| serde_json::from_value::<Vec<Invariant>>(v.clone()).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .map(|invariant| invariant.rule)
-        .collect();
     Some(BaseObjectSchema {
         name,
         extends,

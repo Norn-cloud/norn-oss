@@ -177,7 +177,8 @@ pub(super) fn rebind(
         let tail = rule
             .rule_id
             .rsplit_once('.')
-            .map_or_else(String::new, |(_, tail)| tail.to_owned());
+            .map_or(rule.rule_id.as_str(), |(_, tail)| tail)
+            .to_owned();
         rule.rule_id = format!("{prefix}.{tail}");
         inherited_rule_ids.insert(rule.rule_id.clone());
         if !ids.insert(rule.rule_id.clone()) {
