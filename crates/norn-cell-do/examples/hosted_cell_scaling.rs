@@ -139,13 +139,7 @@ impl Cluster {
         }
     }
 
-    fn dispatch(
-        &mut self,
-        from: usize,
-        to: usize,
-        now: u64,
-        lose_reply: bool,
-    ) -> Run<(u16, usize, usize, usize)> {
+    fn dispatch(&mut self, from: usize, to: usize, now: u64, lose_reply: bool) -> Run<Value> {
         let [sender, receiver] = self.hosts.get_disjoint_mut([from, to])?;
         let before = Instant::now();
         let mut request_bytes = 0_usize;
@@ -157,16 +151,17 @@ impl Cluster {
                 assert_eq!(recipient, &receiver.federation()?.actor().ownership().cell);
                 request_bytes = request_bytes.saturating_add(request.body.len());
                 let response = Self::post(receiver, request, now);
+                assert_eq!(response.status, 200);
                 reply_bytes = reply_bytes.saturating_add(response.body.len());
                 (!lose_reply).then_some(response)
             })?;
-        let elapsed_ns = usize::try_from(before.elapsed().as_nanos())?;
-        Ok((
-            u16::try_from(sweep.acknowledged)?,
-            elapsed_ns,
-            request_bytes,
-            reply_bytes,
-        ))
+        let elapsed = before.elapsed();
+        assert_eq!(sweep.attempted, 1);
+        assert_eq!(sweep.acknowledged, u32::from(!lose_reply));
+        Ok(json!({
+            "dispatch_ns": elapsed.as_nanos(), "signed_request_bytes": request_bytes,
+            "signed_ack_bytes": reply_bytes, "ack_dropped": lose_reply
+        }))
     }
 
     /// Reserve rights, restart with the request pending, then restart again
@@ -189,8 +184,7 @@ impl Cluster {
         self.audit(count, amount, 0)?;
         self.reopen(count)?;
         self.audit(count, amount, 0)?;
-        let (accepted, request_ns, request_bytes, _) = self.dispatch(donor, 0, now, false)?;
-        assert_eq!(accepted, 1);
+        let request = self.dispatch(donor, 0, now, false)?;
         self.audit(count, amount, 0)?;
         let id = &reserve.outgoing.ok_or("missing reservation")?.commitment.id;
         self.actor(0)?.submit(
@@ -202,18 +196,12 @@ impl Cluster {
             },
         )?;
         self.audit(count, 0, 0)?;
-        let (settled, reply_ns, _, reply_bytes) = self.dispatch(0, donor, now, true)?;
-        assert_eq!(
-            settled, 0,
-            "lost signed reply remains pending at the sender"
-        );
+        let settlement = self.dispatch(0, donor, now, true)?;
         self.audit(count, 0, 0)?;
+        let recovery = Instant::now();
         self.reopen(count)?;
-        let (replayed, recovery_ns, _, _) = self.dispatch(0, donor, now, false)?;
-        assert_eq!(
-            replayed, 1,
-            "duplicate target delivery returns its durable receipt"
-        );
+        let retry = self.dispatch(0, donor, now, false)?;
+        let recovered = recovery.elapsed();
         for index in [donor, 0] {
             let actor = self.actor(index)?;
             assert!(actor.actor().outbox(0, 1)?.value.is_empty());
@@ -225,9 +213,8 @@ impl Cluster {
         self.audit(count, 0, 0)?;
         Ok(json!({
             "donor": donor, "rights": amount, "service_ns": started.elapsed().as_nanos(),
-            "signed_request_bytes": request_bytes, "signed_reply_bytes": reply_bytes,
-            "request_dispatch_ns": request_ns, "reply_dispatch_ns": reply_ns,
-            "restart_retry_ns": recovery_ns, "duplicate_delivery_preserved": true
+            "reservation": request, "settlement": settlement, "retry": retry,
+            "restart_retry_ns": recovered.as_nanos(), "duplicate_delivery_preserved": true
         }))
     }
 }
@@ -402,26 +389,24 @@ fn run(count: usize, name: &str, pattern: &[usize]) -> Run<Value> {
     }))
 }
 
-fn sample(count: usize) -> Run<[Value; 2]> {
-    Ok([
-        run(count, "balanced", &[0, 1, 2, 3, 0, 1, 2, 3])?,
-        run(count, "hot", &[0, 1, 0, 2, 0, 3, 0, 0])?,
-    ])
+fn sample(count: usize) -> Run<()> {
+    for (name, pattern) in [
+        ("balanced", [0, 1, 2, 3, 0, 1, 2, 3]),
+        ("hot", [0, 1, 0, 2, 0, 3, 0, 0]),
+    ] {
+        let row = run(count, name, &pattern)?;
+        writeln!(std::io::stdout().lock(), "{row}")?;
+    }
+    Ok(())
 }
 
 fn main() -> Run<()> {
-    let mut output = std::io::stdout().lock();
-    for count in [1, 2, 4] {
-        for row in sample(count)? {
-            writeln!(output, "{row}")?;
-        }
-    }
-    Ok(())
+    [1, 2, 4].into_iter().try_for_each(sample)
 }
 
 #[test]
 fn hosted_scaling_runs() {
     for count in [1, 2, 4] {
-        assert_eq!(sample(count).map(|_| ()).map_err(|e| e.to_string()), Ok(()));
+        assert_eq!(sample(count).map_err(|e| e.to_string()), Ok(()));
     }
 }
