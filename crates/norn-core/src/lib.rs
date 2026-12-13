@@ -59,6 +59,7 @@ mod num;
 mod ops;
 mod pat;
 pub mod persisted;
+pub mod scaled_quotient;
 mod settings;
 mod value;
 
