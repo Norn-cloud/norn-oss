@@ -341,45 +341,43 @@ mod sigkill {
     fn sigkill_recovers_the_acknowledged_prefix() {
         use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
         if std::env::args_os().next().as_deref() == Some(std::ffi::OsStr::new(CHILD)) {return writer();}
-        
-norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(3), &(1u64..6), |width| {
-
-let dir = tempfile::tempdir().expect("directory");
-        let path = dir.path().join("crash.sqlite");
-        drop(open(&path));
-        #[expect(clippy::disallowed_methods, reason = "the crash test must kill an isolated writer process")]
-        let mut child = Command::new(std::env::current_exe().expect("test binary")).arg0(CHILD)
-            .args(["--exact", "suites::recovery::sigkill::sigkill_recovers_the_acknowledged_prefix", "--nocapture"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("child process");
-        writeln!(child.stdin.take().expect("input"), "{width} {}", path.display()).expect("path");
-        let ((send, lines), output) = (std::sync::mpsc::channel(), std::io::BufReader::new(child.stdout.take().expect("output")));
-        std::thread::spawn(move || output.lines().try_for_each(|line| send.send(line)));
-        let mut acks = Vec::new();
-        loop {
-            match lines.recv_timeout(std::time::Duration::from_secs(30)) {
-                Ok(Ok(line)) if line == "uncommitted" => break child.kill().expect("SIGKILL"),
-                Ok(Ok(line)) => acks.extend(line.strip_prefix("ack ").map(str::to_owned)),
-                failure => { let (killed, reaped) = (child.kill(), child.wait()); panic!("writer never reached the barrier: {failure:?} (kill={killed:?}, wait={reaped:?})") }
+        norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(3), &(1u64..6), |width| {
+            let dir = tempfile::tempdir().expect("directory");
+            let path = dir.path().join("crash.sqlite");
+            drop(open(&path));
+            #[expect(clippy::disallowed_methods, reason = "the crash test must kill an isolated writer process")]
+            let mut child = Command::new(std::env::current_exe().expect("test binary")).arg0(CHILD)
+                .args(["--exact", "suites::recovery::sigkill::sigkill_recovers_the_acknowledged_prefix", "--nocapture"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("child process");
+            writeln!(child.stdin.take().expect("input"), "{width} {}", path.display()).expect("path");
+            let ((send, lines), output) = (std::sync::mpsc::channel(), std::io::BufReader::new(child.stdout.take().expect("output")));
+            std::thread::spawn(move || output.lines().try_for_each(|line| send.send(line)));
+            let mut acks = Vec::new();
+            loop {
+                match lines.recv_timeout(std::time::Duration::from_secs(30)) {
+                    Ok(Ok(line)) if line == "uncommitted" => break child.kill().expect("SIGKILL"),
+                    Ok(Ok(line)) => acks.extend(line.strip_prefix("ack ").map(str::to_owned)),
+                    failure => { let (killed, reaped) = (child.kill(), child.wait()); panic!("writer never reached the barrier: {failure:?} (kill={killed:?}, wait={reaped:?})") }
+                }
             }
-        }
-        assert_eq!((child.wait().expect("reap").signal(), u64::try_from(acks.len()).expect("acks")), (Some(9), ACKS));
-        let mut recovered = open(&path);
-        assert!(recovered.scrub_pending(), "authenticated checkpoint should leave a genesis scrub");
-        assert_eq!(recovered.scrub_to_end(), norn_cell::ScrubStatus::Idle);
-        let mut reference = open(&dir.path().join("reference.sqlite"));
-        for (n, ack) in (1..=ACKS).zip(acks) {
-            let (batch, record) = turn(n, width);
-            let ack: norn_cell::Receipt = serde_json::from_str(&ack).expect("receipt");
-            assert_eq!(reference.commit(&batch).expect("reference commit").receipt(), &ack);
-            assert!(matches!(recovered.commit(&batch).expect("replay"), CommitOutcome::Replayed(receipt) if receipt == ack));
-            let row = recovered.read().object(MAIN_WORLD, ACTION_CALL_TYPE, &record.turn).expect("read").expect("record");
-            assert_eq!(ActionCallRecord::from_values(&row.values), Some(record));
-        }
-        let conserved = |name: &str| !name.starts_with("_norn_open_checkpoint") && !name.starts_with("_norn_merkle_") && name != "_norn_link_claim_checkpoint";
-        let (head, state) = (|s: &HostStore| format!("{:?}", s.read().verify_ledger().expect("chain")), |s: &HostStore| format!("{:?}", s.read().dump_filtered(conserved).expect("conserved state")));
-        for (view, after, expected) in [("ledger head", head(&recovered), head(&reference)), ("conserved state", state(&recovered), state(&reference))] { assert_eq!(after, expected, "{view}"); }
-    
-Ok(())
-});
+            assert_eq!((child.wait().expect("reap").signal(), u64::try_from(acks.len()).expect("acks")), (Some(9), ACKS));
+            let mut recovered = open(&path);
+            assert!(recovered.scrub_pending(), "authenticated checkpoint should leave a genesis scrub");
+            assert_eq!(recovered.scrub_to_end(), norn_cell::ScrubStatus::Idle);
+            let mut reference = open(&dir.path().join("reference.sqlite"));
+            for (n, ack) in (1..=ACKS).zip(acks) {
+                let (batch, record) = turn(n, width);
+                let ack: norn_cell::Receipt = serde_json::from_str(&ack).expect("receipt");
+                assert_eq!(reference.commit(&batch).expect("reference commit").receipt(), &ack);
+                assert!(matches!(recovered.commit(&batch).expect("replay"), CommitOutcome::Replayed(receipt) if receipt == ack));
+                let row = recovered.read().object(MAIN_WORLD, ACTION_CALL_TYPE, &record.turn).expect("read").expect("record");
+                assert_eq!(ActionCallRecord::from_values(&row.values), Some(record));
+            }
+            let conserved = |name: &str| !name.starts_with("_norn_open_checkpoint") && !name.starts_with("_norn_merkle_") && name != "_norn_link_claim_checkpoint";
+            let (head, state) = (|s: &HostStore| format!("{:?}", s.read().verify_ledger().expect("chain")), |s: &HostStore| format!("{:?}", s.read().dump_filtered(conserved).expect("conserved state")));
+            for (view, after, expected) in [("ledger head", head(&recovered), head(&reference)), ("conserved state", state(&recovered), state(&reference))] { assert_eq!(after, expected, "{view}"); }
+            Ok(())
+        });
+
 
 }
 }
