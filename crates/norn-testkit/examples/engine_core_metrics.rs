@@ -6,8 +6,12 @@
 //! - `cell.commit.throughput.cmd_s` (single-cell governed commits/s)
 //! - `cell.commit.size.bytes` (marginal `SQLite` bytes/commit)
 //! - `cell.read.throughput.ops_s` (storage/cell `CellHost::load` reads/s, without caller-level PDP authz)
-//! - `decision.eval.throughput.ops_s` (standalone `JDM` decision evaluations/s)
-//! - `expr.eval.throughput.ops_s` (standalone `ZEN` expression evaluations/s)
+//! - `core.order_submit.throughput.ops_s` (typed conditional facts and commands)
+//! - `core.discounted_total.throughput.ops_s` (exact decimal arithmetic)
+//!
+//! Both Core workloads time evaluation with validated inputs and full result checks.
+//! They exclude admission and input validation. Start new series because the old
+//! graph and expression workloads included different work.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -18,9 +22,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use norn_cell::{Model, SqliteCell, StoreOptions};
-use norn_expr::decision::{AdmittedDecision, DecisionBinding, evaluate};
-use norn_expr::{EvaluationBudget, Expression, Number, Value};
-use norn_ir::{ObjectTypeDef, RuleRoot, RuntimeValue};
+use norn_core::{
+    AdmittedCore, CoreEnv, Dec, EvalExit, Totality, ValidatedInputs, Value, admit_core, eval,
+};
+use norn_ir::{ObjectTypeDef, RuntimeValue};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
     CellCommit, CellHost as _, Command, FactKey, FactMutation, FactVersion, FactWrite, LogicalTime,
@@ -335,146 +340,189 @@ fn benchmark_reads(
     )
 }
 
-fn closed_schema(properties: &serde_json::Value, required: &[&str]) -> serde_json::Value {
-    json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
-}
-
-fn decision_rule() -> BenchResult<RuleRoot> {
-    let text = json!({"type": "string"});
-    let integer = json!({"type": "integer"});
-    let fact = closed_schema(
-        &json!({
-            "op": {"type": "string", "enum": ["transition"]},
-            "objectType": {"type": "string", "enum": [ORDER_TYPE]},
-            "key": &text,
-            "lifecycle": {"type": "string", "enum": ["status"]},
-            "transition": {"type": "string", "enum": ["submit"]},
-        }),
-        &["op", "objectType", "key", "lifecycle", "transition"],
-    );
-    let facts_expr = "event.kind == 'submit' and slice.status == 'draft' \
-        ? [{op: 'transition', objectType: 'bench.Order', key: event.key, lifecycle: 'status', transition: 'submit'}] \
-        : []";
-    let cmds_expr = "event.kind == 'submit' ? [{kind: 'notify', order: event.key}] : []";
-    let rule = json!({
-        "ruleId": "bench.rule.order_submit",
-        "ruleVersion": "2.0",
-        "contract": "decide",
-        "inputSchema": closed_schema(&json!({
-            "slice": closed_schema(&json!({"status": &text}), &["status"]),
-            "event": closed_schema(&json!({"kind": &text, "key": &text, "amount": &integer}), &["kind", "key", "amount"]),
-        }), &["slice", "event"]),
-        "outputSchema": closed_schema(&json!({
-            "facts": {"type": "array", "items": fact},
-            "commands": {"type": "array", "items": closed_schema(&json!({"kind": &text, "order": &text}), &["kind", "order"])},
-            "timers": {"type": "array", "items": closed_schema(&json!({"afterMillis": &integer, "kind": &text}), &["afterMillis", "kind"])},
-        }), &["facts", "commands", "timers"]),
-        "scopeRequired": [],
-        "graph": {
-            "nodes": [
-                {"id": "in", "name": "in", "type": "inputNode"},
-                {"id": "x", "name": "x", "type": "expressionNode", "content": {"expressions": [
-                    {"id": "f", "key": "facts", "value": facts_expr},
-                    {"id": "c", "key": "commands", "value": cmds_expr},
-                    {"id": "t", "key": "timers", "value": "[]"},
-                ]}},
-                {"id": "out", "name": "out", "type": "outputNode"},
-            ],
-            "edges": [
-                {"id": "e1", "sourceId": "in", "targetId": "x"},
-                {"id": "e2", "sourceId": "x", "targetId": "out"},
-            ],
+fn admit(
+    params: &serde_json::Value,
+    lets: &serde_json::Value,
+    result: u32,
+) -> BenchResult<AdmittedCore> {
+    let program =
+        serde_json::from_value(json!({"params":params,"body":{"lets":lets,"result":result}}))?;
+    let core = admit_core(
+        program,
+        &CoreEnv {
+            aliases: BTreeMap::new(),
+            budget: 10_000,
         },
-    });
-    Ok(serde_json::from_value(rule)?)
+    )?;
+    if core.totality() != Totality::Total {
+        return Err(format!("benchmark program must be total: {:?}", core.totality()).into());
+    }
+    Ok(core)
 }
 
-fn benchmark_decision(stdout: &mut std::io::StdoutLock<'_>) -> BenchResult<()> {
-    let rule = decision_rule()?;
-    let binding = DecisionBinding {
-        profile_id: "norn-zen/7".to_owned(),
-        environment_hash: "sha256:bench".to_owned(),
+fn decision_rule() -> BenchResult<AdmittedCore> {
+    let text = json!({"kind":"text","maxBytes":64});
+    let record = |names: &[&str]| {
+        let members: BTreeMap<_, _> = names
+            .iter()
+            .map(|name| ((*name).to_owned(), &text))
+            .collect();
+        json!({"kind":"record","members":members})
     };
-    let decision = AdmittedDecision::admit(&rule, &BTreeMap::new(), binding)?;
-    let slice = decision.validate_slice(Value::object([("status", Value::from("draft"))]))?;
-    let event = decision.type_event(Value::object([
-        ("kind", Value::from("submit")),
-        ("key", Value::from("order-1")),
-        ("amount", Value::Number(Number::from(42))),
-    ]))?;
+    let list = |elem: &serde_json::Value| json!({"kind":"list","elem":elem,"maxLen":1});
+    let fact = record(&["op", "objectType", "key", "lifecycle", "transition"]);
+    let command = record(&["kind", "order"]);
+    let timer = json!({"kind":"record","members":{"kind":text,"afterMillis":{"kind":"int","lo":0,"hi":60000}}});
+    let output = json!({"kind":"record","members":{"facts":list(&fact),"commands":list(&command),"timers":list(&timer)}});
+    let literal = |id: u32, value: &str| json!({"id":id,"ty":text,"op":{"kind":"const","value":{"kind":"text","value":value}}});
+    let boolean = |id: u32, fun: &str, lhs: u32, rhs: u32| json!({"id":id,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":fun,"lhs":lhs,"rhs":rhs}});
+    let selected = |[item, yes, no, id]: [u32; 4], elem: &serde_json::Value, cond: u32| {
+        let ty = list(elem);
+        json!({"id":id,"ty":ty,"op":{"kind":"if","cond":cond,
+            "then":{"lets":[{"id":yes,"ty":ty,"op":{"kind":"list","items":[item]}}],"result":yes},
+            "otherwise":{"lets":[{"id":no,"ty":ty,"op":{"kind":"list","items":[]}}],"result":no}}})
+    };
+    admit(
+        &json!([{"name":"status","ty":text},{"name":"kind","ty":text},{"name":"key","ty":text}]),
+        &json!([
+            {"id":0,"ty":text,"op":{"kind":"param","param":0}},
+            {"id":1,"ty":text,"op":{"kind":"param","param":1}},
+            {"id":2,"ty":text,"op":{"kind":"param","param":2}},
+            literal(3,"submit"),literal(4,"draft"),literal(5,"transition"),literal(6,ORDER_TYPE),literal(7,"status"),literal(8,"notify"),
+            boolean(9,"eq",1,3),boolean(10,"eq",0,4),boolean(11,"and",9,10),
+            {"id":12,"ty":fact,"op":{"kind":"record","fields":{"op":5,"objectType":6,"key":2,"lifecycle":7,"transition":3}}},
+            selected([12,13,14,15],&fact,11),
+            {"id":16,"ty":command,"op":{"kind":"record","fields":{"kind":8,"order":2}}},
+            selected([16,17,18,19],&command,9),
+            {"id":20,"ty":list(&timer),"op":{"kind":"list","items":[]}},
+            {"id":21,"ty":output,"op":{"kind":"record","fields":{"facts":15,"commands":19,"timers":20}}}
+        ]),
+        21,
+    )
+}
 
-    for _ in 0..DECISION_WARMUP {
-        let evaluated = evaluate(&decision, &slice, &event, EvaluationBudget::default())?;
-        black_box(evaluated);
+fn measure(
+    stdout: &mut std::io::StdoutLock<'_>,
+    core: &AdmittedCore,
+    inputs: &ValidatedInputs,
+    expected: &EvalExit,
+    metric: &str,
+    warmup: u32,
+    operations: u32,
+) -> BenchResult<()> {
+    for _ in 0..warmup {
+        black_box(eval(core, inputs)?);
     }
-
     let started = Instant::now();
-    for _ in 0..DECISION_MEASURED {
-        let evaluated = evaluate(&decision, &slice, &event, EvaluationBudget::default())?;
-        if evaluated.output.commands.len() != 1 {
-            return Err("unexpected decision output command count".into());
+    for _ in 0..operations {
+        let report = eval(core, inputs)?;
+        if &report.exit != expected {
+            return Err(format!("unexpected {metric} result: {:?}", report.exit).into());
         }
-        black_box(evaluated);
+        black_box(report);
     }
     let elapsed = started.elapsed();
-    let ops_s = rate_per_sec(DECISION_MEASURED, elapsed)?;
-
     emit_metric(
         stdout,
         &MetricLine {
-            metric: "decision.eval.throughput.ops_s",
-            value: ops_s,
+            metric,
+            value: rate_per_sec(operations, elapsed)?,
             unit: "per_s",
             statistic: "single",
             samples: 1,
-            workload: json!({
-                "warmup_operations": DECISION_WARMUP,
-                "operations": DECISION_MEASURED,
-                "nodes": 3,
-            }),
+            workload: json!({"warmup_operations":warmup,"operations":operations,"validated_inputs":true,"output_check":"full","fuel_budget":core.budget()}),
         },
     )
 }
 
-fn benchmark_expression(stdout: &mut std::io::StdoutLock<'_>) -> BenchResult<()> {
-    let expr = Expression::compile("price * quantity - discount")?;
-    let context = Value::object([
-        ("price", Value::Number("12.50".parse()?)),
-        ("quantity", Value::Number(Number::from(3))),
-        ("discount", Value::Number("2.25".parse()?)),
-    ]);
-    let expected = Value::Number("35.25".parse()?);
-
-    for _ in 0..EXPR_WARMUP {
-        let evaluation = expr.evaluate(&context, EvaluationBudget::new(100))?;
-        black_box(evaluation);
-    }
-
-    let started = Instant::now();
-    for _ in 0..EXPR_MEASURED {
-        let evaluation = expr.evaluate(&context, EvaluationBudget::new(100))?;
-        if evaluation.value() != &expected {
-            return Err("unexpected expression evaluation result".into());
+fn benchmark_decision(stdout: &mut std::io::StdoutLock<'_>) -> BenchResult<()> {
+    let core = decision_rule()?;
+    let text = |s: &str| Value::Text(s.to_owned());
+    let fact = Value::Record(
+        [
+            ("op".into(), text("transition")),
+            ("objectType".into(), text(ORDER_TYPE)),
+            ("key".into(), text("order-1")),
+            ("lifecycle".into(), text("status")),
+            ("transition".into(), text("submit")),
+        ]
+        .into(),
+    );
+    let command = Value::Record(
+        [
+            ("kind".into(), text("notify")),
+            ("order".into(), text("order-1")),
+        ]
+        .into(),
+    );
+    for (status, kind, facts, commands) in [
+        ("draft", "cancel", vec![], vec![]),
+        ("submitted", "submit", vec![], vec![command.clone()]),
+        ("draft", "submit", vec![fact], vec![command]),
+    ] {
+        let inputs = ValidatedInputs::new(
+            &core,
+            vec![text(status), text(kind), text("order-1")],
+            BTreeMap::new(),
+        )?;
+        let expected = EvalExit::Value(Value::Record(
+            [
+                ("facts".into(), Value::List(facts)),
+                ("commands".into(), Value::List(commands)),
+                ("timers".into(), Value::List(vec![])),
+            ]
+            .into(),
+        ));
+        if eval(&core, &inputs)?.exit != expected {
+            return Err(format!("unexpected decision for {status}/{kind}").into());
         }
-        black_box(evaluation);
+        if status == "draft" && kind == "submit" {
+            measure(
+                stdout,
+                &core,
+                &inputs,
+                &expected,
+                "core.order_submit.throughput.ops_s",
+                DECISION_WARMUP,
+                DECISION_MEASURED,
+            )?;
+        }
     }
-    let elapsed = started.elapsed();
-    let ops_s = rate_per_sec(EXPR_MEASURED, elapsed)?;
+    Ok(())
+}
 
-    emit_metric(
+fn benchmark_expression(stdout: &mut std::io::StdoutLock<'_>) -> BenchResult<()> {
+    let money = json!({"kind":"decimal","scale":2,"lo":"0","hi":"100"});
+    let quantity = json!({"kind":"int","lo":0,"hi":10});
+    let core = admit(
+        &json!([{"name":"price","ty":money},{"name":"quantity","ty":quantity},{"name":"discount","ty":money}]),
+        &json!([
+            {"id":0,"ty":money,"op":{"kind":"param","param":0}},
+            {"id":1,"ty":quantity,"op":{"kind":"param","param":1}},
+            {"id":2,"ty":money,"op":{"kind":"param","param":2}},
+            {"id":3,"ty":{"kind":"decimal","scale":2,"lo":"0","hi":"1000"},"op":{"kind":"bin","fun":"mul","lhs":0,"rhs":1}},
+            {"id":4,"ty":{"kind":"decimal","scale":2,"lo":"-100","hi":"1000"},"op":{"kind":"bin","fun":"sub","lhs":3,"rhs":2}}
+        ]),
+        4,
+    )?;
+    let cents = |amount| Dec::new(amount, 2).map(Value::Dec).ok_or("invalid cents");
+    let inputs = ValidatedInputs::new(
+        &core,
+        vec![cents(1250)?, Value::Int(3), cents(225)?],
+        BTreeMap::new(),
+    )?;
+    let expected = EvalExit::Value(cents(3525)?);
+    if eval(&core, &inputs)?.exit != expected {
+        return Err("unexpected exact decimal result".into());
+    }
+    measure(
         stdout,
-        &MetricLine {
-            metric: "expr.eval.throughput.ops_s",
-            value: ops_s,
-            unit: "per_s",
-            statistic: "single",
-            samples: 1,
-            workload: json!({
-                "warmup_operations": EXPR_WARMUP,
-                "operations": EXPR_MEASURED,
-                "expression": "price * quantity - discount",
-            }),
-        },
+        &core,
+        &inputs,
+        &expected,
+        "core.discounted_total.throughput.ops_s",
+        EXPR_WARMUP,
+        EXPR_MEASURED,
     )
 }
 

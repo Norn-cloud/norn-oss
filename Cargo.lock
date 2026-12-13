@@ -4798,7 +4798,7 @@ dependencies = [
  "hegeltest",
  "insta",
  "norn-cell",
- "norn-expr",
+ "norn-core",
  "norn-ir",
  "norn-kernel",
  "proptest",
