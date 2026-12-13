@@ -114,27 +114,22 @@ fn check_missing_row_number(first: u64) {
 }
 
 #[test]
-fn load_bounds_survive_skew() {
-    norn_testkit::assert_hegel(6, |tc| {
-        use norn_testkit::hegel::generators as gs;
-        check_skewed_pages(tc.draw(gs::integers::<usize>().min_value(1).max_value(3_999)));
-        check_dictionary_bound(tc.draw(gs::integers::<usize>().min_value(8).max_value(11)));
-        check_missing_row_number(tc.draw(gs::integers::<u64>().min_value(1).max_value(999)));
-        check_held_slices(tc.draw(gs::integers::<usize>().min_value(34).max_value(48)));
-        check_chunk_bound(tc.draw(gs::integers::<usize>().min_value(210).max_value(499)));
-        let wide = gs::integers::<usize>().min_value(MAX_FIELDS.saturating_sub(2));
-        check_field_bound(tc.draw(wide.max_value(MAX_FIELDS.saturating_add(2))));
-        let (big, near) = (9_007_199_254_740_993_i128, 9_007_199_254_740_992);
-        let pool = [Some(big), Some(near), Some(-1), None];
-        let values = std::array::from_fn(|_| tc.draw(gs::sampled_from(&pool[..])));
-        let stamps = std::array::from_fn(|_| {
-            tc.draw(gs::optional(gs::integers().min_value(-2).max_value(1)))
-        });
-        let mut ids = [4_u64, 3, 2, 1, 5];
-        ids.rotate_left(tc.draw(gs::integers::<usize>().max_value(4)));
-        check_scan_order(values, stamps, ids);
-    });
-}
+#[rustfmt::skip]
+fn load_bounds_survive_skew() { norn_testkit::assert_hegel(6, |tc| {
+    use norn_testkit::hegel::generators as gs;
+    check_skewed_pages(tc.draw(gs::integers::<usize>().min_value(1).max_value(3_999)));
+    check_dictionary_bound(tc.draw(gs::integers::<usize>().min_value(8).max_value(11)));
+    check_missing_row_number(tc.draw(gs::integers::<u64>().min_value(1).max_value(999)));
+    check_held_slices(tc.draw(gs::integers::<usize>().min_value(34).max_value(48)));
+    check_chunk_bound(tc.draw(gs::integers::<usize>().min_value(210).max_value(499)));
+    check_field_bound(tc.draw(gs::integers::<usize>().min_value(MAX_FIELDS.saturating_sub(2)).max_value(MAX_FIELDS.saturating_add(2))));
+    let pool = [Some(9_007_199_254_740_993_i128), Some(9_007_199_254_740_992), Some(-1), None];
+    let values = std::array::from_fn(|_| tc.draw(gs::sampled_from(&pool[..])));
+    let stamps = std::array::from_fn(|_| tc.draw(gs::optional(gs::integers().min_value(-2).max_value(1))));
+    let mut ids = [4_u64, 3, 2, 1, 5];
+    ids.rotate_left(tc.draw(gs::integers::<usize>().max_value(4)));
+    check_scan_order(values, stamps, ids);
+}); }
 
 #[test]
 #[rustfmt::skip]
