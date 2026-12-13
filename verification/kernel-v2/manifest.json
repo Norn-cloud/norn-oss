@@ -190,7 +190,7 @@
     }
   },
   "federationCorrespondence": {
-    "scope": "The signed host and the native actor replay two reservations against ten fixed observations. A separate paged replay interrupts sender acknowledgement, restarts, advances local time and retries the signed response. The hosted dispatch pin covers the cursor and timeout implementation. The Spock transfer model checks one transfer and the SQLite exporter compares three terminal outcomes. The Quint model has a distinct finite domain. Shared source pins record the reviewed revisions without implying a proof of the transport or refinement of the host.",
+    "scope": "The signed host and the native actor replay two reservations against ten fixed observations. A second history at the same event position must refuse the first reservation checkpoint when the amount differs. A separate paged replay interrupts sender acknowledgement, restarts, advances local time and retries the signed response. The hosted dispatch pin covers the cursor and timeout implementation. The Spock transfer model checks one transfer and the SQLite exporter compares three terminal outcomes. The Quint model has a distinct finite domain. Shared source pins record the reviewed revisions without implying a proof of the transport or refinement of the host.",
     "sha256": {
       "crates/norn-kernel/src/cell_commitment.rs": "a9ef1d8174b55fcbabd04aa6f1f97bfc8e9a01b7cc96e238c6e203c82fc3b172",
       "crates/norn-kernel/src/escrow.rs": "b987986b1266e58c3d0cd44bf98c4da3771b4edc6dd34af1a17f0f6051bb1163",
@@ -200,7 +200,7 @@
       "crates/norn-cell/src/federation/storage.rs": "c44d5fecf3eaf564b4a93970ffdc784fa4d2a73e48c84877ea10186e8cced0b2",
       "crates/norn-cell-do/src/federation.rs": "fc1682982959143fa6b7c706a961e05fd0b5a2e5f6291dd770385b27b6fbd7c3",
       "crates/norn-cell-rivet/src/actor/federation.rs": "c28fd513467e2b90661cc14c9863b8332c7d4879d581c07696a7c1833a63df8e",
-      "crates/norn-cell-do/tests/federation.rs": "c9a1c668e4264b03c1b88eb0b2a4e5f9073bc80b64e516e52dcca13a7f84421f",
+      "crates/norn-cell-do/tests/federation.rs": "4c782680319f6b33536fe76d8cce470ed77769751dec1919c692204241ae87ce",
       "crates/norn-cell-do/tests/fixtures/federation.json": "6750195d275a066fbd26e41bd9dc96183866009cc0675ee29d341bafb1c07d71",
       "crates/norn-cell/examples/commitment_trace.rs": "e48cc7ab2ad8d1f5db6044879bba77e613520333ded042f45f11566dfa2df524",
       "formal/spock/commitment.spock": "1f45f5e3163a23772261c4c5d79630668232c81c1d286c29cdabd4b28ac4568e",

@@ -8,8 +8,8 @@ use norn_cell::federation::{
     NornCell, PartitionPlacement as Place, PartitionTopology,
 };
 use norn_cell::{CellError::LedgerCorrupt, HostStore, Model, StoreOptions};
+use norn_cell_do::federation::DispatchResponse;
 use norn_cell_do::federation::{DELIVER_PATH, HostedActor, PlacementReview, StoreSource};
-use norn_cell_do::federation::{DispatchRequest, DispatchResponse};
 use norn_cell_do::tenant::{Served, Tenant};
 use norn_cell_do::{policy::DEMO_GRANTS, principal::NoPrincipals};
 use norn_checker::partition_analysis::{PartitionConstraints, PartitionGraph, TopologyApproval};
@@ -98,8 +98,8 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
         };
         response
     };
-    let shares = [(origin.clone(), 70), (target.clone(), 30)];
-    let cap = EscrowBudget::new("pages".into(), 100, shares.into())?;
+    let shares = |a, b| [(origin.clone(), a), (target.clone(), b)].into();
+    let cap = EscrowBudget::new("pages".into(), 100, shares(70, 30))?;
     let (mut src, mut dst) = (open("src", 1)?.1, open("dst", 2)?.1);
     for host in [&mut src, &mut dst] {
         actor(host)?.submit(1, 1, Cmd::Install(&cap))?;
@@ -119,16 +119,14 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     let lost = page.first().ok_or("empty page")?;
     let received = post(&mut dst, lost.body(), 3);
     assert_eq!(received.status, 200);
-    let crash = || {
-        faults.arm(EngineFault {
-            transaction: 1,
-            at_statement: u32::MAX,
-            kind: EngineFaultKind::Crash,
-        });
+    let crash = EngineFault {
+        transaction: 1,
+        at_statement: u32::MAX,
+        kind: EngineFaultKind::Crash,
     };
     let ack = |status, body| DispatchResponse { status, body };
     let reply = ack(received.status, received.body.clone());
-    crash();
+    faults.arm(crash);
     let interrupted = actor(&mut src)?.acknowledge_dispatch(3, lost, Some(reply.clone()));
     assert!(interrupted.is_err());
     assert!(faults.disarm());
@@ -151,8 +149,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
         assert_eq!(pending.value.first().map(|m| m.sender_commit_seq), Some(3));
         assert_eq!(pending.frontier.sequences().get(&origin), Some(&68));
     }
-    let shares = [(origin.clone(), 60), (target.clone(), 40)];
-    let genesis = EscrowBudget::new("cap".into(), 100, shares.into())?;
+    let genesis = EscrowBudget::new("cap".into(), 100, shares(60, 40))?;
     let budget = &genesis.id()?;
     let fixture = include_str!("fixtures/federation.json");
     let ([ref id, ref other], model): ([CommitmentId; 2], Value) = serde_json::from_str(fixture)?;
@@ -195,21 +192,22 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     }
     let conflict = actor(&mut a)?.submit(2, 2, reserve(8));
     assert!(matches!(conflict, Err(Fe::ConflictingRetry)));
+    let anchored = actor(&mut a)?.actor().recovery_checkpoint()?;
     let next = x.submit(3, 3, reserve(5))?;
     assert_eq!(actor(&mut a)?.submit(3, 3, reserve(5))?, next);
     check("reserve", &x, &mut a, &y, &mut b)?;
     let prepared = actor(&mut a)?.prepare_dispatch(3, 0)?;
-    let packets: Vec<_> = prepared.iter().map(DispatchRequest::body).collect();
+    let [stale, later] = <&[_; 2]>::try_from(prepared.as_slice())?;
     let (earlier, resume) = actor(&mut a)?.prepare_sweep(0, Some(first.commit_seq))?;
     assert_eq!((earlier.len(), resume), (1, None));
-    let [one, two] = <&[_; 2]>::try_from(packets.as_slice())?;
+    let (one, two) = (stale.body(), later.body());
     for (file, generation, env) in [("foreign", 0, "prod"), ("stale", 1, "dev")] {
         let mut bad = mount(file, 2, generation, env, Current)?.1;
         assert_eq!(post(&mut bad, one, 3).status, 403);
     }
     let altered = one.replace("\"amount\":7", "\"amount\":8");
     assert_eq!(post(&mut b, &altered, 3).status, 403);
-    crash();
+    faults.arm(crash);
     assert_eq!(post(&mut b, two, 3).status, 409);
     assert!(faults.fired());
     drop((y, b));
@@ -230,6 +228,10 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     let sender = actor(&mut fork)?;
     sender.submit(1, 1, Cmd::Install(&genesis))?;
     sender.submit(2, 2, reserve(8))?;
+    let divergent = sender.actor().recovery_checkpoint()?;
+    assert_eq!(divergent.head().seq, anchored.head().seq);
+    let refused = sender.actor().verify_recovery(&anchored);
+    assert!(matches!(refused, Err(Fe::Store(LedgerCorrupt { .. }))));
     sender.dispatch(4, 0, |_, req| {
         assert_eq!(post(&mut b, req.body, 4).status, 409);
         None
@@ -295,13 +297,11 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     assert!(open("a", 1).is_err());
     let (x, mut a) = mount("a", 1, 1, "dev", Current)?;
     check("rotated", &x, &mut a, &y, &mut b)?;
-    let stale = prepared.first().ok_or("missing")?;
     let response = ack(reply.status, reply.body);
     assert!(!actor(&mut a)?.acknowledge_dispatch(12, stale, Some(response))?);
     let latest = actor(&mut b)?.actor().recovery_checkpoint()?;
-    let old = mount("b", 2, 0, "dev", Restore(&latest));
-    let err = old.err().ok_or("accepted stale snapshot")?;
-    let cause = err.downcast_ref::<Fe>();
+    let old = mount("b", 2, 0, "dev", Restore(&latest)).err();
+    let cause = old.as_ref().and_then(|e| e.downcast_ref::<Fe>());
     assert!(matches!(cause, Some(Fe::Store(LedgerCorrupt { .. }))));
     Ok(())
 }
