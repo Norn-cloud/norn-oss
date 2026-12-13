@@ -1222,6 +1222,13 @@ tasks:
             env = dict(PATH=os.pathsep.join([tmp, os.defpath]), HOME=tmp, RUNNER_TEMP=tmp,
                        CARGO_INCREMENTAL="0", NORN_CI_SCOPE="affected", NORN_MBX_BUCKET="stub", NORN_MBX_ENDPOINT="stub",
                        AWS_ACCESS_KEY_ID="stub", AWS_SECRET_ACCESS_KEY="stub")
+            aux_out = subprocess.check_output(
+                ["bash", "scripts/ci/moon-group.sh", "native-aux"],
+                cwd=affected.REPO,
+                env=dict(env, RUNNER_ENVIRONMENT="self-hosted", CPUS="8", NORN_FEATURES_KEY="canonical=false,datafusion=true"),
+                text=True,
+            )
+            self.assertIn("aux_jobs=6", aux_out)
             cmd = ["bash", "scripts/ci/moon-group.sh", "checks", "--summary", "detailed"]
             for runner, cpus, overrides, limits in (
                 ("github-hosted", 4, {}, "2 2 16GiB"),
@@ -1431,7 +1438,8 @@ show
             for name, body in {"cargo-deny": "echo cargo-deny 0.22.2", "cargo": """
 case "$1 $2" in
   'nextest --version') echo cargo-nextest 0.9.152 test; exit ;;
-  run*|fmt*|deny*) exit ;;
+  run*) if [ "$FAIL" = gate ]; then echo "gate refused"; exit 23; fi; exit ;;
+  fmt*|deny*) exit ;;
 esac
 echo "$MBX_REMOTE_NAMESPACE $MBX_REMOTE_MODE $MBX_STATS_REPORT $RUSTDOCFLAGS $*"
 if [ "$1" = "$FAIL" ]; then exit 19; fi
@@ -1451,7 +1459,7 @@ if [ "$1" = "$FAIL" ]; then exit 19; fi
                            NORN_CI_SCOPE="affected" if base else "full", NORN_CI_FEATURES_MODE="pr",
                            GITHUB_EVENT_NAME="pull_request" if base else "push", NORN_CI_MBX_REPORTS=tmp,
                            MBX_REMOTE_NAMESPACE=namespace, MBX_REMOTE_MODE=mode)
-                for script, lanes in [("features", ["datafusion-check", "datafusion-test"]),
+                for script, lanes in [("features", ["datafusion-check"]),
                                       ("rivet", ["rivet-clippy", "rivet-doc", "rivet-test"])]:
                     cmd = ["bash", f"scripts/ci/{script}.sh"]
                     rows = subprocess.check_output(cmd, cwd=root, env=env, text=True).splitlines()
@@ -1468,6 +1476,11 @@ if [ "$1" = "$FAIL" ]; then exit 19; fi
                     failed = subprocess.run(cmd, cwd=root, env=dict(env, FAIL="doc" if script == "rivet" else "check"),
                                             capture_output=True)
                     self.assertEqual(failed.returncode, 19)
+                    if script == "rivet":
+                        gate_failed = subprocess.run(cmd, cwd=root, env=dict(env, FAIL="gate"),
+                                                     capture_output=True, text=True)
+                        self.assertEqual(gate_failed.returncode, 23)
+                        self.assertIn("gate refused", gate_failed.stdout)
 
     def test_wasm_target_prefetch_follows_the_base_writer_and_records_each_command(self):
         config = "crates/norn-checker-wasm/moon.yml"

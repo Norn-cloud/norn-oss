@@ -73,6 +73,10 @@ case $profile in
       case "${targets[*]}" in
         rust:clippy|rust:features|rivet-rust:check|norn-ref:check) aux_jobs=$cpus ;;
       esac
+      # native-aux runs only rivet-rust:check alongside datafusion-check (no primary test suite).
+      if [[ ${selection_args[1]} == native-aux ]] && (( cpus >= 6 )); then
+        aux_jobs=$((cpus - 2))
+      fi
       if [[ ${MOON_CONCURRENCY:-} == 1 ]]; then aux_jobs=$cpus; fi
       export NORN_CI_AUX_JOBS="${NORN_CI_AUX_JOBS:-$((aux_jobs > 8 ? 8 : aux_jobs))}"
     fi

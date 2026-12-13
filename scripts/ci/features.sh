@@ -76,9 +76,9 @@ PYTHONPYCACHEPREFIX="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-pycache.X
 export PYTHONPYCACHEPREFIX
 python3 -c 'import sys; sys.exit(0 if sys.flags.safe_path and sys.dont_write_bytecode and sys.pycache_prefix else 1)' || { echo "Python isolation not honoured" >&2; exit 1; }
 source scripts/ci/task-env.sh
-ensure_nextest
 
 if [[ $run_canonical == true ]]; then
+  ensure_nextest
   # The arbitrary-precision run includes norn-ir's external decimal corpus.
   prepare_interop
   # Default-feature tests for these crates already run in native-1..2; only run
@@ -89,8 +89,7 @@ if [[ $run_canonical == true ]]; then
 fi
 
 if [[ $run_datafusion == true ]]; then
-  # Default pure-Rust OLAP engine (DataFusion) & daemon build check.
+  # Non-default DataFusion daemon feature check; `norn-olap-datafusion`'s own
+  # default-feature unit and integration suites already run in `rust:tests-2`.
   with_native_cache datafusion-check cargo check --locked -p norn-cell-do --features datafusion --bin norn-olapd
-  with_native_cache datafusion-test "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast \
-    -p norn-olap-datafusion --lib
 fi
