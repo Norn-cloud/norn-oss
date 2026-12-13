@@ -1735,21 +1735,436 @@ exit "${FAIL:-0}"
         self.assertIn("docs", nightly["group"]["strategy"]["matrix"]["task"])
         self.assertEqual(nightly["group"]["env"]["NORN_CI_FEATURES_MODE"], "full")
 
-    def test_nightly_sweeps_are_independent_and_required(self):
-        jobs = yaml.safe_load((affected.REPO / ".github/workflows/nightly.yml").read_text())["jobs"]
+    def _build_nightly_harness(self, root):
+        import tarfile
+
+        tgz = root / "spock.tgz"
+        with tarfile.open(tgz, "w:gz") as bundle:
+            payload = b"#!/bin/sh\necho spock 0.17.0\n"
+            info = tarfile.TarInfo("spock")
+            info.size, info.mode = len(payload), 0o755
+            bundle.addfile(info, io.BytesIO(payload))
+
+        def stub(subdir, name, body):
+            path = root / subdir / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("#!/bin/bash\nset -eu\n" + body + "\n")
+            path.chmod(0o755)
+
+        stub("bin-spock", "curl", """fail=0; out=""; url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --fail) fail=1 ;;
+    -o|--output) out=$2; shift ;;
+    --output=*) out=${1#*=} ;;
+    -o*) out=${1#-o} ;;
+    --retry|--retry-delay|--max-time|--connect-timeout) shift ;;
+    --*) ;;
+    -*) case "$1" in *f*) fail=1 ;; esac ;;
+    http://*|https://*) url=$1 ;;
+  esac
+  shift
+done
+[ "$fail" -eq 1 ] && [ -n "$out" ] && [ -n "$url" ] || exit 91
+printf '%s\\n%s\\n' "$url" "$out" > "$CURL_LOG"
+cp "$SPOCK_TGZ" "$out" """)
+        stub("bin-sha", "sha256sum", """check=0; file=""
+for arg in "$@"; do
+  case "$arg" in -c|--check) check=1 ;; -) file="" ;; -*) ;; *) file=$arg ;; esac
+done
+[ "$check" -eq 1 ] || exit 92
+if [ -n "$file" ]; then cat "$file" > "$SHA_LOG"; else cat > "$SHA_LOG"; fi""")
+        stub("bin-replay", "git", 'printf "%s\\n" "$FAKE_HEAD"')
+        stub("bin-replay", "jq", 'cat >/dev/null\n[[ " $* " == *" .target_directory "* ]] || exit 94\nprintf "%s\\n" "$FAKE_TARGET"')
+        stub("bin-replay", "cargo", """IFS=$'\\x1f'; printf '%s\\n' "$*" >> "$CARGO_LOG"
+case "${1:-}" in metadata) printf '{"target_directory":"%s"}\\n' "$FAKE_TARGET" ;; run) printf '{"cmd":"%s"}\\n' "$*" ;; build) ;; *) exit 93 ;; esac""")
+        stub("bin-replay", "node", """IFS=$'\\x1f'; printf '%s\\n' "$*" >> "$NODE_LOG"
+script=${1:-}; script=${script#./}
+[ -n "${FAIL_NODE:-}" ] && { [ "$script" = "$FAIL_NODE" ] || [ "$script:${2:-}" = "$FAIL_NODE" ]; } && exit 19 || true""")
+        return {
+            "root": root, "tgz": str(tgz), "cache": {},
+            "bin_spock": str(root / "bin-spock"), "bin_sha": str(root / "bin-sha"), "bin_replay": str(root / "bin-replay"),
+        }
+
+    def _assert_nightly_contract(self, jobs, harness):
+        import re
+
+        def norm_expr(expr):
+            if expr is None:
+                return None
+            if isinstance(expr, bool):
+                return "true" if expr else "false"
+            text = str(expr).strip()
+            if text.startswith("${{") and text.endswith("}}"):
+                text = text[3:-2].strip()
+            return re.sub(r"\s+", " ", text).replace('"', "'")
+
+        def require_active(node, label, allowed=(None, "true")):
+            coe = node.get("continue-on-error")
+            self.assertTrue(
+                coe is None or coe is False or (isinstance(coe, str) and norm_expr(coe) == "false"),
+                f"{label}: continue-on-error must be disabled ({coe!r})",
+            )
+            self.assertIn(norm_expr(node.get("if")), allowed, f"{label}: unexpected if {node.get('if')!r}")
+
+        def active_lines(script):
+            joined = re.sub(r"\\\n[ \t]*", " ", script)
+            return [re.sub(r"\s+", " ", line).strip() for line in joined.splitlines()
+                    if line.strip() and not line.lstrip().startswith("#")]
+
+        def only_step(steps, pred, label):
+            matches = [(i, s) for i, s in enumerate(steps) if pred(s)]
+            self.assertEqual(len(matches), 1, f"expected 1 {label} step, found {len(matches)}")
+            return matches[0]
+
+        def cached(key, fn):
+            cache = harness["cache"]
+            if key not in cache:
+                try:
+                    cache[key] = (True, fn())
+                except AssertionError as err:
+                    cache[key] = (False, str(err))
+            ok, value = cache[key]
+            if not ok:
+                self.fail(value)
+            return value
+
+        def check_spock_install(script, label):
+            def run():
+                with tempfile.TemporaryDirectory(dir=harness["root"]) as run_dir:
+                    base = Path(run_dir)
+                    r1, r2 = base / "fail-closed", base / "pinned"
+                    r1.mkdir()
+                    r2.mkdir()
+                    curl_log, sha_log = base / "curl.log", base / "sha.log"
+                    bad = subprocess.run(
+                        ["/bin/bash", "-c", script], cwd=base, capture_output=True, text=True,
+                        env={"PATH": os.pathsep.join([harness["bin_spock"], os.defpath]),
+                             "RUNNER_TEMP": str(r1), "CURL_LOG": str(curl_log), "SPOCK_TGZ": harness["tgz"]},
+                    )
+                    self.assertNotEqual(bad.returncode, 0, f"{label}: tampered spock download must fail")
+                    self.assertFalse((r1 / "spock/spock").exists(), f"{label}: tampered spock must not extract")
+                    curl_log.unlink(missing_ok=True)
+                    ok = subprocess.run(
+                        ["/bin/bash", "-c", script], cwd=base, capture_output=True, text=True,
+                        env={"PATH": os.pathsep.join([harness["bin_sha"], harness["bin_spock"], os.defpath]),
+                             "RUNNER_TEMP": str(r2), "CURL_LOG": str(curl_log), "SHA_LOG": str(sha_log), "SPOCK_TGZ": harness["tgz"]},
+                    )
+                    self.assertEqual(ok.returncode, 0, f"{label}: install failed: {ok.stderr}")
+                    self.assertTrue(curl_log.is_file() and sha_log.is_file(), f"{label}: missing curl or sha256sum")
+                    url, out_path = curl_log.read_text().splitlines()
+                    self.assertRegex(
+                        url, r"^https://github\.com/leostera/spock/releases/download/v\d+\.\d+\.\d+/spock-x86_64-unknown-linux-musl\.tar\.gz$",
+                    )
+                    parts = sha_log.read_text().strip().split()
+                    self.assertEqual(len(parts), 2, f"{label}: malformed checksum line {parts!r}")
+                    self.assertRegex(parts[0], r"^[0-9a-f]{64}$")
+                    self.assertEqual(Path(parts[1]).resolve(), Path(out_path).resolve())
+                    self.assertTrue((r2 / "spock/spock").is_file(), f"{label}: spock binary not extracted")
+                    return url, parts[0]
+
+            return cached(("spock", script), run)
+
+        def run_replay(script, head, fail_node=""):
+            with tempfile.TemporaryDirectory(dir=harness["root"]) as run_dir:
+                base = Path(run_dir)
+                rtemp, target = base / "runner-temp", base / "target"
+                rtemp.mkdir()
+                node_log, cargo_log = base / "node.log", base / "cargo.log"
+                sha = "a" * 40
+                res = subprocess.run(
+                    ["/bin/bash", "-c", script], cwd=base, capture_output=True, text=True,
+                    env={"PATH": os.pathsep.join([harness["bin_replay"], os.defpath]),
+                         "RUNNER_TEMP": str(rtemp), "GITHUB_SHA": sha, "FAKE_HEAD": head,
+                         "FAKE_TARGET": str(target), "NODE_LOG": str(node_log),
+                         "CARGO_LOG": str(cargo_log), "FAIL_NODE": fail_node},
+                )
+                nodes = [line.split("\x1f") for line in node_log.read_text().splitlines()] if node_log.exists() else []
+                for call in nodes:
+                    if call:
+                        call[0] = call[0].removeprefix("./")
+                cargos = [line.split("\x1f") for line in cargo_log.read_text().splitlines()] if cargo_log.exists() else []
+                return res, nodes, cargos, str(rtemp), str(target), sha
+
+        def check_native_replay(script):
+            def run():
+                sha = "a" * 40
+                res, nodes, cargos, rtemp, target, _ = run_replay(script, sha)
+                self.assertEqual(res.returncode, 0, f"native replay failed: {res.stderr}")
+                out, spock_bin, pack_bin = f"{rtemp}/native-protocols", f"{rtemp}/spock/spock", f"{target}/debug/examples/pack_admission"
+                expected_nodes = [
+                    ["formal/spock/native.mjs", "capture", out, sha, spock_bin],
+                    ["formal/spock/native.mjs", "replay", out, sha, spock_bin],
+                    ["formal/spock/reconciliation.mjs", "capture", out, sha, spock_bin, pack_bin],
+                    ["formal/spock/reconciliation.mjs", "replay", out, sha, spock_bin, pack_bin],
+                ]
+                for call in expected_nodes:
+                    self.assertIn(call, nodes, f"missing replay invocation {call!r}")
+                self.assertLess(nodes.index(expected_nodes[0]), nodes.index(expected_nodes[1]))
+                self.assertLess(nodes.index(expected_nodes[2]), nodes.index(expected_nodes[3]))
+                self.assertTrue(any(c[:1] == ["run"] and "--locked" in c and "commitment_trace" in c and "norn-cell" in c for c in cargos))
+                for seed in ("1", "2"):
+                    self.assertTrue(any(c[:1] == ["run"] and "--locked" in c and "protocol_trace" in c and "norn-cell" in c and seed in c for c in cargos))
+                self.assertTrue(any(c[:1] == ["build"] and "--locked" in c and "pack_admission" in c and "norn-checker-wasm" in c for c in cargos))
+                for fail_node in ("formal/spock/native.mjs:replay", "formal/spock/reconciliation.mjs:capture"):
+                    failed, *_ = run_replay(script, sha, fail_node)
+                    self.assertEqual(failed.returncode, 19, f"replay swallowed {fail_node} (rc={failed.returncode})")
+                mismatch, *_ = run_replay(script, "b" * 40)
+                self.assertNotEqual(mismatch.returncode, 0, "replay accepted mismatched HEAD")
+
+            cached(("replay", script), run)
+
+        def check_validate_traces(script):
+            def run():
+                sha = "a" * 40
+                res, nodes, _, rtemp, _, _ = run_replay(script, sha)
+                self.assertEqual(res.returncode, 0, f"validate_traces failed: {res.stderr}")
+                self.assertTrue(any(
+                    c[:1] == ["formal/spock/validate_traces.mjs"] and "--self-test" in c and "--require-spock" in c
+                    and "--spock" in c and c.index("--spock") + 1 < len(c) and c[c.index("--spock") + 1] == f"{rtemp}/spock/spock"
+                    for c in nodes
+                ))
+                failed, *_ = run_replay(script, sha, "formal/spock/validate_traces.mjs")
+                self.assertEqual(failed.returncode, 19, "validate_traces swallowed failure")
+
+            cached(("validate", script), run)
+
+        def check_nightly_aggregate(script, env_exprs, needs):
+            key = ("aggregate", script, tuple(sorted((k, str(v)) for k, v in env_exprs.items())), tuple(sorted(needs)))
+
+            def run():
+                def exec_gate(outcomes):
+                    env = {"PATH": os.defpath}
+                    for name, raw in env_exprs.items():
+                        match = re.fullmatch(r"\$\{\{\s*needs\.([a-zA-Z0-9_-]+)\.result\s*\}\}", str(raw).strip())
+                        env[name] = outcomes.get(match.group(1), "skipped") if match else str(raw)
+                    return subprocess.run(["/bin/bash", "-c", script], env=env, capture_output=True, text=True)
+
+                all_ok = {job: "success" for job in needs}
+                self.assertEqual(exec_gate(all_ok).returncode, 0, "nightly aggregate rejected all-success")
+                for req in ("deep-property-dst", "spock-protocols"):
+                    for bad in ("failure", "skipped", "cancelled"):
+                        self.assertNotEqual(exec_gate({**all_ok, req: bad}).returncode, 0, f"nightly aggregate accepted {req}={bad}")
+                self.assertNotEqual(exec_gate({**all_ok, "mutants-kernel-authz": "failure"}).returncode, 0)
+
+            cached(key, run)
+
+        main_ifs = {None, "true", "github.ref == 'refs/heads/main'", "'refs/heads/main' == github.ref"}
+
+        def suite_ifs(s):
+            return {f"matrix.suite == '{s}'", f"'{s}' == matrix.suite"}
+
+        def and_ifs(a, b):
+            return {f"{x} && {y}" for x in a for y in b} | {f"{y} && {x}" for x in a for y in b}
+
+        upload_ifs = and_ifs({"always()"}, suite_ifs("deep-property-dst"))
+        nightly_ifs = and_ifs({"always()"}, {"github.ref == 'refs/heads/main'", "'refs/heads/main' == github.ref"})
+
+        for required_job in ("deep-property-dst", "spock-protocols", "mutants-kernel-authz", "nightly"):
+            self.assertIn(required_job, jobs)
+
         deep = jobs["deep-property-dst"]
-        self.assertFalse(deep["strategy"]["fail-fast"])
-        self.assertCountEqual(deep["strategy"]["matrix"]["suite"], ["deep-property-dst", "vopr"])
-        self.assertIn("deep-property-dst", jobs["nightly"]["needs"])
+        require_active(deep, "deep-property-dst", main_ifs)
+        self.assertFalse(deep.get("strategy", {}).get("fail-fast", True))
+        self.assertCountEqual(deep.get("strategy", {}).get("matrix", {}).get("suite", []), ["deep-property-dst", "vopr"])
+        deep_steps = deep.get("steps", [])
+
+        spock_idx, deep_spock_step = only_step(
+            deep_steps, lambda s: "spock" in s.get("run", "") and "native.mjs" not in s.get("run", "") and "reconciliation.mjs" not in s.get("run", ""),
+            "deep-property-dst spock install",
+        )
+        require_active(deep_spock_step, "deep-property-dst spock install", suite_ifs("deep-property-dst"))
+        replay_idx, replay_step = only_step(
+            deep_steps, lambda s: "native.mjs" in s.get("run", "") or "reconciliation.mjs" in s.get("run", ""), "native replay",
+        )
+        require_active(replay_step, "native replay", suite_ifs("deep-property-dst"))
+        self.assertLess(spock_idx, replay_idx)
+        upload_idx, upload_step = only_step(
+            deep_steps, lambda s: s.get("uses", "").startswith("actions/upload-artifact@") and "native-protocols" in str(s.get("with", {}).get("path", "")),
+            "native-protocols upload",
+        )
+        require_active(upload_step, "native-protocols upload", upload_ifs)
+        self.assertLess(replay_idx, upload_idx)
+        self.assertEqual(upload_step.get("with", {}).get("if-no-files-found"), "error")
+
         for suite, selector in (("deep-property-dst", "cell_host"), ("vopr", "vopr_nightly_2000_seed_sweep")):
-            step, = (s for s in deep["steps"] if selector in s.get("run", ""))
-            self.assertEqual(step["if"], f"matrix.suite == '{suite}'")
-            self.assertFalse(step.get("continue-on-error"))
-            self.assertIn("--no-tests fail", step["run"])
-        mutants = jobs["mutants-kernel-authz"]["steps"]
-        command, = (s["run"] for s in mutants if "cargo mutants" in s.get("run", ""))
+            _, sweep_step = only_step(
+                deep_steps, lambda s, sel=selector: any(sel in line for line in active_lines(s.get("run", ""))), f"{suite} sweep",
+            )
+            require_active(sweep_step, f"{suite} sweep", suite_ifs(suite))
+            self.assertTrue(any("--no-tests fail" in line for line in active_lines(sweep_step["run"])))
+
+        mutants = jobs["mutants-kernel-authz"]
+        require_active(mutants, "mutants-kernel-authz", main_ifs)
+        _, mutants_step = only_step(
+            mutants.get("steps", []), lambda s: any("cargo mutants" in line for line in active_lines(s.get("run", ""))), "mutants-kernel-authz",
+        )
+        require_active(mutants_step, "mutants-kernel-authz step")
+        mutants_cmd = "\n".join(active_lines(mutants_step["run"]))
         for package in ("norn-kernel", "norn-cell", "norn-authz"):
-            self.assertIn(f"--test-package {package}", command)
+            self.assertIn(f"--test-package {package}", mutants_cmd)
+
+        proto = jobs["spock-protocols"]
+        require_active(proto, "spock-protocols", main_ifs)
+        proto_steps = proto.get("steps", [])
+        proto_spock_idx, proto_spock_step = only_step(
+            proto_steps, lambda s: "spock" in s.get("run", "") and "validate_traces.mjs" not in s.get("run", "") and "prove" not in s.get("run", ""),
+            "spock-protocols spock install",
+        )
+        require_active(proto_spock_step, "spock-protocols spock install")
+        val_idx, val_step = only_step(proto_steps, lambda s: "validate_traces.mjs" in s.get("run", ""), "spock-protocols validate_traces")
+        require_active(val_step, "spock-protocols validate_traces")
+        self.assertLess(proto_spock_idx, val_idx)
+        prove_idx, prove_step = only_step(
+            proto_steps, lambda s: "prove" in s.get("run", "") and "spock" in s.get("run", ""), "spock-protocols proof",
+        )
+        require_active(prove_step, "spock-protocols proof")
+        self.assertLess(proto_spock_idx, prove_idx)
+
+        nightly = jobs["nightly"]
+        require_active(nightly, "nightly", nightly_ifs)
+        needs = [nightly["needs"]] if isinstance(nightly.get("needs"), str) else list(nightly.get("needs", []))
+        for req in ("deep-property-dst", "spock-protocols", "mutants-kernel-authz"):
+            self.assertIn(req, needs)
+        _, gate_step = only_step(nightly.get("steps", []), lambda s: "run" in s, "nightly aggregate")
+        require_active(gate_step, "nightly aggregate step")
+
+        deep_spock = check_spock_install(deep_spock_step["run"], "deep-property-dst")
+        self.assertEqual(check_spock_install(proto_spock_step["run"], "spock-protocols"), deep_spock)
+        check_native_replay(replay_step["run"])
+        check_validate_traces(val_step["run"])
+        check_nightly_aggregate(gate_step["run"], gate_step.get("env") or {}, needs)
+
+    def test_nightly_sweeps_are_independent_and_required(self):
+        import copy
+
+        jobs = yaml.safe_load((affected.REPO / ".github/workflows/nightly.yml").read_text())["jobs"]
+
+        def find_step(doc, job, needle):
+            return next(s for s in doc[job]["steps"] if needle in s.get("run", "") or needle in s.get("uses", ""))
+
+        def apply_mutation(doc, op, *spec):
+            if op == "drop":
+                job, needle = spec
+                doc[job]["steps"] = [s for s in doc[job]["steps"] if needle not in s.get("run", "") and needle not in s.get("uses", "")]
+            elif op == "move_end":
+                job, needle = spec
+                idx = next(i for i, s in enumerate(doc[job]["steps"]) if needle in s.get("run", ""))
+                doc[job]["steps"].append(doc[job]["steps"].pop(idx))
+            elif op == "set":
+                job, needle, key, value = spec
+                (doc[job] if needle is None else find_step(doc, job, needle))[key] = value
+            elif op == "sub":
+                job, needle, old, new = spec
+                target = find_step(doc, job, needle)
+                self.assertIn(old, target["run"])
+                target["run"] = target["run"].replace(old, new, 1)
+            elif op == "drop_need":
+                doc[spec[0]]["needs"].remove(spec[1])
+            elif op == "drop_env":
+                find_step(doc, spec[0], spec[1])["env"].pop(spec[2])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            harness = self._build_nightly_harness(Path(tmp))
+            self._assert_nightly_contract(jobs, harness)
+
+            # Harmless formatting changes (names, quotes, spacing, loop vs unrolled, env rename) must pass.
+            formatted = copy.deepcopy(jobs)
+            find_step(formatted, "deep-property-dst", "spock.tgz").update(
+                name="Fetch Spock binary", **{"if": ' ${{  "deep-property-dst" == matrix.suite  }} ', "continue-on-error": "false"},
+                run=(
+                    "# pinned spock install\nset -euo pipefail\nspock_dir=\"$RUNNER_TEMP/spock\"\nmkdir -p \"$spock_dir\"\n"
+                    "curl --fail --silent --show-error --location --retry 3 \\\n"
+                    "  \"https://github.com/leostera/spock/releases/download/v0.17.0/spock-x86_64-unknown-linux-musl.tar.gz\" \\\n"
+                    "  --output \"$spock_dir/spock.tgz\"\n"
+                    "printf '%s  %s\\n' \"aca0698b14b9d3db33cedf60f9babd191cc1ec5ba91b149e6b2bdf4467de8cdf\" \"$spock_dir/spock.tgz\" | sha256sum --check --status\n"
+                    "tar -xzf \"$spock_dir/spock.tgz\" -C \"$spock_dir\" spock\n"
+                ),
+            )
+            find_step(formatted, "deep-property-dst", "native.mjs").update(
+                name="Replay native histories", **{"if": '${{ matrix.suite == "deep-property-dst" }}'},
+            )
+            apply_mutation(
+                formatted, "sub", "deep-property-dst", "native.mjs",
+                'node formal/spock/native.mjs capture "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock"\n'
+                'node formal/spock/native.mjs replay "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock"',
+                'for mode in capture replay; do\n  node ./formal/spock/native.mjs "$mode" "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock"\ndone',
+            )
+            apply_mutation(
+                formatted, "sub", "deep-property-dst", "native.mjs",
+                'for mode in capture replay; do\n'
+                '  node formal/spock/reconciliation.mjs "$mode" "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock" "$target/debug/examples/pack_admission"\n'
+                'done',
+                'node formal/spock/reconciliation.mjs capture "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock" "$target/debug/examples/pack_admission"\n'
+                'node formal/spock/reconciliation.mjs replay "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock" "$target/debug/examples/pack_admission"',
+            )
+            formatted["nightly"]["if"] = '${{ github.ref == "refs/heads/main" && always() }}'
+            gate = formatted["nightly"]["steps"][0]
+            gate["env"]["SPOCK_OUTCOME"] = gate["env"].pop("SPOCK_RESULT")
+            gate["run"] = gate["run"].replace("SPOCK_RESULT", "SPOCK_OUTCOME")
+            self._assert_nightly_contract(formatted, harness)
+
+            mutations = (
+                ("drop deep spock install", "drop", "deep-property-dst", "spock.tgz"),
+                ("drop native replay", "drop", "deep-property-dst", "native.mjs"),
+                ("drop native upload", "drop", "deep-property-dst", "upload-artifact"),
+                ("drop deep dst sweep", "drop", "deep-property-dst", "cell_host"),
+                ("drop vopr sweep", "drop", "deep-property-dst", "vopr_nightly_2000_seed_sweep"),
+                ("drop spock-protocols install", "drop", "spock-protocols", "spock.tgz"),
+                ("drop validate_traces", "drop", "spock-protocols", "validate_traces.mjs"),
+                ("drop spock-protocols prove", "drop", "spock-protocols", "prove_protocol"),
+                ("drop nightly aggregate step", "drop", "nightly", "SPOCK_RESULT"),
+                ("spock install after replay", "move_end", "deep-property-dst", "spock.tgz"),
+                ("if:false on replay", "set", "deep-property-dst", "native.mjs", "if", False),
+                ("if:${{ false }} on validate_traces", "set", "spock-protocols", "validate_traces.mjs", "if", "${{ false }}"),
+                ("if && false on deep spock install", "set", "deep-property-dst", "spock.tgz", "if", "matrix.suite == 'deep-property-dst' && false"),
+                ("wrong suite on replay", "set", "deep-property-dst", "native.mjs", "if", "matrix.suite == 'vopr'"),
+                ("if:false on spock-protocols job", "set", "spock-protocols", None, "if", False),
+                ("if:false on nightly aggregate step", "set", "nightly", "SPOCK_RESULT", "if", "false"),
+                ("continue-on-error on replay", "set", "deep-property-dst", "native.mjs", "continue-on-error", True),
+                ("continue-on-error expr on spock install", "set", "deep-property-dst", "spock.tgz", "continue-on-error", "${{ true }}"),
+                ("continue-on-error on vopr", "set", "deep-property-dst", "vopr_nightly_2000_seed_sweep", "continue-on-error", True),
+                ("continue-on-error on spock-protocols job", "set", "spock-protocols", None, "continue-on-error", True),
+                ("continue-on-error on nightly aggregate", "set", "nightly", "SPOCK_RESULT", "continue-on-error", True),
+                ("missing native.mjs replay", "sub", "deep-property-dst", "native.mjs",
+                 'node formal/spock/native.mjs replay "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock"', ""),
+                ("commented native.mjs replay", "sub", "deep-property-dst", "native.mjs",
+                 "node formal/spock/native.mjs replay", "# node formal/spock/native.mjs replay"),
+                ("swallowed native.mjs replay failure", "sub", "deep-property-dst", "native.mjs",
+                 'node formal/spock/native.mjs replay "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock"',
+                 'node formal/spock/native.mjs replay "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock" || true'),
+                ("missing native.mjs capture", "sub", "deep-property-dst", "native.mjs",
+                 'node formal/spock/native.mjs capture "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock"', ""),
+                ("missing reconciliation.mjs capture", "sub", "deep-property-dst", "native.mjs",
+                 "for mode in capture replay; do", "for mode in replay; do"),
+                ("missing reconciliation.mjs replay", "sub", "deep-property-dst", "native.mjs",
+                 "for mode in capture replay; do", "for mode in capture; do"),
+                ("swallowed reconciliation.mjs failure", "sub", "deep-property-dst", "native.mjs",
+                 '"$target/debug/examples/pack_admission"', '"$target/debug/examples/pack_admission" || true'),
+                ("spock install drops sha256sum", "sub", "deep-property-dst", "spock.tgz", "| sha256sum -c -", "| cat >/dev/null"),
+                ("spock install drops pipefail", "sub", "deep-property-dst", "spock.tgz", "set -euo pipefail", "set -u"),
+                ("spock install bad digest", "sub", "deep-property-dst", "spock.tgz",
+                 "aca0698b14b9d3db33cedf60f9babd191cc1ec5ba91b149e6b2bdf4467de8cdf", "not-a-sha256"),
+                ("spock install unpinned url", "sub", "deep-property-dst", "spock.tgz",
+                 "releases/download/v0.17.0/", "releases/latest/download/"),
+                ("spock install drops curl -f", "sub", "deep-property-dst", "spock.tgz", "curl -fsSL", "curl -sSL"),
+                ("spock install drops tar extract", "sub", "deep-property-dst", "spock.tgz",
+                 'tar -xzf "$dir/spock.tgz" -C "$dir" spock', "true"),
+                ("spock-protocols install drops sha256sum", "sub", "spock-protocols", "spock.tgz", "| sha256sum -c -", "| cat >/dev/null"),
+                ("spock-protocols drops --require-spock", "sub", "spock-protocols", "validate_traces.mjs", " --require-spock", ""),
+                ("nightly needs drops spock-protocols", "drop_need", "nightly", "spock-protocols"),
+                ("nightly env drops SPOCK_RESULT", "drop_env", "nightly", "SPOCK_RESULT", "SPOCK_RESULT"),
+                ("nightly loop drops spock-protocols", "sub", "nightly", "SPOCK_RESULT", '"spock-protocols:$SPOCK_RESULT" \\', ""),
+                ("nightly allows skipped spock-protocols", "sub", "nightly", "SPOCK_RESULT",
+                 '[ "$result" != success ]', '[ "$result" != success ] && [ "$result" != skipped ]'),
+                ("nightly drops always()", "set", "nightly", None, "if", "${{ github.ref == 'refs/heads/main' }}"),
+            )
+            for name, op, *spec in mutations:
+                with self.subTest(mutation=name):
+                    mutated = copy.deepcopy(jobs)
+                    apply_mutation(mutated, op, *spec)
+                    with self.assertRaises(AssertionError, msg=f"mutation {name!r} was not rejected"):
+                        self._assert_nightly_contract(mutated, harness)
 
     def test_nightly_requires_both_constant_read_token_kills(self):
         jobs = yaml.safe_load((affected.REPO / ".github/workflows/nightly.yml").read_text())["jobs"]
