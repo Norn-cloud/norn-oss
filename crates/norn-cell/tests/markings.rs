@@ -502,7 +502,11 @@ fn assert_operand_history(s: &mut HostStore) {
         } else {
             &[]
         };
-        assert_eq!(lbls, expected, "{case}");
+        assert_eq!(
+            lbls.iter().map(String::as_str).collect::<Vec<_>>(),
+            expected,
+            "{case}"
+        );
     }
 }
 
@@ -701,10 +705,13 @@ proptest::proptest! {
             }
         }
         let rev_spec = r#"{"objectType":"marking.Contact","key":"alice","property":"email","version":1,"markings":["pii.contact"],"actor":"auditor","purpose":"approved review"}"#;
-        let mut spec = j(rev_spec); spec["purpose"] = json!(purpose); let ev = from_v::<MarkingReveal>(spec.clone())
+        let mut spec = j(rev_spec);
+        spec["purpose"] = json!(purpose);
+        let ev = from_v::<MarkingReveal>(spec.clone())
             .ledger_event()
             .expect("ev");
-        let mut expected = spec; expected["type"] = json!("marking.revealed"); assert_eq!(serde_json::to_value(&ev).expect("json"), expected);
+        spec["type"] = json!("marking.revealed");
+        assert_eq!(serde_json::to_value(&ev).expect("json"), spec);
     }
 }
 
