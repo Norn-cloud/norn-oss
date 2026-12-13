@@ -226,7 +226,6 @@ pub fn check_lifecycles_within(
                 check_one(
                     &Context {
                         pool,
-                        registry,
                         catalog: &catalog,
                         object,
                         property,

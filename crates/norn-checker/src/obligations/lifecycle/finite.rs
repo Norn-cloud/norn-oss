@@ -286,7 +286,6 @@ fn extend_rows(
 
 pub(crate) fn snapshot_of(
     pool: &[ArtifactEnvelope],
-    registry: &BTreeSet<norn_ir::PropertyTypeName>,
     catalog: &EffectiveCatalog,
     bounds: &Bounds,
 ) -> Result<Result<Snapshot, String>, ChallengeError> {
@@ -376,7 +375,7 @@ impl ApprovedContract {
         let object = catalog
             .object_type_named(&bounds.object_type)
             .and_then(Result::ok);
-        let snapshot = snapshot_of(&pool, registry, &catalog, bounds)?;
+        let snapshot = snapshot_of(&pool, &catalog, bounds)?;
         let document = serde_json::json!({"profile":"norn.lifecycle.frozen/2","objectType":bounds.object_type,"property":bounds.property,"frozenScalarsJson":String::from_utf8(domains).map_err(|_error|ChallengeError::LossyInput)?,"seed":bounds.seed,"maxModeledObjects":1,"maxNodes":4096,"maxSnapshotBytes":4_194_304,"maxFields":16,"maxStates":128,"maxTransitions":128,"maxFrozenLiteralBytes":10_000,"maxSelectorBytes":10_000,"maxPinnedBoundsBytes":65_536,"maxSteps":object.and_then(|object|object.lifecycle(&bounds.property)).map(|machine|machine.states.len()),"interpretation":snapshot.as_ref().map(|snapshot|&snapshot.fields).ok(),"frame":"one admitted subject; scalar context and external references frozen; pre-authorized declared transitions only"});
         let bytes = norn_canonical::canonical_json_exact_of(&document)
             .map_err(|_error| ChallengeError::LossyInput)?;

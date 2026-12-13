@@ -15,7 +15,7 @@ use norn_ir::v2::core::CoreProgram;
 use norn_ir::{
     ArtifactEnvelope, EntityRoot, Lifecycle, LifecycleEnding, LifecycleEvent, LifecycleIgnore,
     LifecycleOutcome, ObjectTypeName, PropertyId, PropertyType, Transition, TransitionId,
-    TransitionMode, TransitionTrigger, ZenExpression,
+    TransitionMode, TransitionTrigger,
 };
 
 use crate::entity_instance::{EffectiveCatalog, EffectiveLifecycle};
@@ -324,11 +324,7 @@ impl<'a> Machine<'a> {
                         trigger: edge.trigger.cloned(),
                         mode: edge.mode,
                         compensated_by: edge.compensated_by.cloned(),
-                        guards: edge
-                            .guards
-                            .iter()
-                            .map(|guard| ZenExpression((*guard).to_owned()))
-                            .collect(),
+                        guards: edge.guards.iter().copied().cloned().collect(),
                     })
                     .collect(),
             },

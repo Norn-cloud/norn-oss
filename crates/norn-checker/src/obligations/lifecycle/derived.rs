@@ -164,7 +164,6 @@ pub fn check_lifecycles(
 
 struct Context<'a> {
     pool: &'a [ArtifactEnvelope],
-    registry: &'a BTreeSet<norn_ir::PropertyTypeName>,
     catalog: &'a EffectiveCatalog,
     object: &'a EffectiveObjectType,
     property: &'a str,
@@ -273,7 +272,7 @@ fn check_one(context: &Context<'_>, work: &mut Work) -> LifecycleCheck {
         frozen: derived.domains.clone(),
         seed: 0,
     };
-    let graph = match snapshot_of(context.pool, context.registry, context.catalog, &bounds) {
+    let graph = match snapshot_of(context.pool, context.catalog, &bounds) {
         Ok(Ok(snapshot)) => build_within(snapshot, property, &mut work.left)
             .map_err(|reason| format!("graph construction: {reason}")),
         Ok(Err(reason)) => Err(reason),

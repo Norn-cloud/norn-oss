@@ -481,7 +481,7 @@ fn guard_fingerprints(value: Option<&Value>) -> Vec<String> {
             let digest = Sha256::digest(&bytes);
             format!(
                 "invalid-lifecycle-guard:core-json-verbatim-v1:{}",
-                norn_canonical::hex::encode(digest)
+                norn_canonical::hex::encode(&digest)
             )
         })
         .collect()

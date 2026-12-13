@@ -342,6 +342,6 @@ pub fn fingerprint(program: &CoreProgram) -> Result<String, String> {
     let digest = Sha256::digest(&bytes);
     Ok(format!(
         "lifecycle-guard:core-json-verbatim-v1:{}",
-        norn_canonical::hex::encode(digest)
+        norn_canonical::hex::encode(&digest)
     ))
 }
