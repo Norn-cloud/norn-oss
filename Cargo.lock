@@ -4427,6 +4427,7 @@ dependencies = [
  "cedar-policy",
  "norn-ir",
  "norn-projections",
+ "norn-testkit",
  "serde_json",
 ]
 
