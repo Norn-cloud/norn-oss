@@ -637,6 +637,7 @@ fn check_federation_contract(
             "crates/norn-cell-do/tests/fixtures/federation.json",
             "crates/norn-cell/examples/commitment_trace.rs",
             "formal/spock/commitment.spock",
+            "formal/spock/native.mjs",
             "formal/spock/validate_traces.mjs",
             "verification/protocols-v1/models/cell-commitment-escrow.qnt",
         ],
