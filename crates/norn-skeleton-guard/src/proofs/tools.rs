@@ -69,14 +69,17 @@ pub(super) fn verus(memo: &StatMemo) -> Result<Resolved, String> {
         .canonicalize()
         .map_err(|err| format!("resolve verus: {err}"))?;
     let dir = std::env::var_os("VERUS_ROOT").map_or_else(
-        || binary.parent().map(Path::to_path_buf).unwrap_or_default(),
+        || binary.parent().map_or_else(PathBuf::new, Path::to_path_buf),
         PathBuf::from,
     );
     let mut files = BTreeMap::new();
     for entry in walkdir::WalkDir::new(&dir).sort_by_file_name() {
         let entry = entry.map_err(|err| format!("walk {}: {err}", dir.display()))?;
         if entry.file_type().is_file() {
-            let rel = entry.path().strip_prefix(&dir).unwrap_or(entry.path());
+            let rel = entry
+                .path()
+                .strip_prefix(&dir)
+                .unwrap_or_else(|_| entry.path());
             files.insert(
                 rel.to_string_lossy().into_owned(),
                 memo.digest(entry.path())?,

@@ -647,8 +647,6 @@ impl Workspace<'_> {
         let root = self.root;
         let guard = root.join(GUARD_DIR);
         let baseline = || read(&guard.join("baseline.json"));
-        let selected = |path: &Path| self.selected(path);
-        let global = |path: &str| selected(Path::new(path));
         let mut skipped = None;
         let mut record = |(findings, reason)| {
             skipped = reason;
@@ -660,93 +658,103 @@ impl Workspace<'_> {
         {
             out
         } else {
-            match spec.id {
-                Guard::ScriptHygiene
-                | Guard::BaselineShrink
-                | Guard::RustFormat
-                | Guard::TypeScript
-                | Guard::TsrsOnly
-                | Guard::YamlPolicy => record(self.check_repo_guard(spec.id, inputs.files)?),
-                Guard::SkeletonDependencies | Guard::AscentNoClock | Guard::Ring0Io => {
-                    record(check_dependencies(spec.id, inputs.metadata, root)?)
-                }
-                Guard::BoundaryFiles => policy::check_member_layout(root, inputs.members, selected),
-                Guard::NornStyle => self.check_style(inputs.summaries)?,
-                Guard::MarkdownBudget => self.check_markdown_budget(inputs.files)?,
-                Guard::SharedFixture => crate::shared_fixture::check(root, inputs.summaries)?,
-                Guard::DiagnosticRegistry => crate::diagnostic_registry::check(root)?,
-                Guard::Ring0WasmTargets if global("crates/norn-checker-wasm/moon.yml") => {
-                    policy::wasm_targets(root)?
-                }
-                Guard::DefaultMembers => policy::default_members(inputs.members, inputs.defaults),
-                Guard::JiffClockBans if global("clippy.toml") => policy::jiff_bans(root)?,
-                Guard::TzdbPin
-                    if ["vendor", "crates"]
-                        .iter()
-                        .any(|dir| self.overlaps(Path::new(dir))) =>
-                {
-                    crate::tzdb_pin::check_tzdb_bundles(root)
-                }
-                Guard::ZenPin | Guard::ZenProvenance => {
-                    record(check_zen_guard(spec.id, root, inputs)?)
-                }
-                Guard::FrozenAllowlists => policy::allowlists(&baseline()?)?,
-                Guard::CiProfile
-                    if global(".config/nextest.toml")
-                        || global("crates/norn-skeleton-guard/.config/nextest.toml") =>
-                {
-                    policy::ci_profile(root, &guard)?
-                }
-                Guard::WorkspacePolicy | Guard::MachineBoundaries | Guard::DatalogLaws => {
-                    self.check_layout_guard(spec.id, &guard, inputs)?
-                }
-                Guard::ActorLinkReadBoundary
-                | Guard::NoPreconditionErrorCoercion
-                | Guard::ObligationsSubtypeWriterMatch
-                | Guard::VerusManifest
-                | Guard::V2ArtifactParity
-                | Guard::NoHardcodedLocaleMaps
-                | Guard::HegelOnlyProperties
-                | Guard::ProofPins => check_soundness_guard(spec.id, root, inputs.files)?,
-                Guard::FixtureByteBudget => {
-                    crate::ci::size_budget::check_directories(root, inputs.files)?
-                }
-                Guard::TypedInputs | Guard::ToolToml => self.check_typed(spec.id, inputs.files)?,
-                Guard::JsonKinds => self.check_json(inputs)?,
-                Guard::Laws
-                | Guard::DevOnlyImport
-                | Guard::GateFunctionLength
-                | Guard::IrValidators
-                | Guard::Quality
-                | Guard::RuntimeReachability
-                | Guard::ProofHygiene
-                | Guard::AlchemyOnlyIac
-                | Guard::Perf
-                | Guard::Money
-                | Guard::DeadVariants
-                | Guard::ProductionConstructedVariants
-                | Guard::NoStubBoundaryArgs
-                | Guard::NoWireUsize
-                | Guard::DisclosureBoundary
-                | Guard::SpecLinks
-                | Guard::RouteAuthz
-                | Guard::V2RuntimeReachability
-                | Guard::TomlFirst => self.check_cached(spec, inputs)?,
-                Guard::Ring0Boundary => record(self.check_ring0_boundary(inputs, &baseline()?)?),
-                Guard::NonDocComments
-                | Guard::Ring0WasmTargets
-                | Guard::JiffClockBans
-                | Guard::TzdbPin
-                | Guard::CiProfile => Vec::new(),
-                Guard::RawJson
-                | Guard::Ratchets
-                | Guard::LocCap
-                | Guard::TestLoc
-                | Guard::LintPin => return Err(format!("missing inputs for {}", spec.name)),
-            }
+            self.dispatch_guard(spec, inputs, &guard, &baseline, &mut record)?
         };
         let violations = self.filter(findings);
         Ok(CheckResult::new(spec.name, skipped, started, violations))
+    }
+
+    fn dispatch_guard(
+        &self,
+        spec: GuardSpec,
+        inputs: &Inputs<'_>,
+        guard: &Path,
+        baseline: &dyn Fn() -> Result<String, String>,
+        record: &mut dyn FnMut((Vec<Violation>, Option<&'static str>)) -> Vec<Violation>,
+    ) -> Findings {
+        let root = self.root;
+        let selected = |path: &Path| self.selected(path);
+        let global = |path: &str| selected(Path::new(path));
+        Ok(match spec.id {
+            Guard::ScriptHygiene
+            | Guard::BaselineShrink
+            | Guard::RustFormat
+            | Guard::TypeScript
+            | Guard::TsrsOnly
+            | Guard::YamlPolicy => record(self.check_repo_guard(spec.id, inputs.files)?),
+            Guard::SkeletonDependencies | Guard::AscentNoClock | Guard::Ring0Io => {
+                record(check_dependencies(spec.id, inputs.metadata, root)?)
+            }
+            Guard::BoundaryFiles => policy::check_member_layout(root, inputs.members, selected),
+            Guard::NornStyle => self.check_style(inputs.summaries)?,
+            Guard::MarkdownBudget => self.check_markdown_budget(inputs.files)?,
+            Guard::SharedFixture => crate::shared_fixture::check(root, inputs.summaries)?,
+            Guard::DiagnosticRegistry => crate::diagnostic_registry::check(root)?,
+            Guard::Ring0WasmTargets if global("crates/norn-checker-wasm/moon.yml") => {
+                policy::wasm_targets(root)?
+            }
+            Guard::DefaultMembers => policy::default_members(inputs.members, inputs.defaults),
+            Guard::JiffClockBans if global("clippy.toml") => policy::jiff_bans(root)?,
+            Guard::TzdbPin
+                if ["vendor", "crates"]
+                    .iter()
+                    .any(|dir| self.overlaps(Path::new(dir))) =>
+            {
+                crate::tzdb_pin::check_tzdb_bundles(root)
+            }
+            Guard::ZenPin | Guard::ZenProvenance => record(check_zen_guard(spec.id, root, inputs)?),
+            Guard::FrozenAllowlists => policy::allowlists(&baseline()?)?,
+            Guard::CiProfile
+                if global(".config/nextest.toml")
+                    || global("crates/norn-skeleton-guard/.config/nextest.toml") =>
+            {
+                policy::ci_profile(root, guard)?
+            }
+            Guard::WorkspacePolicy | Guard::MachineBoundaries | Guard::DatalogLaws => {
+                self.check_layout_guard(spec.id, guard, inputs)?
+            }
+            Guard::ActorLinkReadBoundary
+            | Guard::NoPreconditionErrorCoercion
+            | Guard::ObligationsSubtypeWriterMatch
+            | Guard::VerusManifest
+            | Guard::V2ArtifactParity
+            | Guard::NoHardcodedLocaleMaps
+            | Guard::HegelOnlyProperties
+            | Guard::ProofPins => check_soundness_guard(spec.id, root, inputs.files)?,
+            Guard::FixtureByteBudget => {
+                crate::ci::size_budget::check_directories(root, inputs.files)?
+            }
+            Guard::TypedInputs | Guard::ToolToml => self.check_typed(spec.id, inputs.files)?,
+            Guard::JsonKinds => self.check_json(inputs)?,
+            Guard::Laws
+            | Guard::DevOnlyImport
+            | Guard::GateFunctionLength
+            | Guard::IrValidators
+            | Guard::Quality
+            | Guard::RuntimeReachability
+            | Guard::ProofHygiene
+            | Guard::AlchemyOnlyIac
+            | Guard::Perf
+            | Guard::Money
+            | Guard::DeadVariants
+            | Guard::ProductionConstructedVariants
+            | Guard::NoStubBoundaryArgs
+            | Guard::NoWireUsize
+            | Guard::DisclosureBoundary
+            | Guard::SpecLinks
+            | Guard::RouteAuthz
+            | Guard::V2RuntimeReachability
+            | Guard::TomlFirst => self.check_cached(spec, inputs)?,
+            Guard::Ring0Boundary => record(self.check_ring0_boundary(inputs, &baseline()?)?),
+            Guard::NonDocComments
+            | Guard::Ring0WasmTargets
+            | Guard::JiffClockBans
+            | Guard::TzdbPin
+            | Guard::CiProfile => Vec::new(),
+            Guard::RawJson | Guard::Ratchets | Guard::LocCap | Guard::TestLoc | Guard::LintPin => {
+                return Err(format!("missing inputs for {}", spec.name));
+            }
+        })
     }
 
     fn check_style(&self, summaries: &Summaries) -> Findings {

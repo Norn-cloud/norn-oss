@@ -253,10 +253,10 @@ pub(super) const DATALOG_LAWS: &[DatalogLaw] = &[
         rule: "datalog-crate-cycle",
         predicate: "crate_cycle",
         statement: "No workspace crate may participate in a dependency cycle.",
-        program: r#"reaches(A, B) :- crate_dep(A, B).
+        program: r"reaches(A, B) :- crate_dep(A, B).
 reaches(A, C) :- reaches(A, B), crate_dep(B, C).
 crate_cycle(A) :- reaches(A, A).
-"#,
+",
     },
     DatalogLaw {
         id: "ring0-isolation",
@@ -273,29 +273,29 @@ ring_inversion(A, B) :- crate_ring(A, "Zero"), reaches(A, B), non_zero_ring(B).
         rule: "datalog-undeclared-dep",
         predicate: "undeclared_norn_dep",
         statement: "Every direct norn-* crate dependency must be declared in boundary.toml allowed_norn.",
-        program: r#"undeclared_norn_dep(A, B) :- crate_dep(A, B), norn_crate(B), !allowed_norn(A, B).
-"#,
+        program: r"undeclared_norn_dep(A, B) :- crate_dep(A, B), norn_crate(B), !allowed_norn(A, B).
+",
     },
     DatalogLaw {
         id: "state-machine-no-unreachable",
         rule: "datalog-sm-unreachable",
         predicate: "sm_unreachable",
         statement: "Every state variant of an auto-extracted Rust state-machine enum must be reachable from its initial state.",
-        program: r#"sm_reachable(M, S) :- sm_initial(M, S).
+        program: r"sm_reachable(M, S) :- sm_initial(M, S).
 sm_reachable(M, To) :- sm_reachable(M, From), sm_edge(M, From, To).
 sm_unreachable(M, S) :- sm_state(M, S), !sm_reachable(M, S).
-"#,
+",
     },
     DatalogLaw {
         id: "state-machine-no-deadlock",
         rule: "datalog-sm-deadlock",
         predicate: "sm_deadlocked",
         statement: "Every reachable non-terminal state of an auto-extracted Rust state-machine enum must have at least one outgoing transition.",
-        program: r#"sm_reachable(M, S) :- sm_initial(M, S).
+        program: r"sm_reachable(M, S) :- sm_initial(M, S).
 sm_reachable(M, To) :- sm_reachable(M, From), sm_edge(M, From, To).
 sm_has_exit(M, From) :- sm_edge(M, From, _).
 sm_deadlocked(M, S) :- sm_reachable(M, S), !sm_terminal(M, S), !sm_has_exit(M, S).
-"#,
+",
     },
     DatalogLaw {
         id: "outbox-write-boundary",
@@ -418,16 +418,16 @@ shelfware_bypass(File) :- dummy_size_of_marker(File), !dummy_size_of_waived(File
         rule: "datalog-kernel-record-registry-sync",
         predicate: "unreserved_kernel_system_type",
         statement: "Every pub const *_TYPE = \"norn.<Type>\" kernel system record type in norn-kernel or norn-cell must be reserved in norn-cell's is_reserved_kernel_name; shrink-only kernel_system_type_waived facts name existing gaps.",
-        program: r#"unreserved_kernel_system_type(TypeName) :- kernel_system_type(TypeName), !reserved_kernel_type(TypeName), !kernel_system_type_waived(TypeName).
-"#,
+        program: r"unreserved_kernel_system_type(TypeName) :- kernel_system_type(TypeName), !reserved_kernel_type(TypeName), !kernel_system_type_waived(TypeName).
+",
     },
     DatalogLaw {
         id: "no-silent-policy-degrade",
         rule: "datalog-silent-policy-degrade",
         predicate: "unwaived_silent_policy_degrade",
         statement: "Production norn-cell-do modules must not silently degrade policy via `install_actions(None, ...)` or `if let Ok(...) = ...write()` lock-poison swallowing; shrink-only silent_policy_degrade_waived facts name existing debt.",
-        program: r#"unwaived_silent_policy_degrade(File) :- silent_policy_degrade(File), !silent_policy_degrade_waived(File).
-"#,
+        program: r"unwaived_silent_policy_degrade(File) :- silent_policy_degrade(File), !silent_policy_degrade_waived(File).
+",
     },
     DatalogLaw {
         id: "no-ambient-wall-clock",

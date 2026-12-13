@@ -438,7 +438,7 @@ mod tests {
             assert_eq!((stats.cache_hits, stats.cache_misses), (1, 0));
             let want_set: BTreeSet<Paradigm> = Paradigm::ALL.into_iter().zip(flags.iter().copied()).filter_map(|(k, on)| on.then_some(k)).collect();
             assert_eq!(tests[0].paradigms, want_set);
-            assert_eq!(tests[0].is_allowed(&Tests { allowed_paradigms: vec![Paradigm::Dpor], ..Tests::default() }), flags[3]);
+            assert_eq!(tests[0].is_allowed(&Tests { allowed_paradigms: vec![Paradigm::Dpor] }), flags[3]);
             let mut audit = TestAudit::new();
             audit.record(path, tests, &Tests::default());
             let plain = usize::from(want_set.is_empty());

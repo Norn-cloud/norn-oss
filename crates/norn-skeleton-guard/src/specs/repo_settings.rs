@@ -1,3 +1,4 @@
+#![expect(clippy::struct_field_names, reason = "matches wire schema field names")]
 use serde::Serialize;
 
 #[derive(Serialize)]

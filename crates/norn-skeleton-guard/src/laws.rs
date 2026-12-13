@@ -492,8 +492,7 @@ fn parse(source: &str) -> Result<Parsed, String> {
                 .ok_or_else(|| format!("{MANIFEST}: {} needs string IDs", item.ident))?;
             if item.ident == "LAWS" {
                 let witnesses = field(law, "enforced_by")
-                    .map(elements)
-                    .unwrap_or_default()
+                    .map_or_else(Vec::new, elements)
                     .into_iter()
                     .filter_map(|evidence| field(evidence, "symbol").and_then(text))
                     .collect();

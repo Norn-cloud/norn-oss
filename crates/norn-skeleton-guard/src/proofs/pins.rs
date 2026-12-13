@@ -20,13 +20,12 @@ pub(crate) fn check(root: &Path) -> Result<Vec<Violation>, String> {
     for (job, needles) in required {
         let runs: Vec<&str> = jobs
             .and_then(|jobs| jobs[job]["steps"].as_vec())
-            .map(|steps| {
+            .map_or_else(Vec::new, |steps| {
                 steps
                     .iter()
                     .filter_map(|step| step["run"].as_str())
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         for needle in needles {
             if !runs.iter().any(|run| run.contains(needle)) {
                 findings.push(violation(

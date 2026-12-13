@@ -9,10 +9,10 @@ pub(super) const CONTRACT: Contract = Contract {
             id: "scope",
             title: "Scope",
             description: Some(
-                r#"Status: bounded runtime execution with declaration-driven oracle conformance.
+                r"Status: bounded runtime execution with declaration-driven oracle conformance.
 Ordinary JDM loop mode is not an implementation. This extends an existing RuleIR decisionNode, whose key
 retains the existing required dependency and sub-decision closure rules.
-"#,
+",
             ),
             evidence: Some(&[
                 "crates/norn-expr/src/decision/fold.rs",
@@ -52,7 +52,7 @@ retains the existing required dependency and sub-decision closure rules.
             id: "core-correspondence",
             title: "Core specification correspondence",
             description: Some(
-                r#"The core query and compute requirements COMPUTE-DETERMINISTIC-1, FOLD-ORDER-1
+                r"The core query and compute requirements COMPUTE-DETERMINISTIC-1, FOLD-ORDER-1
 and FOLD-BOUNDS-1 correspond to FOLD-SCHEDULE, FOLD-ORDER, FOLD-STATE,
 FOLD-ARITHMETIC and FOLD-NO-PARTIAL in this contract. FOLD-ALLOCATE and
 COMPLETE-ALLOCATE use the retained CP1 FIFO declaration; FOLD-CAPACITY
@@ -61,7 +61,7 @@ residual 1, under both input enumerations through the same evaluator.
 The core spec's diagnostic identifiers are target contracts; this cut retains
 existing typed admission/evaluation errors and rule.validation.ordered_fold_invalid.
 Three-engine queries, freshness envelopes and commit effects remain outside A2.
-"#,
+",
             ),
             evidence: Some(&[
                 "crates/norn-expr/src/decision/fold.rs",
@@ -95,13 +95,13 @@ Three-engine queries, freshness envelopes and commit effects remain outside A2.
     rules: &[
         Clause {
             id: "FOLD-ORDER",
-            description: r#"inputField selects the complete finite item collection. Every item
+            description: r"inputField selects the complete finite item collection. Every item
 satisfies itemSchema. Sort ascending lexicographically by the declared required
 non-null string/integer properties. Strings use canonical NFC scalar order;
 integers compare numerically, never by decimal spelling. The final key is
 identity, a stable unique string. Duplicate canonical identities, missing keys,
 nulls and wrong types refuse. Enumeration order cannot break ties.
-"#,
+",
             evidence: &[
                 "crates/norn-expr/src/decision/fold.rs",
                 "crates/norn-expr/src/decision/step.rs",
@@ -116,7 +116,7 @@ nulls and wrong types refuse. Enumeration order cannot break ties.
         },
         Clause {
             id: "FOLD-STATE",
-            description: r#"Evaluate initial exactly once in the node input scope. The initial
+            description: r"Evaluate initial exactly once in the node input scope. The initial
 state and every subsequent state satisfy the closed accumulatorSchema. The
 existing sub-decision receives exactly {accumulator, item, index}; index is
 the zero-based sorted position. Its complete output is the next accumulator.
@@ -125,7 +125,7 @@ the accumulator. Residual quantities, allocation identities and provenance are
 ordinary declared accumulator members, with no reserved application fields.
 An empty collection returns the initial state. The last state is the node result,
 using existing outputPath/passThrough composition, never a new effect engine.
-"#,
+",
             evidence: &[
                 "crates/norn-expr/src/decision/fold.rs",
                 "crates/norn-expr/src/decision/step.rs",
@@ -143,13 +143,13 @@ using existing outputPath/passThrough composition, never a new effect engine.
         },
         Clause {
             id: "FOLD-BOUNDS",
-            description: r#"MaxItems is positive and at most 4096; the canonical encoded initial
+            description: r"MaxItems is positive and at most 4096; the canonical encoded initial
 and subsequent accumulator is at most maxAccumulatorBytes (positive, at most
-1048576). The admitted resource profile may narrow these ceilings. Check bounds
+1_048_576). The admitted resource profile may narrow these ceilings. Check bounds
 before each step and charge all evaluation, comparison and state materialization
 to the caller's shared deterministic fuel. Never truncate, reset fuel per item,
 or accept an incomplete collection. Recursion and nested folds are unsupported.
-"#,
+",
             evidence: &[
                 "crates/norn-checker/src/jdm_profile.rs",
                 "crates/norn-expr/src/decision/step.rs",
@@ -158,14 +158,14 @@ or accept an incomplete collection. Recursion and nested folds are unsupported.
             section: Some("transition"),
             params: Map(&[
                 ("max_items", Param::Int(4096)),
-                ("max_accumulator_bytes", Param::Int(1048576)),
+                ("max_accumulator_bytes", Param::Int(1_048_576)),
                 ("allows_recursion", Param::Bool(false)),
                 ("allows_nested_folds", Param::Bool(false)),
             ]),
         },
         Clause {
             id: "FOLD-ARITHMETIC",
-            description: r#"Numeric leaves retain exact core decimal/scaled-integer values,
+            description: r"Numeric leaves retain exact core decimal/scaled-integer values,
 compatible with quantity-ledger scale 0..18. Addition, subtraction, multiplication
 and rescaling are checked; overflow and unrepresentable values refuse. Division
 and quantization use the declared result scale and rounding: refuse rejects
@@ -177,7 +177,7 @@ or below the exact quotient. Both nearest modes apply symmetrically to
 negative inputs. Division by zero refuses, including zero balance unless a
 rule explicitly branches before division. No f64 conversion, implicit rounding,
 ordinary ZEN division or nullable arithmetic fallback satisfies this policy.
-"#,
+",
             evidence: &[
                 "vendor/zen/core/expression/src/scaled.rs",
                 "vendor/zen/core/expression/src/vm/vm.rs",
@@ -201,11 +201,11 @@ ordinary ZEN division or nullable arithmetic fallback satisfies this policy.
         },
         Clause {
             id: "FOLD-GENERIC",
-            description: r#"Capacities 5 and 5, demand 7 produce allocations 5 and 2 and residual
+            description: r"Capacities 5 and 5, demand 7 produce allocations 5 and 2 and residual
 capacity 3. Reversing enumeration with unchanged keys gives the identical result.
 The capacity declaration refuses zero or negative grants, including a bad grant
 after a successful step; later positive grants cannot conceal a negative allocation.
-"#,
+",
             evidence: &["crates/norn-expr/tests/decision/evaluate.rs"],
             section: Some("conformance"),
             params: Map(&[
@@ -217,7 +217,7 @@ after a successful step; later positive grants cannot conceal a negative allocat
         },
         Clause {
             id: "FOLD-CP1",
-            description: r#"Receipts 2 at 10 and 3 at 20, demand 4 produce value 60 and residual
+            description: r"Receipts 2 at 10 and 3 at 20, demand 4 produce value 60 and residual
 quantity 1/value 20. These are declarations, never evaluator purpose switches.
 Preserve the moving-average, transfer, original-cost partial-return and reversal
 oracles associated with the listed issues when enabling execution. Transfers retain
@@ -225,7 +225,7 @@ allocation identity; transfer consumption is not a returnable sale. Midpoint
 positive/negative values, exact/nonexact division, zero divisor, overflow, empty
 input, duplicate identity, equal primary keys, oversized state, exhausted fuel
 and a step failing after earlier success are mandatory refusal witnesses.
-"#,
+",
             evidence: &[
                 "crates/norn-expr/tests/decision/evaluate.rs",
                 "tools/norn-ts/fixtures/jewelry/cp1-inventory.source.ts",
@@ -243,10 +243,10 @@ and a step failing after earlier success are mandatory refusal witnesses.
         },
         Clause {
             id: "FOLD-ADMISSION",
-            description: r#"A structurally unsupported declaration reports rule.validation.ordered_fold_invalid.
+            description: r"A structurally unsupported declaration reports rule.validation.ordered_fold_invalid.
 The evaluator independently rechecks the closed profile and helper contracts.
 The supported fragment is executable; no generated solver proof is claimed.
-"#,
+",
             evidence: &[
                 "crates/norn-checker/src/jdm_profile.rs",
                 "crates/norn-expr/src/decision/admit.rs",
@@ -264,7 +264,7 @@ The supported fragment is executable; no generated solver proof is claimed.
         },
         Clause {
             id: "FOLD-SCALED",
-            description: r#"Every numeric operand must be exactly representable at the declared
+            description: r"Every numeric operand must be exactly representable at the declared
 scale. Coefficients and all intermediate products use checked signed i128;
 results must also fit the core exact 96-bit decimal coefficient. An intermediate
 overflow refuses even if algebraic cancellation could fit the final result.
@@ -272,7 +272,7 @@ Add/subtract operate on aligned coefficients. Multiply divides their product by
 10^scale; divide multiplies the numerator by 10^scale before division. Each
 quotient uses the declared rounding and exact remainder, never decimal division.
 half_even tests coefficient parity, including negative values. Scale is 0..18.
-"#,
+",
             evidence: &[
                 "vendor/zen/core/expression/src/scaled.rs",
                 "crates/norn-expr/tests/decision/evaluate.rs",
@@ -285,7 +285,7 @@ half_even tests coefficient parity, including negative values. Scale is 0..18.
         },
         Clause {
             id: "FOLD-STEP-SCHEMA",
-            description: r#"Helper contract equality compares parsed schemas, independent
+            description: r"Helper contract equality compares parsed schemas, independent
 of object or required-member ordering. The checker and runtime admission share
 fold_step_schemas; extra, optional, nullable or differently typed step fields
 refuse. Each invocation checks its exact input before running any helper node
@@ -293,7 +293,7 @@ and its complete output before it becomes state. Nested ordinary calls retain
 the fold helper's boundary check. Non-fold helper admission is unchanged.
 The checks charge materialization to shared fuel. No schema failure produces
 an accumulator or effects.
-"#,
+",
             evidence: &[
                 "crates/norn-checker/src/jdm_profile.rs",
                 "crates/norn-expr/src/schema.rs",
@@ -305,7 +305,7 @@ an accumulator or effects.
         },
         Clause {
             id: "FOLD-SCHEDULE",
-            description: r#"Inspect the node input under shared fuel, select the array, check
+            description: r"Inspect the node input under shared fuel, select the array, check
 its size/items/unique canonical identities, then sort using metered insertion
 sort. Each adjacent lexicographic comparison charges both key vectors: one unit per
 integer, or one plus UTF-8 bytes per string. Before inserting canonical identity
@@ -316,7 +316,7 @@ then invoke the existing helper for each sorted item. Validate each complete
 output and canonicalize it before the next step. Empty input still validates
 and returns the initial state. Output composition uses the existing transform.
 Fuel is shared by selection, initial, sorting, helper graphs and value copies.
-"#,
+",
             evidence: &[
                 "crates/norn-expr/src/decision/fold.rs",
                 "crates/norn-expr/src/decision/step.rs",
@@ -328,7 +328,7 @@ Fuel is shared by selection, initial, sorting, helper graphs and value copies.
         },
         Clause {
             id: "FOLD-ORACLES",
-            description: r#"The unchanged reference fixtures retain 1,008 FIFO histories and
+            description: r"The unchanged reference fixtures retain 1,008 FIFO histories and
 648 moving-average histories; every average prefix checks allocation and
 balance, including repricing, capped partial returns and final residuals.
 Integer millionths use scale zero and half-away-from-zero division. CP1 checks
@@ -342,7 +342,7 @@ fixtures; they do not implement application posting, a journal, authorization or
 atomic multi-partition effects. Those remain the admitted effect bridge's work.
 Values outside the core exact decimal range are refusal vectors, including the
 retired u128-maximum examples; no wider numeric parity is claimed.
-"#,
+",
             evidence: &[
                 "crates/norn-expr/tests/fixtures/decision/fold-fifo-oracle.json",
                 "crates/norn-expr/tests/fixtures/decision/fold-average-oracle.json",
@@ -364,10 +364,10 @@ retired u128-maximum examples; no wider numeric parity is claimed.
         },
         Clause {
             id: "FOLD-PREFLIGHT",
-            description: r#"Parse and retain helper/item/state schemas once at admission.
+            description: r"Parse and retain helper/item/state schemas once at admission.
 Evaluation checks values against those exact retained contracts; it does not
 reparse declaration schemas outside the caller's meter on every invocation.
-"#,
+",
             evidence: &[
                 "crates/norn-expr/src/decision/admit.rs",
                 "crates/norn-expr/src/decision/step.rs",
@@ -378,10 +378,10 @@ reparse declaration schemas outside the caller's meter on every invocation.
         },
         Clause {
             id: "FOLD-ORDER-FUEL",
-            description: r#"Sorting charges both key vectors before each comparison (one
+            description: r"Sorting charges both key vectors before each comparison (one
 per integer, one plus UTF-8 bytes per string). Inserting canonical identity n
 charges n times one plus its bytes, conservatively bounding identity searches.
-"#,
+",
             evidence: &[
                 "crates/norn-expr/src/decision/fold.rs",
                 "vendor/zen/core/expression/src/meter.rs",
@@ -394,11 +394,11 @@ charges n times one plus its bytes, conservatively bounding identity searches.
         },
         Clause {
             id: "FOLD-ORACLE-REFUSALS",
-            description: r#"The allocation fixture declares positive demand, positive
+            description: r"The allocation fixture declares positive demand, positive
 source quantities, nonnegative source values and complete satisfaction of demand.
 Oversell, zero/negative requests and malformed source amounts refuse through the
 declared schema/output guards; none is a privileged evaluator condition.
-"#,
+",
             evidence: &[
                 "crates/norn-expr/tests/decision/evaluate.rs",
                 "tools/norn-ts/fixtures/jewelry/cp1-inventory.source.ts",
@@ -408,10 +408,10 @@ declared schema/output guards; none is a privileged evaluator condition.
         },
         Clause {
             id: "FOLD-CLOSURE-WORK",
-            description: r#"Check each call site once and memoize helper-graph validation
+            description: r"Check each call site once and memoize helper-graph validation
 by artifact key and deepest checked depth. Check depth before the memo and bound
 its size by the existing closure limit. Equal payload rule IDs never alias.
-"#,
+",
             evidence: &[
                 "crates/norn-expr/src/decision/admit.rs",
                 "crates/norn-expr/src/decision/step.rs",
@@ -421,7 +421,7 @@ its size by the existing closure limit. Equal payload rule IDs never alias.
         },
         Clause {
             id: "FOLD-PROPERTY",
-            description: r#"Generated exact integer operands and scales 0..18 compare aligned
+            description: r"Generated exact integer operands and scales 0..18 compare aligned
 add/subtract with an independent signed-integer reference. Generated fuel limits
 and charges check shared policy-clone accounting and sticky exhaustion.
 These sampled properties supplement the named boundary scenarios; no exhaustive
@@ -430,7 +430,7 @@ by these sampled properties and the separately scoped engine harnesses below.
 The serialized graph evaluator uses heap-backed dynamic values and host graph
 loading, so a standalone proof of that path is not supplied here. The arithmetic
 and meter proofs cover only the engine methods and scopes listed below.
-"#,
+",
             evidence: &[
                 "vendor/zen/core/expression/src/scaled.rs",
                 "vendor/zen/core/expression/src/meter.rs",
@@ -440,7 +440,7 @@ and meter proofs cover only the engine methods and scopes listed below.
         },
         Clause {
             id: "FOLD-RESCALE",
-            description: r#"ScaledArithmetic::rescale is an explicit target
+            description: r"ScaledArithmetic::rescale is an explicit target
 quantization site. Source precision may exceed the destination; target scales
 are 0..18. Normalize the value, multiply its signed coefficient by the exact
 power of ten when increasing scale, or use the existing signed integer quotient
@@ -463,7 +463,7 @@ rescale against an independent signed-integer reference. Exhaustive unit tests
 check all five rounding modes for i8 coefficients and scales 0..4, plus invalid
 u32 targets and full-width decimal overflow witnesses. The Lean scaled proof
 covers the extracted rescale core over all inputs.
-"#,
+",
             evidence: &[
                 "vendor/zen/core/expression/src/scaled.rs",
                 "crates/norn-expr/tests/decision/evaluate.rs",
@@ -478,7 +478,7 @@ covers the extracted rescale core over all inputs.
         },
         Clause {
             id: "FOLD-AUTHORING",
-            description: r#"Norn.orderedFold(step, {items, initial}, policy) inside a
+            description: r"Norn.orderedFold(step, {items, initial}, policy) inside a
 plain decision callback compiles to one ordered-fold call with a pinned helper.
 The callback and helper callback never execute during extraction. Policy records
 are closed literal data; item and state schemas derive from the helper's declared
@@ -487,7 +487,7 @@ budgets, and Rust fold admission still apply. No raw JDM/unsafeZen is required.
 Type mismatches and nonliteral/extra policy inputs refuse compilation; unsupported
 bounds, key kinds or helper contracts refuse Rust admission. This compiler adapter
 adds no independent execution semantics or per-application solver statements.
-"#,
+",
             evidence: &[
                 "crates/norn-authoring/src/compiler/def_decision_cb.rs",
                 "tools/norn-ts/test/compiler.test.ts",
@@ -498,12 +498,12 @@ adds no independent execution semantics or per-application solver statements.
         },
         Clause {
             id: "FOLD-AUTHORING-LINEAGE",
-            description: r#"Typed array.concat(array) appends one array without
+            description: r"Typed array.concat(array) appends one array without
 flattening its elements, lowering to existing one-level flatten([left, right]).
 Both operands must be arrays with compatible item schemas. This permits declared
 allocation lineage to accumulate without a new runtime operator. String/scalar
 concat and additional arguments remain outside this authoring form.
-"#,
+",
             evidence: &[
                 "crates/norn-authoring/src/compiler/expr.rs",
                 "crates/norn-authoring/src/compiler/expr_type.rs",
@@ -517,10 +517,10 @@ concat and additional arguments remain outside this authoring form.
         },
         Clause {
             id: "FOLD-AUTHORING-CORRESPONDENCE",
-            description: r#"Rust conformance consumes compiler-generated
+            description: r"Rust conformance consumes compiler-generated
 RuleIR goldens; TypeScript tests compare those goldens with fresh extraction.
 The evaluator tests never spawn a compiler or acquire a process capability.
-"#,
+",
             evidence: &[
                 "tools/norn-ts/test/compiler.test.ts",
                 "crates/norn-expr/tests/fixtures/decision/typed-ordered-fold.json",
@@ -531,13 +531,13 @@ The evaluator tests never spawn a compiler or acquire a process capability.
         },
         Clause {
             id: "FOLD-OPERANDS",
-            description: r#"Collection items and initial state must satisfy the helper's
+            description: r"Collection items and initial state must satisfy the helper's
 closed contracts during compilation, including through const aliases. Structural
 extra fields, missing required fields and incompatible nested schemas refuse
 with NORN-FLOW-TYPE. Literal empty arrays receive the declared item schema;
 integer inputs may widen to number, and string enums may narrow. Runtime schema
 checks remain mandatory for actual values and untrusted artifacts.
-"#,
+",
             evidence: &[
                 "crates/norn-authoring/src/compiler/def_decision_cb.rs",
                 "tools/norn-ts/test/compiler.test.ts",
@@ -548,7 +548,7 @@ checks remain mandatory for actual values and untrusted artifacts.
         },
         Clause {
             id: "FOLD-CP3",
-            description: r#"The CP3 source specializes the existing stock Holding (core.Resource) and
+            description: r"The CP3 source specializes the existing stock Holding (core.Resource) and
 declares normalization, original-cost allocation
 and funded conversion helpers. One pure plan applies them in order: sell,
 normalize the separate scrap exchange, fund WIP from retained and newly received
@@ -577,7 +577,7 @@ or timer effects. The integrator still owns two independent assays, pinned scope
 settings/approval versions, complete partition fences, actual reservations,
 balanced economic effects and atomic posting. No full CP3 runtime or application
 proof claim follows from allocation conformance alone.
-"#,
+",
             evidence: &[
                 "tools/norn-ts/fixtures/jewelry/cp3-folds.source.ts",
                 "tools/norn-ts/test/compiler.test.ts",
@@ -608,12 +608,12 @@ proof claim follows from allocation conformance alone.
     invariants: &[
         Clause {
             id: "FOLD-NO-PARTIAL",
-            description: r#"Any schema, order, arithmetic, fuel or bound failure produces no
+            description: r"Any schema, order, arithmetic, fuel or bound failure produces no
 result and no decision effects. Successful results feed the existing list-valued
 RuleIR {facts, commands, timers}. No writes occur during a fold. Solver statement
 generation must use this same transition relation and include every refusal
 branch, bounds, rounding mode, declaration digest and semantics version.
-"#,
+",
             evidence: &[
                 "crates/norn-expr/src/decision/fold.rs",
                 "crates/norn-expr/src/decision/step.rs",
@@ -630,7 +630,7 @@ branch, bounds, rounding mode, declaration digest and semantics version.
         },
         Clause {
             id: "FOLD-NUMERIC-CLOSURE",
-            description: r#"The scaled VM permits the four arithmetic operators,
+            description: r"The scaled VM permits the four arithmetic operators,
 negation, comparisons, conditional/list/record construction and the non-arithmetic
 len/flatten functions. String-to-string conversion supports compiler-generated
 record keys; conversion of numbers or other values is refused. Other numeric functions, methods, modulo and power
@@ -640,7 +640,7 @@ must validate numeric input/output leaves as well as numeric literal operands.
 scaled unit correspondence covers exact results, both midpoint signs,
 negative divisors, inexact refusal, zero division, scale and overflow boundaries,
 and VM dispatch with shared fuel. The scaled policy is scoped to this fold and its helper closure.
-"#,
+",
             evidence: &[
                 "vendor/zen/core/expression/src/scaled.rs",
                 "vendor/zen/core/expression/src/vm/vm.rs",
@@ -654,12 +654,12 @@ and VM dispatch with shared fuel. The scaled policy is scoped to this fold and i
         },
         Clause {
             id: "FOLD-REFUSALS",
-            description: r#"Duplicate canonical identity, missing/null keys, excessive input
+            description: r"Duplicate canonical identity, missing/null keys, excessive input
 or canonical state, exhausted shared fuel, malformed helper contracts, a late
 step schema failure, zero division and unsupported numeric functions return no
 decision. Later success cannot refund or conceal an exhausted meter. Named
 correspondence tests exercise these boundaries after earlier successful steps.
-"#,
+",
             evidence: &[
                 "crates/norn-expr/src/decision/fold.rs",
                 "crates/norn-expr/src/decision/step.rs",
@@ -671,9 +671,9 @@ correspondence tests exercise these boundaries after earlier successful steps.
         },
         Clause {
             id: "FOLD-NAMESPACE",
-            description: r#"Effective fold owner/node identities must be unambiguous across
+            description: r"Effective fold owner/node identities must be unambiguous across
 the reachable closure; an internal-plan collision refuses before evaluation.
-"#,
+",
             evidence: &[
                 "crates/norn-expr/src/decision/admit.rs",
                 "crates/norn-expr/src/decision/step.rs",
@@ -684,11 +684,11 @@ the reachable closure; an internal-plan collision refuses before evaluation.
         },
         Clause {
             id: "FOLD-VM-BOUNDARY",
-            description: r#"A profiled VM checks numeric leaves in its base scope, locals
+            description: r"A profiled VM checks numeric leaves in its base scope, locals
 and complete result, including identity/negation and nested records/lists. The
 iterative walk charges nodes and pending children before allocating traversal
 work. No caller can attach a profile and pass excess-precision values through.
-"#,
+",
             evidence: &[
                 "vendor/zen/core/expression/src/vm/vm.rs",
                 "vendor/zen/core/expression/src/scaled.rs",
@@ -698,7 +698,7 @@ work. No caller can attach a profile and pass excess-precision values through.
         },
         Clause {
             id: "FOLD-METER-EXACT",
-            description: r#"Within the ordered evaluator's sequential charge stream, a
+            description: r"Within the ordered evaluator's sequential charge stream, a
 charge is accepted exactly when the mathematical total fits both u64 and the
 declared limit. A refusal preserves the accepted total and is sticky across
 clones, including local arithmetic-policy clones. Concurrent calls to the public
@@ -719,7 +719,7 @@ engine proofs. Results must be recorded against the exact engine source head.
 The full-width meter witness first accepts u64::MAX exactly, then refuses an
 additional unit and every later charge. The diagnostic total saturates at
 u64::MAX when the rejected mathematical total is wider; accepted fuel never wraps.
-"#,
+",
             evidence: &[
                 "vendor/zen/core/expression/src/meter_core.rs",
                 "vendor/zen/core/expression/src/meter.rs",

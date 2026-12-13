@@ -306,7 +306,7 @@ pub(crate) fn prove(
     for generator in GENERATORS {
         let name = generator.name;
         let oracle = generator.oracle;
-        let files = owned.get(name).map(Vec::as_slice).unwrap_or_default();
+        let files = owned.get(name).map_or(&[][..], Vec::as_slice);
         if files.is_empty() {
             problems.push(format!(
                 "{oracle}: generator {name} owns no committed file; run {}",
@@ -322,9 +322,9 @@ pub(crate) fn prove(
             Ok(body)
         };
         let anchored = match generator.anchor {
-            Anchor::RustTest(test) => facts
+            Anchor::RustTest(test_name) => facts
                 .get(Path::new(oracle))
-                .is_some_and(|facts| facts.tests.contains(test)),
+                .is_some_and(|facts| facts.tests.contains(test_name)),
             Anchor::Text(needle) => text(oracle)?.contains(needle),
             Anchor::Pinned => files.iter().all(|file| pinned.contains(file)),
         };

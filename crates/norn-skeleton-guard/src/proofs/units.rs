@@ -285,7 +285,10 @@ fn owned(items: &[&str]) -> Vec<String> {
 
 pub(super) fn execute(unit: &Unit, resolved: &Resolved, root: &Path) -> Execution {
     let spock = resolved.binary.to_string_lossy().into_owned();
-    let node = resolved.node.as_deref().unwrap_or(Path::new("node"));
+    let node = resolved
+        .node
+        .as_deref()
+        .unwrap_or_else(|| Path::new("node"));
     let (program, args): (&Path, Vec<String>) = match &unit.check {
         Check::Verus { module, flags, .. } => {
             let mut args = owned(flags);
@@ -318,9 +321,7 @@ pub(super) fn execute(unit: &Unit, resolved: &Resolved, root: &Path) -> Executio
                 ]),
             )
         }
-        Check::SpockScript { script, .. } => {
-            (node, vec![format!("{KERNEL}/{script}.mjs"), spock.clone()])
-        }
+        Check::SpockScript { script, .. } => (node, vec![format!("{KERNEL}/{script}.mjs"), spock]),
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let output = match capture(program, &args, root) {
@@ -337,12 +338,7 @@ pub(super) fn execute(unit: &Unit, resolved: &Resolved, root: &Path) -> Executio
     let name = program
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    let failure = if !output.status.success() {
-        Some(format!(
-            "{name} failed with {} for {}",
-            output.status, unit.id
-        ))
-    } else {
+    let failure = if output.status.success() {
         match &unit.check {
             Check::Verus { module, .. } => (!proof_passed(&text))
                 .then(|| format!("missing or ambiguous proof results for {module}")),
@@ -352,6 +348,11 @@ pub(super) fn execute(unit: &Unit, resolved: &Resolved, root: &Path) -> Executio
                 .then(|| format!("missing or partial Spock proof for {}", unit.id)),
             Check::SpockTraces { .. } | Check::SpockScript { .. } => None,
         }
+    } else {
+        Some(format!(
+            "{name} failed with {} for {}",
+            output.status, unit.id
+        ))
     };
     Execution {
         failure,
