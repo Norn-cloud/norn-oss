@@ -5,14 +5,13 @@ use ed25519_dalek::{Signer as _, SigningKey};
 use http::StatusCode;
 use norn_api::route_table::{self as rt, ScenarioExchange as Ex};
 use norn_api::web_fetch::{WebFetchPolicy as P, WebFetchReach};
+use norn_cell_do::federation::DELIVER_PATH;
 use norn_cell_rivet::{actor, config, gate, router, session, telemetry, web_fetch::WebFetcher};
 use rivetkit::client::{Client, ClientConfig};
 use serde_json::{Value, json};
 use session::crdt::{CrdtDriver as _, LoroWireDriver};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use telemetry::{TelemetryEvent as Ev, TelemetryEventKind as Kind, TelemetrySink};
 const ISSUER: &str = "https://studio.test";
@@ -21,9 +20,6 @@ const ME_DEV: &str = "/v1/me?orgId=org_a&environmentId=dev";
 type Eng = Arc<(AtomicUsize, tokio::sync::Notify)>;
 type Iss = Arc<(AtomicUsize, AtomicBool)>;
 type Opt<'a> = Option<&'a str>;
-fn n(a: &AtomicUsize) -> usize {
-    a.load(Ordering::SeqCst)
-}
 fn jwt(org: &str, kind: &str, role: &str, amr: &str, age: u64, secret: u8) -> String {
     let iat = (actor::now_ms() / 1000).saturating_sub(age);
     let exp = iat.saturating_add(290);
@@ -35,16 +31,11 @@ fn jwt(org: &str, kind: &str, role: &str, amr: &str, age: u64, secret: u8) -> St
     let sig = B64.encode(key.sign(format!("{head}.{body}").as_bytes()).to_bytes());
     format!("Bearer {head}.{body}.{sig}")
 }
-fn ujwt(org: &str, age: u64, secret: u8) -> String {
-    jwt(org, "user", "owner", "password", age, secret)
-}
 struct Host(String, Eng, reqwest::Client, Iss, u16);
-async fn req(h: &Host, path: &str, auth: Opt<'_>, body: Opt<'_>, ws: Opt<'_>) -> reqwest::Response {
+async fn req(h: &Host, path: &str, a: Opt<'_>, body: Opt<'_>, ws: Opt<'_>) -> reqwest::Response {
     let url = format!("{}{path}", h.0);
     let mut b = body.map_or_else(|| h.2.get(&url), |v| h.2.post(&url).body(v.to_owned()));
-    if let Some(header) = auth {
-        b = b.header("authorization", header);
-    }
+    b = a.into_iter().fold(b, |r, v| r.header("authorization", v));
     if let Some(proto) = ws {
         let hs = [
             ("sec-websocket-key", "BwcHBwcHBwcHBwcHBwcHBw=="),
@@ -100,10 +91,13 @@ async fn refusal(r: reqwest::Response) -> (u16, String) {
 }
 #[tokio::test]
 async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() {
+    let n = |a: &AtomicUsize| a.load(Ordering::SeqCst);
+    let ujwt = |o, a, s| jwt(o, "user", "owner", "password", a, s);
     let h = host(config::HostProfile::Standard, false, "dev").await;
     assert_eq!(req(&h, "/healthz", None, None, None).await.status(), 200);
     let sub = "/v1/subscribe?orgId=org_a&environmentId=dev";
     let sess = "/v1/sessions/crdt/doc:1?orgId=org_a&environmentId=dev";
+    let deliv = format!("{DELIVER_PATH}?orgId=org_a&environmentId=dev");
     let big = "x".repeat(actor::MAX_PROVISION_BODY.saturating_add(1));
     for (case, auth) in [
         ("no token", None),
@@ -114,8 +108,10 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
         ("expired", Some(ujwt("org_a", 3600, 3))),
     ] {
         let a = auth.as_deref();
-        let got = refusal(req(&h, SCOPED, a, Some(&big), None).await).await;
-        assert_eq!(got, (403, "authz.denied".into()), "{case}");
+        for p in [SCOPED, deliv.as_str()] {
+            let got = refusal(req(&h, p, a, Some(&big), None).await).await;
+            assert_eq!(got, (403, "authz.denied".into()), "{case}");
+        }
         if case != "not bearer" {
             let exp = a.map_or((401, "authn.required"), |_| (403, "authz.denied"));
             let (s1, c1) = refusal(req(&h, sub, a, None, Some("norn.live.v1")).await).await;
@@ -123,15 +119,17 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
             assert_eq!(((s1, c1.as_str()), (s2, c2.as_str())), (exp, exp));
         }
     }
-    let tok = ujwt("org_a", 10, 3);
-    for (p, a) in [(ME_DEV, None), ("/v1/me", Some(tok.as_str()))] {
+    let (tok, over) = (ujwt("org_a", 10, 3), "x".repeat(actor::MAX_BODY.saturating_add(1)));
+    let t = Some(tok.as_str());
+    for (p, a) in [(ME_DEV, None), ("/v1/me", t), (DELIVER_PATH, t)] {
         assert_eq!(req(&h, p, a, None, None).await.status(), 403);
     }
-    assert_eq!(n(&h.1.0), 0);
-    let up = req(&h, sub, Some(&tok), None, Some("norn.live.v1")).await;
+    let tl = refusal(req(&h, &deliv, t, Some(&over), None).await).await;
+    assert!(tl == (413, "request.too_large".into()) && n(&h.1.0) == 0);
+    let up = req(&h, sub, t, None, Some("norn.live.v1")).await;
     let hit = tokio::time::timeout(Duration::from_secs(5), h.1.1.notified()).await;
     let before = n(&h.1.0);
-    let res = req(&h, SCOPED, Some(&tok), Some("{}"), None).await;
+    let res = req(&h, SCOPED, t, Some("{}"), None).await;
     assert!(up.status() == 101 && hit.is_ok() && res.status() == 503 && n(&h.1.0) > before);
     let u = format!("http://localhost:{}/jwks", h.4);
     let local = P::with_reach(P::new(["localhost"]).unwrap(), WebFetchReach::LocalStub);
@@ -145,10 +143,9 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
     }
     let srv = host(config::HostProfile::Standard, false, "dev").await;
     srv.3.1.store(false, Ordering::SeqCst);
-    let send = || req(&srv, SCOPED, Some(&tok), Some("{}"), None);
+    let send = || req(&srv, SCOPED, t, Some("{}"), None);
     let (r1, r2, r3, r4, r5) = tokio::join!(send(), send(), send(), send(), send());
-    let rs = [r1, r2, r3, r4, r5];
-    assert!(rs.iter().all(|r| r.status().as_u16() == 503));
+    assert!([r1, r2, r3, r4, r5].iter().all(|r| r.status() == 503));
     assert_eq!((n(&srv.3.0), n(&srv.1.0)), (1, 0));
     srv.3.1.store(true, Ordering::SeqCst);
     assert_eq!((send().await.status().as_u16(), n(&srv.3.0)), (503, 1));
@@ -160,12 +157,11 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
     let c = config::CELL_ZERO_ORG;
     let cz = format!("/v1/me?orgId={c}&environmentId=prod");
     let rec = Some((c, "service", "cloud.reconciler", "api_key"));
-    let bad_org = Some(("org_a", "service", "cloud.reconciler", "api_key"));
     for (path, claims) in [
         (cz.as_str(), None),
         (cz.as_str(), Some((c, "user", "owner", "password"))),
         (cz.as_str(), Some((c, "service", "cloud.admin", "api_key"))),
-        (cz.as_str(), bad_org),
+        (cz.as_str(), Some(("org_a", "service", "cloud.reconciler", "api_key"))),
         ("/v1/me?orgId=org_a&environmentId=prod", rec),
         ("/v1/me", rec),
     ] {
@@ -183,12 +179,13 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
         assert!(st == 503 && n(&cz_h.1.0) > before);
     }
     let bad = host(config::HostProfile::Standard, true, "dev").await;
-    let got = refusal(req(&bad, ME_DEV, Some(&tok), None, None).await).await;
+    let got = refusal(req(&bad, ME_DEV, t, None, None).await).await;
     let mb = |path| rt::max_body_bytes("POST", path);
     let sx = |path| rt::scenario_exchange("POST", path);
     assert!(got == (503, "host.unavailable".into()) && (n(&bad.1.0), n(&bad.3.0)) == (0, 0));
     assert_eq!(mb("/v1/optimize"), rt::LARGE_COMPUTE_MAX_BODY_BYTES);
     assert_eq!(mb("/v1/uploads/u:ingest-batch"), actor::MAX_PROVISION_BODY);
+    assert_eq!(mb(DELIVER_PATH), actor::MAX_BODY);
     assert!(sx("/v1/mcp") == Ex::McpBody && sx("/v1/scenarios:fork") == Ex::Always);
 }
 #[test]
@@ -254,4 +251,9 @@ fn session_capabilities_crdt_presence_and_ifc_telemetry_invariants() {
     assert!(raw_ids.iter().all(|s| !ph.contains(s) && !nb.contains(s)));
     assert!(ph.contains(&telemetry::hash_identifier("principal", "alice@acme.io")));
     assert!(nb.contains("norn.telemetry/1"));
+    let sc = |h| actor::cell_key(&actor::scope_of(Some(h)).unwrap());
+    assert!(sc(r#"["org_a","dev"]"#) == "org_a/dev" && sc(r#"["org_b","dev"]"#) == "org_b/dev");
+    assert!(actor::scope_of(None).is_err() && actor::scope_of(Some(r#"["only"]"#)).is_err());
+    assert!(config::HostConfig::default().federation_host.is_none());
+    drop(norn_cell_rivet::registry());
 }

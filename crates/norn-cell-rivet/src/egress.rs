@@ -220,11 +220,9 @@ fn checked(
 mod tests {
     use super::*;
     use std::io::{Read as _, Write as _};
-    fn at(ip: &str) -> SocketAddr {
-        SocketAddr::new(ip.parse().unwrap(), 0)
-    }
     #[tokio::test]
     async fn egress_refuses_internal_ips_and_pins_checked_addresses() {
+        let at = |ip: &str| SocketAddr::new(ip.parse().unwrap(), 0);
         let (listed, api) = (vec!["metrics.internal.example".into()], "api.example.com");
         for ip in ["127.0.0.1", "10.0.0.7", "169.254.169.254", "::1", "fd00::1"] {
             let res = vec![at("93.184.216.34"), at(ip)];
@@ -247,10 +245,9 @@ mod tests {
             let rsp = b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n";
             s.write_all(rsp).unwrap();
         });
-        let c0 = pinned_client(vec![]).unwrap();
-        assert!(c0.get(&url).send().await.is_err());
-        let c1 = pinned_client(vec!["localhost".into()]).unwrap();
-        assert_eq!(c1.get(&url).send().await.unwrap().status().as_u16(), 204);
+        let (c0, c1) = (pinned_client(vec![]), pinned_client(vec!["localhost".into()]));
+        assert!(c0.unwrap().get(&url).send().await.is_err());
+        assert_eq!(c1.unwrap().get(&url).send().await.unwrap().status(), 204);
         srv.join().unwrap();
     }
 }

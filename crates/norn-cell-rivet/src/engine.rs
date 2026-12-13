@@ -407,6 +407,11 @@ mod tests {
     #[test]
     fn engine_change_dependencies_and_transaction_control() {
         let mut ch = crate::live::changes::Changes::default();
+        let sql = "INSERT INTO _norn_host_federation_sweep VALUES (?1, ?2, ?3)";
+        let (hv, ht) = super::mutated_table(sql).unwrap();
+        ch.note(&hv, ht, &[]);
+        assert!(super::PLATFORM_TABLE_GLOBS.contains(&"_norn_host_*") && ch.is_empty());
+        assert!(ht == "_norn_host_federation_sweep" && refuse(sql).is_ok());
         let parts = statements("SELECT ';'; -- a;b\n INSERT INTO _norn_fact_values VALUES (?)");
         let (verb, table) = parts.last().and_then(|p| super::mutated_table(p)).unwrap();
         let row = ["main", "Sensor", "Sensor", "s1"].map(SqlValue::from);

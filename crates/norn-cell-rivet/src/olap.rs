@@ -605,30 +605,26 @@ pub use embedded::{EmbeddedOlap, shared};
 #[cfg(all(test, feature = "datafusion"))]
 mod tests {
     use super::{EmbeddedOlap, EngineAnswer, execute};
-    use crate::config::HostConfig;
-    use norn_api::analytics_routes::EngineCall;
     use norn_cell::analytics::TenantId;
-    use norn_olap_datafusion::datafusion::Settings;
     const FR: &str = r#"{"tenant":"{T}","world":"main","links":[],"modelPin":"m1","tables":[{"name":"t.Sale","pin":"p1","columns":[{"id":"region","kind":"text","nullable":false},{"id":"amount","kind":"decimal","scale":2,"nullable":false},{"id":"at","kind":"timestamp","nullable":false}]}]}"#;
     const SY: &str = r#"{"tenant":"{T}","world":"main","after":0,"through":1,"modelPin":"m1","schemaPins":{"t.Sale":"p1"},"links":[],"rows":[{"table":"t.Sale","objectType":"t.Sale","id":"s1","version":1,"commitSeq":1,"scope":"org_a/prod","model":"m1","bad":false,"values":[{"t":"text","v":"eu"},{"t":"number","v":"12.50"},{"t":"instant","v":{"text":"2025-01-02T00:00:00Z","secs":1735776000,"nanos":0}}]}]}"#;
     const EX: &str = r#"{"tenant":"{T}","source":{"kind":"mirror","world":"main","table":"t.Sale","frontier":1,"scope":"org_a/prod","excluded":[]},"columns":["region"],"format":"jsonl","modelPin":"m1"}"#;
     #[tokio::test]
     async fn embedded_datafusion_runs_mirror_queries_and_enforces_the_actors_bound_tenant() {
         let root = std::env::temp_dir().join(format!("norn-rivet-olap-{}", uuid::Uuid::new_v4()));
-        let cfg = Settings {
+        let cfg = norn_olap_datafusion::datafusion::Settings {
             root: root.clone(),
             memory_limit: "64MB".into(),
             threads: 1,
         };
-        let (e, hc) = (EmbeddedOlap::new(cfg).expect("emb"), HostConfig::default());
+        let (e, hc) = (EmbeddedOlap::new(cfg).expect("emb"), crate::config::HostConfig::default());
         let http = reqwest::Client::new();
         let call = |t: &TenantId, bt: &TenantId, op: &'static str, tpl: &'static str| {
-            let s = (op == "export").then(|| [("x-norn".to_owned(), "1".to_owned())].into());
-            let c = EngineCall {
+            let c = norn_api::analytics_routes::EngineCall {
                 op: op.to_owned(),
                 digest: String::new(),
                 body: tpl.replace("{T}", bt.as_str()),
-                stream: s,
+                stream: (op == "export").then(|| [("x-norn".to_owned(), "1".to_owned())].into()),
                 credential: None,
             };
             let (tenant, hc, e, http) = (t.clone(), &hc, &e, &http);
