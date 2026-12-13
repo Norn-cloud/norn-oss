@@ -299,6 +299,27 @@ impl<'a> CheckedLaw<'a> {
     }
 }
 
+fn precondition_program(
+    guard: &norn_ir::ZenExpression,
+    fields: &BTreeMap<String, Field>,
+) -> Result<norn_ir::v2::core::CoreProgram, String> {
+    let row = norn_expr::row_expression(guard.as_str(), "input")
+        .ok()
+        .flatten()
+        .ok_or("the precondition is outside the modeled fragment")?;
+    let integer = norn_ir::v2::ty::CoreType::Int(norn_ir::v2::ty::IntRange {
+        lo: i64::MIN,
+        hi: i64::MAX,
+    });
+    let columns = fields
+        .keys()
+        .map(|name| (name.clone(), integer.clone()))
+        .collect();
+    norn_core::lower_core::lower_core(&row, "input", &columns)
+        .map(|lowered| lowered.program)
+        .map_err(|_error| "the precondition is outside the modeled fragment".into())
+}
+
 fn predict(
     candidate: &CandidateWriter,
     coordinates: &[Coordinate],
@@ -321,7 +342,7 @@ fn predict(
         .map(|(name, _)| (name.clone(), Field::integer()))
         .collect();
     for guard in &call.action.preconditions {
-        let model = agreement::model(guard.as_str(), &fields)?;
+        let model = agreement::model(&precondition_program(guard, &fields)?, &fields)?;
         if model.root != "input" && !model.symbols.is_empty() {
             return Err("the precondition reads outside the modeled input".into());
         }
