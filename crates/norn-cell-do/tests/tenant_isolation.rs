@@ -432,15 +432,34 @@ fn probes(route: Route, ids: &Ids) -> Vec<Probe> {
     }
     let (method, template) = route.signature();
     let [object, decision, run, row, guard, upload, connection] = ids.names();
-    let id = match route {
-        Definition | DefinitionRetire => ids.definition,
-        Decide => decision,
-        Run => run,
-        GuardRestore => guard,
-        SourceSync => connection,
-        UploadComplete | UploadDefine | UploadLoad => upload,
-        _ => object,
-    };
+    let apply = json!({"artifacts":[],"expectedVersion":1});
+    let start = json!({"flow":ids.definition,"runId":format!("{run}-x")});
+    let approve = json!({"choice":"approve","idempotencyKey":"k-1"});
+    let act = json!({"input":{"id":object},"idempotencyKey":"k-1"});
+    let (id, payload) = [
+        (Definition, (ids.definition, json!({}))),
+        (DefinitionRetire, (ids.definition, json!({}))),
+        (Run, (run, json!({}))),
+        (GuardRestore, (guard, json!({}))),
+        (SourceSync, (connection, json!({}))),
+        (DefinitionsPlan, (object, json!({"artifacts":[]}))),
+        (DefinitionsApply, (object, apply)),
+        (Action, (object, json!({"input":{"id":object}}))),
+        (GuardPrompt, (object, json!({"prompt":object}))),
+        (UploadBegin, (object, json!({"name":"rows.csv"}))),
+        (RunStart, (object, start)),
+        (Decide, (decision, approve)),
+        (ScenarioFork, (object, json!({"name":"what-if"}))),
+        (ScenarioAction, (object, act)),
+        (UploadComplete, (upload, json!({}))),
+        (UploadDefine, (upload, json!({}))),
+        (UploadLoad, (upload, json!({}))),
+        (UploadRead, (object, json!({"upload":upload}))),
+        (DatasetLoad, (object, json!({"upload":upload}))),
+    ]
+    .into_iter()
+    .find_map(|(endpoint, probe)| (endpoint == route).then_some(probe))
+    .unwrap_or_else(|| (object, json!({})));
     let mut path = template.to_owned();
     for (field, value) in [
         ("type", ids.kind),
@@ -458,23 +477,10 @@ fn probes(route: Route, ids: &Ids) -> Vec<Probe> {
     ] {
         path = path.replace(&format!("{{{field}}}"), value);
     }
-    let body = match route {
-        DefinitionsPlan => json!({"artifacts":[]}),
-        DefinitionsApply => json!({"artifacts":[],"expectedVersion":1}),
-        Action => json!({"input":{"id":object}}),
-        GuardPrompt => json!({"prompt":object}),
-        UploadBegin => json!({"name":"rows.csv"}),
-        UploadRead | DatasetLoad => json!({"upload":upload}),
-        RunStart => json!({"flow":ids.definition,"runId":format!("{run}-x")}),
-        Decide => json!({"choice":"approve","idempotencyKey":"k-1"}),
-        ScenarioFork => json!({"name":"what-if"}),
-        ScenarioAction => json!({"input":{"id":object},"idempotencyKey":"k-1"}),
-        _ => json!({}),
-    };
     let body = if ["GET", "DELETE"].contains(&method) {
         String::new()
     } else {
-        body.to_string()
+        payload.to_string()
     };
     vec![(method, path, body)]
 }
@@ -630,15 +636,8 @@ fn assert_outsider_matrix(
                 let served = send(host, method, &path, query, outsider.as_deref(), &body);
                 let absent = send(vacant, method, &path, query, outsider.as_deref(), &body);
                 assert_eq!(served, absent, "{method} {path}?{query}");
-                assert_eq!(
-                    (
-                        served.calls,
-                        served.engine,
-                        served.continued,
-                        served.scheduled
-                    ),
-                    (0, false, false, false)
-                );
+                assert_eq!(served.calls, 0);
+                assert!(!served.engine && !served.continued && !served.scheduled);
                 for id in private {
                     assert!(!served.response.body.contains(id), "{method} {path}: {id}");
                 }
@@ -665,15 +664,9 @@ fn another_tenants_principal_at_b_learns_nothing() {
     let own = send(&mut b, "GET", ITEMS, &at, Some(&owner), "");
     assert_eq!(own.response.status, 200);
     let [object, decision, run, _, guard, upload, _] = ids.names();
-    assert!(
-        assert_outsider_matrix(
-            &mut b,
-            &mut nowhere,
-            &ids,
-            &queries,
-            &[object, decision, run, guard, upload]
-        ) > 4000
-    );
+    let private = [object, decision, run, guard, upload];
+    let compared = assert_outsider_matrix(&mut b, &mut nowhere, &ids, &queries, &private);
+    assert!(compared > 4000);
     assert_eq!(
         send(&mut b, "GET", ITEMS, &at, Some(&owner), "").response,
         own.response

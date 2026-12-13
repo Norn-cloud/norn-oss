@@ -698,7 +698,7 @@ fn providers_routes_authz_handoffs_and_debug() {
     let d5 = Drv::open(port, true);
     let pending = || {
         let e = eng(&d5.4);
-        let cnt = |sql: &str| match e.query(sql, &[]).unwrap()[0][0] { SqlValue::Integer(n) => n, _ => panic!() };
+        let cnt = |sql: &str| match e.query(sql, &[]).unwrap()[0][0] { SqlValue::Integer(n) => n, SqlValue::Null | SqlValue::Real(_) | SqlValue::Text(_) | SqlValue::Blob(_) => panic!() };
         (cnt(r#"SELECT COUNT(*) FROM "_norn_oauth_state""#), cnt(r#"SELECT COUNT(*) FROM "_norn_vault_sealed" WHERE "slot" LIKE 'oauth-state:%'"#))
     };
     let sn = |a: usize, t: u64| d5.go("POST", SP, SQ, Some(&format!("actor-{a}")), OB, t);

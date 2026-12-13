@@ -84,7 +84,7 @@ fn find<'v>(value: &'v Value, key: &str) -> Option<&'v Value> {
     match value {
         Value::Object(m) => m.get(key).or_else(|| m.values().find_map(|v| find(v, key))),
         Value::Array(items) => items.iter().find_map(|item| find(item, key)),
-        _ => None,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => None,
     }
 }
 
