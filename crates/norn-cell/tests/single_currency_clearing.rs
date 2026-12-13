@@ -734,108 +734,111 @@ fn record_entry_and_refuse_expiry(
     assert_eq!(balances(cell), [750_000, 250_000]);
 }
 
-#[test]
-fn settlement_binds_the_payment_and_quantity_ledger_across_reopen() {
-    let pack = Pack::load();
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    let payment = Payment {
-        id: "PMT-1",
-        hold: "RES-1",
-        decimal: "2500.00",
-        minor: "250000",
-    };
-    let evidence = Evidence::new(payment.id, Some("clear"));
-    let mut cell = pack.funded(&path, &evidence.receipt);
-    payment.transition(&pack, &mut cell, "initiate", MAKER, 0, payment.input());
-    payment.transition(
-        &pack,
-        &mut cell,
-        "approve",
-        CHECKER,
-        1_000,
-        json!({"id":payment.id}),
-    );
-    let wrong = payment.reserve(&cell, "RES-BAD-AMT", "999999");
-    let err = refused(&mut cell, |cell| {
-        pack.call(cell, "payment.reserve", (OP, "wrong-amount", 1_500), wrong)
-    });
-    assert!(
-        matches!(err, ActionRefusal::PreconditionFailed { .. }),
-        "{err}"
-    );
-    let reserve = payment.reserve(&cell, payment.hold, payment.minor);
-    payment.transition(&pack, &mut cell, "reserve", OP, 2_000, reserve);
-    pack.call(&mut cell, "hold.record", (OP, "hold", 2_500), json!({
-        "id":payment.hold,"payment_id":payment.id,"resource_id":"BOOK_USD","holder_id":"BANK_DEBTOR",
-        "quantity":payment.decimal,"unit":null,"currency":"USD","expires_at":"2026-11-28T05:05:02Z"
-    })).expect("record REA hold");
-    assert_eq!(
-        values(&cell, HOLD, payment.hold)["status"].as_str(),
-        Some("open")
-    );
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn settlement_binds_the_payment_and_quantity_ledger_across_reopen(payment_id in "PMT-[0-9]{4,8}") {
+        let pack = Pack::load();
+        let dir = tempfile::tempdir().expect("directory");
+        let path = dir.path().join("cell.sqlite");
+        let payment = Payment {
+            id: payment_id.as_str(),
+            hold: "RES-1",
+            decimal: "2500.00",
+            minor: "250000",
+        };
+        let evidence = Evidence::new(payment.id, Some("clear"));
+        let mut cell = pack.funded(&path, &evidence.receipt);
+        payment.transition(&pack, &mut cell, "initiate", MAKER, 0, payment.input());
+        payment.transition(
+            &pack,
+            &mut cell,
+            "approve",
+            CHECKER,
+            1_000,
+            json!({"id":payment.id}),
+        );
+        let wrong = payment.reserve(&cell, "RES-BAD-AMT", "999999");
+        let err = refused(&mut cell, |cell| {
+            pack.call(cell, "payment.reserve", (OP, "wrong-amount", 1_500), wrong)
+        });
+        assert!(
+            matches!(err, ActionRefusal::PreconditionFailed { .. }),
+            "{err}"
+        );
+        let reserve = payment.reserve(&cell, payment.hold, payment.minor);
+        payment.transition(&pack, &mut cell, "reserve", OP, 2_000, reserve);
+        pack.call(&mut cell, "hold.record", (OP, "hold", 2_500), json!({
+            "id":payment.hold,"payment_id":payment.id,"resource_id":"BOOK_USD","holder_id":"BANK_DEBTOR",
+            "quantity":payment.decimal,"unit":null,"currency":"USD","expires_at":"2026-11-28T05:05:02Z"
+        })).expect("record REA hold");
+        assert_eq!(
+            values(&cell, HOLD, payment.hold)["status"].as_str(),
+            Some("open")
+        );
 
-    let digest = evidence.accept(&mut cell);
-    let fences = payment.settlement_versions(&cell, "POST-1");
-    let settle = |cell: &mut Cell, hold: &str, key: &str, time| {
-        pack.call(
-            cell,
-            "payment.settle",
-            (OP, key, time),
-            payment.settle(&digest, hold, "POST-1", &fences),
-        )
-    };
-    let err = refused(&mut cell, |cell| {
-        settle(cell, "RES-OTHER", "wrong-hold", 4_500)
-    });
-    assert!(
-        matches!(err, ActionRefusal::PreconditionFailed { .. }),
-        "{err}"
-    );
-    assert!(matches!(
-        settle(&mut cell, payment.hold, "settle", 5_000).expect("settle"),
-        ActionOutcome::Committed { .. }
-    ));
-    let stored = values(&cell, PAYMENT, payment.id);
-    let result = "status message_profile maker_id screening_decision posting_id"
-        .split_whitespace()
-        .map(|field| stored[field].as_str().expect(field))
-        .collect::<Vec<_>>();
-    insta::assert_snapshot!(format!("{result:?}"), @r#"["settled", "pacs.008.001.10", "maker_1", "clear", "POST-1"]"#);
-    assert_eq!(stored["screening_digest"].as_str(), Some(digest.0.as_str()));
-    assert_eq!(balances(&cell), [750_000, 250_000]);
+        let digest = evidence.accept(&mut cell);
+        let fences = payment.settlement_versions(&cell, "POST-1");
+        let settle = |cell: &mut Cell, hold: &str, key: &str, time| {
+            pack.call(
+                cell,
+                "payment.settle",
+                (OP, key, time),
+                payment.settle(&digest, hold, "POST-1", &fences),
+            )
+        };
+        let err = refused(&mut cell, |cell| {
+            settle(cell, "RES-OTHER", "wrong-hold", 4_500)
+        });
+        assert!(
+            matches!(err, ActionRefusal::PreconditionFailed { .. }),
+            "{err}"
+        );
+        assert!(matches!(
+            settle(&mut cell, payment.hold, "settle", 5_000).expect("settle"),
+            ActionOutcome::Committed { .. }
+        ));
+        let stored = values(&cell, PAYMENT, payment.id);
+        let result = "status message_profile maker_id screening_decision posting_id"
+            .split_whitespace()
+            .map(|field| stored[field].as_str().expect(field))
+            .collect::<Vec<_>>();
+        assert_eq!(result, ["settled", "pacs.008.001.10", "maker_1", "clear", "POST-1"]);
+        assert_eq!(stored["screening_digest"].as_str(), Some(digest.0.as_str()));
+        assert_eq!(balances(&cell), [750_000, 250_000]);
 
-    record_entry_and_refuse_expiry(&pack, &mut cell, &payment, &fences);
-    drop(cell);
+        record_entry_and_refuse_expiry(&pack, &mut cell, &payment, &fences);
+        drop(cell);
 
-    let mut cell = pack.open(&path, None);
-    cell.owner()
-        .read()
-        .verify_ledger()
-        .expect("reopened ledger");
-    assert!(matches!(
-        settle(&mut cell, payment.hold, "settle", 6_000).expect("replay"),
-        ActionOutcome::Replayed { .. }
-    ));
-    assert_eq!(balances(&cell)[0], 750_000);
-    let fresh = Payment {
-        id: "PMT-1B",
-        hold: "RES-1B",
-        decimal: "100.00",
-        minor: "10000",
-    };
-    fresh.prepare(&pack, &mut cell);
-    let fences = fresh.settlement_versions(&cell, "POST-1B");
-    let err = refused(&mut cell, |cell| {
-        pack.call(
-            cell,
-            "payment.settle",
-            (OP, "cross-payment", 7_000),
-            fresh.settle(&digest, fresh.hold, "POST-1B", &fences),
-        )
-    });
-    assert_eq!(err.code(), "action.receipt_replayed", "{err}");
-    assert_eq!(balances(&cell)[0], 750_000);
+        let mut cell = pack.open(&path, None);
+        cell.owner()
+            .read()
+            .verify_ledger()
+            .expect("reopened ledger");
+        assert!(matches!(
+            settle(&mut cell, payment.hold, "settle", 6_000).expect("replay"),
+            ActionOutcome::Replayed { .. }
+        ));
+        assert_eq!(balances(&cell)[0], 750_000);
+        let fresh = Payment {
+            id: "PMT-1B",
+            hold: "RES-1B",
+            decimal: "100.00",
+            minor: "10000",
+        };
+        fresh.prepare(&pack, &mut cell);
+        let fences = fresh.settlement_versions(&cell, "POST-1B");
+        let err = refused(&mut cell, |cell| {
+            pack.call(
+                cell,
+                "payment.settle",
+                (OP, "cross-payment", 7_000),
+                fresh.settle(&digest, fresh.hold, "POST-1B", &fences),
+            )
+        });
+        assert_eq!(err.code(), "action.receipt_replayed", "{err}");
+        assert_eq!(balances(&cell)[0], 750_000);
+    }
 }
 
 proptest::proptest! {
