@@ -1201,12 +1201,14 @@ define_payload_root!(ActionPayload {
 });
 
 define_payload_root!(RulePayload {
-    required { rule_id => "ruleId" as String }
-    optional {
-        rule_version => "ruleVersion" as String,
+    required {
+        rule_id => "ruleId" as String,
+        rule_version => "ruleVersion" as rule::DecisionVersion,
         input_schema => "inputSchema" as JsonObject,
         output_schema => "outputSchema" as JsonObject,
-        scope_required => "scopeRequired" as Vec<String>,
+        scope_required => "scopeRequired" as Vec<String>
+    }
+    optional {
         decision => "decision" as RuleDecisionV1,
         graph => "graph" as JdmGraph,
         contract => "contract" as RuleContractV2,
@@ -1215,9 +1217,6 @@ define_payload_root!(RulePayload {
         source_commands => "sourceCommands" as Vec<RuleSourceCommand>,
         principal_inputs => "principalInputs" as Vec<rule::PrincipalInputDeclaration>,
         defaults => "defaults" as JsonObject,
-        applies_to => "appliesTo" as String,
-        expression => "expression" as String,
-        severity => "severity" as String,
         side_effects => "sideEffects" as JsonFalse,
         required_services => "requiredServices" as EmptyList
     }

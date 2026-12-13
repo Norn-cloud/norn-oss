@@ -26,8 +26,7 @@
 //!
 //! The envelope's [`crate::RulePayload`] stays the lenient wire root (unknown
 //! or malformed members become checker diagnostics); `norn-checker` decodes it
-//! into [`RuleRoot`]. The pre-closed legacy form (`appliesTo`, `expression`,
-//! `severity`) exists only on the lenient root.
+//! into [`RuleRoot`]. Unversioned source-expression members are unknown fields.
 
 use std::collections::BTreeMap;
 
@@ -44,6 +43,18 @@ use crate::v2::core::CoreProgram;
 pub const RULE_IR_V1_VERSION: &str = "0.1";
 /// `ruleVersion` of a JDM decision-graph rule (RuleIR v2).
 pub const RULE_IR_V2_VERSION: &str = "2.0";
+
+/// Version discriminator for decision envelopes. Typed Core programs use
+/// their own payload and version contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum DecisionVersion {
+    /// Closed decisions and tables.
+    #[serde(rename = "0.1")]
+    Closed,
+    /// Decision graphs.
+    #[serde(rename = "2.0")]
+    Graph,
+}
 
 /// Members of a decide graph's `inputSchema`: the declared input slice and the
 /// triggering event.

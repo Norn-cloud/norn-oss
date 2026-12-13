@@ -30,16 +30,6 @@ pub(super) fn validate_rule_payload(
             artifact_id,
         );
     } else {
-        for field in ["appliesTo", "expression", "severity"] {
-            if payload.contains_key(field) {
-                diagnostics.push(invalid_diagnostic(
-                    CODE,
-                    format!("retired rule member {field}: supply a versioned decision or graph"),
-                    format!("payload.{field}"),
-                    artifact_id,
-                ));
-            }
-        }
         validate_closed_rule_payload(payload, diagnostics, artifact_id);
         crate::typed_roots::reject_rule_ir_v2_members_in_v1(payload, diagnostics, artifact_id);
     }
