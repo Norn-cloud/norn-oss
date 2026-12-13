@@ -1,6 +1,7 @@
 //! D1: immutable per-generation outbox ledger, durable reconciliation, late
 //! dispatch-proof evidence attachment, and fail-closed payload divergence.
 
+use crate::hegel_support::{TestCase, VecOf, With, assert_hegel, draw, gs};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -19,7 +20,6 @@ use norn_kernel::{
     CellCommit, CellHost as _, Command, CommandId, CommitError, Consumed, Effect, FreshnessPolicy,
     Generation, IdempotencyKey, LogicalTime,
 };
-use proptest::prelude::*;
 use serde_json::json;
 
 pub(super) type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -164,29 +164,24 @@ fn complete_ok(cell: &mut Cell, cmd: &Command<JsonObject>, val: serde_json::Valu
 
 #[test]
 fn outbox_payload_and_proof_integrity_across_generations() {
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(5),
-        &(-100_000i64..100_000),
-        |amount| {
-            let run = || -> TestResult {
-                assert_same_generation_payload_divergence_fails_closed_across_active_prior_and_consumed(
-                    amount,
-                )?;
-                assert_ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract(
-                    amount,
-                )?;
-                assert_late_outcome_attaches_via_dispatch_proof_without_settling_active_head(
-                    amount,
-                )?;
-                assert_fork_cannot_reconcile_compensate_or_record_late_outcome(amount)?;
-                assert_v10_store_upgrades_to_v11_with_validated_outbox_ledgers(amount)?;
-                assert_v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result(amount)?;
-                assert_conflicting_complete_perform_on_settled_head_fails_closed(amount)?;
-                Ok(())
-            };
-            run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
-        },
-    );
+    assert_hegel(5, |tc| {
+        let amount = draw(&tc, -100_000i64..100_000);
+        let run = || -> TestResult {
+            assert_same_generation_payload_divergence_fails_closed_across_active_prior_and_consumed(
+                amount,
+            )?;
+            assert_ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract(
+                amount,
+            )?;
+            assert_late_outcome_attaches_via_dispatch_proof_without_settling_active_head(amount)?;
+            assert_fork_cannot_reconcile_compensate_or_record_late_outcome(amount)?;
+            assert_v10_store_upgrades_to_v11_with_validated_outbox_ledgers(amount)?;
+            assert_v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result(amount)?;
+            assert_conflicting_complete_perform_on_settled_head_fails_closed(amount)?;
+            Ok(())
+        };
+        run().unwrap_or_else(|error| panic!("{error}"));
+    });
 }
 
 fn assert_same_generation_payload_divergence_fails_closed_across_active_prior_and_consumed(
@@ -491,7 +486,7 @@ fn assert_conflicting_complete_perform_on_settled_head_fails_closed(amount: i64)
     Ok(())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 enum Step {
     Enqueue(u64, i64, bool),
     Claim,
@@ -502,50 +497,48 @@ enum Step {
     Reopen,
 }
 
-fn step_strategy() -> BoxedStrategy<Step> {
-    prop_oneof![
-        3 => (0_u64..4, 1_i64..4, any::<bool>()).prop_map(|(g, a, i)| Step::Enqueue(g, a, i)),
-        2 => Just(Step::Claim),
-        2 => (any::<bool>(), any::<u8>()).prop_map(|(ok, tag)| Step::CompleteActive(ok, tag)),
-        2 => Just(Step::AuthorizeNext),
-        2 => (0_u64..4, any::<bool>(), any::<u8>()).prop_map(|(g, o, t)| Step::AttachLate(g, o, t)),
-        2 => Just(Step::ConsumeActive),
-        1 => Just(Step::Reopen),
-    ]
-    .boxed()
+fn step_strategy() -> With<fn(&TestCase) -> Step> {
+    With(|tc| match draw(tc, 0_u8..14) {
+        0..=2 => Step::Enqueue(
+            draw(tc, 0_u64..4),
+            draw(tc, 1_i64..4),
+            tc.draw(gs::booleans()),
+        ),
+        3..=4 => Step::Claim,
+        5..=6 => Step::CompleteActive(tc.draw(gs::booleans()), tc.draw(gs::integers::<u8>())),
+        7..=8 => Step::AuthorizeNext,
+        9..=10 => Step::AttachLate(
+            draw(tc, 0_u64..4),
+            tc.draw(gs::booleans()),
+            tc.draw(gs::integers::<u8>()),
+        ),
+        11..=12 => Step::ConsumeActive,
+        _ => Step::Reopen,
+    })
 }
 
-fn check_projection_parity(cell: &Cell, command_id: &str) -> Result<(), TestCaseError> {
-    let f = TestCaseError::fail;
+fn check_projection_parity(
+    cell: &Cell,
+    command_id: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let r = cell.owner().read();
-    let records = r.outbox_records(command_id).map_err(|_err| f("records"))?;
-    let Some(ledger) = r.outbox_ledger(command_id).map_err(|_err| f("ledger"))? else {
-        let none = r
-            .outbox_entry(command_id)
-            .map_err(|_err| f("entry"))?
-            .is_none();
-        prop_assert!(records.is_empty() && none);
+    let records = r.outbox_records(command_id)?;
+    let Some(ledger) = r.outbox_ledger(command_id)? else {
+        let none = r.outbox_entry(command_id)?.is_none();
+        assert!(records.is_empty() && none);
         return Ok(());
     };
-    let entry = r
-        .outbox_entry(command_id)
-        .map_err(|_err| f("entry"))?
-        .ok_or_else(|| f("no row"))?;
+    let entry = r.outbox_entry(command_id)?.ok_or("no row")?;
     let head = ledger.head_projection();
-    prop_assert_eq!(
+    assert_eq!(
         (entry.command.generation, entry.queue),
         (head.generation, Queue::Fifo)
     );
-    prop_assert_eq!(entry.queue, head.queue);
-    prop_assert_eq!(
-        payload_digest(&entry.command.command).map_err(|_err| f("pd"))?,
-        head.payload_digest
-    );
-    prop_assert_eq!(entry.result.is_some(), head.outcome.is_some());
-    prop_assert_eq!(
-        r.pending_command(command_id)
-            .map_err(|_err| f("p"))?
-            .is_none(),
+    assert_eq!(entry.queue, head.queue);
+    assert_eq!(payload_digest(&entry.command.command)?, head.payload_digest);
+    assert_eq!(entry.result.is_some(), head.outcome.is_some());
+    assert_eq!(
+        r.pending_command(command_id)?.is_none(),
         ledger.is_terminal()
     );
     if !ledger.is_terminal()
@@ -553,129 +546,334 @@ fn check_projection_parity(cell: &Cell, command_id: &str) -> Result<(), TestCase
             .iter()
             .any(|x| matches!(x.kind, Kind::Consumed { .. }))
     {
-        prop_assert_eq!(
-            OperationLedger::replay(&records).map_err(|_err| f("replay"))?,
-            ledger
-        );
+        assert_eq!(OperationLedger::replay(&records)?, ledger);
     }
     Ok(())
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
+fn apply_record(
+    ledger: &mut OperationLedger,
+    operation: OperationKey,
+    generation: u64,
+    kind: Kind,
+) -> Option<ApplyStatus> {
+    let mut probe = ledger.clone();
+    let status = probe
+        .apply(&OutboxRecord {
+            operation,
+            generation,
+            kind,
+        })
+        .ok()?;
+    *ledger = probe;
+    Some(status)
+}
 
-    #[test]
-    fn proptest_outbox_record_log_replay_equals_projected_head(
-        steps in proptest::collection::vec(step_strategy(), 1..20)
-    ) {
-        let dir = tempfile::tempdir().map_err(|_err| TestCaseError::fail("tempdir"))?;
-        let path = dir.path().join("prop.sqlite");
-        let mut cell = open_cell(&path).map_err(|_err| TestCaseError::fail("open_cell"))?;
-        let cmd_id = CommandId("op-prop".to_owned());
-        let (mut model, mut epochs, mut op_key): (Option<OperationLedger>, Vec<OperationLedger>, Option<OperationKey>) = (None, Vec::new(), None);
-        let (mut proofs, mut seq): (BTreeMap<u64, DispatchProof>, u64) = (BTreeMap::new(), 1);
-        let apply = |m: &mut OperationLedger, op, generation, kind| -> Result<ApplyStatus, _> {
-            let mut probe = m.clone();
-            let res = probe.apply(&OutboxRecord { operation: op, generation, kind });
-            if res.is_ok() { *m = probe; }
-            res
-        };
-        for (idx, step) in steps.into_iter().enumerate() {
-            seq = seq.saturating_add(1);
-            match step {
-                Step::Enqueue(generation, amount, idempotent) => {
-                    let dedup = idempotent.then_some("operationKeyIdempotent");
-                    let dc = if idempotent { ProviderDedupContract::OperationKeyIdempotent } else { ProviderDedupContract::None };
-                    let cmd = make_command(&cmd_id.0, generation, amount, dedup).map_err(|_err| TestCaseError::fail("cmd"))?;
-                    let pd = payload_digest(&RuntimeValue::Object(cmd.payload.clone())).map_err(|_err| TestCaseError::fail("pd"))?;
-                    let host_res = enqueue_cmd(&mut cell, cmd);
-                    let kind = Kind::Requested { queue: Queue::Fifo, payload_digest: pd, dedup_contract: dc, commit_seq: seq };
-                    let model_ok = match &mut model {
-                        None => {
-                            if host_res.is_ok() {
-                                let hl = cell.owner().read().outbox_ledger(&cmd_id.0).ok().flatten().ok_or_else(|| TestCaseError::fail("hl"))?;
-                                let key = hl.operation();
-                                op_key = Some(key);
-                                model = Some(OperationLedger::start(&OutboxRecord { operation: key, generation, kind }).map_err(|_err| TestCaseError::fail("start"))?);
-                            }
-                            true
-                        }
-                        Some(m) => {
-                            let op = op_key.expect("op");
-                            if let Some(prev) = epochs.iter_mut().find(|e| e.generation(generation).is_some()) {
-                                apply(prev, op, generation, kind).is_ok()
-                            } else if m.generation(generation).is_none() && generation < m.active_generation() {
-                                true
-                            } else if m.generation(generation).is_none() && m.active().consumed_commit_seq().is_some() && m.compensation().is_none() {
-                                epochs.push(m.clone());
-                                *m = OperationLedger::start(&OutboxRecord { operation: op, generation, kind }).map_err(|_err| TestCaseError::fail("epoch"))?;
-                                true
-                            } else {
-                                apply(m, op, generation, kind).is_ok()
-                            }
-                        }
-                    };
-                    prop_assert_eq!(host_res.is_ok(), model_ok, "enqueue {}", idx);
-                }
-                Step::Claim => {
-                    let hc = cell.claim_perform();
-                    let cseq = if let Ok(ClaimOutcome::Fresh(cmd)) = &hc
-                        && let Ok(Some(p)) = cell.owner().read().dispatch_proof(&cmd.id.0, cmd.generation.0)
-                    { proofs.insert(cmd.generation.0, p); p.claim_commit_seq } else { seq };
-                    let mok = model.as_mut().is_some_and(|m| apply(m, op_key.expect("op"), m.active_generation(), Kind::Dispatched { claim_commit_seq: cseq }).is_ok());
-                    prop_assert_eq!(matches!(hc, Ok(ClaimOutcome::Fresh(_))), mok, "claim {}", idx);
-                }
-                Step::CompleteActive(ok, tag) => {
-                    if let Some(m) = &mut model
-                        && let Ok(cmd) = make_command(&cmd_id.0, m.active_generation(), 1, None)
-                        && let Ok(val) = rv(json!({ "ok": ok, "tag": tag }))
-                        && let Ok(od) = outcome_digest(&val)
-                    {
-                        let g = m.active_generation();
-                        let hr = cell.complete_perform(&cmd, val);
-                        let ev = proofs.get(&g).copied().map_or(OutcomeEvidence::Resolved, |proof| OutcomeEvidence::DispatchProof { proof });
-                        match apply(m, op_key.expect("op"), g, Kind::Outcome { evidence: ev, ok, outcome_digest: od, commit_seq: seq }) {
-                            Ok(ApplyStatus::Applied) => prop_assert!(matches!(hr, Ok(Some(_))), "applied {}", idx),
-                            Ok(ApplyStatus::IdempotentDuplicate) => prop_assert!(matches!(hr, Ok(None)), "dup {}", idx),
-                            Err(_) if m.is_terminal() => prop_assert!(matches!(hr, Ok(None)), "term {}", idx),
-                            Err(_) => prop_assert!(hr.is_err(), "conflict {}: {:?}", idx, hr),
-                        }
-                    }
-                }
-                Step::AuthorizeNext => if let Some(m) = &mut model {
-                    let g = m.active_generation();
-                    let decision = ReconciliationDecision::AuthorizeReissue { next_generation: g.saturating_add(1) };
-                    let hr = authorize_reissue(&mut cell, &cmd_id, g, g.saturating_add(1));
-                    prop_assert_eq!(hr.is_ok(), apply(m, op_key.expect("op"), g, Kind::Reconciliation { decision, commit_seq: seq }).is_ok(), "auth {}", idx);
-                },
-                Step::AttachLate(generation, ok, tag) => if let (Some(m), Some(proof)) = (&mut model, proofs.get(&generation).copied())
-                    && let Ok(val) = rv(json!({ "ok": ok, "lateTag": tag }))
-                    && let Ok(od) = outcome_digest(&val)
-                {
-                    let hr = cell.record_late_outcome(&cmd_id, proof, ok, &val);
-                    prop_assert_eq!(hr.is_ok(), apply(m, op_key.expect("op"), generation, Kind::Outcome { evidence: OutcomeEvidence::DispatchProof { proof }, ok, outcome_digest: od, commit_seq: seq }).is_ok(), "late {}", idx);
-                },
-                Step::ConsumeActive => if let Some(m) = &mut model {
-                    let g = m.active_generation();
-                    let hr = consume_result(&mut cell, &cmd_id, g);
-                    prop_assert_eq!(hr.is_ok(), apply(m, op_key.expect("op"), g, Kind::Consumed { commit_seq: seq }).is_ok(), "consume {}", idx);
-                },
-                Step::Reopen => {
-                    cell.advance_to(LogicalTime::from_millis(10));
-                    drop(cell);
-                    cell = open_cell(&path).map_err(|_err| TestCaseError::fail("reopen"))?;
-                }
+const CLOSED: &str = "replay cell is closed";
+
+struct Replay {
+    path: std::path::PathBuf,
+    cell: Option<Cell>,
+    cmd_id: CommandId,
+    model: Option<OperationLedger>,
+    epochs: Vec<OperationLedger>,
+    op_key: Option<OperationKey>,
+    proofs: BTreeMap<u64, DispatchProof>,
+    seq: u64,
+}
+
+impl Replay {
+    fn open(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        Ok(Self {
+            path: path.to_path_buf(),
+            cell: Some(open_cell(path)?),
+            cmd_id: CommandId("op-prop".to_owned()),
+            model: None,
+            epochs: Vec::new(),
+            op_key: None,
+            proofs: BTreeMap::new(),
+            seq: 1,
+        })
+    }
+
+    fn step(&mut self, idx: usize, step: Step) -> TestResult {
+        self.seq = self.seq.saturating_add(1);
+        match step {
+            Step::Enqueue(generation, amount, idempotent) => {
+                self.enqueue(idx, generation, amount, idempotent)?;
             }
-            check_projection_parity(&cell, &cmd_id.0)?;
-            if let Some(m) = &model {
-                let hl = cell.owner().read().outbox_ledger(&cmd_id.0).ok().flatten().ok_or_else(|| TestCaseError::fail("hl"))?;
-                let norm = |st: OutboxState| if matches!(st, OutboxState::Consumed { .. }) { OutboxState::Consumed { commit_seq: 0 } } else { st };
-                prop_assert_eq!(norm(hl.head_projection().state), norm(m.head_projection().state));
-                prop_assert_eq!(hl.active_generation(), m.active_generation());
-            }
+            Step::Claim => self.claim(idx)?,
+            Step::CompleteActive(ok, tag) => self.complete_active(idx, ok, tag)?,
+            Step::AuthorizeNext => self.authorize_next(idx)?,
+            Step::AttachLate(generation, ok, tag) => self.attach_late(idx, generation, ok, tag)?,
+            Step::ConsumeActive => self.consume_active(idx)?,
+            Step::Reopen => self.reopen()?,
         }
+        check_projection_parity(self.cell.as_ref().ok_or(CLOSED)?, &self.cmd_id.0)?;
+        self.check_head()
+    }
+
+    fn enqueue(
+        &mut self,
+        idx: usize,
+        generation: u64,
+        amount: i64,
+        idempotent: bool,
+    ) -> TestResult {
+        let dedup = idempotent.then_some("operationKeyIdempotent");
+        let dedup_contract = if idempotent {
+            ProviderDedupContract::OperationKeyIdempotent
+        } else {
+            ProviderDedupContract::None
+        };
+        let cmd = make_command(&self.cmd_id.0, generation, amount, dedup)?;
+        let digest = payload_digest(&RuntimeValue::Object(cmd.payload.clone()))?;
+        let host_res = enqueue_cmd(self.cell.as_mut().ok_or(CLOSED)?, cmd);
+        let kind = Kind::Requested {
+            queue: Queue::Fifo,
+            payload_digest: digest,
+            dedup_contract,
+            commit_seq: self.seq,
+        };
+        let model_ok = match &mut self.model {
+            None => {
+                if host_res.is_ok() {
+                    let head = self
+                        .cell
+                        .as_ref()
+                        .ok_or(CLOSED)?
+                        .owner()
+                        .read()
+                        .outbox_ledger(&self.cmd_id.0)?
+                        .ok_or("host ledger")?;
+                    let operation = head.operation();
+                    self.op_key = Some(operation);
+                    self.model = Some(OperationLedger::start(&OutboxRecord {
+                        operation,
+                        generation,
+                        kind,
+                    })?);
+                }
+                true
+            }
+            Some(model) => {
+                let operation = self.op_key.ok_or("operation key")?;
+                if let Some(prev) = self
+                    .epochs
+                    .iter_mut()
+                    .find(|epoch| epoch.generation(generation).is_some())
+                {
+                    apply_record(prev, operation, generation, kind).is_some()
+                } else if model.generation(generation).is_none()
+                    && generation < model.active_generation()
+                {
+                    true
+                } else if model.generation(generation).is_none()
+                    && model.active().consumed_commit_seq().is_some()
+                    && model.compensation().is_none()
+                {
+                    self.epochs.push(model.clone());
+                    *model = OperationLedger::start(&OutboxRecord {
+                        operation,
+                        generation,
+                        kind,
+                    })?;
+                    true
+                } else {
+                    apply_record(model, operation, generation, kind).is_some()
+                }
+            }
+        };
+        assert_eq!(host_res.is_ok(), model_ok, "enqueue {idx}");
+        Ok(())
+    }
+
+    fn claim(&mut self, idx: usize) -> TestResult {
+        let claimed = self.cell.as_mut().ok_or(CLOSED)?.claim_perform();
+        let claim_seq = if let Ok(ClaimOutcome::Fresh(cmd)) = &claimed
+            && let Ok(Some(proof)) = self
+                .cell
+                .as_ref()
+                .ok_or(CLOSED)?
+                .owner()
+                .read()
+                .dispatch_proof(&cmd.id.0, cmd.generation.0)
+        {
+            self.proofs.insert(cmd.generation.0, proof);
+            proof.claim_commit_seq
+        } else {
+            self.seq
+        };
+        let operation = self.op_key;
+        let model_ok = match (&mut self.model, operation) {
+            (Some(model), Some(operation)) => {
+                let generation = model.active_generation();
+                let kind = Kind::Dispatched {
+                    claim_commit_seq: claim_seq,
+                };
+                apply_record(model, operation, generation, kind).is_some()
+            }
+            _ => false,
+        };
+        assert_eq!(
+            matches!(claimed, Ok(ClaimOutcome::Fresh(_))),
+            model_ok,
+            "claim {idx}"
+        );
+        Ok(())
+    }
+
+    fn complete_active(&mut self, idx: usize, ok: bool, tag: u8) -> TestResult {
+        let Some(model) = &mut self.model else {
+            return Ok(());
+        };
+        let generation = model.active_generation();
+        let cmd = make_command(&self.cmd_id.0, generation, 1, None)?;
+        let value = rv(json!({ "ok": ok, "tag": tag }))?;
+        let digest = outcome_digest(&value)?;
+        let host = self
+            .cell
+            .as_mut()
+            .ok_or(CLOSED)?
+            .complete_perform(&cmd, value);
+        let evidence = self
+            .proofs
+            .get(&generation)
+            .copied()
+            .map_or(OutcomeEvidence::Resolved, |proof| {
+                OutcomeEvidence::DispatchProof { proof }
+            });
+        let kind = Kind::Outcome {
+            evidence,
+            ok,
+            outcome_digest: digest,
+            commit_seq: self.seq,
+        };
+        let operation = self.op_key.ok_or("operation key")?;
+        match apply_record(model, operation, generation, kind) {
+            Some(ApplyStatus::Applied) => assert!(matches!(host, Ok(Some(_))), "applied {idx}"),
+            Some(ApplyStatus::IdempotentDuplicate) => {
+                assert!(matches!(host, Ok(None)), "dup {idx}");
+            }
+            None if model.is_terminal() => assert!(matches!(host, Ok(None)), "term {idx}"),
+            None => assert!(host.is_err(), "conflict {idx}: {host:?}"),
+        }
+        Ok(())
+    }
+
+    fn authorize_next(&mut self, idx: usize) -> TestResult {
+        let Some(model) = &mut self.model else {
+            return Ok(());
+        };
+        let generation = model.active_generation();
+        let next_generation = generation.saturating_add(1);
+        let host = authorize_reissue(
+            self.cell.as_mut().ok_or(CLOSED)?,
+            &self.cmd_id,
+            generation,
+            next_generation,
+        );
+        let kind = Kind::Reconciliation {
+            decision: ReconciliationDecision::AuthorizeReissue { next_generation },
+            commit_seq: self.seq,
+        };
+        let operation = self.op_key.ok_or("operation key")?;
+        let model_ok = apply_record(model, operation, generation, kind).is_some();
+        assert_eq!(host.is_ok(), model_ok, "auth {idx}");
+        Ok(())
+    }
+
+    fn attach_late(&mut self, idx: usize, generation: u64, ok: bool, tag: u8) -> TestResult {
+        let (Some(model), Some(proof)) = (&mut self.model, self.proofs.get(&generation).copied())
+        else {
+            return Ok(());
+        };
+        let value = rv(json!({ "ok": ok, "lateTag": tag }))?;
+        let digest = outcome_digest(&value)?;
+        let host =
+            self.cell
+                .as_mut()
+                .ok_or(CLOSED)?
+                .record_late_outcome(&self.cmd_id, proof, ok, &value);
+        let kind = Kind::Outcome {
+            evidence: OutcomeEvidence::DispatchProof { proof },
+            ok,
+            outcome_digest: digest,
+            commit_seq: self.seq,
+        };
+        let operation = self.op_key.ok_or("operation key")?;
+        let model_ok = apply_record(model, operation, generation, kind).is_some();
+        assert_eq!(host.is_ok(), model_ok, "late {idx}");
+        Ok(())
+    }
+
+    fn consume_active(&mut self, idx: usize) -> TestResult {
+        let Some(model) = &mut self.model else {
+            return Ok(());
+        };
+        let generation = model.active_generation();
+        let host = consume_result(self.cell.as_mut().ok_or(CLOSED)?, &self.cmd_id, generation);
+        let kind = Kind::Consumed {
+            commit_seq: self.seq,
+        };
+        let operation = self.op_key.ok_or("operation key")?;
+        let model_ok = apply_record(model, operation, generation, kind).is_some();
+        assert_eq!(host.is_ok(), model_ok, "consume {idx}");
+        Ok(())
+    }
+
+    fn reopen(&mut self) -> TestResult {
+        let mut cell = self.cell.take().ok_or(CLOSED)?;
         cell.advance_to(LogicalTime::from_millis(10));
         drop(cell);
-        check_projection_parity(&open_cell(&path).map_err(|_err| TestCaseError::fail("reopen"))?, &cmd_id.0)?;
+        self.cell = Some(open_cell(&self.path)?);
+        Ok(())
     }
+
+    fn check_head(&self) -> TestResult {
+        let Some(model) = &self.model else {
+            return Ok(());
+        };
+        let host = self
+            .cell
+            .as_ref()
+            .ok_or(CLOSED)?
+            .owner()
+            .read()
+            .outbox_ledger(&self.cmd_id.0)?
+            .ok_or("host ledger")?;
+        let normal = |state: OutboxState| {
+            if matches!(state, OutboxState::Consumed { .. }) {
+                OutboxState::Consumed { commit_seq: 0 }
+            } else {
+                state
+            }
+        };
+        assert_eq!(
+            normal(host.head_projection().state),
+            normal(model.head_projection().state)
+        );
+        assert_eq!(host.active_generation(), model.active_generation());
+        Ok(())
+    }
+
+    fn finish(mut self) -> TestResult {
+        let mut cell = self.cell.take().ok_or(CLOSED)?;
+        cell.advance_to(LogicalTime::from_millis(10));
+        drop(cell);
+        check_projection_parity(&open_cell(&self.path)?, &self.cmd_id.0)
+    }
+}
+
+#[test]
+fn outbox_record_log_replay_equals_projected_head() {
+    assert_hegel(48, |tc| {
+        let steps = draw(&tc, VecOf(step_strategy(), 1..20));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut replay = Replay::open(&dir.path().join("prop.sqlite")).expect("open_cell");
+        for (idx, step) in steps.into_iter().enumerate() {
+            replay.step(idx, step).expect("replay step");
+        }
+        replay.finish().expect("projection parity after reopen");
+    });
 }

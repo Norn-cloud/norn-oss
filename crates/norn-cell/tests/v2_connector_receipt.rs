@@ -2,6 +2,7 @@
 //! deduplication, crash recovery across perform/record/commit boundaries,
 //! single-use receipt consumption, and mismatch/unqualified-provider fencing.
 
+use crate::hegel_support::{assert_hegel, draw};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -194,8 +195,8 @@ fn build_pack() -> Result<Pack, Box<dyn Error>> {
     let cst = |id: &str, val: &str| json!({"ruleId": id, "ruleVersion": "3", "params": {}, "output": st, "slice": [], "program": {"params": [], "body": {"result": 0, "lets": [{"id": 0, "ty": st, "op": {"kind": "const", "value": {"kind": "enum", "value": val}}}]}}});
     let mk_disp = |aid: &str, dedup: &str, tool: &str| json!({"actionId": aid, "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "writes": [{"entityKind": ORDER, "change": "modified"}], "extensions": {ext: {"action": {"contract": {"actionId": aid, "actionVersion": "2", "bindings": [{"mode": "pin", "name": "order", "objectType": ORDER}]}, "inputSchema": {}, "slice": [], "preconditions": [], "refusals": [], "scope": [], "writes": [{"binding": "order", "objectType": ORDER, "property": "status", "rule": cst(&format!("{aid}.status"), "dispatched")}], "commands": [{"connector": "order.payments.connector", "operation": "create", "doctype": "Charge", "fields": {"order": "ids.order"}, "functionBinding": {"manifestDigest": m_ok.0, "executionProfile": prof.0, "receivingAction": "order.confirm", "authority": {"kind": "service", "id": AUTHORITY_ID}, "runBinding": "order", "dedupContract": dedup, "toolBinding": tool, "deadlineAfter": "PT1H", "freshness": "relevant_state", "pinBindings": ["order"], "retry": {"maxAttempts": 2, "maxCostUnits": 10}}}]}}}});
     let mk_conf = |aid: &str, m: &Digest| json!({"actionId": aid, "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "writes": [{"entityKind": ORDER, "change": "modified"}], "extensions": {ext: {"action": {"contract": {"actionId": aid, "actionVersion": "2", "bindings": [{"mode": "pin", "name": "order", "objectType": ORDER}]}, "inputSchema": {"receipt": {"kind": "text", "maxBytes": 128}}, "slice": [], "preconditions": [], "refusals": [], "scope": [], "writes": [{"binding": "order", "objectType": ORDER, "property": "status", "rule": cst(&format!("{aid}.status"), "confirmed")}], "acceptReceipt": {"binding": "order", "referenceField": "receipt", "manifestDigest": m.0, "digestProperty": "receipt_digest", "resultBindings": {"charge_id": "charge_id"}}}}}});
-    let (d_idem, d_none, c_ok, c_wr, c_wm) = (mk_disp("order.dispatch", "operationKeyIdempotent", "charge_idem"), mk_disp("order.dispatch_unqualified", "none", "charge_none"), mk_conf("order.confirm", &m_ok), mk_conf("order.wrong_receiver", &m_ok), mk_conf("order.wrong_manifest", &m_other));
-    let artifacts = vec![entity, conn, env("order.dispatch.action", "action", "dispatch", d_idem.clone())?, env("order.dispatch_unqualified.action", "action", "dispatch_unqualified", d_none.clone())?, env("order.confirm.action", "action", "confirm", c_ok.clone())?, env("order.wrong_receiver.action", "action", "wrong_receiver", c_wr.clone())?, env("order.wrong_manifest.action", "action", "wrong_manifest", c_wm.clone())?];
+    let (d_idem, d_none, c_ok, c_wr, c_mismatch) = (mk_disp("order.dispatch", "operationKeyIdempotent", "charge_idem"), mk_disp("order.dispatch_unqualified", "none", "charge_none"), mk_conf("order.confirm", &m_ok), mk_conf("order.wrong_receiver", &m_ok), mk_conf("order.wrong_manifest", &m_other));
+    let artifacts = vec![entity, conn, env("order.dispatch.action", "action", "dispatch", d_idem.clone())?, env("order.dispatch_unqualified.action", "action", "dispatch_unqualified", d_none.clone())?, env("order.confirm.action", "action", "confirm", c_ok.clone())?, env("order.wrong_receiver.action", "action", "wrong_receiver", c_wr.clone())?, env("order.wrong_manifest.action", "action", "wrong_manifest", c_mismatch.clone())?];
     let registry = BTreeSet::new();
     let errs: Vec<_> = check_artifact_set(&artifacts, &EntityArtifactSetContext { registry: &registry, base: &[], tenant: None }).into_iter().filter(norn_checker::Diagnostic::is_error).collect();
     assert!(errs.is_empty(), "pack must pass Ring-0 admission: {errs:?}");
@@ -203,7 +204,7 @@ fn build_pack() -> Result<Pack, Box<dyn Error>> {
     let mut defs = kernel_record_types_recording_claim_deltas();
     defs.push(function_command_record_type());
     defs.push(decode::<ObjectTypeDef>(order_obj)?);
-    Ok(Pack { model: Model::from_definitions(&defs, &[])?, policy, dispatch_idem: decode(d_idem)?, dispatch_none: decode(d_none)?, confirm: decode(c_ok)?, wrong_receiver: decode(c_wr)?, wrong_manifest: decode(c_wm)? })
+    Ok(Pack { model: Model::from_definitions(&defs, &[])?, policy, dispatch_idem: decode(d_idem)?, dispatch_none: decode(d_none)?, confirm: decode(c_ok)?, wrong_receiver: decode(c_wr)?, wrong_manifest: decode(c_mismatch)? })
 }
 
 #[rustfmt::skip]
@@ -224,8 +225,8 @@ fn seed_order(cell: &mut Sqlite, id: &str, status: &str) -> TestResult {
 #[rustfmt::skip]
 fn invoke_v2(cell: &mut Sqlite, pack: &Pack, action: &ActionRoot, aid: &str, key: &str, body: Value) -> Result<ActionOutcome, String> {
     let (types, authz, input) = (TypeCatalog::new(pack.model.object_types()), AllowV2(&pack.policy), serde_json::from_value::<JsonObject>(body).map_err(|e| e.to_string())?);
-    let call = ActionCall { action, action_artifact_id: aid, action_version: "1.0.0", scope: BTreeMap::from([("orgId".to_owned(), "org_demo".to_owned()), ("environmentId".to_owned(), "dev".to_owned())]), actor: "user:ops".to_owned(), approved_intent: None, input, idempotency_key: key.to_owned(), object_type: None, trace: None, turn: DecisionTurn { id: format!("turn-{key}"), now: LogicalTime::from_millis(NOW_MS), world: World::Main, consumes: None } };
-    commit_action(cell, &types, &call, &authz).map_err(|r| if let norn_kernel::ActionRefusal::V2Domain { refusal, .. } = &r { refusal.code.clone() } else { r.code().to_owned() })
+    let request = ActionCall { action, action_artifact_id: aid, action_version: "1.0.0", scope: BTreeMap::from([("orgId".to_owned(), "org_demo".to_owned()), ("environmentId".to_owned(), "dev".to_owned())]), actor: "user:ops".to_owned(), approved_intent: None, input, idempotency_key: key.to_owned(), object_type: None, trace: None, turn: DecisionTurn { id: format!("turn-{key}"), now: LogicalTime::from_millis(NOW_MS), world: World::Main, consumes: None } };
+    commit_action(cell, &types, &request, &authz).map_err(|r| if let norn_kernel::ActionRefusal::V2Domain { refusal, .. } = &r { refusal.code.clone() } else { r.code().to_owned() })
 }
 
 #[rustfmt::skip]
@@ -236,8 +237,9 @@ fn make_receipt(d: &DispatchedCommand, charge_id: &str) -> Result<FunctionReceip
 
 #[test]
 #[rustfmt::skip]
-fn connector_function_crash_recovery_dedup_and_single_use_commit() -> TestResult {
-    norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(3), &("key-[a-z]{1,14}"), |key| {
+fn connector_function_crash_recovery_dedup_and_single_use_commit() {
+    assert_hegel(3, |tc| {
+        let key = draw(&tc, "key-[a-z]{1,14}");
         let run = || -> TestResult {
             let (pack, provider, dir) = (build_pack()?, HttpProvider::start()?, tempfile::tempdir()?);
             let path = dir.path().join("cell.sqlite");
@@ -300,15 +302,15 @@ fn connector_function_crash_recovery_dedup_and_single_use_commit() -> TestResult
             }
             Ok(())
         };
-        run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+        run().unwrap_or_else(|error| panic!("{error}"));
     });
-    Ok(())
 }
 
 #[test]
 #[rustfmt::skip]
-fn connector_function_refuses_mismatches_and_fences_unqualified_unknown_outcomes() -> TestResult {
-    norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(3), &("key-[a-z]{1,14}"), |key| {
+fn connector_function_refuses_mismatches_and_fences_unqualified_unknown_outcomes() {
+    assert_hegel(3, |tc| {
+        let key = draw(&tc, "key-[a-z]{1,14}");
         let run = || -> TestResult {
             let (pack, provider, dir) = (build_pack()?, HttpProvider::start()?, tempfile::tempdir()?);
             let u_path = dir.path().join("unqualified.sqlite");
@@ -355,7 +357,6 @@ fn connector_function_refuses_mismatches_and_fences_unqualified_unknown_outcomes
             assert!(matches!(invoke_v2(&mut cell, &pack, &pack.confirm, "order.confirm.action", "ok-confirm", json!({"ids": {"order": "ord-2"}, "input": {"receipt": digest.0}})), Ok(ActionOutcome::Committed { .. })));
             Ok(())
         };
-        run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+        run().unwrap_or_else(|error| panic!("{error}"));
     });
-    Ok(())
 }

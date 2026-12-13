@@ -8,6 +8,7 @@
 )]
 
 use super::common;
+use crate::hegel_support::{assert_hegel, draw};
 
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::read::{LinkDirection, LinkPagePosition, LinkReadPage};
@@ -67,15 +68,18 @@ fn links(
         .expect("reads link page")
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn link_pages_use_stable_keyset_positions_and_report_creation_commit(source in "source-[a-z]{1,30}") {
+#[test]
+fn link_pages_use_stable_keyset_positions_and_report_creation_commit() {
+    assert_hegel(5, |tc| {
+        let source = draw(&tc, "source-[a-z]{1,30}");
         let mut store = HostStore::open_in_memory(node_model()).expect("opens store");
         store
             .commit(&CommitBatch {
                 logical_time: 1,
-                facts: [source.as_str(), "a", "b", "c"].into_iter().map(create).collect(),
+                facts: [source.as_str(), "a", "b", "c"]
+                    .into_iter()
+                    .map(create)
+                    .collect(),
                 links: ["a", "b", "c"]
                     .into_iter()
                     .map(|target| named_link("related", source.as_str(), target))
@@ -102,7 +106,7 @@ proptest::proptest! {
             assert_eq!(page.next_after, next);
             at = page.next_after;
         }
-    }
+    });
 }
 
 fn related(add: bool) -> LinkChange {
@@ -132,14 +136,17 @@ fn named_link(link: &str, source: &str, target: &str) -> LinkChange {
     }
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn both_direction_pages_merge_ordered_indexes_dedupe_self_links_and_filter_link_type(anchor in "anchor-[a-z]{1,30}") {
+#[test]
+fn both_direction_pages_merge_ordered_indexes_dedupe_self_links_and_filter_link_type() {
+    assert_hegel(5, |tc| {
+        let anchor = draw(&tc, "anchor-[a-z]{1,30}");
         let mut store = HostStore::open_in_memory(node_model()).expect("opens store");
         store
             .commit(&CommitBatch {
-                facts: ["a", anchor.as_str(), "b"].into_iter().map(create).collect(),
+                facts: ["a", anchor.as_str(), "b"]
+                    .into_iter()
+                    .map(create)
+                    .collect(),
                 links: vec![
                     named_link("related", "a", anchor.as_str()),
                     named_link("related", anchor.as_str(), anchor.as_str()),
@@ -156,7 +163,8 @@ proptest::proptest! {
         assert_eq!(
             all.items
                 .iter()
-                .filter(|item| item.edge.source == anchor.as_str() && item.edge.target == anchor.as_str())
+                .filter(|item| item.edge.source == anchor.as_str()
+                    && item.edge.target == anchor.as_str())
                 .count(),
             1
         );
@@ -176,7 +184,7 @@ proptest::proptest! {
         assert_eq!(mentions.items.len(), 1);
         assert_eq!(mentions.items[0].edge.link, "mentions");
         assert_eq!(mentions.items[0].edge.target, "a");
-    }
+    });
 }
 
 fn link_commit(store: &mut HostStore, change: LinkChange) -> u64 {
@@ -219,10 +227,10 @@ fn seeded(path: &std::path::Path) -> HostStore {
     store
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn creation_survives_replacement_reopen_and_resets_after_removal_or_cascade(repeats in 1usize..8) {
+#[test]
+fn creation_survives_replacement_reopen_and_resets_after_removal_or_cascade() {
+    assert_hegel(5, |tc| {
+        let repeats = draw(&tc, 1usize..8);
         let directory = tempfile::tempdir().expect("directory");
         let path = directory.path().join("cell.sqlite");
         let mut store = seeded(&path);
@@ -246,9 +254,15 @@ proptest::proptest! {
                 ..batch()
             })
             .expect("cascade");
-        let recreate = CommitBatch { facts: vec![create("source")], ..batch() };
+        let recreate = CommitBatch {
+            facts: vec![create("source")],
+            ..batch()
+        };
         let deleted = store.read().dump().expect("deleted state");
-        assert!(matches!(store.commit(&recreate), Err(CellError::IdentityReuse)));
+        assert!(matches!(
+            store.commit(&recreate),
+            Err(CellError::IdentityReuse)
+        ));
         assert_eq!(store.read().dump().expect("authored refusal"), deleted);
         store
             .commit(&CommitBatch {
@@ -264,11 +278,14 @@ proptest::proptest! {
         assert_eq!(creation(&store).expect("cascaded link").len(), 0);
         let after_cascade = link_commit(&mut store, related(true));
         assert_eq!(creation(&store).expect("new life"), vec![after_cascade]);
-    }
+    });
+}
 
-    #[test]
-    fn additive_legacy_schema_preserves_unambiguous_evidence_and_refuses_ambiguous_creation(repeats in 1usize..8) {
+#[test]
+fn additive_legacy_schema_preserves_unambiguous_evidence_and_refuses_ambiguous_creation() {
+    assert_hegel(5, |tc| {
         use norn_cell::engine::{NativeEngine, SqlEngine};
+        let repeats = draw(&tc, 1usize..8);
 
         let directory = tempfile::tempdir().expect("directory");
         let path = directory.path().join("cell.sqlite");
@@ -284,7 +301,9 @@ proptest::proptest! {
         drop_creation();
         let mut store = open(&path, "additive migration");
         assert_eq!(creation(&store).expect("legacy first add"), vec![first]);
-        for _ in 0..repeats { link_commit(&mut store, related(true)); }
+        for _ in 0..repeats {
+            link_commit(&mut store, related(true));
+        }
         assert_eq!(creation(&store).expect("kept legacy add"), vec![first]);
         drop(store);
         drop_creation();
@@ -301,10 +320,13 @@ proptest::proptest! {
         link_commit(&mut store, related(false));
         let recreated = link_commit(&mut store, related(true));
         assert_eq!(creation(&store).expect("recorded anew"), vec![recreated]);
-    }
+    });
+}
 
-    #[test]
-    fn interface_target_type_change_with_the_same_key_starts_new_creation(key in "target-[a-z]{1,20}") {
+#[test]
+fn interface_target_type_change_with_the_same_key_starts_new_creation() {
+    assert_hegel(5, |tc| {
+        let key = draw(&tc, "target-[a-z]{1,20}");
         let definitions = [
             json!({
                 "name": "test.Node", "properties": [],
@@ -320,8 +342,9 @@ proptest::proptest! {
         .collect::<Vec<_>>();
         let interface = serde_json::from_value(json!({"name": "test.Target", "properties": []}))
             .expect("interface");
-        let model = norn_cell::Model::from_definitions_with_interfaces(&definitions, &[], &[interface])
-            .expect("model");
+        let model =
+            norn_cell::Model::from_definitions_with_interfaces(&definitions, &[], &[interface])
+                .expect("model");
         let mut store = HostStore::open_in_memory(model).expect("store");
         store
             .commit(&CommitBatch {
@@ -348,14 +371,14 @@ proptest::proptest! {
         assert_eq!(creation(&store).expect("other target"), vec![changed]);
         link_commit(&mut store, add("test.TargetB"));
         assert_eq!(creation(&store).expect("same new target"), vec![changed]);
-    }
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn oversized_raw_candidates_and_lookahead_do_not_block_readable_edges(width in 16_777_217usize..18_000_000) {
+#[test]
+fn oversized_raw_candidates_and_lookahead_do_not_block_readable_edges() {
+    assert_hegel(3, |tc| {
         use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
+        let width = draw(&tc, 16_777_217usize..18_000_000);
         let directory = tempfile::tempdir().expect("cell directory");
         let path = directory.path().join("cell.sqlite");
         let mut store = open(&path, "cell");
@@ -375,7 +398,11 @@ proptest::proptest! {
         engine
             .execute(
                 "UPDATE _norn_link_version SET target = ?1 WHERE source = ?2 AND target = ?3",
-                &[SqlValue::from("b".repeat(width)), SqlValue::from("anchor"), SqlValue::from("b")],
+                &[
+                    SqlValue::from("b".repeat(width)),
+                    SqlValue::from("anchor"),
+                    SqlValue::from("b"),
+                ],
             )
             .expect("legacy candidate");
         drop(engine);
@@ -397,8 +424,10 @@ proptest::proptest! {
                 )
                 .expect("bounded candidate page");
             targets.extend(page.items.into_iter().map(|item| item.edge.target));
-            saw_internal_skip |=
-                page.next_after.as_ref().is_some_and(|position| position.row_locator.is_some());
+            saw_internal_skip |= page
+                .next_after
+                .as_ref()
+                .is_some_and(|position| position.row_locator.is_some());
             if !page.has_more_candidates {
                 break;
             }
@@ -406,7 +435,7 @@ proptest::proptest! {
         }
         assert_eq!(targets, ["a", "z"]);
         assert!(saw_internal_skip);
-    }
+    });
 }
 
 fn inherited_interface_target_model() -> norn_cell::Model {
@@ -423,10 +452,10 @@ fn inherited_interface_target_model() -> norn_cell::Model {
         .expect("model")
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn incoming_interface_dependencies_cover_empty_add_remove_and_inherited_target_reads(source in "source-[a-z]{1,20}") {
+#[test]
+fn incoming_interface_dependencies_cover_empty_add_remove_and_inherited_target_reads() {
+    assert_hegel(5, |tc| {
+        let source = draw(&tc, "source-[a-z]{1,20}");
         let mut store =
             HostStore::open_in_memory(inherited_interface_target_model()).expect("store");
         store
@@ -476,19 +505,25 @@ proptest::proptest! {
                 assert_eq!(page.items[0].edge.target_type, "test.Target");
             }
             let dependencies = decode.take_dependencies().expect("complete capture");
-            for object_type in ["test.TargetChild", "test.TargetA", "test.SubTarget", "test.Target"]
-            {
+            for object_type in [
+                "test.TargetChild",
+                "test.TargetA",
+                "test.SubTarget",
+                "test.Target",
+            ] {
                 assert!(
-                    dependencies.entries.contains(&norn_cell::reactive::Dependency::Links {
-                        object_type: object_type.to_owned(),
-                        key: "target".to_owned(),
-                        link: Some("related".to_owned()),
-                        outgoing: false,
-                        incoming: true,
-                    }),
+                    dependencies
+                        .entries
+                        .contains(&norn_cell::reactive::Dependency::Links {
+                            object_type: object_type.to_owned(),
+                            key: "target".to_owned(),
+                            link: Some("related".to_owned()),
+                            outgoing: false,
+                            incoming: true,
+                        }),
                     "stage {stage}: stored interface/ancestor aliases must intersect the captured range"
                 );
             }
         }
-    }
+    });
 }

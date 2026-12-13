@@ -1,6 +1,7 @@
 //! QUERY-ENGINE-1: frontier parity, bulk typing and staged dataset publication.
 use super::analytics_backend::{self, Engine, Settings};
 use super::query_support::{CLOCK, TYPE, fixture, fixture_model, load_batch, object_type};
+use crate::hegel_support::{assert_hegel, draw, gs};
 const WORLD: &str = norn_cell::MAIN_WORLD;
 
 fn main_context() -> QueryContext {
@@ -315,10 +316,10 @@ fn mirror_histories_match_live_and_historical_envelopes() {
     }).settings(property_settings(24)).run();
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn original_yield_tracks_correction_and_retraction(corrected in 68_000i64..75_000) {
+#[test]
+fn original_yield_tracks_correction_and_retraction() {
+    assert_hegel(5, |tc| {
+        let corrected = draw(&tc, 68_000i64..75_000);
         let (_dir, engine) = engine();
         let (mut original, question, mut ctx) = fixture();
         ctx.world = WORLD.into();
@@ -332,7 +333,7 @@ proptest::proptest! {
             apply(&mut original, 0, vec![fact], Vec::new());
             parity(&original, &engine, &question, &ctx).expect("corrected yield");
         }
-    }
+    });
 }
 
 fn profile(source: Source, column: &str, model_pin: String) -> ProfileRequest {
@@ -342,10 +343,10 @@ fn profile(source: Source, column: &str, model_pin: String) -> ProfileRequest {
     request
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn mirror_refusals_preserve_the_last_visible_generation(recovered in 1i64..1000) {
+#[test]
+fn mirror_refusals_preserve_the_last_visible_generation() {
+    assert_hegel(5, |tc| {
+        let recovered = draw(&tc, 1i64..1000);
         let (dir, engine) = engine();
         let plan = metal_plan(100);
         let mut store = cell(&[conversion([3, 3])]);
@@ -372,16 +373,16 @@ proptest::proptest! {
         let mut update = delta.expect("delta").request;
 
         #[rustfmt::skip]
-        let cases: [(_, fn(&mut analytics::SyncRequest)); 4] = [
-            ("skipped", |r| r.after = r.after.saturating_add(5)),
-            ("missing schemas", |r| r.schema_pins.clear()),
-            ("changed schema", |r| r.schema_pins.values_mut().for_each(|pin| pin.push('x'))),
-            ("cast", |r| {
-                let number = r.rows.iter_mut().filter_map(|row| row.values.as_mut()).flatten()
-                    .find(|v| matches!(v, analytics::Value::Number(_))).expect("numeric column");
-                *number = analytics::Value::Number("invalid".into());
-            }),
-        ];
+           let cases: [(_, fn(&mut analytics::SyncRequest)); 4] = [
+               ("skipped", |r| r.after = r.after.saturating_add(5)),
+               ("missing schemas", |r| r.schema_pins.clear()),
+               ("changed schema", |r| r.schema_pins.values_mut().for_each(|pin| pin.push('x'))),
+               ("cast", |r| {
+                   let number = r.rows.iter_mut().filter_map(|row| row.values.as_mut()).flatten()
+                       .find(|v| matches!(v, analytics::Value::Number(_))).expect("numeric column");
+                   *number = analytics::Value::Number("invalid".into());
+               }),
+           ];
         for (name, change) in cases {
             let mut request = update.clone();
             change(&mut request);
@@ -392,11 +393,11 @@ proptest::proptest! {
                 &error.code
             };
             let expected = match name {
-     "skipped" => "analytics.frontier_moved",
-     "cast" => "refused",
-     _ => "core.compute.stale_input",
-     };
-     assert_eq!(refusal, expected, "{name}");
+                "skipped" => "analytics.frontier_moved",
+                "cast" => "refused",
+                _ => "core.compute.stale_input",
+            };
+            assert_eq!(refusal, expected, "{name}");
             assert_eq!(engine.frontier(&frontier).expect("frontier"), visible);
             assert_eq!(rows(), count);
             let unchanged = response(&engine, &saved).expect("saved");
@@ -409,7 +410,11 @@ proptest::proptest! {
                 .code
         };
         let future = prepare(&store);
-        assert_eq!(evaluate_code(&future), "analytics.frontier_behind", "future");
+        assert_eq!(
+            evaluate_code(&future),
+            "analytics.frontier_behind",
+            "future"
+        );
         sync(&store, &engine, WORLD);
         let earlier = response(&engine, &saved).expect("earlier frontier");
         assert_eq!(earlier.buckets, first.buckets);
@@ -429,10 +434,18 @@ proptest::proptest! {
             *scope = SCOPE.into();
             *model = Some("foreign".into());
         }
-        assert_eq!(profile_code(&bad), "core.compute.unsupported_engine", "profile model");
+        assert_eq!(
+            profile_code(&bad),
+            "core.compute.unsupported_engine",
+            "profile model"
+        );
         bad.source = future.source;
         bad.model_pin = "foreign".into();
-        assert_eq!(evaluate_code(&bad), "core.compute.stale_input", "evaluation pin");
+        assert_eq!(
+            evaluate_code(&bad),
+            "core.compute.stale_input",
+            "evaluation pin"
+        );
 
         let mut reset = frontier;
         reset.model_pin = "foreign".into();
@@ -442,8 +455,7 @@ proptest::proptest! {
         assert_eq!(engine.frontier(&reset).expect("frontier"), other);
         drop(engine);
         assert_eq!(rows(), 0);
-
-    }
+    });
 }
 
 fn bucket_key(group: &GroupKey) -> String {
@@ -464,10 +476,10 @@ fn bucket_matches(bucket: &analytics::BucketTotals, expected: &QueryResult) {
     assert_eq!(usize::try_from(bucket.count).ok(), Some(row.members.len()));
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn overflow_pages_reconstruct_member_digests(limit in 20u32..200) {
+#[test]
+fn overflow_pages_reconstruct_member_digests() {
+    assert_hegel(5, |tc| {
+        let limit = draw(&tc, 20u32..200);
         let (_dir, engine) = engine();
         let (narrow, wide) = (metal_plan(3), metal_plan(limit));
         let mut store = cell(&[conversion([3, 3])]);
@@ -486,7 +498,9 @@ proptest::proptest! {
         let wide_answer = store.evaluate_question(&wide, ctx.clone(), |_| Ok(true));
         let expected = wide_answer.expect("wide exact");
         sync(&store, &engine, WORLD);
-        let prepared = store.analytics_prepare(&narrow, ctx, &tenant()).expect("prepared");
+        let prepared = store
+            .analytics_prepare(&narrow, ctx, &tenant())
+            .expect("prepared");
         let wire = response(&engine, prepared.request()).expect("digest answer");
         assert_eq!(wire.buckets.len(), expected.rows.len());
         for bucket in &wire.buckets {
@@ -516,7 +530,9 @@ proptest::proptest! {
             assert_eq!(members, exact.members.keys().cloned().collect());
             assert_eq!(digest.finish(), bucket.digest);
         }
-        let answer = store.analytics_answer(prepared, wire).expect("accepted digests");
+        let answer = store
+            .analytics_answer(prepared, wire)
+            .expect("accepted digests");
         for (key, actual) in answer.rows {
             let expected = &expected.rows[&key];
             assert_eq!(actual.null_counts, expected.null_counts);
@@ -524,7 +540,7 @@ proptest::proptest! {
             assert_eq!(actual.member_count, count);
             assert!(actual.members.is_empty());
         }
-    }
+    });
 }
 
 fn csv(engine: &Engine, bytes: &str) -> (tempfile::NamedTempFile, String) {
@@ -562,10 +578,10 @@ const SILVER: &str = "silver,2026-10-21T08:00:00+02:00,2,1,0";
 const BAD_TIME: &str = "gold,not-a-time,1,1,0";
 const BAD_DECIMAL: &str = "gold,2026-10-23T12:00:00Z,abc,1,0";
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn csv_typing_and_atomic_publication(invalid in "[a-f0-9]{64}") {
+#[test]
+fn csv_typing_and_atomic_publication() {
+    assert_hegel(5, |tc| {
+        let invalid = draw(&tc, "[a-f0-9]{64}");
         let (dir, engine) = engine();
         let plan = metal_plan(100);
         let bytes = format!(
@@ -588,11 +604,18 @@ proptest::proptest! {
             let got = engine.load(request, file.path()).expect("typed load");
             let (id, rows, held, reasons) = (&request.load, got.rows, got.rejected, got.reasons);
             let lawful = id == "laws";
-     assert_eq!((rows, held), if lawful { (1, 6) } else { (2, 5) });
-     let mut expected = std::collections::BTreeMap::from([("bulk.not_decimal".to_owned(), 1), ("bulk.required".to_owned(), 1), ("bulk.scale_exceeded".to_owned(), 1)]);
-     if lawful { expected.insert("bulk.below_min".to_owned(), 3); }
-     else { expected.insert("bulk.not_timestamp".to_owned(), 2); }
-     assert_eq!(reasons, expected);
+            assert_eq!((rows, held), if lawful { (1, 6) } else { (2, 5) });
+            let mut expected = std::collections::BTreeMap::from([
+                ("bulk.not_decimal".to_owned(), 1),
+                ("bulk.required".to_owned(), 1),
+                ("bulk.scale_exceeded".to_owned(), 1),
+            ]);
+            if lawful {
+                expected.insert("bulk.below_min".to_owned(), 3);
+            } else {
+                expected.insert("bulk.not_timestamp".to_owned(), 2);
+            }
+            assert_eq!(reasons, expected);
         }
         for name in ["unchecked", "digest"] {
             let mut request = base.clone();
@@ -603,7 +626,14 @@ proptest::proptest! {
                 request.file.sha256 = invalid.clone();
             }
             let fault = engine.load(&request, file.path()).expect_err(name);
-            assert_eq!(fault.code, if name == "unchecked" { "bulk.unsupported_law" } else { "bulk.digest_mismatch" });
+            assert_eq!(
+                fault.code,
+                if name == "unchecked" {
+                    "bulk.unsupported_law"
+                } else {
+                    "bulk.digest_mismatch"
+                }
+            );
         }
 
         let (quoted, sha) = csv(
@@ -639,7 +669,7 @@ proptest::proptest! {
             analytics_backend::dataset_rows(dir.path(), &tenant(), TYPE),
             3
         );
-    }
+    });
 }
 
 #[test]
@@ -812,10 +842,10 @@ fn stored_object(file: &analytics::LandedFile) -> StoredObject {
     }
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn landing_cache_and_replay_bind_the_original_attempt(page in 8u32..128) {
+#[test]
+fn landing_cache_and_replay_bind_the_original_attempt() {
+    assert_hegel(5, |tc| {
+        let page = draw(&tc, 8u32..128);
         let (dir, engine) = engine();
         let plan = metal_plan(100);
         let bytes = format!("{HEADER}\n{GOOD}\n{SILVER}\n{BAD_TIME}\n{BAD_DECIMAL}\n");
@@ -848,7 +878,10 @@ proptest::proptest! {
         let data = landed.data.as_ref().expect("data");
         let held = landed.held.as_ref().expect("held");
         assert_eq!((data.rows, held.rows), (2, 2));
-        assert_eq!((landed.load.rows, landed.load.rejected), (data.rows, held.rows));
+        assert_eq!(
+            (landed.load.rows, landed.load.rejected),
+            (data.rows, held.rows)
+        );
         let range = landed.valid_time.first().expect("valid-time range");
         assert_eq!(landed.valid_time.len(), 1);
         assert_eq!(range.column, "occurred_at");
@@ -916,5 +949,5 @@ proptest::proptest! {
         let reopened = open_engine(dir.path());
         let actual = response(&reopened, &query).expect("cache rebuild");
         assert_eq!(actual.buckets, expected.buckets);
-    }
+    });
 }

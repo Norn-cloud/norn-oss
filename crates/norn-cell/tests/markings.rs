@@ -8,6 +8,7 @@
 
 //! Durable classification snapshots, mapping lineage, and declassification.
 
+use crate::hegel_support::{assert_hegel, draw, gs};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -23,7 +24,7 @@ use norn_cell::{
 };
 use norn_ir::{FactChange, ObjectTypeDef, ObjectTypeName, PropertyId, RuntimeValue as Value};
 use norn_kernel::{CellHost as _, FactExpectation, FactKey, FactVersion};
-use norn_testkit::hegel::{Hegel, Settings, generators as gs};
+use norn_testkit::hegel::{Hegel, Settings};
 use serde_json::{Value as Json, json};
 
 use super::builders::{delete_row, put_row, writes_batch};
@@ -248,12 +249,17 @@ fn raw_db_state(eng: &NativeEngine) -> BTreeMap<String, Vec<Vec<SqlValue>>> {
 
 const SUB_SEED: &str = r"DROP INDEX _norn_marking_current_nonempty; INSERT INTO _norn_marking_subject (subject, world, object_type, id) VALUES (1, 'main', 'marking.Contact', 'row');";
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn malformed_marking_slots_refuse_without_rewriting_storage(malformed in "bad[a-z]{0,64}") {
+#[test]
+fn malformed_marking_slots_refuse_without_rewriting_storage() {
+    assert_hegel(3, |tc| {
+        let malformed = draw(&tc, "bad[a-z]{0,64}");
         let m = contact_model("value", &[CONTACT]);
-        let defects = ["nullable_world", "wrong_primary_key", "version_text", "invalid_markings"];
+        let defects = [
+            "nullable_world",
+            "wrong_primary_key",
+            "version_text",
+            "invalid_markings",
+        ];
         for legacy in [true, false] {
             for table in ["_norn_marking_current", "_norn_marking_version"] {
                 for defect in defects {
@@ -269,7 +275,11 @@ proptest::proptest! {
                     };
                     for slot in ["_norn_marking_current", "_norn_marking_version"] {
                         let fault = if slot == table { defect } else { "" };
-                        let req = if fault == "nullable_world" { "" } else { " NOT NULL" };
+                        let req = if fault == "nullable_world" {
+                            ""
+                        } else {
+                            " NOT NULL"
+                        };
                         let sfx = match (fault, slot) {
                             ("wrong_primary_key", _) => "",
                             (_, "_norn_marking_version") => ", property, version",
@@ -320,7 +330,7 @@ proptest::proptest! {
                 }
             }
         }
-    }
+    });
 }
 
 #[test]
@@ -379,19 +389,14 @@ fn restored_marking_lineage_preserves_large_values_and_reused_keys() {
         .enable_all()
         .build()
         .expect("runtime");
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(4),
-        &(24_000usize..=25_000),
-        |width| {
-            runtime.block_on(
-                exact_property_and_reference_operands_keep_their_lineage_on_restore(width),
-            );
-            runtime.block_on(
-                hierarchy_tombstones_keep_concrete_and_sibling_lineage_through_restore(width),
-            );
-            Ok(())
-        },
-    );
+    assert_hegel(4, |tc| {
+        let width = draw(&tc, 24_000usize..=25_000);
+        runtime
+            .block_on(exact_property_and_reference_operands_keep_their_lineage_on_restore(width));
+        runtime.block_on(
+            hierarchy_tombstones_keep_concrete_and_sibling_lineage_through_restore(width),
+        );
+    });
 }
 
 async fn exact_property_and_reference_operands_keep_their_lineage_on_restore(width: usize) {
@@ -510,10 +515,10 @@ fn assert_operand_history(s: &mut HostStore) {
     }
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn destination_pins_do_not_classify_unrelated_outputs(key in "source-[a-z0-9]{1,28}") {
+#[test]
+fn destination_pins_do_not_classify_unrelated_outputs() {
+    assert_hegel(5, |tc| {
+        let key = draw(&tc, "source-[a-z0-9]{1,28}");
         for explicit in [false, true] {
             let m = model(&[
                 object(SOURCE, &[text("secret", &[CONTACT])]),
@@ -546,38 +551,62 @@ proptest::proptest! {
                 }
             }
             for v in [1, 2, 3] {
-                assert_eq!(labels(&s, OUTPUT, "derived", Some(v), "preserved"), UNMARKED);
+                assert_eq!(
+                    labels(&s, OUTPUT, "derived", Some(v), "preserved"),
+                    UNMARKED
+                );
             }
             assert_eq!(labels(&s, OUTPUT, "derived", Some(1), "value"), UNMARKED);
-            let mreads = if explicit { vec![pin(OUTPUT, "canonical", 2)] } else { vec![] };
+            let mreads = if explicit {
+                vec![pin(OUTPUT, "canonical", 2)]
+            } else {
+                vec![]
+            };
             let w3 = vec![
                 out("canonical", "replacement"),
                 out("sibling", "public"),
                 put("norn.RuleRun", "protocol", &[("value", "advanced")]),
             ];
-            let vreads = vec![pin("norn.RuleRun", "protocol", 1), pin(OUTPUT, "canonical", 2)];
-            let b3 =
-                CommitBatch { marking_value_reads: vreads, marking_reads: mreads, ..batch(3, w3) };
+            let vreads = vec![
+                pin("norn.RuleRun", "protocol", 1),
+                pin(OUTPUT, "canonical", 2),
+            ];
+            let b3 = CommitBatch {
+                marking_value_reads: vreads,
+                marking_reads: mreads,
+                ..batch(3, w3)
+            };
             s.commit(&b3).expect("3");
             let f4 = vec![set(OUTPUT, "canonical", "value", Value::from("partial"))];
-            s.commit(&CommitBatch { facts: f4, ..batch(4, vec![]) }).expect("4");
+            s.commit(&CommitBatch {
+                facts: f4,
+                ..batch(4, vec![])
+            })
+            .expect("4");
             assert_union(&s, OUTPUT, "canonical", &[CONTACT], &[3, 4]);
             let exp = if explicit { vec![CONTACT] } else { vec![] };
             assert_union(&s, OUTPUT, "sibling", &exp, &[1]);
             let mut rule_exp = vec![UNKNOWN];
             rule_exp.extend(exp);
-            assert_eq!(labels(&s, "norn.RuleRun", "protocol", Some(2), "value"), rule_exp);
+            assert_eq!(
+                labels(&s, "norn.RuleRun", "protocol", Some(2), "value"),
+                rule_exp
+            );
         }
-    }
+    });
+}
 
-    #[test]
-    fn retained_source_lineage_refuses_classification_edits(key in "source-[a-z0-9]{1,28}") {
+#[test]
+fn retained_source_lineage_refuses_classification_edits() {
+    assert_hegel(5, |tc| {
+        let key = draw(&tc, "source-[a-z0-9]{1,28}");
         let src_inst = |m: &Model, marked: bool, rename: bool| {
             let (tag, at) = if marked { ("sm", 1) } else { ("su", 3) };
             let mut inp = install_input(tag, at, m);
             let mut arts: Vec<Json> = serde_json::from_str(&inp.canonical_set).expect("a");
-            let mut src =
-                j(include_str!("../../../fixtures/ir/synthetic-contact.source_schema.json"));
+            let mut src = j(include_str!(
+                "../../../fixtures/ir/synthetic-contact.source_schema.json"
+            ));
             let fs = src["payload"]["fields"].as_array_mut().expect("f");
             let f = fs.iter_mut().find(|f| f["name"] == "customer").expect("c");
             f["markings"] = if marked { json!([CONTACT]) } else { json!([]) };
@@ -595,8 +624,14 @@ proptest::proptest! {
             let lbls = if marked { vec![CONTACT] } else { vec![] };
             let prov = json!({"email": {"markings": lbls}});
             for (t, v) in [(4, "first"), (5, "next")] {
-                s.commit(&mapped(t, CONTACT_TYPE, key.as_str(), &[("email", v)], &prov))
-                    .expect("m");
+                s.commit(&mapped(
+                    t,
+                    CONTACT_TYPE,
+                    key.as_str(),
+                    &[("email", v)],
+                    &prov,
+                ))
+                .expect("m");
             }
             if deleted {
                 write(&mut s, 6, vec![delete_row(CONTACT_TYPE, key.as_str())]);
@@ -614,10 +649,13 @@ proptest::proptest! {
             for v in [1, 2] {
                 assert_eq!(email(&s, key.as_str(), Some(v)), lbls);
             }
-            let cur = s.read().object(MAIN_WORLD, CONTACT_TYPE, key.as_str()).expect("r");
+            let cur = s
+                .read()
+                .object(MAIN_WORLD, CONTACT_TYPE, key.as_str())
+                .expect("r");
             assert_eq!(cur.is_none(), deleted);
         }
-    }
+    });
 }
 
 #[cfg(kernel_trace)]
@@ -632,13 +670,13 @@ fn reveal_input(cm: &Model, roles: &[&str], extra: Option<&str>, at: u64) -> Def
     let mk = |aid: &str, pid: &str, rs: &[&str]| {
         let mut pol = j(REVEAL_POLICY);
         (pol["artifactId"], pol["payload"]["policyId"]) = (json!(aid), json!(pid));
-        let rules = rs.iter().map(|r| {
+        let reveal_rules = rs.iter().map(|r| {
             let mut rule = j(REVEAL_RULE);
             rule["ruleId"] = json!(format!("reveal_{r}"));
             rule["allOf"][0]["role"]["anyOf"] = json!([r]);
             rule
         });
-        pol["payload"]["rules"] = Json::Array(rules.collect());
+        pol["payload"]["rules"] = Json::Array(reveal_rules.collect());
         pol
     };
     let list = arts.as_array_mut().expect("arr");
@@ -650,10 +688,11 @@ fn reveal_input(cm: &Model, roles: &[&str], extra: Option<&str>, at: u64) -> Def
     inp
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn marking_masks_and_reveal_policies_can_only_narrow(revealed in 3u32..=8, purpose in "review [a-z]{3,18}") {
+#[test]
+fn marking_masks_and_reveal_policies_can_only_narrow() {
+    assert_hegel(5, |tc| {
+        let revealed = draw(&tc, 3u32..=8);
+        let purpose = draw(&tc, "review [a-z]{3,18}");
         let cm = contact_model("email", &[CONTACT]);
         let with_mask = |mask: Json, at: u64| {
             let mut inp = install_input("mask", at, &cm);
@@ -718,7 +757,7 @@ proptest::proptest! {
             .expect("ev");
         spec["type"] = json!("marking.revealed");
         assert_eq!(serde_json::to_value(&ev).expect("json"), spec);
-    }
+    });
 }
 
 const HIER_MODELS: &str = r#"[{"name":"marking.Base","properties":[{"id":"value","type":{"kind":"text"},"markings":[]}]},{"name":"marking.First","extends":"marking.Base"},{"name":"marking.PrivateFirst","extends":"marking.Base","properties":[{"id":"private","type":{"kind":"text"},"constraints":{"nullable":true},"markings":["pii.contact"]}]},{"name":"marking.Second","extends":"marking.Base","properties":[{"id":"extra","type":{"kind":"text"},"constraints":{"nullable":true}}]}]"#;
@@ -785,6 +824,51 @@ enum Step {
     Declassify,
     Retry,
     Reopen,
+}
+
+fn snapshot_invariants_hold(
+    store: &HostStore,
+    path: &std::path::Path,
+    (rt, marked): (bool, bool),
+    vers: &[(String, u64)],
+    audits: &[(CommitBatch, Receipt)],
+) {
+    let rd = store.read();
+    let exp: Vec<_> = marked.then(|| CONTACT.to_owned()).into_iter().collect();
+    assert_eq!(email(store, "alice", None), exp);
+    assert_eq!(labels(store, CONTACT_TYPE, "alice", None, "name"), UNMARKED);
+    let sum = rd.property_marking_summary(MAIN_WORLD, CONTACT_TYPE, "email");
+    assert_eq!(sum.expect("sum"), Some(exp.into_iter().collect()));
+    let hm = rd.property_history_marked(MAIN_WORLD, CONTACT_TYPE, "email");
+    assert!(hm.expect("h") && rd.stores_markings().expect("sm"));
+    let rec = rd
+        .object(MAIN_WORLD, CONTACT_TYPE, "alice")
+        .expect("r")
+        .expect("a");
+    assert_eq!(usize::try_from(rec.version).expect("v"), vers.len());
+    let last_mail = vers.last().map(|(e, _)| e.as_str());
+    assert_eq!(rec.values["email"].as_str(), last_mail);
+    for (v, (_, seq)) in (1_u64..).zip(vers) {
+        let got_v = rd.version_as_of(MAIN_WORLD, CONTACT_TYPE, "alice", *seq);
+        assert_eq!(got_v.expect("v"), v);
+        assert_eq!(email(store, "alice", Some(v)), [CONTACT]);
+    }
+    let evs = &rd.ledger(0).expect("l")[usize::from(rt)..];
+    assert_eq!(evs.len(), audits.len());
+    for (e, (b, rc)) in evs.iter().zip(audits) {
+        assert_eq!(e.commit_seq, rc.body.commit_seq);
+        assert_eq!(b.events.as_slice(), std::slice::from_ref(&e.event));
+    }
+    let raw = rusqlite::Connection::open(path).expect("raw");
+    for (tbl, cnt) in [
+        ("_norn_marking_current", usize::from(marked)),
+        ("_norn_marking_version", vers.len()),
+    ] {
+        let got: i64 = raw
+            .query_row(&format!("SELECT count(*) FROM {tbl}"), [], |r| r.get(0))
+            .expect("c");
+        assert_eq!(got, i64::try_from(cnt).expect("c"));
+    }
 }
 
 #[test]
@@ -866,45 +950,7 @@ fn declassification_history_refines_current_and_immutable_snapshots() {
                         assert_eq!(store.read().verify_ledger().expect("h"), head);
                     }
                 }
-                let rd = store.read();
-                let exp: Vec<_> = marked.then(|| CONTACT.to_owned()).into_iter().collect();
-                assert_eq!(email(&store, "alice", None), exp);
-                assert_eq!(
-                    labels(&store, CONTACT_TYPE, "alice", None, "name"),
-                    UNMARKED
-                );
-                let sum = rd.property_marking_summary(MAIN_WORLD, CONTACT_TYPE, "email");
-                assert_eq!(sum.expect("sum"), Some(exp.into_iter().collect()));
-                let hm = rd.property_history_marked(MAIN_WORLD, CONTACT_TYPE, "email");
-                assert!(hm.expect("h") && rd.stores_markings().expect("sm"));
-                let rec = rd
-                    .object(MAIN_WORLD, CONTACT_TYPE, "alice")
-                    .expect("r")
-                    .expect("a");
-                assert_eq!(usize::try_from(rec.version).expect("v"), vers.len());
-                let last_mail = vers.last().map(|(e, _)| e.as_str());
-                assert_eq!(rec.values["email"].as_str(), last_mail);
-                for (v, (_, seq)) in (1_u64..).zip(&vers) {
-                    let got_v = rd.version_as_of(MAIN_WORLD, CONTACT_TYPE, "alice", *seq);
-                    assert_eq!(got_v.expect("v"), v);
-                    assert_eq!(email(&store, "alice", Some(v)), [CONTACT]);
-                }
-                let evs = &rd.ledger(0).expect("l")[usize::from(rt)..];
-                assert_eq!(evs.len(), audits.len());
-                for (e, (b, rc)) in evs.iter().zip(&audits) {
-                    assert_eq!(e.commit_seq, rc.body.commit_seq);
-                    assert_eq!(b.events.as_slice(), std::slice::from_ref(&e.event));
-                }
-                let raw = rusqlite::Connection::open(&path).expect("raw");
-                for (tbl, cnt) in [
-                    ("_norn_marking_current", usize::from(marked)),
-                    ("_norn_marking_version", vers.len()),
-                ] {
-                    let got: i64 = raw
-                        .query_row(&format!("SELECT count(*) FROM {tbl}"), [], |r| r.get(0))
-                        .expect("c");
-                    assert_eq!(got, i64::try_from(cnt).expect("c"));
-                }
+                snapshot_invariants_hold(&store, &path, (rt, marked), &vers, &audits);
             }
         }
     })
@@ -951,10 +997,10 @@ fn read_marking_batch(
     with_batch_budgets_charged(bud, || rd.effective_markings_batch(MAIN_WORLD, rows))
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn marking_batches_match_point_reads_under_exact_byte_budgets(rows_per_batch in 257usize..516) {
+#[test]
+fn marking_batches_match_point_reads_under_exact_byte_budgets() {
+    assert_hegel(5, |tc| {
+        let rows_per_batch = draw(&tc, 257usize..516);
         let (mdl, rows_init) = seed_marking_slots();
         let mut store = HostStore::open_in_memory(mdl).expect("s");
         write(&mut store, 1, rows_init);
@@ -965,7 +1011,8 @@ proptest::proptest! {
             let pt: Vec<_> = rs
                 .iter()
                 .map(|r| {
-                    rd.effective_markings(MAIN_WORLD, &r.object_type, &r.id, None).expect("pt")
+                    rd.effective_markings(MAIN_WORLD, &r.object_type, &r.id, None)
+                        .expect("pt")
                 })
                 .collect();
             assert_eq!(act.expect("b"), pt);
@@ -996,7 +1043,7 @@ proptest::proptest! {
                 assert_eq!(ch, bud);
             }
         }
-    }
+    });
 }
 
 const DMG_SNAP: &str =
@@ -1007,10 +1054,10 @@ const DMG_CUR: &str = "UPDATE _norn_marking_current SET version = ?1 WHERE subje
 const RST_CUR: &str = "UPDATE _norn_marking_current SET version = 1 WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm1')";
 const DMG_INC: &str = "DELETE FROM _norn_marking_snapshot WHERE id = 'u1' AND is_current = 1; DELETE FROM _norn_marking_current WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm1'); UPDATE _norn_marking_current SET version = 99 WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm2');";
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn point_and_batch_reads_fail_closed_for_damaged_marking_slots(padding in 4096usize..32_768) {
+#[test]
+fn point_and_batch_reads_fail_closed_for_damaged_marking_slots() {
+    assert_hegel(5, |tc| {
+        let padding = draw(&tc, 4096usize..32_768);
         let dir = tempfile::tempdir().expect("dir");
         let path = dir.path().join("bad.sqlite");
         let (mdl, rows_init) = seed_marking_slots();
@@ -1025,11 +1072,16 @@ proptest::proptest! {
         let txt = "x".repeat(intact.max_bytes.saturating_mul(4).saturating_add(padding));
         for (dmg, rst) in [(DMG_SNAP, RST_SNAP), (DMG_CUR, RST_CUR)] {
             assert_eq!(raw.execute(dmg, [&txt]).expect("d"), 1);
-            let pt = rd.effective_markings(MAIN_WORLD, CONTACT_TYPE, "m1", None).expect_err("err");
+            let pt = rd
+                .effective_markings(MAIN_WORLD, CONTACT_TYPE, "m1", None)
+                .expect_err("err");
             assert!(matches!(&pt, CellError::Engine(r) if r.contains("integer")));
             for bud in [None, Some(intact.max_bytes), Some(0)] {
                 let (batch_result, fb, st) = meas(bud);
-                assert_eq!(format!("{:?}", batch_result.expect_err("b")), format!("{pt:?}"));
+                assert_eq!(
+                    format!("{:?}", batch_result.expect_err("b")),
+                    format!("{pt:?}")
+                );
                 assert_eq!(fb.budget_point_reads, usize::from(bud.is_some()));
                 if let Some(b) = bud {
                     assert!(st.max_bytes <= b && st.rows == 0);
@@ -1040,15 +1092,27 @@ proptest::proptest! {
         raw.execute_batch(DMG_INC).expect("inc");
         let all = list_marking_rows(&s);
         let all_refs: Vec<_> = all.iter().collect();
-        assert_eq!(rd.effective_markings_batch(MAIN_WORLD, &all_refs).expect("b"), vec![None; 3]);
+        assert_eq!(
+            rd.effective_markings_batch(MAIN_WORLD, &all_refs)
+                .expect("b"),
+            vec![None; 3]
+        );
         for r in all {
             let (ty, id) = (&r.object_type, &r.id);
-            assert_eq!(rd.effective_markings(MAIN_WORLD, ty, id, None).expect("p"), None);
-            assert_eq!(rd.fact_occurrence_markings(MAIN_WORLD, ty, id, None).expect("o"), None);
+            assert_eq!(
+                rd.effective_markings(MAIN_WORLD, ty, id, None).expect("p"),
+                None
+            );
+            assert_eq!(
+                rd.fact_occurrence_markings(MAIN_WORLD, ty, id, None)
+                    .expect("o"),
+                None
+            );
         }
         assert_eq!(
-            rd.property_marking_summary(MAIN_WORLD, CONTACT_TYPE, "email").expect("sum"),
+            rd.property_marking_summary(MAIN_WORLD, CONTACT_TYPE, "email")
+                .expect("sum"),
             None
         );
-    }
+    });
 }

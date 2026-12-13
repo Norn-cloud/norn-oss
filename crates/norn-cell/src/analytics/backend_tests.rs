@@ -1,3 +1,4 @@
+use crate::hegel_support::{assert_hegel, draw};
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::entity_scopes::ScopedView;
@@ -58,19 +59,16 @@ fn answer(provenance: SnapshotProvenance) -> EvaluateResponse {
 /// the snapshot it prepared, read exactly, and reports that engine.
 #[test]
 fn prepared_answers_bind_authorization_and_temporal_capabilities() {
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(5),
-        &("population-[a-z]{1,14}"),
-        |pin| {
-            let run = || -> Result<(), Box<dyn std::error::Error>> {
-                assert_an_answer_is_accepted_only_for_the_snapshot_prepared(&pin)?;
-                historical_reads_need_exact_bitemporal(&pin)?;
-                a_denied_population_is_answered_by_the_cell(&pin)?;
-                Ok(())
-            };
-            run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
-        },
-    );
+    assert_hegel(5, |tc| {
+        let pin = draw(&tc, "population-[a-z]{1,14}");
+        let run = || -> Result<(), Box<dyn std::error::Error>> {
+            assert_an_answer_is_accepted_only_for_the_snapshot_prepared(&pin)?;
+            historical_reads_need_exact_bitemporal(&pin)?;
+            a_denied_population_is_answered_by_the_cell(&pin)?;
+            Ok(())
+        };
+        run().unwrap_or_else(|error| panic!("{error}"));
+    });
 }
 
 fn assert_an_answer_is_accepted_only_for_the_snapshot_prepared(

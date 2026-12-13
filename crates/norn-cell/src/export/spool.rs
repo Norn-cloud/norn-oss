@@ -32,6 +32,10 @@ struct NativeSpoolFiles {
 impl RecordSpool {
     /// Create a spool expecting `total` commits pushed in reverse sequence
     /// order (`total` down to `1`).
+    #[cfg_attr(
+        not(feature = "native"),
+        allow(clippy::unnecessary_wraps, reason = "only native spools open files")
+    )]
     pub(crate) fn new(total: u64) -> Result<Self, ExportError> {
         #[cfg(feature = "native")]
         let files = if total == 0 {
@@ -157,6 +161,7 @@ impl RecordSpool {
 #[cfg(all(test, feature = "native"))]
 #[allow(clippy::expect_used, reason = "spool unit regression test")]
 mod tests {
+    use crate::hegel_support::{assert_hegel, draw};
     use std::collections::BTreeMap;
     use std::future::{Future, ready};
     use std::sync::{Arc, Mutex};
@@ -200,16 +205,12 @@ mod tests {
             .enable_all()
             .build()
             .expect("runtime");
-        norn_testkit::check_property(
-            &norn_testkit::Settings::new(file!()).cases(4),
-            &(32u64..96, 1800usize..3000),
-            |(commits, width)| {
-                runtime.block_on(verify_spools_prefix_to_disk_with_one_fetch_per_commit(
-                    commits, width,
-                ));
-                Ok(())
-            },
-        );
+        assert_hegel(4, |tc| {
+            let (commits, width) = draw(&tc, (32u64..96, 1800usize..3000));
+            runtime.block_on(verify_spools_prefix_to_disk_with_one_fetch_per_commit(
+                commits, width,
+            ));
+        });
     }
 
     async fn verify_spools_prefix_to_disk_with_one_fetch_per_commit(commits: u64, width: usize) {

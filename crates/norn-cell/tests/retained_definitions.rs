@@ -11,6 +11,7 @@
 
 use super::builders::install_input;
 use super::common::{delegate_sql_engine, restore_with_source_identity};
+use crate::hegel_support::{assert_hegel, draw};
 
 use norn_cell::export::Exporter;
 use norn_cell::retained::{
@@ -102,19 +103,15 @@ fn revision_sets_replay_atomically_by_definition_id() {
         .enable_all()
         .build()
         .expect("runtime");
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(3),
-        &("studio[.]dashboard[.]a[a-z]{1,14}"),
-        |dashboard_id| {
-            runtime.block_on(
-                revisions_install_atomically_compare_and_set_and_survive_restore(&dashboard_id),
-            );
-            runtime.block_on(riding_revisions_publish_with_their_set_or_not_at_all(
-                &dashboard_id,
-            ));
-            Ok(())
-        },
-    );
+    assert_hegel(3, |tc| {
+        let dashboard_id = draw(&tc, "studio[.]dashboard[.]a[a-z]{1,14}");
+        runtime.block_on(
+            revisions_install_atomically_compare_and_set_and_survive_restore(&dashboard_id),
+        );
+        runtime.block_on(riding_revisions_publish_with_their_set_or_not_at_all(
+            &dashboard_id,
+        ));
+    });
 }
 
 async fn revisions_install_atomically_compare_and_set_and_survive_restore(dashboard_id: &str) {
@@ -250,15 +247,21 @@ async fn revisions_install_atomically_compare_and_set_and_survive_restore(dashbo
     );
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    /// A retained revision never changes the kernel: installing one over another
-    /// set or receipt is refused, so every definitions version a retained save
-    /// commits has the kernel identity (receipt) of the one before it.
-    #[test]
-    fn a_retained_revision_cannot_change_the_kernel_set_or_receipt(altered in "b[0-9a-f]{63}") {
+/// A retained revision never changes the kernel: installing one over another
+/// set or receipt is refused, so every definitions version a retained save
+/// commits has the kernel identity (receipt) of the one before it.
+#[test]
+fn a_retained_revision_cannot_change_the_kernel_set_or_receipt() {
+    assert_hegel(5, |tc| {
+        let altered = draw(&tc, "b[0-9a-f]{63}");
         let (mut store, model, canonical) = seeded_store();
-        let dashboard = change("studio.dashboard.k", 1, RetainedLifecycle::Active, "K", None);
+        let dashboard = change(
+            "studio.dashboard.k",
+            1,
+            RetainedLifecycle::Active,
+            "K",
+            None,
+        );
         let mut other_receipt = input(&canonical, 20);
         other_receipt.receipt_sha256 = altered;
         let mut other_set = input(&canonical, 20);
@@ -277,16 +280,23 @@ proptest::proptest! {
         }
         let installed = install_rev(&mut store, &model, &canonical, 20, 1, &dashboard)
             .expect("unchanged kernel");
-        let before = store.read().installed_definitions(Some(1)).expect("read").expect("v1");
+        let before = store
+            .read()
+            .installed_definitions(Some(1))
+            .expect("read")
+            .expect("v1");
         assert_eq!(installed.version, 2);
         assert_eq!(installed.receipt_sha256, before.receipt_sha256);
-    }
+    });
+}
 
-    /// A cell provisioned before the retained table existed gains it when the
-    /// provisioning path reopens it, so retained installs and reads work.
-    #[test]
-    fn provisioning_reopen_adds_the_retained_table_to_an_older_file(at in 11u64..1000) {
+/// A cell provisioned before the retained table existed gains it when the
+/// provisioning path reopens it, so retained installs and reads work.
+#[test]
+fn provisioning_reopen_adds_the_retained_table_to_an_older_file() {
+    assert_hegel(5, |tc| {
         use norn_cell::engine::{NativeEngine, SqlEngine};
+        let at = draw(&tc, 11u64..1000);
 
         let directory = tempfile::tempdir().expect("directory");
         let path = directory.path().join("cell.sqlite");
@@ -306,7 +316,13 @@ proptest::proptest! {
 
         let mut store = HostStore::provision_definitions(open(), model.clone(), &kernel, SCOPE)
             .expect("provisioning reopen of an older file");
-        let dashboard = change("studio.dashboard.old", 1, RetainedLifecycle::Active, "Old", None);
+        let dashboard = change(
+            "studio.dashboard.old",
+            1,
+            RetainedLifecycle::Active,
+            "Old",
+            None,
+        );
         install_rev(&mut store, &model, &canonical, at, 1, &dashboard)
             .expect("retained install on the reopened file");
         let listed = store
@@ -315,7 +331,7 @@ proptest::proptest! {
             .expect("retained listing on the reopened file");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].definition.id, "studio.dashboard.old");
-    }
+    });
 }
 
 /// a kernel set and the retained revisions riding it commit in one
@@ -442,14 +458,14 @@ impl norn_cell::engine::SqlEngine for ReadbackFault {
     }
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    /// an install answers the revision its own transaction committed,
-    /// never a separate readback. A read that fails after the commit cannot turn
-    /// a committed install into a refusal, so a host never keeps serving the
-    /// old revision's policy over the new set.
-    #[test]
-    fn an_install_answers_the_revision_its_transaction_committed(at in 11u64..30) {
+/// an install answers the revision its own transaction committed,
+/// never a separate readback. A read that fails after the commit cannot turn
+/// a committed install into a refusal, so a host never keeps serving the
+/// old revision's policy over the new set.
+#[test]
+fn an_install_answers_the_revision_its_transaction_committed() {
+    assert_hegel(5, |tc| {
+        let at = draw(&tc, 11u64..30);
         let (model, canonical) = definitions();
         let armed = std::rc::Rc::new(std::cell::Cell::new(false));
         let tripped = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -471,7 +487,11 @@ proptest::proptest! {
             .expect("the committed install is answered");
         assert_eq!((installed.version, &installed.canonical_set), (2, &next));
         tripped.set(false);
-        let active = store.read().installed_definitions(None).expect("read").expect("active");
+        let active = store
+            .read()
+            .installed_definitions(None)
+            .expect("read")
+            .expect("active");
         assert_eq!(active, installed, "the answer is the committed revision");
-    }
+    });
 }

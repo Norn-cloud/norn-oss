@@ -9,6 +9,7 @@
 //! Native SQLite integration coverage for atomic parent and ordered child-row action commits.
 
 use super::{common, quantity_support as qs};
+use crate::hegel_support::{assert_hegel, draw};
 use norn_cell::{CellError, SqliteCell};
 use norn_ir::{ActionRoot, ObjectTypeDef, ResourceLimitProfile};
 use norn_kernel::cell_host::{FactKey, FactState, JsonObject, JsonValue, LinkKey, LinkState};
@@ -237,10 +238,10 @@ impl ActionAuthorizer for Policy {
     fn authorize_read_type(&self, _: &ActionReadTypeAuthzRequest<'_>) -> Result<(), ActionDenial> { Ok(()) }
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn owned_row_finalization_quantity_reorder_and_cas_race(over in 101i128..100_000) {
+#[test]
+fn owned_row_finalization_quantity_reorder_and_cas_race() {
+    assert_hegel(5, |tc| {
+        let over = draw(&tc, 101i128..100_000);
         let mut decl = base_act();
         let mut sch: Value = parse(INPUT_SCHEMA);
         sch["properties"]["versions"] = parse(QTY_VERS);
@@ -252,11 +253,20 @@ proptest::proptest! {
             let mut x = Env::new(defs(2, "", None), decl.clone());
             x.cell.commit_quantity(&qs::define(), "define").expect("d");
             let mut f = qs::post(1, "fund", "fund", 100);
-            f.balance_versions =
-                x.cell.owner().read().quantity_balance_versions("main", &f).expect("v");
+            f.balance_versions = x
+                .cell
+                .owner()
+                .read()
+                .quantity_balance_versions("main", &f)
+                .expect("v");
             x.cell.commit_quantity(&f, "fund").expect("f");
             let rsv = qs::reserve(2, "hold", amt, 11000);
-            let vers = x.cell.owner().read().quantity_balance_versions("main", &rsv).expect("v");
+            let vers = x
+                .cell
+                .owner()
+                .read()
+                .quantity_balance_versions("main", &rsv)
+                .expect("v");
             let mut i = inp("0", Some("with hold"), &[add("row-a", "first", 5)]);
             i["versions"] = serde_json::to_value(&vers).expect("s");
             i["reservation"] = json!("hold");
@@ -264,7 +274,10 @@ proptest::proptest! {
             let out = x.go("hold", i.clone());
             let rd = x.cell.owner().read();
             let qv = rd.quantity_version("main", "stock").expect("v");
-            let hold = rd.quantity_reservation("main", "stock", "hold").expect("r").is_some();
+            let hold = rd
+                .quantity_reservation("main", "stock", "hold")
+                .expect("r")
+                .is_some();
             if amt == 5 {
                 assert_eq!((tag(&out), hold, qv), ("committed", true, 3));
                 x.chk(1, "with hold", &[("row-a", 1, 1, "first", 5)]);
@@ -274,20 +287,26 @@ proptest::proptest! {
                 assert!([pk(), rk("row-a"), mk()].iter().all(|k| x.absent(k)));
             }
         }
-    }
+    });
+}
 
-    #[test]
-    fn owned_row_finalization_reorder_and_cas_race(row_id in "row-a[a-z]{1,8}") {
+#[test]
+fn owned_row_finalization_reorder_and_cas_race() {
+    assert_hegel(5, |tc| {
+        let row_id = draw(&tc, "row-a[a-z]{1,8}");
         let mut x = Env::base();
         let ops = [add(row_id.as_str(), "A", 1), add("row-b", "B", 2)];
-        let ActionOutcome::Committed { receipt, record, .. } =
-            x.ok("ca", "0", Some("initial"), &ops)
+        let ActionOutcome::Committed {
+            receipt, record, ..
+        } = x.ok("ca", "0", Some("initial"), &ops)
         else {
             panic!("c")
         };
         assert_eq!((x.commits(), receipt.linked.len()), (1, 2));
         assert_eq!(
-            serde_json::to_value(&record).expect("s")["rowOperations"].as_array().map(Vec::len),
+            serde_json::to_value(&record).expect("s")["rowOperations"]
+                .as_array()
+                .map(Vec::len),
             Some(2)
         );
         assert!(
@@ -295,7 +314,11 @@ proptest::proptest! {
                 .iter()
                 .all(|k| receipt.written.iter().any(|w| &w.key == k))
         );
-        x.chk(1, "initial", &[(row_id.as_str(), 1, 1, "A", 1), ("row-b", 1, 2, "B", 2)]);
+        x.chk(
+            1,
+            "initial",
+            &[(row_id.as_str(), 1, 1, "A", 1), ("row-b", 1, 2, "B", 2)],
+        );
         assert!(
             [row_id.as_str(), "row-b"].iter().all(|id| x
                 .cell
@@ -303,8 +326,17 @@ proptest::proptest! {
                 .expect("l")
                 .exists())
         );
-        x.ok("re", "1", Some("reordered"), &[reord(&[("row-b", "1"), (row_id.as_str(), "1")])]);
-        x.chk(2, "reordered", &[("row-b", 2, 1, "B", 2), (row_id.as_str(), 2, 2, "A", 1)]);
+        x.ok(
+            "re",
+            "1",
+            Some("reordered"),
+            &[reord(&[("row-b", "1"), (row_id.as_str(), "1")])],
+        );
+        x.chk(
+            2,
+            "reordered",
+            &[("row-b", 2, 1, "B", 2), (row_id.as_str(), 2, 2, "A", 1)],
+        );
 
         let (d, a) = (defs(2, "", None), base_act());
         let (ct, ri) = (
@@ -313,21 +345,42 @@ proptest::proptest! {
         );
         for rev in [false, true] {
             let auth = Arc::new(AtomicBool::new(true));
-            let hook = Hook::Race { raced: false, revoke: rev.then(|| Arc::clone(&auth)) };
-            let mut h = HookHost { cell: Env::new(d.clone(), a.clone()).cell, hook };
+            let hook = Hook::Race {
+                raced: false,
+                revoke: rev.then(|| Arc::clone(&auth)),
+            };
+            let mut h = HookHost {
+                cell: Env::new(d.clone(), a.clone()).cell,
+                hook,
+            };
             let az = Policy::child(None, rev.then_some(auth));
             let res = commit_action(&mut h, &ct, &call(&a, "race", ri.clone()), &az);
             assert_eq!(h.cell.commits().expect("l").len(), 1);
-            assert_eq!(tag(&res), if rev { "action.permission_denied" } else { "replayed" });
+            assert_eq!(
+                tag(&res),
+                if rev {
+                    "action.permission_denied"
+                } else {
+                    "replayed"
+                }
+            );
         }
-    }
+    });
+}
 
-    #[test]
-    fn row_derivations_defaults_and_lifecycle_invariants(row_id in "row-a[a-z]{1,8}") {
+#[test]
+fn row_derivations_defaults_and_lifecycle_invariants() {
+    assert_hegel(5, |tc| {
+        let row_id = draw(&tc, "row-a[a-z]{1,8}");
         let mut x = Env::new(defs(2, "didx qdef lc", None), base_act());
         let add_def = json!({"collection":COL,"op":"add","rowId":row_id.as_str(),"expectedVersion":"0","values":{"label":"A"}});
         let miss = x
-            .run("miss", "0", Some("req"), &[add_def.clone(), add("row-b", "B", 2)])
+            .run(
+                "miss",
+                "0",
+                Some("req"),
+                &[add_def.clone(), add("row-b", "B", 2)],
+            )
             .expect_err("e");
         assert!(
             matches!(miss, ActionRefusal::Decision(DecisionRefusal::Host(CellError::MissingValue { ref owner, ref property })) if owner == CHILD && property == "derived_idx")
@@ -335,11 +388,25 @@ proptest::proptest! {
         assert_eq!((x.commits(), x.absent(&pk())), (0, true));
 
         let der = json!({"double_quantity":"self.quantity * 2","derived_idx":"self.idx"});
-        x.act = act("test.order.edit.lc", "self.status == \"draft\" and self.quantity > 0", &der);
+        x.act = act(
+            "test.order.edit.lc",
+            "self.status == \"draft\" and self.quantity > 0",
+            &der,
+        );
         x.ok("add", "0", Some("ok"), &[add_def, add("row-b", "B", 2)]);
-        x.chk(1, "ok", &[(row_id.as_str(), 1, 1, "A", 5), ("row-b", 1, 2, "B", 2)]);
-        assert_eq!(x.val(&rk(row_id.as_str())).get("status"), Some(&sv("draft")));
-        assert_eq!(x.val(&rk(row_id.as_str())).get("derived_idx"), Some(&dec(json!(1))));
+        x.chk(
+            1,
+            "ok",
+            &[(row_id.as_str(), 1, 1, "A", 5), ("row-b", 1, 2, "B", 2)],
+        );
+        assert_eq!(
+            x.val(&rk(row_id.as_str())).get("status"),
+            Some(&sv("draft"))
+        );
+        assert_eq!(
+            x.val(&rk(row_id.as_str())).get("derived_idx"),
+            Some(&dec(json!(1)))
+        );
 
         x.ok(
             "ur",
@@ -350,17 +417,29 @@ proptest::proptest! {
                 reord(&[("row-b", "1"), (row_id.as_str(), "1")]),
             ],
         );
-        x.chk(2, "re", &[("row-b", 2, 1, "B", 2), (row_id.as_str(), 2, 2, "A", 3)]);
+        x.chk(
+            2,
+            "re",
+            &[("row-b", 2, 1, "B", 2), (row_id.as_str(), 2, 2, "A", 3)],
+        );
         assert_eq!(x.val(&rk("row-b")).get("derived_idx"), Some(&dec(json!(1))));
-        assert_eq!(x.val(&rk(row_id.as_str())).get("derived_idx"), Some(&dec(json!(2))));
+        assert_eq!(
+            x.val(&rk(row_id.as_str())).get("derived_idx"),
+            Some(&dec(json!(2)))
+        );
 
         x.ok("rm", "2", Some("rm"), &[rem("row-b", "2")]);
         assert!(x.absent(&rk("row-b")));
-        assert_eq!(x.val(&rk(row_id.as_str())).get("derived_idx"), Some(&dec(json!(1))));
+        assert_eq!(
+            x.val(&rk(row_id.as_str())).get("derived_idx"),
+            Some(&dec(json!(1)))
+        );
         x.chk(3, "rm", &[(row_id.as_str(), 3, 1, "A", 3)]);
 
-        let (md, da) =
-            (defs(2, "didx qdef lc alt", None), act("test.order.edit", "self.quantity > 0", &der));
+        let (md, da) = (
+            defs(2, "didx qdef lc alt", None),
+            act("test.order.edit", "self.quantity > 0", &der),
+        );
         for st in [Some("draft"), Some("alternate"), Some("done"), None] {
             let mut mx = Env::new(md.clone(), da.clone());
             let mut op = add(row_id.as_str(), "c", 1);
@@ -373,23 +452,36 @@ proptest::proptest! {
                 assert_eq!(mx.commits(), 0);
             } else {
                 res.expect("d");
-                assert_eq!(mx.val(&rk(row_id.as_str())).get("status"), Some(&sv("draft")));
+                assert_eq!(
+                    mx.val(&rk(row_id.as_str())).get("status"),
+                    Some(&sv("draft"))
+                );
             }
         }
 
         let cder = json!({"derived_idx":"self.idx","double_quantity":"self.derived_idx * 2"});
-        let mut cx = Env::new(defs(2, "didx dec", None), act("test.order.chain", "true", &cder));
+        let mut cx = Env::new(
+            defs(2, "didx dec", None),
+            act("test.order.chain", "true", &cder),
+        );
         assert_eq!(
             tag(&cx.run("ch", "0", Some("i"), &[add(row_id.as_str(), "A", 1)])),
             "decision.invalid_output"
         );
         assert!(cx.commits() == 0 && cx.absent(&rk(row_id.as_str())));
-    }
+    });
+}
 
-    #[test]
-    fn collection_bounds_cascade_reorder_and_mixed_ops(row_id in "row-a[a-z]{1,8}") {
+#[test]
+fn collection_bounds_cascade_reorder_and_mixed_ops() {
+    assert_hegel(5, |tc| {
+        let row_id = draw(&tc, "row-a[a-z]{1,8}");
         let mut x = Env::base();
-        let three = [add(row_id.as_str(), "A", 1), add("row-b", "B", 2), add("row-c", "C", 3)];
+        let three = [
+            add(row_id.as_str(), "A", 1),
+            add("row-b", "B", 2),
+            add("row-c", "C", 3),
+        ];
         assert!(x.run("ob", "0", Some("3"), &three).is_err() && x.commits() == 0);
         x.seed(&row_id);
         let mx = [
@@ -398,14 +490,22 @@ proptest::proptest! {
             add("row-c", "C", 4),
             reord(&[("row-c", "0"), (row_id.as_str(), "1")]),
         ];
-        let ActionOutcome::Committed { receipt, record, .. } = x.ok("mx", "1", Some("mx"), &mx)
+        let ActionOutcome::Committed {
+            receipt, record, ..
+        } = x.ok("mx", "1", Some("mx"), &mx)
         else {
             panic!("c")
         };
-        x.chk(2, "mx", &[("row-c", 1, 1, "C", 4), (row_id.as_str(), 2, 2, "A upd", 3)]);
+        x.chk(
+            2,
+            "mx",
+            &[("row-c", 1, 1, "C", 4), (row_id.as_str(), 2, 2, "A upd", 3)],
+        );
         assert!(x.absent(&rk("row-b")));
         assert_eq!(
-            serde_json::to_value(&record).expect("s")["rowOperations"].as_array().map(Vec::len),
+            serde_json::to_value(&record).expect("s")["rowOperations"]
+                .as_array()
+                .map(Vec::len),
             Some(4)
         );
         let linked: BTreeSet<_> = receipt.linked.iter().map(|w| &w.key).collect();
@@ -417,22 +517,30 @@ proptest::proptest! {
                 && !x.cell.load_link(&lk("row-c")).expect("l").exists()
         );
 
-        let adds =
-            |n: usize| (0..n).map(|i| add(&format!("row-{i}"), "child", 1)).collect::<Vec<_>>();
+        let adds = |n: usize| {
+            (0..n)
+                .map(|i| add(&format!("row-{i}"), "child", 1))
+                .collect::<Vec<_>>()
+        };
         let mut x31 = Env::new(defs(100, "", None), base_act());
         x31.ok("s31", "0", Some("lg"), &adds(31));
-        x31.ok("u31", "1", None, &[upd("row-0", "1", json!({"label":"updated"}))]);
+        x31.ok(
+            "u31",
+            "1",
+            None,
+            &[upd("row-0", "1", json!({"label":"updated"}))],
+        );
         assert_eq!(x31.val(&rk("row-0")).get("label"), Some(&sv("updated")));
         x31.go("d31", del_i("2")).expect("d");
         assert!((0..31).all(|i| x31.absent(&rk(&format!("row-{i}")))));
-    }
+    });
 }
 
 #[rustfmt::skip]
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn prepared_preconditions_proofs_and_shared_budgets(row_id in "row-a[a-z]{1,8}") {
+#[test]
+fn prepared_preconditions_proofs_and_shared_budgets() {
+    assert_hegel(5, |tc| {
+        let row_id = draw(&tc, "row-a[a-z]{1,8}");
         let mut raw_pa = serde_json::to_value(base_act()).expect("s");
         raw_pa["inputSchema"]["properties"]["guardId"] = json!({"type":"string"});
         raw_pa["derive"] = parse(r#"[{"field":"parentId","expression":"trim(input.parentId)"},{"field":"guardId","expression":"\"guard-1\"","inputRequired":false}]"#);
@@ -520,5 +628,5 @@ proptest::proptest! {
             assert_eq!(tag(&out), if ok { "committed" } else { "decision.invalid_output" });
             assert_eq!(h.cell.commits().expect("l").len(), if ok { 2 } else { 1 });
         }
-    }
+    });
 }

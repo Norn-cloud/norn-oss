@@ -9,6 +9,7 @@
     reason = "VIEW-ENGINE-1 native correspondence"
 )]
 
+use crate::hegel_support::{Gen, OptionOf, VecOf, assert_hegel, draw, gs};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +21,6 @@ use norn_cell::compute::transform::{RowAccess, TransformResult};
 use norn_cell::{CellError, CommitBatch, FactWriteRow, HostStore, LinkChange, Model};
 use norn_checker::transform::{TransformPlan, admit};
 use norn_ir::{ArtifactEnvelope, Decimal, ObjectTypeDef, RuntimeValue as V};
-use proptest::prelude::*;
 use serde_json::{Value, json};
 
 const WORLD: &str = norn_cell::MAIN_WORLD;
@@ -182,29 +182,34 @@ fn same(exact: Result<TransformResult, CellError>, engine: Result<TransformResul
     assert_eq!(exact, engine);
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
-    #[test]
-    fn duckdb_rows_and_lineage_equal_the_exact_interpreter(
-        customers in prop::collection::vec((0u8..3, any::<bool>()), 0..5),
-        orders in prop::collection::vec(
-            (
-                -500i64..50_000,
-                0i64..9,
-                0u32..60,
-                0u32..2_880,
-                prop::option::of(0u8..3),
-                prop::option::of(0usize..6),
+#[test]
+fn duckdb_rows_and_lineage_equal_the_exact_interpreter() {
+    assert_hegel(48, |tc| {
+        let customers = draw(&tc, VecOf((0u8..3, Gen(gs::booleans())), 0..5));
+        let orders = draw(
+            &tc,
+            VecOf(
+                (
+                    -500i64..50_000,
+                    0i64..9,
+                    0u32..60,
+                    0u32..2_880,
+                    OptionOf(0u8..3),
+                    OptionOf(0usize..6),
+                ),
+                0..24,
             ),
-            0..24,
-        ),
-        hidden in prop::option::of(0usize..5),
-    ) {
+        );
+        let hidden = draw(&tc, OptionOf(0usize..5));
         let mut store = store();
         load(&mut store, &customers, &orders);
         let access = |record: &norn_cell::ObjectRecord| {
             let hide = hidden.is_some_and(|n| record.id == format!("c{n}"));
-            Ok(if hide { RowAccess::Count } else { RowAccess::Read })
+            Ok(if hide {
+                RowAccess::Count
+            } else {
+                RowAccess::Read
+            })
         };
         for plan in plans() {
             same(
@@ -212,25 +217,32 @@ proptest! {
                 evaluate(&store, &plan, (WORLD, SCOPE), access),
             );
         }
-    }
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn a_normalized_key_join_refuses_the_lowering_not_the_answer(cents in 1i64..100_000) {
+#[test]
+fn a_normalized_key_join_refuses_the_lowering_not_the_answer() {
+    assert_hegel(5, |tc| {
+        let cents = draw(&tc, 1i64..100_000);
         let keyed = plan_over(types_keyed(true), "j", parse(KEYED_NODES));
         let mut store = open_store(types_keyed(true));
         load(&mut store, &[(0, true)], &[(cents, 1, 1, 1, None, Some(0))]);
-        assert!(store.evaluate_transform(&keyed, WORLD, SCOPE, |_| Ok(RowAccess::Read)).is_ok());
+        assert!(
+            store
+                .evaluate_transform(&keyed, WORLD, SCOPE, |_| Ok(RowAccess::Read))
+                .is_ok()
+        );
         assert!(matches!(
             evaluate(&store, &keyed, (WORLD, SCOPE), |_| Ok(RowAccess::Read)),
             Err(CellError::ComputeRefused("core.compute.unsupported_engine"))
         ));
-    }
+    });
+}
 
-    #[test]
-    fn an_unsupported_plan_refuses_before_any_read(cents in 1i64..100_000) {
+#[test]
+fn an_unsupported_plan_refuses_before_any_read() {
+    assert_hegel(5, |tc| {
+        let cents = draw(&tc, 1i64..100_000);
         let compared = plan("late", LATE_NODES);
         let mut store = store();
         load(&mut store, &[(0, true)], &[(cents, 1, 1, 1, None, Some(0))]);
@@ -244,11 +256,18 @@ proptest::proptest! {
             Err(CellError::ComputeRefused("core.compute.unsupported_engine"))
         ));
         assert_eq!(offered.get(), 0, "nothing was read");
-        assert!(store.evaluate_transform(&compared, WORLD, SCOPE, |_| Ok(RowAccess::Read)).is_ok());
-    }
+        assert!(
+            store
+                .evaluate_transform(&compared, WORLD, SCOPE, |_| Ok(RowAccess::Read))
+                .is_ok()
+        );
+    });
+}
 
-    #[test]
-    fn quantities_grouped_by_unit_and_currency_lower_identically(milli in 101u16..999) {
+#[test]
+fn quantities_grouped_by_unit_and_currency_lower_identically() {
+    assert_hegel(5, |tc| {
+        let milli = draw(&tc, 101u16..999);
         let order = parse(QTY_ORDER_JSON);
         let [_, customer] = types();
         let grouped = plan_over([order.clone(), customer.clone()], "a", parse(QTY_AGG_NODES));
@@ -286,8 +305,9 @@ proptest::proptest! {
                 evaluate(&store, p, (WORLD, SCOPE), |_| Ok(RowAccess::Read)),
             );
         }
-        let exact =
-            store.evaluate_transform(&grouped, WORLD, SCOPE, |_| Ok(RowAccess::Read)).expect("ok");
+        let exact = store
+            .evaluate_transform(&grouped, WORLD, SCOPE, |_| Ok(RowAccess::Read))
+            .expect("ok");
         let kg_usd = exact
             .rows
             .iter()
@@ -298,5 +318,5 @@ proptest::proptest! {
         assert_eq!(kg_usd.values["w"], amt("2.250"));
         assert_eq!(kg_usd.values["p"], amt("13.25"));
         assert_eq!(exact.rows.len(), 3);
-    }
+    });
 }

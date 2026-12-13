@@ -33,6 +33,24 @@ use crate::error::CellError;
 use crate::identity::IdentityCache;
 use retained::{ReplayDefinitions, canonical_law_artifacts, canonical_setting_artifacts};
 
+fn type_chains(defs: &BTreeMap<String, &ObjectTypeDef>) -> BTreeMap<String, Vec<String>> {
+    let mut chains = BTreeMap::new();
+    for (name, def) in defs {
+        let mut chain = vec![name.clone()];
+        let mut current = *def;
+        while let Some(parent) = &current.extends {
+            chain.push(parent.as_str().to_owned());
+            match defs.get(parent.as_str()) {
+                Some(parent_def) => current = *parent_def,
+                None => break,
+            }
+        }
+        chain.reverse();
+        chains.insert(name.clone(), chain);
+    }
+    chains
+}
+
 fn canonical_binding_indexes(indexes: &[BindingIndexSpec]) -> Vec<BindingIndexSpec> {
     let mut merged = BTreeMap::<(String, String), BindingIndexMode>::new();
     for index in indexes {
@@ -303,20 +321,7 @@ impl Model {
             .iter()
             .map(|def| (def.name.as_str().to_owned(), def))
             .collect();
-        let mut chains = BTreeMap::new();
-        for (name, def) in &defs {
-            let mut chain = vec![name.clone()];
-            let mut current = *def;
-            while let Some(parent) = &current.extends {
-                chain.push(parent.as_str().to_owned());
-                match defs.get(parent.as_str()) {
-                    Some(parent_def) => current = *parent_def,
-                    None => break,
-                }
-            }
-            chain.reverse();
-            chains.insert(name.clone(), chain);
-        }
+        let chains = type_chains(&defs);
         let binding_indexes = canonical_binding_indexes(binding_indexes);
         append_binding_indexes(&mut schema, &chains, &binding_indexes)?;
         let mut logical = project_logical_sqlite_ddl(input)?;
@@ -1186,6 +1191,7 @@ pub struct ModelDefinitionSnapshot {
 
 #[cfg(test)]
 mod tests {
+    use crate::hegel_support::{assert_hegel, draw};
     use std::collections::BTreeSet;
 
     use serde_json::json;
@@ -1247,10 +1253,10 @@ mod tests {
         Model::from_definitions(&object_types, &[]).expect("model projects")
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        #[test]
-            fn naming_counter_attribution_unions_effective_scope_labels_and_keeps_public_counters_empty(label in "pii[.]special_[a-z]{1,20}") {
+    #[test]
+    fn naming_counter_attribution_unions_effective_scope_labels_and_keeps_public_counters_empty() {
+        assert_hegel(5, |tc| {
+            let label = draw(&tc, "pii[.]special_[a-z]{1,20}");
             let model = naming_model(&label);
             let invoice = model
                 .inner
@@ -1262,8 +1268,11 @@ mod tests {
                 .iter()
                 .find(|key| key.name.as_str() == "business")
                 .expect("business key exists");
-            let declaration =
-                key.naming_series.as_ref().expect("business key is generated").clone();
+            let declaration = key
+                .naming_series
+                .as_ref()
+                .expect("business key is generated")
+                .clone();
 
             assert_eq!(
                 model.naming_counter_markings(
@@ -1287,8 +1296,10 @@ mod tests {
                 .get("marking.PublicInvoice")
                 .expect("public invoice is projected");
             let public_key = public.keys.first().expect("public key is projected");
-            let public_declaration =
-                public_key.naming_series.as_ref().expect("public key is generated");
+            let public_declaration = public_key
+                .naming_series
+                .as_ref()
+                .expect("public key is generated");
             assert_eq!(
                 model.naming_counter_markings(
                     "marking.PublicInvoice",
@@ -1304,6 +1315,6 @@ mod tests {
                     .naming_counter_markings("marking.Invoice", "other", "number", &declaration,)
                     .is_none()
             );
-        }
+        });
     }
 }

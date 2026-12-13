@@ -886,6 +886,7 @@ mod readmission_layout_tests {
         clippy::panic,
         reason = "focused fixtures exercise the private readmission trust check"
     )]
+    use crate::hegel_support::{assert_hegel, draw};
 
     use super::readmission_canonical_set_matches;
     use norn_ir::RuntimeValue as Value;
@@ -919,16 +920,23 @@ mod readmission_layout_tests {
         canonical(&value)
     }
 
-    proptest::proptest! {
-        #[test]
-        fn migration_preserves_extracted_and_retained_geometry(x in 2u32..100_000, y in 3u32..100_000) {
+    #[test]
+    fn migration_preserves_extracted_and_retained_geometry() {
+        assert_hegel(256, |tc| {
+            let x = draw(&tc, 2u32..100_000);
+            let y = draw(&tc, 3u32..100_000);
             let (previous, installed, extracted) = migration_pair();
             let matches = |prior: Option<&str>, next: Option<&str>, revision| {
-                readmission_canonical_set_matches(&previous, &installed, prior, next, revision, true).expect("compare")
+                readmission_canonical_set_matches(
+                    &previous, &installed, prior, next, revision, true,
+                )
+                .expect("compare")
             };
-            let node = |position, description, settings| json!({
-                "nodes": {"node-1":{"position":position, "description":description}}, "settings":settings
-            });
+            let node = |position, description, settings| {
+                json!({
+                    "nodes": {"node-1":{"position":position, "description":description}}, "settings":settings
+                })
+            };
             let sidecar = |rule| layout(&json!({"rule.layout":rule}));
             let position = json!({"x":x,"y":y});
             let inline = json!({"mode":"inline"});
@@ -944,7 +952,11 @@ mod readmission_layout_tests {
                 "rule.layout":inherited,
                 "orphan.artifact":{"nodes":{"orphan-node":{"position":{"x":0,"y":0}}}}
             }));
-            let merged = node(json!({"x":1,"y":2}), "inline", json!({"mode":"inline","extra":true}));
+            let merged = node(
+                json!({"x":1,"y":2}),
+                "inline",
+                json!({"mode":"inline","extra":true}),
+            );
             for rule in [saved, merged] {
                 assert!(matches(Some(&prior), Some(&sidecar(rule)), 1));
             }
@@ -953,7 +965,7 @@ mod readmission_layout_tests {
             assert!(matches(Some(&clear), Some(&cleared), 2));
             let empty = layout(&json!({}));
             assert!(matches(Some(&empty), Some(&empty), 2));
-        }
+        });
     }
 }
 
@@ -3542,6 +3554,7 @@ mod identity_history_tests {
         CellError, CommitBatch, FactWriteRow, HostStore, InstalledDefinitionInput, MAIN_WORLD,
         Model, NativeEngine, StoreOptions, Value,
     };
+    use crate::hegel_support::{assert_hegel, draw};
     use crate::model::ModelDefinitionSnapshot;
     use crate::test_door::TestCommit as _;
     use norn_ir::{
@@ -3642,13 +3655,13 @@ mod identity_history_tests {
         (store, current)
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        /// FORK-PIN-1: provisioning a fork's engine again (the
-        /// identical-request reopen path) keeps the pin, and the reopened fork
-        /// still refuses to perform.
-        #[test]
-            fn a_fork_reopened_through_provisioning_keeps_its_pin(world in "branch-[a-z0-9]{1,28}") {
+    /// FORK-PIN-1: provisioning a fork's engine again (the
+    /// identical-request reopen path) keeps the pin, and the reopened fork
+    /// still refuses to perform.
+    #[test]
+    fn a_fork_reopened_through_provisioning_keeps_its_pin() {
+        assert_hegel(5, |tc| {
+            let world = draw(&tc, "branch-[a-z0-9]{1,28}");
             let current = Model::from_snapshot(&snapshot(1)).expect("current model");
             let input = definition_input(&current);
             let main = HostStore::provision_definitions(
@@ -3669,12 +3682,15 @@ mod identity_history_tests {
                 reopened.record_performed("c", 0, &Value::Null),
                 Err(CellError::WorldPerformForbidden)
             ));
-        }
+        });
+    }
 
-        /// FORK-PIN-1: provisioning refuses a fork whose pinned base is past
-        /// its store's head, as `open` does.
-        #[test]
-            fn provisioning_refuses_a_fork_pinned_past_its_head(world in "branch-[a-z0-9]{1,28}") {
+    /// FORK-PIN-1: provisioning refuses a fork whose pinned base is past
+    /// its store's head, as `open` does.
+    #[test]
+    fn provisioning_refuses_a_fork_pinned_past_its_head() {
+        assert_hegel(5, |tc| {
+            let world = draw(&tc, "branch-[a-z0-9]{1,28}");
             let current = Model::from_snapshot(&snapshot(1)).expect("current model");
             let input = definition_input(&current);
             let main = HostStore::provision_definitions(
@@ -3693,10 +3709,13 @@ mod identity_history_tests {
                 HostStore::provision_definitions(fork.conn, current, &input, "s"),
                 Err(CellError::Encoding(message)) if message.contains("past the store's head")
             ));
-        }
+        });
+    }
 
-        #[test]
-            fn retained_identity_lookup_and_provision_retry_preserve_inactive_profiles(steps in 17usize..32) {
+    #[test]
+    fn retained_identity_lookup_and_provision_retry_preserve_inactive_profiles() {
+        assert_hegel(5, |tc| {
+            let steps = draw(&tc, 17usize..32);
             let dir = tempfile::tempdir().expect("directory");
             let path = dir.path().join("provisioned.sqlite");
             let current = Model::from_snapshot(&snapshot(1)).expect("current model");
@@ -3708,7 +3727,9 @@ mod identity_history_tests {
                 "s",
             )
             .expect("public provisioning");
-            store.commit(&batch(vec![put("first", "abc")])).expect("live fact");
+            store
+                .commit(&batch(vec![put("first", "abc")]))
+                .expect("live fact");
             let legacy =
                 Model::from_retained_snapshot(&snapshot(steps)).expect("legacy projection");
             let legacy_input = definition_input(&legacy);
@@ -3742,8 +3763,10 @@ mod identity_history_tests {
             store
                 .install_definitions(current.clone(), input.clone(), Some(2), "s")
                 .expect("current active profile");
-            let lookup =
-                store.read().retained_definition_model(2).expect("inactive metadata lookup");
+            let lookup = store
+                .read()
+                .retained_definition_model(2)
+                .expect("inactive metadata lookup");
             assert_eq!(lookup.definitions_snapshot(), snapshot(steps));
             assert_eq!(lookup.model_hash(), legacy.model_hash());
             assert_eq!(
@@ -3764,47 +3787,53 @@ mod identity_history_tests {
             .expect("public provisioning retry preserves inactive metadata");
             assert_eq!(retried.model().model_hash(), current.model_hash());
             assert_eq!(retried.read().dump().expect("after retry"), expected);
-            assert_eq!(retried.read().receipts().expect("unchanged receipts").len(), 4);
-        }
+            assert_eq!(
+                retried.read().receipts().expect("unchanged receipts").len(),
+                4
+            );
+        });
+    }
 
-        #[test]
-            #[rustfmt::skip]
-            fn model_hash_cache_survives_writes_and_invalidates_on_install_or_tamper(missing in 3u64..100_000) {
-                use crate::engine::SqlEngine as _;
-                let dir = tempfile::tempdir().expect("directory");
-                let path = dir.path().join("model_hash_cache.sqlite");
-                let (mut store, current) = legacy_fixture(&path, 1);
-                let expected = current.model_hash().to_owned();
-                for (step, version, want) in [
-                    ("missing", missing, None),
-                    ("cold", 1, Some(expected.as_str())),
-                    ("after_write", 1, Some(expected.as_str())),
-                    ("snapshot_hit", 1, Some(expected.as_str())),
-                    ("install_v2", 2, Some(expected.as_str())),
-                    ("rollback_tx", 2, Some(expected.as_str())),
-                    ("ext_tamper", 2, Some("tampered-ext")),
-                    ("local_tamper", 2, Some("tampered-local")),
-                ] {
-                    match step {
-                        "after_write" => { store.commit(&batch(vec![put("third", "xyz")])).expect("write"); assert!(store.verified_receipts.borrow().model_hashes.contains_version(1)); }
-                        "install_v2" => { let mut inp = definition_input(&current); inp.receipt_sha256 = "b".repeat(64); store.install_definitions(current.clone(), inp, Some(1), "s").expect("v2"); assert!(store.verified_receipts.borrow().model_hashes.is_empty()); }
-                        "rollback_tx" => {
-                            let res: Result<(), CellError> = store.conn.transaction(|| {
-                                store.conn.definition_writes(|| store.conn.execute("UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'rolled-back' WHERE \"version\" = 2", &[]))?;
-                                assert_eq!(store.read().installed_definition_model_hash(2)?.as_deref(), Some("rolled-back"));
-                                Err(CellError::Engine("abort".to_owned()))
-                            });
-                            assert!(res.is_err());
-                        }
-                        "ext_tamper" => { let raw = NativeEngine::open(&path, StoreOptions::default()).expect("ext"); raw.definition_writes(|| raw.execute("UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'tampered-ext' WHERE \"version\" = 2", &[])).expect("ext tamper"); }
-                        "local_tamper" => { store.conn.definition_writes(|| store.conn.execute("UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'tampered-local' WHERE \"version\" = 2", &[])).expect("local tamper"); }
-                        _ => {}
+    #[test]
+    #[rustfmt::skip]
+    fn model_hash_cache_survives_writes_and_invalidates_on_install_or_tamper() {
+        assert_hegel(5, |tc| {
+            use crate::engine::SqlEngine as _;
+            let missing = draw(&tc, 3u64..100_000);
+            let dir = tempfile::tempdir().expect("directory");
+            let path = dir.path().join("model_hash_cache.sqlite");
+            let (mut store, current) = legacy_fixture(&path, 1);
+            let expected = current.model_hash().to_owned();
+            for (step, version, want) in [
+                ("missing", missing, None),
+                ("cold", 1, Some(expected.as_str())),
+                ("after_write", 1, Some(expected.as_str())),
+                ("snapshot_hit", 1, Some(expected.as_str())),
+                ("install_v2", 2, Some(expected.as_str())),
+                ("rollback_tx", 2, Some(expected.as_str())),
+                ("ext_tamper", 2, Some("tampered-ext")),
+                ("local_tamper", 2, Some("tampered-local")),
+            ] {
+                match step {
+                    "after_write" => { store.commit(&batch(vec![put("third", "xyz")])).expect("write"); assert!(store.verified_receipts.borrow().model_hashes.contains_version(1)); }
+                    "install_v2" => { let mut inp = definition_input(&current); inp.receipt_sha256 = "b".repeat(64); store.install_definitions(current.clone(), inp, Some(1), "s").expect("v2"); assert!(store.verified_receipts.borrow().model_hashes.is_empty()); }
+                    "rollback_tx" => {
+                        let res: Result<(), CellError> = store.conn.transaction(|| {
+                            store.conn.definition_writes(|| store.conn.execute("UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'rolled-back' WHERE \"version\" = 2", &[]))?;
+                            assert_eq!(store.read().installed_definition_model_hash(2)?.as_deref(), Some("rolled-back"));
+                            Err(CellError::Engine("abort".to_owned()))
+                        });
+                        assert!(res.is_err());
                     }
-                    let got = if step == "snapshot_hit" { store.conn.read_snapshot(|| store.read().installed_definition_model_hash(version)).expect(step) } else { store.read().installed_definition_model_hash(version).expect(step) };
-                    assert_eq!(got.as_deref(), want, "{step}");
-                    if step == "cold" { assert!(store.verified_receipts.borrow().model_hashes.contains_version(1)); }
+                    "ext_tamper" => { let raw = NativeEngine::open(&path, StoreOptions::default()).expect("ext"); raw.definition_writes(|| raw.execute("UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'tampered-ext' WHERE \"version\" = 2", &[])).expect("ext tamper"); }
+                    "local_tamper" => { store.conn.definition_writes(|| store.conn.execute("UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'tampered-local' WHERE \"version\" = 2", &[])).expect("local tamper"); }
+                    _ => {}
                 }
+                let got = if step == "snapshot_hit" { store.conn.read_snapshot(|| store.read().installed_definition_model_hash(version)).expect(step) } else { store.read().installed_definition_model_hash(version).expect(step) };
+                assert_eq!(got.as_deref(), want, "{step}");
+                if step == "cold" { assert!(store.verified_receipts.borrow().model_hashes.contains_version(1)); }
             }
+        });
     }
 
     #[test]
@@ -3813,18 +3842,14 @@ mod identity_history_tests {
             .enable_all()
             .build()
             .expect("runtime");
-        norn_testkit::check_property(
-            &norn_testkit::Settings::new(file!()).cases(4),
-            &(17usize..32),
-            |excess| {
-                runtime.block_on(
-                    retained_identity_profiles_reopen_rebuild_restore_and_do_not_escape_admission(
-                        excess,
-                    ),
-                );
-                Ok(())
-            },
-        );
+        assert_hegel(4, |tc| {
+            let excess = draw(&tc, 17usize..32);
+            runtime.block_on(
+                retained_identity_profiles_reopen_rebuild_restore_and_do_not_escape_admission(
+                    excess,
+                ),
+            );
+        });
     }
 
     async fn retained_identity_profiles_reopen_rebuild_restore_and_do_not_escape_admission(
@@ -3916,6 +3941,7 @@ mod journal_proof_tests {
         Model, Value,
     };
     use crate::engine::{SqlEngine as _, SqlRow, params};
+    use crate::hegel_support::{assert_hegel, draw};
     use crate::history::FactSnapshot;
     use std::collections::BTreeMap;
 
@@ -3950,17 +3976,17 @@ mod journal_proof_tests {
         }
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        /// a stored `created` event is bound to the receipt its commit
-        /// persists, in every build. Here the event's snapshot changes after the
-        /// writer proved the event (against its pending digests) and before the
-        /// receipt is written: same values, rehashed, so the snapshot is
-        /// self-consistent but not the one the receipt commits to. The commit
-        /// must refuse and write nothing; the exporter's own check would only
-        /// find it once the commit can no longer roll back.
-        #[test]
-            fn a_created_event_is_proven_against_the_persisted_receipt(scope in "foreign/[a-z]{1,14}") {
+    /// a stored `created` event is bound to the receipt its commit
+    /// persists, in every build. Here the event's snapshot changes after the
+    /// writer proved the event (against its pending digests) and before the
+    /// receipt is written: same values, rehashed, so the snapshot is
+    /// self-consistent but not the one the receipt commits to. The commit
+    /// must refuse and write nothing; the exporter's own check would only
+    /// find it once the commit can no longer roll back.
+    #[test]
+    fn a_created_event_is_proven_against_the_persisted_receipt() {
+        assert_hegel(5, |tc| {
+            let scope = draw(&tc, "foreign/[a-z]{1,14}");
             let store = store();
             let conn = &store.conn;
             let mut rebind = |point: CommitPoint| -> Result<(), CellError> {
@@ -3993,7 +4019,9 @@ mod journal_proof_tests {
             assert!(
                 matches!(
                     outcome,
-                    Err(super::GuardedError::Store(CellError::HistoricalValueUnproven(_)))
+                    Err(super::GuardedError::Store(
+                        CellError::HistoricalValueUnproven(_)
+                    ))
                 ),
                 "{outcome:?}"
             );
@@ -4011,19 +4039,22 @@ mod journal_proof_tests {
                     &mut |_point| Ok(()),
                 )
                 .expect("authentic commit");
-            let record = store.export_record(1).expect("record reads").expect("record");
+            let record = store
+                .export_record(1)
+                .expect("record reads")
+                .expect("record");
             assert_eq!(record.entries.len(), 1);
-        }
+        });
     }
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        /// an event both classifiers claim, an `observed_fact` whose
-        /// nested event is a proven `created` and whose outer `type` is
-        /// `command.result` with a result of at least 1 KiB, is stored with its
-        /// result apart. The journal must record the full event a ledger reader
-        /// decodes, not the placeholder the ledger row holds, in every build.
-        #[test]
-            fn an_observed_created_command_result_journals_its_full_result(width in 2048usize..8192) {
+    /// an event both classifiers claim, an `observed_fact` whose
+    /// nested event is a proven `created` and whose outer `type` is
+    /// `command.result` with a result of at least 1 KiB, is stored with its
+    /// result apart. The journal must record the full event a ledger reader
+    /// decodes, not the placeholder the ledger row holds, in every build.
+    #[test]
+    fn an_observed_created_command_result_journals_its_full_result() {
+        assert_hegel(5, |tc| {
+            let width = draw(&tc, 2048usize..8192);
             let store = store();
             let mut batch = created();
             let event = Value::from_json(serde_json::json!({
@@ -4050,15 +4081,22 @@ mod journal_proof_tests {
                 .expect("the overlapping event commits");
             let stored: i64 = store
                 .conn
-                .query_row("SELECT COUNT(*) FROM \"_norn_ledger_payload\"", &[], |row| row.get(0))
+                .query_row(
+                    "SELECT COUNT(*) FROM \"_norn_ledger_payload\"",
+                    &[],
+                    |row| row.get(0),
+                )
                 .expect("payload rows");
             assert_eq!(stored, 1, "the result is stored apart");
             let ledger = store.read().ledger(0).expect("ledger");
             assert_eq!(ledger.len(), 1);
             assert_eq!(ledger[0].event, event);
-            let record = store.export_record(1).expect("record reads").expect("record");
+            let record = store
+                .export_record(1)
+                .expect("record reads")
+                .expect("record");
             assert_eq!(record.entries.len(), 1);
             assert_eq!(record.entries[0].event, event);
-        }
+        });
     }
 }

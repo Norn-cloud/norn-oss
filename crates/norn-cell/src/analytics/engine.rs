@@ -4340,11 +4340,12 @@ fn outliers(
 #[allow(clippy::expect_used, reason = "a test of the residue page's queries")]
 mod tests {
     use super::*;
+    use crate::hegel_support::{assert_hegel, draw};
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        #[test]
-            fn an_unversioned_store_receipt_replays_its_original_bytes(scope in "[a-f0-9]{64}") {
+    #[test]
+    fn an_unversioned_store_receipt_replays_its_original_bytes() {
+        assert_hegel(5, |tc| {
+            let scope = draw(&tc, "[a-f0-9]{64}");
             let tenant_hex = scope.as_str();
             const COUNTS: &str =
                 r#"{"load":"load-1","rows":1,"rejected":0,"reasons":{},"bytes":40,"millis":1}"#;
@@ -4389,9 +4390,15 @@ mod tests {
             let replayed = reopened
                 .store_json(&request, |_, _| panic!("a replay sends nothing"))
                 .expect("replayed");
-            assert_eq!(serde_json::to_string(&replayed).expect("wire answer"), answer);
             assert_eq!(
-                reopened.with(&tenant, |conn| meta(conn, &key)).expect("receipt").as_deref(),
+                serde_json::to_string(&replayed).expect("wire answer"),
+                answer
+            );
+            assert_eq!(
+                reopened
+                    .with(&tenant, |conn| meta(conn, &key))
+                    .expect("receipt")
+                    .as_deref(),
                 Some(receipt.as_str())
             );
             let changed = refreshed.replace("s3://synthetic/data", "s3://synthetic/other");
@@ -4421,7 +4428,7 @@ mod tests {
                     "analytics.engine"
                 );
             }
-        }
+        });
     }
 
     /// MANIFEST-LAWS-1: `DuckDB` materializes a query's whole
@@ -4429,10 +4436,10 @@ mod tests {
     /// residue page carries no value: only each row's id, rules and value
     /// bytes. Three residue rows of 3 MiB text each: the candidates read
     /// three narrow rows, and the page reads and answers the one that fits.
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        #[test]
-            fn a_residue_page_materializes_no_value_before_it_fits_the_page(wide in 3_000_000usize..3_400_000) {
+    #[test]
+    fn a_residue_page_materializes_no_value_before_it_fits_the_page() {
+        assert_hegel(5, |tc| {
+            let wide = draw(&tc, 3_000_000usize..3_400_000);
             let table = TableSchema {
                 name: "t.Wide".into(),
                 columns: vec![Column {
@@ -4454,10 +4461,16 @@ mod tests {
                             residue = residue_table(&table.name),
                         ))
                         .expect("tables");
-            let mut statement = conn.prepare(&residue_candidates_sql(&table)).expect("candidates");
+            let mut statement = conn
+                .prepare(&residue_candidates_sql(&table))
+                .expect("candidates");
             let candidates = statement
                 .query_map(params_from_iter([Sql::UBigInt(0), Sql::UInt(100)]), |row| {
-                    Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?, row.get::<_, u64>(2)?))
+                    Ok((
+                        row.get::<_, u64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, u64>(2)?,
+                    ))
                 })
                 .expect("candidates read")
                 .collect::<Result<Vec<_>, _>>()
@@ -4466,7 +4479,9 @@ mod tests {
             let wide_bytes = u64::try_from(wide).expect("bytes");
             assert_eq!(
                 candidates,
-                (1..=3).map(|row| (row, "r".to_owned(), wide_bytes)).collect::<Vec<_>>()
+                (1..=3)
+                    .map(|row| (row, "r".to_owned(), wide_bytes))
+                    .collect::<Vec<_>>()
             );
             let page = residue_page(&conn, &table, 0, 100).expect("page");
             assert_eq!(page.iter().map(|row| row.row).collect::<Vec<_>>(), vec![1]);
@@ -4474,6 +4489,6 @@ mod tests {
                 page.first().and_then(|row| row.values.get("wide")),
                 Some(&Value::Text("w".repeat(wide)))
             );
-        }
+        });
     }
 }

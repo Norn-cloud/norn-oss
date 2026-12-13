@@ -12,6 +12,7 @@
 //! histories are the oracle vectors every other engine's lowering must match.
 
 use super::builders::{delete_row, put_row};
+use crate::hegel_support::{Gen, TestCase, VecOf, With, assert_hegel, draw, gs};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +21,6 @@ use norn_cell::{CellError, CommitBatch, HostStore, KnowledgeCutoff, Model, Store
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::metric::derive::derive_metric_space;
 use norn_ir::{ArtifactEnvelope, Decimal, LawRoot, ObjectTypeDef, QuestionIR, RuntimeValue as V};
-use proptest::prelude::*;
 use serde_json::json;
 
 const TYPE: &str = "demo.Stock";
@@ -208,18 +208,25 @@ fn load(store: &mut HostStore, southern: i64) {
     }
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(12))]
-    /// METRIC-SNAPSHOT-ASOF-1 at a knowledge cutoff: the stock as it was known
-    /// at each earlier commit, asked later, answers as it did then (a version
-    /// committed since is not yet known), so a trace at the answer's frontier
-    /// reads the members that answer named.
-    #[test]
-    fn a_stock_known_at_an_earlier_commit_answers_as_it_did_then(history in proptest::collection::vec(version(), 1..12)) {
+/// METRIC-SNAPSHOT-ASOF-1 at a knowledge cutoff: the stock as it was known
+/// at each earlier commit, asked later, answers as it did then (a version
+/// committed since is not yet known), so a trace at the answer's frontier
+/// reads the members that answer named.
+#[test]
+fn a_stock_known_at_an_earlier_commit_answers_as_it_did_then() {
+    assert_hegel(12, |tc| {
+        let history = draw(&tc, VecOf(version(), 1..12));
         let (mut store, plan) = question(false);
         let mut given = Vec::new();
         for (tick, (subject, quantity, at, north)) in (1u64..).zip(history) {
-            commit(&mut store, tick, &format!("s{subject}"), quantity, INSTANTS[at], if north {"north"} else {"south"});
+            commit(
+                &mut store,
+                tick,
+                &format!("s{subject}"),
+                quantity,
+                INSTANTS[at],
+                if north { "north" } else { "south" },
+            );
             let frontier = store.verified_head().expect("head").commits;
             given.push((tick, frontier, answer(&store, &plan)));
         }
@@ -236,29 +243,37 @@ proptest::proptest! {
                 .expect("known at the cutoff");
             assert_eq!(weekly(known.result), then, "as known at commit {frontier}");
         }
-    }
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    /// "See the records" on a semi-additive card: the weekly stock answered,
-    /// then moved by a later commit, traces at its answer's frontier and clock
-    /// to every member of the week it named.
-    #[test]
-    fn a_stock_card_traces_at_its_answers_frontier(later in 11u64..1000) {
+/// "See the records" on a semi-additive card: the weekly stock answered,
+/// then moved by a later commit, traces at its answer's frontier and clock
+/// to every member of the week it named.
+#[test]
+fn a_stock_card_traces_at_its_answers_frontier() {
+    assert_hegel(5, |tc| {
+        let later = draw(&tc, 11u64..1000);
         let (mut store, plan) = question(false);
         load(&mut store, 3);
         let mut context = context();
         context.now_ms = CLOCK.checked_add(1_000_000).expect("clock");
-        let answer =
-            store.evaluate_question(&plan, context.clone(), |_| Ok(true)).expect("answered");
+        let answer = store
+            .evaluate_question(&plan, context.clone(), |_| Ok(true))
+            .expect("answered");
         let (bucket, members) = answer
             .rows
             .iter()
             .find(|(_, row)| !row.members.is_empty())
             .map(|(bucket, row)| (bucket.clone(), row.members.len()))
             .expect("a week with members");
-        commit(&mut store, later, "s1", Some(1), "2026-07-07T12:00:00Z", "north");
+        commit(
+            &mut store,
+            later,
+            "s1",
+            Some(1),
+            "2026-07-07T12:00:00Z",
+            "north",
+        );
         let lineage = answer.lineage_ref.clone();
         let traced = store
             .trace_question_answered_matching(
@@ -275,12 +290,15 @@ proptest::proptest! {
             )
             .expect("traced at its frontier");
         assert_eq!(traced.contributions.len(), members);
-    }
+    });
+}
 
-    /// Grouped by a non-time property, the stock is read as of the window's end,
-    /// and each subject is in the group its as-of version names.
-    #[test]
-    fn a_stock_grouped_by_location_is_read_as_of_the_windows_end(southern in 1i64..1000) {
+/// Grouped by a non-time property, the stock is read as of the window's end,
+/// and each subject is in the group its as-of version names.
+#[test]
+fn a_stock_grouped_by_location_is_read_as_of_the_windows_end() {
+    assert_hegel(5, |tc| {
+        let southern = draw(&tc, 1i64..1000);
         let (mut store, plan) = grouped(false, &json!([{"path": {"property": "location"}}]));
         load(&mut store, southern);
         let expected = BTreeMap::from([
@@ -288,7 +306,7 @@ proptest::proptest! {
             ("south".to_owned(), (southern.to_string(), 0)),
         ]);
         assert_eq!(answer(&store, &plan), expected);
-    }
+    });
 }
 
 /// Observation instants spanning the window, two before it and one at a week boundary.
@@ -313,23 +331,36 @@ const WEEK_ENDS: [&str; 5] = [
     "2026-08-10T00:00:00Z",
 ];
 
-prop_compose! {
-    fn version()(subject in 0usize..3, quantity in proptest::option::weighted(0.85, 0i64..1_000), at in 0usize..INSTANTS.len(), north in any::<bool>())
-        -> (usize, Option<i64>, usize, bool) {
-        (subject, quantity, at, north)
-    }
+type Version = (usize, Option<i64>, usize, bool);
+
+fn version() -> With<fn(&TestCase) -> Version> {
+    With(|tc| {
+        let subject = draw(tc, 0usize..3);
+        let quantity = tc
+            .draw(gs::weighted_booleans(0.85))
+            .then(|| draw(tc, 0i64..1_000));
+        let at = draw(tc, 0usize..INSTANTS.len());
+        (subject, quantity, at, tc.draw(gs::booleans()))
+    })
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
-
-    /// METRIC-ASOF-ORACLE: the cell equals an independent per-subject fold.
-    #[test]
-    fn the_cell_equals_an_independent_per_subject_fold(history in proptest::collection::vec(version(), 1..14), north_only in any::<bool>()) {
+/// METRIC-ASOF-ORACLE: the cell equals an independent per-subject fold.
+#[test]
+fn the_cell_equals_an_independent_per_subject_fold() {
+    assert_hegel(24, |tc| {
+        let history = draw(&tc, VecOf(version(), 1..14));
+        let north_only = draw(&tc, Gen(gs::booleans()));
         let (mut store, plan) = question(north_only);
         for (tick, (subject, quantity, at, north)) in (1u64..).zip(&history) {
             let location = if *north { "north" } else { "south" };
-            commit(&mut store, tick, &format!("s{subject}"), *quantity, INSTANTS[*at], location);
+            commit(
+                &mut store,
+                tick,
+                &format!("s{subject}"),
+                *quantity,
+                INSTANTS[*at],
+                location,
+            );
         }
         let mut expected = BTreeMap::new();
         for (week, end) in WEEKS.iter().zip(WEEK_ENDS) {
@@ -340,7 +371,9 @@ proptest! {
                     .enumerate()
                     .filter(|(_, (s, _, at, _))| *s == subject && INSTANTS[*at] < end)
                     .max_by_key(|(commit, (_, _, at, _))| (INSTANTS[*at], *commit));
-                let Some((_, (_, quantity, _, north))) = last else { continue };
+                let Some((_, (_, quantity, _, north))) = last else {
+                    continue;
+                };
                 if north_only && !north {
                     continue;
                 }
@@ -354,8 +387,8 @@ proptest! {
                 expected.insert((*week).to_owned(), (total.to_string(), nulls));
             }
         }
-        prop_assert_eq!(answer(&store, &plan), expected);
-    }
+        assert_eq!(answer(&store, &plan), expected);
+    });
 }
 
 fn stock_put(key: &str, quantity: i64, at: &str) -> norn_cell::FactWriteRow {
@@ -398,10 +431,10 @@ fn eval_known_at(
     )
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(2))]
-    #[test]
-    fn indexed_as_of_handles_over_10000_revisions_and_authenticates_only_winners(width in 100i64..120) {
+#[test]
+fn indexed_as_of_handles_over_10000_revisions_and_authenticates_only_winners() {
+    assert_hegel(2, |tc| {
+        let width = draw(&tc, 100i64..120);
         let (mut store, plan) = question(false);
         let weeks = [
             ("2026-07-07T00:00:00Z", "2026-07-08T00:00:00Z", 111),
@@ -445,92 +478,127 @@ proptest::proptest! {
             week_map([111, 222, 222, 222, 222])
         );
         assert!(crate::history::proven_snapshot_count() <= 3);
-    }
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn indexed_as_of_preserves_tie_breaks_tombstones_backfill_and_tamper_refusal(winner in 11i64..30, recreated_value in 31i64..50) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db_path = dir.path().join("asof.sqlite");
-        let (_, plan) = question(false);
-        let model = Model::from_definitions(&[object_type()], &[]).expect("model");
-        let mut store =
-            HostStore::open(&db_path, model.clone(), StoreOptions::default()).expect("db");
-        for (t, q, at) in
-            [(1, 10, "2026-07-07T10:00:00Z"), (2, winner, "2026-07-07T12:00:00+02:00")]
-        {
-            commit(&mut store, t, "s1", Some(q), at, "north");
-        }
-        let head = |s: &HostStore, dt| {
-            (CLOCK.checked_add(dt).expect("c"), s.verified_head().expect("h").commits)
-        };
-        let c_live = head(&store, 2);
-        store
-            .commit(&CommitBatch {
-                world: WORLD.into(),
-                scope: "synthetic".into(),
-                logical_time: CLOCK.checked_add(3).expect("c"),
-                writes: vec![delete_row(TYPE, "s1")],
-                ..CommitBatch::default()
-            })
-            .expect("tombstone");
-        let c_del = head(&store, 3);
-        for (t, q, at) in [
-            (4, 30, "2026-07-21T00:00:00.000000001Z"),
-            (5, recreated_value, "2026-07-21T00:00:00.000000002Z"),
-        ] {
-            commit(&mut store, t, "s1", Some(q), at, "2026-07-01");
-        }
-        let recreated =
-            week_map([winner, winner, recreated_value, recreated_value, recreated_value]);
-        let live_map = week_map([winner; 5]);
-        assert_eq!(answer(&store, &plan), recreated);
-        assert_eq!(eval_known_at(&store, &plan, c_live), live_map);
-        assert_eq!(eval_known_at(&store, &plan, c_del), BTreeMap::new());
-        drop(store);
-        let q1 = |c: &rusqlite::Connection, sql: &str| {
-            c.query_row(sql, [], |r| r.get::<_, i64>(0)).expect("q")
-        };
-        let raw = rusqlite::Connection::open(&db_path).expect("raw");
-        raw.execute_batch("DROP TABLE _norn_fact_time_index; DROP TABLE _norn_fact_time_state;")
-            .expect("drop");
-        drop(raw);
-        let open_db =
-            || HostStore::open(&db_path, model.clone(), StoreOptions::default()).expect("open");
-        let mut reopened = open_db();
-        crate::history::reset_proven_snapshot_count();
-        assert_eq!(answer(&reopened, &plan), recreated);
-        assert_eq!(crate::history::proven_snapshot_count(), 2);
-        let raw = rusqlite::Connection::open(&db_path).expect("raw");
-        assert_eq!(
-            q1(&raw, "SELECT COUNT(*) FROM _norn_fact_time_index WHERE property = 'region'"),
-            0
-        );
-        let wm_sql = "SELECT commit_seq FROM _norn_fact_time_state WHERE id = 1";
-        let rollback_wm = q1(&raw, wm_sql).saturating_sub(2);
-        raw.execute("UPDATE _norn_fact_time_state SET commit_seq = ?1 WHERE id = 1", [rollback_wm])
-            .expect("wm");
-        commit(&mut reopened, 6, "s1", Some(40), "2026-07-21T00:00:00.000000002Z", "north");
-        assert_eq!(q1(&raw, wm_sql), rollback_wm);
-        drop((raw, reopened));
-        let recovered = open_db();
-        assert_eq!(eval_known_at(&recovered, &plan, c_live), live_map);
-        drop(recovered);
-        let raw = rusqlite::Connection::open(&db_path).expect("raw");
-        raw.execute(
-            "UPDATE _norn_fact_time_index SET effective_secs = effective_secs - 1 WHERE id = 's1'",
-            [],
-        )
-        .expect("t");
-        drop(raw);
-        let tampered = open_db();
-        let mut ctx = context();
-        ctx.now_ms = CLOCK.checked_add(1_000_000).expect("clock");
-        assert!(matches!(
-            tampered.evaluate_question(&plan, ctx, |_| Ok(true)),
-            Err(CellError::HistoricalValueUnproven(_))
-        ));
+#[test]
+fn indexed_as_of_preserves_tie_breaks_tombstones_backfill_and_tamper_refusal() {
+    assert_hegel(5, |tc| {
+        indexed_as_of_preserves_tie_breaks_tombstones_backfill_and_tamper_refusal_case(&tc);
+    });
+}
+
+#[allow(clippy::expect_used, reason = "test helper")]
+fn indexed_as_of_preserves_tie_breaks_tombstones_backfill_and_tamper_refusal_case(tc: &TestCase) {
+    let winner = draw(tc, 11i64..30);
+    let recreated_value = draw(tc, 31i64..50);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("asof.sqlite");
+    let (_, plan) = question(false);
+    let model = Model::from_definitions(&[object_type()], &[]).expect("model");
+    let mut store = HostStore::open(&db_path, model.clone(), StoreOptions::default()).expect("db");
+    for (t, q, at) in [
+        (1, 10, "2026-07-07T10:00:00Z"),
+        (2, winner, "2026-07-07T12:00:00+02:00"),
+    ] {
+        commit(&mut store, t, "s1", Some(q), at, "north");
     }
+    let head = |s: &HostStore, dt| {
+        (
+            CLOCK.checked_add(dt).expect("c"),
+            s.verified_head().expect("h").commits,
+        )
+    };
+    let c_live = head(&store, 2);
+    store
+        .commit(&CommitBatch {
+            world: WORLD.into(),
+            scope: "synthetic".into(),
+            logical_time: CLOCK.checked_add(3).expect("c"),
+            writes: vec![delete_row(TYPE, "s1")],
+            ..CommitBatch::default()
+        })
+        .expect("tombstone");
+    let c_del = head(&store, 3);
+    for (t, q, at) in [
+        (4, 30, "2026-07-21T00:00:00.000000001Z"),
+        (5, recreated_value, "2026-07-21T00:00:00.000000002Z"),
+    ] {
+        commit(&mut store, t, "s1", Some(q), at, "2026-07-01");
+    }
+    let recreated = week_map([
+        winner,
+        winner,
+        recreated_value,
+        recreated_value,
+        recreated_value,
+    ]);
+    let live_map = week_map([winner; 5]);
+    assert_eq!(answer(&store, &plan), recreated);
+    assert_eq!(eval_known_at(&store, &plan, c_live), live_map);
+    assert_eq!(eval_known_at(&store, &plan, c_del), BTreeMap::new());
+    drop(store);
+    let q1 = |c: &rusqlite::Connection, sql: &str| {
+        c.query_row(sql, [], |r| r.get::<_, i64>(0)).expect("q")
+    };
+    let raw = rusqlite::Connection::open(&db_path).expect("raw");
+    raw.execute_batch("DROP TABLE _norn_fact_time_index; DROP TABLE _norn_fact_time_state;")
+        .expect("drop");
+    drop(raw);
+    let open_db =
+        || HostStore::open(&db_path, model.clone(), StoreOptions::default()).expect("open");
+    let mut reopened = open_db();
+    crate::history::reset_proven_snapshot_count();
+    assert_eq!(answer(&reopened, &plan), recreated);
+    assert_eq!(crate::history::proven_snapshot_count(), 2);
+    let raw = rusqlite::Connection::open(&db_path).expect("raw");
+    assert_eq!(
+        q1(
+            &raw,
+            "SELECT COUNT(*) FROM _norn_fact_time_index WHERE property = 'region'"
+        ),
+        0
+    );
+    let wm_sql = "SELECT commit_seq FROM _norn_fact_time_state WHERE id = 1";
+    let rollback_wm = q1(&raw, wm_sql).saturating_sub(2);
+    raw.execute(
+        "UPDATE _norn_fact_time_state SET commit_seq = ?1 WHERE id = 1",
+        [rollback_wm],
+    )
+    .expect("wm");
+    commit(
+        &mut reopened,
+        6,
+        "s1",
+        Some(40),
+        "2026-07-21T00:00:00.000000002Z",
+        "north",
+    );
+    assert_eq!(q1(&raw, wm_sql), rollback_wm);
+    drop((raw, reopened));
+    let recovered = open_db();
+    assert_eq!(eval_known_at(&recovered, &plan, c_live), live_map);
+    drop(recovered);
+    tampered_index_refuses(&db_path, &model, &plan);
+}
+
+fn tampered_index_refuses(
+    db_path: &std::path::Path,
+    model: &Model,
+    plan: &norn_checker::metric::compute::QuestionPlan,
+) {
+    let raw = rusqlite::Connection::open(db_path).expect("raw");
+    raw.execute(
+        "UPDATE _norn_fact_time_index SET effective_secs = effective_secs - 1 WHERE id = 's1'",
+        [],
+    )
+    .expect("t");
+    drop(raw);
+    let tampered = HostStore::open(db_path, model.clone(), StoreOptions::default()).expect("open");
+    let mut ctx = context();
+    ctx.now_ms = CLOCK.checked_add(1_000_000).expect("clock");
+    assert!(matches!(
+        tampered.evaluate_question(plan, ctx, |_| Ok(true)),
+        Err(CellError::HistoricalValueUnproven(_))
+    ));
 }

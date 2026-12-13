@@ -1775,6 +1775,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
     reason = "SQLite index and budget regressions use fixture assertions"
 )]
 mod binding_read_tests {
+    use crate::hegel_support::{assert_hegel, draw};
     use crate::test_door::TestCommit as _;
     use std::collections::BTreeMap;
 
@@ -1900,14 +1901,14 @@ mod binding_read_tests {
         result
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        #[test]
-            #[allow(
-                clippy::too_many_lines,
-                reason = "direction, null, tie and query-plan regressions share one fixture"
-            )]
-            fn binding_sorted_candidates_keep_direction_ties_and_nulls_last_across_pages(page in 1usize..7) {
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "direction, null, tie and query-plan regressions share one fixture"
+    )]
+    fn binding_sorted_candidates_keep_direction_ties_and_nulls_last_across_pages() {
+        assert_hegel(5, |tc| {
+            let page = draw(&tc, 1usize..7);
             let mut definitions = model().definitions_snapshot();
             let customer = definitions
                 .object_types
@@ -2009,10 +2010,13 @@ mod binding_read_tests {
                     "indexed keyset order must not sort candidates: {details:?}"
                 );
             }
-        }
+        });
+    }
 
-        #[test]
-            fn binding_sorted_boundary_snapshot_survives_delete_and_update(moved in "z[a-z]{1,14}") {
+    #[test]
+    fn binding_sorted_boundary_snapshot_survives_delete_and_update() {
+        assert_hegel(5, |tc| {
+            let moved = draw(&tc, "z[a-z]{1,14}");
             let mut store = HostStore::open_in_memory(model()).expect("store");
             store
                 .commit(&CommitBatch {
@@ -2068,7 +2072,10 @@ mod binding_read_tests {
                 )
                 .expect("continue after changed boundary")
                 .expect("candidate fits");
-            assert_eq!(next.identity, Some(("C-next".to_owned(), "test.Customer".to_owned())));
+            assert_eq!(
+                next.identity,
+                Some(("C-next".to_owned(), "test.Customer".to_owned()))
+            );
             let next_position = next.position.expect("next position");
             store
                 .commit(&CommitBatch {
@@ -2100,14 +2107,17 @@ mod binding_read_tests {
                 after_delete.identity,
                 Some(("C-last".to_owned(), "test.Customer".to_owned()))
             );
-        }
+        });
+    }
 
-        #[test]
-            #[allow(
-                clippy::too_many_lines,
-                reason = "locator, version and query-plan regressions share one end-to-end fixture"
-            )]
-            fn oversized_binding_identity_advances_by_a_persistent_indexed_locator(email in "[a-z]{4,36}@example[.]test") {
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "locator, version and query-plan regressions share one end-to-end fixture"
+    )]
+    fn oversized_binding_identity_advances_by_a_persistent_indexed_locator() {
+        assert_hegel(5, |tc| {
+            let email = draw(&tc, "[a-z]{4,36}@example[.]test");
             let mut store = seeded_store("two@example.test");
             let initial_version = store
                 .read()
@@ -2141,7 +2151,10 @@ mod binding_read_tests {
                 .read()
                 .version(MAIN_WORLD, "test.Customer", "C-1")
                 .expect("updated high-water version");
-            assert_eq!(updated_version, initial_version.checked_add(1).expect("next version"));
+            assert_eq!(
+                updated_version,
+                initial_version.checked_add(1).expect("next version")
+            );
             assert_eq!(
                 store
                     .read()
@@ -2166,7 +2179,10 @@ mod binding_read_tests {
                 .read()
                 .version(MAIN_WORLD, "test.Customer", "C-1")
                 .expect("deleted high-water version");
-            assert_eq!(deleted_version, updated_version.checked_add(1).expect("next version"));
+            assert_eq!(
+                deleted_version,
+                updated_version.checked_add(1).expect("next version")
+            );
             assert_eq!(
                 store
                     .read()
@@ -2189,7 +2205,10 @@ mod binding_read_tests {
                 )
                 .expect("resume read")
                 .expect("candidate fits budget");
-            assert_eq!(next.identity, Some(("C-2".to_owned(), "test.KeyAccount".to_owned())));
+            assert_eq!(
+                next.identity,
+                Some(("C-2".to_owned(), "test.KeyAccount".to_owned()))
+            );
 
             store
                 .commit(&CommitBatch {
@@ -2203,7 +2222,10 @@ mod binding_read_tests {
                 .read()
                 .version(MAIN_WORLD, "test.Customer", "C-1")
                 .expect("recreated high-water version");
-            assert_eq!(recreated_version, deleted_version.checked_add(1).expect("next version"));
+            assert_eq!(
+                recreated_version,
+                deleted_version.checked_add(1).expect("next version")
+            );
             assert_eq!(
                 store
                     .read()
@@ -2256,47 +2278,76 @@ mod binding_read_tests {
                 "each root must look up its unique version row: {details:?}"
             );
             assert!(
-                details.iter().all(|detail| !detail.contains("USE TEMP B-TREE")),
+                details
+                    .iter()
+                    .all(|detail| !detail.contains("USE TEMP B-TREE")),
                 "the bounded root scan must not sort a full version history: {details:?}"
             );
-        }
+        });
     }
 
-    proptest::proptest! {
-        #[test]
-        fn binding_pages_follow_the_root_stream_and_charge_only_fitting_rows(
-            limit in 1usize..6, missing_bytes in 0u64..16
-        ) {
+    #[test]
+    fn binding_pages_follow_the_root_stream_and_charge_only_fitting_rows() {
+        assert_hegel(256, |tc| {
+            let limit = draw(&tc, 1usize..6);
+            let missing_bytes = draw(&tc, 0u64..16);
             let store = seeded_store("two@example.test");
-            let expected = [("C-1", "test.Customer"), ("C-2", "test.KeyAccount"), ("C-3", "test.Prospect")]
-                .map(|(key, ty)| (key.to_owned(), ty.to_owned()));
+            let expected = [
+                ("C-1", "test.Customer"),
+                ("C-2", "test.KeyAccount"),
+                ("C-3", "test.Prospect"),
+            ]
+            .map(|(key, ty)| (key.to_owned(), ty.to_owned()));
             for ty in ["test.Customer", "test.KeyAccount"] {
                 for start in 0..=expected.len() {
                     let after = start.checked_sub(1).map(|i| expected[i].0.as_str());
                     let mut budget = DecodeBudget::new(&limits());
-                    let (rows, complete) = store.read()
+                    let (rows, complete) = store
+                        .read()
                         .binding_rows_after_with_budget(MAIN_WORLD, ty, after, limit, &mut budget)
                         .expect("keyset page");
                     let stop = expected.len().min(start.saturating_add(limit));
                     assert_eq!(rows, expected[start..stop]);
                     assert_eq!(complete, stop == expected.len());
-                    let filtered:Vec<_> = rows.iter().filter(|(_, t)| store.read().model().is_a(t, "test.KeyAccount")).collect();
-                    assert_eq!(filtered, expected[start..stop].iter().filter(|(_,t)| t=="test.KeyAccount").collect::<Vec<_>>());
+                    let filtered: Vec<_> = rows
+                        .iter()
+                        .filter(|(_, t)| store.read().model().is_a(t, "test.KeyAccount"))
+                        .collect();
+                    assert_eq!(
+                        filtered,
+                        expected[start..stop]
+                            .iter()
+                            .filter(|(_, t)| t == "test.KeyAccount")
+                            .collect::<Vec<_>>()
+                    );
                 }
             }
             let header = u64::try_from(std::mem::size_of::<(String, String)>()).expect("header");
-            let bytes=header.saturating_sub(missing_bytes);
-            let mut budget = DecodeBudget::new(&ReactiveLimits {max_candidate_bytes_per_commit:bytes, max_scan:limit,..limits()});
-            let (rows,complete)=store.read().binding_rows_after_with_budget(MAIN_WORLD,"test.Customer",None,limit,&mut budget).expect("metadata");
+            let bytes = header.saturating_sub(missing_bytes);
+            let mut budget = DecodeBudget::new(&ReactiveLimits {
+                max_candidate_bytes_per_commit: bytes,
+                max_scan: limit,
+                ..limits()
+            });
+            let (rows, complete) = store
+                .read()
+                .binding_rows_after_with_budget(
+                    MAIN_WORLD,
+                    "test.Customer",
+                    None,
+                    limit,
+                    &mut budget,
+                )
+                .expect("metadata");
             assert!(rows.is_empty() && !complete);
-            assert_eq!(budget.remaining_bytes(),bytes);
-        }
+            assert_eq!(budget.remaining_bytes(), bytes);
+        });
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        #[test]
-            fn exact_declared_identity_lookup_uses_its_index_and_encodes_typed_values(email in "[a-z]{4,20}@company[.]test") {
+    #[test]
+    fn exact_declared_identity_lookup_uses_its_index_and_encodes_typed_values() {
+        assert_hegel(5, |tc| {
+            let email = draw(&tc, "[a-z]{4,20}@company[.]test");
             let store = seeded_store(&email);
             let key = [("email".to_owned(), Value::from(email.as_str()))];
             let mut budget = DecodeBudget::new(&limits());
@@ -2358,7 +2409,9 @@ mod binding_read_tests {
                 "root scan should use the world/id primary index: {root_details:?}"
             );
             assert!(
-                root_details.iter().all(|detail| !detail.contains("USE TEMP B-TREE FOR ORDER BY")),
+                root_details
+                    .iter()
+                    .all(|detail| !detail.contains("USE TEMP B-TREE FOR ORDER BY")),
                 "root scan order should come from its index: {root_details:?}"
             );
 
@@ -2380,6 +2433,6 @@ mod binding_read_tests {
             assert!(!fallback_complete);
             assert_eq!(budget.remaining_rows(), before_rows);
             assert_eq!(budget.remaining_bytes(), before_bytes);
-        }
+        });
     }
 }

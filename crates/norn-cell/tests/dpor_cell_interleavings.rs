@@ -243,15 +243,6 @@ impl Suite {
         })
     }
 
-    fn assert_fact_oracle(
-        &self,
-        setup: impl Fn(&mut MemHost, &mut SqlHost),
-        actors: &[Actor],
-        facts: &[FactKey],
-    ) -> DporReport<Trace> {
-        self.assert_oracle(setup, actors, facts, &[])
-    }
-
     fn competing_consume(
         &self,
         setup: impl Fn(&mut MemHost, &mut SqlHost),
@@ -266,7 +257,7 @@ impl Suite {
             one(put(&w0, 0, 1).consuming(consumed.clone())),
             one(put(&w1, 0, 2).consuming(consumed)),
         ];
-        let rep = self.assert_fact_oracle(setup, &actors, &[w0.clone(), w1.clone()]);
+        let rep = self.assert_oracle(setup, &actors, &[w0.clone(), w1.clone()], &[]);
         assert_exclusive(&rep, Tag::NotPending, |w, t| {
             assert_eq!(t.snap.pending_obs, None);
             assert_eq!(t.val(&w0), (w == 0).then_some(1));
@@ -319,7 +310,7 @@ fn dpor_reduction_sanity_independent_vs_conflicting_and_model_canonicalization()
             ]
         })
         .collect();
-    let rep = s.assert_fact_oracle(|_, _| {}, &indep, &ks);
+    let rep = Suite::assert_oracle(&s, |_, _| {}, &indep, &ks, &[]);
     assert_eq!(rep.total_naive_interleavings, 90);
     assert_eq!(
         (rep.traces_explored, rep.races_detected, rep.truncated),
@@ -333,10 +324,12 @@ fn dpor_reduction_sanity_independent_vs_conflicting_and_model_canonicalization()
     }
 
     let sh = fk(ITEM, "shared");
-    let rep = s.assert_fact_oracle(
+    let rep = Suite::assert_oracle(
+        &s,
         |_, _| {},
         &[one(put(&sh, 0, 10)), one(put(&sh, 0, 20))],
         std::slice::from_ref(&sh),
+        &[],
     );
     assert_exclusive(&rep, Tag::Conflict, |w, t| {
         assert_eq!(t.val(&sh), Some(if w == 0 { 10 } else { 20 }));
@@ -347,29 +340,35 @@ fn dpor_reduction_sanity_independent_vs_conflicting_and_model_canonicalization()
     let (ki, ka) = (fk(ITEM, "same-id"), fk(AUDIT, "same-id"));
     let pair = [ki.clone(), ka.clone()];
     assert_eq!(
-        s.assert_fact_oracle(
+        Suite::assert_oracle(
+            &s,
             |_, _| {},
             &[one(put(&ki, 0, 1)), one(put(&ka, 0, 2))],
-            &pair
+            &pair,
+            &[]
         )
         .traces_explored,
         2
     );
-    let ma = s.assert_fact_oracle(
+    let ma = Suite::assert_oracle(
+        &s,
         |_, _| {},
         &[one_m(model, put(&ki, 0, 1)), one_m(model, put(&ka, 0, 2))],
         &pair,
+        &[],
     );
     assert_eq!((ma.traces_explored, ma.races_detected), (1, 0));
 
     let (sup, sub) = (fk(ITEM, "sub-1"), fk(SPECIAL, "sub-1"));
-    let hr = s.assert_fact_oracle(
+    let hr = Suite::assert_oracle(
+        &s,
         |_, _| {},
         &[
             one_m(model, put(&sup, 0, 11)),
             one_m(model, put(&sub, 0, 22)),
         ],
         std::slice::from_ref(&sup),
+        &[],
     );
     assert_eq!(hr.traces_explored, 2);
     assert!(hr.races_detected >= 1);
@@ -385,10 +384,12 @@ fn dpor_fact_cas_and_read_expectation_interleavings() {
         one(put(&a1, 1, 200)),
         one(put(&a2, 1, 300)),
     ];
-    let rep = s.assert_fact_oracle(
+    let rep = Suite::assert_oracle(
+        &s,
         |m, q| seed(m, q, &[&a1, &a2]),
         &cas,
         &[a1.clone(), a2.clone()],
+        &[],
     );
     assert_eq!(rep.total_naive_interleavings, 6);
     assert_exclusive(&rep, Tag::Conflict, |w, t| {
@@ -403,10 +404,12 @@ fn dpor_fact_cas_and_read_expectation_interleavings() {
         }],
         ..put(&aud, 0, 99)
     };
-    let rep = s.assert_fact_oracle(
+    let rep = Suite::assert_oracle(
+        &s,
         |m, q| seed(m, q, &[&a1]),
         &[one(reader), one(put(&a1, 1, 50))],
         &[a1.clone(), aud.clone()],
+        &[],
     );
     assert_eq!(rep.traces_explored, 2);
     for t in &rep.outcomes {
@@ -440,7 +443,8 @@ fn dpor_link_cardinality_to_one_and_from_one_interleavings() {
         one_m(model, link_add(&na, PARENT, &t2)),
         one_m(model, link_add(&nb, PARENT, &t3)),
     ];
-    let rep = s.assert_oracle(
+    let rep = Suite::assert_oracle(
+        &s,
         init,
         &to_one,
         &[],
@@ -461,7 +465,7 @@ fn dpor_link_cardinality_to_one_and_from_one_interleavings() {
         one_m(model, link_add(&nb, SLOT_LINK, &sx)),
     ];
     let q_from = [(na.clone(), SLOT_LINK), (nb.clone(), SLOT_LINK)];
-    let rep = s.assert_oracle(init, &from_one, &[], &q_from);
+    let rep = Suite::assert_oracle(&s, init, &from_one, &[], &q_from);
     assert_exclusive(&rep, Tag::LinkCardinality, |w, t| {
         let (la, lb) = (&t.snap.links[0].2, &t.snap.links[1].2);
         assert_eq!(la.len() + lb.len(), 1, "from: one violated");
@@ -481,7 +485,7 @@ fn dpor_idempotency_keys_and_command_interleavings() {
         one(cmd("cmd-a", 1, "idem-1", 10, Some("a"))),
         one(cmd("cmd-b", 1, "idem-1", 20, Some("b"))),
     ];
-    let rep = s.assert_fact_oracle(|_, _| {}, &idem, &[fk(AUDIT, "a"), fk(AUDIT, "b")]);
+    let rep = Suite::assert_oracle(&s, |_, _| {}, &idem, &[fk(AUDIT, "a"), fk(AUDIT, "b")], &[]);
     assert_eq!(rep.traces_explored, 2);
     assert!(rep.races_detected >= 1);
 
@@ -548,7 +552,8 @@ fn dpor_timer_consume_vs_cancel_and_observation_interleavings() {
         effects: vec![Effect::CancelTimer(TimerId("t-1".to_owned()))],
         ..put(&cancelled, 0, 1)
     };
-    let rep = s.assert_fact_oracle(
+    let rep = Suite::assert_oracle(
+        &s,
         |m, q| {
             m.commit(sched_timer.clone()).expect("m");
             q.commit(sched_timer.clone()).expect("q");
@@ -557,6 +562,7 @@ fn dpor_timer_consume_vs_cancel_and_observation_interleavings() {
         },
         &[one(put(&fired, 0, 1).consuming(due_cons)), one(cancel)],
         &[fired.clone(), cancelled.clone()],
+        &[],
     );
     assert_eq!(rep.traces_explored, 2);
     for t in &rep.outcomes {
@@ -615,7 +621,8 @@ fn dpor_opposite_acyclic_edges_have_both_winners() {
     let [a, b] = ["a", "b"].map(|id| fk(ITEM, id));
     let edges = [link_add(&a, PARENT, &b), link_add(&b, PARENT, &a)];
     for actors in [edges.clone().map(one), edges.map(|c| one_m(model, c))] {
-        let rep = s.assert_oracle(
+        let rep = Suite::assert_oracle(
+            &s,
             |m, q| seed(m, q, &[&a, &b]),
             &actors,
             &[],
@@ -647,7 +654,7 @@ fn dpor_matches_naive_dependency_orders() {
         Footprint::empty().with_write_fact("x"),
         Footprint::empty().with_write_fact("y"),
     ];
-    for mut code in 0_usize..3_usize.pow(6) {
+    norn_testkit::finite::check_property(0_usize..3_usize.pow(6), |mut code| {
         let actors = [(); 3].map(|()| {
             [(); 2]
                 .map(|()| {
@@ -682,5 +689,5 @@ fn dpor_matches_naive_dependency_orders() {
         let short = DporExplorer::new(expected.len() - 1).explore(&actors, |_| ());
         assert!(short.truncated);
         assert_eq!(short.traces_explored, expected.len() - 1);
-    }
+    });
 }

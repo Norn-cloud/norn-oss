@@ -7,6 +7,7 @@
 )]
 
 use super::query_support::*;
+use crate::hegel_support::{assert_hegel, draw};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CommitBatch, KnowledgeCutoff};
 use norn_kernel::LogicalTime;
@@ -94,36 +95,32 @@ fn scrap_yield_answers_are_the_evaluators_exact_documents() {
     let as_of = store
         .evaluate_question_known_at(&plan, context.clone(), k1, |_| Ok(true))
         .expect("K1 as-of answer");
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(8),
-        &(CLOCK.saturating_add(1)..now),
-        |at| {
-            let cutoff = KnowledgeCutoff {
-                recorded_at: LogicalTime::from_millis(at),
-                frontier: k1.frontier,
-            };
-            assert!(matches!(
-                store.evaluate_question_known_at(&plan, context.clone(), cutoff, |_| Ok(true)),
-                Err(norn_cell::CellError::ComputeRefused(
-                    "core.compute.stale_input"
-                ))
-            ));
-            let mut matching = context.clone();
-            matching.now_ms = at;
-            for watermark in matching
-                .watermarks
-                .values_mut()
-                .flat_map(|source| source.values_mut())
-            {
-                watermark.heartbeat_ms = Some(at);
-            }
-            let recalled = store
-                .evaluate_question_known_at(&plan, matching, cutoff, |_| Ok(true))
-                .expect("between revisions");
-            assert_eq!(live.rows, recalled.result.rows);
-            Ok(())
-        },
-    );
+    assert_hegel(8, |tc| {
+        let at = draw(&tc, CLOCK.saturating_add(1)..now);
+        let cutoff = KnowledgeCutoff {
+            recorded_at: LogicalTime::from_millis(at),
+            frontier: k1.frontier,
+        };
+        assert!(matches!(
+            store.evaluate_question_known_at(&plan, context.clone(), cutoff, |_| Ok(true)),
+            Err(norn_cell::CellError::ComputeRefused(
+                "core.compute.stale_input"
+            ))
+        ));
+        let mut matching = context.clone();
+        matching.now_ms = at;
+        for watermark in matching
+            .watermarks
+            .values_mut()
+            .flat_map(|source| source.values_mut())
+        {
+            watermark.heartbeat_ms = Some(at);
+        }
+        let recalled = store
+            .evaluate_question_known_at(&plan, matching, cutoff, |_| Ok(true))
+            .expect("between revisions");
+        assert_eq!(live.rows, recalled.result.rows);
+    });
     let drift = [
         retained("scrap-yield.question.json", plan.question()),
         retained("scrap-yield.metrics.json", plan.definitions()),

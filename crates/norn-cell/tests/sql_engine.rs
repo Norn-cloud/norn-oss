@@ -7,6 +7,7 @@
 #![cfg(feature = "native")]
 
 use super::common::delegate_sql_engine;
+use crate::hegel_support::{Gen, VecOf, assert_hegel, draw, gs};
 
 use norn_cell::CellError;
 use norn_cell::engine::{
@@ -19,74 +20,134 @@ fn contents(engine: &impl SqlEngine) -> Vec<Vec<SqlValue>> {
         .expect("contents")
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(24))]
-    #[test]
-    fn transactions_match_committed_keys(trace in proptest::collection::vec((0i64..16,0u8..8),1..48)) {
-        let engine=NativeEngine::open_in_memory().expect("open");
-        engine.execute_batch("CREATE TABLE item (id INTEGER PRIMARY KEY)").expect("schema");
-        let mut keys=std::collections::BTreeSet::new();
-        for (id,op) in trace {
-            let insert=||engine.execute("INSERT INTO item VALUES (?1)",&[SqlValue::Integer(id)]);
-            let existed=keys.contains(&id);
-            if op==7 && !existed {
-                let unwind=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    engine.transaction(|| -> Result<(),CellError>{insert()?;panic!("interrupted")})
+#[test]
+fn transactions_match_committed_keys() {
+    assert_hegel(24, |tc| {
+        let trace = draw(&tc, VecOf((0i64..16, 0u8..8), 1..48));
+        let engine = NativeEngine::open_in_memory().expect("open");
+        engine
+            .execute_batch("CREATE TABLE item (id INTEGER PRIMARY KEY)")
+            .expect("schema");
+        let mut keys = std::collections::BTreeSet::new();
+        for (id, op) in trace {
+            let insert =
+                || engine.execute("INSERT INTO item VALUES (?1)", &[SqlValue::Integer(id)]);
+            let existed = keys.contains(&id);
+            if op == 7 && !existed {
+                let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    engine.transaction(|| -> Result<(), CellError> {
+                        insert()?;
+                        panic!("interrupted")
+                    })
                 }));
                 assert!(unwind.is_err());
             } else {
-                let result=engine.transaction(|| {
-                    if op==6 {return engine.execute_batch(&format!("INSERT INTO item VALUES ({id}); COMMIT"));}
+                let result = engine.transaction(|| {
+                    if op == 6 {
+                        return engine
+                            .execute_batch(&format!("INSERT INTO item VALUES ({id}); COMMIT"));
+                    }
                     insert()?;
                     match op {
                         0 | 7 => Ok(()),
-                        1 => engine.transaction(||Ok::<_,CellError>(())),
-                        2 => engine.execute("COMMIT",&[]),
-                        3 => engine.execute("ROLLBACK",&[]),
-                        4 => engine.execute("END",&[]),
-                        _ => engine.execute("SAVEPOINT nested",&[]),
+                        1 => engine.transaction(|| Ok::<_, CellError>(())),
+                        2 => engine.execute("COMMIT", &[]),
+                        3 => engine.execute("ROLLBACK", &[]),
+                        4 => engine.execute("END", &[]),
+                        _ => engine.execute("SAVEPOINT nested", &[]),
                     }
                 });
-                if existed && op!=6 {assert!(matches!(result,Err(CellError::Sqlite(_))));}
-                if !existed && op==1 {assert!(matches!(result,Err(CellError::Engine(_))));}
-                assert_eq!(result.is_ok(),op==0 && keys.insert(id));
+                if existed && op != 6 {
+                    assert!(matches!(result, Err(CellError::Sqlite(_))));
+                }
+                if !existed && op == 1 {
+                    assert!(matches!(result, Err(CellError::Engine(_))));
+                }
+                assert_eq!(result.is_ok(), op == 0 && keys.insert(id));
             }
-            assert_eq!(contents(&engine),keys.iter().map(|id|vec![SqlValue::Integer(*id)]).collect::<Vec<_>>());
+            assert_eq!(
+                contents(&engine),
+                keys.iter()
+                    .map(|id| vec![SqlValue::Integer(*id)])
+                    .collect::<Vec<_>>()
+            );
         }
-    }
+    });
+}
 
-    #[test]
-    fn unresolved_identifiers_never_become_text(name in "missing_[a-z]{1,24}") {
-        let dir=tempfile::tempdir().expect("dir");
-        for engine in [NativeEngine::open_in_memory().expect("memory"),NativeEngine::open(&dir.path().join("cell.sqlite"),norn_cell::StoreOptions::default()).expect("file")] {
-            engine.execute_batch("CREATE TABLE item (id INTEGER); INSERT INTO item VALUES (7)").expect("schema");
-            let error=engine.query(&format!("SELECT \"{name}\" FROM item"),&[]).expect_err("missing column");
-            assert!(error.to_string().contains("no such column"),"{error}");
-            assert!(engine.execute_batch(&format!("CREATE INDEX stale ON item (\"{name}\")")).is_err());
+#[test]
+fn unresolved_identifiers_never_become_text() {
+    assert_hegel(24, |tc| {
+        let name = draw(&tc, "missing_[a-z]{1,24}");
+        let dir = tempfile::tempdir().expect("dir");
+        for engine in [
+            NativeEngine::open_in_memory().expect("memory"),
+            NativeEngine::open(
+                &dir.path().join("cell.sqlite"),
+                norn_cell::StoreOptions::default(),
+            )
+            .expect("file"),
+        ] {
+            engine
+                .execute_batch("CREATE TABLE item (id INTEGER); INSERT INTO item VALUES (7)")
+                .expect("schema");
+            let error = engine
+                .query(&format!("SELECT \"{name}\" FROM item"), &[])
+                .expect_err("missing column");
+            assert!(error.to_string().contains("no such column"), "{error}");
+            assert!(
+                engine
+                    .execute_batch(&format!("CREATE INDEX stale ON item (\"{name}\")"))
+                    .is_err()
+            );
         }
-    }
+    });
+}
 
-    #[test]
-    fn sql_limits_apply_to_both_inputs_and_results(value in proptest::num::i64::ANY, distance in 1usize..24) {
-        let engine=NativeEngine::open_in_memory().expect("open");
-        for integer in [value,MAX_SAFE_INTEGER,-MAX_SAFE_INTEGER,MAX_SAFE_INTEGER.saturating_add(1),(-MAX_SAFE_INTEGER).saturating_sub(1)] {
-            let legal=(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&integer);
-            for result in [engine.query("SELECT ?1",&[SqlValue::Integer(integer)]),engine.query(&format!("SELECT {integer}"),&[])] {
-                assert_eq!(result.is_ok(),legal);
-                if let Ok(rows)=result {assert_eq!(rows,vec![vec![SqlValue::Integer(integer)]]);}
+#[test]
+fn sql_limits_apply_to_both_inputs_and_results() {
+    assert_hegel(24, |tc| {
+        let value = draw(&tc, Gen(gs::integers::<i64>()));
+        let distance = draw(&tc, 1usize..24);
+        let engine = NativeEngine::open_in_memory().expect("open");
+        for integer in [
+            value,
+            MAX_SAFE_INTEGER,
+            -MAX_SAFE_INTEGER,
+            MAX_SAFE_INTEGER.saturating_add(1),
+            (-MAX_SAFE_INTEGER).saturating_sub(1),
+        ] {
+            let legal = (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&integer);
+            for result in [
+                engine.query("SELECT ?1", &[SqlValue::Integer(integer)]),
+                engine.query(&format!("SELECT {integer}"), &[]),
+            ] {
+                assert_eq!(result.is_ok(), legal);
+                if let Ok(rows) = result {
+                    assert_eq!(rows, vec![vec![SqlValue::Integer(integer)]]);
+                }
             }
         }
-        for offset in [0,1,distance] {
-            for n in [MAX_PARAMETERS.saturating_sub(offset),MAX_PARAMETERS.saturating_add(offset)] {
-                let sql=format!("SELECT {}",vec!["?";n].join(", "));
-                assert_eq!(engine.query(&sql,&vec![SqlValue::Null;n]).is_ok(),n<=MAX_PARAMETERS);
+        for offset in [0, 1, distance] {
+            for n in [
+                MAX_PARAMETERS.saturating_sub(offset),
+                MAX_PARAMETERS.saturating_add(offset),
+            ] {
+                let sql = format!("SELECT {}", vec!["?"; n].join(", "));
+                assert_eq!(
+                    engine.query(&sql, &vec![SqlValue::Null; n]).is_ok(),
+                    n <= MAX_PARAMETERS
+                );
             }
-            for n in [MAX_STATEMENT_BYTES.saturating_sub(offset),MAX_STATEMENT_BYTES.saturating_add(offset)] {
-                let sql=format!("SELECT 1{}"," ".repeat(n.saturating_sub(8)));
-                assert_eq!(engine.query(&sql,&[]).is_ok(),n<=MAX_STATEMENT_BYTES);
+            for n in [
+                MAX_STATEMENT_BYTES.saturating_sub(offset),
+                MAX_STATEMENT_BYTES.saturating_add(offset),
+            ] {
+                let sql = format!("SELECT 1{}", " ".repeat(n.saturating_sub(8)));
+                assert_eq!(engine.query(&sql, &[]).is_ok(), n <= MAX_STATEMENT_BYTES);
             }
         }
-    }
+    });
 }
 
 /// A native engine that, like Durable Object storage, keeps platform tables
@@ -101,28 +162,30 @@ impl SqlEngine for PlatformTables {
     }
 }
 
-proptest::proptest! {
 #[test]
-fn platform_tables_leave_an_engine_fresh_but_foreign_tables_do_not(suffix in "[a-z]{1,12}") {
-    use norn_cell::HostStore;
-    let engine = PlatformTables(NativeEngine::open_in_memory().expect("engine"));
-    engine
-        .execute_batch(&format!("CREATE TABLE _cf_data_{suffix} (key TEXT PRIMARY KEY, value BLOB)"))
-        .expect("platform table");
-    engine
-        .execute_batch("CREATE TABLE \"__cf_kv\" (key TEXT PRIMARY KEY, value BLOB)")
-        .expect("platform kv table");
-    engine
-        .execute_batch("CREATE INDEX \"kv_lookup\" ON \"__cf_kv\" (value)")
-        .expect("platform index with its own name");
-    assert!(HostStore::engine_is_fresh(&engine).expect("fresh"));
-    assert!(!HostStore::engine_is_fresh(&engine.0).expect("native"));
-    engine
-        .execute_batch(&format!("CREATE TABLE other_{suffix} (id INTEGER)"))
-        .expect("foreign table");
-    assert!(!HostStore::engine_is_fresh(&engine).expect("not fresh"));
-}
-
+fn platform_tables_leave_an_engine_fresh_but_foreign_tables_do_not() {
+    assert_hegel(256, |tc| {
+        use norn_cell::HostStore;
+        let suffix = draw(&tc, "[a-z]{1,12}");
+        let engine = PlatformTables(NativeEngine::open_in_memory().expect("engine"));
+        engine
+            .execute_batch(&format!(
+                "CREATE TABLE _cf_data_{suffix} (key TEXT PRIMARY KEY, value BLOB)"
+            ))
+            .expect("platform table");
+        engine
+            .execute_batch("CREATE TABLE \"__cf_kv\" (key TEXT PRIMARY KEY, value BLOB)")
+            .expect("platform kv table");
+        engine
+            .execute_batch("CREATE INDEX \"kv_lookup\" ON \"__cf_kv\" (value)")
+            .expect("platform index with its own name");
+        assert!(HostStore::engine_is_fresh(&engine).expect("fresh"));
+        assert!(!HostStore::engine_is_fresh(&engine.0).expect("native"));
+        engine
+            .execute_batch(&format!("CREATE TABLE other_{suffix} (id INTEGER)"))
+            .expect("foreign table");
+        assert!(!HostStore::engine_is_fresh(&engine).expect("not fresh"));
+    });
 }
 
 /// A read cached under the engine's revision, as the cell's read caches are.
@@ -210,11 +273,14 @@ fn revisions(engine: &impl SqlEngine, trace: &[u8]) -> Vec<i64> {
     observed
 }
 
-proptest::proptest! {
-    #[test]
-    fn cached_counts_match_uncached_across_hosts(trace in proptest::collection::vec(0u8..6,1..48)) {
-        let native=NativeEngine::open_in_memory().expect("open");
-        let durable=norn_cell::engine::DoEngine::new(norn_cell::engine::DoStorageEmulator::new(NativeEngine::open_in_memory().expect("open")));
-        assert_eq!(revisions(&native,&trace),revisions(&durable,&trace));
-    }
+#[test]
+fn cached_counts_match_uncached_across_hosts() {
+    assert_hegel(256, |tc| {
+        let trace = draw(&tc, VecOf(0u8..6, 1..48));
+        let native = NativeEngine::open_in_memory().expect("open");
+        let durable = norn_cell::engine::DoEngine::new(norn_cell::engine::DoStorageEmulator::new(
+            NativeEngine::open_in_memory().expect("open"),
+        ));
+        assert_eq!(revisions(&native, &trace), revisions(&durable, &trace));
+    });
 }

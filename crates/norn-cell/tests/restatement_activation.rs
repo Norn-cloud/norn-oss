@@ -10,6 +10,7 @@
 
 use super::common::{SeededStore, open_unsynced_store};
 use super::query_support::*;
+use crate::hegel_support::{Gen, VecOf, assert_hegel, draw, gs};
 use norn_cell::compute::restatement::{PreparedRestatement, RestatementBuild};
 use norn_cell::engine::SqlEngine as _;
 use norn_cell::test_door::TestCommit as _;
@@ -374,14 +375,10 @@ fn assert_clock_slice(
 
 #[test]
 fn clock_ahead_cutoff_survives_lower_receipts_and_failed_preparation_restart() {
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(16),
-        &(1u64..1000, 1u64..1000),
-        |(offset, lead)| {
-            assert_clock_ahead_restatement_sequence(offset, lead);
-            Ok(())
-        },
-    );
+    assert_hegel(16, |tc| {
+        let (offset, lead) = draw(&tc, (1u64..1000, 1u64..1000));
+        assert_clock_ahead_restatement_sequence(offset, lead);
+    });
 }
 struct Authority(bool);
 impl ActionAuthorizer for Authority {
@@ -559,26 +556,39 @@ fn assert_same_slice(
         assert_eq!(&answer.result, &expected.result);
     }
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
-    #[test]
-    fn activated_deltas_equal_full_recompute_through_redelivery_and_restart(changes in proptest::collection::vec((0i64..75_000,14u8..28,proptest::bool::ANY,proptest::bool::ANY,proptest::bool::ANY),1..5)) {
+#[test]
+fn activated_deltas_equal_full_recompute_through_redelivery_and_restart() {
+    assert_hegel(16, |tc| {
+        let changes = draw(
+            &tc,
+            VecOf(
+                (
+                    0i64..75_000,
+                    14u8..28,
+                    Gen(gs::booleans()),
+                    Gen(gs::booleans()),
+                    Gen(gs::booleans()),
+                ),
+                1..5,
+            ),
+        );
         assert_generated_restatement_sequence(changes);
-    }
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn prepared_candidates_stay_bound_to_their_native_host(description in "candidate-[a-z]{1,24}") {
+#[test]
+fn prepared_candidates_stay_bound_to_their_native_host() {
+    assert_hegel(5, |tc| {
+        let description = draw(&tc, "candidate-[a-z]{1,24}");
         let dir = tempfile::tempdir().expect("directory");
         let (left, plan, context, _) = setup(&dir.path().join("left.sqlite"));
         let (right, _, _, _) = setup(&dir.path().join("right.sqlite"));
         let mut left = host(left);
         let mut right = host(right);
         let ids = slice_ids();
-        let build =
-            left.begin_restatement(ID, context.clone(), 0, &description, &ids).expect("left build");
+        let build = left
+            .begin_restatement(ID, context.clone(), 0, &description, &ids)
+            .expect("left build");
         let _right_build = right
             .begin_restatement(ID, context.clone(), 0, &description, &ids)
             .expect("right build");
@@ -598,11 +608,15 @@ proptest::proptest! {
         };
         assert!(right.stage_restatement(prepare_at_origin(&left)).is_err());
         let prepared = prepare_at_origin(&left);
-        left.stage_restatement(prepared).expect("same host stages without reopen");
-    }
+        left.stage_restatement(prepared)
+            .expect("same host stages without reopen");
+    });
+}
 
-    #[test]
-    fn approved_candidate_refuses_an_alternate_kernel_writer_before_activation(forged in "unapproved-[a-z]{1,24}") {
+#[test]
+fn approved_candidate_refuses_an_alternate_kernel_writer_before_activation() {
+    assert_hegel(5, |tc| {
+        let forged = draw(&tc, "unapproved-[a-z]{1,24}");
         let directory = tempfile::tempdir().expect("directory");
         let path = directory.path().join("cell.sqlite");
         let (mut store, plan, context, model) = setup(&path);
@@ -648,10 +662,19 @@ proptest::proptest! {
                 ),
                 Err(norn_kernel::DecisionRefusal::ImmutableStateWrite { .. })
             ));
-            assert_eq!(slot_version(&store), slice.get(&key).expect("read").version.0);
+            assert_eq!(
+                slot_version(&store),
+                slice.get(&key).expect("read").version.0
+            );
         }
-        assert!(governed(&path, &model, "activate", "reviewed-activation", true));
-    }
+        assert!(governed(
+            &path,
+            &model,
+            "activate",
+            "reviewed-activation",
+            true
+        ));
+    });
 }
 
 fn restatement_catalog_artifacts() -> Value {
@@ -795,16 +818,16 @@ fn run_restatement_marking_world(
     format!("{error:?}")
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    /// S2c: `prepare_restatement` refuses any historical slice whose
-    /// grouped or filtered field carries a marking in current or deleted history,
-    /// or lacks immutable historical classification evidence when a retained
-    /// marking catalog is installed. An identical unlabelled deleted-row world
-    /// succeeds (positive control), and two worlds differing only in the deleted
-    /// labelled value refuse identically (`question.marked_history`).
-    #[test]
-    fn prepare_restatement_refuses_slice_over_deleted_labelled_field(secret in "secret-[0-9]{1,24}") {
+/// S2c: `prepare_restatement` refuses any historical slice whose
+/// grouped or filtered field carries a marking in current or deleted history,
+/// or lacks immutable historical classification evidence when a retained
+/// marking catalog is installed. An identical unlabelled deleted-row world
+/// succeeds (positive control), and two worlds differing only in the deleted
+/// labelled value refuse identically (`question.marked_history`).
+#[test]
+fn prepare_restatement_refuses_slice_over_deleted_labelled_field() {
+    assert_hegel(5, |tc| {
+        let secret = draw(&tc, "secret-[0-9]{1,24}");
         assert_eq!(run_restatement_marking_world("gold", false, false), "ok");
         assert_eq!(
             run_restatement_marking_world(&secret, true, false),
@@ -814,19 +837,27 @@ proptest::proptest! {
             run_restatement_marking_world("gold", false, true),
             run_restatement_marking_world(&secret, true, false)
         );
-    }
+    });
+}
 
-    /// S2c: revalidating slice markings inside `stage_restatement`'s commit
-    /// transaction closes the window between `prepare_restatement` and staging.
-    #[test]
-    fn stage_restatement_refuses_if_a_slice_becomes_marked_after_preparation(value in 1i64..50_000) {
+/// S2c: revalidating slice markings inside `stage_restatement`'s commit
+/// transaction closes the window between `prepare_restatement` and staging.
+#[test]
+fn stage_restatement_refuses_if_a_slice_becomes_marked_after_preparation() {
+    assert_hegel(5, |tc| {
+        let value = draw(&tc, 1i64..50_000);
         let directory = tempfile::tempdir().expect("directory");
         let path = directory.path().join("cell.sqlite");
         let (mut store, plan, mut context, _model) = setup(&path);
         let point = cutoff(&store, &context);
         let version = slot_version(&store);
-        let build = begin(&mut store, &context, version, "clean build before reclassification")
-            .expect("private rebuild");
+        let build = begin(
+            &mut store,
+            &context,
+            version,
+            "clean build before reclassification",
+        )
+        .expect("private rebuild");
         let prepared = prepare(&store, build, &plan, &context, point).expect("clean cell prepares");
         context.now_ms = CLOCK + 500;
         store
@@ -849,7 +880,7 @@ proptest::proptest! {
             .stage_restatement(prepared)
             .expect_err("staging transaction must revalidate slice markings");
         assert_marked_history_refusal(&store, &error);
-    }
+    });
 }
 
 #[track_caller]

@@ -7,6 +7,7 @@
 
 use super::builders::install_input;
 use super::common::AllowAll;
+use crate::hegel_support::{assert_hegel, draw};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -221,36 +222,23 @@ fn fork_receipt_hash(cell: &Cell, seq: u64) -> TestResult<String> {
 
 #[test]
 fn promotion_rechecks_authority_and_pins_for_each_decision_world() {
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(4),
-        &("D_[a-z0-9]{1,28}"),
-        |decision| {
-            let run = || -> TestResult {
-                assert_promote_cloud_org_create_replays_into_main_and_closes_decision_fork(
-                    &decision,
-                )?;
-                assert_nested_exploratory_subfork_refuses_promotion_and_never_enters_main(
-                    &decision,
-                )?;
-                assert_promote_refuses_when_read_version_moved_and_material_outcome_changed(
-                    &decision,
-                )?;
-                assert_promote_succeeds_after_unrelated_main_commits_when_outcome_matches(
-                    &decision,
-                )?;
-                assert_promote_refuses_revoked_principal_fail_closed_with_zero_main_writes(
-                    &decision,
-                )?;
-                assert_promote_refuses_tampered_authorization_scope(&decision)?;
-                assert_promote_refuses_stale_installed_definitions_and_retired_actions(&decision)?;
-                assert_promote_refuses_empty_or_non_action_fork_history(&decision)?;
-                assert_discarded_fork_refuses_read_commit_fork_and_scenario_open(&decision)?;
-                assert_expired_fork_refuses_read_and_simulate(&decision)?;
-                Ok(())
-            };
-            run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
-        },
-    );
+    assert_hegel(4, |tc| {
+        let decision = draw(&tc, "D_[a-z0-9]{1,28}");
+        let run = || -> TestResult {
+            assert_promote_cloud_org_create_replays_into_main_and_closes_decision_fork(&decision)?;
+            assert_nested_exploratory_subfork_refuses_promotion_and_never_enters_main(&decision)?;
+            assert_promote_refuses_when_read_version_moved_and_material_outcome_changed(&decision)?;
+            assert_promote_succeeds_after_unrelated_main_commits_when_outcome_matches(&decision)?;
+            assert_promote_refuses_revoked_principal_fail_closed_with_zero_main_writes(&decision)?;
+            assert_promote_refuses_tampered_authorization_scope(&decision)?;
+            assert_promote_refuses_stale_installed_definitions_and_retired_actions(&decision)?;
+            assert_promote_refuses_empty_or_non_action_fork_history(&decision)?;
+            assert_discarded_fork_refuses_read_commit_fork_and_scenario_open(&decision)?;
+            assert_expired_fork_refuses_read_and_simulate(&decision)?;
+            Ok(())
+        };
+        run().unwrap_or_else(|error| panic!("{error}"));
+    });
 }
 
 fn assert_promote_cloud_org_create_replays_into_main_and_closes_decision_fork(

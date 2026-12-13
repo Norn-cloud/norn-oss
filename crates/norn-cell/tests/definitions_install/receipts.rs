@@ -1,9 +1,10 @@
 use super::*;
+use crate::hegel_support::{assert_hegel, draw};
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_evidence(at in 2u64..100_000) {
+#[test]
+fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_evidence() {
+    assert_hegel(5, |tc| {
+        let at = draw(&tc, 2u64..100_000);
         let original = model(false);
         let mut store = HostStore::open_in_memory(original.clone()).expect("store opens");
         let (old_receipt, old_hash) = admission_receipt("0.1.0", "norn-zen/4");
@@ -100,7 +101,7 @@ proptest::proptest! {
         let install = journal.definition_install.expect("typed readmission");
         assert_eq!(install.readmission, Some(readmission));
         assert_eq!(install.installed, upgraded);
-    }
+    });
 }
 
 use crate::suites::quantity_support as quantity_v2_support;
@@ -111,18 +112,12 @@ fn retry_binds_the_original_quantity_across_definition_changes() {
         .enable_all()
         .build()
         .expect("runtime");
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(4),
-        &(10i128..80),
-        |funding| {
-            runtime.block_on(
-                quantity_retry_binds_first_definition_and_submitted_values_before_new_defaults(
-                    funding,
-                ),
-            );
-            Ok(())
-        },
-    );
+    assert_hegel(4, |tc| {
+        let funding = draw(&tc, 10i128..80);
+        runtime.block_on(
+            quantity_retry_binds_first_definition_and_submitted_values_before_new_defaults(funding),
+        );
+    });
 }
 
 async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_defaults(

@@ -904,14 +904,16 @@ impl<E: SqlEngine> HostReader<'_, E> {
 mod tests {
     use super::{ApprovalConsumed, ApprovalRefused};
     use crate::error::CellError;
+    use crate::hegel_support::{Gen, assert_hegel, draw, gs};
     use crate::model::Model;
     use crate::store::{CommitBatch, HostStore, MAIN_WORLD};
     use crate::test_door::TestCommit;
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(16))]
-        #[test]
-        fn a_commit_never_both_refuses_and_consumes_an_approval(id in "decision-[a-z0-9]{1,16}", reverse in proptest::bool::ANY) {
+    #[test]
+    fn a_commit_never_both_refuses_and_consumes_an_approval() {
+        assert_hegel(16, |tc| {
+            let id = draw(&tc, "decision-[a-z0-9]{1,16}");
+            let reverse = draw(&tc, Gen(gs::booleans()));
             let mut store =
                 HostStore::open_in_memory(Model::from_definitions(&[], &[]).unwrap()).unwrap();
             store.bind("scope", "org_demo/dev").unwrap();
@@ -923,18 +925,18 @@ mod tests {
             }
             .event()
             .unwrap();
-            let consumed = ApprovalConsumed {
-                decision_id:id,
-            }
-            .event()
-            .unwrap();
-            let before=store.read().dump().unwrap();
+            let consumed = ApprovalConsumed { decision_id: id }.event().unwrap();
+            let before = store.read().dump().unwrap();
             let refusal = store
                 .commit(&CommitBatch {
                     world: MAIN_WORLD.to_owned(),
                     scope: "org_demo/dev".to_owned(),
                     logical_time: 1_000,
-                    events: if reverse {vec![consumed,refused]} else {vec![refused,consumed]},
+                    events: if reverse {
+                        vec![consumed, refused]
+                    } else {
+                        vec![refused, consumed]
+                    },
                     ..CommitBatch::default()
                 })
                 .unwrap_err();
@@ -945,7 +947,7 @@ mod tests {
                 ),
                 "{refusal:?}"
             );
-            assert_eq!(store.read().dump().unwrap(),before);
+            assert_eq!(store.read().dump().unwrap(), before);
             assert!(
                 store
                     .read()
@@ -953,6 +955,6 @@ mod tests {
                     .unwrap()
                     .is_none()
             );
-        }
+        });
     }
 }

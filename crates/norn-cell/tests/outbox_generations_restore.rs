@@ -2,6 +2,7 @@
 //! reconciled/compensated operations, and export/restore preservation of late
 //! dispatch-proof evidence.
 
+use crate::hegel_support::{assert_hegel, draw};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -88,34 +89,29 @@ fn restored_outbox_preserves_dispatch_fences_late_evidence_and_queue() -> TestRe
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(5),
-        &(-100_000i64..100_000),
-        |amount| {
-            let run = || -> TestResult {
-                runtime.block_on(
-                    restore_fence_blocks_idempotent_reissue_and_confirmed_outcome_unmasks_head(
-                        amount,
-                    ),
-                )?;
-                runtime.block_on(
-                    restore_fence_require_compensation_completes_terminal_and_unblocks_fifo(amount),
-                )?;
-                runtime.block_on(second_restore_replays_confirmed_outcome_and_compensation(
-                    amount,
-                ))?;
-                runtime.block_on(export_restore_preserves_mixed_and_unconsumed_late_outcomes(
-                    amount,
-                ))?;
-                runtime.block_on(
-                    v10_in_place_upgrade_matches_export_restore_for_unclaimed_prior_enqueue(amount),
-                )?;
-                v11_refuses_queue_change_and_v10_upgrade_preserves_prior_epoch_queue(amount)?;
-                Ok(())
-            };
-            run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
-        },
-    );
+    assert_hegel(5, |tc| {
+        let amount = draw(&tc, -100_000i64..100_000);
+        let run = || -> TestResult {
+            runtime.block_on(
+                restore_fence_blocks_idempotent_reissue_and_confirmed_outcome_unmasks_head(amount),
+            )?;
+            runtime.block_on(
+                restore_fence_require_compensation_completes_terminal_and_unblocks_fifo(amount),
+            )?;
+            runtime.block_on(second_restore_replays_confirmed_outcome_and_compensation(
+                amount,
+            ))?;
+            runtime.block_on(export_restore_preserves_mixed_and_unconsumed_late_outcomes(
+                amount,
+            ))?;
+            runtime.block_on(
+                v10_in_place_upgrade_matches_export_restore_for_unclaimed_prior_enqueue(amount),
+            )?;
+            v11_refuses_queue_change_and_v10_upgrade_preserves_prior_epoch_queue(amount)?;
+            Ok(())
+        };
+        run().unwrap_or_else(|error| panic!("{error}"));
+    });
     Ok(())
 }
 

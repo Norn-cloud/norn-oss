@@ -5,6 +5,7 @@
 #![cfg(feature = "native")]
 
 use super::query_support::{self, fork_conversion};
+use crate::hegel_support::{assert_hegel, draw};
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -297,25 +298,22 @@ fn run_scripted_scenario(
 
 #[test]
 fn scenario_replay_and_nested_isolation_hold_across_fork_ids() {
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(5),
-        &("decision-[a-z0-9]{1,30}"),
-        |decision| {
-            let run = || -> TestResult {
-                assert_main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures(
-                    &decision,
-                )?;
-                assert_deterministic_scenario_replay_produces_identical_entropy_images_and_metrics(
-                    &decision,
-                )?;
-                assert_nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main(
-                    &decision,
-                )?;
-                Ok(())
-            };
-            run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
-        },
-    );
+    assert_hegel(5, |tc| {
+        let decision = draw(&tc, "decision-[a-z0-9]{1,30}");
+        let run = || -> TestResult {
+            assert_main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures(
+                &decision,
+            )?;
+            assert_deterministic_scenario_replay_produces_identical_entropy_images_and_metrics(
+                &decision,
+            )?;
+            assert_nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main(
+                &decision,
+            )?;
+            Ok(())
+        };
+        run().unwrap_or_else(|error| panic!("{error}"));
+    });
 }
 
 fn assert_main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures(
@@ -381,13 +379,13 @@ fn assert_main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures(
     assert_eq!(fork_dispatches.load(Ordering::SeqCst), 0);
 
     let mut bad_scope = query_context_with_heartbeat(CLOCK);
-    bad_scope.scope = "other_org/prod".to_owned();
+    "other_org/prod".clone_into(&mut bad_scope.scope);
     assert!(matches!(
         scenario.evaluate_question(&plan, bad_scope, |_| Ok(true)),
         Err(CellError::ComputeRefused("core.compute.stale_input"))
     ));
     let mut bad_world = query_context_with_heartbeat(CLOCK);
-    bad_world.world = "sibling-fork".to_owned();
+    "sibling-fork".clone_into(&mut bad_world.world);
     assert!(matches!(
         scenario.evaluate_question(&plan, bad_world, |_| Ok(true)),
         Err(CellError::ForkInvalidWorld)

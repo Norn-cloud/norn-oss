@@ -227,7 +227,7 @@ impl Tally {
 #[test]
 fn receipt_log_roots_match_every_vector_tree_size() {
     let vectors = go_oracle_vectors();
-    for size in 0..=vectors.leaves.len() {
+    norn_testkit::finite::check_property(0..=vectors.leaves.len(), |size| {
         let log = log_of(&vectors.leaves[..size]);
         let root = log.root();
         assert_eq!(root.num_leaves(), u64::try_from(size).expect("small tree"));
@@ -236,7 +236,7 @@ fn receipt_log_roots_match_every_vector_tree_size() {
             hex(&vectors.roots[size]),
             "RFC 6962 root of the first {size} vector leaves"
         );
-    }
+    });
 }
 
 #[test]
@@ -248,19 +248,19 @@ fn inclusion_vectors_verify_and_regenerate() {
         .map(|leaf| (leaf_hash(leaf), leaf))
         .collect();
     let mut tally = Tally::default();
-    for (name, bytes) in probes("inclusion") {
+    norn_testkit::finite::check_property(probes("inclusion"), |(name, bytes)| {
         let probe: InclusionProbe = serde_json::from_slice(&bytes).expect("inclusion probe");
         let Some(leaf) = preimages.get(&bytes64(&probe.leaf_hash)) else {
             tally.skip("leaf hash has no preimage among the vector leaves");
-            continue;
+            return;
         };
         let Some(path) = wire_path(probe.proof) else {
             tally.skip("a proof element is not one hash: no Norn wire encoding");
-            continue;
+            return;
         };
         let Some(root) = checkpoint(&bytes64(&probe.root), probe.tree_size) else {
             tally.skip("a root is not one SHA-256 digest: no Norn checkpoint holds it");
-            continue;
+            return;
         };
         let accepted = InclusionProof::try_from_bytes(path.clone())
             .is_ok_and(|proof| root.verify_inclusion(leaf, probe.leaf_idx, &proof).is_ok());
@@ -281,7 +281,7 @@ fn inclusion_vectors_verify_and_regenerate() {
                 "the production log proves a different path".to_owned()
             });
         }
-    }
+    });
     tally.finish("RFC 6962 inclusion", 30);
 }
 
@@ -289,22 +289,22 @@ fn inclusion_vectors_verify_and_regenerate() {
 fn consistency_vectors_verify_and_regenerate() {
     let vectors = go_oracle_vectors();
     let mut tally = Tally::default();
-    for (name, bytes) in probes("consistency") {
+    norn_testkit::finite::check_property(probes("consistency"), |(name, bytes)| {
         let probe: ConsistencyProbe = serde_json::from_slice(&bytes).expect("consistency probe");
         if probe.size1 == 0 && !probe.want_err {
             tally.skip("deliberate divergence: Norn refuses consistency from the empty tree");
-            continue;
+            return;
         }
         let Some(path) = wire_path(probe.proof) else {
             tally.skip("a proof element is not one hash: no Norn wire encoding");
-            continue;
+            return;
         };
         let (Some(old), Some(new)) = (
             checkpoint(&bytes64(&probe.root1), probe.size1),
             checkpoint(&bytes64(&probe.root2), probe.size2),
         ) else {
             tally.skip("a root is not one SHA-256 digest: no Norn checkpoint holds it");
-            continue;
+            return;
         };
         let accepted = ConsistencyProof::try_from_bytes(path.clone())
             .is_ok_and(|proof| new.verify_consistency(&old, &proof).is_ok());
@@ -325,6 +325,6 @@ fn consistency_vectors_verify_and_regenerate() {
                 "the production log proves a different path".to_owned()
             });
         }
-    }
+    });
     tally.finish("RFC 6962 consistency", 30);
 }

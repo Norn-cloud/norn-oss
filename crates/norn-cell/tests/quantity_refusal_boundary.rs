@@ -6,6 +6,7 @@
 //! Dependency discovery and admission must agree before selecting a remainder.
 use super::builders::put_row;
 use super::quantity_support;
+use crate::hegel_support::{assert_hegel, draw};
 
 use super::quantity_support::{define, post, request, reserve};
 use norn_cell::test_door::TestCommit as _;
@@ -158,10 +159,10 @@ fn assert_refusal(
     assert_eq!(before, store.read().dump().expect("unchanged"));
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn missing_and_terminal_resolution_matrix_matches_discovery_and_admission(held in 2i128..=10) {
+#[test]
+fn missing_and_terminal_resolution_matrix_matches_discovery_and_admission() {
+    assert_hegel(5, |tc| {
+        let held = draw(&tc, 2i128..=10);
         for status in ["missing", "posted", "void", "expired"] {
             let mut store = initialized();
             if status != "missing" {
@@ -174,7 +175,9 @@ proptest::proptest! {
                     "void"
                 };
                 let mut terminal = request(0, resolution_operation(kind, QuantityResolution::All));
-                if let QuantityOperation::PostReservation { posting_id, .. } = &mut terminal.operation {
+                if let QuantityOperation::PostReservation { posting_id, .. } =
+                    &mut terminal.operation
+                {
                     *posting_id = "terminal-post".into();
                 }
                 fenced(
@@ -188,7 +191,12 @@ proptest::proptest! {
                 let selections = if kind == "expire" {
                     vec![QuantityResolution::All]
                 } else {
-                    vec![QuantityResolution::All, subset(1), subset(held.saturating_add(1)), subset(0)]
+                    vec![
+                        QuantityResolution::All,
+                        subset(1),
+                        subset(held.saturating_add(1)),
+                        subset(0),
+                    ]
                 };
                 for selection in selections {
                     let quantity = request(0, resolution_operation(kind, selection));
@@ -209,10 +217,13 @@ proptest::proptest! {
                 }
             }
         }
-    }
+    });
+}
 
-    #[test]
-    fn terminal_retries_duplicates_clock_and_live_invalid_subsets_keep_precedence(held in 2i128..=10) {
+#[test]
+fn terminal_retries_duplicates_clock_and_live_invalid_subsets_keep_precedence() {
+    assert_hegel(5, |tc| {
+        let held = draw(&tc, 2i128..=10);
         for kind in ["post", "void", "expire"] {
             let mut store = initialized();
             fenced(&mut store, &reserve(0, "r", held, 3), "reserve", 0);
@@ -242,26 +253,38 @@ proptest::proptest! {
                 &mut store,
                 &quantity,
                 now,
-                &if kind == "post" { QuantityError::Duplicate } else { QuantityError::Terminal },
+                &if kind == "post" {
+                    QuantityError::Duplicate
+                } else {
+                    QuantityError::Terminal
+                },
             );
             if kind == "expire" {
                 assert!(matches!(
                     commit(&mut store, &quantity, "regressed", 3),
                     Err(CellError::Quantity(QuantityError::ClockRegression))
                 ));
-                assert_eq!(before, store.read().dump().expect("unchanged clock refusal"));
+                assert_eq!(
+                    before,
+                    store.read().dump().expect("unchanged clock refusal")
+                );
             }
         }
         let mut store = initialized();
         fenced(&mut store, &reserve(0, "r", held, 3), "reserve", 0);
         for kind in ["post", "void"] {
-            let invalid = request(0, resolution_operation(kind, subset(held.saturating_add(1))));
+            let invalid = request(
+                0,
+                resolution_operation(kind, subset(held.saturating_add(1))),
+            );
             assert_refusal(&mut store, &invalid, 3, &QuantityError::InvalidContract);
             let valid = request(0, resolution_operation(kind, subset(1)));
             let before = store.read().dump().expect("before deadline");
             let mut valid = valid;
-            valid.balance_versions =
-                store.read().quantity_balance_versions("main", &valid).expect("live dependencies");
+            valid.balance_versions = store
+                .read()
+                .quantity_balance_versions("main", &valid)
+                .expect("live dependencies");
             assert!(matches!(
                 commit(&mut store, &valid, "deadline", 3),
                 Err(CellError::Quantity(QuantityError::Expired))
@@ -278,16 +301,22 @@ proptest::proptest! {
         state.version = u64::MAX;
         state.identity_exists = true;
         state.reservation = None;
-        assert_eq!(quantity_balance_keys(&quantity, &state), Err(QuantityError::Overflow));
+        assert_eq!(
+            quantity_balance_keys(&quantity, &state),
+            Err(QuantityError::Overflow)
+        );
         assert_eq!(
             prepare_quantity(&quantity, &state, 0).expect_err("revision overflow"),
             QuantityError::Overflow
         );
-    }
+    });
+}
 
-    #[test]
-    fn forged_reservation_status_and_remainder_refuse_before_terminal_or_duplicate(held in 2i128..=10) {
+#[test]
+fn forged_reservation_status_and_remainder_refuse_before_terminal_or_duplicate() {
+    assert_hegel(5, |tc| {
         use norn_cell::engine::{NativeEngine, SqlEngine};
+        let held = draw(&tc, 2i128..=10);
         for status in [
             ReservationStatus::Open,
             ReservationStatus::Posted,
@@ -317,7 +346,9 @@ proptest::proptest! {
             let before = store.read().dump().expect("damaged dump");
             for kind in ["post", "void", "expire"] {
                 let mut quantity = request(0, resolution_operation(kind, subset(1)));
-                if let QuantityOperation::PostReservation { posting_id, .. } = &mut quantity.operation {
+                if let QuantityOperation::PostReservation { posting_id, .. } =
+                    &mut quantity.operation
+                {
                     *posting_id = "fund".into();
                 }
                 assert_v_err(&store, &quantity, &QuantityError::Corrupt);
@@ -328,7 +359,7 @@ proptest::proptest! {
                 assert_eq!(before, store.read().dump().expect("unchanged"));
             }
         }
-    }
+    });
 }
 
 #[test]
@@ -344,7 +375,7 @@ fn terminal_refusal_matches_quint_and_kernel_oracles() {
             .expect("corpus");
     let cases = corpus["cases"].as_array().expect("cases");
     assert_eq!(cases.len(), 16);
-    for case in cases {
+    norn_testkit::finite::check_property(cases, |case| {
         let original = &case["reserve"];
         let target = &case["request"];
         let n = |record: &serde_json::Value, field: &str| {
@@ -484,14 +515,14 @@ fn terminal_refusal_matches_quint_and_kernel_oracles() {
                 && case["outcome"] == "terminal"
         );
         assert_refusal(&mut store, &quantity, 4, &QuantityError::Terminal);
-    }
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn terminal_refusal_preserves_marked_facts_and_quantity_history_rebuild(held in 2i128..=10) {
+#[test]
+fn terminal_refusal_preserves_marked_facts_and_quantity_history_rebuild() {
+    assert_hegel(5, |tc| {
         use norn_cell::engine::NativeEngine;
+        let held = draw(&tc, 2i128..=10);
         let definition = serde_json::from_value(serde_json::json!({
             "name":"fixture.Private",
             "properties":[{"id":"value","type":{"kind":"text"},"markings":["pii.contact"]}]
@@ -508,8 +539,10 @@ proptest::proptest! {
             fenced(&mut store, &req, k, 0);
         }
         let mut quantity = request(0, resolution_operation("void", QuantityResolution::All));
-        quantity.balance_versions =
-            store.read().quantity_balance_versions("main", &quantity).expect("live dependencies");
+        quantity.balance_versions = store
+            .read()
+            .quantity_balance_versions("main", &quantity)
+            .expect("live dependencies");
         let mixed = CommitBatch {
             world: "main".into(),
             scope: "tenant/dev".into(),
@@ -526,12 +559,19 @@ proptest::proptest! {
             ..CommitBatch::default()
         };
         let first = store.commit(&mixed).expect("atomic marked resolution");
-        assert_eq!(store.commit(&mixed).expect("exact retry").receipt(), first.receipt());
+        assert_eq!(
+            store.commit(&mixed).expect("exact retry").receipt(),
+            first.receipt()
+        );
         let before = store.read().dump().expect("before refusal");
         let refused = CommitBatch {
             idempotency_key: Some("terminal-marked-write".into()),
             quantity: Some(
-                request(0, resolution_operation("post", subset(held.saturating_add(1)))).into(),
+                request(
+                    0,
+                    resolution_operation("post", subset(held.saturating_add(1))),
+                )
+                .into(),
             ),
             ..mixed
         };
@@ -559,5 +599,5 @@ proptest::proptest! {
             );
             selected.read().verify_ledger().expect("ledger and proofs");
         }
-    }
+    });
 }

@@ -3,7 +3,7 @@ use super::{
     storage::{CountedEngine, WriteCounter},
     *,
 };
-use hegel::generators as gs;
+use crate::hegel_support::{assert_hegel, draw, gs};
 use norn_cell::MappingConflict;
 use norn_cell::mapping_bundle::{MappingBundle, MappingInput};
 use norn_cell::{Consumption, SqliteCell};
@@ -78,6 +78,9 @@ mod helpers {
         let h = HashProfile::Norn1.hash_json(serde_json::to_string(&pay).expect("j")).expect("h");
         Observed { id: ObservationId("delivery".into()), provenance: Provenance { source: "synthetic-erpnext".into(), source_id: name.into(), mapping_version: "pipeline/1".into(), observed_at: LogicalTime::from_millis(T0) }, input: runtime_object! {"contract"=>"norn.raw_observation/v1","source"=>"synthetic-erpnext","source_id"=>name,"event_id"=>"1","source_version"=>"1","pipeline_version"=>"pipeline/1","kind"=>"upsert","extracted_at"=>T0,"payload"=>pay,"payload_digest"=>h} }
     }
+    pub fn purity_expr(hi: &str) -> serde_json::Value {
+        from_str(&format!(r#"{{"params":[],"body":{{"lets":[{{"id":0,"ty":{{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"}},"op":{{"kind":"read","path":{{"alias":"self","property":"purity"}}}}}},{{"id":1,"ty":{{"kind":"decimal","scale":6,"lo":"0.000000","hi":"0.000000"}},"op":{{"kind":"const","value":{{"kind":"decimal","value":"0.000000"}}}}}},{{"id":2,"ty":{{"kind":"bool"}},"op":{{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}}},{{"id":3,"ty":{{"kind":"decimal","scale":6,"lo":"{hi}","hi":"{hi}"}},"op":{{"kind":"const","value":{{"kind":"decimal","value":"{hi}"}}}}}},{{"id":4,"ty":{{"kind":"bool"}},"op":{{"kind":"bin","fun":"le","lhs":0,"rhs":3}}}},{{"id":5,"ty":{{"kind":"bool"}},"op":{{"kind":"bin","fun":"and","lhs":2,"rhs":4}}}}],"result":5}}}}"#)).expect("law")
+    }
     pub fn purity_host(path: &Path, warn: bool) -> QCell {
         static SEEDS: [OnceLock<SeededStore>; 2] = [const { OnceLock::new() }; 2];
         let sev = if warn { "warning" } else { "error" };
@@ -85,7 +88,7 @@ mod helpers {
             let obj: serde_json::Value = from_str(r#"{"name":"quality.Measurement","properties":[{"id":"purity","type":{"kind":"decimal","scale":6}}]}"#).expect("o");
             let arts: Vec<ArtifactEnvelope> = from_value(json!([
                 {"irVersion":"0.1","artifactId":"quality.Measurement.entity","kind":"entity","namespace":"quality","name":"Measurement","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":obj}},
-                {"irVersion":"0.1","artifactId":"quality.purity.law","kind":"law","namespace":"quality","name":"purity","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"quality.Measurement.entity","kind":"entity","version":"0.1.0","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"lawVersion":"0.1","id":"purity_in_range","owner":"quality.controls","severity":sev,"rationale":"Purity must be within zero and one","provenance":{"source":"authoring_sdk"},"subject":MEAS,"scope":{"root":{"kind":"entity","id":MEAS},"objectTypes":[MEAS]},"modality":{"kind":"always"},"response":{"kind":"predicate","expression":"self.purity >= 0 and self.purity <= 1"}}}
+                {"irVersion":"0.1","artifactId":"quality.purity.law","kind":"law","namespace":"quality","name":"purity","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"quality.Measurement.entity","kind":"entity","version":"0.1.0","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"lawVersion":"0.1","id":"purity_in_range","owner":"quality.controls","severity":sev,"rationale":"Purity must be within zero and one","provenance":{"source":"authoring_sdk"},"subject":MEAS,"scope":{"root":{"kind":"entity","id":MEAS},"objectTypes":[MEAS]},"modality":{"kind":"always"},"response":{"kind":"predicate","expression":purity_expr("1.000000")}}}
             ])).expect("a");
             assert_eq!(norn_checker::check_artifact_set(&arts, &norn_checker::EntityArtifactSetContext { registry: &std::collections::BTreeSet::new(), base: &[], tenant: None }), []);
             let m = Model::from_definitions(&[from_value(obj).expect("o")], &[]).expect("m").with_governing_laws(&arts).expect("l");
@@ -147,10 +150,10 @@ mod helpers {
 use helpers::*;
 
 #[rustfmt::skip]
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(4))]
-    #[test]
-    fn obs_recovery_upgrade_idempotent_cutoff_and_legacy_candidates(fraction in 1u32..80) {
+#[test]
+fn obs_recovery_upgrade_idempotent_cutoff_and_legacy_candidates() {
+    assert_hegel(4, |tc| {
+        let fraction = draw(&tc, 1u32..80);
         let (seed, orig_id) = SeededStore::capture_with(|p| {
             let mut c = purity_host(p, false);
             capture(&mut c, "original", "1.20", true);
@@ -160,7 +163,7 @@ proptest::proptest! {
             let mut snap = c.owner().model().definitions_snapshot();
             let mut law = serde_json::to_value(&arts[1]).expect("l");
             law["version"] = json!("0.2.0");
-            law["payload"]["response"]["expression"] = json!("self.purity >= 0 and self.purity <= 0.5");
+        law["payload"]["response"]["expression"] = purity_expr("0.500000");
             arts[1] = from_value(law).expect("l");
             snap.law_artifacts = vec![arts[1].clone()];
             let (m, old) = (Model::from_snapshot(&snap).expect("m"), c.owner().model().clone());
@@ -225,7 +228,7 @@ proptest::proptest! {
         let vcnt = fevs(lc.owner()).iter().filter(|e| rd.verified_history_event(e).expect("p").is_some()).count();
         assert_eq!((vcnt, fnd(lc.owner(), MID).len()), (1, 1));
         assert!(rd.object(MAIN_WORLD, MEAS, MID).expect("o").is_some());
-    }
+    });
 }
 
 #[rustfmt::skip]
@@ -293,10 +296,10 @@ fn mapping_bundle_identity_replay_mode_tamper_and_plan_parity() {
 }
 
 #[rustfmt::skip]
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(4))]
-    #[test]
-    fn mapping_bundle_tamper_and_plan_parity(fraction in 1u32..80) {
+#[test]
+fn mapping_bundle_tamper_and_plan_parity() {
+    assert_hegel(4, |tc| {
+        let fraction = draw(&tc, 1u32..80);
         let dir = tempfile::tempdir().expect("d");
         for alt_out in [false, true] {
             let mut st = bundle_store(&dir.path().join(format!("s-{alt_out}.sqlite")));
@@ -362,14 +365,14 @@ proptest::proptest! {
             e.execute("UPDATE \"_norn_export_journal\" SET \"record\" = ?1, \"hash\" = ?2 WHERE \"commit_seq\" = ?3", &ps).expect("u");
         });
         assert_eq!(w, c);
-    }
+    });
 }
 
 #[rustfmt::skip]
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn provenance_legacy_boundary_feed_conflict_and_unicode_lookup(padding in 450_000usize..510_000) {
+#[test]
+fn provenance_legacy_boundary_feed_conflict_and_unicode_lookup() {
+    assert_hegel(5, |tc| {
+        let padding = draw(&tc, 450_000usize..510_000);
         let d = tempfile::tempdir().expect("d");
         let p1 = d.path().join("lin.sqlite");
         let raw = braw(MID, "1.20");
@@ -454,7 +457,7 @@ proptest::proptest! {
         ust.install_definitions(nm.clone(), install_input("noq", prev.installed_at.checked_add(1).expect("next installation timestamp"), &nm), Some(prev.version), SCOPE).expect("rm");
         assert!(ust.read().object(MAIN_WORLD, MEAS, MID).is_err());
         assert_eq!(ust.read().retained_mapping_root(prev.version, MEAS).expect("r"), MEAS);
-    }
+    });
 }
 
 struct R2Authz(bool);
@@ -570,10 +573,10 @@ fn identity_dispute_guard_worlds_and_predicate_authz() {
 }
 
 #[rustfmt::skip]
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn identity_dispute_predicate_authz(other in "MEAS-2[a-z]{1,14}") {
+#[test]
+fn identity_dispute_predicate_authz() {
+    assert_hegel(5, |tc| {
+        let other = draw(&tc, "MEAS-2[a-z]{1,14}");
         let d = tempfile::tempdir().expect("d");
         let r2p = d.path().join("r2.sqlite");
         let (mut r2s, _) = inj_proc(&r2p, bundle_store(&r2p), &bsrc(MID, "0.90", "é"), &binp());
@@ -595,14 +598,14 @@ proptest::proptest! {
         let cat = m.type_catalog();
         assert!(matches!(commit_action(&mut host, &cat, &req, &R2Authz(false)), Err(ActionRefusal::TargetNotFound)));
         assert!(matches!(commit_action(&mut host, &cat, &req, &R2Authz(true)), Err(ActionRefusal::Decision(DecisionRefusal::Host(CellError::SourceIdentityDisputed)))));
-    }
+    });
 }
 
 #[rustfmt::skip]
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn source_dispute_index_caching_churn_and_arrival_race(unrelated in 16usize..32) {
+#[test]
+fn source_dispute_index_caching_churn_and_arrival_race() {
+    assert_hegel(3, |tc| {
+        let unrelated = draw(&tc, 16usize..32);
         let d = tempfile::tempdir().expect("d");
         let p = d.path().join("idx.sqlite");
         let (mut st, _) = inj_proc(&p, bundle_store(&p), &braw(MID, "0.90"), &binp());
@@ -645,14 +648,14 @@ proptest::proptest! {
             alt.mapping = "quality.alternate".into();
             for _ in 0..dels { inj(&mut st, &orig, &alt); assert_eq!(fnd(&st, &ak).len(), 1); }
         });
-    }
+    });
 }
 
 #[rustfmt::skip]
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(4))]
-    #[test]
-    fn source_dispute_churn_and_arrival_race(fraction in 1u32..80) {
+#[test]
+fn source_dispute_churn_and_arrival_race() {
+    assert_hegel(4, |tc| {
+        let fraction = draw(&tc, 1u32..80);
         let d = tempfile::tempdir().expect("d");
         let mem = NativeEngine::open_in_memory().expect("e");
         mem.execute("CREATE TABLE cache_test (value INTEGER)", &[]).expect("t");
@@ -697,7 +700,7 @@ proptest::proptest! {
             let (cid, _) = inj(&mut ost(&ap, m), &corr, &binp());
             assert!(ac.process_mapping_bundle(&cid).expect("corr"));
         }
-    }
+    });
 }
 
 #[rustfmt::skip]

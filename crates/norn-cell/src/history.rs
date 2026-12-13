@@ -2481,16 +2481,17 @@ fn contains_member(source: &Value, name: &str, value: &Value) -> bool {
 
 #[cfg(test)]
 mod indexed_receipt_tests {
+    use crate::hegel_support::{assert_hegel, draw};
     use std::sync::Arc;
 
     use super::{FactSnapshot, IndexedReceipt, fact_receipt_matches};
     use crate::Receipt;
     use crate::store::{ReceiptBody, WrittenRow};
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        #[test]
-            fn indexed_writes_keep_duplicate_digests_and_lineage_membership(id in "item-[a-z]{1,14}") {
+    #[test]
+    fn indexed_writes_keep_duplicate_digests_and_lineage_membership() {
+        assert_hegel(5, |tc| {
+            let id = draw(&tc, "item-[a-z]{1,14}");
             let written = [
                 ("Base", 2, Some("ancestor")),
                 ("Leaf", 2, None),
@@ -2554,6 +2555,6 @@ mod indexed_receipt_tests {
             assert!(!indexed.matches_emission("different-world", &snapshot));
             snapshot.version = 3;
             assert!(!indexed.matches_emission("main", &snapshot));
-        }
+        });
     }
 }

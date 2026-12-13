@@ -5,6 +5,7 @@
 #![cfg(feature = "native")]
 
 use super::query_support::{self, fork_conversion};
+use crate::hegel_support::{assert_hegel, draw};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -279,25 +280,22 @@ fn assert_fork_world_pin_isolated(
 
 #[test]
 fn question_results_and_simulated_commands_are_scoped_to_the_pinned_world() {
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(5),
-        &("decision-[a-z0-9]{1,30}"),
-        |decision| {
-            let run = || -> TestResult {
-                assert_fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp(
-                    &decision,
-                )?;
-                assert_host_compare_composition_returns_frontiers_pins_and_exact_deltas(&decision)?;
-                assert_host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins(
-                    &decision,
-                )?;
-                assert_main_only_compute_boundaries_refuse_forked_stores(&decision)?;
-                assert_nonempty_simulated_outbox_fork_isolation_and_noninterference(&decision)?;
-                Ok(())
-            };
-            run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
-        },
-    );
+    assert_hegel(5, |tc| {
+        let decision = draw(&tc, "decision-[a-z0-9]{1,30}");
+        let run = || -> TestResult {
+            assert_fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp(
+                &decision,
+            )?;
+            assert_host_compare_composition_returns_frontiers_pins_and_exact_deltas(&decision)?;
+            assert_host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins(
+                &decision,
+            )?;
+            assert_main_only_compute_boundaries_refuse_forked_stores(&decision)?;
+            assert_nonempty_simulated_outbox_fork_isolation_and_noninterference(&decision)?;
+            Ok(())
+        };
+        run().unwrap_or_else(|error| panic!("{error}"));
+    });
 }
 
 fn assert_fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp(
@@ -339,7 +337,7 @@ fn assert_fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp
     ));
 
     let mut wrong_ctx = ctx.clone();
-    wrong_ctx.world = "unrelated-world".to_owned();
+    "unrelated-world".clone_into(&mut wrong_ctx.world);
     assert!(matches!(
         fork_cell
             .owner()
@@ -348,7 +346,7 @@ fn assert_fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp
     ));
 
     let mut fork_ctx = ctx.clone();
-    fork_ctx.world = decision.to_owned();
+    decision.clone_into(&mut fork_ctx.world);
     let fork_all = fork_cell
         .owner()
         .evaluate_question_in_fork(&plan, fork_ctx.clone(), |_| Ok(true))?;
@@ -528,7 +526,7 @@ fn assert_host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pin
     let fork_recovered =
         fork_store.evaluate_question_in_fork(&recovered_plan, ctx, |_| Ok(true))?;
     let mut bad_scope = fork_recovered.clone();
-    bad_scope.result.context.scope = "other_org/prod".to_owned();
+    "other_org/prod".clone_into(&mut bad_scope.result.context.scope);
     assert!(matches!(
         compare_forks(&fork_recovered, &bad_scope),
         Err(CellError::ComputeRefused("core.compute.stale_input"))
@@ -544,7 +542,7 @@ fn assert_host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pin
     ));
 
     let mut tampered_pin = fork_recovered.clone();
-    tampered_pin.result_pin = "forged-result-pin".to_owned();
+    "forged-result-pin".clone_into(&mut tampered_pin.result_pin);
     assert!(matches!(
         compare_main_and_fork(&main_recovered, &tampered_pin),
         Err(CellError::ForkInvalidWorld)

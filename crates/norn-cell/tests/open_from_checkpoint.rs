@@ -4,6 +4,7 @@ use super::builders::put_row;
 use super::common::delegate_sql_engine;
 use super::engine_fixture::{self, SCOPE};
 use super::quantity_support::{define, post, reserve};
+use crate::hegel_support::{assert_hegel, draw};
 use norn_cell::analytics::TenantId;
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
@@ -211,10 +212,10 @@ fn checkpoint_history_model() {
     .settings(hegel::Settings::new().test_cases(12).derandomize(true).database(None))
     .run();
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn checkpoint_and_suffix_refusals(total in 134u64..150) {
+#[test]
+fn checkpoint_and_suffix_refusals() {
+    assert_hegel(3, |tc| {
+        let total = draw(&tc, 134u64..150);
         let fixture = Fixture::new(total, false);
 
         #[rustfmt::skip]
@@ -262,19 +263,20 @@ proptest::proptest! {
             };
             assert_eq!(from_genesis, expected, "{name}");
         }
-
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn history_and_sibling_reader_gates(branch in "branch-[a-z]{1,20}") {
+#[test]
+fn history_and_sibling_reader_gates() {
+    assert_hegel(3, |tc| {
+        let branch = draw(&tc, "branch-[a-z]{1,20}");
         let fixture = Fixture::new(138, false);
         let path = fixture.path();
         let mut sibling = open(&path).expect("checkpointed open");
         let head = sibling.verified_head().expect("open head");
         let sql = "SELECT seq FROM _norn_open_checkpoint";
-        let seq: i64 = raw(&path).query_row(sql, &[], |r| r.get(0)).expect("covered head");
+        let seq: i64 = raw(&path)
+            .query_row(sql, &[], |r| r.get(0))
+            .expect("covered head");
         let after = u64::try_from(seq).expect("sequence");
         let suffix = sibling.read().ledger_page(after, 1).expect("suffix page");
         assert_eq!(suffix.len(), 1);
@@ -324,7 +326,11 @@ proptest::proptest! {
                     reader.dump_filtered(|_| true),
                     sibling.fork(&branch, &head),
                 ];
-            let live = if state == "fenced" { "fenced" } else { "served" };
+            let live = if state == "fenced" {
+                "fenced"
+            } else {
+                "served"
+            };
             let live_checks = [
                 status(reader.object(WORLD, ITEM, "c0")),
                 status(reader.version(WORLD, ITEM, "c0")),
@@ -341,22 +347,30 @@ proptest::proptest! {
             assert!(live_checks.into_iter().all(|result| result == live));
         }
         assert_eq!(status(sibling.commit(&batch(138, 1))), "fenced");
-        assert_eq!(status(sibling.inject("hold", &RuntimeValue::Null)), "fenced");
+        assert_eq!(
+            status(sibling.inject("hold", &RuntimeValue::Null)),
+            "fenced"
+        );
         assert!(!sibling.scrub_pending());
         assert!(matches!(sibling.scrub_step(), ScrubStatus::Fenced { .. }));
         assert_eq!(checkpoint(&path), None);
-        assert_eq!((status(open(&path)), status(genesis(&path))), ("fenced", "fenced"));
-    }
+        assert_eq!(
+            (status(open(&path)), status(genesis(&path))),
+            ("fenced", "fenced")
+        );
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn receipt_gates_and_dirty_history(suffix_id in 128u64..138) {
+#[test]
+fn receipt_gates_and_dirty_history() {
+    assert_hegel(3, |tc| {
+        let suffix_id = draw(&tc, 128u64..138);
         let fixture = Fixture::new(138, false);
         let store = open(&fixture.path()).expect("checkpointed open");
         let miss = || store.read().receipt_by_idempotency_key(WORLD, "missing");
         assert_eq!(status(miss()), "verifying");
-        let suffix = store.read().receipt_by_idempotency_key(WORLD, &format!("put-{suffix_id}"));
+        let suffix = store
+            .read()
+            .receipt_by_idempotency_key(WORLD, &format!("put-{suffix_id}"));
         assert!(suffix.expect("suffix lookup").is_some());
         until(&store, |s| at_phase(s, "history"));
         assert!(miss().expect("miss after receipts").is_none());
@@ -375,8 +389,10 @@ proptest::proptest! {
             execute(&path, sql);
             let mut store = open(&path).expect("covered damage waits for scrub");
             let reader = store.read();
-            let at_seven =
-                matches!(name, "covered receipt digest" | "changed selector" | "changed receipt");
+            let at_seven = matches!(
+                name,
+                "covered receipt digest" | "changed selector" | "changed receipt"
+            );
             let damaged = at_seven || name == "hidden key";
             assert_eq!(reader.receipts().is_err(), damaged, "{name}");
             assert_eq!(reader.receipts_after(6, 1).is_err(), at_seven, "{name}");
@@ -384,18 +400,27 @@ proptest::proptest! {
             let shadow = reader.receipt_by_idempotency_key("shadow", "put-6");
             assert!(!matches!(shadow, Ok(Some(_))));
             let retry_of = if name == "hidden key" { 108 } else { 138 };
-            let retry = CommitBatch { logical_time: 10_200, ..batch(retry_of, 1) };
+            let retry = CommitBatch {
+                logical_time: 10_200,
+                ..batch(retry_of, 1)
+            };
             assert_eq!(status(store.commit(&retry)), "verifying");
             assert!(genesis(&path).is_err(), "{name}");
-            assert!(matches!(store.scrub_to_end(), ScrubStatus::Fenced { .. }), "{name}");
-            assert_eq!((status(store.commit(&retry)), checkpoint(&path)), ("fenced", None));
+            assert!(
+                matches!(store.scrub_to_end(), ScrubStatus::Fenced { .. }),
+                "{name}"
+            );
+            assert_eq!(
+                (status(store.commit(&retry)), checkpoint(&path)),
+                ("fenced", None)
+            );
         }
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn restore_and_sibling_seed_model(gap in 1u64..56) {
+#[test]
+fn restore_and_sibling_seed_model() {
+    assert_hegel(3, |tc| {
+        let gap = draw(&tc, 1u64..56);
         for (cut, next) in [128_u64, 256, 384].map(|next| (next.saturating_sub(gap), next)) {
             let fixture = Fixture::new(cut, false);
             let restored = fixture.copy("restored");
@@ -404,9 +429,13 @@ proptest::proptest! {
             append(&mut writer, cut, 514);
             drop(writer);
             let sql = "SELECT * FROM _norn_open_checkpoint";
-            let later = raw(&fixture.path()).query(sql, &[]).expect("later checkpoint");
+            let later = raw(&fixture.path())
+                .query(sql, &[])
+                .expect("later checkpoint");
             execute(&restored, DROP_CHECKPOINT);
-            raw(&restored).execute(PAST_END, later.first().expect("row")).expect("stale");
+            raw(&restored)
+                .execute(PAST_END, later.first().expect("row"))
+                .expect("stale");
             let mut store = open(&restored).expect("trimmed restore");
             assert_eq!(status(store.read().ledger(0)), "served");
             if cut > 256 {
@@ -427,7 +456,7 @@ proptest::proptest! {
         assert_eq!(checkpoint(&path), Some(256));
         assert_eq!(older.scrub_to_end(), ScrubStatus::Idle);
         assert_eq!(checkpoint(&path), Some(256));
-    }
+    });
 }
 #[derive(Default)]
 struct Probe {
@@ -485,17 +514,23 @@ fn observe(path: &Path) -> (HostStore<ObservedEngine>, Rc<Probe>) {
     let store = HostStore::from_engine(engine, engine_fixture::model()).expect("observed open");
     (store, probe)
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn scrub_transactions_retry_and_bind_rechecks_the_fence(count in 137u64..140) {
+#[test]
+fn scrub_transactions_retry_and_bind_rechecks_the_fence() {
+    assert_hegel(3, |tc| {
+        let count = draw(&tc, 137u64..140);
         let fixture = Fixture::new(count, false);
         let path = fixture.path();
         let (store, probe) = observe(&path);
-        assert!(probe.rows.get() < 240, "checkpoint open scanned {} rows", probe.rows.get());
-        for (phase, next, rollbacks) in
-            [("receipts", "history", 1), ("history", "seed", 2), ("seed", "", 3)]
-        {
+        assert!(
+            probe.rows.get() < 240,
+            "checkpoint open scanned {} rows",
+            probe.rows.get()
+        );
+        for (phase, next, rollbacks) in [
+            ("receipts", "history", 1),
+            ("history", "seed", 2),
+            ("seed", "", 3),
+        ] {
             let before = store.scrub_status();
             probe.rollback_after.set(Some(0));
             let after = store.scrub_step();
@@ -521,7 +556,10 @@ proptest::proptest! {
         until(&store, |s| at_phase(s, "history"));
         probe.rollback_after.set(Some(1));
         assert!(matches!(store.scrub_step(), ScrubStatus::Fenced { .. }));
-        assert_eq!((probe.rolled_back.get(), checkpoint(&path)), (1, Some(count)));
+        assert_eq!(
+            (probe.rolled_back.get(), checkpoint(&path)),
+            (1, Some(count))
+        );
         assert!(matches!(store.scrub_step(), ScrubStatus::Fenced { .. }));
         assert_eq!((checkpoint(&path), status(open(&path))), (None, "fenced"));
         let early = Fixture::new(10, false);
@@ -529,8 +567,11 @@ proptest::proptest! {
         probe.fence_on_begin.set(true);
         assert_eq!(status(binder.bind("late", "forbidden")), "fenced");
         let sql = "SELECT value FROM _norn_meta WHERE key = 'binding:late'";
-        assert_eq!(raw(&early.path()).query(sql, &[]).expect("bindings").len(), 0);
-    }
+        assert_eq!(
+            raw(&early.path()).query(sql, &[]).expect("bindings").len(),
+            0
+        );
+    });
 }
 fn bounded_scrub(store: &HostStore<ObservedEngine>, probe: &Probe) {
     for _ in 0..128 {
@@ -548,15 +589,18 @@ fn bounded_scrub(store: &HostStore<ObservedEngine>, probe: &Probe) {
     }
     panic!("bounded scrub did not finish");
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn scrub_restart_covers_large_and_corrupted_appends(large in 300u64..360) {
+#[test]
+fn scrub_restart_covers_large_and_corrupted_appends() {
+    assert_hegel(3, |tc| {
+        let large = draw(&tc, 300u64..360);
         for (with_quantity, width, end) in [(false, 1, 728), (true, 1, 398), (false, large, 130)] {
             let fixture = Fixture::new(EVERY, with_quantity);
             let path = fixture.path();
             let (measured, probe) = observe(&path);
-            assert!(matches!(measured.scrub_step(), ScrubStatus::Verifying { .. }));
+            assert!(matches!(
+                measured.scrub_step(),
+                ScrubStatus::Verifying { .. }
+            ));
             let mut sibling = open(&path).expect("sibling");
             until(&sibling, |s| at_phase(s, "history"));
             for n in EVERY..end {
@@ -594,15 +638,18 @@ proptest::proptest! {
                 append(&mut store, EVERY, 129);
             }
             execute(&path, sql);
-            assert!(matches!(store.scrub_to_end(), ScrubStatus::Fenced { .. }), "{sql}");
+            assert!(
+                matches!(store.scrub_to_end(), ScrubStatus::Fenced { .. }),
+                "{sql}"
+            );
             assert_eq!(checkpoint(&path), None);
         }
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn quantity_projection_matches_verified_history(funding in 1i128..100) {
+#[test]
+fn quantity_projection_matches_verified_history() {
+    assert_hegel(3, |tc| {
+        let funding = draw(&tc, 1i128..100);
         let fixture = Fixture::new(EVERY, true);
         #[rustfmt::skip]
             let cases = [
@@ -628,5 +675,5 @@ proptest::proptest! {
         }
         assert_eq!(store.scrub_to_end(), ScrubStatus::Idle);
         assert_eq!(store.verified_head().expect("verified tail").commits, 130);
-    }
+    });
 }

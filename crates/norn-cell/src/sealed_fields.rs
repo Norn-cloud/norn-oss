@@ -722,6 +722,7 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::hegel_support::{Gen, assert_hegel, draw, gs};
     use ct_merkle::mem_backed_tree::MemoryBackedTree;
     use transparency_sha2::Sha256;
 
@@ -730,137 +731,122 @@ mod tests {
     };
 
     #[test]
-    fn seal_unseal_tamper_and_shred_preserves_receipt_chain()
-    -> Result<(), Box<dyn std::error::Error>> {
-        norn_testkit::check_property(
-            &norn_testkit::Settings::new(file!()).cases(6),
-            &(proptest::array::uniform16(proptest::num::u8::ANY)),
-            |nonce| {
-                let run = || -> Result<(), Box<dyn std::error::Error>> {
-                    let mut vault = SubjectKeyVault::new();
-                    let alice_key = SubjectKey::new("dek-alice-v1", [0x11_u8; 32])?;
-                    vault.register_subject_key("subject-alice", alice_key.clone())?;
-                    vault.register_subject_key(
-                        "subject-bob",
-                        SubjectKey::new("dek-bob-v1", [0x22_u8; 32])?,
-                    )?;
+    fn seal_unseal_tamper_and_shred_preserves_receipt_chain() {
+        assert_hegel(6, |tc| {
+            let nonce = draw(&tc, Gen(gs::arrays::<_, _, 16>(gs::integers::<u8>())));
+            let run = || -> Result<(), Box<dyn std::error::Error>> {
+                let mut vault = SubjectKeyVault::new();
+                let alice_key = SubjectKey::new("dek-alice-v1", [0x11_u8; 32])?;
+                vault.register_subject_key("subject-alice", alice_key.clone())?;
+                vault.register_subject_key(
+                    "subject-bob",
+                    SubjectKey::new("dek-bob-v1", [0x22_u8; 32])?,
+                )?;
 
-                    let alice_plain = r#"{"email":"alice@example.org","ssn":"000-11-2222"}"#;
-                    let bob_plain = r#"{"email":"bob@example.org"}"#;
-                    let alice_env =
-                        vault.seal_field("subject-alice", "customer.pii", alice_plain, nonce)?;
-                    let bob_env =
-                        vault.seal_field("subject-bob", "customer.pii", bob_plain, [9_u8; 16])?;
+                let alice_plain = r#"{"email":"alice@example.org","ssn":"000-11-2222"}"#;
+                let bob_plain = r#"{"email":"bob@example.org"}"#;
+                let alice_env =
+                    vault.seal_field("subject-alice", "customer.pii", alice_plain, nonce)?;
+                let bob_env =
+                    vault.seal_field("subject-bob", "customer.pii", bob_plain, [9_u8; 16])?;
 
-                    assert!(!alice_env.ciphertext_b64.contains("alice@example.org"));
-                    assert!(
-                        alice_env.verify_commitment("customer.pii")
-                            && !alice_env.verify_commitment("customer.other")
-                    );
-                    assert_eq!(vault.unseal_field(&alice_env, "customer.pii")?, alice_plain);
+                assert!(!alice_env.ciphertext_b64.contains("alice@example.org"));
+                assert!(
+                    alice_env.verify_commitment("customer.pii")
+                        && !alice_env.verify_commitment("customer.other")
+                );
+                assert_eq!(vault.unseal_field(&alice_env, "customer.pii")?, alice_plain);
 
-                    let mut tree: MemoryBackedTree<Sha256, String> = MemoryBackedTree::new();
-                    let alice_digest = alice_env.canonical_digest()?;
-                    tree.push(alice_digest.clone());
-                    tree.push(bob_env.canonical_digest()?);
-                    let proof = tree.prove_inclusion(0);
-                    assert!(
-                        tree.root()
-                            .verify_inclusion(&alice_digest, 0, &proof)
-                            .is_ok()
-                    );
+                let mut tree: MemoryBackedTree<Sha256, String> = MemoryBackedTree::new();
+                let alice_digest = alice_env.canonical_digest()?;
+                tree.push(alice_digest.clone());
+                tree.push(bob_env.canonical_digest()?);
+                let proof = tree.prove_inclusion(0);
+                assert!(
+                    tree.root()
+                        .verify_inclusion(&alice_digest, 0, &proof)
+                        .is_ok()
+                );
 
-                    let mut tampered = alice_env.clone();
-                    tampered.ciphertext_b64.push('A');
-                    assert_eq!(
-                        unseal_field(&tampered, "customer.pii", &alice_key),
-                        Err(SealedFieldError::CommitmentMismatch)
-                    );
-                    assert_eq!(
-                        unseal_field(&alice_env, "customer.wrong", &alice_key),
-                        Err(SealedFieldError::CommitmentMismatch)
-                    );
-                    let mut bad_tag = seal_field(
-                        "subject-alice",
-                        "customer.pii",
-                        alice_plain,
-                        &alice_key,
-                        [8_u8; 16],
-                    )?;
-                    bad_tag.tag_hex = "00".repeat(32);
-                    bad_tag.field_commitment_sha256 =
-                        super::compute_field_commitment(&bad_tag, "customer.pii")?;
-                    assert_eq!(
-                        unseal_field(&bad_tag, "customer.pii", &alice_key),
-                        Err(SealedFieldError::AuthenticationFailed)
-                    );
+                let mut tampered = alice_env.clone();
+                tampered.ciphertext_b64.push('A');
+                assert_eq!(
+                    unseal_field(&tampered, "customer.pii", &alice_key),
+                    Err(SealedFieldError::CommitmentMismatch)
+                );
+                assert_eq!(
+                    unseal_field(&alice_env, "customer.wrong", &alice_key),
+                    Err(SealedFieldError::CommitmentMismatch)
+                );
+                let mut bad_tag = seal_field(
+                    "subject-alice",
+                    "customer.pii",
+                    alice_plain,
+                    &alice_key,
+                    [8_u8; 16],
+                )?;
+                bad_tag.tag_hex = "00".repeat(32);
+                bad_tag.field_commitment_sha256 =
+                    super::compute_field_commitment(&bad_tag, "customer.pii")?;
+                assert_eq!(
+                    unseal_field(&bad_tag, "customer.pii", &alice_key),
+                    Err(SealedFieldError::AuthenticationFailed)
+                );
 
-                    let receipt = vault.shred_subject_key("subject-alice", 1_770_000_000_000)?;
-                    assert!(receipt.verify_commitment() && vault.is_shredded("subject-alice"));
-                    assert_eq!(
-                        vault.unseal_field(&alice_env, "customer.pii"),
-                        Err(SealedFieldError::KeyShredded {
-                            subject_id: "subject-alice".to_owned(),
-                            key_id: Some("dek-alice-v1".to_owned()),
-                        })
-                    );
-                    assert!(
-                        alice_env.verify_commitment("customer.pii")
-                            && alice_env.canonical_digest()? == alice_digest
-                    );
-                    assert!(
-                        tree.root()
-                            .verify_inclusion(&alice_digest, 0, &proof)
-                            .is_ok()
-                    );
-                    assert_eq!(vault.unseal_field(&bob_env, "customer.pii")?, bob_plain);
-                    Ok(())
-                };
-                let result = run();
-                result
-                    .map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
-            },
-        );
-        Ok(())
+                let receipt = vault.shred_subject_key("subject-alice", 1_770_000_000_000)?;
+                assert!(receipt.verify_commitment() && vault.is_shredded("subject-alice"));
+                assert_eq!(
+                    vault.unseal_field(&alice_env, "customer.pii"),
+                    Err(SealedFieldError::KeyShredded {
+                        subject_id: "subject-alice".to_owned(),
+                        key_id: Some("dek-alice-v1".to_owned()),
+                    })
+                );
+                assert!(
+                    alice_env.verify_commitment("customer.pii")
+                        && alice_env.canonical_digest()? == alice_digest
+                );
+                assert!(
+                    tree.root()
+                        .verify_inclusion(&alice_digest, 0, &proof)
+                        .is_ok()
+                );
+                assert_eq!(vault.unseal_field(&bob_env, "customer.pii")?, bob_plain);
+                Ok(())
+            };
+            let result = run();
+            result.unwrap_or_else(|error| panic!("{error}"));
+        });
     }
 
     #[cfg(feature = "native")]
     #[test]
-    fn sqlite_subject_key_store_persists_and_shreds_atomically()
-    -> Result<(), Box<dyn std::error::Error>> {
-        norn_testkit::check_property(
-            &norn_testkit::Settings::new(file!()).cases(6),
-            &(proptest::array::uniform16(proptest::num::u8::ANY)),
-            |nonce| {
-                let run = || -> Result<(), Box<dyn std::error::Error>> {
-                    let store =
-                        SubjectKeyStore::open(crate::engine::NativeEngine::open_in_memory()?)?;
-                    store.register_subject_key(
-                        "subj-1",
-                        &SubjectKey::new("dek-sql-1", [0x5a_u8; 32])?,
-                    )??;
-                    let env =
-                        store.seal_field("subj-1", "profile.ssn", r#""123-45-6789""#, nonce)??;
-                    assert_eq!(
-                        store.unseal_field(&env, "profile.ssn")??,
-                        r#""123-45-6789""#
-                    );
-                    let shred = store.shred_subject_key("subj-1", 1_770_000_123_456)??;
-                    assert!(
-                        shred.verify_commitment() && store.shred_receipt("subj-1")? == Some(shred)
-                    );
-                    assert!(matches!(
-                        store.unseal_field(&env, "profile.ssn")?,
-                        Err(SealedFieldError::KeyShredded { .. })
-                    ));
-                    assert!(env.verify_commitment("profile.ssn"));
-                    Ok(())
-                };
-                let result = run();
-                result
-                    .map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
-            },
-        );
-        Ok(())
+    fn sqlite_subject_key_store_persists_and_shreds_atomically() {
+        assert_hegel(6, |tc| {
+            let nonce = draw(&tc, Gen(gs::arrays::<_, _, 16>(gs::integers::<u8>())));
+            let run = || -> Result<(), Box<dyn std::error::Error>> {
+                let store = SubjectKeyStore::open(crate::engine::NativeEngine::open_in_memory()?)?;
+                store.register_subject_key(
+                    "subj-1",
+                    &SubjectKey::new("dek-sql-1", [0x5a_u8; 32])?,
+                )??;
+                let env =
+                    store.seal_field("subj-1", "profile.ssn", r#""123-45-6789""#, nonce)??;
+                assert_eq!(
+                    store.unseal_field(&env, "profile.ssn")??,
+                    r#""123-45-6789""#
+                );
+                let shred = store.shred_subject_key("subj-1", 1_770_000_123_456)??;
+                assert!(shred.verify_commitment() && store.shred_receipt("subj-1")? == Some(shred));
+                assert!(matches!(
+                    store.unseal_field(&env, "profile.ssn")?,
+                    Err(SealedFieldError::KeyShredded { .. })
+                ));
+                assert!(env.verify_commitment("profile.ssn"));
+                Ok(())
+            };
+            let result = run();
+            result.unwrap_or_else(|error| panic!("{error}"));
+        });
     }
 }

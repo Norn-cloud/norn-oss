@@ -679,6 +679,7 @@ fn decode_event(
 
 #[cfg(test)]
 mod tests {
+    use crate::hegel_support::{assert_hegel, draw};
     use std::collections::BTreeMap;
 
     use super::{
@@ -728,10 +729,10 @@ mod tests {
         }
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        #[test]
-            fn counts_reconcile_rejects_overflow_and_u64_max_saturation(overflow in 1u64..=u64::MAX) {
+    #[test]
+    fn counts_reconcile_rejects_overflow_and_u64_max_saturation() {
+        assert_hegel(5, |tc| {
+            let overflow = draw(&tc, 1u64..=u64::MAX);
             assert!(counts_reconcile(&sample_manifest()));
 
             let mut saturation = sample_manifest();
@@ -756,21 +757,25 @@ mod tests {
             findings_overflow.counts.held = BTreeMap::from([("a".to_owned(), u64::MAX)]);
             findings_overflow.counts.findings = BTreeMap::from([(
                 "r1".to_owned(),
-                RuleCount { label: "r1".to_owned(), rows: overflow, holds: true },
+                RuleCount {
+                    label: "r1".to_owned(),
+                    rows: overflow,
+                    holds: true,
+                },
             )]);
             findings_overflow.held.rows = 0;
             findings_overflow.counts.admitted = 0;
             findings_overflow.data.rows = 0;
             findings_overflow.counts.source = u64::MAX;
             assert!(!counts_reconcile(&findings_overflow));
-        }
+        });
     }
 
     #[cfg(feature = "native")]
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        #[test]
-            fn dataset_manifest_uses_partial_index_and_live_meta_presence(digest in "[0-9a-f]{64}") {
+    #[test]
+    fn dataset_manifest_uses_partial_index_and_live_meta_presence() {
+        assert_hegel(5, |tc| {
+            let digest = draw(&tc, "[0-9a-f]{64}");
             let def: norn_ir::ObjectTypeDef = serde_json::from_value(serde_json::json!({
                 "name": "shop.Sale",
                 "properties": [
@@ -783,25 +788,33 @@ mod tests {
             )
             .expect("store");
             assert!(
-                !store.has_dataset_manifest(crate::MAIN_WORLD, "shop.Sale").expect("before load")
+                !store
+                    .has_dataset_manifest(crate::MAIN_WORLD, "shop.Sale")
+                    .expect("before load")
             );
 
             let mut manifest = sample_manifest();
             manifest.data.sha256 = digest;
             manifest.table = store.analytics_table("shop.Sale").expect("table schema");
-            manifest.load =
-                dataset_cache_id(&manifest.table, &manifest.data.sha256, &manifest.held.sha256);
+            manifest.load = dataset_cache_id(
+                &manifest.table,
+                &manifest.data.sha256,
+                &manifest.held.sha256,
+            );
             manifest.pins = store
                 .dataset_pins("shop.Sale", &manifest.binding, &manifest.pins.mapping)
                 .expect("dataset pins");
-            manifest.markings =
-                store.dataset_markings("shop.Sale", &manifest.table).expect("dataset markings");
+            manifest.markings = store
+                .dataset_markings("shop.Sale", &manifest.table)
+                .expect("dataset markings");
             store
                 .commit_dataset_manifest(crate::MAIN_WORLD, "org_demo/dev", 1_000, &manifest, None)
                 .expect("commit dataset manifest");
 
             assert!(
-                store.has_dataset_manifest(crate::MAIN_WORLD, "shop.Sale").expect("after load")
+                store
+                    .has_dataset_manifest(crate::MAIN_WORLD, "shop.Sale")
+                    .expect("after load")
             );
             assert!(
                 store
@@ -841,6 +854,6 @@ mod tests {
                 !plan_text.contains("SCAN _norn_ledger"),
                 "manifest lookup must not table-scan _norn_ledger: {plan_text}"
             );
-        }
+        });
     }
 }

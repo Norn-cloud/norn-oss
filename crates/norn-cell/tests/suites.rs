@@ -18,6 +18,8 @@ mod common;
 #[cfg(all(feature = "duckdb", feature = "native"))]
 #[path = "support/dataset_cell.rs"]
 mod dataset_cell;
+#[path = "support/hegel.rs"]
+mod hegel_support;
 mod quantity_support;
 mod query_support;
 

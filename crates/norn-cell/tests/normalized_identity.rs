@@ -8,6 +8,7 @@
 )]
 use super::builders::put_row;
 use super::common;
+use crate::hegel_support::{assert_hegel, draw};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CellError, CommitBatch, FactWriteRow, HostStore, Model, SqliteCell, StoreOptions};
 use norn_ir::{
@@ -18,7 +19,6 @@ use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
     CellCommit, CellHost, FactKey, FactMutation, FactVersion, FactWrite, ObservationEvent,
 };
-use norn_testkit::proptest::prelude::*;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Barrier},
@@ -102,15 +102,16 @@ fn identity_proposal(
     commit
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    /// ID-AUTHORED-RECREATE / ID-TOMBSTONE-REPLAY: native and canonical Creates refuse atomically.
-    #[test]
-    fn authored_identity_reuse_refuses_before_writes_and_after_reopen(value in "alt-[a-z]{1,20}") {
+/// ID-AUTHORED-RECREATE / ID-TOMBSTONE-REPLAY: native and canonical Creates refuse atomically.
+#[test]
+fn authored_identity_reuse_refuses_before_writes_and_after_reopen() {
+    assert_hegel(5, |tc| {
+        let value = draw(&tc, "alt-[a-z]{1,20}");
         let directory = tempfile::tempdir().expect("directory");
         let path = directory.path().join("authored.sqlite");
         let mut cell = identity_cell(&path);
-        cell.commit(identity_proposal(&cell, Some(value.as_str()))).expect("create");
+        cell.commit(identity_proposal(&cell, Some(value.as_str())))
+            .expect("create");
         cell.commit(identity_proposal(&cell, None)).expect("delete");
         let proposal = identity_proposal(&cell, Some("changed business key"));
         let before = cell.owner().read().dump().expect("before");
@@ -138,7 +139,9 @@ proptest::proptest! {
         assert!(matches!(refusal, CellError::IdentityReuse));
         assert_eq!(store.read().dump().expect("canonical refusal"), before);
         let embedding = put("identity.Child", "stable", "embedding");
-        store.commit(&batch("org_a", "main", vec![embedding])).expect("embedding");
+        store
+            .commit(&batch("org_a", "main", vec![embedding]))
+            .expect("embedding");
         let committed = store.read().dump().expect("raw committed");
         let records = (1..=3)
             .map(|seq| store.export_record(seq).expect("export").expect("record"))
@@ -148,15 +151,19 @@ proptest::proptest! {
         let rebuilt = HostStore::rebuild_export_history(engine, &records, &head).expect("rebuild");
         assert_eq!(rebuilt.read().dump().expect("replayed"), committed);
         let mut rebuilt = IdentityCell::new(rebuilt, "org_a", |_| JsonObject::new()).expect("host");
-        rebuilt.commit(identity_proposal(&rebuilt, None)).expect("new authored delete");
+        rebuilt
+            .commit(identity_proposal(&rebuilt, None))
+            .expect("new authored delete");
         let replayed = rebuilt.owner().read().dump().expect("after delete");
-        let refusal = rebuilt.commit(identity_proposal(&rebuilt, Some("new"))).expect_err("reuse");
+        let refusal = rebuilt
+            .commit(identity_proposal(&rebuilt, Some("new")))
+            .expect_err("reuse");
         assert_eq!(refusal.code(), norn_checker::IDENTITY_REUSE);
         assert_eq!(rebuilt.owner().read().dump().expect("unchanged"), replayed);
         drop(store);
         let store = HostStore::open(&path, model(), StoreOptions::default()).expect("reopen raw");
         assert_eq!(store.read().dump().expect("raw semantics"), committed);
-    }
+    });
 }
 
 fn identity_observation(
@@ -407,15 +414,16 @@ fn delete_identity_retaining_reference(cell: &mut IdentityCell) {
     assert!(!cell.load_link(&link).expect("retired edge").exists());
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    /// ID-RENAME / ID-REF-1: recorded typed references retain A, even when B reuses A's old business key.
-    #[test]
-    fn id_rename_retains_scoped_reference_after_tombstone_reopen_and_replay(value in "alt-[a-z]{1,20}") {
+/// ID-RENAME / ID-REF-1: recorded typed references retain A, even when B reuses A's old business key.
+#[test]
+fn id_rename_retains_scoped_reference_after_tombstone_reopen_and_replay() {
+    assert_hegel(5, |tc| {
+        let value = draw(&tc, "alt-[a-z]{1,20}");
         let directory = tempfile::tempdir().expect("directory");
         let path = directory.path().join("history.sqlite");
         let mut cell = identity_history_cell(&path);
-        cell.commit(identity_proposal(&cell, Some("original"))).expect("create A");
+        cell.commit(identity_proposal(&cell, Some("original")))
+            .expect("create A");
         let posted = post_identity_reference(&mut cell);
         let posted_hash = posted.hash().expect("posted hash");
         rename_identity_and_reuse_business_key(&mut cell);
@@ -441,29 +449,42 @@ proptest::proptest! {
             );
             assert!(matches!(foreign, Err(CellError::BindingMismatch { .. })));
             cell = identity_history_cell(&path);
-            assert_eq!(cell.owner().read().dump().expect("unchanged scope binding"), before);
+            assert_eq!(
+                cell.owner().read().dump().expect("unchanged scope binding"),
+                before
+            );
         }
         assert!(matches!(
-            cell.owner().read().object_at_version("main", "identity.Sibling", "stable", 1),
+            cell.owner()
+                .read()
+                .object_at_version("main", "identity.Sibling", "stable", 1),
             Err(CellError::HistoricalValueUnproven(_))
         ));
         assert!(matches!(
-            cell.owner().read().object_at_version("foreign", "identity.Child", "stable", 1),
+            cell.owner()
+                .read()
+                .object_at_version("foreign", "identity.Child", "stable", 1),
             Err(CellError::HistoricalValueUnproven(_))
         ));
         let (commit, authority) = identity_observation(&cell, "history-reappearance").into_parts();
         let before = cell.owner().read().dump().expect("before unsealed write");
-        let refusal = cell.commit(commit.clone()).expect_err("unsealed reappearance");
+        let refusal = cell
+            .commit(commit.clone())
+            .expect_err("unsealed reappearance");
         assert_eq!(refusal.code(), norn_checker::IDENTITY_REUSE);
-        assert_eq!(cell.owner().read().dump().expect("unsealed refusal"), before);
-        cell.commit_observed(commit, authority).expect("sealed reappearance");
+        assert_eq!(
+            cell.owner().read().dump().expect("unsealed refusal"),
+            before
+        );
+        cell.commit_observed(commit, authority)
+            .expect("sealed reappearance");
         let live = cell.load(&key).expect("same stable identity");
         assert!(live.exists());
         assert!(live.version > deleted.version);
         assert_original_identity_reference(cell.owner(), &posted);
         assert_eq!(posted.hash().expect("unchanged reference"), posted_hash);
         assert_replayed_identity_reference(&cell, &posted);
-    }
+    });
 }
 
 fn assert_replayed_identity_reference(
@@ -494,24 +515,29 @@ fn assert_replayed_identity_reference(
     assert_original_identity_reference(&rebuilt, posted);
 }
 
-proptest! {
-    #[test]
-    fn observed_version_successor_lifts_retained_deletion(version in 1_u64..u64::MAX) {
+#[test]
+fn observed_version_successor_lifts_retained_deletion() {
+    assert_hegel(256, |tc| {
+        let version = draw(&tc, 1_u64..u64::MAX);
         let deleted = FactVersion(version);
-        prop_assert!(deleted.has_committed_deletion(false));
+        assert!(deleted.has_committed_deletion(false));
         let appeared = deleted.checked_next().expect("bounded successor");
-        prop_assert!(appeared > deleted);
-        prop_assert!(!appeared.has_committed_deletion(true));
-        prop_assert!(!FactVersion::ABSENT.has_committed_deletion(false));
-    }
+        assert!(appeared > deleted);
+        assert!(!appeared.has_committed_deletion(true));
+        assert!(!FactVersion::ABSENT.has_committed_deletion(false));
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn id_collision_between_sibling_types_rolls_back_the_complete_commit(value in "alt-[a-z]{1,20}") {
+#[test]
+fn id_collision_between_sibling_types_rolls_back_the_complete_commit() {
+    assert_hegel(5, |tc| {
+        let value = draw(&tc, "alt-[a-z]{1,20}");
         let mut store = HostStore::open_in_memory(model()).expect("store");
         store
-            .commit(&batch("org_a", "main", vec![put("identity.Child", value.as_str(), " abC ")]))
+            .commit(&batch(
+                "org_a",
+                "main",
+                vec![put("identity.Child", value.as_str(), " abC ")],
+            ))
             .expect("first identity");
         let before = store.read().dump().expect("before");
         let mut same_identity = batch("org_a", "main", Vec::new());
@@ -543,38 +569,61 @@ proptest::proptest! {
             .expect("read")
             .expect("object");
         assert_eq!(value.values.get("code"), Some(&RuntimeValue::from(" abC ")));
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn identity_key_changes_keep_ids_and_remain_scoped_and_world_bound(value in "alt-[a-z]{1,20}") {
+#[test]
+fn identity_key_changes_keep_ids_and_remain_scoped_and_world_bound() {
+    assert_hegel(5, |tc| {
+        let value = draw(&tc, "alt-[a-z]{1,20}");
         let mut store = HostStore::open_in_memory(model()).expect("store");
-        for (scope, world, id) in
-            [("org_a", "main", "a"), (value.as_str(), "main", "b"), ("org_a", "fork", "c")]
-        {
+        for (scope, world, id) in [
+            ("org_a", "main", "a"),
+            (value.as_str(), "main", "b"),
+            ("org_a", "fork", "c"),
+        ] {
             store
-                .commit(&batch(scope, world, vec![put("identity.Child", id, " abc ")]))
+                .commit(&batch(
+                    scope,
+                    world,
+                    vec![put("identity.Child", id, " abc ")],
+                ))
                 .expect("separate domain");
         }
-        let before =
-            store.read().object("main", "identity.Child", "a").expect("read").expect("object");
+        let before = store
+            .read()
+            .object("main", "identity.Child", "a")
+            .expect("read")
+            .expect("object");
         store
-            .commit(&batch("org_a", "main", vec![put("identity.Child", "a", "renamed")]))
+            .commit(&batch(
+                "org_a",
+                "main",
+                vec![put("identity.Child", "a", "renamed")],
+            ))
             .expect("rename");
-        let after =
-            store.read().object("main", "identity.Child", "a").expect("read").expect("object");
+        let after = store
+            .read()
+            .object("main", "identity.Child", "a")
+            .expect("read")
+            .expect("object");
         assert_eq!(before.id, after.id);
-        assert_eq!(after.values.get("code"), Some(&RuntimeValue::from("renamed")));
+        assert_eq!(
+            after.values.get("code"),
+            Some(&RuntimeValue::from("renamed"))
+        );
         store
-            .commit(&batch("org_a", "main", vec![put("identity.Sibling", "d", "ABC")]))
+            .commit(&batch(
+                "org_a",
+                "main",
+                vec![put("identity.Sibling", "d", "ABC")],
+            ))
             .expect("old business key released");
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn concurrent_normalized_creates_have_one_winner_and_reopen_keeps_it(word in "[a-z]{1,20}") {
+#[test]
+fn concurrent_normalized_creates_have_one_winner_and_reopen_keeps_it() {
+    assert_hegel(5, |tc| {
+        let word = draw(&tc, "[a-z]{1,20}");
         let directory = tempfile::tempdir().expect("tempdir");
         let path = directory.path().join("identity.sqlite");
         drop(HostStore::open(&path, model(), StoreOptions::default()).expect("initialize"));
@@ -586,11 +635,17 @@ proptest::proptest! {
                 let mut store =
                     HostStore::open(&path, model(), StoreOptions::default()).expect("open writer");
                 barrier.wait();
-                store.commit(&batch("org_a", "main", vec![put("identity.Child", id, &code)]))
+                store.commit(&batch(
+                    "org_a",
+                    "main",
+                    vec![put("identity.Child", id, &code)],
+                ))
             })
         });
-        let outcomes: Vec<_> =
-            workers.into_iter().map(|worker| worker.join().expect("join")).collect();
+        let outcomes: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().expect("join"))
+            .collect();
         assert_eq!(outcomes.iter().filter(|outcome| outcome.is_ok()).count(), 1);
         assert!(
             outcomes
@@ -599,31 +654,45 @@ proptest::proptest! {
                 .all(|error| matches!(error, CellError::IdentityCollision { .. }))
         );
         let store = HostStore::open(&path, model(), StoreOptions::default()).expect("reopen");
-        let (rows, complete) = store.read().root_rows("main", "identity.Root", 10).expect("rows");
+        let (rows, complete) = store
+            .read()
+            .root_rows("main", "identity.Root", 10)
+            .expect("rows");
         assert!(complete);
         assert_eq!(rows.len(), 1);
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn normalized_scan_row_limit_refuses_atomically(rows in 4097usize..4160) {
+#[test]
+fn normalized_scan_row_limit_refuses_atomically() {
+    assert_hegel(3, |tc| {
+        let rows = draw(&tc, 4097usize..4160);
         let mut store = HostStore::open_in_memory(model()).expect("store");
         let before = store.read().dump().expect("before");
         let writes = (0..rows)
             .map(|n| put("identity.Child", &format!("id{n}"), &format!("code{n}")))
             .collect();
-        let error = store.commit(&batch("org_a", "main", writes)).expect_err("row limit");
-        assert!(matches!(error, CellError::OutOfRange("normalized identity scan rows")));
+        let error = store
+            .commit(&batch("org_a", "main", writes))
+            .expect_err("row limit");
+        assert!(matches!(
+            error,
+            CellError::OutOfRange("normalized identity scan rows")
+        ));
         assert_eq!(store.read().dump().expect("after"), before);
-    }
+    });
+}
 
-    #[test]
-    fn unrelated_key_domains_cannot_commit_beyond_the_reopen_budget(rows in 33usize..60) {
+#[test]
+fn unrelated_key_domains_cannot_commit_beyond_the_reopen_budget() {
+    assert_hegel(3, |tc| {
+        let rows = draw(&tc, 33usize..60);
         let mut defs = definitions();
         let key = defs[0].identity[0].clone();
         defs[0].identity = (0..64)
-            .map(|n| norn_ir::KeySpec { name: KeyName(format!("key{n}")), ..key.clone() })
+            .map(|n| norn_ir::KeySpec {
+                name: KeyName(format!("key{n}")),
+                ..key.clone()
+            })
             .collect();
         let mut other = defs[0].clone();
         other.name = ObjectTypeName("identity.Other".into());
@@ -633,12 +702,16 @@ proptest::proptest! {
         let path = directory.path().join("budget.sqlite");
         let mut store =
             HostStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
-        let writes =
-            (0..rows).map(|n| put("identity.Root", &format!("a{n}"), &format!("A{n}"))).collect();
-        store.commit(&batch("org_a", "main", writes)).expect("first domain");
+        let writes = (0..rows)
+            .map(|n| put("identity.Root", &format!("a{n}"), &format!("A{n}")))
+            .collect();
+        store
+            .commit(&batch("org_a", "main", writes))
+            .expect("first domain");
         let before = store.read().dump().expect("before");
-        let writes =
-            (0..rows).map(|n| put("identity.Other", &format!("b{n}"), &format!("B{n}"))).collect();
+        let writes = (0..rows)
+            .map(|n| put("identity.Other", &format!("b{n}"), &format!("B{n}")))
+            .collect();
         assert!(matches!(
             store.commit(&batch("org_a", "main", writes)),
             Err(CellError::OutOfRange("normalized identity scan rows"))
@@ -648,17 +721,19 @@ proptest::proptest! {
         let store = HostStore::open(&path, model, StoreOptions::default())
             .expect("accepted commits always reopen");
         assert_eq!(store.read().dump().expect("reopen"), before);
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn normalized_composite_keys_keep_typed_tuple_boundaries(suffix in "c[a-z]{0,20}") {
+#[test]
+fn normalized_composite_keys_keep_typed_tuple_boundaries() {
+    assert_hegel(5, |tc| {
+        let suffix = draw(&tc, "c[a-z]{0,20}");
         let mut defs = definitions();
         let mut field = defs[0].properties[0].clone();
         field.id = PropertyId("suffix".into());
         defs[0].properties.push(field);
-        defs[0].identity[0].properties.push(PropertyId("suffix".into()));
+        defs[0].identity[0]
+            .properties
+            .push(PropertyId("suffix".into()));
         let mut store = HostStore::open_in_memory(
             Model::from_definitions(&defs, &[]).expect("composite model"),
         )
@@ -674,41 +749,68 @@ proptest::proptest! {
             .commit(&batch(
                 "org_a",
                 "main",
-                vec![composite("a", " ab ", &suffix), composite("b", " a ", &format!("b{suffix}"))],
+                vec![
+                    composite("a", " ab ", &suffix),
+                    composite("b", " a ", &format!("b{suffix}")),
+                ],
             ))
             .expect("different tuples");
         assert!(matches!(
-            store.commit(&batch("org_a", "main", vec![composite("c", "ＡＢ", &suffix)])),
+            store.commit(&batch(
+                "org_a",
+                "main",
+                vec![composite("c", "ＡＢ", &suffix)]
+            )),
             Err(CellError::IdentityCollision { .. })
         ));
-    }
+    });
 }
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(24))]
-    #[test]
-    fn generated_normalized_variants_never_commit_a_duplicate(word in "[a-z]{1,24}", padding in 0usize..8) {
+#[test]
+fn generated_normalized_variants_never_commit_a_duplicate() {
+    assert_hegel(24, |tc| {
+        let word = draw(&tc, "[a-z]{1,24}");
+        let padding = draw(&tc, 0usize..8);
         let mut store = HostStore::open_in_memory(model()).expect("store");
         let padded = format!("{}{}{}", " ".repeat(padding), word, " ".repeat(padding));
-        prop_assert_eq!(norn_checker::normalize_text(&padded, &[Normalization::Trim, Normalization::Uppercase]), word.to_ascii_uppercase());
-        store.commit(&batch("org_a", "main", vec![put("identity.Child", "a", &padded)])).expect("first");
+        assert_eq!(
+            norn_checker::normalize_text(&padded, &[Normalization::Trim, Normalization::Uppercase]),
+            word.to_ascii_uppercase()
+        );
+        store
+            .commit(&batch(
+                "org_a",
+                "main",
+                vec![put("identity.Child", "a", &padded)],
+            ))
+            .expect("first");
         let before = store.read().dump().expect("before");
-        let refusal = store.commit(&batch("org_a", "main", vec![put("identity.Sibling", "b", &word.to_uppercase())]));
-        prop_assert!(matches!(refusal, Err(CellError::IdentityCollision { .. })), "normalized duplicate must refuse");
-        prop_assert_eq!(store.read().dump().expect("after"), before);
-    }
+        let refusal = store.commit(&batch(
+            "org_a",
+            "main",
+            vec![put("identity.Sibling", "b", &word.to_uppercase())],
+        ));
+        assert!(
+            matches!(refusal, Err(CellError::IdentityCollision { .. })),
+            "normalized duplicate must refuse"
+        );
+        assert_eq!(store.read().dump().expect("after"), before);
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn normalized_composite_integer_key_keeps_values_beyond_binary64_precision(number in 9_007_199_254_740_994i64..=i64::MAX) {
+#[test]
+fn normalized_composite_integer_key_keeps_values_beyond_binary64_precision() {
+    assert_hegel(5, |tc| {
+        let number = draw(&tc, 9_007_199_254_740_994i64..=i64::MAX);
         let mut defs = definitions();
         let mut ordinal = defs[0].properties[0].clone();
         ordinal.id = PropertyId("ordinal".into());
-        ordinal.property_type =
-            PropertyType::Integer { additivity: norn_ir::PropertyAdditivity::Undeclared {} };
+        ordinal.property_type = PropertyType::Integer {
+            additivity: norn_ir::PropertyAdditivity::Undeclared {},
+        };
         defs[0].properties.push(ordinal);
-        defs[0].identity[0].properties.push(PropertyId("ordinal".into()));
+        defs[0].identity[0]
+            .properties
+            .push(PropertyId("ordinal".into()));
         let mut store =
             HostStore::open_in_memory(Model::from_definitions(&defs, &[]).expect("model"))
                 .expect("store");
@@ -722,13 +824,19 @@ proptest::proptest! {
             }
             row
         };
-        store.commit(&batch("org_a", "main", vec![row("a", " abc ", number)])).expect("first");
         store
-            .commit(&batch("org_a", "main", vec![row("b", "ABC", number.saturating_sub(1))]))
+            .commit(&batch("org_a", "main", vec![row("a", " abc ", number)]))
+            .expect("first");
+        store
+            .commit(&batch(
+                "org_a",
+                "main",
+                vec![row("b", "ABC", number.saturating_sub(1))],
+            ))
             .expect("adjacent full-range integers stay distinct");
         assert!(matches!(
             store.commit(&batch("org_a", "main", vec![row("c", "ABC", number)])),
             Err(CellError::IdentityCollision { .. })
         ));
-    }
+    });
 }

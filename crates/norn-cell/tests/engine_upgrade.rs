@@ -12,6 +12,7 @@
 use super::builders::install_input;
 use super::common::delegate_sql_engine;
 use super::engine_fixture as ef;
+use crate::hegel_support::{assert_hegel, draw};
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::engine_release::{
     self as er, Admission, EngineStamp, EngineVersion, STAMP_FORMAT, STAMP_KEY, STORAGE_VERSION,
@@ -255,10 +256,10 @@ fn post_commit(st: &mut HostStore<NativeEngine>, key: &str, seq: u64, time: u64)
     assert!(r.body.commit_seq == seq && st.read().verify_ledger().expect("l").commits == seq);
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn storage_v1_through_v5_cells_upgrade_with_identical_receipts(delay in 0u64..100_000) {
+#[test]
+fn storage_v1_through_v5_cells_upgrade_with_identical_receipts() {
+    assert_hegel(3, |tc| {
+        let delay = draw(&tc, 0u64..100_000);
         for raw in FIX {
             let original: Value = from_str(raw).expect("image");
             let first = &original["tables"]["_norn_export_journal"]["rows"][0][3];
@@ -284,12 +285,20 @@ proptest::proptest! {
             ef::load(&img, &p);
             assert!(img["storage"] == ver && ef::image_of(&p) == img);
             if ver == 1 {
-                assert_eq!(er::stored_version(&raw(&p)).expect("v"), StoredVersion::Unstamped);
+                assert_eq!(
+                    er::stored_version(&raw(&p)).expect("v"),
+                    StoredVersion::Unstamped
+                );
             }
-            assert_eq!(er::admission(&raw(&p)).expect("a"), Admission::Upgrade { from: ver });
+            assert_eq!(
+                er::admission(&raw(&p)).expect("a"),
+                Admission::Upgrade { from: ver }
+            );
             let mut st = open(&p).expect("o");
-            let (head, recs) =
-                (st.read().verify_ledger().expect("l"), st.read().receipts().expect("r"));
+            let (head, recs) = (
+                st.read().verify_ledger().expect("l"),
+                st.read().receipts().expect("r"),
+            );
             assert!(head.commits == commits && u64::try_from(recs.len()).expect("u") == commits);
             for (b, r) in ef::batches().iter().zip(&recs) {
                 assert!(
@@ -302,11 +311,14 @@ proptest::proptest! {
             drop(st);
             let aft = ef::image_of(&p);
             if ver == 2 {
-                assert!(arr(&img["tables"]["_norn_decision"]["rows"]).iter().any(|r| r[2]
-                    == ef::APPROVAL_DECISION
-                    && r[3] == ef::APPROVAL_COMMAND
-                    && r[7] == "decided"
-                    && r[8] == "approve"));
+                assert!(
+                    arr(&img["tables"]["_norn_decision"]["rows"])
+                        .iter()
+                        .any(|r| r[2] == ef::APPROVAL_DECISION
+                            && r[3] == ef::APPROVAL_COMMAND
+                            && r[7] == "decided"
+                            && r[8] == "approve")
+                );
             }
             if ver == 3 {
                 let app = &img["tables"]["_norn_approved_call"]["rows"];
@@ -343,7 +355,7 @@ proptest::proptest! {
                 post_commit(&mut open(&p).expect("re"), k, commits + 1, t + delay);
             }
         }
-    }
+    });
 }
 
 async fn exp_restore(
@@ -441,18 +453,15 @@ fn upgrades_preserve_historical_commitments_and_reject_future_formats()
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(3),
-        &(1u32..100_000),
-        |delta| {
-            let run = || -> Result<(), Box<dyn std::error::Error>> {
-                runtime.block_on(storage_v6_v7_v8_and_export_version_contracts(delta))?;
-                runtime.block_on(storage_v7_and_v8_upgrade_contracts(delta))?;
-                Ok(())
-            };
-            run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
-        },
-    );
+    assert_hegel(3, |tc| {
+        let delta = draw(&tc, 1u32..100_000);
+        let run = || -> Result<(), Box<dyn std::error::Error>> {
+            runtime.block_on(storage_v6_v7_v8_and_export_version_contracts(delta))?;
+            runtime.block_on(storage_v7_and_v8_upgrade_contracts(delta))?;
+            Ok(())
+        };
+        run().unwrap_or_else(|error| panic!("{error}"));
+    });
     Ok(())
 }
 
@@ -642,10 +651,10 @@ fn prov<E: SqlEngine>(e: E) -> Result<HostStore<E>, CellError> {
     )
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn admission_stamps_rollbacks_races_and_verification_refusals(distance in 1u32..100_000) {
+#[test]
+fn admission_stamps_rollbacks_races_and_verification_refusals() {
+    assert_hegel(3, |tc| {
+        let distance = draw(&tc, 1u32..100_000);
         let dir = tempfile::tempdir().expect("d");
         let newer = newer_stamp(distance);
         let every_refuse = |path: &Path, pfx: &str| {
@@ -669,7 +678,10 @@ proptest::proptest! {
         let StoredVersion::Stamped(stamp_txt) = er::stored_version(&raw(&pn)).expect("v") else {
             panic!("st")
         };
-        assert_eq!(from_str::<EngineStamp>(&stamp_txt).expect("j"), EngineStamp::current());
+        assert_eq!(
+            from_str::<EngineStamp>(&stamp_txt).expect("j"),
+            EngineStamp::current()
+        );
 
         let prb = v1_at(&dir, "rb");
         let bef = ef::image_of(&prb);
@@ -686,10 +698,17 @@ proptest::proptest! {
 
         let pup = v1_at(&dir, "up");
         drop(open(&pup).expect("up"));
-        let old = EngineVersion { storage: 1, upgrades_from: 1 };
+        let old = EngineVersion {
+            storage: 1,
+            upgrades_from: 1,
+        };
         assert!(matches!(
             er::admit(&er::stored_version(&raw(&pup)).expect("v"), old),
-            Err(CellError::EngineDowngrade { cell: STORAGE_VERSION, engine: 1, .. })
+            Err(CellError::EngineDowngrade {
+                cell: STORAGE_VERSION,
+                engine: 1,
+                ..
+            })
         ));
 
         set_stamp(&pup, &newer);
@@ -709,10 +728,13 @@ proptest::proptest! {
             rusqlite::params![cur.as_bytes(), STAMP_KEY],
         );
         every_refuse(&pup, norn_checker::ENGINE_UNKNOWN_VERSION);
-    }
+    });
+}
 
-    #[test]
-    fn verification_refusals_races_and_fork_guard(distance in 1u32..100_000) {
+#[test]
+fn verification_refusals_races_and_fork_guard() {
+    assert_hegel(3, |tc| {
+        let distance = draw(&tc, 1u32..100_000);
         let dir = tempfile::tempdir().expect("d");
         let newer = newer_stamp(distance);
         let v1: Value = control::image(FIX[0]).expect("v1");
@@ -720,7 +742,9 @@ proptest::proptest! {
         bad_l["tables"]["_norn_ledger"]["rows"][1][4] =
             json!(r#"{"key":"a3","type":"fixture.deleted"}"#);
         let mut bad_p = v1;
-        let meta = bad_p["tables"]["_norn_meta"]["rows"].as_array_mut().expect("m");
+        let meta = bad_p["tables"]["_norn_meta"]["rows"]
+            .as_array_mut()
+            .expect("m");
         let rid = meta.iter().filter_map(|r| r[0].as_i64()).max().expect("m");
         let base = json!({"seq":99,"hash":"0".repeat(64),"commits":99}).to_string();
         #[rustfmt::skip]
@@ -782,6 +806,9 @@ proptest::proptest! {
         let st = open(&fp).expect("up");
         let head = st.verified_head().expect("h");
         set_stamp(&fp, &newer);
-        assert!(matches!(st.fork("what-if", &head), Err(CellError::EngineDowngrade { .. })));
-    }
+        assert!(matches!(
+            st.fork("what-if", &head),
+            Err(CellError::EngineDowngrade { .. })
+        ));
+    });
 }

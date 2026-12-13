@@ -2,6 +2,7 @@
 #![cfg(feature = "native")]
 use super::governed_create::{Outcome, action_request, commit};
 use super::receipt_consume::{function_receipt, perform};
+use crate::hegel_support::{TestCase, assert_hegel, draw};
 use norn_cell::function_receipt::{FUNCTION_COMMAND_TYPE, ReceiptIntakeError};
 use norn_cell::{CellError, MAIN_WORLD, Model, SqliteCell, StoreOptions};
 use norn_checker::law_honesty::{LawEnforcementStatus, classify_law_honesty};
@@ -638,18 +639,21 @@ impl Payment<'_> {
     }
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn clearing_pack_passes_admission_red_team_and_law_honesty(offset in 0usize..1000) {
+#[test]
+fn clearing_pack_passes_admission_red_team_and_law_honesty() {
+    assert_hegel(5, |tc| {
+        let offset = draw(&tc, 0usize..1000);
         let mut pack = Pack::load();
         let raw_by = offset.checked_rem(pack.raw.len()).expect("pack");
         pack.raw.rotate_left(raw_by);
         let by = offset.checked_rem(pack.envelopes.len()).expect("artifacts");
         pack.envelopes.rotate_left(by);
         let sources = ReceiptSources::new(&pack.raw, &[]).expect("sources");
-        let context =
-            EntityArtifactSetContext { registry: &BTreeSet::new(), base: &[], tenant: None };
+        let context = EntityArtifactSetContext {
+            registry: &BTreeSet::new(),
+            base: &[],
+            tenant: None,
+        };
         let checked = check_artifact_set_with_receipt(
             &sources,
             &context,
@@ -657,7 +661,10 @@ proptest::proptest! {
         )
         .expect("admission");
         assert!(
-            checked.diagnostics.iter().all(|d| d.severity != DiagnosticSeverity::Error),
+            checked
+                .diagnostics
+                .iter()
+                .all(|d| d.severity != DiagnosticSeverity::Error),
             "{:?}",
             checked.diagnostics
         );
@@ -674,8 +681,12 @@ proptest::proptest! {
         );
         let honesty = classify_law_honesty(&pack.envelopes);
         assert_eq!(honesty.len(), 3);
-        assert!(honesty.iter().all(|entry| entry.enforcement == LawEnforcementStatus::Enforced));
-    }
+        assert!(
+            honesty
+                .iter()
+                .all(|entry| entry.enforcement == LawEnforcementStatus::Enforced)
+        );
+    });
 }
 
 fn record_entry_and_refuse_expiry(
@@ -733,118 +744,137 @@ fn record_entry_and_refuse_expiry(
     assert_eq!(balances(cell), [750_000, 250_000]);
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn settlement_binds_the_payment_and_quantity_ledger_across_reopen(payment_id in "PMT-[0-9]{4,8}") {
+#[test]
+fn settlement_binds_the_payment_and_quantity_ledger_across_reopen() {
+    assert_hegel(5, |tc| {
+        settlement_binds_the_payment_and_quantity_ledger_across_reopen_case(&tc);
+    });
+}
+
+#[allow(clippy::expect_used, clippy::indexing_slicing, reason = "test helper")]
+fn settlement_binds_the_payment_and_quantity_ledger_across_reopen_case(tc: &TestCase) {
+    let payment_id = draw(tc, "PMT-[0-9]{4,8}");
+    let pack = Pack::load();
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("cell.sqlite");
+    let payment = Payment {
+        id: payment_id.as_str(),
+        hold: "RES-1",
+        decimal: "2500.00",
+        minor: "250000",
+    };
+    let evidence = Evidence::new(payment.id, Some("clear"));
+    let mut cell = pack.funded(&path, &evidence.receipt);
+    payment.transition(&pack, &mut cell, "initiate", MAKER, 0, payment.input());
+    payment.transition(
+        &pack,
+        &mut cell,
+        "approve",
+        CHECKER,
+        1_000,
+        json!({"id":payment.id}),
+    );
+    let wrong = payment.reserve(&cell, "RES-BAD-AMT", "999999");
+    let err = refused(&mut cell, |cell| {
+        pack.call(cell, "payment.reserve", (OP, "wrong-amount", 1_500), wrong)
+    });
+    assert!(
+        matches!(err, ActionRefusal::PreconditionFailed { .. }),
+        "{err}"
+    );
+    let reserve = payment.reserve(&cell, payment.hold, payment.minor);
+    payment.transition(&pack, &mut cell, "reserve", OP, 2_000, reserve);
+    pack.call(&mut cell, "hold.record", (OP, "hold", 2_500), json!({
+        "id":payment.hold,"payment_id":payment.id,"resource_id":"BOOK_USD","holder_id":"BANK_DEBTOR",
+        "quantity":payment.decimal,"unit":null,"currency":"USD","expires_at":"2026-11-28T05:05:02Z"
+    })).expect("record REA hold");
+    assert_eq!(
+        values(&cell, HOLD, payment.hold)["status"].as_str(),
+        Some("open")
+    );
+
+    let digest = evidence.accept(&mut cell);
+    let fences = payment.settlement_versions(&cell, "POST-1");
+    let settle = |cell: &mut Cell, hold: &str, key: &str, time| {
+        pack.call(
+            cell,
+            "payment.settle",
+            (OP, key, time),
+            payment.settle(&digest, hold, "POST-1", &fences),
+        )
+    };
+    let err = refused(&mut cell, |cell| {
+        settle(cell, "RES-OTHER", "wrong-hold", 4_500)
+    });
+    assert!(
+        matches!(err, ActionRefusal::PreconditionFailed { .. }),
+        "{err}"
+    );
+    assert!(matches!(
+        settle(&mut cell, payment.hold, "settle", 5_000).expect("settle"),
+        ActionOutcome::Committed { .. }
+    ));
+    let stored = values(&cell, PAYMENT, payment.id);
+    let result = "status message_profile maker_id screening_decision posting_id"
+        .split_whitespace()
+        .map(|field| stored[field].as_str().expect(field))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        result,
+        ["settled", "pacs.008.001.10", "maker_1", "clear", "POST-1"]
+    );
+    assert_eq!(stored["screening_digest"].as_str(), Some(digest.0.as_str()));
+    assert_eq!(balances(&cell), [750_000, 250_000]);
+
+    record_entry_and_refuse_expiry(&pack, &mut cell, &payment, &fences);
+    drop(cell);
+
+    let mut cell = pack.open(&path, None);
+    cell.owner()
+        .read()
+        .verify_ledger()
+        .expect("reopened ledger");
+    assert!(matches!(
+        settle(&mut cell, payment.hold, "settle", 6_000).expect("replay"),
+        ActionOutcome::Replayed { .. }
+    ));
+    assert_eq!(balances(&cell)[0], 750_000);
+    cross_payment_receipt_replay_refuses(&pack, &mut cell, &digest);
+}
+
+fn cross_payment_receipt_replay_refuses(pack: &Pack, cell: &mut Cell, digest: &Digest) {
+    let fresh = Payment {
+        id: "PMT-1B",
+        hold: "RES-1B",
+        decimal: "100.00",
+        minor: "10000",
+    };
+    fresh.prepare(pack, cell);
+    let fences = fresh.settlement_versions(cell, "POST-1B");
+    let err = refused(cell, |cell| {
+        pack.call(
+            cell,
+            "payment.settle",
+            (OP, "cross-payment", 7_000),
+            fresh.settle(digest, fresh.hold, "POST-1B", &fences),
+        )
+    });
+    assert_eq!(err.code(), "action.receipt_replayed", "{err}");
+    assert_eq!(balances(cell)[0], 750_000);
+}
+
+#[test]
+fn cedar_roles_scope_independence_and_receipt_authority_are_enforced() {
+    assert_hegel(5, |tc| {
+        let payment_id = draw(&tc, "PMT-[0-9]{4,8}");
         let pack = Pack::load();
         let dir = tempfile::tempdir().expect("directory");
-        let path = dir.path().join("cell.sqlite");
         let payment = Payment {
             id: payment_id.as_str(),
-            hold: "RES-1",
-            decimal: "2500.00",
-            minor: "250000",
+            hold: "RES-2",
+            decimal: "1000.00",
+            minor: "100000",
         };
-        let evidence = Evidence::new(payment.id, Some("clear"));
-        let mut cell = pack.funded(&path, &evidence.receipt);
-        payment.transition(&pack, &mut cell, "initiate", MAKER, 0, payment.input());
-        payment.transition(
-            &pack,
-            &mut cell,
-            "approve",
-            CHECKER,
-            1_000,
-            json!({"id":payment.id}),
-        );
-        let wrong = payment.reserve(&cell, "RES-BAD-AMT", "999999");
-        let err = refused(&mut cell, |cell| {
-            pack.call(cell, "payment.reserve", (OP, "wrong-amount", 1_500), wrong)
-        });
-        assert!(
-            matches!(err, ActionRefusal::PreconditionFailed { .. }),
-            "{err}"
-        );
-        let reserve = payment.reserve(&cell, payment.hold, payment.minor);
-        payment.transition(&pack, &mut cell, "reserve", OP, 2_000, reserve);
-        pack.call(&mut cell, "hold.record", (OP, "hold", 2_500), json!({
-            "id":payment.hold,"payment_id":payment.id,"resource_id":"BOOK_USD","holder_id":"BANK_DEBTOR",
-            "quantity":payment.decimal,"unit":null,"currency":"USD","expires_at":"2026-11-28T05:05:02Z"
-        })).expect("record REA hold");
-        assert_eq!(
-            values(&cell, HOLD, payment.hold)["status"].as_str(),
-            Some("open")
-        );
-
-        let digest = evidence.accept(&mut cell);
-        let fences = payment.settlement_versions(&cell, "POST-1");
-        let settle = |cell: &mut Cell, hold: &str, key: &str, time| {
-            pack.call(
-                cell,
-                "payment.settle",
-                (OP, key, time),
-                payment.settle(&digest, hold, "POST-1", &fences),
-            )
-        };
-        let err = refused(&mut cell, |cell| {
-            settle(cell, "RES-OTHER", "wrong-hold", 4_500)
-        });
-        assert!(
-            matches!(err, ActionRefusal::PreconditionFailed { .. }),
-            "{err}"
-        );
-        assert!(matches!(
-            settle(&mut cell, payment.hold, "settle", 5_000).expect("settle"),
-            ActionOutcome::Committed { .. }
-        ));
-        let stored = values(&cell, PAYMENT, payment.id);
-        let result = "status message_profile maker_id screening_decision posting_id"
-            .split_whitespace()
-            .map(|field| stored[field].as_str().expect(field))
-            .collect::<Vec<_>>();
-        assert_eq!(result, ["settled", "pacs.008.001.10", "maker_1", "clear", "POST-1"]);
-        assert_eq!(stored["screening_digest"].as_str(), Some(digest.0.as_str()));
-        assert_eq!(balances(&cell), [750_000, 250_000]);
-
-        record_entry_and_refuse_expiry(&pack, &mut cell, &payment, &fences);
-        drop(cell);
-
-        let mut cell = pack.open(&path, None);
-        cell.owner()
-            .read()
-            .verify_ledger()
-            .expect("reopened ledger");
-        assert!(matches!(
-            settle(&mut cell, payment.hold, "settle", 6_000).expect("replay"),
-            ActionOutcome::Replayed { .. }
-        ));
-        assert_eq!(balances(&cell)[0], 750_000);
-        let fresh = Payment {
-            id: "PMT-1B",
-            hold: "RES-1B",
-            decimal: "100.00",
-            minor: "10000",
-        };
-        fresh.prepare(&pack, &mut cell);
-        let fences = fresh.settlement_versions(&cell, "POST-1B");
-        let err = refused(&mut cell, |cell| {
-            pack.call(
-                cell,
-                "payment.settle",
-                (OP, "cross-payment", 7_000),
-                fresh.settle(&digest, fresh.hold, "POST-1B", &fences),
-            )
-        });
-        assert_eq!(err.code(), "action.receipt_replayed", "{err}");
-        assert_eq!(balances(&cell)[0], 750_000);
-    }
-
-    #[test]
-    fn cedar_roles_scope_independence_and_receipt_authority_are_enforced(payment_id in "PMT-[0-9]{4,8}") {
-        let pack = Pack::load();
-        let dir = tempfile::tempdir().expect("directory");
-        let payment =
-            Payment { id: payment_id.as_str(), hold: "RES-2", decimal: "1000.00", minor: "100000" };
         let evidence = Evidence::new(payment.id, Some("clear"));
         let mut cell = pack.funded(&dir.path().join("auth.sqlite"), &evidence.receipt);
         let initiate = &pack.actions["clearing.payment.initiate"];
@@ -852,16 +882,21 @@ proptest::proptest! {
             (CHECKER, ORG, "action.permission_denied"),
             (MAKER, "org_other", "action.target_not_found"),
         ] {
-            let trial = Payment { id: actor, ..payment };
+            let trial = Payment {
+                id: actor,
+                ..payment
+            };
             let err = refused(&mut cell, |cell| {
                 pack.run(cell, initiate, (actor, org, "role-scope", 0), trial.input())
             });
             assert_eq!(err.code(), code, "{err}");
         }
         payment.transition(&pack, &mut cell, "initiate", DUAL, 0, payment.input());
-        for (step, actor, time) in
-            [("approve", DUAL, 500), ("approve", MAKER, 600), ("reserve", MAKER, 1_500)]
-        {
+        for (step, actor, time) in [
+            ("approve", DUAL, 500),
+            ("approve", MAKER, 600),
+            ("reserve", MAKER, 1_500),
+        ] {
             let input = if step == "reserve" {
                 payment.transition(
                     &pack,
@@ -876,7 +911,12 @@ proptest::proptest! {
                 json!({"id":payment.id})
             };
             let err = refused(&mut cell, |cell| {
-                pack.call(cell, &format!("payment.{step}"), (actor, "denied", time), input)
+                pack.call(
+                    cell,
+                    &format!("payment.{step}"),
+                    (actor, "denied", time),
+                    input,
+                )
             });
             assert_eq!(err.code(), "action.permission_denied", "{err}");
         }
@@ -908,10 +948,13 @@ proptest::proptest! {
             assert_eq!(err.code(), code, "{err}");
         }
         assert_eq!(balances(&cell)[0], 1_000_000);
-    }
+    });
+}
 
-    #[test]
-    fn settlement_refusals_leave_payment_and_balances_untouched(payment_id in "PMT-[0-9]{4,8}") {
+#[test]
+fn settlement_refusals_leave_payment_and_balances_untouched() {
+    assert_hegel(5, |tc| {
+        let payment_id = draw(&tc, "PMT-[0-9]{4,8}");
         let pack = Pack::load();
         for (case, run, decision, time) in [
             ("hit", payment_id.as_str(), "hit", 4_000),
@@ -934,8 +977,12 @@ proptest::proptest! {
             if case == "stale" {
                 let entries = fences.as_array_mut().expect("fences");
                 assert!(entries.len() >= 2);
-                entries[0]["version"] =
-                    json!(entries[0]["version"].as_u64().expect("version").saturating_add(1));
+                entries[0]["version"] = json!(
+                    entries[0]["version"]
+                        .as_u64()
+                        .expect("version")
+                        .saturating_add(1)
+                );
             }
             let err = refused(&mut cell, |cell| {
                 pack.call(
@@ -966,23 +1013,31 @@ proptest::proptest! {
                 "{case}: {err}"
             );
             assert_eq!(balances(&cell), [1_000_000, 0]);
-            assert_eq!(values(&cell, PAYMENT, payment.id)["status"].as_str(), Some("reserved"));
+            assert_eq!(
+                values(&cell, PAYMENT, payment.id)["status"].as_str(),
+                Some("reserved")
+            );
             if case == "expired" {
-                let mut expire =
-                    quantity(QuantityOperation::Expire { reservation_id: payment.hold.into() });
+                let mut expire = quantity(QuantityOperation::Expire {
+                    reservation_id: payment.hold.into(),
+                });
                 expire.balance_versions = cell
                     .owner()
                     .read()
                     .quantity_balance_versions(MAIN_WORLD, &expire)
                     .expect("expiry fences");
-                cell.commit_quantity(&expire, "expire").expect("expired hold releases");
+                cell.commit_quantity(&expire, "expire")
+                    .expect("expired hold releases");
                 assert_eq!(balances(&cell), [1_000_000, 0]);
             }
         }
-    }
+    });
+}
 
-    #[test]
-    fn failed_outcomes_and_wrong_delivery_generations_cannot_be_retained(payment_id in "PMT-[0-9]{4,8}") {
+#[test]
+fn failed_outcomes_and_wrong_delivery_generations_cannot_be_retained() {
+    assert_hegel(5, |tc| {
+        let payment_id = draw(&tc, "PMT-[0-9]{4,8}");
         let pack = Pack::load();
         for (decision, generation) in [(None, 1), (Some("clear"), 2)] {
             let dir = tempfile::tempdir().expect("directory");
@@ -997,7 +1052,9 @@ proptest::proptest! {
             payment.prepare(&pack, &mut cell);
             perform(&mut cell, &evidence.dispatch);
             let before = cell.owner().read().dump().expect("before");
-            let err = evidence.retain(&mut cell, generation).expect_err("refuse intake");
+            let err = evidence
+                .retain(&mut cell, generation)
+                .expect_err("refuse intake");
             assert!(
                 matches!(err, ReceiptIntakeError::Refused { .. })
                     || (generation == 2
@@ -1022,5 +1079,5 @@ proptest::proptest! {
             }
             assert_eq!(cell.owner().read().dump().expect("after"), before);
         }
-    }
+    });
 }

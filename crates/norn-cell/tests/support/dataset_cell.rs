@@ -38,7 +38,7 @@ fn registry(path: &str) -> serde_json::Value {
 }
 
 /// The type `name` with `fields` (the first is its identity), its source and
-/// mapping (`bench.dataset.mapping`), and `laws` (`(id, severity, expression)`).
+/// mapping (`bench.dataset.mapping`), and `laws` (`(id, severity, core_program_json)`).
 pub fn artifacts(
     name: &str,
     fields: &[Field],
@@ -104,12 +104,13 @@ pub fn artifacts_with(
         json!([]),
     );
     let laws = laws.iter().map(|(id, severity, expression)| {
+        let expr: serde_json::Value = serde_json::from_str(expression).expect("core law JSON");
         wrap(
             &format!("bench.{id}.law"),
             "law",
             json!({"id":id,"lawVersion":"0.1","modality":{"kind":"always"},"owner":"bench",
                 "provenance":provenance,"rationale":id,
-                "response":{"kind":"predicate","expression":expression},
+                "response":{"kind":"predicate","expression":expr},
                 "scope":{"objectTypes":[name],"root":{"kind":"entity","id":name}},
                 "severity":severity,"subject":name}),
             json!([{"artifactId":entity_id,"kind":"entity","required":true,"version":"1.0.0"}]),

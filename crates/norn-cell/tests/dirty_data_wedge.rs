@@ -2,6 +2,7 @@
 #![cfg(feature = "native")]
 use super::common::AllowAll;
 use super::{builders::install_input, governed_create::action_request};
+use crate::hegel_support::{assert_hegel, draw};
 use norn_cell::compute::ivm::IncrementalQuestion;
 use norn_cell::compute::{Engine, QueryContext, QueryResult};
 use norn_cell::mapping_bundle::MappingInput;
@@ -359,25 +360,28 @@ fn quarantine(outcome: MappingOutcome, code: &str, field: Option<&str>) {
     }
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn mapping_gap_walkback_stops_at_tombstones(event in "source-[a-z]{3,24}") {
+#[test]
+fn mapping_gap_walkback_stops_at_tombstones() {
+    assert_hegel(5, |tc| {
+        let event = draw(&tc, "source-[a-z]{3,24}");
         let dir = tempfile::tempdir().expect("directory");
         let mut cell = three_systems(&dir.path().join("tombstone.sqlite"), true);
         load(&mut cell, "erpnext");
         write(&mut cell, HOLDING, NORTH, 1, FactMutation::Delete);
-        for (key, shop_event, odoo_event) in
-            [(NORTH, event.as_str(), "odoo-1"), (SOUTH, "shopify-south-gap", "odoo-south")]
-        {
+        for (key, shop_event, odoo_event) in [
+            (NORTH, event.as_str(), "odoo-1"),
+            (SOUTH, "shopify-south-gap", "odoo-south"),
+        ] {
             assert_eq!(
                 SHOP.land(&mut cell, shop_event, "10", &SHOP.row(key, json!({}))),
                 MappingOutcome::Landed
             );
             if key == NORTH {
                 let reader = cell.owner().read();
-                let row =
-                    reader.object(MAIN_WORLD, HOLDING, key).expect("read").expect("recreated");
+                let row = reader
+                    .object(MAIN_WORLD, HOLDING, key)
+                    .expect("read")
+                    .expect("recreated");
                 assert_eq!(row.values["cost_currency"].as_str(), Some("USD"));
                 assert_eq!(
                     reader
@@ -407,9 +411,12 @@ proptest::proptest! {
             &cell,
             SOUTH,
             "cost_currency",
-            [("synthetic-erpnext", Some("USD")), ("synthetic-odoo", Some("EUR"))],
+            [
+                ("synthetic-erpnext", Some("USD")),
+                ("synthetic-odoo", Some("EUR")),
+            ],
         );
-    }
+    });
 }
 
 fn stock_plan() -> QuestionPlan {
@@ -490,10 +497,10 @@ impl Stock {
     }
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn source_flips_and_steward_reviews_stay_incremental_across_reopen(event in "source-[a-z]{3,24}") {
+#[test]
+fn source_flips_and_steward_reviews_stay_incremental_across_reopen() {
+    assert_hegel(5, |tc| {
+        let event = draw(&tc, "source-[a-z]{3,24}");
         let dir = tempfile::tempdir().expect("directory");
         let path = dir.path().join("reviews.sqlite");
         let mut cell = three_systems(&path, false);
@@ -512,15 +519,27 @@ proptest::proptest! {
             complete: true,
             bound: 500,
         };
-        assert_eq!(stock.check(&cell).source_disagreements, Some(disputed.clone()));
-        let id = disagreement(&cell, NORTH, "quantity_basis")[0].finding.id.clone();
+        assert_eq!(
+            stock.check(&cell).source_disagreements,
+            Some(disputed.clone())
+        );
+        let id = disagreement(&cell, NORTH, "quantity_basis")[0]
+            .finding
+            .id
+            .clone();
         for (status, version, expected) in [("accepted", 0, None), ("reopened", 1, Some(disputed))]
         {
             advance(&mut cell);
             let values = decode(
                 json!({"id":id,"status":status,"reason":"steward verified availability vs on-hand","reviewed_by":"steward:nadia"}),
             );
-            write(&mut cell, "source.AgreementReview", &id, version, FactMutation::Put { values });
+            write(
+                &mut cell,
+                "source.AgreementReview",
+                &id,
+                version,
+                FactMutation::Put { values },
+            );
             assert_eq!(stock.check(&cell).source_disagreements, expected);
         }
         let model = cell.owner().model().clone();
@@ -532,10 +551,13 @@ proptest::proptest! {
             })
             .expect("rebuild");
         assert_eq!(view.result(), &stock.exact(&reopened));
-    }
+    });
+}
 
-    #[test]
-    fn duplicates_conflicts_and_non_nfc_identity_do_not_publish(event in "source-[a-z]{3,24}") {
+#[test]
+fn duplicates_conflicts_and_non_nfc_identity_do_not_publish() {
+    assert_hegel(5, |tc| {
+        let event = draw(&tc, "source-[a-z]{3,24}");
         let dir = tempfile::tempdir().expect("directory");
         let mut cell = three_systems(&dir.path().join("inbox.sqlite"), false);
         load(&mut cell, "erpnext");
@@ -544,9 +566,10 @@ proptest::proptest! {
         let mut row = ERP.row(NORTH, json!({"modified":"2026-11-04T09:00:00Z"}));
         let alias = alias(&row);
         let original = raw(ERP.0, &alias, (event.as_str(), "1", 50_000), &row);
-        for (fresh, expected) in
-            [(true, MappingOutcome::Landed), (false, MappingOutcome::AlreadyLanded)]
-        {
+        for (fresh, expected) in [
+            (true, MappingOutcome::Landed),
+            (false, MappingOutcome::AlreadyLanded),
+        ] {
             let (_, new, outcome) = ingest(&mut cell, &original, &input);
             assert_eq!((new, outcome), (fresh, expected));
         }
@@ -576,8 +599,14 @@ proptest::proptest! {
             cell.process_mapping_outcome(&id).expect("outcome"),
             MappingOutcome::Quarantined(_)
         ));
-        assert!(cell.owner().read().object(MAIN_WORLD, HOLDING, west).expect("row").is_none());
-    }
+        assert!(
+            cell.owner()
+                .read()
+                .object(MAIN_WORLD, HOLDING, west)
+                .expect("row")
+                .is_none()
+        );
+    });
 }
 
 fn weeks(result: &QueryResult, week: &str, on_hand: bool) -> Option<String> {
@@ -588,14 +617,15 @@ fn weeks(result: &QueryResult, week: &str, on_hand: bool) -> Option<String> {
         .map(|(_, row)| row.totals[0].canonical())
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn out_of_order_snapshots_and_late_corrections_obey_both_clocks(newer in 100u32..200) {
+#[test]
+fn out_of_order_snapshots_and_late_corrections_obey_both_clocks() {
+    assert_hegel(5, |tc| {
+        let newer = draw(&tc, 100u32..200);
         let dir = tempfile::tempdir().expect("directory");
         let mut cell = three_systems(&dir.path().join("out-of-order.sqlite"), false);
         load(&mut cell, "erpnext");
-        let mut stock = Stock::new(cell.owner()); let value = newer.to_string();
+        let mut stock = Stock::new(cell.owner());
+        let value = newer.to_string();
         for (event, version, time, quantity) in [
             ("ooo-new", "20", "2026-11-10T10:00:00Z", value.as_str()),
             ("ooo-old", "10", "2026-10-20T10:00:00Z", "250"),
@@ -610,7 +640,10 @@ proptest::proptest! {
         let result = stock.view.result();
         let totals =
             ["2026-10-19", "2026-11-09"].map(|week| weeks(result, week, true).expect("week total"));
-        assert_eq!(totals, ["250".to_owned(), newer.saturating_add(200).to_string()]);
+        assert_eq!(
+            totals,
+            ["250".to_owned(), newer.saturating_add(200).to_string()]
+        );
 
         let mut cell = three_systems(&dir.path().join("knowledge.sqlite"), false);
         load(&mut cell, "erpnext");
@@ -655,7 +688,7 @@ proptest::proptest! {
             answer(&cell, mixed),
             Err(CellError::TemporalLeakage)
         ));
-    }
+    });
 }
 
 fn authoritative(cell: &Cell, kind: &str, key: &str) -> bool {
@@ -762,7 +795,7 @@ fn accounts(base_feed: bool, billing: bool) -> Vec<ArtifactEnvelope> {
         envelope("crm.Accountable.interface", "entity", json!({"entityVersion":"2.0","interface":{"name":INTERFACE,"properties":fields}}), json!([])),
         envelope("crm.Account.entity", "entity", json!({"entityVersion":"2.0","objectType":{"name":ACCOUNT,"implements":[INTERFACE],"properties":fields}}), json!([])),
     ]);
-    let law = |id, owner, subject, expression, rationale, dependencies| {
+    let law = |id, owner, subject, expression: serde_json::Value, rationale, dependencies| {
         envelope(
             &format!("{id}.law"),
             "law",
@@ -775,14 +808,7 @@ fn accounts(base_feed: bool, billing: bool) -> Vec<ArtifactEnvelope> {
         )
     };
     if base_feed {
-        artifacts.push(law(
-            "crm.account_named",
-            "crm",
-            ACCOUNT,
-            "self.display_name != \"INVALID\"",
-            "Account display names must be valid.",
-            json!([]),
-        ));
+        artifacts.push(law("crm.account_named", "crm", ACCOUNT, serde_json::from_str(r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"display_name"}}},{"id":1,"ty":{"kind":"text","maxBytes":7},"op":{"kind":"const","value":{"kind":"text","value":"INVALID"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1}}],"result":2}}"#).expect("law"), "Account display names must be valid.", json!([])));
         artifacts.extend(account_feed("crm", "Account", ACCOUNT));
     }
     if billing {
@@ -790,7 +816,7 @@ fn accounts(base_feed: bool, billing: bool) -> Vec<ArtifactEnvelope> {
             "entityVersion":"2.0","objectType":{"name":ENTERPRISE,"extends":ACCOUNT,"properties":[
                 {"id":"credit_limit","type":{"kind":"decimal","scale":2,"additivity":{"kind":"semi_additive"}}}]}
         }), json!([])));
-        artifacts.push(law("billing.credit_non_negative", "billing", ENTERPRISE, "self.credit_limit >= 0",
+        artifacts.push(law("billing.credit_non_negative", "billing", ENTERPRISE, serde_json::from_str(r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"credit_limit"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}"#).expect("law"),
             "Enterprise account credit limits must be non-negative.",
             json!([{"artifactId":"billing.EnterpriseAccount.entity","kind":"entity","required":true,"version":"0.1.0"}])));
         artifacts.extend(account_feed("billing", "EnterpriseAccount", ENTERPRISE));
@@ -808,10 +834,10 @@ fn accounts(base_feed: bool, billing: bool) -> Vec<ArtifactEnvelope> {
     ordered(artifacts)
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn subtype_observations_are_held_and_governed_writes_refuse_atomically(event in "source-[a-z]{3,24}") {
+#[test]
+fn subtype_observations_are_held_and_governed_writes_refuse_atomically() {
+    assert_hegel(5, |tc| {
+        let event = draw(&tc, "source-[a-z]{3,24}");
         let artifacts = accounts(false, true);
         let dir = tempfile::tempdir().expect("directory");
         let mut cell = cell(&dir.path().join("observed.sqlite"), &artifacts, "wedge7");
@@ -823,7 +849,10 @@ proptest::proptest! {
         );
         let input = mapping("billing.feed.mapping", "EnterpriseAccount", "default", DAY3);
         let (id, _) = cell.inject_mapping_bundle(&raw, &input).expect("capture");
-        assert_eq!(cell.process_mapping_outcome(&id).expect("process"), MappingOutcome::Landed);
+        assert_eq!(
+            cell.process_mapping_outcome(&id).expect("process"),
+            MappingOutcome::Landed
+        );
         for kind in [ENTERPRISE, ACCOUNT] {
             assert!(!authoritative(&cell, kind, "ACCT-1"));
         }
@@ -842,7 +871,9 @@ proptest::proptest! {
         )
         .expect("action cell");
         let before = cell.owner().read().dump().expect("before");
-        let action = definitions.action("billing.account.upsert").expect("action");
+        let action = definitions
+            .action("billing.account.upsert")
+            .expect("action");
         let mut request = action_request(
             &action.root,
             (&action.artifact_id, &action.version),
@@ -857,17 +888,27 @@ proptest::proptest! {
                 .expect_err("governing law");
         assert_eq!(err.code(), "core.laws.violated", "{err}");
         assert_eq!(cell.owner().read().dump().expect("after"), before);
-    }
+    });
+}
 
-    #[test]
-    fn ancestor_finding_survives_subtype_install_then_resolves(event in "source-[a-z]{3,24}") {
+#[test]
+fn ancestor_finding_survives_subtype_install_then_resolves() {
+    assert_hegel(5, |tc| {
+        let event = draw(&tc, "source-[a-z]{3,24}");
         let dir = tempfile::tempdir().expect("directory");
         let key = "ACCT-MIG";
-        let mut cell =
-            cell(&dir.path().join("migration.sqlite"), &accounts(true, false), "wedge7c-v1");
+        let mut cell = cell(
+            &dir.path().join("migration.sqlite"),
+            &accounts(true, false),
+            "wedge7c-v1",
+        );
         let input = mapping("crm.feed.mapping", "Account", "default", DAY3);
-        let base =
-            raw("crm", key, (event.as_str(), "1", 1_000), &json!({"id":key,"name":"INVALID"}));
+        let base = raw(
+            "crm",
+            key,
+            (event.as_str(), "1", 1_000),
+            &json!({"id":key,"name":"INVALID"}),
+        );
         assert_eq!(ingest(&mut cell, &base, &input).2, MappingOutcome::Landed);
         let initial = findings(&cell, ACCOUNT, key);
         assert_eq!(initial.len(), 1);
@@ -880,11 +921,27 @@ proptest::proptest! {
         )
         .expect("install v2");
         write(&mut cell, ACCOUNT, key, 1, FactMutation::Delete);
-        let input =
-            mapping("billing.feed.mapping", "EnterpriseAccount", "default", "2026-11-04T00:00:00Z");
+        let input = mapping(
+            "billing.feed.mapping",
+            "EnterpriseAccount",
+            "default",
+            "2026-11-04T00:00:00Z",
+        );
         for (name, event, version, offset, expected) in [
-            ("INVALID", "ev-sub-bad", "1", 11_000, DataQualityFindingStatus::Open),
-            ("Acme Valid", "ev-sub-good", "2", 12_000, DataQualityFindingStatus::Resolved),
+            (
+                "INVALID",
+                "ev-sub-bad",
+                "1",
+                11_000,
+                DataQualityFindingStatus::Open,
+            ),
+            (
+                "Acme Valid",
+                "ev-sub-good",
+                "2",
+                12_000,
+                DataQualityFindingStatus::Resolved,
+            ),
         ] {
             let row = raw(
                 "billing",
@@ -895,7 +952,9 @@ proptest::proptest! {
             assert_eq!(ingest(&mut cell, &row, &input).2, MappingOutcome::Landed);
             let found = findings(&cell, ENTERPRISE, key);
             assert!(
-                found.iter().any(|f| f.id == initial[0].id && f.status == expected),
+                found
+                    .iter()
+                    .any(|f| f.id == initial[0].id && f.status == expected),
                 "{found:#?}"
             );
             let record = cell
@@ -910,5 +969,5 @@ proptest::proptest! {
                 assert!(record.is_none());
             }
         }
-    }
+    });
 }

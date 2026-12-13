@@ -2,6 +2,7 @@
 //! Every replay starts from a fresh fixture; the delta-debugging shrinker preserves
 //! the failed invariant and removes operations until 1-minimal.
 
+use crate::hegel_support::{Gen, assert_hegel, draw, gs};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -466,20 +467,16 @@ fn cell_history(trace: &[CellOp]) -> Check {
 
 #[test]
 fn native_cells_replay_seeded_faults() {
-    for seed in 0..48 {
-        check_seed(seed);
-    }
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(8),
-        &proptest::num::u64::ANY,
-        |seed| {
-            check_seed(seed);
-            Ok(())
-        },
-    );
     fn check_seed(seed: u64) {
         assert_trace(seed, &DstHarness(seed).trace(24, cell_op), cell_history);
     }
+    for seed in 0..48 {
+        check_seed(seed);
+    }
+    assert_hegel(8, |tc| {
+        let seed = draw(&tc, Gen(gs::integers::<u64>()));
+        check_seed(seed);
+    });
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -569,17 +566,6 @@ fn callbacks(trace: &[Callback]) -> Check {
 
 #[test]
 fn worker_callbacks_reorder_duplicate_and_survive_restart() {
-    for seed in 0..32 {
-        check_seed(seed);
-    }
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(8),
-        &proptest::num::u64::ANY,
-        |seed| {
-            check_seed(seed);
-            Ok(())
-        },
-    );
     fn check_seed(seed: u64) {
         let ops = DstHarness(seed).trace(20, |rng| match rng.choose(5) {
             0 | 1 => Callback::Complete(u64::from(rng.choose(2))),
@@ -588,6 +574,13 @@ fn worker_callbacks_reorder_duplicate_and_survive_restart() {
         });
         assert_trace(seed, &ops, callbacks);
     }
+    for seed in 0..32 {
+        check_seed(seed);
+    }
+    assert_hegel(8, |tc| {
+        let seed = draw(&tc, Gen(gs::integers::<u64>()));
+        check_seed(seed);
+    });
 }
 
 fn cell_owner(digit: char, generation: u64) -> Check<CellOwnership> {
@@ -1315,19 +1308,15 @@ fn handoff(trace: &[HandoffOp]) -> Check {
 
 #[test]
 fn two_cell_protocols_survive_partition_and_handoff_interleavings() {
-    for seed in 0..32 {
-        check_seed(seed);
-    }
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(8),
-        &proptest::num::u64::ANY,
-        |seed| {
-            check_seed(seed);
-            Ok(())
-        },
-    );
     fn check_seed(seed: u64) {
         assert_trace(seed, &DstHarness(seed).trace(32, escrow_op), escrow);
         assert_trace(seed, &DstHarness(seed).trace(24, handoff_op), handoff);
     }
+    for seed in 0..32 {
+        check_seed(seed);
+    }
+    assert_hegel(8, |tc| {
+        let seed = draw(&tc, Gen(gs::integers::<u64>()));
+        check_seed(seed);
+    });
 }

@@ -840,6 +840,7 @@ pub(crate) fn verify_source_fence_in_tx<E: SqlEngine>(
 )]
 mod tests {
     use super::*;
+    use crate::hegel_support::{assert_hegel, draw};
     use crate::mapping_bundle::MappingInput;
     use norn_checker::mapping::Derivation;
     use norn_ir::provenance::UtcTimestamp;
@@ -1042,10 +1043,10 @@ mod tests {
         .expect("insert evidence");
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        #[test]
-            fn replay_rejects_tampered_members_and_retroactive_attribution(event in "ev-[a-z]{3,24}") {
+    #[test]
+    fn replay_rejects_tampered_members_and_retroactive_attribution() {
+        assert_hegel(5, |tc| {
+            let event = draw(&tc, "ev-[a-z]{3,24}");
             let artifacts = pack_artifacts();
             let store = open_installed_store(&artifacts);
             let q_obs = derive_holding_obs(
@@ -1137,10 +1138,13 @@ mod tests {
                 )
                 .is_err()
             );
-        }
+        });
+    }
 
-        #[test]
-            fn inbox_lookup_queries_use_indexes(frontier in 0i64..10_000) {
+    #[test]
+    fn inbox_lookup_queries_use_indexes() {
+        assert_hegel(5, |tc| {
+            let frontier = draw(&tc, 0i64..10_000);
             let artifacts = pack_artifacts();
             let store = open_installed_store(&artifacts);
             let assert_uses = |label: &str,
@@ -1230,10 +1234,13 @@ mod tests {
                 "_norn_inbox/bundle_mapping_consumed",
                 2,
             );
-        }
+        });
+    }
 
-        #[test]
-            fn source_dispute_index_caches_multi_conflict_events_and_matches_pins(event in "ev-[a-z]{3,24}") {
+    #[test]
+    fn source_dispute_index_caches_multi_conflict_events_and_matches_pins() {
+        assert_hegel(5, |tc| {
+            let event = draw(&tc, "ev-[a-z]{3,24}");
             let artifacts = pack_artifacts();
             let store = open_installed_store(&artifacts);
             let base_obs = derive_holding_obs(
@@ -1304,18 +1311,30 @@ mod tests {
             let scoped_open = reader
                 .scoped_open_source_dispute_findings(
                     "org_demo/dev",
-                    &[(subject_type.clone(), subject_key), (subject_type, "unrelated/key".into())],
+                    &[
+                        (subject_type.clone(), subject_key),
+                        (subject_type, "unrelated/key".into()),
+                    ],
                     &|_row| Ok(crate::compute::transform::RowAccess::Read),
                 )
                 .expect("scoped open count");
             assert_eq!(scoped_open, 2);
-        }
+        });
+    }
 
-        #[test]
-            fn mixed_case_dispute_ids_are_not_silently_skipped_by_indexed_range_queries(suffix in "[a-z]{1,15}") {
+    #[test]
+    fn mixed_case_dispute_ids_are_not_silently_skipped_by_indexed_range_queries() {
+        assert_hegel(5, |tc| {
+            let suffix = draw(&tc, "[a-z]{1,15}");
             let artifacts = pack_artifacts();
             let store = open_installed_store(&artifacts);
-            insert_inbox_row(&store.conn, 1, &format!("Mapping-Conflict:{suffix}"), "{}", None);
+            insert_inbox_row(
+                &store.conn,
+                1,
+                &format!("Mapping-Conflict:{suffix}"),
+                "{}",
+                None,
+            );
             let conflict_err = store.read().source_conflict_findings("test.Holding", "k1");
             assert!(
                 conflict_err.is_err(),
@@ -1323,12 +1342,18 @@ mod tests {
             );
 
             let store_id = open_installed_store(&artifacts);
-            insert_inbox_row(&store_id.conn, 1, &format!("Mapping-Identity:{suffix}"), "{}", None);
+            insert_inbox_row(
+                &store_id.conn,
+                1,
+                &format!("Mapping-Identity:{suffix}"),
+                "{}",
+                None,
+            );
             let identity_err = store_id.read().identity_findings("test.Holding", "k1");
             assert!(
                 identity_err.is_err(),
                 "mixed-case Mapping-Identity:* row must be selected and refused, not silently skipped"
             );
-        }
+        });
     }
 }

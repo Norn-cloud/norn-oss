@@ -1226,18 +1226,24 @@ fn verify_original<S: SqlEngine>(
 mod tests {
     use super::*;
     use crate::engine::{NativeEngine, SqlValue};
+    use crate::hegel_support::{assert_hegel, draw};
     use crate::system::SYSTEM_DDL;
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        #[test]
-            fn quantity_integrity_lookups_seek_indexes(cutoff in 0i64..=crate::engine::MAX_SAFE_INTEGER) {
+    #[test]
+    fn quantity_integrity_lookups_seek_indexes() {
+        assert_hegel(5, |tc| {
+            let cutoff = draw(&tc, 0i64..=crate::engine::MAX_SAFE_INTEGER);
             let engine = NativeEngine::open_in_memory().expect("engine");
             for ddl in SYSTEM_DDL {
                 engine.execute(ddl, &[]).expect("schema");
             }
             for (sql, index, key, bindings) in [
-                (BOUNDARY_SQL, "_norn_receipt/quantity_boundary", "<expr>>?", vec![]),
+                (
+                    BOUNDARY_SQL,
+                    "_norn_receipt/quantity_boundary",
+                    "<expr>>?",
+                    vec![],
+                ),
                 (
                     REVERSAL_PROJECTION_SQL,
                     "_norn_quantity_posting/reversal",
@@ -1263,8 +1269,9 @@ mod tests {
                     vec!["main".into(), "stock".into(), 0_i64.into()],
                 ),
             ] {
-                let plan =
-                    engine.query(&format!("EXPLAIN QUERY PLAN {sql}"), &bindings).expect("plan");
+                let plan = engine
+                    .query(&format!("EXPLAIN QUERY PLAN {sql}"), &bindings)
+                    .expect("plan");
                 assert!(
                                 plan.iter()
                                     .any(|row| matches!(row.get(3), Some(SqlValue::Text(detail))
@@ -1272,11 +1279,13 @@ mod tests {
                                 "{plan:?}"
                             );
                 assert!(
-                    !plan.iter().any(|row| matches!(row.get(3), Some(SqlValue::Text(detail))
+                    !plan
+                        .iter()
+                        .any(|row| matches!(row.get(3), Some(SqlValue::Text(detail))
                                 if detail.contains("SCAN"))),
                     "{plan:?}"
                 );
             }
-        }
+        });
     }
 }

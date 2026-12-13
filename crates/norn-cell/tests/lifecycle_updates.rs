@@ -13,6 +13,7 @@
 
 use super::builders::install_input;
 use super::common;
+use crate::hegel_support::{assert_hegel, draw};
 
 use norn_cell::export::Exporter;
 use norn_cell::{HostStore, InstalledDefinitionInput, Model, SqliteCell, StoreOptions};
@@ -487,10 +488,10 @@ fn open_dual() -> Cell {
     .expect("opens")
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(4))]
-    #[test]
-    fn a_forged_skipped_or_guard_failing_transition_record_is_refused(object_id in "subject-[a-z0-9]{1,30}") {
+#[test]
+fn a_forged_skipped_or_guard_failing_transition_record_is_refused() {
+    assert_hegel(4, |tc| {
+        let object_id = draw(&tc, "subject-[a-z0-9]{1,30}");
         let object_id = object_id.as_str();
         let mut cell: Cell = open();
         let key = document(object_id);
@@ -506,9 +507,11 @@ proptest::proptest! {
             )
         };
 
-        for (transition, from) in
-            [("publish", "submitted"), ("publish", "draft"), ("leap", "draft")]
-        {
+        for (transition, from) in [
+            ("publish", "submitted"),
+            ("publish", "draft"),
+            ("leap", "draft"),
+        ] {
             let events = vec![fired(&key, "status", transition, from, "published")];
             let error = cell
                 .commit(document_put(&key, version, "published", 3, events))
@@ -543,10 +546,13 @@ proptest::proptest! {
             "{direct:?}"
         );
         assert_eq!(frozen(&cell), before);
-    }
+    });
+}
 
-    #[test]
-    fn a_legal_transition_with_its_recorded_event_is_admitted(object_id in "subject-[a-z0-9]{1,30}") {
+#[test]
+fn a_legal_transition_with_its_recorded_event_is_admitted() {
+    assert_hegel(4, |tc| {
+        let object_id = draw(&tc, "subject-[a-z0-9]{1,30}");
         let object_id = object_id.as_str();
         let mut cell: Cell = open();
         let key = document(object_id);
@@ -563,7 +569,10 @@ proptest::proptest! {
             version,
             "published",
             1,
-            vec![status_transition(&both, "submit"), status_transition(&both, "publish")],
+            vec![
+                status_transition(&both, "submit"),
+                status_transition(&both, "publish"),
+            ],
         ))
         .expect("both recorded transitions");
         assert_status(&cell, &both, "published");
@@ -587,20 +596,27 @@ proptest::proptest! {
                 )
                 .expect("the decision prepares");
                 assert!(
-                    commit.events.iter().any(|event| matches!(event, FactEvent::Modified { .. })),
+                    commit
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, FactEvent::Modified { .. })),
                     "the kernel records its aggregate beside the transitions"
                 );
-                cell.commit(commit).expect("prepared commit is admitted on the direct path");
+                cell.commit(commit)
+                    .expect("prepared commit is admitted on the direct path");
             } else {
                 commit_decision(&mut cell, &catalog, &slice, &turn, &output)
                     .expect("a decision transitions an existing object");
             }
             assert_status(&cell, &key, "published");
         }
-    }
+    });
+}
 
-    #[test]
-    fn an_object_in_an_immutable_or_terminal_state_refuses_unrecorded_changes(object_id in "subject-[a-z0-9]{1,30}") {
+#[test]
+fn an_object_in_an_immutable_or_terminal_state_refuses_unrecorded_changes() {
+    assert_hegel(4, |tc| {
+        let object_id = draw(&tc, "subject-[a-z0-9]{1,30}");
         let object_id = object_id.as_str();
         let mut cell: Cell = open();
         let key = document(object_id);
@@ -616,7 +632,10 @@ proptest::proptest! {
             cell.commit(document_put(&key, version, "submitted", 9, Vec::new()))
                 .expect_err("a change in an immutable state"),
         );
-        assert_eq!((refused, changed), (key.clone(), immutable("pages", "submitted")));
+        assert_eq!(
+            (refused, changed),
+            (key.clone(), immutable("pages", "submitted"))
+        );
         let (_, recorded) = refusal(
             cell.commit(document_put(
                 &key,
@@ -672,10 +691,13 @@ proptest::proptest! {
 
         cell.commit(document_put(&key, version, "published", 3, Vec::new()))
             .expect("an identical row is not a change");
-    }
+    });
+}
 
-    #[test]
-    fn an_inherited_lifecycle_is_governed_on_update(object_id in "subject-[a-z0-9]{1,30}") {
+#[test]
+fn an_inherited_lifecycle_is_governed_on_update() {
+    assert_hegel(4, |tc| {
+        let object_id = draw(&tc, "subject-[a-z0-9]{1,30}");
         let object_id = object_id.as_str();
         let mut cell: Cell = open();
         let key = FactKey::new("test.Memo", object_id);
@@ -723,10 +745,13 @@ proptest::proptest! {
         ))
         .expect("the inherited transition, recorded for the memo");
         assert_eq!(property(&cell, &key, "phase"), Some(json!("closed")));
-    }
+    });
+}
 
-    #[test]
-    fn a_sealed_observation_reconciles_an_existing_lifecycle_and_exempts_only_its_own_writes(object_id in "subject-[a-z0-9]{1,30}") {
+#[test]
+fn a_sealed_observation_reconciles_an_existing_lifecycle_and_exempts_only_its_own_writes() {
+    assert_hegel(4, |tc| {
+        let object_id = draw(&tc, "subject-[a-z0-9]{1,30}");
         let object_id = object_id.as_str();
         let mut cell: ObservedCell = open();
         let observed = document(object_id);
@@ -749,7 +774,9 @@ proptest::proptest! {
         assert_eq!(frozen(&cell), before);
 
         let (mut commit, authorization) = observe(&cell, &observed, 2, Some("published"));
-        commit.writes.push(write(&other, version, doc("published", 2)));
+        commit
+            .writes
+            .push(write(&other, version, doc("published", 2)));
         let (refused, rider) = refusal(
             cell.commit_observed(commit, authorization)
                 .expect_err("the unsealed write is an ordinary update"),
@@ -759,13 +786,17 @@ proptest::proptest! {
         assert_eq!(frozen(&cell), before);
 
         let (commit, authorization) = observe(&cell, &observed, 2, Some("published"));
-        cell.commit_observed(commit, authorization).expect("the sealed observation commits");
+        cell.commit_observed(commit, authorization)
+            .expect("the sealed observation commits");
         assert_status(&cell, &observed, "published");
         assert_status(&cell, &other, "draft");
-    }
+    });
+}
 
-    #[test]
-    fn an_unsealed_write_on_an_observed_commit_cannot_carry_a_protected_value(object_id in "subject-[a-z0-9]{1,30}") {
+#[test]
+fn an_unsealed_write_on_an_observed_commit_cannot_carry_a_protected_value() {
+    assert_hegel(4, |tc| {
+        let object_id = draw(&tc, "subject-[a-z0-9]{1,30}");
         let object_id = object_id.as_str();
         let mut cell: ObservedCell = open();
         let observed = document(object_id);
@@ -779,8 +810,16 @@ proptest::proptest! {
                 FactVersion::ABSENT,
                 json!({ "label": "forged", "issuer": "person:anyone" }),
             ),
-            write(&existing, version, json!({ "label": "plain", "issuer": "person:anyone" })),
-            FactWrite { key: existing.clone(), expected: version, mutation: FactMutation::Delete },
+            write(
+                &existing,
+                version,
+                json!({ "label": "plain", "issuer": "person:anyone" }),
+            ),
+            FactWrite {
+                key: existing.clone(),
+                expected: version,
+                mutation: FactMutation::Delete,
+            },
         ];
         for rider in riders {
             let (mut commit, authorization) = observe(&cell, &observed, 2, None);
@@ -808,16 +847,21 @@ proptest::proptest! {
         assert_eq!(frozen(&cell), before);
 
         let (mut commit, authorization) = observe(&cell, &observed, 2, None);
-        commit.writes.push(write(&existing, version, json!({ "label": "renamed" })));
+        commit
+            .writes
+            .push(write(&existing, version, json!({ "label": "renamed" })));
         cell.commit_observed(commit, authorization)
             .expect("the sealed observation and an ordinary write commit");
         assert!(cell.load(&observed).expect("loads").values.is_some());
         assert_eq!(property(&cell, &existing, "label"), Some(json!("renamed")));
         assert!(cell.load(&forged).expect("loads").values.is_none());
-    }
+    });
+}
 
-    #[test]
-    fn a_definition_migration_keeps_lifecycle_states_and_the_rule_still_governs_them(object_id in "subject-[a-z0-9]{1,30}") {
+#[test]
+fn a_definition_migration_keeps_lifecycle_states_and_the_rule_still_governs_them() {
+    assert_hegel(4, |tc| {
+        let object_id = draw(&tc, "subject-[a-z0-9]{1,30}");
         let object_id = object_id.as_str();
         let directory = tempfile::tempdir().expect("directory");
         let path = directory.path().join("cell.sqlite");
@@ -826,10 +870,12 @@ proptest::proptest! {
             json!({ "id": "edition", "type": { "kind": "text" }, "default": "first" }),
         ]));
         let mut cell = open_at(&path, first.clone());
-        cell.install_definitions(first, input(&first_set, 10), Some(0)).expect("first definitions");
+        cell.install_definitions(first, input(&first_set, 10), Some(0))
+            .expect("first definitions");
         let key = document(object_id);
         let version = submitted(&mut cell, &key, 3);
-        cell.commit(transition_put(&key, version, "published", 3, "publish")).expect("published");
+        cell.commit(transition_put(&key, version, "published", 3, "publish"))
+            .expect("published");
         let draft = document("D-2");
         create(&mut cell, &draft, doc("draft", 1));
 
@@ -876,62 +922,73 @@ proptest::proptest! {
             vec![status_transition(&draft, "submit")],
         ))
         .expect("a recorded transition after the migration");
-    }
+    });
+}
 
-    #[test]
-    fn a_history_restore_rebuilds_lifecycle_states_and_the_rule_still_governs_them(object_id in "subject-[a-z0-9]{1,30}") {
+#[test]
+fn a_history_restore_rebuilds_lifecycle_states_and_the_rule_still_governs_them() {
+    assert_hegel(4, |tc| {
+        let object_id = draw(&tc, "subject-[a-z0-9]{1,30}");
         let object_id = object_id.as_str();
-        tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(async {
-            let directory = tempfile::tempdir().expect("directory");
-            let source = directory.path().join("cell.sqlite");
-            let target = directory.path().join("restored.sqlite");
-            let model = common::model_of(&types(&[]));
-            let mut cell = open_at(&source, model.clone());
-            let key = document(object_id);
-            let version = submitted(&mut cell, &key, 3);
-            cell.commit(transition_put(&key, version, "published", 3, "publish"))
-                .expect("published");
-            let held = document("D-2");
-            submitted(&mut cell, &held, 2);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+            .block_on(async {
+                let directory = tempfile::tempdir().expect("directory");
+                let source = directory.path().join("cell.sqlite");
+                let target = directory.path().join("restored.sqlite");
+                let model = common::model_of(&types(&[]));
+                let mut cell = open_at(&source, model.clone());
+                let key = document(object_id);
+                let version = submitted(&mut cell, &key, 3);
+                cell.commit(transition_put(&key, version, "published", 3, "publish"))
+                    .expect("published");
+                let held = document("D-2");
+                submitted(&mut cell, &held, 2);
 
-            let mut exporter = Exporter::local(&directory.path().join("export")).expect("exporter");
-            let store = cell.owner();
-            common::export_all(store, &mut exporter).await;
-            let manifest = exporter.verify().await.expect("verified export");
-            HostStore::restore_from(
-                &mut exporter,
-                &target,
-                model.clone(),
-                SCOPE,
-                &manifest.bindings,
-                StoreOptions::default(),
-            )
-            .await
-            .expect("the history restores");
-            let dump = store.read().dump().expect("dump");
-            drop(cell);
+                let mut exporter =
+                    Exporter::local(&directory.path().join("export")).expect("exporter");
+                let store = cell.owner();
+                common::export_all(store, &mut exporter).await;
+                let manifest = exporter.verify().await.expect("verified export");
+                HostStore::restore_from(
+                    &mut exporter,
+                    &target,
+                    model.clone(),
+                    SCOPE,
+                    &manifest.bindings,
+                    StoreOptions::default(),
+                )
+                .await
+                .expect("the history restores");
+                let dump = store.read().dump().expect("dump");
+                drop(cell);
 
-            let mut restored = open_at(&target, model);
-            assert_eq!(restored.owner().read().dump().expect("dump"), dump);
-            assert_status(&restored, &key, "published");
-            assert_status(&restored, &held, "submitted");
-            let version = restored.load(&held).expect("loads").version;
-            let before = frozen(&restored);
-            let (_, jumped) = refusal(
+                let mut restored = open_at(&target, model);
+                assert_eq!(restored.owner().read().dump().expect("dump"), dump);
+                assert_status(&restored, &key, "published");
+                assert_status(&restored, &held, "submitted");
+                let version = restored.load(&held).expect("loads").version;
+                let before = frozen(&restored);
+                let (_, jumped) = refusal(
+                    restored
+                        .commit(document_put(&held, version, "draft", 2, Vec::new()))
+                        .expect_err("a restored object's state does not move without a record"),
+                );
+                assert_eq!(jumped, unrecorded_transition("submitted", "draft"));
+                assert_eq!(frozen(&restored), before);
                 restored
-                    .commit(document_put(&held, version, "draft", 2, Vec::new()))
-                    .expect_err("a restored object's state does not move without a record"),
-            );
-            assert_eq!(jumped, unrecorded_transition("submitted", "draft"));
-            assert_eq!(frozen(&restored), before);
-            restored
-                .commit(transition_put(&held, version, "published", 2, "publish"))
-                .expect("a recorded transition on the restored cell");
-        });
-    }
+                    .commit(transition_put(&held, version, "published", 2, "publish"))
+                    .expect("a recorded transition on the restored cell");
+            });
+    });
+}
 
-    #[test]
-    fn a_two_lifecycle_object_governs_both_lifecycles_and_enforces_immutable_intersection(object_id in "subject-[a-z0-9]{1,30}") {
+#[test]
+fn a_two_lifecycle_object_governs_both_lifecycles_and_enforces_immutable_intersection() {
+    assert_hegel(4, |tc| {
+        let object_id = draw(&tc, "subject-[a-z0-9]{1,30}");
         let object_id = object_id.as_str();
         let mut cell = open_dual();
         let key = FactKey::new("test.Dual", object_id);
@@ -1012,5 +1069,5 @@ proptest::proptest! {
         .expect("recorded transition on lifecycle A succeeds with no other mutation");
         assert_eq!(property(&cell, &key, "workflow"), Some(json!("archived")));
         assert_eq!(property(&cell, &key, "audit"), Some(json!("locked")));
-    }
+    });
 }

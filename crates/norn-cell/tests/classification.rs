@@ -5,6 +5,7 @@
     reason = "GRAPH-CLASS-1 scenarios"
 )]
 use super::builders::{install_input, put_row, writes_batch};
+use crate::hegel_support::{assert_hegel, draw};
 use norn_cell::classification::{ClassificationError, evaluate};
 use norn_cell::reactive::{Dependency, VisibleItem};
 use norn_cell::test_door::TestCommit as _;
@@ -90,17 +91,25 @@ fn put(amount: i64) -> CommitBatch {
         )],
     )
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn graph_classify_changes_membership_without_events_or_obligation_changes(high in 101i64..100_000) {
+#[test]
+fn graph_classify_changes_membership_without_events_or_obligation_changes() {
+    assert_hegel(5, |tc| {
+        let high = draw(&tc, 101i64..100_000);
         let (model, input, class) = fixture(10);
         let mut store = HostStore::open_in_memory(model.clone()).expect("cell");
-        store.install_definitions(model, input, Some(0), "test").expect("install");
+        store
+            .install_definitions(model, input, Some(0), "test")
+            .expect("install");
         let empty =
             evaluate(&store, &class, MAIN_WORLD, &mut |_, _| VisibleItem::Visible).expect("empty");
         assert_eq!(empty.members.len(), 0);
-        assert!(empty.dependencies.entries.iter().any(|d| matches!(d, Dependency::Range { .. })));
+        assert!(
+            empty
+                .dependencies
+                .entries
+                .iter()
+                .any(|d| matches!(d, Dependency::Range { .. }))
+        );
         let mut activated = put(high);
         activated.writes.push(put_row(
             "test.Approval",
@@ -122,7 +131,10 @@ proptest::proptest! {
                 .len(),
             0
         );
-        assert_eq!(store.verified_head().expect("no classification effects"), head);
+        assert_eq!(
+            store.verified_head().expect("no classification effects"),
+            head
+        );
         assert_eq!(
             store
                 .read()
@@ -132,22 +144,26 @@ proptest::proptest! {
                 .values["state"],
             RuntimeValue::String("activated".into())
         );
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn graph_classify_refuses_uninstalled_and_exhausted_reads_and_captures_hidden_rows(high in 101i64..100_000) {
+#[test]
+fn graph_classify_refuses_uninstalled_and_exhausted_reads_and_captures_hidden_rows() {
+    assert_hegel(5, |tc| {
+        let high = draw(&tc, 101i64..100_000);
         let (model, input, class) = fixture(10);
         let mut store = HostStore::open_in_memory(model.clone()).expect("cell");
         assert!(matches!(
             evaluate(&store, &class, MAIN_WORLD, &mut |_, _| VisibleItem::Visible),
             Err(ClassificationError::Incomplete)
         ));
-        store.install_definitions(model, input, Some(0), "test").expect("install");
+        store
+            .install_definitions(model, input, Some(0), "test")
+            .expect("install");
         store.commit(&put(high)).expect("base");
         assert!(matches!(
-            evaluate(&store, &class, MAIN_WORLD, &mut |_, _| { VisibleItem::Exhausted }),
+            evaluate(&store, &class, MAIN_WORLD, &mut |_, _| {
+                VisibleItem::Exhausted
+            }),
             Err(ClassificationError::Incomplete)
         ));
         let hidden = evaluate(&store, &class, MAIN_WORLD, &mut |_, _| VisibleItem::Hidden)
@@ -162,21 +178,25 @@ proptest::proptest! {
         );
         let (_, _, foreign) = fixture(9);
         assert!(matches!(
-            evaluate(&store, &foreign, MAIN_WORLD, &mut |_, _| { VisibleItem::Visible }),
+            evaluate(&store, &foreign, MAIN_WORLD, &mut |_, _| {
+                VisibleItem::Visible
+            }),
             Err(ClassificationError::Incomplete)
         ));
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn graph_classify_refuses_a_commit_during_visibility(high in 101i64..100_000) {
+#[test]
+fn graph_classify_refuses_a_commit_during_visibility() {
+    assert_hegel(5, |tc| {
+        let high = draw(&tc, 101i64..100_000);
         let (model, input, class) = fixture(10);
         let dir = tempfile::tempdir().expect("temporary cell");
         let path = dir.path().join("cell.sqlite");
         let mut store =
             HostStore::open(&path, model.clone(), StoreOptions::default()).expect("cell");
-        store.install_definitions(model.clone(), input, Some(0), "test").expect("install");
+        store
+            .install_definitions(model.clone(), input, Some(0), "test")
+            .expect("install");
         store.commit(&put(high)).expect("base");
         let mut writer =
             HostStore::open(&path, model, StoreOptions::default()).expect("concurrent writer");
@@ -187,7 +207,7 @@ proptest::proptest! {
             }),
             Err(ClassificationError::Incomplete)
         ));
-    }
+    });
 }
 
 fn catalog_access(
@@ -241,16 +261,18 @@ fn catalog_access(
     );
     (pdp, request)
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn graph_catalog_reads_exact_member_ids_through_slice_and_kernel_pdp(budget in 10u32..100) {
+#[test]
+fn graph_catalog_reads_exact_member_ids_through_slice_and_kernel_pdp() {
+    assert_hegel(5, |tc| {
         use norn_cell::catalog::CatalogSnapshot;
         use norn_cell::reactive::{ReactiveLimits, SliceQuery};
         use norn_ir::definition_catalog::{Member, MemberRef};
+        let budget = draw(&tc, 10u32..100);
         let (model, input, _) = fixture(budget);
         let mut store = HostStore::open_in_memory(model.clone()).expect("cell");
-        store.install_definitions(model, input, Some(0), "test").expect("install");
+        store
+            .install_definitions(model, input, Some(0), "test")
+            .expect("install");
         let snapshot = CatalogSnapshot::read_active(&store, &BTreeSet::new()).expect("catalog");
         let head = store.verified_head().expect("head");
         let limits = ReactiveLimits::from_profile(&ResourceLimitProfile::norn_limits_v1());
@@ -262,7 +284,9 @@ proptest::proptest! {
         };
         let (pdp, request) = catalog_access(&["norn.read"]);
         let scope = request.scope().expect("scope");
-        let result = snapshot.read(&query, &limits, &pdp, &request, scope).expect("ordinary read");
+        let result = snapshot
+            .read(&query, &limits, &pdp, &request, scope)
+            .expect("ordinary read");
         assert_eq!(result.items.len(), 2);
         assert_eq!(result.commit_seq, head.commits);
         let member: MemberRef =
@@ -272,13 +296,19 @@ proptest::proptest! {
             MemberRef {
                 artifact_id: "test.Scrap.entity".into(),
                 version: "1.0.0".into(),
-                member: Member::Type { type_name: "test.Scrap".into() }
+                member: Member::Type {
+                    type_name: "test.Scrap".into()
+                }
             }
         );
         query.object_type = "norn.catalog.Property".into();
         query.filter.clear();
         assert_eq!(
-            snapshot.read(&query, &limits, &pdp, &request, scope).expect("properties").items.len(),
+            snapshot
+                .read(&query, &limits, &pdp, &request, scope)
+                .expect("properties")
+                .items
+                .len(),
             3
         );
         let (denied, _) = catalog_access(&["norn.admin"]);
@@ -305,7 +335,10 @@ proptest::proptest! {
         let mut truncated = limits;
         truncated.max_canonical_bytes = 1;
         assert!(
-            !snapshot.read(&query, &truncated, &pdp, &request, scope).expect("byte bound").complete
+            !snapshot
+                .read(&query, &truncated, &pdp, &request, scope)
+                .expect("byte bound")
+                .complete
         );
         truncated = limits;
         for (scan, limit, complete) in [(1, 1, true), (0, 1, false), (1, 2, false)] {
@@ -327,5 +360,5 @@ proptest::proptest! {
         )];
         assert!(store.commit(&forbidden).is_err());
         assert_eq!(store.verified_head().expect("read emits nothing"), head);
-    }
+    });
 }

@@ -928,6 +928,7 @@ mod tests {
         reason = "test assertions"
     )]
     use super::*;
+    use crate::hegel_support::{assert_hegel, draw};
     use crate::test_door::TestCommit as _;
     use crate::{CommitBatch, Consumption, EffectRow, HostStore, MAIN_WORLD, Model, OutboxCommand};
 
@@ -986,10 +987,10 @@ mod tests {
         (store, outcome)
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(4))]
-        #[test]
-            fn results_events_and_journal_share_one_scoped_body_and_one_ddl(width in 10_000usize..14_000) {
+    #[test]
+    fn results_events_and_journal_share_one_scoped_body_and_one_ddl() {
+        assert_hegel(4, |tc| {
+            let width = draw(&tc, 10_000usize..14_000);
             let (store, outcome) = result_store(width);
             let body = canonical_json(&outcome).expect("body");
             let count: i64 = store
@@ -1003,9 +1004,11 @@ mod tests {
             assert_eq!(count, 1);
             let event_bytes: i64 = store
                 .conn
-                .query_row(r#"SELECT SUM(octet_length("event")) FROM "_norn_ledger""#, &[], |row| {
-                    row.get(0)
-                })
+                .query_row(
+                    r#"SELECT SUM(octet_length("event")) FROM "_norn_ledger""#,
+                    &[],
+                    |row| row.get(0),
+                )
                 .expect("event bytes");
             assert!(event_bytes < 1024);
             let journal_bytes: i64 = store
@@ -1016,7 +1019,10 @@ mod tests {
                     |row| row.get(0),
                 )
                 .expect("journal bytes");
-            assert!(journal_bytes < 20_000, "journal must contain references: {journal_bytes}");
+            assert!(
+                journal_bytes < 20_000,
+                "journal must contain references: {journal_bytes}"
+            );
             let ddl = canonical_json(store.read().model().ddl_sql()).expect("ddl");
             let ddl_count: i64 = store
                 .conn
@@ -1027,15 +1033,23 @@ mod tests {
                 )
                 .expect("ddl count");
             assert_eq!(ddl_count, 1);
-            assert_eq!(store.read().runs("read-1").expect("runs")[0].outcome, outcome);
             assert_eq!(
-                store.read().ledger(0).expect("events")[0].event.get("result"),
+                store.read().runs("read-1").expect("runs")[0].outcome,
+                outcome
+            );
+            assert_eq!(
+                store.read().ledger(0).expect("events")[0]
+                    .event
+                    .get("result"),
                 Some(&outcome)
             );
             let record = store.export_record(2).expect("export").expect("record");
             assert_eq!(record.entries[0].event.get("result"), Some(&outcome));
             assert_eq!(record.format, crate::export::EXPORT_FORMAT);
-            store.read().verify_ledger().expect("logical hashes unchanged");
+            store
+                .read()
+                .verify_ledger()
+                .expect("logical hashes unchanged");
             store
                 .conn
                 .execute(
@@ -1044,13 +1058,20 @@ mod tests {
                 )
                 .expect("legacy fixture");
             assert_eq!(store.export_record(2).expect("inline export"), Some(record));
-        }
+        });
+    }
 
-        #[test]
-            fn missing_changed_and_cross_scope_payloads_fail_closed(width in 10_000usize..14_000) {
+    #[test]
+    fn missing_changed_and_cross_scope_payloads_fail_closed() {
+        assert_hegel(4, |tc| {
+            let width = draw(&tc, 10_000usize..14_000);
             let (store, outcome) = result_store(width);
-            let hash = digest("org_demo/dev", MAIN_WORLD, &canonical_json(&outcome).expect("body"))
-                .expect("hash");
+            let hash = digest(
+                "org_demo/dev",
+                MAIN_WORLD,
+                &canonical_json(&outcome).expect("body"),
+            )
+            .expect("hash");
             store
                 .conn
                 .execute(
@@ -1069,13 +1090,19 @@ mod tests {
             assert!(store.read().ledger(0).is_err());
             store
                 .conn
-                .execute(r#"DELETE FROM "_norn_payload" WHERE "hash"=?1"#, params![hash])
+                .execute(
+                    r#"DELETE FROM "_norn_payload" WHERE "hash"=?1"#,
+                    params![hash],
+                )
                 .expect("remove fixture payload");
             assert!(store.export_record(2).is_err());
-        }
+        });
+    }
 
-        #[test]
-            fn references_cannot_hide_payload_bytes_from_history_budgets(width in 10_000usize..14_000) {
+    #[test]
+    fn references_cannot_hide_payload_bytes_from_history_budgets() {
+        assert_hegel(4, |tc| {
+            let width = draw(&tc, 10_000usize..14_000);
             let (store, _) = result_store(width);
             let limits = crate::reactive::ReactiveLimits {
                 max_candidate_bytes_per_commit: 1024,
@@ -1085,7 +1112,11 @@ mod tests {
             };
             let mut budget = crate::reactive::DecodeBudget::new(&limits);
             assert!(
-                store.read().ledger_page_with_budget(0, 1, &mut budget).expect("budget").is_none()
+                store
+                    .read()
+                    .ledger_page_with_budget(0, 1, &mut budget)
+                    .expect("budget")
+                    .is_none()
             );
             let bytes = crate::export::record_decode_bytes(&store.conn, 2)
                 .expect("logical bytes")
@@ -1093,18 +1124,21 @@ mod tests {
             assert!(bytes > 400_000);
             store
                 .conn
-                .execute(r#"DELETE FROM "_norn_export_payload" WHERE "commit_seq"=2"#, &[])
+                .execute(
+                    r#"DELETE FROM "_norn_export_payload" WHERE "commit_seq"=2"#,
+                    &[],
+                )
                 .expect("remove length index");
             assert!(
                 store.export_record(2).is_err(),
                 "missing length bindings must refuse before loading bodies"
             );
-        }
+        });
     }
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(4))]
-        #[test]
-            fn result_references_must_match_the_commands_world(width in 10_000usize..14_000) {
+    #[test]
+    fn result_references_must_match_the_commands_world() {
+        assert_hegel(4, |tc| {
+            let width = draw(&tc, 10_000usize..14_000);
             let (store, outcome) = result_store(width);
             let other = encode_result(&store.conn, "org_demo/dev", "other", &outcome)
                 .expect("valid other-world reference");
@@ -1116,10 +1150,13 @@ mod tests {
                 )
                 .expect("substitute fixture reference");
             assert!(store.read().runs("read-1").is_err());
-        }
+        });
+    }
 
-        #[test]
-            fn journal_sequence_is_bound_before_decoding_referenced_content(width in 10_000usize..14_000) {
+    #[test]
+    fn journal_sequence_is_bound_before_decoding_referenced_content() {
+        assert_hegel(4, |tc| {
+            let width = draw(&tc, 10_000usize..14_000);
             let (store, _) = result_store(width);
             let encoded: String = store
                 .conn
@@ -1133,7 +1170,10 @@ mod tests {
                 serde_json::from_str(encoded.strip_prefix(PREFIX).expect("version prefix"))
                     .expect("packed manifest");
             packed.inline = "not JSON".to_owned();
-            let encoded = format!("{PREFIX}{}", serde_json::to_string(&packed).expect("fixture"));
+            let encoded = format!(
+                "{PREFIX}{}",
+                serde_json::to_string(&packed).expect("fixture")
+            );
             assert!(
                 matches!(
                     decode_export(&store.conn, &encoded, 1),
@@ -1142,16 +1182,19 @@ mod tests {
                 "foreign row must refuse before parsing inline JSON"
             );
             assert!(
-                matches!(decode_export(&store.conn, &encoded, 2), Err(CellError::Json(_))),
+                matches!(
+                    decode_export(&store.conn, &encoded, 2),
+                    Err(CellError::Json(_))
+                ),
                 "matching sequence reaches the intentionally malformed inline JSON"
             );
-        }
+        });
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        #[test]
-            fn local_reference_envelopes_preserve_the_admitted_json_nesting_depth(depth in 1usize..=76) {
+    #[test]
+    fn local_reference_envelopes_preserve_the_admitted_json_nesting_depth() {
+        assert_hegel(5, |tc| {
+            let depth = draw(&tc, 1usize..=76);
             let mut store =
                 HostStore::open_in_memory(Model::from_definitions(&[], &[]).expect("model"))
                     .expect("store");
@@ -1160,18 +1203,23 @@ mod tests {
                 nested = Value::Array(vec![nested]);
             }
             let mut input = batch("nested");
-            input.events.push(norn_ir::runtime_object! { "type" => "nested", "body" => nested });
+            input
+                .events
+                .push(norn_ir::runtime_object! { "type" => "nested", "body" => nested });
             store.commit(&input).expect("nested event commits");
-            let record = store.export_record(1).expect("nested journal decodes").expect("record");
+            let record = store
+                .export_record(1)
+                .expect("nested journal decodes")
+                .expect("record");
             assert_eq!(record.batch, input);
             assert_eq!(record.entries[0].event, record.batch.events[0]);
-        }
+        });
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(4))]
-        #[test]
-            fn export_rebuild_interns_results_again_without_expanding_stored_copies(width in 10_000usize..14_000) {
+    #[test]
+    fn export_rebuild_interns_results_again_without_expanding_stored_copies() {
+        assert_hegel(4, |tc| {
+            let width = draw(&tc, 10_000usize..14_000);
             let (store, outcome) = result_store(width);
             let records = (1..=2)
                 .map(|seq| store.export_record(seq).expect("export").expect("record"))
@@ -1182,7 +1230,10 @@ mod tests {
                 &records[1].hash().expect("head hash"),
             )
             .expect("verified replay");
-            assert_eq!(rebuilt.read().runs("read-1").expect("restored runs")[0].outcome, outcome);
+            assert_eq!(
+                rebuilt.read().runs("read-1").expect("restored runs")[0].outcome,
+                outcome
+            );
             let body = canonical_json(&outcome).expect("body");
             let count: i64 = rebuilt
                 .conn
@@ -1202,13 +1253,13 @@ mod tests {
                 )
                 .expect("stored outcome");
             assert!(raw.starts_with(PREFIX));
-        }
+        });
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        #[test]
-            fn decomposed_scope_preserves_the_existing_nfc_journal_behavior(prefix in "[a-z]{0,20}") {
+    #[test]
+    fn decomposed_scope_preserves_the_existing_nfc_journal_behavior() {
+        assert_hegel(5, |tc| {
+            let prefix = draw(&tc, "[a-z]{0,20}");
             let mut store =
                 HostStore::open_in_memory(Model::from_definitions(&[], &[]).expect("model"))
                     .expect("store");
@@ -1217,20 +1268,27 @@ mod tests {
             store.bind("scope", scope).expect("binding");
             let mut input = batch("unicode-scope");
             input.scope = scope.to_owned();
-            input.events.push(norn_ir::runtime_object! { "type" => "unicode.scope" });
+            input
+                .events
+                .push(norn_ir::runtime_object! { "type" => "unicode.scope" });
             store.commit(&input).expect("existing scope commits");
-            let record =
-                store.export_record(1).expect("normalized journal decodes").expect("record");
+            let record = store
+                .export_record(1)
+                .expect("normalized journal decodes")
+                .expect("record");
             assert_eq!(record.batch.scope, format!("org_{prefix}é/dev"));
-            assert_eq!(record.batch.scope, normalized(scope).expect("canonical scope"));
+            assert_eq!(
+                record.batch.scope,
+                normalized(scope).expect("canonical scope")
+            );
             store.read().verify_ledger().expect("unchanged chain");
-        }
+        });
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(4))]
-        #[test]
-            fn missing_ledger_bindings_refuse_without_reinterpreting_legacy_lookalikes(width in 10_000usize..14_000) {
+    #[test]
+    fn missing_ledger_bindings_refuse_without_reinterpreting_legacy_lookalikes() {
+        assert_hegel(4, |tc| {
+            let width = draw(&tc, 10_000usize..14_000);
             let (store, _) = result_store(width);
             store
                 .conn
@@ -1244,15 +1302,19 @@ mod tests {
             input.events.push(norn_ir::runtime_object! { "type" => "command.result", "result" => norn_ir::runtime_object! { "$nornPayload" => "literal-user-data" } });
             legacy.commit(&input).expect("literal event");
             assert_eq!(
-                legacy.read().ledger(0).expect("literal event remains readable")[0].event,
+                legacy
+                    .read()
+                    .ledger(0)
+                    .expect("literal event remains readable")[0]
+                    .event,
                 input.events[0]
             );
-        }
+        });
     }
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        #[test]
-            fn scoped_payloads_refuse_a_foreign_batch_without_partial_writes(width in 2000usize..5000) {
+    #[test]
+    fn scoped_payloads_refuse_a_foreign_batch_without_partial_writes() {
+        assert_hegel(5, |tc| {
+            let width = draw(&tc, 2000usize..5000);
             let mut store =
                 HostStore::open_in_memory(Model::from_definitions(&[], &[]).expect("model"))
                     .expect("store");
@@ -1261,13 +1323,18 @@ mod tests {
             input.scope = "org_other/dev".to_owned();
             input.events.push(norn_ir::runtime_object! { "type" => "command.result", "result" => norn_ir::runtime_object! { "body" => "x".repeat(width) } });
             assert!(store.commit(&input).is_err());
-            assert_eq!(store.read().verify_ledger().expect("unchanged ledger").seq, 0);
+            assert_eq!(
+                store.read().verify_ledger().expect("unchanged ledger").seq,
+                0
+            );
             let rows: i64 = store
                 .conn
-                .query_row(r#"SELECT COUNT(*) FROM "_norn_payload""#, &[], |row| row.get(0))
+                .query_row(r#"SELECT COUNT(*) FROM "_norn_payload""#, &[], |row| {
+                    row.get(0)
+                })
                 .expect("content count");
             assert_eq!(rows, 0);
-        }
+        });
     }
 }
 
@@ -1275,24 +1342,38 @@ mod tests {
 #[allow(clippy::expect_used, reason = "canonical body equivalence")]
 mod body_tests {
     use super::*;
-    use proptest::prelude::*;
+    use crate::hegel_support::{TestCase, assert_hegel, draw, gs};
 
-    fn values() -> impl Strategy<Value = Value> {
-        let leaf = prop_oneof![
-            Just(Value::Null),
-            any::<bool>().prop_map(Value::Bool),
-            (-10_000i64..10_000, 0u32..1_000).prop_map(|(n, fraction)| {
+    fn value(tc: &TestCase, depth: u8) -> Value {
+        let branches = if depth == 0 { 4 } else { 6 };
+        match draw(tc, 0u8..branches) {
+            0 => Value::Null,
+            1 => Value::Bool(tc.draw(gs::booleans())),
+            2 => {
+                let n = draw(tc, -10_000i64..10_000);
+                let fraction = draw(tc, 0u32..1_000);
                 Value::from_json_text(format!("{n}.{fraction:03}")).expect("decimal")
-            }),
-            "[a-zA-Z0-9 \"\\\\\u{7f}\u{e9}\u{301}\u{1f600}\n\t]{0,8}".prop_map(Value::String),
-        ];
-        leaf.prop_recursive(4, 64, 6, |inner| {
-            prop_oneof![
-                prop::collection::vec(inner.clone(), 0..6).prop_map(Value::Array),
-                prop::collection::btree_map("[a-z\u{e9}\u{301}\"_]{0,4}", inner, 0..6)
-                    .prop_map(Value::Object),
-            ]
-        })
+            }
+            3 => Value::String(draw(
+                tc,
+                "[a-zA-Z0-9 \"\\\\\u{7f}\u{e9}\u{301}\u{1f600}\n\t]{0,8}",
+            )),
+            4 => Value::Array(
+                (0..draw(tc, 0usize..6))
+                    .map(|_| value(tc, depth.saturating_sub(1)))
+                    .collect(),
+            ),
+            _ => Value::Object(
+                (0..draw(tc, 0usize..6))
+                    .map(|_| {
+                        (
+                            draw(tc, "[a-z\u{e9}\u{301}\"_]{0,4}"),
+                            value(tc, depth.saturating_sub(1)),
+                        )
+                    })
+                    .collect(),
+            ),
+        }
     }
 
     fn agrees(body: &Body, value: &Value) -> bool {
@@ -1314,27 +1395,31 @@ mod body_tests {
         }
     }
 
-    proptest! {
-        /// Every node's composed body is byte-for-byte its Norn1 canonical
-        /// JSON, keys needing NFC and escapes included.
-        #[test]
-        fn composed_bodies_equal_canonical_json(value in values()) {
+    /// Every node's composed body is byte-for-byte its Norn1 canonical
+    /// JSON, keys needing NFC and escapes included.
+    #[test]
+    fn composed_bodies_equal_canonical_json() {
+        assert_hegel(256, |tc| {
+            let value = value(&tc, 4);
             match bodies(&value) {
-                Ok(body) => prop_assert!(agrees(&body, &value)),
-                Err(_) => prop_assert!(canonical_json(&value).is_err()),
+                Ok(body) => assert!(agrees(&body, &value)),
+                Err(_) => assert!(canonical_json(&value).is_err()),
             }
-        }
+        });
+    }
 
-        /// INGEST-PACK-ONE-PASS-1: every node's span of the canonical text
-        /// is its composed body, with the members the parsed text has.
-        #[test]
-        fn spans_are_composed_bodies(value in values()) {
+    /// INGEST-PACK-ONE-PASS-1: every node's span of the canonical text
+    /// is its composed body, with the members the parsed text has.
+    #[test]
+    fn spans_are_composed_bodies() {
+        assert_hegel(256, |tc| {
+            let value = value(&tc, 4);
             if let Ok(text) = canonical_json(&value) {
                 let parsed: Value = serde_json::from_str(&text).expect("canonical text parses");
                 let body = bodies(&parsed).expect("canonical text composes");
                 let tree = spans(&text);
-                prop_assert!(tree.is_some_and(|tree| spans_agree(&text, &tree, &body, &parsed)));
+                assert!(tree.is_some_and(|tree| spans_agree(&text, &tree, &body, &parsed)));
             }
-        }
+        });
     }
 }

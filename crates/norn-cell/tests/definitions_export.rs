@@ -8,6 +8,7 @@
 )]
 
 use super::builders::{install_input, put_row, writes_batch};
+use crate::hegel_support::{assert_hegel, draw};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 
@@ -78,10 +79,10 @@ fn rebuild_history(store: &HostStore) -> HostStore {
     .expect("rebuild authenticated history")
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn modified_before_after_migration_uses_pinned_model_without_changing_commitments(code in "code-[a-z]{1,14}") {
+#[test]
+fn modified_before_after_migration_uses_pinned_model_without_changing_commitments() {
+    assert_hegel(5, |tc| {
+        let code = draw(&tc, "code-[a-z]{1,14}");
         let (base, canonical) = definitions(false);
         let mut store = HostStore::open_in_memory(base.clone()).expect("store");
         store
@@ -151,7 +152,11 @@ proptest::proptest! {
             forged_before[property] = forged;
             assert!(
                 store
-                    .commit(&batch(3, values.clone(), vec![event(forged_before, after.clone())],))
+                    .commit(&batch(
+                        3,
+                        values.clone(),
+                        vec![event(forged_before, after.clone())],
+                    ))
                     .is_err(),
                 "forged before property {property}"
             );
@@ -186,22 +191,32 @@ proptest::proptest! {
             ("defaulted", Some("new default")),
             ("later", None),
         ]);
-        store.install_definitions(later, input(canonical, 4), Some(3), SCOPE).expect("later model");
+        store
+            .install_definitions(later, input(canonical, 4), Some(3), SCOPE)
+            .expect("later model");
         store
             .read()
             .verify_event_snapshots("main", &authentic)
             .expect("historical event uses its emitting model");
         rebuild_history(&store);
-    }
+    });
+}
 
-    #[test]
-    fn modified_before_replays_schema_cycles_with_equal_endpoint_hashes(code in "code-[a-z]{1,14}") {
+#[test]
+fn modified_before_replays_schema_cycles_with_equal_endpoint_hashes() {
+    assert_hegel(5, |tc| {
+        let code = draw(&tc, "code-[a-z]{1,14}");
         let (model_a, canonical_a) = definitions_with_fields(&[("note", Some("declared"))]);
         let (model_b, canonical_b) = definitions(false);
         let original_hash = model_a.model_hash().to_owned();
         let mut store = HostStore::open_in_memory(model_a.clone()).expect("store");
         store
-            .install_definitions(model_a.clone(), input(canonical_a.clone(), 1), Some(0), SCOPE)
+            .install_definitions(
+                model_a.clone(),
+                input(canonical_a.clone(), 1),
+                Some(0),
+                SCOPE,
+            )
             .expect("install A");
         store
             .commit(&batch(1, json!({"code":code.as_str(),"note":null})))
@@ -218,7 +233,10 @@ proptest::proptest! {
             .object("main", "install.Item", "one")
             .expect("current projection")
             .expect("fact");
-        assert_eq!(current.version, 1, "schema changes do not advance fact versions");
+        assert_eq!(
+            current.version, 1,
+            "schema changes do not advance fact versions"
+        );
         assert_eq!(current.values["note"], RuntimeValue::from("declared"));
         let original = store
             .read()
@@ -254,7 +272,10 @@ proptest::proptest! {
             .verify_event_snapshots("main", &authentic)
             .expect("equal endpoint model hashes still replay intermediate schemas");
         let rebuilt = rebuild_history(&store);
-        rebuilt.read().verify_event_snapshots("main", &authentic).expect("replayed before proof");
+        rebuilt
+            .read()
+            .verify_event_snapshots("main", &authentic)
+            .expect("replayed before proof");
         assert_eq!(
             rebuilt
                 .read()
@@ -264,7 +285,7 @@ proptest::proptest! {
                 .values["code"],
             RuntimeValue::from("b")
         );
-    }
+    });
 }
 
 fn admission_receipt(checker_version: &str, expr_profile: &str) -> (String, String) {
@@ -302,16 +323,11 @@ fn definition_journals_bind_the_installed_version_and_receipt() {
         .enable_all()
         .build()
         .expect("runtime");
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(5),
-        &(11u64..1000),
-        |at| {
-            runtime
-                .block_on(readmission_export_restores_the_receipt_and_original_prefix_exactly(at));
-            runtime.block_on(typed_install_tampering_version_jumps_and_untyped_schema_changes_fail_independent_verification(at));
-            Ok(())
-        },
-    );
+    assert_hegel(5, |tc| {
+        let at = draw(&tc, 11u64..1000);
+        runtime.block_on(readmission_export_restores_the_receipt_and_original_prefix_exactly(at));
+        runtime.block_on(typed_install_tampering_version_jumps_and_untyped_schema_changes_fail_independent_verification(at));
+    });
 }
 
 async fn readmission_export_restores_the_receipt_and_original_prefix_exactly(at: u64) {
@@ -377,6 +393,7 @@ async fn readmission_export_restores_the_receipt_and_original_prefix_exactly(at:
 async fn typed_install_tampering_version_jumps_and_untyped_schema_changes_fail_independent_verification(
     at: u64,
 ) {
+    type Tamper = fn(&mut norn_cell::export::ExportRecord, &Model);
     let directory = tempfile::tempdir().expect("directory");
     let (v1, json1) = definitions(false);
     let (v2, json2) = definitions(true);
@@ -392,7 +409,6 @@ async fn typed_install_tampering_version_jumps_and_untyped_schema_changes_fail_i
     let second = store.export_record(2).expect("record").expect("second");
     let mut exporter = Exporter::local(&directory.path().join("export")).expect("exporter");
     exporter.append(&first).await.expect("first");
-    type Tamper = fn(&mut norn_cell::export::ExportRecord, &Model);
     let cases: [(&str, bool, Tamper); 5] = [
         (
             "receipt cannot advance definitions without typed state",

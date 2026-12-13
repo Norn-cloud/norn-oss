@@ -22,6 +22,28 @@ fn active_install<E: SqlEngine>(
     Ok(active)
 }
 
+fn verify_admission(
+    previous: Option<&InstalledDefinitionSet>,
+    install: &DefinitionInstallContext<'_>,
+) -> Result<(), CellError> {
+    if install.input.readmission.is_some() {
+        let previous = previous.ok_or_else(|| {
+            CellError::DefinitionReceiptInvalid(
+                "readmission requires an active definitions version".to_owned(),
+            )
+        })?;
+        validate_readmission(
+            previous,
+            install.candidate_model,
+            install.input,
+            install.expected_version,
+        )?;
+    } else if let Some(receipt) = &install.input.admission_receipt {
+        verify_admission_receipt(receipt, &install.input.receipt_sha256)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn preflight_definition_install<E: SqlEngine>(
     engine: &E,
     previous_model: &Model,
@@ -49,21 +71,7 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
     preflight_riding(engine, install)?;
     let (layout, layout_revision) =
         resolve_layout_snapshot(previous.as_ref(), install.input.layout.as_deref())?;
-    if install.input.readmission.is_some() {
-        let previous = previous.as_ref().ok_or_else(|| {
-            CellError::DefinitionReceiptInvalid(
-                "readmission requires an active definitions version".to_owned(),
-            )
-        })?;
-        validate_readmission(
-            previous,
-            install.candidate_model,
-            install.input,
-            install.expected_version,
-        )?;
-    } else if let Some(receipt) = &install.input.admission_receipt {
-        verify_admission_receipt(receipt, &install.input.receipt_sha256)?;
-    }
+    verify_admission(previous.as_ref(), install)?;
     let scope_ref = crate::definition_scope::effective_cell_scope(engine, cell_scope)?;
     let candidate = install.candidate_model;
     let candidate_set = install.input.canonical_set.as_str();

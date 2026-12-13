@@ -8,6 +8,7 @@
     reason = "bounded native correspondence"
 )]
 
+use crate::hegel_support::{Gen, assert_hegel, draw, gs};
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::test_door::TestCommit as _;
@@ -187,8 +188,8 @@ fn assert_native_oracle(
         let mut law = decls[1].clone();
         law["artifactId"] = json!("bounded_joint");
         law["payload"]["id"] = json!("bounded_joint");
-        law["payload"]["condition"] = json!("true");
-        law["payload"]["response"]["expression"] = json!("self.loss_fine_g == 1");
+        law["payload"]["condition"] = json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":0}});
+        law["payload"]["response"]["expression"] = json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"quantity","amount":{"scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},"unit":{"system":"ucum","code":"g"}},"op":{"kind":"read","path":{"alias":"self","property":"loss_fine_g"}}},{"id":1,"ty":{"kind":"quantity","amount":{"scale":3,"lo":"1.000","hi":"1.000"},"unit":{"system":"ucum","code":"g"}},"op":{"kind":"const","value":{"kind":"decimal","value":"1.000"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}});
         decls.as_array_mut().expect("source").push(law);
     }
     for art in decls.as_array_mut().expect("artifacts") {
@@ -338,28 +339,29 @@ fn replay(pool: &[ArtifactEnvelope], model: &Model, catalog: &TypeCatalog<'_>, r
 
 #[test]
 fn every_bounded_initialization_and_transition_matches_native_commit() {
-    for (joint, disabled, root, edges) in [
-        (false, false, "draft", 7),
-        (true, false, "draft", 4),
-        (false, true, "draft", 6),
-        (true, true, "draft", 3),
-        (false, false, "measured", 7),
-        (false, false, "approved", 7),
-    ] {
-        assert_native_oracle(joint, disabled, 2, root, Some(edges));
-    }
+    norn_testkit::finite::check_property(
+        [
+            (false, false, "draft", 7),
+            (true, false, "draft", 4),
+            (false, true, "draft", 6),
+            (true, true, "draft", 3),
+            (false, false, "measured", 7),
+            (false, false, "approved", 7),
+        ],
+        |(joint, disabled, root, edges)| {
+            assert_native_oracle(joint, disabled, 2, root, Some(edges));
+        },
+    );
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(8))]
-    #[test]
-    fn generated_frozen_contexts_preserve_native_correspondence(
-        input in 1_u8..6,
-        joint in proptest::prelude::any::<bool>(),
-        disabled in proptest::prelude::any::<bool>(),
-    ) {
+#[test]
+fn generated_frozen_contexts_preserve_native_correspondence() {
+    assert_hegel(8, |tc| {
+        let input = draw(&tc, 1_u8..6);
+        let joint = draw(&tc, Gen(gs::booleans()));
+        let disabled = draw(&tc, Gen(gs::booleans()));
         assert_native_oracle(joint, disabled, input, "draft", None);
-    }
+    });
 }
 
 #[test]
@@ -372,25 +374,28 @@ fn invariants_nullables_and_exact_decimal_match_native_commit() {
     let model = Model::from_definitions_with_interfaces(&defs, &[], &interfaces).expect("model");
     let catalog = TypeCatalog::new(defs.iter()).with_interfaces(interfaces.iter());
     let tiny = "0.0000000001";
-    for (qty, units, factor, exp_init, exp_edges) in [
-        (vec!["5", "10"], vec!["\"each\"", "null"], "0.5", 2, 3),
-        (vec!["10"], vec!["\"each\""], tiny, 1, 2),
-        (vec!["10"], vec!["\"each\""], "0", 0, 0),
-    ] {
-        let frozen = serde_json::from_value(json!({
-            "quantity":qty, "unit":units, "currency":["null"], "a":[factor], "b":[factor]
-        }))
-        .expect("domains");
-        let bounds = Bounds {
-            object_type: "test.ExactOrder".into(),
-            property: "status".into(),
-            seed: 0,
-            frozen,
-        };
-        let graph = admitted(&source, &bounds, "typed-core-lifecycle-prestate-v1");
-        assert_eq!(graph.inputs.invariants.len(), 4);
-        let counts = (graph.initial.len(), graph.edges.len());
-        assert_eq!(counts, (exp_init, exp_edges));
-        assert_graph_oracle("test.ExactOrder", &model, &catalog, &graph);
-    }
+    norn_testkit::finite::check_property(
+        [
+            (vec!["5", "10"], vec!["\"each\"", "null"], "0.5", 2, 3),
+            (vec!["10"], vec!["\"each\""], tiny, 1, 2),
+            (vec!["10"], vec!["\"each\""], "0", 0, 0),
+        ],
+        |(qty, units, factor, exp_init, exp_edges)| {
+            let frozen = serde_json::from_value(json!({
+                "quantity":qty, "unit":units, "currency":["null"], "a":[factor], "b":[factor]
+            }))
+            .expect("domains");
+            let bounds = Bounds {
+                object_type: "test.ExactOrder".into(),
+                property: "status".into(),
+                seed: 0,
+                frozen,
+            };
+            let graph = admitted(&source, &bounds, "typed-core-lifecycle-prestate-v1");
+            assert_eq!(graph.inputs.invariants.len(), 4);
+            let counts = (graph.initial.len(), graph.edges.len());
+            assert_eq!(counts, (exp_init, exp_edges));
+            assert_graph_oracle("test.ExactOrder", &model, &catalog, &graph);
+        },
+    );
 }

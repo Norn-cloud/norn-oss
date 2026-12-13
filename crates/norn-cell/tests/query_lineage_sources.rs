@@ -10,105 +10,139 @@
 
 use super::query_support;
 use super::query_support::*;
+use crate::hegel_support::{TestCase, assert_hegel, draw};
 use norn_cell::compute::lineage::{ContributionSource, LineageDisclosure};
 use norn_cell::{HostStore, MAIN_WORLD};
 #[path = "support/query_lineage.rs"]
 mod lineage_support;
 use lineage_support::*;
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn scrap_yield_drills_from_294_over_300_to_exact_authorized_source_rows_and_documents(extra in 0usize..200) {
-        let (cell, plan, context, raws, _directory) = loaded_with_extra_source_bytes(extra);
-        let store = cell.owner();
-        let result = store.evaluate_question(&plan, context.clone(), |_| Ok(true)).expect("exact");
-        let trace = store
-            .trace_question(
-                &plan,
-                context,
-                &result.lineage_ref,
-                WEEK,
-                |_| Ok(true),
-                LineageDisclosure { values: &mut |_| Ok(true), source: &mut |_| Ok(true) },
-            )
-            .expect("source trace");
-        assert_eq!(trace.result, result);
-        assert_eq!(trace.contributions.len(), 4, "catalog tags are not numeric contributions");
-        assert_eq!(trace.result.rows[WEEK].totals[0].canonical(), "294");
-        assert_eq!(trace.result.rows[WEEK].totals[1].canonical(), "300");
-        let mapping = artifacts()
-            .into_iter()
-            .find(|a| a.artifact_id == "demo.scrap.mapping")
-            .expect("mapping declaration");
-        let pin = norn_checker::ArtifactRef::of(&mapping).expect("mapping identity");
-        for contribution in trace.contributions {
-            let ContributionSource::Resolved { provenance } = contribution.source else {
-                panic!("mapped source edge required")
-            };
-            let raw = raws
-                .iter()
-                .find(|r| {
-                    r.input.as_object().expect("envelope")["payload"].as_object().expect("payload")
-                        ["id"]
-                        .as_str()
-                        == Some(&contribution.fact.key)
-                })
-                .expect("sealed source row");
-            assert_eq!(
-                provenance.source_record_ref.record,
-                format!(
-                    "conversions/{}",
-                    raw.input.as_object().expect("envelope")["payload"]
-                        .as_object()
-                        .expect("payload")["source_row"]
-                        .as_str()
-                        .expect("semantic source row")
-                )
-            );
-            assert_eq!(provenance.document_ref.record, raw.provenance.source_id);
-            assert_eq!(
-                provenance.document_digest.as_deref().expect("values granted"),
-                raw.input.as_object().expect("envelope")["payload_digest"]
+#[allow(clippy::expect_used, reason = "test helper")]
+fn payload(input: &norn_ir::RuntimeValue) -> &norn_ir::RuntimeObject {
+    input.as_object().expect("envelope")["payload"]
+        .as_object()
+        .expect("payload")
+}
+
+#[test]
+fn scrap_yield_drills_from_294_over_300_to_exact_authorized_source_rows_and_documents() {
+    assert_hegel(3, |tc| {
+        scrap_yield_drills_from_294_over_300_to_exact_authorized_source_rows_and_documents_case(
+            &tc,
+        );
+    });
+}
+
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "test helper"
+)]
+fn scrap_yield_drills_from_294_over_300_to_exact_authorized_source_rows_and_documents_case(
+    tc: &TestCase,
+) {
+    let extra = draw(tc, 0usize..200);
+    let (cell, plan, context, raws, _directory) = loaded_with_extra_source_bytes(extra);
+    let store = cell.owner();
+    let result = store
+        .evaluate_question(&plan, context.clone(), |_| Ok(true))
+        .expect("exact");
+    let trace = store
+        .trace_question(
+            &plan,
+            context,
+            &result.lineage_ref,
+            WEEK,
+            |_| Ok(true),
+            LineageDisclosure {
+                values: &mut |_| Ok(true),
+                source: &mut |_| Ok(true),
+            },
+        )
+        .expect("source trace");
+    assert_eq!(trace.result, result);
+    assert_eq!(
+        trace.contributions.len(),
+        4,
+        "catalog tags are not numeric contributions"
+    );
+    assert_eq!(trace.result.rows[WEEK].totals[0].canonical(), "294");
+    assert_eq!(trace.result.rows[WEEK].totals[1].canonical(), "300");
+    let mapping = artifacts()
+        .into_iter()
+        .find(|a| a.artifact_id == "demo.scrap.mapping")
+        .expect("mapping declaration");
+    let pin = norn_checker::ArtifactRef::of(&mapping).expect("mapping identity");
+    for contribution in trace.contributions {
+        let ContributionSource::Resolved { provenance } = contribution.source else {
+            panic!("mapped source edge required")
+        };
+        let raw = raws
+            .iter()
+            .find(|r| payload(&r.input)["id"].as_str() == Some(&contribution.fact.key))
+            .expect("sealed source row");
+        assert_eq!(
+            provenance.source_record_ref.record,
+            format!(
+                "conversions/{}",
+                payload(&raw.input)["source_row"]
                     .as_str()
-                    .expect("digest")
-            );
-            assert_eq!(provenance.mapping_pin.artifact_id, "demo.scrap.mapping");
-            assert_eq!(provenance.mapping_pin.version, "0.1.0");
-            assert_eq!(provenance.mapping_pin.sha256, pin.sha256);
-            assert_eq!(provenance.source_record_ref.system, "synthetic-erpnext");
-            assert_eq!(provenance.document_ref.system, raw.provenance.source);
-            assert_eq!(provenance.bundle_digest.as_deref().map(str::len), Some(64));
-            assert!(
-                provenance.field_provenance.contains_key(&norn_ir::PropertyId("recovered".into()))
-            );
-            let proof = store
-                .read()
-                .fact_version_evidence_with_budget(
-                    MAIN_WORLD,
-                    TYPE,
-                    &contribution.fact.key,
-                    contribution.fact.version,
-                    &mut norn_cell::reactive::DecodeBudget::new(
-                        &norn_cell::reactive::ReactiveLimits::from_profile(
-                            &norn_ir::ResourceLimitProfile::norn_limits_v1(),
-                        ),
+                    .expect("semantic source row")
+            )
+        );
+        assert_eq!(provenance.document_ref.record, raw.provenance.source_id);
+        assert_eq!(
+            provenance
+                .document_digest
+                .as_deref()
+                .expect("values granted"),
+            raw.input.as_object().expect("envelope")["payload_digest"]
+                .as_str()
+                .expect("digest")
+        );
+        assert_eq!(provenance.mapping_pin.artifact_id, "demo.scrap.mapping");
+        assert_eq!(provenance.mapping_pin.version, "0.1.0");
+        assert_eq!(provenance.mapping_pin.sha256, pin.sha256);
+        assert_eq!(provenance.source_record_ref.system, "synthetic-erpnext");
+        assert_eq!(provenance.document_ref.system, raw.provenance.source);
+        assert_eq!(provenance.bundle_digest.as_deref().map(str::len), Some(64));
+        assert!(
+            provenance
+                .field_provenance
+                .contains_key(&norn_ir::PropertyId("recovered".into()))
+        );
+        let proof = store
+            .read()
+            .fact_version_evidence_with_budget(
+                MAIN_WORLD,
+                TYPE,
+                &contribution.fact.key,
+                contribution.fact.version,
+                &mut norn_cell::reactive::DecodeBudget::new(
+                    &norn_cell::reactive::ReactiveLimits::from_profile(
+                        &norn_ir::ResourceLimitProfile::norn_limits_v1(),
                     ),
-                )
-                .expect("numeric proof")
-                .expect("retained");
-            assert_eq!(contribution.fact_digest.as_deref(), Some(proof.snapshot_sha256()));
-            let receipt_hash = proof.receipt().hash.clone();
-            assert_eq!(contribution.receipt_hash, Some(receipt_hash));
-        }
+                ),
+            )
+            .expect("numeric proof")
+            .expect("retained");
+        assert_eq!(
+            contribution.fact_digest.as_deref(),
+            Some(proof.snapshot_sha256())
+        );
+        let receipt_hash = proof.receipt().hash.clone();
+        assert_eq!(contribution.receipt_hash, Some(receipt_hash));
     }
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn source_disclosure_is_independent_of_canonical_values_and_numeric_membership(extra in 0usize..200) {
+#[test]
+fn source_disclosure_is_independent_of_canonical_values_and_numeric_membership() {
+    assert_hegel(3, |tc| {
+        let extra = draw(&tc, 0usize..200);
         let (cell, plan, context, _, _directory) = loaded_with_extra_source_bytes(extra);
         let store = cell.owner();
-        let result = store.evaluate_question(&plan, context.clone(), |_| Ok(true)).expect("exact");
+        let result = store
+            .evaluate_question(&plan, context.clone(), |_| Ok(true))
+            .expect("exact");
         for values_allowed in [false, true] {
             for source_allowed in [false, true] {
                 let trace = store
@@ -162,16 +196,23 @@ proptest::proptest! {
                     ))
                 }
             ),
-            Err(norn_cell::CellError::ComputeRefused("synthetic.source_policy_unavailable"))
+            Err(norn_cell::CellError::ComputeRefused(
+                "synthetic.source_policy_unavailable"
+            ))
         ));
         assert_eq!(store.verified_head().expect("unchanged"), head);
-    }
+    });
+}
 
-    #[test]
-    fn value_derived_source_digests_follow_the_values_grant_not_the_sources_grant(extra in 0usize..200) {
+#[test]
+fn value_derived_source_digests_follow_the_values_grant_not_the_sources_grant() {
+    assert_hegel(3, |tc| {
+        let extra = draw(&tc, 0usize..200);
         let (cell, plan, context, _, _directory) = loaded_with_extra_source_bytes(extra);
-        let result =
-            cell.owner().evaluate_question(&plan, context.clone(), |_| Ok(true)).expect("exact");
+        let result = cell
+            .owner()
+            .evaluate_question(&plan, context.clone(), |_| Ok(true))
+            .expect("exact");
         let trace_with = |values_allowed: bool| {
             cell.owner()
                 .trace_question(
@@ -200,23 +241,38 @@ proptest::proptest! {
         }
         let wire = serde_json::to_string(&population).expect("wire");
         assert!(!wire.contains("documentDigest") && !wire.contains("bundleDigest"));
-        assert!(wire.contains("ERP-DOC/"), "unrelated Sources disclosure stays");
+        assert!(
+            wire.contains("ERP-DOC/"),
+            "unrelated Sources disclosure stays"
+        );
         let full = trace_with(true);
         for contribution in &full.contributions {
             let ContributionSource::Resolved { provenance } = &contribution.source else {
                 panic!("sources granted")
             };
-            assert_eq!(provenance.document_digest.as_deref().map(str::len), Some(64));
+            assert_eq!(
+                provenance.document_digest.as_deref().map(str::len),
+                Some(64)
+            );
             assert_eq!(provenance.bundle_digest.as_deref().map(str::len), Some(64));
         }
-        assert!(serde_json::to_string(&full).expect("wire").contains("documentDigest"));
-    }
+        assert!(
+            serde_json::to_string(&full)
+                .expect("wire")
+                .contains("documentDigest")
+        );
+    });
+}
 
-    #[test]
-    fn source_grants_apply_to_each_canonical_contribution_identity(extra in 0usize..200) {
+#[test]
+fn source_grants_apply_to_each_canonical_contribution_identity() {
+    assert_hegel(3, |tc| {
+        let extra = draw(&tc, 0usize..200);
         let (cell, plan, context, _, _directory) = loaded_with_extra_source_bytes(extra);
-        let result =
-            cell.owner().evaluate_question(&plan, context.clone(), |_| Ok(true)).expect("exact");
+        let result = cell
+            .owner()
+            .evaluate_question(&plan, context.clone(), |_| Ok(true))
+            .expect("exact");
         let trace = cell
             .owner()
             .trace_question(
@@ -240,19 +296,27 @@ proptest::proptest! {
                 assert!(provenance.document_digest.is_none() && provenance.bundle_digest.is_none());
             }
             assert_eq!(contribution.restricted, !selected);
-            assert_eq!(matches!(contribution.source, ContributionSource::Restricted), selected);
+            assert_eq!(
+                matches!(contribution.source, ContributionSource::Restricted),
+                selected
+            );
             assert_eq!(
                 matches!(contribution.source, ContributionSource::Resolved { .. }),
                 !selected
             );
         }
-    }
+    });
+}
 
-    #[test]
-    fn source_bundle_edge_survives_redelivery_and_real_cell_restart(extra in 0usize..200) {
+#[test]
+fn source_bundle_edge_survives_redelivery_and_real_cell_restart() {
+    assert_hegel(3, |tc| {
+        let extra = draw(&tc, 0usize..200);
         let (cell, plan, context, _, directory) = loaded_with_extra_source_bytes(extra);
-        let result =
-            cell.owner().evaluate_question(&plan, context.clone(), |_| Ok(true)).expect("exact");
+        let result = cell
+            .owner()
+            .evaluate_question(&plan, context.clone(), |_| Ok(true))
+            .expect("exact");
         let first = cell
             .owner()
             .trace_question(
@@ -261,7 +325,10 @@ proptest::proptest! {
                 &result.lineage_ref,
                 WEEK,
                 |_| Ok(true),
-                LineageDisclosure { values: &mut |_| Ok(true), source: &mut |_| Ok(true) },
+                LineageDisclosure {
+                    values: &mut |_| Ok(true),
+                    source: &mut |_| Ok(true),
+                },
             )
             .expect("source trace");
         let model = cell.owner().model().clone();
@@ -279,19 +346,22 @@ proptest::proptest! {
                 &result.lineage_ref,
                 WEEK,
                 |_| Ok(true),
-                LineageDisclosure { values: &mut |_| Ok(true), source: &mut |_| Ok(true) },
+                LineageDisclosure {
+                    values: &mut |_| Ok(true),
+                    source: &mut |_| Ok(true),
+                },
             )
             .expect("authenticated source after restart");
         assert_eq!(
             serde_json::to_value(first).expect("before"),
             serde_json::to_value(resumed).expect("after")
         );
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn source_budget_exhaustion_refuses_instead_of_returning_a_partial_trace(extra in 500_000usize..600_000) {
+#[test]
+fn source_budget_exhaustion_refuses_instead_of_returning_a_partial_trace() {
+    assert_hegel(3, |tc| {
+        let extra = draw(&tc, 500_000usize..600_000);
         let (cell, plan, context, _, _directory) = loaded_with_extra_source_bytes(extra);
         let result = cell
             .owner()
@@ -305,7 +375,10 @@ proptest::proptest! {
                 &result.lineage_ref,
                 WEEK,
                 |_| Ok(true),
-                LineageDisclosure { values: &mut |_| Ok(true), source: &mut |_| Ok(false) },
+                LineageDisclosure {
+                    values: &mut |_| Ok(true),
+                    source: &mut |_| Ok(false),
+                },
             )
             .expect("restricted source requires no document decode");
         assert_eq!(hidden.result, result);
@@ -316,19 +389,26 @@ proptest::proptest! {
                 &result.lineage_ref,
                 WEEK,
                 |_| Ok(true),
-                LineageDisclosure { values: &mut |_| Ok(true), source: &mut |_| Ok(true) }
+                LineageDisclosure {
+                    values: &mut |_| Ok(true),
+                    source: &mut |_| Ok(true)
+                }
             ),
-            Err(norn_cell::CellError::ComputeRefused("core.compute.bound_exceeded"))
+            Err(norn_cell::CellError::ComputeRefused(
+                "core.compute.bound_exceeded"
+            ))
         ));
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn corrupt_source_journal_refuses_while_numeric_membership_remains_pinned(extra in 0usize..200) {
+#[test]
+fn corrupt_source_journal_refuses_while_numeric_membership_remains_pinned() {
+    assert_hegel(3, |tc| {
+        let extra = draw(&tc, 0usize..200);
         let (cell, plan, context, _, directory) = loaded_with_extra_source_bytes(extra);
         let store = cell.owner();
-        let result = store.evaluate_question(&plan, context.clone(), |_| Ok(true)).expect("exact");
+        let result = store
+            .evaluate_question(&plan, context.clone(), |_| Ok(true))
+            .expect("exact");
         let id = "SYN-MELT-15-1";
         let receipt = store
             .read()
@@ -352,5 +432,5 @@ proptest::proptest! {
             matches!(store.trace_question(&plan,context,&result.lineage_ref,WEEK,|_|Ok(true), LineageDisclosure { values: &mut |_|Ok(true), source: &mut |_|Ok(true) }),Err(norn_cell::CellError::LedgerCorrupt{seq:at,..}) if at==seq)
         );
         assert_eq!(store.verified_head().expect("no write"), head);
-    }
+    });
 }

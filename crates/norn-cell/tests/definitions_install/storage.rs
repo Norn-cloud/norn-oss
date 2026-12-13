@@ -1,4 +1,5 @@
 use super::*;
+use crate::hegel_support::{assert_hegel, draw};
 
 type BeforeTransaction = Box<dyn FnOnce() -> Result<(), CellError>>;
 
@@ -6,10 +7,10 @@ fn raw_engine(path: &Path) -> NativeEngine {
     NativeEngine::open(path, StoreOptions::default()).expect("engine opens")
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn failed_migration_rolls_back_new_table_pointer_receipt_and_ddl(name in "defs[.]Added[A-Za-z]{1,20}") {
+#[test]
+fn failed_migration_rolls_back_new_table_pointer_receipt_and_ddl() {
+    assert_hegel(5, |tc| {
+        let name = draw(&tc, "defs[.]Added[A-Za-z]{1,20}");
         let directory = tempfile::tempdir().expect("temp directory");
         let path = directory.path().join("cell.sqlite");
         let original = model(false);
@@ -17,8 +18,12 @@ proptest::proptest! {
             item_type(vec![json!({"id":"name", "type":{"kind":"integer"}})]),
             json!({"name":name}),
         ]);
-        let added_table =
-            candidate.schema().object_table(&name).expect("new type table").table.clone();
+        let added_table = candidate
+            .schema()
+            .object_table(&name)
+            .expect("new type table")
+            .table
+            .clone();
         let mut store = open_at(&path, original.clone());
         store.inst(&original, "v1", 1, Some(0));
 
@@ -33,18 +38,21 @@ proptest::proptest! {
             )
             .expect("query schema")
             .is_some();
-        assert!(!table_exists, "the failed install rolled back its new table");
-    }
+        assert!(
+            !table_exists,
+            "the failed install rolled back its new table"
+        );
+    });
 }
 
 fn assert_corrupt<T>(result: &Result<T, CellError>) {
     assert!(matches!(result, Err(CellError::LedgerCorrupt { .. })));
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn tampered_definition_history_fails_closed_on_reopen(at in 1u64..100_000) {
+#[test]
+fn tampered_definition_history_fails_closed_on_reopen() {
+    assert_hegel(5, |tc| {
+        let at = draw(&tc, 1u64..100_000);
         let directory = tempfile::tempdir().expect("temp directory");
         let original = model(false);
         let path = directory.path().join("cell.sqlite");
@@ -63,10 +71,13 @@ proptest::proptest! {
                 .expect("tamper retained artifact bytes");
         drop(tamper);
         assert_corrupt(&HostStore::open(&path, original, StoreOptions::default()));
-    }
+    });
+}
 
-    #[test]
-    fn pack_seal_binding_verifies_committed_receipt_and_rejects_forged_journal(pin in "[0-9a-f]{64}") {
+#[test]
+fn pack_seal_binding_verifies_committed_receipt_and_rejects_forged_journal() {
+    assert_hegel(5, |tc| {
+        let pin = draw(&tc, "[0-9a-f]{64}");
         let directory = tempfile::tempdir().expect("temp directory");
         let original = model(false);
 
@@ -120,13 +131,21 @@ proptest::proptest! {
             Some(pin.clone())
         );
         assert_eq!(
-            open_at(&sealed_path, original.clone()).pack_seal_binding().expect("reopen binding"),
+            open_at(&sealed_path, original.clone())
+                .pack_seal_binding()
+                .expect("reopen binding"),
             Some(pin)
         );
 
-        let mut forged = store.export_record(active.commit_seq).expect("journal").expect("record");
+        let mut forged = store
+            .export_record(active.commit_seq)
+            .expect("journal")
+            .expect("record");
         raw.definition_writes(|| {
-            raw.execute(r#"DELETE FROM "_norn_meta" WHERE "key" = 'binding:packSealPolicy'"#, &[])
+            raw.execute(
+                r#"DELETE FROM "_norn_meta" WHERE "key" = 'binding:packSealPolicy'"#,
+                &[],
+            )
         })
         .expect("delete seal binding");
         let open_sealed =
@@ -155,7 +174,7 @@ proptest::proptest! {
         assert_corrupt(&HostStore::read_pack_seal(&raw, &active));
         assert_corrupt(&open_sealed());
         assert_corrupt(&store.install_definitions(original.clone(), unsealed, Some(2), SCOPE));
-    }
+    });
 }
 #[derive(Clone, Default)]
 pub(super) struct WriteCounter {
@@ -294,10 +313,10 @@ impl SqlEngine for ExplainEngine {
         self.inner.query(sql, params)
     }
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn added_identity_index_uses_a_rowid_bounded_query_without_sorting_before_limit(identity in "by_name_[a-z]{1,10}") {
+#[test]
+fn added_identity_index_uses_a_rowid_bounded_query_without_sorting_before_limit() {
+    assert_hegel(5, |tc| {
+        let identity = draw(&tc, "by_name_[a-z]{1,10}");
         let original = model_from_json(vec![
             json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"rowid", "type":{"kind":"text"}, "constraints":{"nullable":true}}] }),
         ]);
@@ -320,18 +339,23 @@ proptest::proptest! {
                 "org_demo/dev",
             )
             .expect("empty identity scan passes");
-        let (sql, plan) =
-            grouped_query.0.borrow().clone().expect("identity grouping query was captured");
+        let (sql, plan) = grouped_query
+            .0
+            .borrow()
+            .clone()
+            .expect("identity grouping query was captured");
         assert!(
             sql.contains("SELECT \"rowid\" AS _migration_rowid")
                 && sql.contains("ORDER BY \"rowid\" LIMIT ?1"),
             "a `rowid` property column (`p:rowid`) must not shadow the hidden rowid: {sql}"
         );
         assert!(
-            !plan.iter().any(|detail| detail.contains("USE TEMP B-TREE FOR ORDER BY")),
+            !plan
+                .iter()
+                .any(|detail| detail.contains("USE TEMP B-TREE FOR ORDER BY")),
             "bounded identity query sorted before its limit: {plan:?}"
         );
-    }
+    });
 }
 const RESERVED_PROPERTY_IDS: &str =
     "rowid oid _rowid_ _world _id _type _version _scope _overflow _source _target";
@@ -386,16 +410,19 @@ fn table_columns(engine: &NativeEngine, table: &str) -> Vec<String> {
         .collect()
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn mixed_or_incomplete_property_column_layouts_are_refused_and_left_untouched(identity in "by_code_[a-z]{1,10}") {
+#[test]
+fn mixed_or_incomplete_property_column_layouts_are_refused_and_left_untouched() {
+    assert_hegel(5, |tc| {
+        let identity = draw(&tc, "by_code_[a-z]{1,10}");
         let definition = serde_json::from_value(json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"code", "type":{"kind":"text"}}, {"id":"note", "type":{"kind":"text"}, "constraints":{"nullable":true}}], "identity":[{"name":identity, "properties":["code"]}] }))
             .expect("object type decodes");
         let model = Model::from_definitions(&[definition], &[]).expect("model projects");
         let directory = tempfile::tempdir().expect("temp directory");
         let cases: [(&str, &[&str]); 2] = [
-            ("mixed", &["ALTER TABLE \"o:defs.Item\" RENAME COLUMN \"p:name\" TO \"name\""]),
+            (
+                "mixed",
+                &["ALTER TABLE \"o:defs.Item\" RENAME COLUMN \"p:name\" TO \"name\""],
+            ),
             (
                 "incomplete",
                 &[
@@ -425,7 +452,11 @@ proptest::proptest! {
                 refused.err()
             );
             let engine = raw_engine(&path);
-            assert_eq!(table_columns(&engine, "o:defs.Item"), before, "{case}: no rename kept");
+            assert_eq!(
+                table_columns(&engine, "o:defs.Item"),
+                before,
+                "{case}: no rename kept"
+            );
             let marker = engine
                 .query(
                     "SELECT \"value\" FROM \"_norn_meta\" WHERE \"key\" = 'property_columns'",
@@ -434,15 +465,21 @@ proptest::proptest! {
                 .expect("reads meta");
             assert_eq!(marker.len(), 0, "{case}: the layout marker is not written");
         }
-    }
+    });
+}
 
-    #[test]
-    fn active_definition_pointer_and_latest_version_share_one_snapshot_during_install(at in 2u64..100_000) {
+#[test]
+fn active_definition_pointer_and_latest_version_share_one_snapshot_during_install() {
+    assert_hegel(5, |tc| {
+        let at = draw(&tc, 2u64..100_000);
         let directory = tempfile::tempdir().expect("directory");
         let path = directory.path().join("cell.sqlite");
         let initial = model(false);
         let counter = WriteCounter::default();
-        let engine = CountedEngine { inner: raw_engine(&path), counter: counter.clone() };
+        let engine = CountedEngine {
+            inner: raw_engine(&path),
+            counter: counter.clone(),
+        };
         let mut reader = HostStore::from_engine(engine, initial.clone()).expect("reader store");
         reader.inst(&initial, "v1", 1, Some(0));
         let mut writer = open_at(&path, initial.clone());
@@ -451,16 +488,22 @@ proptest::proptest! {
             Ok(())
         }));
         let before = reader.defs(None).expect("v1");
-        assert!(counter.after_active_read.borrow().is_none(), "install was interleaved");
+        assert!(
+            counter.after_active_read.borrow().is_none(),
+            "install was interleaved"
+        );
         assert_eq!(before.version, 1);
         assert_eq!(before.receipt_sha256, "receipt-v1");
         let after = reader.defs(None).expect("v2");
         assert_eq!(after.version, 2);
         assert_eq!(after.receipt_sha256, "receipt-v2");
-    }
+    });
+}
 
-    #[test]
-    fn check_is_read_only_even_at_engine_boundary(id in "live-[a-z]{1,14}") {
+#[test]
+fn check_is_read_only_even_at_engine_boundary() {
+    assert_hegel(5, |tc| {
+        let id = draw(&tc, "live-[a-z]{1,14}");
         let original = model(false);
         let counter = WriteCounter::default();
         let engine = CountedEngine {
@@ -484,7 +527,8 @@ proptest::proptest! {
             let active = store.defs(None);
             counter.attempts.set(0);
             counter.forbid.set(true);
-            let preview = store.check_definitions_in_scope(&candidate, &input, Some(version), SCOPE);
+            let preview =
+                store.check_definitions_in_scope(&candidate, &input, Some(version), SCOPE);
             assert_eq!(counter.attempts.get(), 0);
             assert_eq!(store.ledger_ok(), before);
             assert_eq!(store.defs(None), active);
@@ -520,7 +564,7 @@ proptest::proptest! {
                 store.put_at(put(id.as_str(), None), 2);
             }
         }
-    }
+    });
 }
 
 fn without_overflow_field(original: &Model, property: &str) -> Model {
@@ -531,10 +575,10 @@ fn without_overflow_field(original: &Model, property: &str) -> Model {
     Model::from_snapshot(&snapshot).expect("removal model")
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn migration_row_scan_admits_the_boundary_and_refuses_incomplete_proofs(excess in 4097usize..4110) {
+#[test]
+fn migration_row_scan_admits_the_boundary_and_refuses_incomplete_proofs() {
+    assert_hegel(3, |tc| {
+        let excess = draw(&tc, 4097usize..4110);
         let overflow = overflow_model(false);
         let by_name = keyed_item("name", "by_name");
         for (original, candidate, rows, distinct, allowed) in [
@@ -565,10 +609,13 @@ proptest::proptest! {
                 assert!(
                     matches!(result, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("4,096-row migration scan limit"))
                 );
-                assert_eq!(store.read().dump().expect("incomplete proof rolls back"), before);
+                assert_eq!(
+                    store.read().dump().expect("incomplete proof rolls back"),
+                    before
+                );
             }
         }
-    }
+    });
 }
 
 fn assert_byte_limit(result: Result<InstalledDefinitionSet, CellError>) {
@@ -579,10 +626,10 @@ fn assert_byte_limit(result: Result<InstalledDefinitionSet, CellError>) {
     );
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn first_overflow_migration_counts_empty_objects_toward_the_byte_limit(width in 1948usize..1980) {
+#[test]
+fn first_overflow_migration_counts_empty_objects_toward_the_byte_limit() {
+    assert_hegel(3, |tc| {
+        let width = draw(&tc, 1948usize..1980);
         let properties = || item_fields(93);
         let original = model_from_json(vec![item_type(properties().collect())]);
         let candidate = model_from_json(vec![item_type(
@@ -597,23 +644,31 @@ proptest::proptest! {
         assert!(candidate.schema().object_tables[0].has_overflow);
         let mut store = seeded(&original, "before");
         let suffix = "x".repeat(width);
-        let rows =
-            (0..4096).map(|i| put_type(ITEM, &format!("{i:04}{suffix}"), "same", None)).collect();
+        let rows = (0..4096)
+            .map(|i| put_type(ITEM, &format!("{i:04}{suffix}"), "same", None))
+            .collect();
         seed_batch(&mut store, 2, MAIN_WORLD, rows, vec![]);
         assert_byte_limit(check_and_install(&mut store, &candidate, 1, 3));
-    }
+    });
+}
 
-    #[test]
-    fn sqlite_keywords_and_system_names_round_trip_through_columns_and_indexes(key_id in "item-[a-z0-9]{1,30}") {
+#[test]
+fn sqlite_keywords_and_system_names_round_trip_through_columns_and_indexes() {
+    assert_hegel(3, |tc| {
+        let key_id = draw(&tc, "item-[a-z0-9]{1,30}");
         let keywords = SQLITE_KEYWORDS.split_whitespace().collect::<Vec<_>>();
         assert_eq!(keywords.len(), 147);
         let reserved: Vec<_> = RESERVED_PROPERTY_IDS.split_whitespace().collect();
-        let keyword_cases = keywords.chunks(50).map(|ids| (ids, [ids[0], ids[1]], ids[2]));
+        let keyword_cases = keywords
+            .chunks(50)
+            .map(|ids| (ids, [ids[0], ids[1]], ids[2]));
         for (ids, key, sort) in
             std::iter::once((reserved.as_slice(), ["rowid", "_id"], "oid")).chain(keyword_cases)
         {
-            let properties: Vec<_> =
-                ids.iter().map(|id| json!({"id":id, "type":{"kind":"text"}})).collect();
+            let properties: Vec<_> = ids
+                .iter()
+                .map(|id| json!({"id":id, "type":{"kind":"text"}}))
+                .collect();
             let definition = serde_json::from_value(json!({"name":ITEM, "properties":properties,
                     "identity":[{"name":"lookup", "properties":key}]}))
             .expect("definition");
@@ -646,12 +701,17 @@ proptest::proptest! {
             for id in ids {
                 assert_eq!(row.values.get(*id), Some(&reserved_value(id, 2)), "{id}");
             }
-            binding_lookups(&store, &key.map(|id| (id.into(), reserved_value(id, 2))), sort);
+            binding_lookups(
+                &store,
+                &key.map(|id| (id.into(), reserved_value(id, 2))),
+                sort,
+            );
             let engine = NativeEngine::open(&path, StoreOptions::default()).expect("column reader");
-            let mut expected =
-                ["_world", "_id", "_type", "_scope", "_version"].map(str::to_owned).to_vec();
+            let mut expected = ["_world", "_id", "_type", "_scope", "_version"]
+                .map(str::to_owned)
+                .to_vec();
             expected.extend(ids.iter().map(|id| format!("p:{id}")));
             assert_eq!(table_columns(&engine, "o:defs.Item"), expected);
         }
-    }
+    });
 }

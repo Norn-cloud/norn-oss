@@ -226,6 +226,7 @@ impl<E: SqlEngine> HostStore<E> {
 #[cfg(all(test, feature = "native"))]
 #[allow(clippy::unwrap_used, reason = "snapshot fixture setup")]
 mod tests {
+    use crate::hegel_support::{assert_hegel, draw};
     use std::collections::BTreeMap;
 
     use norn_ir::cell_id::CellId;
@@ -267,12 +268,16 @@ mod tests {
             .unwrap();
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(16))]
-        #[test]
-        fn snapshots_refine_isolated_world_histories(prefix in 1u64..10, suffix in 1u64..10, name in "fork-[a-z]{1,12}") {
+    #[test]
+    fn snapshots_refine_isolated_world_histories() {
+        assert_hegel(16, |tc| {
+            let prefix = draw(&tc, 1u64..10);
+            let suffix = draw(&tc, 1u64..10);
+            let name = draw(&tc, "fork-[a-z]{1,12}");
             let mut main = store();
-            for time in 1..=prefix {put(&mut main,&format!("a{time}"),time);}
+            for time in 1..=prefix {
+                put(&mut main, &format!("a{time}"), time);
+            }
             let pin = main
                 .snapshot::<Main, _>(|snapshot| {
                     assert_eq!(snapshot.pin().revision, snapshot.head().commits);
@@ -281,7 +286,9 @@ mod tests {
                         Some(snapshot.store.read().next_commit_seq()?)
                     );
                     assert!(snapshot.head_command()?.is_none());
-                    for i in 1..=prefix {assert!(snapshot.object(THING,&format!("a{i}"))?.is_some());}
+                    for i in 1..=prefix {
+                        assert!(snapshot.object(THING, &format!("a{i}"))?.is_some());
+                    }
                     Ok(snapshot.pin().clone())
                 })
                 .unwrap();
@@ -296,7 +303,9 @@ mod tests {
             );
             let base = main.verified_head().unwrap();
             let mut fork = main.fork(&name, &base).unwrap();
-            for i in 1..=suffix {put(&mut fork,&format!("b{i}"),prefix.saturating_add(i));}
+            for i in 1..=suffix {
+                put(&mut fork, &format!("b{i}"), prefix.saturating_add(i));
+            }
             let world = fork.world_id().unwrap();
             let WorldId::Fork(id) = &world else {
                 panic!("a fork store serves a fork world, got {world}");
@@ -309,8 +318,12 @@ mod tests {
             let pin = fork
                 .snapshot::<Fork, _>(|snapshot| {
                     assert_eq!(snapshot.horizon(), id.base());
-                    for i in 1..=prefix {assert!(snapshot.object(THING,&format!("a{i}"))?.is_some());}
-                    for i in 1..=suffix {assert!(snapshot.object(THING,&format!("b{i}"))?.is_some());}
+                    for i in 1..=prefix {
+                        assert!(snapshot.object(THING, &format!("a{i}"))?.is_some());
+                    }
+                    for i in 1..=suffix {
+                        assert!(snapshot.object(THING, &format!("b{i}"))?.is_some());
+                    }
                     Ok(snapshot.pin().clone())
                 })
                 .unwrap();
@@ -325,19 +338,26 @@ mod tests {
             ));
             let after = main
                 .snapshot::<Main, _>(|snapshot| {
-                    for i in 1..=suffix {assert!(snapshot.object(THING,&format!("b{i}"))?.is_none());}
+                    for i in 1..=suffix {
+                        assert!(snapshot.object(THING, &format!("b{i}"))?.is_none());
+                    }
                     Ok(snapshot.pin().revision)
                 })
                 .unwrap();
             assert_eq!(after, base.commits);
             assert_eq!(main.verified_head().unwrap(), base);
             assert_eq!(fork.world_id().unwrap(), world);
-        }
+        });
+    }
 
-        #[test]
-        fn only_qualified_cells_can_pin_a_snapshot(count in 0u64..10) {
+    #[test]
+    fn only_qualified_cells_can_pin_a_snapshot() {
+        assert_hegel(16, |tc| {
+            let count = draw(&tc, 0u64..10);
             let mut legacy = HostStore::open_in_memory(model()).unwrap();
-            for i in 1..=count {put(&mut legacy,&format!("legacy{i}"),i);}
+            for i in 1..=count {
+                put(&mut legacy, &format!("legacy{i}"), i);
+            }
             if legacy.cell_id().unwrap().is_none() {
                 assert!(matches!(
                     legacy.snapshot::<Main, _>(|_| Ok(())),
@@ -346,6 +366,6 @@ mod tests {
             } else {
                 assert!(legacy.snapshot::<Main, _>(|_| Ok(())).is_ok());
             }
-        }
+        });
     }
 }

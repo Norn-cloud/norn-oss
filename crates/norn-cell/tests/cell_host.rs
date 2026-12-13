@@ -9,6 +9,7 @@
 //! SQLite host refinement, fork isolation, and commit admission.
 
 use super::common::{self, delegate_sql_engine};
+use crate::hegel_support::{assert_hegel, draw, gs};
 use norn_cell::cell_identity::CellId;
 use norn_cell::engine::{
     DefaultEngine, DoEngine, DoStorage, DoStorageEmulator, EngineFault, EngineFaultKind,
@@ -36,7 +37,7 @@ use norn_testkit::cell_host::{
     check_cell_host, law_command, law_key, law_link_key, law_responder, law_values, run_cell_host,
     run_cell_host_sequence,
 };
-use norn_testkit::hegel::{Hegel, Settings as HegelSettings, TestCase, generators as gs};
+use norn_testkit::hegel::{Hegel, Settings as HegelSettings, TestCase};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value as JVal, from_str, from_value, json};
@@ -418,21 +419,17 @@ fn admission_canary_replay() {
         }
         trace
     }
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(8),
-        &(1usize..6),
-        |failures| {
-            for (enabled, first) in [(false, ("control", 0)), (true, ("stop:refusal-mutated", 1))] {
-                let trace = replay(enabled, failures);
-                let mut expected = vec![("control", 0); failures];
-                expected[0] = first;
-                expected.push(("control", 1));
-                assert_eq!(trace, expected);
-                assert_eq!(replay(enabled, failures), trace);
-            }
-            Ok(())
-        },
-    );
+    assert_hegel(8, |tc| {
+        let failures = draw(&tc, 1usize..6);
+        for (enabled, first) in [(false, ("control", 0)), (true, ("stop:refusal-mutated", 1))] {
+            let trace = replay(enabled, failures);
+            let mut expected = vec![("control", 0); failures];
+            expected[0] = first;
+            expected.push(("control", 1));
+            assert_eq!(trace, expected);
+            assert_eq!(replay(enabled, failures), trace);
+        }
+    });
 }
 
 fn enqueue(id: u8, generation: u64, payload: u8) -> CellCommit<LawEvent, LawCommand, LawInput> {
@@ -526,25 +523,44 @@ fn assert_oracle_mutant<H: SimulatedCell>(law: &str, ev: impl Fn(&CellOp) -> boo
 fn rollback_and_result_mutants_violate_the_model() {
     const LOST: &str =
         "law violated: a perform whose claim or result is lost delivered or executed";
-    let faulted = |op: &CellOp| matches!(op, CellOp::Faulted(_));
-    assert_oracle_mutant::<LawSqlite<true, FaultEngine<CommitsAfterFault<NativeEngine>>>>(
-        LOST, faulted,
-    );
-    assert_oracle_mutant::<LawSqlite<true, FaultEngine<DoLawEngine<RollbackMutant<SWALLOW>>>>>(
-        LOST, faulted,
-    );
-    assert_oracle_mutant::<LawSqlite<true, FaultEngine<DoLawEngine<RollbackMutant<HIDE>>>>>(
-        LOST,
-        |o| matches!(o, CellOp::Faulted(f) if f.plan.kind == FaultKind::CommitFails),
-    );
-    assert_oracle_mutant::<LawSqlite<false, DoLawEngine<RollbackMutant<MISREAD>>>>(
-        "commit outcome differs",
-        |_| true,
-    );
-    assert_oracle_mutant::<LawSqlite<false, NativeEngine, true, DOUBLE_EXECUTION>>(
-        "host state does not refine the cell model",
-        |o| matches!(o, CellOp::Deliver(_) | CellOp::Exchange(_)),
-    );
+    fn faulted(op: &CellOp) -> bool {
+        matches!(op, CellOp::Faulted(_))
+    }
+    let mutants: [fn(); 6] = [
+        || {
+            assert_oracle_mutant::<LawSqlite<true, FaultEngine<CommitsAfterFault<NativeEngine>>>>(
+                LOST, faulted,
+            );
+        },
+        || {
+            assert_oracle_mutant::<
+                LawSqlite<true, FaultEngine<DoLawEngine<RollbackMutant<SWALLOW>>>>,
+            >(LOST, faulted);
+        },
+        || {
+            assert_oracle_mutant::<LawSqlite<true, FaultEngine<DoLawEngine<RollbackMutant<HIDE>>>>>(
+                LOST,
+                |o| matches!(o, CellOp::Faulted(f) if f.plan.kind == FaultKind::CommitFails),
+            );
+        },
+        || {
+            assert_oracle_mutant::<LawSqlite<false, DoLawEngine<RollbackMutant<MISREAD>>>>(
+                "commit outcome differs",
+                |_| true,
+            );
+        },
+        || {
+            assert_oracle_mutant::<LawSqlite<false, NativeEngine, true, DOUBLE_EXECUTION>>(
+                "host state does not refine the cell model",
+                |o| matches!(o, CellOp::Deliver(_) | CellOp::Exchange(_)),
+            );
+        },
+        stale_result_mutant_diverges_from_the_correct_host,
+    ];
+    norn_testkit::finite::check_property(mutants, |mutant| mutant());
+}
+
+fn stale_result_mutant_diverges_from_the_correct_host() {
     let stale = law_command(0, 0, 7);
     let disp = Dispatching {
         prepare: None,
@@ -945,8 +961,8 @@ fn predicate_reference_law_and_decision_ifc_enforce_link_classification() {
     for (id, e) in [("clean", "E1"), ("large-projected", "large")] { assert!(lc.load_link(&edge(("hr.LeaveRequest", id), "employee", ("hr.Employee", e))).expect("e").exists() && em(&lc, "hr.LeaveRequest", id).values().all(Vec::is_empty)); }
     assert!(em(&lc, "hr.LeaveRequest", "marked-fact")["days"].contains(&"pii".to_owned()));
 
-    let mk_law = |id: &str, expr: &str| dec::<ArtifactEnvelope>(json!({"artifactId":format!("hr.{id}.law"),"version":"0.1.0","kind":"law","name":id,"namespace":"hr","irVersion":"0.1","lifecycle":"draft","dependencies":[],"scope":{"orgId":"org_demo","environmentId":"dev"},"provenance":{"source":"system","sourcePath":"test"},"payload":{"id":id,"lawVersion":"0.1","modality":{"kind":"always"},"owner":"hr","provenance":{"source":"system","sourcePath":"test"},"rationale":id,"response":{"kind":"predicate","expression":expr},"scope":{"objectTypes":["hr.LeaveRequest"],"root":{"kind":"entity","id":"hr.LeaveRequest"}},"severity":"error","subject":"hr.LeaveRequest"}}));
-    let (cl, pl) = (mk_law("read_secret", "self.employee.national_id != 'unknown'"), mk_law("read_status", "self.employee.status == 'active'"));
+    let mk_law = |id: &str, prop: &str, max_bytes: u32, fun: &str, rhs: &str| dec::<ArtifactEnvelope>(json!({"artifactId":format!("hr.{id}.law"),"version":"0.1.0","kind":"law","name":id,"namespace":"hr","irVersion":"0.1","lifecycle":"draft","dependencies":[],"scope":{"orgId":"org_demo","environmentId":"dev"},"provenance":{"source":"system","sourcePath":"test"},"payload":{"id":id,"lawVersion":"0.1","modality":{"kind":"always"},"owner":"hr","provenance":{"source":"system","sourcePath":"test"},"rationale":id,"response":{"kind":"predicate","expression":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":max_bytes},"op":{"kind":"read","path":{"alias":"self","hops":["employee"],"property":prop}}},{"id":1,"ty":{"kind":"text","maxBytes":rhs.len()},"op":{"kind":"const","value":{"kind":"text","value":rhs}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":fun,"lhs":0,"rhs":1}}],"result":2}}},"scope":{"objectTypes":["hr.LeaveRequest"],"root":{"kind":"entity","id":"hr.LeaveRequest"}},"severity":"error","subject":"hr.LeaveRequest"}}));
+    let (cl, pl) = (mk_law("read_secret", "national_id", 350_000, "ne", "unknown"), mk_law("read_status", "status", 65_536, "eq", "active"));
     for (id, law, mt, st, exp) in [("law-field",&cl,true,false,"classified"),("law-stale",&cl,false,false,"classified"),("law-stamped-stale",&cl,false,true,"classified"),("law-public",&pl,true,false,"committed")] {
         let lm = leave_model(std::slice::from_ref(law));
         let mut cell = mem(lm.clone());
