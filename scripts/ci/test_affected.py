@@ -751,7 +751,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(restore["with"]["key"], "facts-${{ steps.guard-cache.outputs.cache-primary-key }}")
         self.assertNotIn("restore-keys", restore["with"])
         self.assertEqual(set(restore["with"]["path"].splitlines()), {
-            ".git/norn-guard-cache/v4/" + name for name in ("source", "route-source", "gate-length-v1", "ir", "other")})
+            ".git/norn-guard-cache/v4/" + name for name in ("source", "route-source", "gate-length-v1", "ir", "other", "json")})
         save = next(step for step in steps if step.get("with", {}).get("key") == "${{ steps.guard-facts.outputs.cache-primary-key }}")
         self.assertEqual(save["with"]["path"], restore["with"]["path"])
         for condition in ("needs.plan.outputs.is_writer == 'true'", "steps.gate.outcome == 'success'"):
