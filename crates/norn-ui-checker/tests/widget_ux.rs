@@ -243,18 +243,11 @@ const BLANK_CAPABILITY: &str =
 const UNKNOWN_PROPERTY: &str = "invalid /ux/fields/0/target/property/propertyId ~ property";
 
 #[test]
-fn page_bounds() {
-    norn_testkit::assert_hegel(32, |tc| {
-        use norn_testkit::hegel::generators as gs;
-        let size = tc.draw(gs::integers::<u32>().min_value(0).max_value(20));
-        let max = tc.draw(gs::integers::<u32>().min_value(0).max_value(20));
-        let rows = tc.draw(gs::integers::<u32>().min_value(0).max_value(20));
-
+#[rustfmt::skip]
+fn page_bounds() { norn_testkit::assert_hegel(32, |tc| {
+    use norn_testkit::hegel::generators as gs; let size = tc.draw(gs::integers::<u32>().min_value(0).max_value(20)); let max = tc.draw(gs::integers::<u32>().min_value(0).max_value(20)); let rows = tc.draw(gs::integers::<u32>().min_value(0).max_value(20));
         let page = json!({"size": size, "maxSize": max});
-        for (binding, valid) in [
-            (0, 0 < size && size <= max),
-            (1, 0 < size && size <= max && max <= rows),
-        ] {
+        for (binding, valid) in [(0, 0 < size && size <= max), (1, 0 < size && size <= max && max <= rows)] {
             let mut doc = widget();
             let query = format!("/payload/ux/dataBindings/{binding}/query");
             patches(&mut doc, &format!("{query}/page = {page}"));
@@ -264,59 +257,35 @@ fn page_bounds() {
             let found = widget_findings(doc);
             assert_eq!(found.is_empty(), valid, "{found:?}");
         }
-    });
-}
+    
+}); }
 
 #[test]
-fn integer_literals() {
-    norn_testkit::assert_hegel(32, |tc| {
-        use norn_testkit::hegel::generators as gs;
-        let whole = tc.draw(gs::integers::<u32>().min_value(0).max_value(100_000));
-        let digits = tc.draw(gs::integers::<u32>().min_value(0).max_value(99));
-        let nonzero = tc.draw(gs::integers::<u32>().min_value(1).max_value(9));
-
+#[rustfmt::skip]
+fn integer_literals() { norn_testkit::assert_hegel(32, |tc| {
+    use norn_testkit::hegel::generators as gs; let whole = tc.draw(gs::integers::<u32>().min_value(0).max_value(100_000)); let digits = tc.draw(gs::integers::<u32>().min_value(0).max_value(99)); let nonzero = tc.draw(gs::integers::<u32>().min_value(1).max_value(9));
         let mut doc = widget();
         let pointer = "/payload/ux/actionBindings/0/inputMapping/expectedVersion";
         patches(&mut doc, &format!("{pointer} = \"{whole}\""));
         assert_eq!(widget_findings(doc.clone()), Vec::new());
-        patches(
-            &mut doc,
-            &format!("{pointer} = \"{whole}.{digits:02}{nonzero}\""),
-        );
+        patches(&mut doc, &format!("{pointer} = \"{whole}.{digits:02}{nonzero}\""));
         let found = widget_findings(doc);
-        assert!(
-            found
-                .iter()
-                .any(|d| self::pointer(d) == pointer && d.message.contains("integer")),
-            "{found:?}"
-        );
-    });
-}
+        assert!(found.iter().any(|d| self::pointer(d) == pointer && d.message.contains("integer")), "{found:?}");
+    
+}); }
 
 #[test]
-fn blank_capabilities_and_unknown_properties() {
-    norn_testkit::assert_hegel(32, |tc| {
-        use norn_testkit::hegel::generators as gs;
-        let blank = tc.draw(gs::from_regex("[ \t\r\n]{0,8}"));
-        let suffix = tc.draw(gs::from_regex("[a-z]{1,10}"));
-
+#[rustfmt::skip]
+fn blank_capabilities_and_unknown_properties() { norn_testkit::assert_hegel(32, |tc| {
+    use norn_testkit::hegel::generators as gs; let blank = tc.draw(gs::from_regex("[ \t\r\n]{0,8}")); let suffix = tc.draw(gs::from_regex("[a-z]{1,10}"));
         let mut doc = widget();
-        patches(
-            &mut doc,
-            &format!(
-                "/payload/ux/navigationItems/0/requiredCapability = {}",
-                json!(blank)
-            ),
-        );
+        patches(&mut doc, &format!("/payload/ux/navigationItems/0/requiredCapability = {}", json!(blank)));
         assert_case(&widget_findings(doc), BLANK_CAPABILITY, "blank capability");
         let mut doc = widget();
-        patches(
-            &mut doc,
-            &format!("/payload/ux/fields/0/target/property/propertyId = \"unknown_{suffix}\""),
-        );
+        patches(&mut doc, &format!("/payload/ux/fields/0/target/property/propertyId = \"unknown_{suffix}\""));
         assert_case(&widget_findings(doc), UNKNOWN_PROPERTY, "unknown property");
-    });
-}
+    
+}); }
 
 #[path = "widget_ux/verified_receipt.rs"]
 mod verified_receipt;

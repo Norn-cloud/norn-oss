@@ -296,24 +296,15 @@ mod tests {
     use super::float_text;
 
     #[test]
-    fn parquet_text_round_trips_both_widths() {
-        norn_testkit::assert_hegel(256, |tc| {
-            use norn_testkit::hegel::generators as gs;
-            let wide = tc.draw(gs::integers::<u64>());
-            let narrow = tc.draw(gs::integers::<u32>());
-
+    #[rustfmt::skip]
+    fn parquet_text_round_trips_both_widths() { norn_testkit::assert_hegel(256, |tc| {
+        use norn_testkit::hegel::generators as gs; let wide = tc.draw(gs::integers::<u64>()); let narrow = tc.draw(gs::integers::<u32>());
             let x = f64::from_bits(wide);
             let y = f32::from_bits(narrow);
-            if x.is_nan() {
-                assert_eq!(float_text(x), "nan");
-            } else {
-                assert_eq!(float_text(x).parse::<f64>().map(f64::to_bits), Ok(wide));
-            }
-            if y.is_nan() {
-                assert_eq!(float_text(y), "nan");
-            } else {
-                assert_eq!(float_text(y).parse::<f32>().map(f32::to_bits), Ok(narrow));
-            }
-        });
-    }
+            if x.is_nan() { assert_eq!(float_text(x),"nan"); }
+            else { assert_eq!(float_text(x).parse::<f64>().map(f64::to_bits),Ok(wide)); }
+            if y.is_nan() { assert_eq!(float_text(y),"nan"); }
+            else { assert_eq!(float_text(y).parse::<f32>().map(f32::to_bits),Ok(narrow)); }
+        
+    }); }
 }

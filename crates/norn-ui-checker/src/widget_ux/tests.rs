@@ -18,17 +18,14 @@ mod decimal_wire_tests {
     }
 
     #[test]
-    fn decimal_mapping_matches_the_shared_decoder() {
-        norn_testkit::assert_hegel(64, |tc| {
-            use norn_testkit::hegel::generators as gs;
-            let coefficient = tc.draw(gs::integers::<u32>().min_value(0).max_value(999_999));
-            let fraction = tc.draw(gs::integers::<u8>().min_value(0).max_value(99));
-
+    #[rustfmt::skip]
+    fn decimal_mapping_matches_the_shared_decoder() { norn_testkit::assert_hegel(64, |tc| {
+        use norn_testkit::hegel::generators as gs; let coefficient = tc.draw(gs::integers::<u32>().min_value(0).max_value(999_999)); let fraction = tc.draw(gs::integers::<u8>().min_value(0).max_value(99));
             let text = format!("{coefficient}.{fraction:02}");
             assert!(accepts(&InferredType::Const(text.clone())).is_ok());
             assert!(accepts(&InferredType::Enum(vec![text.clone()])).is_ok());
             let invalid = format!("{text}1");
             assert!(accepts(&InferredType::Const(invalid)).is_err());
-        });
-    }
+        
+    }); }
 }

@@ -279,33 +279,16 @@ mod tests {
     use super::scaled;
 
     #[test]
-    fn scaling_matches_integer_arithmetic() {
-        norn_testkit::assert_hegel(256, |tc| {
-            use norn_testkit::hegel::generators as gs;
-            let whole = tc.draw(
-                gs::integers::<i128>()
-                    .min_value(1)
-                    .max_value(999_999_999_999_999_999_999_999_999_999),
-            );
-            let fraction = tc.draw(gs::integers::<i128>().min_value(0).max_value(999));
-            let scale = tc.draw(gs::integers::<u32>().min_value(0).max_value(18));
-            let negative = tc.draw(gs::booleans());
-
+    #[rustfmt::skip]
+    fn scaling_matches_integer_arithmetic() { norn_testkit::assert_hegel(256, |tc| {
+        use norn_testkit::hegel::generators as gs; let whole = tc.draw(gs::integers::<i128>().min_value(1).max_value(999_999_999_999_999_999_999_999_999_999)); let fraction = tc.draw(gs::integers::<i128>().min_value(0).max_value(999)); let scale = tc.draw(gs::integers::<u32>().min_value(0).max_value(18)); let negative = tc.draw(gs::booleans());
             let sign = if negative { "-" } else { "" };
             let text = format!("{sign}{whole}.{fraction:03}");
-            let expected = scale
-                .checked_sub(3)
-                .and_then(|n| {
-                    whole
-                        .checked_mul(1000)?
-                        .checked_add(fraction)?
-                        .checked_mul(10_i128.pow(n))
-                })
-                .filter(|v| *v < 10_i128.pow(38))
-                .and_then(|v| if negative { v.checked_neg() } else { Some(v) });
-            assert_eq!(scaled(&text, scale), expected);
-            assert_eq!(scaled(&format!("{whole}e{scale}"), scale), None);
-            assert_eq!(scaled(&format!(".{fraction}"), scale), None);
-        });
-    }
+            let expected = scale.checked_sub(3).and_then(|n| whole.checked_mul(1000)?.checked_add(fraction)?.checked_mul(10_i128.pow(n)))
+                .filter(|v| *v < 10_i128.pow(38)).and_then(|v| if negative { v.checked_neg() } else { Some(v) });
+            assert_eq!(scaled(&text,scale),expected);
+            assert_eq!(scaled(&format!("{whole}e{scale}"),scale),None);
+            assert_eq!(scaled(&format!(".{fraction}"),scale),None);
+        
+    }); }
 }
