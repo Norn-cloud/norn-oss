@@ -33,9 +33,10 @@ export const Source = Norn.sourceSchema({
     { dataset: "conversions", name: "metal", ordinal: 6, nativeType: "text", typeCandidate: { type: "string", origin: "declared" }, required: true },
   ],
 })
+const grams = Norn.decimal(3, { unit: { system: "ucum", code: "g" }, additivity: { kind: "additive" } })
 const Input = Schema.Struct({
   id: Schema.String, source_row: Schema.String,
-  input: Schema.Finite, recovered: Schema.Finite, loss: Schema.Finite,
+  input: grams, recovered: grams, loss: grams,
   occurred_at: Norn.timestamp("utc"), metal: Schema.String,
 })
 export const Mapping = Norn.mapping({
@@ -50,7 +51,7 @@ export const Mapping = Norn.mapping({
       { property: "input", value: Norn.expression(Input, row => row.input) },
       { property: "recovered", value: Norn.expression(Input, row => row.recovered) },
       { property: "loss", value: Norn.expression(Input, row => row.loss) },
-      { property: "occurred_at", value: Norn.expression(Input, row => Norn.parseTimestamp(row.occurred_at)) },
+      { property: "occurred_at", value: Norn.expression(Input, row => row.occurred_at) },
       { property: "metal", value: Norn.expression(Input, row => row.metal) },
     ],
   }],

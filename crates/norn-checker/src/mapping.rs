@@ -72,7 +72,7 @@ use norn_ir::mapping::{
     ObjectMap,
 };
 use norn_ir::source_schema::{ConstraintKind, NormalizedType, Origin, SourceField, SourceSchemaIr};
-use norn_ir::v2::core::CoreProgram;
+use norn_ir::v2::core::{CoreProgram, Literal, Op};
 use norn_ir::{EntityRoot, InterfaceName, MarkingId, ObjectTypeName};
 
 use compile::compile_mapping;
@@ -1816,6 +1816,20 @@ fn typed(
         .is_err()
     {
         return;
+    }
+    if program.params.is_empty()
+        && let [binding] = program.body.lets.as_slice()
+        && binding.id == program.body.result
+        && let Op::Const { value } = &binding.op
+        && let Type::Optional(inner) = expected
+    {
+        match (value, inner.as_ref()) {
+            (Literal::None, _) => return,
+            (Literal::Text(text), Type::Enum { values }) if values.iter().any(|v| v == text) => {
+                return;
+            }
+            _ => {}
+        }
     }
     if let Err(failure) = crate::core_expr::admit_program_against_env(
         program,

@@ -99,10 +99,16 @@ fn membership_case() -> (ArtifactEnvelope, Vec<ArtifactEnvelope>) {
     definition.scope.object_types = vec![definition.subject.clone()];
     definition.condition = None;
     definition.modality = norn_ir::LawModality::Always {};
+    let order = find(&mut base, ORDER).payload.to_json_value();
+    let mut expression = json!(order)["objectType"]["properties"][3]["computed"].clone();
+    assert_eq!(
+        expression["body"]["lets"][0]["op"]["path"]["property"],
+        "total_amount"
+    );
+    expression["body"]["lets"][1]["op"]["value"]["value"] = "0.000000".into();
+    expression["body"]["lets"][2]["op"]["fun"] = "ge".into();
     definition.response = norn_ir::LawResponse::Predicate {
-        expression: decode(
-            json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"total_amount"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}),
-        ),
+        expression: decode(expression),
     };
     law.dependencies = vec![decode(ir::dependency(CONTRACT, "entity", "0.1.0"))];
     law.payload = payload(&ArtifactKind::Law, &definition);
@@ -188,8 +194,9 @@ fn law_types_and_absent_bindings_fail_closed() {
             definitions[0]["dependencies"] = json!([]);
         }
         if unknown {
-            definitions[1]["payload"]["response"]["expression"] =
-                json!(format!("self.missing_{suffix} == 1"));
+            let expression = &mut definitions[1]["payload"]["response"]["expression"];
+            expression["body"]["lets"][0]["op"]["path"]["property"] =
+                format!("missing_{suffix}").into();
         }
         let findings = diagnostics(definitions, &entities());
         let has = |code: &str| findings.iter().any(|d| d.code.as_str() == code);

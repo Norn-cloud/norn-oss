@@ -611,8 +611,8 @@ export const HoldMeasureMatchesResource = Norn.law({
     response: {
       kind: "predicate",
       expression: Norn.expression(HoldMeasure, self =>
-        (self.unit === null) === (self.resource.unit === null) && (self.unit ?? "") === (self.resource.unit ?? "") &&
-        (self.currency === null) === (self.resource.currency === null) && (self.currency ?? "") === (self.resource.currency ?? "")),
+        self.unit === self.resource.unit &&
+        self.currency === self.resource.currency),
     },
   },
 })
@@ -640,8 +640,8 @@ export const EconomicEventReversalMatchesOriginal = Norn.law({
       kind: "predicate",
       expression: Norn.expression(EventWithOriginal, self =>
         self.quantity === self.reverses.quantity &&
-        (self.unit === null) === (self.reverses.unit === null) && (self.unit ?? "") === (self.reverses.unit ?? "") &&
-        (self.currency === null) === (self.reverses.currency === null) && (self.currency ?? "") === (self.reverses.currency ?? "") &&
+        self.unit === self.reverses.unit &&
+        self.currency === self.reverses.currency &&
         self.action === self.reverses.action),
     },
   },

@@ -49,6 +49,7 @@ const STOCK_SOURCE = "tools/norn-ts/fixtures/stock/stock.source.ts"
 const DELIVERY_RACE_SOURCE = "tools/norn-ts/fixtures/decisions/delivery-race.source.ts"
 const CUSTODY_TRANSFER_SOURCE = "tools/norn-ts/fixtures/decisions/custody-transfer.source.ts"
 const GOVERNED_CREATE_SOURCE = "tools/norn-ts/fixtures/decisions/governed-create.source.ts"
+const LINEAGE_SOURCE = "tools/norn-ts/fixtures/query-lineage/scrap-yield.source.ts"
 const PRINCIPAL_SOURCE = "tools/norn-ts/fixtures/decisions/principal-inputs.source.ts"
 
 export type IdentityFixture = {
@@ -59,6 +60,7 @@ export type IdentityFixture = {
 }
 
 export const IDENTITY_FIXTURES: readonly IdentityFixture[] = [
+  { target: "fixtures/ir/lineage/scrap-yield.artifacts.json", source: LINEAGE_SOURCE, modules: [LINEAGE_SOURCE] },
   { target: "crates/norn-kernel/tests/fixtures/action-writer.json", source: ACTION_WRITER_SOURCE, modules: [ACTION_WRITER_SOURCE] },
   { target: "crates/norn-expr/tests/fixtures/decision/typed-ordered-fold.json", source: ORDERED_FOLD_SOURCE, modules: [ORDERED_FOLD_SOURCE] },
   {
