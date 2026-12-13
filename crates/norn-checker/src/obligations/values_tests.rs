@@ -72,10 +72,8 @@ fn codes(check: &ValueCheck) -> Vec<&'static str> {
 fn guards_are_decided_never_always_or_contingent() {
     let checks = run(&[entity(&guards("decisions"))]);
     let never = find(&checks, "status.close guard 0");
-    assert_eq!(
-        (never.grade, never.fragment),
-        (Grade::Proved, Some(LINEAR_INTEGER))
-    );
+    assert_eq!(never.grade, Grade::Proved);
+    assert_eq!(never.fragment, Some(LINEAR_INTEGER));
     assert_eq!(codes(never), [NEVER_TRUE]);
     assert_eq!(codes(find(&checks, "status.close guard 1")), [ALWAYS_TRUE]);
     let contingent = find(&checks, "status.close guard 2");
@@ -225,10 +223,8 @@ fn storage_bounds_decide_what_unbounded_values_leave_contingent() {
     let guards = guards("bounds");
     let free = run(&[entity(&guards)]);
     for index in 0..2 {
-        assert_eq!(
-            codes(find(&free, &format!("status.close guard {index}"))),
-            Vec::<&str>::new()
-        );
+        let guard = find(&free, &format!("status.close guard {index}"));
+        assert_eq!(codes(guard), Vec::<&str>::new());
     }
     let bounded = bounded_amount(&guards);
     assert_eq!(codes(find(&bounded, "status.close guard 0")), [NEVER_TRUE]);

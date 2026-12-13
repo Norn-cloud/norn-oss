@@ -888,11 +888,8 @@ mod tests {
             let mut got: Vec<_> = report.findings.iter().map(|f| f.code.as_str()).collect();
             got.sort_unstable();
             assert_eq!(got, expected, "{label}: {report:?}");
-            if let Some(basis) = basis {
-                assert!(
-                    report.findings.iter().all(|f| f.capability == basis),
-                    "{label}"
-                );
+            for finding in &report.findings {
+                assert!(basis.is_none_or(|b| finding.capability == b), "{label}");
             }
             let clean = expected.iter().all(|c| c == codes::MANUAL_CONSERVED_LEDGER);
             assert_eq!(report.is_clean(), clean);
@@ -901,18 +898,14 @@ mod tests {
     }
 
     #[test]
-    fn capability_gates_1_to_3_and_strict_anchoring_4_to_5() -> TestResult {
+    fn capability_gates_strict_anchoring_and_manual_ledger_controls() -> TestResult {
         use interval::uses_allen_interval_builtin as uses_interval;
         assert!(!uses_interval("'intervals_overlap(a,b,c,d)'"));
         assert!(uses_interval("interval_gap_seconds(a,b,c,d)>0"));
         let data: Value = serde_json::from_str(FIXTURES)?;
-        assert_cases(&objects(&data)?, data["capabilities"].clone(), None)
-    }
-
-    #[test]
-    fn manual_ledger_requires_writer_and_conservation_evidence() -> TestResult {
-        let data: Value = serde_json::from_str(FIXTURES)?;
-        assert_cases(&objects(&data)?, data["ledger"].clone(), None)
+        let pool = objects(&data)?;
+        assert_cases(&pool, data["capabilities"].clone(), None)?;
+        assert_cases(&pool, data["ledger"].clone(), None)
     }
 
     #[test]
@@ -928,7 +921,7 @@ mod tests {
                 (name, "Approval", "gov.Approval"),
                 (snapshot, "Evidence", "core.Evidence"),
             ] {
-                pairs.push(serde_json::from_value(pool[key].clone())?);
+                pairs.push(pool[key].clone());
                 let mut anchored = pool[key].clone();
                 anchored["payload"]["objectType"]["implements"] = json!([anchor]);
                 pool[format!("{key}{suffix}")] = anchored;
@@ -966,8 +959,20 @@ mod tests {
         let legacy = data["heuristic"].clone();
         assert_cases(&pool, legacy, Some("composition_heuristic"))?;
         assert_cases(&pool, data["controls"].clone(), None)?;
-        let clusters = crate::structural::analyze_structural(&pairs).exact_clusters;
-        assert_eq!(clusters.len(), 2);
+        for entry in pairs.iter_mut().skip(1).step_by(2) {
+            let props = entry["payload"]["objectType"]["properties"]
+                .as_array_mut()
+                .ok_or("properties")?;
+            props.push(json!({"id":"other","type":{"kind":"text"}}));
+        }
+        let mut pairs = Value::Array(pairs);
+        let path = "/3/payload/objectType/properties/1/computed/body/lets/0/op/path/property";
+        for (field, expected) in [("k", 2), ("other", 1)] {
+            *pairs.pointer_mut(path).ok_or("read")? = json!(field);
+            let inputs: Vec<ArtifactEnvelope> = serde_json::from_value(pairs.clone())?;
+            let report = crate::structural::analyze_structural(&inputs);
+            assert_eq!(report.exact_clusters.len(), expected);
+        }
         Ok(())
     }
 }
