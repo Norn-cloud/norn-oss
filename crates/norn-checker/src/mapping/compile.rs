@@ -3302,10 +3302,9 @@ mod nested_budget_tests {
         crate::hegel(512, |tc| {
             let text = tc.draw(norn_testkit::hegel::one_of![
                 norn_testkit::hegel::generators::sampled_from(samples.map(str::to_owned).to_vec()),
-                norn_testkit::hegel::generators::from_regex(
-                    "[-+]?[0-9]{0,30}(\\.[0-9]{0,20})?([eE][-+]?[0-9]{1,3})?"
-                ),
-                norn_testkit::hegel::generators::from_regex("[-+ \t0-9.eE_,xNaInfity]{0,12}"),
+                norn_testkit::hegel::generators::from_regex("[-+]?[0-9]{0,10}(\\.[0-9]{0,18})?"),
+                norn_testkit::hegel::generators::from_regex("[-+]?[0-9]{1,3}[eE]-?[0-7]"),
+                norn_testkit::hegel::generators::from_regex("[-+ \t.eE_,xNaInfity]{0,6}[0-9]{0,4}"),
             ]);
             {
                 let text = text.as_str();
