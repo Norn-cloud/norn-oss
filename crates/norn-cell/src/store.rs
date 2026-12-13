@@ -3752,52 +3752,58 @@ mod identity_history_tests {
     /// FORK-PIN-1: provisioning a fork's engine again (the
     /// identical-request reopen path) keeps the pin, and the reopened fork
     /// still refuses to perform.
-    #[test]
-    fn a_fork_reopened_through_provisioning_keeps_its_pin() {
-        let current = Model::from_snapshot(&snapshot(1)).expect("current model");
-        let input = definition_input(&current);
-        let main = HostStore::provision_definitions(
-            NativeEngine::open_in_memory().expect("engine"),
-            current.clone(),
-            &input,
-            "s",
-        )
-        .expect("public provisioning");
-        let base = main.verified_head().expect("head");
-        let fork = main.fork("what-if", &base).expect("forks");
-        let pin = fork.fork_pin().cloned();
-        let mut reopened =
-            HostStore::provision_definitions(fork.conn, current, &input, "s").expect("reopens");
-        assert_eq!(reopened.fork_pin(), pin.as_ref());
-        assert!(pin.is_some());
-        assert!(matches!(
-            reopened.record_performed("c", 0, &Value::Null),
-            Err(CellError::WorldPerformForbidden)
-        ));
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+        #[test]
+            fn a_fork_reopened_through_provisioning_keeps_its_pin(world in "branch-[a-z0-9]{1,28}") {
+                let current = Model::from_snapshot(&snapshot(1)).expect("current model");
+                let input = definition_input(&current);
+                let main = HostStore::provision_definitions(
+                    NativeEngine::open_in_memory().expect("engine"),
+                    current.clone(),
+                    &input,
+                    "s",
+                )
+                .expect("public provisioning");
+                let base = main.verified_head().expect("head");
+                let fork = main.fork(world.as_str(), &base).expect("forks");
+                let pin = fork.fork_pin().cloned();
+                let mut reopened =
+                    HostStore::provision_definitions(fork.conn, current, &input, "s").expect("reopens");
+                assert_eq!(reopened.fork_pin(), pin.as_ref());
+                assert!(pin.is_some());
+                assert!(matches!(
+                    reopened.record_performed("c", 0, &Value::Null),
+                    Err(CellError::WorldPerformForbidden)
+                ));
+            }
     }
 
     /// FORK-PIN-1: provisioning refuses a fork whose pinned base is past
     /// its store's head, as `open` does.
-    #[test]
-    fn provisioning_refuses_a_fork_pinned_past_its_head() {
-        let current = Model::from_snapshot(&snapshot(1)).expect("current model");
-        let input = definition_input(&current);
-        let main = HostStore::provision_definitions(
-            NativeEngine::open_in_memory().expect("engine"),
-            current.clone(),
-            &input,
-            "s",
-        )
-        .expect("public provisioning");
-        let base = main.verified_head().expect("head");
-        let fork = main.fork("what-if", &base).expect("forks");
-        let mut pin = fork.fork_pin().cloned().expect("pin");
-        pin.base.commits += 1;
-        crate::fork::write_pin(&fork.conn, &pin).expect("rewrites the pin");
-        assert!(matches!(
-            HostStore::provision_definitions(fork.conn, current, &input, "s"),
-            Err(CellError::Encoding(message)) if message.contains("past the store's head")
-        ));
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+        #[test]
+            fn provisioning_refuses_a_fork_pinned_past_its_head(world in "branch-[a-z0-9]{1,28}") {
+                let current = Model::from_snapshot(&snapshot(1)).expect("current model");
+                let input = definition_input(&current);
+                let main = HostStore::provision_definitions(
+                    NativeEngine::open_in_memory().expect("engine"),
+                    current.clone(),
+                    &input,
+                    "s",
+                )
+                .expect("public provisioning");
+                let base = main.verified_head().expect("head");
+                let fork = main.fork(world.as_str(), &base).expect("forks");
+                let mut pin = fork.fork_pin().cloned().expect("pin");
+                pin.base.commits += 1;
+                crate::fork::write_pin(&fork.conn, &pin).expect("rewrites the pin");
+                assert!(matches!(
+                    HostStore::provision_definitions(fork.conn, current, &input, "s"),
+                    Err(CellError::Encoding(message)) if message.contains("past the store's head")
+                ));
+            }
     }
 
     #[test]
