@@ -14,7 +14,7 @@ use norn_kernel::{
     prepare_action_input, prepare_action_input_for_call,
 };
 use norn_testkit::cell_host::MemoryCell;
-use norn_testkit::proptest;
+use norn_testkit::hegel::{Hegel, Settings, TestCase, generators as gs};
 use serde_json::json;
 use std::convert::Infallible;
 type Cell = MemoryCell<FactEvent, JsonObject, JsonObject>;
@@ -114,42 +114,102 @@ impl norn_kernel::ActionAuthorizer for PrincipalOnly<'_> {
         }
     }
 }
-proptest::proptest! {
-    #[test]
-    fn action_actor_is_identical_in_derivation_pdp_and_retained_receipt(principal in "person:[a-z0-9é\u{301}]{1,24}") {
+fn hegel(test: impl FnMut(TestCase)) {
+    Hegel::new(test)
+        .settings(Settings::new().test_cases(256).database(None))
+        .run();
+}
+#[test]
+fn action_actor_is_identical_in_derivation_pdp_and_retained_receipt() {
+    hegel(|tc| {
+        let principal = tc.draw(gs::from_regex("person:[a-z0-9é\u{301}]{1,24}"));
         let mut action = action();
-        action.derive = vec![norn_ir::ActionInputDerivation {field:"code".into(),expression:ZenExpression("actor.subjectId".into()),input_required:false}];
-        let mut invocation = call(&action,JsonObject::new(),"1.0.0"); invocation.actor = principal.clone();
-        let definitions = types(); let catalog = TypeCatalog::new(&definitions); let mut storage = cell();
-        let outcome = commit_action(&mut storage,&catalog,&invocation,&PrincipalOnly(&principal));
+        action.derive = vec![norn_ir::ActionInputDerivation {
+            field: "code".into(),
+            expression: ZenExpression("actor.subjectId".into()),
+            input_required: false,
+        }];
+        let mut invocation = call(&action, JsonObject::new(), "1.0.0");
+        invocation.actor = principal.clone();
+        let definitions = types();
+        let catalog = TypeCatalog::new(&definitions);
+        let mut storage = cell();
+        let outcome = commit_action(
+            &mut storage,
+            &catalog,
+            &invocation,
+            &PrincipalOnly(&principal),
+        );
         if norn_ir::canonical::nfc(&principal) != principal {
-            proptest::prop_assert!(matches!(outcome,Err(norn_kernel::ActionRefusal::InvalidInput {..})), "identity outside the expression profile must refuse");
-            proptest::prop_assert!(storage.ledger().is_empty());
-            return Ok(());
+            assert!(
+                matches!(
+                    outcome,
+                    Err(norn_kernel::ActionRefusal::InvalidInput { .. })
+                ),
+                "identity outside the expression profile must refuse"
+            );
+            assert!(storage.ledger().is_empty());
+            return;
         }
         let outcome = outcome.unwrap();
-        let ActionOutcome::Committed {record,..} = outcome else { proptest::prop_assert!(false,"fresh call must commit"); return Ok(()); };
-        proptest::prop_assert_eq!(&record.actor,&principal);
+        let ActionOutcome::Committed { record, .. } = outcome else {
+            panic!("fresh call must commit");
+        };
+        assert_eq!(&record.actor, &principal);
         let expected = norn_ir::RuntimeValue::String(principal.clone());
-        proptest::prop_assert_eq!(record.derived_values.first().map(|d| &d.value),Some(&expected));
-        let retained = storage.load(&FactKey::new("test.Target",principal.as_str())).unwrap();
-        proptest::prop_assert_eq!(retained.values.as_ref().and_then(|v| v.get("code")).and_then(norn_ir::RuntimeValue::as_str),Some(principal.as_str()));
-    }
-    #[test]
-    fn action_actor_and_approval_spoofs_refuse_at_every_input_depth(actor_field in proptest::bool::ANY, depth in 0usize..6, forgery in "[a-zA-Z0-9]{0,24}") {
-        let action = action(); let field = if actor_field {"actor"} else {"approved"};
+        assert_eq!(
+            record.derived_values.first().map(|d| &d.value),
+            Some(&expected)
+        );
+        let retained = storage
+            .load(&FactKey::new("test.Target", principal.as_str()))
+            .unwrap();
+        assert_eq!(
+            retained
+                .values
+                .as_ref()
+                .and_then(|v| v.get("code"))
+                .and_then(norn_ir::RuntimeValue::as_str),
+            Some(principal.as_str())
+        );
+    });
+}
+#[test]
+fn action_actor_and_approval_spoofs_refuse_at_every_input_depth() {
+    hegel(|tc| {
+        let actor_field = tc.draw(gs::booleans());
+        let depth = tc.draw(gs::integers::<usize>().max_value(5));
+        let forgery = tc.draw(gs::from_regex("[a-zA-Z0-9]{0,24}"));
+        let action = action();
+        let field = if actor_field { "actor" } else { "approved" };
         let mut payload = json!({field:forgery});
-        for _ in 0..depth { payload = json!({"nested":[payload]}); }
+        for _ in 0..depth {
+            payload = json!({"nested":[payload]});
+        }
         let raw: JsonObject = serde_json::from_value(payload).unwrap();
         let error = prepare(&action, &raw, "person:authenticated").unwrap_err();
-        proptest::prop_assert!(matches!(*error,norn_kernel::ActionRefusal::InvalidInput {field: ref rejected} if rejected == field), "caller authority field must refuse");
-        let mut invocation = call(&action,raw,"1.0.0"); invocation.actor = "person:authenticated".into();
-        let definitions = types(); let catalog = TypeCatalog::new(&definitions); let mut storage = cell();
-        let error = commit_action(&mut storage,&catalog,&invocation,&Allow).unwrap_err();
-        proptest::prop_assert!(matches!(error,norn_kernel::ActionRefusal::InvalidInput {field: ref rejected} if rejected == field), "governed call must refuse the spoof");
-        proptest::prop_assert!(storage.ledger().is_empty());
-        proptest::prop_assert!(!storage.load(&FactKey::new("test.Target","C26")).unwrap().exists());
-    }
+        assert!(
+            matches!(*error,norn_kernel::ActionRefusal::InvalidInput {field: ref rejected} if rejected == field),
+            "caller authority field must refuse"
+        );
+        let mut invocation = call(&action, raw, "1.0.0");
+        invocation.actor = "person:authenticated".into();
+        let definitions = types();
+        let catalog = TypeCatalog::new(&definitions);
+        let mut storage = cell();
+        let error = commit_action(&mut storage, &catalog, &invocation, &Allow).unwrap_err();
+        assert!(
+            matches!(error,norn_kernel::ActionRefusal::InvalidInput {field: ref rejected} if rejected == field),
+            "governed call must refuse the spoof"
+        );
+        assert!(storage.ledger().is_empty());
+        assert!(
+            !storage
+                .load(&FactKey::new("test.Target", "C26"))
+                .unwrap()
+                .exists()
+        );
+    });
 }
 #[test]
 fn prepared_input_token_binding_unbound_and_size_bounds_refuse() {

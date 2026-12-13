@@ -86,7 +86,6 @@
     "crates/norn-cli/tests/fixtures/i18n/glossary_violation.ts",
     "crates/norn-cli/tests/fixtures/i18n/layered.ts",
     "crates/norn-cli/tests/fixtures/i18n/messages.tsx",
-    "crates/norn-cli/tests/fixtures/leave_without_law.ts",
     "crates/norn-cli/tests/fixtures/observation.ts",
     "crates/norn-cli/tests/fixtures/projection/events.ts",
     "crates/norn-cli/tests/fixtures/ticket.ts",

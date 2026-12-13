@@ -801,6 +801,7 @@ fn open_rel_source_target_impl(
 #[cfg(test)]
 mod tests {
     use crate::test_support::{TempWorkspace, repo_root, tools_norn_ts_root};
+    use norn_testkit::hegel::generators as gs;
     use std::error::Error;
 
     use std::path::PathBuf;
@@ -817,10 +818,11 @@ mod tests {
     const APP_ITEM_TS: &str = "import { Schema } from \"effect\"; import { Norn } from \"@norn/authoring\";\nexport const Item = Norn.type({ name: \"app.Item\", title: \"Item\", version: \"0.1.0\", properties: Schema.Struct({ id: Schema.String }), identity: [{ name: \"primary\", properties: [\"id\"] }] });\n";
     const OBS_TS: &str = "import { Schema } from \"effect\"; import { Norn } from \"@norn/authoring\";\nexport const Reading = Norn.type({ name: \"acme.Reading\", role: \"happening\", immutable: true, title: \"Reading\", version: \"0.1.0\", implements: [\"core.Observation\"], properties: Schema.Struct({ observation_id: Schema.String, source_system: Schema.String, source_record: Schema.String, phenomenon_time: Schema.NullOr(Norn.json()), result_time: Schema.NullOr(Schema.Int), knowledge_frontier: Schema.NullOr(Schema.Int), sensor: Schema.String }), identity: [{ name: \"primary\", properties: [\"observation_id\"] }] });\n";
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn manifest_base_packs_loads_ts_base_and_refuses_traversal(generated in "escape[a-z]{4}") {
+    #[rustfmt::skip]
+    #[test]
+    fn manifest_base_packs_loads_ts_base_and_refuses_traversal() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("escape[a-z]{4}"));
             let check = || -> TestResult {
                 let scratch = TempWorkspace::new("manifest-base")?;
                 let ts_root = tools_norn_ts_root();
@@ -840,7 +842,8 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        }
+            Ok(())
+        });
     }
 
     fn assert_check_admitted(args: &CheckArgs) -> TestResult {
@@ -851,10 +854,11 @@ mod tests {
         Ok(())
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn check_artifacts_merges_cli_base_pack_with_context(generated in "ctx[a-z]{4}[.]json") {
+    #[rustfmt::skip]
+    #[test]
+    fn check_artifacts_merges_cli_base_pack_with_context() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("ctx[a-z]{4}[.]json"));
             let check = || -> TestResult {
                 let scratch = TempWorkspace::new("artifacts-base")?;
                 let mut args = CheckArgs::default();
@@ -865,9 +869,15 @@ mod tests {
                 assert_check_admitted(&args)
             };
             check().expect("boundary law");
-        }
-        #[test]
-        fn foundation_shorthand_and_manifest_flag_load_standard_packs(generated in "read[a-z]{4}[.]ts") {
+            Ok(())
+        });
+    }
+
+    #[rustfmt::skip]
+    #[test]
+    fn foundation_shorthand_and_manifest_flag_load_standard_packs() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("read[a-z]{4}[.]ts"));
             let check = || -> TestResult {
                 assert!(!super::FOUNDATION_ARTIFACTS_JSON.contains("privacy.reveal.policy"));
                 let scratch = TempWorkspace::new("foundation-shorthand")?;
@@ -899,13 +909,15 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        }
+            Ok(())
+        });
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(2))]
-        #[test]
-        fn v2_foundation_strict_anchoring_and_stub_stripping(generated in 128_u16..=512) {
+    #[rustfmt::skip]
+    #[test]
+    fn v2_foundation_strict_anchoring_and_stub_stripping() {
+        crate::test_support::assert_hegel(2, |tc| {
+            let generated = tc.draw(gs::integers::<u16>().min_value(128).max_value(512));
             let check = || -> TestResult {
                 let ctx = json!({ "base": [{ "kind": "entity", "payload": { "entityVersion": "2.0", "interface": { "name": "canon.Catalog" } } }, { "kind": "entity", "payload": { "entityVersion": "2.0", "objectType": { "name": "org.OrgUnit" } } }] }).to_string();
                 for (label, artifact, expect_kept) in [
@@ -939,6 +951,7 @@ mod tests {
                 assert_check_admitted(&art_args)
             };
             check().expect("boundary law");
-        }
+            Ok(())
+        });
     }
 }

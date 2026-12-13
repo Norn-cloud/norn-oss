@@ -415,11 +415,13 @@ fn deliver(
 mod tests {
     use super::*;
     use crate::test_support::TempWorkspace;
+    use norn_testkit::hegel::generators as gs;
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn cli_out_allows_paths_outside_cwd_while_confined_mode_refuses_escapes(generated in "[.][.]/[a-z]{5}[.]ts") {
+    #[rustfmt::skip]
+    #[test]
+    fn cli_out_allows_paths_outside_cwd_while_confined_mode_refuses_escapes() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("[.][.]/[a-z]{5}[.]ts"));
             let check = || -> Result<(), Box<dyn std::error::Error>> {
                 let (root_ws, ext_ws) =
                 (TempWorkspace::new("introspect-out-root")?, TempWorkspace::new("introspect-out-ext")?);
@@ -455,6 +457,7 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        }
+            Ok(())
+        });
     }
 }

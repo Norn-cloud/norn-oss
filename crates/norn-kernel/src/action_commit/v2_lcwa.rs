@@ -211,7 +211,7 @@ pub const fn admit_write_law(verdict: KleeneVal, policy: UnknownPolicy) -> LawAd
 #[cfg(test)]
 #[rustfmt::skip]
 mod tests {
-    use norn_testkit::proptest::prelude::{any, prop_assert_eq, proptest};
+    use norn_testkit::hegel::{Hegel, Settings, generators as gs};
     use super::UnknownReason::{IncompleteScope as I, OpenProperty, RedactedSlice as R};
     use super::{AggregateResult as Agg, Kleene, KleeneVal as TriOutcome, LawAdmission as Law, QueryClosurePolicy as QueryClosure, SliceClosure::Open, SliceCoverage as Cov, UnknownPolicy as OnUnknown, UnknownReason, admit_write_law as admit, eval_aggregate_slice as aggregate, eval_exists_slice as exists, eval_forall_slice as forall};
 
@@ -262,22 +262,31 @@ assert_eq!(super::evaluate_slice_closure(coverage,now),expected);
         });
 }
 
-    proptest! {
-        #[test]
-        fn watermark_closes_iff_filter_matches_and_lag_is_within_bound(watermark_ms in any::<u64>(), delta in -64_i64..64, max_lag_ms in 0_u64..64, filter in any::<bool>()) {
+    fn hegel(test: impl FnMut(norn_testkit::hegel::TestCase)) { Hegel::new(test).settings(Settings::new().test_cases(256).database(None)).run(); }
+
+    #[test]
+    fn watermark_closes_iff_filter_matches_and_lag_is_within_bound() {
+        hegel(|tc| {
+            let watermark_ms = tc.draw(gs::integers::<u64>());
+            let delta = tc.draw(gs::integers::<i64>().min_value(-64).max_value(63));
+            let max_lag_ms = tc.draw(gs::integers::<u64>().max_value(63));
+            let filter = tc.draw(gs::booleans());
             let now_ms = watermark_ms.checked_add_signed(delta).unwrap_or(watermark_ms);
             let fresh = now_ms.checked_sub(watermark_ms).is_some_and(|lag| lag <= max_lag_ms);
             let expected = if filter && fresh { CLOSED } else { Open(if filter { S } else { I }) };
-            prop_assert_eq!(super::evaluate_slice_closure(Cov::Declared { watermark_ms, max_lag_ms, filter_matches: filter }, now_ms), expected);
-        }
+            assert_eq!(super::evaluate_slice_closure(Cov::Declared { watermark_ms, max_lag_ms, filter_matches: filter }, now_ms), expected);
+        });
+    }
 
-        #[test]
-        fn aggregates_are_exact_only_when_closed(value in any::<i128>()) {
+    #[test]
+    fn aggregates_are_exact_only_when_closed() {
+        hegel(|tc| {
+            let value = tc.draw(gs::integers::<i128>());
             for (closure, strict, known_only) in [(CLOSED, Agg::Exact(value), Agg::Exact(value)), (Open(S), Agg::Unknown(S), Agg::KnownOnly { value, reason: S }), (Open(R), Agg::Unknown(R), Agg::KnownOnly { value, reason: R })] {
-                prop_assert_eq!(aggregate(value, closure, QueryClosure::Strict), strict);
-                prop_assert_eq!(aggregate(value, closure, QueryClosure::KnownOnly), known_only);
+                assert_eq!(aggregate(value, closure, QueryClosure::Strict), strict);
+                assert_eq!(aggregate(value, closure, QueryClosure::KnownOnly), known_only);
             }
-        }
+        });
     }
 
     #[test]

@@ -426,6 +426,7 @@ fn enforce_structural_duplicates(mut output: CommandOutput) -> CommandOutput {
 #[cfg(test)]
 mod tests {
     use crate::test_support::{TempWorkspace, tools_norn_ts_root};
+    use norn_testkit::hegel::generators as gs;
     use std::error::Error;
 
     use serde_json::{Value, json};
@@ -434,10 +435,11 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn Error>>;
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn check_refused_artifact_set_omits_red_team(generated in "unknown[a-z]{4,10}") {
+    #[rustfmt::skip]
+    #[test]
+    fn check_refused_artifact_set_omits_red_team() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("unknown[a-z]{4,10}"));
             let check = || -> TestResult {
                 let (report_json, admitted) =
                 check_with_red_team(&r#"[{"invalid":true}]"#.replace("invalid", &generated), "{}")?;
@@ -450,9 +452,15 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        }
-        #[test]
-        fn check_with_red_team_enforces_read_policy_over_effective_base_pool(generated in "owner_[a-z]{4}") {
+            Ok(())
+        });
+    }
+
+    #[rustfmt::skip]
+    #[test]
+    fn check_with_red_team_enforces_read_policy_over_effective_base_pool() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("owner_[a-z]{4}"));
             let check = || -> TestResult {
                 let entity = json!({"irVersion":"0.1","artifactId":"acme.Secret.entity","kind":"entity","namespace":"acme","name":"Secret","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"acme.Secret","properties":[{"id":"id","type":{"kind":"text"}},{"id":generated.as_str(),"type":{"kind":"text"},"protected":true}],"identity":[{"name":"primary","properties":["id"]}]}}});
                 let base_read = json!({"irVersion":"0.1","artifactId":"acme.secret.read.policy","kind":"policy","namespace":"acme","name":"Read","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"acme.secret.read","rules":[{"ruleId":"read_secret","actions":["norn.read"],"resourceType":"acme.Secret","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}}]}]}});
@@ -466,9 +474,15 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        }
-        #[test]
-        fn strict_composition_refuses_legacy_and_renamed_objects(generated in "ws_[a-z]{4}") {
+            Ok(())
+        });
+    }
+
+    #[rustfmt::skip]
+    #[test]
+    fn strict_composition_refuses_legacy_and_renamed_objects() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("ws_[a-z]{4}"));
             let check = || -> TestResult {
                 type Table<T> = std::collections::BTreeMap<String, T>;
                 let scratch = TempWorkspace::new("strict-composition")?;
@@ -522,9 +536,15 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        }
-        #[test]
-        fn strict_anchoring_flag_and_manifest_refuse_unanchored_domain_objects(generated in "src/i[a-z]{4}[.]ts") {
+            Ok(())
+        });
+    }
+
+    #[rustfmt::skip]
+    #[test]
+    fn strict_anchoring_flag_and_manifest_refuse_unanchored_domain_objects() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("src/i[a-z]{4}[.]ts"));
             let check = || -> TestResult {
                 let scratch = TempWorkspace::new("strict-anchoring")?;
                 let bare = scratch.write(generated.as_str(), include_str!("../tests/fixtures/unanchored.ts"))?;
@@ -567,6 +587,7 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        }
+            Ok(())
+        });
     }
 }

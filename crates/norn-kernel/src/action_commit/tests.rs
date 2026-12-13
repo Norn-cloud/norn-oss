@@ -22,17 +22,29 @@ use super::{
     ACTION_CALL_TYPE, ActionCall, ActionParameterPin, ActionReferenceReads, ActionRefusal,
 };
 
-norn_testkit::proptest::proptest! {
-    #![proptest_config(norn_testkit::proptest::test_runner::Config::with_cases(64))]
-    #[test]
-    fn exact_action_decimal_wire_matches_the_integer_reference(coefficient in norn_testkit::proptest::prelude::any::<i64>(), fraction in 0_u8..100) {
+#[test]
+fn exact_action_decimal_wire_matches_the_integer_reference() {
+    use norn_testkit::hegel::{Hegel, Settings, generators as gs};
+    Hegel::new(|tc| {
+        let coefficient = tc.draw(gs::integers::<i64>());
+        let fraction = tc.draw(gs::integers::<u8>().max_value(99));
         let text = format!("{coefficient}.{fraction:02}");
-        let wire = serde_json::from_str(r#"{"type":"number","nornType":{"kind":"decimal","scale":2}}"#).unwrap();
+        let wire =
+            serde_json::from_str(r#"{"type":"number","nornType":{"kind":"decimal","scale":2}}"#)
+                .unwrap();
         let schema = norn_expr::schema::Schema::parse_action(&wire, "amount").unwrap();
-        let decoded = schema.decode_action_input(RuntimeValue::String(text.clone()), "amount").unwrap();
-        let expected = if fraction == 0 { coefficient.to_string() } else { text.trim_end_matches('0').to_owned() };
-        norn_testkit::proptest::prop_assert_eq!(decoded.as_decimal().unwrap().canonical(), expected);
-    }
+        let decoded = schema
+            .decode_action_input(RuntimeValue::String(text.clone()), "amount")
+            .unwrap();
+        let expected = if fraction == 0 {
+            coefficient.to_string()
+        } else {
+            text.trim_end_matches('0').to_owned()
+        };
+        assert_eq!(decoded.as_decimal().unwrap().canonical(), expected);
+    })
+    .settings(Settings::new().test_cases(64).database(None))
+    .run();
 }
 
 #[test]

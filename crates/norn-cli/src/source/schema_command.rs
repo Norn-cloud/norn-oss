@@ -46,12 +46,14 @@ pub(super) fn execute(args: &SchemaArgs) -> Result<(String, bool), String> {
 #[cfg(test)]
 #[allow(clippy::expect_used, reason = "fixed synthetic schema fixtures")]
 mod tests {
+    use norn_testkit::hegel::generators as gs;
     use serde_json::json;
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn source_schema_reads_only_pinned_originals(generated in "https://example[.]test/[a-z]{5}/invoice[.]xsd") {
+    #[rustfmt::skip]
+    #[test]
+    fn source_schema_reads_only_pinned_originals() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("https://example[.]test/[a-z]{5}/invoice[.]xsd"));
             let dir = tempfile::tempdir().expect("dir");
             let xsd = include_bytes!("../../../norn-formats/tests/fixtures/synthetic/invoice-shaped.xsd");
             std::fs::write(dir.path().join("invoice.xsd"), xsd).expect("xsd");
@@ -71,6 +73,7 @@ mod tests {
                 assert_eq!(outcome.as_ref().map(|(_, admitted)| *admitted), admitted);
                 assert!(outcome.is_none_or(|(report, _)| report.contains("\"loss\": {")));
             }
-        }
+            Ok(())
+        });
     }
 }

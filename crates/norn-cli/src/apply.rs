@@ -854,6 +854,7 @@ fn render_text(plan: &ApplyPlan) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, reason = "table-driven apply planner fixtures")]
 mod tests {
+    use norn_testkit::hegel::generators as gs;
     use super::{ApplyArgs, DriftArgs, LiveObject, PlanStep, ResourceTier, execute, parse_manifest, parse_state, plan_apply};
     use serde_json::{Value, json};
     use ResourceTier::{Config, Master, Transactional};
@@ -888,10 +889,11 @@ mod tests {
         }).collect())
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn plans_are_sorted_refuse_unsafe_resources_and_report_drift(generated in "store[a-z]{5}") {
+    #[rustfmt::skip]
+    #[test]
+    fn plans_are_sorted_refuse_unsafe_resources_and_report_drift() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("store[a-z]{5}"));
             let a = json!({"name": generated.as_str(), "geo": {"lat": 1, "lng": 2}});
             let (role, sales) = (res("ops.Role", "x", "config", &json!({})), res("sales.Order", "o", "config", &json!({})));
             let customer = res("crm.Customer", "c", "master", &json!({}));
@@ -914,38 +916,42 @@ mod tests {
                 let expected = expected.map(|steps| steps.into_iter().map(str::to_owned).collect()).map_err(str::to_owned);
                 assert_eq!(plan(&resources, &live, classes, strict), expected, "{label}");
             }
-        }
+            Ok(())
+        });
     }
 
+    #[rustfmt::skip]
     #[test]
     fn oracle_applying_a_plan_converges_and_is_order_independent() {
-        let classify = |_: &str| Config;
-        for resources in [
-            vec![store("a", &json!({"name": "A"})), store("b", &json!({"name": "B", "open": true}))],
-            vec![store("c", &json!({"tags": ["x", "y"], "geo": {"lat": 1}}))],
-        ] {
-            let parsed = parse_manifest(&manifest(&resources)).unwrap();
+        crate::test_support::assert_hegel(16, |tc| {
+            let classify = |_: &str| Config;
+            let keys = tc.draw(gs::btree_sets(gs::from_regex("[a-z]{1,6}")).min_size(1).max_size(4));
+            let resources: Vec<Value> = keys.iter().map(|key| store(key, &json!({"name": tc.draw(gs::text().max_size(8)), "open": tc.draw(gs::booleans()), "geo": {"lat": 1}}))).collect();
+            let plan = |manifest: &super::XaCManifest, live: &[LiveObject], strict: bool| plan_apply(manifest, live, &classify, strict).map_err(|e| json!(e).to_string());
+            let parsed = parse_manifest(&manifest(&resources))?;
             let reversed: Vec<Value> = resources.iter().rev().cloned().collect();
-            let first = plan_apply(&parsed, &[], &classify, true).unwrap();
-            let again = plan_apply(&parse_manifest(&manifest(&reversed)).unwrap(), &[], &classify, true).unwrap();
+            let first = plan(&parsed, &[], true)?;
+            let again = plan(&parse_manifest(&manifest(&reversed))?, &[], true)?;
             assert_eq!(super::canonical_text(&first), super::canonical_text(&again));
             let live: Vec<LiveObject> = first.steps.iter().map(|step| {
                 let PlanStep::Create { call, .. } = &step.step else { panic!("expected create, got {step:?}") };
                 LiveObject { object_type: call.input.object_type.clone(), key: call.input.key.clone(), version: None, fields: call.input.fields.clone() }
             }).collect();
-            let settled = plan_apply(&parsed, &live, &classify, true).unwrap().summary;
+            let settled = plan(&parsed, &live, true)?.summary;
             assert_eq!((settled.create, settled.update, settled.noop, settled.drift), (0, 0, resources.len(), 0));
             let PlanStep::Create { call: create_call, .. } = &first.steps[0].step else { panic!("create") };
-            let mutated = parse_state(&state(&[(STORE, &live[0].key, json!({"name": "Z"}))])).unwrap();
-            let PlanStep::Update { call: revert_call, .. } = &plan_apply(&parsed, &mutated, &classify, false).unwrap().steps[0].step else { panic!("update") };
+            let mutated = parse_state(&state(&[(STORE, &live[0].key, json!({"name": 0}))]))?;
+            let PlanStep::Update { call: revert_call, .. } = &plan(&parsed, &mutated, false)?.steps[0].step else { panic!("update") };
             assert_ne!(create_call.idempotency_key, revert_call.idempotency_key);
-        }
+            Ok(())
+        });
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn manifests_and_snapshots_fail_closed(generated in "bad[a-z]{4,10}") {
+    #[rustfmt::skip]
+    #[test]
+    fn manifests_and_snapshots_fail_closed() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("bad[a-z]{4,10}"));
             let message=format!("unknown variant `{generated}`");
             let with = |field: &str, value: Value| { let mut r = store("a", &json!({})); r[field] = value; manifest(&[r]) };
             let state_with = |extra: Value| json!({"format": "norn.apply.state/1", "objects": [{"objectType": STORE, "key": "a", "tier": extra}]}).to_string();
@@ -962,13 +968,15 @@ mod tests {
             for (text, needle) in [(state_with(json!("config")), "unknown field `tier`"), (json!({"format": "norn.apply/1", "objects": []}).to_string(), "format must be `norn.apply.state/1`")] {
                 assert!(parse_state(&text).unwrap_err().contains(needle), "{text}");
             }
-        }
+            Ok(())
+        });
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn the_command_renders_text_and_json_and_sets_exit_codes(generated in "store[a-z]{5}") {
+    #[rustfmt::skip]
+    #[test]
+    fn the_command_renders_text_and_json_and_sets_exit_codes() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("store[a-z]{5}"));
             let dir = tempfile::tempdir().unwrap(); let write = |name: &str, text: String| { let path = dir.path().join(name); std::fs::write(&path, text).unwrap(); path };
             let manifest_path = write("manifest.json", manifest(&[store("a", &json!({"name": generated.as_str()})), store("b", &json!({"name": "B"}))]));
             let state_path = write("state.json", state(&[(STORE, "a", json!({"name": generated.as_str()})), (STORE, "z", json!({}))]));
@@ -1008,6 +1016,7 @@ mod tests {
                 let output = execute(&args); assert_eq!(output.exit_code, exit_code, "{output:?}");
                 assert!(needles.iter().all(|needle| output.stdout.contains(needle)), "{needles:?}: {}", output.stdout);
             }
-        }
+            Ok(())
+        });
     }
 }

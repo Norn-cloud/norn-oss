@@ -2,6 +2,7 @@ use super::fsx::Root;
 use super::store::read_lock;
 use super::upstream::{git, git_command};
 use crate::test_support::TempWorkspace;
+use norn_testkit::hegel::generators as gs;
 use std::path::{Path, PathBuf};
 fn run(dir: &Path, args: &[&str]) -> String {
     let out = git(dir, "file", args, None).unwrap();
@@ -72,11 +73,12 @@ impl World {
     }
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[cfg(unix)]
-    #[test]
-    fn symlinked_state_target_or_ancestor_directories_are_refused(generated in "v[a-z]{4,10}") {
+#[rustfmt::skip]
+#[cfg(unix)]
+#[test]
+fn symlinked_state_target_or_ancestor_directories_are_refused() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("v[a-z]{4,10}"));
         let world = world();
         let outside = world.scratch.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
@@ -94,9 +96,15 @@ proptest::proptest! {
         let error = super::diff(&root, &world.cache, "hr", None).unwrap_err();
         assert!(error.contains("symlinks do not belong in a pack copy"), "{error}");
         assert!(!outside.join(generated.as_str()).exists());
-    }
-    #[test]
-    fn write_applies_only_the_reviewed_snapshot_and_continue_rechecks_upstream(generated in "note [a-z]{4,16}") {
+        Ok(())
+    });
+}
+
+#[rustfmt::skip]
+#[test]
+fn write_applies_only_the_reviewed_snapshot_and_continue_rechecks_upstream() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("note [a-z]{4,16}"));
         let world = world();
         let root = world.added();
         let locked = read_lock(&root).unwrap().get("hr").unwrap().commit.clone();
@@ -143,9 +151,15 @@ proptest::proptest! {
         assert!(quiet.contains("already at upstream"), "{quiet}");
         let twice = super::resume_update(&root, &world.cache, "hr", &[]).unwrap_err();
         assert!(twice.contains("no staged update"), "{twice}");
-    }
-    #[test]
-    fn git_runs_only_in_a_private_cache_with_no_inherited_config(generated in "/private/[a-z]{5}") {
+        Ok(())
+    });
+}
+
+#[rustfmt::skip]
+#[test]
+fn git_runs_only_in_a_private_cache_with_no_inherited_config() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("/private/[a-z]{5}"));
         let world = world();
         world.added();
         assert!(!world.project.join(".norn/pack-cache").exists());
@@ -177,5 +191,6 @@ proptest::proptest! {
         assert!(args.contains(&"protocol.allow=never".to_owned()));
         assert!(args.contains(&"protocol.https.allow=always".to_owned()));
         assert!(!args.iter().any(|arg| arg == "protocol.file.allow=always"));
-    }
+        Ok(())
+    });
 }

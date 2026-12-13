@@ -1,6 +1,7 @@
 //! Integration and unit tests for `norn test` and `norn dev` local cell runtimes.
 
 use crate::test_support::{TempWorkspace, repo_root};
+use norn_testkit::hegel::generators as gs;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::path::PathBuf;
@@ -101,10 +102,11 @@ fn make_http_request(
     }
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
-    #[test]
-    fn bind_auth_config_systemd_units_and_bare_dev_discovers_an_app_root(generated in (proptest::array::uniform4(proptest::num::u8::ANY), proptest::num::u16::ANY, proptest::bool::ANY)) {
+#[rustfmt::skip]
+#[test]
+fn bind_auth_config_systemd_units_and_bare_dev_discovers_an_app_root() {
+    crate::test_support::assert_hegel(16, |tc| {
+        let generated: ([u8; 4], u16, bool) = (tc.draw(gs::arrays(gs::integers::<u8>())), tc.draw(gs::integers::<u16>()), tc.draw(gs::booleans()));
         let check = || -> TestResult {
             let (ip,port,allow)=generated;
             let addr = std::net::SocketAddr::from((ip,port));
@@ -124,13 +126,15 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+        Ok(())
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn norn_dev_auth_discovery_and_actionable_bad_request_hints(generated in "foreign_[a-z]{4}") {
+#[rustfmt::skip]
+#[test]
+fn norn_dev_auth_discovery_and_actionable_bad_request_hints() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("foreign_[a-z]{4}"));
         let check = || -> TestResult {
             let (pack, base) = (PackInput::Source(crm_source_path()), [PathBuf::from("std")]);
             let cell = boot_local_cell("org_demo", "dev", None, None, &base, Some(&pack)).map_err(boot_err)?;
@@ -163,9 +167,15 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
-    #[test]
-    fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding(generated in "other-[a-z]{5}") {
+        Ok(())
+    });
+}
+
+#[rustfmt::skip]
+#[test]
+fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("other-[a-z]{5}"));
         let check = || -> TestResult {
             let scratch = TempWorkspace::new("linked-crm-http")?;
             let pack = PackInput::Source(linked_crm_source(&scratch)?);
@@ -195,9 +205,15 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
-    #[test]
-    fn scenario_assert_preserves_exact_decimals_and_distinguishes_numeric_strings(generated in "[1-9][0-9]{19}[.]0001") {
+        Ok(())
+    });
+}
+
+#[rustfmt::skip]
+#[test]
+fn scenario_assert_preserves_exact_decimals_and_distinguishes_numeric_strings() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("[1-9][0-9]{19}[.]0001"));
         let check = || -> TestResult {
             let text = |raw: &str| RuntimeValue::String(raw.to_owned());
             let amount = |raw: &str| RuntimeValue::from_json_text(format!(r#"{{"amount":{raw}}}"#));
@@ -216,9 +232,15 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
-    #[test]
-    fn load_packs_preserves_layers_refuses_duplicate_base_and_shares_budget(generated in "core[.]b[a-z]{4}[.]entity") {
+        Ok(())
+    });
+}
+
+#[rustfmt::skip]
+#[test]
+fn load_packs_preserves_layers_refuses_duplicate_base_and_shares_budget() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("core[.]b[a-z]{4}[.]entity"));
         let check = || -> TestResult {
             let scratch = TempWorkspace::new("pack-layers")?;
             let pack = |path, id: &str| scratch.write(path, &json!([{ "artifactId": id }]).to_string());
@@ -239,13 +261,17 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+        Ok(())
+    });
 }
 
 #[cfg(unix)]
 #[rustfmt::skip]
 #[test]
-fn oracle_durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_dev_routes() -> TestResult {
+fn oracle_durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_dev_routes() {
+    crate::test_support::assert_hegel(4, |tc| {
+    let item = tc.draw(gs::from_regex("i[a-z0-9]{1,8}"));
+    let object = format!("/v1/objects/rev.Item/{item}");
     use std::os::unix::fs::PermissionsExt as _;
     let scratch = TempWorkspace::new("sqlite-persist")?;
     let (db_path, tok, secret) = (prepare_data_dir(&scratch.path().join("data"))?, scratch.path().join("token"), super::dev_auth::generate_random_hex_token()?);
@@ -259,7 +285,7 @@ fn oracle_durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_
     let (state, dev, q, staging, bearer) = (ServeState::new(ServeAuth { token: Some(token), host: None }, "0.0.0.0:1".parse()?), DevAuth::with_token(secret.clone()), "orgId=org_demo&environmentId=dev", "/v1/definitions:stage", format!("Bearer {secret}"));
     let as_ = |actor, roles| [("x-norn-dev-token", secret.as_str()), ("x-norn-actor", actor), ("x-norn-roles", roles)];
     let (admin, viewer, cleared, bare) = (as_("op", "admin"), as_("v1", "viewer"), as_("c1", "cleared,member"), [("authorization", bearer.as_str())]);
-    let (with_actor, with_rep) = ([bare[0], ("x-norn-actor", "op"), ("x-norn-roles", "admin")], [bare[0], ("x-norn-represents-type", "rev.Item"), ("x-norn-represents-key", "i1")]);
+    let (with_actor, with_rep) = ([bare[0], ("x-norn-actor", "op"), ("x-norn-roles", "admin")], [bare[0], ("x-norn-represents-type", "rev.Item"), ("x-norn-represents-key", item.as_str())]);
     let serve = |cell: &norn_api::local_cell::LocalCell, m: &str, p: &str, h: &[(&str, &str)], b: &str| dispatch_serve(cell, &state, &make_http_request(m, p, q, h, b));
     let parity = |cell: &norn_api::local_cell::LocalCell, m: &str, p: &str, h: &[(&str, &str)], b: &str| { let (served, local) = (serve(cell, m, p, h, b), dispatch_http_request(cell, &dev, &make_http_request(m, p, q, h, b))); assert_eq!((served.status, &served.body), (local.status, &local.body), "{m} {p} {h:?}"); served.status };
     let admin_call = |cell: &norn_api::local_cell::LocalCell, m: &str, p: &str, b: &str| -> Result<Value, Box<dyn Error>> { let r = serve(cell, m, p, &admin, b); if r.status == 200 { Ok(serde_json::from_str(&r.body)?) } else { Err(format!("{m} {p}: {} {}", r.status, r.body).into()) } };
@@ -272,28 +298,30 @@ fn oracle_durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_
     admin_call(&cell, "PUT", &format!("{staging}/{sid}/parts/0"), &json!({ "data": bundle }).to_string())?;
     let from_version = admin_call(&cell, "POST", &format!("{staging}/{sid}:admit"), "")?.pointer("/plan/baseVersion").cloned().ok_or("baseVersion")?;
     assert_eq!(admin_call(&cell, "POST", &format!("{staging}/{sid}:install"), &json!({ "expectedVersion": from_version }).to_string())?.get("installed"), Some(&json!(true)));
-    assert_eq!(serve(&cell, "POST", "/v1/actions/rev.seed:call", &cleared, r#"{"input":{"item_id":"i1","secret":"top-val"},"idempotencyKey":"s1"}"#).status, 200);
+    assert_eq!(serve(&cell, "POST", "/v1/actions/rev.seed:call", &cleared, &json!({"input":{"item_id":item,"secret":"top-val"},"idempotencyKey":"s1"}).to_string()).status, 200);
     let version = serde_json::from_str::<Value>(&serve(&cell, "GET", "/readyz", &[], "").body)?.get("definitionsVersion").cloned();
     assert!(version.as_ref().is_some_and(Value::is_u64), "{version:?}");
-    assert_eq!([("/v1/defs", &admin[..]), ("/v1/actions", &cleared), ("/v1/objects/rev.Item/i1", &cleared), ("/v1/objects/rev.Item/i1", &viewer), ("/v1/defs", &bare)].map(|(p, h)| parity(&cell, "GET", p, h, "")), [200, 200, 200, 403, 403]);
+    assert_eq!([("/v1/defs", &admin[..]), ("/v1/actions", &cleared), (object.as_str(), &cleared), (object.as_str(), &viewer), ("/v1/defs", &bare)].map(|(p, h)| parity(&cell, "GET", p, h, "")), [200, 200, 200, 403, 403]);
     let backup = scratch.path().join("data/backups/cell-0.db");
     norn_api::local_cell::LocalCell::backup_file(&db_path, &backup).map_err(|r| format_refusal(&r))?;
     assert_eq!(finish(&cell)?.exit_code, 0); drop(cell);
     for path in [&backup, &db_path] {
         let reopened = boot_durable_cell(("org_demo", "dev"), None, path, &[], None, None).map_err(boot_err)?;
         assert_eq!(serde_json::from_str::<Value>(&serve(&reopened, "GET", "/readyz", &[], "").body)?.get("definitionsVersion").cloned(), version, "{path:?}");
-        assert_eq!(serve(&reopened, "GET", "/v1/objects/rev.Item/i1", &cleared, "").status, 200, "{path:?}");
+        assert_eq!(serve(&reopened, "GET", object.as_str(), &cleared, "").status, 200, "{path:?}");
         if *path == db_path { state.begin_shutdown(); assert_eq!((serve(&reopened, "GET", "/readyz", &[], "").status, finish(&reopened)?.exit_code), (503, 0)); }
     }
     Ok(())
+    });
 }
 
 const REVEAL_ROUTE_PACK: &str = include_str!("../../tests/fixtures/reveal_route_pack.json");
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn norn_dev_object_reveal_route_matrix(generated in "secret[a-z]{4}") {
+#[rustfmt::skip]
+#[test]
+fn norn_dev_object_reveal_route_matrix() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("secret[a-z]{4}"));
         let check = || -> TestResult {
             let scratch = TempWorkspace::new("dev-reveal-route")?;
             let pack = PackInput::Artifacts(scratch.write("pack.json", REVEAL_ROUTE_PACK)?);
@@ -314,9 +342,15 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
-    #[test]
-    fn norn_dev_serves_v2_views_live_and_withholds_uncleared_columns(generated in "clerk[a-z]{4}") {
+        Ok(())
+    });
+}
+
+#[rustfmt::skip]
+#[test]
+fn norn_dev_serves_v2_views_live_and_withholds_uncleared_columns() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("clerk[a-z]{4}"));
         let check = || -> TestResult {
             let (pack, auth, q) = (PackInput::Source(repo_root().join("fixtures/authoring_v2/sales/sales.ts")), test_auth(), "orgId=org_demo&environmentId=dev");
             let (cell, _) = super::boot_local_cell_with_seeds(("org_demo", "dev"), None, &[], Some(&pack), None, &[], &std::collections::BTreeSet::new()).map_err(boot_err)?;
@@ -339,9 +373,15 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
-    #[test]
-    fn i18n_extract_sync_and_check_then_dev_serves_rtl_labels_with_etag(generated in "owner[a-z]{4}") {
+        Ok(())
+    });
+}
+
+#[rustfmt::skip]
+#[test]
+fn i18n_extract_sync_and_check_then_dev_serves_rtl_labels_with_etag() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("owner[a-z]{4}"));
         let check = || -> TestResult {
             use clap::Parser as _;
             let (dir, auth) = (tempfile::tempdir()?, test_auth());
@@ -399,9 +439,15 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
-    #[test]
-    fn norn_dev_grants_owned_rows_and_supertype_reads_for_granted_action(generated in "op[a-z]{4}") {
+        Ok(())
+    });
+}
+
+#[rustfmt::skip]
+#[test]
+fn norn_dev_grants_owned_rows_and_supertype_reads_for_granted_action() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("op[a-z]{4}"));
         let check = || -> TestResult {
             let (pack, auth, q) = (PackInput::Source(repo_root().join("crates/norn-authoring/tests/fixtures/v2/dx/rows_grants.ts")), test_auth(), "orgId=org_demo&environmentId=dev");
             let cell = boot_local_cell("org_demo", "dev", None, None, &[], Some(&pack)).map_err(boot_err)?;
@@ -414,9 +460,15 @@ proptest::proptest! {
             } Ok(())
         };
         check().expect("boundary law");
-    }
-    #[test]
-    fn local_cell_honors_manifest_foundation_strips_stubs_and_fires_v2_timer(generated in "clerk[a-z]{4}") {
+        Ok(())
+    });
+}
+
+#[rustfmt::skip]
+#[test]
+fn local_cell_honors_manifest_foundation_strips_stubs_and_fires_v2_timer() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("clerk[a-z]{4}"));
         let check = || -> TestResult {
             let dir = tempfile::tempdir()?; let app = dir.path().join("timer_app");
             std::fs::create_dir_all(app.join("src"))?;
@@ -437,9 +489,15 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
-    #[test]
-    fn mount_projects_only_readable_views_and_prunes_what_a_narrower_caller_loses(generated in "viewer,[a-z]{8}") {
+        Ok(())
+    });
+}
+
+#[rustfmt::skip]
+#[test]
+fn mount_projects_only_readable_views_and_prunes_what_a_narrower_caller_loses() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("viewer,[a-z]{8}"));
         let check = || -> TestResult {
             let dir = tempfile::tempdir()?;
             let (out, sales) = (dir.path().join("nornfs"), repo_root().join("fixtures/authoring_v2/sales"));
@@ -466,5 +524,6 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+        Ok(())
+    });
 }

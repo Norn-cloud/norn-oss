@@ -912,6 +912,7 @@ fn build_seed_input(
 #[rustfmt::skip]
 #[cfg(test)]
 mod tests {
+    use norn_testkit::hegel::generators as gs;
     use std::path::Path;
     use super::*;
     use crate::local::scenario_parse::parse_step;
@@ -921,10 +922,11 @@ mod tests {
         RawValue::from_string(s).expect("raw entity")
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn seed_synthesis_immutable_links_and_ucum(generated in "field[a-z]{4}") {
+    #[rustfmt::skip]
+    #[test]
+    fn seed_synthesis_immutable_links_and_ucum() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("field[a-z]{4}"));
             let p_if = r#"{"entityVersion":"2.0","interface":{"name":"demo.Party","properties":[{"id":"id","type":{"kind":"text"}}]}}"#;
             let p_pa = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Parent","properties":[{"id":"id","type":{"kind":"text"}},{"id":"code","immutableAfterCreate":true,"type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}"#;
             let p_pl = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Plain","properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}"#;
@@ -954,9 +956,15 @@ mod tests {
                     }
                 }
             }
-        }
-        #[test]
-        fn seed_synthesis_lifecycle_and_reversible_event(generated in "alternative[a-z]{4}") {
+            Ok(())
+        });
+    }
+
+    #[rustfmt::skip]
+    #[test]
+    fn seed_synthesis_lifecycle_and_reversible_event() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("alternative[a-z]{4}"));
             let p_ord = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Order","properties":[{"id":"id","type":{"kind":"text"}},{"id":"created_by","origin":"actor","protected":true,"type":{"kind":"text"}},{"id":"created_at","origin":"clock","type":{"kind":"text"}},{"id":"approval","type":{"kind":"enum","values":[{"value":"pending"},{"value":"ok"}]},"default":"pending"},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"approved"},{"value":"fulfilled"},{"value":"orphan"}]},"default":"draft"}],"identity":[{"name":"primary","properties":["id"]}],"lifecycles":[{"property":"status","initial":["draft"],"transitions":[{"id":"approve","from":["draft"],"to":"approved","guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"enum","values":["ok","pending"]},"op":{"kind":"read","path":{"alias":"self","property":"approval"}}},{"id":1,"ty":{"kind":"enum","values":["ok","pending"]},"op":{"kind":"const","value":{"kind":"enum","value":"ok"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}}]},{"id":"fulfill","from":["approved"],"to":"fulfilled"}]},{"property":"approval","initial":["pending"],"transitions":[{"id":"clear","from":["pending"],"to":"ok"}]}]}}"#;
             let a_ind = RawValue::from_string(r#"{"irVersion":"0.1","artifactId":"demo.approve.action","kind":"action","namespace":"demo","name":"approve","version":"1.0.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"actionId":"demo.approve","title":"Approve","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]},"outputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]},"writes":[{"entityKind":"demo.Order","change":"modified"}],"independentOf":["created_by"],"effectProgram":{"kind":"fire_transition","objectKind":"demo.Order","objectIdField":"id","entityArtifactId":"demo.Order.entity","entityArtifactVersion":"1.0.0","lifecycle":"status","transition":"approve"},"access":{"artifactId":"demo.access","version":"1.0.0"}}}"#.to_owned()).expect("raw action");
             let p_rev = r#"{"entityVersion":"2.0","interface":{"name":"core.ReversibleEvent","properties":[{"id":"is_reversal","type":{"kind":"boolean"}}],"links":[{"id":"reverses","target":"core.ReversibleEvent","cardinality":{"to":"one","from":"many","required":false}}]}}"#;
@@ -987,9 +995,15 @@ mod tests {
             assert!(a0["payload"]["inputSchema"]["required"].as_array().expect("req").iter().any(|v| v == "is_reversal"));
             let a1 = act(vec![("reverses", None)]);
             assert!(a1["payload"].get("preconditions").is_none() && a1["payload"]["createLinks"][0]["link"] == "reverses");
-        }
-        #[test]
-        fn seed_parse_links_array_and_shorthand_map(generated in "org[a-z]{4}") {
+            Ok(())
+        });
+    }
+
+    #[rustfmt::skip]
+    #[test]
+    fn seed_parse_links_array_and_shorthand_map() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("org[a-z]{4}"));
             type LinkRow<'a> = (&'a str, Option<&'a str>, &'a str);
             let cases: [(&str, Option<&[LinkRow<'_>]>); 4] = [
                 (r#"{"op":"seed","type":"demo.Item","id":"i1","links":[{"link":"org","targetType":"demo.Org","targetId":"o1"}]}"#, Some(&[("org", Some("demo.Org"), "o1")])),
@@ -1009,6 +1023,7 @@ mod tests {
                     None => assert!(parsed.is_err()),
                 }
             }
-        }
+            Ok(())
+        });
     }
 }

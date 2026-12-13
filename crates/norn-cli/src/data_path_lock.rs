@@ -133,11 +133,13 @@ fn same_file(left: &Path, right: &Path) -> bool {
 mod tests {
     use super::DataPathGate;
     use crate::authoring::CommandOutput as Out;
+    use norn_testkit::hegel::generators as gs;
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn gate_writes_once_then_refuses_widening_and_self_approval(generated in "lock[a-z]{4}[.]json") {
+    #[rustfmt::skip]
+    #[test]
+    fn gate_writes_once_then_refuses_widening_and_self_approval() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("lock[a-z]{4}[.]json"));
             let text = include_str!("../../norn-checker/tests/fixtures/data_path_lock.json");
             let fixture: serde_json::Value = serde_json::from_str(text).unwrap();
             let work = crate::test_support::TempWorkspace::new("data-path-lock").unwrap();
@@ -154,6 +156,7 @@ mod tests {
                 let run = |()| gate.apply(Out::ok("{}".into()), &set, "{}").exit_code;
                 assert_eq!(gate.validate().map_or(2, run), exit);
             }
-        }
+            Ok(())
+        });
     }
 }

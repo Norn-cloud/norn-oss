@@ -1,5 +1,6 @@
 //! `norn_ir::v2`: frozen contracts keep canonical bytes and derive schemas; ids index checked.
 
+use hegel::generators as gs;
 use norn_canonical::canonical_json_of;
 use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::{claims, core as program, label, matching, proof, view};
@@ -43,21 +44,37 @@ fn every_v2_contract_roundtrips_canonically_and_has_a_schema() {
     }
 }
 
-proptest::proptest! {
-    #[test]
-    fn exact_core_integer_roundtrips_through_the_envelope_tree(n in proptest::num::i64::ANY) {
+#[test]
+fn exact_core_integer_roundtrips_through_the_envelope_tree() {
+    crate::assert_hegel(256, |tc| {
+        let n = tc.draw(gs::integers::<i64>());
         let wire = serde_json::to_value(program::Literal::Int(n)).unwrap();
-        proptest::prop_assert_eq!(wire["value"].is_string(), n.unsigned_abs() >= 1_u64 << 53);
+        assert_eq!(wire["value"].is_string(), n.unsigned_abs() >= 1_u64 << 53);
         let tree: norn_ir::JsonValue = serde_json::from_value(wire).unwrap();
-        let value: program::Literal = serde_json::from_slice(&canonical_json_of(&tree).unwrap()).unwrap();
-        proptest::prop_assert_eq!(value, program::Literal::Int(n));
-    }
+        let value: program::Literal =
+            serde_json::from_slice(&canonical_json_of(&tree).unwrap()).unwrap();
+        assert_eq!(value, program::Literal::Int(n));
+    });
+}
 
-    #[test]
-    fn idx_vec_hands_out_dense_ids_with_checked_reads(items in proptest::collection::vec(proptest::num::u32::ANY, 0..16)) {
+#[test]
+fn idx_vec_hands_out_dense_ids_with_checked_reads() {
+    crate::assert_hegel(256, |tc| {
+        let items = tc.draw(gs::vecs(gs::integers::<u32>()).max_size(15));
         let mut values = IdxVec::<ValueId, u32>::new();
-        let ids: Vec<ValueId> = items.iter().map(|item| values.push(*item).unwrap()).collect();
-        proptest::prop_assert_eq!(ids.iter().map(|id| values.get(*id).copied()).collect::<Vec<_>>(), items.iter().copied().map(Some).collect::<Vec<_>>());
-        proptest::prop_assert_eq!(values.get(ValueId::from_raw(u32::try_from(items.len()).unwrap())), None);
-    }
+        let ids: Vec<ValueId> = items
+            .iter()
+            .map(|item| values.push(*item).unwrap())
+            .collect();
+        assert_eq!(
+            ids.iter()
+                .map(|id| values.get(*id).copied())
+                .collect::<Vec<_>>(),
+            items.iter().copied().map(Some).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            values.get(ValueId::from_raw(u32::try_from(items.len()).unwrap())),
+            None
+        );
+    });
 }

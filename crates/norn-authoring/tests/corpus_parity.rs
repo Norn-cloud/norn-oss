@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::support::{mount_pinned_packages, mount_ts_dir};
+use norn_testkit::hegel::generators::from_regex;
+
+use super::support::{assert_hegel, assert_oracle, mount_pinned_packages, mount_ts_dir};
 
 use norn_authoring::{
     AuthoringProgram, BoundedVfs, FileReport, PINNED_EFFECT_DIST_PREFIX, Profile, ProfileChecker,
@@ -51,7 +53,7 @@ fn observed_report(report: &FileReport, with_uses: bool) -> ExpectedReport {
     }
 }
 
-fn verify_corpus(
+fn check_oracle(
     dir: &Path,
     reports: &[FileReport],
     profile: &Profile,
@@ -79,7 +81,7 @@ fn verify_corpus(
         }
         let path = dir.join(fixture).with_extension("expected.json");
         let expected: ExpectedReport = serde_json::from_slice(&std::fs::read(path)?)?;
-        assert_eq!(observed_report(report, accept), expected, "{fixture}");
+        assert_oracle!(fixture, observed_report(report, accept), expected);
     }
     for entry in &profile.admitted {
         assert!(
@@ -137,7 +139,7 @@ fn oracle_golden_corpus_parity_matches_ts_profile_checker() -> Result<(), Box<dy
         .collect();
     assert_eq!(reported, root_paths.into_iter().collect());
 
-    verify_corpus(&corpus_dir, &reports, &profile)
+    check_oracle(&corpus_dir, &reports, &profile)
 }
 
 #[test]
@@ -178,33 +180,45 @@ fn oracle_export_path_probes_resolve_to_recorded_identities()
         .with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX);
     let resolved = checker.resolve_initializers(&program, "/probe.ts")?;
     let actual: Vec<Option<String>> = resolved.into_iter().map(|(_, id)| id).collect();
-    assert_eq!(actual, expected);
+    assert_oracle!(probes, actual, expected);
     Ok(())
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(4))]
-    #[test]
-    fn standalone_in_memory_profile_checks_enforced_without_disk_packages(generated in "/app/e[a-z]{5}[.]ts") {
-        let check = || -> Result<(), Box<dyn std::error::Error>> {
-            let profile = Profile::load()?;
-            let checker = ProfileChecker::new(profile);
-            let mut vfs = BoundedVfs::default();
-            vfs.add_file("/support/bad.ts", "export const now = Date.now()\n")?;
-            vfs.add_file(generated.as_str(), include_str!("fixtures/standalone-reject.ts"))?;
-            let reports = checker.check_vfs(vfs, &[generated.as_str()], None)?;
-            let report = reports.first().ok_or("expected one FileReport")?;
-            let codes: Vec<&str> = report.diagnostics.iter().map(|diag| diag.code.as_str()).collect();
-            for required in ["NORN-FLOW-IMPORT", "NORN-FLOW-MODULE", "NORN-FLOW-CAPTURE", "NORN-FLOW-EXPRESSION"] {
-                assert!(codes.contains(&required), "missing {required} in {codes:?}");
-            }
-            assert!(
-                report.uses.iter().any(|usage| usage.symbol == "@norn/authoring#Norn.fn"),
-                "expected admitted Norn.fn symbol use, got: {:?}",
-                report.uses
-            );
-            Ok(())
-        };
-        check().expect("boundary law");
-    }
+#[test]
+fn standalone_in_memory_profile_checks_enforced_without_disk_packages() {
+    assert_hegel(4, |tc| {
+        let generated = tc.draw(from_regex("/app/e[a-z]{5}[.]ts").fullmatch(true));
+        let profile = Profile::load()?;
+        let checker = ProfileChecker::new(profile);
+        let mut vfs = BoundedVfs::default();
+        vfs.add_file("/support/bad.ts", "export const now = Date.now()\n")?;
+        vfs.add_file(
+            generated.as_str(),
+            include_str!("fixtures/standalone-reject.ts"),
+        )?;
+        let reports = checker.check_vfs(vfs, &[generated.as_str()], None)?;
+        let report = reports.first().ok_or("expected one FileReport")?;
+        let codes: Vec<&str> = report
+            .diagnostics
+            .iter()
+            .map(|diag| diag.code.as_str())
+            .collect();
+        for required in [
+            "NORN-FLOW-IMPORT",
+            "NORN-FLOW-MODULE",
+            "NORN-FLOW-CAPTURE",
+            "NORN-FLOW-EXPRESSION",
+        ] {
+            assert!(codes.contains(&required), "missing {required} in {codes:?}");
+        }
+        assert!(
+            report
+                .uses
+                .iter()
+                .any(|usage| usage.symbol == "@norn/authoring#Norn.fn"),
+            "expected admitted Norn.fn symbol use, got: {:?}",
+            report.uses
+        );
+        Ok(())
+    });
 }

@@ -841,12 +841,14 @@ fn render_refusal(code: &str, message: &str, as_json: bool) -> CommandOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use norn_testkit::hegel::generators as gs;
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn milp_rostering_economics_refusal_and_confinement(generated in "[.][.]/[a-z]{4}[.]json") {
-            let Ok(d) = tempfile::tempdir() else { return };
+    #[rustfmt::skip]
+    #[test]
+    fn milp_rostering_economics_refusal_and_confinement() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("[.][.]/[a-z]{4}[.]json"));
+            let d = tempfile::tempdir()?;
             let run = |p: PathBuf| {
                 let a = OptimizeArgs { problem: Some(p), economics: None, json: true };
                 execute_with_boundary(&a, d.path())
@@ -871,6 +873,7 @@ mod tests {
                 (1, Some("optimize.economics.undeclared_asymmetric_risk"))
             );
             assert_eq!(run(PathBuf::from(generated.as_str())).exit_code, 2);
-        }
+            Ok(())
+        });
     }
 }

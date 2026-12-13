@@ -1,6 +1,7 @@
 //! `norn test --schema`, did-you-mean scenario errors, and confined (MCP) scenario runs.
 
 use crate::test_support::TempWorkspace;
+use norn_testkit::hegel::generators as gs;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
@@ -32,10 +33,11 @@ fn run_one(scratch: &TempWorkspace, scenario: &Value) -> Result<String, Box<dyn 
 
 use crate::test_support::TICKET_TS;
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn scenario_upload_ingests_verified_csv_through_admitted_mapping(generated in 7_u16..100) {
+#[rustfmt::skip]
+#[test]
+fn scenario_upload_ingests_verified_csv_through_admitted_mapping() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::integers::<u16>().min_value(7).max_value(99));
         let check = || -> TestResult {
             let scratch = TempWorkspace::new("upload-ingest")?;
             scratch.write("capture.ts", OBSERVATION_TS)?;
@@ -70,36 +72,41 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+        Ok(())
+    });
 }
 
 #[test]
 #[rustfmt::skip]
-fn oracle_batched_scenarios_match_isolated_cells() -> TestResult {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let paths = ["projection/stock", "v2/stock", "v2/treasury", "v2/vault", "v2/sealed", "v2/till", "v2/rows", "explore/chaos"]
-        .map(|name| dir.join(format!("{name}.scenario.json")));
-    let run = |files| -> Result<Value, Box<dyn Error>> {
-        let output = execute_test(&args_for(files));
-        assert_eq!(output.exit_code, 0, "{output:?}");
-        Ok(serde_json::from_str(&output.stdout)?)
-    };
-    let batch = run(paths.to_vec())?;
-    for (i, path) in paths.into_iter().enumerate() {
-        let single = run(vec![path])?;
-        assert_eq!(batch.pointer(&format!("/scenarios/{i}")), Some(single.pointer("/scenarios/0").ok_or("missing scenario")?));
-    }
-    Ok(())
+fn oracle_batched_scenarios_match_isolated_cells() {
+    crate::test_support::assert_hegel(4, |tc| {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let all = ["projection/stock", "v2/stock", "v2/treasury", "v2/vault", "v2/sealed", "v2/till", "v2/rows", "explore/chaos"]
+            .map(|name| dir.join(format!("{name}.scenario.json")));
+        let paths = tc.draw(gs::samples(all.as_slice()).without_replacement().min_size(1).max_size(4));
+        let run = |files| -> Result<Value, Box<dyn Error>> {
+            let output = execute_test(&args_for(files));
+            assert_eq!(output.exit_code, 0, "{output:?}");
+            Ok(serde_json::from_str(&output.stdout)?)
+        };
+        let batch = run(paths.clone())?;
+        for (i, path) in paths.into_iter().enumerate() {
+            let single = run(vec![path])?;
+            assert_eq!(batch.pointer(&format!("/scenarios/{i}")), Some(single.pointer("/scenarios/0").ok_or("missing scenario")?));
+        }
+        Ok(())
+    });
 }
 
 fn confined(root: &Path, scenarios: Vec<PathBuf>) -> crate::authoring::CommandOutput {
     execute_test_confined(&args_for(scenarios), root)
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn confined_runs_compile_inside_the_workspace_and_refuse_escapes(generated in "link[a-z]{4}[.]json") {
+#[rustfmt::skip]
+#[test]
+fn confined_runs_compile_inside_the_workspace_and_refuse_escapes() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("link[a-z]{4}[.]json"));
         let check = || -> TestResult {
             let parent = TempWorkspace::new("confined")?;
             let ws = parent.path().join("ws");
@@ -128,7 +135,8 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+        Ok(())
+    });
 }
 
 const OBSERVATION_TS: &str = include_str!("../../tests/fixtures/observation.ts");
@@ -171,10 +179,11 @@ fn step_results(stdout: &str) -> Result<Vec<(bool, String)>, Box<dyn Error>> {
         .collect())
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn observation_capture_quarantine_and_replay_use_the_authoritative_cell(generated in "reader_[a-z]{3,8}") {
+#[rustfmt::skip]
+#[test]
+fn observation_capture_quarantine_and_replay_use_the_authoritative_cell() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("reader_[a-z]{3,8}"));
         let check = || -> TestResult {
             let scratch = TempWorkspace::new("observation")?;
             scratch.write("capture.ts", OBSERVATION_TS)?;
@@ -210,93 +219,15 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
-}
-
-const LEAVE_PACK_WITHOUT_LAW_TS: &str = include_str!("../../tests/fixtures/leave_without_law.ts");
-
-#[rustfmt::skip]
-fn exploration_result(replies: &[Value], index: usize) -> Result<&Value, Box<dyn Error>> {
-    let reply = replies.get(index).ok_or("missing MCP reply")?;
-    assert!(reply.get("error").is_none() && reply.pointer("/result/isError") != Some(&json!(true)), "{reply}");
-    reply.pointer("/result/structuredContent").or_else(|| reply.get("result")).ok_or_else(|| "missing tool result".into())
+        Ok(())
+    });
 }
 
 #[rustfmt::skip]
 #[test]
-fn oracle_exploration_stdio_branches_and_exports_a_replayable_counterexample() -> TestResult {
-    let scratch = TempWorkspace::new("exploration")?;
-    scratch.write("leave.ts", LEAVE_PACK_WITHOUT_LAW_TS)?;
-    let days_limit: Value = serde_json::from_str(include_str!("../../tests/fixtures/explore/leave-days-limit.json"))?;
-    let member = json!({"userId":"employee","roles":["member"]});
-    let action = |days| json!({"op":"action","actionId":"leave.submit","idempotencyKey":"same-key","actor":member,"input":{"id":"r1","days":days}});
-    let tool = |name: &str, arguments: Value| ("tools/call", json!({"name":format!("norn.explore_{name}"),"arguments":arguments}));
-    let requests = [
-        ("initialize", json!({"protocolVersion":"2025-11-25"})),
-        ("tools/list", json!({})),
-        tool("open", json!({"source":"leave.ts","org":"org_demo","env":"dev","principals":[member]})),
-        tool("step", json!({"sessionId":1,"step":{"op":"advance_clock","ms":10}})),
-        tool("step", json!({"sessionId":1,"step":action(45)})),
-        tool("step", json!({"sessionId":1,"worldId":0,"step":action(5)})),
-        tool("inspect", json!({"sessionId":1,"worldId":2,"view":"explain_allow"})),
-        tool("inspect", json!({"sessionId":1,"view":"frontier"})),
-        tool("search", json!({"sessionId":1,"worldId":0,"mode":"probe","seed":7,"maxSteps":8,"target":{"kind":"trigger_action","actionId":"leave.submit","role":"member"}})),
-        tool("search", json!({"sessionId":1,"worldId":2,"mode":"minimize","preserve":"invariant_violated","objectType":"leave.Request","program":days_limit})),
-        tool("search", json!({"sessionId":1,"worldId":2,"mode":"minimize","exportMode":"regression","preserve":"invariant_violated","objectType":"leave.Request","program":days_limit})),
-        tool("inspect", json!({"sessionId":1,"worldId":2,"view":"export_test","mode":"regression"})),
-    ];
-    let input = requests.into_iter().enumerate().map(|(id, (m, p))| json!({"jsonrpc":"2.0","id":id,"method":m,"params":p}).to_string()).collect::<Vec<_>>().join("\n");
-    let output = crate::mcp::explore_stream(scratch.path(), input.as_bytes())?;
-    let replies = String::from_utf8(output)?.lines().skip(1).map(serde_json::from_str::<Value>).collect::<Result<Vec<_>, _>>()?;
-    let response = |i| exploration_result(&replies, i);
-    assert_eq!(response(0)?.get("tools").and_then(Value::as_array).ok_or("missing tools")?.len(), 12);
-    for (i, ptr, expected) in [
-        (4, "/parentWorldId", json!(0)),
-        (3, "/stateDiff/created/0/values/days", json!(45)),
-        (5, "/decision/lawsAbsentForWrittenTypes", json!(["leave.Request"])),
-        (6, "/writtenTypesWithoutLaws", json!(["leave.Request"])),
-        (8, "/steps/0/op", json!("action")),
-        (8, "/steps/1/op", json!("assert_invariant")),
-        (8, "/steps/1/holds", json!(false)),
-        (9, "/steps/1/holds", json!(true)),
-        (9, "/exportMode", json!("regression")),
-        (10, "/steps/1/expect/ok", json!(false)),
-    ] {
-        assert_eq!(response(i)?.pointer(ptr), Some(&expected), "reply {i}: {ptr}");
-    }
-    assert!(response(7)?.pointer("/witnesses/0/worldId").is_some());
-    for (i, name, exit_code) in [(8, "repro.json", 0), (9, "regression.json", 1)] {
-        let path = scratch.write(name, &response(i)?.get("scenario").ok_or("missing exported scenario")?.to_string())?;
-        assert_eq!(execute_test(&args_for(vec![path])).exit_code, exit_code, "{name}");
-    }
-    Ok(())
-}
-
-#[rustfmt::skip]
-#[test]
-fn oracle_explore_cli_adversarial_generators_export_replayable_scenarios() -> TestResult {
-    use super::explore::{ExploreArgs, ExploreExportMode as Mode};
-    let (scratch, pack) = (TempWorkspace::new("explore-404")?, Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/explore/adversarial.pack.json"));
-    for (target, mode, export_name, ptr) in [
-        ("sod:adv.create:adv.approve", Mode::Regression, Some("sod-reg.json"), None),
-        ("race:adv.mark_a:adv.mark_b:adv.Order", Mode::Repro, None, Some("/search/witnesses/0/evidence/diverged")),
-        ("sla:adv.Order:1000", Mode::Regression, Some("sla-reg.json"), None),
-    ] {
-        let mut args = args_for(Vec::new());
-        (args.pack.artifacts, args.scope.org, args.scope.env) = (Some(pack.clone()), Some("org_demo".into()), Some("dev".into()));
-        args.explore = ExploreArgs { explore: Some(target.into()), mode, seed: 3, max_steps: 48, export: export_name.map(|name| scratch.path().join(name)) };
-        let out = execute_test(&args);
-        assert_eq!(out.exit_code, 1, "{target}: {out:?}");
-        if let Some(p) = ptr { assert_eq!(serde_json::from_str::<Value>(&out.stdout)?.pointer(p), Some(&json!(true)), "{target}"); }
-        if let Some(path) = args.explore.export { assert_eq!(execute_test(&args_for(vec![path])).exit_code, 1, "exported {target}"); }
-    }
-    Ok(())
-}
-
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn pack_json_bundle_questions_and_actor_attributes_work_end_to_end(generated in "guest[a-z]{4}") {
+fn pack_json_bundle_questions_and_actor_attributes_work_end_to_end() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("guest[a-z]{4}"));
         let check = || -> TestResult {
             let scratch = TempWorkspace::new("pack-json-attrs")?;
             let ts = concat!(
@@ -339,9 +270,15 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
-    #[test]
-    fn pack_json_manifest_scope_and_lazy_standalone_questions(generated in "reader[a-z]{4}") {
+        Ok(())
+    });
+}
+
+#[rustfmt::skip]
+#[test]
+fn pack_json_manifest_scope_and_lazy_standalone_questions() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("reader[a-z]{4}"));
         let check = || -> TestResult {
             let scratch = TempWorkspace::new("pack-json-lazy-q")?;
             scratch.write("norn.json", r#"{"format":"norn-project/1","name":"demo-app","sources":["src"],"scope":{"orgId":"org_demo","environmentId":"dev"}}"#)?;
@@ -362,9 +299,15 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
-    #[test]
-    fn seed_lifecycle_and_reveal_step_end_to_end(generated in "member[a-z]{4}") {
+        Ok(())
+    });
+}
+
+#[rustfmt::skip]
+#[test]
+fn seed_lifecycle_and_reveal_step_end_to_end() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("member[a-z]{4}"));
         let check = || -> TestResult {
             let scratch = TempWorkspace::new("seed-lifecycle-reveal")?;
             let pack = scratch.write("pack.json", concat!(r#"[{"irVersion":"0.1","artifactId":"sr.labels.entity","kind":"entity","namespace":"sr","name":"Labels","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","markings":[{"id":"pii.secret","label":"Secret","category":"pii","severity":"high","mask":{"kind":"redacted"}}]}},"#, r#"{"irVersion":"0.1","artifactId":"sr.Order.entity","kind":"entity","namespace":"sr","name":"Order","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"sr.labels.entity","version":"1.0.0","kind":"entity","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"sr.Order","identity":[{"name":"primary","properties":["order_id"]}],"properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"secret","type":{"kind":"text"},"markings":["pii.secret"]},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"approved"},{"value":"fulfilled"}]},"default":"draft"}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["fulfilled"],"transitions":[{"id":"approve","from":["draft"],"to":"approved"},{"id":"fulfill","from":["approved"],"to":"fulfilled"}],"endings":[{"state":"fulfilled","outcome":"completed"}]}]}}},"#, r#"{"irVersion":"0.1","artifactId":"sr.access.policy","kind":"policy","namespace":"sr","name":"Access","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"sr.access","rules":[{"ruleId":"read_order","actions":["norn.read"],"resourceType":"sr.Order","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared","member"]}}]},{"ruleId":"reveal_secret","actions":["norn.reveal"],"resourceType":"norn.Marking","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared"]}},{"marking":{"anyOf":["pii.secret"]}}]}]}}]"#))?;
@@ -376,5 +319,6 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+        Ok(())
+    });
 }

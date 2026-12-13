@@ -6,6 +6,7 @@
     reason = "integration-test crate"
 )]
 
+use hegel::generators as gs;
 use norn_ir::{
     DataQualityFinding, DataQualityFindingStatus, DataQualityLineage, DataQualityOutcome,
     DataQualityRuleRef, DataQualitySeverity, DataQualitySubject, InstanceProvenance, InvariantId,
@@ -24,34 +25,56 @@ fn invariant_rule(version: &str) -> DataQualityRuleRef {
     }
 }
 
-proptest::proptest! {
-    #[test]
-    fn obs_evidence_law_identity_survives_redelivery(
-        law_id in "[a-z][a-z0-9_]{0,30}", version in "[a-f0-9]{64}",
-        delivery in "[a-z0-9]{1,40}",
-    ) {
-        let original = finding("initial", "2026-10-01T09:30:00Z", "2026-10-01T09:30:00Z",
-            "2026-10-01T09:30:01Z", DataQualityFindingStatus::Open, DataQualitySeverity::Error);
-        let make = |pin: DataQualityRuleRef, observation: &str| DataQualityFinding::v2(
-            pin, original.subjects.clone(), original.severity, original.message.clone(),
-            original.outcome.clone(), vec![lineage("2026-10-01T09:30:01Z", &[observation])],
-            original.first_seen.clone(), original.last_seen.clone(), original.status,
-        ).expect("finding encodes");
+#[test]
+fn obs_evidence_law_identity_survives_redelivery() {
+    crate::assert_hegel(256, |tc| {
+        let law_id = tc.draw(gs::from_regex("[a-z][a-z0-9_]{0,30}"));
+        let version = tc.draw(gs::from_regex("[a-f0-9]{64}"));
+        let delivery = tc.draw(gs::from_regex("[a-z0-9]{1,40}"));
+        let original = finding(
+            "initial",
+            "2026-10-01T09:30:00Z",
+            "2026-10-01T09:30:00Z",
+            "2026-10-01T09:30:01Z",
+            DataQualityFindingStatus::Open,
+            DataQualitySeverity::Error,
+        );
+        let make = |pin: DataQualityRuleRef, observation: &str| {
+            DataQualityFinding::v2(
+                pin,
+                original.subjects.clone(),
+                original.severity,
+                original.message.clone(),
+                original.outcome.clone(),
+                vec![lineage("2026-10-01T09:30:01Z", &[observation])],
+                original.first_seen.clone(),
+                original.last_seen.clone(),
+                original.status,
+            )
+            .expect("finding encodes")
+        };
         let pin = DataQualityRuleRef::Law {
-            artifact_id: "demo.purity.law".into(), law_id: law_id.clone(), version: version.clone(),
+            artifact_id: "demo.purity.law".into(),
+            law_id: law_id.clone(),
+            version: version.clone(),
         };
         let first = make(pin.clone(), "initial");
         let replay = make(pin, &delivery);
-        proptest::prop_assert_eq!(&first.id, &replay.id);
-        proptest::prop_assert_eq!(&first.dedupe_key, &replay.dedupe_key);
-        let changed = make(DataQualityRuleRef::Law {
-            artifact_id: "demo.purity.law".into(), law_id, version: format!("changed:{version}"),
-        }, &delivery);
-        proptest::prop_assert_ne!(first.id, changed.id);
+        assert_eq!(&first.id, &replay.id);
+        assert_eq!(&first.dedupe_key, &replay.dedupe_key);
+        let changed = make(
+            DataQualityRuleRef::Law {
+                artifact_id: "demo.purity.law".into(),
+                law_id,
+                version: format!("changed:{version}"),
+            },
+            &delivery,
+        );
+        assert_ne!(first.id, changed.id);
         let encoded = serde_json::to_value(&replay).expect("finding serializes");
         let decoded: DataQualityFinding = serde_json::from_value(encoded).expect("finding decodes");
-        proptest::prop_assert_eq!(decoded, replay);
-    }
+        assert_eq!(decoded, replay);
+    });
 }
 
 fn lineage(recorded_at: &str, observation_ids: &[&str]) -> DataQualityLineage {
@@ -97,9 +120,10 @@ fn finding(
 
 #[test]
 fn finding_identity_is_stable_across_replays_and_tracks_changed_evidence() {
-    crate::check_property(["a", "actor-42", "tenant:other", "é"], |observation| {
+    crate::assert_hegel(64, |tc| {
+        let observation = tc.draw(gs::text().min_size(1).max_size(20));
         let first = finding(
-            observation,
+            &observation,
             "2026-10-01T09:30:00Z",
             "2026-10-01T09:30:00Z",
             "2026-10-01T09:30:01Z",

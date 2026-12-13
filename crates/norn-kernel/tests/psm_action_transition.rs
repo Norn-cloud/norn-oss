@@ -16,7 +16,7 @@ use norn_kernel::action::{
     VersionedAction, VersionedActionRequest, check_action_command, decide_authorized,
 };
 use norn_kernel::{Decider, Entropy, LogicalTime, Observations};
-use norn_testkit::proptest::prelude::*;
+use norn_testkit::hegel::{Hegel, Settings, TestCase, generators as gs};
 use std::collections::{BTreeMap, BTreeSet};
 type Owner = u8;
 /// The pre-extraction verdict for one request.
@@ -101,62 +101,68 @@ const fn rejection_label(rejection: &ActionRejection) -> &'static str {
         ActionRejection::OwnerVersionOverflow => "overflow",
     }
 }
-fn request() -> BoxedStrategy<VersionedActionRequest<Owner>> {
-    (
-        prop_oneof![9 => (0_u8..4).prop_map(|t| format!("t{t}")), 1 => Just(" ".to_string())],
-        prop_oneof![9 => (0_u8..2).prop_map(|i| format!("in{i}")), 1 => Just(String::new())],
-        prop_oneof![9 => (0_u8..2).prop_map(|e| format!("fx{e}")), 1 => Just(String::new())],
-        prop::collection::vec((0_u8..3, 0_u64..3), 0..4),
-        prop::collection::btree_set(0_u8..3, 0..3),
-        (0_u8..3).prop_map(|k| format!("k{k}")),
-        any::<bool>(),
-    )
-        .prop_map(
-            |(transition_id, input, effect, guards, mutation_owners, idempotency_key, exact)| {
-                let mut preconditions: Vec<_> = if exact {
-                    mutation_owners
-                        .iter()
-                        .map(|owner| OwnerExpectation {
-                            owner: *owner,
-                            expected_version: 0,
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                preconditions.extend(guards.into_iter().map(|(owner, expected_version)| {
-                    OwnerExpectation {
-                        owner,
-                        expected_version,
-                    }
-                }));
-                VersionedActionRequest {
-                    transition_id,
-                    binding: TransitionBinding {
-                        input_sha256: input,
-                        effect_sha256: effect,
-                    },
-                    preconditions,
-                    mutation_owners,
-                    idempotency_key,
-                }
-            },
-        )
-        .boxed()
+fn tagged(tc: &TestCase, max: u8, prefix: &str, fallback: &str) -> String {
+    if tc.draw(gs::integers::<u8>().max_value(9)) == 0 {
+        fallback.to_string()
+    } else {
+        format!("{prefix}{}", tc.draw(gs::integers::<u8>().max_value(max)))
+    }
 }
-proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: 512,
-        failure_persistence: None,
-        ..ProptestConfig::default()
-    })]
-    /// Beyond the harness's accept/reject agreement: the exact rejection
-    /// matches the pre-extraction check order, on arbitrary reachable slices.
-    #[test]
-    fn versioned_rejection_matches_pre_extraction_order(
-        history in prop::collection::vec(request(), 0..8),
-        probe in request(),
-    ) {
+fn request(tc: &TestCase) -> VersionedActionRequest<Owner> {
+    let transition_id = tagged(tc, 3, "t", " ");
+    let input = tagged(tc, 1, "in", "");
+    let effect = tagged(tc, 1, "fx", "");
+    let guards: Vec<(Owner, u64)> = (0..tc.draw(gs::integers::<usize>().max_value(3)))
+        .map(|_| {
+            (
+                tc.draw(gs::integers::<u8>().max_value(2)),
+                tc.draw(gs::integers::<u64>().max_value(2)),
+            )
+        })
+        .collect();
+    let mutation_owners: BTreeSet<Owner> =
+        tc.draw(gs::btree_sets(gs::integers::<u8>().max_value(2)).max_size(2));
+    let idempotency_key = format!("k{}", tc.draw(gs::integers::<u8>().max_value(2)));
+    let exact = tc.draw(gs::booleans());
+    let mut preconditions: Vec<_> = if exact {
+        mutation_owners
+            .iter()
+            .map(|owner| OwnerExpectation {
+                owner: *owner,
+                expected_version: 0,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    preconditions.extend(
+        guards
+            .into_iter()
+            .map(|(owner, expected_version)| OwnerExpectation {
+                owner,
+                expected_version,
+            }),
+    );
+    VersionedActionRequest {
+        transition_id,
+        binding: TransitionBinding {
+            input_sha256: input,
+            effect_sha256: effect,
+        },
+        preconditions,
+        mutation_owners,
+        idempotency_key,
+    }
+}
+/// Beyond the harness's accept/reject agreement: the exact rejection
+/// matches the pre-extraction check order, on arbitrary reachable slices.
+#[test]
+fn versioned_rejection_matches_pre_extraction_order() {
+    Hegel::new(|tc| {
+        let history: Vec<_> = (0..tc.draw(gs::integers::<usize>().max_value(7)))
+            .map(|_| request(&tc))
+            .collect();
+        let probe = request(&tc);
         let decider = VersionedAction::<Owner>::new();
         let observations = Observations::main(LogicalTime::EPOCH, Entropy::from_bytes([0; 32]));
         let mut state = decider.initial_state();
@@ -164,14 +170,13 @@ proptest! {
         for input in history.iter().chain(std::iter::once(&probe)) {
             let actual = decider.decide(&state, input, &observations);
             let expected = reference(&model, input);
-            match (&actual, &expected) {
-                (Ok(decision), Verdict::Replay) => prop_assert!(decision.events.is_empty()),
-                (Ok(decision), Verdict::Commit) => prop_assert_eq!(decision.events.len(), 1),
-                (Err(rejection), Verdict::Reject(label)) => {
-                    prop_assert_eq!(rejection_label(rejection), *label);
-                }
-                _ => prop_assert!(false, "kernel {:?} vs reference {:?}", actual, expected),
-            }
+            let agrees = match (&actual, &expected) {
+                (Ok(decision), Verdict::Replay) => decision.events.is_empty(),
+                (Ok(decision), Verdict::Commit) => decision.events.len() == 1,
+                (Err(rejection), Verdict::Reject(label)) => rejection_label(rejection) == *label,
+                _ => false,
+            };
+            assert!(agrees, "kernel {actual:?} vs reference {expected:?}");
             if let Ok(decision) = actual {
                 for event in &decision.events {
                     state = decider.evolve(&state, event);
@@ -181,7 +186,9 @@ proptest! {
                 model = apply(&model, input);
             }
         }
-    }
+    })
+    .settings(Settings::new().test_cases(512).database(None))
+    .run();
 }
 #[test]
 fn foreign_transition_ids_are_refused_before_replay() {

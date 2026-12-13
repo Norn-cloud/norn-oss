@@ -260,6 +260,7 @@ fn response_text(reader: impl std::io::Read, is_sse: bool) -> Result<String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use norn_testkit::hegel::generators as gs;
 
     fn call(
         key: &str,
@@ -276,18 +277,22 @@ mod tests {
         }
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(12))]
-        #[test]
-        fn remote_call_round_trip(key in "[a-z0-9-]{1,40}", digits in "[0-9]{1,9}",
-            trace in proptest::bool::ANY, digest in "[a-f0-9]{64}", lines in 1_usize..4) {
+    #[rustfmt::skip]
+    #[test]
+    fn remote_call_round_trip() {
+        crate::test_support::assert_hegel(12, |tc| {
+            let key = tc.draw(gs::from_regex("[a-z0-9-]{1,40}"));
+            let digits = tc.draw(gs::from_regex("[0-9]{1,9}"));
+            let trace = tc.draw(gs::booleans());
+            let digest = tc.draw(gs::from_regex("[a-f0-9]{64}"));
+            let lines = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
             let digest = format!("sha256:{digest}");
             let args = format!(r#"{{"amount":12345678901234567890.{digits}}}"#);
             let cmd = if trace { call(&key,Some(&key),Some("decision:dec_abc"),Some(&digest)) }
                 else { call(&key,None,None,None) };
             let overflow = format!(r#"{{"amount":12345678901234567890.{digits}0000000001}}"#);
             assert!(request(&cmd,&overflow).is_err());
-            let body = request(&cmd,&args).map_err(proptest::test_runner::TestCaseError::fail)?;
+            let body = request(&cmd,&args)?;
             assert!(body.contains(&args));
             let value: Value = serde_json::from_str(&body)?;
             assert_eq!(value.pointer("/params/_meta/norn~1idempotencyKey"),Some(&json!(key)));
@@ -297,11 +302,17 @@ mod tests {
             assert!(request(&call(&key,Some(&key),None,Some(&digits)),&args).is_err());
             let response = format!(r#"{{"jsonrpc":"2.0","id":1,"result":{args}}}"#);
             let stream = format!("{}event: message\r\ndata: {response}\r\n\r\n",": keepalive\n\n".repeat(lines));
-            assert_eq!(response_text(stream.as_bytes(),true).map_err(proptest::test_runner::TestCaseError::fail)?,response);
-        }
+            assert_eq!(response_text(stream.as_bytes(),true)?,response);
+            Ok(())
+        });
+    }
 
-        #[test]
-        fn userinfo_never_reaches_transport(user in "[a-z]{1,16}",scheme in "https?") {
+    #[rustfmt::skip]
+    #[test]
+    fn userinfo_never_reaches_transport() {
+        crate::test_support::assert_hegel(12, |tc| {
+            let user = tc.draw(gs::from_regex("[a-z]{1,16}"));
+            let scheme = tc.draw(gs::from_regex("https?"));
             let args = RemoteArgs {
                 url: format!("{scheme}://{user}:pass@example.invalid/mcp"),
                 org:"org".into(),env:"env".into(),token_env:None,dev_actor:None,command:RemoteCommand::List,
@@ -309,14 +320,21 @@ mod tests {
             assert!(execute(&args).is_err());
             let clear = RemoteArgs {url:"http://example.invalid/mcp".into(),token_env:Some("NORN_TEST_UNSET_TOKEN".into()),..args};
             assert!(execute(&clear).is_err());
-        }
+            Ok(())
+        });
+    }
 
-        #[test]
-        fn event_stream_bounds(extra in 1_usize..256, spaces in " {0,4}") {
+    #[rustfmt::skip]
+    #[test]
+    fn event_stream_bounds() {
+        crate::test_support::assert_hegel(12, |tc| {
+            let extra = tc.draw(gs::integers::<usize>().min_value(1).max_value(255));
+            let spaces = tc.draw(gs::from_regex(" {0,4}"));
             assert!(is_event_stream_content_type(&format!("{spaces}TEXT/EVENT-STREAM{spaces}; charset=utf-8")));
             assert!(!is_event_stream_content_type(&format!("application/json{spaces}")));
             let oversized = vec![b' ';usize::try_from(MAX_MCP_RESPONSE_BYTES)?.saturating_add(extra)];
             for sse in [true,false] { assert!(response_text(oversized.as_slice(),sse).is_err()); }
-        }
+            Ok(())
+        });
     }
 }

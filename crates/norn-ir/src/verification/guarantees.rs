@@ -311,7 +311,7 @@ fn nonblank_reason<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<
 #[allow(clippy::expect_used, reason = "typed wire contract fixtures")]
 mod tests {
     use super::{GuaranteeLevel, GuaranteeScalar, GuaranteeVerdict};
-    use proptest::prelude::*;
+    use hegel::generators as gs;
     use serde_json::json;
 
     #[test]
@@ -426,26 +426,37 @@ mod tests {
             ]
         })).expect("coherent complete inventory")
     }
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(32))]
-        #[test]
-        fn document_count_boundaries_match_generated_inventories(
-            flags in prop::collection::vec(any::<bool>(), 0..8),
-            wrong_total in any::<bool>(), wrong_eligible in any::<bool>(), discharged in 0..10_u32,
-            duplicate_index in any::<bool>(), offset in any::<u16>(),
-        ) {
+    #[test]
+    fn document_count_boundaries_match_generated_inventories() {
+        crate::assert_hegel(32, |tc| {
+            let flags = tc.draw(gs::vecs(gs::booleans()).max_size(7));
+            let wrong_total = tc.draw(gs::booleans());
+            let wrong_eligible = tc.draw(gs::booleans());
+            let discharged = tc.draw(gs::integers::<u32>().max_value(9));
+            let duplicate_index = tc.draw(gs::booleans());
+            let offset = tc.draw(gs::integers::<u16>());
             let mut document = valid_document();
             let template = document.goals.get(1).expect("Unknown template").clone();
-            document.goals = flags.iter().enumerate().map(|(index, eligible)| {
-                let mut goal = template.clone();
-                goal.index = u32::from(offset).checked_add(
-                    u32::try_from(index).expect("bounded index").checked_mul(2).expect("bounded spacing")
-                ).expect("bounded offset");
-                goal.eligible = *eligible;
-                goal
-            }).collect();
+            document.goals = flags
+                .iter()
+                .enumerate()
+                .map(|(index, eligible)| {
+                    let mut goal = template.clone();
+                    goal.index = u32::from(offset)
+                        .checked_add(
+                            u32::try_from(index)
+                                .expect("bounded index")
+                                .checked_mul(2)
+                                .expect("bounded spacing"),
+                        )
+                        .expect("bounded offset");
+                    goal.eligible = *eligible;
+                    goal
+                })
+                .collect();
             document.total = u32::try_from(flags.len()).expect("bounded inventory");
-            document.eligible = u32::try_from(flags.iter().filter(|flag| **flag).count()).expect("bounded inventory");
+            document.eligible = u32::try_from(flags.iter().filter(|flag| **flag).count())
+                .expect("bounded inventory");
             document.discharged = 0;
             let mut wire = serde_json::to_value(&document).expect("valid generated inventory");
             let duplicate = duplicate_index && document.goals.len() > 1;
@@ -454,23 +465,46 @@ mod tests {
                 document.goals.get_mut(1).expect("second goal").index = first;
                 wire["goals"][1]["index"] = json!(first);
             }
-            let valid = !wrong_total && !wrong_eligible && discharged <= document.eligible && !duplicate;
-            document.total = document.total.checked_add(u32::from(wrong_total)).expect("bounded count");
-            document.eligible = document.eligible.checked_add(u32::from(wrong_eligible)).expect("bounded count");
+            let valid =
+                !wrong_total && !wrong_eligible && discharged <= document.eligible && !duplicate;
+            document.total = document
+                .total
+                .checked_add(u32::from(wrong_total))
+                .expect("bounded count");
+            document.eligible = document
+                .eligible
+                .checked_add(u32::from(wrong_eligible))
+                .expect("bounded count");
             document.discharged = discharged;
             *wire.get_mut("total").expect("count") = json!(document.total);
             *wire.get_mut("eligible").expect("count") = json!(document.eligible);
             *wire.get_mut("discharged").expect("count") = json!(document.discharged);
-            prop_assert_eq!(serde_json::to_value(&document).is_ok(), valid);
-            prop_assert_eq!(serde_json::from_value::<super::GuaranteesDocument>(wire).is_ok(), valid);
-        }
+            assert_eq!(serde_json::to_value(&document).is_ok(), valid);
+            assert_eq!(
+                serde_json::from_value::<super::GuaranteesDocument>(wire).is_ok(),
+                valid
+            );
+        });
+    }
 
-        #[test]
-        fn guarantee_scalar_roundtrip_preserves_exact_coefficient(coefficient in any::<i64>(), scale in 0..=28_u32) {
-            let value = GuaranteeScalar { coefficient, scale,
-                unit: Some(crate::UnitRef { system: crate::UnitSystem::Ucum, code: "g".into() }) };
+    #[test]
+    fn guarantee_scalar_roundtrip_preserves_exact_coefficient() {
+        crate::assert_hegel(256, |tc| {
+            let coefficient = tc.draw(gs::integers::<i64>());
+            let scale = tc.draw(gs::integers::<u32>().max_value(28));
+            let value = GuaranteeScalar {
+                coefficient,
+                scale,
+                unit: Some(crate::UnitRef {
+                    system: crate::UnitSystem::Ucum,
+                    code: "g".into(),
+                }),
+            };
             let bytes = norn_canonical::serialize_json_verbatim(&value).expect("wire bytes");
-            prop_assert_eq!(serde_json::from_slice::<GuaranteeScalar>(&bytes).expect("roundtrip"), value);
-        }
+            assert_eq!(
+                serde_json::from_slice::<GuaranteeScalar>(&bytes).expect("roundtrip"),
+                value
+            );
+        });
     }
 }

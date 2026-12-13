@@ -875,6 +875,7 @@ fn walk_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use norn_testkit::hegel::generators as gs;
 
     struct BrokenProvider;
     impl TranslationProvider for BrokenProvider {
@@ -883,10 +884,11 @@ mod tests {
         }
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn checker_lints_lexicons_and_sync_refuses_a_translation_that_drops_a_locked_term(generated in "edited [a-z]{1,20}") {
+    #[rustfmt::skip]
+    #[test]
+    fn checker_lints_lexicons_and_sync_refuses_a_translation_that_drops_a_locked_term() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("edited [a-z]{1,20}"));
             let check = || -> Result<(), Box<dyn std::error::Error>> {
                 let root = Path::new(env!("CARGO_MANIFEST_DIR"));
                 let ui = include_str!("../../tests/fixtures/i18n/messages.tsx");
@@ -925,6 +927,7 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        }
+            Ok(())
+        });
     }
 }

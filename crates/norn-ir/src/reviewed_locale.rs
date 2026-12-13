@@ -209,14 +209,21 @@ mod tests {
             .is_ok()
         );
     }
-    proptest::proptest! {
-        #[test]
-        fn reviewed_locale_selection_is_exact_without_fallback(requested in "[a-z]{2,8}") {
-            let entries = BTreeMap::from([("en".to_owned(),"English".to_owned()),("ar".to_owned(),"العربية".to_owned())]);
-            proptest::prop_assert!(validate(&entries, complete).is_ok());
+    #[test]
+    fn reviewed_locale_selection_is_exact_without_fallback() {
+        crate::assert_hegel(256, |tc| {
+            let requested = tc.draw(hegel::generators::from_regex("[a-z]{2,8}"));
+            let entries = BTreeMap::from([
+                ("en".to_owned(), "English".to_owned()),
+                ("ar".to_owned(), "العربية".to_owned()),
+            ]);
+            assert!(validate(&entries, complete).is_ok());
             let selected = select(&entries, &requested, complete);
-            proptest::prop_assert_eq!(selected.is_ok(), requested=="en" || requested=="ar");
-            proptest::prop_assert_eq!(selected, select(&entries,&requested.to_ascii_uppercase(), complete));
-        }
+            assert_eq!(selected.is_ok(), requested == "en" || requested == "ar");
+            assert_eq!(
+                selected,
+                select(&entries, &requested.to_ascii_uppercase(), complete)
+            );
+        });
     }
 }

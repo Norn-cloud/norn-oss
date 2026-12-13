@@ -659,7 +659,7 @@ mod tests {
                 let opts = super::Options { base_objects: super::base_objects_from_envelopes(&case["baseFiles"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|f| serde_json::from_str(&std::fs::read_to_string(dir.join(f)).unwrap()).unwrap()).collect::<Vec<_>>()), ..super::Options::default() }; let out = if let [(path, text)] = texts.as_slice() { super::compile_source(path, text, &opts) } else { super::compile_module_graph(&texts.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect::<Vec<_>>(), &opts) }.unwrap();
                 let envelopes = if let super::Outcome::Ok(output) = &out { let rules = output.compiled_rules(); assert_eq!(rules.len(), output.core_programs.len(), "{name}"); assert!(rules.iter().all(|r| r.payload.program == r.core), "{name}: expected only the typed program"); super::envelopes(output, &crate::compiler::types::EnvelopeOptions::default()).unwrap() } else { Vec::new() };
                 let mut actual = serde_json::to_value(out).unwrap();
-                if let Some(golden) = case["golden"].as_str() { assert_eq!(crate::canonical_json(&actual).unwrap(), std::fs::read_to_string(dir.join(golden)).unwrap(), "{name}"); }
+                if let Some(golden) = case["golden"].as_str() { assert_oracle!(name, crate::canonical_json(&actual).unwrap(), std::fs::read_to_string(dir.join(golden)).unwrap()); }
                 actual["base"] = serde_json::to_value(super::base_objects_from_envelopes(&envelopes)).unwrap();
                 actual["envelopes"] = Value::from(envelopes);
                 for (pointer, expected) in case["probes"].as_object().into_iter().flatten() { assert_eq!(actual.pointer(pointer).unwrap_or(&Value::Null), expected, "{name} {pointer}"); }

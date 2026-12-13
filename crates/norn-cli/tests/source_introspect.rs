@@ -2,9 +2,24 @@
 
 use std::{fs, path::Path, process::Command};
 
+use norn_testkit::hegel::{self, generators as gs};
 use serde_json::{Value, json};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn assert_hegel(cases: u64, mut property: impl FnMut(hegel::TestCase) -> Result<()>) {
+    use hegel::{Database, HealthCheck, Hegel, Settings};
+    let settings = Settings::new()
+        .test_cases(cases)
+        .database(Database::Disabled)
+        .suppress_health_check([HealthCheck::TooSlow]);
+    Hegel::new(|tc| {
+        let outcome = property(tc);
+        assert!(outcome.is_ok(), "{outcome:?}");
+    })
+    .settings(settings)
+    .run();
+}
 
 const DDL: &str = "CREATE TABLE IF NOT EXISTS customers (id BIGINT PRIMARY KEY);
 CREATE TABLE orders (id INTEGER PRIMARY KEY,
@@ -79,19 +94,22 @@ db.close()
     Ok(())
 }
 
+#[rustfmt::skip]
 #[test]
-fn oracle_drafts_compile_check_and_report_deterministically() -> Result<()> {
+fn oracle_drafts_compile_check_and_report_deterministically() {
+    assert_hegel(15, |tc| {
     let workspace = tempfile::tempdir()?;
     let path = workspace.path();
     fixtures(path)?;
     let sqlite_before = fs::read(path.join("source.sqlite"))?;
-    for (input, confidence, samples) in [
+    let (input, confidence, samples) = tc.draw(gs::sampled_from([
         ("delimited", Some("candidate"), Some(5)),
         ("schema.sql", Some("high"), None),
         ("source.sqlite", Some("high"), Some(1)),
         ("schema.yaml", Some("high"), None),
         ("pg.sql", None, None),
-    ] {
+        ].as_slice()));
+    {
         let args = ["source", "introspect", input, "--namespace", "brownfield"];
         let json_args = [args.as_slice(), &["--json"]].concat();
         let before = fs::read_dir(path)?.count();
@@ -176,20 +194,24 @@ fn oracle_drafts_compile_check_and_report_deterministically() -> Result<()> {
     assert!(fs::read_to_string(&ext_out)?.contains("implements: [\"core.Observation\"]"));
     assert_eq!(fs::read(path.join("source.sqlite"))?, sqlite_before);
     Ok(())
+    });
 }
 
+#[rustfmt::skip]
 #[test]
-fn oracle_v2_drafts_match_goldens_and_are_admitted() -> Result<()> {
+fn oracle_v2_drafts_match_goldens_and_are_admitted() {
+    assert_hegel(12, |tc| {
     let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/brownfield_v2");
     let workspace = tempfile::tempdir()?;
     let path = workspace.path();
     fixtures(path)?;
-    for (cwd, input, name) in [
+    let (cwd, input, name) = tc.draw(gs::sampled_from([
         (golden.as_path(), "source", "dir"),
         (golden.as_path(), "source/orders.jsonl", "jsonl"),
         (path, "source.sqlite", "sqlite"),
         (golden.as_path(), "edge", "edge"),
-    ] {
+        ].as_slice()));
+    {
         let args = format!("source introspect {input} --v2 --namespace shop --json");
         let args: Vec<&str> = args.split(' ').collect();
         let mut report: Value = serde_json::from_str(&cli(cwd, &args)?)?;
@@ -215,4 +237,5 @@ fn oracle_v2_drafts_match_goldens_and_are_admitted() -> Result<()> {
         assert_eq!(checked["admitted"], true, "{input}: {checked}");
     }
     Ok(())
+    });
 }

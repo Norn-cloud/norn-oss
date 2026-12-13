@@ -183,16 +183,6 @@ fn exploring_session_for(root: &Path) -> Result<Session, String> {
         .map(|session| session.with_instructions(crate::mcp_tools::MCP_INSTRUCTIONS))
 }
 
-#[cfg(test)]
-pub(crate) fn explore_stream(root: &Path, mut input: &[u8]) -> Result<Vec<u8>, String> {
-    let mut session = exploring_session_for(root)?;
-    let mut backend = Human::with_workspace(root.to_path_buf());
-    backend.explore = Some(norn_api::explore::ExploreManager::default());
-    let mut output = Vec::new();
-    serve_io(&mut session, &mut backend, &mut input, &mut output)?;
-    Ok(output)
-}
-
 pub(super) fn serve(explore: bool) -> Result<(String, bool), String> {
     let cwd = std::env::current_dir()
         .and_then(std::fs::canonicalize)
@@ -219,11 +209,13 @@ mod tests {
     use crate::test_support::TempWorkspace;
     use norn_api::mcp::Backend as _;
     use norn_ir::{RuntimeObject, RuntimeValue};
+    use norn_testkit::hegel::generators as gs;
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn clap_flag_injection_and_outside_check_paths_are_refused(generated in "--help=[a-z]{4}") {
+    #[rustfmt::skip]
+    #[test]
+    fn clap_flag_injection_and_outside_check_paths_are_refused() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("--help=[a-z]{4}"));
             let injected = Human::current_dir()
                 .call(
                     "norn.capabilities",
@@ -245,9 +237,15 @@ mod tests {
                 .map(|_| ())
                 .unwrap_err();
             assert!(escaped.explanation.contains("working directory"));
-        }
-        #[test]
-        fn serve_recovers_after_oversized_and_invalid_utf8_lines(generated in 1_usize..4096) {
+            Ok(())
+        });
+    }
+
+    #[rustfmt::skip]
+    #[test]
+    fn serve_recovers_after_oversized_and_invalid_utf8_lines() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::integers::<usize>().min_value(1).max_value(4095));
             let mut session = catalog_session().unwrap().stateless();
             let mut backend = Human::current_dir();
             let mut raw = vec![b'a'; super::MAX_MCP_LINE_BYTES.saturating_add(generated)];
@@ -264,7 +262,8 @@ mod tests {
             assert_eq!(codes, [Some(-32600), Some(-32700), None]);
             let last = replies.last().unwrap();
             assert!(last.get("id") == Some(&serde_json::json!(7)) && last.get("result").is_some());
-        }
+            Ok(())
+        });
     }
 
     fn assert_check_refused_outside(
@@ -286,10 +285,11 @@ mod tests {
         assert!(explanation.as_str().unwrap().contains("working directory"));
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn mcp_refuses_parent_traversal_and_escaping_symlink_paths(generated in "[.][.]/[a-z]{6}[.]ts") {
+    #[rustfmt::skip]
+    #[test]
+    fn mcp_refuses_parent_traversal_and_escaping_symlink_paths() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("[.][.]/[a-z]{6}[.]ts"));
             let ws = TempWorkspace::new("escape-refusal").unwrap();
             let mut session = catalog_session_for(ws.path()).unwrap().stateless();
             let mut backend = Human::with_workspace(ws.path().to_path_buf());
@@ -303,9 +303,15 @@ mod tests {
                 std::os::unix::fs::symlink(&secret, &link).unwrap();
                 assert_check_refused_outside(&mut session, &mut backend, "src/escape_link.ts");
             }
-        }
-        #[test]
-        fn mcp_check_source_stops_norn_json_walk_at_workspace_root(generated in "org_[a-z]{6}") {
+            Ok(())
+        });
+    }
+
+    #[rustfmt::skip]
+    #[test]
+    fn mcp_check_source_stops_norn_json_walk_at_workspace_root() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("org_[a-z]{6}"));
             let parent = TempWorkspace::new("confinement-parent").unwrap();
             parent.write(
                             "norn.json",
@@ -337,6 +343,7 @@ mod tests {
                 .unwrap();
             assert!(!with_scope.is_error, "confined check with explicit scope failed: {:?}", with_scope.value);
             assert_eq!(with_scope.value.as_object().and_then(|obj| obj.get("admitted")), Some(&RuntimeValue::Bool(true)));
-        }
+            Ok(())
+        });
     }
 }

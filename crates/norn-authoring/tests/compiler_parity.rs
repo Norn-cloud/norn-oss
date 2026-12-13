@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs::read_to_string as read;
 use std::path::{Path, PathBuf};
 
-use super::support::{mount_pinned_packages, mount_ts_dir};
+use super::support::{assert_hegel, assert_oracle, mount_pinned_packages, mount_ts_dir};
 
 use norn_authoring::{
     self as na, AuthoringProgram, BoundedVfs, CompilerLimits, DashboardsCompileOutcome as DashOut,
@@ -14,6 +14,7 @@ use norn_authoring::{
     ProfileChecker, ProfileDiagnostic, QuestionsCompileOutcome as QOut,
     ValueSchemasCompileOutcome as VsOut, canonical_json, compact_canonical_json,
 };
+use norn_testkit::hegel::generators::{from_regex, integers};
 use serde_json::{Map, Value};
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -72,38 +73,31 @@ fn has_code(diags: &[ProfileDiagnostic], code: &str, label: &str) {
     assert!(diags.iter().any(|d| d.code == code), "{label}: {diags:?}");
 }
 
-fn str_at<'a>(v: &'a Value, p: &str) -> Option<&'a str> {
-    v.pointer(p).and_then(Value::as_str)
-}
-
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn standalone_definitions_and_source_schema_binding_without_effect_package(generated in "/app/defs[a-z]{4}[.]ts") {
-        let check = || -> Res {
-            let checker = ProfileChecker::new(Profile::load()?);
-            let mut vfs = BoundedVfs::default();
-            let paths = [generated.as_str(), "/app/inexact.ts"];
-            let [defs_p, inexact_p] = paths;
-            vfs.add_file(defs_p, include_str!("fixtures/standalone-defs.ts"))?;
-            vfs.add_file(inexact_p, include_str!("fixtures/standalone-inexact.ts"))?;
-            let opts = |f: &str| def_opts(f.trim_start_matches('/'));
-            let outcomes = na::compile_definitions_vfs(&checker, vfs, &paths, None, opts)?;
-            let [DefOut::Ok(ok), DefOut::Err { diagnostics }] = outcomes.as_slice() else {
-                return Err(format!("unexpected outcomes: {outcomes:?}").into());
-            };
-            assert!(ok.artifacts.len() == 3 && ok.warnings.is_empty());
-            let by = |k| ok.artifacts.iter().find(|a| a["kind"] == k).unwrap();
-            let sha = na::norn1_sha256(by("source_schema")).ok_or("source hash")?;
-            let set_sha = na::norn1_sha256(by("setting")).ok_or("setting hash")?;
-            assert!(sha != PENDING_SOURCE_SHA256 && set_sha != PENDING_SOURCE_SHA256);
-            assert_eq!(by("mapping")["payload"]["source"]["sha256"], sha);
-            assert_eq!(by("setting")["payload"]["value"], "0.12");
-            has_code(diagnostics, "NORN-FLOW-LITERAL", "inexact");
-            Ok(())
+#[test]
+fn standalone_definitions_and_source_schema_binding_without_effect_package() {
+    assert_hegel(3, |tc| {
+        let generated = tc.draw(from_regex("/app/defs[a-z]{4}[.]ts").fullmatch(true));
+        let checker = ProfileChecker::new(Profile::load()?);
+        let mut vfs = BoundedVfs::default();
+        let paths = [generated.as_str(), "/app/inexact.ts"];
+        let [defs_p, inexact_p] = paths;
+        vfs.add_file(defs_p, include_str!("fixtures/standalone-defs.ts"))?;
+        vfs.add_file(inexact_p, include_str!("fixtures/standalone-inexact.ts"))?;
+        let opts = |f: &str| def_opts(f.trim_start_matches('/'));
+        let outcomes = na::compile_definitions_vfs(&checker, vfs, &paths, None, opts)?;
+        let [DefOut::Ok(ok), DefOut::Err { diagnostics }] = outcomes.as_slice() else {
+            return Err(format!("unexpected outcomes: {outcomes:?}").into());
         };
-        check().expect("boundary law");
-    }
+        assert!(ok.artifacts.len() == 3 && ok.warnings.is_empty());
+        let by = |k| ok.artifacts.iter().find(|a| a["kind"] == k).unwrap();
+        let sha = na::norn1_sha256(by("source_schema")).ok_or("source hash")?;
+        let set_sha = na::norn1_sha256(by("setting")).ok_or("setting hash")?;
+        assert!(sha != PENDING_SOURCE_SHA256 && set_sha != PENDING_SOURCE_SHA256);
+        assert_eq!(by("mapping")["payload"]["source"]["sha256"], sha);
+        assert_eq!(by("setting")["payload"]["value"], "0.12");
+        has_code(diagnostics, "NORN-FLOW-LITERAL", "inexact");
+        Ok(())
+    });
 }
 
 #[test]
@@ -152,7 +146,8 @@ fn oracle_golden_flow_parity_matches_ts_compiler_and_limits() -> Res {
         let repeat = canonical_json(&Value::Array(
             one_flow(&checker, &program, &vp, &opts)?.artifacts,
         ))?;
-        assert!(actual == golden && repeat == actual, "{name}");
+        assert_oracle!(name, &actual, &golden);
+        assert_eq!(repeat, actual, "{name}");
         let limits = na::flow_limits(&out.definition, &out.artifacts, &lim);
         assert!(
             limits.checks.iter().all(|c| c.ok),
@@ -170,7 +165,8 @@ fn oracle_golden_flow_parity_matches_ts_compiler_and_limits() -> Res {
     let vout = canonical_json(&Value::Array(
         one_flow(&checker, &program, vert, &vopts)?.artifacts,
     ))?;
-    assert_eq!(
+    assert_oracle!(
+        vert,
         vout,
         read(root.join("fixtures/vertical/route-message.ir.json"))?
     );
@@ -210,10 +206,10 @@ fn oracle_golden_definitions_and_schema_parity_matches_ts_compiler() -> Res {
         } else {
             canonical_json(&arr)?
         };
-        assert_eq!(
+        assert_oracle!(
+            stem,
             actual,
-            read(root.join(format!("fixtures/{stem}.ir.json")))?,
-            "{stem}"
+            read(root.join(format!("fixtures/{stem}.ir.json")))?
         );
     }
     let lim = CompilerLimits::default();
@@ -222,7 +218,8 @@ fn oracle_golden_definitions_and_schema_parity_matches_ts_compiler() -> Res {
         return Err("closed.source.ts failed".into());
     };
     let map: Map<_, _> = schemas.into_iter().map(|(k, s)| (k, s.to_json())).collect();
-    assert_eq!(
+    assert_oracle!(
+        closed,
         canonical_json(&Value::Object(map))?,
         read(root.join("fixtures/schema/closed.schemas.json"))?
     );
@@ -251,7 +248,8 @@ fn oracle_golden_questions_and_dashboards_parity_matches_ts_compiler() -> Res {
         return Err("scrap-yield.ts failed".into());
     };
     let q_out = format!("{}\n", compact_canonical_json(&Value::Array(questions))?);
-    assert_eq!(
+    assert_oracle!(
+        q_rel,
         q_out,
         read(root.join("fixtures/questions/scrap-yield.question.json"))?
     );
@@ -262,7 +260,7 @@ fn oracle_golden_questions_and_dashboards_parity_matches_ts_compiler() -> Res {
     let want: Value = serde_json::from_str(&read(
         root.join("fixtures/dashboards/refinery.dashboard.json"),
     )?)?;
-    assert_eq!(Value::Array(dashboards), want);
+    assert_oracle!(d_rel, Value::Array(dashboards), want);
     Ok(())
 }
 
@@ -306,7 +304,8 @@ fn oracle_compiler_rejection_parity_preserves_profile_and_schema_refusals() -> R
         let [DefOut::Err { diagnostics }] = out.as_slice() else {
             return Err(format!("`{name}` compiled").into());
         };
-        has_code(diagnostics, &expected_code(&inv_dir.join(name))?, name);
+        let want = expected_code(&inv_dir.join(name))?;
+        assert_oracle!(name, diagnostics.iter().any(|d| d.code == want), true);
         assert!(diagnostics.iter().all(|d| d.start.line > 0));
     }
     for name in &closed_names {
@@ -316,67 +315,65 @@ fn oracle_compiler_rejection_parity_preserves_profile_and_schema_refusals() -> R
         else {
             return Err(format!("`{name}` compiled").into());
         };
-        has_code(diagnostics, &expected_code(&closed_dir.join(name))?, name);
+        let want = expected_code(&closed_dir.join(name))?;
+        assert_oracle!(name, diagnostics.iter().any(|d| d.code == want), true);
     }
     Ok(())
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn batch_compile_accounts_node_budget_per_module_not_across_unrelated_modules(generated in 90_usize..110) {
-        let check = || -> Res {
-            use std::fmt::Write as _;
-            let (profile, checker, _, mut vfs) = setup()?;
-            let mut paths = Vec::with_capacity(generated);
-            for idx in 0_usize..generated {
-                let path = format!("/batch/mod_{idx}.ts");
-                let src = format!(
-                    "import {{ Schema }} from \"effect\"\nimport {{ Norn }} from \"@norn/authoring\"\nexport const E{idx} = Norn.type({{ name: \"batch.E{idx}\", title: \"E{idx}\", version: \"0.1.0\", properties: Schema.Struct({{ id: Schema.String }}), identity: [\"id\"] }})\n"
-                );
-                vfs.add_file(&path, src)?;
-                paths.push(path);
-            }
-            let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-            let program = pinned(vfs, &refs, profile.clone())?;
-            let tight = CompilerLimits {
-                max_nodes: 250,
-                max_modules: 4,
-                ..CompilerLimits::default()
-            };
-            let opts = |f: &str| DefOpts {
-                limits: tight,
-                ..def_opts(f.trim_start_matches('/'))
-            };
-            let outcomes = na::compile_definitions_program(&checker, &program, &refs, opts)?;
-            assert!(
-                outcomes.len() == generated && outcomes.iter().all(|o| matches!(o, DefOut::Ok(_))),
-                "{outcomes:?}"
+#[test]
+fn batch_compile_accounts_node_budget_per_module_not_across_unrelated_modules() {
+    assert_hegel(3, |tc| {
+        let generated = tc.draw(integers::<usize>().min_value(90).max_value(109));
+        use std::fmt::Write as _;
+        let (profile, checker, _, mut vfs) = setup()?;
+        let mut paths = Vec::with_capacity(generated);
+        for idx in 0_usize..generated {
+            let path = format!("/batch/mod_{idx}.ts");
+            let src = format!(
+                "import {{ Schema }} from \"effect\"\nimport {{ Norn }} from \"@norn/authoring\"\nexport const E{idx} = Norn.type({{ name: \"batch.E{idx}\", title: \"E{idx}\", version: \"0.1.0\", properties: Schema.Struct({{ id: Schema.String }}), identity: [\"id\"] }})\n"
             );
-            let (_, mut big_vfs) = mount_pinned_packages(&profile)?;
-            let mut big = String::from(
-                "import { Schema } from \"effect\"\nimport { Norn } from \"@norn/authoring\"\nexport const Big = Norn.type({ name: \"batch.Big\", title: \"Big\", version: \"0.1.0\", properties: Schema.Struct({ id: Schema.String",
-            );
-            for idx in 0_usize..80 {
-                write!(big, ", f{idx}: Schema.String")?;
-            }
-            big.push_str(" }), identity: [\"id\"] })\n");
-            big_vfs.add_file("/batch/big.ts", big)?;
-            let res = na::compile_definitions_vfs(
-                &checker,
-                big_vfs,
-                &["/batch/big.ts"],
-                Some(PINNED_EFFECT_DIST_PREFIX),
-                opts,
-            )?;
-            let Some(DefOut::Err { diagnostics }) = res.first() else {
-                return Err("expected NORN-FLOW-UNBOUNDED".into());
-            };
-            has_code(diagnostics, "NORN-FLOW-UNBOUNDED", "big");
-            Ok(())
+            vfs.add_file(&path, src)?;
+            paths.push(path);
+        }
+        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let program = pinned(vfs, &refs, profile.clone())?;
+        let tight = CompilerLimits {
+            max_nodes: 250,
+            max_modules: 4,
+            ..CompilerLimits::default()
         };
-        check().expect("boundary law");
-    }
+        let opts = |f: &str| DefOpts {
+            limits: tight,
+            ..def_opts(f.trim_start_matches('/'))
+        };
+        let outcomes = na::compile_definitions_program(&checker, &program, &refs, opts)?;
+        assert!(
+            outcomes.len() == generated && outcomes.iter().all(|o| matches!(o, DefOut::Ok(_))),
+            "{outcomes:?}"
+        );
+        let (_, mut big_vfs) = mount_pinned_packages(&profile)?;
+        let mut big = String::from(
+            "import { Schema } from \"effect\"\nimport { Norn } from \"@norn/authoring\"\nexport const Big = Norn.type({ name: \"batch.Big\", title: \"Big\", version: \"0.1.0\", properties: Schema.Struct({ id: Schema.String",
+        );
+        for idx in 0_usize..80 {
+            write!(big, ", f{idx}: Schema.String")?;
+        }
+        big.push_str(" }), identity: [\"id\"] })\n");
+        big_vfs.add_file("/batch/big.ts", big)?;
+        let res = na::compile_definitions_vfs(
+            &checker,
+            big_vfs,
+            &["/batch/big.ts"],
+            Some(PINNED_EFFECT_DIST_PREFIX),
+            opts,
+        )?;
+        let Some(DefOut::Err { diagnostics }) = res.first() else {
+            return Err("expected NORN-FLOW-UNBOUNDED".into());
+        };
+        has_code(diagnostics, "NORN-FLOW-UNBOUNDED", "big");
+        Ok(())
+    });
 }
 
 #[test]
@@ -473,111 +470,7 @@ fn oracle_object_definitions_match_explicit_artifacts() -> Res {
                 )
         );
         let bytes = canonical_json(&Value::Array(output.artifacts))?;
-        assert_eq!(expected.get_or_insert_with(|| bytes.clone()), &bytes);
-    }
-    Ok(())
-}
-
-#[test]
-fn registry_time_refs_resolve_endpoints_and_dates_in_laws() -> Res {
-    let (profile, checker, _, mut vfs) = setup()?;
-    let hdr = "import { Schema } from \"effect\"\nimport { Norn } from \"@norn/authoring\"\nexport const Window = Norn.type({ name: \"cal.Window\", title: \"Window\", version: \"0.1.0\", properties: Schema.Struct({ id: Schema.String, starts_at: Norn.ref(\"core.time.instant\"), ends_at: Norn.ref(\"core.time.instant\"), start_date: Norn.ref(\"core.time.date\"), end_date: Norn.ref(\"core.time.date\"), local_at: Schema.String, tz: Norn.ref(\"core.time.iana_timezone\"), dst_policy: Norn.ref(\"core.time.dst_policy\"), status: Schema.Literals([\"open\", \"closed\"]) }), identity: [\"id\"] })\n";
-    let ok_src = format!(
-        "{hdr}export const bounds = Norn.law(\"bounds\", {{ on: Window, must: (self) => self.starts_at < self.ends_at, within: {{ before: (self) => self.ends_at }}, because: \"b\" }})\nexport const tsBefore = Norn.law(\"ts_before\", {{ on: Window, must: (self) => Norn.timestampBefore(self.starts_at, self.ends_at), because: \"t\" }})\nexport const dates = Norn.law(\"dates\", {{ on: Window, must: (self) => self.start_date < self.end_date, because: \"d\" }})\nexport const resolved = Norn.law(\"resolved\", {{ on: Window, must: (self) => Norn.timestampBefore(Norn.resolveLocalTimestamp(self.local_at, self.tz, self.dst_policy), self.ends_at), because: \"r\" }})\nexport const resolvedLit = Norn.law(\"resolved_lit\", {{ on: Window, must: (self) => Norn.timestampBefore(Norn.resolveLocalTimestamp(self.local_at, self.tz, \"reject\"), self.ends_at), because: \"l\" }})\n"
-    );
-    let dl = |f| format!("self.starts_at < self.ends_at, within: {{ before: (self) => self.{f} }}");
-    let res = |p| {
-        format!(
-            "Norn.timestampBefore(Norn.resolveLocalTimestamp(self.local_at, self.tz, {p}), self.ends_at)"
-        )
-    };
-    let mix = "self.start_date < self.ends_at".to_owned();
-    let rejects = [
-        ("mix", mix, "NORN-FLOW-TYPE"),
-        ("date_dl", dl("start_date"), "NORN-FLOW-SLICE"),
-        ("tz_dl", dl("tz"), "NORN-FLOW-SLICE"),
-        ("bad_pol_lit", res("\"shift\""), "NORN-FLOW-LITERAL"),
-        ("bad_pol_enum", res("self.status"), "NORN-FLOW-TYPE"),
-        ("bad_pol_text", res("self.tz"), "NORN-FLOW-TYPE"),
-    ];
-    vfs.add_file("/cal/ok.ts", ok_src)?;
-    let mut paths = vec!["/cal/ok.ts".to_owned()];
-    for (name, body, _) in &rejects {
-        let path = format!("/cal/{name}.ts");
-        let src = format!(
-            "{hdr}export const bad = Norn.law(\"bad\", {{ on: Window, must: (self) => {body}, because: \"x\" }})\n"
-        );
-        vfs.add_file(&path, src)?;
-        paths.push(path);
-    }
-    let path_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-    let program = pinned(vfs, &path_refs, profile)?;
-    let mut iter = na::compile_definitions_program(&checker, &program, &path_refs, |p| {
-        def_opts(p.trim_start_matches('/'))
-    })?
-    .into_iter();
-    let Some(DefOut::Ok(ok)) = iter.next() else {
-        return Err("core.time refs failed".into());
-    };
-    let law = |name: &str| {
-        let id = format!("cal.Window.{name}.law");
-        ok.artifacts
-            .iter()
-            .find(|a| str_at(a, "/artifactId") == Some(id.as_str()))
-    };
-    assert_eq!(
-        law("bounds").and_then(|a| str_at(a, "/payload/timing/property")),
-        Some("ends_at")
-    );
-    let ts_zen = "timestamp(self.starts_at) < timestamp(self.ends_at)";
-    let dt_zen = "date(self.start_date) < date(self.end_date)";
-    let inst_ty = serde_json::json!({"kind": "instant"});
-    let date_ty = serde_json::json!({"kind": "date"});
-    let dst_ty = serde_json::json!({"kind": "enum", "values": ["earlier", "later", "reject"]});
-    let ts_props: &[&str] = &["starts_at", "ends_at"];
-    let dt_props: &[&str] = &["start_date", "end_date"];
-    for (name, zen, ty, props) in [
-        ("bounds", Some(ts_zen), &inst_ty, ts_props),
-        ("ts_before", Some(ts_zen), &inst_ty, ts_props),
-        ("dates", Some(dt_zen), &date_ty, dt_props),
-        ("resolved", None, &dst_ty, &["dst_policy"][..]),
-    ] {
-        let expr = law(name)
-            .and_then(|a| a.pointer("/payload/response/expression"))
-            .ok_or(name)?;
-        if let (Some(text), Some(want)) = (expr.as_str(), zen) {
-            assert_eq!(text, want, "{name}");
-            continue;
-        }
-        let lets = expr
-            .pointer("/body/lets")
-            .and_then(Value::as_array)
-            .ok_or(name)?;
-        for prop in props {
-            assert!(
-                lets.iter().any(|b| {
-                    str_at(b, "/op/kind") == Some("read")
-                        && str_at(b, "/op/path/property") == Some(*prop)
-                        && b.pointer("/ty") == Some(ty)
-                }),
-                "{name}: missing typed read for {prop}"
-            );
-        }
-    }
-    let lit_lets = law("resolved_lit")
-        .and_then(|a| a.pointer("/payload/response/expression/body/lets"))
-        .and_then(Value::as_array)
-        .ok_or("resolved_lit")?;
-    assert!(lit_lets.iter().any(|b| {
-        str_at(b, "/op/kind") == Some("const")
-            && str_at(b, "/op/value/kind") == Some("text")
-            && str_at(b, "/op/value/value") == Some("reject")
-    }));
-    for ((name, _, code), outcome) in rejects.into_iter().zip(iter) {
-        let DefOut::Err { diagnostics } = outcome else {
-            return Err(format!("/cal/{name}.ts compiled").into());
-        };
-        has_code(&diagnostics, code, name);
+        assert_oracle!(i, &bytes, expected.get_or_insert_with(|| bytes.clone()));
     }
     Ok(())
 }

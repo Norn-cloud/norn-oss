@@ -845,6 +845,7 @@ fn main() -> ExitCode {
 #[allow(clippy::unwrap_used, clippy::expect_used, reason = "HOST-TREE-EXCLUDE fixture assertions")]
 mod tests {
     //! HOST-TREE-EXCLUDE: the walk's exclusion order (Core 07, HOST-TREE-1).
+    use norn_testkit::hegel::generators as gs;
     use super::test_support::TempWorkspace;
 
     fn tree(name: &str) -> TempWorkspace {
@@ -855,10 +856,11 @@ mod tests {
 
     fn digest(workspace: &TempWorkspace) -> Result<String, String> { super::source_digest(workspace.path()) }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn hidden_entries_and_target_directories_are_skipped_but_a_file_named_target_counts(generated in "[.][a-z]{5,14}") {
+    #[rustfmt::skip]
+    #[test]
+    fn hidden_entries_and_target_directories_are_skipped_but_a_file_named_target_counts() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("[.][a-z]{5,14}"));
             let base = digest(&tree("base")).unwrap();
             for (files, skipped) in [
                 (&[generated.as_str(), ".git/config", "src/.cache/blob", "target/debug/out", "src/target/nested"][..], true),
@@ -870,10 +872,16 @@ mod tests {
                 }
                 assert_eq!(digest(&workspace).unwrap() == base, skipped, "{files:?}");
             }
-        }
-        #[cfg(unix)]
-        #[test]
-        fn hidden_links_are_skipped_and_visible_links_specials_and_non_utf8_names_refuse(generated in "link[a-z]{4}") {
+            Ok(())
+        });
+    }
+
+    #[rustfmt::skip]
+    #[cfg(unix)]
+    #[test]
+    fn hidden_links_are_skipped_and_visible_links_specials_and_non_utf8_names_refuse() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("link[a-z]{4}"));
             use std::ffi::OsStr;
             use std::os::unix::{ffi::OsStrExt as _, fs::symlink};
             let base = digest(&tree("link-base")).unwrap();
@@ -904,7 +912,8 @@ mod tests {
             symlink(target.path(), &link).unwrap();
             let refused = super::source_digest(&link).unwrap_err();
             assert!(refused.contains("symlinks are refused"), "{refused}");
-        }
+            Ok(())
+        });
     }
 }
 
@@ -945,6 +954,25 @@ mod test_support {
             std::fs::write(&path, content)?;
             Ok(path)
         }
+    }
+
+    pub(crate) fn assert_hegel(
+        cases: u64,
+        mut property: impl FnMut(
+            norn_testkit::hegel::TestCase,
+        ) -> Result<(), Box<dyn std::error::Error>>,
+    ) {
+        use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings};
+        let settings = Settings::new()
+            .test_cases(cases)
+            .database(Database::Disabled)
+            .suppress_health_check([HealthCheck::TooSlow]);
+        Hegel::new(|tc| {
+            let outcome = property(tc);
+            assert!(outcome.is_ok(), "{outcome:?}");
+        })
+        .settings(settings)
+        .run();
     }
 
     pub(crate) fn repo_root() -> PathBuf {

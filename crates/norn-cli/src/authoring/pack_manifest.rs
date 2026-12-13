@@ -203,11 +203,13 @@ pub(super) fn resolve_module_rel_inside_base(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use norn_testkit::hegel::generators as gs;
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn duplicate_keys_and_paths_escaping_base_are_refused(generated in "[.][.]/[a-z]{5}[.]ts") {
+    #[rustfmt::skip]
+    #[test]
+    fn duplicate_keys_and_paths_escaping_base_are_refused() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("[.][.]/[a-z]{5}[.]ts"));
             for specs in [
                 r#"[{"path":"a.ts","path":"b.ts"}]"#,
                 r#"[{"path":"a.ts","scope":{"orgId":"a","orgId":"b"}}]"#,
@@ -224,6 +226,7 @@ mod tests {
             let rel = Path::new("/tmp/norn-pack-base/sub/../a.ts");
             let inside = resolve_module_rel_inside_base(base, rel).ok();
             assert_eq!(inside, Some(PathBuf::from("a.ts")));
-        }
+            Ok(())
+        });
     }
 }

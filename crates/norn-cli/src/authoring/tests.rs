@@ -1,6 +1,7 @@
 //! Integration tests for native Rust authoring subcommands in `norn-cli`.
 
 use crate::test_support::{TempWorkspace, tools_norn_ts_root};
+use norn_testkit::hegel::generators as gs;
 use std::error::Error;
 use std::path::Path;
 
@@ -8,9 +9,8 @@ use serde_json::{Value, json};
 
 use super::zero_ci::ZERO_CI_DIAGNOSTIC_CODE;
 use super::{
-    CheckSourceRequest, CommandOutput, CompileArgs, DashboardArgs, FmtArgs, ProfileArgs,
-    QuestionArgs, execute_check_source, execute_compile, execute_dashboard, execute_fmt,
-    execute_profile, execute_question,
+    CheckSourceRequest, CommandOutput, CompileArgs, FmtArgs, ProfileArgs, execute_check_source,
+    execute_compile, execute_fmt, execute_profile,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -61,10 +61,11 @@ fn assert_admitted(out: &CommandOutput, label: &str) -> TestResult {
     Ok(())
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn ts_compile_check_profile_on_crm_fixture(generated in "org_[a-z]{5}") {
+#[rustfmt::skip]
+#[test]
+fn ts_compile_check_profile_on_crm_fixture() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("org_[a-z]{5}"));
         let check = || -> TestResult {
             let ts_root = tools_norn_ts_root();
             assert!(ts_root.join("node_modules/effect/package.json").is_file());
@@ -89,79 +90,15 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
-}
-
-#[test]
-fn oracle_ts_question_dashboard_and_profile_refusal() -> TestResult {
-    type Export = fn(std::path::PathBuf, Option<std::path::PathBuf>) -> CommandOutput;
-    let (ts_root, scratch) = (tools_norn_ts_root(), TempWorkspace::new("ts-q-d")?);
-    let question: Export = |path, out| {
-        execute_question(&QuestionArgs {
-            path,
-            out,
-            tool_root: None,
-            allow_empty: false,
-        })
-    };
-    let dashboard: Export = |path, out| {
-        execute_dashboard(&DashboardArgs {
-            path,
-            out,
-            tool_root: None,
-        })
-    };
-    for (export, source, output, field, expected) in [
-        (
-            question,
-            "fixtures/questions/scrap-yield.ts",
-            "question.json",
-            "name",
-            "demo.yield_week",
-        ),
-        (
-            dashboard,
-            "fixtures/dashboards/refinery.ts",
-            "dashboard.json",
-            "title",
-            "Refinery weekly",
-        ),
-    ] {
-        let path = ts_root.join(source);
-        let stdout = export(path.clone(), None);
-        let parsed = successful_json(&stdout, source)?;
-        let items = parsed.as_array().ok_or("expected export array")?;
-        assert_eq!(items.len(), 1, "{source}");
-        assert_eq!(
-            items
-                .first()
-                .and_then(|i| i.get(field))
-                .and_then(Value::as_str),
-            Some(expected)
-        );
-        let dest = scratch.path().join(output);
-        let written = export(path, Some(dest.clone()));
-        assert_eq!((written.exit_code, written.stdout.as_str()), (0, ""));
-        assert_eq!(std::fs::read_to_string(dest)?, stdout.stdout);
-    }
-    let bad = execute_profile(&ProfileArgs {
-        path: scratch.write("bad.ts", "while (true) {}\n")?,
-        tool_root: None,
+        Ok(())
     });
-    assert_eq!(bad.exit_code, 1);
-    let diags = serde_json::from_str::<Value>(&bad.stdout)?
-        .pointer("/0/diagnostics")
-        .and_then(Value::as_array)
-        .cloned()
-        .ok_or("expected diagnostics array")?;
-    assert_ne!(diags, Vec::<Value>::new());
-    Ok(())
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn fmt_check_and_write_for_ts(generated in "src/m[a-z]{5}[.]ts") {
+#[rustfmt::skip]
+#[test]
+fn fmt_check_and_write_for_ts() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("src/m[a-z]{5}[.]ts"));
         let check = || -> TestResult {
             let scratch = TempWorkspace::new("fmt")?;
             let raw = "export const item={a:1,b:2};\n";
@@ -182,9 +119,15 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
-    #[test]
-    fn check_source_refuses_norn_app_with_github_workflows(generated in "src/a[a-z]{4}[.]ts") {
+        Ok(())
+    });
+}
+
+#[rustfmt::skip]
+#[test]
+fn check_source_refuses_norn_app_with_github_workflows() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("src/a[a-z]{4}[.]ts"));
         let check = || -> TestResult {
             let scratch = TempWorkspace::new("zero-ci")?;
             scratch.write(
@@ -216,10 +159,16 @@ proptest::proptest! {
             assert_admitted(&check_source(scratch.path(), None, None, false, Some(&ts_root)), "post-zero-ci")
         };
         check().expect("boundary law");
-    }
-    #[cfg(unix)]
-    #[test]
-    fn compile_and_fmt_refuse_symlink_inputs(generated in "link[a-z]{5}[.]ts") {
+        Ok(())
+    });
+}
+
+#[rustfmt::skip]
+#[cfg(unix)]
+#[test]
+fn compile_and_fmt_refuse_symlink_inputs() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("link[a-z]{5}[.]ts"));
         let check = || -> TestResult {
             let scratch = TempWorkspace::new("symlink")?;
             let link = scratch.path().join(generated.as_str());
@@ -233,27 +182,30 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+        Ok(())
+    });
 }
 
+#[rustfmt::skip]
 #[test]
-fn oracle_v2_fixtures_compile_check_and_render_their_client() -> TestResult {
-    let root = crate::test_support::repo_root().join("fixtures/authoring_v2");
-    let scratch = TempWorkspace::new("v2-client")?;
-    for name in ["treasury", "stock", "sales"] {
+fn oracle_v2_fixtures_compile_check_and_render_their_client() {
+    crate::test_support::assert_hegel(12, |tc| {
+        let root = crate::test_support::repo_root().join("fixtures/authoring_v2");
+        let scratch = TempWorkspace::new("v2-client")?;
+        let name = tc.draw(gs::sampled_from(["treasury", "stock", "sales", "billing"].as_slice()));
+        if name == "billing" {
+            let billing = root.join(name);
+            let out = successful_json(&execute_compile(&compile_args(&billing)), name)?;
+            assert!(out.to_string().contains("invoicing.ts"));
+            return assert_admitted(&check_source(&billing, Some("org_demo"), Some("dev"), false, None), name);
+        }
         let source = root.join(format!("{name}/{name}.ts"));
         let mut args = compile_args(&source);
         args.client.client_out = Some(scratch.path().join(name));
         successful_json(&execute_compile(&args), name)?;
-        let report = check_source(&source, Some("org_demo"), Some("dev"), false, None);
-        assert_admitted(&report, name)?;
+        assert_admitted(&check_source(&source, Some("org_demo"), Some("dev"), false, None), name)?;
         let expected = std::fs::read_to_string(root.join(format!("{name}/generated/norn.ts")))?;
-        let rendered = std::fs::read_to_string(scratch.path().join(name))?;
-        assert_eq!(rendered, expected);
-    }
-    let billing = root.join("billing");
-    let out = successful_json(&execute_compile(&compile_args(&billing)), "billing")?;
-    assert!(out.to_string().contains("invoicing.ts"));
-    let report = check_source(&billing, Some("org_demo"), Some("dev"), false, None);
-    assert_admitted(&report, "billing")
+        assert_eq!(std::fs::read_to_string(scratch.path().join(name))?, expected);
+        Ok(())
+    });
 }

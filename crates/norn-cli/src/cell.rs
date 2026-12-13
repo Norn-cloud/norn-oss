@@ -861,6 +861,7 @@ pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "fixture assertions")]
 mod tests {
+    use norn_testkit::hegel::generators as gs;
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -873,12 +874,14 @@ mod tests {
         Ok(dir)
     }
 
-    proptest::proptest! {
-        #[test]
-        fn credentials_and_proxy_follow_transport_policy(
-            host in "(localhost|127[.]0[.]0[.]1|\\[::1\\]|[a-z]{1,10}[.]example|localhost[.]example|127[.]0[.]0[.]1[.]example)",
-            scheme in "https?|ftp", port in 1_u16..=65535, user in proptest::bool::ANY,
-        ) {
+    #[rustfmt::skip]
+    #[test]
+    fn credentials_and_proxy_follow_transport_policy() {
+        crate::test_support::assert_hegel(256, |tc| {
+            let host = tc.draw(gs::from_regex("(localhost|127[.]0[.]0[.]1|\\[::1\\]|[a-z]{1,10}[.]example|localhost[.]example|127[.]0[.]0[.]1[.]example)"));
+            let scheme = tc.draw(gs::from_regex("https?|ftp"));
+            let port = tc.draw(gs::integers::<u16>().min_value(1).max_value(65535));
+            let user = tc.draw(gs::booleans());
             let prefix = if user { "user:secret@" } else { "" };
             let url = format!("{scheme}://{prefix}{host}:{port}/api/host");
             let endpoint = Endpoint::parse(&url);
@@ -890,14 +893,16 @@ mod tests {
                 let config = endpoint.configure(ureq::Agent::config_builder().proxy(Some(proxy))).build();
                 assert_eq!(config.proxy().is_none(),direct);
             }
-        }
+            Ok(())
+        });
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[cfg(unix)]
-        #[test]
-        fn linked_or_oversized_packs_are_refused_not_followed(generated in 550000_usize..700000) {
+    #[rustfmt::skip]
+    #[cfg(unix)]
+    #[test]
+    fn linked_or_oversized_packs_are_refused_not_followed() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::integers::<usize>().min_value(550000).max_value(699999));
             let check = || -> TestResult {
                 let root = scratch("refused")?;
                 let (pack, budget, outside) = (root.join("pack"), root.join("budget"), root.join("outside.json"));
@@ -932,10 +937,16 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        }
-        #[cfg(unix)]
-        #[test]
-        fn directory_listing_memory_is_bounded_while_enumerating(generated in "ab[a-z]{3,12}[.]json") {
+            Ok(())
+        });
+    }
+
+    #[rustfmt::skip]
+    #[cfg(unix)]
+    #[test]
+    fn directory_listing_memory_is_bounded_while_enumerating() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("ab[a-z]{3,12}[.]json"));
             let check = || -> TestResult {
                 let pack = scratch("dir-names")?;
                 let one = generated.len().saturating_add(std::mem::size_of::<std::ffi::CString>());
@@ -950,10 +961,16 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        }
-        #[cfg(target_os = "linux")]
-        #[test]
-        fn a_fifo_artifact_is_refused_without_blocking(generated in "[a-z]{5}[.]json") {
+            Ok(())
+        });
+    }
+
+    #[rustfmt::skip]
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_fifo_artifact_is_refused_without_blocking() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("[a-z]{5}[.]json"));
             let check = || -> TestResult {
                 let pack = scratch("fifo")?;
                 rustix::fs::mkfifoat(rustix::fs::CWD, pack.join(generated.as_str()), rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR)?;
@@ -963,23 +980,29 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        }
+            Ok(())
+        });
     }
 
+    #[rustfmt::skip]
     #[cfg(unix)]
     #[test]
-    fn oracle_plan_and_apply_send_one_snapshot_with_exact_numbers() -> TestResult {
-        let pack = scratch("snapshot")?;
-        std::fs::write(pack.join("a.json"), r#"{"artifactId":"a","v":1,"amount":1000.00000000000001}"#)?;
-        let snapshot = artifacts(std::slice::from_ref(&pack))?;
-        std::fs::write(pack.join("a.json"), r#"{"artifactId":"a","v":2}"#)?;
-        let (plan, apply) = (body(&snapshot, None)?, body(&snapshot, Some(7))?);
-        for sent in [&plan, &apply] { assert!(sent.contains(r#""amount":1000.00000000000001"#), "{sent}"); }
-        let (plan, apply): (Value, Value) = (serde_json::from_str(&plan)?, serde_json::from_str(&apply)?);
-        assert_eq!(plan.get("artifacts"), apply.get("artifacts"));
-        assert_eq!(apply.pointer("/artifacts/0/v"), Some(&json!(1)));
-        assert_eq!(apply.get("expectedVersion"), Some(&json!(7)));
-        std::fs::remove_dir_all(&pack)?;
-        Ok(())
+    fn oracle_plan_and_apply_send_one_snapshot_with_exact_numbers() {
+        crate::test_support::assert_hegel(8, |tc| {
+            let amount = tc.draw(gs::from_regex("[1-9][0-9]{0,6}[.][0-9]{14,20}1"));
+            let expected = tc.draw(gs::integers::<u32>());
+            let pack = scratch("snapshot")?;
+            std::fs::write(pack.join("a.json"), format!(r#"{{"artifactId":"a","v":1,"amount":{amount}}}"#))?;
+            let snapshot = artifacts(std::slice::from_ref(&pack))?;
+            std::fs::write(pack.join("a.json"), r#"{"artifactId":"a","v":2}"#)?;
+            let (plan, apply) = (body(&snapshot, None)?, body(&snapshot, Some(expected.into()))?);
+            for sent in [&plan, &apply] { assert!(sent.contains(&format!(r#""amount":{amount}"#)), "{sent}"); }
+            let (plan, apply): (Value, Value) = (serde_json::from_str(&plan)?, serde_json::from_str(&apply)?);
+            assert_eq!(plan.get("artifacts"), apply.get("artifacts"));
+            assert_eq!(apply.pointer("/artifacts/0/v"), Some(&json!(1)));
+            assert_eq!(apply.get("expectedVersion"), Some(&json!(expected)));
+            std::fs::remove_dir_all(&pack)?;
+            Ok(())
+        });
     }
 }

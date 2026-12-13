@@ -18,7 +18,6 @@ mod artifact_governance;
 mod data_quality_finding;
 #[path = "dectest_corpus.rs"]
 mod dectest_corpus;
-
 #[path = "feed_patch_laws.rs"]
 mod feed_patch_laws;
 #[path = "function_manifest.rs"]
@@ -57,4 +56,13 @@ fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
     let mut cases = domain.into_iter().peekable();
     assert!(cases.peek().is_some(), "empty property domain");
     cases.for_each(law);
+}
+
+fn assert_hegel(cases: u64, property: impl FnMut(hegel::TestCase)) {
+    let settings = hegel::Settings::new()
+        .test_cases(cases)
+        .derandomize(true)
+        .database(hegel::Database::Disabled)
+        .suppress_health_check([hegel::HealthCheck::TooSlow]);
+    hegel::Hegel::new(property).settings(settings).run();
 }

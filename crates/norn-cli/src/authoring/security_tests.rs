@@ -2,6 +2,7 @@
 //! for native Rust authoring commands in `norn-cli`.
 
 use crate::test_support::{TempWorkspace, tools_norn_ts_root};
+use norn_testkit::hegel::generators as gs;
 use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
@@ -35,15 +36,16 @@ fn assert_err_contains<T>(res: Result<T, String>, needle: &str) {
     }
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(12))]
-    #[cfg(unix)]
-    #[test]
-    fn atomic_writes_cannot_cross_links(values in proptest::collection::vec(".{1,50}",2..6)) {
+#[rustfmt::skip]
+#[cfg(unix)]
+#[test]
+fn atomic_writes_cannot_cross_links() {
+    crate::test_support::assert_hegel(12, |tc| {
+        let values = tc.draw(gs::vecs(gs::from_regex(".{1,50}")).min_size(2).max_size(5));
         use std::os::unix::fs::symlink;
         let scratch = TempWorkspace::new("atomic")?;
         let outside = TempWorkspace::new("outside")?;
-        let secret = outside.write("secret.txt","original").map_err(|e|proptest::test_runner::TestCaseError::fail(e.to_string()))?;
+        let secret = outside.write("secret.txt","original")?;
         let dir = scratch.path().join("dir");
         let link = scratch.path().join("link");
         symlink(outside.path(),&dir)?;
@@ -54,36 +56,44 @@ proptest::proptest! {
                 assert_err_contains(write_file_atomic(&target,&value),"symlink");
                 assert_eq!(std::fs::read_to_string(&secret)?,"original");
             }
-            write_file_atomic(&real,&value).map_err(proptest::test_runner::TestCaseError::fail)?;
+            write_file_atomic(&real,&value)?;
             assert_eq!(std::fs::read_to_string(&real)?,value);
         }
-    }
+        Ok(())
+    });
+}
 
-    #[test]
-    fn invocation_budget_is_shared(limit in 1_usize..12, bytes in 31_u64..62) {
+#[rustfmt::skip]
+#[test]
+fn invocation_budget_is_shared() {
+    crate::test_support::assert_hegel(12, |tc| {
+        let limit = tc.draw(gs::integers::<usize>().min_value(1).max_value(11));
+        let bytes = tc.draw(gs::integers::<u64>().min_value(31).max_value(61));
         let scratch = TempWorkspace::new("budget")?;
         for i in 0..=limit {
-            scratch.write(&format!("noise_{i}.txt"),"ignored").map_err(|e|proptest::test_runner::TestCaseError::fail(e.to_string()))?;
+            scratch.write(&format!("noise_{i}.txt"),"ignored")?;
         }
-        let dir = Arc::new(TrustedDir::open(scratch.path()).map_err(proptest::test_runner::TestCaseError::fail)?);
+        let dir = Arc::new(TrustedDir::open(scratch.path())?);
         let mut scan = InvocationBudget::with_limits(limit,100,1024,4096,4096);
         assert_err_contains(dir.walk_files_pinned(is_formattable_file,&mut scan),"entry invocation limit");
         assert_eq!(scan.scanned_entries(),limit);
         let mut budget = InvocationBudget::with_limits(100,100,64,bytes,4096);
         for subdir in ["first","second"] {
-            scratch.write(&format!("{subdir}/a.ts"),&"x".repeat(31)).map_err(|e|proptest::test_runner::TestCaseError::fail(e.to_string()))?;
-            let result = dir.open_subdir_rel(Path::new(subdir)).map_err(proptest::test_runner::TestCaseError::fail)?.scan_top_level(&mut budget);
-            if subdir=="first" { assert_eq!(result.map_err(proptest::test_runner::TestCaseError::fail)?.files.len(),1); assert_eq!(budget.bytes_read(),31); }
+            scratch.write(&format!("{subdir}/a.ts"),&"x".repeat(31))?;
+            let result = dir.open_subdir_rel(Path::new(subdir))?.scan_top_level(&mut budget);
+            if subdir=="first" { assert_eq!(result?.files.len(),1); assert_eq!(budget.bytes_read(),31); }
             else { assert_err_contains(result,"byte read limit"); }
         }
-    }
+        Ok(())
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[cfg(unix)]
-    #[test]
-    fn zero_ci_fails_closed_on_github_symlinks_and_non_dir_workflows(generated in "src[a-z]{4}") {
+#[rustfmt::skip]
+#[cfg(unix)]
+#[test]
+fn zero_ci_fails_closed_on_github_symlinks_and_non_dir_workflows() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("src[a-z]{4}"));
         let check = || -> TestResult {
             use std::os::unix::fs::symlink;
             let (scratch, decoy) = (TempWorkspace::new("zero-ci-edge")?, TempWorkspace::new("zero-ci-decoy")?);
@@ -117,9 +127,15 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
-    #[test]
-    fn zero_ci_ancestor_search_fails_closed_on_depth_limit_and_non_regular_manifest(generated in "a/b/[a-z]{3,8}") {
+        Ok(())
+    });
+}
+
+#[rustfmt::skip]
+#[test]
+fn zero_ci_ancestor_search_fails_closed_on_depth_limit_and_non_regular_manifest() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("a/b/[a-z]{3,8}"));
         let check = || -> TestResult {
             let scratch = TempWorkspace::new("zero-ci-depth")?;
             let nested = scratch.path().join(generated.as_str());
@@ -133,9 +149,15 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
-    #[test]
-    fn compile_rejects_bad_manifest_sources_and_symlinks(generated in "src/p[a-z]{4}[.]ts") {
+        Ok(())
+    });
+}
+
+#[rustfmt::skip]
+#[test]
+fn compile_rejects_bad_manifest_sources_and_symlinks() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("src/p[a-z]{4}[.]ts"));
         let check = || -> TestResult {
             let ts_root = tools_norn_ts_root();
             for (tag, file, body, src, need_ts, needle) in [
@@ -174,7 +196,8 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+        Ok(())
+    });
 }
 
 fn legacy_compile_args(path: &Path, tool_root: Option<&Path>) -> CompileArgs {
@@ -196,10 +219,11 @@ fn assert_compile_refusal(path: &Path, tool_root: Option<&Path>, needle: &str) {
     assert!(out.stderr.contains(needle), "{needle}: {}", out.stderr);
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn ts_directory_compile_charges_single_read_budget_and_resolves_imports(generated in 1_usize..1024) {
+#[rustfmt::skip]
+#[test]
+fn ts_directory_compile_charges_single_read_budget_and_resolves_imports() {
+    crate::test_support::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::integers::<usize>().min_value(1).max_value(1023));
         let check = || -> TestResult {
             let (ts_root, scratch) = (tools_norn_ts_root(), TempWorkspace::new("ts-single-read")?);
             let billing = "import { Norn } from \"@norn/authoring\"\nexport const loadInvoice = Norn.fn<{ readonly invoiceId: string }, { readonly id: string }>({ id: \"billing.load_invoice\", version: \"1.0.0\" })\n";
@@ -225,12 +249,16 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+        Ok(())
+    });
 }
 
-proptest::proptest! {
-    #[test]
-    fn bounded_json_matches_canonical_bytes(text in ".{0,80}", limit in 1_usize..150) {
+#[rustfmt::skip]
+#[test]
+fn bounded_json_matches_canonical_bytes() {
+    crate::test_support::assert_hegel(256, |tc| {
+        let text = tc.draw(gs::from_regex(".{0,80}"));
+        let limit = tc.draw(gs::integers::<usize>().min_value(1).max_value(149));
         let sample = json!({"payload":text,"2":-0.0,"10":1});
         let expected = format!(r#"{{"2":0,"10":1,"payload":{}}}"#,json!(text));
         let budget = ||InvocationBudget::with_limits(100,100,1024,4096,limit);
@@ -249,5 +277,6 @@ proptest::proptest! {
         for value in [json!({"__proto__":text}), json!({"big":9_007_199_254_740_993_u64})] {
             assert!(BoundedJsonArray::new().push_value("invalid",&value,&mut InvocationBudget::new()).is_err());
         }
-    }
+        Ok(())
+    });
 }

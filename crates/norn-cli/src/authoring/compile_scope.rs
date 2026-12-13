@@ -164,6 +164,7 @@ fn lexical_relative(path: &Path, root: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    use norn_testkit::hegel::generators as gs;
 
     use crate::authoring::{CompileArgs, execute_compile};
     use serde_json::Value;
@@ -182,10 +183,11 @@ mod tests {
         }
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn compile_reads_ancestor_scope_and_emits_project_relative_source_paths(generated in "src/t[a-z]{4}[.]ts") {
+    #[rustfmt::skip]
+    #[test]
+    fn compile_reads_ancestor_scope_and_emits_project_relative_source_paths() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("src/t[a-z]{4}[.]ts"));
             let check = || -> Result<(), Box<dyn Error>> {
                 let (project, orphan_dir) = (tempfile::tempdir()?, tempfile::tempdir()?);
                 let root = project.path();
@@ -214,6 +216,7 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        }
+            Ok(())
+        });
     }
 }

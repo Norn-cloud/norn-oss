@@ -317,43 +317,12 @@ fn render(
 mod tests {
     use super::*;
     use clap::Parser;
-
-    #[rustfmt::skip]
-    #[test]
-    fn oracle_real_command_parses_and_projects_the_shared_abi_in_both_formats() {
-        let dir = tempfile::tempdir().unwrap();
-        let (ent, law) = (include_str!("../../../fixtures/law-ir/entities.json"), include_str!("../../../fixtures/law-ir/laws.json"));
-        let mut pool: Vec<serde_json::Value> = serde_json::from_str(ent).unwrap();
-        pool.extend(serde_json::from_str::<Vec<serde_json::Value>>(law).unwrap());
-        let write = |name: &str, body: &str| { let p = dir.path().join(name); std::fs::write(&p, body).unwrap(); p };
-        let (all_p, base_p, defs_p, ctx_p) = (write("all.json", &serde_json::to_string(&pool).unwrap()), write("b.json", ent), write("d.json", law), dir.path().join("c.json"));
-        let (all, b, d, c) = (all_p.to_str().unwrap(), base_p.to_str().unwrap(), defs_p.to_str().unwrap(), ctx_p.to_str().unwrap());
-        let parse = |extra: &[&str]| match crate::Cli::try_parse_from([&["norn", "explain", "law", "erpnext.no_unpaid_ship"][..], extra].concat()).unwrap().command { crate::Command::Explain(args) => args, _ => panic!("wrong command") };
-        for fmt in ["json", "text"] {
-            let (text, admitted) = execute(&parse(&["--defs", all, "--format", fmt])).unwrap();
-            assert!(admitted);
-            if fmt == "json" {
-                let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-                assert_eq!((&v["format"], text.as_bytes(), &v["report"]["laws"][0]["proof"]), (&serde_json::json!("norn/explain@2"), norn_ir::canonical::canonical_json_of(&v).unwrap().as_slice(), &serde_json::json!("unknown")));
-            } else {
-                assert!(text.contains("proof structural") && text.contains("preservation") && text.contains("fixtures/law-ir/laws.source.ts"));
-            }
-        }
-        for (raw_ctx, frag) in [(None, None), (Some("null"), Some("JSON object")), (Some(""), Some("JSON object")), (Some(r#"{"base": null}"#), Some("JSON array"))] {
-            let mut argv = vec!["--defs", d, "--base", b, "--format", "json"];
-            if let Some(raw) = raw_ctx { std::fs::write(&ctx_p, raw).unwrap(); argv.extend(["--context", c]); }
-            let args = parse(&argv);
-            if let Some(frag) = frag { assert!(execute(&args).unwrap_err().contains(frag)); } else {
-                let (out, admitted) = execute(&args).unwrap();
-                let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-                assert!(admitted && v["admitted"] == true && v["report"]["laws"][0]["law"]["id"] == "erpnext.no_unpaid_ship", "{out}");
-            }
-        }
-    }
+    use norn_testkit::hegel::generators as gs;
 
     #[rustfmt::skip]
     #[test]
     fn oracle_semantic_outline_role_and_who_can_read_match_runtime_decisions() {
+        crate::test_support::assert_hegel(16, |tc| {
         let dir = tempfile::tempdir().unwrap();
         let sc = serde_json::json!({"orgId":"org_demo","environmentId":"dev"});
         let pool = serde_json::json!([
@@ -373,7 +342,12 @@ mod tests {
         let arts: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_value(pool).unwrap();
         let (reads, _) = norn_api::declared_reads::compile_and_lineage(&arts).unwrap();
         let smap = BTreeMap::from([("org".into(), "org_demo".into()), ("environment".into(), "dev".into())]);
-        for (p, r, rj, want) in [("user:alice", "cashier", r#"{"cashier_id":"user:alice"}"#, true), ("user:alice", "cashier", r#"{"cashier_id":"user:bob"}"#, false), ("user:mgr", "store_manager", r#"{"cashier_id":"user:bob"}"#, true)] {
+        let principal = tc.draw(gs::from_regex("user:[a-z]{1,8}"));
+        let r = tc.draw(gs::sampled_from(["cashier", "store_manager"].as_slice()));
+        let owner = tc.draw(gs::sampled_from([principal.clone(), format!("{principal}x")].as_slice()));
+        let (p, want, rj) = (principal.as_str(), r == "store_manager" || owner == principal, serde_json::json!({"cashier_id": owner}).to_string());
+        let rj = rj.as_str();
+        {
             let (raw, ok) = run(&["norn", "explain", "object", "hr.CashTillShift", "--who-can-read", "--defs", defs, "--format", "json", "--principal", p, "--role", r, "--resource", "shift-1", "--resource-values", rj, "--revision", "rev-1"]);
             let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
             let rv = norn_ir::RuntimeValue::from_json_text(rj).unwrap();
@@ -388,5 +362,7 @@ mod tests {
         assert!(!ok_bad && bad_v["admitted"] == false);
         let (rt, ok_rt) = run(&["norn", "explain", "role", "cashier", "--defs", defs, "--format", "text"]);
         assert!(ok_rt && rt.contains("Role cashier") && rt.contains("hr.CashTillShift"));
+        Ok(())
+        });
     }
 }

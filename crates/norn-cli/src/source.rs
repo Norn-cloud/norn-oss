@@ -367,11 +367,13 @@ fn execute_pull(
 #[allow(clippy::expect_used, reason = "synthetic adapter scenarios")]
 mod tests {
     use super::*;
+    use norn_testkit::hegel::generators as gs;
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn src_ident_1_only_reviewed_items_carry_canonical_identity(generated in "demo/item/[0-9]{3,10}") {
+    #[rustfmt::skip]
+    #[test]
+    fn src_ident_1_only_reviewed_items_carry_canonical_identity() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("demo/item/[0-9]{3,10}"));
             let row = RuntimeValue::from_json_text(r#"{"name":"ROW-1","item_code":"ITEM-1","item_name":"Sample","stock_uom":"Nos","modified":"2026-11-04 00:00:00"}"#).expect("row");
             let unknown = erpnext_row(&row, &Crosswalk::default()).expect("unreviewed");
             assert!(!unknown.record.contains_key("norn_ref"));
@@ -383,12 +385,18 @@ mod tests {
             let sealed = RuntimeValue::from_json_text(sealed).expect("JSON");
             assert_eq!(text(&sealed, "/raw/source"), Ok("erpnext"));
             assert!(text(&sealed, "/raw/payload_digest").is_ok());
-        }
+            Ok(())
+        });
     }
 
+    #[rustfmt::skip]
     #[test]
     fn oracle_src_read_1_keyset_keeps_the_boundary_item_when_an_earlier_item_moves() {
+        crate::test_support::assert_hegel(6, |tc| {
         use std::io::{BufRead as _, BufReader, Write as _};
+        let first = tc.draw(gs::from_regex("row-[a-z]{1,6}"));
+        let second = tc.draw(gs::from_regex("ROW-[A-Z]{1,6}"));
+        let (moved, boundary) = (first.clone(), second.clone());
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
         let base = format!("http://{}", listener.local_addr().expect("address"));
         let server = std::thread::spawn(move || {
@@ -411,9 +419,9 @@ mod tests {
                 }
                 let keyset = request.contains("or_filters=");
                 let data = match (step, keyset) {
-                    (0, _) => vec![row("row-a", "2026-11-04 00:00:00")],
-                    (1, true) => vec![row("ROW-B", "2026-11-04 00:00:00")],
-                    (1, false) | (2, true) => vec![row("row-a", "2026-11-04 00:00:01")],
+                    (0, _) => vec![row(&moved, "2026-11-04 00:00:00")],
+                    (1, true) => vec![row(&boundary, "2026-11-04 00:00:00")],
+                    (1, false) | (2, true) => vec![row(&moved, "2026-11-04 00:00:01")],
                     _ => Vec::new(),
                 };
                 let done = data.is_empty();
@@ -457,7 +465,7 @@ mod tests {
         .expect("sweep");
         assert_eq!(
             rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
-            ["row-a", "ROW-B", "row-a"]
+            [first.as_str(), second.as_str(), first.as_str()]
         );
         let requests = server.join().expect("server");
         assert_eq!(requests.len(), 4);
@@ -466,18 +474,21 @@ mod tests {
                 .iter()
                 .all(|request| request.contains("limit_start=0"))
         );
-        let second = requests.get(1).expect("second page");
+        let page = requests.get(1).expect("second page");
         assert!(
-            second.contains("filters=")
-                && second.contains("or_filters=")
-                && second.contains("row-a")
+            page.contains("filters=")
+                && page.contains("or_filters=")
+                && page.contains(first.as_str())
         );
+        Ok(())
+        });
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn src_read_1_credentials_require_tls_or_loopback(generated in "http://127[.]0[.]0[.]1[.][a-z]{4}[.]test") {
+    #[rustfmt::skip]
+    #[test]
+    fn src_read_1_credentials_require_tls_or_loopback() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("http://127[.]0[.]0[.]1[.][a-z]{4}[.]test"));
             for path in ["@evil.example/x", "api/x", "https://evil.example/x"] {
                 assert!(checked_url("https://erp.example", path).is_err());
             }
@@ -489,9 +500,15 @@ mod tests {
             assert!(checked_url("http://localhost:8000", "/api/resource/Item").is_ok());
             assert!(checked_url("http://[::1]:8000", "/api/resource/Item").is_ok());
             assert!(checked_url("https://example.test", "/api/resource/Item").is_ok());
-        }
-        #[test]
-        fn doctype_traversal_and_object_field_lookup_are_safe(generated in "[A-Z][a-z]{3,8}%2f") {
+            Ok(())
+        });
+    }
+
+    #[rustfmt::skip]
+    #[test]
+    fn doctype_traversal_and_object_field_lookup_are_safe() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("[A-Z][a-z]{3,8}%2f"));
             for bad in ["", ".", "..", "../Secret", "Item/x", "Item?a=1", "Item#f", generated.as_str()] {
                 assert!(validate_doctype_segment(bad).is_err(), "{bad}");
             }
@@ -499,6 +516,7 @@ mod tests {
             assert_eq!(validate_doctype_segment("Sales Order"), Ok("Sales%20Order".to_owned()));
             let obj = RuntimeValue::from_json_text(r#"{"a/b~c":"value"}"#).expect("obj");
             assert_eq!(object_text(&obj, "a/b~c"), Ok("value"));
-        }
+            Ok(())
+        });
     }
 }

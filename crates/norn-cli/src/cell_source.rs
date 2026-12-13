@@ -387,6 +387,7 @@ fn non_empty_string_field(
 #[cfg(test)]
 mod tests {
     use crate::test_support::TempWorkspace;
+    use norn_testkit::hegel::generators as gs;
     use std::error::Error;
 
     use serde_json::json;
@@ -400,10 +401,11 @@ mod tests {
         Target::default()
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn resolves_default_named_and_cli_overridden_targets_from_manifest(generated in "org_dev[a-z]{4}") {
+    #[rustfmt::skip]
+    #[test]
+    fn resolves_default_named_and_cli_overridden_targets_from_manifest() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("org_dev[a-z]{4}"));
             let check = || -> TestResult {
                 let scratch = TempWorkspace::new("targets")?;
                 scratch.write(
@@ -433,9 +435,15 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        }
-        #[test]
-        fn refuses_missing_fields_and_raw_secrets_in_manifest_targets(generated in "sk_[0-9a-z]{8,40}") {
+            Ok(())
+        });
+    }
+
+    #[rustfmt::skip]
+    #[test]
+    fn refuses_missing_fields_and_raw_secrets_in_manifest_targets() {
+        crate::test_support::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("sk_[0-9a-z]{8,40}"));
             let check = || -> TestResult {
                 let scratch = TempWorkspace::new("bad-targets")?;
                 scratch.write(
@@ -455,6 +463,7 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        }
+            Ok(())
+        });
     }
 }

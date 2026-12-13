@@ -2119,6 +2119,15 @@ fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
     cases.for_each(law);
 }
 #[cfg(test)]
+fn assert_hegel(cases: u64, property: impl FnMut(hegel::TestCase)) {
+    let settings = hegel::Settings::new()
+        .test_cases(cases)
+        .derandomize(true)
+        .database(hegel::Database::Disabled)
+        .suppress_health_check([hegel::HealthCheck::TooSlow]);
+    hegel::Hegel::new(property).settings(settings).run();
+}
+#[cfg(test)]
 fn check_oracle<T, E>(
     domain: impl IntoIterator<Item = T>,
     law: impl FnMut(T) -> Result<(), E>,

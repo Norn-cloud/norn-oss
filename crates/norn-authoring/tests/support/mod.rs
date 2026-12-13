@@ -1,6 +1,27 @@
 use std::path::{Path, PathBuf};
 
 use norn_authoring::{BoundedVfs, Profile};
+use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings, TestCase};
+
+macro_rules! assert_oracle {
+    ($input:expr, $observed:expr, $model:expr $(,)?) => {
+        assert_eq!($observed, $model, "oracle divergence for {:?}", $input)
+    };
+}
+pub(crate) use assert_oracle;
+
+pub(crate) fn assert_hegel(
+    cases: u64,
+    mut property: impl FnMut(&TestCase) -> Result<(), Box<dyn std::error::Error>>,
+) {
+    let settings = Settings::new()
+        .test_cases(cases)
+        .database(Database::Disabled)
+        .suppress_health_check([HealthCheck::TooSlow]);
+    Hegel::new(move |tc| property(&tc).expect("boundary law"))
+        .settings(settings)
+        .run();
+}
 
 pub(crate) fn tool_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/norn-ts")
