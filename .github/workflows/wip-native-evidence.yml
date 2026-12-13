@@ -1,0 +1,55 @@
+name: native-evidence
+on:
+  workflow_dispatch:
+  push:
+    branches: [wip/463-native-evidence]
+permissions: {}
+concurrency:
+  group: wip-regen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regen:
+    name: regenerate typed-core fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read # Check out the dispatched commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Compile synthetic inputs from their authoring definitions
+        run: |
+          set -euo pipefail
+          cargo build --locked -p norn-cli --bin norn
+          target/debug/norn compile tools/norn-ts/fixtures/core --org org_demo --env dev --out "$RUNNER_TEMP/core.json"
+          bun -e 'const all=await Bun.file(process.argv[1]).json();const rows=all.filter(a=>a.artifactId==="toy.rows");if(rows.length!==1)throw Error("expected one toy.rows");await Bun.write("fixtures/ir/synthetic-rows.mapping.json",JSON.stringify(rows[0],null,2)+"\n")' "$RUNNER_TEMP/core.json"
+      - name: Recompute pack membership from installed artifacts for review
+        run: |
+          set -euo pipefail
+          NORN_CORE_UPDATE_GOLDENS=1 cargo test --locked -p norn-cell --test suites -- --exact constitution::committed_core_profile_pins_every_core_artifact | tee /dev/stderr | grep -F 'test result: ok. 1 passed;'
+      - name: Collect only generated candidates
+        if: always()
+        run: git diff --binary HEAD -- fixtures/ir/synthetic-rows.mapping.json registry > "$RUNNER_TEMP/generated.patch"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: native-generated-candidates
+          path: ${{ runner.temp }}/generated.patch
+      - name: Exercise the SQL projection property
+        run: |
+          set -euo pipefail
+          cargo test --locked -p norn-checker --lib -- --exact transform::sql::properties::emitted_zen_parses_to_the_sql_tree | tee /dev/stderr | grep -F 'test result: ok. 1 passed;'
