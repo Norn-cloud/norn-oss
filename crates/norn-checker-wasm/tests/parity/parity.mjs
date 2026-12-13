@@ -141,6 +141,55 @@ for (const c of cases) {
 }
 console.log(`${cases.length - failures}/${cases.length} cases byte-identical`);
 
+// Exercise the public review loop using only receipt pins and explicit choices.
+{
+  const { artifacts } = JSON.parse(read("fixtures/ir/artifact-set/valid-retail-set.case.json"));
+  const [root, ...members] = artifacts.map(path => JSON.parse(read("fixtures/" + path)));
+  const [effect] = JSON.parse(read("crates/norn-checker/tests/fixtures/composition-bindings.json"));
+  const slot = "norn.bindings/1.0.0";
+  const pack = (id, requires, offers) => {
+    const result = structuredClone(root);
+    result.artifactId = result.payload.packId = id;
+    result.payload.provides = [effect.capability];
+    result.payload.extensions = { [slot]: { requires, offers } };
+    return result;
+  };
+  const buyer = pack("retail.pack.buyer", { reserve: effect }, {});
+  const stock = pack("retail.pack.stock", {}, { [effect.capability]: effect });
+  const check = (set) => JSON.parse(abi.checkArtifactSet(JSON.stringify(set), '{"base":[]}'));
+  const releases = [...members, buyer, stock];
+  const pins = check(releases);
+  assert.equal(pins.admitted, true, JSON.stringify(pins.diagnostics));
+  const instance = (instanceId, release) => ({
+    instanceId, scope: root.scope, imports: {}, instances: [],
+    pack: pins.receipt.artifactSet.artifacts.find(ref => ref.artifactId === release.artifactId),
+  });
+  const consumer = instance("buyer", buyer);
+  const provider = instance("stock", stock);
+  root.payload.instances = [consumer, provider];
+  const set = [root, ...releases];
+  const pending = check(set);
+  assert.equal(pending.admitted, false);
+  assert.equal(pending.bindingObligations.length, 1);
+  const [item] = pending.bindingObligations;
+  assert.equal(item.reason, "review_required");
+  assert.deepEqual(item.source, { import: "reserve" });
+  assert.deepEqual(item.scope, root.scope);
+  assert.deepEqual(item.required, effect);
+  assert.deepEqual(item.proposals, [{ provider: { instanceId: "stock", pack: provider.pack }, effect }]);
+  assert.deepEqual(check([...set].reverse()).bindingObligations, [item]);
+  consumer.imports.reserve = item.proposals[0].provider;
+  const accepted = check(set);
+  assert.equal(accepted.admitted, true, JSON.stringify(accepted.diagnostics));
+  assert.equal(accepted.bindingObligations, undefined);
+  stock.payload.extensions[slot].offers[effect.capability] = { ...effect, unit: "case" };
+  const drift = check(set);
+  assert.equal(drift.admitted, false);
+  assert.ok(drift.diagnostics.diagnostics.some(d => d.code === "core.composition.unresolved_pin"));
+  assert.ok(drift.bindingObligations.every(obligation => obligation.proposals.length === 0));
+  console.log("ok   pack proposal, explicit selection and release drift");
+}
+
 const reference = JSON.parse(read("fixtures/completeness/commerce.report.json"));
 const exercise = (surface, expectedAccess, outcome) => ({ surface, expectedAccess, outcome });
 const result = (input) => JSON.parse(abi.compareClient(JSON.stringify(reference), JSON.stringify(input)));
