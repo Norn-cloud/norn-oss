@@ -24,7 +24,6 @@ use norn_cell::{
 use norn_ir::{FactChange, ObjectTypeDef, ObjectTypeName, PropertyId, RuntimeValue as Value};
 use norn_kernel::{CellHost as _, FactExpectation, FactKey, FactVersion};
 use norn_testkit::hegel::{Hegel, Settings, generators as gs};
-use norn_testkit::insta;
 use serde_json::{Value as Json, json};
 
 use super::builders::{delete_row, put_row, writes_batch};

@@ -11,7 +11,7 @@ use norn_kernel::{
     SynchronousRule, TransitionGuard, TypeCatalog, World, commit_action_with_preparation,
     prepare_action_input_for_call, transition_guards,
 };
-use norn_testkit::{insta, pack_mbt::action_call_object_type};
+use norn_testkit::pack_mbt::action_call_object_type;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

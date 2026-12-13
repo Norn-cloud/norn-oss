@@ -20,7 +20,6 @@ use norn_kernel::{
     CellCommit, CellHost, FactEvent, FactKey, FactMutation, FactVersion, FactWrite, LinkKey,
     LinkMutation, LinkWrite, LogicalTime, ObservationEvent, ObservationId, Observed,
 };
-use norn_testkit::insta;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};

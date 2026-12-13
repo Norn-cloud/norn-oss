@@ -13,7 +13,7 @@ use norn_cell::{
     StoreOptions,
 };
 use norn_ir::{RuntimeValue, quantity_ledger::QuantityRequest, runtime_object};
-use norn_testkit::{hegel, insta};
+use norn_testkit::hegel;
 use std::path::{Path, PathBuf};
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 const EVERY: u64 = 128;

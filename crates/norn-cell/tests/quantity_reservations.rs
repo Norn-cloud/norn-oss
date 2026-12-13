@@ -25,10 +25,7 @@ use norn_kernel::{
     CellCommit, CellHost, Command, CommitError, FactExpectation, FactKey, FactMutation,
     FactVersion, FactWrite, LogicalTime,
 };
-use norn_testkit::{
-    hegel::{Hegel, Settings, TestCase, generators as gs},
-    insta,
-};
+use norn_testkit::hegel::{Hegel, Settings, TestCase, generators as gs};
 use serde_json::{Value, json};
 
 use super::quantity_support::{self, define, parameters, post, request, reserve};

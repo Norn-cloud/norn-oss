@@ -38,7 +38,6 @@ use norn_kernel::{
     FactEvent, FactKey, FactMutation, FactVersion, FactWrite, Generation, LogicalTime,
     TransitionGuard,
 };
-use norn_testkit::insta;
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
