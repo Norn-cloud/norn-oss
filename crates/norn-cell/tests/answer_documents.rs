@@ -92,18 +92,33 @@ fn scrap_yield_answers_are_the_evaluators_exact_documents() {
         .evaluate_question(&plan, corrected, |_| Ok(true))
         .expect("K2 answer");
     let as_of = store
-        .evaluate_question_known_at(&plan, context.clone(), k1.clone(), |_| Ok(true))
+        .evaluate_question_known_at(&plan, context.clone(), k1, |_| Ok(true))
         .expect("K1 as-of answer");
     norn_testkit::check_property(
         &norn_testkit::Settings::new(file!()).cases(8),
-        &(CLOCK..now),
+        &(CLOCK.saturating_add(1)..now),
         |at| {
             let cutoff = KnowledgeCutoff {
                 recorded_at: LogicalTime::from_millis(at),
                 frontier: k1.frontier,
             };
+            assert!(matches!(
+                store.evaluate_question_known_at(&plan, context.clone(), cutoff, |_| Ok(true)),
+                Err(norn_cell::CellError::ComputeRefused(
+                    "core.compute.stale_input"
+                ))
+            ));
+            let mut matching = context.clone();
+            matching.now_ms = at;
+            for watermark in matching
+                .watermarks
+                .values_mut()
+                .flat_map(|source| source.values_mut())
+            {
+                watermark.heartbeat_ms = Some(at);
+            }
             let recalled = store
-                .evaluate_question_known_at(&plan, context.clone(), cutoff, |_| Ok(true))
+                .evaluate_question_known_at(&plan, matching, cutoff, |_| Ok(true))
                 .expect("between revisions");
             assert_eq!(live.rows, recalled.result.rows);
             Ok(())
