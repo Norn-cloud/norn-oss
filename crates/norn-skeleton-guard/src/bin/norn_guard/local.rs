@@ -283,14 +283,12 @@ fn read_manifest(path: &Path) -> Result<toml::Table, String> {
 #[derive(Clone, Copy)]
 pub(super) enum BuildTool {
     Cargo,
-    Verus,
 }
 
 impl BuildTool {
     pub(super) const fn name(self) -> &'static str {
         match self {
             Self::Cargo => "cargo",
-            Self::Verus => "verus",
         }
     }
 

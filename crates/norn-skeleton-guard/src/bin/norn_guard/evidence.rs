@@ -1,8 +1,10 @@
 //! Replay selected evidence on a build host. A successful process without
 //! corresponding proof or exploration results is insufficient.
 use super::local::BuildTool;
+use norn_skeleton_guard::ci::cache::resolve_cache_dir;
+use norn_skeleton_guard::proofs::{self, Outcome, Stages};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy)]
 pub(super) enum Mode {
@@ -19,26 +21,72 @@ impl Mode {
     }
 }
 
-pub(super) fn run(root: &Path, mode: Mode) -> Result<bool, String> {
-    let mut args = super::CheckArgs {
-        no_cargo: true,
-        only: Some("verus-manifest".to_owned()),
-        ..super::CheckArgs::default()
-    };
-    args.workspace.root = Some(root.to_owned());
-    if !super::run(super::Cli {
-        config: None,
-        command: super::CliCommand::Check(args),
-    })? {
-        return Ok(false);
+#[derive(Default)]
+pub(super) struct Args {
+    pub(super) root: Option<PathBuf>,
+    stages: Stages,
+    cold: bool,
+    mode: proofs::Mode,
+    spock: Option<PathBuf>,
+    cache_dir: Option<PathBuf>,
+    no_cache: bool,
+    jobs: Option<usize>,
+    json: bool,
+}
+
+impl Args {
+    pub(super) fn flag(
+        &mut self,
+        mode: Mode,
+        flag: &str,
+        bare: bool,
+        value: &mut impl FnMut() -> Result<String, String>,
+    ) -> Result<bool, String> {
+        if flag == "--root" {
+            self.root = Some(value()?.into());
+            return Ok(true);
+        }
+        if matches!(mode, Mode::Explore) {
+            return Ok(false);
+        }
+        match flag {
+            "--verus" if bare => self.stages.verus = true,
+            "--spock" if bare => self.stages.spock = true,
+            "--spock-bin" => self.spock = Some(value()?.into()),
+            "--cold" if bare => self.cold = true,
+            "--cached-only" if bare => self.mode = proofs::Mode::CachedOnly,
+            "--print-key" if bare => self.mode = proofs::Mode::PrintKey,
+            "--cache-dir" => self.cache_dir = Some(value()?.into()),
+            "--no-cache" if bare => self.no_cache = true,
+            "--json" if bare => self.json = true,
+            "--jobs" => self.jobs = Some(super::jobs(&value()?)?),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
+pub(super) fn run(root: &Path, mode: Mode, args: &Args) -> Result<bool, String> {
+    if !matches!(args.mode, proofs::Mode::PrintKey) {
+        let mut check = super::CheckArgs {
+            no_cargo: true,
+            only: Some("verus-manifest".to_owned()),
+            ..super::CheckArgs::default()
+        };
+        check.workspace.root = Some(root.to_owned());
+        if !super::run(super::Cli {
+            config: None,
+            command: super::CliCommand::Check(check),
+        })? {
+            return Ok(false);
+        }
     }
     match mode {
-        Mode::Prove => prove(root),
+        Mode::Prove => prove(root, args),
         Mode::Explore => explore(root),
     }
 }
 
-/// Accept either Verus stream, but only libtest stdout for model outcomes.
 fn capture(root: &Path, tool: BuildTool, args: &[&str]) -> Result<String, String> {
     let name = tool.name();
     let output = tool
@@ -56,61 +104,60 @@ fn capture(root: &Path, tool: BuildTool, args: &[&str]) -> Result<String, String
     if !output.status.success() {
         return Err(format!("{name} failed with {}", output.status));
     }
-    let mut text = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
-    if matches!(tool, BuildTool::Verus) {
-        text.push('\n');
-        text.push_str(&String::from_utf8_lossy(&output.stderr));
-    }
-    Ok(text)
+    String::from_utf8(output.stdout).map_err(|e| e.to_string())
 }
 
-fn prove(root: &Path) -> Result<bool, String> {
-    #[derive(serde::Deserialize)]
-    struct Inventory {
-        modules: Vec<String>,
-    }
-    let raw = std::fs::read(root.join("crates/norn-skeleton-guard/verus-manifest.json"))
-        .map_err(|e| e.to_string())?;
-    let inventory: Inventory = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
-    let version = capture(root, BuildTool::Verus, &["--version"])?;
-    if !version
-        .lines()
-        .any(|line| line.trim() == "Version: 0.2026.11.22.1ce6a59")
-    {
-        return Err("expected the CI Verus release".to_owned());
-    }
-    for module in &inventory.modules {
-        writeln!(io::stderr().lock(), "Implementation contract {module}")
-            .map_err(|e| e.to_string())?;
-        let result = capture(
-            root,
-            BuildTool::Verus,
-            &[
-                "--crate-type=lib",
-                "--edition=2024",
-                "--no-cheating",
-                "--num-threads",
-                "1",
-                "-Zcrate-attr=verus::untrusted",
-                module,
-            ],
-        )?;
-        if !proof_passed(&result) {
-            return Err(format!("missing or ambiguous proof results for {module}"));
+fn prove(root: &Path, args: &Args) -> Result<bool, String> {
+    let stages = if args.stages.verus || args.stages.spock {
+        args.stages
+    } else {
+        Stages {
+            verus: true,
+            spock: true,
         }
+    };
+    let cache = resolve_cache_dir(root, args.cache_dir.as_deref(), args.no_cache);
+    let report = proofs::run(
+        root,
+        &proofs::Options {
+            cache: cache.as_deref(),
+            cold: args.cold,
+            stages,
+            mode: args.mode,
+            jobs: args.jobs,
+            spock: args.spock.as_deref(),
+        },
+    )?;
+    let mut out = io::stdout().lock();
+    if args.json {
+        let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+        writeln!(out, "{json}").map_err(|e| e.to_string())?;
+    } else if matches!(args.mode, proofs::Mode::PrintKey) {
+        writeln!(out, "{}", report.key).map_err(|e| e.to_string())?;
+    } else {
+        for unit in &report.units {
+            if matches!(unit.outcome, Outcome::Missing) {
+                writeln!(out, "MISS  {}", unit.id).map_err(|e| e.to_string())?;
+            }
+        }
+        writeln!(
+            out,
+            "proofs: {} units, {} cached, {} proved, {} failed, {} missing ({}ms) key {}",
+            report.units.len(),
+            report.count(Outcome::Cached),
+            report.count(Outcome::Proved),
+            report.count(Outcome::Failed),
+            report.count(Outcome::Missing),
+            report.elapsed_ms,
+            report.key
+        )
+        .map_err(|e| e.to_string())?;
     }
-    Ok(!inventory.modules.is_empty())
-}
-
-fn proof_passed(result: &str) -> bool {
-    let mut summaries = result
-        .lines()
-        .filter_map(|line| line.strip_prefix("verification results:: "));
-    let count = summaries
-        .next()
-        .and_then(|line| line.strip_suffix(" verified, 0 errors"))
-        .and_then(|count| count.parse::<u64>().ok());
-    matches!(count, Some(1..)) && summaries.next().is_none()
+    let failures = report.failures();
+    if !failures.is_empty() {
+        return Err(failures.join("; "));
+    }
+    Ok(report.ok)
 }
 
 fn explore(root: &Path) -> Result<bool, String> {

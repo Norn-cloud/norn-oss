@@ -112,9 +112,51 @@ jobs:
           echo "groups=$groups" >> "$GITHUB_OUTPUT"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
 
-  core:
-    name: ${{ matrix.part == 'all' && 'core' || format('core ({0})', matrix.part) }}
+  gate:
+    name: gate build
     needs: [plan]
+    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read # Check out the gate sources.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore the gate built from these sources
+        id: bin
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: crates/norn-skeleton-guard/target/release/norn-gate
+          key: norn-gate-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', '.cargo/**') }}
+      - name: Build the gate once
+        if: steps.bin.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cargo build --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --target-dir crates/norn-skeleton-guard/target --bin norn-gate
+      - name: Save the gate from main
+        if: needs.plan.outputs.is_writer == 'true' && steps.bin.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: crates/norn-skeleton-guard/target/release/norn-gate
+          key: ${{ steps.bin.outputs.cache-primary-key }}
+      - name: Hand the gate to every job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: norn-gate-bin
+          path: crates/norn-skeleton-guard/target/release/norn-gate
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+
+  core:
+    name: ${ matrix.part == 'all' && 'core' || format('core (0)', matrix.part) }
+    needs: [plan, gate]
     if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
     # Heavy TypeScript analysis and rustfmt can occupy all four cores
     # before the guard build starts. Keep small PRs and cache writers whole.
@@ -186,6 +228,12 @@ jobs:
             ~/.cargo/registry/cache
           key: skeleton-guard-${{ env.NORN_CI_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/Cargo.lock') }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', '.cargo/**', 'clippy.toml', 'rustfmt.toml', 'scripts/ci/guard-suite.sh') }}
           restore-keys: skeleton-guard-${{ env.NORN_CI_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/Cargo.lock') }}-
+      - name: Use the prebuilt gate
+        if: ${{ needs.plan.outputs.docs_only != 'true' && matrix.part != 'checks' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: norn-gate-bin
+          path: crates/norn-skeleton-guard/target/release
       # Bind portable facts to the exact guard sources and toolchain. Never
       # restore filesystem timestamps, Cargo metadata or formatter markers.
       - name: Restore content-addressed Rust scan summaries
@@ -205,6 +253,7 @@ jobs:
         env:
           NORN_CI_SELECTION: ${{ needs.plan.outputs.selection }}
           NORN_GUARD_CACHE_HIT: ${{ steps.guard-cache.outputs.cache-hit }}
+          NORN_GATE_PREBUILT: "true"
           PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
@@ -680,38 +729,25 @@ jobs:
 
   verus:
     name: verus
-    needs: [plan]
+    needs: [plan, gate]
     if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
-      contents: read # Check out this commit with its history to find the Verus modules it changes.
+      contents: read # Check out this commit.
     env:
       RUSTUP_TOOLCHAIN: 1.100.0-x86_64-unknown-linux-gnu
       NORN_CI_BASE: ${{ needs.plan.outputs.base_sha }}
+      VERUS_USE_RUSTUP: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Select the Verus proof modules this change touches
-        id: select
-        run: |
-          set -euo pipefail
-          listed=$(python3 -I -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["modules"]))' crates/norn-skeleton-guard/verus-manifest.json)
-          changed=$(git diff --name-only --no-renames "$NORN_CI_BASE"...HEAD --)
-          if grep -qxF .github/workflows/ci.yml <<< "$changed"; then
-            modules=$listed
-          else
-            modules=$(comm -12 <(LC_ALL=C sort <<< "$listed") <(LC_ALL=C sort <<< "$changed") | grep -v '^$' || true)
-          fi
-          printf '%s\n' "$modules" > "$RUNNER_TEMP/verus-modules"
-          echo "count=$(grep -c . "$RUNNER_TEMP/verus-modules" || true)" >> "$GITHUB_OUTPUT"
-      - name: Install the pinned Rust toolchain for Verus
-        if: ${{ steps.select.outputs.count != '0' }}
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: norn-gate-bin
+          path: ${{ runner.temp }}/gate
       - name: Install checksum-pinned Verus
-        if: ${{ steps.select.outputs.count != '0' }}
         run: |
           set -euo pipefail
           version=0.2026.11.22.1ce6a59
@@ -724,53 +760,54 @@ jobs:
           mkdir -p "$RUNNER_TEMP/verus"
           unzip -q "$RUNNER_TEMP/$asset" -d "$RUNNER_TEMP/verus"
           rm -f -- "$RUNNER_TEMP/$asset"
-      - name: Verify the selected Verus proof modules
-        if: ${{ steps.select.outputs.count != '0' }}
+          chmod +x "$RUNNER_TEMP/gate/norn-gate"
+          echo "$RUNNER_TEMP/gate" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/verus/verus-x86-linux" >> "$GITHUB_PATH"
+          echo "VERUS_Z3_PATH=$RUNNER_TEMP/verus/verus-x86-linux/z3" >> "$GITHUB_ENV"
+      - name: Key the Verus verdicts by content
+        id: key
+        run: echo "key=$(norn-gate prove --verus --print-key)" >> "$GITHUB_OUTPUT"
+      - name: Restore Verus verdicts
+        id: verdicts
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .git/norn-guard-cache/v4/proof
+          key: norn-proofs-verus-${{ steps.key.outputs.key }}
+          restore-keys: norn-proofs-verus-
+      - name: Check for cached Verus verdicts
+        id: warm
         run: |
-          set -euo pipefail
-          export VERUS_ROOT="$RUNNER_TEMP/verus/verus-x86-linux"
-          export VERUS_Z3_PATH="$VERUS_ROOT/z3"
-          export VERUS_USE_RUSTUP=1
-          "$VERUS_ROOT/verus" --version
-          failed=0
-          while IFS= read -r module; do
-            [ -n "$module" ] || continue
-            echo "::group::Verus: $module"
-            if ! "$VERUS_ROOT/verus" --crate-type=lib --edition=2024 --no-cheating --num-threads 1 -Zcrate-attr=verus::untrusted "$module"; then
-              echo "::error file=$module::Verus verification failed for $module"
-              failed=1
-            fi
-            echo "::endgroup::"
-          done < "$RUNNER_TEMP/verus-modules"
-          exit "$failed"
+          if norn-gate prove --verus --cached-only; then echo "hit=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Install the pinned Rust toolchain for Verus
+        if: ${{ steps.warm.outputs.hit != 'true' }}
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Verify the Verus proof modules
+        if: ${{ steps.warm.outputs.hit != 'true' }}
+        run: norn-gate prove --verus
+      - name: Save Verus verdicts from main
+        if: needs.plan.outputs.is_writer == 'true' && steps.verdicts.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .git/norn-guard-cache/v4/proof
+          key: ${{ steps.verdicts.outputs.cache-primary-key }}
 
   spock:
     name: spock
-    needs: [plan]
+    needs: [plan, gate]
     if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: read # Check out this commit with its history to check changed Spock specs.
-    env:
-      NORN_CI_BASE: ${{ needs.plan.outputs.base_sha }}
+      contents: read # Check out this commit.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Check whether Spock protocol specs changed
-        id: select
-        run: |
-          set -euo pipefail
-          changed=$(git diff --name-only --no-renames "$NORN_CI_BASE"...HEAD -- formal/spock/ verification/kernel-v2/ .github/workflows/ci.yml)
-          if [[ -n $changed ]]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install pinned Spock
-        if: ${{ steps.select.outputs.run == 'true' }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: norn-gate-bin
+          path: ${{ runner.temp }}/gate
+      - name: Install pinned Spock and Z3
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/spock"
@@ -778,29 +815,31 @@ jobs:
           curl -fsSL --retry 3 https://github.com/leostera/spock/releases/download/v0.17.0/spock-x86_64-unknown-linux-musl.tar.gz -o "$dir/spock.tgz"
           echo "aca0698b14b9d3db33cedf60f9babd191cc1ec5ba91b149e6b2bdf4467de8cdf  $dir/spock.tgz" | sha256sum -c -
           tar -xzf "$dir/spock.tgz" -C "$dir" spock
-      - name: Check protocol models and prove invariants
-        if: ${{ steps.select.outputs.run == 'true' }}
-        run: |
-          set -euo pipefail
-          dir="$RUNNER_TEMP/spock"
-          node formal/spock/validate_traces.mjs --self-test --require-spock --spock "$dir/spock"
           echo 'z3-solver==4.15.4.0 --hash=sha256:7e103a6f203f505b8b8b8e5c931cc407c95b61556512d4921c1ddc0b3f41b08e' |
             python3 -m pip install --no-deps --only-binary=:all: --require-hashes --target "$dir/solver" -r /dev/stdin
-          export PATH="$dir/solver/bin:$PATH"
           "$dir/solver/bin/z3" --version
-          prove_protocol() {
-            local spec="$1" model="$2" obligations="$3"
-            "$dir/spock" prove "formal/spock/$spec.spock" --model "$model" --ignore-expect --json |
-              jq -es --arg model "$model" --argjson count "$obligations" '
-                length == 1 and (.[0] | .model == $model and .outcome.kind == "proved"
-                  and .obligations == $count and .proved == .obligations and .failed == 0
-                  and .unknown == 0 and .unchecked == [] and .passed == true)'
-          }
-          prove_protocol commitment transfer 51
-          prove_protocol reconciliation reconcile 12
-          prove_protocol handoff handoff 18
-          node verification/kernel-v2/admission.mjs "$dir/spock"
-          node verification/kernel-v2/projection.mjs "$dir/spock"
+          chmod +x "$RUNNER_TEMP/gate/norn-gate"
+          echo "$RUNNER_TEMP/gate" >> "$GITHUB_PATH"
+          echo "$dir/solver/bin" >> "$GITHUB_PATH"
+          echo "SPOCK_BIN=$dir/spock" >> "$GITHUB_ENV"
+      - name: Key the Spock verdicts by content
+        id: key
+        run: echo "key=$(norn-gate prove --spock --print-key)" >> "$GITHUB_OUTPUT"
+      - name: Restore Spock verdicts
+        id: verdicts
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .git/norn-guard-cache/v4/proof
+          key: norn-proofs-spock-${{ steps.key.outputs.key }}
+          restore-keys: norn-proofs-spock-
+      - name: Check protocol models, prove invariants and replay traces
+        run: norn-gate prove --spock
+      - name: Save Spock verdicts from main
+        if: needs.plan.outputs.is_writer == 'true' && steps.verdicts.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .git/norn-guard-cache/v4/proof
+          key: ${{ steps.verdicts.outputs.cache-primary-key }}
 
   cache:
     name: cache (${{ matrix.task }})

@@ -376,16 +376,31 @@ def replay(command, tool, body, expected, marker):
     stub = tools / tool
     stub.write_text("#!/bin/sh\n" + body + "\n")
     stub.chmod(0o700)
-    result = subprocess.run([binary, command], env=env, text=True, capture_output=True)
+    args = [command] if isinstance(command, str) else command
+    result = subprocess.run([binary, *args], env=env, text=True, capture_output=True)
     if result.returncode != expected or marker not in result.stderr + result.stdout:
         raise SystemExit(f"{command} replay failed: {result}")
 
 version = 'if [ "$1" = --version ]; then echo "Version: 0.2026.11.22.1ce6a59"; exit 0; fi\n'
 ok = 'echo "verification results:: 1 verified, 0 errors"'
-replay("prove", "verus", version + ok, 0, "Implementation contract")
+calls = root / "verus-calls"
+counted = f'echo run >> "{calls}"\n'
+def prove(*flags):
+    return ["prove", "--verus", "--cache-dir", str(root / "proof-cache"), *flags]
+def runs():
+    return calls.read_text().count("run") if calls.exists() else 0
+replay(prove(), "verus", version + counted + ok, 0, "Implementation contract")
+cold = runs()
+replay(prove(), "verus", version + counted + ok, 0, " cached, 0 proved, 0 failed")
+if cold == 0 or runs() != cold:
+    raise SystemExit("an unchanged proof stage ran Verus again")
+replay(prove("--cold"), "verus", version + counted + ok, 0, "Implementation contract")
+if runs() != 2 * cold:
+    raise SystemExit("--cold reused cached verdicts")
 for bad in ["exit 0", ok.replace("1 verified", "0 verified"), ok + "\n" + ok]:
-    replay("prove", "verus", version + bad, 2, "missing or ambiguous proof results")
-replay("prove", "verus", version + ok + "\nexit 1", 2, "verus failed")
+    for _ in range(2):
+        replay(prove(), "verus", version + bad, 2, "missing or ambiguous proof results")
+replay(prove(), "verus", version + ok + "\nexit 1", 2, "verus failed")
 models = [
     "action_commit::stateright_approval::stateright_approval",
     "outbox_ledger::stateright_operation_ledger_verifies_invariants_reachability_and_fence_bypass",
@@ -424,7 +439,9 @@ scope=${NORN_CI_SCOPE:-full}
 prepare_guard() {
   # A matching cache key binds the executable to the guard sources and toolchain.
   # A prefix restore only warms dependencies and must rebuild the check.
-  if [[ ${NORN_GUARD_CACHE_HIT:-false} != true || ! -x $norn_guard ]]; then
+  if [[ ${NORN_GATE_PREBUILT:-false} == true && -x $norn_guard ]]; then
+    :
+  elif [[ ${NORN_GUARD_CACHE_HIT:-false} != true || ! -x $norn_guard ]]; then
     cargo build --locked --release "${guard[@]}" "${guard_target[@]}" --bin norn-gate
   fi
   replay_gate_failures "$norn_guard"

@@ -578,9 +578,9 @@ class WorkflowTests(unittest.TestCase):
 
     def test_core_and_matrix_depend_on_plan(self):
         test = self.jobs["test"]
-        self.assertEqual(self.jobs["core"]["needs"], ["plan"])
+        self.assertEqual(self.jobs["core"]["needs"], ["plan", "gate"])
         self.assertEqual(test["needs"], ["plan"])
-        self.assertEqual(self.jobs["spock"]["needs"], ["plan"])
+        self.assertEqual(self.jobs["spock"]["needs"], ["plan", "gate"])
         self.assertEqual(self.jobs["spock"]["runs-on"], "ubuntu-24.04")
         self.assertEqual(self.jobs["cache"]["needs"], ["plan", "core", "test", "verus", "spock"])
         self.assertNotIn("always()", self.jobs["cache"]["if"])
@@ -709,7 +709,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("--jq --arg", plan_run)
         self.assertIn("jq -r --arg sha", plan_run)
         for job_name in ("core", "test", "verus"):
-            self.assertEqual(self.jobs[job_name]["needs"], ["plan"])
+            self.assertEqual(self.jobs[job_name]["needs"], ["plan", "gate"] if job_name != "test" else ["plan"])
             self.assertEqual(self.jobs[job_name]["env"]["NORN_CI_BASE"], "${{ needs.plan.outputs.base_sha }}")
         for job_name in ("core", "test"):
             self.assertNotIn("refs/heads/main", yaml.safe_dump(self.jobs[job_name]))

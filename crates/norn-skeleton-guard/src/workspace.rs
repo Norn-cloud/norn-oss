@@ -114,6 +114,7 @@ guards! {
     NoPreconditionErrorCoercion, crate::soundness_guards::NO_PRECONDITION_COERCION_GUARD;
     ObligationsSubtypeWriterMatch, crate::soundness_guards::OBLIGATIONS_SUBTYPE_GUARD, WorkspaceFiles;
     VerusManifest, crate::soundness_guards::VERUS_MANIFEST_GUARD, WorkspaceFiles;
+    ProofPins, crate::proofs::GUARD;
     V2ArtifactParity, crate::v2_artifact_parity::GUARD;
     NoHardcodedLocaleMaps, crate::locale_maps::GUARD, WorkspaceFiles;
     NornStyle, crate::norn_style::GUARD, FullScan;
@@ -675,7 +676,8 @@ impl Workspace<'_> {
                 | Guard::VerusManifest
                 | Guard::V2ArtifactParity
                 | Guard::NoHardcodedLocaleMaps
-                | Guard::HegelOnlyProperties => check_soundness_guard(spec.id, root, inputs.files)?,
+                | Guard::HegelOnlyProperties
+                | Guard::ProofPins => check_soundness_guard(spec.id, root, inputs.files)?,
                 Guard::FixtureByteBudget => crate::ci::size_budget::check_directories(root)?,
                 Guard::Laws
                 | Guard::DevOnlyImport
