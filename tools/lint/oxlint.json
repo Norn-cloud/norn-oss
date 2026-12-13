@@ -14,7 +14,7 @@
       }
     ],
     "typescript/no-explicit-any": "error",
-    "typescript/ban-ts-comment": ["error", { "ts-ignore": true, "ts-nocheck": true }],
+    "typescript/ban-ts-comment": ["error", { "ts-ignore": true, "ts-nocheck": true, "ts-expect-error": true }],
     "norn-anti-slop/no-empty-catch": "error",
     "norn-anti-slop/no-locale-map": "error",
     "typescript/no-unsafe-function-type": "error",

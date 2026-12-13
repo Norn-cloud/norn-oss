@@ -286,8 +286,8 @@ export const FILE_MEDIA = {
   "/v1/objects/{type}:export": ["application/vnd.apache.parquet", "application/x-ndjson"],
 } as const satisfies { readonly [P in FileRoute]: readonly SuccessMedia<Operation<P, "get">>[] }
 type Unlisted = { [P in FileRoute]: Exclude<SuccessMedia<Operation<P, "get">>, (typeof FILE_MEDIA)[P][number]> }[FileRoute]
-const everyMediaListed: [Unlisted] extends [never] ? true : never = true
-void everyMediaListed
+type Exhaustive<T extends never> = T
+export type EveryMediaListed = Exhaustive<Unlisted>
 
 type Responses<O> = O extends { readonly responses: infer R } ? R : never
 type SuccessOf<O> = Extract<keyof Responses<O>, SuccessStatus>
@@ -311,8 +311,7 @@ export const EMPTY_SUCCESS = {
 type UnlistedEmpty<M extends Method, K extends keyof typeof EMPTY_SUCCESS = Uppercase<M>> = {
   [P in EmptyRoutes<M>]: Exclude<EmptySuccess<Operation<P, M>>, P extends keyof (typeof EMPTY_SUCCESS)[K] ? (typeof EMPTY_SUCCESS)[K][P] extends readonly (infer S)[] ? S : never : never>
 }[EmptyRoutes<M>]
-const everyEmptyListed: [{ [M in Method]: UnlistedEmpty<M> }[Method]] extends [never] ? true : never = true
-void everyEmptyListed
+export type EveryEmptyListed = Exhaustive<{ [M in Method]: UnlistedEmpty<M> }[Method]>
 
 type ParamsOf<O> = O extends { readonly parameters: infer X } ? X : never
 type Member<X, K extends string> = X extends { readonly [P in K]?: infer V } ? Defined<V> : never
@@ -357,7 +356,8 @@ function fillRoute(route: string, path: Readonly<Record<string, unknown>> | unde
     const name = route.slice(open + 1, close)
     const value = path?.[name]
     if (value === undefined || value === null) throw new TypeError(`${route} needs the path parameter ${name}`)
-    filled += `${route.slice(at, open)}${encodeURIComponent(String(value))}`
+    if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") throw new TypeError(`${route} path parameter ${name} must be a string, number or boolean`)
+    filled += `${route.slice(at, open)}${encodeURIComponent(value)}`
     at = close + 1
   }
   return filled + route.slice(at)

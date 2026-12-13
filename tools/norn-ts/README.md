@@ -46,7 +46,7 @@ The native Rust CLI is `norn`. See the [checked recipes](../../docs/authoring/ag
   (`--password-env VAR` with `--email`, or `--token-env VAR`).
 - `explain <action|law|concept> <id> [--json]` explains a declaration of the project: what it reads and writes, the laws that apply, and refusals as code frames.
 
-See the [quickstart](../../QUICK_START.md). Run `bun run typecheck` and `bun test`.
+See the [quickstart](../../QUICK_START.md). Run `norn-gate check` and `bun test`.
 
 ### Embedded rows
 

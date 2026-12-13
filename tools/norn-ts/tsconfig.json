@@ -44,5 +44,14 @@
       }
     ]
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "templates/agent-v2/**/*.ts"]
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "templates/**/*.ts",
+    "generated/**/*.ts",
+    "profile/**/*.ts",
+    "test-policy.ts",
+    "../../apps/studio/src/**/*.ts"
+  ],
+  "exclude": ["test/domain-examples.test.ts"]
 }

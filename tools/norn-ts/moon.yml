@@ -6,19 +6,6 @@ tasks:
       - "bun.lock"
     options:
       cache: false
-  typecheck:
-    command: "bun run typecheck"
-    inputs:
-      - "group://typescript"
-    deps:
-      - "~:install"
-      - "~:lint-effect"
-  lint-effect:
-    command: "bun run lint:effect"
-    inputs:
-      - "group://typescript"
-    deps:
-      - "~:install"
   fixtures:
     command: "bash scripts/ci/authoring.sh"
     inputs:
@@ -51,7 +38,6 @@ tasks:
     command: "noop"
     deps:
       - "~:install"
-      - "~:typecheck"
       - "~:fixtures"
       - "~:smoke"
       - "rust:native"

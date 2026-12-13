@@ -13,6 +13,7 @@ import {
   mergeSchemas,
   record,
   text,
+  typeName,
 } from "./schema.ts"
 
 /** Static bounds; a definition over a bound is rejected, never clamped. */
@@ -538,7 +539,7 @@ class FlowLowering {
   /** A ZEN boolean condition from a typed expression. */
   private condition(when: Expr, scope: Scope): string {
     const t = this.typed(when, scope)
-    if (t.type !== "boolean") throw new ExprError("NORN-FLOW-EXPRESSION", `a route condition must be boolean, not ${t.type}`)
+    if (t.type !== "boolean") throw new ExprError("NORN-FLOW-EXPRESSION", `a route condition must be boolean, not ${typeName(t)}`)
     return this.rendered(when, scope)
   }
 

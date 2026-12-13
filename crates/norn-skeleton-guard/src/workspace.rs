@@ -119,6 +119,8 @@ guards! {
     NornStyle, crate::norn_style::GUARD, FullScan;
     HegelOnlyProperties, crate::property_tools::GUARD, WorkspaceFiles;
     RustFormat, crate::rust_format::GUARD;
+    TypeScript, crate::typescript::GUARD, WorkspaceFiles;
+    TsrsOnly, crate::typescript::tsrs_only::GUARD, WorkspaceFiles;
 }
 
 /// Input and scope for a workspace check.
@@ -206,7 +208,11 @@ impl Workspace<'_> {
         queue.sort_by_key(|(_, spec)| {
             !matches!(
                 spec.id,
-                Guard::RustFormat | Guard::DatalogLaws | Guard::NonDocComments | Guard::Quality
+                Guard::TypeScript
+                    | Guard::RustFormat
+                    | Guard::DatalogLaws
+                    | Guard::NonDocComments
+                    | Guard::Quality
             )
         });
         queue
@@ -319,6 +325,8 @@ impl Workspace<'_> {
                 | "example-test"
                 | "guard-function-length"
                 | "rust-format"
+                | "typescript"
+                | "tsrs-only"
                 | "diagnostic-registry"
                 | "spec-links"
                 | "source-baseline-stale"
@@ -484,6 +492,17 @@ impl Workspace<'_> {
                 |path| self.selected(path),
             );
         }
+        if id == Guard::TypeScript {
+            return crate::typescript::check(
+                self.root,
+                self.options.base,
+                self.options.cache,
+                files,
+            );
+        }
+        if id == Guard::TsrsOnly {
+            return Ok((crate::typescript::tsrs_only::check(self.root, files)?, None));
+        }
         let allowlist = &self.config.script_hygiene.allowlist;
         if id == Guard::ScriptHygiene {
             return Ok((
@@ -633,9 +652,11 @@ impl Workspace<'_> {
             out
         } else {
             match spec.id {
-                Guard::ScriptHygiene | Guard::BaselineShrink | Guard::RustFormat => {
-                    record(self.check_repo_guard(spec.id, inputs.files)?)
-                }
+                Guard::ScriptHygiene
+                | Guard::BaselineShrink
+                | Guard::RustFormat
+                | Guard::TypeScript
+                | Guard::TsrsOnly => record(self.check_repo_guard(spec.id, inputs.files)?),
                 Guard::SkeletonDependencies | Guard::AscentNoClock | Guard::Ring0Io => {
                     record(check_dependencies(spec.id, inputs.metadata, root)?)
                 }

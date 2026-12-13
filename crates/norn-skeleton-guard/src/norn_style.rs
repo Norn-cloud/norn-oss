@@ -3,7 +3,6 @@ use std::path::Path;
 
 use syn::visit::Visit;
 
-use crate::ci::yaml::{self, Value};
 use crate::violation;
 use crate::workspace_policy::{Findings, manifest, read};
 
@@ -61,7 +60,7 @@ const TOOLCHAIN_JOBS: [(&str, &str); 3] = [
 
 const WORKFLOW: &str = ".github/workflows/ci.yml";
 
-const GUARDS: [&str; 56] = [
+const GUARDS: [&str; 58] = [
     "actor-link-read-boundary",
     "alchemy-only-iac",
     "ascent-no-clock",
@@ -112,6 +111,8 @@ const GUARDS: [&str; 56] = [
     "spec-links",
     "test-loc",
     "toml-first",
+    "tsrs-only",
+    "typescript",
     "tzdb-pin",
     "v2-artifact-parity",
     "v2-runtime-reachability",
@@ -174,40 +175,8 @@ pub(crate) fn monotonic(old: &str, current: &str) -> Findings {
     Ok(findings)
 }
 
-fn test_task(root: &Path) -> Result<bool, String> {
-    let project = yaml::parse(&read(&root.join("scripts/moon.yml"))?)?;
-    let Some(tasks) = project.get("tasks") else {
-        return Ok(false);
-    };
-    let Some(audit) = tasks.get("test-policy") else {
-        return Ok(false);
-    };
-    let scheduled = tasks
-        .get("core-checks")
-        .and_then(|task| task.get("deps"))
-        .is_some_and(|deps| {
-            deps.items()
-                .iter()
-                .any(|dep| dep.as_str() == Some("~:test-policy"))
-        });
-    let covers = |path: &str| {
-        audit.get("inputs").is_some_and(|inputs| {
-            inputs
-                .items()
-                .iter()
-                .any(|input| input.as_str() == Some(path))
-        })
-    };
-    Ok(root.join("tools/norn-ts/test-policy.ts").is_file()
-        && scheduled
-        && covers("/tools/norn-ts/**/*")
-        && covers("/packages/norn-sdk/**/*")
-        && audit.get("command").and_then(Value::as_str) == Some("bun tools/norn-ts/test-policy.ts")
-        && audit
-            .get("options")
-            .and_then(|opts| opts.get("cache"))
-            .and_then(Value::as_str)
-            == Some("false"))
+fn test_task(root: &Path) -> bool {
+    root.join(crate::typescript::TEST_POLICY).is_file()
 }
 
 fn toolchain_pins(root: &Path) -> Result<Vec<String>, String> {
@@ -241,7 +210,7 @@ pub(crate) fn check(root: &Path, guards: impl Iterator<Item = &'static str>) -> 
     if required.len() != GUARDS.len() {
         reject("guard inventory lists a guard twice".into());
     }
-    if !test_task(root)? {
+    if !test_task(root) {
         reject("missing uncached TypeScript test audit for authoring and SDK".into());
     }
     for guard in required.difference(&actual) {

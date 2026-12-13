@@ -3,6 +3,8 @@ import { canonicalJson, type Json } from "../canonical.ts"
 
 export type ValueSchema = StringSchema | ScalarSchema | ArraySchema | ObjectSchema | NullableSchema | JsonValueSchema
 
+export const typeName = (schema: ValueSchema): string => typeof schema.type === "string" ? schema.type : schema.type.join(",")
+
 /** Unrestricted bounded JSON value union (used for kernel-validated owned-row ops). */
 export interface JsonValueSchema extends Labels {
   readonly type: readonly ["null", "boolean", "number", "string", "array", "object"]
@@ -132,7 +134,7 @@ export function mergeSchemas(a: ValueSchema, b: ValueSchema, path = "$"): ValueS
     if (exactA !== undefined || exactB !== undefined) return exactA && exactB && canonicalJson(exactA) === canonicalJson(exactB) ? a : `${path}: different exact numeric contracts`
     return a.type === b.type ? a : number
   }
-  if (a.type !== b.type) return `${path}: ${a.type} and ${b.type} have no closed union`
+  if (a.type !== b.type) return `${path}: ${typeName(a)} and ${typeName(b)} have no closed union`
   if (a.type === "array" && b.type === "array") {
     const items = mergeSchemas(a.items, b.items, `${path}[]`)
     return typeof items === "string" ? items : array(items)

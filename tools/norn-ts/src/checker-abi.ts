@@ -79,7 +79,7 @@ export interface CheckResult {
   readonly format: string
   readonly admitted: boolean
   readonly diagnostics: { readonly diagnostics: ReadonlyArray<CheckerDiagnostic> }
-  readonly receipt: unknown | null
+  readonly receipt: unknown
   readonly receiptSha256: string | null
 }
 
@@ -106,7 +106,7 @@ export interface DiagnosticV2 {
 export interface ExplainResult {
   readonly format: "norn/explain@2"
   readonly admitted: boolean
-  readonly report: unknown | null
+  readonly report: unknown
   readonly diagnostics: ReadonlyArray<DiagnosticV2>
 }
 

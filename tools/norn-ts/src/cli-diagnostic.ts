@@ -17,6 +17,9 @@ import type { CheckerDiagnostic, DiagnosticV2 } from "./checker-abi.ts"
 import { TOOL_ROOT } from "./profile.ts"
 import type { ProjectError } from "./project.ts"
 
+const scalar = (value: unknown): string =>
+  typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : "?"
+
 export interface RegisteredCode {
   readonly code: string
   readonly tier: string
@@ -88,10 +91,10 @@ export function formatWitnessLines(witness: unknown, indent = "  "): string[] {
           ? s.moves.map((mv) => {
               if (typeof mv !== "object" || mv === null) return String(mv)
               const m = mv as Readonly<Record<string, unknown>>
-              return `${String(m.side ?? "?")}:${String(m.label ?? "?")}`
+              return `${scalar(m.side)}:${scalar(m.label)}`
             }).join(", ")
           : ""
-        return `edge ${String(s.edge ?? "?")} [${moves}]`
+        return `edge ${scalar(s.edge)} [${moves}]`
       }).join(" -> ")
       parts.push(trace)
     }

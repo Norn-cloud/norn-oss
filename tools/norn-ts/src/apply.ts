@@ -387,7 +387,7 @@ export async function post(target: Target, path: string, body?: unknown): Promis
   const fetchImpl = target.fetchImpl ?? fetch
   const deadline = Date.now() + timeout
   const query = new URLSearchParams({ orgId: target.org, environmentId: target.env })
-  const response = await fetchImpl(`${baseUrl}${path}?${query}`, {
+  const response = await fetchImpl(`${baseUrl}${path}?${query.toString()}`, {
     redirect: "manual",
     signal: AbortSignal.timeout(timeout),
     ...(body === undefined

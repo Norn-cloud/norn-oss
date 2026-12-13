@@ -194,15 +194,6 @@ class Plan:
         chosen = [target for target in members if target not in fixed and target not in empty_shards
                   and (target in affected_tasks or not self.has_file_inputs(target))
                   and not (target in CRATE_SCOPED and crates == [])]
-        # A ready PR runs the suite on a required worker. Its preparation
-        # already runs typecheck (including strict Effect diagnostics). Keep
-        # core independent for drafts, direct runs and changed task graphs.
-        if (group == "core" and "authoring:typecheck" in chosen
-                and os.environ.get("NORN_PR_TESTS_REQUIRED") == "true"
-                and "authoring:suite" in self.targets("checks")
-                and "authoring:prepare" in self.deps("authoring:suite")
-                and "authoring:typecheck" in self.deps("authoring:prepare")):
-            chosen.remove("authoring:typecheck")
         return fixed + chosen
 
     def prune_empty_features(self) -> None:

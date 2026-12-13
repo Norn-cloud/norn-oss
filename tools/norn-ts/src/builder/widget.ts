@@ -11,7 +11,7 @@ export type Text = Message | LocaleText
 
 type Catalog = typeof UI_SDK.components
 /** A UI SDK primitive at the version the checker's catalog pins (`ui-sdk:<component>`). */
-export type UiSdkComponent = keyof Catalog & string
+export type UiSdkComponent = Extract<keyof Catalog, string>
 /** The options of `C` a page may bind: every option that is not a callback or a structure. */
 export type UiSdkProp<C extends UiSdkComponent> = Catalog[C]["props"][number]
 /** The callbacks of `C`, which a page raises as `user` events that name the node (`emits`). */

@@ -61,7 +61,7 @@ export const objectIdOf = <const T extends string>(objectType: T): ObjectIdCodec
 })
 
 const isObjectId = (raw: string): boolean =>
-  raw.length > 0 && encoder.encode(raw).length <= MAX_ID_BYTES && [...raw].every((ch) => ch >= " " && ch !== "\u007f")
+  raw.length > 0 && encoder.encode(raw).length <= MAX_ID_BYTES && Array.from(raw).every((ch) => ch >= " " && ch !== "\u007f")
 
 /** The exact decimal `raw`, or `null` when it is not a plain decimal string. */
 export const parseDecimal = (raw: string): Decimal | null => (DECIMAL.test(raw) ? mint<Decimal>(raw) : null)

@@ -32,7 +32,7 @@ const isAlphanumeric = (c: string | undefined): boolean => isAlpha(c) || isDigit
 const IDENTIFIERS = new Set(["$", "$root", "#", "null"])
 
 function zenTokens(source: string): ZenToken[] {
-  const chars = [...source]
+  const chars = Array.from(source)
   const tokens: ZenToken[] = []
   let at = 0
   const push = (kind: ZenTokenKind, value: string) => { tokens.push({ kind, value }) }
@@ -489,7 +489,7 @@ function readsActor(node: ZenNode): boolean {
 const LIMITS = { sourceBytes: 16_384, nodes: 4096, depth: 128, parseNesting: 512, stringBytes: 4096, literalItems: 1024 }
 const utf8 = new TextEncoder()
 const isWordByte = (b: number) => (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b === 95
-const OPENING = new Set([..."+-*/%^!<>=&|?:"].map((c) => c.charCodeAt(0)))
+const OPENING = new Set(Array.from("+-*/%^!<>=&|?:", (c) => c.charCodeAt(0)))
 
 /**
  * `bounds::lexical`, on the raw UTF-8 source with no string tracking, as the kernel scans it: the

@@ -35,12 +35,10 @@ pub(crate) fn requires_toml(path: &str) -> bool {
     let Some((stem, ext @ ("json" | "yml" | "yaml"))) = name.rsplit_once('.') else {
         return false;
     };
-    if matches!(
-        name,
-        "package.json" | "tsconfig.json" | "biome.json" | "moon.yml"
-    ) || [".schema.json", ".baseline.json", ".widget.json"]
-        .iter()
-        .any(|suffix| name.ends_with(suffix))
+    if matches!(name, "package.json" | "tsconfig.json" | "moon.yml")
+        || [".schema.json", ".baseline.json", ".widget.json"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
         || (stem.starts_with("tsconfig.") && ext == "json")
     {
         return false;

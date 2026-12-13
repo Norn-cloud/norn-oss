@@ -14,6 +14,7 @@ import {
   nullable,
   nonNull,
   record as recordSchema,
+  typeName,
 } from "./schema.ts"
 
 export type CallFn =
@@ -361,7 +362,7 @@ function infer(expr: Expr, scope: Scope, binders: Binders): ValueSchema {
         return boolean
       }
       if (expr.op === "+" && l.type === "string" && r.type === "string") return text()
-      if (!isNumeric(l) || !isNumeric(r)) throw new ExprError("NORN-FLOW-EXPRESSION", `expected numbers${expr.op === "+" ? " or two strings" : ""}, got ${l.type} and ${r.type}`)
+      if (!isNumeric(l) || !isNumeric(r)) throw new ExprError("NORN-FLOW-EXPRESSION", `expected numbers${expr.op === "+" ? " or two strings" : ""}, got ${typeName(l)} and ${typeName(r)}`)
       return numberSchema
     }
     case "Call": {
@@ -478,24 +479,24 @@ function infer(expr: Expr, scope: Scope, binders: Binders): ValueSchema {
         const comparable =
           nullCheck || (isScalar(left) && isScalar(right) && (left.type === right.type || left.type === "null" || right.type === "null" || (isNumeric(left) && isNumeric(right))))
         if (!comparable) {
-          throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.op} compares scalars of one type, not ${left.type} and ${right.type}`)
+          throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.op} compares scalars of one type, not ${typeName(left)} and ${typeName(right)}`)
         }
       } else if (temporalKind(expr.left) !== undefined && temporalKind(expr.left) === temporalKind(expr.right)) {
         // Same-kind parsed temporal values order semantically (norn-zen/6).
       } else if (!isNumeric(left) || !isNumeric(right)) {
-        throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.op} is qualified for numbers only, not ${left.type} and ${right.type}`)
+        throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.op} is qualified for numbers only, not ${typeName(left)} and ${typeName(right)}`)
       }
       return boolean
     }
     case "Logical": {
       // The right operand runs only when `left` is true (`and`) or false (`or`).
       const left = infer(expr.left, scope, binders), right = infer(expr.right, narrowedScope(expr.left, expr.op === "and", scope), binders)
-      if (left.type !== "boolean" || right.type !== "boolean") throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.op} takes booleans, not ${left.type} and ${right.type}`)
+      if (left.type !== "boolean" || right.type !== "boolean") throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.op} takes booleans, not ${typeName(left)} and ${typeName(right)}`)
       return boolean
     }
     case "Not": {
       const t = infer(expr.operand, scope, binders)
-      if (t.type !== "boolean") throw new ExprError("NORN-FLOW-EXPRESSION", `not takes booleans, not ${t.type}`)
+      if (t.type !== "boolean") throw new ExprError("NORN-FLOW-EXPRESSION", `not takes booleans, not ${typeName(t)}`)
       return boolean
     }
     case "List": {

@@ -135,7 +135,7 @@ const matches = (pattern: string, value: string): boolean => {
   return compiled.test(value)
 }
 /** JSON Schema counts a string's length in code points. */
-const length = (value: string): number => [...value].length
+const length = (value: string): number => Array.from(value).length
 
 function admits(check: Check, value: unknown): boolean {
   switch (check.kind) {
